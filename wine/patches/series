@@ -164,3 +164,4 @@
 0164-user32-hung-windows.patch
 0165-win32u-menu-start-end-events.patch
 0166-winex11-external-xp-screen-saver-setting.patch
+0167-user32-lock-work-station-request.patch
