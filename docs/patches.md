@@ -280,6 +280,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0156 | dlls: 窓のプロパティが変わっていない間、GetProp をプロセスのキャッシュ（32 件）から答える。wineserver が窓の共有オブジェクトにプロパティの通し番号を持つ（サーバーのプロトコルが変わる）。サブクラス化したコントロールはメッセージのたびに GetProp を呼び、通知領域の 1 回の描き直しで 27 回のサーバー要求になっていた（LunaticOS 0156） | なし |
 | 0157 | opengl32: immediate mode の呼び出し（glBegin〜glEnd の間の glVertex・glTexCoord・glColor など）をスレッドごとのバッファに溜め、まとめて 1 回の unix call で送る。WoW64 では呼び出しごとに 32bit と 64bit を行き来し、FSGSBASE の無い CPU では毎回システムコールになっていた（Half-Life Alpha で arch_prctl が毎秒 361,000 回から 10,000 回）。`WINE_OPENGL_BATCH=0` で無効（LunaticOS 0157） | なし |
 | 0158 | ole32: OLE のクリップボードの隠し窓が、作ったスレッドと一緒に消えていたら作り直す。XP の explorer はフォルダの窓を閉じるときに OleFlushClipboard を呼ぶので、その後シェルのプロセスでコピーが効かず、貼り付けが灰色のままだった（LunaticOS 0161） | なし |
+| 0159 | gdi32: Uniscribe のフォントのキャッシュの一覧を、スレッドが競合しても壊さない。解放したキャッシュが一覧に残り、ロックを持ったまま例外になって、文字を描くほかのスレッドが止まっていた（ディスク イメージの取り出しで複数のフォルダの窓が描き直すと explorer が固まった）（LunaticOS 0165） | なし |
 
 ## 並び順の考え方
 
