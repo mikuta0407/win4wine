@@ -155,3 +155,4 @@
 0155-ntdll-unix-process-handles.patch
 0156-dlls-window-property-cache.patch
 0157-opengl32-batch-immediate-mode.patch
+0158-ole32-clipboard-window-thread-exit.patch
