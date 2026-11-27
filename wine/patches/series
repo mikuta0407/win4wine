@@ -157,3 +157,4 @@
 0157-opengl32-batch-immediate-mode.patch
 0158-ole32-clipboard-window-thread-exit.patch
 0159-gdi32-uniscribe-script-cache-race.patch
+0160-server-release-clip-on-thread-exit.patch
