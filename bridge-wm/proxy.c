@@ -351,9 +351,17 @@ static void shell_key_events(BOOL start)
         return;
     }
     seen = number;
+    if (!strcmp(kind, "alt-f4"))
+    {
+        /* Alt+F4 while the desktop or the taskbar has the keyboard (the WM
+         * keeps Alt+F4): XP's desktop shows "Turn off computer" on WM_CLOSE,
+         * which is what Alt+F4 there comes to on XP. */
+        HWND desktop = FindWindowW(L"Progman", NULL);
+        if (desktop) PostMessageW(desktop, WM_CLOSE, 0, 0);
+    }
     /* Windows 7's Start menu closes again when the Escape key's release
      * reaches it; the Windows key alone opens it as Ctrl+Esc does. */
-    if (!strcmp(kind, "ctrl-escape") && windows7_shell())
+    else if (!strcmp(kind, "ctrl-escape") && windows7_shell())
     {
         key_input(&inputs[count++], VK_LWIN, FALSE);
         key_input(&inputs[count++], VK_LWIN, TRUE);
