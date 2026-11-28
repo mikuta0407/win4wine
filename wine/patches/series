@@ -158,3 +158,4 @@
 0158-ole32-clipboard-window-thread-exit.patch
 0159-gdi32-uniscribe-script-cache-race.patch
 0160-server-release-clip-on-thread-exit.patch
+0161-shcore-reg-set-path-size.patch
