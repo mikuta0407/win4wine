@@ -172,3 +172,4 @@
 0172-mountmgr-removable-disks.patch
 0173-mountmgr-eject-sticks.patch
 0174-mountmgr-free-removed-letters.patch
+0175-mpr-persistent-connections.patch
