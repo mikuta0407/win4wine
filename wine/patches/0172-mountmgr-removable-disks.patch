@@ -24,25 +24,32 @@ number, and its vendor, model and bus for the storage descriptor. Where the
 device cannot be read, FAT and exFAT are reported as FAT32, and their ID
 (IdUUID) is the volume serial number, which was 0. ntddstor.h gets the bus
 types from BusTypeiScsi to BusTypeMmc.
+An unlocked LUKS device (dm-N) has no drive in UDisks2, which therefore calls
+it a system device. mountmgr takes the drive and the two hints from the
+encrypted device it is on (CryptoBackingDevice), so that what is inside an
+encrypted stick is a Removable Disk with the stick's name and serial number,
+and loses its letter when that device is gone (pulled out while unlocked).
 Evidence: tests/hotplug-probe.c in the XP session on the bench with
 tools/bench/udisks-mock.py: a partitioned stick, one without a partition
 table and one with two partitions. On the EeePC a Debian installer stick: its
 whole disk has IdUsage "filesystem" (iso9660) beside the partition table and
-no Filesystem interface, as UDisks2 offers only the partition to mount.
+no Filesystem interface, as UDisks2 offers only the partition to mount. What
+UDisks2 says of an unlocked device was read in udisks 2.10.1's source; on the
+bench with an encrypted stick of udisks-mock.py.
 Scope: all programs; only drives UDisks2 reports as removable.
 ---
- dlls/mountmgr.sys/dbus.c     | 56 +++++++++++++++++++++++++-----
- dlls/mountmgr.sys/device.c   | 82 +++++++++++++++++++++++++++++++++++++-------
- dlls/mountmgr.sys/diskarb.c  |  6 ++--
- dlls/mountmgr.sys/mountmgr.c |  5 +--
- dlls/mountmgr.sys/mountmgr.h |  5 ++-
- dlls/mountmgr.sys/unixlib.c  | 22 ++++++++++--
- dlls/mountmgr.sys/unixlib.h  | 14 +++++++-
- include/ntddstor.h           |  5 +++
- 8 files changed, 165 insertions(+), 30 deletions(-)
+ dlls/mountmgr.sys/dbus.c     | 104 +++++++++++++++++++++++++++++++++++++++----
+ dlls/mountmgr.sys/device.c   |  82 +++++++++++++++++++++++++++++-----
+ dlls/mountmgr.sys/diskarb.c  |   6 +--
+ dlls/mountmgr.sys/mountmgr.c |   5 ++-
+ dlls/mountmgr.sys/mountmgr.h |   5 ++-
+ dlls/mountmgr.sys/unixlib.c  |  22 +++++++--
+ dlls/mountmgr.sys/unixlib.h  |  14 +++++-
+ include/ntddstor.h           |   5 +++
+ 8 files changed, 213 insertions(+), 30 deletions(-)
 
 diff --git a/dlls/mountmgr.sys/dbus.c b/dlls/mountmgr.sys/dbus.c
-index 09501fc..165e49e 100644
+index 09501fc..50cc0ca 100644
 --- a/dlls/mountmgr.sys/dbus.c
 +++ b/dlls/mountmgr.sys/dbus.c
 @@ -268,8 +268,8 @@ static void udisks_new_device( const char *udi )
@@ -75,7 +82,7 @@ index 09501fc..165e49e 100644
  {
      DBusMessageIter iter, drive, variant;
      const char *name;
-@@ -356,6 +357,12 @@ static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dic
+@@ -356,11 +357,48 @@ static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dic
                      *drive_type = udisks_parse_media_compatibility( &variant );
                  else if (!strcmp( name, "Id" ))
                      p_dbus_message_iter_get_basic( &variant, serial );
@@ -88,8 +95,47 @@ index 09501fc..165e49e 100644
              }
          }
      }
-@@ -372,13 +379,17 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+ }
+ 
++/* find the encrypted device an unlocked one is on, and get its drive and hints */
++static BOOL udisks2_get_backing_info( const char *backing_name, DBusMessageIter *dict,
++                                      const char **drive, int *hint_system, int *hint_ignore )
++{
++    DBusMessageIter iter, backing, variant;
++    const char *name;
++    int ignore = FALSE;
++
++    p_dbus_message_iter_recurse( dict, &iter );
++    while ((name = udisks_next_dict_entry( &iter, &backing )))
++    {
++        if (strcmp( name, backing_name )) continue;
++        while ((name = udisks_next_dict_entry( &backing, &iter )))
++        {
++            if (strcmp( name, "org.freedesktop.UDisks2.Block" )) continue;
++            while ((name = udisks_next_dict_entry( &iter, &variant )))
++            {
++                if (!strcmp( name, "Drive" ))
++                    p_dbus_message_iter_get_basic( &variant, drive );
++                else if (!strcmp( name, "HintSystem" ))
++                    p_dbus_message_iter_get_basic( &variant, hint_system );
++                else if (!strcmp( name, "HintIgnore" ))
++                    p_dbus_message_iter_get_basic( &variant, &ignore );
++            }
++            if (ignore) *hint_ignore = TRUE;
++            return TRUE;
++        }
++    }
++    return FALSE;
++}
++
+ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMessageIter *block )
+ {
+     DBusMessageIter iter, variant, paths, string;
+@@ -370,15 +408,20 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+     const char *drive = NULL;
+     const char *id = NULL;
      const char *label = NULL;
++    const char *crypto = NULL;
      GUID guid, *guid_ptr = NULL;
      const char *iface, *name;
 -    int removable = FALSE;
@@ -107,13 +153,15 @@ index 09501fc..165e49e 100644
              while ((name = udisks_next_dict_entry( &iter, &variant )))
              {
                  if (!strcmp( name, "MountPoints" ))
-@@ -405,8 +416,14 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+@@ -405,8 +448,16 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
                  else if (!strcmp( name, "Drive" ))
                  {
                      p_dbus_message_iter_get_basic( &variant, &drive );
 -                    udisks2_get_drive_info( drive, dict, &drive_type, &removable, &id );
 +                    udisks2_get_drive_info( drive, dict, &drive_type, &removable, &id, &hotplug );
                  }
++                else if (!strcmp( name, "CryptoBackingDevice" ))
++                    p_dbus_message_iter_get_basic( &variant, &crypto );
 +                else if (!strcmp( name, "Size" ))
 +                    p_dbus_message_iter_get_basic( &variant, &size );
 +                else if (!strcmp( name, "HintIgnore" ))
@@ -123,7 +171,7 @@ index 09501fc..165e49e 100644
                  else if (!strcmp( name, "IdUUID" ))
                  {
                      const char *uuid_str;
-@@ -415,6 +432,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+@@ -415,15 +466,34 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
                      else
                          p_dbus_message_iter_get_basic( &variant, &uuid_str );
                      guid_ptr = parse_uuid( &guid, uuid_str );
@@ -131,7 +179,23 @@ index 09501fc..165e49e 100644
                  }
              }
          }
-@@ -424,6 +442,10 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+     }
+ 
++    if (crypto && strcmp( crypto, "/" ))
++    {
++        /* An unlocked encrypted device belongs to no drive, and UDisks2 calls it
++         * a system device: the encrypted device it is on says what it is. When
++         * that one is gone, the drive was pulled out. */
++        if (!udisks2_get_backing_info( crypto, dict, &drive, &hint_system, &hint_ignore ))
++        {
++            TRACE( "no drive for %s: %s is gone\n", debugstr_a(udi), debugstr_a(crypto) );
++            udisks_removed_device( udi );
++            return;
++        }
++        if (drive) udisks2_get_drive_info( drive, dict, &drive_type, &removable, &id, &hotplug );
++    }
++
+     TRACE( "udi %s device %s mount point %s uuid %s type %s label %s removable %u\n",
             debugstr_a(udi), debugstr_a(device), debugstr_a(mount_point),
             debugstr_guid(guid_ptr), debugstr_a(type), debugstr_a(label), removable );
  
@@ -142,7 +206,7 @@ index 09501fc..165e49e 100644
      if (type)
      {
          if (!strcmp( type, "iso9660" ))
-@@ -437,10 +459,28 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
+@@ -437,10 +507,28 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
              drive_type = DEVICE_DVD;
          }
      }
