@@ -178,3 +178,4 @@
 0178-ntdll-network-drives-no-stat.patch
 0179-mpr-network-browsing.patch
 0180-netapi32-local-shares.patch
+0181-hnetcfg-no-firewall-services.patch
