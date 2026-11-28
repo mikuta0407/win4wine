@@ -36,14 +36,17 @@
 #define ID_VOLUME    3
 #define ID_HOTPLUG   4
 #define ID_NEW_HARDWARE 5
-#define ID_COUNT     6
+#define ID_DRIVES    6           /* network drives that were not reconnected */
+#define ID_COUNT     7
 #define WM_DRIVE     (WM_APP + 4)  /* wParam: the drive; lParam: event and flags */
 #define WM_EJECTED   (WM_APP + 5)  /* wParam: the drive; lParam: the error */
 #define WM_NOT_FORMATTED (WM_APP + 6)  /* wParam: the drive */
 #define WM_UNLOCKING (WM_APP + 7)  /* wParam: how long an unlocked drive may still take to arrive, ms */
 #define WM_UNLOCK_REPLY (WM_APP + 8)  /* to the password dialog; wParam: REPLY_... */
+#define WM_DRIVES_FAILED (WM_APP + 9)  /* network drives could not be reconnected */
 #define TIMER_NEW_HARDWARE 8
 #define TIMER_BALLOON 9
+#define TIMER_DRIVES 10
 #define TIMER_EJECTED 100          /* + the drive */
 #define CMD_EJECT    300           /* + the drive */
 #define TIMER_POLL   1
@@ -176,7 +179,15 @@ static struct { const WCHAR *file; int id; HICON icon; } xp_icons[] = {
     { L"xpsp2res.dll", 1018, NULL }, /* 12 wireless limited connectivity */
     { L"stobject.dll", 210, NULL },  /* 13 safely remove hardware */
     { L"newdev.dll", 200, NULL },    /* 14 found new hardware */
+    { L"C:\\xp\\native\\shell32.dll", 11, NULL }, /* 15 disconnected network drive */
 };
+
+/* Where XP's FILE is: among the files extracted for these icons, unless it
+ * names a path of its own. */
+static void xp_path(const WCHAR *file, WCHAR path[MAX_PATH])
+{
+    swprintf(path, MAX_PATH, wcschr(file, ':') ? L"%ls" : L"C:\\xp\\tray\\%ls", file);
+}
 
 static HICON xp_icon(int index)
 {
@@ -184,7 +195,7 @@ static HICON xp_icon(int index)
     {
         WCHAR path[MAX_PATH];
         HMODULE module;
-        swprintf(path, MAX_PATH, L"C:\\xp\\tray\\%ls", xp_icons[index].file);
+        xp_path(xp_icons[index].file, path);
         if ((module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE)))
             xp_icons[index].icon = LoadImageW(module, MAKEINTRESOURCEW(xp_icons[index].id), IMAGE_ICON, 16, 16, 0);
         if (!xp_icons[index].icon) xp_icons[index].icon = LoadIconW(NULL, IDI_APPLICATION);
@@ -1330,6 +1341,62 @@ static void drive_removed(int index, UINT flags)
     hotplug_icon();
 }
 
+/* ---- Network drives ----------------------------------------------------- */
+
+/* Whether there is a network drive to reconnect or to drop: one remembered
+ * (HKCU\Network) or one left by the last session. */
+static BOOL network_drives(void)
+{
+    WCHAR root[] = L"A:\\";
+    DWORD keys = 0;
+    HKEY key;
+
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Network", 0, KEY_READ, &key))
+    {
+        RegQueryInfoKeyW(key, NULL, NULL, NULL, &keys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        RegCloseKey(key);
+    }
+    for (; !keys && root[0] <= 'Z'; root[0]++) keys = GetDriveTypeW(root) == DRIVE_REMOTE;
+    return keys != 0;
+}
+
+/* LunaticOS's network provider (lunaticnp.c) beside this program does the
+ * work, which takes as long as the servers: in a thread of its own. */
+static DWORD WINAPI reconnect_thread(void *unused)
+{
+    typedef DWORD (WINAPI *reconnect)(void);
+    HMODULE provider = LoadLibraryW(L"C:\\xp\\bin\\lunaticnp.dll");
+    reconnect run;
+    (void)unused;
+    if (provider && (run = (reconnect)(void *)GetProcAddress(provider, "ReconnectNetworkDrives")) && run())
+        PostMessageW(window, WM_DRIVES_FAILED, 0, 0);
+    return 0;
+}
+
+static void reconnect_network_drives(void)
+{
+    HANDLE thread;
+    if (network_drives() && (thread = CreateThread(NULL, 0, reconnect_thread, NULL, 0, NULL))) CloseHandle(thread);
+}
+
+/* XP's balloon at logon. */
+static void drives_not_reconnected(void)
+{
+    WCHAR title[64], text[256];
+    xp_string(L"C:\\xp\\native\\shell32.dll", 29184, L"Could not reconnect all network drives", title,
+              ARRAYSIZE(title));
+    xp_string(L"C:\\xp\\native\\shell32.dll", 29185,
+              L"Click here to open My Computer and see the status of your network drives.", text, ARRAYSIZE(text));
+    set_icon(ID_DRIVES, TRUE, xp_icon(15), title, title, text, NIIF_WARNING);
+    SetTimer(window, TIMER_DRIVES, 30000, NULL);
+}
+
+static void open_my_computer(void)
+{
+    ShellExecuteW(NULL, NULL, L"C:\\xp\\xp-explorer.exe", L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", NULL,
+                  SW_SHOWNORMAL);
+}
+
 /* The drives there at the start: listed, without sounds, balloons or AutoPlay. */
 static void scan_drives(void)
 {
@@ -1728,7 +1795,7 @@ static HMODULE xp_module(const WCHAR *file)
     HMODULE module;
     for (unsigned i = 0; i < count; i++)
         if (!wcscmp(loaded[i].file, file)) return loaded[i].module;
-    swprintf(path, MAX_PATH, L"C:\\xp\\tray\\%ls", file);
+    xp_path(file, path);
     module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
     if (module && count < ARRAYSIZE(loaded))
     {
@@ -3373,6 +3440,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             if (drives[index].listed && !drives[index].media) safe_to_remove(&drives[index]);
         }
         else if (wparam == TIMER_NEW_HARDWARE) new_hardware_timer();
+        else if (wparam == TIMER_DRIVES)
+        {
+            KillTimer(hwnd, TIMER_DRIVES);
+            set_icon(ID_DRIVES, FALSE, NULL, L"", NULL, NULL, 0);
+        }
         else if (wparam == TIMER_BALLOON)
         {
             KillTimer(hwnd, TIMER_BALLOON);
@@ -3404,7 +3476,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             }
         }
         return 0;
+    case WM_DRIVES_FAILED:
+        drives_not_reconnected();
+        return 0;
     case WM_TRAY:
+        if (wparam == ID_DRIVES)
+        {
+            if (LOWORD(lparam) == NIN_BALLOONUSERCLICK || LOWORD(lparam) == WM_LBUTTONUP) open_my_computer();
+            if (LOWORD(lparam) == NIN_BALLOONUSERCLICK || LOWORD(lparam) == WM_LBUTTONUP ||
+                LOWORD(lparam) == NIN_BALLOONTIMEOUT)
+                set_icon(ID_DRIVES, FALSE, NULL, L"", NULL, NULL, 0);
+            return 0;
+        }
         switch (LOWORD(lparam))
         {
         case WM_LBUTTONUP:
@@ -3479,6 +3562,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     window = CreateWindowW(L"XPTrayHelper", L"XP notification icons", WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window) return 1;
     scan_drives();
+    reconnect_network_drives();
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);
     SetTimer(window, TIMER_FIND, 500, NULL);

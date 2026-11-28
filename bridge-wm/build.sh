@@ -88,3 +88,8 @@ compile "$root/.local/bridge/iexplore.exe" -std=gnu11 "$helpers/iexplore.c" -mwi
 # XP Explorer's Linux columns and "Open in Linux Terminal", in-process shell extensions.
 compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
+# XP's network drives: a network provider that mounts SMB shares with gvfs, and
+# its helper beside it (session/smb_connect.py).
+compile "$root/.local/bridge/lunaticnp.dll" -std=gnu11 -shared "$helpers/lunaticnp.c" "$helpers/lunaticnp.def" \
+    -Wl,--kill-at -static-libgcc
+install -m 644 "$root/session/smb_connect.py" "$root/.local/bridge/smb_connect.py"

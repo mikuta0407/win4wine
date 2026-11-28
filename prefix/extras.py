@@ -12,7 +12,9 @@ Properties' Customize Notifications needs; Linux permissions, owner, group and
 path as columns and in the task pane's Details section of folder windows, and
 "Open in Linux Terminal" on folders, drives and folder windows' backgrounds
 (linuxcols.dll, linux-launch.exe); "Mount" on .iso files, which makes a disc
-image a CD drive (linux-launch.exe, iso_mount.py); and XP's Regional and
+image a CD drive (linux-launch.exe, iso_mount.py); network drives over SMB, with
+XP's Map Network Drive and Disconnect dialogs and a network provider of ours
+(lunaticnp.dll, smb_connect.py); and XP's Regional and
 Language Options, whose input languages the session's keyboard layout follows
 (session/keyboard.py). This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
@@ -37,11 +39,11 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '18'
+VERSION = '19'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
-           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico')
+           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
 LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
@@ -72,6 +74,16 @@ TRAY_INTERFACES = (('{FB852B2C-6BAD-4605-9551-F15F87830935}', 'ITrayNotify'),
 # The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
 ISO_CLASS = 'win4wine.isoimage'
 LAYOUTS_KEY = r'System\CurrentControlSet\Control\Keyboard Layouts'
+# XP's connect and disconnect dialogs (assets/network): mprui.dll, which
+# Wine's mpr.dll calls (patch 0176), netplwiz.dll, which holds them, and the
+# LAN Manager libraries mprui loads. Wine has none of these.
+NETWORK = ('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll')
+# XP's SP2 strings (assets/tray), in the system directory where XP's shell32
+# looks for them: a network drive's name, "share on 'server'", among them.
+SP2_STRINGS = 'xpsp2res.dll'
+# Our network provider (xp-explorer/helpers/lunaticnp.c): its service key, and
+# the name XP's ntlanman.dll has, which XP's shell shows.
+NETWORK_PROVIDER = 'lunaticnp'
 # File types that take XP's class, name and icon from its HIVECLS.INF: Wine
 # registers some without an icon and others (.dll, .txt) not at all.
 FILE_TYPES = ('.ani', '.bat', '.cmd', '.cur', '.dll', '.drv', '.fon', '.hlp', '.ico', '.inf', '.ini', '.log',
@@ -188,6 +200,11 @@ def registry(xpx):
     r.add(iso + '\\shell', None, 'mount')
     r.add(iso + '\\shell\\mount', None, '&Mount')
     r.add(iso + '\\shell\\mount\\command', None, r'"C:\xp\bin\linux-launch.exe" --mount-iso "%1"')
+    # Network drives: Wine's mpr.dll loads the providers of this list.
+    service = 'HKLM\\System\\CurrentControlSet\\Services\\' + NETWORK_PROVIDER
+    r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
+    r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\lunaticnp.dll')
+    r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
     return r
 
 
@@ -371,6 +388,11 @@ def copy_files(assets, prefix):
     for name in COM:
         if (assets / 'com' / name).is_file():
             shutil.copyfile(assets / 'com' / name, native / name)
+    if (assets / 'network/netplwiz.dll').is_file():
+        for name in NETWORK:
+            shutil.copyfile(assets / 'network' / name, native / name)
+    if (assets / 'tray' / SP2_STRINGS).is_file():
+        shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
     if (assets / 'intl/input.dll').is_file():
         for name in INTL:
             shutil.copyfile(assets / 'intl' / name, native / name)
@@ -400,8 +422,8 @@ def themes(assets, prefix, wine):
 
 def stage(prefix, xpx=None):
     """XP's files back in syswow64 after Wine updates the prefix: XP
-    Explorer's, the COM proxies over Wine's, and the Regional and Language
-    Options over Wine's intl.cpl."""
+    Explorer's, the COM proxies over Wine's, the Regional and Language
+    Options over Wine's intl.cpl, the network dialogs and the SP2 strings."""
     (xpx or xp_explorer()).stage(prefix)
     # The helpers as bridge-wm/build.sh last built them.
     for helper in HELPERS:
@@ -412,7 +434,7 @@ def stage(prefix, xpx=None):
             shutil.copyfile(source, temporary)
             temporary.replace(target)
     system = prefix / 'drive_c/windows/syswow64'
-    for name in INTL + COM:
+    for name in INTL + COM + NETWORK + (SP2_STRINGS,):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
             temporary = target.with_name(f'.{name}.xp')

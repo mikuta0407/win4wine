@@ -187,7 +187,8 @@ arch_packages() {
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py)
         udisks2 polkit
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
-        gvfs gvfs-smb smbclient samba
+        # (the keyring holds their saved passwords)
+        gvfs gvfs-smb smbclient samba gnome-keyring
     )
     # 7z: 7zip, unless p7zip (which conflicts with it) already gives one
     command -v 7z >/dev/null || packages+=(7zip)
@@ -247,7 +248,8 @@ else
         # without a password in the session
         udisks2 polkitd libpam-systemd
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
-        gvfs gvfs-backends gvfs-fuse smbclient samba
+        # (the keyring holds their saved passwords)
+        gvfs gvfs-backends gvfs-fuse smbclient samba gnome-keyring libpam-gnome-keyring
         locales
     )
     if [[ $wayland == yes ]]; then

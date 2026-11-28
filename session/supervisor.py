@@ -123,6 +123,7 @@ class Session:
         if isinstance(self.removable, dict) and self.removable.get('forget_autoplay'):
             self.env['WIN4WINE_AUTOPLAY_FORGET'] = '1'
         self.mounter = None
+        self.drive_watch = None
         self.composite = config.get('composite', True)
         # The WM: bridge-wm/wm.c as bridge-wm/build.sh built it, else wm.py
         # ("wm": "python" picks wm.py; the two behave the same). A wm.c that
@@ -341,6 +342,14 @@ class Session:
             return
         self.mounter = self.spawn([sys.executable, str(ROOT / 'session/removable.py'), str(self.prefix),
                                    '--wine', self.wine], 'removable')
+
+    def start_drive_watch(self):
+        """Once the shell is up: network drives (lunaticnp.dll) whose computer
+        does not answer are disconnected until it does. The XP shell only."""
+        if self.drive_watch or self.shell['marker'] != 'xp-shell.json':
+            return
+        self.drive_watch = self.spawn([sys.executable, str(ROOT / 'session/netdrive_watch.py'), str(self.prefix)],
+                                      'netdrives')
 
     def play_sound(self, event):
         """An event of XP's sound scheme (the XP shell only), as XP plays it."""
@@ -691,6 +700,7 @@ class Session:
                     self.start_guard()
                     self.start_network_places()
                     self.start_removable()
+                    self.start_drive_watch()
                     if attempt == 1:
                         self.play_sound('SystemStart')
                 if ready and has_tray:
