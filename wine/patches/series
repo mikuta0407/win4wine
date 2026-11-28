@@ -169,3 +169,4 @@
 0169-mountmgr-udisks2-signals-only.patch
 0170-mountmgr-drive-change-notifications.patch
 0171-mountmgr-eject-disc-images.patch
+0172-mountmgr-removable-disks.patch
