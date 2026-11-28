@@ -232,6 +232,11 @@ class Encrypted(unittest.TestCase):
         found = helper.containers(helper.parse_dump(locked('sdb1', 'Stick', label='VAULT') + drive('Stick')))
         self.assertEqual(found[SDB1][3], 'VAULT')
 
+    def test_no_model(self):
+        """A stick on the EeePC: Vendor "090c", Model empty."""
+        text = locked('sdb1', 'Stick') + drive('Stick').replace('Flash Disk', '').replace('Generic', '090c')
+        self.assertEqual(helper.containers(helper.parse_dump(text))[SDB1][3], '')
+
     def test_unlocked_counts_as_removable(self):
         objects = helper.parse_dump(UNLOCKED)
         self.assertEqual([d for d, _, _ in helper.removable(objects).values()], ['/dev/dm-0'])

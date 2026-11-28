@@ -126,7 +126,10 @@ def containers(objects):
         if drive is None or block.get('IdType') != 'crypto_LUKS':
             continue
         identity = (block.get('IdUUID', ''), block.get('Size'))
-        name = block.get('IdLabel') or ' '.join(filter(None, (drive.get('Vendor'), drive.get('Model'))))
+        # Without a model the vendor may be a bare USB ID ("090c"): no name then,
+        # and the dialog says "Removable Disk".
+        model = drive.get('Model')
+        name = block.get('IdLabel') or (' '.join(filter(None, (drive.get('Vendor'), model))) if model else '')
         locked = object_path(encrypted.get('CleartextDevice')) == '/'
         found[path] = (block['Device'], identity, locked, name, block['Size'])
     return found
