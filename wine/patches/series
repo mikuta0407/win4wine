@@ -175,3 +175,4 @@
 0175-mpr-persistent-connections.patch
 0176-mpr-external-connect-dialogs.patch
 0177-credui-credential-control.patch
+0178-ntdll-network-drives-no-stat.patch
