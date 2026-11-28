@@ -289,8 +289,11 @@ fi
 # for the XP shell that of its media (Japanese or English XP), for the
 # ReactOS shell --lang.
 make_locale() {
-    locale=ja_JP.UTF-8
-    [[ $lang == ja ]] || locale=en_US.UTF-8
+    case $lang in
+        ja) locale=ja_JP.UTF-8 ;;
+        de) locale=de_DE.UTF-8 ;;
+        *) locale=en_US.UTF-8 ;;
+    esac
     [[ $lang != ja ]] || install_input_method
     step "Locale $locale"
     if ! locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
@@ -367,7 +370,12 @@ if [[ $shell == xp ]]; then
         TMPDIR=$local/tmp python3 "$root/extract/extract.py" "${added[@]/#/--only=}" "$media" "$assets"
     fi
     lang=$(python3 "$root/extract/media.py" --warn "$assets")
-    printf 'Windows XP in %s\n' "$([[ $lang == ja ]] && echo Japanese || echo English)"
+    case $lang in
+        ja) name=Japanese ;;
+        de) name=German ;;
+        *) name=English ;;
+    esac
+    printf 'Windows XP in %s\n' "$name"
     make_locale
 
     step 'XP prefix'
