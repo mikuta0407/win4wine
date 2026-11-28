@@ -3,7 +3,7 @@ import os
 import pwd
 import struct
 
-VERSION = 27
+VERSION = 28
 FONT_PROFILE = r'HKCU\Software\Win4Wine\ThemeProfiles\JapaneseXPLuna'
 # The classic fonts of a new prefix (prefix/theme-settings.c classic-initialize).
 CLASSIC_FONT_PROFILE = r'HKCU\Software\Win4Wine\ThemeProfiles\XPClassic'
@@ -311,6 +311,19 @@ def install(run, exists, language='ja'):
     run('reg', 'add', explore + r'\ddeexec', '/v', 'NoActivateHandler', '/t', 'REG_SZ', '/d', '', '/f')
     run('reg', 'add', explore + r'\ddeexec\application', '/ve', '/t', 'REG_SZ', '/d', 'Folders', '/f')
     run('reg', 'add', explore + r'\ddeexec\topic', '/ve', '/t', 'REG_SZ', '/d', 'AppProperties', '/f')
+
+    # Folders (the Directory class) take their open verb from Folder's, but a
+    # program's verbs under Directory\shell (Winamp's "Add to Winamp's Bookmark
+    # list") make Wine pick the first verb by name when no default is set.
+    # Directory\shell's default is open, with Folder's open command and DDE.
+    run('reg', 'add', r'HKCR\Directory\shell', '/ve', '/t', 'REG_SZ', '/d', 'open', '/f')
+    opening = r'HKCR\Directory\shell\open'
+    run('reg', 'add', opening + r'\command', '/ve', '/t', 'REG_SZ',
+        '/d', r'C:\xp\xp-explorer.exe /idlist,%I,%L', '/f')
+    run('reg', 'add', opening + r'\ddeexec', '/ve', '/t', 'REG_SZ', '/d', '[ViewFolder("%l", %I, %S)]', '/f')
+    run('reg', 'add', opening + r'\ddeexec', '/v', 'NoActivateHandler', '/t', 'REG_SZ', '/d', '', '/f')
+    run('reg', 'add', opening + r'\ddeexec\application', '/ve', '/t', 'REG_SZ', '/d', 'Folders', '/f')
+    run('reg', 'add', opening + r'\ddeexec\topic', '/ve', '/t', 'REG_SZ', '/d', 'AppProperties', '/f')
 
     # Wine's builtin ShellExecute handles executable extensions directly;
     # native XP ShellExecute requires their explicit association.
