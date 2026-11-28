@@ -93,3 +93,9 @@ compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxco
 compile "$root/.local/bridge/lunaticnp.dll" -std=gnu11 -shared "$helpers/lunaticnp.c" "$helpers/lunaticnp.def" \
     -Wl,--kill-at -static-libgcc
 install -m 644 "$root/session/smb_connect.py" "$root/.local/bridge/smb_connect.py"
+# XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
+# 0180), and its helper beside it (session/smb_share.py).
+compile "$root/.local/bridge/lunaticshare.dll" -std=gnu11 -shared "$helpers/lunaticshare.c" "$helpers/lunaticshare.def" \
+    -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
+    -loleaut32 -luuid
+install -m 644 "$root/session/smb_share.py" "$root/.local/bridge/smb_share.py"

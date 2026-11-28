@@ -19,10 +19,8 @@
  * so Wine's WNetGetConnection names the share. mpr remembers the drives that
  * are to be reconnected at logon (HKCU\Network).
  *
- * Wine gives a Linux program neither its standard input nor its exit status:
- * the request, with the password, goes into a file in the user's runtime
- * directory (/run/user/UID, which only they can enter), which the helper
- * deletes as soon as it has read it, and the answer comes back in another.
+ * The helper is asked through files in the user's runtime directory
+ * (linuxhelper.h), which hold the password.
  *
  * Exports for xptray.exe: ReconnectNetworkDrives, run at logon.
  *
@@ -43,15 +41,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
+#include "linuxhelper.h"
 
 /* Where XP shows the provider, it shows this name. */
 #define PROVIDER L"Microsoft Windows Network"
-
-/* How long smb_connect.py gets; its own limit is shorter. */
-#define HELPER_MS 90000
-
-/* Wine's Unix code page, in which its Unix file names are. */
-#define CP_UNIXCP 65010
 
 /* Wine's own requests to mountmgr.sys (include/ddk/mountmgr.h). */
 #define IOCTL_MOUNTMGR_DEFINE_UNIX_DRIVE CTL_CODE('m', 32, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
@@ -74,8 +67,6 @@ struct unix_drive
 #define WORKGROUP L"Workgroup"
 /* The computers that offer shares, as session/network_places.py lists them. */
 #define COMPUTERS L"C:\\xp\\network-places\\computers.txt"
-/* What smb_connect.py answers at most: a list of shares. */
-#define ANSWER_BYTES 65536
 
 static HINSTANCE module;
 
@@ -160,135 +151,6 @@ static void announce(WCHAR letter, BOOL arrived)
              arrived ? DBT_DEVICEARRIVAL : DBT_DEVICEREMOVECOMPLETE, (LPARAM)&volume);
     if (user32) FreeLibrary(user32);
     if (shell32) FreeLibrary(shell32);
-}
-
-/* ---- The Linux helper --------------------------------------------------- */
-
-typedef char *(CDECL *unix_file_name)(const WCHAR *);
-
-/* The user's ID, from the Linux side. */
-static BOOL user_id(unsigned long *uid)
-{
-    char text[1024], *line;
-    DWORD done = 0;
-    HANDLE file = CreateFileW(L"Z:\\proc\\self\\status", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-
-    if (file == INVALID_HANDLE_VALUE) return FALSE;
-    ReadFile(file, text, sizeof(text) - 1, &done, NULL);
-    CloseHandle(file);
-    text[done] = 0;
-    if (!(line = strstr(text, "\nUid:"))) return FALSE;
-    *uid = strtoul(line + 5, NULL, 10);
-    return TRUE;
-}
-
-/* A request's lines, "key=value" in UTF-8. */
-struct request
-{
-    char text[4096];
-    size_t length;
-    BOOL overflow;
-};
-
-static void add_line(struct request *request, const char *key, const WCHAR *value)
-{
-    char utf8[1536];
-    int size;
-
-    if (!value) return;
-    size = WideCharToMultiByte(CP_UTF8, 0, value, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (size <= 0 || strpbrk(utf8, "\r\n") ||
-        request->length + strlen(key) + size + 2 > sizeof(request->text)) request->overflow = TRUE;
-    else request->length += sprintf(request->text + request->length, "%s=%s\n", key, utf8);
-    SecureZeroMemory(utf8, sizeof(utf8));
-}
-
-/* Runs smb_connect.py with REQUEST. Returns 0 with what its answer says after
- * "ok", lines of UTF-8, in REPLY, or a Windows error. */
-static DWORD run_helper(struct request *request, char *reply, size_t reply_size)
-{
-    static LONG serial;
-    WCHAR script[MAX_PATH], path[MAX_PATH], answer[MAX_PATH], line[1024], *slash;
-    char unix_path[128], unix_answer[136], *helper, *text, *second;
-    STARTUPINFOW startup = {.cb = sizeof(startup)};
-    PROCESS_INFORMATION process;
-    unix_file_name get;
-    unsigned long uid;
-    DWORD done, waited, size;
-    HANDLE file;
-    int length;
-
-    get = (unix_file_name)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "wine_get_unix_file_name");
-    size = GetModuleFileNameW(module, script, MAX_PATH);
-    if (!get || !size || size >= MAX_PATH - 20 || !(slash = wcsrchr(script, '\\')) || !user_id(&uid))
-        return ERROR_NO_NETWORK;
-    wcscpy(slash + 1, L"smb_connect.py");
-
-    snprintf(unix_path, sizeof(unix_path), "/run/user/%lu/lunaticnp-%lu-%lu-%ld", uid, GetCurrentProcessId(),
-             GetTickCount(), InterlockedIncrement(&serial));
-    snprintf(unix_answer, sizeof(unix_answer), "%s.result", unix_path);
-    swprintf(path, MAX_PATH, L"Z:%hs", unix_path);
-    swprintf(answer, MAX_PATH, L"Z:%hs", unix_answer);
-    for (slash = path; *slash; slash++)
-        if (*slash == '/') *slash = '\\';
-    for (slash = answer; *slash; slash++)
-        if (*slash == '/') *slash = '\\';
-
-    request->length += snprintf(request->text + request->length, sizeof(request->text) - request->length,
-                                "result=%s\n", unix_answer);
-    if (request->overflow || request->length >= sizeof(request->text)) return ERROR_INVALID_PARAMETER;
-    if (!(helper = get(script))) return ERROR_NO_NETWORK;
-    length = _snwprintf(line, ARRAYSIZE(line), L"/usr/bin/env -u WINEDEBUG python3 -I \"");
-    if (!MultiByteToWideChar(CP_UNIXCP, 0, helper, -1, line + length, ARRAYSIZE(line) - length - 160))
-    {
-        HeapFree(GetProcessHeap(), 0, helper);
-        return ERROR_NO_NETWORK;
-    }
-    HeapFree(GetProcessHeap(), 0, helper);
-    length = wcslen(line);
-    _snwprintf(line + length, ARRAYSIZE(line) - length, L"\" %hs", unix_path);
-    line[ARRAYSIZE(line) - 1] = 0;
-
-    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) return ERROR_NO_NETWORK;
-    done = 0;
-    WriteFile(file, request->text, request->length, &done, NULL);
-    CloseHandle(file);
-    if (done != request->length ||
-        !CreateProcessW(L"Z:\\usr\\bin\\env", line, NULL, NULL, FALSE, 0, NULL, L"C:\\", &startup, &process))
-    {
-        DeleteFileW(path);
-        return ERROR_NO_NETWORK;
-    }
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-
-    if (!(text = HeapAlloc(GetProcessHeap(), 0, ANSWER_BYTES))) return WN_OUT_OF_MEMORY;
-    /* The answer is written in one piece, under its name when complete. */
-    for (waited = 0, done = 0; !done && waited < HELPER_MS; waited += 50, Sleep(50))
-    {
-        file = CreateFileW(answer, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-        if (file == INVALID_HANDLE_VALUE) continue;
-        if (!ReadFile(file, text, ANSWER_BYTES - 1, &done, NULL)) done = 0;
-        CloseHandle(file);
-    }
-    DeleteFileW(answer);
-    DeleteFileW(path);
-    text[done] = 0;
-    if (!done) size = ERROR_SEM_TIMEOUT;
-    else if (!(second = strchr(text, '\n'))) size = ERROR_UNEXP_NET_ERR;
-    else
-    {
-        *second++ = 0;
-        if (!strcmp(text, "ok"))
-        {
-            if (reply) snprintf(reply, reply_size, "%s", second);
-            size = 0;
-        }
-        else if (!(size = strtoul(second, NULL, 10))) size = ERROR_UNEXP_NET_ERR;
-    }
-    HeapFree(GetProcessHeap(), 0, text);
-    return size;
 }
 
 /* ---- Connections -------------------------------------------------------- */
@@ -428,7 +290,7 @@ static DWORD connect_to(const WCHAR *server, const WCHAR *share, const WCHAR *us
     }
     add_line(&request, "password", password);
     if (save) add_line(&request, "save", L"1");
-    error = run_helper(&request, reply, size);
+    error = run_helper(module, L"smb_connect.py", &request, reply, size);
     SecureZeroMemory(&request, sizeof(request));
     /* The end of the line that says where a share is mounted. */
     if (!error && share && reply) reply[strcspn(reply, "\n")] = 0;
@@ -542,7 +404,7 @@ DWORD APIENTRY NPCancelConnection(WCHAR *name, BOOL force)
         add_line(&request, "server", server);
         add_line(&request, "share", share);
         if (force) add_line(&request, "force", L"1");
-        error = run_helper(&request, NULL, 0);
+        error = run_helper(module, L"smb_connect.py", &request, NULL, 0);
         /* A letter goes when its mount already is gone, and when forced
          * whatever became of the mount. */
         if (error && !(letter && (force || error == ERROR_NOT_CONNECTED))) return error;

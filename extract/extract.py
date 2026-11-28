@@ -55,9 +55,9 @@ FILES = {
     **dict.fromkeys(('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll', 'intl.inf', 'hivesys.inf'), 'intl'),
     # XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
     # Wine's mpr.dll asks mprui.dll for (patch 0176), and what mprui loads that
-    # Wine does not have (prefix/extras.py).
-    **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll'),
-                    'network'),
+    # Wine does not have; and XP's Sharing tab, ntshrui.dll (prefix/extras.py).
+    **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
+                     'ntshrui.dll'), 'network'),
     # XP's registry defaults (sounds, Explorer settings, file types and their
     # icons), read by prefix/extras.py.
     **dict.fromkeys(('hivedef.inf', 'hivesft.inf', 'hivecls.inf'), 'inf'),
@@ -153,7 +153,7 @@ def missing_groups(output):
               'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': 'shell/shimgvw.dll',
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
-              'com': 'com/actxprxy.dll', 'network': 'network/netplwiz.dll'}
+              'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll'}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 

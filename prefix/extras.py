@@ -14,7 +14,8 @@ path as columns and in the task pane's Details section of folder windows, and
 (linuxcols.dll, linux-launch.exe); "Mount" on .iso files, which makes a disc
 image a CD drive (linux-launch.exe, iso_mount.py); network drives over SMB, with
 XP's Map Network Drive and Disconnect dialogs and a network provider of ours
-(lunaticnp.dll, smb_connect.py); and XP's Regional and
+(lunaticnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
+Samba (ntshrui.dll, lunaticshare.dll, smb_share.py); and XP's Regional and
 Language Options, whose input languages the session's keyboard layout follows
 (session/keyboard.py). This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
@@ -30,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,11 +41,12 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '20'
+VERSION = '21'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
-           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py')
+           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py', 'lunaticshare.dll',
+           'smb_share.py')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
 LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
@@ -78,6 +81,24 @@ LAYOUTS_KEY = r'System\CurrentControlSet\Control\Keyboard Layouts'
 # Wine's mpr.dll calls (patch 0176), netplwiz.dll, which holds them, and the
 # LAN Manager libraries mprui loads. Wine has none of these.
 NETWORK = ('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll')
+# XP's Sharing tab, "Sharing and Security..." and the hand on a shared folder's
+# icon (assets/network): ntshrui.dll, native in XP Explorer only, and its
+# classes for sharing and for a shared folder that is moved or deleted.
+SHARING = 'ntshrui.dll'
+SHARING_PAGE = '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+SHARING_COPY_HOOK = '{40dd6e20-7c17-11ce-a804-00aa003ca9f6}'
+# shgina.dll's Shell.LocalMachine, which ntshrui asks whether guests may come
+# in: lunaticshare.dll's.
+LOCAL_MACHINE = '{60664caf-af0d-0005-a300-5c7d25ff22a0}'
+# The access of a new share (LanmanServer's DefaultSecurity), a self-relative
+# security descriptor: Everyone may read (FILE_GENERIC_READ and
+# FILE_GENERIC_EXECUTE). ntshrui's own default names generic rights, which it
+# then takes for a share that may be changed, and ticks "Allow network users to
+# change my files".
+READ_ONLY_SHARE = (struct.pack('<BBHIIII', 1, 0, 0x8004, 0, 0, 0, 20)       # the descriptor: a DACL
+                   + struct.pack('<BBHHH', 2, 0, 28, 1, 0)                  # the list: one entry
+                   + struct.pack('<BBHI', 0, 0, 20, 0x001200a9)             # allow
+                   + struct.pack('<BB6sI', 1, 1, bytes((0, 0, 0, 0, 0, 1)), 0))  # S-1-1-0, Everyone
 # XP's SP2 strings (assets/tray), in the system directory where XP's shell32
 # looks for them: a network drive's name, "share on 'server'", among them.
 SP2_STRINGS = 'xpsp2res.dll'
@@ -209,6 +230,41 @@ def registry(xpx):
     r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
     r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\lunaticnp.dll')
     r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
+    return r
+
+
+def sharing_registry(xpx):
+    """What XP's setup registers for ntshrui.dll (HIVECLS.INF, HIVESFT.INF),
+    and what it needs to show anything."""
+    r = xpx.Reg()
+    r.add(r'HKCU\Software\Wine\DllOverrides', 'ntshrui', 'builtin')
+    r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', 'ntshrui', 'native')
+    approved = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved'
+    for clsid in (SHARING_PAGE, SHARING_COPY_HOOK):
+        key = 'HKCR\\CLSID\\' + clsid
+        r.add(key, None, 'Shell extensions for sharing')
+        r.add(key + '\\InprocServer32', None, SHARING)
+        r.add(key + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+        r.add(approved, clsid, 'Shell extensions for sharing')
+    for item in ('Directory', 'Drive'):
+        for handlers in ('ContextMenuHandlers', 'PropertySheetHandlers'):
+            r.add(f'HKCR\\{item}\\shellex\\{handlers}\\Sharing', None, SHARING_PAGE)
+    r.add(r'HKCR\Directory\shellex\CopyHookHandlers\Sharing', None, SHARING_COPY_HOOK)
+    key = 'HKCR\\CLSID\\' + LOCAL_MACHINE
+    r.add(key, None, 'Shell Local Machine')
+    r.add(key + '\\InprocServer32', None, r'C:\xp\bin\lunaticshare.dll')
+    r.add(key + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    # The shell asks it whether a folder is shared.
+    r.add(r'HKCR\Network\SharingHandler', None, SHARING)
+    # ntshrui offers nothing while the Server service does not run (Wine's
+    # starts on demand), and Simple File Sharing is XP's own way on a computer
+    # outside a domain: "Share this folder on the network".
+    r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer', 'Start', '2', 'REG_DWORD')
+    r.add(r'HKLM\System\CurrentControlSet\Control\Lsa', 'ForceGuest', '1', 'REG_DWORD')
+    r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity', 'SrvsvcDefaultShareInfo',
+          READ_ONLY_SHARE.hex(), 'REG_BINARY')
+    # Wine's netapi32 passes the shares to ours (patch 0180).
+    r.add(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\xp\bin\lunaticshare.dll')
     return r
 
 
@@ -395,6 +451,8 @@ def copy_files(assets, prefix):
     if (assets / 'network/netplwiz.dll').is_file():
         for name in NETWORK:
             shutil.copyfile(assets / 'network' / name, native / name)
+    if (assets / 'network' / SHARING).is_file():
+        shutil.copyfile(assets / 'network' / SHARING, native / SHARING)
     if (assets / 'tray' / SP2_STRINGS).is_file():
         shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
     if (assets / 'intl/input.dll').is_file():
@@ -438,7 +496,7 @@ def stage(prefix, xpx=None):
             shutil.copyfile(source, temporary)
             temporary.replace(target)
     system = prefix / 'drive_c/windows/syswow64'
-    for name in INTL + COM + NETWORK + (SP2_STRINGS,):
+    for name in INTL + COM + NETWORK + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
             temporary = target.with_name(f'.{name}.xp')
@@ -475,6 +533,8 @@ def apply(prefix, wine):
     regedit(wine, prefix, removals())
     regedit(wine, prefix, registry(xpx).text())
     regedit(wine, prefix, xpx.xp_registrations(assets))
+    if (assets / 'network' / SHARING).is_file():
+        regedit(wine, prefix, sharing_registry(xpx).text())
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)
     if (assets / 'intl/input.dll').is_file():

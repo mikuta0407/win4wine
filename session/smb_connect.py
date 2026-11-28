@@ -472,22 +472,28 @@ def answer(request, prefix, gvfs=Gvfs):
         return f'error\n{UNEXP_NET_ERR}\n{type(error).__name__}: {error}\n'
 
 
-def main(path):
+def serve(path, answer, subject):
+    """Read the request in the file PATH, which goes at once, and write what
+    ANSWER makes of it into the file it names (smb_share.py's too). SUBJECT is
+    what the log line says it was about; never the password."""
     with open(path, 'rb') as f:
         data = f.read()
     os.unlink(path)
     request = parse_request(data.decode('utf-8', 'replace'))
-    text = answer(request, os.environ.get('WINEPREFIX'))
-    # For the session's log: never the password.
-    print('{} \\\\{}{}: {}'.format(request.get('op'), request.get('server'),
-                                  '\\' + request['share'] if 'share' in request else '',
-                                  ' '.join(text.split())[:200]), file=sys.stderr)
+    text = answer(request)
+    print('{} {}: {}'.format(request.get('op'), subject(request), ' '.join(text.split())[:200]), file=sys.stderr)
     result = request.get('result')
     if result:
         temporary = result + '.new'
         with open(temporary, 'wb') as f:
             f.write(text.encode('utf-8', 'surrogateescape'))
         os.replace(temporary, result)
+
+
+def main(path):
+    serve(path, lambda request: answer(request, os.environ.get('WINEPREFIX')),
+          lambda request: '\\\\{}{}'.format(request.get('server'),
+                                           '\\' + request['share'] if 'share' in request else ''))
 
 
 if __name__ == '__main__':

@@ -303,6 +303,12 @@ fi
 if getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"
 fi
+# Only folders shared from XP, visitors acting as this user, and the session may
+# start and stop Samba (session/samba_setup.py; "--undo" takes it back). Arch
+# Linux's samba comes without an smb.conf: sharing stays off there.
+if [[ -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
+    sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
+fi
 
 # The Unix locale of the session and its Wine prefix, in the shell's language:
 # for the XP shell that of its media (Japanese or English XP), for the
