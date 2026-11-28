@@ -179,3 +179,4 @@
 0179-mpr-network-browsing.patch
 0180-netapi32-local-shares.patch
 0181-hnetcfg-no-firewall-services.patch
+0182-advapi32-effective-rights.patch
