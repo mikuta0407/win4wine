@@ -5,6 +5,12 @@
  *
  *   tools/bench/bench.sh smb NAME
  *   netdrive-test.exe [SERVER]          SERVER is "laptop" by default
+ *   netdrive-test.exe time \\SERVER\SHARE [FOLDER]
+ *
+ * "time" runs none of the checks, on any server a guest can read: it maps V:,
+ * and prints how long that, listing FOLDER (twice), asking for each file's
+ * attributes, reading the files' contents (the first 20) and disconnecting
+ * take.
  *
  * Run it with the session's D-Bus (DBUS_SESSION_BUS_ADDRESS), and with no saved
  * password for the server (secret-tool clear protocol smb).
@@ -102,6 +108,64 @@ static BOOL mapped(const WCHAR *remote)
     return FALSE;
 }
 
+/* The files of V:\FOLDER; with READ, also opens each and reads it, up to
+ * that many. Returns how many there are. */
+static DWORD walk(const WCHAR *folder, BOOL attributes, DWORD read, ULONGLONG *bytes)
+{
+    WCHAR pattern[MAX_PATH], name[MAX_PATH];
+    static char buffer[65536];
+    WIN32_FIND_DATAW data;
+    DWORD files = 0, done;
+    HANDLE find, file;
+
+    swprintf(pattern, MAX_PATH, L"V:\\%ls\\*", folder);
+    if ((find = FindFirstFileW(pattern, &data)) == INVALID_HANDLE_VALUE) return 0;
+    do
+    {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        files++;
+        swprintf(name, MAX_PATH, L"V:\\%ls\\%ls", folder, data.cFileName);
+        if (attributes) GetFileAttributesW(name);
+        if (files > read) continue;
+        file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        while (file != INVALID_HANDLE_VALUE && ReadFile(file, buffer, sizeof(buffer), &done, NULL) && done)
+            *bytes += done;
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return files;
+}
+
+static int timing(const char *share, const char *folder)
+{
+    WCHAR remote[MAX_PATH], sub[MAX_PATH];
+    ULONGLONG bytes = 0;
+    DWORD t, r, files;
+
+    swprintf(remote, MAX_PATH, L"%hs", share);
+    swprintf(sub, MAX_PATH, L"%hs", folder);
+    t = GetTickCount();
+    r = map(L"V:", remote, NULL, NULL, 0);
+    printf("map: %lu ms (%lu)\n", GetTickCount() - t, r);
+    if (r) return 1;
+    for (r = 0; r < 2; r++)
+    {
+        t = GetTickCount();
+        files = walk(sub, FALSE, 0, &bytes);
+        printf("list: %lu files in %lu ms\n", files, GetTickCount() - t);
+    }
+    t = GetTickCount();
+    files = walk(sub, TRUE, 0, &bytes);
+    printf("list with each file's attributes: %lu ms\n", GetTickCount() - t);
+    t = GetTickCount();
+    walk(sub, FALSE, 20, &bytes);
+    printf("list and read 20 files: %lu bytes in %lu ms\n", (DWORD)bytes, GetTickCount() - t);
+    t = GetTickCount();
+    r = WNetCancelConnection2W(L"V:", 0, TRUE);
+    printf("disconnect: %lu ms (%lu)\n", GetTickCount() - t, r);
+    return files ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     typedef DWORD (WINAPI *connection3)(LPCWSTR, LPCWSTR, DWORD, LPVOID, LPDWORD);
@@ -115,6 +179,7 @@ int main(int argc, char **argv)
     HANDLE file;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 2 && !strcmp(argv[1], "time")) return timing(argv[2], argc > 3 ? argv[3] : "");
     if (argc > 1) snprintf(server, sizeof(server), "%s", argv[1]);
     path(public, "Public");
     path(visitor, "Visitor");
