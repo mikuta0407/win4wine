@@ -58,6 +58,15 @@ OPEN_FILES = 2401
 # Within the minute and a half lunaticnp.dll waits.
 MOUNT_SECONDS = 60
 UNMOUNT_SECONDS = 30
+LIST_SECONDS = 30
+# What lunaticnp.dll reads of a list of shares.
+MAX_SHARES = 200
+COMMENT_CHARS = 80
+# Who asks for a server's shares without a user name. Browsing has no anonymous
+# logon in gvfs, and takes no empty password: a server that lets guests in
+# (Samba's "map to guest = Bad User", Windows' Guest account) takes a name it
+# does not know for a guest.
+GUEST = 'lunaticos-guest'
 # How long a share just mounted may take to answer: gvfsd-fuse gives I/O errors
 # for some 2 s after the same share was unmounted.
 SETTLE_SECONDS = 5
@@ -265,8 +274,11 @@ class Gvfs:
             return ''
         return self.Gio.IOErrorEnum(error.code).value_nick
 
-    def mount(self, uri, user, domain, password, save):
-        """The local path of the share at URI, mounted now or already."""
+    def attach(self, uri, user, domain, password, save, guest=False):
+        """Mount what URI is on, unless it is mounted already; its Gio.File.
+        SAVE is how long to keep a password: 'never', 'session' or 'ever'.
+        With GUEST, a server that asks who is there, and takes no anonymous
+        logon, is told GUEST."""
         Gio = self.Gio
         asked = []
         operation = Gio.MountOperation()
@@ -280,10 +292,18 @@ class Gvfs:
                     operation.set_username(user)
                     operation.set_domain(domain or default_domain)
                     operation.set_password(password)
-                    operation.set_password_save(Gio.PasswordSave.PERMANENTLY if save else Gio.PasswordSave.NEVER)
+                    operation.set_password_save({'never': Gio.PasswordSave.NEVER,
+                                                 'session': Gio.PasswordSave.FOR_SESSION,
+                                                 'ever': Gio.PasswordSave.PERMANENTLY}[save])
                     reply = Gio.MountOperationResult.HANDLED
                 elif not user and password is None and flags & Gio.AskPasswordFlags.ANONYMOUS_SUPPORTED:
                     operation.set_anonymous(True)
+                    reply = Gio.MountOperationResult.HANDLED
+                elif not user and password is None and guest:
+                    operation.set_username(GUEST)
+                    operation.set_domain(default_domain)
+                    operation.set_password(GUEST)
+                    operation.set_password_save(Gio.PasswordSave.NEVER)
                     reply = Gio.MountOperationResult.HANDLED
             operation.reply(reply)
 
@@ -295,6 +315,11 @@ class Gvfs:
         except self.GLib.Error as error:
             if self.name(error) != 'already-mounted':
                 raise Refused(error_code(self.name(error), error.message, bool(asked)), error.message) from None
+        return file
+
+    def mount(self, uri, user, domain, password, save):
+        """The local path of the share at URI, mounted now or already."""
+        file = self.attach(uri, user, domain, password, 'ever' if save else 'never')
         try:
             path = file.find_enclosing_mount(None).get_root().get_path()
         except self.GLib.Error as error:
@@ -303,6 +328,27 @@ class Gvfs:
             raise Refused(NO_NETWORK, 'The share has no local path: is gvfs-fuse installed?')
         wait_for_answer(path)
         return path
+
+    def list(self, uri, user, domain, password, save):
+        """[(name, comment)] of the shares of the server at URI. A password
+        given is kept for the session, so that opening a share asks for none."""
+        file = self.attach(uri, user, domain, password, 'ever' if save else 'session', guest=True)
+        flags = self.Gio.FileQueryInfoFlags.NONE
+        found = []
+        try:
+            children = self.run(
+                lambda cancel, done: file.enumerate_children_async('standard::display-name,smb::comment', flags,
+                                                                   self.GLib.PRIORITY_DEFAULT, cancel, done),
+                lambda source, result: source.enumerate_children_finish(result), LIST_SECONDS)
+            while True:
+                some = self.run(
+                    lambda cancel, done: children.next_files_async(100, self.GLib.PRIORITY_DEFAULT, cancel, done),
+                    lambda source, result: source.next_files_finish(result), LIST_SECONDS)
+                if not some:
+                    return found
+                found += [(info.get_display_name(), info.get_attribute_string('smb::comment') or '') for info in some]
+        except self.GLib.Error as error:
+            raise Refused(error_code(self.name(error), error.message, False), error.message) from None
 
     def unmount(self, path, force):
         """Unmount the gvfs mount of the local PATH, if there still is one."""
@@ -350,6 +396,32 @@ def mount(request, prefix, gvfs):
     return relative
 
 
+def share_lines(shares):
+    """The result's lines "name<TAB>comment" of [(name, comment)], without what
+    cannot be a share's name or is hidden ("$" at the end)."""
+    lines = []
+    for name, comment in sorted(shares, key=lambda share: share[0].casefold()):
+        try:
+            check_name(name)
+        except Refused:
+            continue
+        if name.endswith('$'):
+            continue
+        comment = ' '.join(''.join(c for c in comment if c.isprintable() or c.isspace()).split())
+        lines.append(f'{name}\t{comment[:COMMENT_CHARS]}')
+    return '\n'.join(lines[:MAX_SHARES])
+
+
+def browse(request, prefix, gvfs):
+    """The shares of the request's server, as share_lines gives them."""
+    server = check_name(request.get('server', ''))
+    # The user is not part of the address: the next listing, asked for without
+    # one, then finds this mount of the server.
+    uri = smb_uri(resolve(server), '')
+    return share_lines(gvfs().list(uri, request.get('user', ''), request.get('domain', ''), request.get('password'),
+                                   request.get('save') == '1'))
+
+
 def unmount(request, prefix, gvfs):
     """Unmount the request's share and remove its link."""
     server, share = check_name(request.get('server', '')), check_name(request.get('share', ''))
@@ -385,12 +457,13 @@ def lock():
 def answer(request, prefix, gvfs=Gvfs):
     """The text of the result file."""
     try:
-        operation = {'mount': mount, 'unmount': unmount}.get(request.get('op'))
+        operation = {'mount': mount, 'unmount': unmount, 'list': browse}.get(request.get('op'))
         if not operation:
             raise Refused(INVALID_PARAMETER, f'Unknown request: {request.get("op")!r}')
         if not prefix:
             raise Refused(INVALID_PARAMETER, 'WINEPREFIX is not set.')
-        with lock():
+        # A listing touches no link: a server slow to answer holds up no drive.
+        with contextlib.nullcontext() if operation is browse else lock():
             reply = operation(request, prefix, gvfs)
         return f'ok\n{reply or ""}\n'
     except Refused as error:
@@ -406,8 +479,9 @@ def main(path):
     request = parse_request(data.decode('utf-8', 'replace'))
     text = answer(request, os.environ.get('WINEPREFIX'))
     # For the session's log: never the password.
-    print('{} \\\\{}\\{}: {}'.format(request.get('op'), request.get('server'), request.get('share'),
-                                    ' '.join(text.split('\n')).strip()), file=sys.stderr)
+    print('{} \\\\{}{}: {}'.format(request.get('op'), request.get('server'),
+                                  '\\' + request['share'] if 'share' in request else '',
+                                  ' '.join(text.split())[:200]), file=sys.stderr)
     result = request.get('result')
     if result:
         temporary = result + '.new'

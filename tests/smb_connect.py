@@ -135,6 +135,12 @@ class FakeGvfs:
         path.mkdir(parents=True, exist_ok=True)
         return str(path)
 
+    def list(self, uri, user, domain, password, save):
+        self.calls.append(('list', uri, user, domain, password, save))
+        if self.errors:
+            raise self.errors.pop(0)
+        return [('visitor', 'Needs\ta\npassword'), ('Public', ''), ('C$', 'Default share'), ('a/b', 'no name')]
+
     def unmount(self, path, force):
         self.calls.append(('unmount', path, force))
         if self.errors:
@@ -218,6 +224,29 @@ class Connections(unittest.TestCase):
         self.gvfs.errors.append(helper.Refused(helper.UNEXP_NET_ERR, 'gone'))
         self.assertEqual(self.answer(op='unmount', server='laptop', share='Public', force='1')[0], 'ok')
         self.assertEqual(os.listdir(self.prefix / 'dosdevices/unc/laptop'), ['Other'])
+
+    def test_list(self):
+        reply = self.answer(op='list', server='laptop')
+        # Sorted, without hidden shares and what cannot be a name; one line each.
+        self.assertEqual(reply, ['ok', 'Public\t', 'visitor\tNeeds a password', ''])
+        self.assertEqual(self.gvfs.calls, [('list', 'smb://laptop/', '', '', None, False)])
+        # The user is not in the address: the next listing finds the same mount.
+        self.answer(op='list', server='laptop', user='visitor', domain='laptop', password='p w', save='1')
+        self.assertEqual(self.gvfs.calls[-1], ('list', 'smb://laptop/', 'visitor', 'laptop', 'p w', True))
+        self.assertFalse((self.prefix / 'dosdevices/unc').exists())
+        self.gvfs.errors.append(helper.Refused(helper.LOGON_FAILURE, 'Password dialog cancelled'))
+        self.assertEqual(self.answer(op='list', server='laptop')[1], str(helper.LOGON_FAILURE))
+        self.assertEqual(self.answer(op='list', server='a/b')[1], str(helper.BAD_NET_NAME))
+
+    def test_list_waits_for_no_connection(self):
+        with helper.lock():  # a mount that takes long, or the drive watch
+            self.assertEqual(self.answer(op='list', server='laptop')[0], 'ok')
+
+    def test_many_shares(self):
+        shares = [(f'share {n:03}', 'x' * 500) for n in range(helper.MAX_SHARES + 1)]
+        lines = helper.share_lines(shares).split('\n')
+        self.assertEqual(len(lines), helper.MAX_SHARES)
+        self.assertEqual(lines[0], 'share 000\t' + 'x' * helper.COMMENT_CHARS)
 
     def test_main(self):
         request, result = self.root / 'request', self.root / 'result'

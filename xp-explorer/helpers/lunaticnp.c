@@ -5,6 +5,13 @@
  * NetworkProvider\Order; prefix/extras.py registers this one. XP's own,
  * ntlanman.dll, talks to the LanMan redirector, which Wine does not have.
  *
+ * It also answers XP's shell about the network: the workgroup, its computers
+ * (those that session/network_places.py saw announce SMB, listed in
+ * C:\xp\network-places\computers.txt), a computer's shares (listed by
+ * smb_connect.py), what a \\server\share name stands for and what holds it.
+ * A connection to \\server alone logs on to it, for its list of shares; XP's
+ * shell asks for one, and for one to a share it opens.
+ *
  * A share is mounted on the Linux side by smb_connect.py beside this DLL
  * (session/smb_connect.py), which links \\SERVER\share to the mount
  * (dosdevices/unc/SERVER/share, where Wine resolves UNC paths). The drive
@@ -61,6 +68,14 @@ struct unix_drive
 /* A name of a server or a share, and a \\server\share path. */
 #define NAME_MAX_CHARS 256
 #define REMOTE_MAX_CHARS (2 * NAME_MAX_CHARS + 4)
+
+/* The one workgroup that computers are listed in, as Wine's
+ * NetGetJoinInformation names this computer's. */
+#define WORKGROUP L"Workgroup"
+/* The computers that offer shares, as session/network_places.py lists them. */
+#define COMPUTERS L"C:\\xp\\network-places\\computers.txt"
+/* What smb_connect.py answers at most: a list of shares. */
+#define ANSWER_BYTES 65536
 
 static HINSTANCE module;
 
@@ -188,13 +203,13 @@ static void add_line(struct request *request, const char *key, const WCHAR *valu
     SecureZeroMemory(utf8, sizeof(utf8));
 }
 
-/* Runs smb_connect.py with REQUEST. Returns 0 with the second line of its
- * answer in REPLY, or a Windows error. */
+/* Runs smb_connect.py with REQUEST. Returns 0 with what its answer says after
+ * "ok", lines of UTF-8, in REPLY, or a Windows error. */
 static DWORD run_helper(struct request *request, char *reply, size_t reply_size)
 {
     static LONG serial;
     WCHAR script[MAX_PATH], path[MAX_PATH], answer[MAX_PATH], line[1024], *slash;
-    char unix_path[128], unix_answer[136], *helper, text[2048], *second, *end;
+    char unix_path[128], unix_answer[136], *helper, *text, *second;
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process;
     unix_file_name get;
@@ -248,28 +263,32 @@ static DWORD run_helper(struct request *request, char *reply, size_t reply_size)
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 
+    if (!(text = HeapAlloc(GetProcessHeap(), 0, ANSWER_BYTES))) return WN_OUT_OF_MEMORY;
     /* The answer is written in one piece, under its name when complete. */
     for (waited = 0, done = 0; !done && waited < HELPER_MS; waited += 50, Sleep(50))
     {
         file = CreateFileW(answer, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
         if (file == INVALID_HANDLE_VALUE) continue;
-        if (!ReadFile(file, text, sizeof(text) - 1, &done, NULL)) done = 0;
+        if (!ReadFile(file, text, ANSWER_BYTES - 1, &done, NULL)) done = 0;
         CloseHandle(file);
     }
     DeleteFileW(answer);
     DeleteFileW(path);
-    if (!done) return ERROR_SEM_TIMEOUT;
     text[done] = 0;
-    if (!(second = strchr(text, '\n'))) return ERROR_UNEXP_NET_ERR;
-    *second++ = 0;
-    if ((end = strchr(second, '\n'))) *end = 0;
-    if (!strcmp(text, "ok"))
+    if (!done) size = ERROR_SEM_TIMEOUT;
+    else if (!(second = strchr(text, '\n'))) size = ERROR_UNEXP_NET_ERR;
+    else
     {
-        if (reply) snprintf(reply, reply_size, "%s", second);
-        return 0;
+        *second++ = 0;
+        if (!strcmp(text, "ok"))
+        {
+            if (reply) snprintf(reply, reply_size, "%s", second);
+            size = 0;
+        }
+        else if (!(size = strtoul(second, NULL, 10))) size = ERROR_UNEXP_NET_ERR;
     }
-    size = strtoul(second, NULL, 10);
-    return size ? size : ERROR_UNEXP_NET_ERR;
+    HeapFree(GetProcessHeap(), 0, text);
+    return size;
 }
 
 /* ---- Connections -------------------------------------------------------- */
@@ -285,25 +304,41 @@ static BOOL valid_name(const WCHAR *name, size_t length)
     return TRUE;
 }
 
+/* SERVER and SHARE of "\\server\share\rest"; SHARE is empty for "\\server".
+ * *REST points at what follows the share, from its backslash on, if anything
+ * but that backslash does. */
+static BOOL split_path(const WCHAR *remote, WCHAR *server, WCHAR *share, const WCHAR **rest)
+{
+    const WCHAR *name, *end;
+    size_t length;
+
+    if (!remote || remote[0] != '\\' || remote[1] != '\\') return FALSE;
+    name = remote + 2;
+    end = wcschr(name, '\\');
+    length = end ? (size_t)(end - name) : wcslen(name);
+    if (!valid_name(name, length)) return FALSE;
+    memcpy(server, name, length * sizeof(WCHAR));
+    server[length] = 0;
+    share[0] = 0;
+    *rest = NULL;
+    if (!end || !end[1]) return TRUE;
+    name = end + 1;
+    end = wcschr(name, '\\');
+    length = end ? (size_t)(end - name) : wcslen(name);
+    if (!valid_name(name, length)) return FALSE;
+    memcpy(share, name, length * sizeof(WCHAR));
+    share[length] = 0;
+    if (end && end[1]) *rest = end;
+    return TRUE;
+}
+
 /* SERVER and SHARE of "\\server\share", with or without a backslash at the
  * end. Nothing deeper: XP maps shares, not folders in them. */
 static BOOL split_remote(const WCHAR *remote, WCHAR *server, WCHAR *share)
 {
-    const WCHAR *end, *name;
-    size_t length;
+    const WCHAR *rest;
 
-    if (!remote || remote[0] != '\\' || remote[1] != '\\' || !(end = wcschr(remote + 2, '\\'))) return FALSE;
-    length = end - remote - 2;
-    if (!valid_name(remote + 2, length)) return FALSE;
-    memcpy(server, remote + 2, length * sizeof(WCHAR));
-    server[length] = 0;
-    name = end + 1;
-    length = wcslen(name);
-    if (length && name[length - 1] == '\\') length--;
-    if (!valid_name(name, length)) return FALSE;
-    memcpy(share, name, length * sizeof(WCHAR));
-    share[length] = 0;
-    return TRUE;
+    return split_path(remote, server, share, &rest) && share[0] && !rest;
 }
 
 /* The letter NAME stands for, "Z:" or "Z:\", in upper case; 0 for none. */
@@ -357,22 +392,26 @@ DWORD APIENTRY NPGetCaps(DWORD index)
     case WNNC_NET_TYPE: return WNNC_NET_LANMAN;
     case WNNC_CONNECTION:
         return WNNC_CON_ADDCONNECTION | WNNC_CON_ADDCONNECTION3 | WNNC_CON_CANCELCONNECTION | WNNC_CON_GETCONNECTIONS;
-    case WNNC_ENUMERATION: return WNNC_ENUM_LOCAL;
+    case WNNC_ENUMERATION: return WNNC_ENUM_LOCAL | WNNC_ENUM_GLOBAL;
+    case WNNC_DIALOG:
+        return WNNC_DLG_GETRESOURCEINFORMATION | WNNC_DLG_GETRESOURCEPARENT | WNNC_DLG_FORMATNETWORKNAME;
     case WNNC_START: return 0;
     default: return 0;
     }
 }
 
-/* One attempt to mount \\SERVER\SHARE as USER ("name" or "DOMAIN\name"). */
-static DWORD mount_share(const WCHAR *server, const WCHAR *share, const WCHAR *user, const WCHAR *password,
-                         BOOL save, char *mount_point, size_t size)
+/* One attempt to connect to \\SERVER\SHARE as USER ("name" or "DOMAIN\name"):
+ * mounts the share, and REPLY says where. Without a SHARE it lists the server's
+ * shares into REPLY, lines of "name<TAB>comment". */
+static DWORD connect_to(const WCHAR *server, const WCHAR *share, const WCHAR *user, const WCHAR *password,
+                        BOOL save, char *reply, size_t size)
 {
     WCHAR domain[NAME_MAX_CHARS];
     const WCHAR *backslash;
     struct request request = {0};
     DWORD error;
 
-    request.length = sprintf(request.text, "op=mount\n");
+    request.length = sprintf(request.text, share ? "op=mount\n" : "op=list\n");
     add_line(&request, "server", server);
     add_line(&request, "share", share);
     /* "DOMAIN\user" is two names to Samba. */
@@ -389,8 +428,10 @@ static DWORD mount_share(const WCHAR *server, const WCHAR *share, const WCHAR *u
     }
     add_line(&request, "password", password);
     if (save) add_line(&request, "save", L"1");
-    error = run_helper(&request, mount_point, size);
+    error = run_helper(&request, reply, size);
     SecureZeroMemory(&request, sizeof(request));
+    /* The end of the line that says where a share is mounted. */
+    if (!error && share && reply) reply[strcspn(reply, "\n")] = 0;
     return error;
 }
 
@@ -414,17 +455,44 @@ static DWORD ask_password(HWND owner, const WCHAR *server, WCHAR *user, WCHAR *p
     return error;
 }
 
+/* connect_to, asking for another user name and password while the server
+ * refuses those given, if FLAGS allow it. */
+static DWORD connect_asking(HWND owner, const WCHAR *server, const WCHAR *share, const WCHAR *user,
+                            const WCHAR *password, DWORD flags, char *reply, size_t size)
+{
+    WCHAR asked_user[CREDUI_MAX_USERNAME_LENGTH + 1] = {0}, asked_password[CREDUI_MAX_PASSWORD_LENGTH + 1] = {0};
+    BOOL persistent = (flags & CONNECT_UPDATE_PROFILE) != 0, remember = FALSE, again;
+    DWORD error;
+
+    error = connect_to(server, share, user, password, persistent, reply, size);
+    if (user) wcsncpy(asked_user, user, CREDUI_MAX_USERNAME_LENGTH);
+    for (again = password != NULL;
+         (flags & CONNECT_INTERACTIVE) && (error == ERROR_LOGON_FAILURE || error == ERROR_ACCESS_DENIED);
+         again = TRUE)
+    {
+        if ((error = ask_password(owner, server, asked_user, asked_password, &remember, again))) break;
+        error = connect_to(server, share, asked_user, asked_password, persistent || remember, reply, size);
+        SecureZeroMemory(asked_password, sizeof(asked_password));
+    }
+    return error;
+}
+
 DWORD APIENTRY NPAddConnection3(HWND owner, NETRESOURCEW *resource, WCHAR *password, WCHAR *user, DWORD flags)
 {
     WCHAR server[NAME_MAX_CHARS], share[NAME_MAX_CHARS], letter = 0;
-    WCHAR asked_user[CREDUI_MAX_USERNAME_LENGTH + 1] = {0}, asked_password[CREDUI_MAX_PASSWORD_LENGTH + 1] = {0};
-    BOOL persistent = (flags & CONNECT_UPDATE_PROFILE) != 0, remember = FALSE, again;
+    const WCHAR *rest;
     char mount_point[1024];
     DWORD error;
 
     if (!resource) return ERROR_INVALID_PARAMETER;
     if (resource->dwType != RESOURCETYPE_ANY && resource->dwType != RESOURCETYPE_DISK) return ERROR_BAD_DEV_TYPE;
-    if (!split_remote(resource->lpRemoteName, server, share)) return ERROR_BAD_NET_NAME;
+    if (!split_path(resource->lpRemoteName, server, share, &rest) || rest) return ERROR_BAD_NET_NAME;
+    /* A server, to log on to it: by its name, or its share of the same use. */
+    if (!share[0] || !_wcsicmp(share, L"IPC$"))
+    {
+        if (resource->lpLocalName && resource->lpLocalName[0]) return ERROR_BAD_NET_NAME;
+        return connect_asking(owner, server, NULL, user, password, flags, NULL, 0);
+    }
     if (resource->lpLocalName && resource->lpLocalName[0])
     {
         if (!(letter = drive_letter(resource->lpLocalName))) return ERROR_BAD_DEVICE;
@@ -433,17 +501,7 @@ DWORD APIENTRY NPAddConnection3(HWND owner, NETRESOURCEW *resource, WCHAR *passw
             return WN_ALREADY_CONNECTED;
     }
 
-    error = mount_share(server, share, user, password, persistent, mount_point, sizeof(mount_point));
-    if (user) wcsncpy(asked_user, user, CREDUI_MAX_USERNAME_LENGTH);
-    for (again = password != NULL;
-         (flags & CONNECT_INTERACTIVE) && (error == ERROR_LOGON_FAILURE || error == ERROR_ACCESS_DENIED);
-         again = TRUE)
-    {
-        if ((error = ask_password(owner, server, asked_user, asked_password, &remember, again))) break;
-        error = mount_share(server, share, asked_user, asked_password, persistent || remember,
-                            mount_point, sizeof(mount_point));
-        SecureZeroMemory(asked_password, sizeof(asked_password));
-    }
+    error = connect_asking(owner, server, share, user, password, flags, mount_point, sizeof(mount_point));
     if (error || !letter) return error;
 
     /* Another program may have taken the letter in the meantime. */
@@ -515,24 +573,169 @@ DWORD APIENTRY NPGetConnection(WCHAR *local, WCHAR *remote, DWORD *length)
     return WN_SUCCESS;
 }
 
-/* ---- The list of connections -------------------------------------------- */
+/* ---- Lists: connections, computers, shares ------------------------------ */
+
+/* A computer or a share, or the workgroup. */
+struct item
+{
+    DWORD display;  /* RESOURCEDISPLAYTYPE_* */
+    WCHAR *remote, *comment;
+};
 
 struct enumeration
 {
-    WCHAR next;  /* the next letter to look at */
+    DWORD scope;
+    WCHAR next;  /* connected drives: the next letter to look at */
+    struct item *items;  /* the others: the list, and the next to give */
+    unsigned int count, room, given;
 };
+
+static WCHAR *copy_string(const WCHAR *string)
+{
+    size_t size = (wcslen(string) + 1) * sizeof(WCHAR);
+    WCHAR *copy = HeapAlloc(GetProcessHeap(), 0, size);
+
+    if (copy) memcpy(copy, string, size);
+    return copy;
+}
+
+static void free_enumeration(struct enumeration *enumeration)
+{
+    unsigned int i;
+
+    for (i = 0; i < enumeration->count; i++)
+    {
+        HeapFree(GetProcessHeap(), 0, enumeration->items[i].remote);
+        HeapFree(GetProcessHeap(), 0, enumeration->items[i].comment);
+    }
+    HeapFree(GetProcessHeap(), 0, enumeration->items);
+    HeapFree(GetProcessHeap(), 0, enumeration);
+}
+
+static BOOL add_item(struct enumeration *enumeration, DWORD display, const WCHAR *remote, const WCHAR *comment)
+{
+    struct item *items = enumeration->items, *item;
+
+    if (enumeration->count == enumeration->room)
+    {
+        unsigned int room = enumeration->room ? 2 * enumeration->room : 16;
+
+        items = items ? HeapReAlloc(GetProcessHeap(), 0, items, room * sizeof(*items))
+                      : HeapAlloc(GetProcessHeap(), 0, room * sizeof(*items));
+        if (!items) return FALSE;
+        enumeration->items = items;
+        enumeration->room = room;
+    }
+    item = &items[enumeration->count];
+    item->display = display;
+    item->comment = comment && *comment ? copy_string(comment) : NULL;
+    if (!(item->remote = copy_string(remote)))
+    {
+        HeapFree(GetProcessHeap(), 0, item->comment);
+        return FALSE;
+    }
+    enumeration->count++;
+    return TRUE;
+}
+
+/* Adds the items of LINES, "name<TAB>comment" in UTF-8, which it takes apart:
+ * a computer \\name each, or with SERVER a share \\SERVER\name. */
+static BOOL add_lines(struct enumeration *enumeration, char *lines, const WCHAR *server)
+{
+    WCHAR name[NAME_MAX_CHARS], comment[NAME_MAX_CHARS], remote[REMOTE_MAX_CHARS];
+    char *line, *next, *tab, *end;
+
+    for (line = lines; line && *line; line = next)
+    {
+        if ((next = strchr(line, '\n'))) *next++ = 0;
+        if ((end = strchr(line, '\r'))) *end = 0;
+        if ((tab = strchr(line, '\t'))) *tab++ = 0;
+        if (!MultiByteToWideChar(CP_UTF8, 0, line, -1, name, ARRAYSIZE(name)) || !valid_name(name, wcslen(name)))
+            continue;
+        if (!tab || !MultiByteToWideChar(CP_UTF8, 0, tab, -1, comment, ARRAYSIZE(comment))) comment[0] = 0;
+        if (server) swprintf(remote, REMOTE_MAX_CHARS, L"\\\\%ls\\%ls", server, name);
+        else swprintf(remote, REMOTE_MAX_CHARS, L"\\\\%ls", name);
+        if (!add_item(enumeration, server ? RESOURCEDISPLAYTYPE_SHARE : RESOURCEDISPLAYTYPE_SERVER, remote, comment))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* The computers of the workgroup: what network_places.py last wrote. */
+static DWORD list_computers(struct enumeration *enumeration)
+{
+    HANDLE file = CreateFileW(COMPUTERS, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                              0, NULL);
+    DWORD done = 0, error = 0;
+    char *text;
+
+    /* None announced themselves, or My Network Places' scan is off. */
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    if ((text = HeapAlloc(GetProcessHeap(), 0, ANSWER_BYTES)))
+    {
+        if (!ReadFile(file, text, ANSWER_BYTES - 1, &done, NULL)) done = 0;
+        text[done] = 0;
+        if (!add_lines(enumeration, text, NULL)) error = WN_OUT_OF_MEMORY;
+        HeapFree(GetProcessHeap(), 0, text);
+    }
+    else error = WN_OUT_OF_MEMORY;
+    CloseHandle(file);
+    return error;
+}
+
+static DWORD list_shares(struct enumeration *enumeration, const WCHAR *server)
+{
+    char *reply = HeapAlloc(GetProcessHeap(), 0, ANSWER_BYTES);
+    DWORD error;
+
+    if (!reply) return WN_OUT_OF_MEMORY;
+    /* As a guest, or with a password the keyring has: asking for one is
+     * NPAddConnection3's. */
+    error = connect_to(server, NULL, NULL, NULL, FALSE, reply, ANSWER_BYTES);
+    if (!error && !add_lines(enumeration, reply, server)) error = WN_OUT_OF_MEMORY;
+    HeapFree(GetProcessHeap(), 0, reply);
+    return error;
+}
+
+/* What is in CONTAINER: the network holds the workgroup, which holds the
+ * computers, which hold their shares. */
+static DWORD list_container(struct enumeration *enumeration, const WCHAR *container)
+{
+    WCHAR server[NAME_MAX_CHARS], share[NAME_MAX_CHARS];
+    const WCHAR *rest;
+
+    if (!container || !*container || !_wcsicmp(container, PROVIDER))
+        return add_item(enumeration, RESOURCEDISPLAYTYPE_DOMAIN, WORKGROUP, NULL) ? 0 : WN_OUT_OF_MEMORY;
+    if (!_wcsicmp(container, WORKGROUP)) return list_computers(enumeration);
+    if (!split_path(container, server, share, &rest)) return WN_BAD_NETNAME;
+    if (share[0]) return WN_NOT_CONTAINER;
+    return list_shares(enumeration, server);
+}
 
 DWORD APIENTRY NPOpenEnum(DWORD scope, DWORD type, DWORD usage, NETRESOURCEW *resource, HANDLE *handle)
 {
     struct enumeration *enumeration;
+    DWORD error = 0;
 
-    (void)usage;
-    (void)resource;
-    if (scope != RESOURCE_CONNECTED) return WN_NOT_SUPPORTED;
+    if (scope != RESOURCE_CONNECTED && scope != RESOURCE_GLOBALNET) return WN_NOT_SUPPORTED;
+    /* Printers are not shared with this provider. */
     if (type != RESOURCETYPE_ANY && !(type & RESOURCETYPE_DISK)) return WN_NOT_SUPPORTED;
     if (!handle) return ERROR_INVALID_PARAMETER;
-    if (!(enumeration = HeapAlloc(GetProcessHeap(), 0, sizeof(*enumeration)))) return WN_OUT_OF_MEMORY;
+    if (!(enumeration = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*enumeration))))
+        return WN_OUT_OF_MEMORY;
+    enumeration->scope = scope;
     enumeration->next = 'A';
+    if (scope == RESOURCE_GLOBALNET) error = list_container(enumeration, resource ? resource->lpRemoteName : NULL);
+    /* A caller who wants only one kind: shares connect, the rest contain. */
+    if (!error && usage && enumeration->count &&
+        !(usage & (enumeration->items[0].display == RESOURCEDISPLAYTYPE_SHARE
+                   ? RESOURCEUSAGE_CONNECTABLE : RESOURCEUSAGE_CONTAINER)))
+        enumeration->given = enumeration->count;
+    if (error)
+    {
+        free_enumeration(enumeration);
+        return error;
+    }
     *handle = enumeration;
     return WN_SUCCESS;
 }
@@ -544,47 +747,164 @@ static WCHAR *put_string(WCHAR **end, const WCHAR *string)
     return wcscpy(*end, string);
 }
 
+/* The bytes a NETRESOURCE with these strings takes. */
+static size_t resource_size(const WCHAR *local, const WCHAR *remote, const WCHAR *comment)
+{
+    size_t chars = wcslen(PROVIDER) + 1;
+
+    if (local) chars += wcslen(local) + 1;
+    if (remote) chars += wcslen(remote) + 1;
+    if (comment) chars += wcslen(comment) + 1;
+    return sizeof(NETRESOURCEW) + chars * sizeof(WCHAR);
+}
+
+/* Fills RESOURCE, with its strings before *END. */
+static void put_resource(NETRESOURCEW *resource, WCHAR **end, DWORD scope, DWORD display, const WCHAR *local,
+                         const WCHAR *remote, const WCHAR *comment)
+{
+    BOOL share = display == RESOURCEDISPLAYTYPE_SHARE;
+
+    memset(resource, 0, sizeof(*resource));
+    resource->dwScope = scope;
+    resource->dwType = share ? RESOURCETYPE_DISK : RESOURCETYPE_ANY;
+    resource->dwDisplayType = display;
+    resource->dwUsage = share ? RESOURCEUSAGE_CONNECTABLE : RESOURCEUSAGE_CONTAINER;
+    if (local) resource->lpLocalName = put_string(end, local);
+    if (remote) resource->lpRemoteName = put_string(end, remote);
+    if (comment) resource->lpComment = put_string(end, comment);
+    resource->lpProvider = put_string(end, PROVIDER);
+}
+
 DWORD APIENTRY NPEnumResource(HANDLE handle, DWORD *count, void *buffer, DWORD *size)
 {
     struct enumeration *enumeration = handle;
     NETRESOURCEW *next = buffer;
-    WCHAR remote[REMOTE_MAX_CHARS], local[] = L"A:", *end;
-    DWORD wanted, found = 0, drives = GetLogicalDrives();
-    size_t needed, room;
+    WCHAR remote[REMOTE_MAX_CHARS] = {0}, local[] = L"A:", *end;
+    DWORD wanted, found = 0, drives;
+    size_t needed = 0, room;
 
     if (!enumeration || !count || !buffer || !size) return ERROR_INVALID_PARAMETER;
     wanted = *count;
     room = *size;
     end = (WCHAR *)((char *)buffer + (*size & ~1u));
-    for (; found < wanted && enumeration->next <= 'Z'; enumeration->next++)
+    if (enumeration->scope == RESOURCE_CONNECTED)
     {
-        local[0] = enumeration->next;
-        if (!(drives & (1u << (local[0] - 'A'))) || !drive_share(local[0], remote) || !reachable(local[0]))
-            continue;
-        needed = sizeof(NETRESOURCEW) + (wcslen(local) + wcslen(remote) + wcslen(PROVIDER) + 3) * sizeof(WCHAR);
-        if (needed > room) break;
-        room -= needed;
-        memset(next, 0, sizeof(*next));
-        next->dwScope = RESOURCE_CONNECTED;
-        next->dwType = RESOURCETYPE_DISK;
-        next->dwDisplayType = RESOURCEDISPLAYTYPE_SHARE;
-        next->dwUsage = RESOURCEUSAGE_CONNECTABLE;
-        next->lpLocalName = put_string(&end, local);
-        next->lpRemoteName = put_string(&end, remote);
-        next->lpProvider = put_string(&end, PROVIDER);
-        next++;
-        found++;
+        drives = GetLogicalDrives();
+        for (; found < wanted && enumeration->next <= 'Z'; enumeration->next++)
+        {
+            local[0] = enumeration->next;
+            if (!(drives & (1u << (local[0] - 'A'))) || !drive_share(local[0], remote) || !reachable(local[0]))
+                continue;
+            needed = resource_size(local, remote, NULL);
+            if (needed > room) break;
+            room -= needed;
+            put_resource(next++, &end, RESOURCE_CONNECTED, RESOURCEDISPLAYTYPE_SHARE, local, remote, NULL);
+            found++;
+        }
+        if (!found && enumeration->next <= 'Z') needed = resource_size(local, remote, NULL);
+        else needed = 0;
+    }
+    else
+    {
+        for (; found < wanted && enumeration->given < enumeration->count; enumeration->given++)
+        {
+            struct item *item = &enumeration->items[enumeration->given];
+
+            needed = resource_size(NULL, item->remote, item->comment);
+            if (needed > room) break;
+            room -= needed;
+            put_resource(next++, &end, RESOURCE_GLOBALNET, item->display, NULL, item->remote, item->comment);
+            found++;
+        }
+        if (found || enumeration->given >= enumeration->count) needed = 0;
     }
     *count = found;
     if (found) return WN_SUCCESS;
-    if (enumeration->next > 'Z') return WN_NO_MORE_ENTRIES;
-    *size = sizeof(NETRESOURCEW) + (REMOTE_MAX_CHARS + 32) * sizeof(WCHAR);
+    if (!needed) return WN_NO_MORE_ENTRIES;
+    *size = needed;
     return WN_MORE_DATA;
 }
 
 DWORD APIENTRY NPCloseEnum(HANDLE handle)
 {
-    HeapFree(GetProcessHeap(), 0, handle);
+    if (!handle) return WN_BAD_HANDLE;
+    free_enumeration(handle);
+    return WN_SUCCESS;
+}
+
+/* ---- What a name stands for --------------------------------------------- */
+
+/* One resource into BUFFER, with REST copied behind it for *SYSTEM. */
+static DWORD give_resource(void *buffer, DWORD *size, DWORD display, const WCHAR *remote, const WCHAR *rest,
+                           WCHAR **system)
+{
+    size_t needed = resource_size(NULL, remote, NULL);
+    WCHAR *end;
+
+    if (rest) needed += (wcslen(rest) + 1) * sizeof(WCHAR);
+    if (!buffer || *size < needed)
+    {
+        *size = needed;
+        return WN_MORE_DATA;
+    }
+    end = (WCHAR *)((char *)buffer + (*size & ~1u));
+    if (system) *system = rest ? put_string(&end, rest) : NULL;
+    put_resource(buffer, &end, RESOURCE_GLOBALNET, display, NULL, remote, NULL);
+    return WN_SUCCESS;
+}
+
+/* XP's shell asks it about a name typed or browsed to. Nothing is looked up on
+ * the network: a computer that is not there shows when it is opened. */
+DWORD APIENTRY NPGetResourceInformation(NETRESOURCEW *resource, void *buffer, DWORD *size, WCHAR **system)
+{
+    WCHAR server[NAME_MAX_CHARS], share[NAME_MAX_CHARS], remote[REMOTE_MAX_CHARS];
+    const WCHAR *name, *rest;
+
+    if (!resource || !size) return ERROR_INVALID_PARAMETER;
+    if (!(name = resource->lpRemoteName)) return WN_BAD_NETNAME;
+    if (!_wcsicmp(name, PROVIDER))
+        return give_resource(buffer, size, RESOURCEDISPLAYTYPE_NETWORK, PROVIDER, NULL, system);
+    if (!_wcsicmp(name, WORKGROUP))
+        return give_resource(buffer, size, RESOURCEDISPLAYTYPE_DOMAIN, WORKGROUP, NULL, system);
+    if (!split_path(name, server, share, &rest)) return WN_BAD_NETNAME;
+    if (share[0]) swprintf(remote, REMOTE_MAX_CHARS, L"\\\\%ls\\%ls", server, share);
+    else swprintf(remote, REMOTE_MAX_CHARS, L"\\\\%ls", server);
+    return give_resource(buffer, size, share[0] ? RESOURCEDISPLAYTYPE_SHARE : RESOURCEDISPLAYTYPE_SERVER,
+                         remote, rest, system);
+}
+
+DWORD APIENTRY NPGetResourceParent(NETRESOURCEW *resource, void *buffer, DWORD *size)
+{
+    WCHAR server[NAME_MAX_CHARS], share[NAME_MAX_CHARS], remote[REMOTE_MAX_CHARS];
+    const WCHAR *name, *rest;
+
+    if (!resource || !size) return ERROR_INVALID_PARAMETER;
+    if (!(name = resource->lpRemoteName)) return WN_BAD_NETNAME;
+    if (!_wcsicmp(name, WORKGROUP))
+        return give_resource(buffer, size, RESOURCEDISPLAYTYPE_NETWORK, PROVIDER, NULL, NULL);
+    if (!split_path(name, server, share, &rest)) return WN_BAD_NETNAME;
+    if (!share[0]) return give_resource(buffer, size, RESOURCEDISPLAYTYPE_DOMAIN, WORKGROUP, NULL, NULL);
+    swprintf(remote, REMOTE_MAX_CHARS, L"\\\\%ls", server);
+    return give_resource(buffer, size, RESOURCEDISPLAYTYPE_SERVER, remote, NULL, NULL);
+}
+
+/* A name for a list: in the list of what holds it, the last part of the path. */
+DWORD APIENTRY NPFormatNetworkName(WCHAR *remote, WCHAR *formatted, DWORD *length, DWORD flags,
+                                   DWORD chars_per_line)
+{
+    const WCHAR *name = remote, *slash;
+    DWORD needed;
+
+    (void)chars_per_line;
+    if (!remote || !length) return ERROR_INVALID_PARAMETER;
+    if ((flags & WNFMT_INENUM) && (slash = wcsrchr(remote, '\\')) && slash[1]) name = slash + 1;
+    needed = wcslen(name) + 1;
+    if (!formatted || *length < needed)
+    {
+        *length = needed;
+        return WN_MORE_DATA;
+    }
+    wcscpy(formatted, name);
     return WN_SUCCESS;
 }
 

@@ -8,4 +8,7 @@ EXPORTS
     NPOpenEnum@20
     NPEnumResource@16
     NPCloseEnum@4
+    NPGetResourceInformation@16
+    NPGetResourceParent@12
+    NPFormatNetworkName@20
     ReconnectNetworkDrives@0

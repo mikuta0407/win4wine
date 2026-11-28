@@ -3,9 +3,13 @@
 
 Follows mDNS/DNS-SD through Avahi (D-Bus) and UPnP through SSDP, and keeps one
 shortcut per device and service in the user's Network Shortcuts folder: web
-pages, printers, SSH and computers that announce nothing else. A web page opens
-in the Linux browser (XP Explorer's iexplore.exe stand-in), SSH opens a
-terminal, and what cannot be opened shows XP's "not accessible" message.
+pages, printers, SSH, computers with shares, and computers that announce nothing
+else. A web page opens in the Linux browser (XP Explorer's iexplore.exe
+stand-in), SSH opens a terminal, a computer with SMB shares opens as \\HOST in
+XP's folder window, and what cannot be opened shows XP's "not accessible"
+message. The computers with shares are also listed in
+C:\\xp\\network-places\\computers.txt, where the network provider
+(xp-explorer/helpers/lunaticnp.c) takes the workgroup's computers from.
 
 Names and addresses come from the network and are not trusted: only private and
 link-local addresses count, file names are cleaned, URLs are rebuilt from the
@@ -54,6 +58,10 @@ SERVICE_TYPES = {
     '_ssh._tcp': 'ssh', '_sftp-ssh._tcp': 'ssh',
     '_workstation._tcp': 'computer', '_smb._tcp': 'computer',
 }
+# A copy of linux-links.exe under the name whose shell32 is XP's
+# (prefix/extras.py): only XP's makes a shortcut to \\\\HOST that opens.
+WRITER = 'network-links.exe'
+MAX_COMPUTERS = 200
 SETTLE, LONGEST_WAIT = 3.0, 10.0   # Changes are collected: each write starts Wine.
 SEARCH_INTERVAL = 600              # Between M-SEARCHes; devices announce themselves in between.
 MAX_SERVICES, MAX_UPNP = 256, 64
@@ -135,7 +143,8 @@ def mdns_service(kind_of, name, host, ip, port, txt):
     host = host.rstrip('.')
     if host.lower().endswith('.local'):
         host = host[:-6]
-    return dict(source='mdns', kind=kind, ip=ip, port=port, url=url, host=host, name=name, icon='')
+    return dict(source='mdns', kind=kind, ip=ip, port=port, url=url, host=host, name=name, icon='',
+                smb=kind_of == '_smb._tcp')
 
 
 def parse_ssdp(data):
@@ -228,7 +237,7 @@ def upnp_service(description, location, ip):
     icon = 'router' if device in ('InternetGatewayDevice', 'WLANAccessPointDevice') \
         else 'media' if device.startswith('Media') else ''
     return dict(source='upnp', kind=kind, ip=ip, port=0, url=url, host='',
-                name=description.get('friendlyName', ''), icon=icon)
+                name=description.get('friendlyName', ''), icon=icon, smb=False)
 
 
 class Registry:
@@ -300,6 +309,31 @@ def unreachable(name):
     return ['--unreachable', re.sub(r'[^A-Za-z0-9._-]+', '-', name).strip('-.').upper() or 'COMPUTER']
 
 
+def shared_computer(members):
+    """(name, comment) of a device that offers SMB shares, or None: the name of
+    \\\\name, its host name where that can be part of one, else its address; and
+    the name it gave its service where that says more."""
+    offers = sorted((s for s in members if s['smb']), key=lambda s: (not s['host'], s['host'].casefold(), s['ip']))
+    if not offers:
+        return None
+    service = offers[0]
+    host = service['host']
+    # One label of a host name, or several: nothing that ends a line or a path.
+    if host.casefold() == 'localhost' or not re.fullmatch(r'(?=.{1,63}$)[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_])?', host):
+        host = service['ip']
+    comment = clean(service['name'])
+    return host, '' if comment.casefold() == host.casefold() else comment
+
+
+def computers(services):
+    """[(name, comment)] of the computers with shares, one per name."""
+    found = {}
+    for name, comment in sorted(filter(None, map(shared_computer, devices(services))),
+                                key=lambda c: (c[0].casefold(), c)):
+        found.setdefault(name.casefold(), (name, comment))
+    return list(found.values())[:MAX_COMPUTERS]
+
+
 def device_entries(members, terminal):
     """The shortcuts of one device: {name, kind, target, arguments, icon, description}."""
     name = device_name(members)
@@ -350,9 +384,12 @@ def device_entries(members, terminal):
             command = [terminal, '-T', f'SSH on {name}', '-e', 'sh', '-c', script, 'ssh', '-p', str(port), '--', ip]
             entry(f'SSH on {name}' + (f' ({port})' if index else ''), 'ssh', 'ssh', command=command,
                   description=ip if port == 22 else f'{ip} port {port}')
-    if not result:
+    shared = shared_computer(members)
+    if shared or not result:
         icon = next((s['icon'] for s in members if s['icon']), 'computer')
         entry(name, 'computer', icon, description=sorted(s['ip'] for s in members)[0])
+    if shared:
+        result[-1].update(target='\\\\' + shared[0], arguments='')
     return result
 
 
@@ -374,6 +411,7 @@ class Folder:
         self.windows_links = 'C:\\' + relative.replace('/', '\\')
         self.state_dir = prefix / STATE
         self.state_file = self.state_dir / 'state.json'
+        self.computers_file = self.state_dir / 'computers.txt'
 
     def load(self):
         """{file name: hash} of the shortcuts made here."""
@@ -389,7 +427,19 @@ class Folder:
         temporary.write_text(json.dumps({'links': links}, ensure_ascii=False, indent=1) + '\n')
         temporary.replace(self.state_file)
 
+    def write_computers(self, found):
+        """The list of computers with shares, in one piece."""
+        text = ''.join(f'{name}\t{comment}\n' for name, comment in found)
+        if not found:
+            self.computers_file.unlink(missing_ok=True)
+            return
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        temporary = self.computers_file.with_suffix('.tmp')
+        temporary.write_text(text, encoding='utf-8')
+        temporary.replace(self.computers_file)
+
     def remove_all(self):
+        self.write_computers([])
         old = self.load()
         for name in old:
             (self.links / name).unlink(missing_ok=True)
@@ -397,14 +447,16 @@ class Folder:
             self.save({})
         return len(old)
 
-    def install_launcher(self):
-        source = ROOT / '.local/bridge/linux-launch.exe'
-        target = self.state_dir / 'linux-launch.exe'
+    def install_programs(self):
+        """What the shortcuts start, and what writes them (WRITER)."""
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        if not target.is_file() or target.read_bytes() != source.read_bytes():
-            temporary = target.with_suffix('.tmp')
-            shutil.copyfile(source, temporary)
-            temporary.replace(target)
+        for built, name in (('linux-launch.exe', 'linux-launch.exe'), ('linux-links.exe', WRITER)):
+            source = ROOT / '.local/bridge' / built
+            target = self.state_dir / name
+            if not target.is_file() or target.read_bytes() != source.read_bytes():
+                temporary = target.with_suffix('.tmp')
+                shutil.copyfile(source, temporary)
+                temporary.replace(target)
 
     def named(self, entries, old):
         """{file name: entry}, without two of a name or one of the user's own."""
@@ -441,13 +493,13 @@ class Folder:
         self.save({name: hashes[name] if name not in write else '' for name in new})
         if not write:
             return 0, len(gone)
-        self.install_launcher()
+        self.install_programs()
         env = dict(os.environ, WINEPREFIX=str(self.prefix))
         # Saving a link would otherwise ask winemenubuilder to make a Linux menu entry.
         overrides = env.get('WINEDLLOVERRIDES', '')
         env['WINEDLLOVERRIDES'] = (overrides + ';' if overrides else '') + 'winemenubuilder.exe=d'
         env.pop('WINEARCH', None)
-        result = subprocess.run([self.wine, str(ROOT / '.local/bridge/linux-links.exe')], env=env,
+        result = subprocess.run([self.wine, str(self.state_dir / WRITER)], env=env,
                                 input=''.join(lines[n] + '\n' for n in write), capture_output=True, text=True,
                                 encoding='utf-8', errors='replace', timeout=120)
         done = {line[3:] for line in result.stdout.split('\n') if line.startswith('ok ')}
@@ -547,6 +599,7 @@ class Discovery:
     def write(self):
         self.write_timer = self.changed_since = None
         try:
+            self.folder.write_computers(computers(self.registry.values()))
             written, removed = self.folder.sync(shortcuts(self.registry.values(), self.terminal,
                                                           self.show, self.limit))
             if written or removed:

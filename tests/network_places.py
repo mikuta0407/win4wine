@@ -125,7 +125,10 @@ def check_entries():
     ]
     entries = {e['name']: e for e in np.shortcuts(services, 'x-terminal-emulator')}
     assert list(entries) == ['Web page on Home & Router', 'Web page on nas', 'Web page on nas (8080)',
-                             'Printer on laser', 'SSH on nas', '-oProxyCommand=x'], list(entries)
+                             'Printer on laser', 'SSH on nas', '-oProxyCommand=x', 'nas'], list(entries)
+    # A computer with shares opens as one, whatever else it offers.
+    assert (entries['nas']['target'], entries['nas']['arguments']) == ('\\\\nas', ''), entries['nas']
+    assert np.computers(services) == [('nas', '')]
     assert entries['Web page on Home & Router']['arguments'] == 'http://192.168.1.1/'
     assert entries['Web page on nas (8080)']['arguments'] == 'http://192.168.1.5:8080/'
     assert entries['Printer on laser']['arguments'] == 'http://192.168.1.6/'
@@ -136,10 +139,36 @@ def check_entries():
     assert entries['-oProxyCommand=x']['arguments'] == '--unreachable OPROXYCOMMAND-X'
     # Without a terminal no SSH; a printer without a page says it is not accessible.
     entries = np.shortcuts([services[6], services[9]], None)
-    assert [(e['name'], e['arguments']) for e in entries] == \
-        [('Printer on laser', '--unreachable LASER'), ('nas', '--unreachable NAS')], entries
+    assert [(e['name'], e['target'].rsplit('\\', 1)[-1], e['arguments']) for e in entries] == \
+        [('Printer on laser', 'linux-launch.exe', '--unreachable LASER'),
+         ('nas', 'linux-launch.exe', '--unreachable NAS')], entries
     assert [e['kind'] for e in np.shortcuts(services, 'xterm', show=('printer', 'ssh'))] == ['printer', 'ssh']
     assert [e['kind'] for e in np.shortcuts(services, 'xterm', limit=2)] == ['web', 'web']
+
+
+def check_computers():
+    def smb(name, host, ip):
+        return np.mdns_service('_smb._tcp', name, host, ip, 445, [])
+    services = [
+        smb("Visitor's laptop", 'laptop.local', '10.0.0.2'),
+        smb('MEDIA', 'media.local.', '10.0.0.3'),
+        # Its second interface: one computer.
+        smb('MEDIA', 'media.local.', '10.0.1.3'),
+        # Names that cannot be part of \\NAME give the address.
+        smb('evil\n\\x\tname', 'a\\b\n.local', '10.0.0.4'),
+        smb('', '-oops.local', '10.0.0.5'),
+        smb('me', 'localhost', '10.0.0.6'),
+        smb('long', 'x' * 64, '10.0.0.7'),
+        # Not offering shares.
+        np.mdns_service('_workstation._tcp', 'pc', 'pc.local', '10.0.0.8', 9, []),
+    ]
+    assert np.computers(services) == [
+        ('10.0.0.4', 'evil x name'), ('10.0.0.5', ''), ('10.0.0.6', 'me'), ('10.0.0.7', 'long'),
+        ('laptop', "Visitor's laptop"), ('media', '')], np.computers(services)
+    entry = np.device_entries([services[0]], None)
+    assert [(e['name'], e['target']) for e in entry] == [('laptop', '\\\\laptop')], entry
+    many = [smb(f'c{n}', f'c{n}.local', f'10.1.{n // 250}.{n % 250 + 1}') for n in range(np.MAX_COMPUTERS + 5)]
+    assert len(np.computers(many)) == np.MAX_COMPUTERS
 
 
 def check_registry():
@@ -186,7 +215,9 @@ def check_folder(base):
         return dict(name=name, kind='web', icon=13, target=np.BROWSER, arguments=url, description='d \tx')
 
     one, two = entry('Web page on nas', 'http://10.0.0.1/'), entry('Two', 'http://10.0.0.2/')
-    with mock.patch.object(np.subprocess, 'run', wine), mock.patch.object(folder, 'install_launcher'):
+    folder.write_computers([('laptop', "Visitor's laptop"), ('media', '')])
+    assert folder.computers_file.read_text() == "laptop\tVisitor's laptop\nmedia\t\n"
+    with mock.patch.object(np.subprocess, 'run', wine), mock.patch.object(folder, 'install_programs'):
         assert folder.sync([one, two]) == (2, 0)
         assert sorted(folder.load()) == ['Two.lnk', 'Web page on nas (2).lnk']
         assert mine.read_text() == 'the user\'s own\n'
@@ -204,7 +235,7 @@ def check_folder(base):
         assert folder.sync([two, three]) == (1, 0)
     # An interrupted write: the file is listed already, and the next start removes it.
     with mock.patch.object(np.subprocess, 'run', side_effect=subprocess.TimeoutExpired('wine', 1)), \
-            mock.patch.object(folder, 'install_launcher'):
+            mock.patch.object(folder, 'install_programs'):
         try:
             folder.sync([two, three, entry('Four', 'http://10.0.0.5/')])
         except subprocess.TimeoutExpired:
@@ -217,6 +248,7 @@ def check_folder(base):
     outside = folder.links.parent / 'outside.lnk'
     outside.write_text('kept\n')
     assert folder.remove_all() == 3
+    assert not folder.computers_file.exists()
     assert sorted(p.name for p in folder.links.iterdir()) == ['web page on NAS.lnk'] and outside.exists()
 
 
@@ -233,7 +265,7 @@ def check_options():
 
 def main():
     for check in (check_names, check_urls, check_mdns, check_ssdp, check_description, check_entries,
-                  check_registry, check_options):
+                  check_computers, check_registry, check_options):
         check()
     with tempfile.TemporaryDirectory() as directory:
         check_folder(Path(directory))

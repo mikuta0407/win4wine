@@ -39,7 +39,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '19'
+VERSION = '20'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -138,8 +138,12 @@ def registry(xpx):
         r.add('HKCR\\Interface\\' + iid, None, name)
         r.add('HKCR\\Interface\\' + iid + '\\ProxyStubClsid32', None, COM_PROXY)
     # startmenu.exe drives XP's own Start panel settings and pins.
-    for dll in ('shell32', 'shlwapi', 'comctl32', 'linkinfo', 'shdocvw', 'browseui'):
-        r.add(r'HKCU\Software\Wine\AppDefaults\startmenu.exe\DllOverrides', dll, 'native')
+    # network-links.exe writes My Network Places' shortcuts
+    # (session/network_places.py): one to \\HOST opens only if XP's shell32
+    # made it.
+    for program in ('startmenu.exe', 'network-links.exe'):
+        for dll in ('shell32', 'shlwapi', 'comctl32', 'linkinfo', 'shdocvw', 'browseui'):
+            r.add(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', dll, 'native')
     # Wine's zones lack these, and its urlmon fails the check without them. XP's
     # shell32 asks before it opens a file system item such as the desktop's My
     # Documents, and drops the click and the context menu without a word. HKCU,
