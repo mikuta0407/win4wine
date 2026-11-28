@@ -19,6 +19,7 @@
 #include <commctrl.h>
 #include <mmsystem.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <winioctl.h>
 #include <dbt.h>
 #include <stdarg.h>
@@ -39,6 +40,8 @@
 #define WM_DRIVE     (WM_APP + 4)  /* wParam: the drive; lParam: event and flags */
 #define WM_EJECTED   (WM_APP + 5)  /* wParam: the drive; lParam: the error */
 #define WM_NOT_FORMATTED (WM_APP + 6)  /* wParam: the drive */
+#define WM_UNLOCKING (WM_APP + 7)  /* wParam: how long an unlocked drive may still take to arrive, ms */
+#define WM_UNLOCK_REPLY (WM_APP + 8)  /* to the password dialog; wParam: REPLY_... */
 #define TIMER_NEW_HARDWARE 8
 #define TIMER_BALLOON 9
 #define TIMER_EJECTED 100          /* + the drive */
@@ -876,9 +879,8 @@ static const WORD *template_string(const WORD *p, const WCHAR **text)
     return p + wcslen((const WCHAR *)p) + 1;
 }
 
-static void xp_dialog_text(const WCHAR *file, UINT dialog, int control, const WCHAR *fallback, WCHAR *out, int size)
+static void dialog_text(HMODULE module, UINT dialog, int control, const WCHAR *fallback, WCHAR *out, int size)
 {
-    HMODULE module = xp_module(file);
     HRSRC resource = module ? FindResourceW(module, MAKEINTRESOURCEW(dialog), (LPCWSTR)RT_DIALOG) : NULL;
     const WORD *p = resource ? LockResource(LoadResource(module, resource)) : NULL;
     const WCHAR *text = NULL;
@@ -924,6 +926,11 @@ static void xp_dialog_text(const WCHAR *file, UINT dialog, int control, const WC
         }
         p = (const WORD *)((const BYTE *)p + 2 + *p);
     }
+}
+
+static void xp_dialog_text(const WCHAR *file, UINT dialog, int control, const WCHAR *fallback, WCHAR *out, int size)
+{
+    dialog_text(xp_module(file), dialog, control, fallback, out, size);
 }
 
 /* xptray's own words, for what XP's files have no text: Japanese in a
@@ -1123,6 +1130,7 @@ static WCHAR safe_serial[128];      /* the drive last said to be safe to remove,
 static ULONGLONG safe_time;         /* and when */
 static ULONGLONG balloon_until;     /* the Safely Remove icon stays for its balloon */
 static int new_hardware_stage;
+static ULONGLONG unlocking_until;   /* the next stick is one just unlocked: no sound */
 
 /* String ID of XP's FILE as it stands, with its %s, or FALLBACK. */
 static void xp_string(const WCHAR *file, UINT id, const WCHAR *fallback, WCHAR *out, int size)
@@ -1288,7 +1296,10 @@ static void drive_arrived(int index)
     {
         if (!known)
         {
-            device_sound(TRUE);
+            /* An encrypted one was heard when it was plugged in, as its password
+             * dialog opened. */
+            if (drive.stick && GetTickCount64() < unlocking_until) unlocking_until = 0;
+            else device_sound(TRUE);
             if (drive.stick) found_new_hardware(&drive);
         }
         if (!again && !quiet && !ejecting[index]) autoplay(index);
@@ -1406,6 +1417,269 @@ static void hotplug_menu(void)
         if (command >= CMD_EJECT) eject(command - CMD_EJECT);
     }
     DestroyMenu(menu);
+}
+
+/* ---- The password of an encrypted drive ----------------------------------
+ * XP knew no encrypted sticks. The dialog is its "Unlock Computer" dialog, with
+ * msgina's template and texts (C:\xp\native\msgina.dll), without the user name
+ * and the domain. session/removable.py runs "xptray.exe --unlock NAME BYTES
+ * [--quiet]" for each locked drive, a process of its own: it writes
+ * "passphrase:..." to its output for each try and reads "ok", "wrong", "failed"
+ * or "gone" from its input. It exits with 1 when cancelled, otherwise 0. The
+ * password goes nowhere else. */
+#define UNLOCK_DIALOG    1950   /* msgina's "Unlock Computer" */
+#define LOGON_FAILED     2507   /* its "Logon Failed" box, for the title */
+#define WRONG_PASSWORD   1553   /* "The password is incorrect. ..." */
+#define KEY_ICON         21     /* msgina's logon key */
+#define UNLOCK_LINE1     1852
+#define UNLOCK_LINE2     1952
+#define USER_LABEL       1858
+#define USER_EDIT        1953
+#define PASSWORD_LABEL   1931
+#define PASSWORD_EDIT    1954
+#define DOMAIN_LABEL     1957
+#define DOMAIN_LIST      1956
+#define SMALL_ICON       2406
+#define OPTIONS_BUTTON   2401
+#define LARGE_ICON       2404
+#define PASSWORD_LIMIT   512
+
+enum { REPLY_OK, REPLY_WRONG, REPLY_FAILED, REPLY_GONE };
+
+static struct
+{
+    HMODULE msgina;
+    const WCHAR *name;
+    unsigned long long size;
+    BOOL quiet, busy;
+    WCHAR prompt[256];
+} unlock;
+
+/* The drive that arrives within MS is the one unlocked here: no sound for it. */
+static void tell_tray_unlocking(DWORD ms)
+{
+    HWND tray = FindWindowW(L"XPTrayHelper", L"XP notification icons");
+    if (tray) PostMessageW(tray, WM_UNLOCKING, ms, 0);
+}
+
+static RECT control_rect(HWND dialog, int id)
+{
+    RECT rect = {0};
+    GetWindowRect(GetDlgItem(dialog, id), &rect);
+    MapWindowPoints(NULL, dialog, (POINT *)&rect, 2);
+    return rect;
+}
+
+static void move_control(HWND dialog, int id, int right, int down)
+{
+    RECT rect = control_rect(dialog, id);
+    SetWindowPos(GetDlgItem(dialog, id), NULL, rect.left + right, rect.top + down, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/* The password takes the user name's row, the buttons and the dialog's bottom
+ * move up by the two rows that go, and the buttons right by the one that goes.
+ * All from the template's own places. */
+static void unlock_layout(HWND dialog)
+{
+    static const int hidden[] = { USER_LABEL, USER_EDIT, DOMAIN_LABEL, DOMAIN_LIST, SMALL_ICON, OPTIONS_BUTTON };
+    RECT user = control_rect(dialog, USER_EDIT), password = control_rect(dialog, PASSWORD_EDIT);
+    RECT domain = control_rect(dialog, DOMAIN_LIST), cancel = control_rect(dialog, IDCANCEL);
+    RECT options = control_rect(dialog, OPTIONS_BUTTON), window_rect;
+    int up = domain.top - user.top, right = options.left - cancel.left;
+
+    for (unsigned i = 0; i < ARRAYSIZE(hidden); i++) ShowWindow(GetDlgItem(dialog, hidden[i]), SW_HIDE);
+    move_control(dialog, PASSWORD_LABEL, 0, user.top - password.top);
+    move_control(dialog, PASSWORD_EDIT, 0, user.top - password.top);
+    move_control(dialog, IDOK, right, -up);
+    move_control(dialog, IDCANCEL, right, -up);
+    GetWindowRect(dialog, &window_rect);
+    int width = window_rect.right - window_rect.left, height = window_rect.bottom - window_rect.top - up;
+    RECT work;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    SetWindowPos(dialog, HWND_TOPMOST, (work.left + work.right - width) / 2, (work.top + work.bottom - height) / 3,
+                 width, height, SWP_SHOWWINDOW);
+}
+
+/* While udisksctl unlocks, which takes seconds on a slow computer. */
+static void unlock_busy(HWND dialog, BOOL busy)
+{
+    WCHAR text[64];
+    unlock.busy = busy;
+    EnableWindow(GetDlgItem(dialog, IDOK), !busy);
+    EnableWindow(GetDlgItem(dialog, IDCANCEL), !busy);
+    EnableWindow(GetDlgItem(dialog, PASSWORD_EDIT), !busy);
+    lstrcpynW(text, own_text(L"Unlocking...", L"ロックを解除しています..."), ARRAYSIZE(text));
+    SetDlgItemTextW(dialog, UNLOCK_LINE2, busy ? text : unlock.prompt);
+    SetCursor(LoadCursorW(NULL, busy ? IDC_WAIT : IDC_ARROW));
+    if (!busy) SetFocus(GetDlgItem(dialog, PASSWORD_EDIT));
+}
+
+static void send_password(HWND dialog)
+{
+    static const char prefix[] = "passphrase:";
+    WCHAR password[PASSWORD_LIMIT + 1];
+    char line[sizeof(prefix) + 3 * PASSWORD_LIMIT + 1];
+    int length = sizeof(prefix) - 1, bytes;
+    DWORD done;
+
+    GetDlgItemTextW(dialog, PASSWORD_EDIT, password, ARRAYSIZE(password));
+    memcpy(line, prefix, length);
+    bytes = WideCharToMultiByte(CP_UTF8, 0, password, -1, line + length, sizeof(line) - length, NULL, NULL);
+    if (bytes) length += bytes - 1;
+    line[length++] = '\n';
+    unlock_busy(dialog, TRUE);
+    tell_tray_unlocking(120000);   /* longer than udisksctl is given */
+    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, length, &done, NULL)) EndDialog(dialog, 2);
+    SecureZeroMemory(password, sizeof(password));
+    SecureZeroMemory(line, sizeof(line));
+}
+
+/* removable.py's answers, a line each. */
+static DWORD WINAPI unlock_replies(void *dialog)
+{
+    static const char *const words[] = { "ok", "wrong", "failed", "gone" };
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    char line[16];
+    unsigned length = 0;
+    char c;
+    DWORD done;
+
+    while (ReadFile(input, &c, 1, &done, NULL) && done)
+    {
+        if (c != '\n')
+        {
+            if (length < sizeof(line) - 1) line[length++] = c;
+            continue;
+        }
+        line[length] = 0;
+        length = 0;
+        for (unsigned i = 0; i < ARRAYSIZE(words); i++)
+            if (!strcmp(line, words[i])) PostMessageW(dialog, WM_UNLOCK_REPLY, i, 0);
+    }
+    /* Nobody is listening any more. */
+    ExitProcess(0);
+}
+
+static void unlock_reply(HWND dialog, WPARAM reply)
+{
+    WCHAR title[64], text[256];
+
+    /* Unlocked: it is mounted next, if there is anything to mount. */
+    if (reply != REPLY_OK) tell_tray_unlocking(0);
+    else if (unlock.busy) tell_tray_unlocking(10000);
+    if (reply == REPLY_GONE)
+    {
+        /* Pulled out. Not EndDialog: a message box of ours may be open. */
+        ShowWindow(dialog, SW_HIDE);
+        PlaySoundW(L"DeviceDisconnect", NULL, SND_ALIAS | SND_SYNC | SND_NODEFAULT);
+    }
+    if (reply == REPLY_OK || reply == REPLY_GONE) ExitProcess(0);
+
+    /* The dialog as it was, behind the message. */
+    SetDlgItemTextW(dialog, PASSWORD_EDIT, L"");
+    unlock_busy(dialog, FALSE);
+    if (reply == REPLY_FAILED)
+    {
+        GetWindowTextW(dialog, title, ARRAYSIZE(title));
+        lstrcpynW(text, own_text(L"This drive could not be unlocked.", L"このドライブのロックを解除できませんでした。"),
+                  ARRAYSIZE(text));
+        MessageBoxW(dialog, text, title, MB_OK | MB_ICONERROR);
+        ExitProcess(0);
+    }
+    /* A wrong password, as XP's logon told of one. */
+    dialog_text(unlock.msgina, LOGON_FAILED, -1, L"Logon Failed", title, ARRAYSIZE(title));
+    if (!unlock.msgina || !LoadStringW(unlock.msgina, WRONG_PASSWORD, text, ARRAYSIZE(text)))
+        lstrcpynW(text, L"The password is incorrect.  Please retype your password.  Letters in passwords "
+                  L"must be typed using the correct case.", ARRAYSIZE(text));
+    MessageBoxW(dialog, text, title, MB_OK | MB_ICONEXCLAMATION);
+    SetFocus(GetDlgItem(dialog, PASSWORD_EDIT));
+}
+
+static INT_PTR CALLBACK unlock_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    (void)lparam;
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        WCHAR size[32], name[128];
+        const WCHAR *inserts[2];
+        HICON icon = unlock.msgina ? LoadImageW(unlock.msgina, MAKEINTRESOURCEW(KEY_ICON), IMAGE_ICON, 32, 32, 0)
+                                   : NULL;
+        HANDLE thread;
+
+        lstrcpynW(name, unlock.name[0] ? unlock.name : L"Removable Disk", ARRAYSIZE(name));
+        StrFormatByteSizeW(unlock.size, size, ARRAYSIZE(size));
+        inserts[0] = name;
+        inserts[1] = size;
+        FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY,
+                       own_text(L"Type the password to unlock %1 (%2).",
+                                L"%1 (%2) のロックを解除するパスワードを入力してください。"),
+                       0, 0, unlock.prompt, ARRAYSIZE(unlock.prompt), (va_list *)inserts);
+        SetWindowTextW(dialog, own_text(L"Unlock Drive", L"ドライブのロック解除"));
+        SetDlgItemTextW(dialog, UNLOCK_LINE1, own_text(L"This drive is protected with a password.",
+                        L"このドライブはパスワードで保護されています。"));
+        SetDlgItemTextW(dialog, UNLOCK_LINE2, unlock.prompt);
+        SendDlgItemMessageW(dialog, LARGE_ICON, STM_SETICON,
+                            (WPARAM)(icon ? icon : LoadIconW(NULL, IDI_QUESTION)), 0);
+        if (unlock.msgina)   /* for the title bar and the taskbar button */
+            SendMessageW(dialog, WM_SETICON, ICON_SMALL,
+                         (LPARAM)LoadImageW(unlock.msgina, MAKEINTRESOURCEW(KEY_ICON), IMAGE_ICON, 16, 16, 0));
+        SendDlgItemMessageW(dialog, PASSWORD_EDIT, EM_SETLIMITTEXT, PASSWORD_LIMIT, 0);
+        unlock_layout(dialog);
+        if ((thread = CreateThread(NULL, 0, unlock_replies, dialog, 0, NULL))) CloseHandle(thread);
+        SetForegroundWindow(dialog);
+        SetFocus(GetDlgItem(dialog, PASSWORD_EDIT));
+        if (!unlock.quiet) PlaySoundW(L"DeviceConnect", NULL, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        return FALSE;
+    }
+    case WM_COMMAND:
+        if (unlock.busy) return TRUE;
+        if (LOWORD(wparam) == IDOK) send_password(dialog);
+        else if (LOWORD(wparam) == IDCANCEL) EndDialog(dialog, 1);
+        else return FALSE;
+        return TRUE;
+    case WM_SETCURSOR:
+        if (!unlock.busy) return FALSE;
+        SetCursor(LoadCursorW(NULL, IDC_WAIT));
+        SetWindowLongPtrW(dialog, DWLP_MSGRESULT, TRUE);
+        return TRUE;
+    case WM_UNLOCK_REPLY:
+        unlock_reply(dialog, wparam);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static int unlock_drive(HINSTANCE instance)
+{
+    int count, status;
+    WCHAR **arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES};
+    HRSRC resource;
+    HMODULE module;
+
+    if (!arguments || count < 4) return 2;
+    unlock.name = arguments[2];
+    unlock.size = _wcstoui64(arguments[3], NULL, 10);
+    unlock.quiet = count > 4 && !wcscmp(arguments[4], L"--quiet");
+    InitCommonControlsEx(&controls);
+    /* At the logon, the notification area is not there yet. */
+    for (int i = 0; i < 60 && !FindWindowW(L"XPTrayHelper", L"XP notification icons"); i++) Sleep(500);
+    unlock.msgina = LoadLibraryExW(L"C:\\xp\\native\\msgina.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    module = unlock.msgina;
+    resource = module ? FindResourceW(module, MAKEINTRESOURCEW(UNLOCK_DIALOG), (LPCWSTR)RT_DIALOG) : NULL;
+    if (!resource)
+    {
+        /* An older extraction without msgina: our own dialog of the same kind. */
+        module = instance;
+        resource = FindResourceW(module, MAKEINTRESOURCEW(UNLOCK_DIALOG), (LPCWSTR)RT_DIALOG);
+    }
+    if (!resource) return 2;
+    status = (int)DialogBoxIndirectParamW(instance, LockResource(LoadResource(module, resource)), NULL,
+                                          unlock_proc, 0);
+    return status < 0 ? 2 : status;
 }
 
 static void poll(void)
@@ -3088,6 +3362,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         MessageBoxW(NULL, text, title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
         return 0;
     }
+    case WM_UNLOCKING:
+        unlocking_until = wparam ? GetTickCount64() + wparam : 0;
+        return 0;
     case WM_TIMER:
         if (wparam >= TIMER_EJECTED && wparam < TIMER_EJECTED + 26)
         {
@@ -3167,6 +3444,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     const WCHAR *not_formatted = command_line ? wcsstr(command_line, L"--not-formatted ") : NULL;
     (void)previous; (void)show;
 
+    if (command_line && !wcsncmp(command_line, L"--unlock ", 9)) return unlock_drive(instance);
     CreateMutexW(NULL, TRUE, L"XPTrayHelperRunning");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
     {

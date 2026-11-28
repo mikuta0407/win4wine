@@ -797,9 +797,13 @@ class Session:
     def close(self):
         self.stopping = True
         self.close_guard()
-        self.halt(*reversed(self.processes))
+        self.halt(*(p for p in reversed(self.processes) if p is not self.mounter))
         try:
             self.stop_wine()
+            if self.mounter:
+                # After Wine, which may hold files open: it locks the encrypted
+                # drives it unlocked.
+                self.halt(self.mounter)
             if self.powering_off and self.compositor and self.welcome and self.welcome.poll() is None:
                 # The compositor ends with this process, and the shut-down screen with it
                 # (on X11 it stays as the root window's background): keep it until the
