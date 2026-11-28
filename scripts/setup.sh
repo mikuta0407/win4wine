@@ -185,7 +185,9 @@ arch_packages() {
         # My Network Places: mDNS (session/network_places.py; enable avahi-daemon.service)
         avahi
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py)
-        udisks2
+        udisks2 polkit
+        # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
+        gvfs gvfs-smb smbclient samba
     )
     # 7z: 7zip, unless p7zip (which conflicts with it) already gives one
     command -v 7z >/dev/null || packages+=(7zip)
@@ -244,6 +246,8 @@ else
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py),
         # without a password in the session
         udisks2 polkitd libpam-systemd
+        # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
+        gvfs gvfs-backends gvfs-fuse smbclient samba
         locales
     )
     if [[ $wayland == yes ]]; then
@@ -279,11 +283,23 @@ else
     else
         printf 'All installed\n'
     fi
+    # Samba runs only while something is shared (session/smb_share.py); Debian
+    # starts it as soon as it is installed.
+    if [[ " ${missing[*]} " == *' samba '* ]]; then
+        sudo systemctl disable --now smbd.service nmbd.service
+    fi
     if [[ $greeter == yes && $(cat /etc/X11/default-display-manager 2>/dev/null) != /usr/sbin/lightdm ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(cat /etc/X11/default-display-manager 2>/dev/null || echo none)"
         echo /usr/sbin/lightdm | sudo tee /etc/X11/default-display-manager >/dev/null
         sudo systemctl enable --force lightdm.service
     fi
+fi
+
+# Sharing a folder is a Samba usershare, which needs this group (from the
+# next logon). Debian's samba makes it; on Arch Linux usershares are not set
+# up, and the Sharing tab says that sharing is unavailable.
+if getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
+    sudo usermod -aG sambashare "$(id -un)"
 fi
 
 # The Unix locale of the session and its Wine prefix, in the shell's language:
