@@ -183,3 +183,4 @@
 0183-netapi32-local-accounts.patch
 0184-ntdll-run-encoding.patch
 0185-advapi32-local-account-names.patch
+0186-control-external-userpasswords2.patch
