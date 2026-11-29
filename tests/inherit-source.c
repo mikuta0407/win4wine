@@ -4,7 +4,9 @@
  *   inherit-source-test.exe
  *
  * Makes C:\inherit-probe with a folder, a folder in that one and a file, gives
- * them access lists and removes them again. Prints PASS or FAIL for each check;
+ * them access lists and removes them again. First it checks that a new folder
+ * gives Administrators access, as XP's tab needs for one that is not private
+ * (patch 0188). Prints PASS or FAIL for each check;
  * the exit code is the number of failures. Holds on a real XP too. In Wine it
  * needs the XP session, whose server keeps access lists (patch 0120). */
 #ifndef UNICODE
@@ -96,6 +98,29 @@ static void sources(const WCHAR *path, BOOL container, LONG generation, const ch
     LocalFree(sd);
 }
 
+/* Whether PATH's list lets Administrators do anything. */
+static BOOL admins_may(const WCHAR *path)
+{
+    BYTE admins[SECURITY_MAX_SID_SIZE];
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD size = sizeof(admins), i;
+    BOOL may = FALSE;
+    ACL *acl = NULL;
+
+    CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins, &size);
+    if (GetNamedSecurityInfoW((WCHAR *)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              NULL, NULL, &acl, NULL, &sd)) return FALSE;
+    for (i = 0; acl && i < acl->AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *ace;
+
+        if (GetAce(acl, i, (void **)&ace) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+            ace->Mask && EqualSid(&ace->SidStart, admins)) may = TRUE;
+    }
+    LocalFree(sd);
+    return may;
+}
+
 int main(void)
 {
     static DWORD buffer[32];
@@ -119,6 +144,7 @@ int main(void)
     CreateDirectoryW(GRAND, NULL);
     file = CreateFileW(DOCUMENT, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     CloseHandle(file);
+    check(admins_may(TOP), "a new folder gives Administrators access", 0);
 
     sids[0] = user; sids[1] = users; sids[2] = guests;
     masks[0] = FILE_ALL_ACCESS;

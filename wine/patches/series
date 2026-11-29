@@ -185,3 +185,4 @@
 0185-advapi32-local-account-names.patch
 0186-control-external-userpasswords2.patch
 0187-advapi32-inheritance-source.patch
+0188-server-external-folder-admins.patch
