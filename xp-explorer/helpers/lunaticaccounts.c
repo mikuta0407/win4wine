@@ -853,8 +853,10 @@ static NET_API_STATUS change_members(const WCHAR *name, DWORD level, BYTE *buffe
         add_line(&request, "group", linux_group);
         add_line(&request, "name", account->name);
         ret = run_helper(module, L"account.py", &request, NULL, 0);
-        if (ret == ERROR_MEMBER_IN_ALIAS && group != GROUP_ADMINISTRATORS) ret = NERR_Success;  /* in users already */
-        if (ret == ERROR_MEMBER_NOT_IN_ALIAS && group != GROUP_ADMINISTRATORS) ret = NERR_Success;  /* not in users */
+        /* netplwiz removes an account from every group it is not in, and adds it
+         * to Power Users when it is in Users already: both are no failure. */
+        if (ret == ERROR_MEMBER_IN_ALIAS && group != GROUP_ADMINISTRATORS) ret = NERR_Success;
+        if (ret == ERROR_MEMBER_NOT_IN_ALIAS && !wcscmp(action, L"remove")) ret = NERR_Success;
     }
     HeapFree(GetProcessHeap(), 0, accounts);
     return ret;
