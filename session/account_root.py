@@ -42,7 +42,8 @@ NAME = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 # The commands, by their absolute paths: pkexec does not give a search path.
 USERADD, USERDEL, USERMOD = '/usr/sbin/useradd', '/usr/sbin/userdel', '/usr/sbin/usermod'
 CHPASSWD, GPASSWD, SMBPASSWD = '/usr/sbin/chpasswd', '/usr/bin/gpasswd', '/usr/bin/smbpasswd'
-# Samba's entry is removed with pdbedit: smbpasswd -x refuses once the Linux user is gone.
+# Samba's entry is renamed and removed with pdbedit: smbpasswd cannot rename, and
+# its -x refuses once the Linux user is gone.
 PDBEDIT = '/usr/bin/pdbedit'
 TIMEOUT = 30
 
@@ -222,6 +223,9 @@ def fullname(system, name, new):
     check_fullname(new)
     account_of(system, name)
     command(system, [USERMOD, '-c', new, name])
+    # Samba keeps the full name it found when it made the entry. Failing here is
+    # harmless: an account without an entry has no copy to change.
+    system.run([PDBEDIT, '-r', '-u', name, f'--fullname={new}'], None)
 
 
 def group(system, action, group_name, name):

@@ -46,6 +46,7 @@ class Machine:
         self.calls = []        # (argv, stdin)
         self.fail = {}         # argv[0] (its basename) -> (exit code, message)
         self.smb = set()       # Samba's accounts
+        self.smb_names = {}    # their full names, as pdbedit was told them
 
     def passwd_entries(self):
         return list(self.passwd)
@@ -83,7 +84,10 @@ class Machine:
         elif name == 'smbpasswd':
             self.smb.add(argv[-1])
         elif name == 'pdbedit':
-            self.smb.discard(argv[-1])
+            if args[0] == '-r':
+                self.smb_names[args[2]] = args[3].removeprefix('--fullname=')
+            else:
+                self.smb.discard(argv[-1])
         return subprocess.CompletedProcess(argv, 0, '', '')
 
     def sudo_members(self):
@@ -181,6 +185,11 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.answer(['fullname', 'visitor', 'Visitor Two']), ['ok', ''])
         entry = next(e for e in self.machine.passwd if e.pw_name == 'visitor')
         self.assertEqual(entry.pw_gecos, 'Visitor Two')
+        # Samba's copy follows.
+        self.assertEqual(self.machine.smb_names, {'visitor': 'Visitor Two'})
+        # An account Samba does not know is renamed all the same.
+        self.machine.fail['pdbedit'] = (255, 'Username not found!')
+        self.assertEqual(self.answer(['fullname', 'visitor', '-x']), ['ok', ''])
         self.assertEqual(self.answer(['fullname', 'visitor', 'a:b'])[:2], ['error', str(helper.INVALID_PARAMETER)])
 
     def test_group_add_and_remove(self):
