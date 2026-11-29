@@ -9,11 +9,15 @@ USER is who logs on to the XP shell. It changes:
 
 - /etc/samba/smb.conf: Debian's [homes], [printers] and [print$] are switched
   off, their lines commented and marked, and a marked block at the end of
-  [global] lets guests in as USER ("guest account"). Only folders shared from
-  XP (usershares) are then reachable, read-only unless "Allow network users to
-  change my files" was ticked; as USER, because a home folder is closed to
-  Debian's guest, "nobody". The file as it was before the first change is kept
-  as smb.conf.lunaticos-orig.
+  [global] lets guests in and has every visitor, a guest or one who logs on with
+  a password, act as USER ("force user"), as XP's Simple File Sharing treats
+  every visitor alike. Only folders shared from XP (usershares) are then
+  reachable, read-only unless "Allow network users to change my files" was
+  ticked; as USER, because a home folder is closed to Debian's guest, "nobody",
+  and to the computer's other accounts. The guest account stays Debian's: were
+  it USER, Samba would take USER's files for the guest's, which the forced user
+  is not, and nobody could overwrite them. The file as it was before the first
+  change is kept as smb.conf.lunaticos-orig.
 - /etc/polkit-1/rules.d/50-lunaticos-samba.rules: USER, in the active local
   session, may start and stop smbd and nmbd, and nothing else.
 - smbd and nmbd no longer start at boot: the session runs them while something
@@ -41,7 +45,7 @@ SERVICES = ('smbd.service', 'nmbd.service')
 def settings(user):
     """The block for [global]."""
     return [BEGIN,
-            f'    guest account = {user}',
+            f'    force user = {user}',
             '    map to guest = bad user',
             '    usershare allow guests = yes',
             '    usershare max shares = 100',
@@ -195,11 +199,15 @@ def main():
         if not apply(files, user):
             print('Samba: set up already')
             return
-        print(f'Samba: only folders shared from XP, guests act as {user}')
+        print(f'Samba: only folders shared from XP, every visitor acts as {user}')
     if args.root == '/' and shutil.which('systemctl'):
         # Not at boot; a running one takes the new settings.
         subprocess.run(['systemctl', 'disable', *SERVICES], check=False)
         subprocess.run(['systemctl', 'try-restart', *SERVICES], check=False)
+    if args.root == '/' and shutil.which('net'):
+        # Samba remembers which Windows identity each Linux user has, the guest
+        # account's being the guest's: forget it, or files keep that owner.
+        subprocess.run(['net', 'cache', 'flush'], check=False)
 
 
 if __name__ == '__main__':

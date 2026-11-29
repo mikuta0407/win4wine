@@ -12,8 +12,8 @@
  * which runs "net usershare" and starts and stops Samba.
  *
  * "Allow network users to change my files" is Everyone's access in the
- * share's security descriptor: full control with it, reading without. Visitors
- * are guests, who act as the user who shares (session/samba_setup.py).
+ * share's security descriptor: full control with it, reading without. Visitors,
+ * guests or with an account, act as the user who shares (session/samba_setup.py).
  *
  * A usershare names a Linux folder; the Windows path it was shared by is kept
  * in HKLM\Software\win4wine\Shares, since several can lead to one folder, and

@@ -57,7 +57,10 @@ class Configuring(unittest.TestCase):
         text = setup.configure(DEBIAN, 'cr')
         sections = {section for section, _ in active(text)}
         self.assertEqual(sections, {'global', 'mine'})
-        self.assertIn(('global', 'guest account = cr'), active(text))
+        self.assertIn(('global', 'force user = cr'), active(text))
+        self.assertIn(('global', 'map to guest = bad user'), active(text))
+        # The sharing user is never the guest account too (see samba_setup.py).
+        self.assertFalse([line for _, line in active(text) if line.startswith('guest account')])
         self.assertIn(('global', 'load printers = no'), active(text))
         self.assertIn(('global', 'workgroup = WORKGROUP'), active(text))
 
@@ -66,14 +69,14 @@ class Configuring(unittest.TestCase):
         self.assertEqual(setup.configure(once, 'cr'), once)
         # Another user takes the first one's place.
         other = setup.configure(once, 'other')
-        self.assertNotIn('guest account = cr', other)
+        self.assertNotIn('force user = cr\n', other)
         self.assertEqual(other.count(setup.BEGIN), 1)
 
     def test_restore(self):
         for text in (DEBIAN, '[global]\n   a = b\n', '[global]\n   a = b', '[share]\n   path = /x\n', ''):
             with self.subTest(text=text[:20]):
                 made = setup.configure(text, 'cr')
-                self.assertIn(('global', 'guest account = cr'), active(made))
+                self.assertIn(('global', 'force user = cr'), active(made))
                 restored = setup.restore(made)
                 self.assertEqual([line for line in active(restored)], active(text))
         self.assertEqual(setup.restore(setup.configure(DEBIAN, 'cr')), DEBIAN)
