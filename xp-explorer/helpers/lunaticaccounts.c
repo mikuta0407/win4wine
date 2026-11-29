@@ -571,7 +571,7 @@ NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
     if (!name) return ERROR_INVALID_PARAMETER;
     if ((ret = find_account(name, &account))) return ret;
     request.length = sprintf(request.text, "op=delete\n");
-    add_line(&request, "name", name);
+    add_line(&request, "name", account.name);
     return run_helper(module, L"account.py", &request, NULL, 0);
 }
 
@@ -606,12 +606,12 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
         if (password && !password[0]) password = NULL;
         break;
     }
-    if (full && !_wcsicmp(full, account.full)) full = NULL;
+    if (full && !wcscmp(full, account.full)) full = NULL;
     if (password)
     {
         memset(&request, 0, sizeof(request));
         request.length = sprintf(request.text, "op=password\n");
-        add_line(&request, "name", name);
+        add_line(&request, "name", account.name);
         add_line(&request, "password", password);
         if ((ret = run_helper(module, L"account.py", &request, NULL, 0))) return ret;
     }
@@ -619,7 +619,7 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
     {
         memset(&request, 0, sizeof(request));
         request.length = sprintf(request.text, "op=fullname\n");
-        add_line(&request, "name", name);
+        add_line(&request, "name", account.name);
         add_line(&request, "fullname", full);
         if ((ret = run_helper(module, L"account.py", &request, NULL, 0))) return ret;
     }

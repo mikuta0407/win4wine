@@ -23,6 +23,8 @@
 
 #define PROVIDER L"C:\\xp\\bin\\lunaticaccounts.dll"
 #define TEST_USER L"lunatictest"
+/* The same account as a user may type it: names have no case in XP. */
+#define TYPED_USER L"LunaticTest"
 
 typedef NET_API_STATUS (WINAPI *user_enum)(DWORD, DWORD, BYTE **, DWORD, DWORD *, DWORD *, DWORD *);
 typedef NET_API_STATUS (WINAPI *user_get_info)(const WCHAR *, DWORD, BYTE **);
@@ -221,13 +223,14 @@ static void reads(void)
 
 static void changes(void)
 {
-    USER_INFO_1 add = {(WCHAR *)TEST_USER, L"pw one", 0, USER_PRIV_USER, NULL, NULL, 0, NULL};
+    USER_INFO_1 add = {(WCHAR *)TYPED_USER, L"pw one", 0, USER_PRIV_USER, NULL, NULL, 0, NULL};
     USER_INFO_1 bad = {(WCHAR *)L"Bad Name", L"pw", 0, USER_PRIV_USER, NULL, NULL, 0, NULL};
     USER_INFO_1003 password = {L"pw two"};
     USER_INFO_1011 full = {L"Lunatic Test"};
+    USER_INFO_1011 recapitalized = {L"lunatic TEST"};
     USER_INFO_11 *info = NULL;
     LOCALGROUP_MEMBERS_INFO_3 qualified;
-    WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1], qualified_name[64];
+    WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1], qualified_name[64], typed_qualified[64];
     DWORD computer_size = ARRAYSIZE(computer);
     BYTE *buffer = NULL;
     DWORD parm = 0, entries = 0, total = 0;
@@ -235,13 +238,14 @@ static void changes(void)
     GetComputerNameW(computer, &computer_size);
     _snwprintf(qualified_name, ARRAYSIZE(qualified_name), L"%ls\\%ls", computer, TEST_USER);
     qualified.lgrmi3_domainandname = qualified_name;
+    _snwprintf(typed_qualified, ARRAYSIZE(typed_qualified), L"%ls\\%ls", computer, TYPED_USER);
 
-    check("UserAdd of lunatictest succeeds", api.add_user(1, (BYTE *)&add, &parm) == NERR_Success);
+    check("UserAdd of LunaticTest succeeds", api.add_user(1, (BYTE *)&add, &parm) == NERR_Success);
     check("UserAdd of lunatictest again is NERR_UserExists (2224)",
           api.add_user(1, (BYTE *)&add, &parm) == 2224);
     check("UserAdd of a bad name is NERR_BadUsername (2202)", api.add_user(1, (BYTE *)&bad, &parm) == 2202);
-    check("UserGetInfo of lunatictest finds it", api.user_info(TEST_USER, 11, (BYTE **)&info) == NERR_Success &&
-          !_wcsicmp(info->usri11_name, TEST_USER));
+    check("UserGetInfo of it finds the account lunatictest, in lower case",
+          api.user_info(TYPED_USER, 11, (BYTE **)&info) == NERR_Success && !wcscmp(info->usri11_name, TEST_USER));
     NetApiBufferFree(info);
     info = NULL;
 
@@ -262,17 +266,23 @@ static void changes(void)
     NetApiBufferFree(buffer);
     buffer = NULL;
 
-    check("SetInfo 1003 changes the password", api.set_user(TEST_USER, 1003, (BYTE *)&password, &parm) ==
+    check("SetInfo 1003 changes the password", api.set_user(TYPED_USER, 1003, (BYTE *)&password, &parm) ==
           NERR_Success);
     check("SetInfo 1011 changes the full name", api.set_user(TEST_USER, 1011, (BYTE *)&full, &parm) == NERR_Success);
     check("the full name is the new one", api.user_info(TEST_USER, 11, (BYTE **)&info) == NERR_Success &&
           !wcscmp(info->usri11_full_name, L"Lunatic Test"));
     NetApiBufferFree(info);
     info = NULL;
+    check("SetInfo 1011 changes the full name's capitals",
+          api.set_user(TYPED_USER, 1011, (BYTE *)&recapitalized, &parm) == NERR_Success);
+    check("the full name has the new capitals", api.user_info(TEST_USER, 11, (BYTE **)&info) == NERR_Success &&
+          !wcscmp(info->usri11_full_name, L"lunatic TEST"));
+    NetApiBufferFree(info);
+    info = NULL;
     check("SetInfo level 0 (a rename) is ERROR_NOT_SUPPORTED",
           api.set_user(TEST_USER, 0, (BYTE *)&add, &parm) == ERROR_NOT_SUPPORTED);
     check("tester cannot be deleted (ERROR_ACCESS_DENIED)", api.del_user(L"tester") == ERROR_ACCESS_DENIED);
-    check("UserDel of lunatictest succeeds", api.del_user(TEST_USER) == NERR_Success);
+    check("UserDel of COMPUTER\\LunaticTest succeeds", api.del_user(typed_qualified) == NERR_Success);
     check("UserGetInfo of lunatictest is gone", api.user_info(TEST_USER, 1, (BYTE **)&info) == NERR_UserNotFound);
     check("UserDel of lunatictest again is NERR_UserNotFound (2221)", api.del_user(TEST_USER) == NERR_UserNotFound);
 }
