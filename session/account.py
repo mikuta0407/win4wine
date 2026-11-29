@@ -25,6 +25,7 @@ session's user run while they are in sudo. The result is written in one piece:
 The names and full name are checked here as the helper checks them, so that a
 bad one is refused at once, with the same code.
 """
+import os
 import re
 import subprocess
 import sys
@@ -50,7 +51,7 @@ PASSWORD_TOO_SHORT = 2245
 
 NAME = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 GROUPS = ('sudo', 'users')
-# pkexec's own answers: not allowed, and not installed (or the helper is not).
+# pkexec's own answers: not allowed (126, or 127 with its message on stderr).
 PKEXEC_REFUSED, PKEXEC_NOT_FOUND = 126, 127
 
 
@@ -107,7 +108,10 @@ def run_pkexec(argv, stdin):
     if result.returncode == PKEXEC_REFUSED:
         raise Refused(ACCESS_DENIED, 'polkit refused (session/account_setup.py)')
     if result.returncode == PKEXEC_NOT_FOUND:
-        raise Refused(NOT_SUPPORTED, 'The account helper is not installed (session/account_setup.py)')
+        # pkexec says 127 for a refusal too (no agent, or not allowed), and for a program it cannot find.
+        if not os.path.exists(HELPER):
+            raise Refused(NOT_SUPPORTED, 'The account helper is not installed (session/account_setup.py)')
+        raise Refused(ACCESS_DENIED, 'polkit refused (session/account_setup.py)')
     return result.stdout
 
 

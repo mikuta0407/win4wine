@@ -102,8 +102,18 @@ class Pkexec(unittest.TestCase):
                          ['error', str(account.ACCESS_DENIED)])
 
     def test_helper_missing(self):
+        # pkexec says 127 for a missing helper, and for a refusal: the helper's file tells them apart.
+        saved, account.HELPER = account.HELPER, str(self.dir / 'no-such-helper')
+        self.addCleanup(setattr, account, 'HELPER', saved)
         self.assertEqual(self.run_request({'op': 'delete', 'name': 'anna'}, 'missing')[:2],
                          ['error', str(account.NOT_SUPPORTED)])
+
+    def test_refused_as_127(self):
+        saved, account.HELPER = account.HELPER, str(self.dir / 'helper')
+        self.addCleanup(setattr, account, 'HELPER', saved)
+        (self.dir / 'helper').write_text('')
+        self.assertEqual(self.run_request({'op': 'delete', 'name': 'anna'}, 'missing')[:2],
+                         ['error', str(account.ACCESS_DENIED)])
 
     def test_no_pkexec(self):
         os.environ['PATH'] = str(self.dir / 'nothing')
