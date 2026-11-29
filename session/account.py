@@ -22,8 +22,10 @@ session's user run while they are in sudo. The result is written in one piece:
                                   a Windows error code
                                   what went wrong
 
-The names and full name are checked here as the helper checks them, so that a
-bad one is refused at once, with the same code.
+A name is taken in lower case, as XP's names have no case and Linux's are
+lower case: "Anna" typed into XP's wizard is the account anna. It and the full
+name are then checked as the helper checks them, so that a bad one is refused
+at once, with the same code.
 """
 import os
 import re
@@ -78,7 +80,7 @@ def check_password(password):
 def arguments(request):
     """(the helper's arguments, the password on stdin or None) for a request."""
     op = request.get('op')
-    name = check_name(request.get('name', ''))
+    name = check_name(request.get('name', '').lower())
     if op == 'add':
         fullname = check_fullname(request.get('fullname', ''))
         return ['add', name, fullname], check_password(request.get('password', ''))

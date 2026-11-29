@@ -76,6 +76,20 @@ class Pkexec(unittest.TestCase):
         self.run_request({'op': 'group', 'action': 'remove', 'group': 'sudo', 'name': 'anna'})
         self.assertEqual(self.argv()[-4:], ['group', 'remove', 'sudo', 'anna'])
 
+    def test_names_in_lower_case(self):
+        # XP's names have no case: "Anna" in the wizard is the Linux user anna.
+        for request, argv in (({'op': 'add', 'name': 'Anna', 'fullname': 'Anna Lee', 'password': 'Pw'},
+                               ['add', 'anna', 'Anna Lee']),
+                              ({'op': 'delete', 'name': 'ANNA'}, ['delete', 'anna']),
+                              ({'op': 'password', 'name': 'Anna', 'password': 'Pw'}, ['password', 'anna']),
+                              ({'op': 'fullname', 'name': 'Anna', 'fullname': 'ANNA'}, ['fullname', 'anna', 'ANNA']),
+                              ({'op': 'group', 'action': 'add', 'group': 'sudo', 'name': 'Anna'},
+                               ['group', 'add', 'sudo', 'anna'])):
+            self.assertEqual(self.run_request(request), ['ok', ''], request)
+            self.assertEqual(self.argv()[2:], argv, request)
+            # The password and the full name keep their capitals.
+            self.assertEqual(self.stdin(), request.get('password', ''), request)
+
     def test_no_password_on_a_command_line(self):
         self.run_request({'op': 'add', 'name': 'anna', 'fullname': 'A', 'password': 'Secret 1 !'})
         self.assertNotIn('Secret 1 !', self.argv())
