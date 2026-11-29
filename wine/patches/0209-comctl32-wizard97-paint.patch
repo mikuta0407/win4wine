@@ -1,0 +1,84 @@
+Subject: [PATCH] comctl32: repaint Wizard97 artwork on page changes
+
+Paint the header bitmap after it is loaded from a resource as well as
+when the caller passes a bitmap handle. Erase the whole page area on
+navigation so the previous page watermark does not remain in the margins.
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -2227,25 +2227,23 @@
+     }
+   }
+ 
+-  /* Invalidate the header area */
+-  if ( (psInfo->ppshheader.dwFlags & (PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)) &&
+-       (psInfo->ppshheader.dwFlags & PSH_HEADER) )
+-  {
+-    HWND hwndLineHeader = GetDlgItem(hwndDlg, IDC_SUNKEN_LINEHEADER);
+-    RECT r;
+-
+-    GetClientRect(hwndLineHeader, &r);
+-    MapWindowPoints(hwndLineHeader, hwndDlg, (LPPOINT) &r, 2);
+-    SetRect(&r, 0, 0, r.right + 1, r.top - 1);
++  PROPSHEET_ShowPage(hwndDlg, index, psInfo);
+ 
+-    InvalidateRect(hwndDlg, &r, TRUE);
++  /* The header, watermark and page margins belong to the sheet. Repaint
++   * all of that area when changing pages so the old artwork is erased. */
++  if ((psInfo->ppshheader.dwFlags & (PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)) &&
++      (psInfo->ppshheader.dwFlags & (PSH_HEADER | PSH_WATERMARK)))
++  {
++    HWND line = GetDlgItem(hwndDlg, IDC_SUNKEN_LINE);
++    RECT body, divider;
++
++    GetClientRect(hwndDlg, &body);
++    GetWindowRect(line, &divider);
++    MapWindowPoints(NULL, hwndDlg, (POINT *)&divider, 2);
++    body.bottom = divider.top;
++    RedrawWindow(hwndDlg, &body, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+   }
+ 
+-  /*
+-   * Display the new page.
+-   */
+-  PROPSHEET_ShowPage(hwndDlg, index, psInfo);
+-
+   if (psInfo->proppage[index].hasHelp)
+     EnableWindow(hwndHelp, TRUE);
+   else
+@@ -3411,6 +3409,7 @@
+ 	HFONT hOldFont;
+ 	COLORREF clrOld = 0;
+ 	int oldBkMode = 0;
++        BOOL has_bitmap;
+ 
+         GetClientRect(hwndLineHeader, &r);
+         MapWindowPoints(hwndLineHeader, hwnd, (LPPOINT) &r, 2);
+@@ -3418,11 +3417,14 @@
+ 
+         hOldFont = SelectObject(hdc, psInfo->hFontBold);
+ 
+-        if (psInfo->ppshheader.dwFlags & PSH_USEHBMHEADER)
++        has_bitmap = GetObjectW(psInfo->ppshheader.hbmHeader, sizeof(bm), &bm) != 0;
++        if (!(psInfo->ppshheader.dwFlags & PSH_WIZARD97_OLD) || !has_bitmap)
++            FillRect(hdc, &rzone, GetSysColorBrush(COLOR_WINDOW));
++
++        if (has_bitmap)
+         {
+             hbmp = SelectObject(hdcSrc, psInfo->ppshheader.hbmHeader);
+ 
+-            GetObjectW(psInfo->ppshheader.hbmHeader, sizeof(BITMAP), &bm);
+             if (psInfo->ppshheader.dwFlags & PSH_WIZARD97_OLD)
+             {
+                 /* Fill the unoccupied part of the header with color of the
+@@ -3453,9 +3455,6 @@
+             else
+             {
+                 int margin;
+-                hbr = GetSysColorBrush(COLOR_WINDOW);
+-                FillRect(hdc, &rzone, hbr);
+-
+                 /* Draw the header bitmap. It's always centered like a
+                  * common 49 x 49 bitmap. */
+                 margin = (rzone.bottom - 49) / 2;

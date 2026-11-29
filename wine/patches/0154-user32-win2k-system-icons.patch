@@ -1,0 +1,91 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] user32: Windows 2000's system icons in the win2k shell session
+
+Purpose: show Windows 2000's system icons in the win2k shell session --
+above all the Windows flag its explorer composes into the Start
+button's image -- as patches 0132 and 0141 do for Windows 7 and XP.
+Windows behavior: Windows 2000's user32.dll holds the system icons as
+icon groups 100 to 105. Its explorer builds the Start button's image
+by drawing the icon from LoadImageW(NULL, MAKEINTRESOURCE(105),
+IMAGE_ICON) -- user32's own resource 105, the flag -- with the text of
+explorer string 578.
+Wine before: shell_system_icon answered only the IDI_* names (32512
+to 32518) and only for the WIN7 and XP kinds, from
+C:\w7\res\user32-w7.dll / C:\xp\res\user32-xp.dll. The win2k session
+classified as WIN4WINE_SHELL_OTHER, so no module loaded and the raw
+OEM-id load the explorer uses (105, not IDI_WINLOGO's 32517) was not
+covered at all: the Start button showed Wine's wine glass.
+Change: patch 0019 now classifies WIN4WINE_SHELL=win2k as
+WIN4WINE_SHELL_WIN2K. In shell_system_icon, that kind loads
+C:\win2k\res\user32-win2k.dll (the prefix stages the genuine
+user32.dll there as data, never loaded as the system user32) and also
+answers the raw resource numbers 100 to 105, which name the same
+icons when the instance is NULL. Other sessions are unchanged.
+Evidence: tests/icon-flag-probe.c loads resource 105 the way the
+explorer does and reports the saturated primaries in its colour
+bitmap: the genuine flag has green and blue, Wine's glass has
+neither. Before this patch the probe (and the session's Start
+button) showed the glass; with it, the flag.
+Scope: the win2k shell session (WIN4WINE_SHELL_WIN2K) for the new
+path and the raw numbers; the IDI_* names behave as before in every
+session.
+---
+ dlls/user32/cursoricon.c | 25 ++++++++++++++++++-------
+ 1 file changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -1369,13 +1369,17 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+                              INT width, INT height, INT depth,
+                              BOOL fCursor, UINT loadflags);
+ 
+-/* The system icons (IDI_APPLICATION to IDI_SHIELD) of the Windows 7 and XP
+- * shell sessions are those of their user32.dll, which the prefix keeps as
+- * data in C:\w7\res\user32-w7.dll and C:\xp\res\user32-xp.dll (a data file
+- * named user32.dll would be taken for the loaded user32), as icons 100 to 106
+- * (XP's to 105). Shared ones are kept here, as Wine cannot name a data file's
+- * module for its own cache (so LR_COPYFROMRESOURCE scales them, as Windows
+- * does for a class's small icon). */
++/* The system icons (IDI_APPLICATION to IDI_SHIELD) of the Windows 7, XP
++ * and Windows 2000 shell sessions are those of their user32.dll, which the
++ * prefix keeps as data in C:\w7\res\user32-w7.dll, C:\xp\res\user32-xp.dll
++ * and C:\win2k\res\user32-win2k.dll (a data file named user32.dll would be
++ * taken for the loaded user32), as icons 100 to 106 (XP's and Windows 2000's
++ * to 105). Windows 2000's explorer also asks for them by their raw numbers
++ * (its Start button's flag is LoadImageW(NULL, MAKEINTRESOURCE(105))), so
++ * the win2k session answers those numbers too. Shared ones are kept here,
++ * as Wine cannot name a data file's module for its own cache (so
++ * LR_COPYFROMRESOURCE scales them, as Windows does for a class's small
++ * icon). */
+ static struct { WORD id; INT width, height, depth; HICON icon; } shell_icons[32];
+ static unsigned int shell_icon_count;
+ static HMODULE shell_icon_module;
+@@ -1389,7 +1393,13 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+     HICON icon;
+     WORD id;
+ 
+-    if (!IS_INTRESOURCE( name ) || LOWORD( name ) < LOWORD( IDI_APPLICATION ) || LOWORD( name ) > LOWORD( IDI_SHIELD ))
++    if (!IS_INTRESOURCE( name ))
++        return 0;
++    if (LOWORD( name ) >= LOWORD( IDI_APPLICATION ) && LOWORD( name ) <= LOWORD( IDI_SHIELD ))
++        id = ids[LOWORD( name ) - LOWORD( IDI_APPLICATION )];
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && LOWORD( name ) >= 100 && LOWORD( name ) <= 105)
++        id = LOWORD( name );
++    else
+         return 0;
+     if (!tried)
+     {
+@@ -1397,11 +1407,11 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+         tried = TRUE;
+         if (win4wine_shell() == WIN4WINE_SHELL_WIN7) path = L"C:\\w7\\res\\user32-w7.dll";
+         else if (win4wine_shell() == WIN4WINE_SHELL_XP) path = L"C:\\xp\\res\\user32-xp.dll";
++        else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) path = L"C:\\win2k\\res\\user32-win2k.dll";
+         if (path)
+             shell_icon_module = LoadLibraryExW( path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE );
+     }
+     if (!shell_icon_module) return 0;
+-    id = ids[LOWORD( name ) - LOWORD( IDI_APPLICATION )];
+     if (loadflags & LR_SHARED)
+         for (i = 0; i < shell_icon_count; i++)
+             if (shell_icons[i].id == id && shell_icons[i].width == width && shell_icons[i].height == height &&

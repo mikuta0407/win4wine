@@ -1,0 +1,28 @@
+Subject: [PATCH] setupapi: read Windows 2000 class icons from local media
+
+The Windows 2000 shell uses the device class and status icons of its own
+SetupAPI. The prefix stages the original file from the user's installation
+media as a data file. Fall back to the regular icon handling when a device
+class supplies an explicit IconPath, and leave other shells unchanged.
+The icons are read through LoadLibraryExW with LOAD_LIBRARY_AS_DATAFILE in
+the existing class image code. No Windows resources go into Wine's DLL.
+
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -35,6 +35,7 @@
+ #include "setupapi.h"
+ #include "commctrl.h"
+ #include "shellapi.h"
++#include "wine/win4wine.h"
+ #include "softpub.h"
+ #include "mscat.h"
+ #include "shlwapi.h"
+@@ -2160,6 +2161,8 @@
+             lstrcatW(file, expanded);
+         }
+     }
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++        lstrcpyW(file, L"C:\\win2k\\res\\setupapi-win2k.dll");
+     else
+     {
+         lstrcpyW(file, system_dir);

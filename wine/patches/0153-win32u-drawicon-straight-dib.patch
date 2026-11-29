@@ -1,0 +1,149 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: keep icons drawn into 32bpp DIB sections in straight alpha form
+
+Purpose: fix the mangled cut-out of per-pixel-alpha icons inside the
+win2k session (Linux applications' icons on the desktop, in Start-menu
+submenus and on taskbar buttons): their semi-transparent edge pixels
+were rendered as if blended over a solid white matte, so every modern
+anti-aliased icon showed a light fringe that is not in the image.
+Windows behavior: an icon drawn with DrawIconEx into a 32bpp DIB
+section keeps its straight (non-premultiplied) pixels and its alpha in
+the bitmap; that is the form other components read back -- the genuine
+Windows 2000 comctl32 renders each icon into its image list slot
+exactly this way and later pastes the stored image through its mask,
+and CreateIconIndirect-style reconstruction from the stored bitmap
+expects the straight form.
+Wine before: NtUserDrawIconEx always composited an alpha icon with
+NtGdiAlphaBlend, which stores PREMULTIPLIED pixels in the destination.
+Into a display surface that is correct, but into a storage bitmap it
+bakes the destination's current contents into the semi-transparent
+pixels (a freshly created slot reads as a black or white matte) and
+leaves an image that every later reader misinterprets: the image
+list's stored pixels for a (255,0,0,36) icon pixel read back as
+(36,0,0,36), and an icon reconstructed from the store was
+premultiplied a second time (over magenta it drew (224,0,219) instead
+of (255,0,219)).
+Change: in NtUserDrawIconEx, when an alpha icon is drawn unscaled
+into a memory DC whose selected bitmap is a 32bpp DIB section,
+composite it in straight form instead: copy the destination region to
+a scratch DIB section, apply the Porter-Duff "over" operator keeping
+straight alpha, and copy it back.  Display surfaces and scaled draws
+keep the AlphaBlend path, which is pixel-identical to before there
+(verified over a magenta field: (255,0,219) for the test pixel both
+ways).  With the store kept straight, the genuine comctl32's
+add-store-draw chain behaves as it does on Windows: the stored image
+is the icon itself (255,0,0,36), the draw pastes the icon's own
+colours, and GetIcon round-trips blend correctly again.
+Evidence: ~/np21test/win2k-live-diag/ICONCUT-REPORT.md -- test-icon
+alpha ramp measured at every stage (file, extraction, image list
+store, draw) before and after; playground shell screenshots pg-1.png
+(before: blend-over-white, MSE 1577 best-fit) and pg-3.png (after:
+raw-store model MSE 18 for Chrome's semi-transparent pixels,
+white-matte model 9513).
+Scope: win32u icon drawing for all sessions; only the unscaled
+DrawIconEx-into-32bpp-DIB-section case changes behavior.
+Evidence in this tree: tests/icon-alpha-probe.c draws an icon whose
+pixels are straight (255,0,0,36) into a zeroed 32bpp DIB section and
+reads the stored pixel back: (36,0,0,36) premultiplied before this
+patch, (255,0,0,36) straight with it.
+Note this
+restores the genuine Windows 2000 rendering, in which comctl32 v5's
+mask paste shows the icon's true edge colours unblended; full alpha
+blending in image lists is a comctl32 v6 property and remains absent
+in the win2k session, as on a real Windows 2000 machine.
+
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -832,6 +832,81 @@
+ }
+ 
+ /******************************************************************************
++ *           draw_alpha_icon_straight
++ *
++ * Composite an alpha icon over the bitmap selected in a memory DC, keeping
++ * the result in straight (non-premultiplied) form.  The AlphaBlend path
++ * stores premultiplied pixels, which is right for a display surface but
++ * destroys the image when the destination is a storage bitmap such as an
++ * image list slot: the stored copy is later read back as a straight image,
++ * so every semi-transparent pixel comes out matted or double-premultiplied.
++ * Windows keeps the straight form in a 32bpp DIB section; match that.
++ * Only the unscaled case is handled.  Returns FALSE when the destination
++ * is not a 32bpp DIB section, leaving the caller to fall back to
++ * AlphaBlend.
++ */
++static BOOL draw_alpha_icon_straight( HDC hdc_dest, INT x, INT y,
++                                      HBITMAP alpha, UINT width, UINT height )
++{
++    char buffer[sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD)];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    BITMAP bm;
++    HBITMAP bmp, tmp_bmp, old_bmp;
++    HDC dc, tmp_dc;
++    BYTE *src, *bits;
++    UINT i, j;
++    BOOL ret = FALSE;
++
++    if (get_gdi_object_type( hdc_dest ) != NTGDI_OBJ_MEMDC) return FALSE;
++    bmp = NtGdiGetDCObject( hdc_dest, NTGDI_OBJ_SURF );
++    if (!NtGdiExtGetObjectW( bmp, sizeof(bm), &bm )) return FALSE;
++    if (bm.bmBitsPixel != 32 || !bm.bmBits) return FALSE;
++
++    if (!(src = malloc( width * height * 4 ))) return FALSE;
++    dc = NtGdiCreateCompatibleDC( 0 );
++    tmp_dc = NtGdiCreateCompatibleDC( hdc_dest );
++    init_icon_bitmap_info( info, width, height, 32 );
++    tmp_bmp = NtGdiCreateDIBSection( NULL, NULL, 0, info, DIB_RGB_COLORS, 0, 0, 0, (void **)&bits );
++    if (dc && tmp_dc && tmp_bmp && export_icon_bitmap( dc, alpha, width, height, 32, src ))
++    {
++        old_bmp = NtGdiSelectBitmap( tmp_dc, tmp_bmp );
++        /* take the current destination pixels, composite over them in
++           straight form, and put the result back */
++        if (NtGdiBitBlt( tmp_dc, 0, 0, width, height, hdc_dest, x, y, SRCCOPY, 0, 0 ))
++        {
++            for (j = 0; j < height; j++)
++            {
++                BYTE *drow = bits + j * width * 4;
++                const BYTE *srow = src + j * width * 4;
++                for (i = 0; i < width; i++)
++                {
++                    const BYTE *s = srow + i * 4;  /* BGRA, premultiplied */
++                    BYTE *d = drow + i * 4;        /* BGRA, straight */
++                    UINT sa = s[3], da = d[3], oa, k;
++                    if (!sa) continue;
++                    oa = sa + da * (255 - sa) / 255;
++                    if (!oa) { d[0] = d[1] = d[2] = d[3] = 0; continue; }
++                    for (k = 0; k < 3; k++)
++                    {
++                        UINT premul = s[k] + (d[k] * da * (255 - sa) + 127 * 255) / (255 * 255);
++                        UINT v = (premul * 255 + oa / 2) / oa;
++                        d[k] = v > 255 ? 255 : (BYTE)v;
++                    }
++                    d[3] = (BYTE)oa;
++                }
++            }
++            ret = NtGdiBitBlt( hdc_dest, x, y, width, height, tmp_dc, 0, 0, SRCCOPY, 0, 0 );
++        }
++        if (old_bmp) NtGdiSelectBitmap( tmp_dc, old_bmp );
++    }
++    if (tmp_bmp) NtGdiDeleteObjectApp( tmp_bmp );
++    if (tmp_dc) NtGdiDeleteObjectApp( tmp_dc );
++    if (dc) NtGdiDeleteObjectApp( dc );
++    free( src );
++    return ret;
++}
++
++/******************************************************************************
+  *	     NtUserDrawIconEx (win32u.@)
+  */
+ BOOL WINAPI NtUserDrawIconEx( HDC hdc, INT x0, INT y0, HICON icon, INT width,
+@@ -920,6 +995,10 @@
+         }
+         if (alpha_blend)
+         {
++            if (width == (INT)obj->frame.width && height == (INT)obj->frame.height &&
++                draw_alpha_icon_straight( hdc_dest, x, y, obj->frame.alpha,
++                                          obj->frame.width, obj->frame.height ))
++                goto done;
+             NtGdiSelectBitmap( mem_dc, obj->frame.alpha );
+             if (NtGdiAlphaBlend( hdc_dest, x, y, width, height, mem_dc,
+                                  0, 0, obj->frame.width, obj->frame.height,

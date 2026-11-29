@@ -1,0 +1,29 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u -- SPI_SETMOUSESPEED takes its value in pvParam.
+
+Patch 0204: win32u -- SPI_SETMOUSESPEED takes its value
+in pvParam, not in uiParam.
+
+For SPI_SETMOUSESPEED the new speed (1..20) travels in
+pvParam and uiParam must be zero. The dispatch passed val
+(uiParam) to the uint entry's setter, so every set wrote
+MouseSensitivity "0" into the registry and still returned
+success. Measured on the port, 2026-11-17 (spiprobe): SET
+14 returned TRUE, a following GET still returned 0 and the
+registry still held "0" -- which is why the genuine mouse
+applet's Apply always landed on 0 whatever the slider said
+(H61). Hand the setter PtrToUlong( ptr ) as the value, the
+convention set_dword_entry in this same file already uses
+for pointer-carried values.
+---
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6665,7 +6665,7 @@
+         ret = get_entry( &entry_MOUSESPEED, val, ptr );
+         break;
+     case SPI_SETMOUSESPEED:
+-        ret = set_entry( &entry_MOUSESPEED, val, ptr, winini );
++        ret = set_entry( &entry_MOUSESPEED, PtrToUlong( ptr ), ptr, winini );
+         break;
+     case SPI_GETSCREENSAVERRUNNING:
+         ret = get_entry( &entry_SCREENSAVERRUNNING, val, ptr );

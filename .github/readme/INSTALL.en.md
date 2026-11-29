@@ -4,13 +4,13 @@
 
 > [!WARNING]
 > - Obtain the Windows XP ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
-> - This is an experimental project. It has only been tested on a **freshly installed Debian 13** set up with `scripts/setup.sh`;
+> - This is an experimental project. These instructions assume a fresh installation;
 >   installing it on a system already in use has not been tried. The script installs packages and may change LightDM's
 >   settings (see "2. What the script does"). A virtual machine or a spare machine is recommended.
 
 ## Requirements
 
-- A **Debian 13 (trixie) amd64** machine (real or virtual). No desktop environment is needed.
+- A **Debian 13 (trixie) or Fedora x86_64** machine (real or virtual). No desktop environment is needed.
   On Arch Linux and its derivatives (CachyOS, ...), `scripts/setup.sh` installs the same packages with pacman
   and keeps the display manager in use (untested beyond the package step). The checkout path must not contain spaces.
 - A **Windows XP Professional SP3 (x86) ISO** (or an XP Windows directory), **Japanese or English**; which one is
@@ -28,6 +28,15 @@ cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
 
+On Fedora, pass the same arguments to `scripts/setup-fedora.sh`. It installs dependencies through DNF.
+
+```sh
+scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --greeter
+```
+
+To use the BlackWingCat Extended Kernel startup artwork, supply your own Extended Kernel package and follow
+the [Plymouth theme setup](../../docs/win2k.md#セッション設定と通知領域).
+
 | Option | Meaning |
 |---|---|
 | `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO |
@@ -36,11 +45,13 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper) |
 | `--dpi N` | the screen's DPI (XP's "DPI setting"): 96 (normal), 120 (large) or any value from 19 to 480; for the XP shell, the Linux applications in its session and the Welcome screen |
 | `--wayland` | also install the Wayland session "XP Shell (Wine, Wayland)" (builds labwc and wlroots): a scale per monitor, scales such as 125% or 150%, XP frames for Wayland applications; with `--greeter` it becomes the Welcome screen's default session. **Even more experimental than the X11 session** (tested less, with known limits; [docs/wayland.md](../../docs/wayland.md)) |
-| `--wine-install DIR` | use a Wine built on another Debian 13 machine (a copy of its `.local/wine-install`) instead of building it here |
+| `--wine-install DIR` | reuse a Wine built with the same patches on the same distribution (a copy of `.local/wine-install`) |
 | `--jobs N` | parallel jobs for the Wine build (default: the number of CPUs) |
 | `--no-shadowfb` | on a virtual machine, leave the way X draws as it is (step 8 of "2. What the script does") |
 | `--shell reactos` | set up ReactOS's shell instead of XP's (no `--media`; see "The ReactOS shell" below) |
 | `--shell win7` | set up Windows 7's shell (experimental); `--media` is a Windows 7 ISO (see "The Windows 7 shell" below) |
+| `--shell win2k` | set up [the Windows 2000 shell](../../docs/win2k.md) using Windows 2000 SP4 media |
+| `--xp-tray-media PATH` | optionally extract extra Wi-Fi resources for the Windows 2000 session from your XP SP3 media |
 | `--lang ja\|en` | the ReactOS shell's language (default: `ja` if the current locale is Japanese, else `en`) |
 
 If it fails, just run it again: finished steps are skipped. Everything it builds stays in `.local/` of this checkout.

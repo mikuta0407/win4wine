@@ -26,10 +26,13 @@ parser.add_argument('--font-smoothing', choices=('standard', 'cleartype'),
 args = parser.parse_args()
 prefix = Path(os.environ['WINEPREFIX']).resolve(strict=True)
 reactos = (prefix / 'reactos-shell.json').is_file()
-if not reactos and not (prefix / 'xp-shell.json').is_file():
-    raise SystemExit('Not a dedicated XP prefix')
+win2k = (prefix / 'win2k-shell.json').is_file()
+if not (reactos or win2k or (prefix / 'xp-shell.json').is_file()):
+    raise SystemExit('Not a dedicated XP, ReactOS or Windows 2000 prefix')
 if reactos and (args.theme or args.menu or args.font_smoothing):
     raise SystemExit("The ReactOS shell has the classic look and Start menu only; give --dpi alone")
+if win2k and (args.theme or args.menu or args.font_smoothing or args.font_rendering):
+    raise SystemExit('For a Windows 2000 prefix, give --dpi alone')
 if args.theme == 'luna' and not (prefix / 'drive_c/windows/Resources/Themes/Luna/luna.msstyles').is_file():
     raise SystemExit('Luna must be extracted from your local XP media first')
 theme_helper = Path(__file__).resolve().parents[1] / '.local/bridge/theme-settings.exe'
@@ -37,6 +40,8 @@ if args.theme and not theme_helper.is_file():
     raise SystemExit('Build bridge-wm before selecting a theme')
 wine = os.environ.get('WINE', 'wine')
 env = dict(os.environ, WINEDLLOVERRIDES='explorer,shell32,shdocvw,browseui,shlwapi,uxtheme=b;mscoree,mshtml=')
+if win2k:
+    env.update(WIN4WINE_EXTERNAL_SHELL='1', WIN4WINE_SHELL='win2k')
 def reg(key, name, value, kind='REG_SZ'):
     subprocess.run([wine, 'reg', 'add', key, '/v', name, '/t', kind, '/d', str(value), '/f'], env=env, check=True)
 if args.font_rendering:

@@ -1,0 +1,31 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u gradient -- clamp the DDA result instead of wrapping it into a BYTE.
+
+Patch 0180's fixed-step model rounds the per-pixel step, so
+over a long run the accumulated value can overshoot the end
+color: 0 -> 65535 over 40000 pixels has step 2 and reaches
+79998 at the last pixel, which the (BYTE) cast wrapped to 56
+-- a dark pixel at the bright end of the gradient (and the
+mirror image below zero on a falling run). A gradient is
+monotonic on the genuine system; clamp the accumulated
+16-bit value to [0, 65535] before the shift. Within the
+measured domain (the 92-pixel caption run) the clamp never
+engages and the output is unchanged.
+---
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -4925,7 +4925,13 @@
+ {
+     int dv = (int)v1 - (int)v0;
+     int step = (dv + (dv >= 0 ? (int)len / 2 : -(int)len / 2)) / (int)len;
+-    return (BYTE)(((int)v0 + (int)pos * step) >> 8);
++    int value = (int)v0 + (int)pos * step;
++    /* The rounded step can overshoot the end color over a long
++     * run; the genuine gradient saturates there rather than
++     * wrapping into the opposite end of the range. */
++    if (value < 0) value = 0;
++    if (value > 0xffff) value = 0xffff;
++    return (BYTE)(value >> 8);
+ }
+ 
+ static inline DWORD gradient_rgb_8888( const TRIVERTEX *v, unsigned int pos, unsigned int len )

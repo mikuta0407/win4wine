@@ -1,0 +1,58 @@
+Subject: [PATCH] setupapi: handle clearing class install parameters
+
+A NULL class parameter buffer with size zero clears the parameters.
+The Windows 2000 hardware wizard uses this call on cancellation. The
+stub dereferences the buffer while logging and crashes in that case.
+
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -4445,9 +4445,8 @@
+        PSP_CLASSINSTALL_HEADER ClassInstallParams,
+        DWORD ClassInstallParamsSize)
+ {
+-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
+-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
+-    return FALSE;
++    return SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData,
++                                         ClassInstallParams, ClassInstallParamsSize);
+ }
+ 
+ /***********************************************************************
+@@ -4459,9 +4458,33 @@
+        PSP_CLASSINSTALL_HEADER ClassInstallParams,
+        DWORD ClassInstallParamsSize)
+ {
+-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
+-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
+-    return FALSE;
++    struct device *device;
++
++    TRACE("%p, %p, %p, %lu\n", DeviceInfoSet, DeviceInfoData, ClassInstallParams,
++          ClassInstallParamsSize);
++
++    if (ClassInstallParams)
++    {
++        FIXME("Setting class install parameters is not implemented.\n");
++        return FALSE;
++    }
++
++    if (!get_device_set(DeviceInfoSet))
++        return FALSE;
++    if (ClassInstallParamsSize)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++
++    if (DeviceInfoData)
++    {
++        if (!(device = get_device(DeviceInfoSet, DeviceInfoData)))
++            return FALSE;
++        device->params.Flags &= ~DI_CLASSINSTALLPARAMS;
++    }
++
++    return TRUE;
+ }
+ 
+ static BOOL call_coinstallers(WCHAR *list, DI_FUNCTION function, HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)

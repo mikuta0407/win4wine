@@ -1,33 +1,89 @@
 """Bounded public X11 icon extraction for the native-window bridge."""
 import struct
+import sys
 from Xlib import X, Xatom, Xutil, error
 
 MAX_SIDE = 256
 MAX_WORDS = 262144
+MAX_SOURCE_SIDE = 1024
+MAX_TRAILING_HEADERS = 8
 
 
 def net_icon(window, atom, side=32):
     prop = window.get_property(atom, Xatom.CARDINAL, 0, MAX_WORDS)
-    if not prop or prop.format != 32 or prop.bytes_after:
+    if not prop or prop.format != 32:
         return None
     values = prop.value
+    total = len(values) + prop.bytes_after // 4
     offset, best = 0, None
-    while offset < len(values):
-        if len(values) - offset < 2:
-            return None
-        width, height = map(int, values[offset:offset+2])
+    remaining_reads = MAX_TRAILING_HEADERS
+    while offset + 2 <= total:
+        header = values[offset:offset+2]
+        if len(header) != 2:
+            # Jump over the pixels of a large variant to find smaller ones
+            # that follow it. Keep the number of X round trips bounded.
+            if not remaining_reads:
+                break
+            remaining_reads -= 1
+            prop = window.get_property(atom, Xatom.CARDINAL, offset, 2)
+            if not prop or prop.format != 32 or len(prop.value) != 2:
+                return None
+            header = prop.value
+        width, height = map(int, header)
         offset += 2
-        if not width or not height or width * height > len(values) - offset:
+        if not width or not height:
             return None
-        if width <= MAX_SIDE and height <= MAX_SIDE:
+        if width * height > total - offset:
+            return None
+        if width <= MAX_SOURCE_SIDE and height <= MAX_SOURCE_SIDE:
             candidate = (abs(max(width, height)-side), -width*height, offset, width, height)
             if best is None or candidate < best:
                 best = candidate
         offset += width * height
-    if best is None:
+    if best is None or offset == total - 1:
         return None
     _, _, offset, width, height = best
-    return width, height, [int(p) for p in values[offset:offset+width*height]]
+    count = width * height
+    pixels = values[offset:offset+count]
+    if len(pixels) != count:
+        prop = window.get_property(atom, Xatom.CARDINAL, offset, count)
+        if not prop or prop.format != 32 or len(prop.value) != count:
+            return None
+        pixels = prop.value
+    if max(width, height) > MAX_SIDE:
+        width, height, pixels = shrink_large(width, height, pixels, side)
+    return (width, height, pixels) if any(pixel >> 24 for pixel in pixels) else None
+
+
+def shrink_large(width, height, pixels, side):
+    """Scale an oversized X icon before the bridge's Win32 size limit."""
+    try:
+        import gi
+        gi.require_version('GdkPixbuf', '2.0')
+        from gi.repository import GdkPixbuf, GLib
+    except (ImportError, ValueError):
+        return shrink(width, height, pixels, side)
+
+    if sys.byteorder == 'big':
+        pixels.byteswap()
+    bgra = pixels.tobytes()
+    rgba = bytearray(bgra)
+    rgba[0::4], rgba[2::4] = bgra[2::4], bgra[0::4]
+    image = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(rgba)), GdkPixbuf.Colorspace.RGB,
+                                          True, 8, width, height, width * 4)
+    scale = side / max(width, height)
+    width, height = max(1, round(width * scale)), max(1, round(height * scale))
+    image = image.scale_simple(width, height, GdkPixbuf.InterpType.HYPER)
+    rgb = image.get_pixels()
+    stride = image.get_rowstride()
+    out = [0] * (side * side)
+    left, top = (side - width) // 2, (side - height) // 2
+    for y in range(height):
+        for x in range(width):
+            offset = y * stride + x * 4
+            r, g, b, a = rgb[offset:offset+4]
+            out[(top + y) * side + left + x] = a << 24 | r << 16 | g << 8 | b
+    return side, side, out
 
 
 def pixmap_pixels(display, pixmap):

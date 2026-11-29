@@ -1,0 +1,72 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: interpolate gradients with a rounded fixed step
+
+GradientFill's horizontal and vertical interpolation is a
+fixed-step DDA, not an exact lerp.  Measured on the reference
+Windows 2000 machine (Minesweeper's caption gradient, a 92-pixel
+run from (10,36,106) to (166,202,240)): the exact interpolation
+was one unit too bright at exactly pos = len/4, len/2 and 3len/4
+(R 49/88/127 against the genuine 48/87/126).  Solving the step
+range from the genuine samples on each channel gives a rounded
+step (the green channel's step is provably 462, excluding the
+truncated 461):
+
+    step  = round((v1 - v0) / len)     (half away from zero)
+    value = (v0 + pos * step) >> 8
+
+This reproduces the genuine run at all but four of the 92
+columns; the rest sit next to the gradient mesh's diagonal and
+are within one unit.  An earlier revision of this patch used a
+truncating step, which left 26 columns one unit dark; the model
+had been checked against the formula instead of the reference,
+which hid that.
+
+Applied to gradient_rgb_8888 and gradient_rgb_24.  The dithered
+555/8 paths and the triangle (barycentric) paths are unmeasured
+and untouched.
+---
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -4915,22 +4915,35 @@ static void blend_rects_null(const dib_info *dst, int num, const RECT *rc,
+ {
+ }
+ 
++/* Windows interpolates a gradient with a fixed-step DDA: the step is
++ * the color difference divided by the length, rounded to the nearest
++ * integer, and each pixel advances by that fixed step.  Measured on
++ * Windows 2000's caption gradient: an exact lerp is one unit too
++ * bright at the quarter points of the run, and a truncating step
++ * leaves the green and blue channels one unit dark. */
++static inline BYTE gradient_channel( USHORT v0, USHORT v1, unsigned int pos, unsigned int len )
++{
++    int dv = (int)v1 - (int)v0;
++    int step = (dv + (dv >= 0 ? (int)len / 2 : -(int)len / 2)) / (int)len;
++    return (BYTE)(((int)v0 + (int)pos * step) >> 8);
++}
++
+ static inline DWORD gradient_rgb_8888( const TRIVERTEX *v, unsigned int pos, unsigned int len )
+ {
+     BYTE r, g, b, a;
+-    r = (v[0].Red   * (len - pos) + v[1].Red   * pos) / len / 256;
+-    g = (v[0].Green * (len - pos) + v[1].Green * pos) / len / 256;
+-    b = (v[0].Blue  * (len - pos) + v[1].Blue  * pos) / len / 256;
+-    a = (v[0].Alpha * (len - pos) + v[1].Alpha * pos) / len / 256;
++    r = gradient_channel( v[0].Red,   v[1].Red,   pos, len );
++    g = gradient_channel( v[0].Green, v[1].Green, pos, len );
++    b = gradient_channel( v[0].Blue,  v[1].Blue,  pos, len );
++    a = gradient_channel( v[0].Alpha, v[1].Alpha, pos, len );
+     return a << 24 | r << 16 | g << 8 | b;
+ }
+ 
+ static inline DWORD gradient_rgb_24( const TRIVERTEX *v, unsigned int pos, unsigned int len )
+ {
+     BYTE r, g, b;
+-    r = (v[0].Red   * (len - pos) + v[1].Red   * pos) / len / 256;
+-    g = (v[0].Green * (len - pos) + v[1].Green * pos) / len / 256;
+-    b = (v[0].Blue  * (len - pos) + v[1].Blue  * pos) / len / 256;
++    r = gradient_channel( v[0].Red,   v[1].Red,   pos, len );
++    g = gradient_channel( v[0].Green, v[1].Green, pos, len );
++    b = gradient_channel( v[0].Blue,  v[1].Blue,  pos, len );
+     return r << 16 | g << 8 | b;
+ }
+ 

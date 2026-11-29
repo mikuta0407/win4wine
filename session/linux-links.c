@@ -32,6 +32,22 @@ static HRESULT save(WCHAR **field)
     hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&link);
     if (FAILED(hr)) return hr;
     hr = IShellLinkW_SetPath(link, field[TARGET]);
+    if (SUCCEEDED(hr))
+    {
+        /* The target's ID list is not a decoration: the shell's own
+         * context-menu handler for shortcuts builds the Open verb from
+         * it, and a link saved with a path alone cannot be opened from
+         * the Start menu of a genuine shell (its handler fails the
+         * whole menu). Wine's SetPath records no ID list, so set the
+         * one the path parses to, as a link saved by Explorer has. */
+        LPITEMIDLIST target = NULL;
+        hr = SHParseDisplayName(field[TARGET], NULL, &target, 0, NULL);
+        if (SUCCEEDED(hr))
+        {
+            hr = IShellLinkW_SetIDList(link, target);
+            CoTaskMemFree(target);
+        }
+    }
     if (SUCCEEDED(hr)) hr = IShellLinkW_SetArguments(link, field[ARGUMENTS]);
     if (SUCCEEDED(hr) && *field[DIRECTORY]) hr = IShellLinkW_SetWorkingDirectory(link, field[DIRECTORY]);
     if (SUCCEEDED(hr) && *field[ICON]) hr = IShellLinkW_SetIconLocation(link, field[ICON], 0);

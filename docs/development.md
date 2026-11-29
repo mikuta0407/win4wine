@@ -10,12 +10,17 @@
 | `bridge-wm/` | X11 の WM（`wm.py`）、Win32 の代理（`proxy.c`）、トレイの仲介（`tray.py`）、調査用の道具（`inspect.c`） |
 | `wayland/` | Wayland のセッション: labwc と wlroots の版（`upstream.env`）、パッチ（`patches/`）、ビルド（`build.sh`）、labwc の設定（`labwc/`）、起動（`session.sh`） |
 | `session/` | セッションの起動と見張り（`supervisor.py`）、Linux のアプリのスタートメニュー（`linux_apps.py`）、セッションの外から使う `win4wine-wine`（`wine.py`。Wine の環境は `wineenv.py`）、セッションの登録 |
-| `prefix/` | prefix の作成（`create.py`）、更新（`stage.py`）、見た目と DPI（`display.py`）、レジストリの設定（registry profile） |
-| `extract/` | ISO から必要なファイルだけを取り出す（`extract.py`）、XP の言語の判断（`media.py`） |
-| `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
+| `prefix/` | prefix の作成（`create.py`）、更新（`stage.py`）、見た目と DPI（`display.py`）、Windows 2000 の作成と更新（`win2k.py`） |
+| `extract/` | ISO からの資産抽出（XP は `extract.py`、Windows 2000 は `win2k.py`）、XP の言語の判断（`media.py`） |
+| `greeter/` | LightDM のようこそ画面とログオン・ログオフ。Windows 2000 のダイアログは `w2kdialog.py` |
 | `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、コミット前の検査 |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
 | `localres/`, `.local/` | ISO、取り出したファイル、prefix、ビルド、ログ、画面。**Git の管理外です** |
+
+共通部の不具合を調べるときは、`session/` の起動処理と `bridge-wm/` または `wayland/` の
+ウィンドウ連携を起点にします。Windows 2000 の資産・登録・画面の検証手順は
+[Windows 2000](win2k.md) を参照してください。共通部の変更は個人用 prefix のコピーか
+試験用 prefix で再現し、別のシェルでも同じ症状が出るか確認できます。
 
 ## Git の設定
 
@@ -50,6 +55,7 @@ export DISPLAY=:95 WINE=/work/.local/wine-install/bin/wine
 ```
 
 - `wine/build.sh` は `WINE_SOURCE`、`WINE_BUILD`、`WINE_INSTALL`、`JOBS` で場所と並列数を変えられます。
+  Windows 2000 用は `WINE_PROFILE=win2k ./wine/build.sh` で別にビルドします。
   Wine は新しい WoW64 の方式（`--enable-archs=i386,x86_64`）でビルドするので、i386 のライブラリは要りません。
 - パッチを変えたら、**新しいソースとビルドディレクトリで configure から**ビルドして確かめてください。使い回したビルド
   ディレクトリでは古いオブジェクトが残り、漏れ（ヘッダーの登録など）に気づけません。
@@ -62,7 +68,7 @@ export DISPLAY=:95 WINE=/work/.local/wine-install/bin/wine
 ## パッチ
 
 ```sh
-python3 wine/patch-state.py SOURCE wine/patches --apply   # 未改変の Wine 11.0 に全部当たるか
+python3 wine/patch-state.py SOURCE wine/patches --apply --profile win2k   # Win2k を含む全パッチを確認
 ```
 
 labwc と wlroots のパッチも同じ道具で確かめられます（`wine/patch-state.py SOURCE wayland/patches/labwc --apply`。
@@ -88,6 +94,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）。ASSETS は `extract/reactos.py` が取り出したもの |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `tests/patch_state.py`, `tests/font_*.py`, `tests/workarea.py`, `tests/dpi_settings.py` | 単体の試験 |
+| `d3dx9-43-test.exe` | ビルド済み Wine から `d3dx9_43.dll` を静的に読み込み、座標変換を確認。更新済み prefix で 32 ビット版と 64 ビット版を実行します |
 | `tests/xp_language.py [ja=ASSETS] [en=ASSETS]` | 日本語版と英語版の XP で変わるレジストリの設定と、取り出したファイルの言語の判断 |
 | `tests/*.c` | 公開 API のプローブ。同じものを Wine と実際の XP で動かして数値を比べます（DPI は `dpi-metrics.c`、`char-widths-dpi.c`、`caption-glyph-dpi.c`、`text-bits-dpi.c`） |
 

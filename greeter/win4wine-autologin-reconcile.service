@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconcile win4wine managed autologin before LightDM
+Before=lightdm.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/win4wine/win4wine-autologin-reconcile
+TimeoutStartSec=8s
+
+[Install]
+WantedBy=multi-user.target

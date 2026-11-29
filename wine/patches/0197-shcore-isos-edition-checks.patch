@@ -1,0 +1,151 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] shcore: decide IsOS edition checks from the product type and suite mask
+
+Wine's IsOS never looked at the product type or suite mask:
+the Windows 2000 server-family checks returned TRUE for every
+NT 5.0/5.1 system and the generic server checks for every NT
+system, so a workstation install reported itself as Server,
+Advanced Server and Datacenter all at once. Measured against
+the genuine function (SHLWAPI ordinal 437, which forwards
+here) on a Windows 2000 Professional install: it returns TRUE
+only for OS_NT, OS_NT4ORGREATER, OS_WIN2000ORGREATER (both
+spellings) and OS_WIN2000PRO. The visible symptom was the
+genuine logon screen saver choosing its Datacenter banner.
+
+Use OSVERSIONINFOEXW and decide the edition checks the way
+the genuine function does: the WIN2000* checks are 5.0-only
+and key off the product type, with the Advanced/Datacenter
+gradations from VER_SUITE_ENTERPRISE/VER_SUITE_DATACENTER and
+Terminal from VER_SUITE_TERMINAL; OS_PROFESSIONAL/OS_HOME are
+the 5.1 workstation split on VER_SUITE_PERSONAL; the generic
+server family excludes 5.0; OS_ANYSERVER is any server
+product type; OS_WEBSERVER/OS_SMALLBUSINESSSERVER are their
+suite bits; OS_EMBEDDED is VER_SUITE_EMBEDDEDNT;
+OS_TERMINALCLIENT is the remote-session metric;
+OS_FASTUSERSWITCHING is an XP workstation feature (it
+returned TRUE unconditionally). OS_DOMAINMEMBER is left as
+is: a join state, not a version fact.
+
+---
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -2389,16 +2389,26 @@
+  */
+ BOOL WINAPI IsOS(DWORD feature)
+ {
+-    DWORD platform, majorv, minorv;
+-    OSVERSIONINFOA osvi;
++    DWORD platform, majorv, minorv, producttype, suitemask;
++    BOOL is2000, server;
++    OSVERSIONINFOEXW osvi;
+ 
+-    osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOA);
+-    if (!GetVersionExA(&osvi))
++    memset(&osvi, 0, sizeof(osvi));
++    osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEXW);
++    if (!GetVersionExW((OSVERSIONINFOW *)&osvi))
+         return FALSE;
+ 
+     majorv = osvi.dwMajorVersion;
+     minorv = osvi.dwMinorVersion;
+     platform = osvi.dwPlatformId;
++    producttype = osvi.wProductType;
++    suitemask = osvi.wSuiteMask;
++    /* The edition checks below are meaningless without the
++     * product type and suite mask: Windows 2000 Professional,
++     * Server, Advanced Server and Datacenter share one version
++     * number and differ only in these two fields. */
++    is2000 = (platform == VER_PLATFORM_WIN32_NT && majorv == 5 && minorv == 0);
++    server = (producttype == VER_NT_SERVER || producttype == VER_NT_DOMAIN_CONTROLLER);
+ 
+ #define ISOS_RETURN(x) \
+     TRACE("(%#lx) ret %d\n",feature,(x)); \
+@@ -2422,21 +2432,21 @@
+     case OS_WIN98_GOLD:
+         ISOS_RETURN(platform == VER_PLATFORM_WIN32_WINDOWS && minorv == 10);
+     case OS_WIN2000PRO:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5);
++        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5
++                    && producttype == VER_NT_WORKSTATION);
+     case OS_WIN2000SERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && (minorv == 0 || minorv == 1));
++        ISOS_RETURN(is2000 && server);
+     case OS_WIN2000ADVSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && (minorv == 0 || minorv == 1));
++        ISOS_RETURN(is2000 && server
++                    && (suitemask & (VER_SUITE_ENTERPRISE | VER_SUITE_DATACENTER)));
+     case OS_WIN2000DATACENTER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && (minorv == 0 || minorv == 1));
++        ISOS_RETURN(is2000 && server && (suitemask & VER_SUITE_DATACENTER));
+     case OS_WIN2000TERMINAL:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && (minorv == 0 || minorv == 1));
++        ISOS_RETURN(is2000 && (suitemask & VER_SUITE_TERMINAL));
+     case OS_EMBEDDED:
+-        FIXME("(OS_EMBEDDED) What should we return here?\n");
+-        return FALSE;
++        ISOS_RETURN((suitemask & VER_SUITE_EMBEDDEDNT) != 0);
+     case OS_TERMINALCLIENT:
+-        FIXME("(OS_TERMINALCLIENT) What should we return here?\n");
+-        return FALSE;
++        ISOS_RETURN(GetSystemMetrics(SM_REMOTESESSION) != 0);
+     case OS_TERMINALREMOTEADMIN:
+         FIXME("(OS_TERMINALREMOTEADMIN) What should we return here?\n");
+         return FALSE;
+@@ -2447,22 +2457,27 @@
+     case OS_XPORGREATER:
+         ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5 && minorv >= 1);
+     case OS_HOME:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5 && minorv >= 1);
++        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv == 5 && minorv == 1
++                    && producttype == VER_NT_WORKSTATION && (suitemask & VER_SUITE_PERSONAL));
+     case OS_PROFESSIONAL:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv == 5 && minorv == 1
++                    && producttype == VER_NT_WORKSTATION && !(suitemask & VER_SUITE_PERSONAL));
+     case OS_DATACENTER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN(!is2000 && server && (suitemask & VER_SUITE_DATACENTER));
+     case OS_ADVSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5);
++        ISOS_RETURN(!is2000 && server
++                    && (suitemask & (VER_SUITE_ENTERPRISE | VER_SUITE_DATACENTER)));
+     case OS_SERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN(!is2000 && server);
+     case OS_TERMINALSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN(!is2000 && (suitemask & VER_SUITE_TERMINAL));
+     case OS_PERSONALTERMINALSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && minorv >= 1 && majorv >= 5);
++        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5 && minorv >= 1
++                    && (suitemask & VER_SUITE_SINGLEUSERTS));
+     case OS_FASTUSERSWITCHING:
+-        FIXME("(OS_FASTUSERSWITCHING) What should we return here?\n");
+-        return TRUE;
++        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT
++                    && (majorv > 5 || (majorv == 5 && minorv >= 1))
++                    && producttype == VER_NT_WORKSTATION);
+     case OS_WELCOMELOGONUI:
+         FIXME("(OS_WELCOMELOGONUI) What should we return here?\n");
+         return FALSE;
+@@ -2470,7 +2485,7 @@
+         FIXME("(OS_DOMAINMEMBER) What should we return here?\n");
+         return TRUE;
+     case OS_ANYSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && server);
+     case OS_WOW6432:
+         {
+             BOOL is_wow64;
+@@ -2478,9 +2493,9 @@
+             return is_wow64;
+         }
+     case OS_WEBSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN((suitemask & VER_SUITE_BLADE) != 0);
+     case OS_SMALLBUSINESSSERVER:
+-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
++        ISOS_RETURN((suitemask & (VER_SUITE_SMALLBUSINESS | VER_SUITE_SMALLBUSINESS_RESTRICTED)) != 0);
+     case OS_TABLETPC:
+         ISOS_RETURN(GetSystemMetrics(SM_TABLETPC));
+     case OS_SERVERADMINUI:

@@ -1,0 +1,115 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] ntdll power policy levels -- gate them on the external shell and give Set/Verify the genuine contract.
+
+Patch 0196 implemented SystemPowerPolicyAc/Dc and
+VerifySystemPolicyAc/Dc for every Wine process, although its
+own text (and the measurements behind it) cover the external
+shells only; and its Set path accepted anything while Verify
+accepted any well-sized buffer. Measured on a genuine
+Windows 2000 system (ntpprobe2/3/4, 2026-11-17):
+
+- VerifySystemPolicyAc/Dc fail with STATUS_INVALID_PARAMETER
+  for every input, with or without any privilege: the levels
+  are not implemented there.
+- Setting a policy without an enabled SeShutdownPrivilege
+  fails with STATUS_PRIVILEGE_NOT_HELD before any other
+  check. With the privilege, a short buffer fails with
+  STATUS_BUFFER_TOO_SMALL and a Revision other than 1 with
+  STATUS_INVALID_PARAMETER. The genuine kernel then applies
+  a deeper consistency validation (it rejects some policies
+  fed back from its own query synthesis); that validation is
+  not reproduced here -- the measured consumer, the genuine
+  powrprof, sets registry-built policies and records them in
+  the registry itself, which the query path reads back.
+
+Outside an external shell the levels return to Wine's
+previous behaviour (STATUS_NOT_IMPLEMENTED).
+---
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -4576,6 +4576,36 @@
+     policy->OverThrottled = ac ? config->machine.OverThrottledAc : config->machine.OverThrottledDc;
+ }
+ 
++/* Whether the caller's effective token holds an enabled
++ * SeShutdownPrivilege (19), which the genuine kernel requires
++ * before it accepts a new system power policy. */
++static BOOL power_policy_privilege_held(void)
++{
++    TOKEN_PRIVILEGES *privs;
++    ULONG i, len = 0;
++    NTSTATUS status;
++    BOOL held = FALSE;
++
++    status = NtQueryInformationToken( GetCurrentThreadEffectiveToken(), TokenPrivileges, NULL, 0, &len );
++    if (status != STATUS_BUFFER_TOO_SMALL || !len) return FALSE;
++    if (!(privs = malloc( len ))) return FALSE;
++    status = NtQueryInformationToken( GetCurrentThreadEffectiveToken(), TokenPrivileges, privs, len, &len );
++    if (!status)
++    {
++        for (i = 0; i < privs->PrivilegeCount; i++)
++        {
++            if (privs->Privileges[i].Luid.LowPart == 19 && !privs->Privileges[i].Luid.HighPart &&
++                (privs->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED))
++            {
++                held = TRUE;
++                break;
++            }
++        }
++    }
++    free( privs );
++    return held;
++}
++
+ /******************************************************************************
+  *              NtPowerInformation  (NTDLL.@)
+  */
+@@ -4777,13 +4807,25 @@
+         struct power_configuration config;
+         NTSTATUS status;
+ 
++        if (!win4wine_external_shell())
++        {
++            WARN( "Unimplemented NtPowerInformation action: %d\n", level );
++            return STATUS_NOT_IMPLEMENTED;
++        }
+         if (input)
+         {
+-            /* Setting the current policy: callers record it in the
+-             * registry themselves and the query path derives the
+-             * reported policy from that store, so there is no
+-             * kernel-side copy to keep in step. */
++            /* Setting the current policy, with the genuine
++             * contract measured on Windows 2000: an enabled
++             * SeShutdownPrivilege is required and is checked
++             * first, then the buffer size, then Revision == 1.
++             * Callers record the policy in the registry
++             * themselves and the query path derives the reported
++             * policy from that store, so there is no kernel-side
++             * copy to keep in step. */
++            SYSTEM_POWER_POLICY *policy = input;
++            if (!power_policy_privilege_held()) return STATUS_PRIVILEGE_NOT_HELD;
+             if (in_size < sizeof(SYSTEM_POWER_POLICY)) return STATUS_BUFFER_TOO_SMALL;
++            if (policy->Revision != 1) return STATUS_INVALID_PARAMETER;
+             return STATUS_SUCCESS;
+         }
+         if (!output) return STATUS_INVALID_PARAMETER;
+@@ -4796,8 +4838,16 @@
+ 
+     case VerifySystemPolicyAc:
+     case VerifySystemPolicyDc:
+-        if (!input || in_size < sizeof(SYSTEM_POWER_POLICY)) return STATUS_INVALID_PARAMETER;
+-        return STATUS_SUCCESS;
++        if (!win4wine_external_shell())
++        {
++            WARN( "Unimplemented NtPowerInformation action: %d\n", level );
++            return STATUS_NOT_IMPLEMENTED;
++        }
++        /* Measured on a genuine Windows 2000 system: these
++         * levels are not implemented there and fail with
++         * STATUS_INVALID_PARAMETER for every input, with or
++         * without any privilege. */
++        return STATUS_INVALID_PARAMETER;
+ 
+     default:
+         /* FIXME: Needed by .NET Framework */

@@ -1,0 +1,62 @@
+Subject: [PATCH] ntdll: use a 24-bit notification image list in the Win2k shell
+
+The Windows 2000 notification toolbar requests an image list with no
+color depth. The common controls use a 4-bpp palette for that request.
+Supply a depth only for ImageList_Create imported by w2k-explorer.exe,
+preserving explicitly requested formats and other users of comctl32.
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1134,6 +1134,19 @@
+ }
+ 
+ 
++/* The Windows 2000 Explorer creates the notification toolbar's image
++ * list without a colour depth. Its version of comctl32 then uses 4 bpp. */
++static HANDLE (WINAPI *win2k_create_image_list)( int, int, UINT, int, int );
++
++static HANDLE WINAPI win2k_taskbar_image_list( int width, int height, UINT flags, int count, int grow )
++{
++    /* ILC_COLORDDB covers the depth field, including ILC_COLOR24. */
++    const UINT color_mask = 0xfe, color24 = 0x18;
++
++    if (!(flags & color_mask)) flags |= color24;
++    return win2k_create_image_list( width, height, flags, count, grow );
++}
++
+ /*************************************************************************
+  *		import_dll
+  *
+@@ -1157,6 +1170,7 @@
+     PVOID protect_base;
+     SIZE_T protect_size = 0;
+     DWORD protect_old;
++    BOOL win2k_taskbar;
+ 
+     thunk_list = get_rva( module, (DWORD)descr->FirstThunk );
+     if (descr->OriginalFirstThunk)
+@@ -1185,6 +1199,11 @@
+         return FALSE;
+     }
+ 
++    win2k_taskbar = module == NtCurrentTeb()->Peb->ImageBaseAddress &&
++                   !wcsicmp( wm->ldr.BaseDllName.Buffer, L"w2k-explorer.exe" ) &&
++                   !wcsicmp( wmImp->ldr.BaseDllName.Buffer, L"comctl32.dll" ) &&
++                   win4wine_shell() == WIN4WINE_SHELL_WIN2K;
++
+     /* unprotect the import address table since it can be located in
+      * readonly section */
+     while (import_list[protect_size].u1.Ordinal) protect_size++;
+@@ -1253,6 +1272,11 @@
+                      name, pe_name->Name, debugstr_w(wm->ldr.FullDllName.Buffer),
+                      (void *)thunk_list->u1.Function );
+             }
++            else if (win2k_taskbar && !strcmp( (const char *)pe_name->Name, "ImageList_Create" ))
++            {
++                win2k_create_image_list = (void *)thunk_list->u1.Function;
++                thunk_list->u1.Function = (ULONG_PTR)win2k_taskbar_image_list;
++            }
+             TRACE_(imports)("--- %s %s.%d = %p\n",
+                             pe_name->Name, name, pe_name->Hint, (void *)thunk_list->u1.Function);
+         }

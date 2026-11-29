@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run against an isolated X display where bridge-wm is already running."""
 import os
+from array import array
 import subprocess
 from pathlib import Path
 import time
@@ -66,6 +67,27 @@ try:
     wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [first.id], 'Alt+Tab cycles native windows')
     subprocess.run(['xdotool', 'key', 'alt+shift+Tab'], check=True)
     wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [second.id], 'reverse Alt+Tab')
+    third = make('native third', 160, 260, 250, 180)
+    windows.append(third)
+    wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [third.id], 'third application activated')
+
+    def activate(w):
+        command = ipc / 'test-activate.tmp'
+        command.write_text(f'activate {w.id:x}\n')
+        command.replace(ipc / 'test-activate.cmd')
+        wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [w.id], 'application activated')
+
+    activate(second)
+    activate(first)
+    subprocess.run(['xdotool', 'key', 'alt+Tab'], check=True)
+    wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [second.id], 'Alt+Tab follows last use')
+    subprocess.run(['xdotool', 'key', 'alt+Tab'], check=True)
+    wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [first.id], 'Alt+Tab can toggle between two of three')
+    subprocess.run(['xdotool', 'key', 'alt+shift+Tab'], check=True)
+    wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [third.id], 'reverse Alt+Tab selects the oldest task')
+    activate(second)
+    third.destroy()
+    windows.remove(third)
     # Under a native client the Windows key and Ctrl+Esc go to the proxy,
     # which enters them into Wine; the client keeps the keyboard.
     def shell_keys(text):
@@ -114,6 +136,59 @@ try:
     wait(lambda: prop(first, 'WM_STATE')[:1] == [3], 'single window stays minimized')
     time.sleep(.3)
     assert first.get_attributes().map_state != X.IsViewable
+    independent = root.create_window(35, 45, 220, 160, 0, X.CopyFromParent)
+    windows.append(independent)
+    independent.set_wm_name('Independent group-transient')
+    independent.set_wm_transient_for(root)
+    independent.change_property(atom('_NET_WM_WINDOW_TYPE'), Xatom.ATOM, 32,
+                                [atom('_NET_WM_WINDOW_TYPE_NORMAL')])
+    icon = atom('_NET_WM_ICON')
+    independent.change_property(icon, Xatom.CARDINAL, 32, array('I', [16, 16] + [0xff543210] * 256))
+    oversized = array('I', [512, 512]) + array('I', [0xff123456]) * (512 * 512)
+    for offset in range(0, len(oversized), 30000):
+        independent.change_property(icon, Xatom.CARDINAL, 32, oversized[offset:offset + 30000],
+                                    X.PropModeAppend)
+    independent.map()
+    d.flush()
+    listed = lambda: f'{independent.id:x}\t' in (ipc / 'windows.tsv').read_text()
+    wait(listed, 'explicitly normal group-transient is listed')
+    icon_file = ipc / f'icon-{independent.id:x}.argb'
+    wait(icon_file.exists, 'small icon survives an oversized trailing variant')
+    assert icon_file.read_bytes()[:12] == b'W4I1\x10\x00\x00\x00\x10\x00\x00\x00'
+
+    def has_icon(prefix):
+        try:
+            return icon_file.read_bytes().startswith(prefix)
+        except FileNotFoundError:
+            return False
+
+    large = array('I', [1024, 1024]) + array('I', [0xff123456]) * (1024 * 1024)
+    independent.change_property(icon, Xatom.CARDINAL, 32, large[:30000])
+    for offset in range(30000, len(large), 30000):
+        independent.change_property(icon, Xatom.CARDINAL, 32, large[offset:offset + 30000], X.PropModeAppend)
+    d.flush()
+    wait(lambda: has_icon(b'W4I1\x20\x00\x00\x00\x20\x00\x00\x00\x56\x34\x12\xff'),
+         '1024px source icon scales to the taskbar')
+    independent.change_property(icon, Xatom.CARDINAL, 32, array('I', [16, 16] + [0xffabcdef] * 256), X.PropModeAppend)
+    d.flush()
+    wait(lambda: has_icon(b'W4I1\x10\x00\x00\x00\x10\x00\x00\x00\xef\xcd\xab\xff'),
+         'small icon is preferred even after the 1024px variant')
+    independent.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32,
+                                [atom('_NET_WM_STATE_SKIP_TASKBAR')])
+    d.flush()
+    wait(lambda: not listed(), 'client requesting skip-taskbar is omitted')
+    if os.environ.get('WIN4WINE_SHELL') == 'win2k':
+        saved = make('saved off-screen position', g.width + 90, -100, 220, 160, 'Notepad')
+        windows.append(saved)
+        def placement():
+            rect = saved.get_geometry()
+            return rect.x, rect.y, rect.width, rect.height
+
+        wait(lambda: placement() == (24, 24, 220, 160), 'recover a saved window off the active outputs')
+        for x in range(100, 400, 15):
+            saved.configure(x=x, y=101)
+        d.flush()
+        wait(lambda: placement() == (385, 101, 220, 160), 'a burst of moves keeps the final position')
     print('PASS: workarea, native snapshot, Alt+Tab, shell keys, desktop focus, minimize, restore, activation, close')
 finally:
     for w in windows:

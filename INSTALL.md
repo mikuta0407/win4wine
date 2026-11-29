@@ -4,13 +4,13 @@
 
 > [!WARNING]
 > - Windows XP の ISO はご自身で入手してください。利用は自己責任でお願いします（[README の注意](README.md#注意)）。
-> - 実験的なプロジェクトです。確かめているのは、**新しくインストールした Debian 13** に `scripts/setup.sh` で入れた場合だけです。
+> - 実験的なプロジェクトです。導入手順は新規インストールを想定しています。
 >   すでに使っている環境への導入は試していません。導入スクリプトはパッケージを入れ、LightDM の設定を変えることがあります
 >   （下の「2. スクリプトがすること」）。仮想マシンや試験用のマシンで試すことをおすすめします。
 
 ## 必要なもの
 
-- **Debian 13（trixie）amd64** のマシン（実機または仮想マシン）。デスクトップ環境は要りません。
+- **Debian 13（trixie）または Fedora（x86_64）** のマシン（実機または仮想マシン）。デスクトップ環境は要りません。
   Arch Linux とその派生（CachyOS など）では、`scripts/setup.sh` が同じパッケージを pacman で入れ、今のディスプレイマネージャのままにします（パッケージの段階より先は未確認）。チェックアウトのパスに空白は使えません。
 - **Windows XP Professional SP3（x86）の ISO**（または XP の Windows ディレクトリ）。**日本語版か英語版**です。
   どちらかは ISO から自動で判断します。
@@ -27,6 +27,15 @@ cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
 
+Fedora では同じ引数を `scripts/setup-fedora.sh` に渡します。DNF で依存パッケージを導入します。
+
+```sh
+scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --greeter
+```
+
+黒翼猫拡張コアのカーネルロード画面を表示するには、利用者が拡張コアを用意し、
+[黒翼猫版の起動画面の手順](docs/win2k.md#セッション設定と通知領域)で適用します。
+
 | オプション | 意味 |
 |---|---|
 | `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO |
@@ -35,11 +44,13 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--theme luna\|classic` | 見た目です。`luna`（既定。XP の「Windows XP」のテーマ、XP 形式のスタートメニュー、壁紙 Bliss）か `classic`（XP の「Windows クラシック」のテーマ、クラシック形式のスタートメニュー、壁紙なし）。ReactOS のシェルでは `classic`（既定）、`lautus`、`lunar`、`mizu` |
 | `--dpi N` | 画面の DPI（XP の「DPI 設定」）です。96（通常）、120（大きいサイズ）、または 19〜480 の任意の値。XP のシェル、セッションの Linux のアプリ、ようこそ画面に効きます |
 | `--wayland` | Wayland のセッション「XP Shell (Wine, Wayland)」も入れます（labwc と wlroots をビルドします）。モニターごとの倍率、125%・150% などの倍率が使え、Wayland のアプリにも XP の枠が付きます。`--greeter` と一緒なら、ようこそ画面の既定のセッションになります。**X11 のセッション以上に実験的です**（確かめた範囲が狭く、既知の制限があります。[docs/wayland.md](docs/wayland.md)） |
-| `--wine-install DIR` | 別の Debian 13 マシンでビルドした Wine（その `.local/wine-install` を写したもの）を使い、ここではビルドしません |
+| `--wine-install DIR` | 同じディストリビューションで同じパッチを適用してビルドした Wine（`.local/wine-install`）を使います |
 | `--jobs N` | Wine のビルドの並列数です（既定は CPU の数） |
 | `--no-shadowfb` | 仮想マシンで、X の描き方を変えません（下の「2. スクリプトがすること」の 8） |
 | `--shell reactos` | XP のシェルの代わりに ReactOS のシェルを入れます（`--media` は要りません。下の「ReactOS のシェル」） |
 | `--shell win7` | Windows 7 のシェル（実験的）を入れます。`--media` に Windows 7 の ISO を渡します（下の「Windows 7 のシェル」） |
+| `--shell win2k` | Windows 2000 SP4 のメディアから [Windows 2000 のシェル](docs/win2k.md)を入れます |
+| `--xp-tray-media PATH` | Win2k セッションの Wi-Fi 用に、手元の XP SP3 のメディアから追加の素材を読み出します（任意） |
 | `--lang ja\|en` | ReactOS のシェルの言語です（既定は今のロケールが日本語なら `ja`、ほかは `en`）。作った prefix はその言語のままなので、変えるときは `.local/prefix-reactos` を移してから実行します |
 
 途中で失敗しても、そのまま実行し直せば、済んだ段階は飛ばします。ビルドしたものはすべて、このチェックアウトの `.local/` に入ります。
@@ -153,7 +164,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `linux_font` | `MS UI Gothic`（英語版の XP では `Tahoma`） | Linux のアプリの字体。`null` で変えません |
 | `linux_menu` | `true` | Linux のアプリをスタートメニューに入れます |
 | `welcome_screen` | `true` | ログイン後とログオフ中に XP の画面（Windows 7 のシェルでは「ようこそ」「ログオフしています」など）を出します |
-| `cursor_theme` | `win4wine-xp` | カーソルのテーマ。`null` で使いません |
+| `cursor_theme` | シェルに対応する `win4wine-*` | Wine と Linux で共有するカーソルテーマ。`null` で使いません |
 | `shutdown_command`, `reboot_command` | `systemctl poweroff` / `reboot` | 終了オプションで実行するコマンド |
 | `outputs` | （無し） | Wayland のセッションの、出力ごとの設定。例: `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}`（`mode` も書けます。出力の名前は `wlr-randr` で見られます） |
 | `shell` | `xp` | `reactos` で ReactOS のシェル（`reactos-session.json` に setup.sh が書きます）、`win7` で Windows 7 のシェル（`win7-session.json`） |

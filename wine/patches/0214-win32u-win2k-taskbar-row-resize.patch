@@ -1,0 +1,55 @@
+Subject: [PATCH] win32u: retain pointer movement between Win2k taskbar rows
+
+The Windows 2000 shell snaps the taskbar to a whole number of rows in
+WM_SIZING. Keep the accumulated pointer rectangle for its next sizing
+step so that small consecutive drag motions can cross a row boundary.
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -739,7 +739,8 @@
+ {
+     DWORD msg_pos = NtUserGetThreadInfo()->message_pos;
+     BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed;
+-    RECT sizing_rect, mouse_rect, orig_rect;
++    BOOL win2k_taskbar = FALSE, track_taskbar;
++    RECT sizing_rect, mouse_rect, orig_rect, track_rect;
+     UINT hittest = wparam & 0x0f;
+     UINT syscommand = wparam & 0xfff0;
+     UINT style = get_window_long( hwnd, GWL_STYLE );
+@@ -803,6 +804,18 @@
+         mouse_rect = get_virtual_screen_rect( get_thread_dpi(), MDT_DEFAULT );
+     }
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        static const WCHAR taskbar_class[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
++        WCHAR class_name[32];
++        UNICODE_STRING name = {0, sizeof(class_name), class_name};
++
++        win2k_taskbar = NtUserGetClassName( hwnd, FALSE, &name ) == ARRAY_SIZE(taskbar_class) &&
++                        !wcsnicmp( class_name, taskbar_class, ARRAY_SIZE(taskbar_class) );
++    }
++    track_taskbar = win2k_taskbar && syscommand == SC_SIZE;
++    track_rect = sizing_rect;
++
+     if (on_left_border( hittest ))
+     {
+         mouse_rect.left = max( mouse_rect.left,
+@@ -940,12 +953,16 @@
+             else
+             {
+                 if (!drag_full_windows) draw_moving_frame( parent, hdc, &sizing_rect, thickframe );
++                /* The taskbar returns whole rows from WM_SIZING. Keep
++                 * sub-row pointer movement for the next step. */
++                if (track_taskbar) sizing_rect = track_rect;
+                 if (hittest == HTCAPTION || hittest == HTBORDER) OffsetRect( &sizing_rect, dx, dy );
+                 if (on_left_border( hittest )) sizing_rect.left += dx;
+                 else if (on_right_border( hittest )) sizing_rect.right += dx;
+                 if (on_top_border( hittest )) sizing_rect.top += dy;
+                 else if (on_bottom_border( hittest )) sizing_rect.bottom += dy;
+                 capture_point = pt;
++                if (track_taskbar) track_rect = sizing_rect;
+ 
+                 /* determine the hit location */
+                 if (syscommand == SC_SIZE && hittest != HTBORDER)

@@ -1,0 +1,71 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: per-glyph advances for fixed-pitch fonts under win2k
+
+Change A -- get_advance_metric applied a fixed-pitch rule that
+rounds the average halfwidth advance and doubles it for fullwidth
+glyphs.  Windows 2000 does not lay fixed-pitch fonts out on a
+2x-average grid: measured on the reference machine (MS Gothic,
+lfHeight -11), a fullwidth glyph's cell increment is its own
+design advance rounded once (U+30DE = 11, exactly the ppem), not
+12; halfwidth glyphs are measured per-glyph too ('A' = 6 =
+round(5.5)).  Gate the doubling off for the Windows 2000 shell.
+
+Change B -- the bitmap-metrics block of patch 0178 trimmed the
+black box to the inked columns only.  Windows trims to the ink
+box in both axes: MS Gothic U+30DE's strike bitmap is 10x10 with
+ink in rows 1..8 and columns 1..8, and GGO_METRICS returns 8x8
+at (1,8).  Trim the rows as well.
+---
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -2434,7 +2434,12 @@ static FT_Vector get_advance_metric( struct gdi_font *font, FT_Pos base_advance,
+        they have double halfwidth character width. E.g. if the font is 19 ppem,
+        we return 20 (not 19) for fullwidth characters as we return 10 for
+        halfwidth characters. */
+-    if (freetype_set_outline_text_metrics(incoming_font) &&
++    /* Windows 2000 does not double a rounded average for fullwidth
++     * glyphs: on the reference machine MS Gothic's fullwidth advance
++     * at 11 ppem is 11 (its design advance rounded once), not the 12
++     * that doubling the rounded-up 5.5 average would give. */
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K &&
++        freetype_set_outline_text_metrics(incoming_font) &&
+         !(incoming_font->otm.otmTextMetrics.tmPitchAndFamily & TMPF_FIXED_PITCH)) {
+         UINT avg_advance;
+         em_scale = pFT_MulDiv(incoming_font->ppem, 1 << 16, get_ft_face(incoming_font)->units_per_EM);
+@@ -3276,10 +3281,14 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+         const FT_Bitmap *bitmap = &ft_face->glyph->bitmap;
+         FT_Pos advance = metrics.horiAdvance;
+         int x, y, first = bitmap->width, last = -1;
++        int first_row = bitmap->rows, last_row = -1;
+ 
+         metrics = ft_face->glyph->metrics;
+         metrics.horiAdvance = advance;
+-        /* the inked columns: a kanji's bitmap is as wide as the em (目 is 1/8/3) */
++        /* the inked box: a kanji's bitmap is as wide as the em (目 is 1/8/3),
++         * and the box is trimmed in both axes (MS Gothic's U+30DE strike
++         * is 10x10 with ink in columns 1..8 and rows 1..8, measured on
++         * Windows 2000 as an 8x8 box at (1,8)) */
+         if (bitmap->pixel_mode == FT_PIXEL_MODE_MONO || bitmap->pixel_mode == FT_PIXEL_MODE_GRAY)
+         {
+             for (y = 0; y < (int)bitmap->rows; y++)
+@@ -3290,6 +3299,8 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+                     {
+                         first = min( first, x );
+                         last = max( last, x );
++                        first_row = min( first_row, y );
++                        last_row = max( last_row, y );
+                     }
+             }
+             if (last >= first)
+@@ -3297,6 +3308,11 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+                 metrics.horiBearingX += first << 6;
+                 metrics.width = (last - first + 1) << 6;
+             }
++            if (last_row >= first_row)
++            {
++                metrics.horiBearingY -= first_row << 6;
++                metrics.height = (last_row - first_row + 1) << 6;
++            }
+         }
+     }
+     if(font->fake_bold) {

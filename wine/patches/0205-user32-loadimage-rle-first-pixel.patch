@@ -1,0 +1,72 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] user32 -- LR_LOADTRANSPARENT keys on the first pixel, not the first byte.
+
+Patch 0205: user32 -- LR_LOADTRANSPARENT keys on the first
+pixel, but BITMAP_Load read it from the first byte of the
+pixel data. That byte is a pixel only for uncompressed
+bitmaps; in an RLE stream it is the first run's length, so
+the colour replaced was whichever palette entry the run
+length happened to name.
+
+Measured on both sides, 2026-11-17 (transpprobe3/4, H63):
+the genuine sysdm.cpl computer picture is a 4bpp BI_RLE4
+bitmap whose first run is 118 pixels of palette index 13
+(magenta). Genuine Windows replaces entry 13 with
+COLOR_WINDOW under LR_LOADTRANSPARENT, and with COLOR_3DFACE
+when LR_LOADMAP3DCOLORS joins it -- the picture then sits on
+the dialog face, as on a genuine desktop. Wine replaced
+entry 7 (118 >> 4) and the magenta frame survived every flag
+combination, on resource loads and on LR_LOADFROMFILE alike.
+
+Decode the first pixel out of the RLE stream (skipping the
+escape records that draw nothing) and hand it over in the
+packed form DIB_FixColorsToLoadflags already expects.
+Uncompressed bitmaps keep the existing first-byte behaviour.
+---
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2170,6 +2170,31 @@
+ 
+ 
+ /**********************************************************************
++ *       rle_first_pixel
++ *
++ * First pixel of an RLE-compressed bitmap, packed into a byte the
++ * way DIB_FixColorsToLoadflags expects it: the palette index
++ * itself at 8bpp, in the high nibble at 4bpp. Escape records that
++ * draw nothing (end of line, delta) are skipped; an end-of-bitmap
++ * record before any pixel yields index 0.
++ */
++static BYTE rle_first_pixel( const BYTE *rle, BOOL rle4 )
++{
++    for (;;)
++    {
++        BYTE count = rle[0], value = rle[1];
++        if (count)
++            return rle4 ? (value & 0xf0) : value;
++        if (value == 1) return 0;                /* end of bitmap */
++        if (value == 2) { rle += 4; continue; }  /* delta */
++        if (value >= 3)                          /* absolute run */
++            return rle4 ? (rle[2] & 0xf0) : rle[2];
++        rle += 2;                                /* end of line */
++    }
++}
++
++
++/**********************************************************************
+  *       BITMAP_Load
+  */
+ static HBITMAP BITMAP_Load( HINSTANCE instance, LPCWSTR name,
+@@ -2233,6 +2258,12 @@
+     memcpy(fix_info, info, size);
+ 
+     pix = *((LPBYTE)info + size);
++    if (bm_type != 0 && (fix_info->bmiHeader.biCompression == BI_RLE4 ||
++                         fix_info->bmiHeader.biCompression == BI_RLE8))
++        /* The first byte of an RLE stream is a run length, not a
++         * pixel; LR_LOADTRANSPARENT keys on the first pixel. */
++        pix = rle_first_pixel( (const BYTE *)info + (offbits ? offbits : size),
++                               fix_info->bmiHeader.biCompression == BI_RLE4 );
+     DIB_FixColorsToLoadflags(fix_info, loadflags, pix);
+ 
+     memcpy(scaled_info, fix_info, size);

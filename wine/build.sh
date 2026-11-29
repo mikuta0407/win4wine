@@ -2,16 +2,23 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 source "$root/wine/upstream.env"
-src=${WINE_SOURCE:-$root/.local/wine-upstream}
-build=${WINE_BUILD:-$root/.local/wine-build}
-install=${WINE_INSTALL:-$root/.local/wine-install}
+profile_args=()
+suffix=
+case ${WINE_PROFILE:-default} in
+    default) ;;
+    win2k) profile_args=(--profile win2k); suffix=-win2k ;;
+    *) printf 'Unknown Wine profile: %s\n' "$WINE_PROFILE" >&2; exit 2 ;;
+esac
+src=${WINE_SOURCE:-$root/.local/wine-upstream$suffix}
+build=${WINE_BUILD:-$root/.local/wine-build$suffix}
+install=${WINE_INSTALL:-$root/.local/wine-install$suffix}
 if [[ ! -d $src/.git ]]; then
     echo '>>> Fetching Wine'
     git clone --progress --depth 1 --branch "$WINE_TAG" "$WINE_URL" "$src"
 fi
 [[ $(git -C "$src" rev-parse HEAD) == "$WINE_COMMIT" ]] || { echo 'Unexpected upstream commit' >&2; exit 1; }
 echo '>>> Patching'
-patches=$(python3 "$root/wine/patch-state.py" --digest "$root/wine/patches")
+patches=$(python3 "$root/wine/patch-state.py" --digest "$root/wine/patches" "${profile_args[@]}")
 # This checkout's own source has the series it was last patched with; when
 # that differs (an update or another branch), it goes back to upstream first.
 # A source given with WINE_SOURCE keeps its edits.
@@ -19,13 +26,15 @@ if [[ -z ${WINE_SOURCE:-} && $(cat "$src/.git/win4wine-patches" 2>/dev/null) != 
     git -C "$src" reset -q --hard
     git -C "$src" clean -q -f -d
 fi
-python3 "$root/wine/patch-state.py" "$src" "$root/wine/patches" --apply
+python3 "$root/wine/patch-state.py" "$src" "$root/wine/patches" --apply "${profile_args[@]}"
 [[ -n ${WINE_SOURCE:-} ]] || echo "$patches" > "$src/.git/win4wine-patches"
 mkdir -p "$build" "$install"
 cd "$build"
-# DirectX helper version copies are outside the XP desktop milestones.
+# The Win2k profile supports applications using the final Direct3D 9 helper.
 extra=()
-for version in {24..43}; do extra+=("--disable-d3dx9_$version"); done
+last_disabled=43
+if [[ ${WINE_PROFILE:-default} == win2k ]]; then last_disabled=42; fi
+for (( version=24; version<=last_disabled; version++ )); do extra+=("--disable-d3dx9_$version"); done
 for version in {33..43}; do extra+=("--disable-d3dx10_$version"); done
 for version in {33..42} 46 47; do extra+=("--disable-d3dcompiler_$version"); done
 # New WoW64: 64-bit Unix libraries only, with i386 and x86_64 PE modules, so

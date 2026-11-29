@@ -1,0 +1,47 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] shell32: create the registered shell folder, not the table default
+
+Purpose: _SHRegisterFolders ensured each registered shell folder
+exists by creating the CSIDL table's default directory, which its
+own comment admitted may differ from the path stored in the
+registry.  The table's names are English, so on a prefix whose
+setup localised them -- a Japanese Windows 2000 install's Programs
+folder carries a localised name -- every registration pass
+(wineboot's, at every session start) created a second, empty
+"Programs" folder beside
+the registered one in both Start Menu roots.  The genuine shell
+enumerates the Start Menu roots' children, does not recognise the
+English folder as the Programs folder, and listed it as a
+cascading item of its own in the Start menu's top section, where
+a genuine install shows only its two setup shortcuts.
+
+Create the directory the registry names instead
+(SHGFP_TYPE_CURRENT).  When no value is registered the existing
+branch still writes and creates the table default, so a plain
+Wine prefix is unchanged in behaviour.
+
+Measured: with the registered (localised) values planted in both
+registry views, a shell launch recreated the English folder
+before this change and does not after it; the Start menu's top
+section then holds exactly the genuine install's two items.
+---
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -3156,10 +3156,14 @@
+         }
+         else
+         {
+-            /* create the default dir, which may be different from the path
+-             * stored in the registry. */
++            /* Create the directory the registry names.  Creating the
++             * table default instead also creates a second, unused
++             * folder wherever setup localised the name (a Japanese
++             * install's Programs folder is not "Programs"), and the
++             * shell then lists that folder as an item of its own in
++             * the Start menu. */
+             SHGetFolderPathW(NULL, folders[i] | CSIDL_FLAG_CREATE,
+-             hToken, SHGFP_TYPE_DEFAULT, path);
++             hToken, SHGFP_TYPE_CURRENT, path);
+         }
+     }
+     if (hUserKey)

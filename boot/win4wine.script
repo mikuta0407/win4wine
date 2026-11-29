@@ -1,0 +1,330 @@
+mode = Plymouth.GetMode();
+ending = mode == "shutdown" || mode == "reboot";
+shutdown_wave_width = 0;
+if (ending)
+    {
+    shutdown_dialog = Image("shutdown-dialog.png");
+    if (shutdown_dialog)
+        {
+        // Match the Win2k status screen's desktop colour.
+        Window.SetBackgroundTopColor(58 / 255, 110 / 255, 165 / 255);
+        Window.SetBackgroundBottomColor(58 / 255, 110 / 255, 165 / 255);
+        shutdown_wave = Image("shutdown-wave.png");
+        if (shutdown_wave && shutdown_wave.Crop && Plymouth.SetRefreshRate)
+            {
+            // Use the Win2k splash's 30 ms interval and 5-pixel step.
+            Plymouth.SetRefreshRate(1000 / 30);
+            shutdown_wave_width = shutdown_wave.GetWidth() / 2;
+            shutdown_phase = 0;
+            }
+        }
+    else
+        {
+        Window.SetBackgroundTopColor(0, 0, 0);
+        Window.SetBackgroundBottomColor(0, 0, 0);
+        }
+    }
+else
+    {
+    local_art = Image("art-top.png");
+    if (local_art)
+        {
+        Window.SetBackgroundTopColor(1, 1, 1);
+        Window.SetBackgroundBottomColor(1, 1, 1);
+        title_image = local_art;
+        footer_image = Image("art-bot.png");
+        mark_image = Image("mark.png");
+        band_image = Image("band.png");
+        wave_image = Image("wave.png");
+        block = Image("block.png");
+        cells = 18;
+        }
+    else
+        {
+        Window.SetBackgroundTopColor(0.96, 0.97, 0.98);
+        Window.SetBackgroundBottomColor(0.96, 0.97, 0.98);
+        title_image = Image.Text("Win4Wine", 0.14, 0.23, 0.33, 1, "Sans Bold 46", "center");
+        band_image = Image("fallback-band.png");
+        wave_image = Image("fallback-wave.png");
+        track = Image("track.png");
+        block = Image("fallback-block.png");
+        cells = 16;
+        }
+    }
+elapsed = 0;
+shown = 0;
+heads = 0;
+display_ready = 0;
+status_text = "";
+prompt_text = "";
+entry_text = "";
+
+fun new_view ()
+    {
+    view = [];
+    if (ending && shutdown_dialog)
+        {
+        view.shutdown_dialog = Sprite(shutdown_dialog);
+        if (shutdown_wave_width > 0)
+            view.shutdown_wave = Sprite();
+        }
+    view.title = Sprite();
+    view.band = Sprite();
+    view.wave_left = Sprite();
+    view.wave_right = Sprite();
+    view.footer = Sprite();
+    view.mark = Sprite();
+    view.status = Sprite();
+    view.prompt = Sprite();
+    view.entry = Sprite();
+    view.shown = 0;
+    for (cell = 0; cell < cells; cell++)
+        {
+        if (!local_art)
+            view.tracks[cell] = Sprite(track);
+        view.blocks[cell] = Sprite();
+        view.blocks[cell].SetOpacity(0);
+        }
+    return view;
+    }
+
+fun layout_startup (view)
+    {
+    x = view.x;
+    w = view.width;
+    h = view.height;
+    if (local_art)
+        {
+        bottom = h - 64;
+        art_x = x + Math.Int((w - 640) / 2);
+        art_y = Math.Int((h - 480) * 210 / 480);
+        view.title.SetImage(title_image);
+        view.title.SetPosition(art_x, art_y, 1);
+        view.footer.SetImage(footer_image);
+        view.footer.SetPosition(art_x, bottom, 1);
+        view.mark.SetImage(mark_image);
+        view.mark.SetPosition(x + w - 130, 14, 3);
+        view.band.SetImage(band_image.Scale(w, 64));
+        view.band.SetPosition(x, bottom, 0);
+        wave = wave_image.Scale(w, 10);
+        for (cell = 0; cell < cells; cell++)
+            {
+            view.blocks[cell].SetImage(block);
+            view.blocks[cell].SetPosition(art_x + 274 + 9 * cell, bottom + 21, 2);
+            }
+        }
+    else
+        {
+        bottom = h - 23;
+        view.title.SetImage(title_image);
+        view.title.SetPosition(x + Math.Int((w - title_image.GetWidth()) / 2),
+                               Math.Int(h * 0.34 - title_image.GetHeight() / 2), 1);
+        for (cell = 0; cell < cells; cell++)
+            {
+            bx = x + Math.Int((w - 205) / 2) + cell * 13;
+            by = Math.Int(h * 0.70);
+            view.tracks[cell].SetPosition(bx, by, 1);
+            view.blocks[cell].SetImage(block);
+            view.blocks[cell].SetPosition(bx, by, 2);
+            }
+        view.band.SetImage(band_image.Scale(w, 34));
+        view.band.SetPosition(x, h - 34, 0);
+        wave = wave_image.Scale(w, 21);
+        }
+    view.wave_left.SetImage(wave);
+    view.wave_right.SetImage(wave);
+    view.wave_left.SetY(bottom);
+    view.wave_right.SetY(bottom);
+    // The opaque footer at depth 1 covers the middle of the wave otherwise.
+    view.wave_left.SetZ(2);
+    view.wave_right.SetZ(2);
+    }
+
+fun show_text (view, sprite, text, fraction)
+    {
+    if (text == "")
+        {
+        sprite.SetOpacity(0);
+        return;
+        }
+    if (ending)
+        image = Image.Text(text, 0.85, 0.85, 0.85);
+    else
+        image = Image.Text(text, 0.14, 0.23, 0.33);
+    sprite.SetImage(image);
+    sprite.SetPosition(view.x + Math.Int((view.width - image.GetWidth()) / 2),
+                       Math.Int(view.height * fraction), 3);
+    sprite.SetOpacity(1);
+    }
+
+fun show_labels (view)
+    {
+    show_text(view, view.status, status_text, 0.80);
+    show_text(view, view.prompt, prompt_text, 0.47);
+    show_text(view, view.entry, entry_text, 0.54);
+    }
+
+fun hide_boot_art (view)
+    {
+    view.title.SetOpacity(0);
+    view.band.SetOpacity(0);
+    view.wave_left.SetOpacity(0);
+    view.wave_right.SetOpacity(0);
+    view.footer.SetOpacity(0);
+    view.mark.SetOpacity(0);
+    for (cell = 0; cell < cells; cell++)
+        {
+        view.blocks[cell].SetOpacity(0);
+        if (!local_art)
+            view.tracks[cell].SetOpacity(0);
+        }
+    view.boot_hidden = 1;
+    }
+
+fun refresh ()
+    {
+    if (ending && shutdown_wave_width > 0)
+        {
+        crop_x = (shutdown_wave_width - shutdown_phase) % shutdown_wave_width;
+        wave_frame = shutdown_wave.Crop(crop_x, 0, shutdown_wave_width, shutdown_wave.GetHeight());
+        global.shutdown_phase = (shutdown_phase + 5) % shutdown_wave_width;
+        }
+    // Each display gets its own viewport. Keep enough space between viewports
+    // for the two sliding wave sprites to extend off either side.
+    index = 0;
+    x = 0;
+    previous_width = 0;
+    while (Window.GetWidth(index) > 0)
+        {
+        w = Window.GetWidth(index);
+        h = Window.GetHeight(index);
+        // A wave can extend by its full width in either direction.
+        // Leave a gap based on both neighbours, even with mixed resolutions.
+        if (index > 0)
+            x += previous_width + Math.Max(previous_width, w);
+        previous_width = w;
+        if (Window.GetX(index) != x)
+            Window.SetX(index, x);
+        if (Window.GetY(index) != 0)
+            Window.SetY(index, 0);
+
+        if (index >= heads)
+            global.views[index] = new_view();
+        view = views[index];
+        if (view.x != x || view.width != w || view.height != h)
+            {
+            view.x = x;
+            view.width = w;
+            view.height = h;
+            if (!ending)
+                layout_startup(view);
+            else if (shutdown_dialog)
+                {
+                dialog_x = x + Math.Int((w - shutdown_dialog.GetWidth()) / 2);
+                dialog_y = Math.Max(0, Math.Int((h - shutdown_dialog.GetHeight()) / 3));
+                view.shutdown_dialog.SetPosition(dialog_x, dialog_y, 0);
+                if (shutdown_wave_width > 0)
+                    view.shutdown_wave.SetPosition(dialog_x + (shutdown_dialog.GetWidth() - shutdown_wave_width) / 2,
+                                                   dialog_y, 1);
+                }
+            show_labels(view);
+            }
+        if (!ending && !display_ready)
+            {
+            while (view.shown < shown)
+                {
+                view.blocks[view.shown].SetOpacity(1);
+                view.shown++;
+                }
+            offset = Math.Int(elapsed * w / 8) % w;
+            view.wave_left.SetX(x + offset - w);
+            view.wave_right.SetX(x + offset);
+            }
+        else if (!ending && display_ready && !view.boot_hidden)
+            hide_boot_art(view);
+        else if (shutdown_wave_width > 0)
+            view.shutdown_wave.SetImage(wave_frame);
+        index++;
+        }
+    for (removed = index; removed < heads; removed++)
+        global.views[removed] = NULL;
+    global.heads = index;
+    }
+
+fun update_status (status)
+    {
+    if (!ending && local_art && status == "win4wine-display-ready")
+        {
+        // Leave the login desktop colour in the framebuffer that X inherits.
+        // Some DRM drivers restore this framebuffer when X releases the VT.
+        Window.SetBackgroundTopColor(58 / 255, 110 / 255, 165 / 255);
+        Window.SetBackgroundBottomColor(58 / 255, 110 / 255, 165 / 255);
+        global.display_ready = 1;
+        if (Plymouth.SetRefreshRate)
+            Plymouth.SetRefreshRate(100);
+        }
+    prefix = "win4wine-phase:";
+    if (ending && shutdown_wave_width > 0 && status.SubString(0, prefix.Length()) == prefix)
+        {
+        phase_ticks = 0;
+        for (pos = prefix.Length(); pos < status.Length(); pos++)
+            {
+            digit = 0;
+            while (digit < 10 && status.CharAt(pos) != "" + digit)
+                digit++;
+            if (digit == 10)
+                return;
+            phase_ticks = (phase_ticks * 10 + digit) % shutdown_wave_width;
+            }
+        global.shutdown_phase = (phase_ticks * 5) % shutdown_wave_width;
+        }
+    }
+
+fun progress (duration, fraction)
+    {
+    global.elapsed = duration;
+    global.shown = Math.Min(cells, Math.Max(shown, Math.Int(cells * fraction)));
+    }
+
+fun normal ()
+    {
+    global.prompt_text = "";
+    global.entry_text = "";
+    for (view_index = 0; view_index < heads; view_index++)
+        show_labels(views[view_index]);
+    }
+
+fun message (text)
+    {
+    global.status_text = text;
+    for (view_index = 0; view_index < heads; view_index++)
+        show_labels(views[view_index]);
+    }
+
+fun question (text, answer)
+    {
+    global.prompt_text = text;
+    global.entry_text = answer;
+    for (view_index = 0; view_index < heads; view_index++)
+        show_labels(views[view_index]);
+    }
+
+fun password (text, length)
+    {
+    dots = "";
+    for (letter = 0; letter < length && letter < 40; letter++)
+        dots = dots + "*";
+    question(text, dots);
+    }
+
+refresh();
+Plymouth.SetRefreshFunction(refresh);
+Plymouth.SetUpdateStatusFunction(update_status);
+if (!ending)
+    {
+    Plymouth.SetBootProgressFunction(progress);
+    Plymouth.SetDisplayMessageFunction(message);
+    }
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayPasswordFunction(password);

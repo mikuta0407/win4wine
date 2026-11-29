@@ -1,0 +1,100 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] netapi32: honor the buffer contract of the enum stubs
+
+Purpose: several netapi32 stubs report success without writing
+their output parameters, and callers rely on the documented
+contract that a successful call always sets them.  The genuine
+netplwiz.dll (Users and Passwords) crashed on this: its group
+enumeration helper leaves its buffer pointer uninitialized,
+calls NetLocalGroupEnum, and unconditionally passes the pointer
+to NetApiBufferFree afterwards; the stub never wrote it, so a
+stack garbage value (0x8040) went to RtlFreeHeap and faulted.
+
+Windows behavior: NetLocalGroupEnum and NetLocalGroupGetMembers
+always write *bufptr (NULL when there is nothing to return)
+together with the entry counts.  NetUserGetLocalGroups writes
+*entriesread on success like it already writes *totalentries.
+
+Also implement NetUserEnum level 1 (USER_INFO_1) for the current
+user, following the existing level 0 and 20 cases; level 1 is
+the most common enumeration level and previously returned
+ERROR_INVALID_LEVEL for every caller.
+
+Measured: the genuine Users and Passwords dialog now opens from
+the Control Panel instead of crashing rundll32.  Its lists stay
+empty because Wine has no local account database to enumerate;
+that is the account model's limit, not a caller-visible fault.
+---
+--- a/dlls/netapi32/netapi32.c
++++ b/dlls/netapi32/netapi32.c
+@@ -1462,7 +1462,7 @@ NetUserGetLocalGroups(LPCWSTR servername, LPCWSTR username, DWORD level,
+     }
+ 
+     NetApiBufferFree(currentuser);
+-    *totalentries = 1;
++    *entriesread = *totalentries = 1;
+     size = sizeof(*info) + sizeof(admins);
+ 
+     if(prefmaxlen < size)
+@@ -1537,6 +1537,34 @@ NetUserEnum(LPCWSTR servername, DWORD level, DWORD filter, LPBYTE* bufptr,
+         *entriesread = *totalentries = 1;
+         break;
+     }
++    case 1:
++    {
++        USER_INFO_1 *info;
++
++        size = sizeof(*info) + (wcslen(user) + 1) * sizeof(WCHAR);
++
++        if (prefmaxlen < size)
++            status = ERROR_MORE_DATA;
++        else
++            status = NetApiBufferAllocate(size, (void **)&info);
++
++        if (status != NERR_Success)
++            return status;
++
++        info->usri1_name        = (WCHAR *)((char *)info + sizeof(*info));
++        wcscpy(info->usri1_name, user);
++        info->usri1_password    = NULL;
++        info->usri1_password_age = 0;
++        info->usri1_priv        = USER_PRIV_ADMIN;
++        info->usri1_home_dir    = NULL;
++        info->usri1_comment     = NULL;
++        info->usri1_flags       = UF_NORMAL_ACCOUNT;
++        info->usri1_script_path = NULL;
++
++        *bufptr = (BYTE *)info;
++        *entriesread = *totalentries = 1;
++        break;
++    }
+     case 20:
+     {
+         USER_INFO_20 *info;
+@@ -2442,6 +2470,7 @@ NET_API_STATUS WINAPI NetLocalGroupEnum(
+ {
+     FIXME("(%s %ld %p %ld %p %p %p) stub!\n", debugstr_w(servername),
+           level, bufptr, prefmaxlen, entriesread, totalentries, resumehandle);
++    *bufptr = NULL;
+     *entriesread = 0;
+     *totalentries = 0;
+     return NERR_Success;
+@@ -2494,6 +2523,10 @@ NET_API_STATUS WINAPI NetLocalGroupGetMembers(
+           debugstr_w(localgroupname), level, bufptr, prefmaxlen, entriesread,
+           totalentries, resumehandle);
+ 
++    *bufptr = NULL;
++    *entriesread = 0;
++    *totalentries = 0;
++
+     if (level == 3)
+     {
+         WCHAR userName[MAX_COMPUTERNAME_LENGTH + 1];
+@@ -2504,7 +2537,6 @@ NET_API_STATUS WINAPI NetLocalGroupGetMembers(
+         /* still a stub,  current user is belonging to all groups */
+ 
+         *totalentries = 1;
+-        *entriesread = 0;
+ 
+         userNameLen = MAX_COMPUTERNAME_LENGTH + 1;
+         if (!GetUserNameW(userName,&userNameLen))

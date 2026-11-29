@@ -75,7 +75,7 @@ def environment(dpi, wayland=False):
 CLEARTYPE_RESOURCES = {'Xft.rgba': 'rgb', 'Xft.lcdfilter': 'lcddefault', 'win4wine.cleartype': '1'}
 
 
-def set_xft(d, dpi, cleartype=False):
+def set_xft(d, dpi, cleartype=False, cursor_theme=None):
     """Set Xft.dpi, and Xft.rgba for ClearType, in the root window's resources (what xrdb -merge does) on Xlib display D."""
     from Xlib import Xatom
     root = d.screen().root
@@ -86,11 +86,15 @@ def set_xft(d, dpi, cleartype=False):
         value = value.encode()
     lines = value.decode('latin-1').splitlines()
     names = {'Xft.dpi'}
+    if cursor_theme:
+        names.update(('Xcursor.theme', 'Xcursor.size'))
     if cleartype or any(line.split(':')[0] == 'win4wine.cleartype' for line in lines):
         names.update(CLEARTYPE_RESOURCES)
     lines = [line for line in lines if line.split(':')[0] not in names]
     lines.append(f'Xft.dpi:\t{dpi}')
     if cleartype:
         lines.extend(f'{name}:\t{value}' for name, value in CLEARTYPE_RESOURCES.items())
+    if cursor_theme:
+        lines.extend((f'Xcursor.theme:\t{cursor_theme}', f'Xcursor.size:\t{cursor_size(dpi)}'))
     root.change_property(atom, Xatom.STRING, 8, ('\n'.join(lines) + '\n').encode('latin-1'))
     d.flush()

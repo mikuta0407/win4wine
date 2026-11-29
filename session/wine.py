@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win4wine-wine [--shell xp|reactos|win7] [WINE ARGUMENTS...]
+"""win4wine-wine [--shell xp|reactos|win7|win2k] [WINE ARGUMENTS...]
 
 Run "wine" as the session runs it: in the shell's prefix, with the session's
 Wine and its opt-ins (WIN4WINE_EXTERNAL_SHELL and the rest, session/wineenv.py),

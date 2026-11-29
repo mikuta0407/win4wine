@@ -185,7 +185,8 @@ def extract(iso, output):
     iso, output = iso.resolve(strict=True), output.resolve()
     if output.exists():
         raise SystemExit(f'Refusing existing destination: {output}')
-    with tempfile.TemporaryDirectory(prefix='win7-extract-') as temp:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='win7-extract-', dir=output.parent) as temp:
         temp = Path(temp)
         run('7z', 'x', '-y', f'-o{temp}', str(iso), 'sources/install.wim', stdout=subprocess.DEVNULL)
         wim = temp / 'sources/install.wim'

@@ -53,6 +53,7 @@ compile "$out/caption-ncactivate-test.exe" "$root/tests/caption-ncactivate.c" -l
 compile "$out/cleartype-test.exe" -municode "$root/tests/cleartype.c" -luser32 -lgdi32 -ladvapi32
 compile "$out/icon-alpha-test.exe" "$root/tests/icon-alpha.c" -luser32 -lgdi32
 compile "$out/gl-perf-test.exe" "$root/tests/gl-perf.c" -lopengl32 -lgdi32 -luser32
+compile "$out/d3dx9-43-test.exe" "$root/tests/d3dx9-43.c" -ld3dx9_43
 compile "$out/class-probe.exe" -municode "$root/prefix/class-probe.c" -lole32 -luuid
 
 compile "$out/display-test.exe" -s "$root/tests/display.c" -luxtheme -lgdi32
@@ -85,3 +86,7 @@ python3 "$root/tests/font_parser.py"
 compile "$out/classic-start-sizing-test.exe" -municode \
     "$root/tests/classic-start-sizing.c" "$out/classic-start-sizing-res.o" \
     -luxtheme -lcomctl32 -lgdi32
+compile "$out/volume-probe.exe" -municode "$root/tests/volume-probe.c"
+compile "$out/icon-alpha-probe.exe" -municode "$root/tests/icon-alpha-probe.c" -lgdi32 -luser32
+compile "$out/icon-flag-probe.exe" -municode "$root/tests/icon-flag-probe.c" -lgdi32 -luser32
+compile "$out/cpl-resources-test.exe" -municode "$root/tests/cpl-resources.c" -luser32 -lgdi32 -lshell32

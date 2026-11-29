@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare the Win4Wine shutdown console before LightDM stops
+DefaultDependencies=no
+Wants=systemd-logind.service
+After=systemd-logind.service
+ConditionPathExists=/sys/class/tty/tty0/active
+ConditionFileIsExecutable=/usr/bin/gdbus
+
+[Service]
+ExecStart=/usr/local/lib/win4wine/plymouth-handoff watch-power
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

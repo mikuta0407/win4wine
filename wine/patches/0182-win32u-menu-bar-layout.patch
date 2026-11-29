@@ -1,0 +1,81 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: lay out the menu bar the Windows 2000 way
+
+Measured on the reference Windows 2000 system against the port,
+using Minesweeper's menu bar and a probe window:
+
+- Menu bar items start at the TOP of the menu area; the spare
+  row (SM_CYMENU - SM_CYMENUSIZE = 19 - 18) is at the BOTTOM.
+  Wine's classic layout reserves the spare row at the top
+  instead, so every item (GetMenuItemRect, the pressed item's
+  sunken edge, the popup attachment point) sits one pixel too
+  low.
+- Menu bar text sits one pixel higher than DT_VCENTER within
+  the 18-pixel item rect: with the 12-pixel menu font the glyphs
+  start at item_top + 2, not + 3.  Bare DrawTextW DT_VCENTER is
+  pixel-identical between the reference system and Wine at
+  every rect height 16..24, so the difference is in the menu
+  drawing itself.  Popup menu text matches as-is and is not
+  touched.
+
+Change: under the Windows 2000 shell, store the menu bar's item
+rect at the top of the menu area and draw bar text one pixel
+higher.  Measured afterwards: the menu band is pixel-identical
+to the reference and the popup attaches at the reference's y.
+---
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2056,6 +2056,20 @@ static BOOL xp_menu_bar(void)
+     return win4wine_shell() == WIN4WINE_SHELL_XP && !themed_menus();
+ }
+ 
++/* Windows 2000's menu bar: like XP's, the items fill the bar from
++ * its top and the spare row (SM_CYMENU - SM_CYMENUSIZE) is at the
++ * bottom, but the text sits one pixel higher still than DT_VCENTER
++ * within the item rect puts it.  Measured on the reference Windows
++ * 2000 system: GetMenuItemRect reports the first item at the bar's
++ * top with height SM_CYMENUSIZE, the pressed item's sunken edge is
++ * drawn on that same rect, and with the 12-pixel menu font in the
++ * 18-pixel item the glyphs start at item_top + 2 where plain
++ * centering gives + 3. */
++static BOOL win2k_menu_bar(void)
++{
++    return win4wine_shell() == WIN4WINE_SHELL_WIN2K && !themed_menus();
++}
++
+ static void draw_menu_part( HWND hwnd, HDC hdc, int part, int state, const RECT *rect )
+ {
+     struct menu_theme_params params = { MENU_THEME_DRAW, hwnd, hdc, part, state, *rect };
+@@ -2376,9 +2390,10 @@ static void calc_menu_bar_size( HDC hdc, RECT *rect, struct menu *menu, HWND own
+     TRACE( "rect %p %s\n", rect, wine_dbgstr_rect( rect ));
+     /* Start with a 1 pixel top border.
+        This corresponds to the difference between SM_CYMENU and SM_CYMENUSIZE.
+-       Themed menu bars have it at the bottom instead (see themed_menus). */
++       Themed menu bars have it at the bottom instead (see themed_menus),
++       and so does the Windows 2000 menu bar (see win2k_menu_bar). */
+     update_menu_theme();
+-    SetRect( &menu->items_rect, 0, 0, rect->right - rect->left, themed_menus() || xp_menu_bar() ? 0 : 1 );
++    SetRect( &menu->items_rect, 0, 0, rect->right - rect->left, themed_menus() || xp_menu_bar() || win2k_menu_bar() ? 0 : 1 );
+     start = 0;
+     help_pos = ~0u;
+     menu->textOffset = 0;
+@@ -2413,7 +2428,7 @@ static void calc_menu_bar_size( HDC hdc, RECT *rect, struct menu *menu, HWND own
+     OffsetRect( &menu->items_rect, rect->left, rect->top );
+     menu->Width = menu->items_rect.right - menu->items_rect.left;
+     menu->Height = menu->items_rect.bottom - menu->items_rect.top;
+-    if (themed_menus() || xp_menu_bar()) menu->Height++;
++    if (themed_menus() || xp_menu_bar() || win2k_menu_bar()) menu->Height++;
+     rect->bottom = menu->items_rect.top + menu->Height;
+ 
+     /* Flush right all items between the MF_RIGHTJUSTIFY and */
+@@ -3058,6 +3073,10 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE :
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+ 
++        /* Windows 2000 menu bar text is drawn one pixel higher than
++           DT_VCENTER within the item rect (see win2k_menu_bar). */
++        if (menu_bar && win2k_menu_bar()) { rect.top--; rect.bottom--; }
++
+         if (!(menu->dwStyle & MNS_CHECKORBMP))
+             rect.left += menu->textOffset;
+ 

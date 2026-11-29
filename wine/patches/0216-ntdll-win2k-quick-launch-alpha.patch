@@ -1,0 +1,295 @@
+Subject: [PATCH] ntdll: preserve Win2k Quick Launch icon edges
+
+Keep the native shell's small icons in a 32-bit DIB and let it rebuild
+an older cache whose pixels have already been flattened. The legacy
+image list uses a monochrome mask and a colour blit for toolbar icons.
+For the taskbar's toolbars, replace that pair with one alpha blend when
+the tile contains partial alpha. Use the active toolbar DC and the
+public image-list bounds and bitmaps, keeping the legacy mask for
+icons that use it.
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -26,6 +26,10 @@
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+ #include "windef.h"
++#include "winbase.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "commctrl.h"
+ #include "winnt.h"
+ #include "winioctl.h"
+ #include "winternl.h"
+@@ -63,10 +67,6 @@
+ static const WCHAR pe_dir[] = L"";
+ #endif
+ 
+-/* we don't want to include winuser.h */
+-#define RT_MANIFEST                         ((ULONG_PTR)24)
+-#define ISOLATIONAWARE_MANIFEST_RESOURCE_ID ((ULONG_PTR)2)
+-
+ typedef DWORD (CALLBACK *DLLENTRYPROC)(HMODULE,DWORD,LPVOID);
+ typedef void  (CALLBACK *LDRENUMPROC)(LDR_DATA_TABLE_ENTRY *, void *, BOOLEAN *);
+ 
+@@ -1147,6 +1147,195 @@
+     return win2k_create_image_list( width, height, flags, count, grow );
+ }
+ 
++/* Win2k's system small image list can keep alpha in a 32-bit DIB, but
++ * its toolbar draws through a monochrome mask. Blend the 32-bit tile
++ * on the taskbar only, before the mask can overwrite its background. */
++static HANDLE (WINAPI *win2k_create_small_list)( int, int, UINT, int, int );
++static HIMAGELIST (WINAPI *win2k_read_image_list)( void * );
++static BOOL (WINAPI *win2k_toolbar_bitblt)( HDC, int, int, int, int, HDC, int, int, DWORD );
++static RTL_RUN_ONCE win2k_toolbar_once;
++static ULONG win2k_toolbar_fls = FLS_OUT_OF_INDEXES;
++static struct
++{
++    typeof(GetSystemMetrics) *get_metric;
++    typeof(GetCurrentObject) *get_current_object;
++    typeof(GetObjectW) *get_object;
++    typeof(WindowFromDC) *window_from_dc;
++    typeof(GetClassNameW) *get_class_name;
++    typeof(GetParent) *get_parent;
++    typeof(GetWindowThreadProcessId) *get_window_thread;
++    typeof(SendMessageW) *send_message;
++    typeof(ImageList_GetImageInfo) *get_image_info;
++    typeof(ImageList_Destroy) *destroy_list;
++    typeof(CreateDIBSection) *create_dib;
++    typeof(CreateCompatibleDC) *create_dc;
++    typeof(SelectObject) *select_object;
++    typeof(DeleteObject) *delete_object;
++    typeof(DeleteDC) *delete_dc;
++    typeof(GdiAlphaBlend) *alpha_blend;
++} win2k_toolbar;
++
++static DWORD WINAPI init_win2k_toolbar( RTL_RUN_ONCE *once, void *param, void **context )
++{
++    UNICODE_STRING user = RTL_CONSTANT_STRING(L"user32.dll"), gdi = RTL_CONSTANT_STRING(L"gdi32.dll");
++    UNICODE_STRING controls = RTL_CONSTANT_STRING(L"comctl32.dll");
++    HMODULE user32, gdi32, comctl32;
++
++    if (LdrGetDllHandle( NULL, 0, &user, &user32 ) ||
++        LdrGetDllHandle( NULL, 0, &gdi, &gdi32 ) ||
++        LdrGetDllHandle( NULL, 0, &controls, &comctl32 )) return FALSE;
++#define GET_PROC(module, member, name) do { \
++        ANSI_STRING symbol = RTL_CONSTANT_STRING(#name); \
++        if (LdrGetProcedureAddress( module, &symbol, 0, (void **)&win2k_toolbar.member )) return FALSE; \
++    } while (0)
++    GET_PROC( user32, get_metric, GetSystemMetrics );
++    GET_PROC( user32, window_from_dc, WindowFromDC );
++    GET_PROC( user32, get_class_name, GetClassNameW );
++    GET_PROC( user32, get_parent, GetParent );
++    GET_PROC( user32, get_window_thread, GetWindowThreadProcessId );
++    GET_PROC( user32, send_message, SendMessageW );
++    GET_PROC( gdi32, get_current_object, GetCurrentObject );
++    GET_PROC( gdi32, get_object, GetObjectW );
++    GET_PROC( gdi32, create_dib, CreateDIBSection );
++    GET_PROC( gdi32, create_dc, CreateCompatibleDC );
++    GET_PROC( gdi32, select_object, SelectObject );
++    GET_PROC( gdi32, delete_object, DeleteObject );
++    GET_PROC( gdi32, delete_dc, DeleteDC );
++    GET_PROC( gdi32, alpha_blend, GdiAlphaBlend );
++    GET_PROC( comctl32, get_image_info, ImageList_GetImageInfo );
++    GET_PROC( comctl32, destroy_list, ImageList_Destroy );
++#undef GET_PROC
++    return !RtlFlsAlloc( NULL, &win2k_toolbar_fls );
++}
++
++static BOOL win2k_toolbar_ready(void)
++{
++    return !RtlRunOnceExecuteOnce( &win2k_toolbar_once, init_win2k_toolbar, NULL, NULL );
++}
++
++static HANDLE WINAPI win2k_shell_image_list( int width, int height, UINT flags, int count, int grow )
++{
++    if (width == height && (flags & ILC_MASK) &&
++        ((flags & ILC_COLORDDB) == ILC_COLOR16 || (flags & ILC_COLORDDB) == ILC_COLOR24) &&
++        win2k_toolbar_ready() && width == win2k_toolbar.get_metric( SM_CXSMICON ))
++        flags = (flags & ~ILC_COLORDDB) | ILC_COLOR32;
++    return win2k_create_small_list( width, height, flags, count, grow );
++}
++
++static HIMAGELIST WINAPI win2k_shell_read_image_list( void *stream )
++{
++    HIMAGELIST list = win2k_read_image_list( stream );
++    IMAGEINFO info;
++    BITMAP bitmap;
++
++    if (list && win2k_toolbar_ready() && win2k_toolbar.get_image_info( list, 0, &info ) &&
++        info.rcImage.right - info.rcImage.left == win2k_toolbar.get_metric( SM_CXSMICON ) &&
++        win2k_toolbar.get_object( info.hbmImage, sizeof(bitmap), &bitmap ) == sizeof(bitmap) &&
++        (bitmap.bmBitsPixel == 16 || bitmap.bmBitsPixel == 24))
++    {
++        /* Let the shell regenerate an old cache that already lost alpha. */
++        win2k_toolbar.destroy_list( list );
++        return NULL;
++    }
++    return list;
++}
++
++static BOOL win2k_is_toolbar_class( HWND hwnd, const WCHAR *class )
++{
++    WCHAR name[32];
++    return hwnd && win2k_toolbar.get_class_name( hwnd, name, ARRAY_SIZE(name) ) && !wcsicmp( name, class );
++}
++
++static BOOL win2k_blend_toolbar_icon( HDC dst, int x, int y, int width, int height, HDC mask, int sx, int sy )
++{
++    HWND hwnd = win2k_toolbar.window_from_dc( dst ), parent;
++    HIMAGELIST list;
++    HBITMAP mask_bitmap, temp;
++    BITMAP mask_info;
++    DIBSECTION colors;
++    IMAGEINFO info;
++    BITMAPINFO desc = {{sizeof(BITMAPINFOHEADER)}};
++    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++    DWORD *pixels, tile[64 * 64];
++    HGDIOBJ previous;
++    BOOL partial = FALSE, ret;
++    HDC mem;
++    int column, row, index;
++
++    if (!win2k_is_toolbar_class( hwnd, L"ToolbarWindow32" ) ||
++        !win2k_is_toolbar_class( parent = win2k_toolbar.get_parent( hwnd ), L"ReBarWindow32" ) ||
++        !win2k_is_toolbar_class( win2k_toolbar.get_parent( parent ), L"Shell_TrayWnd" ) ||
++        win2k_toolbar.get_window_thread( hwnd, NULL ) != HandleToUlong( NtCurrentTeb()->ClientId.UniqueThread ))
++        return FALSE;
++    mask_bitmap = win2k_toolbar.get_current_object( mask, OBJ_BITMAP );
++    if (win2k_toolbar.get_object( mask_bitmap, sizeof(mask_info), &mask_info ) != sizeof(mask_info) ||
++        mask_info.bmBitsPixel != 1 || sx < 0 || sy < 0 || sx % width || sy % height ||
++        width > mask_info.bmWidth || sx > mask_info.bmWidth - width ||
++        height > mask_info.bmHeight || sy > mask_info.bmHeight - height) return FALSE;
++    index = (sy / height) * (mask_info.bmWidth / width) + sx / width;
++    list = (HIMAGELIST)win2k_toolbar.send_message( hwnd, TB_GETIMAGELIST, 0, 0 );
++    if (!list || !win2k_toolbar.get_image_info( list, index, &info ) || info.hbmMask != mask_bitmap ||
++        info.rcImage.left != sx || info.rcImage.top != sy ||
++        info.rcImage.right - sx != width || info.rcImage.bottom - sy != height ||
++        win2k_toolbar.get_object( info.hbmImage, sizeof(colors), &colors ) != sizeof(colors) ||
++        colors.dsBm.bmBitsPixel != 32 || !colors.dsBm.bmBits ||
++        sx > colors.dsBm.bmWidth - width || sy > colors.dsBm.bmHeight - height) return FALSE;
++
++    for (row = 0; row < height; ++row)
++    {
++        int scan = colors.dsBmih.biHeight < 0 ? sy + row : colors.dsBm.bmHeight - 1 - sy - row;
++        const DWORD *src = (const DWORD *)((const char *)colors.dsBm.bmBits + scan * colors.dsBm.bmWidthBytes) + sx;
++        for (column = 0; column < width; ++column)
++        {
++            DWORD p = src[column], a = p >> 24;
++            DWORD r = (((p >> 16 & 255) * a + 127) / 255) << 16;
++            DWORD g = (((p >> 8 & 255) * a + 127) / 255) << 8;
++            DWORD b = ((p & 255) * a + 127) / 255;
++            partial |= a && a < 255;
++            tile[row * width + column] = (a << 24) | r | g | b;
++        }
++    }
++    if (!partial) return FALSE; /* Older icons still use their original mask. */
++    if (!(mem = win2k_toolbar.create_dc( dst ))) return FALSE;
++    desc.bmiHeader.biWidth = width;
++    desc.bmiHeader.biHeight = -height;
++    desc.bmiHeader.biPlanes = 1;
++    desc.bmiHeader.biBitCount = 32;
++    if (!(temp = win2k_toolbar.create_dib( dst, &desc, DIB_RGB_COLORS, (void **)&pixels, NULL, 0 )))
++    {
++        win2k_toolbar.delete_dc( mem );
++        return FALSE;
++    }
++    memcpy( pixels, tile, width * height * sizeof(*pixels) );
++    previous = win2k_toolbar.select_object( mem, temp );
++    ret = win2k_toolbar.alpha_blend( dst, x, y, width, height, mem, 0, 0, width, height, blend );
++    win2k_toolbar.select_object( mem, previous );
++    win2k_toolbar.delete_object( temp );
++    win2k_toolbar.delete_dc( mem );
++    return ret;
++}
++
++static BOOL WINAPI win2k_toolbar_draw( HDC dst, int x, int y, int width, int height,
++                                      HDC src, int sx, int sy, DWORD rop )
++{
++    const DWORD image_list_mask = 0x00bb0226;
++    void *blended = NULL;
++
++    if (win2k_toolbar_fls != FLS_OUT_OF_INDEXES && !RtlFlsGetValue( win2k_toolbar_fls, &blended ) && blended)
++    {
++        RtlFlsSetValue( win2k_toolbar_fls, NULL );
++        /* Native ImageList_Draw follows the mask with SRCAND on the same DC. */
++        if (rop == SRCAND && blended == dst) return TRUE;
++    }
++    if (rop == image_list_mask && width > 0 && width <= 64 && height > 0 && height <= 64 &&
++        win2k_toolbar_ready() && !RtlFlsSetValue( win2k_toolbar_fls, dst ))
++    {
++        if (win2k_blend_toolbar_icon( dst, x, y, width, height, src, sx, sy )) return TRUE;
++        RtlFlsSetValue( win2k_toolbar_fls, NULL );
++    }
++    return win2k_toolbar_bitblt( dst, x, y, width, height, src, sx, sy, rop );
++}
++
+ /*************************************************************************
+  *		import_dll
+  *
+@@ -1170,7 +1359,8 @@
+     PVOID protect_base;
+     SIZE_T protect_size = 0;
+     DWORD protect_old;
+-    BOOL win2k_taskbar;
++    BOOL win2k_taskbar, win2k_shell_icons, win2k_toolbar_gdi;
++    const WCHAR *process_name;
+ 
+     thunk_list = get_rva( module, (DWORD)descr->FirstThunk );
+     if (descr->OriginalFirstThunk)
+@@ -1204,6 +1394,20 @@
+                    !wcsicmp( wmImp->ldr.BaseDllName.Buffer, L"comctl32.dll" ) &&
+                    win4wine_shell() == WIN4WINE_SHELL_WIN2K;
+ 
++    win2k_shell_icons = win2k_toolbar_gdi = FALSE;
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && !(wm->ldr.Flags & LDR_WINE_INTERNAL) &&
++        module != NtCurrentTeb()->Peb->ImageBaseAddress)
++    {
++        process_name = wcsrchr( NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, '\\' );
++        if (process_name && !wcsicmp( process_name + 1, L"w2k-explorer.exe" ))
++        {
++            win2k_shell_icons = !wcsicmp( wm->ldr.BaseDllName.Buffer, L"shell32.dll" ) &&
++                                !wcsicmp( wmImp->ldr.BaseDllName.Buffer, L"comctl32.dll" );
++            win2k_toolbar_gdi = !wcsicmp( wm->ldr.BaseDllName.Buffer, L"comctl32.dll" ) &&
++                               !wcsicmp( wmImp->ldr.BaseDllName.Buffer, L"gdi32.dll" );
++        }
++    }
++
+     /* unprotect the import address table since it can be located in
+      * readonly section */
+     while (import_list[protect_size].u1.Ordinal) protect_size++;
+@@ -1277,6 +1481,21 @@
+                 win2k_create_image_list = (void *)thunk_list->u1.Function;
+                 thunk_list->u1.Function = (ULONG_PTR)win2k_taskbar_image_list;
+             }
++            else if (win2k_shell_icons && !strcmp( (const char *)pe_name->Name, "ImageList_Create" ))
++            {
++                win2k_create_small_list = (void *)thunk_list->u1.Function;
++                thunk_list->u1.Function = (ULONG_PTR)win2k_shell_image_list;
++            }
++            else if (win2k_shell_icons && !strcmp( (const char *)pe_name->Name, "ImageList_Read" ))
++            {
++                win2k_read_image_list = (void *)thunk_list->u1.Function;
++                thunk_list->u1.Function = (ULONG_PTR)win2k_shell_read_image_list;
++            }
++            else if (win2k_toolbar_gdi && !strcmp( (const char *)pe_name->Name, "BitBlt" ))
++            {
++                win2k_toolbar_bitblt = (void *)thunk_list->u1.Function;
++                thunk_list->u1.Function = (ULONG_PTR)win2k_toolbar_draw;
++            }
+             TRACE_(imports)("--- %s %s.%d = %p\n",
+                             pe_name->Name, name, pe_name->Hint, (void *)thunk_list->u1.Function);
+         }
+@@ -1301,8 +1520,8 @@
+     LDR_RESOURCE_INFO info;
+     const IMAGE_RESOURCE_DATA_ENTRY *entry;
+ 
+-    info.Type = RT_MANIFEST;
+-    info.Name = ISOLATIONAWARE_MANIFEST_RESOURCE_ID;
++    info.Type = (ULONG_PTR)RT_MANIFEST;
++    info.Name = (ULONG_PTR)ISOLATIONAWARE_MANIFEST_RESOURCE_ID;
+     info.Language = 0;
+     if (!(status = LdrFindResource_U( module->DllBase, &info, 3, &entry )))
+     {

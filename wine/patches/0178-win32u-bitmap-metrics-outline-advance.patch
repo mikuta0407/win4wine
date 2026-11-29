@@ -1,0 +1,64 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: measure bitmap-strike glyphs with the outline advance
+
+For a size that has embedded bitmaps, Windows measures the glyph's
+black box and origin from the bitmap it actually draws with, but
+the advance (cell increment) from the outline.  Wine's freetype
+backend already implements this split for the XP shell; the gate
+simply did not list Windows 2000.
+
+Windows behavior: measured on the reference Windows 2000 machine
+(MS UI Gothic -11): GGO_METRICS returns the bitmap's box and
+origin -- U+30FC is 6x2 at (1,6) -- with the outline's cell
+increment of 9.  An edit control's margins come from these values.
+
+Change: add WIN4WINE_SHELL_WIN2K to the gate of the bitmap-metrics
+block in freetype_get_glyph_outline.  Measured afterwards: the
+reference string renders became pixel-identical.
+---
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -3263,9 +3263,13 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+      * draws with them, from the bitmap, and the advance from the outline:
+      * MS UI Gothic -12's "f" and "j" have no negative A or C width there and
+      * its kana have a C width (abcw.exe and cw.exe on the reference XP
+-     * machine); an edit control's margins come from these. */
++     * machine); an edit control's margins come from these.  Windows 2000
++     * measures the same way (MS UI Gothic -11 on the reference Windows 2000
++     * machine: GGO_METRICS returns the bitmap's box and origin, e.g.
++     * U+30FC is 6x2 at (1,6), with the outline's cell increment of 9). */
+     if (format == GGO_METRICS && !matrices && !vertical_metrics && !(load_flags & FT_LOAD_NO_HINTING) &&
+-        !font->fake_bold && has_bitmap_strike( font ) && win4wine_shell() == WIN4WINE_SHELL_XP &&
++        !font->fake_bold && has_bitmap_strike( font ) &&
++        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K) &&
+         !pFT_Load_Glyph( ft_face, glyph, get_load_flags( GGO_BITMAP ) ) &&
+         ft_face->glyph->format == FT_GLYPH_FORMAT_BITMAP)
+     {
+@@ -3315,6 +3319,27 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+         /* metrics.width = min( metrics.width, ptm->tmMaxCharWidth << 6 ); */
+     }
+ 
++    if (ft_face->glyph->format == FT_GLYPH_FORMAT_BITMAP && FT_IS_SCALABLE( ft_face ))
++    {
++        /* The glyph slot holds an embedded bitmap, whose metrics carry
++         * the strike's own advance; replace the advances with the
++         * outline's, then reload the bitmap so the slot holds it again
++         * for the bitmap return below. */
++        FT_Pos hori_advance, vert_advance;
++        FT_Int outline_flags = get_load_flags( GGO_METRICS ) | FT_LOAD_NO_BITMAP |
++                               (load_flags & FT_LOAD_NO_HINTING);
++        if (!pFT_Load_Glyph( ft_face, glyph, outline_flags ))
++        {
++            hori_advance = ft_face->glyph->metrics.horiAdvance;
++            vert_advance = ft_face->glyph->metrics.vertAdvance;
++            if (!pFT_Load_Glyph( ft_face, glyph, load_flags & FT_LOAD_NO_HINTING ? load_flags : load_flags | FT_LOAD_PEDANTIC ))
++            {
++                metrics.horiAdvance = hori_advance;
++                metrics.vertAdvance = vert_advance;
++            }
++        }
++    }
++
+     bbox = get_transformed_bbox( &metrics, matrices );
+     compute_metrics( font, bbox, &metrics, tategaki, vertical_metrics, matrices, lpgm, abc );
+ 

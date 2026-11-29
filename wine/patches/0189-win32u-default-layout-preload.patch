@@ -1,0 +1,89 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: take the default keyboard layout from the Preload list
+
+NtUserGetKeyboardLayout falls back to get_locale_kbd_layout()
+for threads that have no layout yet, and Wine composed that
+fallback as (locale, locale).  On Windows the default layout
+of a session is the first entry of the user's Keyboard
+Layout\Preload list, composed into an HKL the same way
+LoadKeyboardLayout composes one from a KLID: a KLID whose high
+word carries a device id (an IME or aliased layout, e.g.
+E0010411 for MS-IME 2000) keeps that id in the HKL's high word,
+unless the layout's entry in the Keyboard Layouts table names
+a "Layout Id", which maps to 0xf000 | (id & 0xfff).
+
+Without this, a Japanese session whose Preload names the IME
+layout still reports HKL 04110411, ImmGetIMEFileName returns
+empty, and consumers that key off the HKL -- the tray input
+indicator internat.exe gates its Shell_NotifyIcon call on
+resolving the current layout -- never show anything (measured:
+a full +relay run of the shell contained no Shell_NotifyIcon
+call at all).
+
+Change: get_locale_kbd_layout() reads Preload "1" from HKCU
+and composes the HKL by the rules above, falling back to
+(locale, locale) when no usable entry exists.  The behavior
+is documented Windows behavior and is not gated: with an
+ordinary Preload entry (no high word) the composed HKL is
+unchanged from the old fallback.
+
+Evidence: with the genuine Keyboard Layouts table planted by
+the product, GetKeyboardLayout(0) reports E0010411 and
+ImmGetIMEFileName returns imejp.ime, both matching the
+reference machine, and the IME pen icon appears in the tray
+pixel-identical to the reference's.
+---
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1009,6 +1009,7 @@ static UINT get_preload_layouts( HKL *layouts, UINT size )
+ static HKL get_locale_kbd_layout(void)
+ {
+     LCID layout;
++    HKEY hkey;
+     HKL preload;
+ 
+     /* The XP shell's first input language. */
+@@ -1027,6 +1028,43 @@ static HKL get_locale_kbd_layout(void)
+ 
+     NtQueryDefaultLocale( TRUE, &layout );
+     layout = MAKELONG( layout, layout );
++
++    /* The session's default layout is the first entry of the user's
++     * Preload list, composed the way LoadKeyboardLayout composes an
++     * HKL from a KLID. */
++    if ((hkey = reg_open_hkcu_key( "Keyboard Layout\\Preload" )))
++    {
++        char buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 32 * sizeof(WCHAR)];
++        KEY_VALUE_PARTIAL_INFORMATION *value = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++
++        if (query_reg_ascii_value( hkey, "1", value, sizeof(buffer) ) && value->Type == REG_SZ)
++        {
++            WCHAR klid[16];
++            DWORD tmp, id;
++            HKEY hkey_layouts, subkey;
++
++            lstrcpynW( klid, (const WCHAR *)value->Data, ARRAY_SIZE( klid ) );
++            tmp = wcstoul( klid, NULL, 16 );
++            if (tmp)
++            {
++                id = HIWORD( tmp ) ? HIWORD( tmp ) : LOWORD( tmp );
++                if ((hkey_layouts = reg_open_key( NULL, keyboard_layouts_keyW,
++                                                  sizeof(keyboard_layouts_keyW) )))
++                {
++                    if ((subkey = reg_open_key( hkey_layouts, klid, lstrlenW( klid ) * sizeof(WCHAR) )))
++                    {
++                        if (query_reg_ascii_value( subkey, "Layout Id", value, sizeof(buffer) ) &&
++                            value->Type == REG_SZ)
++                            id = 0xf000 | (wcstoul( (const WCHAR *)value->Data, NULL, 16 ) & 0xfff);
++                        NtClose( subkey );
++                    }
++                    NtClose( hkey_layouts );
++                }
++                layout = MAKELONG( LOWORD( tmp ), id );
++            }
++        }
++        NtClose( hkey );
++    }
+     return ULongToHandle( layout );
+ }
+ 

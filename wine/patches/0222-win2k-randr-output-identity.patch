@@ -1,0 +1,371 @@
+Subject: [PATCH] keep Win2k primary selection tied to the RandR output
+
+Use the RandR output ID to identify the selected physical monitor, even
+when connected outputs share a mode or position. Keep DISPLAYn stable
+when only the primary flag changes and expose the output ID in Wine's
+source registry for the external taskbar bridge.
+
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -627,13 +627,14 @@
+     return 0;
+ }
+ 
+-static RECT get_primary_rect( XRRScreenResources *resources )
++static RECT get_primary_rect( XRRScreenResources *resources, RROutput *output )
+ {
+     XRROutputInfo *output_info = NULL;
+     XRRCrtcInfo *crtc_info = NULL;
+     RROutput primary_output;
+     RECT primary_rect = {0};
+     RECT first_rect = {0};
++    RROutput first_output = None;
+     INT i;
+ 
+     primary_output = pXRRGetOutputPrimary( gdi_display, root_window );
+@@ -651,6 +652,7 @@
+     SetRect( &primary_rect, crtc_info->x, crtc_info->y, crtc_info->x + crtc_info->width, crtc_info->y + crtc_info->height );
+     pXRRFreeCrtcInfo( crtc_info );
+     pXRRFreeOutputInfo( output_info );
++    if (output) *output = primary_output;
+     return primary_rect;
+ 
+ /* Fallback when XRandR primary output is a disconnected output.
+@@ -662,6 +664,7 @@
+     if (output_info)
+         pXRRFreeOutputInfo( output_info );
+ 
++    primary_output = None;
+     WARN("Primary is set to a disconnected XRandR output.\n");
+     for (i = 0; i < resources->ncrtc; ++i)
+     {
+@@ -669,7 +672,7 @@
+         if (!crtc_info)
+             continue;
+ 
+-        if (!crtc_info->mode)
++        if (!crtc_info->mode || !crtc_info->noutput)
+         {
+             pXRRFreeCrtcInfo( crtc_info );
+             continue;
+@@ -677,18 +680,23 @@
+ 
+         if (!crtc_info->x && !crtc_info->y)
+         {
++            primary_output = crtc_info->outputs[0];
+             SetRect( &primary_rect, 0, 0, crtc_info->width, crtc_info->height );
+             pXRRFreeCrtcInfo( crtc_info );
+             break;
+         }
+ 
+         if (IsRectEmpty( &first_rect ))
++        {
++            first_output = crtc_info->outputs[0];
+             SetRect( &first_rect, crtc_info->x, crtc_info->y,
+                      crtc_info->x + crtc_info->width, crtc_info->y + crtc_info->height );
++        }
+ 
+         pXRRFreeCrtcInfo( crtc_info );
+     }
+ 
++    if (output) *output = primary_output ? primary_output : first_output;
+     return IsRectEmpty( &primary_rect ) ? first_rect : primary_rect;
+ }
+ 
+@@ -849,7 +857,7 @@
+         goto done;
+     }
+ 
+-    primary_rect = get_primary_rect( screen_resources );
++    primary_rect = get_primary_rect( screen_resources, NULL );
+     for (i = 0; i < provider_resources->nproviders; ++i)
+     {
+         provider_info = pXRRGetProviderInfo( gdi_display, screen_resources, provider_resources->providers[i] );
+@@ -920,11 +928,12 @@
+     XRRProviderInfo *provider_info = NULL;
+     XRRCrtcInfo *enum_crtc_info, *crtc_info = NULL;
+     XRROutputInfo *enum_output_info, *output_info = NULL;
+-    RROutput *outputs;
+-    INT crtc_count, output_count;
++    RROutput *outputs, primary_output;
++    BOOL win2k = win4wine_shell() == WIN4WINE_SHELL_WIN2K;
++    INT output_count;
+     INT primary_adapter = 0;
+     INT adapter_count = 0;
+-    BOOL mirrored, detached;
++    BOOL mirrored, detached, prefer_other;
+     RECT primary_rect;
+     BOOL ret = FALSE;
+     INT i, j;
+@@ -939,24 +948,22 @@
+         if (!provider_info)
+             goto done;
+ 
+-        crtc_count = provider_info->ncrtcs;
+         output_count = provider_info->noutputs;
+         outputs = provider_info->outputs;
+     }
+     /* Fake provider id, search adapters in screen resources */
+     else
+     {
+-        crtc_count = screen_resources->ncrtc;
+         output_count = screen_resources->noutput;
+         outputs = screen_resources->outputs;
+     }
+ 
+-    /* Actual adapter count could be less */
+-    adapters = calloc( crtc_count, sizeof(*adapters) );
++    /* Connected but disabled outputs can outnumber the CRTCs. */
++    adapters = calloc( max( 1, output_count ), sizeof(*adapters) );
+     if (!adapters)
+         goto done;
+ 
+-    primary_rect = get_primary_rect( screen_resources );
++    primary_rect = get_primary_rect( screen_resources, &primary_output );
+     for (i = 0; i < output_count; ++i)
+     {
+         output_info = pXRRGetOutputInfo( gdi_display, screen_resources, outputs[i] );
+@@ -1005,12 +1012,17 @@
+                     continue;
+ 
+                 /* Some outputs may have the same coordinates, aka mirrored. Choose the output with
+-                 * the lowest value as primary and the rest will then be replicas in a mirroring set */
+-                if (crtc_info->x == enum_crtc_info->x &&
++                 * the lowest value, or the selected Win2k output, as the representative. */
++                prefer_other = outputs[i] > screen_resources->outputs[j];
++                if (win2k)
++                {
++                    if (outputs[i] == primary_output) prefer_other = FALSE;
++                    else if (screen_resources->outputs[j] == primary_output) prefer_other = TRUE;
++                }
++                if (prefer_other && crtc_info->x == enum_crtc_info->x &&
+                     crtc_info->y == enum_crtc_info->y &&
+                     crtc_info->width == enum_crtc_info->width &&
+-                    crtc_info->height == enum_crtc_info->height &&
+-                    outputs[i] > screen_resources->outputs[j])
++                    crtc_info->height == enum_crtc_info->height)
+                 {
+                     mirrored = TRUE;
+                     pXRRFreeCrtcInfo( enum_crtc_info );
+@@ -1028,7 +1040,7 @@
+             adapters[adapter_count].id = outputs[i];
+             if (!detached)
+                 adapters[adapter_count].state_flags |= DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+-            if (is_crtc_primary( primary_rect, crtc_info ))
++            if (!detached && (win2k ? outputs[i] == primary_output : is_crtc_primary( primary_rect, crtc_info )))
+             {
+                 adapters[adapter_count].state_flags |= DISPLAY_DEVICE_PRIMARY_DEVICE;
+                 primary_adapter = adapter_count;
+@@ -1047,7 +1059,7 @@
+     }
+ 
+     /* Keep DISPLAYn mapped to the same output while Win2k changes its primary. */
+-    if (primary_adapter && win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++    if (primary_adapter && !win2k)
+     {
+         struct x11drv_adapter tmp = adapters[0];
+         adapters[0] = adapters[primary_adapter];
+@@ -1120,7 +1132,7 @@
+     /* Active monitors, need to find other monitors with the same coordinates as mirrored */
+     else
+     {
+-        primary_rect = get_primary_rect( screen_resources );
++        primary_rect = get_primary_rect( screen_resources, NULL );
+ 
+         for (i = 0; i < screen_resources->noutput; ++i)
+         {
+@@ -1161,7 +1173,8 @@
+                              crtc_info->x + crtc_info->width, crtc_info->y + crtc_info->height );
+                     monitors[monitor_count].rc_work = get_work_area( &monitors[monitor_count].rc_monitor );
+ 
+-                    if (is_crtc_primary( primary_rect, crtc_info ))
++                    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K ?
++                        screen_resources->outputs[i] == adapter_id : is_crtc_primary( primary_rect, crtc_info ))
+                         primary_index = monitor_count;
+ 
+                     monitors[monitor_count].edid_len = get_edid( screen_resources->outputs[i],
+@@ -1541,7 +1554,7 @@
+     mode->dmDisplayFlags = 0;
+     mode->dmDisplayFrequency = get_frequency( mode_info );
+     /* Convert RandR coordinates to virtual screen coordinates */
+-    primary = get_primary_rect( screen_resources );
++    primary = get_primary_rect( screen_resources, NULL );
+     mode->dmPosition.x = crtc_info->x - primary.left;
+     mode->dmPosition.y = crtc_info->y - primary.top;
+     ret = TRUE;
+--- a/dlls/winex11.drv/display.c
++++ b/dlls/winex11.drv/display.c
+@@ -300,15 +300,28 @@
+     struct gdi_monitor *monitors = NULL;
+     RECT rect = {0};
+ 
+-    /* The first monitor is always primary */
+-    if (host_handler.get_gpus(&gpus, &gpu_count, FALSE) && gpu_count &&
+-        host_handler.get_adapters(gpus[0].id, &adapters, &adapter_count) && adapter_count &&
+-        host_handler.get_monitors(adapters[0].id, &monitors, &monitor_count) && monitor_count)
+-        rect = monitors[0].rc_monitor;
+-
+-    if (gpus) host_handler.free_gpus( gpus, gpu_count );
+-    if (adapters) host_handler.free_adapters(adapters);
+-    if (monitors) host_handler.free_monitors(monitors, monitor_count);
++    if (!host_handler.get_gpus( &gpus, &gpu_count, FALSE )) return rect;
++    for (int gpu = 0; gpu < gpu_count && IsRectEmpty( &rect ); gpu++)
++    {
++        if (!host_handler.get_adapters( gpus[gpu].id, &adapters, &adapter_count )) continue;
++        for (int adapter = 0; adapter < adapter_count; adapter++)
++        {
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                if (!(adapters[adapter].state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE)) continue;
++            }
++            else if (gpu || adapter) break;
++
++            if (host_handler.get_monitors( adapters[adapter].id, &monitors, &monitor_count ))
++            {
++                if (monitor_count) rect = monitors[0].rc_monitor;
++                host_handler.free_monitors( monitors, monitor_count );
++            }
++            break;
++        }
++        host_handler.free_adapters( adapters );
++    }
++    host_handler.free_gpus( gpus, gpu_count );
+     return rect;
+ }
+ 
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -1876,6 +1876,8 @@
+     }
+     else
+     {
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && !is_virtual_desktop())
++            set_reg_ascii_value( source->key, "Win4WineRandROutput", name );
+         list_add_tail( &sources, &source->entry );
+         TRACE( "created source %p for gpu %p\n", source, gpu );
+         ctx->is_primary = is_primary;
+@@ -4332,7 +4334,7 @@
+     }
+ }
+ 
+-static LONG win2k_pending_primary;
++static struct source *win2k_pending_primary;
+ 
+ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmode,
+                                     HWND hwnd, DWORD flags, void *lparam )
+@@ -4364,27 +4366,24 @@
+     primary = find_primary_source();
+     if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+     {
+-        struct source *requested = (flags & CDS_SET_PRIMARY) ? target : NULL;
+-        if (!target)
+-        {
+-            LONG pending = InterlockedExchange( &win2k_pending_primary, 0 );
+-            if (pending) requested = find_source_by_index( pending - 1 );
+-        }
++        struct source *pending = target ? NULL : InterlockedExchangePointer( (void **)&win2k_pending_primary, NULL );
++        struct source *requested = pending ? pending : (flags & CDS_SET_PRIMARY) ? target : NULL;
+         flags &= ~CDS_SET_PRIMARY;
+         if (requested)
+         {
+             mode = displays;
+             LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+             {
+-                if (source->id == requested->id && !is_detached_mode( mode ))
++                if (!strcmp( source->path, requested->path ) && !is_detached_mode( mode ))
+                 {
+-                    primary = requested;
++                    primary = source;
+                     flags |= CDS_SET_PRIMARY;
+                     break;
+                 }
+                 mode = NEXT_DEVMODEW(mode);
+             }
+         }
++        if (pending) source_release( pending );
+     }
+     if (!primary) primary_name[0] = 0;
+     else
+@@ -4452,7 +4451,11 @@
+         if (win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
+             (flags & (CDS_TEST | CDS_NORESET | CDS_SET_PRIMARY | CDS_UPDATEREGISTRY)) ==
+             (CDS_NORESET | CDS_SET_PRIMARY | CDS_UPDATEREGISTRY))
+-            InterlockedExchange( &win2k_pending_primary, source->id + 1 );
++        {
++            struct source *previous = InterlockedExchangePointer( (void **)&win2k_pending_primary,
++                                                                 source_acquire( source ) );
++            if (previous) source_release( previous );
++        }
+         ret = DISP_CHANGE_SUCCESSFUL;
+     }
+     else ret = apply_display_settings( source, &full_mode, hwnd, flags, lparam );
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -696,6 +696,8 @@
+     unsigned long wm_normal_hints_serial;/* serial of last pending WM_NORMAL_HINTS request */
+     unsigned long configure_serial;    /* serial of last pending configure request */
+     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
++    BOOL win2k_taskbar;
++    POINT taskbar_host_position;       /* Track its position across primary-origin changes. */
+     BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
+     Window shadows[2];                /* opt-in drop shadow windows, right and bottom */
+     BOOL shadow_pending;              /* mapped before its class asked for the shadow */
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1616,6 +1616,8 @@
+     UINT style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE ), mask = 0;
+     const RECT *old_rect = &data->pending_state.rect;
+     BOOL old_above = data->pending_state.above;
++    BOOL host_position_changed = FALSE;
++    POINT position;
+     XWindowChanges changes;
+     RECT *new_rect = &rect;
+ 
+@@ -1635,7 +1637,14 @@
+     data->desired_state.rect = *new_rect;
+     data->desired_state.above = above;
+     if (!data->whole_window) return; /* no window, nothing to update */
+-    if (EqualRect( old_rect, new_rect ) && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
++    if (data->win2k_taskbar)
++    {
++        position = virtual_screen_to_root( new_rect->left, new_rect->top );
++        host_position_changed = position.x != data->taskbar_host_position.x ||
++                                position.y != data->taskbar_host_position.y;
++    }
++    if (!host_position_changed && EqualRect( old_rect, new_rect ) &&
++        (old_above || !above || data->managed)) return;
+     /* a shadow copies what was under the window where it was shown */
+     if (!EqualRect( old_rect, new_rect )) destroy_drop_shadow( data );
+     if (window_needs_config_change_delay( data ))
+@@ -1661,11 +1670,12 @@
+         new_rect->bottom = new_rect->top + old_rect->bottom - old_rect->top;
+     }
+ 
+-    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top)
++    if (host_position_changed || old_rect->left != new_rect->left || old_rect->top != new_rect->top)
+     {
+         POINT pt = virtual_screen_to_root( new_rect->left, new_rect->top );
+         changes.x = pt.x;
+         changes.y = pt.y;
++        if (data->win2k_taskbar) data->taskbar_host_position = pt;
+         mask |= CWX | CWY;
+     }
+     else
+@@ -2186,6 +2196,8 @@
+                               current, expected, prefix, received, NULL ))
+         return;
+     data->pending_state.above = FALSE; /* allow requesting it again */
++    if (data->win2k_taskbar)
++        data->taskbar_host_position = virtual_screen_to_root( value->left, value->top );
+ 
+     /* send any pending changes from the desired state */
+     window_set_wm_state( data, data->desired_state.wm_state, data->desired_state.activate );
+@@ -2678,6 +2690,8 @@
+         for (i = 0; i < length && i < sizeof(class_name) - 1; i++)
+             class_name[i] = buffer[i] < 128 ? buffer[i] : '?';
+         class_name[i] = 0;
++        data->win2k_taskbar = win4wine_shell() == WIN4WINE_SHELL_WIN2K && !strcmp( class_name, "Shell_TrayWnd" );
++        if (data->win2k_taskbar) data->taskbar_host_position = pos;
+         XChangeProperty( data->display, data->whole_window,
+                          XInternAtom( data->display, "_WIN4WINE_CLASS", False ),
+                          XA_STRING, 8, PropModeReplace, (unsigned char *)class_name, i );

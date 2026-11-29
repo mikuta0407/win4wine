@@ -14,12 +14,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../xp-explorer/helpers/taskbar-lock.h"
 
 #define MAX_CLIENTS 2048
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+    BOOL placing;
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
-    ATOM app_id;
+    ATOM app_id, window_class;
     ATOM relaunch[3]; /* RelaunchCommand, RelaunchIconResource, RelaunchDisplayNameResource */
 };
 static struct client clients[MAX_CLIENTS];
@@ -27,6 +29,7 @@ static struct client clients[MAX_CLIENTS];
 #define CAPTION_REPAINT_TIMER 0x574e
 static HWND previous[MAX_CLIENTS];
 static unsigned previous_count;
+static HICON current_task_icons[MAX_CLIENTS], previous_task_icons[MAX_CLIENTS];
 static WCHAR previous_titles[MAX_CLIENTS][512];
 static WCHAR current_titles[MAX_CLIENTS][512];
 static HWND current[MAX_CLIENTS];
@@ -38,6 +41,7 @@ static HICON default_icon;
 static int syncing;
 static unsigned sequence;
 static BOOL dirty = TRUE;
+static BOOL win2k_startup, win2k_painted;
 static char frames_text[MAX_CLIENTS * 96];
 static BOOL frames_written;
 
@@ -69,6 +73,34 @@ static void command(const char *op, unsigned long xid)
     write_command(data);
 }
 
+static void win2k_desktop_painted(void)
+{
+    HWND desktop = FindWindowW(L"Progman", NULL), tray = FindWindowW(L"Shell_TrayWnd", NULL), view;
+    unsigned long desktop_xid, tray_xid;
+    DWORD desktop_pid = 0, tray_pid = 0;
+    char message[80];
+
+    if (!IsWindowVisible(desktop) || !IsWindowVisible(tray)) return;
+    GetWindowThreadProcessId(desktop, &desktop_pid);
+    GetWindowThreadProcessId(tray, &tray_pid);
+    if (!desktop_pid || desktop_pid != tray_pid) return;
+    view = FindWindowExW(desktop, NULL, L"SHELLDLL_DefView", NULL);
+    if (!view || !FindWindowExW(view, NULL, L"SysListView32", NULL) ||
+        (!FindWindowExW(tray, NULL, L"Win4WineStartButton", NULL) && !FindWindowExW(tray, NULL, L"Button", NULL)) ||
+        !FindWindowExW(tray, NULL, L"ReBarWindow32", NULL)) return;
+    desktop_xid = (unsigned long)(uintptr_t)GetPropW(desktop, L"__wine_x11_whole_window");
+    tray_xid = (unsigned long)(uintptr_t)GetPropW(tray, L"__wine_x11_whole_window");
+    if (!desktop_xid || !tray_xid) return;
+
+    /* Paint the initialized shell windows before notifying the X11 session.
+     * Their composite backing pixmaps are available even under the status screen. */
+    RedrawWindow(desktop, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    RedrawWindow(tray, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    snprintf(message, sizeof(message), "desktop-painted %lx %lx\n", desktop_xid, tray_xid);
+    write_command(message);
+    win2k_painted = TRUE;
+}
+
 /* The X11 WM moves a native client with its frame itself (wm.py's
  * follow_frame); labwc does not. */
 static BOOL wm_follows_frames;
@@ -87,6 +119,11 @@ static void geometry_command(HWND hwnd, unsigned long xid)
     char data[160];
     GetClientRect(hwnd, &r);
     ClientToScreen(hwnd, &pt);
+    if (wm_follows_frames)
+    {
+        pt.x -= GetSystemMetrics(SM_XVIRTUALSCREEN);
+        pt.y -= GetSystemMetrics(SM_YVIRTUALSCREEN);
+    }
     snprintf(data, sizeof(data), "geometry %lx %ld %ld %ld %ld\n", xid,
              pt.x, pt.y, r.right, r.bottom);
     write_command(data);
@@ -237,7 +274,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             c->moving = 0;
             if (!IsIconic(hwnd)) geometry_command(hwnd, xid);
         }
-        if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving)) geometry_command(hwnd, xid);
+        /* X11 follows the frame's ConfigureRequest. A Win32 position
+         * notification can still be using the previous primary origin. */
+        if (msg == WM_WINDOWPOSCHANGED && !wm_follows_frames && !IsIconic(hwnd) &&
+            !(c && (c->moving || c->placing)))
+            geometry_command(hwnd, xid);
         if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd)) command("activate", xid);
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -285,6 +326,247 @@ static BOOL windows7_shell(void)
     WCHAR value[8];
     DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
     return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, L"win7");
+}
+
+static BOOL windows2000_shell(void)
+{
+    WCHAR value[8];
+    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
+    return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, L"win2k");
+}
+
+/* The taskbar can overhang the monitor, including when auto-hide is on. */
+static int taskbar_edge(const RECT *box, const RECT *monitor)
+{
+    LONG x_margin = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXBORDER);
+    LONG y_margin = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CYBORDER);
+    LONG left = min(labs(box->left - monitor->left), labs(box->right - monitor->left));
+    LONG right = min(labs(box->left - monitor->right), labs(box->right - monitor->right));
+    LONG top = min(labs(box->top - monitor->top), labs(box->bottom - monitor->top));
+    LONG bottom = min(labs(box->top - monitor->bottom), labs(box->bottom - monitor->bottom));
+
+    if (labs(box->left - monitor->left) <= x_margin && labs(box->right - monitor->right) <= x_margin &&
+        min(top, bottom) <= y_margin) return top <= bottom ? ABE_TOP : ABE_BOTTOM;
+    if (labs(box->top - monitor->top) <= y_margin && labs(box->bottom - monitor->bottom) <= y_margin &&
+        min(left, right) <= x_margin) return left <= right ? ABE_LEFT : ABE_RIGHT;
+    return -1;
+}
+
+/* Wine stores the RandR output ID in its hardware-profile source key.
+ * Use the primary flag from EnumDisplayDevices instead of resolving a screen
+ * from pixel dimensions or assuming DISPLAY1 denotes the primary. */
+static BOOL primary_output_ready(unsigned long output)
+{
+    DISPLAY_DEVICEW device = {.cb = sizeof(device)};
+    WCHAR value[MAX_PATH], name[32], *end;
+    static const WCHAR root[] = L"\\Registry\\Machine\\";
+    const WCHAR *number;
+    DWORD size;
+
+    for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &device, 0); i++)
+    {
+        if (!(device.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)) continue;
+        number = device.DeviceName + lstrlenW(L"\\\\.\\DISPLAY");
+        swprintf(name, ARRAYSIZE(name), L"\\Device\\Video%ld", wcstol(number, NULL, 10) - 1);
+        size = sizeof(value);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DEVICEMAP\\VIDEO", name,
+                         RRF_RT_REG_SZ, NULL, value, &size) ||
+            wcsncmp(value, root, ARRAYSIZE(root) - 1)) return FALSE;
+        size = sizeof(name);
+        if (RegGetValueW(HKEY_CURRENT_CONFIG, value + ARRAYSIZE(root) - 1, L"Win4WineRandROutput",
+                         RRF_RT_REG_SZ, NULL, name, &size)) return FALSE;
+        return wcstoul(name, &end, 16) == output && !*end;
+    }
+    return FALSE;
+}
+
+static BOOL refit_taskbar(HWND tray, RECT source, RECT target, LONG x, LONG y, BOOL relocate, RECT *desired)
+{
+    RECT box, actual, win32, previous_primary;
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    WCHAR path[MAX_PATH + 32];
+    unsigned long hwnd;
+    LONG left, top, width, height;
+    FILE *file;
+    int edge, fields;
+
+    if (!GetWindowRect(tray, &win32)) return FALSE;
+    swprintf(path, MAX_PATH + 32, L"%ls\\taskbar.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return FALSE;
+    fields = fscanf(file, "%lu %ld %ld %ld %ld", &hwnd, &left, &top, &width, &height);
+    fclose(file);
+    if (fields != 5 || hwnd != (ULONG_PTR)tray || width <= 0 || height <= 0) return FALSE;
+    SetRect(&actual, left - x, top - y, left - x + width, top - y + height);
+    box = actual;
+    if (!IsRectEmpty(desired)) goto move;
+    edge = taskbar_edge(&box, &target);
+    if (edge >= 0) source = target;
+    else edge = taskbar_edge(&box, &source);
+    /* X or Wine may already have re-anchored the window at the new origin,
+     * while retaining the old primary monitor's width and height. */
+    if (edge < 0)
+    {
+        SetRect(&previous_primary, 0, 0, source.right - source.left, source.bottom - source.top);
+        if ((edge = taskbar_edge(&box, &previous_primary)) >= 0) source = previous_primary;
+        else if ((edge = taskbar_edge(&win32, &previous_primary)) >= 0)
+        {
+            source = previous_primary;
+            box = win32;
+        }
+    }
+    if (edge < 0 && relocate &&
+        GetMonitorInfoW(MonitorFromRect(&box, MONITOR_DEFAULTTONEAREST), &monitor))
+    {
+        source = monitor.rcMonitor;
+        edge = taskbar_edge(&box, &source);
+        /* Explorer may retain the previous length after changing monitor or
+         * orientation. Recover the edge from the short axis in that case. */
+        if (edge < 0 && width >= height)
+        {
+            edge = labs(box.top - source.top) < labs(box.bottom - source.bottom) ? ABE_TOP : ABE_BOTTOM;
+            box.top = edge == ABE_TOP ? source.top : source.bottom - height;
+            box.bottom = box.top + height;
+        }
+        else if (edge < 0)
+        {
+            edge = labs(box.left - source.left) < labs(box.right - source.right) ? ABE_LEFT : ABE_RIGHT;
+            box.left = edge == ABE_LEFT ? source.left : source.right - width;
+            box.right = box.left + width;
+        }
+        if (edge == ABE_TOP || edge == ABE_BOTTOM)
+        {
+            box.left = source.left;
+            box.right = source.right;
+        }
+        else
+        {
+            box.top = source.top;
+            box.bottom = source.bottom;
+        }
+    }
+    switch (edge)
+    {
+    case ABE_TOP:
+    case ABE_BOTTOM:
+        box.left += target.left - source.left;
+        box.right += target.right - source.right;
+        OffsetRect(&box, 0, edge == ABE_TOP ? target.top - source.top : target.bottom - source.bottom);
+        break;
+    case ABE_LEFT:
+    case ABE_RIGHT:
+        box.top += target.top - source.top;
+        box.bottom += target.bottom - source.bottom;
+        OffsetRect(&box, edge == ABE_LEFT ? target.left - source.left : target.right - source.right, 0);
+        break;
+    default:
+        return TRUE;
+    }
+    *desired = box;
+move:
+    box = *desired;
+    BOOL positioned = EqualRect(&box, &win32) && EqualRect(&box, &actual);
+    if ((positioned && !relocate) || IsRectEmpty(&box)) return TRUE;
+    COPYDATASTRUCT copy = {WIN4WINE_TASKBAR_FIT, sizeof(box), &box};
+    DWORD_PTR moved;
+    if (!SendMessageTimeoutW(tray, WM_COPYDATA, 0, (LPARAM)&copy, SMTO_ABORTIFHUNG, 200, &moved) || !moved)
+        SetWindowPos(tray, NULL, box.left, box.top, box.right - box.left, box.bottom - box.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED);
+    /* The RandR transaction can still deliver WM_DISPLAYCHANGE after the
+     * relocation. Only finish when the X window and Win32 agree. */
+    return positioned;
+}
+
+/* RandR reports X framebuffer coordinates. Wine rebases them to the
+ * current primary, so the old primary may now have a negative origin. */
+static BOOL taskbar_display_pending(void)
+{
+    static unsigned long long seen, pending;
+    static ULONGLONG deadline;
+    static FILETIME last_geometry;
+    static HANDLE manual_layout;
+    static RECT desired;
+    unsigned long long number;
+    WIN32_FILE_ATTRIBUTE_DATA geometry;
+    WCHAR path[MAX_PATH + 32];
+    LONG old_x, old_y, old_width, old_height, x, y, width, height, virtual_x, virtual_y;
+    unsigned long output;
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+    RECT source, target;
+    HWND tray;
+    FILE *file;
+    int fields, relocate;
+
+    swprintf(path, MAX_PATH + 32, L"%ls\\display.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return FALSE;
+    fields = fscanf(file, "%llu %ld %ld %ld %ld %ld %ld %ld %ld %d %lu %ld %ld", &number,
+                    &old_x, &old_y, &old_width, &old_height, &x, &y, &width, &height, &relocate, &output,
+                    &virtual_x, &virtual_y);
+    fclose(file);
+    if (fields != 13 || number < seen || old_width <= 0 || old_height <= 0 ||
+        old_width > 65535 || old_height > 65535 || width <= 0 || height <= 0 ||
+        width > 65535 || height > 65535) return FALSE;
+    if (!(tray = FindWindowW(L"Shell_TrayWnd", NULL))) return FALSE;
+    if (output && !GetPropW(tray, WIN4WINE_TASKBAR_ATTACHED)) return FALSE;
+    if (pending != number)
+    {
+        pending = number;
+        deadline = GetTickCount64() + 2000;
+        manual_layout = GetPropW(tray, WIN4WINE_TASKBAR_MANUAL);
+        SetRectEmpty(&desired);
+    }
+    if (manual_layout != GetPropW(tray, WIN4WINE_TASKBAR_MANUAL))
+    {
+        seen = number;
+        return FALSE;
+    }
+    if (number == seen && (!output || !relocate || GetTickCount64() >= deadline)) return FALSE;
+    if ((output && !primary_output_ready(output)) ||
+        GetSystemMetrics(SM_CXSCREEN) != width || GetSystemMetrics(SM_CYSCREEN) != height ||
+        GetSystemMetrics(SM_XVIRTUALSCREEN) != virtual_x || GetSystemMetrics(SM_YVIRTUALSCREEN) != virtual_y)
+    {
+        if (GetTickCount64() < deadline) return TRUE;
+        seen = number;
+        return FALSE;
+    }
+    if (windows2000_shell())
+    {
+        /* A second native configure may arrive just after the primary
+         * changes. Check actual X geometry again on that event, unless
+         * a user began moving or resizing the bar in the meantime. */
+        swprintf(path, MAX_PATH + 32, L"%ls\\taskbar.tsv", directory);
+        if (!GetFileAttributesExW(path, GetFileExInfoStandard, &geometry))
+            return number != seen && GetTickCount64() < deadline;
+        if (number == seen && !CompareFileTime(&geometry.ftLastWriteTime, &last_geometry)) return FALSE;
+        last_geometry = geometry.ftLastWriteTime;
+        SetRect(&source, old_x - x, old_y - y, old_x - x + old_width, old_y - y + old_height);
+        SetRect(&target, 0, 0, width, height);
+        if (!refit_taskbar(tray, source, target, x, y, relocate, &desired) && GetTickCount64() < deadline)
+            return TRUE;
+    }
+    else
+    {
+        if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) mode.dmBitsPerPel = 32;
+        PostMessageW(tray, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(width, height));
+    }
+    seen = number;
+    return FALSE;
+}
+
+static UINT_PTR display_timer;
+
+static void CALLBACK taskbar_display_timer(HWND hwnd, UINT msg, UINT_PTR timer, DWORD now)
+{
+    (void)hwnd; (void)msg; (void)now;
+    if (timer != display_timer || taskbar_display_pending()) return;
+    KillTimer(NULL, display_timer);
+    display_timer = 0;
+}
+
+static void taskbar_display_events(void)
+{
+    if (display_timer) taskbar_display_timer(NULL, WM_TIMER, display_timer, 0);
+    else if (taskbar_display_pending())
+        display_timer = SetTimer(NULL, 0, USER_TIMER_MINIMUM, taskbar_display_timer);
 }
 
 static void shell_key_events(BOOL start)
@@ -358,21 +640,69 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
     return 0;
 }
 
+static HICON process_icon(HWND hwnd, BOOL large)
+{
+    WCHAR path[2048];
+    DWORD pid, length = ARRAYSIZE(path);
+    HANDLE process;
+    HICON icon = NULL;
+
+    if (!GetWindowThreadProcessId(hwnd, &pid) || pid == GetCurrentProcessId()) return NULL;
+    if (!(process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) return NULL;
+    if (QueryFullProcessImageNameW(process, 0, path, &length))
+        ExtractIconExW(path, 0, large ? &icon : NULL, large ? NULL : &icon, 1);
+    CloseHandle(process);
+    return icon;
+}
+
+static HICON publish_task_icon(HWND hwnd)
+{
+    HICON icon;
+    if (GetClassLongPtrW(hwnd, GCLP_HICONSM) || GetClassLongPtrW(hwnd, GCLP_HICON)) return NULL;
+    icon = process_icon(hwnd, FALSE);
+    if (icon && !SetPropW(hwnd, L"Win4WineTaskbarIcon", icon))
+    {
+        DestroyIcon(icon);
+        icon = NULL;
+    }
+    return icon;
+}
+
+static void release_task_icon(HWND hwnd, HICON icon)
+{
+    if (!icon) return;
+    RemovePropW(hwnd, L"Win4WineTaskbarIcon");
+    DestroyIcon(icon);
+}
+
 static void shell_events(void)
 {
     unsigned i;
     HWND foreground;
+    BOOL win2k = windows2000_shell();
     current_count = 0;
     EnumWindows(collect, 0);
     for (i = 0; i < current_count; ++i)
     {
         unsigned j;
         for (j = 0; j < previous_count && previous[j] != current[i]; ++j) {}
-        if (j == previous_count) notify(HSHELL_WINDOWCREATED, current[i]);
-        else if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
+        if (j == previous_count)
+        {
+            current_task_icons[i] = win2k ? publish_task_icon(current[i]) : NULL;
+            notify(HSHELL_WINDOWCREATED, current[i]);
+        }
+        else
+        {
+            current_task_icons[i] = previous_task_icons[j];
+            if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
+        }
     }
     for (i = 0; i < previous_count; ++i)
-        if (!contains(current, current_count, previous[i])) notify(HSHELL_WINDOWDESTROYED, previous[i]);
+        if (!contains(current, current_count, previous[i]))
+        {
+            notify(HSHELL_WINDOWDESTROYED, previous[i]);
+            release_task_icon(previous[i], previous_task_icons[i]);
+        }
     foreground = GetForegroundWindow();
     /* A native client with X focus is the active task, whether or not its
      * proxy could take the Win32 foreground. */
@@ -395,6 +725,7 @@ static void shell_events(void)
         last_foreground = foreground;
     }
     memcpy(previous, current, current_count * sizeof(HWND));
+    memcpy(previous_task_icons, current_task_icons, current_count * sizeof(HICON));
     memcpy(previous_titles, current_titles, current_count * sizeof(current_titles[0]));
     previous_count = current_count;
 }
@@ -430,6 +761,31 @@ static HICON read_icon(const WCHAR *path, DWORD expected_size)
     color = CreateDIBSection(NULL, &color_info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
     if (!color || !ReadFile(file, pixels, count * sizeof(DWORD), &bytes, NULL) ||
         bytes != count * sizeof(DWORD)) goto done;
+    if (windows2000_shell())
+    {
+        /* Windows 2000's notification area and taskbar draw an icon
+         * through its mask and colour bitmap only; the colour's alpha
+         * channel takes no part (measured on the reference install).
+         * Composite the partial alpha onto the face colour here, where
+         * the image is still whole, so what the shell draws is the
+         * picture the sender meant. The RGB is now already blended; store
+         * it as opaque so DrawIconEx cannot apply alpha a second time. */
+        DWORD face = GetSysColor(COLOR_3DFACE);
+        DWORD fr = GetRValue(face), fg = GetGValue(face), fb = GetBValue(face);
+        for (i = 0; i < count; ++i)
+        {
+            DWORD a = pixels[i] >> 24;
+            if (a && a != 255)
+            {
+                DWORD r = ((pixels[i] >> 16) & 0xff) * a + fr * (255 - a);
+                DWORD g = ((pixels[i] >> 8) & 0xff) * a + fg * (255 - a);
+                DWORD b = (pixels[i] & 0xff) * a + fb * (255 - a);
+                pixels[i] = 0xff000000 | (((r + 127) / 255) << 16) |
+                            (((g + 127) / 255) << 8) | ((b + 127) / 255);
+            }
+            else if (!a) pixels[i] = 0;
+        }
+    }
     mask_info.header = color_info.bmiHeader;
     mask_info.header.biBitCount = 1;
     mask_info.colors[1].rgbRed = mask_info.colors[1].rgbGreen = mask_info.colors[1].rgbBlue = 255;
@@ -477,6 +833,12 @@ static void client_icon(struct client *c)
     previous_small = c->small_icon;
     c->icon = icon;
     c->small_icon = small_icon;
+    if (c->window_class)
+    {
+        /* Windows 2000's task buttons read the window class icons. */
+        SetClassLongPtrW(c->hwnd, GCLP_HICON, (LONG_PTR)(icon ? icon : default_icon));
+        SetClassLongPtrW(c->hwnd, GCLP_HICONSM, (LONG_PTR)(small_icon ? small_icon : icon ? icon : default_icon));
+    }
     SendMessageW(c->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)(small_icon ? small_icon : icon ? icon : default_icon));
     SendMessageW(c->hwnd, WM_SETICON, ICON_BIG, (LPARAM)(icon ? icon : default_icon));
     /* IDI_APPLICATION is shared and never owned. */
@@ -490,7 +852,7 @@ static void place_frame(struct client *c)
 {
     RECT outer, inner, wanted;
     POINT origin = {0, 0};
-    GetWindowRect(c->hwnd, &outer);
+    if (c->moving || !GetWindowRect(c->hwnd, &outer)) return;
     GetClientRect(c->hwnd, &inner);
     ClientToScreen(c->hwnd, &origin);
     wanted.left = c->x - (origin.x - outer.left);
@@ -498,8 +860,10 @@ static void place_frame(struct client *c)
     wanted.right = wanted.left + c->width + (outer.right - outer.left - inner.right);
     wanted.bottom = wanted.top + c->height + (outer.bottom - outer.top - inner.bottom);
     if (EqualRect(&wanted, &outer)) return;
+    c->placing = TRUE;
     SetWindowPos(c->hwnd, NULL, wanted.left, wanted.top, wanted.right - wanted.left,
                  wanted.bottom - wanted.top, SWP_NOACTIVATE | SWP_NOZORDER);
+    c->placing = FALSE;
 }
 
 static void frame_geometry(void)
@@ -510,6 +874,9 @@ static void frame_geometry(void)
     long long x, y, width, height, maximized, ax, ay, aw, ah;
     char line[240];
     unsigned i;
+    /* Match winex11's root_to_virtual_screen() for the X11 WM's rectangles. */
+    LONG origin_x = wm_follows_frames ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
+    LONG origin_y = wm_follows_frames ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
     swprintf(path, MAX_PATH + 32, L"%ls\\geometry.tsv", directory);
     file = _wfopen(path, L"rb");
     if (!file) return;
@@ -525,7 +892,7 @@ static void frame_geometry(void)
             if (clients[i].xid == xid && !clients[i].hidden)
             {
                 struct client *c = &clients[i];
-                SetRect(&c->workarea, ax, ay, ax + aw, ay + ah);
+                SetRect(&c->workarea, ax + origin_x, ay + origin_y, ax + origin_x + aw, ay + origin_y + ah);
                 if (!!GetPropW(c->hwnd, L"Win4WineMaximized") != !!maximized)
                 {
                     if (maximized) SetPropW(c->hwnd, L"Win4WineMaximized", (HANDLE)1);
@@ -535,7 +902,7 @@ static void frame_geometry(void)
                 /* (not while a drag restores it: the WM has not had "restore" yet) */
                 if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd))
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
-                c->x = x; c->y = y; c->width = width; c->height = height;
+                c->x = x + origin_x; c->y = y + origin_y; c->width = width; c->height = height;
                 place_frame(c);
                 break;
             }
@@ -674,6 +1041,48 @@ static void client_app_id(struct client *c)
     c->app_id = atom;
 }
 
+static HWND create_client_window(struct client *client, const WCHAR *title)
+{
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    const WCHAR *class_name = L"Win4WineProxy";
+    HWND hwnd;
+
+    if (windows2000_shell())
+    {
+        WCHAR name[40];
+        WNDCLASSEXW cls = {.cbSize = sizeof(cls), .lpfnWndProc = proxy_proc,
+                           .hInstance = instance, .hIcon = default_icon,
+                           .hIconSm = default_icon};
+
+        swprintf(name, ARRAYSIZE(name), L"Win4WineProxy-%lx", client->xid);
+        cls.lpszClassName = name;
+        if (!(client->window_class = RegisterClassExW(&cls))) return NULL;
+        class_name = MAKEINTATOM(client->window_class);
+    }
+    hwnd = CreateWindowExW(WS_EX_APPWINDOW, class_name, title,
+                            WS_OVERLAPPEDWINDOW, -32000, -32000, 1, 1,
+                            NULL, NULL, instance, (void *)(uintptr_t)client->xid);
+    if (!hwnd && client->window_class)
+    {
+        UnregisterClassW(MAKEINTATOM(client->window_class), instance);
+        client->window_class = 0;
+    }
+    return hwnd;
+}
+
+static void destroy_client(struct client *client)
+{
+    DestroyWindow(client->hwnd);
+    if (client->window_class)
+        UnregisterClassW(MAKEINTATOM(client->window_class), GetModuleHandleW(NULL));
+    if (client->icon) DestroyIcon(client->icon);
+    if (client->small_icon) DestroyIcon(client->small_icon);
+    if (client->app_id) GlobalDeleteAtom(client->app_id);
+    for (unsigned j = 0; j < ARRAYSIZE(client->relaunch); ++j)
+        if (client->relaunch[j]) GlobalDeleteAtom(client->relaunch[j]);
+    memset(client, 0, sizeof(*client));
+}
+
 static void snapshot(void)
 {
     WCHAR path[MAX_PATH + 32];
@@ -700,8 +1109,7 @@ static void snapshot(void)
         if (!c->xid)
         {
             c->xid = xid;
-            c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title,
-                WS_OVERLAPPEDWINDOW, -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
+            c->hwnd = create_client_window(c, title);
             if (!c->hwnd) { c->xid = 0; continue; }
             client_app_id(c);
             /* before the taskbar sees the window: Windows 7's keeps the icon of an
@@ -743,15 +1151,7 @@ static void snapshot(void)
     }
     fclose(file);
     for (i = 0; i < MAX_CLIENTS; ++i)
-        if (clients[i].xid && !clients[i].seen)
-        {
-            DestroyWindow(clients[i].hwnd);
-            if (clients[i].icon) DestroyIcon(clients[i].icon);
-            if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
-            if (clients[i].app_id) GlobalDeleteAtom(clients[i].app_id);
-            for (unsigned j = 0; j < 3; j++) if (clients[i].relaunch[j]) GlobalDeleteAtom(clients[i].relaunch[j]);
-            memset(&clients[i], 0, sizeof(clients[i]));
-        }
+        if (clients[i].xid && !clients[i].seen) destroy_client(&clients[i]);
     frame_geometry();
     syncing = 0;
 }
@@ -841,6 +1241,7 @@ static struct
     int steps, count, selected, limit;
     char state;
     HWND window, items[SWITCH_MAX];
+    HICON icons[SWITCH_MAX], extracted[SWITCH_MAX];
     HFONT font;
     BOOL reactos, win7;
 } switcher;
@@ -897,7 +1298,7 @@ static void w7_resources(void)
 #define ROS_STYLE (WS_POPUP | WS_BORDER)
 #define ROS_EXSTYLE (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW)
 
-static HICON switch_icon(HWND hwnd);
+static HICON switch_icon(int index);
 
 static int ros_text_height(void)
 {
@@ -931,7 +1332,7 @@ static void ros_switch_paint(HDC dc, const RECT *rect)
             SelectObject(dc, old_brush);
             DeleteObject(pen);
         }
-        DrawIconEx(dc, x + 4, y + 4, switch_icon(switcher.items[i]), 32, 32, 0, NULL, DI_NORMAL);
+        DrawIconEx(dc, x + 4, y + 4, switch_icon(i), 32, 32, 0, NULL, DI_NORMAL);
     }
     SetRect(&text, ROS_MARGIN, ROS_MARGIN + rows * ROS_SPACE, rect->right - ROS_MARGIN, rect->bottom - ROS_MARGIN);
     DrawFrameControl(dc, &text, DFC_BUTTON, DFCS_BUTTONPUSH | DFCS_PUSHED);
@@ -959,10 +1360,19 @@ static BOOL CALLBACK switch_candidate(HWND hwnd, LPARAM param)
     return TRUE;
 }
 
-static void switch_collect(void)
+static unsigned long switch_xid(HWND hwnd)
+{
+    unsigned i;
+    for (i = 0; i < MAX_CLIENTS; ++i)
+        if (clients[i].xid && clients[i].hwnd == hwnd) return clients[i].xid;
+    return (unsigned long)(uintptr_t)GetPropW(hwnd, L"__wine_x11_whole_window");
+}
+
+static void switch_collect(FILE *order)
 {
     HWND foreground = GetForegroundWindow();
-    int i;
+    int i, limit, ranked = 0;
+    unsigned long xid, ids[SWITCH_MAX];
     RECT area;
     switcher.count = 0;
     switcher.limit = SWITCH_COLUMNS * SWITCH_ROWS;
@@ -975,15 +1385,30 @@ static void switch_collect(void)
         rows = rows < 1 ? 1 : rows > SWITCH_MAX / SWITCH_COLUMNS ? SWITCH_MAX / SWITCH_COLUMNS : rows;
         switcher.limit = rows * SWITCH_COLUMNS - 1;
     }
+    limit = switcher.limit;
+    switcher.limit = SWITCH_MAX;
     EnumWindows(switch_candidate, 0);
-    /* Start from the active window, which is not always the topmost one. */
-    for (i = 0; i < switcher.count; ++i)
-        if (switcher.items[i] == foreground && i)
+    for (i = 0; i < switcher.count; ++i) ids[i] = switch_xid(switcher.items[i]);
+    while (ranked < switcher.count && fscanf(order, "%lx", &xid) == 1)
+    {
+        for (i = ranked; i < switcher.count && ids[i] != xid; ++i) {}
+        if (i < switcher.count)
         {
-            memmove(switcher.items + 1, switcher.items, i * sizeof(HWND));
-            switcher.items[0] = foreground;
-            break;
+            HWND item = switcher.items[i];
+            memmove(switcher.items + ranked + 1, switcher.items + ranked, (i - ranked) * sizeof(HWND));
+            memmove(ids + ranked + 1, ids + ranked, (i - ranked) * sizeof(*ids));
+            switcher.items[ranked++] = item;
         }
+    }
+    if (!ranked)
+        for (i = 1; i < switcher.count; ++i)
+            if (switcher.items[i] == foreground)
+            {
+                memmove(switcher.items + 1, switcher.items, i * sizeof(HWND));
+                switcher.items[0] = foreground;
+                break;
+            }
+    if (switcher.count > limit) switcher.count = limit;
     if (switcher.win7)
     {
         i = switcher.count < W7_DESKTOP_INDEX ? switcher.count : W7_DESKTOP_INDEX;
@@ -993,15 +1418,31 @@ static void switch_collect(void)
     }
 }
 
-static HICON switch_icon(HWND hwnd)
+static void release_switch_icons(void)
 {
+    for (int i = 0; i < switcher.count; i++)
+    {
+        if (switcher.extracted[i]) DestroyIcon(switcher.extracted[i]);
+        switcher.extracted[i] = switcher.icons[i] = NULL;
+    }
+}
+
+static HICON switch_icon(int index)
+{
+    HWND hwnd = switcher.items[index];
     DWORD_PTR icon = 0;
     if (hwnd == SWITCH_DESKTOP) return w7.desktop_icon ? w7.desktop_icon : default_icon;
+    if (switcher.icons[index]) return switcher.icons[index];
     if (!SendMessageTimeoutW(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 100, &icon)) icon = 0;
     if (!icon) icon = GetClassLongPtrW(hwnd, GCLP_HICON);
-    if (!icon && !SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 100, &icon)) icon = 0;
+    if (!icon && !SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 100, &icon)) icon = 0;
     if (!icon) icon = GetClassLongPtrW(hwnd, GCLP_HICONSM);
-    return icon ? (HICON)icon : default_icon;
+    /* Fullscreen clients can have neither a caption nor a window icon,
+     * while their executable still has an icon group. Use the large image. */
+    if (!icon) icon = (DWORD_PTR)(switcher.extracted[index] = process_icon(hwnd, TRUE));
+    if (!icon) icon = (DWORD_PTR)GetPropW(hwnd, L"Win4WineTaskbarIcon");
+    if (!icon && !SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 100, &icon)) icon = 0;
+    return switcher.icons[index] = icon ? (HICON)icon : default_icon;
 }
 
 static int switch_rows(void)
@@ -1032,7 +1473,7 @@ static void w7_switch_paint(HDC dc, const RECT *rect)
             if (w7.theme) DrawThemeBackground(w7.theme, dc, W7_PART_SELECTED, 0, &cell, NULL);
             else FrameRect(dc, &cell, GetSysColorBrush(COLOR_HIGHLIGHT));
         }
-        DrawIconEx(dc, x + 8, y + 8, switch_icon(switcher.items[i]), 32, 32, 0, NULL, DI_NORMAL);
+        DrawIconEx(dc, x + 8, y + 8, switch_icon(i), 32, 32, 0, NULL, DI_NORMAL);
     }
     if (switcher.selected < switcher.count)
     {
@@ -1087,7 +1528,7 @@ static void switch_paint(HWND hwnd)
             InflateRect(&frame, -1, -1);
             FrameRect(dc, &frame, brush);
         }
-        DrawIconEx(dc, x + 6, y + 5, switch_icon(switcher.items[i]), 32, 32, 0, NULL, DI_NORMAL);
+        DrawIconEx(dc, x + 6, y + 5, switch_icon(i), 32, 32, 0, NULL, DI_NORMAL);
     }
     SetRect(&field, 15, 72 + (rows - 1) * SWITCH_CELL, 316, 97 + (rows - 1) * SWITCH_CELL);
     DrawEdge(dc, &field, EDGE_SUNKEN, BF_RECT);
@@ -1196,14 +1637,19 @@ static void switch_events(void)
     swprintf(path, MAX_PATH + 32, L"%ls\\switch.tsv", directory);
     if (!(file = _wfopen(path, L"rb"))) return;
     if (fscanf(file, "%u %d %c", &session, &steps, &state) != 3) state = 0;
-    fclose(file);
-    if (!state || (session == switcher.session && steps == switcher.steps && state == switcher.state)) return;
+    if (!state || (session == switcher.session && steps == switcher.steps && state == switcher.state))
+    {
+        fclose(file);
+        return;
+    }
     if (session != switcher.session)
     {
         if (switcher.window) ShowWindow(switcher.window, SW_HIDE);
-        switch_collect();
+        release_switch_icons();
+        switch_collect(file);
     }
-    else if (switcher.state != 'o') return; /* This session already ended. */
+    fclose(file);
+    if (session == switcher.session && switcher.state != 'o') return; /* This session already ended. */
     switcher.session = session;
     switcher.steps = steps;
     switcher.state = state;
@@ -1212,6 +1658,7 @@ static void switch_events(void)
     if (state == 'o' && switcher.count > 1) switch_show();
     else if (state == 'c') switch_commit();
     else if (switcher.window) ShowWindow(switcher.window, SW_HIDE);
+    if (state != 'o') release_switch_icons();
 }
 
 /* Linux tray icons. bridge-wm/tray.py hosts StatusNotifierItems and lists
@@ -1236,7 +1683,7 @@ static struct tray_icon
 static HWND tray_window;
 static UINT taskbar_created;
 
-static void tray_notify(struct tray_icon *t, DWORD op)
+static BOOL tray_notify(struct tray_icon *t, DWORD op)
 {
     NOTIFYICONDATAW data = {0};
     data.cbSize = sizeof(data);
@@ -1255,10 +1702,11 @@ static void tray_notify(struct tray_icon *t, DWORD op)
     {
         if (!t->failed) fprintf(stderr, "Shell_NotifyIcon %lu for tray icon %u failed\n", op, t->id);
         t->failed = 1;
-        return;
+        return FALSE;
     }
     t->failed = 0;
     if (op == NIM_ADD) t->added = 1;
+    return TRUE;
 }
 
 static void tray_remove(struct tray_icon *t)
@@ -1284,8 +1732,8 @@ static int tray_icon_image(struct tray_icon *t)
     if (!(icon = read_icon(path, attrs.nFileSizeLow))) return 0;
     /* The shell keeps showing the previous image until NIM_MODIFY has the
      * new handle; destroying it first could hand the same value back. */
-    if (t->retired) DestroyIcon(t->retired);
-    t->retired = t->icon;
+    if (t->retired) DestroyIcon(t->icon);
+    else t->retired = t->icon;
     t->icon = icon;
     t->icon_time = attrs.ftLastWriteTime;
     t->icon_size = attrs.nFileSizeLow;
@@ -1387,12 +1835,13 @@ static void tray_sync(void)
             changed = tray_icon_image(t) | (wcscmp(t->tip, tip) != 0) | (t->status != status);
             wcscpy(t->tip, tip);
             t->status = status;
-            if (!t->added) tray_notify(t, NIM_ADD);
-            else if (changed) tray_notify(t, NIM_MODIFY);
-            if (t->retired && t->added)
+            if (!t->added || changed || t->failed)
             {
-                DestroyIcon(t->retired);
-                t->retired = NULL;
+                if (tray_notify(t, t->added ? NIM_MODIFY : NIM_ADD) && t->retired)
+                {
+                    DestroyIcon(t->retired);
+                    t->retired = NULL;
+                }
             }
         }
         fclose(file);
@@ -1474,7 +1923,9 @@ static void tray_start(void)
  * Win+Left and Win+Right put the foreground window on half of its monitor's
  * work area, Win+Up maximizes it and Win+Down restores or minimizes it.
  * Dragging a caption to the left or right edge of the screen snaps the
- * window there, to the top edge maximizes it; an outline shows where.
+ * window there, to the top edge maximizes it, and to a corner of the
+ * screen to that quarter of the work area (Windows 10); an outline shows
+ * where.
  * Wine's move loop reports drags (Wine 0038: EVENT_SYSTEM_MOVESIZESTART/END
  * and "Win4WineSizeMove") and gives a snapped window its size back when its
  * caption is dragged away ("Win4WineSnapRestore"), and restores a maximized
@@ -1488,7 +1939,9 @@ static void tray_start(void)
 #define SIZE_MOVE_MOVED     0x0100
 #define SIZE_MOVE_CANCELLED 0x0200
 #define MAX_SNAPPED 256
-enum snap_side { SNAP_NONE, SNAP_LEFT, SNAP_RIGHT, SNAP_TOP };
+#define SNAP_CORNER 48  /* the corner squares of the screen, in pixels */
+enum snap_side { SNAP_NONE, SNAP_LEFT, SNAP_RIGHT, SNAP_TOP,
+                 SNAP_QTL, SNAP_QTR, SNAP_QBL, SNAP_QBR };
 static struct snapped { HWND hwnd; enum snap_side side; RECT restore, rect; } snapped[MAX_SNAPPED];
 static BOOL snap_enabled, snap_compositor;
 static struct
@@ -1504,10 +1957,10 @@ static struct { HWND hwnd; enum snap_side side; HMONITOR monitor; BOOL known; RE
 
 static BOOL snap_window(HWND hwnd)
 {
-    WCHAR name[80];
+    WCHAR name[80] = L"";
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
     if (!hwnd || !IsWindowVisible(hwnd) || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
-    GetClassNameW(hwnd, name, 80);
+    if (!GetClassNameW(hwnd, name, ARRAYSIZE(name))) return FALSE;
     return wcsicmp(name, L"Progman") && wcsicmp(name, L"Shell_TrayWnd") && wcsicmp(name, L"WorkerW") &&
            wcsicmp(name, L"DV2ControlHost") && wcsicmp(name, L"Win4WineSwitch");
 }
@@ -1522,10 +1975,17 @@ static RECT snap_box(HMONITOR monitor, enum snap_side side)
 {
     MONITORINFO info = {.cbSize = sizeof(info)};
     RECT box;
-    GetMonitorInfoW(monitor, &info);
+    if (!GetMonitorInfoW(monitor, &info))
+        GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &info);
     box = info.rcWork;
-    if (side == SNAP_LEFT) box.right = box.left + (box.right - box.left) / 2;
-    else if (side == SNAP_RIGHT) box.left = box.left + (box.right - box.left) / 2;
+    if (side == SNAP_LEFT || side == SNAP_QTL || side == SNAP_QBL)
+        box.right = box.left + (box.right - box.left) / 2;
+    else if (side == SNAP_RIGHT || side == SNAP_QTR || side == SNAP_QBR)
+        box.left = box.left + (box.right - box.left) / 2;
+    if (side == SNAP_QTL || side == SNAP_QTR)
+        box.bottom = box.top + (box.bottom - box.top) / 2;
+    else if (side == SNAP_QBL || side == SNAP_QBR)
+        box.top = box.top + (box.bottom - box.top) / 2;
     return box;
 }
 
@@ -1606,7 +2066,7 @@ static void snap_place(HWND hwnd, enum snap_side side, HMONITOR monitor, const R
     entry = snap_find(hwnd);
     if (!entry)
         for (i = 0; i < MAX_SNAPPED && !entry; ++i) if (!snapped[i].hwnd) entry = &snapped[i];
-    if (!entry) return;
+    if (!entry || IsRectEmpty(&box) || IsRectEmpty(restore)) return;
     entry->hwnd = hwnd;
     entry->side = side;
     entry->restore = *restore;
@@ -1623,11 +2083,11 @@ static void CALLBACK snap_pending_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD 
 {
     (void)hwnd; (void)msg; (void)time;
     if (id != snap_pending.timer) return;
-    if (!IsWindow(snap_pending.hwnd) || (snap_zoomed(snap_pending.hwnd) && ++snap_pending.tries < 40)) return;
+    if (IsWindow(snap_pending.hwnd) && snap_zoomed(snap_pending.hwnd) && ++snap_pending.tries < 40) return;
     KillTimer(NULL, snap_pending.timer);
     snap_pending.timer = 0;
-    if (snap_zoomed(snap_pending.hwnd)) return;
-    if (!snap_pending.known) GetWindowRect(snap_pending.hwnd, &snap_pending.restore);
+    if (!IsWindow(snap_pending.hwnd) || snap_zoomed(snap_pending.hwnd)) return;
+    if (!snap_pending.known && !GetWindowRect(snap_pending.hwnd, &snap_pending.restore)) return;
     snap_place(snap_pending.hwnd, snap_pending.side, snap_pending.monitor, &snap_pending.restore);
 }
 
@@ -1635,7 +2095,7 @@ static void snap_to(HWND hwnd, enum snap_side side, HMONITOR monitor)
 {
     struct snapped *entry = snap_find(hwnd);
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
-    RECT restore;
+    RECT restore = {0};
     if (side == SNAP_TOP)
     {
         if ((style & WS_MAXIMIZEBOX) && !snap_zoomed(hwnd)) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
@@ -1662,7 +2122,7 @@ static void snap_to(HWND hwnd, enum snap_side side, HMONITOR monitor)
             return;
         }
     }
-    if (!entry) GetWindowRect(hwnd, &restore);
+    if (!entry && !GetWindowRect(hwnd, &restore)) return;
     snap_place(hwnd, side, monitor, &restore);
 }
 
@@ -1676,6 +2136,14 @@ static void snap_unsnap(struct snapped *entry)
         return;
     }
     snap_forget(hwnd);
+    /* A saved normal rectangle can be on a monitor that has gone away. */
+    POINT caption = {restore.left + min(48, (restore.right - restore.left) / 2), restore.top + 12};
+    if (!MonitorFromPoint(caption, MONITOR_DEFAULTTONULL))
+    {
+        MONITORINFO info = {.cbSize = sizeof(info)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info))
+            OffsetRect(&restore, info.rcWork.left + 24 - restore.left, info.rcWork.top + 24 - restore.top);
+    }
     SetWindowPos(hwnd, NULL, restore.left, restore.top, restore.right - restore.left,
                  restore.bottom - restore.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -1685,7 +2153,7 @@ static HMONITOR snap_neighbour(HMONITOR monitor, int direction)
 {
     MONITORINFO info = {.cbSize = sizeof(info)};
     POINT pt;
-    GetMonitorInfoW(monitor, &info);
+    if (!GetMonitorInfoW(monitor, &info)) return NULL;
     pt.x = direction < 0 ? info.rcMonitor.left - 1 : info.rcMonitor.right;
     pt.y = (info.rcMonitor.top + info.rcMonitor.bottom) / 2;
     return MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
@@ -1742,8 +2210,26 @@ static enum snap_side snap_edge(HWND hwnd, POINT pt, HMONITOR *monitor)
     POINT beyond = pt;
     *monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     GetMonitorInfoW(*monitor, &info);
+    if (!snap_compositor && (style & WS_THICKFRAME))
+    {
+        /* A corner square of the screen snaps to that quarter. The side it
+         * belongs to must be an outer edge, like the halves; in the Wayland
+         * session labwc owns the drags, so corners stay an X11 behaviour. */
+        BOOL west = pt.x < info.rcMonitor.left + (info.rcMonitor.right - info.rcMonitor.left) / 2;
+        BOOL north = pt.y < info.rcMonitor.top + (info.rcMonitor.bottom - info.rcMonitor.top) / 2;
+        if ((west ? pt.x < info.rcMonitor.left + SNAP_CORNER
+                  : pt.x >= info.rcMonitor.right - SNAP_CORNER) &&
+            (north ? pt.y < info.rcMonitor.top + SNAP_CORNER
+                   : pt.y >= info.rcMonitor.bottom - SNAP_CORNER))
+        {
+            beyond.x = west ? info.rcMonitor.left - 1 : info.rcMonitor.right;
+            if (!MonitorFromPoint(beyond, MONITOR_DEFAULTTONULL))
+                return west ? (north ? SNAP_QTL : SNAP_QBL) : (north ? SNAP_QTR : SNAP_QBR);
+        }
+    }
     if (pt.y <= info.rcMonitor.top && (style & WS_MAXIMIZEBOX))
     {
+        beyond = pt;
         beyond.y = info.rcMonitor.top - 1;
         if (!MonitorFromPoint(beyond, MONITOR_DEFAULTTONULL)) return SNAP_TOP;
     }
@@ -1973,6 +2459,12 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
     if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
+    else if (wm_follows_frames && event == EVENT_OBJECT_SHOW && hwnd == FindWindowW(L"Shell_TrayWnd", NULL))
+    {
+        taskbar_display_events();
+        dirty = TRUE;
+    }
+    else if (win2k_startup && !win2k_painted && (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE)) dirty = TRUE;
     else if (event == EVENT_OBJECT_DESTROY) dirty |= contains(previous, previous_count, hwnd);
     else if (GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()) dirty = TRUE;
 }
@@ -1986,6 +2478,7 @@ int wmain(int argc, WCHAR **argv)
     UINT_PTR layout_timer = 0;
     if (argc != 2 || wcslen(argv[1]) >= MAX_PATH) return 2;
     wcscpy(directory, argv[1]);
+    win2k_startup = GetEnvironmentVariableW(L"WIN4WINE_DESKTOP_HANDOFF", NULL, 0) != 0;
     {
         WCHAR style[16];
         DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SWITCHER", style, ARRAYSIZE(style));
@@ -2024,6 +2517,7 @@ int wmain(int argc, WCHAR **argv)
     snap_start();
     if (snap_enabled)
         SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (wm_follows_frames) taskbar_display_events();
     shell_key_events(TRUE);
     snap_compositor_events(TRUE);
     for (;;)
@@ -2037,6 +2531,7 @@ int wmain(int argc, WCHAR **argv)
             snapshot();
             shell_events();
             tray_sync();
+            if (win2k_startup && !win2k_painted) win2k_desktop_painted();
         }
         if (shell_layout_pending() != !!layout_timer)
         {
@@ -2051,12 +2546,8 @@ int wmain(int argc, WCHAR **argv)
             if (msg.message == WM_QUIT)
             {
                 unsigned i;
-                for (i = 0; i < MAX_CLIENTS; ++i) if (clients[i].xid)
-                {
-                    DestroyWindow(clients[i].hwnd);
-                    if (clients[i].icon) DestroyIcon(clients[i].icon);
-                    if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
-                }
+                for (i = 0; i < previous_count; ++i) release_task_icon(previous[i], previous_task_icons[i]);
+                for (i = 0; i < MAX_CLIENTS; ++i) if (clients[i].xid) destroy_client(&clients[i]);
                 for (i = 0; i < MAX_TRAY; ++i) if (tray_icons[i].id) tray_remove(&tray_icons[i]);
                 return 0;
             }
@@ -2077,6 +2568,7 @@ int wmain(int argc, WCHAR **argv)
         if (MsgWaitForMultipleObjects(1, &changes, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0)
         {
             FindNextChangeNotification(changes);
+            if (wm_follows_frames) taskbar_display_events();
             dirty = TRUE;
         }
     }
