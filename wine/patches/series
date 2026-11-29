@@ -181,3 +181,4 @@
 0181-hnetcfg-no-firewall-services.patch
 0182-advapi32-effective-rights.patch
 0183-netapi32-local-accounts.patch
+0184-ntdll-run-encoding.patch
