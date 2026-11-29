@@ -15,9 +15,10 @@ path as columns and in the task pane's Details section of folder windows, and
 image a CD drive (linux-launch.exe, iso_mount.py); network drives over SMB, with
 XP's Map Network Drive and Disconnect dialogs and a network provider of ours
 (lunaticnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
-Samba (ntshrui.dll, lunaticshare.dll, smb_share.py); and XP's Regional and
-Language Options, whose input languages the session's keyboard layout follows
-(session/keyboard.py). This applies them to a prefix made by prefix/create.py, with
+Samba (ntshrui.dll, lunaticshare.dll, smb_share.py); Control Panel's User
+Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
+and Language Options, whose input languages the session's keyboard layout follows
+(session/keyboard.py).This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
 
   extras.py PREFIX --wine WINE      apply (scripts/setup.sh runs it)
@@ -41,12 +42,16 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '22'
+VERSION = '23'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
            'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py', 'lunaticshare.dll',
            'smb_share.py', 'lunaticaccounts.dll', 'account.py')
+# What goes from .local/bridge to the system directory: our nusrmgr.cpl
+# (xp-explorer/helpers/lunaticusers.c), Control Panel's User Accounts, which
+# opens XP's dialog in netplwiz.dll in place of XP's HTML panel.
+SYSTEM_HELPERS = ('nusrmgr.cpl',)
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
 LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
@@ -496,14 +501,14 @@ def stage(prefix, xpx=None):
     Options over Wine's intl.cpl, the network dialogs and the SP2 strings."""
     (xpx or xp_explorer()).stage(prefix)
     # The helpers as bridge-wm/build.sh last built them.
-    for helper in HELPERS:
-        source, target = BRIDGE / helper, prefix / 'drive_c/xp/bin' / helper
+    system = prefix / 'drive_c/windows/syswow64'
+    for helper, folder in [(h, prefix / 'drive_c/xp/bin') for h in HELPERS] + [(h, system) for h in SYSTEM_HELPERS]:
+        source, target = BRIDGE / helper, folder / helper
         if source.is_file() and target.parent.is_dir() and \
                 (not target.is_file() or target.read_bytes() != source.read_bytes()):
             temporary = target.with_name(f'.{helper}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
-    system = prefix / 'drive_c/windows/syswow64'
     for name in INTL + COM + NETWORK + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
@@ -528,7 +533,7 @@ def wanted(xpx, wine):
 def apply(prefix, wine):
     config = json.loads((prefix / 'xp-shell.json').read_text())
     assets = Path(config['assets'])
-    missing = [h for h in HELPERS if not (BRIDGE / h).is_file()]
+    missing = [h for h in HELPERS + SYSTEM_HELPERS if not (BRIDGE / h).is_file()]
     if missing:
         raise SystemExit(f'Missing {", ".join(missing)}: run bridge-wm/build.sh first')
     xpx = xp_explorer()

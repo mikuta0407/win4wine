@@ -104,3 +104,7 @@ install -m 644 "$root/session/smb_share.py" "$root/.local/bridge/smb_share.py"
 compile "$root/.local/bridge/lunaticaccounts.dll" -std=gnu11 -shared "$helpers/lunaticaccounts.c" \
     "$helpers/lunaticaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
 install -m 644 "$root/session/account.py" "$root/.local/bridge/account.py"
+# Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
+# above (prefix/extras.py puts it in the system directory).
+compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/lunaticusers.c" "$helpers/lunaticusers.def" \
+    -Wl,--kill-at -static-libgcc -luser32

@@ -1,0 +1,3 @@
+LIBRARY nusrmgr.cpl
+EXPORTS
+    CPlApplet@16
