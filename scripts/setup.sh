@@ -246,7 +246,7 @@ else
         avahi-daemon
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py),
         # without a password in the session
-        udisks2 polkitd libpam-systemd
+        udisks2 polkitd pkexec libpam-systemd
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
         # (the keyring holds their saved passwords)
         gvfs gvfs-backends gvfs-fuse smbclient samba gnome-keyring libpam-gnome-keyring
@@ -308,6 +308,12 @@ fi
 # Linux's samba comes without an smb.conf: sharing stays off there.
 if [[ -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
     sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
+fi
+# XP's User Accounts changes accounts through a root copy of session/account_root.py,
+# which polkit lets the session's user run while they are an administrator
+# (session/account_setup.py).
+if ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
+    sudo python3 "$root/session/account_setup.py" --user "$(id -un)"
 fi
 
 # The Unix locale of the session and its Wine prefix, in the shell's language:
