@@ -1,0 +1,28 @@
+Subject: [PATCH] win32u: report Windows 2000 display mode fields in its shell
+
+A public EnumDisplaySettingsExW probe in a Windows 2000 SP4 QEMU guest
+reported display flags 007c0000 in dmFields and a minimum rate of 1
+both with and without EDS_RAWMODE. Under Xvfb Wine reported 003c0080
+and no refresh rate; the native Display Properties applet could not
+initialize. Adapt the enumerated result without changing stored modes,
+rotation filtering, the current mode, or the common Wine profile.
+
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -4451,6 +4451,16 @@
+         {
+             memcpy( &devmode->dmFields, &source_mode->dmFields, offsetof(DEVMODEW, dmICMMethod) - FIELD_OFFSET(DEVMODEW, dmFields) );
+             devmode->dmDisplayFlags &= ~WINE_DM_UNSUPPORTED;
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                /* The legacy API reports display fields and uses 1 for the
++                 * adapter's default refresh when timings are unavailable. */
++                devmode->dmFields &= DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
++                                     DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY;
++                if (!(devmode->dmFields & DM_DISPLAYFREQUENCY) || !devmode->dmDisplayFrequency)
++                    devmode->dmDisplayFrequency = 1;
++                devmode->dmFields |= DM_DISPLAYFREQUENCY;
++            }
+             return TRUE;
+         }
+     }

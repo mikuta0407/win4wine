@@ -329,7 +329,7 @@ class Greeter:
 def main():
     try:
         import w7logon
-        cache = Path(os.environ.get('HOME') or '/var/lib/lightdm') / '.cache/win7-greeter'
+        cache = Path(os.environ.get('HOME') or '/var/lib/lightdm') / '.local/win4wine/win7-greeter'
         config, assets = w7logon.setup(cache)
         theme = config.get('cursor_theme', 'win4wine-win7')
         if theme and (Path('/usr/share/icons') / theme / 'cursors/left_ptr').is_file():

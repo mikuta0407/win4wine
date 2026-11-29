@@ -22,7 +22,7 @@ assets=$local/assets
 prefix=$(realpath -m -- "${XP_PREFIX:-$local/prefix}")
 state=$(realpath -m -- "${XP_LOG:-$local/xp-run}")
 wine=$local/wine-install/bin/wine
-packages='wine cabextract 7zip mingw-w64-gcc xorg-server-xephyr xorg-server-xvfb python-xlib python-gobject python-cairo xterm xorg-xsetroot'
+packages='wine cabextract 7zip mingw-w64-gcc xorg-server-xephyr xorg-server-xvfb python-xlib python-gobject python-pillow python-cairo xterm xorg-xsetroot'
 
 need() {
     local tool missing=()
@@ -90,7 +90,7 @@ setup)
         JOBS=${JOBS:-$(nproc)} "$root/wine/build.sh" > "$local/wine-build.log" 2>&1 ||
             { tail -20 "$local/wine-build.log" >&2; echo 'Wine build failed; see .local/wine-build.log' >&2; exit 1; }
     fi
-    "$root/bridge-wm/build.sh"
+    "$root/bridge-wm/build.sh" "$wine"
     if [[ ! -f $assets/manifest.json ]]; then
         mkdir -p "$local/tmp"
         TMPDIR=$local/tmp python3 "$root/extract/extract.py" "$media" "$assets"
@@ -116,7 +116,7 @@ run)
     need Xephyr dbus-run-session
     [[ -x $wine ]] || { echo "Run $0 setup ISO first" >&2; exit 1; }
     [[ -f $prefix/xp-shell.json ]] || { echo "No XP prefix in $prefix: run $0 setup ISO first" >&2; exit 1; }
-    "$root/bridge-wm/build.sh"
+    "$root/bridge-wm/build.sh" "$wine"
     add_media_files "${XP_ISO:-$(cat "$local/media-path" 2>/dev/null)}"
     add_extras
     size=${2:-1280x800}

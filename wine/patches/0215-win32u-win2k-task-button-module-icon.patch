@@ -1,0 +1,68 @@
+Subject: [PATCH] win32u: draw a Win2k task button's executable icon
+
+A Win32 program can package an icon without assigning it to the window
+or class. Recover the icon supplied by the shell bridge when the Win2k
+taskbar paints that window's button. Keep the normal caption and class
+icon lookup for windows that define their own icon.
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1249,7 +1249,7 @@
+     }
+ }
+ 
+-static HICON get_nc_icon_for_window( HWND hwnd )
++static HICON get_nc_icon_for_window( HWND hwnd, BOOL task_button )
+ {
+     HICON icon = 0;
+     WND *win = get_win_ptr( hwnd );
+@@ -1262,6 +1262,11 @@
+     }
+     if (!icon) icon = (HICON) get_class_long_ptr( hwnd, GCLP_HICONSM, FALSE );
+     if (!icon) icon = (HICON) get_class_long_ptr( hwnd, GCLP_HICON, FALSE );
++    if (!icon && task_button && win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        static const WCHAR taskbar_icon[] = {'W','i','n','4','W','i','n','e','T','a','s','k','b','a','r','I','c','o','n',0};
++        icon = NtUserGetProp( hwnd, taskbar_icon );
++    }
+ 
+     /* If there is no icon specified and this is not a modal dialog, get the default one. */
+     if (!icon && !(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_DLGMODALFRAME))
+@@ -1332,7 +1337,7 @@
+ /* Draw the system icon */
+ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
+ {
+-    HICON icon = get_nc_icon_for_window( hwnd );
++    HICON icon = get_nc_icon_for_window( hwnd, FALSE );
+ 
+     if (icon)
+     {
+@@ -1796,7 +1801,8 @@
+         pt.x = rc.left + 2;
+         pt.y = (rc.bottom + rc.top - get_system_metrics( SM_CYSMICON )) / 2;
+ 
+-        if (!icon) icon = get_nc_icon_for_window( hwnd );
++        /* The Windows 2000 shell sets 0x2000 on task button captions. */
++        if (!icon) icon = get_nc_icon_for_window( hwnd, flags & 0x2000 );
+         NtUserDrawIconEx( hdc, pt.x, pt.y, icon, get_system_metrics( SM_CXSMICON ),
+                           get_system_metrics( SM_CYSMICON ), 0, 0, DI_NORMAL );
+         rc.left = pt.x + get_system_metrics( SM_CXSMICON );
+@@ -2146,7 +2152,7 @@
+             {
+                 /* Check system menu */
+                 if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW) &&
+-                    get_nc_icon_for_window( hwnd ))
++                    get_nc_icon_for_window( hwnd, FALSE ))
+                 {
+                     rects.window.right -= get_system_metrics( SM_CYCAPTION ) - 1;
+                     if (pt.x > rects.window.right) return HTSYSMENU;
+@@ -2174,7 +2180,7 @@
+             {
+                 /* Check system menu */
+                 if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW) &&
+-                    get_nc_icon_for_window( hwnd ))
++                    get_nc_icon_for_window( hwnd, FALSE ))
+                 {
+                     rects.window.left += get_system_metrics( SM_CYCAPTION ) - 1;
+                     if (pt.x < rects.window.left) return HTSYSMENU;

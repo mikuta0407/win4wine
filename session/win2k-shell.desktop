@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 2000 Shell (Wine, X11)
+Comment=Windows 2000's shell on Wine with native X11 applications
+Exec=/usr/local/bin/win2k-shell-session
+TryExec=/usr/local/bin/win2k-shell-session
+Type=Application
+DesktopNames=Windows2000-Shell;

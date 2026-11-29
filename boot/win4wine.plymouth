@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Win4Wine
+Description=Win4Wine graphical startup screen
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/win4wine/.local
+ScriptFile=/usr/share/plymouth/themes/win4wine/win4wine.script

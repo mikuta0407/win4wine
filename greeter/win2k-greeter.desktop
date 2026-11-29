@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Windows 2000 logon screen
+Comment=LightDM greeter drawn like Windows 2000's logon dialogs
+Exec=/usr/local/share/win4wine/greeter/code/win2k-greeter.py
+Type=Application

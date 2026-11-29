@@ -1,0 +1,74 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] shell32: fall back to Shell Folders for shell-only values
+
+The genuine Windows 2000 shell resolves a folder that exists
+only in the Shell Folders key: per-user Administrative Tools
+and Common Administrative Tools are kept there and not in
+User Shell Folders (measured in the reference guest's
+registry exports, and confirmed by calling
+SHGetFolderPath(CSIDL_COMMON_ADMINTOOLS) on the guest,
+which succeeds with the All Users path).
+
+Under an external shell, when the User Shell Folders query
+fails, fall back to the Shell Folders key (expanding a
+REG_EXPAND_SZ value) before returning E_FAIL.
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2179,6 +2179,28 @@
+         else
+             hr = S_OK;
+     }
++    else if (win4wine_external_shell())
++    {
++        /* The genuine shell also reads the Shell Folders key: some
++         * values (Administrative Tools, Common Administrative
++         * Tools) exist only there on a genuine install. */
++        dwPathLen = MAX_PATH * sizeof(WCHAR);
++        if (!RegQueryValueExW(shellFolderKey, value, NULL, &dwType,
++         (LPBYTE)path, &dwPathLen) && (dwType == REG_EXPAND_SZ || dwType == REG_SZ))
++        {
++            path[dwPathLen / sizeof(WCHAR)] = '\0';
++            if (dwType == REG_EXPAND_SZ && path[0] == '%')
++            {
++                WCHAR szTemp[MAX_PATH];
++
++                _SHExpandEnvironmentStrings(path, szTemp);
++                lstrcpynW(path, szTemp, MAX_PATH);
++            }
++            hr = S_OK;
++        }
++        else
++            hr = E_FAIL;
++    }
+     else
+         hr = E_FAIL;
+     RegCloseKey(shellFolderKey);
+@@ -2639,14 +2661,23 @@
+                 RegCloseKey(shellFolderKey);
+             }
+ 
+-            if (!in_registry)
++            if (win4wine_external_shell())
+             {
+-                GetSystemDirectoryW(def_val, MAX_PATH);
+-                lstrcpyW( def_val + 3, L"ProgramData" );
++                hr = _SHGetProfilesValue(key, L"AllUsersProfile", szProgramData, L"All Users");
++                PathAppendW(szDest, szProfilesPrefix);
++                PathAppendW(szDest, szProgramData);
+             }
++            else
++            {
++                if (!in_registry)
++                {
++                    GetSystemDirectoryW(def_val, MAX_PATH);
++                    lstrcpyW( def_val + 3, L"ProgramData" );
++                }
+ 
+-            hr = _SHGetProfilesValue(key, L"ProgramData", szProgramData, def_val);
+-            PathAppendW(szDest, szProgramData);
++                hr = _SHGetProfilesValue(key, L"ProgramData", szProgramData, def_val);
++                PathAppendW(szDest, szProgramData);
++            }
+             PathAppendW(szDest, szTemp + lstrlenW(L"%ProgramData%"));
+         }
+         else if (!wcsnicmp(szTemp, L"%USERPROFILE%", lstrlenW(L"%USERPROFILE%")))

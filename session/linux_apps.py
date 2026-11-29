@@ -420,12 +420,27 @@ def quote(args):
 
 
 class Menu:
-    def __init__(self, prefix, wine):
+    def __init__(self, prefix, wine, layout='xp'):
         self.prefix, self.wine = prefix, wine
-        self.programs = prefix / PROGRAMS
-        self.state_dir = prefix / STATE
-        self.state_file = self.state_dir / 'state.json'
         self.japanese = (locale_names() or ['C'])[-1] == 'ja'
+        if layout == 'win2k':
+            names = ('スタート メニュー', 'プログラム') if self.japanese \
+                else ('Start Menu', 'Programs')
+            base = prefix / 'drive_c/Documents and Settings/All Users'
+            if not (base / names[0]).is_dir():
+                names = ('Start Menu', 'Programs') if self.japanese \
+                    else ('スタート メニュー', 'プログラム')
+            self.programs = base / names[0] / names[1]
+            self.windows_programs = ('C:\\Documents and Settings\\All Users\\'
+                                      + names[0] + '\\' + names[1])
+            self.state_dir = prefix / 'drive_c/win2k/linux-apps'
+            self.windows_state = r'C:\win2k\linux-apps'
+        else:
+            self.programs = prefix / PROGRAMS
+            self.windows_programs = WINDOWS_PROGRAMS
+            self.state_dir = prefix / STATE
+            self.windows_state = WINDOWS_STATE
+        self.state_file = self.state_dir / 'state.json'
 
     def load(self):
         try:
@@ -455,7 +470,7 @@ class Menu:
             args = entry and command(entry, path, locales)
             if not name or not args:
                 continue
-            launch = quote([f'{WINDOWS_STATE}\\linux-launch.exe']) + ' ' + item['arguments']
+            launch = quote([f'{self.windows_state}\\linux-launch.exe']) + ' ' + item['arguments']
             icon = self.state_dir / 'icons' / f'{file_id}.ico'
             stem = file_id.removesuffix('.desktop')
             keys = (entry.get('StartupWMClass', ''), stem, stem.rsplit('.', 1)[-1], Path(args[0]).name)
@@ -515,6 +530,11 @@ class Menu:
             used.add((directory, link.lower()))
             work = unescape(entry.get('Path', ''))
             result[file_id] = dict(
+                # Format 2 links carry the target's ID list; a format 1
+                # link (path only) cannot be opened from a genuine
+                # shell's Start menu. The marker feeds the item hash, so
+                # raising it rewrites every link once.
+                link_format=2,
                 link=f'{directory}\\{link}.lnk' if directory else f'{link}.lnk',
                 launcher=re.sub(r'[^A-Za-z0-9._-]', '_', file_id.removesuffix('.desktop')) + '.exe',
                 arguments=quote(args),
@@ -559,7 +579,7 @@ class Menu:
                     folders.add(directory)
             icon = self.state_dir / 'icons' / f'{file_id}.ico'
             icon_location = windows_path(self.prefix, icon) if make_icon(item['icon'], icon) else ''
-            lines.append('\t'.join((f'{WINDOWS_PROGRAMS}\\{item["link"]}', f'{WINDOWS_STATE}\\apps\\{item["launcher"]}',
+            lines.append('\t'.join((f'{self.windows_programs}\\{item["link"]}', f'{self.windows_state}\\apps\\{item["launcher"]}',
                                     item['arguments'], item['directory'], icon_location, item['description'])))
             done[file_id] = None
         failed = set()
@@ -583,7 +603,7 @@ class Menu:
         for file_id in list(done):
             if done[file_id] is None:
                 item = new[file_id]
-                ok = '*' not in failed and f'{WINDOWS_PROGRAMS}\\{item["link"]}' not in failed
+                ok = '*' not in failed and f'{self.windows_programs}\\{item["link"]}' not in failed
                 if ok:
                     done[file_id] = item
                 else:
@@ -646,15 +666,18 @@ class Watcher:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('prefix', type=Path, help='the dedicated XP prefix')
+    parser.add_argument('prefix', type=Path, help='the dedicated shell prefix')
     parser.add_argument('--wine', default=os.environ.get('WINE', 'wine'))
     parser.add_argument('--watch', action='store_true', help='keep following changes until stopped')
     parser.add_argument('--remove', action='store_true', help='remove the shortcuts and folders made here')
     args = parser.parse_args()
     prefix = args.prefix.resolve(strict=True)
-    if not any((prefix / marker).is_file() for marker in ('xp-shell.json', 'reactos-shell.json', 'win7-shell.json')):
+    layouts = {'xp-shell.json': 'xp', 'reactos-shell.json': 'xp',
+               'win7-shell.json': 'xp', 'win2k-shell.json': 'win2k'}
+    layout = next((layouts[m] for m in layouts if (prefix / m).is_file()), None)
+    if layout is None:
         raise SystemExit('Expected a dedicated shell prefix')
-    menu = Menu(prefix, args.wine)
+    menu = Menu(prefix, args.wine, layout)
     if args.remove:
         print(f'linux-apps: {menu.sync(remove=True)[1]} removed')
         return

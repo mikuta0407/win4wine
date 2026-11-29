@@ -22,30 +22,48 @@ def git_apply(source, patch, *options, check=False):
     return result.returncode == 0
 
 
-def patch_paths(patches):
+def patch_paths(source, patches):
+    if not patches:
+        return set()
     paths = set()
-    for patch in patches:
-        for line in patch.read_text().splitlines():
-            # Include old names too, so deletion/rename patches remain safe.
-            if line.startswith(("+++ b/", "--- a/")):
-                name = line[6:].split("\t", 1)[0]
-                path = Path(name)
-                if path.is_absolute() or ".." in path.parts:
-                    raise RuntimeError(f"Unsafe patch path: {name}")
-                paths.add(path)
+    # Ask Git for both sides so binary patches and renames are included.
+    for direction in ([], ["--reverse"]):
+        result = subprocess.run(
+            ["git", "-C", str(source), "apply", "--numstat", "-z",
+             *direction, *map(str, patches)], capture_output=True)
+        if result.returncode:
+            raise RuntimeError(os.fsdecode(result.stderr).strip())
+        for entry in result.stdout.split(b"\0"):
+            if not entry:
+                continue
+            name = os.fsdecode(entry.split(b"\t", 2)[2])
+            path = Path(name)
+            if path.is_absolute() or ".." in path.parts:
+                raise RuntimeError(f"Unsafe patch path: {name}")
+            paths.add(path)
     return paths
 
 
-def ensure_series(source, directory, apply=False):
+def series_text(directory, profile):
+    series = (directory / "series").read_text()
+    if profile:
+        series += (directory / f"series.{profile}").read_text()
+    return series
+
+
+def patch_list(directory, series):
+    return [directory / line.strip() for line in series.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def ensure_series(source, directory, apply=False, profile=None):
     source, directory = Path(source).resolve(), Path(directory).resolve()
-    patches = [directory / line.strip()
-               for line in (directory / "series").read_text().splitlines()
-               if line.strip() and not line.lstrip().startswith("#")]
+    patches = patch_list(directory, series_text(directory, profile))
     missing = []
     with tempfile.TemporaryDirectory(prefix="win4wine-patches-") as temp:
         scratch = Path(temp)
         subprocess.run(["git", "init", "-q", str(scratch)], check=True)
-        for relative in patch_paths(patches):
+        for relative in patch_paths(scratch, patches):
             original, copied = source / relative, scratch / relative
             if original.is_file():
                 copied.parent.mkdir(parents=True, exist_ok=True)
@@ -68,15 +86,15 @@ def ensure_series(source, directory, apply=False):
     return [patch.name for patch in missing]
 
 
-def digest(directories):
+def digest(directories, profile=None):
     """A digest of the series and patches in DIRECTORIES, to tell a build's patches."""
     hasher = hashlib.sha256()
     for directory in directories:
-        series = (directory / "series").read_text()
+        series = series_text(directory, profile)
         hasher.update(series.encode())
-        for line in series.splitlines():
-            if line.strip() and not line.lstrip().startswith("#"):
-                hasher.update(line.strip().encode() + b"\0" + (directory / line.strip()).read_bytes())
+        for patch in patch_list(directory, series):
+            name = patch.relative_to(directory).as_posix()
+            hasher.update(name.encode() + b"\0" + patch.read_bytes())
     return hasher.hexdigest()
 
 
@@ -87,14 +105,15 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--digest", type=Path, nargs="+", metavar="PATCHES",
                         help="print a digest of these patch directories and exit")
+    parser.add_argument("--profile", choices=("win2k",), help="apply the Win2k overlay")
     args = parser.parse_args()
     if args.digest:
-        print(digest(args.digest))
+        print(digest(args.digest, args.profile))
         return
     if not args.source or not args.patches:
         parser.error("give the source and the patch directory")
     try:
-        missing = ensure_series(args.source, args.patches, args.apply)
+        missing = ensure_series(args.source, args.patches, args.apply, args.profile)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"Patch series validation failed: {error}\n")
     for name in missing:

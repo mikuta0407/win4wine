@@ -1,0 +1,53 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: arm the FontSmoothing override for every smoothing value
+
+Measured on the reference Windows 2000 machine: with
+FontSmoothing=0 the bold MS UI Gothic string is a bilevel smear
+(2 colors).  Wine rendered it in 16 gray levels: font_SelectFont
+fell back to the face's aa_flags, which fontconfig supplies as
+GGO_GRAY4, and while the regular weight was rescued by the
+font's GASP veto, synthetic bold and italic skip that veto when
+antialias_fakes is on.  The win4wine override that makes the
+session's setting win over fontconfig was only armed in the
+ClearType branch of init_font_options, so it never fired with
+smoothing off.
+
+Change: under an external shell, arm the override for every
+FontSmoothing value; the gamma calibration keeps its previous
+behavior when smoothing is off.  Measured afterwards: the bold
+caption band is bilevel (2 colors, 0 grays) and pixel-identical
+to the reference.
+---
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -4774,11 +4774,20 @@ static UINT init_font_options(void)
+             if (get_key_value( key, "FontSmoothingType", &val ) && val == 2 /* FE_FONTSMOOTHINGCLEARTYPE */)
+             {
+                 font_smoothing = subpixel_orientation;
+-                external_cleartype = win4wine_external_shell() && font_smoothing != GGO_GRAY4_BITMAP;
+             }
+             else
+                 font_smoothing = GGO_GRAY4_BITMAP;
+         }
++        /* The session's FontSmoothing value decides how text is rendered,
++           not the face defaults fontconfig supplies: with smoothing off,
++           Windows draws every glyph as a bitmap, but a face whose
++           fontconfig pattern enables antialiasing otherwise keeps a
++           GRAY4 default, and synthetic bold and italic skip even the GASP
++           veto (MS UI Gothic -11 bold measured in gray on the port
++           against the reference Windows 2000 machine, whose bold is a
++           bilevel smear).  Arm the SelectFont override for every
++           smoothing value, not only for ClearType. */
++        external_cleartype = win4wine_external_shell() && font_smoothing != GGO_GRAY4_BITMAP;
+         if (get_key_value( key, "FontSmoothingGamma", &val ) && val)
+         {
+             gamma = min( max( val, 1000 ), 2200 );
+@@ -4793,7 +4802,7 @@ static UINT init_font_options(void)
+     /* XP's ClearType at its default contrast (1400) blends with a gamma of 2.2;
+      * Windows 7's linearly (black on white gives 0, 43, 85, 128, 170, 212 and
+      * 255 on the reference machine, with the same settings). */
+-    if (external_cleartype && win4wine_shell() != WIN4WINE_SHELL_WIN7) gamma = 2200 * gamma / 1400;
++    if (external_cleartype && font_smoothing != GGO_BITMAP && win4wine_shell() != WIN4WINE_SHELL_WIN7) gamma = 2200 * gamma / 1400;
+     else gamma = 1000 * gamma / 1400;
+     if (gamma != 1000)
+     {

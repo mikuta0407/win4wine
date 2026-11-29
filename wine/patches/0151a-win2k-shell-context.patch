@@ -1,0 +1,62 @@
+Subject: [PATCH] Add Windows 2000 to the shell context and stored DACL profile
+
+--- a/include/wine/win4wine.h
++++ b/include/wine/win4wine.h
+@@ -7,9 +7,9 @@
+  * read the Unix environment, PE modules (ntdll through Rtl) the process
+  * environment.
+  *
+- * WIN4WINE_SHELL names the session's shell when it is not XP's: win7 or
+- * reactos (in any case). win4wine_shell() gives it, or WIN4WINE_SHELL_NONE
+- * without the opt-in.
++ * WIN4WINE_SHELL names the session's shell when it is not XP's: win7,
++ * reactos or win2k (in any case). win4wine_shell() gives it, or
++ * WIN4WINE_SHELL_NONE without the opt-in.
+  */
+ 
+ #ifndef __WINE_WINE_WIN4WINE_H
+@@ -21,13 +21,15 @@
+     WIN4WINE_SHELL_XP,       /* no WIN4WINE_SHELL */
+     WIN4WINE_SHELL_WIN7,
+     WIN4WINE_SHELL_REACTOS,
++    WIN4WINE_SHELL_WIN2K,
+     WIN4WINE_SHELL_OTHER,
+ };
+ 
+ /* NAME is WIN4WINE_SHELL's value, LEN characters */
+ #define WIN4WINE_SHELL_KIND(name, len) \
+     (win4wine_shell_name_is( (name), (len), "win7" ) ? WIN4WINE_SHELL_WIN7 : \
+-     win4wine_shell_name_is( (name), (len), "reactos" ) ? WIN4WINE_SHELL_REACTOS : WIN4WINE_SHELL_OTHER)
++     win4wine_shell_name_is( (name), (len), "reactos" ) ? WIN4WINE_SHELL_REACTOS : \
++     win4wine_shell_name_is( (name), (len), "win2k" ) ? WIN4WINE_SHELL_WIN2K : WIN4WINE_SHELL_OTHER)
+ 
+ #ifdef WINE_UNIX_LIB
+ 
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -2467,10 +2467,11 @@
+ 
+ #define XATTR_DACL XATTR_USER_PREFIX "wine.dacl"
+ 
+-/* With the Windows 7 shell (WIN4WINE_SHELL=win7, with the WIN4WINE_EXTERNAL_SHELL
+- * opt-in), the DACL given to a file or directory is kept in an extended attribute
+- * and returned instead of the one made from the Unix mode: Windows 7's shell checks
+- * the DACL of the folders it creates, such as the recycle bin. */
++/* With an external shell that validates the DACL of the folders it creates
++ * (WIN4WINE_SHELL=win7 or win2k, with the WIN4WINE_EXTERNAL_SHELL opt-in), the
++ * DACL given to a file or directory is kept in an extended attribute and
++ * returned instead of the one made from the Unix mode: both shells compare
++ * the recycle bin folder's DACL with the one they created it with. */
+ static int stored_dacl_enabled(void)
+ {
+     static int enabled = -1;
+@@ -2478,7 +2479,8 @@
+     if (enabled == -1)
+     {
+         const char *shell = getenv( "WIN4WINE_SHELL" );
+-        enabled = getenv( "WIN4WINE_EXTERNAL_SHELL" ) && shell && !strcasecmp( shell, "win7" );
++        enabled = getenv( "WIN4WINE_EXTERNAL_SHELL" ) && shell &&
++                  (!strcasecmp( shell, "win7" ) || !strcasecmp( shell, "win2k" ));
+     }
+     return enabled;
+ }

@@ -8,6 +8,7 @@
 | [development.md](development.md) | 開発の手順。chroot でのビルド、試験、手作業での導入、既存の環境の更新 |
 | [reactos.md](reactos.md) | ReactOS のシェル。XP の ISO の代わりに ReactOS の explorer を使うセッション、取得とライセンス、prefix、制限 |
 | [windows7.md](windows7.md) | Windows 7 のシェル（実験的）。Windows 7 の ISO から作るセッション、取り出すファイル、部品のマニフェストからのレジストリ、prefix、制限 |
+| [win2k.md](win2k.md) | Windows 2000 のシェル。Windows 2000 の ISO から作るセッション、取り出すファイル、prefix、ログイン画面、Fedora、状態と制限 |
 | [wayland.md](wayland.md) | Wayland のセッション（試験中）。パッチを当てた labwc、モニターごとの倍率、X11 のセッションとの違い |
 | [original-features.md](original-features.md) | XP には無いオリジナル機能（既定はオフ）。窓の寄せ（`window_snap`） |
 

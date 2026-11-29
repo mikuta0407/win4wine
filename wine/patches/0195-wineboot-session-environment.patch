@@ -1,0 +1,70 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] wineboot: build the Windows 2000 session environment
+
+Match the genuine Windows 2000 session environment, under
+an external shell, when wineboot builds the volatile
+environment key:
+
+- ALLUSERSPROFILE is set, to the parent of the common
+  Application Data folder (the All Users profile root).
+  Wine did not set it at all.
+- HOMEPATH is the bare root "\" for a local profile; Wine
+  stored the profile path below the drive, which no genuine
+  local logon produces.
+- LOCALAPPDATA is not written: the variable is a Vista
+  addition and a genuine Windows 2000 session has no such
+  variable.
+
+Measured from `set` in a command prompt on the reference
+Windows 2000 guest.
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -72,6 +72,7 @@
+ #include <wine/list.h>
+ #include <wine/asm.h>
+ #include <wine/debug.h>
++#include "wine/win4wine.h"
+ 
+ #include <shlobj.h>
+ #include <shobjidl.h>
+@@ -887,19 +888,36 @@
+     if (SUCCEEDED(hr))
+     {
+         set_reg_value( hkey, L"USERPROFILE", path );
+-        set_reg_value( hkey, L"HOMEPATH", path + 2 );
++        if (win4wine_external_shell())
++            set_reg_value( hkey, L"HOMEPATH", L"\\" );
++        else
++            set_reg_value( hkey, L"HOMEPATH", path + 2 );
+         path[2] = '\0';
+         set_reg_value( hkey, L"HOMEDRIVE", path );
+     }
+ 
++    if (win4wine_external_shell())
++    {
++        hr = SHGetFolderPathW( NULL, CSIDL_COMMON_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
++        if (SUCCEEDED(hr))
++        {
++            /* Common AppData is <All Users profile>\Application Data. */
++            PathRemoveFileSpecW( path );
++            set_reg_value( hkey, L"ALLUSERSPROFILE", path );
++        }
++    }
++
+     size = ARRAY_SIZE(path);
+     if (GetUserNameW( path, &size )) set_reg_value( hkey, L"USERNAME", path );
+ 
+     set_reg_value( hkey, L"HOMESHARE", L"" );
+ 
+-    hr = SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
+-    if (SUCCEEDED(hr))
+-        set_reg_value( hkey, L"LOCALAPPDATA", path );
++    if (!win4wine_external_shell())
++    {
++        hr = SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
++        if (SUCCEEDED(hr))
++            set_reg_value( hkey, L"LOCALAPPDATA", path );
++    }
+ 
+     size = ARRAY_SIZE(computername) - 2;
+     if (GetComputerNameW(&computername[2], &size))

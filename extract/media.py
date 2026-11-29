@@ -19,10 +19,10 @@ LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 
 
 def resource_directory(path):
-    """(data, base, entries) of the PE file PATH's resource directory, or None without resources.
+    """(data, base, entries, offset) of PATH's PE resources, or None without resources.
 
     entries(offset) lists the (name or ID, target) pairs of the directory at
-    OFFSET, named entries first, as the file orders them."""
+    OFFSET. offset(rva) converts an RVA to an offset in data."""
     data = Path(path).read_bytes()
     pe = struct.unpack_from('<I', data, 0x3c)[0]
     if data[pe:pe + 4] != b'PE\0\0':
@@ -32,11 +32,16 @@ def resource_directory(path):
     directories = pe + 24 + (96 if magic == 0x10b else 112)
     rva = struct.unpack_from('<I', data, directories + 2 * 8)[0]
     table = pe + 24 + optional
-    base = None
-    for i in range(sections):
-        size, address, raw_size, raw = struct.unpack_from('<IIII', data, table + 40 * i + 8)
-        if address <= rva < address + max(size, raw_size):
-            base = rva - address + raw
+    section_table = [struct.unpack_from('<IIII', data, table + 40 * i + 8)
+                     for i in range(sections)]
+
+    def offset(rva):
+        for size, address, raw_size, raw in section_table:
+            if address <= rva < address + max(size, raw_size):
+                return rva - address + raw
+        return None
+
+    base = offset(rva)
     if base is None:
         return None
 
@@ -44,7 +49,7 @@ def resource_directory(path):
         named, numbered = struct.unpack_from('<12xHH', data, offset)
         return [struct.unpack_from('<II', data, offset + 16 + 8 * i) for i in range(named + numbered)]
 
-    return data, base, entries
+    return data, base, entries, offset
 
 
 def resource_languages(path, rtype):
@@ -52,7 +57,7 @@ def resource_languages(path, rtype):
     directory = resource_directory(path)
     if not directory:
         return []
-    _, base, entries = directory
+    _, base, entries, _ = directory
     languages = []
     for name, target in entries(base):
         if name != rtype or not target & 0x80000000:
@@ -69,11 +74,35 @@ def resource_ids(path, rtype):
     directory = resource_directory(path)
     if not directory:
         return []
-    _, base, entries = directory
+    _, base, entries, _ = directory
     for name, target in entries(base):
         if name == rtype and target & 0x80000000:
             return [None if name & 0x80000000 else name for name, _ in entries(base + (target & 0x7fffffff))]
     return []
+
+
+def resource_payloads(path, rtype, lang):
+    """Yield (name or ID, bytes) for one PE resource type and language."""
+    directory = resource_directory(path)
+    if not directory:
+        return
+    data, base, entries, offset = directory
+    for kind, target in entries(base):
+        if kind != rtype or not target & 0x80000000:
+            continue
+        for name, target in entries(base + (target & 0x7fffffff)):
+            for language, leaf in entries(base + (target & 0x7fffffff)):
+                if language != lang:
+                    continue
+                rva, size = struct.unpack_from('<II', data, base + leaf)
+                start = offset(rva)
+                if start is None or start + size > len(data):
+                    raise ValueError(f'{path}: invalid resource extent')
+                if name & 0x80000000:
+                    pos = base + (name & 0x7fffffff)
+                    length = struct.unpack_from('<H', data, pos)[0]
+                    name = data[pos + 2:pos + 2 + 2 * length].decode('utf-16-le')
+                yield name, data[start:start + size]
 
 
 def tested(assets):

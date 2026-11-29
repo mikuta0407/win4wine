@@ -1,0 +1,43 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] user32: expand environment strings in icon file paths
+
+Purpose: ICO_ExtractIconExW passed the caller's path to SearchPathW
+unchanged.  Windows expands environment variables in the path
+first: icon locations are commonly stored unexpanded -- every
+shortcut whose icon lives under the system directory carries
+"%SystemRoot%\system32\..." -- and the genuine shell passes the
+stored string to PrivateExtractIconsW verbatim (its file trace
+shows GetFileAttributesW and PrivateExtractIconsW both receiving
+the unexpanded string).  Without the expansion the search failed
+and every such icon fell back to the generic one: the Start
+menu's "Set Program Access and Defaults" item (icon
+%SystemRoot%\system32\sp3res.dll,-1505) is one visible case.
+
+Measured: the genuine guest's ExtractIconExW on the unexpanded
+string returns the icon; with this change Wine's does too, and
+SHGetFileInfo on the shortcut returns the genuine icon instead
+of the generic page.
+---
+--- a/dlls/user32/exticon.c
++++ b/dlls/user32/exticon.c
+@@ -266,10 +266,20 @@
+ 	HANDLE		fmapping;
+ 	DWORD		fsizeh,fsizel;
+         WCHAR		szExePath[MAX_PATH];
++        WCHAR		szExpanded[MAX_PATH];
+         DWORD		dwSearchReturn;
++        DWORD		dwExpanded;
+ 
+ 	TRACE("%s, %d, %d %p 0x%08x\n", debugstr_w(lpszExeFileName), nIconIndex, nIcons, pIconId, flags);
+ 
++        /* Windows expands environment variables in the icon file path:
++         * shortcut icon locations and registered icon strings are
++         * commonly stored unexpanded ("%SystemRoot%\\system32\\..."),
++         * and the shell passes them through unchanged. */
++        dwExpanded = ExpandEnvironmentStringsW(lpszExeFileName, szExpanded, ARRAY_SIZE(szExpanded));
++        if (dwExpanded && dwExpanded <= ARRAY_SIZE(szExpanded))
++            lpszExeFileName = szExpanded;
++
+         dwSearchReturn = SearchPathW(NULL, lpszExeFileName, NULL, ARRAY_SIZE(szExePath), szExePath, NULL);
+         if ((dwSearchReturn == 0) || (dwSearchReturn > ARRAY_SIZE(szExePath)))
+         {

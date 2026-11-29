@@ -327,6 +327,18 @@ def main():
         item.signal('NewIcon')
         check(wait(lambda: argb(icon)[3][12 * 24 + 12] == 0xff0000ff), 'theme icon from IconThemePath')
 
+        old_icon = icon.read_bytes()
+        blank = GLib.Variant('a(iiay)', [(24, 24, bytes(24 * 24 * 4))])
+        item.props['IconPixmap'] = blank
+        item.props['IconName'] = GLib.Variant('s', '')
+        item.props['ToolTip'] = GLib.Variant('(sa(iiay)ss)', ('', [], 'Refreshing', ''))
+        item.signal('NewIcon')
+        check(wait(lambda: read(tsv) == '1\tA\tRefreshing\n' and icon.read_bytes() == old_icon),
+              'a transparent frame leaves the last visible icon in place')
+        item.props['IconName'] = GLib.Variant('s', 'tray-host-test-icon')
+        item.props['ToolTip'] = GLib.Variant('(sa(iiay)ss)', ('', [], 'Tip text', ''))
+        item.signal('NewIcon')
+
         command(ipc, 'activate 1 10 20')
         check(wait(lambda: ('Activate', (10, 20)) in item.calls), 'left click reaches Activate')
         command(ipc, 'secondary 1 3 4')

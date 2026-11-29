@@ -92,6 +92,8 @@ def pixbuf_bytes(pixbuf, size):
     if not pixbuf.get_has_alpha():
         pixbuf = pixbuf.add_alpha(False, 0, 0, 0)
     stride, data = pixbuf.get_rowstride(), pixbuf.get_pixels()
+    if not any(data[y * stride + x * 4 + 3] for y in range(size) for x in range(size)):
+        return None
     out = bytearray(b'W4I1' + struct.pack('<II', size, size))
     for y in range(size):
         row = data[y * stride:y * stride + size * 4]
@@ -135,7 +137,7 @@ class Item:
         except GLib.Error as e:
             print('properties of', self.name, self.path, e.message, file=sys.stderr)
             return
-        self.host.publish()
+        self.host.publish(self)
 
     def status(self):
         status = self.props.get('Status', 'Active')
@@ -151,7 +153,8 @@ class Item:
         names = ('AttentionIcon', 'Icon') if attention else ('Icon',)
         for prefix in names:
             pixmaps = self.props.get(prefix + 'Pixmap') or []
-            pixmaps = [p for p in pixmaps if p[0] > 0 and p[1] > 0 and len(p[2]) == p[0] * p[1] * 4]
+            pixmaps = [p for p in pixmaps if p[0] > 0 and p[1] > 0 and len(p[2]) == p[0] * p[1] * 4
+                       and any(p[2][0::4])]
             if pixmaps:
                 # The smallest image at least as large as wanted scales best.
                 w, h, data = min(pixmaps, key=lambda p: (p[0] < size, abs(p[0] - size)))
@@ -299,7 +302,8 @@ class Embedded:
                 self.window.map()
             else:
                 self.window.unmap()
-                self.tray.host.publish()
+            # A remapped icon may have the same pixels and need no new capture.
+            self.tray.host.publish(self)
 
     def name(self):
         """XEmbed has no tooltip; the window's name or class stands in."""
@@ -350,7 +354,7 @@ class Embedded:
             self.pixels = (bytes(rgba), w, h)
             self.image = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(self.pixels[0]), GdkPixbuf.Colorspace.RGB,
                                                          True, 8, w, h, w * 4)
-            self.tray.host.publish()
+            self.tray.host.publish(self)
 
     def status(self):
         return 'A' if self.mapped and self.image else ''
@@ -689,17 +693,23 @@ class Host:
             return 16
         return size if 8 <= size <= 64 else 16
 
-    def publish(self):
+    def publish(self, changed=None):
         size = self.icon_size()
         lines = []
         for item in self.shown():
             status = item.status()
             if not status:
                 continue
-            icon = item.icon_bytes(size)
-            if icon and icon != item.icon:
-                write_atomic(self.ipc / f'tray-{item.id}.argb', icon)
-            item.icon = icon
+            # A source update only invalidates that item's raster.
+            if changed is None or item is changed or item.icon is None:
+                icon = item.icon_bytes(size)
+                if icon and icon != item.icon:
+                    write_atomic(self.ipc / f'tray-{item.id}.argb', icon)
+                    item.icon = icon
+            # Keep the last visible image through a blank frame or a
+            # property refresh that has not supplied the next image yet.
+            if not item.icon:
+                continue
             lines.append(f'{item.id}\t{status}\t{item.tooltip()}')
         text = ('\n'.join(lines) + '\n' if lines else '').encode()
         if text != self.tsv:

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <vendor>win4wine</vendor>
+  <action id="org.win4wine.settings">
+    <description>Change win4wine system settings</description>
+    <message>Authentication is required to change win4wine system settings</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/lib/win4wine/win4wine-settings-helper</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,41 @@
+Subject: [PATCH] ntdll: let the Windows 2000 power applet verify schemes
+
+The native powrprof validates each saved scheme through the Ac and Dc
+verification calls before powercfg displays it. Validate the buffer
+and revision and return the policy to the caller without activating
+or persisting it. Scope this behavior to the Windows 2000 profile.
+
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -4854,16 +4854,25 @@
+ 
+     case VerifySystemPolicyAc:
+     case VerifySystemPolicyDc:
++    {
++        const SYSTEM_POWER_POLICY *policy = input;
++
+         if (!win4wine_external_shell())
+         {
+             WARN( "Unimplemented NtPowerInformation action: %d\n", level );
+             return STATUS_NOT_IMPLEMENTED;
+         }
+-        /* Measured on a genuine Windows 2000 system: these
+-         * levels are not implemented there and fail with
+-         * STATUS_INVALID_PARAMETER for every input, with or
+-         * without any privilege. */
+-        return STATUS_INVALID_PARAMETER;
++        if (win4wine_shell() != WIN4WINE_SHELL_WIN2K) return STATUS_INVALID_PARAMETER;
++
++        /* The Windows 2000 power applet verifies every scheme through
++         * powrprof before adding it to the list. Return the verified
++         * values to powrprof without changing the current policy. */
++        if (!input || !output) return STATUS_INVALID_PARAMETER;
++        if (in_size < sizeof(*policy) || out_size < sizeof(*policy)) return STATUS_BUFFER_TOO_SMALL;
++        if (policy->Revision != 1) return STATUS_INVALID_PARAMETER;
++        memmove( output, policy, sizeof(*policy) );
++        return STATUS_SUCCESS;
++    }
+ 
+     default:
+         /* FIXME: Needed by .NET Framework */

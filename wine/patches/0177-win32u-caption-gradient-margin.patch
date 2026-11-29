@@ -1,0 +1,51 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: leave a two-pixel margin around the caption gradient
+
+Purpose: draw_caption_bar placed the caption gradient's edges at
+the icon's right edge and at the caption buttons' left edge.
+Windows leaves a 2-pixel margin on each side of the gradient: the
+solid segment behind the icon extends 2 pixels past the icon, and
+the solid segment behind the buttons starts 2 pixels later than
+the raw button span.
+
+Windows behavior: measured on the reference Windows 2000 machine
+against windows of two very different widths (Minesweeper and
+Solitaire): both gradient boundaries sit exactly 2 pixels to the
+right of the values Wine computed, with identical start and end
+colors, slope and window geometry.
+
+Change: shift both boundaries by 2 pixels.  With this and the
+interpolation model of patch 0180, the port's caption gradient
+plateau and end match the reference exactly.
+---
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1275,17 +1275,25 @@ static void draw_caption_bar( HDC hdc, const RECT *rect, DWORD style, BOOL activ
+         if ((style & WS_SYSMENU) && ((style & WS_MAXIMIZEBOX) || (style & WS_MINIMIZEBOX)))
+             buttons_size += 2 * (get_system_metrics( SM_CXSIZE ) + 1);
+ 
+-        /* area behind icon; solid filled with left color */
++        /* area behind icon; solid filled with left color.  Windows
++         * leaves a 2-pixel margin on each side of the gradient: the
++         * solid segment extends 2 pixels past the icon, and the
++         * segment behind the buttons starts 2 pixels later than the
++         * raw button span.  Measured on Windows 2000 against
++         * windows of two very different widths (Minesweeper and
++         * Solitaire): both gradient boundaries sit exactly 2
++         * pixels to the right of the values computed here, with
++         * identical start/end colors, slope and window geometry. */
+         vertices[0].x = rect->left;
+         vertices[0].y = rect->top;
+         if (style & WS_SYSMENU)
+-            vertices[1].x = min( rect->left + get_system_metrics( SM_CXSMICON ), rect->right );
++            vertices[1].x = min( rect->left + get_system_metrics( SM_CXSMICON ) + 2, rect->right );
+         else
+             vertices[1].x = vertices[0].x;
+         vertices[1].y = rect->bottom;
+ 
+         /* area behind text; gradient */
+-        vertices[2].x = max( vertices[1].x, rect->right - buttons_size );
++        vertices[2].x = max( vertices[1].x, rect->right - buttons_size + 2 );
+         vertices[2].y = rect->top;
+ 
+         /* area behind buttons; solid filled with right color */

@@ -1572,7 +1572,7 @@ index 0000000..e41ed21
 +	if (view->type != LAB_XWAYLAND_VIEW) {
 +		return WIN4WINE_NATIVE;
 +	}
-+	if (!strcasecmp(data->wclass, "win4wineproxy")) {
++	if (!strcasecmp(data->wclass, "win4wineproxy") || !strncasecmp(data->wclass, "win4wineproxy-", 14)) {
 +		return WIN4WINE_FRAME;
 +	}
 +	/*

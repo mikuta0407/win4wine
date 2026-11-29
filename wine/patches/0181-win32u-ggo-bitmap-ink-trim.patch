@@ -1,0 +1,183 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: return GGO_BITMAP glyphs in their ink box
+
+GGO_BITMAP of an embedded-bitmap glyph: Windows returns the
+bitmap in its ink box, not in the strike's cell.  Measured on
+the reference Windows 2000 machine (MS Gothic, 11 ppem): U+30DE
+returns 32 bytes (8x8 at (1,8)) where the strike's cell is 10x10
+at (0,9); U+30FC returns 4 bytes (7x1 at (1,5)); U+0041 returns
+28 bytes (4x7 at (0,8)).  Wine returned the full cell (40 bytes,
+10x10 at (0,9)) for all three.
+
+Change: a shared helper trim_metrics_to_ink() computes the ink
+box; the GGO_METRICS block (patches 0178/0179) now calls it
+instead of its inline scan (same behavior).  freetype_get_glyph_
+outline trims the metrics for GGO_BITMAP too (not for fake-bold
+fonts, whose widened box the smear in get_mono_glyph_bitmap
+still expects), and get_mono_glyph_bitmap crops the strike
+bitmap to the trimmed box with a bit-shifted copy; with no trim
+the offset is zero and the copy is byte-identical to the
+previous code.  Measured afterwards: GGO_BITMAP results match
+the reference.
+---
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -2626,18 +2626,43 @@ static DWORD get_mono_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox,
+     switch (glyph->format)
+     {
+     case FT_GLYPH_FORMAT_BITMAP:
+-        src = glyph->bitmap.buffer;
++    {
++        /* The metrics may have been trimmed to the bitmap's ink box
++         * (see freetype_get_glyph_outline); the slot bitmap still
++         * holds the strike's full cell, so crop by the offset
++         * between the two boxes.  With no trim the offset is zero
++         * and the copy is the plain one.  Fake-bold fonts are never
++         * trimmed, so their path keeps the offset at zero. */
++        int off_x = (bbox.xMin - glyph->metrics.horiBearingX) >> 6;
++        int off_y = (glyph->metrics.horiBearingY - bbox.yMax) >> 6;
++        if (off_x < 0 || off_x >= (int)glyph->bitmap.width) off_x = 0;
++        if (off_y < 0 || off_y >= (int)glyph->bitmap.rows) off_y = 0;
++        src = glyph->bitmap.buffer + off_y * glyph->bitmap.pitch;
+         dst = buf;
+-        w = min( pitch, (glyph->bitmap.width + 7) >> 3 );
+-        h = min( height, glyph->bitmap.rows );
++        w = min( pitch, (width + 7) >> 3 );
++        h = min( height, glyph->bitmap.rows - off_y );
+         while (h--)
+         {
+-            if (!fake_bold)
++            if (!fake_bold && !off_x)
+                 memcpy( dst, src, w );
++            else if (!fake_bold)
++            {
++                int byte_off = off_x >> 3, shift = off_x & 7;
++                int src_bytes = (glyph->bitmap.width + 7) >> 3;
++                for (x = 0; x < w; x++)
++                {
++                    BYTE b = (BYTE)(src[byte_off + x] << shift);
++                    if (shift && byte_off + x + 1 < src_bytes)
++                        b |= (BYTE)(src[byte_off + x + 1] >> (8 - shift));
++                    dst[x] = b;
++                }
++                memset( dst + w, 0, pitch - w );
++            }
+             else
+             {
++                int w_full = min( pitch, (glyph->bitmap.width + 7) >> 3 );
+                 dst[0] = 0;
+-                for (x = 0; x < w; x++)
++                for (x = 0; x < w_full; x++)
+                 {
+                     dst[x] = (dst[x] & 0x80) | (src[x] >> 1) | src[x];
+                     if (x + 1 < pitch)
+@@ -2648,6 +2673,7 @@ static DWORD get_mono_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox,
+             dst += pitch;
+         }
+         break;
++    }
+ 
+     case FT_GLYPH_FORMAT_OUTLINE:
+         ft_bitmap.width = width;
+@@ -3199,6 +3225,41 @@ static FT_Int get_load_flags( UINT format )
+     return load_flags;
+ }
+ 
++/* Shrink glyph metrics to the inked box of an embedded bitmap.
++ * Windows measures a strike glyph by its ink, not by the strike's
++ * cell: MS Gothic's U+30DE strike is 10x10 with ink in columns 1..8
++ * and rows 1..8, and Windows 2000 reports an 8x8 box at (1,8). */
++static void trim_metrics_to_ink( const FT_Bitmap *bitmap, FT_Glyph_Metrics *metrics )
++{
++    int x, y, first = bitmap->width, last = -1;
++    int first_row = bitmap->rows, last_row = -1;
++
++    if (bitmap->pixel_mode != FT_PIXEL_MODE_MONO && bitmap->pixel_mode != FT_PIXEL_MODE_GRAY) return;
++
++    for (y = 0; y < (int)bitmap->rows; y++)
++    {
++        const unsigned char *row = bitmap->buffer + y * bitmap->pitch;
++        for (x = 0; x < (int)bitmap->width; x++)
++            if (bitmap->pixel_mode == FT_PIXEL_MODE_MONO ? row[x >> 3] & (0x80 >> (x & 7)) : row[x])
++            {
++                first = min( first, x );
++                last = max( last, x );
++                first_row = min( first_row, y );
++                last_row = max( last_row, y );
++            }
++    }
++    if (last >= first)
++    {
++        metrics->horiBearingX += first << 6;
++        metrics->width = (last - first + 1) << 6;
++    }
++    if (last_row >= first_row)
++    {
++        metrics->horiBearingY -= first_row << 6;
++        metrics->height = (last_row - first_row + 1) << 6;
++    }
++}
++
+ /*************************************************************
+  * freetype_get_glyph_outline
+  */
+@@ -3280,40 +3341,10 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+     {
+         const FT_Bitmap *bitmap = &ft_face->glyph->bitmap;
+         FT_Pos advance = metrics.horiAdvance;
+-        int x, y, first = bitmap->width, last = -1;
+-        int first_row = bitmap->rows, last_row = -1;
+ 
+         metrics = ft_face->glyph->metrics;
+         metrics.horiAdvance = advance;
+-        /* the inked box: a kanji's bitmap is as wide as the em (目 is 1/8/3),
+-         * and the box is trimmed in both axes (MS Gothic's U+30DE strike
+-         * is 10x10 with ink in columns 1..8 and rows 1..8, measured on
+-         * Windows 2000 as an 8x8 box at (1,8)) */
+-        if (bitmap->pixel_mode == FT_PIXEL_MODE_MONO || bitmap->pixel_mode == FT_PIXEL_MODE_GRAY)
+-        {
+-            for (y = 0; y < (int)bitmap->rows; y++)
+-            {
+-                const unsigned char *row = bitmap->buffer + y * bitmap->pitch;
+-                for (x = 0; x < (int)bitmap->width; x++)
+-                    if (bitmap->pixel_mode == FT_PIXEL_MODE_MONO ? row[x >> 3] & (0x80 >> (x & 7)) : row[x])
+-                    {
+-                        first = min( first, x );
+-                        last = max( last, x );
+-                        first_row = min( first_row, y );
+-                        last_row = max( last_row, y );
+-                    }
+-            }
+-            if (last >= first)
+-            {
+-                metrics.horiBearingX += first << 6;
+-                metrics.width = (last - first + 1) << 6;
+-            }
+-            if (last_row >= first_row)
+-            {
+-                metrics.horiBearingY -= first_row << 6;
+-                metrics.height = (last_row - first_row + 1) << 6;
+-            }
+-        }
++        trim_metrics_to_ink( bitmap, &metrics );
+     }
+     if(font->fake_bold) {
+         if (!get_bold_glyph_outline(ft_face->glyph, font->ppem, &metrics) && metrics.width)
+@@ -3356,6 +3387,17 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+         }
+     }
+ 
++    if (format == GGO_BITMAP && !matrices && !vertical_metrics && !font->fake_bold &&
++        ft_face->glyph->format == FT_GLYPH_FORMAT_BITMAP && FT_IS_SCALABLE( ft_face ))
++    {
++        /* GDI returns an embedded bitmap in its ink box, not in the
++         * strike's cell (MS Gothic's U+30DE at 11 ppem: 8x8 at (1,8)
++         * and 32 bytes, not 10x10 at (0,9) and 40; measured on
++         * Windows 2000).  get_mono_glyph_bitmap crops the bitmap to
++         * the same box. */
++        trim_metrics_to_ink( &ft_face->glyph->bitmap, &metrics );
++    }
++
+     bbox = get_transformed_bbox( &metrics, matrices );
+     compute_metrics( font, bbox, &metrics, tategaki, vertical_metrics, matrices, lpgm, abc );
+ 

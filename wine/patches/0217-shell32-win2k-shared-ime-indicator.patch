@@ -1,0 +1,44 @@
+Subject: [PATCH] shell32: use the fcitx indicator in a managed Win2k session
+
+Wine applications in the Win2k profile can use the same fcitx input
+method as Linux applications. The legacy keyboard layout indicator
+then advertises a separate Windows layout instead of the current
+input mode. Have Internat skip its notification icon when the
+session enables its fcitx indicator. Leave the normal notification
+API and Win2k sessions without fcitx on their usual path.
+
+diff --git a/dlls/shell32/systray.c b/dlls/shell32/systray.c
+--- a/dlls/shell32/systray.c
++++ b/dlls/shell32/systray.c
+@@ -254,6 +254,22 @@
+     return ret;
+ }
+ 
++/* The Win2k input indicator only reports the Windows keyboard layout.
++ * A session using fcitx shows the real input mode through its tray item. */
++static BOOL win2k_uses_fcitx_indicator(void)
++{
++    WCHAR option[2], path[MAX_PATH], *name;
++    DWORD len;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K ||
++        GetEnvironmentVariableW( L"WIN4WINE_FCITX_IME", option, ARRAY_SIZE(option) ) != 1 ||
++        option[0] != '1') return FALSE;
++    len = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) );
++    if (!len || len == ARRAY_SIZE(path)) return FALSE;
++    name = wcsrchr( path, '\\' );
++    return !wcsicmp( name ? name + 1 : path, L"internat.exe" );
++}
++
+ /*************************************************************************
+  * Shell_NotifyIconW			[SHELL32.298]
+  */
+@@ -285,6 +301,8 @@
+         return Shell_NotifyIconW(dwMessage, &newNid);
+     }
+ 
++    if (win2k_uses_fcitx_indicator()) return TRUE;
++
+     tray = FindWindowExW(0, NULL, L"Shell_TrayWnd", NULL);
+     if (!tray)
+     {

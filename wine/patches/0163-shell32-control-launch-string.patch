@@ -1,0 +1,39 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] shell32: never pass NULL as the CPL_STARTWPARMS string
+
+Purpose: Control_DoLaunch parses the applet command line
+into a file part and a parameter string.  When the command
+carries no parameter (the usual launch from the Control
+Panel folder is "rundll32 shell32,Control_RunDLL x.cpl"
+with a name, or a bare path), the parsed parameter stays
+NULL and is passed on to the applet's CPL_STARTWPARMSW
+handler.  The genuine shell always passes a valid string,
+possibly empty, and genuine applets rely on it: joy.cpl
+and sticpl.cpl both read the first WCHAR of the parameter
+unconditionally and faulted on the NULL.
+
+Fix: substitute an empty string when no parameter was
+parsed, before the CPL_STARTWPARMSW call.
+
+Measured: sticpl.cpl (Scanners and Cameras) crashed at
+launch before this change and opens its property sheet
+after it; joy.cpl stopped crashing the same way.
+---
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -732,6 +732,7 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+     signed 	sp = -1;
+     LPWSTR	extraPmtsBuf = NULL;
+     LPWSTR	extraPmts = NULL;
++    static const WCHAR emptyW[] = L"";
+     BOOL        quoted = FALSE;
+     CPlApplet *applet;
+ 
+@@ -818,6 +819,7 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+             sp = 0;
+         }
+ 
++        if (!extraPmts) extraPmts = emptyW;
+         if (!applet->proc(applet->hWnd, CPL_STARTWPARMSW, sp, (LPARAM)extraPmts))
+             applet->proc(applet->hWnd, CPL_DBLCLK, sp, applet->info[sp].data);
+ 

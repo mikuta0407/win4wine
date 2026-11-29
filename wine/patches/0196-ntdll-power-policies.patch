@@ -1,0 +1,301 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] ntdll: report the current power policies under an external shell
+
+Implement NtPowerInformation's SystemPowerPolicyAc and
+SystemPowerPolicyDc levels under an external shell, and let
+the WoW64 thunk forward them (and the Verify levels): the
+genuine powrprof library builds GetCurrentPowerPolicies out
+of these calls, and the power options applet shows the
+current scheme as unknown and every timeout as empty while
+they fail.
+
+The reported policy is the merge the reference kernel
+performs, verified field by field against the reference
+Windows 2000 guest (its registry data plus its own
+NtPowerInformation output): the revision and the power,
+sleep and lid action policies come from the user's global
+policy, the idle action and timeouts and most limits from
+the active user scheme, the sleep bounds and throttles from
+the machine scheme, and WinLogonFlags is the constant 1.
+Discharge policies are the user's, with the level index
+merged into each EventCode. Runtime clamping the guest
+applies (idle flags, MaxSleep, the OverThrottled event) is
+the caller's platform state, not the stored policy, and is
+not reproduced.
+
+The same gate adjusts the SystemPowerCapabilities
+semi-stub, which reported an S1-capable machine with a
+hibernation file and 100% throttles: the reference machine
+reports no S1, S3/S4/S5 present, no hibernation file, no
+processor throttle, wake on RTC at hibernate, and a zeroed
+structure outside the named fields.
+
+Set and Verify calls accept their input and report success;
+the registry stays the source of truth, as on the reference
+system the applet writes its changes there itself.
+
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -81,6 +81,8 @@
+ #include "wine/asm.h"
+ #include "unix_private.h"
+ #include "wine/debug.h"
++#include "powrprof.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
+ 
+@@ -4405,6 +4407,175 @@
+ 
+ #endif
+ 
++
++/* The power configuration as the registry stores it: the user and
++ * machine halves of the global policy and of the active scheme.
++ * The system policy the kernel reports is those merged, one
++ * SYSTEM_POWER_POLICY per power source. */
++struct power_configuration
++{
++    GLOBAL_USER_POWER_POLICY global_user;
++    GLOBAL_MACHINE_POWER_POLICY global_machine;
++    USER_POWER_POLICY user;
++    MACHINE_POWER_POLICY machine;
++};
++
++static NTSTATUS open_power_subkey( HANDLE parent, const char *name, HANDLE *subkey )
++{
++    WCHAR nameW[64];
++    UNICODE_STRING name_str;
++    OBJECT_ATTRIBUTES attr;
++
++    ascii_to_unicode( nameW, name, strlen(name) + 1 );
++    init_unicode_string( &name_str, nameW );
++    InitializeObjectAttributes( &attr, &name_str, OBJ_CASE_INSENSITIVE, parent, NULL );
++    return NtOpenKey( subkey, KEY_READ, &attr );
++}
++
++static NTSTATUS query_power_value( HANDLE key, const char *name, ULONG type, void *data, ULONG size )
++{
++    WCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 512];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++    WCHAR nameW[64];
++    UNICODE_STRING name_str;
++    ULONG len;
++    NTSTATUS status;
++
++    ascii_to_unicode( nameW, name, strlen(name) + 1 );
++    init_unicode_string( &name_str, nameW );
++    status = NtQueryValueKey( key, &name_str, KeyValuePartialInformation, buffer, sizeof(buffer), &len );
++    if (status) return status;
++    if (info->Type != type || info->DataLength < size) return STATUS_OBJECT_TYPE_MISMATCH;
++    memcpy( data, info->Data, size );
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS read_power_policies( HANDLE root, const char *scheme,
++                                     void *global_policy, ULONG global_size,
++                                     void *scheme_policy, ULONG scheme_size )
++{
++    HANDLE key, subkey;
++    NTSTATUS status;
++
++    status = open_power_subkey( root, "GlobalPowerPolicy", &key );
++    if (status) return status;
++    status = query_power_value( key, "Policies", REG_BINARY, global_policy, global_size );
++    NtClose( key );
++    if (status) return status;
++
++    status = open_power_subkey( root, "PowerPolicies", &key );
++    if (status) return status;
++    status = open_power_subkey( key, scheme, &subkey );
++    NtClose( key );
++    if (status) return status;
++    status = query_power_value( subkey, "Policies", REG_BINARY, scheme_policy, scheme_size );
++    NtClose( subkey );
++    return status;
++}
++
++static NTSTATUS read_power_configuration( struct power_configuration *config )
++{
++    WCHAR machine_rootW[128];
++    char scheme[16];
++    WCHAR current[64];
++    UNICODE_STRING name_str;
++    OBJECT_ATTRIBUTES attr;
++    HANDLE user_root, machine_root;
++    NTSTATUS status;
++    unsigned int id, i;
++
++    memset( config, 0, sizeof(*config) );
++
++    status = open_hkcu_key( "Control Panel\\PowerCfg", &user_root );
++    if (status) return status;
++    {
++        WCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 64 * sizeof(WCHAR)];
++        KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++        WCHAR value_nameW[32];
++        UNICODE_STRING value_name;
++        ULONG len, size;
++
++        ascii_to_unicode( value_nameW, "CurrentPowerPolicy", strlen("CurrentPowerPolicy") + 1 );
++        init_unicode_string( &value_name, value_nameW );
++        status = NtQueryValueKey( user_root, &value_name, KeyValuePartialInformation,
++                                  buffer, sizeof(buffer), &len );
++        if (!status && (info->Type != REG_SZ || !info->DataLength))
++            status = STATUS_OBJECT_TYPE_MISMATCH;
++        if (status)
++        {
++            NtClose( user_root );
++            return status;
++        }
++        size = info->DataLength;
++        if (size > sizeof(current) - sizeof(WCHAR)) size = sizeof(current) - sizeof(WCHAR);
++        memcpy( current, info->Data, size );
++        current[size / sizeof(WCHAR)] = 0;
++    }
++    for (id = 0, i = 0; current[i] >= '0' && current[i] <= '9'; i++)
++        id = id * 10 + (current[i] - '0');
++    {
++        char digits[16];
++        unsigned int n = 0;
++        do { digits[n++] = '0' + id % 10; id /= 10; } while (id);
++        for (i = 0; i < n; i++) scheme[i] = digits[n - 1 - i];
++        scheme[n] = 0;
++    }
++
++    status = read_power_policies( user_root, scheme, &config->global_user,
++                                  sizeof(config->global_user), &config->user, sizeof(config->user) );
++    NtClose( user_root );
++    if (status) return status;
++
++    ascii_to_unicode( machine_rootW, "\\Registry\\Machine\\Software\\Microsoft\\Windows\\CurrentVersion\\Controls Folder\\PowerCfg",
++                      strlen("\\Registry\\Machine\\Software\\Microsoft\\Windows\\CurrentVersion\\Controls Folder\\PowerCfg") + 1 );
++    init_unicode_string( &name_str, machine_rootW );
++    InitializeObjectAttributes( &attr, &name_str, OBJ_CASE_INSENSITIVE, 0, NULL );
++    status = NtOpenKey( &machine_root, KEY_READ, &attr );
++    if (status) return status;
++    status = read_power_policies( machine_root, scheme, &config->global_machine,
++                                  sizeof(config->global_machine), &config->machine, sizeof(config->machine) );
++    NtClose( machine_root );
++    return status;
++}
++
++static void build_system_power_policy( const struct power_configuration *config, BOOLEAN ac,
++                                       SYSTEM_POWER_POLICY *policy )
++{
++    unsigned int i;
++
++    memset( policy, 0, sizeof(*policy) );
++    policy->Revision = config->global_user.Revision;
++    policy->PowerButton = ac ? config->global_user.PowerButtonAc : config->global_user.PowerButtonDc;
++    policy->SleepButton = ac ? config->global_user.SleepButtonAc : config->global_user.SleepButtonDc;
++    policy->LidClose = ac ? config->global_user.LidCloseAc : config->global_user.LidCloseDc;
++    policy->LidOpenWake = ac ? config->global_machine.LidOpenWakeAc : config->global_machine.LidOpenWakeDc;
++    policy->Idle = ac ? config->user.IdleAc : config->user.IdleDc;
++    policy->IdleTimeout = ac ? config->user.IdleTimeoutAc : config->user.IdleTimeoutDc;
++    policy->IdleSensitivity = ac ? config->user.IdleSensitivityAc : config->user.IdleSensitivityDc;
++    policy->DynamicThrottle = ac ? config->user.ThrottlePolicyAc : config->user.ThrottlePolicyDc;
++    policy->MinSleep = ac ? config->machine.MinSleepAc : config->machine.MinSleepDc;
++    policy->MaxSleep = ac ? config->user.MaxSleepAc : config->user.MaxSleepDc;
++    policy->ReducedLatencySleep = ac ? config->machine.ReducedLatencySleepAc
++                                     : config->machine.ReducedLatencySleepDc;
++    policy->WinLogonFlags = 1;
++    policy->DozeS4Timeout = ac ? config->machine.DozeS4TimeoutAc : config->machine.DozeS4TimeoutDc;
++    policy->BroadcastCapacityResolution = config->global_machine.BroadcastCapacityResolution;
++    for (i = 0; i < NUM_DISCHARGE_POLICIES; i++)
++    {
++        policy->DischargePolicy[i] = config->global_user.DischargePolicy[i];
++        /* The kernel tags each level's event code with its index. */
++        policy->DischargePolicy[i].PowerPolicy.EventCode |= i << 16;
++    }
++    policy->VideoTimeout = ac ? config->user.VideoTimeoutAc : config->user.VideoTimeoutDc;
++    policy->SpindownTimeout = ac ? config->user.SpindownTimeoutAc : config->user.SpindownTimeoutDc;
++    policy->OptimizeForPower = ac ? config->user.OptimizeForPowerAc : config->user.OptimizeForPowerDc;
++    policy->FanThrottleTolerance = ac ? config->user.FanThrottleToleranceAc
++                                      : config->user.FanThrottleToleranceDc;
++    policy->ForcedThrottle = ac ? config->user.ForcedThrottleAc : config->user.ForcedThrottleDc;
++    policy->MinThrottle = ac ? config->machine.MinThrottleAc : config->machine.MinThrottleDc;
++    policy->OverThrottled = ac ? config->machine.OverThrottledAc : config->machine.OverThrottledDc;
++}
++
+ /******************************************************************************
+  *              NtPowerInformation  (NTDLL.@)
+  */
+@@ -4419,6 +4590,10 @@
+         PSYSTEM_POWER_CAPABILITIES PowerCaps = output;
+         FIXME("semi-stub: SystemPowerCapabilities\n");
+         if (out_size < sizeof(SYSTEM_POWER_CAPABILITIES)) return STATUS_BUFFER_TOO_SMALL;
++        /* The reference kernel reports a zeroed structure outside the
++         * named fields; the semi-stub below leaves the spare fields
++         * with the caller's contents. */
++        if (win4wine_external_shell()) memset( PowerCaps, 0, sizeof(*PowerCaps) );
+         /* FIXME: These values are based off a native XP desktop, should probably use APM/ACPI to get the 'real' values */
+         PowerCaps->PowerButtonPresent = TRUE;
+         PowerCaps->SleepButtonPresent = FALSE;
+@@ -4451,6 +4626,18 @@
+         PowerCaps->RtcWake = PowerSystemSleeping1;
+         PowerCaps->MinDeviceWakeState = PowerSystemUnspecified;
+         PowerCaps->DefaultLowLatencyWake = PowerSystemUnspecified;
++        if (win4wine_external_shell())
++        {
++            /* The reference platform of the external shells, measured
++             * on a genuine Windows 2000 system: S3/S4/S5 without S1
++             * or S2, no hibernation file, no processor throttling. */
++            PowerCaps->SystemS1 = FALSE;
++            PowerCaps->SystemS3 = TRUE;
++            PowerCaps->HiberFilePresent = FALSE;
++            PowerCaps->ProcessorMinThrottle = 0;
++            PowerCaps->ProcessorMaxThrottle = 0;
++            PowerCaps->RtcWake = PowerSystemHibernate;
++        }
+         return STATUS_SUCCESS;
+     }
+ 
+@@ -4584,6 +4771,34 @@
+         return STATUS_SUCCESS;
+     }
+ 
++    case SystemPowerPolicyAc:
++    case SystemPowerPolicyDc:
++    {
++        struct power_configuration config;
++        NTSTATUS status;
++
++        if (input)
++        {
++            /* Setting the current policy: callers record it in the
++             * registry themselves and the query path derives the
++             * reported policy from that store, so there is no
++             * kernel-side copy to keep in step. */
++            if (in_size < sizeof(SYSTEM_POWER_POLICY)) return STATUS_BUFFER_TOO_SMALL;
++            return STATUS_SUCCESS;
++        }
++        if (!output) return STATUS_INVALID_PARAMETER;
++        if (out_size < sizeof(SYSTEM_POWER_POLICY)) return STATUS_BUFFER_TOO_SMALL;
++        status = read_power_configuration( &config );
++        if (status) return status;
++        build_system_power_policy( &config, level == SystemPowerPolicyAc, output );
++        return STATUS_SUCCESS;
++    }
++
++    case VerifySystemPolicyAc:
++    case VerifySystemPolicyDc:
++        if (!input || in_size < sizeof(SYSTEM_POWER_POLICY)) return STATUS_INVALID_PARAMETER;
++        return STATUS_SUCCESS;
++
+     default:
+         /* FIXME: Needed by .NET Framework */
+         WARN( "Unimplemented NtPowerInformation action: %d\n", level );
+--- a/dlls/wow64/system.c
++++ b/dlls/wow64/system.c
+@@ -240,6 +240,10 @@
+ 
+     switch (level)
+     {
++    case SystemPowerPolicyAc:   /* SYSTEM_POWER_POLICY */
++    case SystemPowerPolicyDc:   /* SYSTEM_POWER_POLICY */
++    case VerifySystemPolicyAc:   /* SYSTEM_POWER_POLICY */
++    case VerifySystemPolicyDc:   /* SYSTEM_POWER_POLICY */
+     case SystemPowerCapabilities:   /* SYSTEM_POWER_CAPABILITIES */
+     case SystemBatteryState:   /* SYSTEM_BATTERY_STATE */
+     case SystemExecutionState:   /* ULONG */

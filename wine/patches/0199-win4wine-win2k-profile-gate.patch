@@ -1,0 +1,88 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] gate the Windows 2000 profile semantics on the Windows 2000 shell kind.
+
+win4wine.h knew win7 and reactos by name; "win2k" fell into
+WIN4WINE_SHELL_OTHER. Patches 0193-0195 therefore gated the
+Windows 2000 profile behaviour (the Documents and Settings
+expansion of %ALLUSERSPROFILE% / %PUBLIC% / %ProgramData%,
+the Shell Folders fallback, and wineboot's session
+environment) on win4wine_external_shell() alone. But the
+Windows 7 shell sets that variable too (prefix/win7.py,
+session/wineenv.py), so a Win7 session also resolved its
+profile variables the Windows 2000 way and never got a
+LOCALAPPDATA from wineboot -- the Windows 2000 semantics
+leaked into a shell they were never measured on.
+
+The enum and the name table already know WIN4WINE_SHELL_WIN2K
+(an earlier patch in the series added the kind); what was
+missing is the gate. Gate the three sites on
+win4wine_shell() == WIN4WINE_SHELL_WIN2K. Other shells fall
+back to exactly what they did before patches 0193-0195.
+---
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2179,7 +2179,7 @@
+         else
+             hr = S_OK;
+     }
+-    else if (win4wine_external_shell())
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+     {
+         /* The genuine shell also reads the Shell Folders key: some
+          * values (Administrative Tools, Common Administrative
+@@ -2609,7 +2609,7 @@
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+-            if (win4wine_external_shell())
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+             {
+                 hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
+                 PathAppendW(szDest, szProfilesPrefix);
+@@ -2629,7 +2629,7 @@
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+-            if (win4wine_external_shell())
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+             {
+                 hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
+                 PathAppendW(szDest, szProfilesPrefix);
+@@ -2661,7 +2661,7 @@
+                 RegCloseKey(shellFolderKey);
+             }
+ 
+-            if (win4wine_external_shell())
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+             {
+                 hr = _SHGetProfilesValue(key, L"AllUsersProfile", szProgramData, L"All Users");
+                 PathAppendW(szDest, szProfilesPrefix);
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -888,7 +888,7 @@
+     if (SUCCEEDED(hr))
+     {
+         set_reg_value( hkey, L"USERPROFILE", path );
+-        if (win4wine_external_shell())
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+             set_reg_value( hkey, L"HOMEPATH", L"\\" );
+         else
+             set_reg_value( hkey, L"HOMEPATH", path + 2 );
+@@ -896,7 +896,7 @@
+         set_reg_value( hkey, L"HOMEDRIVE", path );
+     }
+ 
+-    if (win4wine_external_shell())
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+     {
+         hr = SHGetFolderPathW( NULL, CSIDL_COMMON_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
+         if (SUCCEEDED(hr))
+@@ -912,7 +912,7 @@
+ 
+     set_reg_value( hkey, L"HOMESHARE", L"" );
+ 
+-    if (!win4wine_external_shell())
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K)
+     {
+         hr = SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
+         if (SUCCEEDED(hr))

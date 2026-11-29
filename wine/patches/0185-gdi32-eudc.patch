@@ -1,0 +1,305 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] gdi32: implement EUDC support
+
+Wine has no EUDC machinery at all: gdi32's EnableEUDC is a stub
+returning FALSE, the win32u syscalls NtGdiEnableEudc and
+NtGdiGetEudcTimeStampEx are stubs, and the gdi32 timestamp
+exports are commented out.  The genuine eudcedit.exe checks
+EnableEUDC's return value on its save path and aborts the save
+with an error dialog when it fails (measured), so the editor
+can create glyphs but never store them.
+
+Change: win32u keeps the per-process EUDC state.  On the
+disabled-to-enabled transition NtGdiEnableEudc reads the
+registered font file from the HKCU EUDC key (the value for the
+process's ANSI code page, SystemDefaultEUDCFont) and loads it
+into the process font list through the same path
+AddFontResource uses; a disable/enable cycle reloads it, which
+is the editor's way of picking up a saved font.  A timestamp
+counts the loads for GetEUDCTimeStamp's change detection.
+gdi32 forwards EnableEUDC and gains GetEUDCTimeStamp /
+GetEUDCTimeStampExW on NtGdiGetEudcTimeStampEx; wow64win gains
+the two thunks; win32syscalls.h is regenerated with
+tools/make_specfiles.  NtGdiEudcLoadUnloadLink remains a stub.
+
+The registry data that makes the editor start at all (the
+Nls\Codepage EUDCCodeRange values and the HKCU EUDC entries,
+both measured on the reference machine) is product data, planted
+by the win2k product (VERSION 37), not by this patch.
+
+Evidence: in a clean product prefix the editor now runs the
+full cycle -- open a code cell, draw, save (EUDC.TTE and
+EUDC.EUF appear in the Fonts folder), relaunch and read the
+glyph back.  Glyph substitution into ordinary text drawing is
+patch 0190.
+---
+--- a/dlls/gdi32/gdi32.spec
++++ b/dlls/gdi32/gdi32.spec
+@@ -373,8 +373,8 @@
+ @ stdcall GetDeviceCaps(long long)
+ @ stdcall GetDeviceGammaRamp(long ptr) NtGdiGetDeviceGammaRamp
+ @ stub GetETM
+-# @ stub GetEUDCTimeStamp
+-# @ stub GetEUDCTimeStampExW
++@ stdcall GetEUDCTimeStamp()
++@ stdcall GetEUDCTimeStampExW(wstr)
+ @ stdcall GetEnhMetaFileA(str)
+ @ stdcall GetEnhMetaFileBits(long long ptr)
+ @ stdcall GetEnhMetaFileDescriptionA(long long ptr)
+--- a/dlls/gdi32/text.c
++++ b/dlls/gdi32/text.c
+@@ -2123,12 +2123,27 @@ LONG WINAPI GdiGetCharDimensions( HDC hdc, TEXTMETRICW *metric, LONG *height )
+ }
+ 
+ /***********************************************************************
+- *          EnableEUDC  (GDI32.@)
++ *           EnableEUDC   (GDI32.@)
+  */
+ BOOL WINAPI EnableEUDC( BOOL enable )
+ {
+-    FIXME( "(%d): stub\n", enable );
+-    return FALSE;
++    return NtGdiEnableEudc( enable );
++}
++
++/***********************************************************************
++ *           GetEUDCTimeStamp   (GDI32.@)
++ */
++DWORD WINAPI GetEUDCTimeStamp(void)
++{
++    return NtGdiGetEudcTimeStampEx( NULL, 0 );
++}
++
++/***********************************************************************
++ *           GetEUDCTimeStampExW   (GDI32.@)
++ */
++DWORD WINAPI GetEUDCTimeStampExW( LPWSTR file )
++{
++    return NtGdiGetEudcTimeStampEx( file, MAX_PATH );
+ }
+ 
+ /*************************************************************************
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6760,6 +6760,85 @@ static HKEY open_hkcu(void)
+     return reg_open_key( NULL, bufferW, len * sizeof(WCHAR) );
+ }
+ 
++/***********************************************************************
++ *           EUDC (end user defined characters)
++ *
++ * The registration an install carries (HKCU\EUDC\<codepage>,
++ * SystemDefaultEUDCFont) names the font file holding the user's
++ * glyphs. Enabling EUDC loads that file into the process font
++ * list through the same path AddFontResource takes, so the font
++ * is present like any other; the editor disables and re-enables
++ * EUDC around a save to force the reload this performs. The
++ * timestamp counts the loads, which is what callers of
++ * GetEUDCTimeStamp compare to notice the font changed.
++ */
++static BOOL eudc_enabled;
++static DWORD eudc_timestamp;
++static WCHAR *eudc_loaded_file;
++
++static void eudc_load_font(void)
++{
++    char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[MAX_PATH * sizeof(WCHAR)])];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
++    char key_name[32];
++    HKEY hkcu, hkey;
++    WCHAR *path;
++
++    if (!(hkcu = open_hkcu())) return;
++    snprintf( key_name, sizeof(key_name), "EUDC\\%u", ansi_cp.CodePage );
++    hkey = reg_open_ascii_key( hkcu, key_name );
++    NtClose( hkcu );
++    if (!hkey) return;
++    static const WCHAR value_nameW[] = {'S','y','s','t','e','m','D','e','f','a','u','l','t',
++                                        'E','U','D','C','F','o','n','t',0};
++    if (query_reg_value( hkey, value_nameW, info, sizeof(value_buffer) )
++        && info->Type == REG_SZ
++        && (path = get_nt_path( (WCHAR *)info->Data )))
++    {
++        if (!eudc_loaded_file || wcscmp( eudc_loaded_file, path ))
++        {
++            if (eudc_loaded_file)
++            {
++                remove_font_resource( eudc_loaded_file, 0 );
++                free( eudc_loaded_file );
++                eudc_loaded_file = NULL;
++            }
++            if (add_font_resource( path, 0 ))
++            {
++                eudc_loaded_file = path;
++                path = NULL;
++                eudc_timestamp++;
++            }
++        }
++        free( path );
++    }
++    NtClose( hkey );
++}
++
++/***********************************************************************
++ *             NtGdiEnableEudc   (win32u.@)
++ */
++BOOL WINAPI NtGdiEnableEudc( BOOL enable )
++{
++    TRACE( "(%d)\n", enable );
++    if (enable && !eudc_enabled) eudc_load_font();
++    eudc_enabled = enable;
++    return TRUE;
++}
++
++/***********************************************************************
++ *             NtGdiGetEudcTimeStampEx   (win32u.@)
++ */
++DWORD WINAPI NtGdiGetEudcTimeStampEx( WCHAR *file, UINT size )
++{
++    if (file && size && eudc_loaded_file)
++    {
++        lstrcpynW( file, eudc_loaded_file, size );
++    }
++    return eudc_timestamp;
++}
++
++
+ /***********************************************************************
+  *              font_init
+  */
+--- a/dlls/win32u/main.c
++++ b/dlls/win32u/main.c
+@@ -482,6 +482,11 @@ BOOL SYSCALL_API NtGdiEllipse( HDC hdc, INT left, INT top, INT right, INT bottom
+     SYSCALL_FUNC( NtGdiEllipse );
+ }
+ 
++BOOL SYSCALL_API NtGdiEnableEudc( BOOL enable )
++{
++    SYSCALL_FUNC( NtGdiEnableEudc );
++}
++
+ INT SYSCALL_API NtGdiEndDoc( HDC hdc )
+ {
+     SYSCALL_FUNC( NtGdiEndDoc );
+@@ -684,6 +689,11 @@ DWORD SYSCALL_API NtGdiGetFontUnicodeRanges( HDC hdc, GLYPHSET *lpgs )
+     SYSCALL_FUNC( NtGdiGetFontUnicodeRanges );
+ }
+ 
++DWORD SYSCALL_API NtGdiGetEudcTimeStampEx( WCHAR *file, UINT size )
++{
++    SYSCALL_FUNC( NtGdiGetEudcTimeStampEx );
++}
++
+ DWORD SYSCALL_API NtGdiGetGlyphIndicesW( HDC hdc, const WCHAR *str, INT count,
+                                          WORD *indices, DWORD flags )
+ {
+--- a/dlls/win32u/win32syscalls.h
++++ b/dlls/win32u/win32syscalls.h
+@@ -411,7 +411,7 @@
+     SYSCALL_ENTRY( 0x1197, NtGdiDrawStream, 12 ) \
+     SYSCALL_ENTRY( 0x1198, NtGdiDwmCreatedBitmapRemotingOutput, 0 ) \
+     SYSCALL_ENTRY( 0x1199, NtGdiEllipse, 20 ) \
+-    SYSCALL_ENTRY( 0x119a, NtGdiEnableEudc, 0 ) \
++    SYSCALL_ENTRY( 0x119a, NtGdiEnableEudc, 4 ) \
+     SYSCALL_ENTRY( 0x119b, NtGdiEndDoc, 4 ) \
+     SYSCALL_ENTRY( 0x119c, NtGdiEndGdiRendering, 0 ) \
+     SYSCALL_ENTRY( 0x119d, NtGdiEndPage, 4 ) \
+@@ -510,7 +510,7 @@
+     SYSCALL_ENTRY( 0x11fa, NtGdiGetEmbUFI, 0 ) \
+     SYSCALL_ENTRY( 0x11fb, NtGdiGetEmbedFonts, 0 ) \
+     SYSCALL_ENTRY( 0x11fc, NtGdiGetEntry, 0 ) \
+-    SYSCALL_ENTRY( 0x11fd, NtGdiGetEudcTimeStampEx, 0 ) \
++    SYSCALL_ENTRY( 0x11fd, NtGdiGetEudcTimeStampEx, 8 ) \
+     SYSCALL_ENTRY( 0x11fe, NtGdiGetFontData, 20 ) \
+     SYSCALL_ENTRY( 0x11ff, NtGdiGetFontFileData, 20 ) \
+     SYSCALL_ENTRY( 0x1200, NtGdiGetFontFileInfo, 20 ) \
+@@ -1953,7 +1953,7 @@
+     SYSCALL_ENTRY( 0x1197, NtGdiDrawStream, 24 ) \
+     SYSCALL_ENTRY( 0x1198, NtGdiDwmCreatedBitmapRemotingOutput, 0 ) \
+     SYSCALL_ENTRY( 0x1199, NtGdiEllipse, 40 ) \
+-    SYSCALL_ENTRY( 0x119a, NtGdiEnableEudc, 0 ) \
++    SYSCALL_ENTRY( 0x119a, NtGdiEnableEudc, 8 ) \
+     SYSCALL_ENTRY( 0x119b, NtGdiEndDoc, 8 ) \
+     SYSCALL_ENTRY( 0x119c, NtGdiEndGdiRendering, 0 ) \
+     SYSCALL_ENTRY( 0x119d, NtGdiEndPage, 8 ) \
+@@ -2052,7 +2052,7 @@
+     SYSCALL_ENTRY( 0x11fa, NtGdiGetEmbUFI, 0 ) \
+     SYSCALL_ENTRY( 0x11fb, NtGdiGetEmbedFonts, 0 ) \
+     SYSCALL_ENTRY( 0x11fc, NtGdiGetEntry, 0 ) \
+-    SYSCALL_ENTRY( 0x11fd, NtGdiGetEudcTimeStampEx, 0 ) \
++    SYSCALL_ENTRY( 0x11fd, NtGdiGetEudcTimeStampEx, 16 ) \
+     SYSCALL_ENTRY( 0x11fe, NtGdiGetFontData, 40 ) \
+     SYSCALL_ENTRY( 0x11ff, NtGdiGetFontFileData, 40 ) \
+     SYSCALL_ENTRY( 0x1200, NtGdiGetFontFileInfo, 40 ) \
+@@ -3413,7 +3413,6 @@
+     SYSCALL_STUB( NtGdiDoBanding ) \
+     SYSCALL_STUB( NtGdiDrawEscape ) \
+     SYSCALL_STUB( NtGdiDwmCreatedBitmapRemotingOutput ) \
+-    SYSCALL_STUB( NtGdiEnableEudc ) \
+     SYSCALL_STUB( NtGdiEndGdiRendering ) \
+     SYSCALL_STUB( NtGdiEngAlphaBlend ) \
+     SYSCALL_STUB( NtGdiEngAssociateSurface ) \
+@@ -3478,7 +3477,6 @@
+     SYSCALL_STUB( NtGdiGetEmbUFI ) \
+     SYSCALL_STUB( NtGdiGetEmbedFonts ) \
+     SYSCALL_STUB( NtGdiGetEntry ) \
+-    SYSCALL_STUB( NtGdiGetEudcTimeStampEx ) \
+     SYSCALL_STUB( NtGdiGetFontResourceInfoInternalW ) \
+     SYSCALL_STUB( NtGdiGetGammaRampCapability ) \
+     SYSCALL_STUB( NtGdiGetGlyphIndicesWInternal ) \
+--- a/dlls/win32u/win32u.spec
++++ b/dlls/win32u/win32u.spec
+@@ -409,7 +409,7 @@
+ @ stdcall -syscall NtGdiDrawStream(long long ptr)
+ @ stub -syscall NtGdiDwmCreatedBitmapRemotingOutput
+ @ stdcall -syscall NtGdiEllipse(long long long long long)
+-@ stub -syscall NtGdiEnableEudc
++@ stdcall -syscall NtGdiEnableEudc(long)
+ @ stdcall -syscall NtGdiEndDoc(long)
+ @ stub -syscall NtGdiEndGdiRendering
+ @ stdcall -syscall NtGdiEndPage(long)
+@@ -508,7 +508,7 @@
+ @ stub -syscall NtGdiGetEmbUFI
+ @ stub -syscall NtGdiGetEmbedFonts
+ @ stub -syscall NtGdiGetEntry
+-@ stub -syscall NtGdiGetEudcTimeStampEx
++@ stdcall -syscall NtGdiGetEudcTimeStampEx(ptr long)
+ @ stdcall -syscall NtGdiGetFontData(long long long ptr long)
+ @ stdcall -syscall NtGdiGetFontFileData(long long ptr ptr long)
+ @ stdcall -syscall NtGdiGetFontFileInfo(long long ptr long ptr)
+--- a/dlls/wow64win/gdi.c
++++ b/dlls/wow64win/gdi.c
+@@ -2079,6 +2079,21 @@ NTSTATUS WINAPI wow64_NtGdiGetFontData( UINT *args )
+     return NtGdiGetFontData( hdc, table, offset, buffer, length );
+ }
+ 
++NTSTATUS WINAPI wow64_NtGdiEnableEudc( UINT *args )
++{
++    BOOL enable = get_ulong( &args );
++
++    return NtGdiEnableEudc( enable );
++}
++
++NTSTATUS WINAPI wow64_NtGdiGetEudcTimeStampEx( UINT *args )
++{
++    WCHAR *file = get_ptr( &args );
++    UINT size = get_ulong( &args );
++
++    return NtGdiGetEudcTimeStampEx( file, size );
++}
++
+ NTSTATUS WINAPI wow64_NtGdiGetFontFileData( UINT *args )
+ {
+     DWORD instance_id = get_ulong( &args );
+--- a/include/ntgdi.h
++++ b/include/ntgdi.h
+@@ -386,7 +386,9 @@ W32KAPI INT      WINAPI NtGdiGetDIBitsInternal( HDC hdc, HBITMAP hbitmap, UINT s
+                                                 UINT max_bits, UINT max_info );
+ W32KAPI INT      WINAPI NtGdiGetDeviceCaps( HDC hdc, INT cap );
+ W32KAPI BOOL     WINAPI NtGdiGetDeviceGammaRamp( HDC hdc, void *ptr );
++W32KAPI BOOL     WINAPI NtGdiEnableEudc( BOOL enable );
+ W32KAPI DWORD    WINAPI NtGdiGetFontData( HDC hdc, DWORD table, DWORD offset, void *buffer, DWORD length );
++W32KAPI DWORD    WINAPI NtGdiGetEudcTimeStampEx( WCHAR *file, UINT size );
+ W32KAPI BOOL     WINAPI NtGdiGetFontFileData( DWORD instance_id, DWORD file_index, UINT64 *offset,
+                                               void *buff, SIZE_T buff_size );
+ W32KAPI BOOL     WINAPI NtGdiGetFontFileInfo( DWORD instance_id, DWORD file_index, struct font_fileinfo *info,

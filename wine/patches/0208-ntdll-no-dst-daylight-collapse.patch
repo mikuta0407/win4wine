@@ -1,0 +1,64 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] ntdll: collapse the daylight info of zones without DST dates
+
+ntdll: collapse the daylight info of zones without DST dates.
+
+find_reg_tz_info copies the matched registry entry into the live
+time zone information verbatim. For a zone whose entry carries no
+daylight-saving dates, Windows itself stores no distinct daylight
+state: the TimeZoneInformation a genuine Windows 2000 machine
+holds for the Tokyo zone has the standard name as the daylight
+name and a zero daylight bias, even though the zone entry's TZI
+blob carries a -60 daylight bias (both measured on the reference
+machine, 2026-11-18). Wine's verbatim copy therefore reports a
+daylight bias of -60 and the daylight name for such a zone.
+
+The difference is user-visible because the genuine Date/Time
+applet chooses the name it prints by the id alone: it shows the
+standard name only for TIME_ZONE_ID_STANDARD and the daylight
+name otherwise, including for TIME_ZONE_ID_UNKNOWN, which is
+what a no-DST zone returns. With Wine's synthesized information
+the applet's first tab announced the Tokyo zone by its daylight
+name ("Tokyo (daylight time)") on a machine in a country with no
+daylight saving at all.
+
+Mirror the genuine live information: when the matched entry has
+no standard and no daylight date, zero the daylight bias and
+copy the standard name over the daylight name before returning
+the entry. Zones with real DST dates are untouched.
+
+Verification (fresh prefix, 2026-11-18): a probe calling
+GetTimeZoneInformation for the Tokyo zone now returns bias -540,
+standard bias 0, daylight bias 0, and identical standard and
+daylight names, exactly as the same probe reports on the genuine
+machine; the genuine timedate.cpl first tab reads the standard
+name, its second tab selects the genuine Tokyo entry, and the
+world map is drawn (the entry itself comes from the genuine
+Time Zones tree planted by the prefix, VERSION 60).
+---
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -2852,6 +2852,22 @@
+
+         if (match_tz_info( tzi, &reg_tzi ) && match_tz_name( tz_name, &reg_tzi ))
+         {
++            /* A zone whose entry carries no daylight-saving date
++               has no distinct daylight state in the live
++               information: the information Windows itself stores
++               for such a zone carries the standard name as the
++               daylight name and a zero daylight bias (measured on
++               Windows 2000 with the Tokyo zone, whose entry holds
++               a -60 daylight bias), and callers such as the
++               Date/Time applet print the daylight name whenever
++               the returned id is not TIME_ZONE_ID_STANDARD, which
++               includes the no-DST id TIME_ZONE_ID_UNKNOWN. */
++            if (!reg_tzi.StandardDate.wMonth && !reg_tzi.DaylightDate.wMonth)
++            {
++                reg_tzi.DaylightBias = 0;
++                memcpy( reg_tzi.DaylightName, reg_tzi.StandardName,
++                        sizeof(reg_tzi.DaylightName) );
++            }
+             *tzi = reg_tzi;
+             NtClose( subkey );
+             NtClose( key );

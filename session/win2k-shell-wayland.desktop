@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 2000 Shell (Wine, Wayland)
+Comment=Windows 2000's shell on Wine with native Wayland and X11 applications, per-monitor scaling
+Exec=/usr/local/bin/win2k-shell-wayland-session
+TryExec=/usr/local/bin/win2k-shell-wayland-session
+Type=Application
+DesktopNames=Windows2000-Shell;

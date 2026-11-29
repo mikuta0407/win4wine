@@ -11,6 +11,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from media import language as media_language
+import power
 
 FILES = {
     'explorer.exe': 'windows',
@@ -26,7 +27,7 @@ FILES = {
     **dict.fromkeys(('desk.cpl', 'themeui.dll', 'deskadp.dll', 'deskmon.dll', 'logon.scr'), 'cpl'),
     # Icons and dialog templates of the notification area's network, battery
     # and volume icons (xp-explorer/helpers/xptray.c).
-    **dict.fromkeys(('stobject.dll', 'powercfg.cpl', 'batmeter.dll', 'netshell.dll', 'sndvol32.exe', 'xpsp2res.dll'), 'tray'),
+    **dict.fromkeys(('stobject.dll', power.APPLET, power.BATTERY, 'netshell.dll', 'sndvol32.exe', 'xpsp2res.dll'), 'tray'),
     # Internet Explorer 6 for the desktop's Internet icon, installed beside its
     # iexplore.exe (prefix/extras.py), never over Wine's system DLLs.
     **dict.fromkeys(('iexplore.exe', 'mshtml.dll', 'mshtmled.dll', 'mshtmler.dll', 'mshtml.tlb', 'jscript.dll',
@@ -147,7 +148,8 @@ def extract(source, output, only=None):
     source, output = source.resolve(strict=True), output.resolve()
     if output.exists() and not only:
         raise SystemExit(f'Refusing existing destination: {output}')
-    with tempfile.TemporaryDirectory(prefix='xp-extract-') as temp:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='xp-extract-', dir=output.parent) as temp:
         root = Path(temp)
         if source.is_file():
             media = root / 'media'

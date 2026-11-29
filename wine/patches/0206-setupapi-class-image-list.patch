@@ -1,0 +1,450 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] setupapi: implement the class image list family
+
+setupapi: implement the class image list family.
+
+dlls/setupapi: SetupDiGetClassImageList and
+SetupDiGetClassImageIndex were stubs returning FALSE and the
+Ex variants were spec-level stubs, so a caller asking for the
+class image list through the Ex entry point (the genuine
+Device Manager snap-in does) aborted on the unimplemented
+function.
+
+The genuine behaviour, measured on Windows 2000: the list
+holds one 16x16 image per device setup class, in the order
+the classes are enumerated under
+HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class (37 classes
+on the reference install, image indexes 0..36 in enumeration
+order), followed by three status images (problem, disabled,
+information; setupapi.dll icon groups 500, 501, 502), for a
+total of 40. A class's icon comes from its "Icon" registry
+value: a negative number is a resource identifier in the
+icon file (the "IconPath" value when present, setupapi.dll
+otherwise); a non-negative number names an icon of the class
+installer module registered in "Installer32" when one is
+named -- as a resource identifier first (the MEDIA class
+names mmsys.cpl icon 3004) and as an icon index when no such
+resource exists (the modem class names icon 0 of
+mdminst.dll) -- and of the icon file otherwise. A class
+whose icon cannot be loaded still occupies its position,
+with a substitute image. SetupDiGetClassImageIndex returns
+the position of the class, or of the Unknown class
+({4D36E97E-E325-11CE-BFC1-08002BE10318}) for a class GUID
+that is not in the list.
+
+Wine's setupapi.dll ships no class icon resources, so on
+Wine every load falls back to a stock substitute icon; the
+structure of the list -- count, order and index mapping --
+follows the genuine rules for whatever classes the
+registry holds. Supplying the class icons themselves is
+separate work.
+
+The GUID-to-index table lives in the structure's Reserved
+field and is released by SetupDiDestroyClassImageList.
+Remote machine names are rejected: Wine has no remote
+setupapi service.
+---
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -33,6 +33,8 @@
+ #include "winnls.h"
+ #include "winsvc.h"
+ #include "setupapi.h"
++#include "commctrl.h"
++#include "shellapi.h"
+ #include "softpub.h"
+ #include "mscat.h"
+ #include "shlwapi.h"
+@@ -2095,6 +2097,332 @@
+             needed, extptr, NULL);
+ }
+ 
++
++/***********************************************************************
++ *           Class image list  (SETUPAPI.@)
++ *
++ * One small icon per device setup class, in class registry
++ * enumeration order, followed by the three status images the
++ * device manager draws over device nodes. The class GUID to
++ * image index table is stored in the structure's Reserved
++ * field and released by SetupDiDestroyClassImageList.
++ */
++
++struct class_image_data
++{
++    UINT count;
++    GUID guids[1];
++};
++
++static const GUID guid_devclass_unknown =
++    {0x4d36e97e, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
++
++static HICON class_image_load_file_icon(const WCHAR *file, INT id)
++{
++    HMODULE module;
++    HICON icon;
++
++    module = LoadLibraryExW(file, NULL, LOAD_LIBRARY_AS_DATAFILE);
++    if (!module)
++        return NULL;
++    icon = LoadImageW(module, MAKEINTRESOURCEW(id), IMAGE_ICON,
++                      16, 16, LR_DEFAULTCOLOR);
++    FreeLibrary(module);
++    return icon;
++}
++
++static HICON class_image_substitute(void)
++{
++    return LoadImageW(NULL, MAKEINTRESOURCEW(32512), IMAGE_ICON,
++                      16, 16, LR_DEFAULTCOLOR);
++}
++
++static void class_image_file_path(HKEY class_key, WCHAR *file)
++{
++    WCHAR system_dir[MAX_PATH], path[MAX_PATH];
++    DWORD size, type;
++
++    GetSystemDirectoryW(system_dir, ARRAY_SIZE(system_dir));
++    size = sizeof(path);
++    if (RegQueryValueExW(class_key, L"IconPath", NULL, &type,
++                         (BYTE *)path, &size) == ERROR_SUCCESS
++            && type == REG_SZ && path[0])
++    {
++        WCHAR expanded[MAX_PATH];
++
++        ExpandEnvironmentStringsW(path, expanded, ARRAY_SIZE(expanded));
++        if (wcschr(expanded, L'\\'))
++            lstrcpynW(file, expanded, MAX_PATH);
++        else
++        {
++            lstrcpyW(file, system_dir);
++            lstrcatW(file, L"\\");
++            lstrcatW(file, expanded);
++        }
++    }
++    else
++    {
++        lstrcpyW(file, system_dir);
++        lstrcatW(file, L"\\setupapi.dll");
++    }
++}
++
++static HICON class_image_load(HKEY class_key)
++{
++    WCHAR file[MAX_PATH], value[32];
++    DWORD size, type;
++    INT id;
++    HICON icon;
++
++    class_image_file_path(class_key, file);
++    size = sizeof(value);
++    if (RegQueryValueExW(class_key, L"Icon", NULL, &type,
++                         (BYTE *)value, &size) != ERROR_SUCCESS
++            || type != REG_SZ)
++        return NULL;
++    id = wcstol(value, NULL, 10);
++    if (id < 0)
++        return class_image_load_file_icon(file, -id);
++    /* A non-negative value names an icon of the class
++     * installer module when one is registered (see the patch
++     * description), as a resource identifier first and as an
++     * icon index when no such resource exists; without an
++     * installer the same attempts are made against the icon
++     * file itself. */
++    {
++        WCHAR installer[MAX_PATH], module[MAX_PATH];
++        WCHAR system_dir[MAX_PATH];
++        const WCHAR *target = file;
++
++        size = sizeof(installer);
++        if (RegQueryValueExW(class_key, L"Installer32", NULL, &type,
++                             (BYTE *)installer, &size) == ERROR_SUCCESS
++                && type == REG_SZ && installer[0])
++        {
++            WCHAR *comma = wcschr(installer, L',');
++
++            if (comma)
++                *comma = 0;
++            GetSystemDirectoryW(system_dir, ARRAY_SIZE(system_dir));
++            lstrcpyW(module, system_dir);
++            lstrcatW(module, L"\\");
++            lstrcatW(module, installer);
++            target = module;
++            icon = class_image_load_file_icon(target, id);
++            if (icon)
++                return icon;
++            if (ExtractIconExW(target, id, NULL, &icon, 1) && icon)
++                return icon;
++            target = file;
++        }
++        icon = class_image_load_file_icon(target, id);
++        if (icon)
++            return icon;
++        if (ExtractIconExW(target, id, NULL, &icon, 1) && icon)
++            return icon;
++    }
++    return NULL;
++}
++
++static BOOL class_image_build(PSP_CLASSIMAGELIST_DATA data)
++{
++    static const struct
++    {
++        INT id;
++        INT fallback;
++    }
++    status_images[] =
++    {
++        {500, 32515},
++        {501, 32513},
++        {502, 32516},
++    };
++    HKEY classes_key, class_key;
++    HIMAGELIST list;
++    struct class_image_data *table;
++    DWORD class_count = 0, i;
++
++    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ControlClass, 0, KEY_READ,
++                      &classes_key) != ERROR_SUCCESS)
++    {
++        SetLastError(ERROR_FILE_NOT_FOUND);
++        return FALSE;
++    }
++    RegQueryInfoKeyW(classes_key, NULL, NULL, NULL, &class_count,
++                     NULL, NULL, NULL, NULL, NULL, NULL, NULL);
++    list = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK,
++                            class_count + 3, 4);
++    table = malloc(offsetof(struct class_image_data,
++                            guids[max(class_count, 1)]));
++    if (!list || !table)
++    {
++        if (list)
++            ImageList_Destroy(list);
++        free(table);
++        RegCloseKey(classes_key);
++        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++        return FALSE;
++    }
++    table->count = 0;
++    for (i = 0;; i++)
++    {
++        WCHAR name[MAX_PATH], unbraced[MAX_PATH];
++        DWORD len = ARRAY_SIZE(name);
++        GUID guid;
++        HICON icon = NULL;
++
++        if (RegEnumKeyExW(classes_key, i, name, &len, NULL, NULL,
++                          NULL, NULL) != ERROR_SUCCESS)
++            break;
++        /* UuidFromStringW accepts the bare form only; the key
++         * names carry braces. */
++        lstrcpynW(unbraced, name, ARRAY_SIZE(unbraced));
++        if (unbraced[0] == L'{')
++            memmove(unbraced, unbraced + 1,
++                    lstrlenW(unbraced) * sizeof(WCHAR));
++        if (unbraced[lstrlenW(unbraced) - 1] == L'}')
++            unbraced[lstrlenW(unbraced) - 1] = 0;
++        if (UuidFromStringW(unbraced, &guid) != RPC_S_OK)
++            continue;
++        if (RegOpenKeyExW(classes_key, name, 0, KEY_READ,
++                          &class_key) == ERROR_SUCCESS)
++        {
++            icon = class_image_load(class_key);
++            RegCloseKey(class_key);
++        }
++        if (!icon)
++            icon = class_image_substitute();
++        ImageList_AddIcon(list, icon);
++        DestroyIcon(icon);
++        table->guids[table->count++] = guid;
++    }
++    for (i = 0; i < ARRAY_SIZE(status_images); i++)
++    {
++        WCHAR file[MAX_PATH];
++        HICON icon;
++
++        class_image_file_path(classes_key, file);
++        /* The status images live in the icon file (setupapi.dll
++         * groups 500, 501, 502); the classes key itself carries
++         * no IconPath, so this resolves to that file. */
++        icon = class_image_load_file_icon(file, status_images[i].id);
++        if (!icon)
++            icon = LoadImageW(NULL,
++                              MAKEINTRESOURCEW(status_images[i].fallback),
++                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
++        ImageList_AddIcon(list, icon);
++        DestroyIcon(icon);
++    }
++    RegCloseKey(classes_key);
++    data->ImageList = list;
++    data->Reserved = (ULONG_PTR)table;
++    return TRUE;
++}
++
++/***********************************************************************
++ *           SetupDiGetClassImageListExW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassImageListExW(PSP_CLASSIMAGELIST_DATA ClassImageListData, PCWSTR MachineName, PVOID Reserved)
++{
++    if (Reserved)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    if (MachineName && MachineName[0])
++    {
++        FIXME("remote machine %s not supported\n", debugstr_w(MachineName));
++        SetLastError(ERROR_INVALID_COMPUTERNAME);
++        return FALSE;
++    }
++    if (!ClassImageListData
++            || ClassImageListData->cbSize != sizeof(SP_CLASSIMAGELIST_DATA))
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    return class_image_build(ClassImageListData);
++}
++
++/***********************************************************************
++ *           SetupDiGetClassImageListExA  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassImageListExA(PSP_CLASSIMAGELIST_DATA ClassImageListData, PCSTR MachineName, PVOID Reserved)
++{
++    WCHAR *machineW = NULL;
++    BOOL ret;
++
++    if (MachineName)
++    {
++        INT len = MultiByteToWideChar(CP_ACP, 0, MachineName, -1, NULL, 0);
++
++        machineW = malloc(len * sizeof(WCHAR));
++        MultiByteToWideChar(CP_ACP, 0, MachineName, -1, machineW, len);
++    }
++    ret = SetupDiGetClassImageListExW(ClassImageListData, machineW, Reserved);
++    free(machineW);
++    return ret;
++}
++
++/***********************************************************************
++ *           SetupDiGetClassImageList  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
++{
++    return SetupDiGetClassImageListExW(ClassImageListData, NULL, NULL);
++}
++
++/***********************************************************************
++ *           SetupDiGetClassImageIndex  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassImageIndex(PSP_CLASSIMAGELIST_DATA ClassImageListData, const GUID *ClassGuid, PINT ImageIndex)
++{
++    struct class_image_data *table;
++    UINT i;
++
++    if (!ClassImageListData || !ClassGuid || !ImageIndex
++            || !ClassImageListData->Reserved)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    table = (struct class_image_data *)ClassImageListData->Reserved;
++    for (i = 0; i < table->count; i++)
++        if (IsEqualGUID(&table->guids[i], ClassGuid))
++        {
++            *ImageIndex = i;
++            return TRUE;
++        }
++    /* A class that is not in the list is reported with the
++     * Unknown class's image, as on Windows 2000. */
++    for (i = 0; i < table->count; i++)
++        if (IsEqualGUID(&table->guids[i], &guid_devclass_unknown))
++        {
++            *ImageIndex = i;
++            return TRUE;
++        }
++    SetLastError(ERROR_NO_SUCH_DEVINST);
++    return FALSE;
++}
++
++/***********************************************************************
++ *           SetupDiDestroyClassImageList  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
++{
++    if (!ClassImageListData)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    if (ClassImageListData->ImageList)
++        ImageList_Destroy(ClassImageListData->ImageList);
++    free((void *)ClassImageListData->Reserved);
++    ClassImageListData->ImageList = NULL;
++    ClassImageListData->Reserved = 0;
++    return TRUE;
++}
++
+ /***********************************************************************
+  *		SetupDiGetClassDescriptionA  (SETUPAPI.@)
+  */
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -241,33 +241,6 @@
+ }
+ 
+ /***********************************************************************
+- *      SetupDiDestroyClassImageList (SETUPAPI.@)
+- */
+-BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassListImageData)
+-{
+-    FIXME("(%p) stub\n", ClassListImageData);
+-    return TRUE;
+-}
+-
+-/***********************************************************************
+- *      SetupDiGetClassImageList (SETUPAPI.@)
+- */
+-BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+-{
+-    FIXME("(%p) stub\n", ClassImageListData);
+-    return FALSE;
+-}
+-
+-/***********************************************************************
+- *      SetupDiGetClassImageList (SETUPAPI.@)
+- */
+-BOOL WINAPI SetupDiGetClassImageIndex(PSP_CLASSIMAGELIST_DATA ClassImageListData, const GUID *class, PINT index)
+-{
+-    FIXME("%p %p %p\n", ClassImageListData, class, index);
+-    return FALSE;
+-}
+-
+-/***********************************************************************
+  *      CM_Get_Device_Interface_AliasA (SETUPAPI.@)
+  */
+ CONFIGRET WINAPI CM_Get_Device_Interface_AliasA(const char *interface, GUID *class,
+--- a/dlls/setupapi/setupapi.spec
++++ b/dlls/setupapi/setupapi.spec
+@@ -340,8 +340,8 @@
+ @ stdcall SetupDiGetClassDevsW(ptr wstr long long)
+ @ stdcall SetupDiGetClassImageIndex(ptr ptr ptr)
+ @ stdcall SetupDiGetClassImageList(ptr)
+-@ stub SetupDiGetClassImageListExA
+-@ stub SetupDiGetClassImageListExW
++@ stdcall SetupDiGetClassImageListExA(ptr str ptr)
++@ stdcall SetupDiGetClassImageListExW(ptr wstr ptr)
+ @ stub SetupDiGetClassInstallParamsA
+ @ stub SetupDiGetClassInstallParamsW
+ @ stdcall SetupDiGetClassRegistryPropertyW(ptr long ptr ptr long ptr wstr ptr)
+--- a/dlls/setupapi/Makefile.in
++++ b/dlls/setupapi/Makefile.in
+@@ -2,7 +2,7 @@
+ MODULE    = setupapi.dll
+ IMPORTLIB = setupapi
+ IMPORTS   = uuid advapi32 rpcrt4 kernelbase
+-DELAYIMPORTS = cabinet shell32 wintrust ole32 comdlg32 user32
++DELAYIMPORTS = cabinet shell32 wintrust ole32 comdlg32 user32 comctl32
+ 
+ SOURCES = \
+ 	devinst.c \

@@ -1,0 +1,55 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u EUDC -- a re-enable reloads the font file, as the genuine system does.
+
+Patch 0185's eudc_load_font() skipped the load whenever the
+registered path was unchanged. But the editor's save flow is
+disable, rewrite the SAME path, re-enable -- so the reload
+the function's own comment describes never happened and the
+process kept rendering the pre-edit glyphs (Astra review,
+2026-11-17). Measured on a genuine Windows 2000 system
+(eudcprobe8, 2026-11-17): EnableEUDC(FALSE) drops the
+substitution (and the file's mapping -- the file becomes
+replaceable), the file is rewritten, and EnableEUDC(TRUE)
+renders the NEW file's glyphs. Drop the path-equality skip:
+every load through this path removes the old resource and
+adds the file afresh, and the timestamp counts it, which is
+what GetEUDCTimeStamp callers compare to notice the change.
+---
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6928,20 +6928,22 @@
+         && info->Type == REG_SZ
+         && (path = get_nt_path( (WCHAR *)info->Data )))
+     {
+-        if (!eudc_loaded_file || wcscmp( eudc_loaded_file, path ))
++        /* Reload unconditionally: the caller reaches this on a
++         * disable->enable transition, and the genuine system
++         * re-reads the file there -- the editor rewrites the
++         * same path around the toggle, so a path comparison
++         * would keep the stale glyphs. */
++        if (eudc_loaded_file)
+         {
+-            if (eudc_loaded_file)
+-            {
+-                remove_font_resource( eudc_loaded_file, 0 );
+-                free( eudc_loaded_file );
+-                eudc_loaded_file = NULL;
+-            }
+-            if (add_font_resource( path, 0 ))
+-            {
+-                eudc_loaded_file = path;
+-                path = NULL;
+-                eudc_timestamp++;
+-            }
++            remove_font_resource( eudc_loaded_file, 0 );
++            free( eudc_loaded_file );
++            eudc_loaded_file = NULL;
++        }
++        if (add_font_resource( path, 0 ))
++        {
++            eudc_loaded_file = path;
++            path = NULL;
++            eudc_timestamp++;
+         }
+         free( path );
+     }

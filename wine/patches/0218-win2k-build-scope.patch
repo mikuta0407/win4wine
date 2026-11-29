@@ -1,0 +1,52 @@
+Subject: [PATCH] restrict the Win2k Wine build to its external shell
+
+The Win2k patch series includes Wine API implementations needed by its
+native shell. Scope the runtime at the Unix loader and server entry
+points so ordinary prefixes continue to use the shared Wine build.
+Version and help queries do not start a Windows process.
+
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -91,6 +91,7 @@
+ #include "winternl.h"
+ #include "unix_private.h"
+ #include "wine/list.h"
++#include "wine/win4wine.h"
+ #include "ntsyscalls.h"
+ #include "wine/debug.h"
+
+@@ -2284,6 +2285,9 @@
+     if (!getenv( "WINELOADERNOEXEC" ) || argc <= 1) check_command_line( argc, argv );
+     unsetenv( "WINELOADERNOEXEC" );
+
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        fatal_error( "this Wine build is for the Win4Wine Windows 2000 session; use the common Wine build\n" );
++
+ #ifdef RLIMIT_NOFILE
+     set_max_limit( RLIMIT_NOFILE );
+ #endif
+--- a/server/main.c
++++ b/server/main.c
+@@ -26,6 +26,7 @@
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <strings.h>
+ #include <sys/time.h>
+ #include <unistd.h>
+ #ifdef HAVE_SYS_RESOURCE_H
+@@ -243,6 +244,14 @@
+
+ int main( int argc, char *argv[] )
+ {
++    const char *shell = getenv( "WIN4WINE_SHELL" );
++
++    if (!getenv( "WIN4WINE_EXTERNAL_SHELL" ) || !shell || strcasecmp( shell, "win2k" ))
++    {
++        fprintf( stderr, "wineserver: this Wine build is for the Win4Wine Windows 2000 session; use the common Wine build\n" );
++        return 1;
++    }
++
+     setvbuf( stderr, NULL, _IOLBF, 0 );
+     server_argv0 = argv[0];
+     parse_options( argc, argv, "d::fhk::p::vw", long_options, option_callback );

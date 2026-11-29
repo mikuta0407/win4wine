@@ -3,6 +3,7 @@
 import difflib
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -76,6 +77,44 @@ class PatchStateTests(unittest.TestCase):
 
     def test_conflict_preserves_actual_source(self):
         self.exercise(11, conflict=True)
+
+    def test_win2k_profile_appends_to_common_series(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, patches = Path(temp) / "source", Path(temp) / "patches"
+            source.mkdir()
+            patches.mkdir()
+            (source / "code.c").write_text("original\n")
+            for name, old, new in (("common", "original", "common"), ("win2k", "common", "win2k")):
+                (patches / f"{name}.patch").write_text("".join(difflib.unified_diff(
+                    [f"{old}\n"], [f"{new}\n"], "a/code.c", "b/code.c")))
+            (patches / "series").write_text("common.patch\n")
+            (patches / "series.win2k").write_text("win2k.patch\n")
+            ordinary = patch_state.digest([patches])
+            self.assertNotEqual(ordinary, patch_state.digest([patches], "win2k"))
+            self.assertEqual(patch_state.ensure_series(source, patches, apply=True), ["common.patch"])
+            self.assertEqual((source / "code.c").read_text(), "common\n")
+            self.assertEqual(patch_state.ensure_series(source, patches, apply=True, profile="win2k"), ["win2k.patch"])
+            self.assertEqual((source / "code.c").read_text(), "win2k\n")
+            self.assertEqual(patch_state.digest([patches]), ordinary)
+
+    def test_already_applied_binary_patch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, patches = root / "source", root / "patches"
+            source.mkdir()
+            patches.mkdir()
+            icon = source / "test icon.ico"
+            data = bytes(range(256))
+            icon.write_bytes(data)
+            diff = subprocess.run(
+                ["git", "diff", "--no-index", "--binary", "--", "/dev/null", icon.name],
+                cwd=source, capture_output=True)
+            self.assertEqual(diff.returncode, 1, diff.stderr)
+            self.assertIn(b"GIT binary patch", diff.stdout)
+            (patches / "0001.patch").write_bytes(diff.stdout)
+            (patches / "series").write_text("0001.patch\n")
+            self.assertEqual(patch_state.ensure_series(source, patches, apply=True), [])
+            self.assertEqual(icon.read_bytes(), data)
 
 
 if __name__ == "__main__":

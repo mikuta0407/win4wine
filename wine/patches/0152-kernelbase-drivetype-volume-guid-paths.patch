@@ -1,0 +1,78 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] kernelbase: GetDriveTypeW accepts volume GUID paths
+
+Purpose: let the genuine Windows 2000 shell show drive names.  Win2K's
+shell32 caches each drive item's type by calling
+GetDriveTypeW(root) with the item's root path, which is a volume GUID
+path (\\?\Volume{...}\).  With the type stuck at DRIVE_UNKNOWN, the
+shell's name-fill method treats the item as nameless and the caller
+formats the display name from an uninitialized buffer, so drive names
+in folder windows and titles come out as garbage.
+Windows behavior: GetDriveTypeW accepts a volume GUID path as root
+and returns the type of the volume it names, like it does for a
+drive-letter root.
+Wine before: GetDriveTypeW(\\?\Volume{...}\) returned DRIVE_UNKNOWN:
+the mount manager drive-type query keys on root[0] as a drive letter,
+and the device-information query on the volume-opened handle does
+not yield a mappable device type either.  Drive-letter roots worked.
+Change: in GetDriveTypeW, when the root is a volume GUID path
+(\\?\Volume{...} or \\.\Volume{...}), resolve it with
+GetVolumePathNamesForVolumeNameW and continue with the first mount
+point as the root.  If resolution fails or the volume has no mount
+point, the original root and behavior are kept.
+Scope: GetDriveTypeW only (GetDriveTypeA forwards to it).  Roots
+that are not volume GUID paths are byte-identical in behavior.
+Other volume APIs that take roots (GetVolumeInformationW and
+friends) already handle GUID paths and are untouched.
+Evidence: tests/volume-probe.c, run against the unpatched build:
+GetVolumeNameForVolumeMountPointW("C:\\") yields the volume GUID
+name, GetDriveTypeW on it returns 0 (DRIVE_UNKNOWN) while the
+drive-letter root returns 3 (DRIVE_FIXED), and
+GetVolumePathNamesForVolumeNameW resolves the GUID name back to
+"C:\".  With this patch the GUID root also returns 3, and the
+genuine Windows 2000 shell renders drive names in My Computer
+and in folder window titles instead of garbage.
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -547,6 +547,22 @@
+ }
+ 
+ 
++/* check whether a root path is a volume GUID path (\\?\Volume{...} or \\.\Volume{...}) */
++static BOOL is_volume_guid_path( LPCWSTR root )
++{
++    static const WCHAR prefix[] = L"Volume{";
++    unsigned int i;
++
++    if (root[0] != '\\' || root[1] != '\\' || (root[2] != '?' && root[2] != '.') || root[3] != '\\')
++        return FALSE;
++    for (i = 0; prefix[i]; i++)
++    {
++        WCHAR c = root[4 + i];
++        if (c != prefix[i] && c != prefix[i] - 'a' + 'A') return FALSE;
++    }
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           GetDriveTypeW   (kernelbase.@)
+  */
+@@ -557,6 +573,18 @@
+     NTSTATUS status;
+     HANDLE handle;
+     UINT ret;
++    WCHAR guid_mount_points[MAX_PATH];
++    DWORD guid_mount_points_len;
++
++    /* Windows accepts a volume GUID path (\\?\Volume{...}\) as root and
++       reports the type of the volume it names.  The device queries below
++       only handle DOS-style roots (the mount manager query keys on the
++       drive letter), so resolve the GUID path to one of its mount points
++       first.  On failure keep the original root and the old behavior. */
++    if (root && is_volume_guid_path( root ) &&
++        GetVolumePathNamesForVolumeNameW( root, guid_mount_points, MAX_PATH, &guid_mount_points_len ) &&
++        guid_mount_points[0])
++        root = guid_mount_points;
+ 
+     if (!open_device_root( root, &handle ))
+     {

@@ -1,0 +1,123 @@
+Subject: [PATCH] win2k: repaint desktop with current wallpaper and pattern
+
+The legacy Display applet and the Explorer desktop run in separate
+processes. In the Windows 2000 profile read the current wallpaper and
+pattern instead of using process-local SPI state, and update the tile
+mode even when the wallpaper path stays the same.
+
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -35,6 +35,7 @@
+ static BOOL fTileWallPaper;
+ static int scaled_wallpaper;
+ static WCHAR loaded_wallpaper[MAX_PATH];
++static WCHAR loaded_pattern[256];
+ 
+ 
+ /***********************************************************************
+@@ -86,6 +87,34 @@
+     lstrcpynW( loaded_wallpaper, wallpaper, MAX_PATH );
+ }
+ 
++static void init_pattern( const WCHAR *pattern )
++{
++    int pat[8];
++
++    if (hbrushPattern) DeleteObject( hbrushPattern );
++    hbrushPattern = 0;
++    memset( pat, 0, sizeof(pat) );
++    if (pattern)
++    {
++        char buffer[64];
++        WideCharToMultiByte( CP_ACP, 0, pattern, -1, buffer, sizeof(buffer), NULL, NULL );
++        if (sscanf( buffer, " %d %d %d %d %d %d %d %d",
++                    &pat[0], &pat[1], &pat[2], &pat[3],
++                    &pat[4], &pat[5], &pat[6], &pat[7] ))
++        {
++            WORD ptrn[8];
++            HBITMAP hbitmap;
++            int i;
++
++            for (i = 0; i < 8; i++) ptrn[i] = pat[i] & 0xffff;
++            hbitmap = CreateBitmap( 8, 8, 1, 1, ptrn );
++            hbrushPattern = CreatePatternBrush( hbitmap );
++            DeleteObject( hbitmap );
++        }
++    }
++    lstrcpynW( loaded_pattern, pattern ? pattern : L"", ARRAY_SIZE(loaded_pattern) );
++}
++
+ /***********************************************************************
+  *           DesktopWndProcA
+  */
+@@ -152,6 +181,17 @@
+                 init_wallpaper( wallpaper );
+         }
+ 
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++        {
++            WCHAR pattern[ARRAY_SIZE(loaded_pattern)];
++
++            /* The Control Panel changes these settings in another process. */
++            if (NtUserCallOneParam( (ULONG_PTR)pattern, NtUserGetDeskPattern ) &&
++                wcscmp( pattern, loaded_pattern ))
++                init_pattern( pattern );
++            if (hbitmapWallPaper) fTileWallPaper = GetProfileIntA( "desktop", "TileWallPaper", 0 );
++        }
++
+         /* Paint desktop pattern (only if wall paper does not cover everything) */
+ 
+         if (!hbitmapWallPaper || scaled_wallpaper == 6 ||
+@@ -255,29 +295,7 @@
+  */
+ BOOL update_wallpaper( const WCHAR *wallpaper, const WCHAR *pattern )
+ {
+-    int pat[8];
+-
+-    if (hbrushPattern) DeleteObject( hbrushPattern );
+-    hbrushPattern = 0;
+-    memset( pat, 0, sizeof(pat) );
+-    if (pattern)
+-    {
+-        char buffer[64];
+-        WideCharToMultiByte( CP_ACP, 0, pattern, -1, buffer, sizeof(buffer), NULL, NULL );
+-        if (sscanf( buffer, " %d %d %d %d %d %d %d %d",
+-                    &pat[0], &pat[1], &pat[2], &pat[3],
+-                    &pat[4], &pat[5], &pat[6], &pat[7] ))
+-        {
+-            WORD ptrn[8];
+-            HBITMAP hbitmap;
+-            int i;
+-
+-            for (i = 0; i < 8; i++) ptrn[i] = pat[i] & 0xffff;
+-            hbitmap = CreateBitmap( 8, 8, 1, 1, ptrn );
+-            hbrushPattern = CreatePatternBrush( hbitmap );
+-            DeleteObject( hbitmap );
+-        }
+-    }
++    init_pattern( pattern );
+     init_wallpaper( wallpaper );
+     NtUserRedrawWindow( GetDesktopWindow(), 0, 0, RDW_INVALIDATE | RDW_ERASE | RDW_NOCHILDREN );
+     return TRUE;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6671,6 +6671,8 @@
+         ret = get_entry( &entry_SCREENSAVERRUNNING, val, ptr );
+         break;
+     case SPI_GETDESKWALLPAPER:
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            entry_DESKWALLPAPER.hdr.loaded = FALSE;
+         ret = get_entry( &entry_DESKWALLPAPER, val, ptr );
+         break;
+     case SPI_GETACTIVEWINDOWTRACKING:
+@@ -7643,6 +7645,8 @@
+ 
+     /* temporary exports */
+     case NtUserGetDeskPattern:
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            entry_DESKPATTERN.hdr.loaded = FALSE;
+         return get_entry( &entry_DESKPATTERN, 256, (WCHAR *)arg );
+ 
+     default:

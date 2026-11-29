@@ -1,0 +1,182 @@
+mode = Plymouth.GetMode();
+ending = mode == "shutdown" || mode == "reboot";
+if (ending)
+    {
+    Window.SetBackgroundTopColor(0, 0, 0);
+    Window.SetBackgroundBottomColor(0, 0, 0);
+    }
+else
+    {
+    local_art = Image("art-top.png");
+    if (local_art)
+        {
+        Window.SetBackgroundTopColor(1, 1, 1);
+        Window.SetBackgroundBottomColor(1, 1, 1);
+        title_image = local_art;
+        footer_image = Image("art-bot.png");
+        footer = Sprite(footer_image);
+        mark = Sprite(Image("mark.png"));
+        band_image = Image("band.png");
+        wave_image = Image("wave.png");
+        block = Image("block.png");
+        }
+    else
+        {
+        Window.SetBackgroundTopColor(0.96, 0.97, 0.98);
+        Window.SetBackgroundBottomColor(0.96, 0.97, 0.98);
+        title_image = Image.Text("Win4Wine", 0.14, 0.23, 0.33, 1, "Sans Bold 46", "center");
+        band_image = Image("fallback-band.png");
+        wave_image = Image("fallback-wave.png");
+        block = Image("fallback-block.png");
+        }
+    title = Sprite(title_image);
+    band = Sprite();
+    wave_left = Sprite();
+    wave_right = Sprite();
+    track = Image("track.png");
+    cells = 16;
+    if (local_art)
+        cells = 18;
+    for (i = 0; i < cells; i++)
+        {
+        if (!local_art)
+            tracks[i] = Sprite(track);
+        blocks[i] = Sprite(block);
+        blocks[i].SetOpacity(0);
+        }
+    }
+status = Sprite();
+prompt = Sprite();
+entry = Sprite();
+width = 0;
+height = 0;
+elapsed = 0;
+shown = 0;
+
+fun centered (sprite, image, ypos, depth)
+    {
+    sprite.SetPosition(Window.GetX() + Math.Int((Window.GetWidth() - image.GetWidth()) / 2), ypos, depth);
+    }
+
+fun refresh ()
+    {
+    x = Window.GetX();
+    y = Window.GetY();
+    w = Window.GetWidth();
+    h = Window.GetHeight();
+    if (w < 1 || h < 1)
+        return;
+    if (w != width || h != height || x != left || y != top)
+        {
+        global.width = w;
+        global.height = h;
+        global.left = x;
+        global.top = y;
+        layout_startup(x, y, w, h);
+        }
+    offset = Math.Int(elapsed * width / 8) % width;
+    wave_left.SetX(x + offset - width);
+    wave_right.SetX(x + offset);
+    }
+
+fun layout_startup (x, y, w, h)
+    {
+    if (local_art)
+        {
+        bottom = y + h - 64;
+        art_x = x + Math.Int((w - 640) / 2);
+        art_y = y + Math.Int((h - 480) * 210 / 480);
+        title.SetPosition(art_x, art_y, 1);
+        footer.SetPosition(art_x, bottom, 1);
+        mark.SetPosition(x + w - 130, y + 14, 3);
+        band.SetImage(band_image.Scale(w, 64));
+        band.SetPosition(x, bottom, 0);
+        wave = wave_image.Scale(w, 10);
+        for (i = 0; i < cells; i++)
+            blocks[i].SetPosition(art_x + 274 + 9 * i, bottom + 21, 2);
+        }
+    else
+        {
+        bottom = y + h - 23;
+        centered(title, title_image, y + Math.Int(h * 0.34 - title_image.GetHeight() / 2), 1);
+        for (i = 0; i < cells; i++)
+            {
+            bx = x + Math.Int((w - 205) / 2) + i * 13;
+            by = y + Math.Int(h * 0.70);
+            tracks[i].SetPosition(bx, by, 1);
+            blocks[i].SetPosition(bx, by, 2);
+            }
+        band.SetImage(band_image.Scale(w, 34));
+        band.SetPosition(x, y + h - 34, 0);
+        wave = wave_image.Scale(w, 21);
+        }
+    wave_left.SetImage(wave);
+    wave_right.SetImage(wave);
+    wave_left.SetY(bottom);
+    wave_right.SetY(bottom);
+    wave_left.SetZ(1);
+    wave_right.SetZ(1);
+    }
+
+fun progress (duration, fraction)
+    {
+    global.elapsed = duration;
+    count = Math.Int(cells * fraction);
+    while (shown < count && shown < cells)
+        {
+        blocks[shown].SetOpacity(1);
+        global.shown = shown + 1;
+        }
+    }
+
+fun show_text (sprite, text, fraction)
+    {
+    if (text == "")
+        {
+        sprite.SetOpacity(0);
+        return;
+        }
+    if (ending)
+        image = Image.Text(text, 0.85, 0.85, 0.85);
+    else
+        image = Image.Text(text, 0.14, 0.23, 0.33);
+    sprite.SetImage(image);
+    centered(sprite, image, Window.GetY() + Math.Int(Window.GetHeight() * fraction), 3);
+    sprite.SetOpacity(1);
+    }
+
+fun normal ()
+    {
+    prompt.SetOpacity(0);
+    entry.SetOpacity(0);
+    }
+
+fun message (text)
+    {
+    show_text(status, text, 0.80);
+    }
+
+fun question (text, answer)
+    {
+    show_text(prompt, text, 0.47);
+    show_text(entry, answer, 0.54);
+    }
+
+fun password (text, length)
+    {
+    dots = "";
+    for (i = 0; i < length && i < 40; i++)
+        dots = dots + "*";
+    question(text, dots);
+    }
+
+if (!ending)
+    {
+    refresh();
+    Plymouth.SetRefreshFunction(refresh);
+    Plymouth.SetBootProgressFunction(progress);
+    Plymouth.SetDisplayMessageFunction(message);
+    }
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayPasswordFunction(password);

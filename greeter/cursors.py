@@ -3,6 +3,7 @@
 
 python3 greeter/cursors.py USER32.DLL THEME_DIRECTORY [--reactos]
 python3 greeter/cursors.py --win7 USER32.DLL CURSORS_DIRECTORY THEME_DIRECTORY
+python3 greeter/cursors.py --pack MANIFEST.json THEME_DIRECTORY [BASE_THEME]
 
 With --reactos the user32.dll is ReactOS's: its cursors get no shadow, as in
 ReactOS and Windows 2000. With --win7 the cursors are Windows 7's Aero scheme:
@@ -18,6 +19,7 @@ shadow under the cursor; it is put into the images (measured on the
 reference XP). Pixels that XP inverts are drawn black, which X cursors can
 show. Only the resources are read (greeter/xpres.py).
 """
+import json
 import os
 from pathlib import Path
 import struct
@@ -195,16 +197,43 @@ WIN7_SIZES = (32, 48)
 
 def cur_images(data):
     """The images of a .cur file: {size: (width, height, hot x, hot y, rows, shaded)}."""
-    _, kind, count = struct.unpack_from('<HHH', data)
+    reserved, kind, count = struct.unpack_from('<HHH', data)
+    if reserved or kind not in (1, 2) or not count:
+        raise ValueError('Invalid cursor directory')
     images = {}
     for i in range(count):
         width, height, _, _, hot_x, hot_y, size, offset = struct.unpack_from('<BBBBHHII', data, 6 + 16 * i)
         width, height = width or 256, height or 256
+        if kind == 1:
+            hot_x, hot_y = width // 2, height // 2
+        if not size or offset + size > len(data) or hot_x >= width or hot_y >= height:
+            raise ValueError('Invalid cursor image or hotspot')
         dib = data[offset:offset + size]
-        if dib[:4] == b'\x89PNG':
-            continue
-        images[width] = decode(struct.pack('<HH', hot_x, hot_y) + dib)
+        if dib.startswith(b'\x89PNG\r\n\x1a\n'):
+            if struct.unpack_from('>II', dib, 16) != (width, height):
+                raise ValueError('Unexpected PNG cursor size')
+            image = png_cursor(dib, hot_x, hot_y)
+        else:
+            image = decode(struct.pack('<HH', hot_x, hot_y) + dib)
+        images.setdefault(width, image)
     return images
+
+
+def png_cursor(data, hot_x, hot_y):
+    import gi
+    gi.require_version('GdkPixbuf', '2.0')
+    from gi.repository import GdkPixbuf
+    loader = GdkPixbuf.PixbufLoader.new_with_type('png')
+    loader.write(data)
+    loader.close()
+    image = loader.get_pixbuf().add_alpha(False, 0, 0, 0)
+    width, height = image.get_width(), image.get_height()
+    if hot_x >= width or hot_y >= height:
+        raise ValueError('Invalid PNG cursor hotspot')
+    pixels, stride = image.get_pixels(), image.get_rowstride()
+    rows = [[tuple(pixels[y * stride + x * 4:y * stride + x * 4 + 4])
+             for x in range(width)] for y in range(height)]
+    return width, height, hot_x, hot_y, rows, False
 
 
 def riff_chunks(data, start, end):
@@ -216,6 +245,8 @@ def riff_chunks(data, start, end):
 
 def ani_frames(data):
     """The frames of an .ani file in display order: [(images of the frame, milliseconds)]."""
+    if not data.startswith(b'RIFF') or data[8:12] != b'ACON':
+        raise ValueError('Invalid animated cursor')
     frames, rate, seq, jiffies = [], None, None, 1
     for tag, start, size in riff_chunks(data, 12, len(data)):
         if tag == b'anih':
@@ -230,14 +261,14 @@ def ani_frames(data):
     return [(frames[f], round((rate[i] if rate else jiffies) * 1000 / 60)) for i, f in enumerate(order)]
 
 
-def xcursor_frames(frames):
+def xcursor_frames(frames, sizes=WIN7_SIZES, use_nearest=False):
     """An Xcursor file of animated images: frames of ({nominal: image}, ms)."""
     chunks = []
-    for nominal in WIN7_SIZES:
+    for nominal in sizes:
         for images, delay in frames:
             image = images.get(nominal) or images[min(images, key=lambda s: abs(s - nominal))]
             width, height, hot_x, hot_y, rows, _ = image
-            if (width, height) != (nominal, nominal):
+            if not use_nearest and (width, height) != (nominal, nominal):
                 continue
             pixels = bytearray()
             for row in rows:
@@ -261,6 +292,45 @@ def write_names(directory, names, data):
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to(names[0])
+
+
+PACK_ROLES = {
+    'Arrow': 100, 'IBeam': 101, 'Wait': 102, 'Crosshair': 103, 'UpArrow': 104,
+    'SizeNWSE': 105, 'SizeNESW': 106, 'SizeWE': 107, 'SizeNS': 108, 'SizeAll': 109,
+    'No': 110, 'AppStarting': 111, 'Help': 112, 'Hand': 114,
+}
+
+
+def write_pack(manifest, directory, base='win4wine-win2k'):
+    """Convert a user-supplied Windows pointer scheme to an Xcursor theme."""
+    manifest, directory = Path(manifest), Path(directory)
+    paths = json.loads(manifest.read_text(encoding='utf-8'))
+    if not isinstance(paths, dict) or not paths:
+        raise ValueError('List cursor roles and paths in a nonempty JSON object')
+    if not base or any(c.isspace() or c in ',/=' for c in base):
+        raise ValueError('Invalid base theme name')
+    outputs = {}
+    for role, filename in paths.items():
+        if role not in PACK_ROLES and role != 'NWPen':
+            raise ValueError(f'Unknown Windows cursor role: {role}')
+        source = manifest.parent / filename
+        if source.suffix.lower() not in ('.cur', '.ani'):
+            raise ValueError(f'{source}: expected a .cur or .ani file')
+        data = source.read_bytes()
+        try:
+            frames = ani_frames(data) if source.suffix.lower() == '.ani' else [(cur_images(data), 0)]
+            if not frames or any(not images for images, _ in frames):
+                raise ValueError('No cursor images')
+            sizes = sorted(frames[0][0])
+            names = AERO_PEN[1] if role == 'NWPen' else NAMES[PACK_ROLES[role]]
+            outputs[names] = xcursor_frames(frames, sizes, use_nearest=True)
+        except (ValueError, IndexError, struct.error) as error:
+            raise ValueError(f'{source}: {error}') from error
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / 'cursors').mkdir()
+    for names, cursor in outputs.items():
+        write_names(directory, names, cursor)
+    (directory / 'index.theme').write_text(f'[Icon Theme]\nName={directory.name}\nInherits={base}\n')
 
 
 def write_theme_win7(user32, cursor_files, directory):
@@ -309,6 +379,12 @@ def write_theme(user32, directory, reactos=False):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--pack'] and len(sys.argv) in (4, 5):
+        try:
+            write_pack(*sys.argv[2:])
+        except (OSError, TypeError, ValueError) as error:
+            sys.exit(str(error))
+        sys.exit()
     if sys.argv[1:2] == ['--win7'] and len(sys.argv) == 5:
         write_theme_win7(*sys.argv[2:])
         sys.exit()

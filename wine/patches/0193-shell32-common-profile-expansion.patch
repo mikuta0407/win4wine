@@ -1,0 +1,78 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] shell32: expand common profile variables the Windows 2000 way
+
+Under an external shell (win4wine_external_shell()), expand
+%ALLUSERSPROFILE% and %PUBLIC% the way a genuine Windows 2000
+install lays them out: the common profile is the
+AllUsersProfile folder inside ProfilesDirectory (default
+"All Users").  There is no separate Public profile and no
+ProgramData folder on the genuine layout, so %ProgramData%
+resolves to that same common profile; the expansion must
+not read or plant the ProfileList "Public"/"ProgramData"
+values, whose defaults describe the Vista layout and whose
+planted values the session environment builder would then
+prefer over the genuine one.
+
+Measured on the reference Windows 2000 guest: ProfileList
+carries ProfilesDirectory=%SystemDrive%\Documents and
+Settings, AllUsersProfile=All Users, DefaultUserProfile=
+Default User, and no Public or ProgramData value at all.
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -49,6 +49,7 @@
+ #include "pidl.h"
+ #include "shlwapi.h"
+ #include "sddl.h"
++#include "wine/win4wine.h"
+ #include "knownfolders.h"
+ #include "initguid.h"
+ #include "shobjidl.h"
+@@ -2586,22 +2587,40 @@
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+-            GetSystemDirectoryW(def_val, MAX_PATH);
+-            lstrcpyW( def_val + 3, L"users\\Public" );
++            if (win4wine_external_shell())
++            {
++                hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
++                PathAppendW(szDest, szProfilesPrefix);
++                PathAppendW(szDest, szAllUsers);
++            }
++            else
++            {
++                GetSystemDirectoryW(def_val, MAX_PATH);
++                lstrcpyW( def_val + 3, L"users\\Public" );
+ 
+-            hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
+-            PathAppendW(szDest, szAllUsers);
++                hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
++                PathAppendW(szDest, szAllUsers);
++            }
+             PathAppendW(szDest, szTemp + lstrlenW(L"%ALLUSERSPROFILE%"));
+         }
+         else if (!wcsnicmp(szTemp, L"%PUBLIC%", lstrlenW(L"%PUBLIC%")))
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+-            GetSystemDirectoryW(def_val, MAX_PATH);
+-            lstrcpyW( def_val + 3, L"users\\Public" );
++            if (win4wine_external_shell())
++            {
++                hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
++                PathAppendW(szDest, szProfilesPrefix);
++                PathAppendW(szDest, szAllUsers);
++            }
++            else
++            {
++                GetSystemDirectoryW(def_val, MAX_PATH);
++                lstrcpyW( def_val + 3, L"users\\Public" );
+ 
+-            hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
+-            PathAppendW(szDest, szAllUsers);
++                hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
++                PathAppendW(szDest, szAllUsers);
++            }
+             PathAppendW(szDest, szTemp + lstrlenW(L"%PUBLIC%"));
+         }
+         else if (!wcsnicmp(szTemp, L"%ProgramData%", lstrlenW(L"%ProgramData%")))
