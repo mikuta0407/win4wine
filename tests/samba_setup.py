@@ -62,6 +62,7 @@ class Configuring(unittest.TestCase):
         # The sharing user is never the guest account too (see samba_setup.py).
         self.assertFalse([line for _, line in active(text) if line.startswith('guest account')])
         self.assertIn(('global', 'load printers = no'), active(text))
+        self.assertIn(('global', 'veto files = /.*/'), active(text))
         self.assertIn(('global', 'workgroup = WORKGROUP'), active(text))
 
     def test_again(self):

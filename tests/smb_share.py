@@ -65,7 +65,9 @@ class Sharing(unittest.TestCase):
         self.usershares.mkdir()
         self.folder.mkdir()
         self.computer = Computer(self.usershares)
-        self.samba = helper.Samba(self.usershares, self.computer)
+        self.home = self.root / 'home' / 'cr'
+        self.home.mkdir(parents=True)
+        self.samba = helper.Samba(self.usershares, self.computer, self.home)
         old = os.environ.get('XDG_RUNTIME_DIR')
         os.environ['XDG_RUNTIME_DIR'] = str(self.root)
         self.addCleanup(os.environ.__setitem__ if old is not None else lambda name, _: os.environ.pop(name),
@@ -98,6 +100,31 @@ class Sharing(unittest.TestCase):
         self.assertEqual(self.answer(op='add', name='x', path='relative')[1], str(helper.INVALID_PARAMETER))
         self.assertEqual(self.answer(op='add', name='x', path=str(self.root / 'none'))[1],
                          str(helper.UNKNOWN_DIRECTORY))
+
+    def test_home(self):
+        link = self.root / 'link'
+        link.symlink_to(self.home)
+        for path in (self.home, f'{self.home}/', link, self.home.parent, self.root, '/'):
+            for more in ({}, {'writable': '1'}):
+                self.assertEqual(self.answer(op='add', name='x', path=str(path), **more)[:2],
+                                 ['error', str(helper.ACCESS_DENIED)], str(path))
+        self.assertEqual(self.computer.calls, [])
+        # What is in it can be shared, and so can a folder beside it.
+        for folder in (self.home / 'Pictures', self.root / 'home' / 'cr2'):
+            folder.mkdir()
+            self.assertEqual(self.answer(op='add', name='x', path=str(folder))[0], 'ok', str(folder))
+
+    def test_home_shared_before(self):
+        (self.usershares / 'mine').write_text(f'path={self.home}\nusershare_acl=S-1-1-0:F\n')
+        (self.usershares / 'photos').write_text(f'path={self.folder}\n')
+        (self.usershares / 'gone').write_text(f'path={self.root}/gone\n')
+        log = io.StringIO()
+        with redirect_stdout(log):
+            helper.start(self.samba)
+        self.assertEqual([line for line in log.getvalue().split('\n') if 'home folder' in line],
+                         ['"mine" shares the home folder, or a folder it is in: stop sharing it'])
+        # It can be removed.
+        self.assertEqual(self.answer(op='delete', name='mine')[0], 'ok')
 
     def test_net_errors(self):
         for message, code in (

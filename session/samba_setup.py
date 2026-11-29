@@ -14,7 +14,9 @@ USER is who logs on to the XP shell. It changes:
   every visitor alike. Only folders shared from XP (usershares) are then
   reachable, read-only unless "Allow network users to change my files" was
   ticked; as USER, because a home folder is closed to Debian's guest, "nobody",
-  and to the computer's other accounts. The guest account stays Debian's: were
+  and to the computer's other accounts. Files and folders whose names start
+  with a dot are out of visitors' reach ("veto files"): keys, passwords and
+  settings are in them. The guest account stays Debian's: were
   it USER, Samba would take USER's files for the guest's, which the forced user
   is not, and nobody could overwrite them. The file as it was before the first
   change is kept as smb.conf.lunaticos-orig.
@@ -49,6 +51,7 @@ def settings(user):
             '    map to guest = bad user',
             '    usershare allow guests = yes',
             '    usershare max shares = 100',
+            '    veto files = /.*/',
             '    load printers = no',
             '    disable spoolss = yes',
             END]

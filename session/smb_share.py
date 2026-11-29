@@ -9,7 +9,9 @@
 REQUEST is a file of "key=value" lines, as smb_connect.py's, with result=FILE:
 
   op=add       name=, path= (the Linux folder), comment=, writable=1: visitors
-               may change files. A share of that name is made anew.
+               may change files. A share of that name is made anew. The
+               user's home folder, and a folder it is in, are refused: they
+               hold keys and passwords.
   op=delete    name=
 
 The result is "ok" (an add's with the folder's real path on the next line), or
@@ -23,6 +25,7 @@ import contextlib
 import fcntl
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -68,8 +71,17 @@ def run(command):
 
 
 class Samba:
-    def __init__(self, directory=USERSHARES, run=run):
+    def __init__(self, directory=USERSHARES, run=run, home=None):
         self.directory, self.run = directory, run
+        self.home = os.path.realpath(home or pwd.getpwuid(os.getuid()).pw_dir)
+
+    def holds_home(self, path):
+        """Whether PATH is the home folder or one it is in, by any name."""
+        for folder in (self.home, *Path(self.home).parents):
+            with contextlib.suppress(OSError):
+                if os.path.samefile(path, folder):
+                    return True
+        return False
 
     def shares(self):
         """The names of the shares there are, in lower case."""
@@ -80,6 +92,17 @@ class Samba:
                         if entry.name[0] not in ':.' and entry.is_file()]
         except OSError:
             return []
+
+    def home_shares(self):
+        """The shares that are of the home folder or one it is in."""
+        found = []
+        for name in self.shares():
+            with contextlib.suppress(OSError):
+                text = (Path(self.directory) / name).read_text(errors='surrogateescape')
+                paths = [line[5:] for line in text.split('\n') if line.startswith('path=')]
+                if any(self.holds_home(path) for path in paths):
+                    found.append(name)
+        return found
 
     def net(self, *arguments):
         """"net usershare" with ARGUMENTS."""
@@ -127,6 +150,8 @@ def add(request, samba):
     path = os.path.realpath(path)
     if not os.path.isdir(path):
         raise Refused(UNKNOWN_DIRECTORY, f'Not a folder: {path}')
+    if samba.holds_home(path):
+        raise Refused(ACCESS_DENIED, f'The home folder is not shared, nor a folder it is in: {path}')
     comment = ' '.join(request.get('comment', '').split())
     access = f'{EVERYONE}:{"F" if request.get("writable") == "1" else "R"}'
     existed = name.casefold() in samba.shares()
@@ -179,6 +204,8 @@ def start(samba=None):
     with lock():
         if not samba.shares():
             return
+        for name in samba.home_shares():
+            print(f'"{name}" shares the home folder, or a folder it is in: stop sharing it', flush=True)
         try:
             samba.start()
         except Refused as error:
