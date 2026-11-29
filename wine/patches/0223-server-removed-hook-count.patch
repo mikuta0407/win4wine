@@ -1,0 +1,28 @@
+Subject: [PATCH] server: Count only active hooks during thread teardown
+
+A hook removed while a chain is in use stays on the list with a null
+procedure. Removing it again at thread exit decrements the queue count
+twice. Ignore removed hooks both on removal and when adjusting queue
+counts as a thread enters or leaves the desktop.
+
+--- a/server/hook.c
++++ b/server/hook.c
+@@ -311,6 +311,9 @@
+     int global = hook->table == desktop->global_hooks;
+     struct thread *thread;
+ 
++    /* An active chain can still reference a hook after it has been removed. */
++    if (!hook->proc) return;
++
+     if (!global)
+         add_queue_hook_count( hook->thread, hook->index, -1 );
+     else LIST_FOR_EACH_ENTRY( thread, &desktop->threads, struct thread, desktop_entry )
+@@ -338,7 +341,7 @@
+     {
+         LIST_FOR_EACH_ENTRY( hook, &table->hooks[index], struct hook, chain )
+         {
+-            if (!run_hook_in_thread( hook, thread )) continue;
++            if (!hook->proc || !run_hook_in_thread( hook, thread )) continue;
+             add_queue_hook_count( thread, hook->index, count );
+         }
+     }

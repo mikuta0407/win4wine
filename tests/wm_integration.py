@@ -177,6 +177,18 @@ try:
                                 [atom('_NET_WM_STATE_SKIP_TASKBAR')])
     d.flush()
     wait(lambda: not listed(), 'client requesting skip-taskbar is omitted')
+    if os.environ.get('WIN4WINE_SHELL') == 'win2k':
+        saved = make('saved off-screen position', g.width + 90, -100, 220, 160, 'Notepad')
+        windows.append(saved)
+        def placement():
+            rect = saved.get_geometry()
+            return rect.x, rect.y, rect.width, rect.height
+
+        wait(lambda: placement() == (24, 24, 220, 160), 'recover a saved window off the active outputs')
+        for x in range(100, 400, 15):
+            saved.configure(x=x, y=101)
+        d.flush()
+        wait(lambda: placement() == (385, 101, 220, 160), 'a burst of moves keeps the final position')
     print('PASS: workarea, native snapshot, Alt+Tab, shell keys, desktop focus, minimize, restore, activation, close')
 finally:
     for w in windows:

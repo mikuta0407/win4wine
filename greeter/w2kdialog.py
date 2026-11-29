@@ -85,6 +85,7 @@ IDC_PROMPT = 9002          # the additional-authentication dialog's edit (H56; i
 IDS_SHUTDOWN, IDS_RESTART, IDS_SLEEP, IDS_HIBERNATE = 8000, 8002, 8004, 8008
 IDS_SHUTDOWN_DESC, IDS_RESTART_DESC, IDS_SLEEP_DESC, IDS_HIBERNATE_DESC = 8001, 8003, 8005, 8009
 IDS_LOGONTITLE, IDS_WRONG = 1501, 1505
+IDS_SHUTTING_DOWN = 1684
 IDS_CAD, IDS_OPTIONS_MORE, IDS_OPTIONS_LESS = 1810, 1800, 1801
 IDI_KEYBOARD, IDI_SHUTDOWN = 109, 22
 # The banners msgina paints itself, above the dialogs' fields; they are
@@ -1255,6 +1256,10 @@ STATUS_FRAME_MS = 30
 STATUS_STEP = 5
 
 
+def shutdown_text(assets):
+    return assets.winlogon_string(IDS_SHUTTING_DOWN) or 'Windows is shutting down...'
+
+
 def status_surface(screen, text):
     """Render the msgina status dialog with its banner and status line."""
     assets = screen.assets
@@ -1279,27 +1284,39 @@ def status_surface(screen, text):
     return surface
 
 
+def status_strip(screen, dialog):
+    """Extract the moving strip and its vertical offset inside the status dialog."""
+    height = round(5 * screen.base[1] / 12)
+    top = FRAME + CAPTION_HEIGHT + 1 + screen.band('shutdown') - height
+    strip = cairo.ImageSurface(cairo.FORMAT_RGB24, dialog.get_width() - 2 * FRAME, height)
+    cr = cairo.Context(strip)
+    cr.set_source_surface(dialog, -FRAME, -top)
+    cr.paint()
+    return strip, top
+
+
 class StatusScreen:
-    def __init__(self, screen, text, width, height):
+    def __init__(self, screen, text, width, height, rectangles=None):
         self.base = screen.background(width, height)
         dialog = status_surface(screen, text)
-        x, y = dialog_origin(width, height, dialog.get_width(), dialog.get_height())
         cr = cairo.Context(self.base)
-        cr.set_source_surface(dialog, x, y)
-        cr.paint()
+        origins = []
+        for left, top, w, h in rectangles or [(0, 0, width, height)]:
+            x, y = dialog_origin(w, h, dialog.get_width(), dialog.get_height())
+            origins.append((left + x, top + y))
+        for x, y in reversed(origins):
+            cr.set_source_surface(dialog, x, y)
+            cr.paint()
         self.base.flush()
-        strip_height = round(5 * screen.base[1] / 12)
-        strip_top = FRAME + CAPTION_HEIGHT + 1 + screen.band('shutdown') - strip_height
-        self.strip = cairo.ImageSurface(cairo.FORMAT_RGB24, dialog.get_width() - 2 * FRAME, strip_height)
-        cr = cairo.Context(self.strip)
-        cr.set_source_surface(dialog, -FRAME, -strip_top)
-        cr.paint()
-        self.rect = x + FRAME, y + strip_top, self.strip.get_width(), strip_height
+        self.strip, strip_top = status_strip(screen, dialog)
+        self.rects = [(x + FRAME, y + strip_top, self.strip.get_width(), self.strip.get_height())
+                      for x, y in origins]
+        self.rect = self.rects[0]
         self.started = time.monotonic_ns()
 
-    def phase(self):
-        elapsed = (time.monotonic_ns() - self.started) // (STATUS_FRAME_MS * 1_000_000)
-        return elapsed * STATUS_STEP % self.rect[2]
+    def phase(self, *, handoff=False):
+        clock = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if handoff else time.monotonic_ns() - self.started
+        return (clock // (STATUS_FRAME_MS * 1_000_000)) * STATUS_STEP % self.rect[2]
 
     def draw_wave(self, cr, x, y, phase):
         _, _, width, height = self.rect

@@ -46,3 +46,8 @@
 0217-shell32-win2k-shared-ime-indicator.patch
 0218-win2k-build-scope.patch
 0219-win2k-enumerated-display-modes.patch
+0220-win2k-randr-primary.patch
+0221-win2k-orderly-power.patch
+0222-win2k-randr-output-identity.patch
+0223-server-removed-hook-count.patch
+0224-win2k-supervised-power.patch

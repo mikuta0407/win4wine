@@ -72,9 +72,11 @@ class Greeter:
         self.waiting = False        # a password was given and LightDM checks it
         self.flow = w2kdialog.PromptFlow()   # the conversation's prompts (H56)
         self.auth_cancelled = False          # the user cancelled a prompt
-
-        root = Gdk.get_default_root_window()
-        self.width, self.height = root.get_width(), root.get_height()
+        self.layout_uid = None
+        self.layout_outputs = None
+        self.width, self.height, self.rectangles = self.output_geometry()
+        self.input_rectangle = self.rectangles[0]
+        self.pressed_rectangle = None
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_decorated(False)
         self.window.set_app_paintable(True)
@@ -94,6 +96,7 @@ class Greeter:
         self.frame = None
         self.show_status(1690)  # Starting Windows...
         self.window.show_all()
+        self.watch_outputs()
         gdk_window = self.window.get_window()
         gdk_window.set_cursor(Gdk.Cursor.new_from_name(Gdk.Display.get_default(), 'default'))
         self.lightdm.connect_to_daemon(None, self.connected, None)
@@ -108,12 +111,89 @@ class Greeter:
             Gdk.flush()
         GLib.timeout_add(CARET_BLINK, self.blink)
 
+    @staticmethod
+    def output_geometry():
+        from Xlib import display
+        import xdraw
+        connection = display.Display()
+        try:
+            geometry = connection.screen().root.get_geometry()
+            return (geometry.width, geometry.height,
+                    xdraw.monitor_rectangles(connection, geometry.width, geometry.height))
+        finally:
+            connection.close()
+
+    def outputs_changed(self, _screen, *, fresh=False):
+        self.apply_monitor_layout(fresh=fresh)
+        self.width, self.height, self.rectangles = self.output_geometry()
+        self.input_rectangle = self.rectangles[0]
+        self.pressed_rectangle = None
+        self.window.resize(self.width, self.height)
+        if self.status is not None:
+            self.show_status(self.status_number)
+        self.refresh()
+
+    def watch_outputs(self):
+        from Xlib import display, error
+        from Xlib.ext import randr
+        self.randr = display.Display()
+        try:
+            if self.randr.has_extension('RANDR'):
+                events = (randr.RRScreenChangeNotifyMask | randr.RROutputChangeNotifyMask |
+                          randr.RRCrtcChangeNotifyMask)
+                self.randr.screen().root.xrandr_select_input(events)
+                self.randr.sync()
+                GLib.io_add_watch(self.randr.fileno(), GLib.PRIORITY_DEFAULT,
+                                  GLib.IO_IN, self.randr_changed)
+                return
+        except error.XError:
+            pass
+        self.randr.close()
+        self.window.get_screen().connect('size-changed', self.outputs_changed)
+        self.window.get_screen().connect('monitors-changed', self.outputs_changed)
+
+    def randr_changed(self, *_):
+        while self.randr.pending_events():
+            self.randr.next_event()
+        self.outputs_changed(self.window.get_screen())
+        return True
+
+    def apply_monitor_layout(self, *, fresh=False):
+        import display_layout
+        outputs = set(display_layout.read(os.environ, fresh=fresh))
+        if outputs == self.layout_outputs:
+            return
+        self.layout_outputs = outputs
+        if self.layout_uid is not None:
+            saved = display_layout.load(display_layout.login_layout(self.layout_uid), 'layouts', list)
+            if any(isinstance(layout, dict) and layout.keys() == outputs for layout in saved):
+                display_layout.apply(os.environ, legacy=False, login_uid=self.layout_uid)
+                return
+        display_layout.separate_default_clone(os.environ)
+
+    def pointer_rectangle(self, event):
+        return next((rect for rect in self.rectangles
+                     if rect[0] <= event.x < rect[0] + rect[2]
+                     and rect[1] <= event.y < rect[1] + rect[3]), self.rectangles[0])
+
+    def pointer_geometry(self, event):
+        left, top, width, height = self.pressed_rectangle or self.pointer_rectangle(event)
+        return width, height, event.x - left, event.y - top
+
     def connected(self, greeter, result, _):
         try:
             if not greeter.connect_to_daemon_finish(result):
                 raise RuntimeError('LightDM connection failed')
             users = LightDM.UserList.get_instance().get_users()
             hint = greeter.get_select_user_hint() or (users[0].get_name() if users else '')
+            if hint:
+                import pwd
+                try:
+                    self.layout_uid = pwd.getpwnam(hint).pw_uid
+                except KeyError:
+                    pass
+                self.layout_outputs = None
+            self.outputs_changed(self.window.get_screen(), fresh=True)
             d = self.d
             self.screen = d.Screen(self.screen.assets, hint, LightDM.get_hostname() or '')
             self.sessions = {item.get_key(): item.get_name() for item in LightDM.get_sessions()}
@@ -145,13 +225,15 @@ class Greeter:
         if assets.winlogon is None:
             return
         text = assets.winlogon_string(number) if number is not None else ''
-        self.status = self.d.StatusScreen(self.screen, text, self.width, self.height)
+        self.status_number = number
+        self.status = self.d.StatusScreen(self.screen, text, self.width, self.height, self.rectangles)
         if self.status_timer is None:
             self.status_timer = GLib.timeout_add(self.d.STATUS_FRAME_MS, self.animate_status)
         self.area.queue_draw()
 
     def animate_status(self):
-        self.area.queue_draw_area(*self.status.rect)
+        for rect in self.status.rects:
+            self.area.queue_draw_area(*rect)
         return True
 
     def refresh(self):
@@ -162,11 +244,17 @@ class Greeter:
         if self.status is not None:
             cr.set_source_surface(self.status.base, 0, 0)
             cr.paint()
-            x, y, _, _ = self.status.rect
-            self.status.draw_wave(cr, x, y, self.status.phase())
+            phase = self.status.phase()
+            for x, y, _, _ in reversed(self.status.rects):
+                self.status.draw_wave(cr, x, y, phase)
             return True
         if self.frame is None:
-            self.frame = self.screen.render(self.width, self.height)
+            self.frame = self.screen.background(self.width, self.height)
+            painting = self.d.cairo.Context(self.frame)
+            for x, y, width, height in reversed(self.rectangles):
+                painting.set_source_surface(self.screen.render(width, height), x, y)
+                painting.paint()
+            self.frame.flush()
         cr.set_source_surface(self.frame, 0, 0)
         cr.paint()
         return True
@@ -360,11 +448,12 @@ class Greeter:
             item.connect('activate', choose, key)
             menu.append(item)
         menu.show_all()
-        _, (left, top), _ = screen.geometry(self.width, self.height)
+        output_x, output_y, width, height = self.input_rectangle
+        _, (left, top), _ = screen.geometry(width, height)
         control = next(c for c in screen.page_layout()[3] if c.ident == self.d.IDC_SESSION)
         rectangle = Gdk.Rectangle()
         x, y, rectangle.width, rectangle.height = control.rect
-        rectangle.x, rectangle.y = left + x, top + y
+        rectangle.x, rectangle.y = output_x + left + x, output_y + top + y
         menu.connect('selection-done', lambda widget: widget.destroy())
         menu.popup_at_rect(self.window.get_window(), rectangle, Gdk.Gravity.SOUTH_WEST,
                            Gdk.Gravity.NORTH_WEST, Gtk.get_current_event())
@@ -437,15 +526,17 @@ class Greeter:
         s = self.screen
         if event.button != 1:
             return True
+        self.input_rectangle = self.pressed_rectangle = self.pointer_rectangle(event)
+        width, height, x, y = self.pointer_geometry(event)
         if s.prompt:
             # The prompt dialog is modal (H56): its buttons arm on the
             # press and fire on the release; a click in its field
             # places the caret; anything else is consumed.
-            target = s.prompt_target(self.width, self.height, event.x, event.y)
+            target = s.prompt_target(width, height, x, y)
             if target in ('ok', 'cancel'):
                 s.prompt_pressed = target
             elif target == 'edit':
-                pos = s.prompt_caret_at(self.width, self.height, event.x)
+                pos = s.prompt_caret_at(width, height, x)
                 s.move_caret(self.d.IDC_PROMPT, pos,
                              extend=bool(event.state & Gdk.ModifierType.SHIFT_MASK))
                 self.edit_drag = self.d.IDC_PROMPT
@@ -455,7 +546,7 @@ class Greeter:
             # The message box is modal: only its OK button answers
             # the pointer (H53).
             s.message_pressed = s.message_hover = s.message_ok_hit(
-                self.width, self.height, event.x, event.y)
+                width, height, x, y)
             self.refresh()
             return True
         if self.waiting or s.page == 'welcome':
@@ -465,7 +556,7 @@ class Greeter:
             # press on the field toggles it, a press on an item arms
             # its selection (the release commits), any other press
             # closes the list and is consumed.
-            hit = s.combo_target(self.width, self.height, event.x, event.y)
+            hit = s.combo_target(width, height, x, y)
             if s.combo_open:
                 if hit and hit[0] == 'item':
                     s.combo_press = s.combo_highlight = hit[1]
@@ -478,14 +569,14 @@ class Greeter:
                 s.open_combo()
                 self.refresh()
                 return True
-        target = s.hit(self.width, self.height, event.x, event.y)
+        target = s.hit(width, height, x, y)
         if target is not None:
             s.focus = target
             if target in (self.d.IDC_USERNAME, self.d.IDC_PASSWORD):
                 # H54: a click places the caret at the click's character
                 # and starts a possible drag selection.
                 extend = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
-                if s.place_caret(self.width, self.height, target, event.x, event.y, extend=extend):
+                if s.place_caret(width, height, target, x, y, extend=extend):
                     self.edit_drag = None if extend else target
             elif target not in (self.d.IDC_DOMAIN, self.d.IDC_ACTION):
                 s.pressed = target
@@ -496,26 +587,25 @@ class Greeter:
         if not self.logon_visible:
             return True
         s = self.screen
+        width, height, x, y = self.pointer_geometry(event)
         if self.edit_drag == self.d.IDC_PROMPT and event.state & Gdk.ModifierType.BUTTON1_MASK:
-            pos = s.prompt_caret_at(self.width, self.height, event.x)
+            pos = s.prompt_caret_at(width, height, x)
             s.move_caret(self.d.IDC_PROMPT, pos, extend=True)
             self.refresh()
             return True
         if s.page == 'shutdown' and s.combo_open:
-            hit = s.combo_target(self.width, self.height, event.x, event.y)
+            hit = s.combo_target(width, height, x, y)
             if hit and hit[0] == 'item' and hit[1] != s.combo_highlight:
                 s.combo_highlight = hit[1]
                 self.refresh()
             return True
         if s.message and s.message_pressed:
             # The OK button's sunken look follows the pointer (H53).
-            s.message_hover = s.message_ok_hit(self.width, self.height,
-                                               event.x, event.y)
+            s.message_hover = s.message_ok_hit(width, height, x, y)
             self.refresh()
             return True
         if self.edit_drag is not None and event.state & Gdk.ModifierType.BUTTON1_MASK:
-            s.place_caret(self.width, self.height, self.edit_drag,
-                          event.x, event.y, extend=True)
+            s.place_caret(width, height, self.edit_drag, x, y, extend=True)
             self.refresh()
         return True
 
@@ -526,12 +616,14 @@ class Greeter:
         if event.button != 1:
             return True
         self.edit_drag = None
+        width, height, x, y = self.pointer_geometry(event)
+        self.pressed_rectangle = None
         if s.prompt_pressed is not None:
             # The prompt is the frontmost modal: its release is
             # handled before the message box's (Astra's fourth
             # review -- drawing and input must agree on the order).
             armed, s.prompt_pressed = s.prompt_pressed, None
-            if s.prompt_target(self.width, self.height, event.x, event.y) == armed:
+            if s.prompt_target(width, height, x, y) == armed:
                 if armed == 'ok':
                     self.respond_prompt()
                 else:
@@ -547,15 +639,14 @@ class Greeter:
         if s.message:
             held, s.message_pressed = s.message_pressed, False
             s.message_hover = False
-            if held and s.message_ok_hit(self.width, self.height,
-                                         event.x, event.y):
+            if held and s.message_ok_hit(width, height, x, y):
                 s.message = None
             self.refresh()
             return True
         if s.combo_press is not None:
             # A press that began on a drop-down item commits only when
             # released on the same item (H55).
-            hit = s.combo_target(self.width, self.height, event.x, event.y)
+            hit = s.combo_target(width, height, x, y)
             armed, s.combo_press = s.combo_press, None
             if hit == ('item', armed):
                 s.close_combo(commit=armed)
@@ -564,7 +655,7 @@ class Greeter:
         if s.pressed is None:
             return True
         pressed, s.pressed = s.pressed, None
-        if s.hit(self.width, self.height, event.x, event.y) == pressed:
+        if s.hit(width, height, x, y) == pressed:
             self.activate(pressed)
         self.refresh()
         return True

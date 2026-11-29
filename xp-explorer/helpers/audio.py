@@ -28,9 +28,16 @@ def emit(kind, entry, label):
     print(kind, entry['index'], level(entry), int(entry['mute']), label, sep='\t')
 
 
+def outputs():
+    for sink in entries('sinks'):
+        ports = sink.get('ports') or []
+        if not ports or any(port.get('availability') != 'not available' for port in ports):
+            yield sink
+
+
 def snapshot():
     default = pactl('get-default-sink').strip()
-    for sink in entries('sinks'):
+    for sink in outputs():
         emit('default' if sink['name'] == default else 'sink', sink, sink['description'])
     for stream in entries('sink-inputs'):
         props = stream['properties']
@@ -39,22 +46,24 @@ def snapshot():
 
 
 def set_output(index):
-    default = pactl('get-default-sink').strip()
-    sinks = entries('sinks')
-    previous = next((sink['index'] for sink in sinks if sink['name'] == default), None)
-    if index == previous:
-        return
-    streams = entries('sink-inputs')
-    pactl('set-default-sink', index)
-    for stream in streams:
-        if stream['sink'] == previous:
-            try:
-                pactl('move-sink-input', stream['index'], index)
-            except subprocess.CalledProcessError:
-                # A playback stream may have ended or been moved already.
-                if any(item['index'] == stream['index'] and item['sink'] != index
-                       for item in entries('sink-inputs')):
-                    raise
+    target = next((sink for sink in outputs() if sink['index'] == index), None)
+    if target is None:
+        raise ValueError('audio output is unavailable')
+    name = target['name']
+    pactl('set-default-sink', name)
+    failed = set()
+    # Streams can have their own target. Selecting the default also needs
+    # to move those streams, including when this device was already default.
+    for stream in entries('sink-inputs'):
+        if stream['sink'] == index:
+            continue
+        try:
+            pactl('move-sink-input', stream['index'], name)
+        except subprocess.CalledProcessError:
+            failed.add(stream['index'])
+    if failed and any(item['index'] in failed and item['sink'] != index
+                      for item in entries('sink-inputs')):
+        raise ValueError('could not move all active audio streams')
 
 
 def main():

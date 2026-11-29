@@ -14,9 +14,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../xp-explorer/helpers/taskbar-lock.h"
 
 #define MAX_CLIENTS 2048
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+    BOOL placing;
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
     ATOM app_id, window_class;
@@ -117,6 +119,11 @@ static void geometry_command(HWND hwnd, unsigned long xid)
     char data[160];
     GetClientRect(hwnd, &r);
     ClientToScreen(hwnd, &pt);
+    if (wm_follows_frames)
+    {
+        pt.x -= GetSystemMetrics(SM_XVIRTUALSCREEN);
+        pt.y -= GetSystemMetrics(SM_YVIRTUALSCREEN);
+    }
     snprintf(data, sizeof(data), "geometry %lx %ld %ld %ld %ld\n", xid,
              pt.x, pt.y, r.right, r.bottom);
     write_command(data);
@@ -267,7 +274,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             c->moving = 0;
             if (!IsIconic(hwnd)) geometry_command(hwnd, xid);
         }
-        if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving)) geometry_command(hwnd, xid);
+        /* X11 follows the frame's ConfigureRequest. A Win32 position
+         * notification can still be using the previous primary origin. */
+        if (msg == WM_WINDOWPOSCHANGED && !wm_follows_frames && !IsIconic(hwnd) &&
+            !(c && (c->moving || c->placing)))
+            geometry_command(hwnd, xid);
         if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd)) command("activate", xid);
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -322,6 +333,240 @@ static BOOL windows2000_shell(void)
     WCHAR value[8];
     DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
     return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, L"win2k");
+}
+
+/* The taskbar can overhang the monitor, including when auto-hide is on. */
+static int taskbar_edge(const RECT *box, const RECT *monitor)
+{
+    LONG x_margin = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXBORDER);
+    LONG y_margin = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CYBORDER);
+    LONG left = min(labs(box->left - monitor->left), labs(box->right - monitor->left));
+    LONG right = min(labs(box->left - monitor->right), labs(box->right - monitor->right));
+    LONG top = min(labs(box->top - monitor->top), labs(box->bottom - monitor->top));
+    LONG bottom = min(labs(box->top - monitor->bottom), labs(box->bottom - monitor->bottom));
+
+    if (labs(box->left - monitor->left) <= x_margin && labs(box->right - monitor->right) <= x_margin &&
+        min(top, bottom) <= y_margin) return top <= bottom ? ABE_TOP : ABE_BOTTOM;
+    if (labs(box->top - monitor->top) <= y_margin && labs(box->bottom - monitor->bottom) <= y_margin &&
+        min(left, right) <= x_margin) return left <= right ? ABE_LEFT : ABE_RIGHT;
+    return -1;
+}
+
+/* Wine stores the RandR output ID in its hardware-profile source key.
+ * Use the primary flag from EnumDisplayDevices instead of resolving a screen
+ * from pixel dimensions or assuming DISPLAY1 denotes the primary. */
+static BOOL primary_output_ready(unsigned long output)
+{
+    DISPLAY_DEVICEW device = {.cb = sizeof(device)};
+    WCHAR value[MAX_PATH], name[32], *end;
+    static const WCHAR root[] = L"\\Registry\\Machine\\";
+    const WCHAR *number;
+    DWORD size;
+
+    for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &device, 0); i++)
+    {
+        if (!(device.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)) continue;
+        number = device.DeviceName + lstrlenW(L"\\\\.\\DISPLAY");
+        swprintf(name, ARRAYSIZE(name), L"\\Device\\Video%ld", wcstol(number, NULL, 10) - 1);
+        size = sizeof(value);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DEVICEMAP\\VIDEO", name,
+                         RRF_RT_REG_SZ, NULL, value, &size) ||
+            wcsncmp(value, root, ARRAYSIZE(root) - 1)) return FALSE;
+        size = sizeof(name);
+        if (RegGetValueW(HKEY_CURRENT_CONFIG, value + ARRAYSIZE(root) - 1, L"Win4WineRandROutput",
+                         RRF_RT_REG_SZ, NULL, name, &size)) return FALSE;
+        return wcstoul(name, &end, 16) == output && !*end;
+    }
+    return FALSE;
+}
+
+static BOOL refit_taskbar(HWND tray, RECT source, RECT target, LONG x, LONG y, BOOL relocate, RECT *desired)
+{
+    RECT box, actual, win32, previous_primary;
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    WCHAR path[MAX_PATH + 32];
+    unsigned long hwnd;
+    LONG left, top, width, height;
+    FILE *file;
+    int edge, fields;
+
+    if (!GetWindowRect(tray, &win32)) return FALSE;
+    swprintf(path, MAX_PATH + 32, L"%ls\\taskbar.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return FALSE;
+    fields = fscanf(file, "%lu %ld %ld %ld %ld", &hwnd, &left, &top, &width, &height);
+    fclose(file);
+    if (fields != 5 || hwnd != (ULONG_PTR)tray || width <= 0 || height <= 0) return FALSE;
+    SetRect(&actual, left - x, top - y, left - x + width, top - y + height);
+    box = actual;
+    if (!IsRectEmpty(desired)) goto move;
+    edge = taskbar_edge(&box, &target);
+    if (edge >= 0) source = target;
+    else edge = taskbar_edge(&box, &source);
+    /* X or Wine may already have re-anchored the window at the new origin,
+     * while retaining the old primary monitor's width and height. */
+    if (edge < 0)
+    {
+        SetRect(&previous_primary, 0, 0, source.right - source.left, source.bottom - source.top);
+        if ((edge = taskbar_edge(&box, &previous_primary)) >= 0) source = previous_primary;
+        else if ((edge = taskbar_edge(&win32, &previous_primary)) >= 0)
+        {
+            source = previous_primary;
+            box = win32;
+        }
+    }
+    if (edge < 0 && relocate &&
+        GetMonitorInfoW(MonitorFromRect(&box, MONITOR_DEFAULTTONEAREST), &monitor))
+    {
+        source = monitor.rcMonitor;
+        edge = taskbar_edge(&box, &source);
+        /* Explorer may retain the previous length after changing monitor or
+         * orientation. Recover the edge from the short axis in that case. */
+        if (edge < 0 && width >= height)
+        {
+            edge = labs(box.top - source.top) < labs(box.bottom - source.bottom) ? ABE_TOP : ABE_BOTTOM;
+            box.top = edge == ABE_TOP ? source.top : source.bottom - height;
+            box.bottom = box.top + height;
+        }
+        else if (edge < 0)
+        {
+            edge = labs(box.left - source.left) < labs(box.right - source.right) ? ABE_LEFT : ABE_RIGHT;
+            box.left = edge == ABE_LEFT ? source.left : source.right - width;
+            box.right = box.left + width;
+        }
+        if (edge == ABE_TOP || edge == ABE_BOTTOM)
+        {
+            box.left = source.left;
+            box.right = source.right;
+        }
+        else
+        {
+            box.top = source.top;
+            box.bottom = source.bottom;
+        }
+    }
+    switch (edge)
+    {
+    case ABE_TOP:
+    case ABE_BOTTOM:
+        box.left += target.left - source.left;
+        box.right += target.right - source.right;
+        OffsetRect(&box, 0, edge == ABE_TOP ? target.top - source.top : target.bottom - source.bottom);
+        break;
+    case ABE_LEFT:
+    case ABE_RIGHT:
+        box.top += target.top - source.top;
+        box.bottom += target.bottom - source.bottom;
+        OffsetRect(&box, edge == ABE_LEFT ? target.left - source.left : target.right - source.right, 0);
+        break;
+    default:
+        return TRUE;
+    }
+    *desired = box;
+move:
+    box = *desired;
+    BOOL positioned = EqualRect(&box, &win32) && EqualRect(&box, &actual);
+    if ((positioned && !relocate) || IsRectEmpty(&box)) return TRUE;
+    COPYDATASTRUCT copy = {WIN4WINE_TASKBAR_FIT, sizeof(box), &box};
+    DWORD_PTR moved;
+    if (!SendMessageTimeoutW(tray, WM_COPYDATA, 0, (LPARAM)&copy, SMTO_ABORTIFHUNG, 200, &moved) || !moved)
+        SetWindowPos(tray, NULL, box.left, box.top, box.right - box.left, box.bottom - box.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED);
+    /* The RandR transaction can still deliver WM_DISPLAYCHANGE after the
+     * relocation. Only finish when the X window and Win32 agree. */
+    return positioned;
+}
+
+/* RandR reports X framebuffer coordinates. Wine rebases them to the
+ * current primary, so the old primary may now have a negative origin. */
+static BOOL taskbar_display_pending(void)
+{
+    static unsigned long long seen, pending;
+    static ULONGLONG deadline;
+    static FILETIME last_geometry;
+    static HANDLE manual_layout;
+    static RECT desired;
+    unsigned long long number;
+    WIN32_FILE_ATTRIBUTE_DATA geometry;
+    WCHAR path[MAX_PATH + 32];
+    LONG old_x, old_y, old_width, old_height, x, y, width, height, virtual_x, virtual_y;
+    unsigned long output;
+    DEVMODEW mode = {.dmSize = sizeof(mode)};
+    RECT source, target;
+    HWND tray;
+    FILE *file;
+    int fields, relocate;
+
+    swprintf(path, MAX_PATH + 32, L"%ls\\display.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return FALSE;
+    fields = fscanf(file, "%llu %ld %ld %ld %ld %ld %ld %ld %ld %d %lu %ld %ld", &number,
+                    &old_x, &old_y, &old_width, &old_height, &x, &y, &width, &height, &relocate, &output,
+                    &virtual_x, &virtual_y);
+    fclose(file);
+    if (fields != 13 || number < seen || old_width <= 0 || old_height <= 0 ||
+        old_width > 65535 || old_height > 65535 || width <= 0 || height <= 0 ||
+        width > 65535 || height > 65535) return FALSE;
+    if (!(tray = FindWindowW(L"Shell_TrayWnd", NULL))) return FALSE;
+    if (output && !GetPropW(tray, WIN4WINE_TASKBAR_ATTACHED)) return FALSE;
+    if (pending != number)
+    {
+        pending = number;
+        deadline = GetTickCount64() + 2000;
+        manual_layout = GetPropW(tray, WIN4WINE_TASKBAR_MANUAL);
+        SetRectEmpty(&desired);
+    }
+    if (manual_layout != GetPropW(tray, WIN4WINE_TASKBAR_MANUAL))
+    {
+        seen = number;
+        return FALSE;
+    }
+    if (number == seen && (!output || !relocate || GetTickCount64() >= deadline)) return FALSE;
+    if ((output && !primary_output_ready(output)) ||
+        GetSystemMetrics(SM_CXSCREEN) != width || GetSystemMetrics(SM_CYSCREEN) != height ||
+        GetSystemMetrics(SM_XVIRTUALSCREEN) != virtual_x || GetSystemMetrics(SM_YVIRTUALSCREEN) != virtual_y)
+    {
+        if (GetTickCount64() < deadline) return TRUE;
+        seen = number;
+        return FALSE;
+    }
+    if (windows2000_shell())
+    {
+        /* A second native configure may arrive just after the primary
+         * changes. Check actual X geometry again on that event, unless
+         * a user began moving or resizing the bar in the meantime. */
+        swprintf(path, MAX_PATH + 32, L"%ls\\taskbar.tsv", directory);
+        if (!GetFileAttributesExW(path, GetFileExInfoStandard, &geometry))
+            return number != seen && GetTickCount64() < deadline;
+        if (number == seen && !CompareFileTime(&geometry.ftLastWriteTime, &last_geometry)) return FALSE;
+        last_geometry = geometry.ftLastWriteTime;
+        SetRect(&source, old_x - x, old_y - y, old_x - x + old_width, old_y - y + old_height);
+        SetRect(&target, 0, 0, width, height);
+        if (!refit_taskbar(tray, source, target, x, y, relocate, &desired) && GetTickCount64() < deadline)
+            return TRUE;
+    }
+    else
+    {
+        if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) mode.dmBitsPerPel = 32;
+        PostMessageW(tray, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(width, height));
+    }
+    seen = number;
+    return FALSE;
+}
+
+static UINT_PTR display_timer;
+
+static void CALLBACK taskbar_display_timer(HWND hwnd, UINT msg, UINT_PTR timer, DWORD now)
+{
+    (void)hwnd; (void)msg; (void)now;
+    if (timer != display_timer || taskbar_display_pending()) return;
+    KillTimer(NULL, display_timer);
+    display_timer = 0;
+}
+
+static void taskbar_display_events(void)
+{
+    if (display_timer) taskbar_display_timer(NULL, WM_TIMER, display_timer, 0);
+    else if (taskbar_display_pending())
+        display_timer = SetTimer(NULL, 0, USER_TIMER_MINIMUM, taskbar_display_timer);
 }
 
 static void shell_key_events(BOOL start)
@@ -607,7 +852,7 @@ static void place_frame(struct client *c)
 {
     RECT outer, inner, wanted;
     POINT origin = {0, 0};
-    GetWindowRect(c->hwnd, &outer);
+    if (c->moving || !GetWindowRect(c->hwnd, &outer)) return;
     GetClientRect(c->hwnd, &inner);
     ClientToScreen(c->hwnd, &origin);
     wanted.left = c->x - (origin.x - outer.left);
@@ -615,8 +860,10 @@ static void place_frame(struct client *c)
     wanted.right = wanted.left + c->width + (outer.right - outer.left - inner.right);
     wanted.bottom = wanted.top + c->height + (outer.bottom - outer.top - inner.bottom);
     if (EqualRect(&wanted, &outer)) return;
+    c->placing = TRUE;
     SetWindowPos(c->hwnd, NULL, wanted.left, wanted.top, wanted.right - wanted.left,
                  wanted.bottom - wanted.top, SWP_NOACTIVATE | SWP_NOZORDER);
+    c->placing = FALSE;
 }
 
 static void frame_geometry(void)
@@ -627,6 +874,9 @@ static void frame_geometry(void)
     long long x, y, width, height, maximized, ax, ay, aw, ah;
     char line[240];
     unsigned i;
+    /* Match winex11's root_to_virtual_screen() for the X11 WM's rectangles. */
+    LONG origin_x = wm_follows_frames ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
+    LONG origin_y = wm_follows_frames ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
     swprintf(path, MAX_PATH + 32, L"%ls\\geometry.tsv", directory);
     file = _wfopen(path, L"rb");
     if (!file) return;
@@ -642,7 +892,7 @@ static void frame_geometry(void)
             if (clients[i].xid == xid && !clients[i].hidden)
             {
                 struct client *c = &clients[i];
-                SetRect(&c->workarea, ax, ay, ax + aw, ay + ah);
+                SetRect(&c->workarea, ax + origin_x, ay + origin_y, ax + origin_x + aw, ay + origin_y + ah);
                 if (!!GetPropW(c->hwnd, L"Win4WineMaximized") != !!maximized)
                 {
                     if (maximized) SetPropW(c->hwnd, L"Win4WineMaximized", (HANDLE)1);
@@ -652,7 +902,7 @@ static void frame_geometry(void)
                 /* (not while a drag restores it: the WM has not had "restore" yet) */
                 if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd))
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
-                c->x = x; c->y = y; c->width = width; c->height = height;
+                c->x = x + origin_x; c->y = y + origin_y; c->width = width; c->height = height;
                 place_frame(c);
                 break;
             }
@@ -1707,10 +1957,10 @@ static struct { HWND hwnd; enum snap_side side; HMONITOR monitor; BOOL known; RE
 
 static BOOL snap_window(HWND hwnd)
 {
-    WCHAR name[80];
+    WCHAR name[80] = L"";
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
     if (!hwnd || !IsWindowVisible(hwnd) || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
-    GetClassNameW(hwnd, name, 80);
+    if (!GetClassNameW(hwnd, name, ARRAYSIZE(name))) return FALSE;
     return wcsicmp(name, L"Progman") && wcsicmp(name, L"Shell_TrayWnd") && wcsicmp(name, L"WorkerW") &&
            wcsicmp(name, L"DV2ControlHost") && wcsicmp(name, L"Win4WineSwitch");
 }
@@ -1725,7 +1975,8 @@ static RECT snap_box(HMONITOR monitor, enum snap_side side)
 {
     MONITORINFO info = {.cbSize = sizeof(info)};
     RECT box;
-    GetMonitorInfoW(monitor, &info);
+    if (!GetMonitorInfoW(monitor, &info))
+        GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &info);
     box = info.rcWork;
     if (side == SNAP_LEFT || side == SNAP_QTL || side == SNAP_QBL)
         box.right = box.left + (box.right - box.left) / 2;
@@ -1815,7 +2066,7 @@ static void snap_place(HWND hwnd, enum snap_side side, HMONITOR monitor, const R
     entry = snap_find(hwnd);
     if (!entry)
         for (i = 0; i < MAX_SNAPPED && !entry; ++i) if (!snapped[i].hwnd) entry = &snapped[i];
-    if (!entry) return;
+    if (!entry || IsRectEmpty(&box) || IsRectEmpty(restore)) return;
     entry->hwnd = hwnd;
     entry->side = side;
     entry->restore = *restore;
@@ -1832,11 +2083,11 @@ static void CALLBACK snap_pending_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD 
 {
     (void)hwnd; (void)msg; (void)time;
     if (id != snap_pending.timer) return;
-    if (!IsWindow(snap_pending.hwnd) || (snap_zoomed(snap_pending.hwnd) && ++snap_pending.tries < 40)) return;
+    if (IsWindow(snap_pending.hwnd) && snap_zoomed(snap_pending.hwnd) && ++snap_pending.tries < 40) return;
     KillTimer(NULL, snap_pending.timer);
     snap_pending.timer = 0;
-    if (snap_zoomed(snap_pending.hwnd)) return;
-    if (!snap_pending.known) GetWindowRect(snap_pending.hwnd, &snap_pending.restore);
+    if (!IsWindow(snap_pending.hwnd) || snap_zoomed(snap_pending.hwnd)) return;
+    if (!snap_pending.known && !GetWindowRect(snap_pending.hwnd, &snap_pending.restore)) return;
     snap_place(snap_pending.hwnd, snap_pending.side, snap_pending.monitor, &snap_pending.restore);
 }
 
@@ -1844,7 +2095,7 @@ static void snap_to(HWND hwnd, enum snap_side side, HMONITOR monitor)
 {
     struct snapped *entry = snap_find(hwnd);
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
-    RECT restore;
+    RECT restore = {0};
     if (side == SNAP_TOP)
     {
         if ((style & WS_MAXIMIZEBOX) && !snap_zoomed(hwnd)) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
@@ -1871,7 +2122,7 @@ static void snap_to(HWND hwnd, enum snap_side side, HMONITOR monitor)
             return;
         }
     }
-    if (!entry) GetWindowRect(hwnd, &restore);
+    if (!entry && !GetWindowRect(hwnd, &restore)) return;
     snap_place(hwnd, side, monitor, &restore);
 }
 
@@ -1885,6 +2136,14 @@ static void snap_unsnap(struct snapped *entry)
         return;
     }
     snap_forget(hwnd);
+    /* A saved normal rectangle can be on a monitor that has gone away. */
+    POINT caption = {restore.left + min(48, (restore.right - restore.left) / 2), restore.top + 12};
+    if (!MonitorFromPoint(caption, MONITOR_DEFAULTTONULL))
+    {
+        MONITORINFO info = {.cbSize = sizeof(info)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info))
+            OffsetRect(&restore, info.rcWork.left + 24 - restore.left, info.rcWork.top + 24 - restore.top);
+    }
     SetWindowPos(hwnd, NULL, restore.left, restore.top, restore.right - restore.left,
                  restore.bottom - restore.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -1894,7 +2153,7 @@ static HMONITOR snap_neighbour(HMONITOR monitor, int direction)
 {
     MONITORINFO info = {.cbSize = sizeof(info)};
     POINT pt;
-    GetMonitorInfoW(monitor, &info);
+    if (!GetMonitorInfoW(monitor, &info)) return NULL;
     pt.x = direction < 0 ? info.rcMonitor.left - 1 : info.rcMonitor.right;
     pt.y = (info.rcMonitor.top + info.rcMonitor.bottom) / 2;
     return MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
@@ -1964,7 +2223,6 @@ static enum snap_side snap_edge(HWND hwnd, POINT pt, HMONITOR *monitor)
                    : pt.y >= info.rcMonitor.bottom - SNAP_CORNER))
         {
             beyond.x = west ? info.rcMonitor.left - 1 : info.rcMonitor.right;
-            beyond.y = (info.rcMonitor.top + info.rcMonitor.bottom) / 2;
             if (!MonitorFromPoint(beyond, MONITOR_DEFAULTTONULL))
                 return west ? (north ? SNAP_QTL : SNAP_QBL) : (north ? SNAP_QTR : SNAP_QBR);
         }
@@ -2201,6 +2459,11 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
     if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
+    else if (wm_follows_frames && event == EVENT_OBJECT_SHOW && hwnd == FindWindowW(L"Shell_TrayWnd", NULL))
+    {
+        taskbar_display_events();
+        dirty = TRUE;
+    }
     else if (win2k_startup && !win2k_painted && (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE)) dirty = TRUE;
     else if (event == EVENT_OBJECT_DESTROY) dirty |= contains(previous, previous_count, hwnd);
     else if (GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()) dirty = TRUE;
@@ -2254,6 +2517,7 @@ int wmain(int argc, WCHAR **argv)
     snap_start();
     if (snap_enabled)
         SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (wm_follows_frames) taskbar_display_events();
     shell_key_events(TRUE);
     snap_compositor_events(TRUE);
     for (;;)
@@ -2304,6 +2568,7 @@ int wmain(int argc, WCHAR **argv)
         if (MsgWaitForMultipleObjects(1, &changes, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0)
         {
             FindNextChangeNotification(changes);
+            if (wm_follows_frames) taskbar_display_events();
             dirty = TRUE;
         }
     }

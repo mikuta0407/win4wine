@@ -60,7 +60,7 @@ compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c"
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.
 helpers=$root/xp-explorer/helpers
 compile "$root/.local/bridge/win4wine-taskbar-lock.dll" "$helpers/taskbar-lock.c" \
-    -shared -Wl,--kill-at -luser32 -ladvapi32
+    -shared -Wl,--kill-at -luser32 -lgdi32 -ladvapi32
 i686-w64-mingw32-windres -I "$helpers" "$helpers/xptray.rc" -O coff -o "$root/.local/bridge/xptray.res"
 compile "$root/.local/bridge/xptray.exe" -std=gnu11 "$helpers/xptray.c" "$helpers/network-navigation.c" \
     "$root/.local/bridge/xptray.res" -mwindows -lcomctl32 -lgdi32 -luser32 -lkernel32 -lole32 -luuid

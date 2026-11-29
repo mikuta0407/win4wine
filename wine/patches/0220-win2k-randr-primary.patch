@@ -1,0 +1,228 @@
+Subject: [PATCH] winex11: apply primary monitor changes from the Windows 2000 shell
+
+Purpose: Windows Display Properties stages per-monitor modes with CDS_NORESET
+before committing them. Wine accepted CDS_SET_PRIMARY without switching the
+RandR primary output.
+
+Scope: the Windows 2000 shell profile. Select the requested active source
+when placing the displays and commit its RandR output after setting modes.
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -1855,13 +1855,14 @@
+     if (!(source = calloc( 1, sizeof(*source) ))) return;
+     source->refcount = 1;
+     source->gpu = gpu_acquire( gpu );
+-    source->id = ctx->source_count + (ctx->has_primary ? 0 : 1);
+     source->state_flags = state_flags;
+-    if (state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE)
+-    {
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && !is_virtual_desktop())
++        source->id = ctx->source_count; /* Keep the Win32 name paired with the RandR output. */
++    else if (state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE)
+         source->id = 0;
+-        ctx->has_primary = TRUE;
+-    }
++    else
++        source->id = ctx->source_count + (ctx->has_primary ? 0 : 1);
++    if (state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE) ctx->has_primary = TRUE;
+     source->dpi = dpi;
+ 
+     /* Wine specific config key where source settings will be held, symlinked with the logically indexed config key */
+@@ -4331,6 +4332,8 @@
+     }
+ }
+ 
++static LONG win2k_pending_primary;
++
+ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmode,
+                                     HWND hwnd, DWORD flags, void *lparam )
+ {
+@@ -4358,7 +4361,32 @@
+         return DISP_CHANGE_SUCCESSFUL;
+     }
+ 
+-    if (!(primary = find_primary_source())) primary_name[0] = 0;
++    primary = find_primary_source();
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        struct source *requested = (flags & CDS_SET_PRIMARY) ? target : NULL;
++        if (!target)
++        {
++            LONG pending = InterlockedExchange( &win2k_pending_primary, 0 );
++            if (pending) requested = find_source_by_index( pending - 1 );
++        }
++        flags &= ~CDS_SET_PRIMARY;
++        if (requested)
++        {
++            mode = displays;
++            LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
++            {
++                if (source->id == requested->id && !is_detached_mode( mode ))
++                {
++                    primary = requested;
++                    flags |= CDS_SET_PRIMARY;
++                    break;
++                }
++                mode = NEXT_DEVMODEW(mode);
++            }
++        }
++    }
++    if (!primary) primary_name[0] = 0;
+     else
+     {
+         char device_name[CCHDEVICENAME];
+@@ -4419,7 +4447,14 @@
+ 
+     if (!source_get_full_mode( source, devmode, &full_mode )) ret = DISP_CHANGE_BADMODE;
+     else if ((flags & CDS_UPDATEREGISTRY) && !source_set_registry_settings( source, &full_mode )) ret = DISP_CHANGE_NOTUPDATED;
+-    else if (flags & (CDS_TEST | CDS_NORESET)) ret = DISP_CHANGE_SUCCESSFUL;
++    else if (flags & (CDS_TEST | CDS_NORESET))
++    {
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
++            (flags & (CDS_TEST | CDS_NORESET | CDS_SET_PRIMARY | CDS_UPDATEREGISTRY)) ==
++            (CDS_NORESET | CDS_SET_PRIMARY | CDS_UPDATEREGISTRY))
++            InterlockedExchange( &win2k_pending_primary, source->id + 1 );
++        ret = DISP_CHANGE_SUCCESSFUL;
++    }
+     else ret = apply_display_settings( source, &full_mode, hwnd, flags, lparam );
+     source_release( source );
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -836,6 +836,7 @@
+      *
+      * Return DISP_CHANGE_*, same as ChangeDisplaySettingsExW() return values */
+     LONG (*set_current_mode)(x11drv_settings_id id, const struct x11drv_mode *mode);
++    void (*set_primary)(x11drv_settings_id id);
+ };
+ 
+ #define NEXT_DEVMODEW(mode) ((DEVMODEW *)((char *)((mode) + 1) + (mode)->dmDriverExtra))
+diff --git a/dlls/winex11.drv/display.c b/dlls/winex11.drv/display.c
+--- a/dlls/winex11.drv/display.c
++++ b/dlls/winex11.drv/display.c
+@@ -28,6 +28,7 @@
+ #define WIN32_NO_STATUS
+ #include "x11drv.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(x11drv);
+ 
+@@ -139,7 +140,7 @@
+ /* default handler only gets the current X desktop resolution */
+ void X11DRV_Settings_Init(void)
+ {
+-    struct x11drv_settings_handler nores_handler;
++    struct x11drv_settings_handler nores_handler = {0};
+ 
+     depths = screen_bpp == 32 ? depths_32 : depths_24;
+ 
+@@ -213,7 +214,7 @@
+ LONG X11DRV_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HWND hwnd, DWORD flags, LPVOID lpvoid )
+ {
+     INT left_most = INT_MAX, top_most = INT_MAX;
+-    LONG count, ret = DISP_CHANGE_FAILED;
++    LONG count, primary = -1, ret = DISP_CHANGE_FAILED;
+     struct x11drv_mode *modes;
+     x11drv_settings_id *ids;
+     DEVMODEW *mode;
+@@ -234,6 +235,7 @@
+     {
+         BOOL is_primary = !wcsicmp( mode->dmDeviceName, primary_name );
+         if (!settings_handler.get_id( mode->dmDeviceName, is_primary, ids + count )) goto done;
++        if (is_primary) primary = count;
+         mode->dmPosition.x -= left_most;
+         mode->dmPosition.y -= top_most;
+         if ((ret = x11drv_mode_from_devmode( ids[count], mode, modes + count ))) goto done;
+@@ -255,6 +257,10 @@
+         TRACE( "  setting %s mode %s\n", debugstr_w(modes[i].mode.dmDeviceName), debugstr_devmodew(&modes[i].mode) );
+         ret = settings_handler.set_current_mode( ids[i], modes + i );
+     }
++
++    if (!ret && primary >= 0 && (flags & CDS_SET_PRIMARY) && settings_handler.set_primary &&
++        win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++        settings_handler.set_primary( ids[primary] );
+ 
+     XUngrabServer( gdi_display );
+     XFlush( gdi_display );
+diff --git a/dlls/winex11.drv/xrandr.c b/dlls/winex11.drv/xrandr.c
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -34,6 +34,7 @@
+ #include <dlfcn.h>
+ #include "x11drv.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xrandr);
+ #ifdef HAVE_XRRGETPROVIDERRESOURCES
+@@ -80,6 +81,7 @@
+ MAKE_FUNCPTR(XRRSetScreenSize)
+ MAKE_FUNCPTR(XRRSelectInput)
+ MAKE_FUNCPTR(XRRGetOutputPrimary)
++MAKE_FUNCPTR(XRRSetOutputPrimary)
+ MAKE_FUNCPTR(XRRGetProviderResources)
+ MAKE_FUNCPTR(XRRFreeProviderResources)
+ MAKE_FUNCPTR(XRRGetProviderInfo)
+@@ -125,6 +127,7 @@
+         LOAD_FUNCPTR(XRRSetScreenSize);
+         LOAD_FUNCPTR(XRRSelectInput);
+         LOAD_FUNCPTR(XRRGetOutputPrimary);
++        LOAD_FUNCPTR(XRRSetOutputPrimary);
+         LOAD_FUNCPTR(XRRGetProviderResources);
+         LOAD_FUNCPTR(XRRFreeProviderResources);
+         LOAD_FUNCPTR(XRRGetProviderInfo);
+@@ -687,6 +690,11 @@
+     }
+ 
+     return IsRectEmpty( &primary_rect ) ? first_rect : primary_rect;
++}
++
++static void xrandr14_set_primary( x11drv_settings_id id )
++{
++    pXRRSetOutputPrimary( gdi_display, root_window, (RROutput)id.id );
+ }
+ 
+ static BOOL is_crtc_primary( RECT primary, const XRRCrtcInfo *crtc )
+@@ -875,8 +883,8 @@
+         pXRRFreeProviderInfo( provider_info );
+     }
+ 
+-    /* Make primary GPU the first */
+-    if (primary_provider > 0)
++    /* Keep DISPLAYn mapped to the same output while Win2k changes its primary. */
++    if (primary_provider > 0 && win4wine_shell() != WIN4WINE_SHELL_WIN2K)
+     {
+         struct x11drv_gpu tmp = gpus[0];
+         gpus[0] = gpus[primary_provider];
+@@ -1038,8 +1046,8 @@
+         }
+     }
+ 
+-    /* Make primary adapter the first */
+-    if (primary_adapter)
++    /* Keep DISPLAYn mapped to the same output while Win2k changes its primary. */
++    if (primary_adapter && win4wine_shell() != WIN4WINE_SHELL_WIN2K)
+     {
+         struct x11drv_adapter tmp = adapters[0];
+         adapters[0] = adapters[primary_adapter];
+@@ -1668,7 +1676,7 @@
+ void X11DRV_XRandR_Init(void)
+ {
+     struct x11drv_display_device_handler display_handler;
+-    struct x11drv_settings_handler settings_handler;
++    struct x11drv_settings_handler settings_handler = {0};
+     int event_base, error_base, minor, ret;
+     static int major;
+     Bool ok;
+@@ -1748,6 +1756,7 @@
+         settings_handler.get_modes = xrandr14_get_modes;
+         settings_handler.get_current_mode = xrandr14_get_current_mode;
+         settings_handler.set_current_mode = xrandr14_set_current_mode;
++        settings_handler.set_primary = xrandr14_set_primary;
+         X11DRV_Settings_SetHandler( &settings_handler );
+     }
+ #endif

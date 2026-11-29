@@ -95,6 +95,14 @@ if [[ ${1:-} == --win2k ]]; then
     done
     sudo install -d -m755 "$share/code" "$resources/system32" "$resources/fonts"
     sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,w2kdialog,w2kconfig}.py "$share/code/"
+    sudo install -m644 "$root/session/display_layout.py" "$share/code/"
+    # The greeter runs as lightdm. Share only the monitor layout, without
+    # opening the user's home directory or granting LightDM write access.
+    if [[ ${SUDO_UID:-$(id -u)} != 0 ]]; then
+        sudo install -d -m755 /var/lib/win4wine/display-layout
+        sudo install -d -m755 -o "${SUDO_UID:-$(id -u)}" -g "${SUDO_GID:-$(id -g)}" \
+            "/var/lib/win4wine/display-layout/${SUDO_UID:-$(id -u)}"
+    fi
     sudo install -m755 "$root/greeter/win2k-greeter.py" "$root/greeter/w2k-splash.py" "$share/code/"
     sudo install -m644 "$assets/system32/msgina.dll" "$assets/system32/winlogon.exe" "$resources/system32/"
     sudo install -m644 "${fonts[@]/#/"$assets/fonts/"}" "$resources/fonts/"
