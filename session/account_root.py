@@ -12,7 +12,10 @@ Installed as /usr/local/libexec/win4wine-account, a root-owned copy of this file
 caller: it refuses to run otherwise, so that no file the user can write ever
 runs as root. The caller (PKEXEC_UID) must be in the group sudo.
 
-An account is a Linux user with a uid from 1000 to 59999 and a login shell.
+An account is a Linux user with a uid from 1000 to 59999 and a login shell, or
+nologin's. A new one gets nologin's: it is for sharing only. It opens the
+shared folders with its password, but cannot log on, at the logon screen (which
+leaves it out) or elsewhere: an account of its own has no XP desktop yet.
 Every command is run with a list of arguments, never through a shell, and no
 password goes on a command line or into a message.
 
@@ -32,6 +35,9 @@ ADMIN_GROUP = 'sudo'
 # The groups XP's accounts may be in: Power Users and Users are both "users".
 GROUPS = ('sudo', 'users')
 FIRST_UID, LAST_UID = 1000, 59999
+# The shell of an account for sharing only. LightDM hides it from the logon
+# screen (hidden-shells in /etc/lightdm/users.conf).
+SHARING_SHELL = '/usr/sbin/nologin'
 NAME = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 # The commands, by their absolute paths: pkexec does not give a search path.
 USERADD, USERDEL, USERMOD = '/usr/sbin/useradd', '/usr/sbin/userdel', '/usr/sbin/usermod'
@@ -69,6 +75,10 @@ class Account:
     gecos: str
     shell: str
 
+    @property
+    def logs_on(self):
+        return self.shell != SHARING_SHELL
+
 
 class System:
     """The machine: its accounts, and the commands that change them."""
@@ -83,11 +93,11 @@ class System:
         return next((entry for entry in self.passwd_entries() if entry.pw_name == name), None)
 
     def accounts(self):
-        """The Linux users that are accounts (decision 5 of the plan)."""
+        """The Linux users that are accounts (decisions 5 and 12 of the plan)."""
         return [Account(entry.pw_name, entry.pw_uid, entry.pw_gid, entry.pw_gecos, entry.pw_shell)
                 for entry in self.passwd_entries()
                 if FIRST_UID <= entry.pw_uid <= LAST_UID and entry.pw_shell
-                and not entry.pw_shell.endswith(('nologin', 'false'))]
+                and (entry.pw_shell == SHARING_SHELL or not entry.pw_shell.endswith(('nologin', 'false')))]
 
     def account(self, name):
         return next((account for account in self.accounts() if account.name == name), None)
@@ -105,6 +115,11 @@ class System:
     def members(self, group):
         """The accounts in GROUP."""
         return [account for account in self.accounts() if self.in_group(account, group)]
+
+    def is_last_admin(self, account):
+        """Whether nobody else could administer the computer without ACCOUNT:
+        an administrator who cannot log on does not count."""
+        return [a for a in self.members(ADMIN_GROUP) if a.logs_on] == [account]
 
 
 def run_command(argv, stdin=None):
@@ -173,7 +188,7 @@ def add(system, name, fullname, password):
     check_password(password)
     if system.passwd(name) is not None:
         raise Refused(USER_EXISTS, f'The user {name} already exists')
-    command(system, [USERADD, '-m', '-s', '/bin/bash', '-G', 'users', '-c', fullname, name])
+    command(system, [USERADD, '-m', '-s', SHARING_SHELL, '-G', 'users', '-c', fullname, name])
     try:
         set_password(system, name, password)
     except Refused:
@@ -187,8 +202,7 @@ def delete(system, caller_uid, name):
     account = account_of(system, name)
     if account.uid == caller_uid:
         raise Refused(ACCESS_DENIED, 'The account in use cannot be deleted')
-    admins = system.members(ADMIN_GROUP)
-    if account in admins and len(admins) == 1:
+    if system.is_last_admin(account):
         raise Refused(LAST_ADMIN, 'The last administrator cannot be removed')
     # The home folder stays (decision 10). Samba's entry goes after the account,
     # so that a busy one keeps its password. Failing here is harmless: no entry.
@@ -222,8 +236,7 @@ def group(system, action, group_name, name):
     elif action == 'remove':
         if not system.in_group(account, group_name):
             raise Refused(MEMBER_NOT_IN_ALIAS, f'{name} is not in {group_name}')
-        admins = system.members(ADMIN_GROUP)
-        if group_name == ADMIN_GROUP and account in admins and len(admins) == 1:
+        if group_name == ADMIN_GROUP and system.is_last_admin(account):
             raise Refused(LAST_ADMIN, 'The last administrator cannot be removed')
         command(system, [GPASSWD, '-d', name, group_name])
     else:

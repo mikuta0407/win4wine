@@ -5,10 +5,11 @@
  * NetUserGetLocalGroups, and names their SIDs with advapi32's LookupAccount*.
  * Wine's netapi32 passes those calls for the local computer to this DLL
  * (patch 0183), named by the value AccountProvider of HKLM\Software\win4wine,
- * and advapi32 asks it for names of accounts (patch 0184).
+ * and advapi32 asks it for names of accounts (patch 0185).
  *
- * An account is a Linux user with a uid from 1000 to 59999 and a login shell
- * (session/account_root.py's rule). Its SID is S-1-5-21-0-0-0-UID, Wine's
+ * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
+ * or nologin's, as new ones have: for sharing only (session/account_root.py's
+ * rule). Its SID is S-1-5-21-0-0-0-UID, Wine's
  * computer SID with the uid; the session's user is always -1000, as Wine's
  * token says, and a Linux user with uid 1000 who is not the session's is left
  * out. Administrators are the members of sudo, and Power Users the other
@@ -44,6 +45,8 @@
 #define FIRST_UID 1000
 #define LAST_UID 59999
 #define SESSION_RID 1000
+/* The shell of an account for sharing only, which cannot log on. */
+#define SHARING_SHELL "/usr/sbin/nologin"
 /* S-1-5-21-0-0-0-RID, the length of which is 28. */
 #define SID_BYTES 32
 /* What a user or member structure takes beyond its own, at most. */
@@ -246,8 +249,9 @@ static struct account *load_accounts(DWORD *count)
         if (split(line, fields, 7) < 7) continue;
         uid = strtoul(fields[2], NULL, 10);
         gid = strtoul(fields[3], NULL, 10);
-        if (uid < FIRST_UID || uid > LAST_UID || !fields[6][0] || ends_with(fields[6], "nologin") ||
-            ends_with(fields[6], "false") || strlen(fields[0]) >= LOGIN_CHARS)
+        if (uid < FIRST_UID || uid > LAST_UID || !fields[6][0] || strlen(fields[0]) >= LOGIN_CHARS ||
+            (strcmp(fields[6], SHARING_SHELL) &&
+             (ends_with(fields[6], "nologin") || ends_with(fields[6], "false"))))
             continue;
         account->session = !strcmp(fields[0], session);
         /* Wine's token says the session's user is -1000: another uid 1000 is left out. */

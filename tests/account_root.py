@@ -22,6 +22,7 @@ PASSWD = [
     ('daemon', 1, 1, 'daemon', '/usr/sbin/nologin'),
     ('visitor', 1001, 1001, 'Visitor', '/bin/sh'),
     ('locked', 1002, 1002, '', '/bin/false'),
+    ('sharer', 1004, 1004, 'Sharer', '/usr/sbin/nologin'),
 ]
 GROUPS = {'sudo': (27, ['tester']), 'users': (100, ['visitor']), 'audio': (29, [])}
 
@@ -61,7 +62,8 @@ class Machine:
         args = argv[1:]
         if name == 'useradd':
             user = args[-1]
-            self.passwd.append(Entry(user, 1003, 1003, args[args.index('-c') + 1], '/bin/bash'))
+            shell = args[args.index('-s') + 1]
+            self.passwd.append(Entry(user, 1003, 1003, args[args.index('-c') + 1], shell))
             self.groups['users'].gr_mem.append(user)
         elif name == 'userdel':
             self.passwd = [entry for entry in self.passwd if entry.pw_name != args[-1]]
@@ -99,15 +101,21 @@ class Accounts(unittest.TestCase):
     def names(self):
         return [entry.pw_name for entry in self.machine.passwd]
 
-    def test_accounts_are_users_with_a_login_shell(self):
-        self.assertEqual([account.name for account in self.system.accounts()], ['tester', 'visitor'])
+    def test_accounts(self):
+        # Users with a login shell, and those for sharing only (nologin's); not
+        # the system's, and not those locked with /bin/false.
+        self.assertEqual([account.name for account in self.system.accounts()], ['tester', 'visitor', 'sharer'])
+        self.assertEqual([account.logs_on for account in self.system.accounts()], [True, True, False])
 
     def test_add(self):
         self.assertEqual(self.answer(['add', 'anna', 'Anna Lee'], 'pw1\n'), ['ok', ''])
         self.assertIn('anna', self.names())
-        self.assertIn(('/usr/sbin/useradd', '-m', '-s', '/bin/bash', '-G', 'users', '-c', 'Anna Lee', 'anna'),
+        self.assertIn(('/usr/sbin/useradd', '-m', '-s', '/usr/sbin/nologin', '-G', 'users', '-c', 'Anna Lee', 'anna'),
                       [tuple(argv) for argv, _ in self.machine.calls])
         self.assertIn('anna', self.machine.smb)
+        # For sharing only, and still an account: it can be changed.
+        self.assertFalse(self.system.account('anna').logs_on)
+        self.assertEqual(self.answer(['fullname', 'anna', 'Anna']), ['ok', ''])
 
     def test_add_refusals(self):
         self.assertEqual(self.answer(['add', 'Bad Name', 'x'], 'pw\n')[:2], ['error', str(helper.BAD_USERNAME)])
@@ -189,6 +197,15 @@ class Accounts(unittest.TestCase):
         # audio is not a group LunaticOS manages.
         self.assertEqual(self.answer(['group', 'remove', 'audio', 'tester'])[:2],
                          ['error', str(helper.INVALID_PARAMETER)])
+
+    def test_last_admin_who_can_log_on(self):
+        # An administrator for sharing only cannot log on, so does not count.
+        self.assertEqual(self.answer(['group', 'add', 'sudo', 'sharer']), ['ok', ''])
+        self.assertEqual(self.answer(['group', 'remove', 'sudo', 'tester'])[:2],
+                         ['error', str(helper.LAST_ADMIN)])
+        self.assertEqual(self.answer(['group', 'remove', 'sudo', 'sharer']), ['ok', ''])
+        self.answer(['group', 'add', 'sudo', 'sharer'])
+        self.assertEqual(self.answer(['delete', 'sharer']), ['ok', ''])
 
     def test_group_names(self):
         self.assertEqual(self.answer(['group', 'add', 'root', 'visitor'])[:2], ['error', str(helper.INVALID_PARAMETER)])
