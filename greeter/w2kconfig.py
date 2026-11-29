@@ -17,6 +17,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 PATH = Path('/etc/win4wine/win2k-greeter.json')
@@ -24,22 +25,28 @@ PLYMOUTH = Path('/usr/share/plymouth/themes')
 BOOT_STYLES = {'standard': 'win4wine', 'blackwingcat': 'win4wine-blackwingcat'}
 
 
-DEFAULT_TAGLINE = (('Built on ', False, False), ('NT', True, False), (' Technology', False, False))
-
-
-def tagline_runs(value):
-    """Return plain-text runs with optional bold and italic attributes."""
+def tagline_runs(value, resource=None):
+    """Use the configured runs, or the formatting from the local resource."""
     if isinstance(value, str):
         value = [{'text': value}]
-    if not isinstance(value, list):
-        return DEFAULT_TAGLINE
+    if isinstance(value, list) and all(isinstance(run, dict) and isinstance(run.get('text'), str)
+                                       for run in value):
+        runs = []
+        for run in value:
+            text = run['text'].replace('\n', ' ').replace('\r', ' ').replace('\0', '')
+            if text:
+                runs.append((text, run.get('bold') is True, run.get('italic') is True))
+        return tuple(runs)
     runs = []
-    for run in value:
-        if not isinstance(run, dict) or not isinstance(run.get('text'), str):
-            return DEFAULT_TAGLINE
-        text = run['text'].replace('\n', ' ').replace('\r', ' ').replace('\0', '')
-        if text:
-            runs.append((text, run.get('bold') is True, run.get('italic') is True))
+    bold = italic = False
+    for part in re.split(r'(</?[bi]>)', resource or '', flags=re.IGNORECASE):
+        tag = part.lower()
+        if tag in ('<b>', '</b>'):
+            bold = tag == '<b>'
+        elif tag in ('<i>', '</i>'):
+            italic = tag == '<i>'
+        elif part:
+            runs.append((part, bold, italic))
     return tuple(runs)
 
 

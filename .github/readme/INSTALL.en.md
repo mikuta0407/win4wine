@@ -34,6 +34,9 @@ On Fedora, pass the same arguments to `scripts/setup-fedora.sh`. It installs dep
 scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --greeter
 ```
 
+To use the BlackWingCat Extended Kernel startup artwork, supply your own Extended Kernel package and follow
+the [Plymouth theme setup](../../docs/win2k.md#セッション設定と通知領域).
+
 | Option | Meaning |
 |---|---|
 | `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO |

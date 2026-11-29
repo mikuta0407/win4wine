@@ -33,6 +33,9 @@ Fedora では同じ引数を `scripts/setup-fedora.sh` に渡します。DNF で
 scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --greeter
 ```
 
+黒翼猫拡張コアのカーネルロード画面を表示するには、利用者が拡張コアを用意し、
+[黒翼猫版の起動画面の手順](docs/win2k.md#セッション設定と通知領域)で適用します。
+
 | オプション | 意味 |
 |---|---|
 | `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO |

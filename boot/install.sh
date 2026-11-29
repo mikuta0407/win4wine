@@ -176,21 +176,10 @@ fi
 mv -fT -- "$new" "$current"
 published=yes
 python3 "$here/remove-legacy-payload.py" "$kernel" "$backup"
-install -Dm755 "$here/plymouth-handoff.sh" /usr/local/lib/win4wine/plymouth-handoff
-install -Dm644 "$here/lightdm-plymouth.conf" /etc/systemd/system/lightdm.service.d/70-win4wine-plymouth.conf
+"$here/install-handoff.sh"
 if lightdm_config=$(lightdm --show-config 2>&1); then
     if command -v xsetroot >/dev/null && [[ $lightdm_config != *display-setup-script=* ]]; then
         install -Dm644 "$here/lightdm-root-colour.conf" /etc/lightdm/lightdm.conf.d/94-win4wine-root-colour.conf
     fi
-    # Xorg's modesetting driver can copy the existing KMS framebuffer when
-    # the root window is created. Only amend Fedora's stock server command.
-    xserver=$(sed -n 's/^[[:space:]]*[[:alnum:]]*[[:space:]]*xserver-command=//p' <<<"$lightdm_config")
-    if [[ $xserver == 'X -core -noreset' ]]; then
-        install -Dm644 "$here/lightdm-xorg-handoff.conf" /etc/lightdm/lightdm.conf.d/93-win4wine-xorg-handoff.conf
-    fi
 fi
-for action in poweroff reboot; do
-    install -Dm644 "$here/power-plymouth.conf" "/etc/systemd/system/plymouth-$action.service.d/70-win4wine-plymouth.conf"
-done
-systemctl daemon-reload
 printf 'Activated %s for %s. Boot backup: %s\n' "$theme_name" "$version" "$backup"

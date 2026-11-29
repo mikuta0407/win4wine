@@ -1,0 +1,11 @@
+[Unit]
+Description=Retain the Win4Wine Plymouth frame at power-off or reboot
+DefaultDependencies=no
+After=plymouth-poweroff.service plymouth-reboot.service final.target
+Before=systemd-poweroff.service systemd-reboot.service
+ConditionPathExists=/run/win4wine-plymouth-power-console
+ConditionFileIsExecutable=/usr/libexec/plymouth/plymouthd-fd-escrow
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/win4wine/plymouth-handoff retain-power

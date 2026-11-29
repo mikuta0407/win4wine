@@ -1,0 +1,16 @@
+[Unit]
+Description=Preserve ALSA output for the Windows 2000 shutdown sound
+DefaultDependencies=no
+After=systemd-logind.service
+Wants=systemd-logind.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/win4wine/shutdown-audio-access.py
+RuntimeDirectory=win4wine-shutdown-audio
+NoNewPrivileges=yes
+ProtectSystem=strict
+InaccessiblePaths=-/home -/root
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_FOWNER
+
+[Install]
+WantedBy=multi-user.target

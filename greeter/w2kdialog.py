@@ -25,7 +25,7 @@ Windows 2000 (1920x1080, 96 DPI; see login-ref/ in the working tree):
   it is not shown (it appears only with a reader present), and the
   "Press C-A-D Message" static is a placeholder msgina fills with
   string 1810 and places beside the icon. The tagline under the banner
-  is Tahoma, regular weight.
+  uses Tahoma with the formatting from the local string resource.
 - The logon dialog starts folded: user name and password only, with the
   Cancel button disabled. "Options" grows it by the dial-up row (a
   stand-alone machine shows no domain row) and the Shut Down button.
@@ -86,6 +86,7 @@ IDS_SHUTDOWN, IDS_RESTART, IDS_SLEEP, IDS_HIBERNATE = 8000, 8002, 8004, 8008
 IDS_SHUTDOWN_DESC, IDS_RESTART_DESC, IDS_SLEEP_DESC, IDS_HIBERNATE_DESC = 8001, 8003, 8005, 8009
 IDS_LOGONTITLE, IDS_WRONG = 1501, 1505
 IDS_SHUTTING_DOWN = 1684
+IDS_TAGLINE = 8100
 IDS_CAD, IDS_OPTIONS_MORE, IDS_OPTIONS_LESS = 1810, 1800, 1801
 IDI_KEYBOARD, IDI_SHUTDOWN = 109, 22
 # The banners msgina paints itself, above the dialogs' fields; they are
@@ -229,8 +230,8 @@ class Assets:
     def __init__(self, root, lang, tagline=None):
         self.root = Path(root)
         self.language = LANGUAGES.get(lang, 0x409)
-        self.tagline = tagline_runs(tagline)
         self.msgina = Resources(self.root / 'system32/msgina.dll')
+        self.tagline = tagline_runs(tagline, self.string(IDS_TAGLINE))
         self.banners = {n: Bitmap(self.msgina.bitmap(n)) for n in (IDB_LOGON, IDB_SHUTDOWN, IDB_STRIP)}
         self._icons = {}
         # winlogon.exe's strings are the status dialog's lines; the session's
@@ -1257,7 +1258,7 @@ STATUS_STEP = 5
 
 
 def shutdown_text(assets):
-    return assets.winlogon_string(IDS_SHUTTING_DOWN) or 'Windows is shutting down...'
+    return assets.winlogon_string(IDS_SHUTTING_DOWN) or 'Shutting down…'
 
 
 def status_surface(screen, text):

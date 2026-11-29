@@ -353,25 +353,33 @@ class Session:
 
     def play_sound(self, event):
         """Play an event from the user's sound scheme alongside the session."""
+        win2k_start = self.shell['name'] == 'win2k' and event == 'SystemStart'
+        if win2k_start:
+            command = win2k_sound.playback_command(self.prefix, event, 'Windows Startup')
+            if command:
+                try:
+                    return self.spawn(command, 'sounds')
+                except OSError as failure:
+                    print(f'Cannot play the Windows 2000 startup sound: {failure}', file=sys.stderr)
+        elif self.shell['marker'] != 'xp-shell.json':
+            return None
         player = ROOT / '.local/bridge/playsound.exe'
         if not player.is_file():
             return None
         command = [self.wine, str(player), event]
-        if self.shell['name'] == 'win2k' and event == 'SystemStart':
+        if win2k_start:
             command.append('--current')
-        elif self.shell['marker'] != 'xp-shell.json':
-            return None
         return self.spawn(command, 'sounds')
 
-    def play_win2k_exit(self):
+    def play_win2k_exit(self, *, shutdown=False):
         with self.exit_sound_lock:
             if self.exit_sound_started:
                 return
             self.exit_sound_started = True
         try:
-            win2k_sound.play_exit(self.prefix, self.state / 'sounds.log')
+            win2k_sound.play_exit(self.prefix, self.state / 'sounds.log', shutdown=shutdown)
         except OSError as failure:
-            print(f'Cannot play the Windows 2000 logoff sound: {failure}', file=sys.stderr)
+            print(f'Cannot play the Windows 2000 exit sound: {failure}', file=sys.stderr)
 
     def prepare_host_shutdown(self):
         if self.power_result is not None:
@@ -380,7 +388,7 @@ class Session:
                 os.write(self.wakeup[1], b'\0')
             except BlockingIOError:
                 pass  # The pipe already has a notification for the main thread.
-        self.play_win2k_exit()
+        self.play_win2k_exit(shutdown=True)
 
     def keyboard(self):
         """The session's keyboard layout from XP's input languages (Wine patch
@@ -907,7 +915,7 @@ class Session:
             self.display_watcher.stop_saving()
         self.show_welcome('logoff')
         if win2k:
-            self.play_win2k_exit()
+            self.play_win2k_exit(shutdown=bool(command))
             self.wait_win2k_status('logoff')
         else:
             self.wait_welcome()
@@ -942,7 +950,7 @@ class Session:
         return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
 
     def end_win2k_power(self, request, command):
-        self.play_win2k_exit()
+        self.play_win2k_exit(shutdown=True)
         if self.display_watcher is not None:
             self.display_watcher.stop_saving()
         with os.fdopen(os.memfd_create('win4wine-shutdown-dialog'), 'r+b') as dialog:

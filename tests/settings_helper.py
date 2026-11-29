@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'session'))
 sys.path.insert(0, str(ROOT / 'greeter'))
 import greeter_sync
+import w2kconfig
 import win4wine_autologin
 
 spec = importlib.util.spec_from_file_location(
@@ -50,6 +51,13 @@ def run_helper(env_extra, request):
 
 
 # --- the greeter JSON store -------------------------------------
+
+check('greeter: media determines default tagline and formatting',
+      w2kconfig.tagline_runs(None, 'A <B>test</B> <i>label</i>') ==
+      (('A ', False, False), ('test', True, False), (' ', False, False), ('label', False, True)))
+check('greeter: configured plain text and hiding override the media',
+      w2kconfig.tagline_runs('<B>custom</B>', 'media') == (('<B>custom</B>', False, False),)
+      and w2kconfig.tagline_runs([], 'media') == ())
 
 with tempfile.TemporaryDirectory() as td:
     path = Path(td) / 'win2k-greeter.json'
