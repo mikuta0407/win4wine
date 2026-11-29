@@ -1,0 +1,15 @@
+LIBRARY lunaticaccounts.dll
+EXPORTS
+    AccountProviderUserEnum@28
+    AccountProviderUserGetInfo@12
+    AccountProviderUserAdd@12
+    AccountProviderUserDel@4
+    AccountProviderUserSetInfo@16
+    AccountProviderUserGetLocalGroups@28
+    AccountProviderLocalGroupEnum@24
+    AccountProviderLocalGroupGetInfo@12
+    AccountProviderLocalGroupGetMembers@28
+    AccountProviderLocalGroupAddMembers@16
+    AccountProviderLocalGroupDelMembers@16
+    AccountProviderLookupSid@24
+    AccountProviderLookupName@24

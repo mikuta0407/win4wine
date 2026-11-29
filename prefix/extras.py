@@ -41,12 +41,12 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '21'
+VERSION = '22'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
            'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py', 'lunaticshare.dll',
-           'smb_share.py')
+           'smb_share.py', 'lunaticaccounts.dll', 'account.py')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
 LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
@@ -265,6 +265,14 @@ def sharing_registry(xpx):
           READ_ONLY_SHARE.hex(), 'REG_BINARY')
     # Wine's netapi32 passes the shares to ours (patch 0180).
     r.add(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\xp\bin\lunaticshare.dll')
+    return r
+
+
+def accounts_registry(xpx):
+    """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0183):
+    lunaticaccounts.dll, which the account helper of session/account.py serves."""
+    r = xpx.Reg()
+    r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\lunaticaccounts.dll')
     return r
 
 
@@ -535,6 +543,7 @@ def apply(prefix, wine):
     regedit(wine, prefix, xpx.xp_registrations(assets))
     if (assets / 'network' / SHARING).is_file():
         regedit(wine, prefix, sharing_registry(xpx).text())
+    regedit(wine, prefix, accounts_registry(xpx).text())
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)
     if (assets / 'intl/input.dll').is_file():
