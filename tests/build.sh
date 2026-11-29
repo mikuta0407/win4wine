@@ -73,6 +73,7 @@ compile "$out/netdrive-test.exe" "$root/tests/netdrive.c" -lmpr -ladvapi32
 compile "$out/netbrowse-test.exe" "$root/tests/netbrowse.c" -lmpr
 compile "$out/netshare-test.exe" "$root/tests/netshare.c" -lnetapi32 -ladvapi32 -lole32 -loleaut32
 compile "$out/inherit-source-test.exe" "$root/tests/inherit-source.c" -ladvapi32
+compile "$out/home-rights-test.exe" -municode "$root/tests/home-rights.c" -ladvapi32
 compile "$out/class-probe.exe" -municode "$root/prefix/class-probe.c" -lole32 -luuid
 
 compile "$out/display-test.exe" -s "$root/tests/display.c" -luxtheme -lgdi32
