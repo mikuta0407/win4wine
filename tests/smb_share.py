@@ -349,6 +349,7 @@ class Sharing(unittest.TestCase):
         reply = helper.answer({'op': 'add', 'name': 'x', 'path': str(vault / 'x')}, samba).split('\n')
         self.assertEqual(reply[:2], ['error', str(helper.ACCESS_DENIED)])
         self.assertIn('belongs to another user', reply[2])
+        self.assertIn('Share a copy in the home folder', reply[2])
         self.assertEqual(mode(vault), 0o700)
         self.assertEqual(self.computer.calls, [])
 

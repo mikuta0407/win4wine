@@ -291,7 +291,8 @@ def add(request, samba):
         if is_private(folder):
             raise Refused(ACCESS_DENIED, f'{folder} is private: visitors cannot pass through it to {path}')
         if os.stat(folder).st_uid != samba.uid:
-            raise Refused(ACCESS_DENIED, f'{folder} belongs to another user: visitors cannot pass through it to {path}')
+            raise Refused(ACCESS_DENIED, f'{folder} belongs to another user: visitors cannot pass through it to {path}. '
+                                         f'Share a copy in the home folder instead')
         granted.append(folder)
     comment = ' '.join(request.get('comment', '').split())
     access = f'{EVERYONE}:{"F" if request.get("writable") == "1" else "R"}'
