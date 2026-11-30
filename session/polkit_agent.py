@@ -397,12 +397,20 @@ class Service:
         return 'unix-process', {'pid': GLib.Variant('u', pid), 'start-time': GLib.Variant('t', started),
                                 'uid': GLib.Variant('i', os.stat(f'/proc/{pid}').st_uid)}
 
-    def describe(self, action):
-        """The description of ACTION in the session's language."""
-        if action not in self.descriptions:
+    def fetch_descriptions(self):
+        """Every action's description in the session's language."""
+        try:
             actions = self.ask(AUTHORITY, AUTHORITY_PATH, AUTHORITY_INTERFACE, 'EnumerateActions',
                                GLib.Variant('(s)', (self.locale,)), '(a(ssssssuuua{ss}))')[0]
             self.descriptions = {entry[0]: entry[1] for entry in actions}
+        except GLib.Error as e:     # asked again when a prompt needs one
+            log(f'no descriptions of the actions: {e.message}')
+        return False
+
+    def describe(self, action):
+        """The description of ACTION."""
+        if action not in self.descriptions:     # not fetched, or installed since
+            self.fetch_descriptions()
         return self.descriptions.get(action, action)
 
     def on_polkitd(self, bus, name, owner):
@@ -421,6 +429,8 @@ class Service:
         kind, values = self.subject
         what = values['session-id' if kind == 'unix-session' else 'pid'].unpack()
         log(f'registered for the {kind.removeprefix("unix-")} {what}')
+        # Now, while nobody waits: it takes 0.2 s on an Atom.
+        GLib.idle_add(self.fetch_descriptions)
 
     def on_polkitd_gone(self, bus, name):
         if self.agent.polkitd:

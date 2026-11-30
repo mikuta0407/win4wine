@@ -5,6 +5,8 @@ The bitmaps and their sizing margins come from the theme file at run time, as
 its NORMALBLUE_INI names them; only Luna's blue. Nothing of them is written
 anywhere. A part that is missing raises KeyError, which names it.
 """
+import struct
+
 import cairo
 
 import welcome
@@ -12,6 +14,35 @@ from xpres import RT_BITMAP, Resources
 
 INI = 'NORMALBLUE_INI'
 MAGENTA = (255, 0, 255)  # what a bitmap without an alpha channel leaves out
+
+
+def bitmap(data, key=None, alpha=False):
+    """welcome.Bitmap of the DIB DATA, but an uncompressed one of 256 colors
+    (credui's banner, most of Luna's parts) without a Python loop over its
+    pixels, which takes 0.2 s for the banner on an Atom."""
+    header, width, height, _, bits, compression, _, _, _, used = struct.unpack_from('<IiiHHIIiiI', data)
+    if bits != 8 or compression:
+        return welcome.Bitmap(data, key=key, alpha=alpha)
+    colors = used or 256
+    start = header + 4 * colors
+    stride = (width + 3) // 4 * 4
+    rows = [data[start + y * stride:start + y * stride + width] for y in range(abs(height))]
+    if height > 0:
+        rows.reverse()  # bottom up
+    indices = b''.join(rows)
+    # For each channel (blue, green, red, alpha) the value of every palette index.
+    tables = [bytearray(256) for _ in range(4)]
+    for i in range(colors):
+        b, g, r = data[header + 4 * i:header + 4 * i + 3]
+        if (r, g, b) != key:
+            tables[0][i], tables[1][i], tables[2][i], tables[3][i] = b, g, r, 255
+    pixels = bytearray(4 * len(indices))
+    for channel, table in enumerate(tables):
+        pixels[channel::4] = indices.translate(bytes(table))
+    picture = welcome.Bitmap.__new__(welcome.Bitmap)
+    picture.width, picture.height = width, abs(height)
+    picture.surface = cairo.ImageSurface.create_for_data(pixels, cairo.FORMAT_ARGB32, width, abs(height), 4 * width)
+    return picture
 
 
 def sections(text):
@@ -65,7 +96,7 @@ class Luna:
             if data is None:
                 raise KeyError(f'{self.path}: no bitmap {name} ([{section}] {key})')
             alpha = data[14:16] == b'\x20\x00'  # 32 bits per pixel
-            self.cache[name] = welcome.Bitmap(data, key=None if alpha else MAGENTA, alpha=alpha)
+            self.cache[name] = bitmap(data, key=None if alpha else MAGENTA, alpha=alpha)
         return self.cache[name]
 
     def state(self, section, index, key):

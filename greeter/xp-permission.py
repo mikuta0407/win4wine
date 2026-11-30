@@ -89,18 +89,10 @@ def load(args, line):
 
 def show(args, dialog, prompt, signals):
     """The window, until the prompt has its answer."""
-    # From here on the display: importing Gdk connects to it.
-    import gi
-    gi.require_version('Gdk', '3.0')
-    from gi.repository import Gdk
     from Xlib import X, XK, display, error
     import permission
-    d = display.Display()  # first: it raises, where Gdk.init ends the process
-    Gdk.init([])
-    gdk = Gdk.Display.get_default()
-    if gdk is None:
-        raise RuntimeError('cannot open the display')
-    keymap = Gdk.Keymap.get_for_display(gdk)
+    d = display.Display()  # before Gdk: this raises, where Gdk.init ends the process
+    keymap = Gdk = None     # loaded once the dialog shows (load_keymap)
     screen = d.screen()
     root, depth = screen.root, screen.root_depth
     lock_atom = d.intern_atom('_WIN4WINE_LOCK')
@@ -218,6 +210,20 @@ def show(args, dialog, prompt, signals):
             if keyboard == X.GrabSuccess and pointer == X.GrabSuccess:
                 prompt.grabbed()
 
+        def load_keymap():
+            """Gdk, for the keyboard's layout. It takes 0.4 s on an Atom, so it
+            comes after the dialog is on the screen and the keyboard grabbed:
+            what is typed meanwhile waits in the X connection."""
+            nonlocal Gdk, keymap
+            import gi
+            gi.require_version('Gdk', '3.0')
+            from gi.repository import Gdk
+            Gdk.init([])
+            gdk = Gdk.Display.get_default()
+            if gdk is None:
+                raise RuntimeError('cannot open the display')
+            keymap = Gdk.Keymap.get_for_display(gdk)
+
         def key(event):
             if event.detail == lock_key and event.state & X.Mod4Mask \
                     and not event.state & (X.ShiftMask | X.ControlMask | X.Mod1Mask):
@@ -237,6 +243,10 @@ def show(args, dialog, prompt, signals):
 
         draw(whole=True)
         prompt.shown()
+        grab()  # at once: nothing typed at the dialog may reach another window
+        draw()
+        d.flush()
+        load_keymap()
         stdin = sys.stdin.fileno()
         while prompt.answer is None:
             if not prompt.ready:

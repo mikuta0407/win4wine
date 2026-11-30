@@ -248,6 +248,35 @@ class Drawing(unittest.TestCase):
         prompt.checking = object()
         new('checking')
 
+    def test_pictures_as_welcome_reads_them(self):
+        """luna.bitmap's quick way gives the same pixels as welcome.Bitmap."""
+        import struct
+        from luna import MAGENTA, Luna, bitmap
+        from xpres import RT_BITMAP, Resources
+        theme = Luna(ASSETS / permission.THEME)
+        pictures = {'banner': (Resources(ASSETS / permission.CREDUI).find(RT_BITMAP, permission.BANNER), None)}
+        for name in ('FRAMECAPTION', 'FRAMELEFT', 'FRAMERIGHT', 'FRAMEBOTTOM', 'BUTTON', 'COMBOBUTTON',
+                     'COMBOBUTTONGLYPH'):
+            data = theme.resources.find(RT_BITMAP, f'BLUE_{name}_BMP')
+            pictures[name] = data, MAGENTA
+        # Made up: every width's padding, top down, fewer colors, and the key color.
+        random.seed(5)
+        for width, height, colors in ((1, 3, 2), (2, 2, 256), (3, -4, 17), (5, 5, 0), (6, -1, 4), (7, 2, 3)):
+            count = colors or 256
+            palette = bytearray(random.randbytes(4 * count))
+            palette[4:7] = bytes((255, 0, 255))
+            pixels = b''.join(bytes(random.randrange(count) for _ in range(width)) + bytes(-width % 4)
+                              for _ in range(abs(height)))
+            header = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 8, 0, len(pixels), 0, 0, colors, 0)
+            pictures[f'{width}x{height}'] = header + bytes(palette) + pixels, MAGENTA
+        for name, (data, key) in pictures.items():
+            with self.subTest(name=name):
+                alpha = data[14:16] == b' \x00'
+                key = None if alpha else key
+                quick, slow = bitmap(data, key=key, alpha=alpha), welcome.Bitmap(data, key=key, alpha=alpha)
+                self.assertEqual((quick.width, quick.height), (slow.width, slow.height))
+                self.assertEqual(bytes(quick.surface.get_data()), bytes(slow.surface.get_data()))
+
     def test_missing_part(self):
         from luna import Luna
         theme = Luna(ASSETS / permission.THEME)

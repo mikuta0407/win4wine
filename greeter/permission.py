@@ -32,7 +32,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
 import welcome  # noqa: E402
-from luna import Luna, stretch  # noqa: E402
+from luna import Luna, bitmap, stretch  # noqa: E402
 from welcomeinput import CARET_BLINK, LONGEST  # noqa: E402
 from xpres import RT_BITMAP, Resources  # noqa: E402
 
@@ -235,7 +235,7 @@ class Dialog:
         data = Resources(assets / CREDUI).find(RT_BITMAP, BANNER)
         if data is None:
             raise KeyError(f'{assets / CREDUI}: no bitmap {BANNER}')
-        self.banner = welcome.Bitmap(data)
+        self.banner = bitmap(data)
 
     def text(self, cr, string, rect, *, points=8, bold=False, lines=1, color=(0, 0, 0), family='Tahoma',
              shadow=None, center=False):
