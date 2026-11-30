@@ -1,6 +1,7 @@
 /* Whether the user's home folder can be opened to others (Wine patch 0189).
  * XP's Sharing tab gives Everyone rights on a folder even when the share is
- * refused, and sshd takes no keys from a home folder its group may write to.
+ * refused, and sshd takes no keys from a home folder that others may write to,
+ * nor from one its group may write to when the group has other members.
  *
  *   home-rights-test.exe H:\ Z:\home\NAME     (names of the home folder)
  *

@@ -55,10 +55,11 @@ def settings(user):
     """The block for [global]."""
     return [BEGIN,
             f'    force user = {VISITOR}',
-            # Visitors' files are the visitor's, and are shown to every visitor alike.
+            # A file a visitor makes belongs to the owner of the folder it is in, so the user can change and delete it.
             '    inherit owner = unix only',
             '    create mask = 0666',
             '    directory mask = 0777',
+            # Only what visitors can read is listed: what they cannot read stays hidden.
             '    hide unreadable = yes',
             '    wide links = no',
             '    map to guest = bad user',
