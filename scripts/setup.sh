@@ -143,6 +143,18 @@ else
         printf 'Warning: written for Debian 13 (trixie); this is %s\n' "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
     fi
 fi
+# Access lists longer than about 4 KB (plans/acl-overhaul.md, task 5) are kept only on a file system
+# with ea_inode: ext4 without it refuses an attribute that big. A warning, not an error: a home folder
+# on another file system works, with shorter lists. Checked without root, with a temporary file.
+if ! python3 -I - "$HOME" <<'EOF' 2>/dev/null
+import os, sys, tempfile
+with tempfile.NamedTemporaryFile(dir=sys.argv[1]) as f:
+    os.setxattr(f.fileno(), 'user.lunaticos-probe', b'x' * 8000)
+EOF
+then
+    printf 'Warning: the file system of %s cannot keep extended attributes of 8 KB. Ext4 needs\n' "$HOME" >&2
+    printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
+fi
 step() { printf '\n=== %s\n' "$*"; }
 # Japanese input (session.json "input_method": "fcitx5"), only for a Japanese
 # shell: the packages also start fcitx5 in the other desktops of the machine
