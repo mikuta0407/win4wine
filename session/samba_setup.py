@@ -247,7 +247,7 @@ def main():
         if not apply(files, user):
             print('Samba: set up already')
             return
-        print(f'Samba: only folders shared from XP, every visitor acts as {user}')
+        print(f'Samba: only folders shared from XP, every visitor acts as {VISITOR}')
     if args.root == '/' and shutil.which('systemctl'):
         # Not at boot; a running one takes the new settings.
         subprocess.run(['systemctl', 'disable', *SERVICES], check=False)
