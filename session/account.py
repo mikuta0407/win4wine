@@ -43,6 +43,9 @@ already", "not in the group") are none. While it runs, any program of the user
 can make account changes through it without another prompt, for at most those
 60 s: that is the price of one prompt for a wizard.
 
+The permission prompt names the program that asks: the process that runs
+pkexec calls itself "User Accounts".
+
 A request is run at most once. The keeper says "taken" before it runs one, and
 "done" after it has written the result. An account.py whose connection ends
 before "taken" knows that its request was not started, and sends it again (to a
@@ -50,6 +53,7 @@ new keeper, which it starts). After "taken" it never does: if the keeper is
 gone then, or does not finish in time, the answer is an error that says that
 the change may have been made or may still happen.
 """
+import ctypes
 import fcntl
 import json
 import os
@@ -77,6 +81,10 @@ TIMEOUT = 400
 KEEP_IDLE, KEEP_MOST = 10, 60
 ATTEMPTS = 20   # keepers that may go without taking a request, before it is given up
 SOCKET, LOCK = 'win4wine-account.sock', 'win4wine-account.lock'
+# The name of the process that runs pkexec, which the permission prompt shows as
+# the program (Linux keeps 15 characters).
+PROGRAM_NAME = b'User Accounts'
+PR_SET_NAME = 15
 MAY_HAPPEN = 'The change may have been made, or may still be made: look before trying again'
 
 # Windows' error codes, as session/account_root.py has them.
@@ -291,8 +299,17 @@ def receive(connection):
     return request
 
 
+def name_process():
+    """Call this process PROGRAM_NAME, for the permission prompt."""
+    try:
+        ctypes.CDLL(None).prctl(PR_SET_NAME, PROGRAM_NAME, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass    # the prompt then names Python
+
+
 def keep(server, directory):
     """Run the requests that come to SERVER, until it is time to end."""
+    name_process()
     limit = None    # KEEP_MOST after the first request
     idle = time.monotonic() + KEEP_IDLE
     path = directory / SOCKET
@@ -378,6 +395,7 @@ def deliver(request):
     """Have the keeper make the change REQUEST asks for."""
     directory = runtime_directory()
     if directory is None:   # no safe place for a socket: each change asks for itself
+        name_process()
         finish(request, answer(request))
         return
     deadline = time.monotonic() + TIMEOUT

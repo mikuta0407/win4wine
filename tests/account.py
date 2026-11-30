@@ -156,6 +156,7 @@ KEPT = '''#!/bin/sh
 cat > /dev/null
 shift 2
 echo "$PPID $*" >> "$RECORD"
+cat /proc/$PPID/comm >> "$RECORD.names"
 for name; do :; done
 case "$name" in
     slow*) sleep 1.5; echo ok ;;
@@ -273,6 +274,15 @@ class Keeper(unittest.TestCase):
         self.assertEqual(len(set(self.parents())), 1, self.runs())
         # An "add" ends in the full name for the helper, a group change in the account.
         self.assertEqual([name for _, name in self.runs()], ['Anna', 'member1', 'bob', 'member2'])
+
+    def names(self):
+        """What pkexec's parent was called each time, as the prompt shows it."""
+        return (self.dir / 'record.names').read_text().splitlines()
+
+    def test_the_prompt_names_user_accounts(self):
+        self.ask('anna')
+        self.ask('ben')
+        self.assertEqual(self.names(), ['User Accounts'] * 2)
 
     def test_four_at_once(self):
         processes = [self.start(name, op, **more) for name, op, more in self.wizard()]
@@ -413,6 +423,7 @@ class Keeper(unittest.TestCase):
         process = self.start('anna')
         self.assertEqual(self.end(process), ['ok', ''])
         self.assertEqual(self.parents(), [process.pid], 'account.py asks by itself')
+        self.assertEqual(self.names(), ['User Accounts'])
         self.assertEqual(list(self.runtime.iterdir()), [])
 
 
