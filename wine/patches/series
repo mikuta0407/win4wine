@@ -187,3 +187,4 @@
 0187-advapi32-inheritance-source.patch
 0188-server-external-folder-admins.patch
 0189-server-external-home-closed.patch
+0190-advapi32-dacl-protection.patch
