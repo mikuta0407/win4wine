@@ -469,7 +469,11 @@ def main():
             if value:
                 prompt += [option, value]
     loop = GLib.MainLoop()
-    service = Service(loop, prompt, args.process, args.hidden)
+    try:
+        service = Service(loop, prompt, args.process, args.hidden)
+    except GLib.Error as e:     # no system bus, or logind names no session
+        log(f'cannot start: {e.message}')
+        return 1
     loop.run()
     return service.status
 
