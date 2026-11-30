@@ -11,8 +11,16 @@ the same rights, and a list written back gives the same mode as before.
 Wine before: a list became the mode (sd_to_mode) and the list shown came from
 the mode (mode_to_sd), so what a list granted beyond owner, group and other
 had no Linux form. On the bench a folder set private read back as 0775
-(tests/file_acl.py, case C1).
+(tests/file_acl.py, case C1). Generic rights were stored as given: XP's Sharing
+tab sets GENERIC_ALL to make a folder private, read that back, and showed the
+box unticked, as it takes a folder for private only when the owner reads as
+having the file rights (+advapi trace, case C28).
 Change: in the XP session only.
+- A list set on a file or folder, or given when one is made, has its generic
+  rights mapped to the file rights in every entry that applies to the object, as
+  NTFS does (map_generic_rights). Inherit-only entries keep them. NTFS also
+  splits an inheritable entry in two; here it stays one, with the mapped rights,
+  which are the same for files and folders.
 - sd_to_unix_acl makes the access ACL and, on folders, the default ACL from a
   list. Each class (owner, file group, other, named users and groups) takes the
   read and write bits that its first entry allowing them gives; a deny entry
@@ -40,15 +48,16 @@ Change: in the XP session only.
 Evidence: tests/file_acl.py --task 6 on the bench: 0 failures (C1 to C13, C18,
 C21 to C23, A). tests/recycle.c as startmenu.exe on C: and H: (plans/acl-overhaul.md, task 4): exit 0 and the bin lists the earlier files too.
 tests/netshare.c, tests/inherit-source.c and tests/home-rights.c pass; the home
-folder stays 0700.
+folder stays 0700. tests/file_acl.py case C28, and XP's Sharing tab on the
+bench: "Make this folder private" stays ticked.
 Scope: only the XP shell session (win4wine_shell() == XP). Everywhere else the
 old code runs. A stored list still wins over the mode until task 13 (W9).
 ---
  server/change.c |  35 ++--
- server/fd.c     | 181 +++++++++++++++++++-
- server/file.c   | 516 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ server/fd.c     | 181 ++++++++++++++++++-
+ server/file.c   | 552 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
  server/file.h   |  25 +++
- 4 files changed, 722 insertions(+), 35 deletions(-)
+ 4 files changed, 758 insertions(+), 35 deletions(-)
 
 diff --git a/server/change.c b/server/change.c
 index 4ad9705..0896692 100644
@@ -328,7 +337,7 @@ index 06bb4c9..0141c1b 100644
  struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd )
  {
 diff --git a/server/file.c b/server/file.c
-index 4fc1dfc..aef7c2b 100644
+index 4fc1dfc..a9bdfaa 100644
 --- a/server/file.c
 +++ b/server/file.c
 @@ -36,6 +36,7 @@
@@ -339,7 +348,7 @@ index 4fc1dfc..aef7c2b 100644
  
  #include "ntstatus.h"
  #define WIN32_NO_STATUS
-@@ -77,6 +78,17 @@ struct file
+@@ -77,6 +78,37 @@ struct file
  static void file_dump( struct object *obj, int verbose );
  static struct fd *file_get_fd( struct object *obj );
  static struct security_descriptor *file_get_sd( struct object *obj );
@@ -354,19 +363,40 @@ index 4fc1dfc..aef7c2b 100644
 +#ifndef UNPROTECTED_DACL_SECURITY_INFORMATION
 +#define UNPROTECTED_DACL_SECURITY_INFORMATION 0x20000000
 +#endif
++
++/* A copy of SD in which no entry that applies to the object has generic rights: they become the file rights they
++ * stand for, as on NTFS.  XP's Sharing tab writes GENERIC_ALL and takes a folder for private only when it reads
++ * the file rights back.  An entry that is only passed on keeps them. */
++static struct security_descriptor *map_generic_rights( const struct security_descriptor *sd )
++{
++    struct security_descriptor *copy;
++    const struct acl *dacl;
++    struct ace *ace;
++    unsigned int i;
++    int present;
++
++    if (!(copy = memdup( sd, sizeof(*sd) + sd->owner_len + sd->group_len + sd->sacl_len + sd->dacl_len )))
++        return NULL;
++    if (!(dacl = sd_get_dacl( copy, &present )) || !present) return copy;
++    for (i = 0, ace = ace_first( dacl ); i < dacl->count; i++, ace = ace_next( ace ))
++        if (!(ace->flags & INHERIT_ONLY_ACE)) ace->mask = map_access( ace->mask, &file_type.mapping );
++    return copy;
++}
++
  static int file_set_sd( struct object *obj, const struct security_descriptor *sd, unsigned int set_info );
  static struct object *file_lookup_name( struct object *obj, struct unicode_str *name,
                                        unsigned int attr, struct object *root );
-@@ -220,6 +232,8 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
+@@ -220,6 +252,9 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
      int flags;
      char *name;
      mode_t mode;
 +    struct unix_acl new_access, new_def;
++    struct security_descriptor *mapped = NULL;
 +    int xp_list = 0, protect = 0;
  
      if (!len || ((nameptr[0] == '/') ^ !root) || (nt_name.len && ((nt_name.str[0] == '\\') ^ !root)))
      {
-@@ -243,7 +257,26 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
+@@ -243,7 +278,28 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
      default:                set_error( STATUS_INVALID_PARAMETER ); goto done;
      }
  
@@ -381,6 +411,8 @@ index 4fc1dfc..aef7c2b 100644
 +        if (!(options & FILE_DIRECTORY_FILE) && is_file_executable( name )) fake.st_mode |= S_IXUSR|S_IXGRP|S_IXOTH;
 +        fake.st_uid = getuid();
 +        fake.st_gid = getegid();
++        if (!(mapped = map_generic_rights( sd ))) goto done;
++        sd = mapped;
 +        if (sd_to_unix_acl( sd, &fake, &new_access, (options & FILE_DIRECTORY_FILE) ? &new_def : NULL ) == -1)
 +        {
 +            set_error( STATUS_NOT_SUPPORTED );
@@ -394,7 +426,7 @@ index 4fc1dfc..aef7c2b 100644
      {
          const struct sid *owner = sd_get_owner( sd );
          if (!owner)
-@@ -272,7 +305,22 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
+@@ -272,7 +328,22 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
      if (!fd) goto done;
  
      if (sd && (create == FILE_CREATE || create == FILE_SUPERSEDE || create == FILE_OVERWRITE_IF))
@@ -418,7 +450,15 @@ index 4fc1dfc..aef7c2b 100644
  
      if (S_ISDIR(mode))
          obj = create_dir_obj( fd, access, mode );
-@@ -408,6 +456,452 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
+@@ -284,6 +355,7 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
+     release_object( fd );
+ 
+ done:
++    free( mapped );
+     free( name );
+     return obj;
+ }
+@@ -408,6 +480,464 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
      return sd;
  }
  
@@ -810,8 +850,8 @@ index 4fc1dfc..aef7c2b 100644
 +    return 1;
 +}
 +
-+/* in the XP session, a list set on a file or folder: its POSIX ACLs and stored list (6.5) */
-+int set_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd, unsigned int set_info )
++static int set_mapped_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd,
++                               unsigned int set_info )
 +{
 +    struct security_descriptor *now;
 +    struct unix_acl access, def;
@@ -856,6 +896,18 @@ index 4fc1dfc..aef7c2b 100644
 +    return apply_unix_sd( unix_fd, st, sd, protect, &access, S_ISDIR( st->st_mode ) ? &def : NULL );
 +}
 +
++/* in the XP session, a list set on a file or folder: its POSIX ACLs and stored list (6.5) */
++int set_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd, unsigned int set_info )
++{
++    struct security_descriptor *mapped = map_generic_rights( sd );
++    int ret;
++
++    if (!mapped) return 0;
++    ret = set_mapped_unix_sd( unix_fd, st, mapped, set_info );
++    free( mapped );
++    return ret;
++}
++
 +/* In the XP shell session the user's home folder is never opened to others: XP's Sharing tab gives Everyone rights
 + * even when the share is refused, and sshd takes no keys from a home folder that its group may write to. */
 +static int opens_home( const struct stat *st )
@@ -871,7 +923,7 @@ index 4fc1dfc..aef7c2b 100644
  static struct security_descriptor *file_get_sd( struct object *obj )
  {
      struct file *file = (struct file *)obj;
-@@ -422,14 +916,14 @@ static struct security_descriptor *file_get_sd( struct object *obj )
+@@ -422,14 +952,14 @@ static struct security_descriptor *file_get_sd( struct object *obj )
      if (unix_fd == -1 || fstat( unix_fd, &st ) == -1)
          return obj->sd;
  
@@ -891,7 +943,7 @@ index 4fc1dfc..aef7c2b 100644
      if (!sd) return obj->sd;
      if ((stored = get_stored_dacl_sd( unix_fd, sd )))
      {
-@@ -558,7 +1052,13 @@ static int file_set_sd( struct object *obj, const struct security_descriptor *sd
+@@ -558,7 +1088,13 @@ static int file_set_sd( struct object *obj, const struct security_descriptor *sd
  
      /* group and sacl not supported */
  

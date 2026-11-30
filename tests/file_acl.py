@@ -494,6 +494,22 @@ def case_c25(ctx):
     expect_mode(os.path.join(tree, 'hard'), 0o600)
 
 
+@case('C28', 10)
+def case_c28(ctx):
+    """Generic rights are stored as the file rights they stand for, as on NTFS: XP's Sharing tab writes GENERIC_ALL
+    and ticks "private" only when it reads the file rights back. An entry that is only passed on keeps them."""
+    path = ctx.path('obj')
+    make_dir(path, 0o755)
+    ctx.probe.set(path, 'protected', 'D:(A;OICI;GA;;;SY)(A;OICI;GA;;;U)(A;OICIIO;GA;;;CO)')
+    expect_mode(path, 0o700)
+    aces, _, text = ctx.probe.dacl('get', win(path))
+    expect([a.rights for a in aces], [0x1f01ff, 0x1f01ff, 0x10000000], 'rights of the list that was set')
+    expect([e[2] for e in stored(path)[1]], [0x1f01ff, 0x1f01ff, 0x10000000], 'rights in the stored list')
+    ctx.probe.set(path, 'protected', text)
+    _, _, again = ctx.probe.dacl('get', win(path))
+    expect(again, text, 'the list after writing it back')
+
+
 @case('C26', 13)
 def case_c26(ctx):
     path = ctx.path('obj')
