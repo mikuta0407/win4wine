@@ -42,12 +42,12 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '23'
+VERSION = '24'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
            'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py', 'lunaticshare.dll',
-           'smb_share.py', 'lunaticaccounts.dll', 'account.py')
+           'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'lunaticaccounts.dll', 'account.py')
 # What goes from .local/bridge to the system directory: our nusrmgr.cpl
 # (xp-explorer/helpers/lunaticusers.c), Control Panel's User Accounts, which
 # opens XP's dialog in netplwiz.dll in place of XP's HTML panel.

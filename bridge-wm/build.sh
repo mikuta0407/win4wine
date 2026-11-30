@@ -99,6 +99,8 @@ compile "$root/.local/bridge/lunaticshare.dll" -std=gnu11 -shared "$helpers/luna
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
 install -m 644 "$root/session/smb_share.py" "$root/.local/bridge/smb_share.py"
+# smb_share.py imports these two (plans/acl-overhaul.md, task 9): without them the share helper fails.
+install -m 644 "$root/session/posix_acl.py" "$root/session/wine_dacl.py" "$root/.local/bridge/"
 # XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0183), and
 # its helper beside it (session/account.py), which runs the root helper through pkexec.
 compile "$root/.local/bridge/lunaticaccounts.dll" -std=gnu11 -shared "$helpers/lunaticaccounts.c" \
