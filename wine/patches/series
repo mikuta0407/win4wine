@@ -189,3 +189,4 @@
 0189-server-external-home-closed.patch
 0190-advapi32-dacl-protection.patch
 0191-server-external-unix-rights.patch
+0192-advapi32-tree-reset-security.patch
