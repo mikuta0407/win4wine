@@ -188,3 +188,4 @@
 0188-server-external-folder-admins.patch
 0189-server-external-home-closed.patch
 0190-advapi32-dacl-protection.patch
+0191-server-external-unix-rights.patch
