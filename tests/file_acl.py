@@ -432,8 +432,10 @@ def case_c15(ctx):
 
 @case('C16', 7)
 def case_c16(ctx):
+    # The parent is private (0700, a list with the owner only), so what it passes on to h is the owner's alone
     parent = os.path.join(ctx.p700, 'C16')
-    make_dir(parent, 0o755)
+    make_dir(parent, 0o700)
+    ctx.probe.set(parent, 'protected', 'D:(A;OICI;FA;;;U)')
     h = make_dir(os.path.join(parent, 'h'), 0o755)
     sizes = []
     for _ in range(5):
