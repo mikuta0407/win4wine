@@ -261,10 +261,9 @@ def sharing_registry(xpx):
     r.add(key + '\\InprocServer32', 'ThreadingModel', 'Apartment')
     # The shell asks it whether a folder is shared.
     r.add(r'HKCR\Network\SharingHandler', None, SHARING)
-    # ntshrui offers nothing while the Server service does not run (Wine's
-    # starts on demand), and Simple File Sharing is XP's own way on a computer
-    # outside a domain: "Share this folder on the network".
-    r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer', 'Start', '2', 'REG_DWORD')
+    # Simple File Sharing is XP's own way on a computer outside a domain:
+    # "Share this folder on the network". The Server service (Wine's
+    # LanmanServer) need not run for it.
     r.add(r'HKLM\System\CurrentControlSet\Control\Lsa', 'ForceGuest', '1', 'REG_DWORD')
     r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity', 'SrvsvcDefaultShareInfo',
           READ_ONLY_SHARE.hex(), 'REG_BINARY')
