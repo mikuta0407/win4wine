@@ -48,7 +48,8 @@ def _encode_sid(text):
 
 
 def parse(data):
-    """(control, [(type, flags, mask, sid)]). The ACL must end exactly where the data does."""
+    """(control, [(type, flags, mask, sid)]). The data must be the ACL exactly (4 + AclSize bytes); the
+    entries must fit in AclSize, and unused space after them is allowed."""
     if len(data) < 4 + 8:
         raise Malformed('shorter than a header')
     control, _revision, _sbz1, size, count, _sbz2 = HEADER.unpack_from(data, 0)
@@ -65,8 +66,8 @@ def parse(data):
         sid = _parse_sid(data[pos + 8:pos + ace_size])
         entries.append((ace_type, flags, mask, sid))
         pos += ace_size
-    if pos != end:
-        raise Malformed('bytes after the last entry')
+    # Bytes after the last entry but inside AclSize are unused space, which Windows allows (Wine writes
+    # some: 8 zero bytes after five entries, measured with task 3's probe).
     return control, entries
 
 

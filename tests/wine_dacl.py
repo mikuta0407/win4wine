@@ -36,6 +36,12 @@ class WineDaclTest(unittest.TestCase):
             data = dacl.build(control, ENTRIES)
             self.assertEqual(dacl.parse(data), (control, ENTRIES))
 
+    def test_unused_space_after_the_entries_is_allowed(self):
+        # Wine's own list: AclSize counts 8 zero bytes after the five entries (task 3's probe).
+        data = dacl.build(0, ENTRIES) + b'\0' * 8
+        data = data[:6] + struct.pack('<H', len(data) - 4) + data[8:]  # AclSize is at offset 6
+        self.assertEqual(dacl.parse(data), (0, ENTRIES))
+
     def test_an_empty_list_reads_back(self):
         self.assertEqual(dacl.parse(dacl.build(dacl.PROTECTED, [])), (dacl.PROTECTED, []))
 
@@ -50,11 +56,11 @@ class WineDaclTest(unittest.TestCase):
         with self.assertRaises(dacl.Malformed):
             dacl.parse(bytes(data))
 
-    def test_an_acecount_smaller_than_the_entries_is_malformed(self):
+    def test_entries_past_an_acecount_are_unused_space(self):
+        # AceCount 1 of two entries: only the first is read, as Windows does; the second is unused space.
         data = bytearray(dacl.build(0, ENTRIES[:2]))
         struct.pack_into('<H', data, 8, 1)
-        with self.assertRaises(dacl.Malformed):
-            dacl.parse(bytes(data))
+        self.assertEqual(dacl.parse(bytes(data)), (0, ENTRIES[:1]))
 
     def test_an_acesize_of_zero_is_malformed(self):
         data = bytearray(dacl.build(0, ENTRIES[:1]))
