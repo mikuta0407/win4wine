@@ -15,7 +15,7 @@
 /* Wine's Unix code page, in which its Unix file names are. */
 #define CP_UNIXCP 65010
 
-/* How long a helper gets; its own limits are shorter. */
+/* How long a helper gets, unless it is given another time; its own limits are shorter. */
 #define HELPER_MS 90000
 /* What a helper answers at most: a list of shares. */
 #define ANSWER_BYTES 65536
@@ -69,9 +69,11 @@ static void add_line(struct request *request, const char *key, const WCHAR *valu
     SecureZeroMemory(utf8, sizeof(utf8));
 }
 
-/* Runs the script NAME beside OWNER's file with REQUEST. Returns 0 with what
- * its answer says after "ok", lines of UTF-8, in REPLY, or a Windows error. */
-static DWORD run_helper(HMODULE owner, const WCHAR *name, struct request *request, char *reply, size_t reply_size)
+/* Runs the script NAME beside OWNER's file with REQUEST, and waits MS for it.
+ * Returns 0 with what its answer says after "ok", lines of UTF-8, in REPLY, or
+ * a Windows error. */
+static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *request, char *reply, size_t reply_size,
+                            DWORD ms)
 {
     static LONG serial;
     WCHAR script[MAX_PATH], path[MAX_PATH], answer[MAX_PATH], line[1024], *slash;
@@ -130,7 +132,7 @@ static DWORD run_helper(HMODULE owner, const WCHAR *name, struct request *reques
 
     if (!(text = HeapAlloc(GetProcessHeap(), 0, ANSWER_BYTES))) return ERROR_NOT_ENOUGH_MEMORY;
     /* The answer is written in one piece, under its name when complete. */
-    for (waited = 0, done = 0; !done && waited < HELPER_MS; waited += 50, Sleep(50))
+    for (waited = 0, done = 0; !done && waited < ms; waited += 50, Sleep(50))
     {
         file = CreateFileW(answer, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
         if (file == INVALID_HANDLE_VALUE) continue;
@@ -154,4 +156,10 @@ static DWORD run_helper(HMODULE owner, const WCHAR *name, struct request *reques
     }
     HeapFree(GetProcessHeap(), 0, text);
     return size;
+}
+
+static inline DWORD run_helper(HMODULE owner, const WCHAR *name, struct request *request, char *reply,
+                               size_t reply_size)
+{
+    return run_helper_for(owner, name, request, reply, reply_size, HELPER_MS);
 }

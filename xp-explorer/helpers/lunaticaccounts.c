@@ -19,7 +19,9 @@
  * Reading parses /etc/passwd and /etc/group (Z:) on each call, as they are
  * small. Changes are made by session/account.py beside this DLL, which runs
  * session/account_root.py through pkexec (session/account_setup.py), so that
- * no password goes on a command line.
+ * no password goes on a command line. pkexec may first ask for an
+ * administrator's password (the session's permission prompt), so a change gets
+ * longer than other helpers.
  *
  * Public Win32 APIs, and Wine's path functions. */
 #ifndef UNICODE
@@ -100,6 +102,16 @@ struct rid_sid
 };
 
 static HINSTANCE module;
+
+/* More than account.py's own limit (TIMEOUT): the time the prompt may wait for
+ * its turn and for the password. The window that waits does not answer, which
+ * the faded screen behind the prompt hides. */
+#define ACCOUNT_MS 420000
+
+static DWORD run_account(struct request *request)
+{
+    return run_helper_for(module, L"account.py", request, NULL, 0, ACCOUNT_MS);
+}
 
 /* ---- Reading the files -------------------------------------------------- */
 
@@ -562,7 +574,7 @@ NET_API_STATUS WINAPI AccountProviderUserAdd(DWORD level, BYTE *buffer, DWORD *p
     add_line(&request, "name", info->usri2_name);
     add_line(&request, "fullname", level >= 2 ? info->usri2_full_name : L"");
     add_line(&request, "password", info->usri2_password);
-    if ((ret = run_helper(module, L"account.py", &request, NULL, 0))) return ret;
+    if ((ret = run_account(&request))) return ret;
     return NERR_Success;
 }
 
@@ -576,7 +588,7 @@ NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
     if ((ret = find_account(name, &account))) return ret;
     request.length = sprintf(request.text, "op=delete\n");
     add_line(&request, "name", account.name);
-    return run_helper(module, L"account.py", &request, NULL, 0);
+    return run_account(&request);
 }
 
 /* The changes SetInfo makes: the password, and the full name. An empty
@@ -617,7 +629,7 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
         request.length = sprintf(request.text, "op=password\n");
         add_line(&request, "name", account.name);
         add_line(&request, "password", password);
-        if ((ret = run_helper(module, L"account.py", &request, NULL, 0))) return ret;
+        if ((ret = run_account(&request))) return ret;
     }
     if (full)
     {
@@ -625,7 +637,7 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
         request.length = sprintf(request.text, "op=fullname\n");
         add_line(&request, "name", account.name);
         add_line(&request, "fullname", full);
-        if ((ret = run_helper(module, L"account.py", &request, NULL, 0))) return ret;
+        if ((ret = run_account(&request))) return ret;
     }
     return NERR_Success;
 }
@@ -856,7 +868,7 @@ static NET_API_STATUS change_members(const WCHAR *name, DWORD level, BYTE *buffe
         add_line(&request, "action", action);
         add_line(&request, "group", linux_group);
         add_line(&request, "name", account->name);
-        ret = run_helper(module, L"account.py", &request, NULL, 0);
+        ret = run_account(&request);
         /* netplwiz removes an account from every group it is not in, and adds it
          * to Power Users when it is in Users already: both are no failure. */
         if (ret == ERROR_MEMBER_IN_ALIAS && group != GROUP_ADMINISTRATORS) ret = NERR_Success;

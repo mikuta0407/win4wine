@@ -12,7 +12,9 @@ USER is who logs on to the XP shell. It changes three files:
   and it runs only from there.
 - /usr/share/polkit-1/actions/org.lunaticos.account.policy: the action, which
   pkexec may run only as that copy (`exec.path`), and only after an
-  administrator's password when the user is not one already.
+  administrator's password when the user is not one already; that password
+  then holds for a few minutes for the same parent process (auth_admin_keep,
+  session/account.py's keeper).
 - /etc/polkit-1/rules.d/50-lunaticos-accounts.rules: USER, in the active local
   session and in the group sudo, may run it without asking again.
 
@@ -41,7 +43,7 @@ ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
-      <allow_active>auth_admin</allow_active>
+      <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/win4wine-account</annotate>
   </action>

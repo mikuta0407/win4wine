@@ -30,7 +30,11 @@ class Accounts(unittest.TestCase):
         helper = self.files.path(setup.HELPER)
         self.assertEqual(helper.read_text(), 'print("helper")\n')
         self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
-        self.assertIn('org.lunaticos.account', self.files.path(setup.ACTION).read_text())
+        action = self.files.path(setup.ACTION).read_text()
+        self.assertIn('org.lunaticos.account', action)
+        # One password for the changes of a wizard (session/account.py's keeper).
+        self.assertIn('<allow_active>auth_admin_keep</allow_active>', action)
+        self.assertIn('<allow_any>no</allow_any>', action)
         self.assertIn('subject.user == "tester"', self.files.path(setup.RULE).read_text())
         self.assertIn('subject.isInGroup("sudo")', self.files.path(setup.RULE).read_text())
         self.assertFalse(setup.needed(self.files, 'tester'))

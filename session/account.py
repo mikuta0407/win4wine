@@ -26,11 +26,40 @@ A name is taken in lower case, as XP's names have no case and Linux's are
 lower case: "Anna" typed into XP's wizard is the account anna. It and the full
 name are then checked as the helper checks them, so that a bad one is refused
 at once, with the same code.
+
+One permission for a whole wizard. The end of XP's "Add" wizard makes four
+changes, each with an account.py of its own, and polkit asks again for each
+parent that runs pkexec. So the first one leaves a keeper behind (a fork of
+itself), which runs pkexec for itself and for the account.py processes that
+follow, one at a time; polkit lets one parent through for a while after one
+password (auth_admin_keep). The keeper listens on a socket in the user's
+runtime directory (mode 0600, made under a lock file), takes requests from the
+user alone and checks them as its own, and writes the results itself. It ends
+10 s after its last request, at most 60 s after its first (the time of that
+one, with its prompt, not counted), and at once after a refusal, a cancelled
+prompt or an error; the two answers XP counts as success ("in the group
+already", "not in the group") are none. While it runs, any program of the user
+can make account changes through it without another prompt, for at most those
+60 s: that is the price of one prompt for a wizard.
+
+A request is run at most once. The keeper says "taken" before it runs one, and
+"done" after it has written the result. An account.py whose connection ends
+before "taken" knows that its request was not started, and sends it again (to a
+new keeper, which it starts). After "taken" it never does: if the keeper is
+gone then, or does not finish in time, the answer is an error that says that
+the change may have been made or may still happen.
 """
+import fcntl
+import json
 import os
 import re
+import select
+import socket
+import stat
+import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # smb_connect.py is beside this file, also where "python3 -I" runs it.
@@ -39,10 +68,19 @@ import smb_connect  # noqa: E402
 from smb_connect import Refused  # noqa: E402
 
 HELPER = '/usr/local/libexec/win4wine-account'
-TIMEOUT = 120
+# Seconds a change may take, and account.py waits for it: up to 120 s in the
+# permission prompt's queue, 120 s for the prompt without input, and the time
+# for typing and three attempts. The provider (lunaticaccounts.c) waits longer.
+TIMEOUT = 400
+# The keeper: seconds without a request, and at most after the first one.
+KEEP_IDLE, KEEP_MOST = 10, 60
+ATTEMPTS = 20   # keepers that may go without taking a request, before it is given up
+SOCKET, LOCK = 'win4wine-account.sock', 'win4wine-account.lock'
+MAY_HAPPEN = 'The change may have been made, or may still be made: look before trying again'
 
 # Windows' error codes, as session/account_root.py has them.
 ACCESS_DENIED = 5
+CANCELLED = 1223
 INVALID_PARAMETER = 87
 NOT_SUPPORTED = 50
 UNEXP_NET_ERR = 59
@@ -53,8 +91,9 @@ PASSWORD_TOO_SHORT = 2245
 
 NAME = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 GROUPS = ('sudo', 'users')
-# pkexec's own answers: not allowed (126, or 127 with its message on stderr).
-PKEXEC_REFUSED, PKEXEC_NOT_FOUND = 126, 127
+# pkexec's own answers: the prompt was cancelled (126), or not allowed (127,
+# which it says for a program it cannot find too).
+PKEXEC_CANCELLED, PKEXEC_REFUSED = 126, 127
 
 
 def check_name(name):
@@ -106,11 +145,11 @@ def run_pkexec(argv, stdin):
     except FileNotFoundError:
         raise Refused(NOT_SUPPORTED, 'pkexec is not installed (scripts/setup.sh installs it)') from None
     except subprocess.TimeoutExpired:
-        raise Refused(UNEXP_NET_ERR, 'The account helper did not end') from None
+        raise Refused(UNEXP_NET_ERR, f'The account helper did not end. {MAY_HAPPEN}') from None
+    if result.returncode == PKEXEC_CANCELLED:
+        raise Refused(CANCELLED, 'The permission prompt was cancelled')
     if result.returncode == PKEXEC_REFUSED:
-        raise Refused(ACCESS_DENIED, 'polkit refused (session/account_setup.py)')
-    if result.returncode == PKEXEC_NOT_FOUND:
-        # pkexec says 127 for a refusal too (no agent, or not allowed), and for a program it cannot find.
+        # pkexec says 127 for a refusal (no agent, or not allowed), and for a program it cannot find.
         if not os.path.exists(HELPER):
             raise Refused(NOT_SUPPORTED, 'The account helper is not installed (session/account_setup.py)')
         raise Refused(ACCESS_DENIED, 'polkit refused (session/account_setup.py)')
@@ -138,9 +177,245 @@ def answer(request, run=run_pkexec):
         return f'error\n{UNEXP_NET_ERR}\n{type(error).__name__}: {error}\n'
 
 
+# The keeper ---------------------------------------------------------
+
+def write_result(path, text, suffix='.new'):
+    """TEXT into the result file PATH, in one piece."""
+    if not path:
+        return
+    temporary = path + suffix
+    with open(temporary, 'wb') as f:
+        f.write(text.encode('utf-8', 'surrogateescape'))
+    os.replace(temporary, path)
+
+
+def finish(request, text):
+    """Say what became of REQUEST. The log names the account, never the password."""
+    print('{} {!r}: {}'.format(request.get('op'), request.get('name'), ' '.join(text.split())[:200]),
+          file=sys.stderr, flush=True)
+    write_result(request.get('result'), text)
+
+
+def goes_on(text):
+    """Whether the keeper may go on after this answer."""
+    lines = text.split('\n')
+    return lines[0] == 'ok' or lines[1] in (str(MEMBER_IN_ALIAS), str(MEMBER_NOT_IN_ALIAS))
+
+
+def runtime_directory():
+    """The user's own runtime directory, which nobody else can enter, or None."""
+    path = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid() or status.st_mode & 0o077:
+        return None
+    return path
+
+
+class Locked:
+    """Held while a keeper is looked for, started or ended."""
+
+    def __init__(self, directory):
+        self.path = directory / LOCK
+
+    def __enter__(self):
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.fd)
+
+
+def connect(directory):
+    """A connection to the keeper, which is started if none listens."""
+    path = str(directory / SOCKET)
+    with Locked(directory) as lock:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.connect(path)
+            return connection
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass
+        Path(path).unlink(missing_ok=True)  # one that was killed left it
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        mask = os.umask(0o177)
+        try:
+            server.bind(path)
+        finally:
+            os.umask(mask)
+        server.listen(16)
+        sys.stderr.flush()
+        if os.fork() == 0:
+            try:
+                os.close(lock.fd)   # the lock stays with the parent
+                detach(server.fileno())
+                keep(server, directory)
+            finally:
+                os._exit(0)
+        server.close()
+        connection.connect(path)
+        return connection
+
+
+def detach(keep_open):
+    """Leave the caller: its own session, and none of its files but stderr."""
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    os.dup2(null, 0)
+    os.dup2(null, 1)
+    os.closerange(3, keep_open)
+    os.closerange(keep_open + 1, 65536)
+
+
+def receive(connection):
+    """The request a connection of the user's own brings, or None."""
+    uid = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                    struct.calcsize('3i')))[1]
+    if uid != os.getuid():
+        print(f'refused a request of uid {uid}', file=sys.stderr, flush=True)
+        return None
+    connection.settimeout(5)
+    data = b''
+    while not data.endswith(b'\n') and len(data) < 65536:
+        more = connection.recv(65536)
+        if not more:
+            return None
+        data += more
+    request = json.loads(data)
+    if not isinstance(request, dict) or not all(isinstance(v, str) for v in request.values()):
+        return None
+    return request
+
+
+def keep(server, directory):
+    """Run the requests that come to SERVER, until it is time to end."""
+    limit = None    # KEEP_MOST after the first request
+    idle = time.monotonic() + KEEP_IDLE
+    path = directory / SOCKET
+    inode = path.stat().st_ino
+    while True:
+        now = time.monotonic()
+        end = min(idle, limit or idle)
+        if not select.select([server], [], [], max(0, end - now))[0] or limit and time.monotonic() >= limit:
+            with Locked(directory):
+                # One that came just now is served, if there is still time for it.
+                if select.select([server], [], [], 0)[0] and not (limit and time.monotonic() >= limit):
+                    idle = time.monotonic() + KEEP_IDLE
+                    continue
+                break
+        connection, _ = server.accept()
+        with connection:
+            try:
+                request = receive(connection)
+                if request is None:
+                    continue
+                connection.sendall(b'taken\n')     # not run if its sender has gone
+            except (OSError, ValueError):
+                continue
+            text = answer(request, run_pkexec)
+            try:
+                finish(request, text)
+                connection.sendall(b'done\n')
+            except OSError as e:
+                print(f'cannot answer: {e}', file=sys.stderr, flush=True)
+        idle = time.monotonic() + KEEP_IDLE
+        limit = limit or time.monotonic() + KEEP_MOST
+        if not goes_on(text):
+            break
+    # Under the lock nobody connects meanwhile; those who wait see the connection
+    # end before "taken", and start another keeper.
+    with Locked(directory):
+        try:
+            if path.stat().st_ino == inode:
+                path.unlink()
+        except OSError:
+            pass
+        server.close()
+
+
+def hand_over(connection, request, deadline):
+    """Give REQUEST to the keeper on CONNECTION and wait for it. 'done';
+    'not taken', so that it was not started and may be sent again; 'lost', the
+    keeper took it and is gone; or 'late', the time is up, with whether it was
+    taken."""
+    heard = b''
+    with connection:
+        try:
+            connection.settimeout(max(0.01, deadline - time.monotonic()))
+            connection.sendall(json.dumps(request).encode() + b'\n')
+        except TimeoutError:
+            return 'late', False
+        except (BrokenPipeError, ConnectionResetError):
+            return 'not taken', False
+        while True:
+            try:
+                connection.settimeout(max(0.01, deadline - time.monotonic()))
+                data = connection.recv(64)
+            except TimeoutError:
+                # From now on the keeper cannot say "taken", so it will not start
+                # it; unless it has said so already.
+                connection.shutdown(socket.SHUT_RD)
+                connection.setblocking(False)
+                try:
+                    heard += connection.recv(64)
+                except OSError:
+                    pass
+                return 'late', b'taken' in heard
+            except ConnectionResetError:
+                data = b''
+            heard += data
+            if b'done\n' in heard:
+                return 'done', True
+            if not data:
+                return ('lost', True) if b'taken' in heard else ('not taken', False)
+
+
+def deliver(request):
+    """Have the keeper make the change REQUEST asks for."""
+    directory = runtime_directory()
+    if directory is None:   # no safe place for a socket: each change asks for itself
+        finish(request, answer(request))
+        return
+    deadline = time.monotonic() + TIMEOUT
+    problem = 'The account helper did not start'
+    for _ in range(ATTEMPTS):
+        try:
+            connection = connect(directory)
+        except OSError as e:
+            problem = f'cannot reach the account keeper: {e}'
+            break
+        outcome, taken = hand_over(connection, request, deadline)
+        if outcome == 'done':
+            return
+        if outcome != 'not taken':
+            reason = 'The account helper ended in the middle' if outcome == 'lost' else \
+                'The account helper did not end'
+            problem = f'{reason}. {MAY_HAPPEN}' if taken else f'{reason}; nothing was changed'
+            break
+        time.sleep(0.05)
+    result = request.get('result')
+    # The keeper may have written the result just before it was gone.
+    if not (result and os.path.exists(result)):
+        text = f'error\n{UNEXP_NET_ERR}\n{problem}\n'
+        print('{} {!r}: {}'.format(request.get('op'), request.get('name'), problem), file=sys.stderr, flush=True)
+        write_result(result, text, '.late')
+
+
 def main(path):
-    # The log names the account only, never the password.
-    smb_connect.serve(path, answer, lambda request: repr(request.get('name')))
+    """Read the request in the file PATH, which goes at once, and see to it."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    os.unlink(path)
+    request = smb_connect.parse_request(data.decode('utf-8', 'replace'))
+    try:
+        arguments(request)  # a bad request is answered at once, without a keeper
+    except Refused as error:
+        finish(request, f'error\n{error.code}\n{error}\n')
+        return
+    deliver(request)
 
 
 if __name__ == '__main__':
