@@ -60,7 +60,7 @@ class Configuring(unittest.TestCase):
         # Visitors act as their own account, whoever logs on (decision 1 of plans/acl-overhaul.md).
         self.assertIn(('global', 'force user = lunatic-net'), active(text))
         for line in ('inherit owner = unix only', 'create mask = 0666', 'directory mask = 0777',
-                     'hide unreadable = yes', 'wide links = no'):
+                     'hide unreadable = yes', 'wide links = no', 'ea support = no'):
             self.assertIn(('global', line), active(text))
         self.assertIn(('global', 'map to guest = bad user'), active(text))
         # The sharing user is never the guest account too (see samba_setup.py).

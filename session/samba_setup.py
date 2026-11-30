@@ -18,7 +18,9 @@ USER is who logs on to the XP shell. It changes:
   users to change my files" was ticked, and only through the folders above them
   that session/smb_share.py lets lunatic-net pass. Files and folders whose names
   start with a dot are out of visitors' reach ("veto files"): keys, passwords and
-  settings are in them. The guest account stays Debian's: were
+  settings are in them. Visitors cannot set extended attributes ("ea support = no"),
+  so none can store an access list for Wine (user.wine.dacl); DOS attributes still
+  work. The guest account stays Debian's: were
   it lunatic-net, Samba would take its files for the guest's, and nobody could
   overwrite them. The file as it was before the first change is kept as
   smb.conf.lunaticos-orig.
@@ -62,6 +64,9 @@ def settings(user):
             # Only what visitors can read is listed: what they cannot read stays hidden.
             '    hide unreadable = yes',
             '    wide links = no',
+            # Visitors cannot store extended attributes, so none can store an access list for Wine (user.wine.dacl,
+            # task 18 of plans/acl-overhaul.md). DOS attributes such as Hidden still work without them.
+            '    ea support = no',
             '    map to guest = bad user',
             '    usershare allow guests = yes',
             '    usershare max shares = 100',
