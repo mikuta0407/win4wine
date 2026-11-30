@@ -57,6 +57,12 @@ compile "$out/clip-exit-test.exe" "$root/tests/clip-exit.c" -luser32 -lgdi32
 compile "$out/shreg-set-path-test.exe" "$root/tests/shreg-set-path.c" -lshlwapi -ladvapi32
 compile "$out/msi-descriptor-test.exe" -municode "$root/tests/msi-descriptor.c" -ladvapi32
 compile "$out/surrogate-test.exe" "$root/tests/surrogate.c" -lole32 -luuid -ladvapi32
+# Its manifest names no architecture, so it serves the 64-bit build too.
+"${MINGW_WINDRES:-i686-w64-mingw32-windres}" -I "$root/tests" \
+    "$root/tests/windows-folder-comctl32.rc" "$out/windows-folder-comctl32-res.o"
+compile "$out/windows-folder-comctl32-test.exe" -municode \
+    "$root/tests/windows-folder-comctl32.c" "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
+
 compile "$out/class-probe.exe" -municode "$root/prefix/class-probe.c" -lole32 -luuid
 
 compile "$out/display-test.exe" -s "$root/tests/display.c" -luxtheme -lgdi32
