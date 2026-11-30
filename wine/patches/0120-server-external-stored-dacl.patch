@@ -27,6 +27,14 @@ extended attribute (the DACL control flags, then the ACL), and reading the
 security returns it with the owner and group made from the Unix owner as
 before. The Unix mode is still set from the DACL as before. The server
 decides from the environment it was started with.
+Lists of any size are read: the buffer is 64 KB, where it was 4 KB, so a
+list of 200 entries was stored but not read back. A stored list whose
+entries do not fit is ignored, as if there were none (a program can write
+the attribute by hand, and the rest of the server must not see it). Only the
+control flags AUTO_INHERITED and PROTECTED go into the descriptor. A list
+written from now on carries the mark 0x80000000 in its control flags (the
+new rules of plans/acl-overhaul.md, which task 13 reads; the mark stays out
+of the descriptor).
 Evidence: tests/recycle.c run with XP's shell32. Before, the first delete
 brings the message; with the DACL kept it does not, INFO2 is sound (a
 20-byte header, then records of 800 bytes) and the Recycle Bin folder lists
@@ -34,12 +42,18 @@ the deleted files. With WIN4WINE_SHELL=win7, a recreated recycle bin folder
 carries the three ACEs and the message no longer appears.
 Scope: only in the XP and Windows 7 shell sessions; without the opt-in and
 in the ReactOS session nothing is stored or read.
+Evidence for the list changes: tests/file_acl.py --task 5 on the bench.
+C19 passes (a malformed list is ignored, and the folder's mode answers).
+C17: a list of 200 entries is stored and read back whole, with 5 or 6
+inherited entries added, because the list is not kept protected (W2, task
+7): 205 to 206 entries, not 202. C20: the mark is stored, and the list does
+not start with D:P for the same reason. Both wait for task 7.
 ---
- server/change.c | 12 ++++++++++-
- server/fd.c     | 66 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
- server/file.c   | 15 ++++++++++++-
+ server/change.c | 12 ++++++++-
+ server/fd.c     | 80 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ server/file.c   | 15 ++++++++++-
  server/file.h   |  2 ++
- 4 files changed, 93 insertions(+), 2 deletions(-)
+ 4 files changed, 107 insertions(+), 2 deletions(-)
 
 diff --git a/server/change.c b/server/change.c
 index 5bcd067..2e522e4 100644
@@ -79,7 +93,7 @@ index 5bcd067..2e522e4 100644
      return 1;
  }
 diff --git a/server/fd.c b/server/fd.c
-index f70bec3..4664053 100644
+index f70bec3..06bb4c9 100644
 --- a/server/fd.c
 +++ b/server/fd.c
 @@ -101,9 +101,11 @@
@@ -94,7 +108,7 @@ index f70bec3..4664053 100644
  #include "ddk/ntifs.h"
  #include "ddk/wdm.h"
  
-@@ -2464,6 +2466,70 @@ static int xattr_fremove( int filedes, const char *name )
+@@ -2464,6 +2466,84 @@ static int xattr_fremove( int filedes, const char *name )
  #endif
  }
  
@@ -111,6 +125,11 @@ index f70bec3..4664053 100644
 +    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
 +}
 +
++/* Written by store_dacl from task 5 of plans/acl-overhaul.md on: the lists written before it are judged by the old rules
++ * when the new ones are checked (task 13). Kept out of the descriptor, whose control has only the flags below. */
++#define STORED_DACL_NEW_RULES 0x80000000
++#define STORED_DACL_BUFFER (sizeof(unsigned int) + 65536)  /* an ACL is at most 65535 bytes */
++
 +int store_dacl( int unix_fd, const struct security_descriptor *sd )
 +{
 +    const struct acl *dacl;
@@ -122,7 +141,7 @@ index f70bec3..4664053 100644
 +    dacl = sd_get_dacl( sd, &present );
 +    if (!present || !dacl || sd->dacl_len < sizeof(*dacl) || dacl->size > sd->dacl_len) return 0;
 +    if (!(buffer = malloc( sizeof(control) + dacl->size ))) return 0;
-+    control = sd->control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED);
++    control = (sd->control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED)) | STORED_DACL_NEW_RULES;
 +    memcpy( buffer, &control, sizeof(control) );
 +    memcpy( buffer + sizeof(control), dacl, dacl->size );
 +    ret = !xattr_fset( unix_fd, XATTR_DACL, buffer, sizeof(control) + dacl->size );
@@ -130,25 +149,25 @@ index f70bec3..4664053 100644
 +    return ret;
 +}
 +
-+/* returns a copy of mode_sd with the stored DACL, or NULL if there is none */
++/* returns a copy of mode_sd with the stored DACL, or NULL if there is none or it is broken */
 +struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd )
 +{
-+    char buffer[4096];
-+    struct security_descriptor *sd;
++    struct security_descriptor *sd = NULL;
 +    const struct acl *dacl;
 +    unsigned int control;
-+    char *ptr;
++    char *buffer, *ptr;
 +    int size;
 +
 +    if (!stored_dacl_enabled() || unix_fd == -1) return NULL;
-+    size = xattr_fget( unix_fd, XATTR_DACL, buffer, sizeof(buffer) );
-+    if (size < (int)(sizeof(control) + sizeof(*dacl))) return NULL;
++    if (!(buffer = malloc( STORED_DACL_BUFFER ))) return NULL;
++    size = xattr_fget( unix_fd, XATTR_DACL, buffer, STORED_DACL_BUFFER );
++    if (size < (int)(sizeof(control) + sizeof(*dacl))) goto done;
 +    memcpy( &control, buffer, sizeof(control) );
 +    dacl = (const struct acl *)(buffer + sizeof(control));
-+    if (dacl->size != size - sizeof(control)) return NULL;
++    if (dacl->size != size - sizeof(control)) goto done;
 +
-+    if (!(sd = mem_alloc( sizeof(*sd) + mode_sd->owner_len + mode_sd->group_len + dacl->size ))) return NULL;
-+    sd->control = SE_DACL_PRESENT | control;
++    if (!(sd = mem_alloc( sizeof(*sd) + mode_sd->owner_len + mode_sd->group_len + dacl->size ))) goto done;
++    sd->control = SE_DACL_PRESENT | (control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED));
 +    sd->owner_len = mode_sd->owner_len;
 +    sd->group_len = mode_sd->group_len;
 +    sd->sacl_len = 0;
@@ -159,6 +178,15 @@ index f70bec3..4664053 100644
 +    if (sd->group_len) memcpy( ptr, sd_get_group( mode_sd ), sd->group_len );
 +    ptr += sd->group_len;
 +    memcpy( ptr, dacl, dacl->size );
++    /* a list made by a program that wrote the attribute by hand must not reach the rest of the server */
++    if (!sd_is_valid( sd, sizeof(*sd) + sd->owner_len + sd->group_len + sd->dacl_len ))
++    {
++        free( sd );
++        sd = NULL;
++    }
++
++done:
++    free( buffer );
 +    return sd;
 +}
 +
