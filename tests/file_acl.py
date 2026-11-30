@@ -549,6 +549,56 @@ def case_c31(ctx):
     expect(any(a.sid == 'S-1-22-1-65534' for a in aces), True, 'a list made from the ACL once the entry reads too')
 
 
+def share_tree(base):
+    folder = make_dir(os.path.join(base, 'S'), 0o755)
+    make_file(os.path.join(folder, 'f'), 0o644)
+    make_file(os.path.join(folder, 'closed'), 0o600)
+    make_file(os.path.join(folder, '.dot'), 0o644)
+    make_file(os.path.join(make_dir(os.path.join(folder, 'sub'), 0o755), 'i'), 0o644)
+    make_file(os.path.join(make_dir(os.path.join(folder, 'private'), 0o755), 'j'), 0o644)
+    make_file(os.path.join(make_dir(os.path.join(folder, 'shut'), 0o700), 'k'), 0o644)
+    return folder
+
+
+WRITABLE = 'D:(A;OICI;FA;;;U)(A;OICI;0x1301bf;;;WD)'
+
+
+@case('C32', 14)
+def case_c32(ctx):
+    """A change to a folder's inheritable entries reaches what follows it, and nothing that was closed."""
+    folder = share_tree(ctx.base)
+    at = lambda name: os.path.join(folder, name)
+    ctx.probe.ok('reset', win(at('private')), sddl('D:(A;OICI;FA;;;SY)(A;OICI;FA;;;U)'))
+    ctx.probe.set(folder, 'unprotected', WRITABLE)
+    for name, mode in (('.', 0o777), ('f', 0o666), ('sub', 0o777), ('sub/i', 0o666), ('closed', 0o600),
+                       ('.dot', 0o644), ('private', 0o700), ('private/j', 0o600), ('shut', 0o700), ('shut/k', 0o644)):
+        expect_mode(at(name), mode)
+    expect_default(at('sub'), 7, 7, 7)
+    expect(shown(ctx, at('sub/i'))[0], True, 'sub/i inherits')
+    # taken back: what followed is closed again
+    ctx.probe.set(folder, 'protected', 'D:(A;OICI;FA;;;U)')
+    for name, mode in (('.', 0o700), ('f', 0o600), ('sub', 0o700), ('sub/i', 0o600), ('closed', 0o600),
+                       ('.dot', 0o644), ('private', 0o700), ('private/j', 0o600)):
+        expect_mode(at(name), mode)
+    # and opened again: what was closed by that follows still, what was closed on its own stays
+    ctx.probe.set(folder, 'protected', WRITABLE)
+    for name, mode in (('f', 0o666), ('sub/i', 0o666), ('closed', 0o600), ('private', 0o700), ('shut', 0o700)):
+        expect_mode(at(name), mode)
+
+
+@case('C33', 14)
+def case_c33(ctx):
+    """Nothing inside is touched when the inheritable entries stay as they are, or none are passed on."""
+    folder = share_tree(ctx.base)
+    at = lambda name: os.path.join(folder, name)
+    _, _, text = ctx.probe.dacl('get', win(folder))
+    ctx.probe.set(folder, 'protected', text)
+    ctx.probe.set(folder, 'protected', text + '(A;;0x1301bf;;;S-1-22-1-65534)')
+    for name in ('f', 'closed', 'sub', 'sub/i'):
+        expect(has_xattr(at(name), wdacl.ATTRIBUTE), False, 'a stored list on %s' % name)
+    expect_mode(at('f'), 0o644)
+
+
 @case('C28', 10)
 def case_c28(ctx):
     """Generic rights are stored as the file rights they stand for, as on NTFS: XP's Sharing tab writes GENERIC_ALL
