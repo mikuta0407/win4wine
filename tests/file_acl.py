@@ -494,6 +494,61 @@ def case_c25(ctx):
     expect_mode(os.path.join(tree, 'hard'), 0o600)
 
 
+def shown(ctx, path):
+    """(inherited, aces, protected) of PATH's list: inherited when every entry carries ID."""
+    aces, protected, _ = ctx.probe.dacl('get', win(path))
+    return all('ID' in a.flags for a in aces), aces, protected
+
+
+@case('C29', 13)
+def case_c29(ctx):
+    """A file or folder without a stored list shows as inheriting when it has what its folder passes on, and as
+    its own (protected) when it was closed further or opened up on Linux. Writing the inherited list back changes
+    nothing."""
+    folder = make_dir(ctx.path('obj'), 0o755)
+    for kind, name, mode, follows in (('f', 'f644', 0o644, True), ('f', 'f600', 0o600, False),
+                                      ('f', 'f666', 0o666, False), ('d', 'd755', 0o755, True),
+                                      ('d', 'd700', 0o700, False)):
+        path = (make_file if kind == 'f' else make_dir)(os.path.join(folder, name), mode)
+        inherited, aces, protected = shown(ctx, path)
+        expect((inherited, protected), (follows, not follows), '%s: (inherited, protected)' % name)
+        _, _, before = ctx.probe.dacl('get', win(path))
+        _, _, after = ctx.probe.dacl('roundtrip', win(path), '3')
+        expect(after, before, '%s: list after writing it back' % name)
+        expect_mode(path, mode)
+        for attribute in (wdacl.ATTRIBUTE, acl.ACCESS):
+            expect(has_xattr(path, attribute), False, 'attribute %s of %s' % (attribute, name))
+
+
+@case('C30', 13)
+def case_c30(ctx):
+    """A list stored before the mark is judged by the old rules: shown while the old code would give the same mode."""
+    path = make_dir(ctx.path('obj'), 0o770)
+    ace = lambda sid_bytes: struct.pack('<BBHI', 0, 3, 8 + len(sid_bytes), 0x1f01ff) + sid_bytes
+    system = struct.pack('<BB6BI', 1, 1, 0, 0, 0, 0, 0, 5, 18)
+    user = struct.pack('<BB6B5I', 1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1000)
+    entries = ace(system) + ace(user)
+    os.setxattr(path, wdacl.ATTRIBUTE, struct.pack('<IBBHHH', 0, 2, 0, 8 + len(entries), 2, 0) + entries)
+    aces, _, _ = ctx.probe.dacl('get', win(path))
+    expect([a.sid for a in aces], ['S-1-5-18', SID_USER], 'the old list on a folder of mode 0770')
+    os.chmod(path, 0o755)
+    aces, _, _ = ctx.probe.dacl('get', win(path))
+    expect(any(a.sid == 'S-1-1-0' for a in aces), True, 'after chmod 0755, a list with WD')
+
+
+@case('C31', 13)
+def case_c31(ctx):
+    """An entry that only lets someone pass through (the visitors', on a folder above a share) leaves the list valid."""
+    path = make_dir(ctx.path('obj'), 0o755)
+    ctx.probe.set(path, 'protected', C1_SDDL)
+    acl.set_user(path, 65534, 1)
+    aces, _, _ = ctx.probe.dacl('get', win(path))
+    expect([a.sid for a in aces], ['S-1-5-18', SID_USER], 'the stored list')
+    acl.set_user(path, 65534, 5)
+    aces, _, _ = ctx.probe.dacl('get', win(path))
+    expect(any(a.sid == 'S-1-22-1-65534' for a in aces), True, 'a list made from the ACL once the entry reads too')
+
+
 @case('C28', 10)
 def case_c28(ctx):
     """Generic rights are stored as the file rights they stand for, as on NTFS: XP's Sharing tab writes GENERIC_ALL
