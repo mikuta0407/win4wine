@@ -177,6 +177,8 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
   sounds, keyboard layouts, XP's own notification area icons, the Start menu's left column, Internet Explorer 6 and
   Windows Media Player 9, the welcome screen while the shell starts, caption animation and small icons, Arch Linux
   support, `xp.sh` and more.
+- [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in Wine 0094).
+- [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
 
 ## License
 
