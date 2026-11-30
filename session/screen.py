@@ -1,4 +1,5 @@
-"""The XP session's screen savers and lock screen.
+"""The XP session's screen savers and lock screen, and what shares the screen
+with them: the permission prompt.
 
 The supervisor owns this and sleeps on its pipes (fds) and processes
 (processes) with everything else; handle() then does what has happened. It
@@ -12,6 +13,11 @@ polls nothing, so an idle machine is not woken up.
  * One lock screen waits, ready but not shown (--standby), so that locking
    does not wait for a program to start; the next one is started when the
    screen is unlocked.
+ * The polkit agent (session/polkit_agent.py) runs here too, as it must give
+   way: its prompt holds the keyboard, so it has to be gone before a lock
+   screen or a screen saver shows, or the password typed there would go into
+   the hidden prompt. A problem with the agent never keeps the screen from
+   locking. An agent that ends is started again.
  * The lock screen (greeter/xp-lock.py) comes up when it is asked for: by
    LockWorkStation (Wine patch 0167 writes IPC/lock-request), by logind (lid
    and suspend, session/logind-watch.py) or with "On resume, password
@@ -26,12 +32,22 @@ Between this and the lock screen (its stdin and stdout):
   from it:  locked       it holds the keyboard and the pointer
             behind       it waits below the screen saver
 and it exits with 0 when unlocked, 2 when it cannot work on this machine.
+
+Between this and the agent:
+  to it:    hide         before a lock screen or a screen saver: end the prompt
+            show         the screen is unlocked and no screen saver runs
+  from it:  hidden       the prompt's process has ended
+After 2 s without "hidden" its process group is killed, which ends the prompt.
+It exits with 2 when another agent is registered. Started while the screen is
+not free, it gets --hidden.
 """
 from collections import deque
 import ctypes
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import struct
 import subprocess
 import time
@@ -46,6 +62,8 @@ DESKTOP_KEY = r'Control Panel\Desktop'
 GRACE = 5
 # Lock screens that may die in a row before one has locked anything
 LOCK_FAILURES = 3
+# Seconds the agent has to end its prompt before it is killed
+HIDE_WAIT = 2
 
 
 class Settings(NamedTuple):
@@ -170,11 +188,11 @@ class Helper:
 
 class Screen:
     def __init__(self, *, prefix, ipc, logs, env, saver_command, idle_command=None, lock_command=None,
-                 logind_command=None, dpms=0, standby=False):
+                 logind_command=None, dpms=0, standby=False, agent_command=None):
         """SAVER_COMMAND runs a Windows program (the session's Wine); a
         command that is None leaves its part out. DPMS: seconds idle before
         the monitor goes off, 0 for never. STANDBY: keep a lock screen
-        started and waiting."""
+        started and waiting. AGENT_COMMAND: the polkit agent."""
         self.prefix, self.ipc, self.logs, self.env = Path(prefix), Path(ipc), Path(logs), env
         self.saver_command = list(saver_command)
         self.idle_command, self.lock_command, self.logind_command = idle_command, lock_command, logind_command
@@ -183,6 +201,10 @@ class Screen:
         self.standby = None                         # the lock screen that waits
         self.standby_wanted = standby
         self.standby_restarts = deque()
+        self.agent_command = agent_command
+        self.agent = None
+        self.agent_hidden = False                   # told to hide its prompt
+        self.agent_restarts = deque()
         self.saver = None                           # its process
         self.watch = None
         self.current = Settings('', 0, False)
@@ -205,6 +227,7 @@ class Screen:
             self.start_idle()
         if self.logind_command and self.lock_command:
             self.logind = Helper(self.logind_command, self.logs / 'logind.log', self.env)
+        self.start_agent()
         self.start_standby()
 
     @property
@@ -217,13 +240,15 @@ class Screen:
 
     def fds(self):
         fds = [self.watch.fd] if self.watch else []
-        for helper in (self.idle, self.logind, self.lock, self.standby):
-            if helper:
-                fds += helper.fds()
+        for helper in self.helpers():
+            fds += helper.fds()
         return fds
 
+    def helpers(self):
+        return [h for h in (self.idle, self.logind, self.lock, self.standby, self.agent) if h]
+
     def processes(self):
-        helpers = [h.process for h in (self.idle, self.logind, self.lock, self.standby) if h]
+        helpers = [h.process for h in self.helpers()]
         return helpers + ([self.saver] if self.saver else [])
 
     def handle(self):
@@ -255,6 +280,9 @@ class Screen:
             self.handle_standby()
         if self.idle:
             self.handle_idle()
+        # Last, when it is known what the screen shows now.
+        if self.agent:
+            self.handle_agent()
 
     def stop_saving(self):
         """No more screen savers (the shell failed); the lock stays."""
@@ -269,10 +297,9 @@ class Screen:
         processes = self.processes()
         if processes:
             halt(*processes)
-        for helper in (self.idle, self.logind, self.lock, self.standby):
-            if helper:
-                helper.close()
-        self.idle = self.logind = self.lock = self.standby = self.saver = None
+        for helper in self.helpers():
+            helper.close()
+        self.idle = self.logind = self.lock = self.standby = self.agent = self.saver = None
         if self.watch:
             self.watch.close()
             self.watch = None
@@ -330,6 +357,7 @@ class Screen:
         current = settings(self.prefix)
         if self.saver or not current.timeout:
             return
+        self.hide_agent()
         if self.lock:
             self.lock.send('yield')
         elif current.secure and self.lock_command:
@@ -360,6 +388,7 @@ class Screen:
             self.start_lock(behind=self.saver is not None, grace=0)
 
     def start_lock(self, behind, grace):
+        self.hide_agent()  # first: nothing else may be reading the keyboard
         self.lock_ready = False
         self.lock_file.write_text('locked\n')
         options = ['--grace', str(grace)] + (['--behind'] if behind else [])
@@ -436,6 +465,72 @@ class Screen:
             print(f'the waiting lock screen ended with status {status}: none is kept; see lock.log', flush=True)
         else:
             self.start_standby()
+
+    # Permission prompt ----------------------------------------------
+
+    def start_agent(self):
+        if not self.agent_command:
+            return
+        self.agent_hidden = bool(self.lock or self.saver)
+        options = ['--hidden'] if self.agent_hidden else []
+        try:
+            self.agent = Helper([*self.agent_command, *options], self.logs / 'polkit.log', self.env)
+        except OSError as e:
+            print(f'cannot start the polkit agent: no permission prompt: {e}', flush=True)
+            self.agent_command = None
+
+    def hide_agent(self):
+        """Have the agent end its prompt, and return once that is gone, after
+        HIDE_WAIT seconds at the latest."""
+        if not self.agent or self.agent_hidden:
+            return
+        self.agent_hidden = True
+        self.agent.lines()  # nothing old is taken for the answer
+        self.agent.send('hide')
+        deadline = time.monotonic() + HIDE_WAIT
+        while 'hidden' not in self.agent.lines():
+            left = deadline - time.monotonic()
+            if self.agent.process.poll() is not None or left <= 0:
+                if left <= 0:
+                    print('the polkit agent does not hide its prompt: killed', flush=True)
+                self.kill_agent()
+                return
+            # Briefly: the agent may end and leave its stdout to its prompt.
+            select.select(self.agent.fds(), [], [], min(left, 0.05))
+
+    def kill_agent(self):
+        """The agent and its prompt, which is in the agent's process group."""
+        try:
+            os.killpg(self.agent.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.agent.process.wait()
+
+    def handle_agent(self):
+        status = self.agent.process.poll()
+        self.agent.lines()  # a late "hidden"; this notices the end of its stdout
+        if status is None:
+            if self.agent_hidden and not self.lock and not self.saver:
+                self.agent_hidden = False
+                self.agent.send('show')
+            return
+        self.kill_agent()  # a prompt it left behind
+        self.agent.close()
+        self.agent = None
+        now = time.monotonic()
+        self.agent_restarts.append(now)
+        while self.agent_restarts and now - self.agent_restarts[0] > 120:
+            self.agent_restarts.popleft()
+        if status == 2:
+            print('another polkit agent is registered: no permission prompt until the next logon; see polkit.log',
+                  flush=True)
+            self.agent_command = None
+        elif len(self.agent_restarts) > 3:
+            print(f'the polkit agent keeps ending (status {status}): no permission prompt until the next logon; '
+                  'see polkit.log', flush=True)
+            self.agent_command = None
+        else:
+            self.start_agent()
 
     def locked(self):
         """Let logind suspend the machine, if it waits for the lock."""

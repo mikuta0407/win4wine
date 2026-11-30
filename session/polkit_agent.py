@@ -2,8 +2,11 @@
 """The session's polkit agent: it has the permission prompt ask for an
 administrator's password (plans/uac.md).
 
-  polkit_agent.py [--dpi N] [--assets DIR]
+  polkit_agent.py [--dpi N] [--assets DIR] [--lock-request PATH] [--hidden]
   polkit_agent.py --process PID --prompt COMMAND    only for tests
+
+--dpi, --assets and --lock-request (what Win+L in the prompt writes) go to the
+prompt. With --hidden it starts as after "hide".
 
 It registers with polkitd at /org/lunaticos/PolicyKit1/AuthenticationAgent as
 the agent of this login session (XDG_SESSION_ID, or the one logind names for
@@ -356,7 +359,7 @@ class Agent:
 class Service:
     """The agent on the system bus."""
 
-    def __init__(self, loop, prompt, process=None):
+    def __init__(self, loop, prompt, process=None, hidden=False):
         self.loop = loop
         self.status = 0
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
@@ -365,6 +368,7 @@ class Service:
         self.subject = self.process_subject(process) if process else self.session_subject()
         self.descriptions = {}
         self.agent = Agent(prompt, self.describe, quit=loop.quit)
+        self.agent.hidden = hidden  # before polkitd can ask
         interface = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
         self.bus.register_object(PATH, interface, self.on_call, None, None)
         Gio.bus_watch_name_on_connection(self.bus, AUTHORITY, Gio.BusNameWatcherFlags.AUTO_START,
@@ -452,6 +456,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--dpi', type=int, default=96, help="the XP shell's LogPixels, for the prompt")
     parser.add_argument('--assets', help="extract/extract.py's output, for the prompt")
+    parser.add_argument('--lock-request', help="the file that asks the session to lock, for the prompt's Win+L")
+    parser.add_argument('--hidden', action='store_true', help='the screen is not free: cancel all until "show"')
     parser.add_argument('--process', type=int, help='register for this process, not the session (tests)')
     parser.add_argument('--prompt', help='another prompt (tests)')
     args = parser.parse_args()
@@ -459,10 +465,11 @@ def main():
         prompt = shlex.split(args.prompt)
     else:
         prompt = [sys.executable, str(ROOT / 'greeter/xp-permission.py'), '--dpi', str(args.dpi)]
-        if args.assets:
-            prompt += ['--assets', args.assets]
+        for option, value in (('--assets', args.assets), ('--lock-request', args.lock_request)):
+            if value:
+                prompt += [option, value]
     loop = GLib.MainLoop()
-    service = Service(loop, prompt, args.process)
+    service = Service(loop, prompt, args.process, args.hidden)
     loop.run()
     return service.status
 

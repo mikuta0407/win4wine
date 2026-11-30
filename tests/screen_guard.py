@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """session/screen.py: the XP settings, and when the screen saver and the lock
-screen start, with stand-ins for idle-watch, the screen saver, the lock screen
-and logind-watch. No X and no Wine.
+screen start, and how the polkit agent gives way to them, with stand-ins for
+idle-watch, the screen saver, the lock screen, logind-watch and the agent. No X
+and no Wine.
 
     tests/screen_guard.py
 """
 import os
 from pathlib import Path
 import select
+import signal
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +46,39 @@ while True:
     time.sleep(0.01)
 '''
 
+# A stand-in for the polkit agent, which answers by itself: the guard waits for
+# it. DIRECTORY/agent.mode: "answers" hide after 0.3 s, noting what had already
+# started then; "deaf" never does, and has a child, as the agent has its prompt;
+# "dies" at "hide"; "exit N" ends at once.
+AGENT = r'''
+import os, subprocess, sys, time
+directory = sys.argv[1]
+base = os.path.join(directory, 'agent')
+mode = open(base + '.mode').read().split() if os.path.exists(base + '.mode') else ['answers']
+def note(suffix, text):
+    with open(base + suffix, 'a') as f:
+        f.write(text + '\n')
+def there(name):
+    path = os.path.join(directory, name)
+    return open(path).read() if os.path.exists(path) else ''
+note('.args', ' '.join(sys.argv[2:]) or '-')
+if mode[0] == 'deaf':
+    note('.child', str(subprocess.Popen(['sleep', '60']).pid))
+if mode[0] == 'exit':
+    os._exit(int(mode[1]))
+for line in sys.stdin:
+    word = line.strip()
+    note('.in', word)
+    if word == 'hide' and mode[0] == 'dies':
+        os._exit(1)
+    if word == 'hide' and mode[0] == 'answers':
+        time.sleep(0.3)
+        started = [n for n, mark in (('lock.args', '--grace'), ('lock.in', 'start'), ('saver.args', '/s'))
+                   if mark in there(n)]
+        note('.hidden', ' '.join(started) or 'first')
+        print('hidden', flush=True)
+'''
+
 
 class Guard(unittest.TestCase):
     def setUp(self):
@@ -53,6 +89,7 @@ class Guard(unittest.TestCase):
             (self.root / name).mkdir(parents=True)
         (self.root / 'prefix/drive_c/windows/syswow64/ssstars.scr').write_bytes(b'')
         (self.root / 'fake.py').write_text(FAKE)
+        (self.root / 'agent.py').write_text(AGENT)
         self.registry()
         self.guard = None
 
@@ -71,13 +108,18 @@ class Guard(unittest.TestCase):
                              f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n')
         temporary.replace(target)
 
-    def start(self, lock=True, logind=False, standby=False):
+    def start(self, lock=True, logind=False, standby=False, agent=None):
+        if agent:
+            (self.root / 'fake/agent.mode').write_text(agent)
         self.guard = screen.Screen(
             prefix=self.root / 'prefix', ipc=self.root / 'ipc', logs=self.root / 'logs', env=None,
             saver_command=self.fake('saver'), idle_command=self.fake('idle'),
             lock_command=self.fake('lock') if lock else None,
-            logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby)
+            logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby,
+            agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None)
         self.guard.start()
+        if agent and not agent.startswith('exit'):
+            self.pump(lambda: self.read('agent.args'))
 
     def read(self, name):
         try:
@@ -283,6 +325,142 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.read('lock.args'), ['--standby'])
         self.assertFalse(self.locked)
 
+    # The polkit agent ----------------------------------------------
+
+    @staticmethod
+    def alive(pid):
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+        except OSError:
+            return False
+
+    def test_agent_hides_before_the_lock_screen(self):
+        self.start(agent='answers')
+        self.request()
+        self.pump(lambda: self.read('lock.args'))
+        self.assertEqual(self.read('agent.hidden'), ['first'])
+        self.assertEqual(self.read('agent.in'), ['hide'])
+        self.tell('lock', 'say locked')
+        self.request()                          # asked again: it is hidden
+        self.settle()
+        self.assertEqual(self.read('agent.in'), ['hide'])
+        self.tell('lock', 'exit 0')
+        self.pump(lambda: self.read('agent.in') == ['hide', 'show'])
+
+    def test_agent_hides_before_the_waiting_lock_screen(self):
+        self.start(agent='answers', standby=True)
+        self.pump(lambda: self.read('lock.args'))
+        self.assertEqual(self.read('agent.in'), [], 'a waiting lock screen shows nothing')
+        self.request()
+        self.pump(lambda: self.read('lock.in'))
+        self.assertEqual(self.read('agent.hidden'), ['first'])
+
+    def test_agent_hides_before_the_screen_saver(self):
+        self.start(agent='answers')
+        self.tell('idle', 'say idle')
+        self.pump(lambda: self.read('saver.args'))
+        self.assertEqual(self.read('agent.hidden'), ['first'])
+        self.settle()
+        self.assertEqual(self.read('agent.in'), ['hide'])
+        self.tell('saver', 'exit 0')
+        self.pump(lambda: self.read('agent.in') == ['hide', 'show'])
+
+    def test_agent_shows_after_the_screen_saver_and_the_lock(self):
+        self.registry(secure='1')
+        self.start(agent='answers')
+        for first, second in (('saver', 'lock'), ('lock', 'saver')):
+            with self.subTest(ends_first=first):
+                seen = len(self.read('agent.in'))
+                for name in ('saver.args', 'lock.args'):  # what the agent looks for
+                    (self.root / 'fake' / name).unlink(missing_ok=True)
+                self.tell('idle', 'say active', 'say idle')
+                self.pump(lambda: self.read('saver.args') and self.guard.lock)
+                self.tell(first, 'exit 0')
+                self.pump(lambda: getattr(self.guard, first) is None)
+                self.settle()
+                self.assertEqual(self.read('agent.in')[seen:], ['hide'])
+                self.tell(second, 'exit 0')
+                self.pump(lambda: self.read('agent.in')[seen:] == ['hide', 'show'])
+        self.assertEqual(self.read('agent.hidden'), ['first', 'first'])
+
+    def test_agent_stays_hidden_while_the_lock_is_started_again(self):
+        self.start(agent='answers')
+        self.request()
+        self.pump(lambda: self.read('lock.args'))
+        self.tell('lock', 'say locked', 'exit 1')
+        self.pump(lambda: len(self.read('lock.args')) == 2)
+        self.settle()
+        self.assertEqual(self.read('agent.in'), ['hide'])
+
+    def lock_time(self):
+        began = time.monotonic()
+        self.request()
+        self.pump(lambda: self.read('lock.args'))
+        return time.monotonic() - began
+
+    def test_deaf_agent_holds_up_the_lock_for_two_seconds(self):
+        self.start(agent='deaf')
+        self.pump(lambda: self.read('agent.child'))
+        agent, child = self.guard.agent.process.pid, int(self.read('agent.child')[0])
+        took = self.lock_time()
+        self.assertGreater(took, screen.HIDE_WAIT - 0.1)
+        self.assertLess(took, screen.HIDE_WAIT + 1)
+        self.pump(lambda: not self.alive(agent) and not self.alive(child))
+        self.assertTrue(self.locked)
+        self.pump(lambda: len(self.read('agent.args')) == 2)
+        self.assertEqual(self.read('agent.args'), ['-', '--hidden'], 'started again, hidden')
+        self.tell('lock', 'exit 0')
+        self.pump(lambda: self.read('agent.in')[-1:] == ['show'])
+
+    def test_stopped_agent(self):
+        self.start(agent='answers')
+        self.settle()
+        os.kill(self.guard.agent.process.pid, signal.SIGSTOP)
+        self.assertLess(self.lock_time(), screen.HIDE_WAIT + 1)
+        self.assertTrue(self.locked)
+
+    def test_agent_that_dies_at_hide(self):
+        self.start(agent='dies')
+        self.assertLess(self.lock_time(), 1.5)
+        self.assertTrue(self.locked)
+
+    def test_dead_agent_holds_up_nothing(self):
+        self.start(agent='answers')
+        self.settle()
+        self.guard.agent.process.kill()
+        self.guard.agent.process.wait()
+        self.assertLess(self.lock_time(), 1)
+        self.assertEqual(self.read('agent.in'), [])
+        self.pump(lambda: self.read('agent.args') == ['-', '--hidden'])
+
+    def test_agent_started_again(self):
+        self.start(agent='exit 1')
+        self.pump(lambda: self.guard.agent is None)
+        self.settle()
+        self.assertEqual(len(self.read('agent.args')), 4)
+        self.assertLess(self.lock_time(), 1)
+
+    def test_another_agent(self):
+        self.start(agent='exit 2')
+        self.pump(lambda: self.guard.agent is None)
+        self.settle()
+        self.assertEqual(len(self.read('agent.args')), 1)
+
+    def test_agent_without_a_lock_screen(self):
+        self.start(agent='answers', lock=False)
+        self.request()
+        self.settle()
+        self.assertEqual(self.read('agent.in'), [])
+        self.tell('idle', 'say idle')
+        self.pump(lambda: self.read('saver.args'))
+        self.assertEqual(self.read('agent.hidden'), ['first'])
+
+    def test_agent_ends_with_the_session(self):
+        self.start(agent='answers')
+        process = self.guard.agent.process
+        self.guard.close(lambda *processes: self.guard.halting(processes))
+        self.assertIsNotNone(process.poll())
+
     def test_idle_watch_restarted(self):
         self.start()
         for count in (1, 2, 3, 4):
@@ -291,6 +469,47 @@ class Guard(unittest.TestCase):
         self.pump(lambda: self.guard.idle is None)
         self.settle()
         self.assertEqual(len(self.read('idle.args')), 4)
+
+
+class Setting(unittest.TestCase):
+    """Which agent the supervisor gives the guard."""
+
+    def setUp(self):
+        try:
+            import supervisor
+        except ImportError as e:
+            self.skipTest(f'the supervisor needs {e.name}')
+        self.supervisor = supervisor
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.assets = Path(temporary.name)
+        for name in ('credui/credui.dll', 'themes/Luna/luna.msstyles', 'helper'):
+            (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.assets / name).write_bytes(b'')
+        self.addCleanup(setattr, supervisor, 'POLKIT_HELPER', supervisor.POLKIT_HELPER)
+        supervisor.POLKIT_HELPER = self.assets / 'helper'
+
+    def command(self, **changes):
+        session = SimpleNamespace(permission_prompt=True, lock_screen=True, dpi=120, ipc=Path('/ipc'),
+                                  xp_assets=lambda: self.assets)
+        vars(session).update(changes)
+        return self.supervisor.Session.agent_command(session)
+
+    def test_command(self):
+        command = self.command()
+        self.assertTrue(command[1].endswith('session/polkit_agent.py'))
+        self.assertEqual(command[2:], ['--dpi', '120', '--assets', str(self.assets), '--lock-request',
+                                       '/ipc/lock-request'])
+        self.assertNotIn('--lock-request', self.command(lock_screen=False))
+
+    def test_off(self):
+        self.assertIsNone(self.command(permission_prompt=False))
+
+    def test_something_missing(self):
+        for name in ('helper', 'credui/credui.dll', 'themes/Luna/luna.msstyles'):
+            (self.assets / name).rename(self.assets / 'away')
+            self.assertIsNone(self.command(), name)
+            (self.assets / 'away').rename(self.assets / name)
 
 
 if __name__ == '__main__':

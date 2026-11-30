@@ -35,6 +35,8 @@ POWER_OFF_WAIT = 60
 TASKBAR_GRACE = 10
 # The lock screen checks the password with this PAM service (greeter/install.sh)
 LOCK_PAM = Path('/etc/pam.d/win4wine-lock')
+# polkit's setuid helper checks the password for the permission prompt (package polkitd)
+POLKIT_HELPER = Path('/usr/lib/polkit-1/polkit-agent-helper-1')
 IM_VARIABLES = ('XMODIFIERS', 'GTK_IM_MODULE', 'QT_IM_MODULE', 'SDL_IM_MODULE', 'CLUTTER_IM_MODULE')
 
 
@@ -141,8 +143,10 @@ class Session:
         # so that the shell's exit ends the session instead of restarting it.
         self.request = self.state / 'session-request'
         self.env['WIN4WINE_SESSION_REQUEST'] = 'Z:' + str(self.request.resolve()).replace('/', '\\')
-        self.power_commands = {'shutdown': config.get('shutdown_command', ['systemctl', 'poweroff']),
-                               'reboot': config.get('reboot_command', ['systemctl', 'reboot'])}
+        # Without questions: nobody is left to answer one while the session ends.
+        self.power_commands = {
+            'shutdown': config.get('shutdown_command', ['systemctl', '--no-ask-password', 'poweroff']),
+            'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
         # XP's screen savers and lock screen (session/screen.py), in the XP
         # session on X. Wine's LockWorkStation asks for the lock in a file.
         self.guard = None
@@ -150,6 +154,8 @@ class Session:
         self.screen_saver = config.get('screen_saver', True)
         self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
+        # A password prompt when Linux wants an administrator's (session/polkit_agent.py).
+        self.permission_prompt = config.get('permission_prompt', True)
         self.dpms = config.get('dpms', 0)
         if not isinstance(self.dpms, int) or self.dpms < 0:
             raise SystemExit('Invalid dpms: the seconds until the monitor goes off, 0 for never')
@@ -460,8 +466,24 @@ class Session:
             self.welcome.stdin.close()
             self.welcome = None
 
+    def agent_command(self):
+        """The polkit agent with its permission prompt, or None."""
+        if not self.permission_prompt:
+            return None
+        assets = self.xp_assets()
+        needed = (POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
+        missing = [str(path) for path in needed if not path.is_file()]
+        if missing:
+            print(f'no permission prompt: missing {", ".join(missing)}', file=sys.stderr, flush=True)
+            return None
+        command = [sys.executable, str(ROOT / 'session/polkit_agent.py'), '--dpi', str(self.dpi),
+                   '--assets', str(assets)]
+        if self.lock_screen:
+            command += ['--lock-request', str(self.ipc / 'lock-request')]
+        return command
+
     def start_guard(self):
-        """Screen savers and the lock screen, once the shell is up."""
+        """Screen savers, the lock screen and the permission prompt, once the shell is up."""
         if not self.guarded or self.guard:
             return
         idle = ROOT / '.local/bridge/idle-watch'
@@ -476,7 +498,8 @@ class Session:
         self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
                             saver_command=[self.wine],
                             idle_command=[str(idle)] if self.screen_saver and os.access(idle, os.X_OK) else None,
-                            lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True)
+                            lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True,
+                            agent_command=self.agent_command())
         self.guard.start()
 
     def close_guard(self):
