@@ -10,16 +10,21 @@ USER is who logs on to the XP shell. It changes:
 - /etc/samba/smb.conf: Debian's [homes], [printers] and [print$] are switched
   off, their lines commented and marked, and a marked block at the end of
   [global] lets guests in and has every visitor, a guest or one who logs on with
-  a password, act as USER ("force user"), as XP's Simple File Sharing treats
-  every visitor alike. Only folders shared from XP (usershares) are then
-  reachable, read-only unless "Allow network users to change my files" was
-  ticked; as USER, because a home folder is closed to Debian's guest, "nobody",
-  and to the computer's other accounts. Files and folders whose names start
-  with a dot are out of visitors' reach ("veto files"): keys, passwords and
+  a password, act as the account lunatic-net ("force user"), as XP's Simple File
+  Sharing treats every visitor alike. Visitors act as their own account, not as
+  USER, so that "private" holds on the network: a folder that is private to USER
+  is closed to the visitors too (plans/acl-overhaul.md, decision 1). Only folders
+  shared from XP (usershares) are then reachable, read-only unless "Allow network
+  users to change my files" was ticked, and only through the folders above them
+  that session/smb_share.py lets lunatic-net pass. Files and folders whose names
+  start with a dot are out of visitors' reach ("veto files"): keys, passwords and
   settings are in them. The guest account stays Debian's: were
-  it USER, Samba would take USER's files for the guest's, which the forced user
-  is not, and nobody could overwrite them. The file as it was before the first
-  change is kept as smb.conf.lunaticos-orig.
+  it lunatic-net, Samba would take its files for the guest's, and nobody could
+  overwrite them. The file as it was before the first change is kept as
+  smb.conf.lunaticos-orig.
+- The account lunatic-net, when it does not exist: a system account with its own
+  group, no home folder and no login shell. It has only its own group, and the
+  script stops, changing nothing, when it has any other.
 - /etc/polkit-1/rules.d/50-lunaticos-samba.rules: USER, in the active local
   session, may start and stop smbd and nmbd, and nothing else.
 - smbd and nmbd no longer start at boot: the session runs them while something
@@ -38,6 +43,8 @@ import sys
 import tempfile
 
 BEGIN = '# LunaticOS: begin (session/samba_setup.py)'
+# The account visitors act as (session/smb_share.py uses it too).
+VISITOR = 'lunatic-net'
 END = '# LunaticOS: end'
 OFF = '#lunaticos# '
 SECTIONS_OFF = ('homes', 'printers', 'print$')
@@ -47,7 +54,13 @@ SERVICES = ('smbd.service', 'nmbd.service')
 def settings(user):
     """The block for [global]."""
     return [BEGIN,
-            f'    force user = {user}',
+            f'    force user = {VISITOR}',
+            # Visitors' files are the visitor's, and are shown to every visitor alike.
+            '    inherit owner = unix only',
+            '    create mask = 0666',
+            '    directory mask = 0777',
+            '    hide unreadable = yes',
+            '    wide links = no',
             '    map to guest = bad user',
             '    usershare allow guests = yes',
             '    usershare max shares = 100',
@@ -117,11 +130,37 @@ def check_user(name):
     return name
 
 
+class SystemVisitor:
+    """The account visitors act as, on this computer."""
+
+    def missing(self):
+        try:
+            pwd.getpwnam(VISITOR)
+        except KeyError:
+            return True
+        return False
+
+    def create(self):
+        subprocess.run(['useradd', '--system', '--user-group', '--no-create-home', '--home-dir', '/nonexistent',
+                        '--shell', '/usr/sbin/nologin', '--comment', 'LunaticOS network visitors', VISITOR],
+                       check=True)
+
+    def check(self):
+        """The account has its own group and no other: stop, changing nothing, when it has more."""
+        entry = pwd.getpwnam(VISITOR)
+        groups = set(os.getgrouplist(VISITOR, entry.pw_gid))
+        if groups != {entry.pw_gid}:
+            raise SystemExit(f'{VISITOR} is in other groups ({sorted(groups)}): it is not changed; '
+                             'make it an account of its own, or give it no visitors')
+
+
 class Files:
-    def __init__(self, root='/'):
+    def __init__(self, root='/', visitor=None):
         self.conf = Path(root) / 'etc/samba/smb.conf'
         self.original = self.conf.with_name('smb.conf.lunaticos-orig')
         self.rule = Path(root) / 'etc/polkit-1/rules.d/50-lunaticos-samba.rules'
+        # The account is made on this computer only (root '/'), or where a test gives one.
+        self.visitor = visitor if visitor is not None else (SystemVisitor() if root == '/' else None)
 
 
 def write(path, text, check=None):
@@ -159,11 +198,16 @@ def needed(files, user):
         rule = files.rule.read_text()
     except OSError:
         rule = None
-    return configure(text, user) != text or rule != polkit_rule(user)
+    missing = files.visitor is not None and files.visitor.missing()
+    return configure(text, user) != text or rule != polkit_rule(user) or missing
 
 
 def apply(files, user, check=testparm):
     """Write the changes; whether any file changed."""
+    if files.visitor is not None and files.visitor.missing():
+        files.visitor.create()
+    if files.visitor is not None:
+        files.visitor.check()
     if not needed(files, user):
         return False
     text = current(files)
@@ -190,7 +234,8 @@ def main():
     files = Files(args.root)
     if args.undo:
         undo(files)
-        print('Samba: smb.conf restored and the polkit rule removed')
+        print('Samba: smb.conf restored and the polkit rule removed. The account '
+              f'{VISITOR} stays: "session/smb_share.py --clear", then "userdel {VISITOR}", remove it')
     else:
         if not args.user:
             parser.error('--user is needed')

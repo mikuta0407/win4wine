@@ -57,7 +57,11 @@ class Configuring(unittest.TestCase):
         text = setup.configure(DEBIAN, 'cr')
         sections = {section for section, _ in active(text)}
         self.assertEqual(sections, {'global', 'mine'})
-        self.assertIn(('global', 'force user = cr'), active(text))
+        # Visitors act as their own account, whoever logs on (decision 1 of plans/acl-overhaul.md).
+        self.assertIn(('global', 'force user = lunatic-net'), active(text))
+        for line in ('inherit owner = unix only', 'create mask = 0666', 'directory mask = 0777',
+                     'hide unreadable = yes', 'wide links = no'):
+            self.assertIn(('global', line), active(text))
         self.assertIn(('global', 'map to guest = bad user'), active(text))
         # The sharing user is never the guest account too (see samba_setup.py).
         self.assertFalse([line for _, line in active(text) if line.startswith('guest account')])
@@ -77,7 +81,7 @@ class Configuring(unittest.TestCase):
         for text in (DEBIAN, '[global]\n   a = b\n', '[global]\n   a = b', '[share]\n   path = /x\n', ''):
             with self.subTest(text=text[:20]):
                 made = setup.configure(text, 'cr')
-                self.assertIn(('global', 'force user = cr'), active(made))
+                self.assertIn(('global', 'force user = lunatic-net'), active(made))
                 restored = setup.restore(made)
                 self.assertEqual([line for line in active(restored)], active(text))
         self.assertEqual(setup.restore(setup.configure(DEBIAN, 'cr')), DEBIAN)
@@ -96,6 +100,66 @@ class Configuring(unittest.TestCase):
         for name in ('root', 'no-such-user-here', 'a"b', 'a\nb', ''):
             with self.assertRaises(SystemExit, msg=repr(name)):
                 setup.check_user(name)
+
+
+class Visitor:
+    """A stand-in for the account on this computer: its missing(), create() and check()."""
+
+    def __init__(self, missing=True, groups_ok=True):
+        self.is_missing, self.groups_ok, self.calls = missing, groups_ok, []
+
+    def missing(self):
+        self.calls.append('missing')
+        return self.is_missing
+
+    def create(self):
+        self.calls.append('create')
+        self.is_missing = False
+
+    def check(self):
+        self.calls.append('check')
+        if not self.groups_ok:
+            raise SystemExit('in other groups')
+
+
+class Account(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.visitor = Visitor()
+        self.files = setup.Files(temporary.name, visitor=self.visitor)
+        self.files.conf.parent.mkdir(parents=True)
+        self.files.conf.write_text(DEBIAN)
+
+    def test_created_before_the_settings_and_checked(self):
+        self.assertTrue(setup.needed(self.files, 'cr'))
+        self.visitor.calls = []
+        self.assertTrue(setup.apply(self.files, 'cr', lambda path: None))
+        self.assertEqual(self.visitor.calls[:3], ['missing', 'create', 'check'])
+        self.assertFalse(setup.needed(self.files, 'cr'))
+
+    def test_needed_for_the_account_alone(self):
+        self.files.conf.write_text(setup.configure(DEBIAN, 'cr'))
+        self.files.rule.parent.mkdir(parents=True)
+        self.files.rule.write_text(setup.polkit_rule('cr'))
+        self.visitor.is_missing = True
+        self.assertTrue(setup.needed(self.files, 'cr'))
+        self.visitor.is_missing = False
+        self.assertFalse(setup.needed(self.files, 'cr'))
+
+    def test_other_groups_stop_before_any_change(self):
+        self.visitor.groups_ok = False
+        self.visitor.is_missing = False
+        with self.assertRaises(SystemExit):
+            setup.apply(self.files, 'cr', lambda path: None)
+        self.assertEqual(self.files.conf.read_text(), DEBIAN)
+        self.assertFalse(self.files.rule.exists())
+
+    def test_an_old_visitor_is_needed_to_change(self):
+        # Samba set up before this change had "force user = cr": --check says so.
+        self.files.conf.write_text(DEBIAN.replace('[global]', '[global]\n   force user = cr', 1))
+        self.visitor.is_missing = False
+        self.assertTrue(setup.needed(self.files, 'cr'))
 
 
 class Applying(unittest.TestCase):
