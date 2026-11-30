@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/eeepc/dacl-backup.py on a temporary folder: save, change, restore. Needs user.* attributes (the bench).
+"""tools/dacl-backup.py on a temporary folder: save, change, restore. Needs user.* attributes (the bench).
 
     tests/dacl_backup.py
 """
@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-TOOL = Path(__file__).resolve().parents[1] / 'tools/eeepc/dacl-backup.py'
+TOOL = Path(__file__).resolve().parents[1] / 'tools/dacl-backup.py'
 ATTRIBUTE = 'user.wine.dacl'
 
 
