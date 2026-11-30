@@ -15,8 +15,9 @@ it may hold a password, which never goes on a command line:
   op=group     action=add|remove, group=sudo|users, name=
 
 The change is made by /usr/local/libexec/win4wine-account (session/account_root.py,
-installed by session/account_setup.py), through pkexec, which polkit lets the
-session's user run while they are in sudo. The result is written in one piece:
+installed by session/account_setup.py), through pkexec: polkit asks for an
+administrator's password first, in the session's permission prompt. The result
+is written in one piece:
 
   ok                        or    error
                                   a Windows error code
@@ -152,7 +153,7 @@ def run_pkexec(argv, stdin):
         # pkexec says 127 for a refusal (no agent, or not allowed), and for a program it cannot find.
         if not os.path.exists(HELPER):
             raise Refused(NOT_SUPPORTED, 'The account helper is not installed (session/account_setup.py)')
-        raise Refused(ACCESS_DENIED, 'polkit refused (session/account_setup.py)')
+        raise Refused(ACCESS_DENIED, 'Not authorised: polkit refused')
     return result.stdout
 
 

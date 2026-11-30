@@ -328,8 +328,7 @@ if [[ -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py"
     sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
 fi
 # XP's User Accounts changes accounts through a root copy of session/account_root.py,
-# which polkit lets the session's user run while they are an administrator
-# (session/account_setup.py).
+# which polkit runs after an administrator's password (session/account_setup.py).
 if ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
     sudo python3 "$root/session/account_setup.py" --user "$(id -un)"
 fi

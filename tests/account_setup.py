@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""session/account_setup.py on a made-up root folder: the helper's copy, the
-polkit action and rule, what --check sees and what --undo takes back. No root.
+"""session/account_setup.py on a made-up root folder: the helper's copy and the
+polkit action, the removal of an earlier version's rule, what --check sees and
+what --undo takes back. No root.
 
     tests/account_setup.py
 """
 import importlib.util
+import os
 from pathlib import Path
+import pwd
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -25,8 +30,8 @@ class Accounts(unittest.TestCase):
         self.files = setup.Files(self.root / 'system', self.source)
 
     def test_apply_and_check(self):
-        self.assertTrue(setup.needed(self.files, 'tester'))
-        self.assertTrue(setup.apply(self.files, 'tester'))
+        self.assertTrue(setup.needed(self.files))
+        self.assertTrue(setup.apply(self.files))
         helper = self.files.path(setup.HELPER)
         self.assertEqual(helper.read_text(), 'print("helper")\n')
         self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
@@ -35,30 +40,60 @@ class Accounts(unittest.TestCase):
         # One password for the changes of a wizard (session/account.py's keeper).
         self.assertIn('<allow_active>auth_admin_keep</allow_active>', action)
         self.assertIn('<allow_any>no</allow_any>', action)
-        self.assertIn('subject.user == "tester"', self.files.path(setup.RULE).read_text())
-        self.assertIn('subject.isInGroup("sudo")', self.files.path(setup.RULE).read_text())
-        self.assertFalse(setup.needed(self.files, 'tester'))
-        self.assertFalse(setup.apply(self.files, 'tester'))
+        # A new installation has no rule, and nothing it writes lets anyone through.
+        self.assertFalse(self.files.path(setup.OLD_RULE).exists())
+        for path in (self.root / 'system').rglob('*'):
+            if path.is_file():
+                self.assertNotIn('polkit.Result.YES', path.read_text(), path)
+        self.assertNotIn('polkit.Result.YES', setup.ACTION_TEXT)
+        self.assertFalse(setup.needed(self.files))
+        self.assertFalse(setup.apply(self.files))
+
+    def old_installation(self):
+        setup.apply(self.files)
+        rule = self.files.path(setup.OLD_RULE)
+        rule.parent.mkdir(parents=True)
+        rule.write_text('polkit.addRule(function() { return polkit.Result.YES; });\n')
+        return rule
+
+    def test_the_old_rule_goes(self):
+        rule = self.old_installation()
+        self.assertTrue(setup.needed(self.files))
+        self.assertTrue(setup.apply(self.files))
+        self.assertFalse(rule.exists())
+        self.assertFalse(setup.needed(self.files))
+
+    def test_as_run(self):
+        """--check says there is something to do while the rule is there."""
+        def run(*options):
+            return subprocess.run([sys.executable, str(ROOT / 'session/account_setup.py'), '--root',
+                                   str(self.files.root), '--user', pwd.getpwuid(os.getuid() or 65534).pw_name,
+                                   *options], capture_output=True, text=True)
+        run()
+        self.assertEqual(run('--check').returncode, 0)
+        rule = self.files.path(setup.OLD_RULE)
+        rule.parent.mkdir(parents=True)
+        rule.write_text('old\n')
+        self.assertEqual(run('--check').returncode, 1)
+        self.assertTrue(rule.exists(), '--check changes nothing')
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(rule.exists())
+        self.assertEqual(run('--check').returncode, 0)
 
     def test_changed_helper_is_installed_again(self):
-        setup.apply(self.files, 'tester')
+        setup.apply(self.files)
         self.source.write_text('print("changed")\n')
-        self.assertTrue(setup.needed(self.files, 'tester'))
-        self.assertTrue(setup.apply(self.files, 'tester'))
+        self.assertTrue(setup.needed(self.files))
+        self.assertTrue(setup.apply(self.files))
         self.assertEqual(self.files.path(setup.HELPER).read_text(), 'print("changed")\n')
 
-    def test_another_user_changes_the_rule(self):
-        setup.apply(self.files, 'tester')
-        self.assertTrue(setup.needed(self.files, 'anna'))
-        setup.apply(self.files, 'anna')
-        self.assertIn('subject.user == "anna"', self.files.path(setup.RULE).read_text())
-
     def test_undo(self):
-        setup.apply(self.files, 'tester')
+        self.old_installation()
         setup.undo(self.files)
-        for name in (setup.HELPER, setup.ACTION, setup.RULE):
+        for name in (setup.HELPER, setup.ACTION, setup.OLD_RULE):
             self.assertFalse(self.files.path(name).exists(), name)
-        self.assertTrue(setup.needed(self.files, 'tester'))
+        self.assertTrue(setup.needed(self.files))
         setup.undo(self.files)  # nothing there to take back: no error
 
     def test_user_names(self):

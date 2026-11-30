@@ -5,18 +5,22 @@
   sudo account_setup.py --user USER --check   exit 1 when it needs applying
   sudo account_setup.py --undo                take it back
 
-USER is who logs on to the XP shell. It changes three files:
+USER is who logs on to the XP shell. It installs two files:
 
 - /usr/local/libexec/win4wine-account: a copy of session/account_root.py, owned
   by root, mode 0755. It is the only program polkit runs as root for accounts,
   and it runs only from there.
 - /usr/share/polkit-1/actions/org.lunaticos.account.policy: the action, which
-  pkexec may run only as that copy (`exec.path`), and only after an
-  administrator's password when the user is not one already; that password
-  then holds for a few minutes for the same parent process (auth_admin_keep,
+  pkexec may run only as that copy (`exec.path`), only in the active local
+  session, and only after an administrator's password, which the session's
+  permission prompt asks for (session/polkit_agent.py). That password then
+  holds for a few minutes for the same parent process (auth_admin_keep,
   session/account.py's keeper).
-- /etc/polkit-1/rules.d/50-lunaticos-accounts.rules: USER, in the active local
-  session and in the group sudo, may run it without asking again.
+
+An earlier version also wrote
+/etc/polkit-1/rules.d/50-lunaticos-accounts.rules, which let USER change
+accounts without a password: applying removes it, and so does --undo. USER is
+still taken, as scripts/setup.sh gives it, and changes nothing.
 
 Nothing else changes. Accounts are then changed through
 session/account.py, which the XP shell's netplwiz calls.
@@ -30,7 +34,8 @@ import sys
 
 HELPER = 'usr/local/libexec/win4wine-account'
 ACTION = 'usr/share/polkit-1/actions/org.lunaticos.account.policy'
-RULE = 'etc/polkit-1/rules.d/50-lunaticos-accounts.rules'
+# An earlier version's rule, which let the changes through without a password.
+OLD_RULE = 'etc/polkit-1/rules.d/50-lunaticos-accounts.rules'
 SOURCE = Path(__file__).resolve().with_name('account_root.py')
 
 ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -48,20 +53,6 @@ ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/win4wine-account</annotate>
   </action>
 </policyconfig>
-'''
-
-
-def rule(user):
-    return f'''// LunaticOS (session/account_setup.py): XP's User Accounts changes accounts
-// through win4wine-account, for the user who logs on to the XP shell, while
-// that user is in sudo.
-polkit.addRule(function(action, subject) {{
-    if (action.id == "org.lunaticos.account" &&
-        subject.user == "{user}" && subject.local && subject.active &&
-        subject.isInGroup("sudo")) {{
-        return polkit.Result.YES;
-    }}
-}});
 '''
 
 
@@ -95,15 +86,27 @@ def write(path, text, mode=0o644):
     temporary.replace(path)
 
 
-def wanted(files, user):
+def wanted(files):
     """Each file's path and the text it must hold."""
     return [(files.path(HELPER), files.source.read_text(), 0o755),
-            (files.path(ACTION), ACTION_TEXT, 0o644),
-            (files.path(RULE), rule(user), 0o644)]
+            (files.path(ACTION), ACTION_TEXT, 0o644)]
 
 
-def needed(files, user):
-    for path, text, _ in wanted(files, user):
+def old_rule(files):
+    """Whether the earlier version's rule is there, or may be: only root can look."""
+    try:
+        files.path(OLD_RULE).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def needed(files):
+    if old_rule(files):
+        return True
+    for path, text, _ in wanted(files):
         try:
             if path.read_text() != text:
                 return True
@@ -112,10 +115,12 @@ def needed(files, user):
     return False
 
 
-def apply(files, user):
-    """Write the files that differ; whether any did."""
-    changed = False
-    for path, text, mode in wanted(files, user):
+def apply(files):
+    """Remove the old rule and write the files that differ; whether it changed
+    anything."""
+    changed = old_rule(files)
+    files.path(OLD_RULE).unlink(missing_ok=True)
+    for path, text, mode in wanted(files):
         try:
             if path.read_text() == text:
                 continue
@@ -127,7 +132,7 @@ def apply(files, user):
 
 
 def undo(files):
-    for name in (HELPER, ACTION, RULE):
+    for name in (HELPER, ACTION, OLD_RULE):
         files.path(name).unlink(missing_ok=True)
 
 
@@ -142,20 +147,20 @@ def main():
     files = Files(args.root)
     if args.undo:
         undo(files)
-        print('Accounts: win4wine-account, its polkit action and rule removed')
+        print('Accounts: win4wine-account and its polkit action removed')
         return
     if not args.user:
         parser.error('--user is needed')
-    user = check_user(args.user)
+    check_user(args.user)
     if args.check:
-        sys.exit(1 if needed(files, user) else 0)
+        sys.exit(1 if needed(files) else 0)
     if args.root == '/' and os.geteuid():
         raise SystemExit('Run this as root')
-    if not apply(files, user):
+    if not apply(files):
         print('Accounts: set up already')
         return
     # polkit reads its rules and actions again on its own: nothing to restart.
-    print(f"Accounts: XP's User Accounts changes accounts for {user}, while in sudo")
+    print("Accounts: XP's User Accounts changes accounts after an administrator's password")
 
 
 if __name__ == '__main__':
