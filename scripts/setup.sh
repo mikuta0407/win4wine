@@ -479,6 +479,12 @@ if [[ $shell == xp ]]; then
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        # The additions update the prefix after a Wine build, so XP's registry
+        # profile is outdated now. Write it here, as the login would (it takes
+        # minutes on a slow machine); their Wine has ended.
+        xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/stage.py" "$prefix" --wine "$wine" \
+            >> "$local/prefix.log" 2>&1 ||
+            { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
     else
         printf 'XP Explorer additions: up to date\n'
