@@ -366,13 +366,18 @@ if [[ -n $prebuilt ]]; then
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
 elif [[ -x $wine && -f $local/wine-install/lib/wine/x86_64-windows/win4wine-controls.dll &&
         $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]]; then
-    printf 'Built: %s\n' "$("$wine" --version)"
+    # Kept whatever its kind: a rebuild takes hours on a slow machine.
+    kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
+    printf 'Built: %s (%s build)\n' "$("$wine" --version)" "$kind"
+    [[ $kind == release ]] ||
+        printf 'For a release, smaller and faster to start, delete .local/wine-install and run this again\n'
 else
     if [[ -x $wine ]]; then
         printf 'The patches changed since the last build; rebuilding what they touch\n'
     fi
     printf 'Building Wine with %s jobs (log: .local/wine-build.log); this takes a long time\n' "$jobs"
-    JOBS=$jobs python3 "$root/scripts/progress.py" "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
+    # Optimised, without debug symbols (wine/build.sh)
+    JOBS=$jobs WIN4WINE_RELEASE=1 python3 "$root/scripts/progress.py" "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
         { tail -20 "$local/wine-build.log" >&2; printf 'Wine build failed; see .local/wine-build.log\n' >&2; exit 1; }
     "$wine" --version
 fi
