@@ -194,3 +194,4 @@
 0194-advapi32-external-inherit-walk.patch
 0195-winspool-follow-cups.patch
 0196-winspool-property-sheets.patch
+0197-wineps-report-ok.patch
