@@ -225,7 +225,7 @@ class Manager:
             self.clients[w.id] = {'w': w, 'hidden': False, 'kind': self.kind(w), 'restore': None, 'size': None,
                                   'geometry': (r.x, r.y, r.width, r.height, r.border_width),
                                   'framed': False, 'icon_dirty': True, 'extents': None,
-                                  'fullscreen': None}
+                                  'fullscreen': None, 'show_desktop': False}
             w.change_attributes(event_mask=X.PropertyChangeMask | X.FocusChangeMask)
             # Left and right clicks activate a window, as on XP (a right click
             # on the desktop opens its menu, which then needs the keyboard).
@@ -281,6 +281,11 @@ class Manager:
         caches follow PropertyNotify; geometry follows ConfigureNotify.
         """
         w = c['w']
+        if atom in (None, self.atom('_WIN4WINE_CLASS')):
+            # XP's WorkerW holding the desktop's icons (Show Desktop): an
+            # ordinary window to stack, but the desktop to the user.
+            cls = bytes(self.prop(w, '_WIN4WINE_CLASS')).decode('ascii', 'replace').strip('\0').lower()
+            c['show_desktop'] = cls == 'workerw'
         if atom in (None, self.atom('_WIN4WINE_HWND')):
             hwnd = self.prop(w, '_WIN4WINE_HWND')
             c['hwnd'] = int(hwnd[0]) if len(hwnd) else 0
@@ -620,13 +625,14 @@ class Manager:
                 raised.add(c['w'].id)
         # The active full screen window covers the taskbar, as on XP, with the
         # windows it owns (a dialog of it may be the active one); topmost
-        # windows stay above it.
+        # windows stay above it. Show Desktop's window is as large as the
+        # screen but stays below the taskbar.
         fullscreen = None
         c = self.clients.get(self.active)
         for _ in range(len(self.clients) + 1):
             if not c or c['kind'] != 'normal' or c['hidden']:
                 break
-            if self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(c['w'], '_NET_WM_STATE'):
+            if not c['show_desktop'] and self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(c['w'], '_NET_WM_STATE'):
                 fullscreen = c['w'].id
             c = self.clients.get(c['owner']) if c['owner'] else None
         if fullscreen:
@@ -1217,11 +1223,13 @@ class Manager:
             self.switch_event(e)
         elif e.type == X.KeyPress and e.detail == self.d.keysym_to_keycode(XK.string_to_keysym('F4')):
             shell = self.clients.get(self.focused_client())
-            if self.active in self.clients:
-                self.close(self.clients[self.active]['w'])
-            elif shell is None or shell['kind'] in ('desktop', 'dock'):
+            c = self.clients.get(self.active)
+            if c and not c['show_desktop']:
+                self.close(c['w'])
+            elif c or shell is None or shell['kind'] in ('desktop', 'dock'):
                 # Nothing but the desktop or the taskbar has the keyboard: XP
                 # shows "Turn off computer"; the proxy asks the desktop for it.
+                # Closing Show Desktop's window would take the icons with it.
                 self.write_shell_keys('alt-f4', [])
         elif e.type == X.KeyPress and e.detail == self.tab:
             self.switch_key(bool(e.state & X.ShiftMask))

@@ -102,6 +102,7 @@ struct client
     xcb_window_t id;
     enum kind kind;
     int hidden, framed, icon_dirty, placed, moving, redirected;
+    int show_desktop; /* XP's WorkerW holding the desktop's icons */
     int has_restore, restore[4];
     /* A native client in EWMH full screen, and its rectangle without it */
     int fullscreen, fullscreen_restore[4];
@@ -674,7 +675,9 @@ static void free_client(struct client *c)
     free(c);
 }
 
-static enum kind window_kind(xcb_window_t w)
+/* *SHOW_DESKTOP: whether W is the window of XP's Show Desktop, an ordinary
+ * window to stack, but the desktop to the user. */
+static enum kind window_kind(xcb_window_t w, int *show_desktop)
 {
     xcb_get_property_reply_t *r = get_property(w, A._WIN4WINE_CLASS, XCB_GET_PROPERTY_TYPE_ANY, 1 << 16);
     char cls[256] = "";
@@ -706,6 +709,7 @@ static enum kind window_kind(xcb_window_t w)
     /* A top-level WorkerW is not the desktop: XP's Show Desktop moves the
      * desktop's icons into one and raises it over the minimized windows,
      * just below the taskbar (measured on the reference XP machine). */
+    *show_desktop = !strcmp(cls, "workerw");
     if (!strcmp(cls, "progman") || is_desktop) return KIND_DESKTOP;
     if (!strcmp(cls, "shell_traywnd") || is_dock) return KIND_DOCK;
     return KIND_NORMAL;
@@ -1324,12 +1328,14 @@ static void restack(void)
         }
     /* The active full screen window covers the taskbar, as on XP, with the
      * windows it owns (a dialog of it may be the active one); topmost
-     * windows stay above it. */
+     * windows stay above it. Show Desktop's window is as large as the screen
+     * but stays below the taskbar. */
     {
         struct client *c = find_client(active);
         for (int depth = 0; c && c->kind == KIND_NORMAL && !c->hidden && depth <= client_count; depth++)
         {
-            if (has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN)) fullscreen = c->id;
+            if (!c->show_desktop && has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN))
+                fullscreen = c->id;
             c = c->owner ? find_client(c->owner) : NULL;
         }
     }
@@ -1549,7 +1555,7 @@ static void manage(xcb_window_t w)
         client = xmalloc(sizeof(*client));
         memset(client, 0, sizeof(*client));
         client->id = w;
-        client->kind = window_kind(w);
+        client->kind = window_kind(w, &client->show_desktop);
         client->icon_dirty = 1;
         client->geometry[0] = g->x;
         client->geometry[1] = g->y;
@@ -1567,7 +1573,7 @@ static void manage(xcb_window_t w)
                             XCB_NONE, XCB_NONE, button, 0);
         refresh(client, 0);
     }
-    client->kind = window_kind(w);
+    client->kind = window_kind(w, &client->show_desktop);
     update_redirect(client);
     if (client->kind == KIND_PROXY)
     {
@@ -2877,7 +2883,7 @@ static void handle_event(xcb_generic_event_t *ev)
         if (!c) break;
         if (e->atom == A._NET_WM_ICON || e->atom == XCB_ATOM_WM_HINTS) c->icon_dirty = 1;
         refresh(c, e->atom ? e->atom : (xcb_atom_t)-1);
-        if (e->atom == A._WIN4WINE_CLASS || e->atom == A._NET_WM_WINDOW_TYPE) c->kind = window_kind(e->window);
+        if (e->atom == A._WIN4WINE_CLASS || e->atom == A._NET_WM_WINDOW_TYPE) c->kind = window_kind(e->window, &c->show_desktop);
         if (e->atom == A._WIN4WINE_CLASS || e->atom == A._WIN4WINE_HWND) update_redirect(c);
         if (c->kind == KIND_PROXY && !is_frame(e->window)) xcb_unmap_window(conn, e->window);
         if (c->kind == KIND_DOCK || e->atom == A._WIN4WINE_CLASS || e->atom == A._NET_WM_WINDOW_TYPE) workarea();
@@ -2957,11 +2963,12 @@ static void handle_event(xcb_generic_event_t *ev)
         else if (switching) switch_event(type, e->detail, e->state);
         else if (type == XCB_KEY_PRESS && e->detail == f4_code)
         {
-            struct client *shell = find_client(focused_client());
-            if (find_client(active)) close_window(active);
+            struct client *shell = find_client(focused_client()), *c = find_client(active);
+            if (c && !c->show_desktop) close_window(active);
             /* Nothing but the desktop or the taskbar has the keyboard: XP
-             * shows "Turn off computer"; the proxy asks the desktop for it. */
-            else if (!shell || shell->kind == KIND_DESKTOP || shell->kind == KIND_DOCK)
+             * shows "Turn off computer"; the proxy asks the desktop for it.
+             * Closing Show Desktop's window would take the icons with it. */
+            else if (c || !shell || shell->kind == KIND_DESKTOP || shell->kind == KIND_DOCK)
                 write_shell_keys("alt-f4", NULL, 0);
         }
         else if (type == XCB_KEY_PRESS && e->detail == tab_code) switch_key(e->state & XCB_MOD_MASK_SHIFT);

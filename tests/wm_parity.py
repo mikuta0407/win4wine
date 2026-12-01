@@ -248,6 +248,12 @@ try:
     wine.destroy()
     dump('f and the Wine window destroyed')
 
+    show = make('show-desktop', 0, 0, g.width, g.height, 'WorkerW', hwnd=0x58, mapped=False)
+    show.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_FULLSCREEN')])
+    show.map()
+    dump("Show Desktop's window stays below the taskbar")
+    show.destroy()
+
     a.change_property(atom('_NET_WM_NAME'), atom('UTF8_STRING'), 8, b'New title')
     dump('title')
     dock.change_property(atom('_NET_WM_STRUT_PARTIAL'), Xatom.CARDINAL, 32, [0, 0, 0, 40] + [0] * 8)

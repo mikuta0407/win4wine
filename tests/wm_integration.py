@@ -89,6 +89,26 @@ try:
     # computer", which the proxy asks the desktop for.
     subprocess.run(['xdotool', 'key', 'alt+F4'], check=True)
     wait(shell_keys('4 alt-f4\n'), 'Alt+F4 on the desktop passed to the proxy')
+    # XP's Show Desktop raises a WorkerW as large as the screen, which Wine
+    # puts in full screen: it stays below the taskbar, and Alt+F4 on it is
+    # the desktop's, as closing it would take the icons with it.
+    worker = root.create_window(0, 0, g.width, g.height, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent)
+    worker.change_property(atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, b'WorkerW')
+    worker.change_property(atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [worker.id])
+    worker.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_FULLSCREEN')])
+    worker.map()
+    windows.append(worker)
+    d.flush()
+    wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [worker.id], 'Show Desktop window focused')
+    def above(upper, lower):
+        order = [w.id for w in root.query_tree().children]
+        return order.index(upper.id) > order.index(lower.id)
+    wait(lambda: above(dock, worker) and above(worker, desktop), 'taskbar above the Show Desktop window')
+    subprocess.run(['xdotool', 'key', 'alt+F4'], check=True)
+    wait(shell_keys('5 alt-f4\n'), 'Alt+F4 on Show Desktop passed to the proxy')
+    worker.destroy()
+    windows.remove(worker)
+    d.flush()
     for index, (op, target) in enumerate((('minimize', first), ('activate', first), ('close', second))):
         (ipc / f'test-{index}.tmp').write_text(f'{op} {target.id:x}\n')
         (ipc / f'test-{index}.tmp').replace(ipc / f'test-{index}.cmd')
@@ -118,7 +138,7 @@ try:
     wait(lambda: prop(first, 'WM_STATE')[:1] == [3], 'single window stays minimized')
     time.sleep(.3)
     assert first.get_attributes().map_state != X.IsViewable
-    print('PASS: workarea, native snapshot, Alt+Tab, shell keys, desktop focus, Alt+F4 on the desktop, minimize, restore, '
+    print('PASS: workarea, native snapshot, Alt+Tab, shell keys, desktop focus, Alt+F4 on the desktop, Show Desktop, minimize, restore, '
           'activation, close')
 finally:
     for w in windows:
