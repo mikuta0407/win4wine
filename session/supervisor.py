@@ -6,6 +6,7 @@ In the X11 session it starts bridge-wm; in the Wayland session
 this as its session command and gives the IPC directory in WIN4WINE_IPC."""
 import argparse
 from collections import deque
+import ctypes
 import glob
 import json
 import os
@@ -39,6 +40,7 @@ LOCK_PAM = Path('/etc/pam.d/win4wine-lock')
 # polkit's setuid helper checks the password for the permission prompt (package polkitd)
 POLKIT_HELPER = Path('/usr/lib/polkit-1/polkit-agent-helper-1')
 IM_VARIABLES = ('XMODIFIERS', 'GTK_IM_MODULE', 'QT_IM_MODULE', 'SDL_IM_MODULE', 'CLUTTER_IM_MODULE')
+PR_SET_THP_DISABLE = 41
 
 
 class Session:
@@ -905,11 +907,24 @@ class Session:
             self.status('stopped')
 
 
+def huge_pages(config):
+    """With "huge_pages": false, no transparent huge pages for this process and what it starts, which all inherit it.
+
+    They cost memory: khugepaged turns areas with one used page into whole 2 MB pages."""
+    if config.get('huge_pages', True) is not False:
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_THP_DISABLE, *(ctypes.c_ulong(value) for value in (1, 0, 0, 0))):
+        print(f'Could not switch huge pages off: {os.strerror(ctypes.get_errno())}', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
-    session = Session(json.loads(args.config.read_text()))
+    config = json.loads(args.config.read_text())
+    huge_pages(config)
+    session = Session(config)
     signal.set_wakeup_fd(session.wakeup[1])
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: setattr(session, 'stopping', True))
