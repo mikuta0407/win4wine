@@ -284,6 +284,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0160 | server: 前面のスレッドが終わったら、カーソルのクリップを解く（set_foreground_input と同じ）。マウスをつかんだままプログラムが終わると、winex11 のクリップ用の見えない窓がデスクトップの上に残り、クリックが届かなくなっていた（LunaticOS 0166） | なし |
 | 0161 | shcore: SHRegSetPathA・W で、パスの大きさをバイト数（終端を含む）で書く。文字数をバイト数として渡し、パスの半分しか書かれていなかった（XP の shimgvw.dll が登録する画像ファイルのアイコンが「shimgv」になり、.jpg・.png・.bmp・.gif が不明なファイルのアイコンだった）（LunaticOS 0167） | なし |
 | 0162 | msi: MsiProvideComponentFromDescriptorA・W を実装する（stub だった）。MSI で入れたプログラム（Office XP など）の文書を explorer や「ファイル名を指定して実行」から開けなかった。足りないコンポーネントのその場のインストールはしない（LunaticOS 0191） | なし |
+| 0163 | combase: AppID の無いクラスには DLL サロゲートを起動しない。もう一方のレジストリの view を見ないプロセス（0023 で WoW64 と知らされない XP の explorer）は、失敗を返しつつ dllhost.exe を起動して残していた（Atom N550 で 11〜16 MB と約 1 秒の CPU）（LunaticOS 0192） | なし |
 
 ## 並び順の考え方
 
