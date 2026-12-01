@@ -185,7 +185,7 @@ arch_packages() {
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
         base-devel flex bison pkgconf git ca-certificates gettext
         libx11 libxext libxrender libxrandr libxi libxcursor libxinerama
-        freetype2 fontconfig gnutls libglvnd alsa-lib dbus systemd-libs
+        freetype2 fontconfig gnutls libglvnd alsa-lib dbus systemd-libs libcups
         mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
@@ -204,6 +204,9 @@ arch_packages() {
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
         # (the keyring holds their saved passwords)
         gvfs gvfs-smb smbclient samba gnome-keyring
+        # XP's printers are CUPS's, with a printer that makes PDFs and the Linux
+        # program that adds printers. Without cups-browsed.
+        cups cups-pdf system-config-printer
     )
     # 7z: 7zip, unless p7zip (which conflicts with it) already gives one
     command -v 7z >/dev/null || packages+=(7zip)
@@ -248,7 +251,7 @@ else
         # Wine's translations (msgfmt): Wine's own programs and dialogs in the session's language
         gettext
         libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
-        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev libudev-dev
+        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev libudev-dev libcups2-dev
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth
@@ -268,6 +271,9 @@ else
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
         # (the keyring holds their saved passwords)
         gvfs gvfs-backends gvfs-fuse smbclient samba gnome-keyring libpam-gnome-keyring
+        # XP's printers are CUPS's, with a printer that makes PDFs and the Linux
+        # program that adds printers. Without cups-browsed.
+        cups cups-client printer-driver-cups-pdf system-config-printer
         locales
     )
     if [[ $wayland == yes ]]; then
@@ -326,6 +332,26 @@ fi
 # Linux's samba comes without an smb.conf: sharing stays off there.
 if [[ -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
     sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
+fi
+# Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
+# then no password (from the next logon).
+printers=lpadmin
+[[ $distro != arch ]] || printers=sys
+if getent group $printers >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx $printers; then
+    sudo usermod -aG $printers "$(id -un)"
+fi
+# A PDF printer, the default when there is none; Debian makes it only while
+# CUPS runs. Printing is not worth stopping the setup for.
+if [[ $distro == arch ]]; then
+    pdf_model=(-P /usr/share/cups/model/CUPS-PDF_opt.ppd)
+else
+    pdf_model=(-m lsb/usr/cups-pdf/CUPS-PDF_opt.ppd)
+fi
+if ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
+       { LC_ALL=C lpstat -v 2>/dev/null | grep -q 'cups-pdf:/' ||
+         sudo lpadmin -p PDF -E -v cups-pdf:/ "${pdf_model[@]}" -o printer-is-shared=no; } &&
+       { LC_ALL=C lpstat -d 2>/dev/null | grep -q '^system default destination:' || sudo lpadmin -d PDF; }; }; then
+    printf 'Warning: the PDF printer could not be set up (see journalctl -u cups)\n' >&2
 fi
 # XP's User Accounts changes accounts through a root copy of session/account_root.py,
 # which polkit runs after an administrator's password (session/account_setup.py).

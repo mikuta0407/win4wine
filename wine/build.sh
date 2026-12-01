@@ -50,6 +50,9 @@ for version in {33..42} 46 47; do extra+=("--disable-d3dcompiler_$version"); don
 echo '>>> Configuring'
 "$src/configure" --prefix="$install" --enable-archs=i386,x86_64 --without-wayland --disable-tests "${extra[@]}" \
     "${flags[@]}"
+# Without it Wine still builds, and XP has no printers.
+grep -q '^#define SONAME_LIBCUPS' include/config.h ||
+    { echo 'Wine would have no printers: install libcups2-dev' >&2; exit 1; }
 if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
     # For scripts/progress.py: the compiler runs that make has left to do
     echo '>>> Counting the files to compile'
