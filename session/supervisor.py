@@ -21,6 +21,7 @@ from xml.sax.saxutils import escape
 from Xlib import X, display, error
 
 import dpi
+import logoff
 from screen import Screen
 from wineenv import SHELLS, environment
 
@@ -857,6 +858,21 @@ class Session:
                 break
             self.wait((self.wm, fallback, terminal))
 
+    def end_programs(self):
+        """At a log off, end what else runs in the login session (logoff.py), while the X server is still there."""
+        try:
+            scope = logoff.login_scope(os.environ.get('DISPLAY'))
+            if scope is None:
+                return  # not the session's own supervisor
+            welcome = [self.welcome.pid] if self.welcome else []
+            ended, left = logoff.end(logoff.members(scope), keep=welcome)
+        except (OSError, ValueError, subprocess.SubprocessError) as problem:
+            print(f'Could not end the login session\'s other programs: {problem}', flush=True)
+            return
+        for what, names in (('Ended at log off', ended), ('Still running after SIGTERM', left)):
+            if names:
+                print(f'{what}: {", ".join(names)}', flush=True)
+
     def close(self):
         self.stopping = True
         self.close_guard()
@@ -867,6 +883,10 @@ class Session:
                 # After Wine, which may hold files open: it locks the encrypted
                 # drives it unlocked.
                 self.halt(self.mounter)
+            if not self.powering_off and not self.compositor:
+                # Linux programs that left their process groups. The system ends them
+                # itself when it shuts down; a Wayland session is the compositor's.
+                self.end_programs()
             if self.powering_off and self.compositor and self.welcome and self.welcome.poll() is None:
                 # The compositor ends with this process, and the shut-down screen with it
                 # (on X11 it stays as the root window's background): keep it until the
