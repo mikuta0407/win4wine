@@ -43,7 +43,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '24'
+VERSION = '25'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -91,6 +91,10 @@ NETWORK = ('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll'
 # icon (assets/network): ntshrui.dll, native in XP Explorer only, and its
 # classes for sharing and for a shared folder that is moved or deleted.
 SHARING = 'ntshrui.dll'
+# XP's printer windows (assets/print), native in XP Explorer only: shell32's
+# Printers and Faxes calls printui.dll, whose functions are stubs in Wine, and
+# printui needs XP's compstui.dll for a printer's Properties.
+PRINT = ('printui.dll', 'compstui.dll')
 SHARING_PAGE = '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
 SHARING_COPY_HOOK = '{40dd6e20-7c17-11ce-a804-00aa003ca9f6}'
 # shgina.dll's Shell.LocalMachine, which ntshrui asks whether guests may come
@@ -236,6 +240,18 @@ def registry(xpx):
     r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
     r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\lunaticnp.dll')
     r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
+    return r
+
+
+def print_registry(xpx):
+    """XP's printer windows in XP Explorer. Its Add Printer wizard installs
+    Windows drivers, which cannot print here, so the policy turns it off."""
+    r = xpx.Reg()
+    for name in PRINT:
+        dll = name.removesuffix('.dll')
+        r.add(r'HKCU\Software\Wine\DllOverrides', dll, 'builtin')
+        r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', dll, 'native')
+    r.add(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'NoAddPrinter', '1', 'REG_DWORD')
     return r
 
 
@@ -466,6 +482,9 @@ def copy_files(assets, prefix):
             shutil.copyfile(assets / 'network' / name, native / name)
     if (assets / 'network' / SHARING).is_file():
         shutil.copyfile(assets / 'network' / SHARING, native / SHARING)
+    if (assets / 'print/printui.dll').is_file():
+        for name in PRINT:
+            shutil.copyfile(assets / 'print' / name, native / name)
     if (assets / 'tray' / SP2_STRINGS).is_file():
         shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
     if (assets / 'intl/input.dll').is_file():
@@ -508,7 +527,7 @@ def stage(prefix, xpx=None):
             temporary = target.with_name(f'.{helper}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
-    for name in INTL + COM + NETWORK + (SHARING, SP2_STRINGS):
+    for name in INTL + COM + NETWORK + PRINT + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and not same(source, target):
             temporary = target.with_name(f'.{name}.xp')
@@ -547,6 +566,8 @@ def apply(prefix, wine):
     regedit(wine, prefix, xpx.xp_registrations(assets))
     if (assets / 'network' / SHARING).is_file():
         regedit(wine, prefix, sharing_registry(xpx).text())
+    if (assets / 'print/printui.dll').is_file():
+        regedit(wine, prefix, print_registry(xpx).text())
     regedit(wine, prefix, accounts_registry(xpx).text())
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)
