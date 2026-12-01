@@ -68,8 +68,6 @@ install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
 # XP's logon and log off sounds (session/supervisor.py).
 compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32
-# The session's keyboard layout follows XP's input languages (session/keyboard.py).
-compile "$root/.local/bridge/keyboard-watch.exe" "$root/session/keyboard-watch.c" -mwindows -lshell32 -ladvapi32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.

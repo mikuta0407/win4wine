@@ -15,7 +15,7 @@ localectl cannot report an X11 layout during offline setup.
   keyboard.py env PREFIX                 XKB_DEFAULT_* lines for labwc
   keyboard.py apply PREFIX               set XKB from the prefix's choice
   keyboard.py apply --klids 0000040c,00000409 [--toggle 1]
-                                         set XKB from these (keyboard-watch.exe)
+                                         set XKB from these (proxy.exe)
 """
 import argparse
 import os
@@ -227,7 +227,7 @@ if __name__ == '__main__':
     parser.add_argument('action', choices=('seed', 'env', 'apply'))
     parser.add_argument('prefix', type=Path, nargs='?')
     parser.add_argument('--wine', default=os.environ.get('WINE', 'wine'))
-    parser.add_argument('--klids', help='comma-separated KLIDs (keyboard-watch.exe)')
+    parser.add_argument('--klids', help='comma-separated KLIDs (proxy.exe)')
     parser.add_argument('--toggle', default='1')
     args = parser.parse_args()
     if args.action == 'apply' and args.klids:

@@ -374,12 +374,6 @@ class Session:
         return self.spawn([sys.executable, str(ROOT / 'session/keyboard.py'), 'apply', str(self.prefix)],
                           'keyboard')
 
-    def keyboard_watch(self):
-        """Follow the input languages that XP's Regional and Language Options set."""
-        watch = ROOT / '.local/bridge/keyboard-watch.exe'
-        if self.shell['marker'] == 'xp-shell.json' and watch.is_file():
-            self.spawn([self.wine, str(watch), str(ROOT / 'session/keyboard.py')], 'keyboard')
-
     def pin_recent(self):
         """Pin the most used programs in the Start menu's left column.
 
@@ -735,8 +729,9 @@ class Session:
             attempt += 1
             self.request.unlink(missing_ok=True)
             ipc_win = 'Z:' + str(self.ipc).replace('/', '\\')
-            proxy = self.spawn([self.wine, str(self.proxy), ipc_win], 'proxy')
-            self.keyboard_watch()
+            # The XP session's proxy also follows XP's input languages (session/keyboard.py).
+            follow = [str(ROOT / 'session/keyboard.py')] if self.shell['marker'] == 'xp-shell.json' else []
+            proxy = self.spawn([self.wine, str(self.proxy), ipc_win, *follow], 'proxy')
             shell = self.spawn([self.wine, self.shell['command']], 'xp-shell')
             started = time.monotonic()
             ready = False
