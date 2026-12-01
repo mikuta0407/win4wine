@@ -243,6 +243,11 @@ def registry(xpx):
     return r
 
 
+def has_print(assets):
+    """Whether both of XP's printer DLLs were extracted: one alone is of no use."""
+    return all((assets / 'print' / name).is_file() for name in PRINT)
+
+
 def print_registry(xpx):
     """XP's printer windows in XP Explorer. Its Add Printer wizard installs
     Windows drivers, which cannot print here, so the policy turns it off."""
@@ -482,7 +487,7 @@ def copy_files(assets, prefix):
             shutil.copyfile(assets / 'network' / name, native / name)
     if (assets / 'network' / SHARING).is_file():
         shutil.copyfile(assets / 'network' / SHARING, native / SHARING)
-    if (assets / 'print/printui.dll').is_file():
+    if has_print(assets):
         for name in PRINT:
             shutil.copyfile(assets / 'print' / name, native / name)
     if (assets / 'tray' / SP2_STRINGS).is_file():
@@ -566,8 +571,10 @@ def apply(prefix, wine):
     regedit(wine, prefix, xpx.xp_registrations(assets))
     if (assets / 'network' / SHARING).is_file():
         regedit(wine, prefix, sharing_registry(xpx).text())
-    if (assets / 'print/printui.dll').is_file():
+    if has_print(assets):
         regedit(wine, prefix, print_registry(xpx).text())
+    else:
+        print(f'* Left out: {" and ".join(PRINT)}, which Printers and Faxes needs, were not both extracted', flush=True)
     regedit(wine, prefix, accounts_registry(xpx).text())
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)

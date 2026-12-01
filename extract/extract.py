@@ -160,7 +160,7 @@ def missing_groups(output):
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
-              'print': 'print/printui.dll'}
+              'print': ('print/printui.dll', 'print/compstui.dll')}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 
