@@ -25,24 +25,35 @@ both. The worker also asks for all jobs and keeps their hash apart from the
 printers': jobs alone signal the handles (a queue's with PRINTER_CHANGE_JOB, the
 folder's too, for the number of documents) and update the two values, and never
 cause an import. If either question gets no answer, nothing changes.
+The import first asks for the jobs on its connection, before cupsGetDests2: that
+is one request, so a timeout causes no reconnect inside libcups (cupsGetDests2
+makes two requests and reconnects when the first gets no answer, which would
+loop on a nearly full backlog, past the check of cups_connect in 0195). Only a
+server error (0x05xx) counts as no answer; another error, such as a refusal, is
+an answer, and the printers are still listed.
 Evidence: Microsoft's documentation of EnumJobs, GetJob, JOB_INFO_1, JOB_INFO_2
 and PRINTER_INFO_2. plans/printers.md, task 5, on the bench: the window lists the
 jobs of a paused queue, a job added or cancelled shows within seconds without an
 import, an empty queue opens with no error, and CUPS out of reach gives "Failed
-to open, retrying" after 3 s. tests/print-jobs.c passes in both sizes.
+to open, retrying" after 3 s. tests/print-jobs.c passes in both sizes. With
+one free slot left in a full backlog, cupsGetDests2 alone looped for 8 s
+(user + sys 5 s); with the jobs asked first, tests/cups-calls answers "no answer"
+after 3.0 s with almost no CPU. In the session, with the folder and Laser's queue
+window open and a full backlog, no Wine process rose above 1% in a 10 s sample and the window says
+"Failed to open, retrying"; when CUPS answers again, a new queue shows within 15 s.
 Scope: all processes (no opt-in): documented API, and only printers whose port
 starts with "CUPS:" have jobs.
 ---
- dlls/winspool.drv/cups.c   | 178 +++++++++++++++++++++
+ dlls/winspool.drv/cups.c   | 191 ++++++++++++++++++++++
  dlls/winspool.drv/info.c   | 390 ++++++++++++++++++++++++++++++++++++++++++---
  dlls/winspool.drv/wspool.h |  24 +++
- 3 files changed, 566 insertions(+), 26 deletions(-)
+ 3 files changed, 579 insertions(+), 26 deletions(-)
 
 diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
-index 524c33f..c1c97ad 100644
+index 6cee6e0..4f956a4 100644
 --- a/dlls/winspool.drv/cups.c
 +++ b/dlls/winspool.drv/cups.c
-@@ -81,7 +81,9 @@ static void *libcups_handle;
+@@ -82,7 +82,9 @@ static void *libcups_handle;
  #define CUPS_FUNCS \
      DO_FUNC(cupsEncryption); \
      DO_FUNC(cupsFreeDests); \
@@ -52,7 +63,34 @@ index 524c33f..c1c97ad 100644
      DO_FUNC(cupsGetOption); \
      DO_FUNC(cupsLastError); \
      DO_FUNC(cupsServer); \
-@@ -368,6 +370,124 @@ static NTSTATUS enum_printers( void *args )
+@@ -297,6 +299,7 @@ static NTSTATUS enum_printers( void *args )
+     WCHAR *comment, *location, *ptr;
+     struct printer_info *info;
+     cups_dest_t *dests = NULL;
++    cups_job_t *jobs = NULL;
+     const char *state;
+     ipp_status_t error;
+     http_t *http;
+@@ -310,6 +313,18 @@ static NTSTATUS enum_printers( void *args )
+         TRACE( "CUPS cannot be reached, error %#x\n", pcupsLastError() );
+         return STATUS_CONNECTION_REFUSED;
+     }
++    /* cupsGetDests2 makes two requests.  When the first gets no answer, it reconnects for the second,
++     * which cups_connect's check does not cover.  So ask for the jobs first: that is one request.  A
++     * server error (0x05xx) is no answer; any other, such as a refusal, is one */
++    count = pcupsGetJobs2( http, &jobs, NULL, 0, CUPS_WHICHJOBS_ACTIVE );
++    error = pcupsLastError();
++    if (count > 0) pcupsFreeJobs( count, jobs );
++    if (count < 0 && (error & 0xff00) == IPP_STATUS_ERROR_INTERNAL)
++    {
++        TRACE( "CUPS did not answer, error %#x\n", error );
++        phttpClose( http );
++        return STATUS_CONNECTION_REFUSED;
++    }
+     count = pcupsGetDests2( http, &dests );
+     error = pcupsLastError();
+     phttpClose( http );
+@@ -381,6 +396,124 @@ static NTSTATUS enum_printers( void *args )
  #endif /* SONAME_LIBCUPS */
  }
  
@@ -177,7 +215,7 @@ index 524c33f..c1c97ad 100644
  static NTSTATUS get_ppd( void *args )
  {
      const struct get_ppd_params *params = args;
-@@ -466,6 +586,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+@@ -479,6 +612,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
      enum_printers,
      get_default_page_size,
      get_ppd,
@@ -185,7 +223,7 @@ index 524c33f..c1c97ad 100644
  };
  
  C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
-@@ -554,12 +675,69 @@ static NTSTATUS wow64_get_ppd( void *args )
+@@ -567,12 +701,69 @@ static NTSTATUS wow64_get_ppd( void *args )
      return get_ppd( &params );
  }
  

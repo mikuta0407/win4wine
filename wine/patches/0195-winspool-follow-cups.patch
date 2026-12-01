@@ -26,6 +26,11 @@ process's first look always imports. The form with options alone fails with
 ERROR_CALL_NOT_IMPLEMENTED; no change is described, and FreePrinterNotifyInfo
 has nothing to free. CUPS is asked over a connection with a limit of 2 seconds,
 and an import that gets no answer changes nothing; no queues at all is an answer.
+A connection without a peer (getpeername fails) counts as CUPS out of reach: when
+the server's backlog is full, connect() gives EAGAIN, which libcups takes for a
+connection in progress, and then every request on it loops without end at 100%
+CPU, since sending gives ENOTCONN and cupsSendRequest reconnects "successfully"
+again and again; the 2 second limit never applies, as that is no timeout.
 A PPD download uses such a connection too and gives up after 2 seconds, since it
 runs under the import's mutex; the printer then keeps Wine's built-in PPD.
 An import after the first one leaves the PPDs to be fetched again at the next
@@ -37,17 +42,20 @@ and deleted with lpadmin shows and goes within 10 s; 60 s without a change impor
 nothing and fetch no PPD; ten openings leave the thread count as it was; with
 CUPS out of reach the registry and the folder keep both printers, and with the
 import's order as before the registry loses them; deleting both queues empties
-both; Notepad prints a PDF with its text.
+both; Notepad prints a PDF with its text. Full backlog (libcups 2.4.10, a
+test server that never accept()s, its queue at 6 of 6): the shell used 99.9% of a
+core for good, and with the check in cups_connect no Wine process rose above 1%
+in a 10 s sample, and the folder opened in 3.2 s (6.2 s before).
 Scope: all processes (no opt-in): documented API, and Wine no longer loses
 printers' settings. Without libcups nothing is imported or deleted.
 ---
- dlls/winspool.drv/cups.c   | 120 ++++++++++++++--
+ dlls/winspool.drv/cups.c   | 133 +++++++++++++++--
  dlls/winspool.drv/info.c   | 348 ++++++++++++++++++++++++++++++++++++++++-----
  dlls/winspool.drv/wspool.h |   1 +
- 3 files changed, 427 insertions(+), 42 deletions(-)
+ 3 files changed, 440 insertions(+), 42 deletions(-)
 
 diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
-index 02e0bdf..524c33f 100644
+index 02e0bdf..6cee6e0 100644
 --- a/dlls/winspool.drv/cups.c
 +++ b/dlls/winspool.drv/cups.c
 @@ -24,6 +24,7 @@
@@ -58,7 +66,15 @@ index 02e0bdf..524c33f 100644
  #include <string.h>
  #include <stdio.h>
  #include <stdlib.h>
-@@ -78,9 +79,22 @@ WINE_DEFAULT_DEBUG_CHANNEL(winspool);
+@@ -33,6 +34,7 @@
+ #include <fcntl.h>
+ #include <errno.h>
+ #include <signal.h>
++#include <sys/socket.h>
+ #include <sys/wait.h>
+ #ifdef HAVE_CUPS_CUPS_H
+ #include <cups/cups.h>
+@@ -78,9 +80,23 @@ WINE_DEFAULT_DEBUG_CHANNEL(winspool);
  static void *libcups_handle;
  
  #define CUPS_FUNCS \
@@ -74,6 +90,7 @@ index 02e0bdf..524c33f 100644
 +    DO_FUNC(httpClearFields); \
 +    DO_FUNC(httpConnect2); \
 +    DO_FUNC(httpGet); \
++    DO_FUNC(httpGetFd); \
 +    DO_FUNC(httpGetLength2); \
 +    DO_FUNC(httpRead2); \
 +    DO_FUNC(httpSetTimeout); \
@@ -83,7 +100,7 @@ index 02e0bdf..524c33f 100644
  #define CUPS_OPT_FUNCS \
      DO_FUNC(cupsGetPPD); \
      DO_FUNC(cupsGetPPD3);
-@@ -155,6 +169,22 @@ static BOOL cups_is_scanner( cups_dest_t *dest )
+@@ -155,6 +171,33 @@ static BOOL cups_is_scanner( cups_dest_t *dest )
      return cups_get_printer_type( dest ) & 0x2000000 /* CUPS_PRINTER_SCANNER */;
  }
  
@@ -93,20 +110,31 @@ index 02e0bdf..524c33f 100644
 +}
 +
 +/* A connection of the caller's own, which gives up after 2 seconds: on libcups' default connection
-+ * a server that does not answer is waited for without end.  Close it with httpClose. */
++ * a server that does not answer is waited for without end.  Close it with httpClose.
++ * When the server's backlog is full, connect() gives EAGAIN, which libcups takes for success; a
++ * request then loops without end in cupsSendRequest, never waiting.  Such a socket has no peer. */
 +static http_t *cups_connect( void )
 +{
 +    http_t *http = phttpConnect2( pcupsServer(), pippPort(), NULL, AF_UNSPEC, pcupsEncryption(),
 +                                  1, 2000, NULL );
++    struct sockaddr_storage peer;
++    socklen_t len = sizeof(peer);
 +
-+    if (http) phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
++    if (!http) return NULL;
++    if (getpeername( phttpGetFd( http ), (struct sockaddr *)&peer, &len ))
++    {
++        TRACE( "not connected, errno %d\n", errno );
++        phttpClose( http );
++        return NULL;
++    }
++    phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
 +    return http;
 +}
 +
  static BOOL copy_file( const char *src, const char *dst )
  {
      int fds[2] = { -1, -1 }, num;
-@@ -178,6 +208,47 @@ fail:
+@@ -178,6 +221,47 @@ fail:
      return ret;
  }
  
@@ -154,7 +182,7 @@ index 02e0bdf..524c33f 100644
  static http_status_t cupsGetPPD3_wrapper( http_t *http, const char *name, time_t *modtime,
                                            char *buffer, size_t bufsize )
  {
-@@ -212,12 +283,32 @@ static NTSTATUS enum_printers( void *args )
+@@ -212,12 +296,32 @@ static NTSTATUS enum_printers( void *args )
      unsigned int num, i, name_len, comment_len, location_len, needed;
      WCHAR *comment, *location, *ptr;
      struct printer_info *info;
@@ -168,8 +196,7 @@ index 02e0bdf..524c33f 100644
      *params->num = 0;
 -    if (!pcupsGetDests) return STATUS_NOT_SUPPORTED;
 +    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
- 
--    num = pcupsGetDests( &dests );
++
 +    if (!(http = cups_connect()))
 +    {
 +        TRACE( "CUPS cannot be reached, error %#x\n", pcupsLastError() );
@@ -178,7 +205,8 @@ index 02e0bdf..524c33f 100644
 +    count = pcupsGetDests2( http, &dests );
 +    error = pcupsLastError();
 +    phttpClose( http );
-+
+ 
+-    num = pcupsGetDests( &dests );
 +    /* No printers is a real answer, which CUPS may give as "not found"; any other error is none */
 +    if (count <= 0 && error != IPP_STATUS_ERROR_NOT_FOUND && error > IPP_STATUS_OK_CONFLICTING)
 +    {
@@ -190,7 +218,7 @@ index 02e0bdf..524c33f 100644
  
      for (i = 0; i < num; i++)
      {
-@@ -251,10 +342,12 @@ static NTSTATUS enum_printers( void *args )
+@@ -251,10 +355,12 @@ static NTSTATUS enum_printers( void *args )
              info->name = ptr;
              ntdll_umbstowcs( dests[i].name, name_len, info->name, name_len );
              info->comment = comment ? ptr + name_len : NULL;
@@ -205,7 +233,7 @@ index 02e0bdf..524c33f 100644
              info++;
              ptr += name_len + comment_len + location_len;
          }
-@@ -294,6 +387,7 @@ static NTSTATUS get_ppd( void *args )
+@@ -294,6 +400,7 @@ static NTSTATUS get_ppd( void *args )
      {
  #ifdef SONAME_LIBCUPS
          http_status_t http_status;
@@ -213,7 +241,7 @@ index 02e0bdf..524c33f 100644
          time_t modtime = 0;
          char *printer_name;
          int len;
-@@ -302,7 +396,15 @@ static NTSTATUS get_ppd( void *args )
+@@ -302,7 +409,15 @@ static NTSTATUS get_ppd( void *args )
          printer_name = malloc( len * 3 + 1 );
          ntdll_wcstoumbs( params->printer, len + 1, printer_name, len * 3 + 1, FALSE );
  
@@ -230,7 +258,7 @@ index 02e0bdf..524c33f 100644
          if (http_status != HTTP_OK)
          {
              unlink( unix_ppd );
-@@ -378,6 +480,7 @@ struct printer_info32
+@@ -378,6 +493,7 @@ struct printer_info32
      PTR32 comment;
      PTR32 location;
      BOOL  is_default;
@@ -238,7 +266,7 @@ index 02e0bdf..524c33f 100644
  };
  
  static NTSTATUS wow64_enum_printers( void *args )
-@@ -411,6 +514,7 @@ static NTSTATUS wow64_enum_printers( void *args )
+@@ -411,6 +527,7 @@ static NTSTATUS wow64_enum_printers( void *args )
              info32[i].comment = PtrToUlong(info[i].comment);
              info32[i].location = PtrToUlong(info[i].location);
              info32[i].is_default = info[i].is_default;

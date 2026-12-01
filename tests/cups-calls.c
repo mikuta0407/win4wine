@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <errno.h>
+#include <sys/socket.h>
 #include <cups/cups.h>
 
 static const char *no_password(const char *prompt, http_t *http, const char *method, const char *resource, void *data)
@@ -58,10 +60,22 @@ int main(int argc, char **argv)
     cupsSetPasswordCB2(no_password, NULL);
     http = httpConnect2(cupsServer(), ippPort(), NULL, AF_UNSPEC, cupsEncryption(), 1, 2000, NULL);
     if (!http) { printf("no connection: 0x%04x %s\n", cupsLastError(), cupsLastErrorString()); return 1; }
+    {   /* with a full backlog connect() gives EAGAIN, which libcups takes for success: its requests loop */
+        struct sockaddr_storage peer;
+        socklen_t len = sizeof(peer);
+        if (getpeername(httpGetFd(http), (struct sockaddr *)&peer, &len))
+        { printf("not connected: %s\n", strerror(errno)); httpClose(http); return 1; }
+    }
     httpSetTimeout(http, 2.0, timed_out, NULL);
     if (!strcmp(cmd, "dests"))
     {
-        cups_dest_t *d; int i, n = cupsGetDests2(http, &d);
+        cups_dest_t *d; cups_job_t *j; int i, n;
+        /* one request first: cupsGetDests2 makes two, and reconnects when the first gets no answer */
+        n = cupsGetJobs2(http, &j, NULL, 0, CUPS_WHICHJOBS_ACTIVE);
+        if (n > 0) cupsFreeJobs(n, j);
+        if (n < 0 && (cupsLastError() & 0xff00) == IPP_STATUS_ERROR_INTERNAL)
+        { printf("no answer: 0x%04x\n", cupsLastError()); httpClose(http); return 1; }
+        n = cupsGetDests2(http, &d);
         printf("%d dests, last error 0x%04x %s\n", n, cupsLastError(), cupsLastErrorString());
         for (i = 0; i < n; i++)
             printf("  %s default=%d state=%s accepting=%s reasons=%s type=%s\n", d[i].name, d[i].is_default,
