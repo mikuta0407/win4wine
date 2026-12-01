@@ -18,6 +18,8 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / 'prefix'))
+from samefile import same
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / '.local/bin'
@@ -290,7 +292,7 @@ def stage(prefix):
     for name in NATIVE:
         source = prefix / f'drive_c/xp/native/{name}.dll'
         target = system / f'{name}.dll'
-        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and not same(source, target):
             temp = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temp)
             temp.replace(target)
@@ -305,7 +307,7 @@ def stage(prefix):
         if not target.is_dir():
             continue
         for source in sources:
-            if not (target / source.name).is_file() or (target / source.name).read_bytes() != source.read_bytes():
+            if not same(source, target / source.name):
                 shutil.copyfile(source, target / source.name)
     # XP's shell32 runs Control Panel items with C:\windows\rundll32.exe.
     windows = prefix / 'drive_c/windows'
@@ -316,13 +318,13 @@ def stage(prefix):
     xp_controls = prefix / 'drive_c/xp/comctl32.dll'
     if xp_controls.is_file() and (prefix / '.patched-wine').is_file():
         target = windows / 'comctl32.dll'
-        if not target.is_file() or target.read_bytes() != xp_controls.read_bytes():
+        if not same(xp_controls, target):
             shutil.copyfile(xp_controls, target)
     # XP's Display Properties and the shell style of the task pane (classic theme).
     for name in CPL + ('shellstyle.dll',):
         source = prefix / 'drive_c/xp/native' / name
         target = system / name
-        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and not same(source, target):
             temp = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temp)
             temp.replace(target)

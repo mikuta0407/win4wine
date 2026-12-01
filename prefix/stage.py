@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Restore native shell DLLs atomically after Wine prefix updates."""
-import filecmp
 import argparse
 import json
 import os
@@ -10,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 import registry
+import samefile
+from samefile import same
 
 def shell_system(prefix):
     """The system directory of the 32-bit XP shell: syswow64 in a 64-bit prefix."""
@@ -84,7 +85,7 @@ def stage(prefix, wine=None):
         if not source.is_file():
             raise SystemExit('Rebuild patched Wine: missing self-built themed controls module')
         target = directory / 'win4wine-controls.dll'
-        if not target.is_file() or not filecmp.cmp(source, target, shallow=False):
+        if not same(source, target):
             with tempfile.NamedTemporaryFile(dir=directory, prefix='.wine-controls-', delete=False) as temp:
                 path = Path(temp.name)
             try:
@@ -102,7 +103,7 @@ def stage(prefix, wine=None):
         target = system / f'{name}.dll'
         if name in ('msgina', 'mydocs') and not source.is_file():
             continue
-        if target.is_file() and filecmp.cmp(source, target, shallow=False):
+        if same(source, target):
             continue
         # Never truncate an image that a running process may have mapped.
         with tempfile.NamedTemporaryFile(dir=system, prefix='.xp-stage-', delete=False) as temp:
@@ -135,7 +136,7 @@ def stage_media(prefix, wine=None):
     # from XP's user32.dll as data (Wine 0141), under a name that is not taken
     # for the loaded user32.
     source, target = assets / 'resources/user32.dll', prefix / 'drive_c/xp/res/user32-xp.dll'
-    if source.is_file() and not (target.is_file() and filecmp.cmp(source, target, shallow=False)):
+    if source.is_file() and not same(source, target):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     # XP converts a JPEG wallpaper to Wallpaper1.bmp; without it, XP's desktop
@@ -280,6 +281,7 @@ if __name__ == '__main__':
     prefix = args.prefix.resolve(strict=True)
     if not (prefix / 'xp-shell.json').is_file():
         raise SystemExit('Not a dedicated XP prefix')
+    samefile.use(prefix)
     if args.wine:
         prepare(prefix, args.wine.resolve(strict=True))
     stage(prefix, args.wine.resolve(strict=True) if args.wine else None)

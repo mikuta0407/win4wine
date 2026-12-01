@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 
+from samefile import same
 import xp_schemes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -503,14 +504,13 @@ def stage(prefix, xpx=None):
     system = prefix / 'drive_c/windows/syswow64'
     for helper, folder in [(h, prefix / 'drive_c/xp/bin') for h in HELPERS] + [(h, system) for h in SYSTEM_HELPERS]:
         source, target = BRIDGE / helper, folder / helper
-        if source.is_file() and target.parent.is_dir() and \
-                (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and target.parent.is_dir() and not same(source, target):
             temporary = target.with_name(f'.{helper}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
     for name in INTL + COM + NETWORK + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
-        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and not same(source, target):
             temporary = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
