@@ -15,10 +15,10 @@ Scope: Windows 7 shell session only.
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
-index ea966e6..f2f241b 100644
+index 1f4258c..99a2e5a 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -1529,6 +1529,7 @@ static Window create_shadow( Display *display, Window above, int part, int x, in
+@@ -1646,6 +1646,7 @@ static Window create_shadow( Display *display, Window above, int part, const str
      XSetWindowAttributes attr;
      XImage *image;
      Pixmap pixmap;
@@ -26,7 +26,7 @@ index ea966e6..f2f241b 100644
      GC gc;
  
      /* only the part on the screen can be read back */
-@@ -1537,6 +1538,10 @@ static Window create_shadow( Display *display, Window above, int part, int x, in
+@@ -1654,6 +1655,10 @@ static Window create_shadow( Display *display, Window above, int part, const str
      if (cx <= 0 || cy <= 0) return 0;
      x = max( x, 0 );
      y = max( y, 0 );
@@ -37,10 +37,10 @@ index ea966e6..f2f241b 100644
      X11DRV_expect_error( display, shadow_image_error, NULL );
      image = XGetImage( display, root, x, y, cx, cy, AllPlanes, ZPixmap );
      if (X11DRV_check_error() || !image)
-@@ -1556,7 +1561,8 @@ static Window create_shadow( Display *display, Window above, int part, int x, in
-             unsigned long pixel = XGetPixel( image, i, k );
+@@ -1674,7 +1679,8 @@ static Window create_shadow( Display *display, Window above, int part, const str
              /* in double: 32-bit (x87) and 64-bit builds then round alike */
-             double keep = 1.0 - shadow_darkness( part, i + x - left, k + y - top, part ? width : height );
+             double keep = 1.0 - (shape ? shape->darkness[(k + y - top) * width + i + x - left]
+                                        : shadow_darkness( part, i + x - left, k + y - top, part ? width : height ));
 -            unsigned int r = ((pixel >> 16) & 0xff) * keep, g = ((pixel >> 8) & 0xff) * keep, b = (pixel & 0xff) * keep;
 +            unsigned int r = ((pixel >> 16) & 0xff) * keep + bias, g = ((pixel >> 8) & 0xff) * keep + bias;
 +            unsigned int b = (pixel & 0xff) * keep + bias;
