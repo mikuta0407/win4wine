@@ -3,7 +3,7 @@
  *
  * EnumJobsW and EnumJobsA at levels 1 and 2 with no buffer, with the size they ask for and with one
  * byte less; a wrong level; FirstJob and NoJobs; GetJobW and GetJobA for every job; a job that is
- * not there; and SetJobW, which refuses CUPS's jobs until task 6.  Prints PASS or FAIL for each, and
+ * not there; and SetJobW with Restart, which CUPS cannot do (the other commands: print-changes).  Prints PASS or FAIL for each, and
  * exits with 0 only if all pass.  COUNT, if given, is the number of jobs the queue must have.
  *
  * It also runs on a real XP for any printer (EnumJobs's sizes and levels), except the job numbers,
@@ -164,8 +164,8 @@ static void get_jobs(HANDLE h, const char *queue)
             free(one);
         }
         SetLastError(0);
-        ret = SetJobW(h, jobs[i].JobId, 0, NULL, JOB_CONTROL_PAUSE);
-        check(!ret && GetLastError() == ERROR_NOT_SUPPORTED, "SetJobW %#lx is refused with ERROR_NOT_SUPPORTED (ret %d, error %lu)",
+        ret = SetJobW(h, jobs[i].JobId, 0, NULL, JOB_CONTROL_RESTART);
+        check(!ret && GetLastError() == ERROR_NOT_SUPPORTED, "SetJobW %#lx, restart, is refused with ERROR_NOT_SUPPORTED (ret %d, error %lu)",
               jobs[i].JobId, ret, GetLastError());
     }
     free(buf);
