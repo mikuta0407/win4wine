@@ -193,3 +193,4 @@
 0193-server-external-shown-lists.patch
 0194-advapi32-external-inherit-walk.patch
 0195-winspool-follow-cups.patch
+0196-winspool-property-sheets.patch
