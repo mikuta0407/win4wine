@@ -116,6 +116,8 @@ class Session:
         if not isinstance(self.network_places, (bool, dict)):
             raise SystemExit('Invalid network_places')
         self.network = None
+        self.menu = self.pinned = None
+        self.due = []  # (when, function), see later()
         # USB sticks and memory cards mounted as they come (session/removable.py):
         # true, false, or {"forget_autoplay": true} to drop at each logon what
         # AutoPlay's "Always do the selected action" kept (for a demonstration).
@@ -308,23 +310,12 @@ class Session:
         return self.spawn(['fcitx5'], 'fcitx5')
 
     def start_linux_menu(self):
-        """Put the Linux applications into the Start menu, then follow changes.
-
-        The first pass ends before the shell starts, so that its Start menu
-        has them from the beginning. A failure only leaves the menu as it was."""
-        menu = [sys.executable, str(ROOT / 'session/linux_apps.py'), str(self.prefix), '--wine', self.wine]
-        with (self.state / 'linux-apps.log').open('ab') as log:
-            log.write(f'\n--- sync {time.time()} ---\n'.encode())
-            log.flush()
-            try:
-                subprocess.run(menu, env=self.env, stdout=log, stderr=subprocess.STDOUT, timeout=180, check=False)
-            except subprocess.TimeoutExpired:
-                print('Linux menu sync timed out; see linux-apps.log', file=sys.stderr)
-        self.pin_recent()
-        # Wine's desktop process keeps the environment of the program that
-        # started it; let the shell start it with the session's own.
-        self.stop_wine()
-        self.spawn([*menu, '--watch'], 'linux-apps')
+        """Once the shell is up: put the Linux applications into the Start menu
+        and follow changes. The menu keeps them between sessions, so it has
+        them from the beginning; what changed since comes in now."""
+        if self.linux_menu and not self.menu:
+            self.menu = self.spawn([sys.executable, str(ROOT / 'session/linux_apps.py'), str(self.prefix),
+                                    '--wine', self.wine, '--watch'], 'linux-apps')
 
     def start_network_places(self):
         """Once the shell is up: it starts Wine, whose desktop process the shell
@@ -376,10 +367,9 @@ class Session:
         """The session's keyboard layout from XP's input languages (Wine patch
         0043), or the Linux system's while the prefix has none."""
         if self.shell['marker'] != 'xp-shell.json':
-            return
-        with (self.state / 'keyboard.log').open('ab') as log:
-            subprocess.run([sys.executable, str(ROOT / 'session/keyboard.py'), 'apply', str(self.prefix)],
-                           env=self.env, stdout=log, stderr=subprocess.STDOUT, timeout=30, check=False)
+            return None
+        return self.spawn([sys.executable, str(ROOT / 'session/keyboard.py'), 'apply', str(self.prefix)],
+                          'keyboard')
 
     def keyboard_watch(self):
         """Follow the input languages that XP's Regional and Language Options set."""
@@ -391,17 +381,13 @@ class Session:
         """Pin the most used programs in the Start menu's left column.
 
         XP's own list of them stays empty under Wine; XP Explorer's
-        startmenu.exe (prefix/extras.py) counts them from XP's usage data
-        before the shell starts, as XP Explorer's xpstart.exe does."""
+        startmenu.exe (prefix/extras.py) counts them from XP's usage data.
+        It runs in the shell's Wine, a while after the shell is up: before
+        the shell it had to start Wine and stop it again, which took 10 s
+        of each login on an Atom N550."""
         helper = self.prefix / 'drive_c/xp/bin/startmenu.exe'
-        if self.shell['marker'] != 'xp-shell.json' or not helper.is_file():
-            return
-        with (self.state / 'startmenu.log').open('ab') as log:
-            try:
-                subprocess.run([self.wine, r'C:\xp\bin\startmenu.exe', 'recent'], env=self.env, stdout=log,
-                               stderr=subprocess.STDOUT, timeout=60, check=False)
-            except subprocess.TimeoutExpired:
-                print('startmenu.exe recent timed out', file=sys.stderr)
+        if not self.pinned and self.shell['marker'] == 'xp-shell.json' and helper.is_file():
+            self.pinned = self.spawn([self.wine, r'C:\xp\bin\startmenu.exe', 'recent'], 'startmenu')
 
     def status(self, state, **extra):
         record = dict(state=state, time=time.time(), **extra)
@@ -409,6 +395,22 @@ class Session:
         tmp = self.state / 'status.tmp'
         tmp.write_text(json.dumps(record, indent=2) + '\n')
         tmp.replace(target)
+
+    def later(self, *tasks):
+        """Call each FUNCTION of the (SECONDS, FUNCTION) pairs that many seconds from now.
+
+        What the desktop does not need at once waits until it is up: each
+        Python helper costs 1 to 2 s of an Atom's CPU to start."""
+        now = time.monotonic()
+        self.due = [(now + seconds, function) for seconds, function in tasks]
+
+    def run_due(self):
+        """Call what is due; the seconds until the next, or None."""
+        now = time.monotonic()
+        ready, self.due = ([t for t in self.due if t[0] <= now], [t for t in self.due if t[0] > now])
+        for _, function in ready:
+            function()
+        return max(0, min(when for when, _ in self.due) - time.monotonic()) if self.due else None
 
     def spawn(self, args, name, env=None):
         log = (self.state / f'{name}.log').open('ab', buffering=0)
@@ -459,6 +461,18 @@ class Session:
                 self.welcome.stdin.flush()
             except OSError:
                 pass
+
+    def wait_wm(self, timeout=3):
+        """Wait until the WM manages the screen (_NET_SUPPORTING_WM_CHECK),
+        or has ended (check_wm then decides)."""
+        check = self.d.intern_atom('_NET_SUPPORTING_WM_CHECK')
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if self.wm.poll() is not None:
+                return
+            if self.d.screen().root.get_full_property(check, X.AnyPropertyType):
+                return
+            time.sleep(0.02)
 
     def hide_welcome(self):
         if self.welcome:
@@ -676,7 +690,7 @@ class Session:
         self.wm_c = False
         self.wm_command = self.wm_python
         self.start_wm()
-        time.sleep(.5)
+        self.wait_wm()
         if self.wm.poll() is not None:
             raise RuntimeError(f'WM exited {when}; see wm.log')
 
@@ -687,7 +701,7 @@ class Session:
         self.show_welcome('logon')
         if not self.compositor:
             self.start_wm()
-            time.sleep(.5)
+            self.wait_wm()
             self.check_wm('at its start')
         if self.cursor_theme and shutil.which('xsetroot') and not self.compositor:
             # The WM's root cursor comes from the core cursor font; xsetroot takes the theme's.
@@ -698,14 +712,19 @@ class Session:
         im = self.start_input_method()
         im_restarts = deque()
         # Install only the shell family in this dedicated prefix. Runtime overrides select them.
+        # The keyboard layout is set meanwhile; Wine reads it when it starts.
+        keyboard = self.keyboard()
         script, *command = self.shell['stage']
         subprocess.run(['python3', str(ROOT / script), *command, str(self.prefix), '--wine', self.wine], check=True)
-        self.keyboard()
-        if self.linux_menu:
-            self.start_linux_menu()
-        else:
-            self.pin_recent()
-            self.stop_wine()
+        if keyboard:
+            try:
+                keyboard.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.halt(keyboard)
+        # Wine's desktop process keeps the environment of the program that
+        # started it. stage.py stops any Wine it started; this is for one left
+        # from an earlier session, so that the shell starts the desktop.
+        self.stop_wine()
         crashes = deque()
         attempt = 0
         while not self.stopping:
@@ -728,13 +747,13 @@ class Session:
                     ready = True
                     self.status('xp-shell', attempt=attempt)
                     self.hide_welcome()
-                    self.start_guard()
-                    self.start_network_places()
-                    self.start_removable()
-                    self.start_drive_watch()
-                    self.start_shares()
                     if attempt == 1:
                         self.play_sound('SystemStart')
+                    self.start_guard()
+                    self.start_removable()
+                    # One at a time, while the desktop is already usable
+                    self.later((5, self.start_linux_menu), (10, self.start_drive_watch), (12, self.start_shares),
+                               (15, self.start_network_places), (30, self.pin_recent))
                 if ready and has_tray:
                     missing = None
                 elif ready and (shell.poll() is not None or self.request.exists()):
@@ -750,9 +769,11 @@ class Session:
                     break
                 # While the shell starts, its taskbar may get its class or
                 # size without an event this client sees; check every second.
-                self.wait((self.wm, im, proxy, shell), None if ready and missing is None else 1)
+                next_due = self.run_due()
+                self.wait((self.wm, im, proxy, shell), next_due if ready and missing is None else 1)
             if self.stopping:
                 break
+            self.due = []  # the next shell's start plans them again
             if self.end_requested(shell):
                 return
             self.halt(shell)
