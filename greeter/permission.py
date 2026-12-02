@@ -3,8 +3,8 @@ the request, the layout and the drawing, the faded screen, the keyboard and the
 pointer, and polkit's helper. It needs no X connection.
 
 The dialog is our own layout with the banner of XP's "Enter Network Password"
-(credui.dll's bitmap 1101), Luna's frame, buttons and fields, and Tahoma. Its
-title and its shield are ours.
+(credui.dll's bitmap 1101), XP's padlock (shell32.dll's icon at index 47),
+Luna's frame, buttons and fields, and Tahoma. Its title is ours.
 
 Everything polkit passes on may come from any program: it is drawn as plain
 text, without control and bidirectional characters, and cut to what fits.
@@ -19,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import struct
 import subprocess
 import sys
 import threading
@@ -34,10 +35,11 @@ from gi.repository import Pango, PangoCairo  # noqa: E402
 import welcome  # noqa: E402
 from luna import Luna, bitmap, stretch  # noqa: E402
 from welcomeinput import CARET_BLINK, LONGEST  # noqa: E402
-from xpres import RT_BITMAP, Resources  # noqa: E402
+from xpres import RT_BITMAP, RT_GROUP_ICON, Resources  # noqa: E402
 
 HELPER = '/usr/lib/polkit-1/polkit-agent-helper-1'
-THEME, CREDUI = 'themes/Luna/luna.msstyles', 'credui/credui.dll'
+THEME, CREDUI, SHELL32 = 'themes/Luna/luna.msstyles', 'credui/credui.dll', 'system32/shell32.dll'
+PADLOCK = 47  # the index of XP's padlock among shell32.dll's icons
 BANNER = 1101       # credui's bitmap of keys, 320x60
 BLUE = (58, 110, 165)  # the screen behind a preview
 
@@ -95,7 +97,7 @@ class Request:
 RECTS = {
     'banner': (3, 30, 320, 60),
     'title': (8, 6, 310, 19),
-    'shield': (14, 102, 32, 32),
+    'icon': (14, 102, 32, 32),
     'heading': (58, 101, 254, 15),
     'message': (58, 118, 254, 45),      # a line of Tahoma takes 15
     'program_label': (14, 167, 86, 15),
@@ -182,47 +184,15 @@ def surface_of(data, width, height):
 
 # Drawing ------------------------------------------------------------
 
-def shield(cr, x, y, s):
-    """Ours: a night-blue shield with a silver rim and a crescent moon."""
-    def outline(inset):
-        u, v, k = x + inset, y + inset, s - 2 * inset
-        cr.new_path()
-        cr.move_to(u + k * .5, v)
-        cr.curve_to(u + k * .66, v + k * .1, u + k * .84, v + k * .14, u + k * .95, v + k * .14)
-        cr.curve_to(u + k * .97, v + k * .6, u + k * .8, v + k * .86, u + k * .5, v + k)
-        cr.curve_to(u + k * .2, v + k * .86, u + k * .03, v + k * .6, u + k * .05, v + k * .14)
-        cr.curve_to(u + k * .16, v + k * .14, u + k * .34, v + k * .1, u + k * .5, v)
-        cr.close_path()
-    cr.save()
-    rim = cairo.LinearGradient(x, y, x + s, y + s)
-    rim.add_color_stop_rgb(0, .97, .98, 1)
-    rim.add_color_stop_rgb(1, .52, .57, .68)
-    outline(0)
-    cr.set_source(rim)
-    cr.fill_preserve()
-    cr.set_source_rgb(.25, .3, .42)
-    cr.set_line_width(1)
-    cr.stroke()
-    night = cairo.LinearGradient(x, y, x + s * .6, y + s)
-    night.add_color_stop_rgb(0, .36, .42, .78)
-    night.add_color_stop_rgb(1, .07, .07, .28)
-    outline(s * .1)
-    cr.set_source(night)
-    cr.fill()
-    cr.push_group()
-    glow = cairo.LinearGradient(x, y + s * .25, x, y + s * .75)
-    glow.add_color_stop_rgb(0, 1, .98, .8)
-    glow.add_color_stop_rgb(1, .96, .84, .45)
-    cr.set_source(glow)
-    cr.arc(x + s * .47, y + s * .48, s * .25, 0, 2 * math.pi)
-    cr.fill()
-    cr.set_operator(cairo.OPERATOR_DEST_OUT)
-    cr.set_source_rgb(0, 0, 0)
-    cr.arc(x + s * .59, y + s * .42, s * .21, 0, 2 * math.pi)
-    cr.fill()
-    cr.pop_group_to_source()
-    cr.paint()
-    cr.restore()
+def icon(assets, size):
+    """XP's padlock, the icon XP's shell32.dll has at index 47 (Windows counts "shell32.dll,47" so), in SIZE
+    pixels, as a cairo surface; or None when the user's shell32.dll has none of that size."""
+    try:
+        resources = Resources(Path(assets) / SHELL32)
+        names = resources.names(RT_GROUP_ICON)
+        return resources.icon(names[PADLOCK], size) if len(names) > PADLOCK else None
+    except (OSError, ValueError, struct.error):
+        return None
 
 
 class Dialog:
@@ -236,6 +206,11 @@ class Dialog:
         if data is None:
             raise KeyError(f'{assets / CREDUI}: no bitmap {BANNER}')
         self.banner = bitmap(data)
+        # 32 pixels at 96 DPI; above that the 48 if XP has it, else the 32 enlarged.
+        side = self.layout.rects['icon'][2]
+        self.icon = (side >= 48 and icon(assets, 48)) or icon(assets, 32)
+        if self.icon is None:
+            log(f'{assets / SHELL32}: no 32-bit padlock; the dialog goes without it')
 
     def text(self, cr, string, rect, *, points=8, bold=False, lines=1, color=(0, 0, 0), family='Tahoma',
              shadow=None, center=False):
@@ -296,7 +271,9 @@ class Dialog:
         stretch(cr, banner.surface, (0, 0, banner.width, banner.height), r['banner'], smooth=layout.dpi != 96)
 
         request = prompt.request
-        shield(cr, r['shield'][0], r['shield'][1], r['shield'][2])
+        if self.icon is not None:
+            size = self.icon.get_width()
+            stretch(cr, self.icon, (0, 0, size, size), r['icon'], smooth=size != r['icon'][2])
         self.text(cr, HEADING, r['heading'], bold=True)
         self.text(cr, request.message, r['message'], lines=3)
         self.text(cr, 'Program:', r['program_label'])

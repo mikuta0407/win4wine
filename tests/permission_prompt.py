@@ -152,7 +152,7 @@ class Layout(unittest.TestCase):
             for name, (left, top, width, height) in layout.rects.items():
                 self.assertTrue(0 <= left and left + width <= layout.width and
                                 0 <= top and top + height <= layout.height, name)
-            names = ('shield', 'heading', 'message', 'program', 'action', 'user', 'password', 'error', 'ok')
+            names = ('icon', 'heading', 'message', 'program', 'action', 'user', 'password', 'error', 'ok')
             for above, below in zip(names[1:], names[2:]):
                 self.assertLessEqual(layout.rects[above][1] + layout.rects[above][3], layout.rects[below][1] + 1,
                                      f'{above} over {below} at {dpi}')
@@ -277,6 +277,17 @@ class Drawing(unittest.TestCase):
                 self.assertEqual((quick.width, quick.height), (slow.width, slow.height))
                 self.assertEqual(bytes(quick.surface.get_data()), bytes(slow.surface.get_data()))
 
+    def test_padlock(self):
+        """XP's padlock, from shell32.dll, as a picture with see-through corners."""
+        padlock = permission.icon(ASSETS, 32)
+        self.assertIsNotNone(padlock)
+        self.assertEqual((padlock.get_width(), padlock.get_height()), (32, 32))
+        data = bytes(padlock.get_data())
+        self.assertEqual(data[3], 0, 'the top left corner is see-through')
+        self.assertTrue(any(data[i] == 255 for i in range(3, len(data), 4)), 'some pixels are solid')
+        for dpi in (96, 144):
+            self.assertIsNotNone(permission.Dialog(ASSETS, dpi).icon, f'{dpi} DPI')
+
     def test_missing_part(self):
         from luna import Luna
         theme = Luna(ASSETS / permission.THEME)
@@ -287,6 +298,16 @@ class Drawing(unittest.TestCase):
         theme.sections['window.caption']['imagefile'] = 'Blue\\nothing.bmp'
         with self.assertRaisesRegex(KeyError, 'BLUE_NOTHING_BMP'):
             theme.bitmap('Window.Caption')
+
+
+class Padlock(unittest.TestCase):
+    def test_without_shell32(self):
+        """Without the user's shell32.dll the dialog has no icon, and nothing fails."""
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertIsNone(permission.icon(empty, 32))
+            (Path(empty) / 'system32').mkdir()
+            (Path(empty) / permission.SHELL32).write_bytes(b'MZ not a PE file')
+            self.assertIsNone(permission.icon(empty, 32))
 
 
 class Prompted(unittest.TestCase):
