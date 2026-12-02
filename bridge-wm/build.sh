@@ -24,8 +24,10 @@ if command -v gcc >/dev/null && [ -f /usr/include/xcb/xcb.h ]; then
         chmod 755 "$temporary"
         mv -f -- "$temporary" "$root/.local/bridge/wm"
     else
-        rm -f -- "$temporary"
-        exit 1
+        # A compiler newer than the one it was written with may warn: run
+        # wm.py rather than stop the setup, and not an older wm.c.
+        rm -f -- "$temporary" "$root/.local/bridge/wm"
+        printf 'wm.c did not build: the session will run wm.py\n' >&2
     fi
 else
     printf 'No gcc or libxcb headers (libxcb1-dev): the session will run wm.py\n' >&2
