@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 163 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 165 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -285,6 +285,8 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0161 | shcore: SHRegSetPathA・W で、パスの大きさをバイト数（終端を含む）で書く。文字数をバイト数として渡し、パスの半分しか書かれていなかった（XP の shimgvw.dll が登録する画像ファイルのアイコンが「shimgv」になり、.jpg・.png・.bmp・.gif が不明なファイルのアイコンだった）（LunaticOS 0167） | なし |
 | 0162 | msi: MsiProvideComponentFromDescriptorA・W を実装する（stub だった）。MSI で入れたプログラム（Office XP など）の文書を explorer や「ファイル名を指定して実行」から開けなかった。足りないコンポーネントのその場のインストールはしない（LunaticOS 0191） | なし |
 | 0163 | combase: AppID の無いクラスには DLL サロゲートを起動しない。もう一方のレジストリの view を見ないプロセス（0023 で WoW64 と知らされない XP の explorer）は、失敗を返しつつ dllhost.exe を起動して残していた（Atom N550 で 11〜16 MB と約 1 秒の CPU）（LunaticOS 0192） | なし |
+| 0164 | user32: 応答しないプログラムで XP のタスクバーが止まらないようにする。opt-in のとき、ほかのスレッドの窓への SwitchToThisWindow は待たずに頼み、200 ms 以内に WM_NULL に答えないスレッドは proxy（`Win4WineHungWindows`）に知らせる（Alt+Tab としての呼び出しでは前面の決まりによらず前面にする）。EndTask を実装する（stub で、タスクバーのボタンの「閉じる」で XP の explorer が落ちていた。opt-in のときは proxy が「プログラムの終了」を出す）。Wine のタスク マネージャーは EndTask で終わらせ、proxy のゴースト窓を項目にせず、アイコンを SMTO_ABORTIFHUNG で聞く（LunaticOS 0200） | SwitchToThisWindow はあり、EndTask は Wine 全体 |
+| 0165 | win32u: メニューのループで EVENT_SYSTEM_MENUSTART と EVENT_SYSTEM_MENUEND を出す（文書どおり）。proxy がメニューを開いたまま固まったプログラムに気づけるようにする（その間はプログラムがマウスをつかんでいて、WM にクリックが届かない）（LunaticOS 0201） | なし |
 
 ## 並び順の考え方
 
@@ -292,7 +294,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 コントロール → uxtheme → Wayland のセッション → ReactOS のシェル → Windows 7 のシェル（API と Wine の修正 → 版 4 のテーマ →
 セッション → 見た目）→ Windows 7 のための仕組みを使う XP と ReactOS の細部」の順です。同じまとまりの中では、後のパッチが前のパッチのコードを使う順にしてあります
 （例: 0070〜0072 は 0069 の枠の描画を前提にしています）。新しいパッチもまとまりに合う位置に入れ、末尾に溜めません。
-ただし LunaticOS から取り込んだもの（0152〜）は、向こうとの対応が分かるように、いったん末尾にまとめています。
+ただし LunaticOS から取り込んだもの（0152〜0165）は、向こうとの対応が分かるように、いったん末尾にまとめています。
 
 ## 書式
 

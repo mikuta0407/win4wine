@@ -9,11 +9,13 @@ import select
 import signal
 import struct
 import subprocess
+import time
 from Xlib import X, XK, Xatom, Xutil, display, error, protocol
 from Xlib.ext import composite
 from icons import payload as icon_payload
 
 IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
+PING_WAIT = 1.0  # seconds a pinged Wine window has before it is listed in hung.tsv
 # Keys besides letters, digits and F1-F24 that XP's hotkeys use with the Windows key.
 VIRTUAL_KEYS = {XK.XK_Tab: 0x09, XK.XK_Pause: 0x13, XK.XK_Break: 0x13, XK.XK_space: 0x20,
                 XK.XK_Escape: 0x1b, XK.XK_Return: 0x0d,
@@ -100,6 +102,10 @@ class Manager:
         self.previous_classes = None
         self.previous_owners = None
         self.overlays = {}  # override-redirect Windows 7 shell windows kept above the taskbar and Start menu
+        self.previous_hung = None
+        self.refocus = False  # focus_visible failed: once more after the events in the queue
+        # Windows hidden while a ghost stands for them: {window: the hung one} (bridge-wm/hung.c)
+        self.covered = {}
         # Mapped override-redirect top-level windows: Wine's menus (the Start
         # menu's All Programs cascades), tooltips and other popups that place
         # themselves and that raising the taskbar or Start menu must not cover.
@@ -225,7 +231,9 @@ class Manager:
             self.clients[w.id] = {'w': w, 'hidden': False, 'kind': self.kind(w), 'restore': None, 'size': None,
                                   'geometry': (r.x, r.y, r.width, r.height, r.border_width),
                                   'framed': False, 'icon_dirty': True, 'extents': None,
-                                  'fullscreen': None, 'show_desktop': False}
+                                  'fullscreen': None, 'show_desktop': False,
+                                  # see "Programs that do not answer"
+                                  'pinged': 0, 'unanswered': False, 'closes': 0, 'ghost': 0, 'ghost_active': False}
             w.change_attributes(event_mask=X.PropertyChangeMask | X.FocusChangeMask)
             # Left and right clicks activate a window, as on XP (a right click
             # on the desktop opens its menu, which then needs the keyboard).
@@ -255,6 +263,15 @@ class Manager:
             x, y = max(ax, min(x, ax+awidth-width)), max(ay, min(y, ay+aheight-height))
             if (x, y, width, height) != client['geometry'][:4]:
                 self.configure(client, x=x, y=y, width=width, height=height)
+        hung = self.ghost_target(client['hwnd']) if client['hwnd'] else None
+        if hung and hung is not client and hung['ghost'] in (0, w.id):
+            if not hung['ghost']:
+                self.begin_ghost(client, hung)
+            else:
+                self.focus(w)  # restored
+            self.restack()
+            self.workarea()
+            return
         # Mapped in full screen (mpv --fs, SDL games); kept again when it is mapped after a withdrawal
         if self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(w, '_NET_WM_STATE'):
             self.set_fullscreen(client, True)
@@ -495,6 +512,9 @@ class Manager:
             if not native:
                 return
             w = native['w']
+        hung = self.clients.get(self.covered.get(w.id))
+        if hung and hung['ghost']:
+            w = self.d.create_resource_object('window', hung['ghost'])
         c = self.clients.get(w.id)
         if c and c['kind'] == 'popup':
             # An XP Start popup needs real X keyboard focus for Wine activation,
@@ -526,8 +546,168 @@ class Manager:
         w.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
         self.active = w.id
         self.setprop(self.root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW, [w.id])
+        self.ping(c)
         self.restack()
         self.redraw_native(w)
+
+    # ---- Programs that do not answer (wm.c says more) ----------------------
+
+    def same_thread(self, a, b):
+        """Wine gives each thread an X connection: windows of one thread."""
+        mask = self.d.display.info.resource_id_mask
+        return a & ~mask == b & ~mask
+
+    def owned_by(self, c, owner):
+        for _ in range(len(self.clients) + 1):
+            if not c:
+                return False
+            if c['w'].id == owner:
+                return True
+            c = self.clients.get(c['owner']) if c['owner'] else None
+        return False
+
+    def ghost_target(self, hwnd):
+        """The client that the proxy's ghost HWND stands for (ghosts.tsv), or None."""
+        try:
+            text = (self.ipc / 'ghosts.tsv').read_text()
+        except OSError:
+            return None
+        for line in text.splitlines():
+            fields = line.split()
+            try:
+                ghost, target = int(fields[0], 16), int(fields[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if ghost == hwnd and target:
+                for c in self.clients.values():
+                    if c['hwnd'] == target and c['kind'] == 'normal':
+                        return c
+        return None
+
+    def write_hung(self):
+        text = ''.join(f'{i:x}\t{c["hwnd"]:x}\t{c["closes"]}\t{int(c["ghost_active"])}\n'
+                       for i, c in self.clients.items() if c['unanswered'])
+        if text != (self.previous_hung if self.previous_hung is not None else ''):
+            temporary = self.ipc / 'hung.tmp'
+            temporary.write_text(text)
+            temporary.replace(self.ipc / 'hung.tsv')
+            self.previous_hung = text
+
+    def list_unanswered(self, c):
+        c['unanswered'] = True
+        self.write_icons(c['w'].id, c)  # the ghost's: Wine's windows have none in Win32 for other processes
+
+    def send_ping(self, c):
+        if not c['pinged']:
+            c['pinged'] = time.monotonic()
+            self.message(c['w'], 'WM_PROTOCOLS', [self.atom('_NET_WM_PING'), X.CurrentTime, c['w'].id, 0, 0])
+
+    def ping(self, c):
+        """Ping the Wine window C, or the window that owns it, whose ghost then
+        stands for both. Returns the pinged client, or None."""
+        for _ in range(len(self.clients) + 1):
+            owner = self.clients.get(c['owner']) if c and c['owner'] else None
+            if (not owner or owner['kind'] != 'normal' or owner['hidden'] or
+                    not self.same_thread(owner['w'].id, c['w'].id)):
+                break
+            c = owner
+        if not c or not c['hwnd'] or c['kind'] != 'normal' or c['show_desktop']:
+            return None
+        self.send_ping(c)
+        return c
+
+    def check_pings(self):
+        """List what has not answered; the seconds until the next one is due, or None."""
+        now, wait, listed = time.monotonic(), None, False
+        for c in self.clients.values():
+            if not c['pinged'] or c['unanswered']:
+                continue
+            left = c['pinged'] + PING_WAIT - now
+            if left <= 0:
+                self.list_unanswered(c)
+                listed = True
+            elif wait is None or left < wait:
+                wait = left
+        if listed:
+            self.write_hung()
+        return wait
+
+    def end_ghost(self, hung):
+        """Show HUNG's windows again, where its ghost is now."""
+        ghost_id, hung_id = hung['ghost'], hung['w'].id
+        ghost = self.clients.get(ghost_id)
+        minimized = bool(ghost and ghost['hidden'])
+        hung['ghost'], hung['ghost_active'] = 0, False
+        windows = [w for w, h in self.covered.items() if h == hung_id]
+        for w in windows:
+            del self.covered[w]
+        if minimized and windows in ([], [hung_id]):
+            self.minimize(hung['w'])  # Wine minimizes it too
+            return
+        if ghost and not minimized:
+            if ghost['geometry'][:4] != hung['geometry'][:4]:
+                x, y, width, height = ghost['geometry'][:4]
+                self.configure(hung, x=x, y=y, width=width, height=height)
+            # Below the ghost, which the proxy removes next: nothing else shows through.
+            hung['w'].configure(sibling=ghost['w'], stack_mode=X.Below)
+        for w in windows:
+            c = self.clients.get(w)
+            if c:
+                c['hidden'] = False
+            self.d.create_resource_object('window', w).map()
+        if ghost_id == self.active:
+            self.focus(hung['w'])
+        else:
+            self.restack()
+
+    def begin_ghost(self, ghost, hung):
+        """GHOST, the proxy's window, maps: it takes HUNG's place."""
+        hung_id = hung['w'].id
+        active = self.clients.get(self.active)
+        was_active = self.active == ghost['w'].id or self.owned_by(active, hung_id)
+        self.send_ping(hung)  # its answer ends the ghost
+        self.list_unanswered(hung)
+        hung['ghost'], hung['ghost_active'] = ghost['w'].id, was_active
+        self.write_hung()
+        ghost['hidden'] = False
+        self.setprop(ghost['w'], 'WM_STATE', self.atom('WM_STATE'), [1, 0])
+        ghost['w'].configure(sibling=hung['w'], stack_mode=X.Above)
+        ghost['w'].map()
+        # Its own windows: those it owns, and what its thread shows without the
+        # WM (menus). A hidden window also loses a grab of the mouse.
+        new = []
+        for i, c in self.clients.items():
+            if (c['kind'] == 'normal' and not c['hidden'] and self.same_thread(i, hung_id) and
+                    self.owned_by(c, hung_id)):
+                new.append(i)
+                c['hidden'] = True
+        new += [i for i in self.unmanaged if self.same_thread(i, hung_id)]
+        for i in new:
+            self.covered[i] = hung_id
+        if was_active:
+            self.focus(ghost['w'])
+        for i in new:
+            self.d.create_resource_object('window', i).unmap()
+
+    def answered(self, window_id):
+        c = self.clients.get(window_id)
+        if not c:
+            return
+        c['pinged'], c['closes'] = 0, 0
+        if not c['unanswered']:
+            return
+        c['unanswered'] = False
+        if c['ghost']:
+            self.end_ghost(c)
+        self.write_hung()
+
+    def ghost_gone(self, window_id):
+        """WINDOW_ID was destroyed: a ghost, or a window that one stands for."""
+        for c in list(self.clients.values()):
+            if c['ghost'] and window_id in (c['ghost'], c['w'].id):
+                self.end_ghost(c)
+                break
+        self.covered.pop(window_id, None)
 
     def raise_owned(self, owner, seen=()):
         """Keep the windows that OWNER owns (WM_TRANSIENT_FOR) above it, as Windows
@@ -571,7 +751,13 @@ class Manager:
         """Focus the most recently managed client that is shown, or nothing."""
         visible = [c for c in self.clients.values() if c['kind'] == 'normal' and not c['hidden']]
         if visible:
-            self.focus(visible[-1]['w'])
+            try:
+                self.focus(visible[-1]['w'])
+            except error.XError:
+                # Gone already: a closing X connection takes all its windows
+                # (a program that was ended, with its dialog). Again once their
+                # events are in; wm.c's requests fail without an exception.
+                self.refocus = True
         else:
             self.root.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
             self.setprop(self.root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW, [0])
@@ -579,6 +765,10 @@ class Manager:
     def close(self, w):
         if self.atom('WM_DELETE_WINDOW') in self.prop(w, 'WM_PROTOCOLS'):
             self.message(w, 'WM_PROTOCOLS', [self.atom('WM_DELETE_WINDOW'), X.CurrentTime, 0, 0, 0])
+            c = self.ping(self.clients.get(w.id))
+            if c:
+                c['closes'] += 1
+                self.write_hung()
         else:
             w.kill_client()
 
@@ -1023,21 +1213,7 @@ class Manager:
             if c['owner']:
                 owners.append(f'{i:x}\t{c["owner"]:x}\n')
             if c['icon_dirty']:
-                # The caption's 16x16 icon beside the big one; the proxy
-                # reads both when the big file changes, so it goes last.
-                hints = []  # a WM_HINTS pixmap is read once for both sizes
-                data = (icon_payload(self.d, w, self.atom('_NET_WM_ICON'), 16, hints),
-                        icon_payload(self.d, w, self.atom('_NET_WM_ICON'), hints=hints))
-                if i not in self.previous_icons or data != self.previous_icons[i]:
-                    for name, payload in zip((f'icon-{i:x}-small.argb', f'icon-{i:x}.argb'), data):
-                        target = self.ipc / name
-                        if payload and data[1]:
-                            temporary = target.with_suffix('.tmp')
-                            temporary.write_bytes(payload)
-                            temporary.replace(target)
-                        else:
-                            target.unlink(missing_ok=True)
-                    self.previous_icons[i] = data
+                self.write_icons(i, c)
                 c['icon_dirty'] = False
             lines.append(f'{i:x}\t{int(c["hidden"])}\t{int(i == self.active and i == focused_id)}\t{c["title"]}\n')
             classes.append(f'{i:x}\t{c.get("class", "")}\n')
@@ -1060,6 +1236,24 @@ class Manager:
             temp.write_text(text, encoding='utf-8')
             temp.replace(self.ipc / 'windows.tsv')
             self.previous_snapshot = text
+
+    def write_icons(self, i, c):
+        """The caption's 16x16 icon beside the big one; the proxy reads both
+        when the big file changes, so it goes last."""
+        w = c['w']
+        hints = []  # a WM_HINTS pixmap is read once for both sizes
+        data = (icon_payload(self.d, w, self.atom('_NET_WM_ICON'), 16, hints),
+                icon_payload(self.d, w, self.atom('_NET_WM_ICON'), hints=hints))
+        if i not in self.previous_icons or data != self.previous_icons[i]:
+            for name, payload in zip((f'icon-{i:x}-small.argb', f'icon-{i:x}.argb'), data):
+                target = self.ipc / name
+                if payload and data[1]:
+                    temporary = target.with_suffix('.tmp')
+                    temporary.write_bytes(payload)
+                    temporary.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            self.previous_icons[i] = data
 
     def commands(self):
         def order(path):
@@ -1105,6 +1299,8 @@ class Manager:
         whole pass for each of them made the WM a large part of a drag."""
         if e.type in (X.MotionNotify, X.ButtonRelease):
             return 0
+        if e.type == X.ClientMessage and e.client_type == self.atom('WM_PROTOCOLS'):
+            return 0  # the answer to a ping
         # A native client's request is published at once, from the cache,
         # without waiting for its notify.
         if e.type in (X.ConfigureRequest, X.ConfigureNotify) and e.window.id != self.root.id:
@@ -1159,7 +1355,9 @@ class Manager:
                 self.workarea()
         elif e.type == X.DestroyNotify:
             self.overlays.pop(e.window.id, None)
+            self.ghost_gone(e.window.id)
             self.unmanage(e.window.id)
+            self.write_hung()
         elif e.type == X.UnmapNotify:
             self.unmanaged.discard(e.window.id)
             c = self.clients.get(e.window.id)
@@ -1173,6 +1371,7 @@ class Manager:
                 # iconic clients and deliberately hidden proxy frames registered.
                 e.window.delete_property(self.atom('WM_STATE'))
                 self.unmanage(e.window.id)
+                self.write_hung()
         elif e.type == X.PropertyNotify:
             c = self.clients.get(e.window.id)
             if c:
@@ -1256,7 +1455,10 @@ class Manager:
                         self.redraw_native(e.window)
         elif e.type == X.ClientMessage:
             values = e.data[1]
-            if e.client_type == self.atom('_NET_ACTIVE_WINDOW'):
+            if e.client_type == self.atom('WM_PROTOCOLS'):
+                if values[0] == self.atom('_NET_WM_PING') and e.window.id == self.root.id:
+                    self.answered(values[2])
+            elif e.client_type == self.atom('_NET_ACTIVE_WINDOW'):
                 self.focus(e.window)
             elif e.client_type == self.atom('_NET_CLOSE_WINDOW'):
                 self.close(e.window)
@@ -1308,6 +1510,13 @@ class Manager:
                     dirty = max(dirty, self.changes_bridge(e))
                 except error.XError:
                     dirty = 2  # A client may disappear between any two requests.
+            if self.refocus:
+                self.refocus = False
+                if not self.active:
+                    try:
+                        self.focus_visible()
+                    except error.XError:
+                        self.refocus = True
             if any(name.endswith('.cmd') or name == 'frames.tsv' for name in changes.names()):
                 dirty = 2
             if dirty:
@@ -1320,10 +1529,11 @@ class Manager:
                 except error.XError:
                     pass
                 dirty = 0
+            wait = self.check_pings()
             self.d.flush()
             if self.d.pending_events():
                 continue  # Replies to this pass queued more events.
-            ready = select.select([self.d.fileno(), changes.fd, wake_read], [], [])[0]
+            ready = select.select([self.d.fileno(), changes.fd, wake_read], [], [], wait)[0]
             if wake_read in ready:
                 while True:
                     try:

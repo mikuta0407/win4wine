@@ -34,7 +34,7 @@ else
 fi
 # Sessions may still map these PE files. Publish new inodes without truncating
 # an executable that another Wine process is using.
-compile "$root/.local/bridge/proxy.exe" "$root/bridge-wm/proxy.c" -luser32 -lgdi32 -lshell32 -luxtheme
+compile "$root/.local/bridge/proxy.exe" "$root/bridge-wm/proxy.c" "$root/bridge-wm/hung.c" -luser32 -lgdi32 -lshell32 -luxtheme -ladvapi32
 compile "$root/.local/bridge/inspect.exe" "$root/bridge-wm/inspect.c" -luser32 -lgdi32 -lole32 -lshell32 -luuid
 compile "$root/.local/bridge/menu-settings.exe" "$root/prefix/menu-settings.c" -lshell32
 compile "$root/.local/bridge/theme-settings.exe" "$root/prefix/theme-settings.c" -luxtheme

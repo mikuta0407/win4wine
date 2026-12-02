@@ -25,6 +25,7 @@
 #include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
@@ -117,6 +118,14 @@ struct client
     /* The icons last written for it (previous_icons) */
     int has_icons;
     struct icon_data icons[2];
+    /* When it was pinged (ms, 0: it answered), whether that is in hung.tsv,
+     * how often it was asked to close since, and the proxy's window that
+     * stands for it while it hangs ("Programs that do not answer") */
+    int64_t pinged;
+    int unanswered;
+    unsigned closes;
+    xcb_window_t ghost;
+    int ghost_active; /* the ghost took the place of the active window */
 };
 
 /* Atoms the WM uses, interned at once at startup. */
@@ -128,7 +137,7 @@ struct client
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
-    X_(_XSETTINGS_SETTINGS) X_(MANAGER)
+    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING)
 
 static struct
 {
@@ -151,7 +160,7 @@ static int client_count, client_capacity;
 static xcb_window_t active;
 static int area[4];
 static int area_known;
-static char *previous_snapshot, *previous_geometry, *previous_classes, *previous_owners;
+static char *previous_snapshot, *previous_geometry, *previous_classes, *previous_owners, *previous_hung;
 
 /* self.frames: frame (proxy) window -> native client, in insertion order */
 static struct { xcb_window_t frame, native; } *frames;
@@ -161,6 +170,9 @@ static xcb_window_t *unmanaged;
 static int unmanaged_count, unmanaged_capacity;
 static xcb_window_t *overlays; /* override-redirect Windows 7 shell windows kept above the taskbar and Start menu */
 static int overlay_count, overlay_capacity;
+/* Windows hidden while the ghost of HUNG, one of them, stands for them */
+static struct covered { xcb_window_t window, hung; } *covered;
+static int covered_count, covered_capacity;
 
 static int cascade_slot;
 static struct
@@ -1056,6 +1068,12 @@ static void raise_overlays(void)
 
 static void restack(void);
 static void workarea(void);
+static void focus(xcb_window_t w);
+static void minimize(xcb_window_t w);
+static void update_icons(struct client *c);
+static char *read_ipc(const char *name);
+static int split(char *text, char **fields, int max);
+static int parse_int(const char *text, int base, long long *out);
 
 /* Keep the windows that OWNER owns (WM_TRANSIENT_FOR) above it, as Windows
  * keeps owned windows above their owner: a click on the caption of a window
@@ -1156,6 +1174,247 @@ static void edit_net_wm_state(xcb_window_t w, const xcb_atom_t *remove, int remo
     free(states);
 }
 
+/* ---- Programs that do not answer ---------------------------------------- */
+
+/* A Wine thread draws, moves and raises its windows itself, so a thread that
+ * hangs leaves them stuck, and with them the mouse if it was dragging one or
+ * had a menu open (its grab). As XP does, the proxy then shows a "ghost" in
+ * the window's place, which it can move, minimize and close.
+ *
+ * The WM finds out: it pings a Wine window (_NET_WM_PING, which Wine answers
+ * from the thread's message loop) when the user turns to it, so nothing is
+ * polled. One that has not answered after PING_WAIT is listed in hung.tsv
+ * until it does; the proxy decides when it hangs, as Task Manager does. */
+#define PING_WAIT 1000 /* ms */
+
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Wine gives each thread an X connection: the windows of one thread. */
+static int same_thread(xcb_window_t a, xcb_window_t b)
+{
+    return (a & ~setup->resource_id_mask) == (b & ~setup->resource_id_mask);
+}
+
+static int owned_by(const struct client *c, xcb_window_t owner)
+{
+    for (int depth = 0; c && depth <= client_count; depth++)
+    {
+        if (c->id == owner) return 1;
+        c = c->owner ? find_client(c->owner) : NULL;
+    }
+    return 0;
+}
+
+/* The client whose ghost hides W, or NULL. */
+static struct client *covered_by(xcb_window_t w)
+{
+    for (int i = 0; i < covered_count; i++)
+        if (covered[i].window == w) return find_client(covered[i].hung);
+    return NULL;
+}
+
+/* "HWND-OF-GHOST HWND" lines of ghosts.tsv: the client that ghost HWND is for. */
+static struct client *ghost_target(uint32_t hwnd)
+{
+    char *text = read_ipc("ghosts.tsv"), *save = NULL;
+    struct client *found = NULL;
+    for (char *line = text ? strtok_r(text, "\n", &save) : NULL; line && !found; line = strtok_r(NULL, "\n", &save))
+    {
+        char *fields[2];
+        long long ghost, target;
+        if (split(line, fields, 2) != 2 || !parse_int(fields[0], 16, &ghost) || !parse_int(fields[1], 16, &target) ||
+            ghost != hwnd || !target)
+            continue;
+        for (int i = 0; i < client_count && !found; i++)
+            if (clients[i]->hwnd == target && clients[i]->kind == KIND_NORMAL) found = clients[i];
+    }
+    free(text);
+    return found;
+}
+
+static void write_hung(void)
+{
+    struct text t = {0};
+    text_add(&t, "", 0);
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->unanswered)
+            text_printf(&t, "%x\t%x\t%u\t%d\n", clients[i]->id, clients[i]->hwnd, clients[i]->closes,
+                        clients[i]->ghost_active);
+    if (previous_hung ? !same_text(t.data, previous_hung) : t.length > 0)
+    {
+        write_ipc("hung.tmp", "hung.tsv", t.data, t.length);
+        replace_text(&previous_hung, t.data);
+    }
+    free(t.data);
+}
+
+static void list_unanswered(struct client *c)
+{
+    c->unanswered = 1;
+    update_icons(c); /* the ghost's: Wine's windows have none in Win32 for other processes */
+}
+
+static void send_ping(struct client *c)
+{
+    if (c->pinged) return;
+    c->pinged = now_ms();
+    send_client_message(c->id, A.WM_PROTOCOLS, A._NET_WM_PING, XCB_CURRENT_TIME, c->id, 0, 0);
+}
+
+/* Ping the Wine window C, or the window that owns it, whose ghost then
+ * stands for both. Returns the pinged client, or NULL. */
+static struct client *ping(struct client *c)
+{
+    for (int depth = 0; c && c->owner && depth <= client_count; depth++)
+    {
+        struct client *owner = find_client(c->owner);
+        if (!owner || owner->kind != KIND_NORMAL || owner->hidden || !same_thread(owner->id, c->id)) break;
+        c = owner;
+    }
+    if (!c || !c->hwnd || c->kind != KIND_NORMAL || c->show_desktop) return NULL;
+    send_ping(c);
+    return c;
+}
+
+/* List what has not answered; the time until the next one is due, or -1. */
+static int check_pings(void)
+{
+    int64_t now = 0, next = -1;
+    int listed = 0;
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *c = clients[i];
+        if (!c->pinged || c->unanswered) continue;
+        if (!now) now = now_ms();
+        int64_t left = c->pinged + PING_WAIT - now;
+        if (left <= 0)
+        {
+            list_unanswered(c);
+            listed = 1;
+        }
+        else if (next < 0 || left < next) next = left;
+    }
+    if (listed) write_hung();
+    return (int)next;
+}
+
+/* Show HUNG's windows again, where its ghost is now. */
+static void end_ghost(struct client *hung)
+{
+    xcb_window_t ghost_id = hung->ghost, id = hung->id;
+    struct client *ghost = find_client(ghost_id);
+    int minimized = ghost && ghost->hidden, count = 0, others = 0;
+    xcb_window_t *windows = xmalloc(sizeof(*windows) * (covered_count + 1));
+    hung->ghost = XCB_NONE;
+    hung->ghost_active = 0;
+    for (int i = 0; i < covered_count;)
+    {
+        if (covered[i].hung == id)
+        {
+            windows[count++] = covered[i].window;
+            others |= covered[i].window != id;
+            memmove(covered + i, covered + i + 1, sizeof(*covered) * (covered_count - i - 1));
+            covered_count--;
+        }
+        else i++;
+    }
+    if (minimized && !others)
+    {
+        minimize(id); /* Wine minimizes it too */
+        free(windows);
+        return;
+    }
+    if (ghost && !minimized && memcmp(ghost->geometry, hung->geometry, sizeof(int) * 4))
+        configure_rect(hung, ghost->geometry[0], ghost->geometry[1], ghost->geometry[2], ghost->geometry[3]);
+    /* Below the ghost, which the proxy removes next: nothing else shows through. */
+    if (ghost && !minimized)
+    {
+        uint32_t list[2] = {ghost_id, XCB_STACK_MODE_BELOW};
+        xcb_configure_window(conn, id, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+    }
+    for (int i = 0; i < count; i++)
+    {
+        struct client *c = find_client(windows[i]);
+        if (c) c->hidden = 0;
+        xcb_map_window(conn, windows[i]);
+    }
+    free(windows);
+    if (ghost_id == active) focus(id);
+    else restack();
+}
+
+/* GHOST, the proxy's window, maps: it takes HUNG's place. */
+static void begin_ghost(struct client *ghost, struct client *hung)
+{
+    uint32_t list[2] = {hung->id, XCB_STACK_MODE_ABOVE};
+    int was_active = active == ghost->id || owned_by(find_client(active), hung->id), first = covered_count;
+    send_ping(hung); /* its answer ends the ghost */
+    list_unanswered(hung);
+    hung->ghost = ghost->id;
+    hung->ghost_active = was_active;
+    write_hung();
+    ghost->hidden = 0;
+    set_wm_state(ghost->id, 1);
+    xcb_configure_window(conn, ghost->id, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+    xcb_map_window(conn, ghost->id);
+    /* Its own windows: those it owns, and what its thread shows without the
+     * WM (menus). A hidden window also loses a grab of the mouse. */
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *c = clients[i];
+        if (c->kind != KIND_NORMAL || c->hidden || !same_thread(c->id, hung->id) || !owned_by(c, hung->id)) continue;
+        GROW(covered, covered_count, covered_capacity);
+        covered[covered_count].window = c->id;
+        covered[covered_count++].hung = hung->id;
+        c->hidden = 1;
+    }
+    for (int i = 0; i < unmanaged_count; i++)
+    {
+        if (!same_thread(unmanaged[i], hung->id)) continue;
+        GROW(covered, covered_count, covered_capacity);
+        covered[covered_count].window = unmanaged[i];
+        covered[covered_count++].hung = hung->id;
+    }
+    if (was_active) focus(ghost->id);
+    for (int i = first; i < covered_count; i++) xcb_unmap_window(conn, covered[i].window);
+}
+
+/* W answered a ping. */
+static void answered(xcb_window_t w)
+{
+    struct client *c = find_client(w);
+    if (!c) return;
+    c->pinged = 0;
+    c->closes = 0;
+    if (!c->unanswered) return;
+    c->unanswered = 0;
+    if (c->ghost) end_ghost(c);
+    write_hung();
+}
+
+/* W was destroyed: a ghost, or a window that one stands for. */
+static void ghost_gone(xcb_window_t w)
+{
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->ghost && (clients[i]->ghost == w || clients[i]->id == w))
+        {
+            end_ghost(clients[i]);
+            break;
+        }
+    for (int i = 0; i < covered_count;)
+        if (covered[i].window == w)
+        {
+            memmove(covered + i, covered + i + 1, sizeof(*covered) * (covered_count - i - 1));
+            covered_count--;
+        }
+        else i++;
+}
+
 static void focus(xcb_window_t w)
 {
     /* Wine activation targets the proxy's XID; the native client owns X
@@ -1166,7 +1425,9 @@ static void focus(xcb_window_t w)
         if (!native) return;
         w = native->id;
     }
-    struct client *c = find_client(w);
+    struct client *c = covered_by(w);
+    if (c && c->ghost) w = c->ghost;
+    c = find_client(w);
     if (c && c->kind == KIND_POPUP)
     {
         /* An XP Start popup needs real X keyboard focus for Wine activation,
@@ -1198,6 +1459,7 @@ static void focus(xcb_window_t w)
     if (has_atom(w, A.WM_PROTOCOLS, A.WM_TAKE_FOCUS)) take_focus_message(w, XCB_CURRENT_TIME);
     xcb_set_input_focus(conn, REVERT_TO_POINTER_ROOT, w, XCB_CURRENT_TIME);
     set_active(w);
+    ping(c);
     restack();
     redraw_native(w);
 }
@@ -1239,7 +1501,15 @@ static void minimize(xcb_window_t w)
 static void close_window(xcb_window_t w)
 {
     if (has_atom(w, A.WM_PROTOCOLS, A.WM_DELETE_WINDOW))
+    {
+        struct client *c;
         send_client_message(w, A.WM_PROTOCOLS, A.WM_DELETE_WINDOW, XCB_CURRENT_TIME, 0, 0, 0);
+        if ((c = ping(find_client(w))))
+        {
+            c->closes++;
+            write_hung();
+        }
+    }
     else xcb_kill_client(conn, w);
 }
 
@@ -1606,6 +1876,18 @@ static void manage(xcb_window_t w)
         if (x != client->geometry[0] || y != client->geometry[1] || width != client->geometry[2] ||
             height != client->geometry[3])
             configure_rect(client, x, y, width, height);
+    }
+    if (client->hwnd)
+    {
+        struct client *hung = ghost_target(client->hwnd);
+        if (hung && hung != client && (!hung->ghost || hung->ghost == w))
+        {
+            if (!hung->ghost) begin_ghost(client, hung);
+            else focus(w); /* restored */
+            restack();
+            workarea();
+            return;
+        }
     }
     /* Mapped in full screen (mpv --fs, SDL games); kept again when it is mapped after a withdrawal */
     if (has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN)) set_fullscreen(client, 1);
@@ -2748,6 +3030,8 @@ static int changes_bridge(xcb_generic_event_t *e)
     xcb_window_t window;
     struct client *c;
     if (type == XCB_MOTION_NOTIFY || type == XCB_BUTTON_RELEASE) return 0;
+    /* The answer to a ping */
+    if (type == XCB_CLIENT_MESSAGE && ((xcb_client_message_event_t *)e)->type == A.WM_PROTOCOLS) return 0;
     /* A native client's request is published at once, from the cache,
      * without waiting for its notify. */
     if (type == XCB_CONFIGURE_REQUEST || type == XCB_CONFIGURE_NOTIFY)
@@ -2853,7 +3137,9 @@ static void handle_event(xcb_generic_event_t *ev)
     {
         xcb_destroy_notify_event_t *e = (void *)ev;
         list_remove(overlays, &overlay_count, e->window);
+        ghost_gone(e->window);
         unmanage(e->window);
+        write_hung();
         break;
     }
     case XCB_UNMAP_NOTIFY:
@@ -2873,6 +3159,7 @@ static void handle_event(xcb_generic_event_t *ev)
              * iconic clients and deliberately hidden proxy frames registered. */
             xcb_delete_property(conn, e->window, A.WM_STATE);
             unmanage(e->window);
+            write_hung();
         }
         break;
     }
@@ -3020,7 +3307,11 @@ static void handle_event(xcb_generic_event_t *ev)
         xcb_client_message_event_t *e = (void *)ev;
         const uint32_t *values = e->data.data32;
         struct client *c = find_client(e->window);
-        if (e->type == A._NET_ACTIVE_WINDOW) focus(e->window);
+        if (e->type == A.WM_PROTOCOLS)
+        {
+            if (values[0] == A._NET_WM_PING && e->window == root) answered(values[2]);
+        }
+        else if (e->type == A._NET_ACTIVE_WINDOW) focus(e->window);
         else if (e->type == A._NET_CLOSE_WINDOW) close_window(e->window);
         else if (e->type == A.WM_CHANGE_STATE && values[0] == 3)
         {
@@ -3377,12 +3668,13 @@ static void run(void)
             }
             dirty = 0;
         }
+        int wait = check_pings();
         xcb_flush(conn);
         if ((next = xcb_poll_for_event(conn))) continue; /* Replies to this pass queued more events. */
         if (xcb_connection_has_error(conn)) fail("X connection lost");
         struct pollfd fds[3] = {
             {xcb_get_file_descriptor(conn), POLLIN, 0}, {changes, POLLIN, 0}, {pipe_fds[0], POLLIN, 0}};
-        if (poll(fds, 3, -1) < 0 && errno != EINTR)
+        if (poll(fds, 3, wait) < 0 && errno != EINTR)
         {
             perror("poll");
             exit(1);
