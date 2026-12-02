@@ -88,23 +88,23 @@ compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxco
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
 # XP's network drives: a network provider that mounts SMB shares with gvfs, and
 # its helper beside it (session/smb_connect.py).
-compile "$root/.local/bridge/lunaticnp.dll" -std=gnu11 -shared "$helpers/lunaticnp.c" "$helpers/lunaticnp.def" \
+compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
     -Wl,--kill-at -static-libgcc
 install -m 644 "$root/session/smb_connect.py" "$root/.local/bridge/smb_connect.py"
 # XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
 # 0180), and its helper beside it (session/smb_share.py).
-compile "$root/.local/bridge/lunaticshare.dll" -std=gnu11 -shared "$helpers/lunaticshare.c" "$helpers/lunaticshare.def" \
+compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
 install -m 644 "$root/session/smb_share.py" "$root/.local/bridge/smb_share.py"
-# smb_share.py imports these two (plans/acl-overhaul.md, task 9): without them the share helper fails.
+# smb_share.py imports these two: without them the share helper fails.
 install -m 644 "$root/session/posix_acl.py" "$root/session/wine_dacl.py" "$root/.local/bridge/"
 # XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0183), and
 # its helper beside it (session/account.py), which runs the root helper through pkexec.
-compile "$root/.local/bridge/lunaticaccounts.dll" -std=gnu11 -shared "$helpers/lunaticaccounts.c" \
-    "$helpers/lunaticaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
+compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
+    "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
 install -m 644 "$root/session/account.py" "$root/.local/bridge/account.py"
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
-compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/lunaticusers.c" "$helpers/lunaticusers.def" \
+compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
     -Wl,--kill-at -static-libgcc -luser32

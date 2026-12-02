@@ -16,8 +16,8 @@ ERROR_NOT_SUPPORTED, NetShareEnum was a stub, NetShareDel did nothing,
 NetShareSetInfo and NetConnectionEnum were spec stubs, and I_NetNameValidate
 failed with ERROR_INVALID_PARAMETER, so the tab's network half stayed greyed.
 Change: in processes of the XP shell the local computer's share functions call
-the DLL that ShareProvider of HKLM\Software\win4wine names (LunaticOS's
-xp-explorer/helpers/lunaticshare.c, which uses Samba usershares).
+the DLL that ShareProvider of HKLM\Software\win4wine names (win4wine's
+xp-explorer/helpers/linuxshare.c, which uses Samba usershares).
 I_NetNameValidate checks a share's name.
 Evidence: tests/netshare.c in the XP session on the bench, and XP's Sharing tab
 there against a second computer.

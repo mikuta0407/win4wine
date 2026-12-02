@@ -1,8 +1,8 @@
-/* LunaticOS's stand-in for XP's User Accounts control panel (nusrmgr.cpl).
+/* win4wine's stand-in for XP's User Accounts control panel (nusrmgr.cpl).
  *
  * XP's Control Panel starts C:\windows\system32\nusrmgr.cpl for its User
  * Accounts category, and lists it in Classic View. XP's own file is an HTML
- * application that does not work here yet (plans/samba.md, part C), so this
+ * application that does not work here yet, so this
  * applet, built as nusrmgr.cpl and put in its place (prefix/extras.py), opens
  * XP's other User Accounts dialog, netplwiz.dll's, as "control
  * userpasswords2" does, and takes its Advanced tab away: stored passwords, the

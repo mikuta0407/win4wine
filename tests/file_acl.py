@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Access lists of files and folders, set and read through file-acl-test.exe (tests/file-acl.c), and the
-rights they give on Linux (plans/acl-overhaul.md, task 3). Run in the bench container, with the session
-running and WINE and WINEPREFIX set (skill bench):
+rights they give on Linux. Run in a container or virtual machine, not on the computer that works on the change,
+with the XP session running and WINE and WINEPREFIX set:
 
     tests/file_acl.py PROBE [--task N] [--case NAME ...]
 
 PROBE is the built file-acl-test.exe. Prints PASS or FAIL per case, and exits with the number of failures.
---task N runs only the cases of tasks up to N (the plan's column "Task"). Today most cases fail; that is
-expected, and the commit that adds this file lists them.
+--task N runs only the cases of the steps up to N, the steps in which LunaticOS made the change (each case names
+its step). The descriptions of Wine patches 0190 to 0194 say which cases pass.
 
 The home folder must be 0700 (exit 2 otherwise). Everything is made under ~/acl-test, where a case's objects
 are in ROOT/p755/CASE (or ROOT/p700/CASE), and ROOT is removed at the end after giving the user write access.

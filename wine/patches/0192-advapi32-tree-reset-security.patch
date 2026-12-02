@@ -29,7 +29,7 @@ protection flags), then a walk of its children (FindFirstFileW):
 TreeSetNamedSecurityInfoW returns ERROR_CALL_NOT_IMPLEMENTED instead of
 success, as do other object types and the owner, group and SACL flags.
 Evidence: tests/file_acl.py --task 8 on the bench: C24 and C25 pass. C16 is
-still open (plans/acl-overhaul.md, task 7). tests/netshare.c,
+still open. tests/netshare.c,
 tests/inherit-source.c and tests/home-rights.c pass.
 Scope: no opt-in: this is documented Win32 behaviour, and the Sharing tab calls
 it in every session.
@@ -45,7 +45,7 @@ index 53177e8..03037b6 100644
      return TRUE;
  }
  
-+/* The tree walk of TreeResetNamedSecurityInfoW. Rules 4 and 5 of plans/acl-overhaul.md: opening up (an inheriting
++/* The tree walk of TreeResetNamedSecurityInfoW: opening up (an inheriting
 + * allow for someone else) skips dot files and files with several links; closing skips nothing; links, mount points
 + * and other users' files are never followed or changed silently; the first error is returned. */
 +struct tree_walk

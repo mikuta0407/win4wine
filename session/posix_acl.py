@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Linux's POSIX access and default ACLs, for the access lists of folders.
 
-Used by smb_share.py and, through the same format, by Wine's server (plans/acl-overhaul.md,
-Formats). Nothing runs from the command line; tests/posix_acl.py checks it.
+Used by smb_share.py and, through the same format, by Wine's server (patch
+0191). Nothing runs from the command line; tests/posix_acl.py checks it.
 
   read(path, name)            [(tag, id, perm)], sorted
   write(path, entries, name)  sets them, and works out the mask

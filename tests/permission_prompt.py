@@ -610,7 +610,7 @@ class Prompted(unittest.TestCase):
 
 class Program(unittest.TestCase):
     """greeter/xp-permission.py itself, before it has a window; the rest of it
-    is tried in the bench (plans/uac.md)."""
+    is tried in a session."""
 
     def run_it(self, stdin, *options):
         import subprocess

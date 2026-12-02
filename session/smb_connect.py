@@ -3,7 +3,7 @@
 
   smb_connect.py REQUEST
 
-LunaticOS's network provider (xp-explorer/helpers/lunaticnp.c) runs it as
+win4wine's network provider (xp-explorer/helpers/linuxnp.c) runs it as
 C:\\xp\\bin\\smb_connect.py. REQUEST is a file it wrote into the user's runtime
 directory, of UTF-8 lines "key=value"; it is deleted as soon as it is read,
 since it may hold a password, which so never is on a command line:
@@ -55,18 +55,18 @@ LOGON_FAILURE = 1326
 NOT_CONNECTED = 2250
 OPEN_FILES = 2401
 
-# Within the minute and a half lunaticnp.dll waits.
+# Within the minute and a half linuxnp.dll waits.
 MOUNT_SECONDS = 60
 UNMOUNT_SECONDS = 30
 LIST_SECONDS = 30
-# What lunaticnp.dll reads of a list of shares.
+# What linuxnp.dll reads of a list of shares.
 MAX_SHARES = 200
 COMMENT_CHARS = 80
 # Who asks for a server's shares without a user name. Browsing has no anonymous
 # logon in gvfs, and takes no empty password: a server that lets guests in
 # (Samba's "map to guest = Bad User", Windows' Guest account) takes a name it
 # does not know for a guest.
-GUEST = 'lunaticos-guest'
+GUEST = 'win4wine-guest'
 # How long a share just mounted may take to answer: gvfsd-fuse gives I/O errors
 # for some 2 s after the same share was unmounted.
 SETTLE_SECONDS = 5
@@ -216,7 +216,7 @@ def wait_for_answer(path, stat=os.stat, clock=time.monotonic, sleep=time.sleep):
             # The folder itself may be answered without the server: ask for a
             # file, first, so that a dead share costs one timeout.
             try:
-                stat(os.path.join(path, '.lunaticos-probe'))
+                stat(os.path.join(path, '.win4wine-probe'))
             except OSError as error:
                 if error.errno not in ANSWERS:
                     raise

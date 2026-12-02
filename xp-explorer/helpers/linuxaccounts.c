@@ -1,4 +1,4 @@
-/* LunaticOS's account provider: XP's User Accounts over the Linux users.
+/* win4wine's account provider: XP's User Accounts over the Linux users.
  *
  * XP's User Accounts (netplwiz.dll) lists, adds, removes and changes the
  * computer's accounts with netapi32's NetUser*, NetLocalGroup* and

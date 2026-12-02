@@ -1360,12 +1360,12 @@ static BOOL network_drives(void)
     return keys != 0;
 }
 
-/* LunaticOS's network provider (lunaticnp.c) beside this program does the
+/* win4wine's network provider (linuxnp.c) beside this program does the
  * work, which takes as long as the servers: in a thread of its own. */
 static DWORD WINAPI reconnect_thread(void *unused)
 {
     typedef DWORD (WINAPI *reconnect)(void);
-    HMODULE provider = LoadLibraryW(L"C:\\xp\\bin\\lunaticnp.dll");
+    HMODULE provider = LoadLibraryW(L"C:\\xp\\bin\\linuxnp.dll");
     reconnect run;
     (void)unused;
     if (provider && (run = (reconnect)(void *)GetProcAddress(provider, "ReconnectNetworkDrives")) && run())

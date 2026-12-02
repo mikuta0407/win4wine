@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Change the EeePC's accounts for XP's User Accounts, through the root helper.
+"""Change this computer's accounts for XP's User Accounts, through the root helper.
 
   account.py REQUEST
 
-LunaticOS's account provider (xp-explorer/helpers/lunaticaccounts.c) runs it
+win4wine's account provider (xp-explorer/helpers/linuxaccounts.c) runs it
 as C:\\xp\\bin\\account.py. REQUEST is a file of "key=value" lines, as
 smb_connect.py's, with result=FILE; it is deleted as soon as it is read, since
 it may hold a password, which never goes on a command line:
@@ -75,7 +75,7 @@ from smb_connect import Refused  # noqa: E402
 HELPER = '/usr/local/libexec/win4wine-account'
 # Seconds a change may take, and account.py waits for it: up to 120 s in the
 # permission prompt's queue, 120 s for the prompt without input, and the time
-# for typing and three attempts. The provider (lunaticaccounts.c) waits longer.
+# for typing and three attempts. The provider (linuxaccounts.c) waits longer.
 TIMEOUT = 400
 # The keeper: seconds without a request, and at most after the first one.
 KEEP_IDLE, KEEP_MOST = 10, 60

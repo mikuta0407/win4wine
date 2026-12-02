@@ -62,7 +62,7 @@ FILES = {
     # prompt draws (greeter/permission.py).
     'credui.dll': 'credui',
     # XP's Printers and Faxes: its folder, queue and property windows, which
-    # Wine's printui.dll does not have (prefix/extras.py, plans/printers.md).
+    # Wine's printui.dll does not have (prefix/extras.py).
     **dict.fromkeys(('printui.dll', 'compstui.dll'), 'print'),
     # XP's registry defaults (sounds, Explorer settings, file types and their
     # icons), read by prefix/extras.py.

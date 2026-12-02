@@ -25,8 +25,8 @@ that says it can (WNNC_DLG_GETRESOURCEPARENT, WNNC_DLG_FORMATNETWORKNAME);
 without NPFormatNetworkName the name is returned as it is.
 WNetGetProviderTypeW returns the provider's network type. Only a connection
 with a local name is remembered.
-Evidence: tests/netbrowse.c in the XP session on the bench, with LunaticOS's
-provider (xp-explorer/helpers/lunaticnp.c) against a Samba server, and XP's
+Evidence: tests/netbrowse.c in the XP session on the bench, with win4wine's
+provider (xp-explorer/helpers/linuxnp.c) against a Samba server, and XP's
 folder windows there.
 Scope: all programs.
 ---

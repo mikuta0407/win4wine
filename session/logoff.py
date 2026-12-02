@@ -3,13 +3,13 @@
 The supervisor ends what it started. A Linux program that left its process
 group is not among that, such as Redshift's icon from the StartUp folder: it
 used to go only when the X server did, and then without ending its redshift,
-which stayed after each log off (plans/performance.md, task 13). So at the end
+which stayed after each log off. So at the end
 of a login each process of logind's session gets SIGTERM while the X server is
 still there.
 
 Only the session's own supervisor may do this: the one that comes from the
 first process of an X11 login session and draws on that session's display. A
-supervisor started by hand (over ssh, from a terminal, on the bench) ends
+supervisor started by hand (over ssh, from a terminal, in a test container) ends
 nothing, as the programs around it are not its session's.
 """
 import os

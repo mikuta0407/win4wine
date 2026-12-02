@@ -15,7 +15,7 @@ ERROR_NONE_MAPPED. LookupAccountNameW names the well-known accounts and that
 user, and fails for any other name.
 Change: where those answers would be ERROR_NONE_MAPPED, in processes of the XP
 shell they ask the provider of this computer's accounts that AccountProvider of
-HKLM\Software\win4wine names (LunaticOS's lunaticaccounts.dll, which reads the
+HKLM\Software\win4wine names (win4wine's linuxaccounts.dll, which reads the
 Linux users): AccountProviderLookupSid and AccountProviderLookupName. The
 well-known SIDs and RID 1000 never reach it, so the DLL is not loaded for them.
 Evidence: tests/accounts.c (LookupAccountNameW of COMPUTER\tester), and the
@@ -89,8 +89,8 @@ index 8f4c1fd..ce425bd 100644
      return ret;
  }
  
-+/* A function of the provider of this computer's accounts (LunaticOS's
-+ * lunaticaccounts.dll, which XP's User Accounts uses through netapi32, patch
++/* A function of the provider of this computer's accounts (win4wine's
++ * linuxaccounts.dll, which XP's User Accounts uses through netapi32, patch
 + * 0183). Only asked for the accounts that nothing else names: in the XP
 + * shell's processes, the DLL that AccountProvider of HKLM\Software\win4wine
 + * names. */

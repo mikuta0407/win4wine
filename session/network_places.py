@@ -9,7 +9,7 @@ stand-in), SSH opens a terminal, a computer with SMB shares opens as \\HOST in
 XP's folder window, and what cannot be opened shows XP's "not accessible"
 message. The computers with shares are also listed in
 C:\\xp\\network-places\\computers.txt, where the network provider
-(xp-explorer/helpers/lunaticnp.c) takes the workgroup's computers from.
+(xp-explorer/helpers/linuxnp.c) takes the workgroup's computers from.
 
 Names and addresses come from the network and are not trusted: only private and
 link-local addresses count, file names are cleaned, URLs are rebuilt from the

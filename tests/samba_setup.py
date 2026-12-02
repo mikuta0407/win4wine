@@ -57,8 +57,8 @@ class Configuring(unittest.TestCase):
         text = setup.configure(DEBIAN, 'cr')
         sections = {section for section, _ in active(text)}
         self.assertEqual(sections, {'global', 'mine'})
-        # Visitors act as their own account, whoever logs on (decision 1 of plans/acl-overhaul.md).
-        self.assertIn(('global', 'force user = lunatic-net'), active(text))
+        # Visitors act as their own account, whoever logs on.
+        self.assertIn(('global', 'force user = win4wine-net'), active(text))
         for line in ('inherit owner = unix only', 'create mask = 0666', 'directory mask = 0777',
                      'hide unreadable = yes', 'wide links = no', 'ea support = no'):
             self.assertIn(('global', line), active(text))
@@ -81,7 +81,7 @@ class Configuring(unittest.TestCase):
         for text in (DEBIAN, '[global]\n   a = b\n', '[global]\n   a = b', '[share]\n   path = /x\n', ''):
             with self.subTest(text=text[:20]):
                 made = setup.configure(text, 'cr')
-                self.assertIn(('global', 'force user = lunatic-net'), active(made))
+                self.assertIn(('global', 'force user = win4wine-net'), active(made))
                 restored = setup.restore(made)
                 self.assertEqual([line for line in active(restored)], active(text))
         self.assertEqual(setup.restore(setup.configure(DEBIAN, 'cr')), DEBIAN)
@@ -194,7 +194,7 @@ class Applying(unittest.TestCase):
         self.assertEqual(self.files.conf.read_text(), DEBIAN)
         self.assertFalse(self.files.rule.exists())
         self.assertEqual(sorted(p.name for p in self.files.conf.parent.iterdir()),
-                         ['smb.conf', 'smb.conf.lunaticos-orig'])
+                         ['smb.conf', 'smb.conf.win4wine-orig'])
 
     def test_no_samba(self):
         self.files.conf.unlink()

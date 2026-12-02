@@ -21,7 +21,7 @@ an unlocked encrypted device; a device that cannot be locked is busy too. A
 drive that cannot be powered off stays, with nothing mounted. UDisks2 allows
 all of it to the user of the active session without a password. The drive letters go with the devices
 (0170 announces it).
-Evidence: XP Explorer's Eject on the bench with tools/bench/udisks-mock.py;
+Evidence: XP Explorer's Eject on the bench with a UDisks2 stand-in;
 tests/hotplug-probe.c eject.
 Scope: all programs; only drives UDisks2 reports as removable that are neither
 optical nor floppy.

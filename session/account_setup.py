@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Let XP's User Accounts change the EeePC's accounts. Run as root.
+"""Let XP's User Accounts change this computer's accounts. Run as root.
 
   sudo account_setup.py --user USER           apply it (scripts/setup.sh runs it)
   sudo account_setup.py --user USER --check   exit 1 when it needs applying
@@ -10,7 +10,7 @@ USER is who logs on to the XP shell. It installs two files:
 - /usr/local/libexec/win4wine-account: a copy of session/account_root.py, owned
   by root, mode 0755. It is the only program polkit runs as root for accounts,
   and it runs only from there.
-- /usr/share/polkit-1/actions/org.lunaticos.account.policy: the action, which
+- /usr/share/polkit-1/actions/org.win4wine.account.policy: the action, which
   pkexec may run only as that copy (`exec.path`), only in the active local
   session, and only after an administrator's password, which the session's
   permission prompt asks for (session/polkit_agent.py). That password then
@@ -18,7 +18,7 @@ USER is who logs on to the XP shell. It installs two files:
   session/account.py's keeper).
 
 An earlier version also wrote
-/etc/polkit-1/rules.d/50-lunaticos-accounts.rules, which let USER change
+/etc/polkit-1/rules.d/50-win4wine-accounts.rules, which let USER change
 accounts without a password: applying removes it, and so does --undo. USER is
 still taken, as scripts/setup.sh gives it, and changes nothing.
 
@@ -33,16 +33,16 @@ import re
 import sys
 
 HELPER = 'usr/local/libexec/win4wine-account'
-ACTION = 'usr/share/polkit-1/actions/org.lunaticos.account.policy'
+ACTION = 'usr/share/polkit-1/actions/org.win4wine.account.policy'
 # An earlier version's rule, which let the changes through without a password.
-OLD_RULE = 'etc/polkit-1/rules.d/50-lunaticos-accounts.rules'
+OLD_RULE = 'etc/polkit-1/rules.d/50-win4wine-accounts.rules'
 SOURCE = Path(__file__).resolve().with_name('account_root.py')
 
 ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <action id="org.lunaticos.account">
+  <action id="org.win4wine.account">
     <description>Change user accounts from XP's User Accounts</description>
     <message>Authentication is required to change user accounts</message>
     <defaults>

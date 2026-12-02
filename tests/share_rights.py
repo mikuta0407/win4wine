@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""tools/share-rights.py on a made-up share under a temporary folder. Changes modes there: run it in the bench
-container, not on the computer that works on the change.
+"""tools/share-rights.py on a made-up share under a temporary folder. Changes modes there: run it in a container
+or virtual machine, not on the computer that works on the change.
 
     tests/share_rights.py
 """

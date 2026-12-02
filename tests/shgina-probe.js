@@ -1,6 +1,6 @@
 // Drives XP's account objects (shgina.dll's Shell.Users and Shell.LocalMachine),
 // which XP's HTML User Accounts panel is a script over, and prints what each
-// call answers (plans/samba.md, part C). On the bench only, with shgina.dll in
+// call answers. In a test container or virtual machine only, with shgina.dll in
 // syswow64 and registered, and shgina, shell32, shlwapi, comctl32 and ntshrui
 // native for cscript.exe:
 //

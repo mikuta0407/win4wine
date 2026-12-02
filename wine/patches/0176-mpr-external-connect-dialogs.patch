@@ -13,7 +13,7 @@ Change: with mprui.dll there (XP's, put in the prefix by prefix/extras.py),
 these functions call it. Without it they stay stubs.
 Evidence: in the XP session on the bench: Map Network Drive and Disconnect
 from My Computer's menu open XP's dialogs; they map and disconnect drives of
-a Samba server through xp-explorer/helpers/lunaticnp.c.
+a Samba server through xp-explorer/helpers/linuxnp.c.
 Scope: opt-in (WIN4WINE_EXTERNAL_SHELL).
 ---
  dlls/mpr/wnet.c | 39 +++++++++++++++++++++++++++++++++++++++

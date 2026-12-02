@@ -122,7 +122,7 @@ static void product_keys(int create, const WCHAR *exe, const WCHAR *missing)
         return;
     }
     swprintf(key, 512, L"Software\\Classes\\Installer\\Products\\%ls", product);
-    set_string(key, L"ProductName", L"LunaticOS descriptor probe");
+    set_string(key, L"ProductName", L"win4wine descriptor probe");
     swprintf(key, 512, L"Software\\Classes\\Installer\\Features\\%ls", product);
     set_string(key, FEATURE, L"");
     swprintf(key, 512, USERDATA L"Products\\%ls\\InstallProperties", product);

@@ -20,7 +20,7 @@ WIN4WINE_EXTERNAL_SHELL, first sends CUPS-Delete-Printer for a CUPS printer (thr
 0199's cups_request); a queue that is already gone counts as deleted, any other
 error fails and changes nothing in XP. It returns TRUE only if everything worked.
 Without the opt-in only the registry part runs, as before.
-Evidence: plans/printers.md, task 6c, on the bench: Delete of a new queue in XP
+Evidence: on the bench: Delete of a new queue in XP
 removes it from XP and from lpstat -v and it stays gone after a new session;
 lpadmin -x with the folder open sends no request of Wine's.
 Scope: winspool.drv; the CUPS request has the opt-in, the name change does not.

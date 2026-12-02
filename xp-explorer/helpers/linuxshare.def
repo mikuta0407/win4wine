@@ -1,4 +1,4 @@
-LIBRARY lunaticshare.dll
+LIBRARY linuxshare.dll
 EXPORTS
     ShareProviderAdd@12
     ShareProviderDel@8

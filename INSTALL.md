@@ -75,12 +75,12 @@ USB メモリ、ネットワーク ドライブと共有、ユーザー アカ�
 
 - **Samba（XP のシェル）**: パッケージを入れたときに `smbd` と `nmbd` を止め、起動時にも動かないようにします（セッションが、共有している
   フォルダがある間だけ動かします）。`session/samba_setup.py` が `/etc/samba/smb.conf` の `[homes]`・`[printers]`・`[print$]` を
-  無効にし、共有を見に来た人を、ログインできないシステム アカウント `lunatic-net` として扱う設定を足します（アカウントが無ければ作ります。元のファイルは `smb.conf.lunaticos-orig` に残ります）。この利用者が
-  `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-lunaticos-samba.rules`）も置きます。
+  無効にし、共有を見に来た人を、ログインできないシステム アカウント `win4wine-net` として扱う設定を足します（アカウントが無ければ作ります。元のファイルは `smb.conf.win4wine-orig` に残ります）。この利用者が
+  `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）も置きます。
   共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
 - **ユーザー アカウント（XP のシェル）**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
-  （`/usr/share/polkit-1/actions/org.lunaticos.account.policy`）を置きます（`session/account_setup.py`）。
+  （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account_setup.py`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。
 - **プリンタ**: CUPS を有効にし、プリンタを管理するグループ（Debian は `lpadmin`、Arch Linux は `sys`）にこの利用者を入れます。
   プリンタが無ければ、PDF を作るプリンタ「PDF」を作って既定にします。プリンタは Linux の「プリンタの設定」

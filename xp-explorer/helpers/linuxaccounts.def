@@ -1,4 +1,4 @@
-LIBRARY lunaticaccounts.dll
+LIBRARY linuxaccounts.dll
 EXPORTS
     AccountProviderUserEnum@28
     AccountProviderUserGetInfo@12

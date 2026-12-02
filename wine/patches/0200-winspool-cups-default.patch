@@ -25,7 +25,7 @@ set_default_printer record it), and a default that differs from that and from CU
 is XP's choice, which it sends to CUPS (the change wakes it again at once). If CUPS
 says no, the next look imports and XP has CUPS's default again. Without the opt-in
 nothing changes.
-Evidence: plans/printers.md, task 6b, on the bench: before the change the default
+Evidence: on the bench: before the change the default
 set in XP was back to PDF after one import (cupsenable Laser); after it, XP, CUPS and
 the folder's mark say Laser.
 Scope: winspool.drv; opt-in (the processes of the XP session).

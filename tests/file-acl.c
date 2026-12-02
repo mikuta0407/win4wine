@@ -1,5 +1,5 @@
-/* Access lists of files and folders as Windows programs set and read them, for tests/file_acl.py
- * (plans/acl-overhaul.md, task 3). Not a pass or fail test: the driver decides what the answers mean.
+/* Access lists of files and folders as Windows programs set and read them, for tests/file_acl.py.
+ * Not a pass or fail test: the driver decides what the answers mean.
  *
  * Reads commands from stdin, one per line, fields separated by tabs, and answers each with one line:
  * "ok", "ok<TAB>SDDL" (the DACL) or "error<TAB>CODE" (a Win32 error). Paths are Windows paths.

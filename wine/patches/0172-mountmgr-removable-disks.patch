@@ -30,7 +30,7 @@ encrypted device it is on (CryptoBackingDevice), so that what is inside an
 encrypted stick is a Removable Disk with the stick's name and serial number,
 and loses its letter when that device is gone (pulled out while unlocked).
 Evidence: tests/hotplug-probe.c in the XP session on the bench with
-tools/bench/udisks-mock.py: a partitioned stick, one without a partition
+a stand-in for UDisks2: a partitioned stick, one without a partition
 table and one with two partitions. On the EeePC a Debian installer stick: its
 whole disk has IdUsage "filesystem" (iso9660) beside the partition table and
 no Filesystem interface, as UDisks2 offers only the partition to mount. What

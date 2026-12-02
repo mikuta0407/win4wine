@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/dacl-backup.py on a temporary folder: save, change, restore. Needs user.* attributes (the bench).
+"""tools/dacl-backup.py on a temporary folder: save, change, restore. Needs user.* attributes.
 
     tests/dacl_backup.py
 """

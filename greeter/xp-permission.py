@@ -136,7 +136,7 @@ def show(args, dialog, prompt, signals):
             if data != data[:4] * (width * height):
                 return data
             # All one color: the driver did not keep the pixels. Stack each window's
-            # own image, as tools/eeepc/shot.py does.
+            # own image.
             log("the screen below was not kept: taking each window's image")
             canvas = bytearray(root.get_image(0, 0, width, height, X.ZPixmap, 0xffffffff).data)
             for other in root.query_tree().children:

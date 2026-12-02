@@ -14,8 +14,8 @@ path as columns and in the task pane's Details section of folder windows, and
 (linuxcols.dll, linux-launch.exe); "Mount" on .iso files, which makes a disc
 image a CD drive (linux-launch.exe, iso_mount.py); network drives over SMB, with
 XP's Map Network Drive and Disconnect dialogs and a network provider of ours
-(lunaticnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
-Samba (ntshrui.dll, lunaticshare.dll, smb_share.py); Control Panel's User
+(linuxnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
+Samba (ntshrui.dll, linuxshare.dll, smb_share.py); Control Panel's User
 Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
 and Language Options, whose input languages the session's keyboard layout follows
 (session/keyboard.py).This applies them to a prefix made by prefix/create.py, with
@@ -47,10 +47,10 @@ VERSION = '25'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
-           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py', 'lunaticshare.dll',
-           'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'lunaticaccounts.dll', 'account.py')
+           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'linuxnp.dll', 'smb_connect.py', 'linuxshare.dll',
+           'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'linuxaccounts.dll', 'account.py')
 # What goes from .local/bridge to the system directory: our nusrmgr.cpl
-# (xp-explorer/helpers/lunaticusers.c), Control Panel's User Accounts, which
+# (xp-explorer/helpers/linuxusers.c), Control Panel's User Accounts, which
 # opens XP's dialog in netplwiz.dll in place of XP's HTML panel.
 SYSTEM_HELPERS = ('nusrmgr.cpl',)
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
@@ -98,7 +98,7 @@ PRINT = ('printui.dll', 'compstui.dll')
 SHARING_PAGE = '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
 SHARING_COPY_HOOK = '{40dd6e20-7c17-11ce-a804-00aa003ca9f6}'
 # shgina.dll's Shell.LocalMachine, which ntshrui asks whether guests may come
-# in: lunaticshare.dll's.
+# in: linuxshare.dll's.
 LOCAL_MACHINE = '{60664caf-af0d-0005-a300-5c7d25ff22a0}'
 # The access of a new share (LanmanServer's DefaultSecurity), a self-relative
 # security descriptor: Everyone may read (FILE_GENERIC_READ and
@@ -112,9 +112,9 @@ READ_ONLY_SHARE = (struct.pack('<BBHIIII', 1, 0, 0x8004, 0, 0, 0, 20)       # th
 # XP's SP2 strings (assets/tray), in the system directory where XP's shell32
 # looks for them: a network drive's name, "share on 'server'", among them.
 SP2_STRINGS = 'xpsp2res.dll'
-# Our network provider (xp-explorer/helpers/lunaticnp.c): its service key, and
+# Our network provider (xp-explorer/helpers/linuxnp.c): its service key, and
 # the name XP's ntlanman.dll has, which XP's shell shows.
-NETWORK_PROVIDER = 'lunaticnp'
+NETWORK_PROVIDER = 'linuxnp'
 # File types that take XP's class, name and icon from its HIVECLS.INF: Wine
 # registers some without an icon and others (.dll, .txt) not at all.
 FILE_TYPES = ('.ani', '.bat', '.cmd', '.cur', '.dll', '.drv', '.fon', '.hlp', '.ico', '.inf', '.ini', '.log',
@@ -238,7 +238,7 @@ def registry(xpx):
     # Network drives: Wine's mpr.dll loads the providers of this list.
     service = 'HKLM\\System\\CurrentControlSet\\Services\\' + NETWORK_PROVIDER
     r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
-    r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\lunaticnp.dll')
+    r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\linuxnp.dll')
     r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
     return r
 
@@ -279,7 +279,7 @@ def sharing_registry(xpx):
     r.add(r'HKCR\Directory\shellex\CopyHookHandlers\Sharing', None, SHARING_COPY_HOOK)
     key = 'HKCR\\CLSID\\' + LOCAL_MACHINE
     r.add(key, None, 'Shell Local Machine')
-    r.add(key + '\\InprocServer32', None, r'C:\xp\bin\lunaticshare.dll')
+    r.add(key + '\\InprocServer32', None, r'C:\xp\bin\linuxshare.dll')
     r.add(key + '\\InprocServer32', 'ThreadingModel', 'Apartment')
     # The shell asks it whether a folder is shared.
     r.add(r'HKCR\Network\SharingHandler', None, SHARING)
@@ -290,15 +290,15 @@ def sharing_registry(xpx):
     r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity', 'SrvsvcDefaultShareInfo',
           READ_ONLY_SHARE.hex(), 'REG_BINARY')
     # Wine's netapi32 passes the shares to ours (patch 0180).
-    r.add(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\xp\bin\lunaticshare.dll')
+    r.add(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\xp\bin\linuxshare.dll')
     return r
 
 
 def accounts_registry(xpx):
     """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0183):
-    lunaticaccounts.dll, which the account helper of session/account.py serves."""
+    linuxaccounts.dll, which the account helper of session/account.py serves."""
     r = xpx.Reg()
-    r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\lunaticaccounts.dll')
+    r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\linuxaccounts.dll')
     return r
 
 

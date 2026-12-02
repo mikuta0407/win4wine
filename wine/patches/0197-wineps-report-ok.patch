@@ -18,7 +18,7 @@ DrvDocumentPropertySheets, at PROPSHEETUI_REASON_SET_RESULT, sets Result from th
 SETRESULT_INFO (added to ddk/compstui.h) and returns CPSUI_OK, so that the result
 goes on to the caller.
 Evidence: Microsoft's documentation of CPSFUNC_SET_RESULT, SETRESULT_INFO and
-PFNPROPSHEETUI (Windows driver documentation). plans/printers.md, task 4, on the
+PFNPROPSHEETUI (Windows driver documentation). On the
 bench: A5 is kept when chosen from the folder's menu and from the button in the
 printer's properties; with 0196 alone both showed A4 again, and Cancel saves nothing.
 Scope: all processes (no opt-in): documented API. Wine's own compstui does not

@@ -36,7 +36,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(helper.read_text(), 'print("helper")\n')
         self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
         action = self.files.path(setup.ACTION).read_text()
-        self.assertIn('org.lunaticos.account', action)
+        self.assertIn('org.win4wine.account', action)
         # One password for the changes of a wizard (session/account.py's keeper).
         self.assertIn('<allow_active>auth_admin_keep</allow_active>', action)
         self.assertIn('<allow_any>no</allow_any>', action)
@@ -100,7 +100,7 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(SystemExit):
             setup.check_user('Bad Name')
         with self.assertRaises(SystemExit):
-            setup.check_user('no-such-user-lunaticos')
+            setup.check_user('no-such-user-win4wine')
         with self.assertRaises(SystemExit):
             setup.check_user('root')
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wine's stored access list: the extended attribute user.wine.dacl (patch 0120).
 
-Format (plans/acl-overhaul.md, Formats): 4 bytes of control flags (little-endian), then the ACL as
+Format (Wine patch 0120): 4 bytes of control flags (little-endian), then the ACL as
 Windows has it. Nothing runs from the command line; tests/wine_dacl.py checks it.
 
   parse(data)               (control, [(type, flags, mask, 'S-1-...')]); Malformed when a size or count

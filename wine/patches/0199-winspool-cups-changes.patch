@@ -27,7 +27,7 @@ change nothing in XP before CUPS says yes; any other command, level or printer
 gives ERROR_NOT_SUPPORTED. After a success the change worker, which polls every 3 s,
 looks at once (a second event), so XP shows the result soon.
 Evidence: Microsoft's documentation of SetPrinter, SetJob and PRINTER_CONTROL_*,
-JOB_CONTROL_*. plans/printers.md, task 6a, on the bench (tests/print-jobs.c and
+JOB_CONTROL_*. On the bench (tests/print-jobs.c and
 tests/cups-calls.c).
 Scope: winspool.drv only; documented API, no opt-in.
 ---

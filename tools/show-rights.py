@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shows what Linux and XP's access list say about paths, and changes nothing (plans/acl-overhaul.md, task 10).
+"""Shows what Linux and XP's access list say about paths, and changes nothing.
 
   tools/show-rights.py PATH...
 
