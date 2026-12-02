@@ -18,7 +18,8 @@ XP's Map Network Drive and Disconnect dialogs and a network provider of ours
 Samba (ntshrui.dll, linuxshare.dll, smb-share); Control Panel's User
 Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
 and Language Options, whose input languages the session's keyboard layout follows
-(session/keyboard.c).This applies them to a prefix made by prefix/create.py, with
+(session/keyboard.c); and XP's database components, ADO and the Jet 4.0 engine,
+for programs with an Access database. This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
 
   extras.py PREFIX --wine WINE      apply (scripts/setup.sh runs it)
@@ -44,7 +45,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '39'
+VERSION = '40'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -145,6 +146,30 @@ CONNECTION_TRAY = '{7007ACCF-3202-11D1-AAD2-00805FC1270E}'
 # XP's SP2 strings (assets/tray), in the system directory where XP's shell32
 # looks for them: a network drive's name, "share on 'server'", among them.
 SP2_STRINGS = 'xpsp2res.dll'
+# XP's database components (assets/data): ADO, OLE DB, DAO and the
+# Jet 4.0 engine, which database programs of XP's time expect. Wine has no Jet,
+# and little of ADO. Where XP's MDAC.INF puts them, below Common Files; every
+# other file of the group goes into the system directory.
+DATA_FOLDERS = {
+    'System/ADO': ('msado15.dll', 'msader15.dll', 'msador15.dll', 'msadomd.dll', 'msadox.dll', 'msadrh15.dll',
+                   'msjro.dll', 'msado20.tlb', 'msado21.tlb', 'msado25.tlb', 'msado26.tlb', 'msado27.tlb'),
+    'System/msadc': ('msadce.dll', 'msadcer.dll', 'msadcf.dll', 'msadcfr.dll', 'msadco.dll', 'msadcor.dll'),
+    'System/OLE DB': ('oledb32.dll', 'oledb32r.dll', 'msdadc.dll', 'msdaenum.dll', 'msdaer.dll', 'msdaosp.dll',
+                      'msdaps.dll', 'msdasc.dll', 'msdasql.dll', 'msdasqlr.dll', 'msdatt.dll', 'msdaurl.dll',
+                      'msxactps.dll', 'msdatl3.dll'),
+    'Microsoft Shared/DAO': ('dao360.dll',),
+}
+# What XP's setup registers (the RegisterDlls of MDAC.INF and SYSSETUP.INF), as
+# far as it was extracted.
+DATA_REGISTER = ('msado15.dll', 'msador15.dll', 'msadrh15.dll', 'msjro.dll', 'msadox.dll', 'msadomd.dll',
+                 'msdadc.dll', 'msdaenum.dll', 'msdaer.dll', 'msdaps.dll', 'msdasc.dll', 'msdasql.dll',
+                 'msdatt.dll', 'msdaurl.dll', 'msxactps.dll', 'oledb32.dll', 'oledb32r.dll', 'msdaosp.dll',
+                 'msadce.dll', 'msadcf.dll', 'msadco.dll', 'msjet40.dll', 'msjtes40.dll', 'msrd3x40.dll',
+                 'msjetoledb40.dll', 'msexch40.dll', 'msexcl40.dll', 'msltus40.dll', 'mspbde40.dll',
+                 'msrd2x40.dll', 'mstext40.dll', 'msxbde40.dll', 'dao360.dll')
+# Those that Wine has too: XP's, where they are (32-bit); 64-bit programs find
+# only Wine's.
+DATA_OVERRIDES = ('msado15', 'oledb32', 'msdaps', 'msdasql')
 # Our network provider (xp-explorer/helpers/linuxnp.c): its service key, and
 # the name XP's ntlanman.dll has, which XP's shell shows.
 NETWORK_PROVIDER = 'linuxnp'
@@ -412,6 +437,65 @@ def accounts_registry(xpx):
     r = xpx.Reg()
     r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\linuxaccounts.dll')
     return r
+
+
+def has_data(assets):
+    """Whether XP's database components were extracted."""
+    return all((assets / 'data' / name).is_file() for name in ('msado15.dll', 'oledb32.dll', 'msjet40.dll'))
+
+
+def data_registry(xpx):
+    r = xpx.Reg()
+    for dll in DATA_OVERRIDES:
+        r.add(r'HKCU\Software\Wine\DllOverrides', dll, 'native,builtin')
+    # The version of the data access components, as programs check for it (HIVESFT.INF).
+    for name in ('Version', 'FullInstallVer'):
+        r.add(r'HKLM\Software\Microsoft\DataAccess', name, '2.81.1132.0')
+    return r
+
+
+def data_targets(prefix):
+    """(file of the data group, where it goes in the prefix)."""
+    drive = prefix / 'drive_c'
+    common = drive / 'Program Files (x86)/Common Files'
+
+    def folder(path):
+        # Wine's folders may differ in case from XP's; Linux tells them apart.
+        target = common
+        for part in path.split('/'):
+            found = [p for p in target.glob('*') if p.name.lower() == part.lower()]
+            target = found[0] if found else target / part
+        return target
+
+    placed = {name: folder(path) for path, names in DATA_FOLDERS.items() for name in names}
+    system = drive / 'windows/syswow64'
+    for source in sorted((prefix / 'drive_c/xp/data').glob('*')):
+        yield source, placed.get(source.name, system) / source.name
+
+
+def stage_data(prefix):
+    for source, target in data_targets(prefix):
+        if not same(source, target):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(f'.{target.name}.xp')
+            shutil.copyfile(source, temporary)
+            temporary.replace(target)
+
+
+def install_data(prefix, wine):
+    """XP's database components register themselves, as XP's setup has them do.
+    After wineboot, which registers Wine's own ADO and OLE DB over them."""
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml=')
+    env.pop('WINEARCH', None)
+    targets = {source.name: target for source, target in data_targets(prefix)}
+    for name in DATA_REGISTER:
+        if name not in targets:
+            continue
+        # By its path on C:, which the library writes into the registry.
+        path = 'C:\\' + str(targets[name].relative_to(prefix / 'drive_c')).replace('/', '\\')
+        code = subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s', path], env=env, check=False).returncode
+        if code:
+            print(f'* {name} did not register (regsvr32 returned {code})', flush=True)
 
 
 def iso_class(wine, prefix):
@@ -691,6 +775,8 @@ def copy_files(assets, prefix):
             shutil.copyfile(assets / 'intl' / name, native / name)
         (windows / 'inf').mkdir(exist_ok=True)
         shutil.copyfile(assets / 'intl/intl.inf', windows / 'inf/intl.inf')
+    if has_data(assets):
+        shutil.copytree(assets / 'data', xp / 'data', dirs_exist_ok=True)
     # Ours, so that XP Explorer's stage() keeps the common controls 6 assembly
     # in winsxs and puts XP's comctl32 beside rundll32 (Wine patch 0152).
     (prefix / '.patched-wine').write_text('1\n')
@@ -766,6 +852,7 @@ def stage(prefix, xpx=None):
             temporary = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
+    stage_data(prefix)
 
 
 def state(prefix):
@@ -804,6 +891,10 @@ def apply(prefix, wine):
     else:
         print(f'* Left out: {" and ".join(PRINT)}, which Printers and Faxes needs, were not both extracted', flush=True)
     regedit(wine, prefix, accounts_registry(xpx).text())
+    if has_data(assets):
+        regedit(wine, prefix, data_registry(xpx).text())
+    else:
+        print("* Left out: XP's database components (Jet, ADO), which were not extracted", flush=True)
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)
     time_zones(assets, prefix, wine, config.get('language', 'en'))
@@ -833,6 +924,11 @@ def apply(prefix, wine):
     regedit(wine, prefix, 'Windows Registry Editor Version 5.00\r\n\r\n'
             '[HKEY_CLASSES_ROOT\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\DefaultIcon]\r\n'
             '@="C:\\\\xp\\\\xp-explorer.exe,0"\r\n')
+    if has_data(assets):
+        print("* XP's database components (ADO, OLE DB, Jet 4.0)", flush=True)
+        stage(prefix, xpx)
+        install_data(prefix, wine)
+        stop(wine, prefix)
     # After everything that registers file types of its own.
     print("* XP's file types and their icons", flush=True)
     add_file_types(assets, prefix, wine)

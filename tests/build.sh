@@ -51,6 +51,7 @@ compile "$out/msgbox-layout-test.exe" -municode -mwindows "$root/tests/msgbox-la
 compile "$out/theme-part-sizes-test.exe" -municode "$root/tests/theme-part-sizes.c" -luxtheme -lgdi32 -luser32
 compile "$out/rebar-bands-test.exe" -municode "$root/tests/rebar-bands.c" -luser32
 compile "$out/number-format-test.exe" -municode "$root/tests/number-format.c"
+compile "$out/jet-test.exe" -municode "$root/tests/jet.c" -lole32 -loleaut32 -luuid
 compile "$out/notify-broadcast-test.exe" -municode "$root/tests/notify-broadcast.c" -luser32
 compile "$out/dm-reposition-test.exe" -municode "$root/tests/dm-reposition.c" -luser32
 compile "$out/screen-saver-test.exe" "$root/tests/screen-saver.c" -luser32 -ladvapi32

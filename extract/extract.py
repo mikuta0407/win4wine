@@ -106,6 +106,19 @@ FILES = {
                      'chess.bmp', 'dirtbike.bmp', 'dog.bmp', 'drip.bmp', 'duck.bmp', 'fish.bmp',
                      'frog.bmp', 'guitar.bmp', 'horses.bmp', 'kick.bmp', 'liftoff.bmp', 'palmtree.bmp',
                      'pnkflowr.bmp', 'redflowr.bmp', 'skater.bmp', 'snwflake.bmp', 'soccer.bmp'), 'pictures'),
+    # XP's database components, which many programs of its time expect: ADO and
+    # OLE DB (MDAC 2.8, as MDAC.INF lists them), DAO and the Jet 4.0 engine
+    # (prefix/extras.py).
+    **dict.fromkeys(('msado15.dll', 'msader15.dll', 'msador15.dll', 'msadomd.dll', 'msadox.dll', 'msadrh15.dll',
+                     'msjro.dll', 'msado20.tlb', 'msado21.tlb', 'msado25.tlb', 'msado26.tlb', 'msado27.tlb',
+                     'msadce.dll', 'msadcer.dll', 'msadcf.dll', 'msadcfr.dll', 'msadco.dll', 'msadcor.dll',
+                     'oledb32.dll', 'oledb32r.dll', 'msdadc.dll', 'msdaenum.dll', 'msdaer.dll', 'msdaosp.dll',
+                     'msdaps.dll', 'msdasc.dll', 'msdasql.dll', 'msdasqlr.dll', 'msdatt.dll', 'msdaurl.dll',
+                     'msxactps.dll', 'msdatl3.dll', 'msdart.dll', 'dao360.dll', 'msjet40.dll',
+                     'msjetoledb40.dll', 'msjint40.dll', 'msjter40.dll', 'msjtes40.dll', 'mswstr10.dll',
+                     'mswdat10.dll', 'msrd2x40.dll', 'msrd3x40.dll', 'msrepl40.dll', 'msexch40.dll',
+                     'msexcl40.dll', 'msltus40.dll', 'mspbde40.dll', 'mstext40.dll', 'msxbde40.dll',
+                     'expsrv.dll', 'vbajet32.dll'), 'data'),
     'blue_ss.dll': 'themes/Luna/Shell/NormalColor',
     'home_ss.dll': 'themes/Luna/Shell/Homestead',
     'metal_ss.dll': 'themes/Luna/Shell/Metallic',
@@ -129,7 +142,7 @@ SERVICE_PACK_CAB = 'sp3.cab'
 RENAMED = {'classic.the': 'Windows Classic.theme'}
 # Groups a later version added; setup.sh adds them to an earlier extraction (--only).
 ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes',
-                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections', 'fonts')
+                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections', 'fonts', 'data')
 
 
 def setup_sources(paths):
@@ -192,7 +205,8 @@ def missing_groups(output):
                            'settings/msmouse.inf', 'settings/keyboard.inf', 'settings/input.inf',
                            'settings/setupapi.dll'),
               'connections': tuple(f'connections/{name}' for name, group in FILES.items() if group == 'connections'),
-              'fonts': tuple(f'fonts/{name}' for name in language_files(output))}
+              'fonts': tuple(f'fonts/{name}' for name in language_files(output)),
+              'data': ('data/msado15.dll', 'data/msjet40.dll', 'data/msjetoledb40.dll')}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 
