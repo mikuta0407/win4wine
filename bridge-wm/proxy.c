@@ -821,16 +821,15 @@ static unsigned long owner_of(unsigned long xid)
  * foreground to a process that is not in the foreground and had no input
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
- * started from the wrong window. Sharing the foreground thread's input
- * while asking, as Windows programs do, passes that check. */
+ * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
+ * not refused and waits for no other thread (Wine 0200). Never share the
+ * foreground thread's input to pass that check, as Windows programs do: the
+ * activation then waits for that thread, and one that hung stopped the
+ * proxy, and with it Alt+Tab and every Linux window's frame. */
 static void make_foreground(HWND hwnd)
 {
-    HWND foreground = GetForegroundWindow();
-    DWORD self = GetCurrentThreadId(), other = foreground ? GetWindowThreadProcessId(foreground, NULL) : 0;
-    BOOL attached = other && other != self && AttachThreadInput(self, other, TRUE);
     note_recent(hwnd);
-    SetForegroundWindow(hwnd);
-    if (attached) AttachThreadInput(self, other, FALSE);
+    if (!SetForegroundWindow(hwnd)) SwitchToThisWindow(hwnd, TRUE);
 }
 
 /* The window XP activates when the active one goes: the topmost visible,
@@ -1963,7 +1962,7 @@ static void snap_place(HWND hwnd, enum snap_side side, HMONITOR monitor, const R
     SetPropW(hwnd, L"Win4WineSnapRestore", (HANDLE)(UINT_PTR)MAKELONG(restore->right - restore->left,
                                                                        restore->bottom - restore->top));
     SetWindowPos(hwnd, NULL, box.left, box.top, box.right - box.left, box.bottom - box.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
 /* A maximized window is restored first; a native client's frame follows its
@@ -2026,7 +2025,7 @@ static void snap_unsnap(struct snapped *entry)
     }
     snap_forget(hwnd);
     SetWindowPos(hwnd, NULL, restore.left, restore.top, restore.right - restore.left,
-                 restore.bottom - restore.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                 restore.bottom - restore.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
 /* The monitor beside this one, or NULL at the edge of the screen. */
