@@ -320,7 +320,11 @@ fi
 
 step 'Bridge'
 "$root/bridge-wm/build.sh"
-printf 'Built .local/bridge\n'
+if [[ -x $local/bridge/wm ]]; then
+    printf 'Built .local/bridge (the WM in C, wm.c)\n'
+else
+    printf 'Built .local/bridge (the session runs wm.py)\n'
+fi
 
 labwc=$local/labwc-install/bin/labwc
 if [[ $wayland == yes ]]; then

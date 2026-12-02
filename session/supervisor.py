@@ -102,12 +102,16 @@ class Session:
         self.linux_menu = config.get('linux_menu', True)
         self.composite = config.get('composite', True)
         # The WM: bridge-wm/wm.c as bridge-wm/build.sh built it, else wm.py
-        # ("wm": "python" picks wm.py; the two behave the same).
-        wm_binary = ROOT / '.local/bridge/wm'
-        if config.get('wm', 'c') == 'c' and os.access(wm_binary, os.X_OK):
-            self.wm_command = [str(wm_binary)]
-        else:
-            self.wm_command = ['python3', str(ROOT / 'bridge-wm/wm.py')]
+        # ("wm": "python" picks wm.py; the two behave the same). A wm.c that
+        # ended in a session is replaced by wm.py there and is not used again
+        # until it is built anew (wm_c_failed).
+        self.wm_binary = ROOT / '.local/bridge/wm'
+        self.wm_failed = self.state / 'wm-c-failed'
+        self.wm_python = ['python3', str(ROOT / 'bridge-wm/wm.py')]
+        self.wm_c = (config.get('wm', 'c') == 'c' and os.access(self.wm_binary, os.X_OK)
+                     and not self.wm_c_failed())
+        self.wm_command = [str(self.wm_binary)] if self.wm_c else self.wm_python
+        self.wm = None
         # Wine's ExitWindowsEx records log off / shut down / restart here,
         # so that the shell's exit ends the session instead of restarting it.
         self.request = self.state / 'session-request'
@@ -494,18 +498,45 @@ class Session:
         if len(command) > 1:
             subprocess.run(command, env=self.env, timeout=10, check=False)
 
+    def wm_c_failed(self):
+        """Whether this build of wm.c ended in a session before."""
+        try:
+            return self.wm_failed.read_text().strip() == str(self.wm_binary.stat().st_mtime_ns)
+        except OSError:
+            return False
+
+    def start_wm(self):
+        self.wm = self.spawn(self.wm_command + ['--ipc', str(self.ipc)] +
+                             ([] if self.composite else ['--no-composite']), 'wm')
+
+    def check_wm(self, when):
+        """Raise when the WM has ended. wm.c is replaced by wm.py once: it
+        manages the windows that are shown, as at the start of a session."""
+        if not self.wm or self.wm.poll() is None or self.stopping:
+            return
+        if not self.wm_c:
+            raise RuntimeError(f'WM exited {when}; see wm.log')
+        print(f'wm.c exited {when} ({self.wm.returncode}); running wm.py instead, see wm.log', file=sys.stderr)
+        try:
+            self.wm_failed.write_text(str(self.wm_binary.stat().st_mtime_ns) + '\n')
+        except OSError:
+            pass
+        self.wm_c = False
+        self.wm_command = self.wm_python
+        self.start_wm()
+        time.sleep(.5)
+        if self.wm.poll() is not None:
+            raise RuntimeError(f'WM exited {when}; see wm.log')
+
     def run(self):
         if self.compositor:
             # win4wine's labwc manages the windows; it ends the session when this exits.
-            wm = None
             self.configure_outputs()
         self.show_welcome('logon')
         if not self.compositor:
-            wm = self.spawn(self.wm_command + ['--ipc', str(self.ipc)] +
-                            ([] if self.composite else ['--no-composite']), 'wm')
+            self.start_wm()
             time.sleep(.5)
-            if wm.poll() is not None:
-                raise RuntimeError('WM failed; see wm.log')
+            self.check_wm('at its start')
         if self.cursor_theme and shutil.which('xsetroot') and not self.compositor:
             # The WM's root cursor comes from the core cursor font; xsetroot takes the theme's.
             subprocess.run(['xsetroot', '-cursor_name', 'left_ptr'], env=self.env, check=False)
@@ -526,8 +557,7 @@ class Session:
         crashes = deque()
         attempt = 0
         while not self.stopping:
-            if wm and wm.poll() is not None:
-                raise RuntimeError('WM exited during session')
+            self.check_wm('during the session')
             attempt += 1
             self.request.unlink(missing_ok=True)
             ipc_win = 'Z:' + str(self.ipc).replace('/', '\\')
@@ -537,8 +567,7 @@ class Session:
             started = time.monotonic()
             ready = False
             while not self.stopping:
-                if wm and wm.poll() is not None:
-                    raise RuntimeError('WM exited during session')
+                self.check_wm('during the session')
                 if im and im.poll() is not None:
                     im = self.restart_input_method(im_restarts)
                 has_tray = self.tray()
@@ -556,7 +585,7 @@ class Session:
                     break
                 # While the shell starts, its taskbar may get its class or
                 # size without an event this client sees; check every second.
-                self.wait((wm, im, proxy, shell), None if ready else 1)
+                self.wait((self.wm, im, proxy, shell), None if ready else 1)
             if self.stopping:
                 break
             if self.end_requested(shell):
@@ -571,7 +600,7 @@ class Session:
                 crashes.popleft()
             self.status('retry', attempt=attempt, failures=len(crashes))
             if len(crashes) >= self.failures:
-                self.fallback(wm)
+                self.fallback()
                 return
             time.sleep(1)
 
@@ -618,7 +647,7 @@ class Session:
                              stderr=subprocess.DEVNULL, start_new_session=True)
         return True
 
-    def fallback(self, wm):
+    def fallback(self):
         self.hide_welcome()
         env = dict(self.env)
         env.pop('WIN4WINE_EXTERNAL_SHELL', None)
@@ -634,11 +663,10 @@ class Session:
         fallback = self.spawn([self.wine, 'explorer', home], 'fallback', env)
         terminal = self.spawn(['xterm', '-title', 'XP shell recovery'], 'recovery-terminal', env)
         while not self.stopping:
-            if wm and wm.poll() is not None:
-                raise RuntimeError('WM exited during fallback')
+            self.check_wm('during the fallback')
             if fallback.poll() is not None and terminal.poll() is not None:
                 break
-            self.wait((wm, fallback, terminal))
+            self.wait((self.wm, fallback, terminal))
 
     def close(self):
         self.stopping = True
