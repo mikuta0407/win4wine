@@ -859,7 +859,7 @@ static unsigned long owner_of(unsigned long xid)
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0200). Never share the
+ * not refused and waits for no other thread (Wine 0164). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
