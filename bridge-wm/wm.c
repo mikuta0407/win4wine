@@ -1083,23 +1083,47 @@ static int is_screen_saver(const struct client *c)
 static void keep_lock(void)
 {
     xcb_get_geometry_reply_t *g;
-    xcb_window_t saver = XCB_NONE;
+    int covering = 0, count;
+    xcb_window_t *children, above = XCB_NONE;
     if (!lock_window || !(g = get_geometry(root))) return;
     for (int i = 0; i < client_count; i++)
     {
         struct client *c = clients[i];
         if (!c->hidden && is_screen_saver(c) && c->geometry[2] >= g->width && c->geometry[3] >= g->height)
-            saver = c->id;
+            covering = 1;
     }
     free(g);
-    lock_top = saver ? saver : lock_window;
-    if (saver)
+    lock_top = lock_window;
+    if (!covering)
     {
-        uint32_t list[2] = {saver, XCB_STACK_MODE_BELOW};
-        configure_stack(saver, XCB_STACK_MODE_ABOVE);
+        configure_stack(lock_window, XCB_STACK_MODE_ABOVE);
+        return;
+    }
+    /* All of the screen saver's windows, in the order they have, with the lock
+     * screen below them. A window already in its place is not moved. */
+    children = stacking(&count);
+    for (int i = count - 1; i >= 0; i--)
+    {
+        struct client *c = find_client(children[i]);
+        if (!c || c->hidden || !is_screen_saver(c)) continue;
+        if (above)
+        {
+            uint32_t list[2] = {above, XCB_STACK_MODE_BELOW};
+            xcb_configure_window(conn, c->id, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+        }
+        else
+        {
+            lock_top = c->id;
+            configure_stack(c->id, XCB_STACK_MODE_ABOVE);
+        }
+        above = c->id;
+    }
+    free(children);
+    if (above)
+    {
+        uint32_t list[2] = {above, XCB_STACK_MODE_BELOW};
         xcb_configure_window(conn, lock_window, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
     }
-    else configure_stack(lock_window, XCB_STACK_MODE_ABOVE);
 }
 
 static void restack(void);
@@ -1674,11 +1698,14 @@ static void restack(void)
         }
     }
     /* Win32 topmost windows (EWMH above), such as XP's dimmed shut down
-     * screen, cover the topmost taskbar; keep their transients above them. */
-    for (int i = 0; i < client_count; i++)
+     * screen, cover the topmost taskbar; keep their transients above them.
+     * Among themselves they keep the order they have, which is the one their
+     * program asked for: the XP logo screen saver's logo is a topmost window
+     * over its topmost black one. */
+    for (int i = 0; i < before_count; i++)
     {
-        struct client *c = clients[i];
-        if (c->kind == KIND_NORMAL && !c->hidden && has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_ABOVE))
+        struct client *c = find_client(before[i]);
+        if (c && c->kind == KIND_NORMAL && !c->hidden && has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_ABOVE))
         {
             configure_stack(c->id, XCB_STACK_MODE_ABOVE);
             topmost[topmost_count++] = c->id;
