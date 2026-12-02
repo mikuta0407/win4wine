@@ -41,8 +41,9 @@ def settle():
     d.sync()
 
 
-def make(name, x, y, width, height, cls=None, hwnd=None, override=False, mapped=True):
-    w = root.create_window(x, y, width, height, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
+def make(name, x, y, width, height, cls=None, hwnd=None, override=False, mapped=True, owner=None, connection=None):
+    # CONNECTION: another X client, as a Wine thread is to the WM (hung windows)
+    w = (connection.screen().root if connection else root).create_window(x, y, width, height, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
                            background_pixel=0x406080, override_redirect=override,
                            event_mask=X.StructureNotifyMask)
     names[w.id] = name
@@ -50,8 +51,12 @@ def make(name, x, y, width, height, cls=None, hwnd=None, override=False, mapped=
         w.change_property(atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, cls.encode())
     if hwnd is not None:
         w.change_property(atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [hwnd])
+    if owner:
+        w.set_wm_transient_for(owner)
     if mapped:
         w.map()
+    if connection:
+        connection.flush()
     return w
 
 
@@ -117,7 +122,7 @@ def dump(step):
         states = sorted(d.get_atom_name(s) for s in prop(w, '_NET_WM_STATE'))
         print(n, ['unmapped', 'unviewable', 'viewable'][a.map_state], (g.x, g.y, g.width, g.height, g.border_width),
               'WM_STATE', prop(w, 'WM_STATE'), 'state', states, 'extents', prop(w, '_NET_FRAME_EXTENTS'))
-    for file in ('windows.tsv', 'classes.tsv', 'owners.tsv', 'geometry.tsv', 'shellkeys.tsv'):
+    for file in ('windows.tsv', 'classes.tsv', 'owners.tsv', 'geometry.tsv', 'shellkeys.tsv', 'hung.tsv'):
         print(file, repr(ipc_text(file)))
     for path in sorted(ipc.glob('icon-*.argb')):
         n = path.name
@@ -280,6 +285,34 @@ try:
     b.send_event(protocol.event.UnmapNotify(window=b, event=root, from_configure=False),
                  event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
     dump('b withdrawn')
+
+    # A Wine thread that does not answer the ping (bridge-wm/hung.c): its own X
+    # connection, which reads nothing. The proxy's ghost takes the place of its
+    # window, its dialog and its menu, until it answers.
+    thread = display.Display()
+    hung = make('hung', 300, 300, 200, 120, 'HungWindowTest', hwnd=0x80, connection=thread, mapped=False)
+    hung.change_property(atom('WM_PROTOCOLS'), Xatom.ATOM, 32, [atom('WM_DELETE_WINDOW'), atom('_NET_WM_PING')])
+    hung.map()
+    make('hung-dialog', 320, 330, 100, 60, 'HungWindowTest', hwnd=0x81, owner=hung, connection=thread)
+    make('hung-menu', 310, 320, 80, 40, override=True, connection=thread)
+    message(hung, '_NET_ACTIVE_WINDOW', [1])
+    time.sleep(1.2)
+    dump('hung, listed after a second')
+    message(hung, '_NET_CLOSE_WINDOW', [0])
+    dump('hung, asked to close')
+    (ipc / 'ghosts.tmp').write_text('90 80\n')
+    (ipc / 'ghosts.tmp').replace(ipc / 'ghosts.tsv')
+    ghost = make('ghost', 300, 300, 200, 120, 'Ghost', hwnd=0x90)
+    dump('ghost mapped')
+    ghost.configure(x=350, y=310)
+    dump('ghost moved')
+    message(root, 'WM_PROTOCOLS', [atom('_NET_WM_PING'), 0, hung.id])
+    dump('hung answered')
+    ghost.destroy()
+    (ipc / 'ghosts.tsv').unlink()
+    dump('ghost gone')
+    thread.close()
+    dump('hung thread gone')
 finally:
     wm.terminate()
     wm.wait()

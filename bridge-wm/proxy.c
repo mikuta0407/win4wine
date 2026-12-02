@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "hung.h"
 
 #define MAX_CLIENTS 2048
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
@@ -36,7 +37,7 @@ static WCHAR directory[MAX_PATH];
 static UINT shell_message;
 static HICON default_icon;
 static int syncing;
-static unsigned sequence;
+static LONG sequence; /* also counted up by hung.c's thread */
 static BOOL dirty = TRUE;
 /* Only geometry.tsv changed, or a frame moved: frame_geometry alone. A whole
  * pass (windows.tsv, icons, every top-level window for the shell, the tray)
@@ -57,8 +58,9 @@ static void write_file_command(const char *data, const WCHAR *suffix)
     fprintf(stderr, "bridge command: %s", data);
     DWORD written;
     HANDLE file;
-    swprintf(temp, MAX_PATH + 64, L"%ls\\%lu-%u.tmp", directory, GetCurrentProcessId(), sequence);
-    swprintf(target, MAX_PATH + 64, L"%ls\\%lu-%u.%ls", directory, GetCurrentProcessId(), sequence++, suffix);
+    LONG number = InterlockedIncrement(&sequence);
+    swprintf(temp, MAX_PATH + 64, L"%ls\\%lu-%lu.tmp", directory, GetCurrentProcessId(), number);
+    swprintf(target, MAX_PATH + 64, L"%ls\\%lu-%lu.%ls", directory, GetCurrentProcessId(), number, suffix);
     file = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return;
     WriteFile(file, data, (DWORD)strlen(data), &written, NULL);
@@ -71,7 +73,7 @@ static void write_command(const char *data)
     write_file_command(data, L"cmd");
 }
 
-static void command(const char *op, unsigned long xid)
+void command(const char *op, unsigned long xid)
 {
     char data[80];
     snprintf(data, sizeof(data), "%s %lx\n", op, xid);
@@ -417,6 +419,7 @@ static BOOL CALLBACK collect(HWND hwnd, LPARAM unused)
     WCHAR name[80];
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     (void)unused;
+    if (hung_replaced(hwnd)) return TRUE;
     if (!IsWindowVisible(hwnd) || ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW))) return TRUE;
     if (GetWindow(hwnd, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return TRUE;
     GetClassNameW(hwnd, name, 80);
@@ -437,6 +440,37 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
     return 0;
 }
 
+/* Whether the new task WINDOW takes a former one's place: a ghost (hung.c)
+ * that of its hung window, or the other way round once the program answers.
+ * XP's taskbar then keeps the button where it is (winuser.h: REPLACING with
+ * the new window, then REPLACED with the old one). */
+static BOOL replaces_task(HWND window)
+{
+    static struct { HWND ghost, hung; } pairs[16];
+    static unsigned next;
+    HWND old = hung_window(window);
+    unsigned i;
+    if (old)
+    {
+        pairs[next].ghost = window;
+        pairs[next].hung = old;
+        next = (next + 1) % ARRAYSIZE(pairs);
+    }
+    else
+    {
+        for (i = 0; i < ARRAYSIZE(pairs) && (!window || pairs[i].hung != window); ++i) {}
+        if (i == ARRAYSIZE(pairs)) return FALSE;
+        old = pairs[i].ghost;
+        memset(&pairs[i], 0, sizeof(pairs[i]));
+    }
+    if (!contains(previous, previous_count, old)) return FALSE;
+    notify(HSHELL_WINDOWREPLACING, window);
+    notify(HSHELL_WINDOWREPLACED, old);
+    notify(HSHELL_REDRAW, window); /* the button's title */
+    for (i = 0; i < previous_count; ++i) if (previous[i] == old) previous[i] = window;
+    return TRUE;
+}
+
 static void shell_events(void)
 {
     unsigned i;
@@ -447,7 +481,10 @@ static void shell_events(void)
     {
         unsigned j;
         for (j = 0; j < previous_count && previous[j] != current[i]; ++j) {}
-        if (j == previous_count) notify(HSHELL_WINDOWCREATED, current[i]);
+        if (j == previous_count)
+        {
+            if (!replaces_task(current[i])) notify(HSHELL_WINDOWCREATED, current[i]);
+        }
         else if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
     }
     for (i = 0; i < previous_count; ++i)
@@ -481,7 +518,7 @@ static void shell_events(void)
 
 /* The WM exports bounded, little-endian ARGB pixels from public X11 icon
  * properties. These are client-owned images, never bundled theme assets. */
-static HICON read_icon(const WCHAR *path, DWORD expected_size)
+HICON read_icon(const WCHAR *path, DWORD expected_size)
 {
     HANDLE file;
     DWORD header[3], count, bytes, i, width, height, stride;
@@ -1243,7 +1280,7 @@ static BOOL CALLBACK switch_candidate(HWND hwnd, LPARAM param)
     (void)param;
     if (switcher.count >= switcher.limit) return FALSE;
     if (hwnd == switcher.window || !(style & WS_VISIBLE) || (ex & WS_EX_NOACTIVATE)) return TRUE;
-    if (switch_shell_window(hwnd)) return TRUE;
+    if (switch_shell_window(hwnd) || hung_replaced(hwnd)) return TRUE;
     if (!(ex & WS_EX_APPWINDOW))
     {
         HWND owner, root = switch_root(hwnd);
@@ -2392,6 +2429,7 @@ int wmain(int argc, WCHAR **argv)
         SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     shell_key_events(TRUE);
     snap_compositor_events(TRUE);
+    hung_start(directory);
     for (;;)
     {
         if (files_changed)
@@ -2460,9 +2498,14 @@ int wmain(int argc, WCHAR **argv)
             {
                 FindNextChangeNotification(changes);
                 dirty = files_changed = TRUE;
+                hung_changed();
                 continue;
             }
-            if (!done || !size) dirty = files_changed = TRUE; /* an overflow or an error: everything */
+            if (!done || !size)
+            {
+                dirty = files_changed = TRUE; /* an overflow or an error: everything */
+                hung_changed();
+            }
             else
             {
                 FILE_NOTIFY_INFORMATION *note = (FILE_NOTIFY_INFORMATION *)notes;
@@ -2479,7 +2522,8 @@ int wmain(int argc, WCHAR **argv)
                      * nothing here. */
                     if ((n > 4 && (!_wcsicmp(name + n - 4, L".cmd") || !_wcsicmp(name + n - 4, L".tmp"))) ||
                         (n > 5 && !_wcsicmp(name + n - 5, L".tray")) || !_wcsicmp(name, L"frames.tsv") ||
-                        !_wcsicmp(name, L"proxy.lock")) {}
+                        !_wcsicmp(name, L"proxy.lock") || !_wcsicmp(name, L"ghosts.tsv")) {}
+                    else if (!_wcsicmp(name, L"hung.tsv")) hung_changed();
                     else if (!_wcsicmp(name, L"geometry.tsv")) geometry_dirty = TRUE;
                     else dirty = files_changed = TRUE;
                     if (!note->NextEntryOffset) break;
