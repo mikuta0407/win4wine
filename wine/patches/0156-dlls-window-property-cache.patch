@@ -19,7 +19,7 @@ and answers from them while the serial is unchanged. The serial is read
 before the request, so a change during it leaves an entry that never
 matches. Failed requests (invalid window, unknown name) are not cached,
 so their last error stays as before. The server protocol changes (932).
-Evidence: +server trace of the idle EeePC session (tools/servertrace.py):
+Evidence: +server trace of the idle EeePC session:
 the notification area's thread made 27 get_window_property requests per
 repaint.
 Scope: all programs; only GetProp's server requests change.
