@@ -5,7 +5,7 @@ time; this module only walks the documented resource directory.
 """
 import struct
 
-RT_BITMAP, RT_DIALOG, RT_STRING = 2, 5, 6
+RT_ICON, RT_BITMAP, RT_DIALOG, RT_STRING, RT_GROUP_ICON = 3, 2, 5, 6, 14
 
 
 class Resources:
@@ -64,6 +64,41 @@ class Resources:
                 start = self.offset(rva)
                 return self.data[start:start + size]
         return None
+
+    def names(self, rtype):
+        """The names of the resources of type RTYPE, in the order of the directory (named ones first, then
+        numbers rising): the order in which ExtractIcon counts an icon's index."""
+        for entry, target in self.entries(self.base):
+            if self.name(entry) == rtype and target & 0x80000000:
+                return [self.name(name) for name, _ in self.entries(self.base + (target & 0x7fffffff))]
+        return []
+
+    def icon(self, name, size):
+        """The 32-bit image of size SIZE in ICON group NAME, as a cairo ImageSurface (ARGB32), or None."""
+        import cairo
+        group = self.find(RT_GROUP_ICON, name)
+        if group is None or len(group) < 6:
+            return None
+        best = None
+        for i in range(struct.unpack_from('<H', group, 4)[0]):
+            width, height, _, _, _, bits, _, ident = struct.unpack_from('<BBBBHHIH', group, 6 + 14 * i)
+            if (width or 256) == size and (height or 256) == size and bits == 32:
+                best = ident
+        data = self.find(RT_ICON, best) if best is not None else None
+        if data is None or data[:4] == b'\x89PNG':
+            return None
+        header, width, height, _, bits = struct.unpack_from('<IiiHH', data)
+        height //= 2  # the colors, then the AND mask
+        if bits != 32 or width != size or height != size or len(data) < header + 4 * width * height:
+            return None
+        rows = [data[header + 4 * width * y:header + 4 * width * (y + 1)] for y in range(height)]
+        pixels = bytearray(b''.join(reversed(rows)))  # bottom up
+        for i in range(0, len(pixels), 4):  # cairo wants the colors premultiplied
+            alpha = pixels[i + 3]
+            if alpha != 255:
+                for c in range(3):
+                    pixels[i + c] = pixels[i + c] * alpha // 255
+        return cairo.ImageSurface.create_for_data(pixels, cairo.FORMAT_ARGB32, width, height, 4 * width)
 
     def languages(self, rtype):
         """The LANGIDs of the resources of type RTYPE, in the order of the directory."""
