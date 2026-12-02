@@ -3,7 +3,7 @@ import os
 import pwd
 import struct
 
-VERSION = 28
+VERSION = 29
 FONT_PROFILE = r'HKCU\Software\Win4Wine\ThemeProfiles\JapaneseXPLuna'
 # The classic fonts of a new prefix (prefix/theme-settings.c classic-initialize).
 CLASSIC_FONT_PROFILE = r'HKCU\Software\Win4Wine\ThemeProfiles\XPClassic'
@@ -210,6 +210,15 @@ def install(run, exists, language='ja'):
     # has a separate name so Wine's explorer.exe can remain the desktop manager.
     run('reg', 'add', r'HKCR\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\DefaultIcon',
         '/ve', '/t', 'REG_SZ', '/d', r'C:\xp\xp-explorer.exe,0', '/f')
+    # Wine's Unix root folder ("/") is registered as an item of the desktop, which
+    # XP does not have: empty to XP's shell, it showed in the Folders tree, in a
+    # folder window of the desktop and in file dialogs (HideDesktopIcons above
+    # hides it from the desktop only). Wine's updates register it again, and this
+    # profile follows each one.
+    unix_root = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\Namespace' + '\\' + UNIX_ROOT
+    for view in ('/reg:32', '/reg:64'):
+        run('reg', 'add', unix_root, '/f', view)  # deleting a missing key fails
+        run('reg', 'delete', unix_root, '/f', view)
     # XP's Recycle Bin handles its own context menu and property sheet: without
     # these keys its menu has no "Empty Recycle Bin", the folder window's task of
     # that name does nothing and Properties lacks the bin's settings.
