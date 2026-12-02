@@ -50,7 +50,8 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 1. パッケージを入れます（Wine のビルドの依存、Xorg、python3-xlib、fcitx5 + Mozc など）。ディスプレイマネージャが無ければ LightDM も入れます。
 2. Wine 11.0 を取得し、パッチを当ててビルドします（`.local/wine-install`。4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。
    ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
-3. bridge（ウィンドウマネージャーと代理ウィンドウ）をビルドします。
+3. bridge（ウィンドウマネージャーと代理ウィンドウ）をビルドします。ウィンドウマネージャーは C 版（`bridge-wm/wm.c`）です。
+   gcc と libxcb のヘッダーが無いか、ビルドに失敗したときは、同じ動きの Python 版（`wm.py`）を使います。
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
 6. XP 用の Wine の prefix を作ります（`.local/prefix`）。字体などはその XP に合わせます（下の「英語版の XP」）。
@@ -193,7 +194,7 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 | `outputs` | （無し） | Wayland のセッションの、出力ごとの設定。例: `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}`（`mode` も書けます。出力の名前は `wlr-randr` で見られます） |
 | `shell` | `xp` | `reactos` で ReactOS のシェル（`reactos-session.json` に setup.sh が書きます）、`win7` で Windows 7 のシェル（`win7-session.json`） |
 | `primary` | 一番左の出力 | Wayland のセッションで Win32 の主モニターにする出力の名前。XP のデスクトップとタスクバーはここに出ます |
-| `wm` | `"c"` | X11 のウィンドウマネージャー。`"c"` は `bridge-wm/build.sh` がビルドした `wm.c` を使います（ビルドされていなければ `wm.py`）。`"python"` で `wm.py` を使います（同じ動きで、CPU を多く使います） |
+| `wm` | `"c"` | X11 のウィンドウマネージャー。`"c"` は `bridge-wm/build.sh` がビルドした `wm.c` を使います（ビルドされていないときと、そのビルドが前に落ちたときは `wm.py`）。`"python"` で `wm.py` を使います（同じ動きで、CPU を多く使います） |
 | `composite` | `true` | Wine の窓の中身を X サーバーに覚えさせます（Composite の自動リダイレクト）。窓を動かしたり閉じたりしたとき、下の Wine の窓が描き直すまで黒く見えることがなくなります。`false` で使いません |
 | `window_snap` | `false` | `true` で窓を画面の半分に寄せられます（Windows 7 の Aero Snap 風。XP には無い機能です）。Win+←/→ で左右の半分、Win+↑ で最大化、Win+↓ で元に戻す・最小化。タイトルバーを画面の左右の端へドラッグすると半分に、上端へドラッグすると最大化します。最大化した窓は、タイトルバーをドラッグすると元の大きさに戻ります。次にログインしたときから効きます |
 
@@ -228,10 +229,29 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 Wayland のセッションでは、Linux のアプリは出力ごとの倍率（`outputs` の `scale`）で描かれ、XP のシェルは DPI で描かれて、
 どの出力でもぼけません。DPI は主に使う出力の倍率に合わせてください（倍率 1.5 なら 144）。詳しくは [docs/wayland.md](docs/wayland.md) にあります。
 
+## 更新する
+
+```sh
+cd ~/win4wine
+git pull
+scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じオプションで
+```
+
+済んでいる段階は省きます。新しく要るパッケージを入れ、パッチが変わっていれば Wine の変わった部分をビルドし直し、bridge を
+ビルドし直します。次にログインしたときから新しいものを使います。
+
+- 2026-12 より前に入れた環境では、ウィンドウマネージャーが Python 版（`wm.py`）でした。上のように更新すると libxcb1-dev が入り、
+  C 版（`wm.c`）がビルドされて、次のログインから C 版に変わります（窓のドラッグなどで CPU をずっと少なく使います）。
+  `session.json` を書き換える必要はありません。
+
 ## うまく動かないとき
 
 - セッションのログは `~/.local/state/win4wine/` にあります（前回の分は `*.log.1`）。
 - XP のシェルが続けて落ちると、Wine 標準の explorer と xterm に切り替わります。
+- C 版のウィンドウマネージャー（`wm.c`）が落ちると、セッションはそのまま Python 版（`wm.py`）に切り替えて続けます
+  （そのとき最小化していた Linux の窓は戻らないことがあります）。そのビルドの C 版は、ビルドし直すまで使いません
+  （`~/.local/state/win4wine/wm-c-failed`）。ログは `wm.log` です。不具合として知らせてもらえると助かります。
+  Python 版に固定するときは `session.json` に `"wm": "python"` を書きます。
 - 2026-10-13 より前の `setup.sh` は、新しい prefix の見た目の設定（`Setting the theme failed`）で失敗することがありました。
   更新してから `scripts/setup.sh --media ISO --theme luna`（または `classic`）を実行し直してください。
 - ようこそ画面が出ないときは `/var/log/lightdm/seat0-greeter.log` を見てください。必要なものが足りないと、通常の LightDM の画面に切り替わります。
