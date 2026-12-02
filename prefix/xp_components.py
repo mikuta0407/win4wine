@@ -53,10 +53,22 @@ SHORTCUT_COMMAND = r'RunDLL32 C:\xp\native\xpappwiz.cpl,NewLinkHere %1'
 # Files of these components that Wine has as well: XP's run in their place.
 NATIVE = ('notepad.exe', 'wordpad.exe', 'write.exe', 'cards')
 # Classes that HIVECLS.INF registers whole for these: the Briefcase (its
-# folder is syncui.dll's) and Sound Recorder's Wave Sound.
-CLASSES = ('Briefcase', r'CLSID\{85BBD920-42A0-1069-A2E4-08002B30309D}', 'SoundRec')
+# folder is syncui.dll's), Sound Recorder's Wave Sound and Media Player 5.1's
+# media clips. Media Player checks its own (their protocol keys) at every
+# start, and without them asks whether to repair "settings changed by another
+# program".
+CLASSES = ('Briefcase', r'CLSID\{85BBD920-42A0-1069-A2E4-08002B30309D}', 'SoundRec',
+           'MPlayer', 'AVIFile', 'MIDFile', r'CLSID\{00022601-0000-0000-C000-000000000046}',
+           r'CLSID\{00022602-0000-0000-C000-000000000046}', r'CLSID\{00022603-0000-0000-C000-000000000046}')
 # What XP's setup registers (SYSSETUP.INF's RegisterDlls) for the New menu.
 REGISTER = ('zipfldr.dll',)
+# MIDI: XP's General MIDI sound set, DirectMusic's
+# default collection, and our synth driver on DirectMusic, which winmm loads
+# from Drivers32 (Wine patch 0207) and the MIDI Mapper uses by its name.
+GM = 'midi/gm.dls'
+GM_PATH = r'C:\windows\system32\drivers\gm.dls'
+SYNTH_DRIVER = r'C:\xp\bin\swsynth.dll'
+SYNTH_NAME = 'GS Wavetable SW Synth'
 PROGRAMS = r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
 FLAG_DELETE, FLAG_GROUP = 0x2, 0x4
 
@@ -256,6 +268,9 @@ def plan(assets, prefix, user):
     for name, directories in SYSTEM_FILES.items():
         for directory in directories:
             add(name, directory, '', TARGET_NAMES.get(name, name))
+    if (assets / GM).is_file():
+        copies.append((assets / GM, [prefix / 'drive_c/windows' / system / 'drivers/gm.dls'
+                                     for system in ('syswow64', 'system32')]))
     items = []
     for name, components in COMPONENTS.items():
         for component in components if name in infs else ():
@@ -308,6 +323,21 @@ def overrides():
     return '\r\n'.join(lines) + '\r\n\r\n'
 
 
+def midi_registry():
+    """.reg text: DirectMusic's GM collection is XP's gm.dls (Wine reads the
+    value unexpanded, so a plain path), the synth driver in Drivers32, and the
+    MIDI Mapper plays through it."""
+    def quoted(value):
+        return '"' + value.replace('\\', '\\\\') + '"'
+    return '\r\n'.join([
+        'Windows Registry Editor Version 5.00', '',
+        r'[HKEY_LOCAL_MACHINE\Software\Microsoft\DirectMusic]', f'"GMFilePath"={quoted(GM_PATH)}', '',
+        r'[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\Drivers32]',
+        f'"midi1"={quoted(SYNTH_DRIVER)}', '',
+        r'[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Multimedia\MIDIMap]',
+        f'"CurrentInstrument"={quoted(SYNTH_NAME)}', '"UseScheme"=dword:00000000', '', ''])
+
+
 def install(assets, prefix, user, regedit, run_links, register):
     """Copy the files, write the registry, make the Start menu items.
     REGEDIT(text) imports a .reg text, RUN_LINKS(text) runs linux-links.exe,
@@ -321,6 +351,8 @@ def install(assets, prefix, user, regedit, run_links, register):
     for text in registry(infs, user):
         regedit(text)
     regedit(overrides())
+    if (assets / GM).is_file():
+        regedit(midi_registry())
     for name in REGISTER:
         if (assets / 'accessories' / name).is_file():
             register(rf'C:\windows\system32\{name}')

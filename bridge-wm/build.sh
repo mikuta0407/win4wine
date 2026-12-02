@@ -255,6 +255,10 @@ sed 's/@[0-9]*$//' "$helpers/linuxaccounts.def" > "$def64"
 MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/linuxaccounts64.dll" -std=gnu11 -shared \
     "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32 || { rm -f -- "$def64"; exit 1; }
 rm -f -- "$def64"
+# A MIDI output device on DirectMusic's synth with XP's gm.dls, which winmm
+# loads from Drivers32 (Wine patch 0207).
+compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
+    "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \

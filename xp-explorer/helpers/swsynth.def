@@ -1,0 +1,4 @@
+LIBRARY swsynth.dll
+EXPORTS
+    DriverProc@20
+    modMessage@20
