@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 165 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 201 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -217,7 +217,7 @@ msstyles の形式 4 を読み、版 4 のスタイルの部品を描きます�
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0120 | server: ファイルとフォルダに付けた DACL を拡張属性 `user.wine.dacl` に残し、セキュリティを読むときにそれを返す（所有者とグループは今までどおり Unix の所有者から）。Windows 7 の shell32 はごみ箱のフォルダの DACL を自分の付けたものと比べ、違うと「ごみ箱が壊れています」と出す | あり（`WIN4WINE_SHELL=win7`） |
+| 0120 | server: ファイルとフォルダに付けた DACL を拡張属性 `user.wine.dacl` に残し、セキュリティを読むときにそれを返す（所有者とグループは今までどおり Unix の所有者から）。Windows 7 の shell32 はごみ箱のフォルダの DACL を自分の付けたものと比べ、違うと「ごみ箱が壊れています」と出す。XP のセッションでも残す（XP のごみ箱も同じように比べる）。どの大きさの DACL も読み、壊れたものは無視する（XP のセッションと大きな DACL は LunaticOS） | あり（`WIN4WINE_SHELL=win7` と XP のセッション） |
 | 0121 | ntdll: ディレクトリの読み取り専用の属性を、Unix のモードは変えずに拡張属性 `user.DOSATTRIB` に残す（Samba と同じ形）。Windows 7 は Links・Favorites・Desktop を読み取り専用にし（known folder の Attributes。最初のセッションで KF_FLAG_INIT のときに付ける）、シェルは読み取り専用か system のフォルダでだけ desktop.ini を読む。Wine はこの属性を捨て、prefix が付けた system の属性まで消えて、お気に入りの「最近表示した場所」が「RecentPlaces」になっていた | あり（`WIN4WINE_SHELL=win7`） |
 | 0122 | uxtheme: Windows 7 のタスクバーが自分で通知領域と時計を描く。`WIN4WINE_SHELL=win7` では 0079（DrawThemeParentBackground で通知領域の背景だけを描く）と 0080（時計の差し替え）をしない（Windows 7 の通知領域の背景は半透明で、黒くなり、時刻が二重になった）。BeginBufferedPaint の BP_PAINTPARAMS（BPPF_ERASE、prcExclude、pBlendFunction での AlphaBlend）、BufferedPaintClear、BufferedPaintSetAlpha を文書どおりに | 一部あり（`WIN4WINE_SHELL=win7`） |
 | 0123 | win32u, winex11, comctl32: Windows 7 のスタートボタン（タスクバーが持ち主のレイヤードウィンドウ）とスタートメニューのユーザーの写真を描く。半透明の画素を持ち主の窓が出している画素（その surface の写し）と合成し、持ち主の外やまだ描かれていない所ではアルファが 128 未満の画素を抜いてほかは乗算を戻す（元の画像を覚えておき、持ち主が新しく描いたら合成し直す）（合成のマネージャーが無いと縁が黒いギザギザになった）。ホバーで窓が伸びるときは、新しい画像を描いてから大きさを変え、その後で送り出す。窓は WM の管理にせず、大きさを変えたら画像の前に X と同期する（伸びた所が一瞬黒くなった）。0066 のスタートボタンのクラスは、レイヤードの窓には描かない。Wayland のセッション（`WIN4WINE_COMPOSITED`）では合成せず、compositor に任せる | あり（`WIN4WINE_SHELL=win7`） |
@@ -287,6 +287,42 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0163 | combase: AppID の無いクラスには DLL サロゲートを起動しない。もう一方のレジストリの view を見ないプロセス（0023 で WoW64 と知らされない XP の explorer）は、失敗を返しつつ dllhost.exe を起動して残していた（Atom N550 で 11〜16 MB と約 1 秒の CPU）（LunaticOS 0192） | なし |
 | 0164 | user32: 応答しないプログラムで XP のタスクバーが止まらないようにする。opt-in のとき、ほかのスレッドの窓への SwitchToThisWindow は待たずに頼み、200 ms 以内に WM_NULL に答えないスレッドは proxy（`Win4WineHungWindows`）に知らせる（Alt+Tab としての呼び出しでは前面の決まりによらず前面にする）。EndTask を実装する（stub で、タスクバーのボタンの「閉じる」で XP の explorer が落ちていた。opt-in のときは proxy が「プログラムの終了」を出す）。Wine のタスク マネージャーは EndTask で終わらせ、proxy のゴースト窓を項目にせず、アイコンを SMTO_ABORTIFHUNG で聞く（LunaticOS 0200） | SwitchToThisWindow はあり、EndTask は Wine 全体 |
 | 0165 | win32u: メニューのループで EVENT_SYSTEM_MENUSTART と EVENT_SYSTEM_MENUEND を出す（文書どおり）。proxy がメニューを開いたまま固まったプログラムに気づけるようにする（その間はプログラムがマウスをつかんでいて、WM にクリックが届かない）（LunaticOS 0201） | なし |
+| 0166 | winex11: XP のセッションでは、スクリーンセーバーを使うかどうかと待ち時間を X サーバーではなくレジストリに置く。画面のプロパティの「スクリーン セーバー」タブで選んだものが保存されず、X の画面の消灯と混ざっていた（LunaticOS 0158） | あり（XP のセッション） |
+| 0167 | user32、win32u: LockWorkStation が、`WIN4WINE_LOCK_REQUEST` の指すファイルに書いてセッションに画面のロックを頼む（stub だった）。Win+L はシェルにもプログラムにも届けない（LunaticOS 0159） | あり（`WIN4WINE_LOCK_REQUEST` があるとき） |
+| 0168 | ntdll: NtQueryInformationByName と FileStatLxInformation を足し、ファイルの Unix のモード・所有者・グループを答える（Windows 10 の API）。エクスプローラーの「Linux の列」が使う（LunaticOS 0160） | なし（無かったものを足すだけ） |
+| 0169 | mountmgr: D-Bus の PropertiesChanged を UDisks2 のものだけ受け取る。ほかのサービスのシグナルのたびに CPU を使っていた（LunaticOS 0162） | なし |
+| 0170 | mountmgr: ボリュームの到着はマウントされたときに 1 回、取り外しも知らせる。UDisks2 の変化のたびに DBT_DEVICEARRIVAL を送り、ディスクの窓が何度も開いていた（LunaticOS 0163） | なし |
+| 0171 | mountmgr: マウントしたディスク イメージ（ループデバイスの CD・DVD）を「取り出し」でアンマウントする（LunaticOS 0164） | なし |
+| 0172 | mountmgr: USB メモリとメモリーカードを、1 つのドライブ文字の「リムーバブル ディスク」にする。パーティションの無いハイブリッドの USB メモリのディスク全体や、暗号化した USB メモリの外側にはドライブを作らない（LunaticOS 0168） | なし |
+| 0173 | mountmgr: USB メモリの「取り出し」と「ハードウェアの安全な取り外し」で、アンマウントして電源を切る（暗号化したものは先にロックする）（LunaticOS 0169） | なし |
+| 0174 | mountmgr: 外したドライブの文字を空ける。Wine を止めている間に抜いたものの残りも起動時に消す（LunaticOS 0170） | なし |
+| 0175 | mpr: 覚えたネットワーク ドライブを再接続し、UNC 名を答える。CONNECT_INTERACTIVE の接続もネットワーク プロバイダーに渡す（LunaticOS 0171） | なし |
+| 0176 | mpr: 「ネットワーク ドライブの割り当て」と「切断」で、XP の mprui.dll のダイアログを出す（stub で何も起きなかった）（LunaticOS 0172） | あり |
+| 0177 | credui: CredUIInitControls が資格情報のコントロール（ユーザー名とパスワードの欄）を登録する。「別のユーザー名で接続」が開けなかった（LunaticOS 0173） | なし |
+| 0178 | ntdll: つながらないネットワーク ドライブがあっても、そのドライブ以外の処理を待たせない。Unix のパスを Windows のパスにするたびに全ドライブを stat していた（LunaticOS 0174） | なし |
+| 0179 | mpr: ネットワーク プロバイダーのコンピュータと共有フォルダを XP のシェルがたどれるようにする（WNetGetProviderTypeW など）。「ワークグループのコンピュータを表示する」が開けなかった（LunaticOS 0175） | なし |
+| 0180 | netapi32: このコンピュータの共有の関数（NetShareAdd など）を、登録された共有プロバイダー（`lunaticshare.dll`、Samba の usershare）に渡す。XP の「共有」タブでフォルダを共有できる（LunaticOS 0176） | あり（プロバイダーがあるとき） |
+| 0181 | hnetcfg: Wine にはファイアウォールが無いので、どのサービスも有効と答える。「共有」タブの項目がすべて灰色だった（LunaticOS 0177） | なし |
+| 0182 | advapi32: GetEffectiveRightsFromAclW を実装する（stub だった）。「ネットワーク ユーザーによるファイルの変更を許可する」の状態が分かるようにする（LunaticOS 0178） | なし |
+| 0183 | netapi32: このコンピュータのアカウントの関数（NetUserAdd など）を、登録されたアカウント プロバイダー（`lunaticaccounts.dll`、Linux のユーザー）に渡す。XP の「ユーザー アカウント」が使う（LunaticOS 0179） | あり（プロバイダーがあるとき） |
+| 0184 | ntdll: RtlRunEncodeUnicodeString と RtlRunDecodeUnicodeString を実装する（stub で、アカウントの追加ウィザードが落ちていた）（LunaticOS 0180） | なし |
+| 0185 | advapi32: プロバイダーのアカウントに LookupAccountSidW などで名前を付ける（LunaticOS 0181） | あり（プロバイダーがあるとき） |
+| 0186 | control: `control userpasswords2` で XP の「ユーザー アカウント」を開く（LunaticOS 0182） | あり |
+| 0187 | advapi32: GetInheritanceSourceW と FreeInheritedFromArray を足す。持ち主だけが開けるフォルダの「共有」タブが開けなかった（LunaticOS 0183） | なし |
+| 0188 | server: XP のセッションで、自分のフォルダの DACL に Administrators も入れる。共有をやめたフォルダをもう一度共有できなかった（LunaticOS 0184） | あり（XP のセッション） |
+| 0189 | server: XP のセッションで、ホームフォルダ（マイ ドキュメント）をほかの人に開く DACL を受け付けない（LunaticOS 0185） | あり（XP のセッション） |
+| 0190 | advapi32: SetSecurityInfo で保護した DACL を保護したままにし、継承のエントリを重ねない（LunaticOS 0186） | なし |
+| 0191 | server: XP のセッションで、XP のアクセス権（DACL）を Linux の POSIX ACL とモードに反映し、Linux 側の権限から XP の DACL を作る。「共有」タブの文言どおりのことが Linux のプログラムにも効く（LunaticOS 0187） | あり（XP のセッション） |
+| 0192 | advapi32: TreeResetNamedSecurityInfoW を実装する（成功を返すだけの stub だった）。「このフォルダをプライベートにする」が中のファイルまで届く（LunaticOS 0188） | なし |
+| 0193 | server: XP のセッションで、保存した DACL は Linux の権限と合っている間だけ見せる。`chmod` の後も古い DACL が見えていた（LunaticOS 0189） | あり（XP のセッション） |
+| 0194 | advapi32: XP のセッションで、フォルダの新しい権限を中のファイルとフォルダにも反映する（LunaticOS 0190） | あり（XP のセッション） |
+| 0195 | winspool: FindFirstPrinterChangeNotification などを実装し、CUPS のプリンタの追加・変更・削除に追いつく。「プリンタと FAX」が CUPS のプリンタを表示する。PPD の取得は 2 秒で諦める（LunaticOS 0193） | なし |
+| 0196 | winspool: DevicePropertySheets と DocumentPropertySheets を足す。プリンタの「プロパティ」と「印刷設定」が開く（LunaticOS 0194） | なし |
+| 0197 | wineps: プロパティ ページで OK を押したときの選択を残す（LunaticOS 0195） | なし |
+| 0198 | winspool: EnumJobs で CUPS の印刷ジョブを返す。XP のキューの窓にジョブが出る（LunaticOS 0196） | なし |
+| 0199 | winspool: XP からのプリンタの一時停止とジョブの取り消しを CUPS に伝える（LunaticOS 0197） | なし |
+| 0200 | winspool: 「通常使うプリンタに設定」を CUPS の既定のプリンタにする（LunaticOS 0198） | あり |
+| 0201 | winspool: XP でプリンタを削除すると CUPS のキューも削除する（LunaticOS 0199） | CUPS への要求はあり |
 
 ## 並び順の考え方
 
@@ -294,7 +330,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 コントロール → uxtheme → Wayland のセッション → ReactOS のシェル → Windows 7 のシェル（API と Wine の修正 → 版 4 のテーマ →
 セッション → 見た目）→ Windows 7 のための仕組みを使う XP と ReactOS の細部」の順です。同じまとまりの中では、後のパッチが前のパッチのコードを使う順にしてあります
 （例: 0070〜0072 は 0069 の枠の描画を前提にしています）。新しいパッチもまとまりに合う位置に入れ、末尾に溜めません。
-ただし LunaticOS から取り込んだもの（0152〜0165）は、向こうとの対応が分かるように、いったん末尾にまとめています。
+ただし LunaticOS から取り込んだもの（0152〜0201）は、向こうとの対応が分かるように、いったん末尾にまとめています。
 
 ## 書式
 

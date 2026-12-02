@@ -1,0 +1,10 @@
+LIBRARY lunaticshare.dll
+EXPORTS
+    ShareProviderAdd@12
+    ShareProviderDel@8
+    ShareProviderEnum@24
+    ShareProviderGetInfo@12
+    ShareProviderSetInfo@16
+    ShareProviderConnectionEnum@28
+    DllGetClassObject@12 PRIVATE
+    DllCanUnloadNow@0 PRIVATE

@@ -228,8 +228,12 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 
 ## セッション（`session/supervisor.py`）
 
-- 起動の順: XP のログオン画面 → WM → tray.py → fcitx5 → prefix の更新（`prefix/stage.py`）→ Linux のアプリのスタートメニュー
-  → proxy → XP のシェル。
+- 起動の順: XP のログオン画面 → WM → tray.py → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
+  デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
+  スタートメニューのピン留め）を数秒ずつずらして起動します（Python の補助プログラムは、Atom では 1 つ 1〜2 秒かかります）。
+- ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
+  終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
+- 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
 - タスクバーが出たら起動できたとみなします。XP のシェルや proxy が落ちたら、Wine を止めてやり直します。
   120 秒に 3 回失敗すると、XP の DLL を使わない別の prefix で、Wine 標準の explorer と xterm を起動します（復旧用）。
   このときは `WIN4WINE_EXTERNAL_SHELL` と `WIN4WINE_SHELL` を外し、パッチの変更が効かない素の Wine にします。
@@ -254,6 +258,81 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   アイコンはアイコンテーマから .ico を作ります。
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は inotify で見張り、
   パッケージの導入・削除に追従します。
+
+## LunaticOS から入った機能
+
+[LunaticOS](https://github.com/chrisnew/LunaticOS) で作られ、取り込んだものです。コードのコメントにある `plans/…` と
+`tools/bench/…` は LunaticOS のリポジトリのファイル（設計の記録と、開発用の Docker の環境）で、こちらには入れていません。
+
+### USB メモリとディスク イメージ
+
+- `session/removable.py` が `udisksctl monitor` を見て、USB メモリとメモリーカードを UDisks2 でマウントします
+  （`/media/利用者/ラベル`。Linux のプログラムからも見えます）。Wine の mountmgr.sys は UDisks2 に従い、パッチ 0169〜0174 で
+  1 つのドライブ文字の「リムーバブル ディスク」にし、取り出しでアンマウントと電源の切断をし、外したドライブの文字を空けます。
+- XP のシェルでは、接続の音とバルーン、「ハードウェアの安全な取り外し」を `xptray.exe` が、自動再生を `autoplay.exe` が
+  XP のファイルの文字とテンプレートで出します（XP では Shell Hardware Detection サービスがしていたこと）。
+  LUKS で暗号化した USB メモリは `xptray.exe --unlock`（msgina の「コンピュータのロックの解除」のテンプレート）でパスワードを聞き、
+  パスワードはパイプだけを通って `udisksctl unlock` に渡ります。
+- .iso の「マウント」は `linux-launch.exe --mount-iso` が `session/iso_mount.py` を起動し、UDisks2 でループデバイスに
+  読み取り専用でつなぎます。mountmgr.sys が CD ドライブにし、0171 で「取り出し」がアンマウントになります。
+
+### ネットワーク
+
+- マイ ネットワーク（`session/network_places.py`）: Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、Web ページ、プリンタ、SSH、
+  共有のあるコンピュータのショートカットを置きます。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
+- ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `lunaticnp.dll`
+  （`xp-explorer/helpers/lunaticnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
+  （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
+  `session/netdrive_watch.py` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
+  ほかのドライブが待たされないようにします）。
+- 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `lunaticshare.dll` に共有を頼み、
+  `session/smb_share.py` が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
+
+### アクセス権とユーザー アカウント
+
+- Wine は DACL を拡張属性 `user.wine.dacl` に残します（0120）。XP のセッションでは 0187〜0194 で、XP のアクセス権を Linux の
+  POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（`session/posix_acl.py` と `session/wine_dacl.py` は
+  同じ形式を Python で読み書きします）。ホームフォルダはほかの人に開きません（0189）。
+- XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `lunaticaccounts.dll` にアカウントを頼み、
+  `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
+  Linux と Samba のアカウントを変えます。
+- 管理者のパスワード: セッションの polkit のエージェント（`session/polkit_agent.py`）が、画面を灰色にした XP の見た目の
+  ダイアログ（`greeter/xp-permission.py`）で聞きます。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+
+### プリンタ
+
+- Wine の winspool（0195〜0201）が CUPS に従います。プリンタの変化の通知、プロパティのページ、印刷ジョブの一覧、
+  一時停止と取り消し、既定のプリンタ、削除を CUPS に伝えます。XP のシェルでは、XP の printui.dll と compstui.dll を
+  「プリンタと FAX」に使います（両方そろっているときだけ）。
+
+### スクリーンセーバーとロック画面（XP のシェル、X11）
+
+- `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
+  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.py`）を起動します。
+  ロック画面は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。パスワードは PAM（`/etc/pam.d/win4wine-lock`）が確かめます。
+- Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
+  いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.py` は、スリープの前と
+  `loginctl lock-session` でロックします。
+
+### フォルダの窓とそのほか
+
+- Linux の列: `linuxcols.dll`（XP の列ハンドラー）が NtQueryInformationByName（0168）でパーミッション、所有者、グループ、
+  Linux のパスを出します。同じ DLL の「Linux の端末で開く」は `linux-launch.exe --terminal` を起動します。
+- ReactOS と Windows 7 のシェルでは、`session/shell_verbs.py` が「Linux の端末で開く」（フォルダの窓の背景だけ）と .iso の
+  「マウント」を静的な動詞として登録します（`C:\xp\linux-apps` の `linux-launch.exe` を使います）。フォルダそのものに付けると、
+  既定の動詞の無いクラスでダブルクリックがそれになるためです。
+- キーボードの配列: XP のセッションでは、proxy のスレッドが XP の入力言語のレジストリのキーを見て `session/keyboard.py` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
+
+### シェルごとの対応
+
+| 機能 | XP | ReactOS・Windows 7 |
+|---|---|---|
+| USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
+| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。端末はフォルダの窓の背景だけ） |
+| プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
+| ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
+| スクリーンセーバー、ロック画面、管理者のパスワードの画面 | ○（X11） | ×（XP のファイルの画面を使います） |
+| Linux の列、ファイルの種類の XP のアイコン | ○ | × |
 
 ## ログイン画面（`greeter/`）
 

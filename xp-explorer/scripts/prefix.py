@@ -18,6 +18,8 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / 'prefix'))
+from samefile import same
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / '.local/bin'
@@ -137,6 +139,9 @@ def ie_registry(r):
     # ask to become the default browser (the Linux browser opens web links).
     r.add(main, 'Start Page', 'about:blank')
     r.add(main, 'Check_Associations', 'no')
+    # XP's setup turns off IE's update check (HIVEDEF.INF); without this a
+    # start without an address goes to microsoft.com's page of 2001.
+    r.add(main, 'NoUpdateCheck', '1', 'REG_DWORD')
     # No first-run or "update finished" page (it needs microsoft.com of 2008).
     r.add(main, 'RunOnceHasShown', '1', 'REG_DWORD')
     r.add(main, 'RunOnceComplete', '1', 'REG_DWORD')
@@ -287,7 +292,7 @@ def stage(prefix):
     for name in NATIVE:
         source = prefix / f'drive_c/xp/native/{name}.dll'
         target = system / f'{name}.dll'
-        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and not same(source, target):
             temp = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temp)
             temp.replace(target)
@@ -302,7 +307,7 @@ def stage(prefix):
         if not target.is_dir():
             continue
         for source in sources:
-            if not (target / source.name).is_file() or (target / source.name).read_bytes() != source.read_bytes():
+            if not same(source, target / source.name):
                 shutil.copyfile(source, target / source.name)
     # XP's shell32 runs Control Panel items with C:\windows\rundll32.exe.
     windows = prefix / 'drive_c/windows'
@@ -313,13 +318,13 @@ def stage(prefix):
     xp_controls = prefix / 'drive_c/xp/comctl32.dll'
     if xp_controls.is_file() and (prefix / '.patched-wine').is_file():
         target = windows / 'comctl32.dll'
-        if not target.is_file() or target.read_bytes() != xp_controls.read_bytes():
+        if not same(xp_controls, target):
             shutil.copyfile(xp_controls, target)
     # XP's Display Properties and the shell style of the task pane (classic theme).
     for name in CPL + ('shellstyle.dll',):
         source = prefix / 'drive_c/xp/native' / name
         target = system / name
-        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and not same(source, target):
             temp = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temp)
             temp.replace(target)
@@ -336,8 +341,11 @@ def stage(prefix):
 
 
 # Bumped when xp_defaults() changes; xp.sh runs it again on existing prefixes.
-DEFAULTS_VERSION = '11'
+DEFAULTS_VERSION = '12'
 EXPLORER = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer'
+# HIVESFT.INF's item of My Network Places whose class nothing here registers: it
+# showed without a name, with a generic icon.
+BLANK_NETWORK_ITEM = EXPLORER + r'\NetworkNeighborhood\NameSpace\{3c5c43a3-9ce9-4a9b-9699-2ac0cf6cc4bf}'
 # Wine's Unix root folder ("/"), a desktop item of Wine's shell namespace
 UNIX_ROOT = '{9D20AAE8-0625-44B0-9CA7-71889C2254D9}'
 IMAGES = ('.bmp', '.dib', '.gif', '.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.tif', '.tiff', '.ico', '.emf', '.wmf')
@@ -412,7 +420,10 @@ def xp_defaults(assets, prefix, wine, folders=True):
         # applies visual styles and color schemes (themeui's ApplyPressed).
         texts.append(xpreg.hive_entries(hivesft, 'HKLM', (EXPLORER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions',
                                                           r'SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\Desk'),
-                                        (EXPLORER + r'\Shell Folders', EXPLORER + r'\User Shell Folders')))
+                                        (EXPLORER + r'\Shell Folders', EXPLORER + r'\User Shell Folders',
+                                         BLANK_NETWORK_ITEM)))
+    # Prefixes made before it was left out have it.
+    texts.append(f'Windows Registry Editor Version 5.00\r\n\r\n[-HKEY_LOCAL_MACHINE\\{BLANK_NETWORK_ITEM}]\r\n')
     # Prefixes made before these shell classes were included need them too.
     # In particular, XP's Start menu Run item is registered as a shell class;
     # without it, clicking Run... tries to create a shortcut instead.
@@ -591,6 +602,11 @@ def install_wmp(assets, prefix, wine, env):
         verb = rf'HKCR\SystemFileAssociations\{media_type}\shell\play'
         r.add(verb, 'MUIVerb', 'Play with Windows Media Player')
         r.add(verb + r'\command', None, player + r' /Play "%1"', 'REG_EXPAND_SZ')
+    # wmp.inf's media icon, expandable: XP's setup writes the folder's path
+    # there, and the shell does not expand %ProgramFiles% in a REG_SZ.
+    for key in (r'SystemFileAssociations\audio', r'SystemFileAssociations\video', r'Applications\wmplayer.exe'):
+        r.add(rf'HKCR\{key}\DefaultIcon', None, r'%ProgramFiles%\Windows Media Player\wmplayer.exe,-120',
+              'REG_EXPAND_SZ')
     for extension in WMP_EXTENSIONS:
         r.add(rf'HKCR\{extension}\OpenWithList\wmplayer.exe', None, '')
     with tempfile.TemporaryDirectory() as temp:

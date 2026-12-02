@@ -3,12 +3,22 @@
 
 XP Explorer runs the same XP shell in a Wine virtual desktop and added to it:
 the notification area's network, battery and volume icons with XP's own
-flyouts (xptray.exe), Network Connections, the folder task pane (DirectUser),
+flyouts and its Safely Remove Hardware icon (xptray.exe), AutoPlay (autoplay.exe), Network Connections, the folder task pane (DirectUser),
 XP's Display Properties, image thumbnails and the picture viewer, XP's sound
-scheme and Explorer defaults, Internet Explorer 6, Windows Media Player 9, and
-the Start menu's full left column (Internet, E-mail and the most used
-programs); and XP's Regional and Language Options, whose input languages
-the session's keyboard layout follows (session/keyboard.py). This applies them to a prefix made by prefix/create.py, with
+scheme and Explorer defaults, XP's icons for file types, Internet Explorer 6,
+Windows Media Player 9, and the Start menu's full left column (Internet, E-mail and the most used
+programs); XP's proxies for the shell's COM interfaces, which Taskbar
+Properties' Customize Notifications needs; Linux permissions, owner, group and
+path as columns and in the task pane's Details section of folder windows, and
+"Open in Linux Terminal" on folders, drives and folder windows' backgrounds
+(linuxcols.dll, linux-launch.exe); "Mount" on .iso files, which makes a disc
+image a CD drive (linux-launch.exe, iso_mount.py); network drives over SMB, with
+XP's Map Network Drive and Disconnect dialogs and a network provider of ours
+(lunaticnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
+Samba (ntshrui.dll, lunaticshare.dll, smb_share.py); Control Panel's User
+Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
+and Language Options, whose input languages the session's keyboard layout follows
+(session/keyboard.py).This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
 
   extras.py PREFIX --wine WINE      apply (scripts/setup.sh runs it)
@@ -20,24 +30,108 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 
+from samefile import same
 import xp_schemes
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '6'
+VERSION = '25'
 MARKER = '.xp-extras'
-HELPERS = ('xptray.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe')
+# What goes from .local/bridge to C:\xp\bin.
+HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
+           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'lunaticnp.dll', 'smb_connect.py', 'lunaticshare.dll',
+           'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'lunaticaccounts.dll', 'account.py')
+# What goes from .local/bridge to the system directory: our nusrmgr.cpl
+# (xp-explorer/helpers/lunaticusers.c), Control Panel's User Accounts, which
+# opens XP's dialog in netplwiz.dll in place of XP's HTML panel.
+SYSTEM_HELPERS = ('nusrmgr.cpl',)
+# linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
+# property set of its columns.
+LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
+LINUX_PROPERTIES = '{9EFE7827-D3D3-4E38-BE40-BBFF8B12F657}'
+# Its context menu handler, "Open in Linux Terminal", and the classes that ask
+# it: folders, drives and the background of a folder window or the desktop.
+LINUX_TERMINAL = '{8524E83F-A4B4-4B25-8120-520029CC6172}'
+TERMINAL_CLASSES = ('Directory', 'Drive', r'Directory\Background')
+# The static verbs of version 11, which would show the item a second time.
+OLD_VERBS = ('Directory', 'Drive')
+# The task pane's Details section for files and folders: XP's own lines, and
+# between them the handler's hidden columns with a name in their values (IDs 6
+# to 9). XP reads a property ID after a space; after a comma it takes 0.
+LINUX_DETAILS = 'prop:Name;Type;' + ''.join(f'{LINUX_PROPERTIES} {n};' for n in range(6, 10)) + 'Write;Size'
 # XP's Regional and Language Options and what it loads (assets/intl), native
 # in rundll32 and in XP Explorer, whose Control Panel lists it.
 INTL = ('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll')
 INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
+# XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
+# apartments, native in XP Explorer only. It covers every interface of Wine's
+# actxprxy and has the same class ID. Wine's lacks ITrayNotify and
+# INotificationCB, which Customize Notifications and the notification area use
+# to talk to each other.
+COM = ('actxprxy.dll',)
+COM_PROXY = '{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}'
+TRAY_INTERFACES = (('{FB852B2C-6BAD-4605-9551-F15F87830935}', 'ITrayNotify'),
+                   ('{D782CCBA-AFB0-43F1-94DB-FDA3779EACCB}', 'INotificationCB'))
+# The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
+ISO_CLASS = 'win4wine.isoimage'
 LAYOUTS_KEY = r'System\CurrentControlSet\Control\Keyboard Layouts'
+# XP's connect and disconnect dialogs (assets/network): mprui.dll, which
+# Wine's mpr.dll calls (patch 0176), netplwiz.dll, which holds them, and the
+# LAN Manager libraries mprui loads. Wine has none of these.
+NETWORK = ('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll')
+# XP's Sharing tab, "Sharing and Security..." and the hand on a shared folder's
+# icon (assets/network): ntshrui.dll, native in XP Explorer only, and its
+# classes for sharing and for a shared folder that is moved or deleted.
+SHARING = 'ntshrui.dll'
+# XP's printer windows (assets/print), native in XP Explorer only: shell32's
+# Printers and Faxes calls printui.dll, whose functions are stubs in Wine, and
+# printui needs XP's compstui.dll for a printer's Properties.
+PRINT = ('printui.dll', 'compstui.dll')
+SHARING_PAGE = '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+SHARING_COPY_HOOK = '{40dd6e20-7c17-11ce-a804-00aa003ca9f6}'
+# shgina.dll's Shell.LocalMachine, which ntshrui asks whether guests may come
+# in: lunaticshare.dll's.
+LOCAL_MACHINE = '{60664caf-af0d-0005-a300-5c7d25ff22a0}'
+# The access of a new share (LanmanServer's DefaultSecurity), a self-relative
+# security descriptor: Everyone may read (FILE_GENERIC_READ and
+# FILE_GENERIC_EXECUTE). ntshrui's own default names generic rights, which it
+# then takes for a share that may be changed, and ticks "Allow network users to
+# change my files".
+READ_ONLY_SHARE = (struct.pack('<BBHIIII', 1, 0, 0x8004, 0, 0, 0, 20)       # the descriptor: a DACL
+                   + struct.pack('<BBHHH', 2, 0, 28, 1, 0)                  # the list: one entry
+                   + struct.pack('<BBHI', 0, 0, 20, 0x001200a9)             # allow
+                   + struct.pack('<BB6sI', 1, 1, bytes((0, 0, 0, 0, 0, 1)), 0))  # S-1-1-0, Everyone
+# XP's SP2 strings (assets/tray), in the system directory where XP's shell32
+# looks for them: a network drive's name, "share on 'server'", among them.
+SP2_STRINGS = 'xpsp2res.dll'
+# Our network provider (xp-explorer/helpers/lunaticnp.c): its service key, and
+# the name XP's ntlanman.dll has, which XP's shell shows.
+NETWORK_PROVIDER = 'lunaticnp'
+# File types that take XP's class, name and icon from its HIVECLS.INF: Wine
+# registers some without an icon and others (.dll, .txt) not at all.
+FILE_TYPES = ('.ani', '.bat', '.cmd', '.cur', '.dll', '.drv', '.fon', '.hlp', '.ico', '.inf', '.ini', '.log',
+              '.otf', '.pnf', '.reg', '.scr', '.sys', '.ttc', '.ttf', '.txt')
+# Where XP has an icon handler that this prefix lacks: shell32's TrueType icon
+# for fontext.dll's, and a screen saver's own icon, as a program's.
+TRUETYPE_ICON = r'%SystemRoot%\system32\shell32.dll,-156'
+FILE_TYPE_ICONS = {'ttffile': TRUETYPE_ICON, 'ttcfile': TRUETYPE_ICON, 'otffile': TRUETYPE_ICON, 'scrfile': '%1'}
+# The kinds of files (PerceivedType, as XP's shell32.dll registers them) whose
+# extensions then take the kind's icon in SystemFileAssociations: Media
+# Player's for audio and video (wmp.inf), XP's text page for text.
+PERCEIVED_TYPES = ('audio', 'video', 'text')
+# The security zones' policies for ShellExecute of high, moderate and low risk
+# items (1806 to 1808), as XP's urlmon.dll registers them: 0 allow, 1 ask,
+# 3 refuse, for My Computer, intranet, trusted, Internet and restricted sites.
+ZONES_KEY = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones'
+SHELL_ZONES = ((0, 0, 0), (0, 0, 0), (0, 0, 0), (1, 1, 0), (3, 1, 0))
 
 
 def xp_explorer():
@@ -67,9 +161,27 @@ def registry(xpx):
         r.add(r'HKCU\Software\Wine\AppDefaults\rundll32.exe\DllOverrides', dll, 'native,builtin')
     for dll in INTL_NATIVE:
         r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', dll, 'native')
+    # Everywhere else Wine's own proxies, though XP's file is in syswow64. An
+    # extraction without it leaves XP Explorer with Wine's too.
+    r.add(r'HKCU\Software\Wine\DllOverrides', 'actxprxy', 'builtin')
+    r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', 'actxprxy', 'native,builtin')
+    for iid, name in TRAY_INTERFACES:
+        r.add('HKCR\\Interface\\' + iid, None, name)
+        r.add('HKCR\\Interface\\' + iid + '\\ProxyStubClsid32', None, COM_PROXY)
     # startmenu.exe drives XP's own Start panel settings and pins.
-    for dll in ('shell32', 'shlwapi', 'comctl32', 'linkinfo', 'shdocvw', 'browseui'):
-        r.add(r'HKCU\Software\Wine\AppDefaults\startmenu.exe\DllOverrides', dll, 'native')
+    # network-links.exe writes My Network Places' shortcuts
+    # (session/network_places.py): one to \\HOST opens only if XP's shell32
+    # made it.
+    for program in ('startmenu.exe', 'network-links.exe'):
+        for dll in ('shell32', 'shlwapi', 'comctl32', 'linkinfo', 'shdocvw', 'browseui'):
+            r.add(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', dll, 'native')
+    # Wine's zones lack these, and its urlmon fails the check without them. XP's
+    # shell32 asks before it opens a file system item such as the desktop's My
+    # Documents, and drops the click and the context menu without a word. HKCU,
+    # where Internet Options writes, still comes first.
+    for zone, policies in enumerate(SHELL_ZONES):
+        for action, policy in zip(('1806', '1807', '1808'), policies):
+            r.add(f'{ZONES_KEY}\\{zone}', action, str(policy), 'REG_DWORD')
     # XP's task pane on the left of folder windows ("Use common tasks in folders").
     r.add(advanced, 'WebView', '1', 'REG_DWORD')
     r.add(advanced, 'Start_ShowRun', '1', 'REG_DWORD')
@@ -94,7 +206,198 @@ def registry(xpx):
     for clsid, dll in xpx.SERVERS:
         r.add('HKCR\\CLSID\\' + clsid + '\\InprocServer32', None, dll)
         r.add('HKCR\\CLSID\\' + clsid + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    # Linux permissions, owner, group and path in folder windows' Details view.
+    linux_columns = 'HKCR\\CLSID\\' + LINUX_COLUMNS
+    r.add(linux_columns, None, 'Linux columns')
+    r.add(linux_columns + '\\InprocServer32', None, r'C:\xp\bin\linuxcols.dll')
+    r.add(linux_columns + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    r.add('HKCR\\Folder\\shellex\\ColumnHandlers\\' + LINUX_COLUMNS, None, 'Linux columns')
+    # Where XP lists its own extensions (checked with EnforceShellExtensionSecurity).
+    r.add(r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved', LINUX_COLUMNS,
+          'Linux columns')
+    # XP's setup gives these keys no Details list in this prefix, and a file
+    # type's own list comes first.
+    for key in ('*', 'Directory'):
+        r.add('HKCR\\' + key, 'Details', LINUX_DETAILS)
+    # "Open in Linux Terminal" (linuxcols.dll's second class), which starts
+    # linux-launch.exe (session/linux-launch.c).
+    linux_terminal = 'HKCR\\CLSID\\' + LINUX_TERMINAL
+    r.add(linux_terminal, None, 'Open in Linux Terminal')
+    r.add(linux_terminal + '\\InprocServer32', None, r'C:\xp\bin\linuxcols.dll')
+    r.add(linux_terminal + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    for key in TERMINAL_CLASSES:
+        r.add('HKCR\\' + key + '\\shellex\\ContextMenuHandlers\\LinuxTerminal', None, LINUX_TERMINAL)
+    r.add(r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved', LINUX_TERMINAL,
+          'Open in Linux Terminal')
+    iso = 'HKCR\\' + ISO_CLASS
+    r.add(iso, None, 'Disc Image File')
+    r.add(iso + '\\DefaultIcon', None, r'C:\xp\bin\iso-disc.ico')
+    r.add(iso + '\\shell', None, 'mount')
+    r.add(iso + '\\shell\\mount', None, '&Mount')
+    r.add(iso + '\\shell\\mount\\command', None, r'"C:\xp\bin\linux-launch.exe" --mount-iso "%1"')
+    # Network drives: Wine's mpr.dll loads the providers of this list.
+    service = 'HKLM\\System\\CurrentControlSet\\Services\\' + NETWORK_PROVIDER
+    r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
+    r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\lunaticnp.dll')
+    r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
     return r
+
+
+def has_print(assets):
+    """Whether both of XP's printer DLLs were extracted: one alone is of no use."""
+    return all((assets / 'print' / name).is_file() for name in PRINT)
+
+
+def print_registry(xpx):
+    """XP's printer windows in XP Explorer. Its Add Printer wizard installs
+    Windows drivers, which cannot print here, so the policy turns it off."""
+    r = xpx.Reg()
+    for name in PRINT:
+        dll = name.removesuffix('.dll')
+        r.add(r'HKCU\Software\Wine\DllOverrides', dll, 'builtin')
+        r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', dll, 'native')
+    r.add(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'NoAddPrinter', '1', 'REG_DWORD')
+    return r
+
+
+def sharing_registry(xpx):
+    """What XP's setup registers for ntshrui.dll (HIVECLS.INF, HIVESFT.INF),
+    and what it needs to show anything."""
+    r = xpx.Reg()
+    r.add(r'HKCU\Software\Wine\DllOverrides', 'ntshrui', 'builtin')
+    r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', 'ntshrui', 'native')
+    approved = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved'
+    for clsid in (SHARING_PAGE, SHARING_COPY_HOOK):
+        key = 'HKCR\\CLSID\\' + clsid
+        r.add(key, None, 'Shell extensions for sharing')
+        r.add(key + '\\InprocServer32', None, SHARING)
+        r.add(key + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+        r.add(approved, clsid, 'Shell extensions for sharing')
+    for item in ('Directory', 'Drive'):
+        for handlers in ('ContextMenuHandlers', 'PropertySheetHandlers'):
+            r.add(f'HKCR\\{item}\\shellex\\{handlers}\\Sharing', None, SHARING_PAGE)
+    r.add(r'HKCR\Directory\shellex\CopyHookHandlers\Sharing', None, SHARING_COPY_HOOK)
+    key = 'HKCR\\CLSID\\' + LOCAL_MACHINE
+    r.add(key, None, 'Shell Local Machine')
+    r.add(key + '\\InprocServer32', None, r'C:\xp\bin\lunaticshare.dll')
+    r.add(key + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    # The shell asks it whether a folder is shared.
+    r.add(r'HKCR\Network\SharingHandler', None, SHARING)
+    # Simple File Sharing is XP's own way on a computer outside a domain:
+    # "Share this folder on the network". The Server service (Wine's
+    # LanmanServer) need not run for it.
+    r.add(r'HKLM\System\CurrentControlSet\Control\Lsa', 'ForceGuest', '1', 'REG_DWORD')
+    r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity', 'SrvsvcDefaultShareInfo',
+          READ_ONLY_SHARE.hex(), 'REG_BINARY')
+    # Wine's netapi32 passes the shares to ours (patch 0180).
+    r.add(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\xp\bin\lunaticshare.dll')
+    return r
+
+
+def accounts_registry(xpx):
+    """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0183):
+    lunaticaccounts.dll, which the account helper of session/account.py serves."""
+    r = xpx.Reg()
+    r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\lunaticaccounts.dll')
+    return r
+
+
+def iso_class(wine, prefix):
+    """Make .iso files ISO_CLASS's, unless a program has given them a class of its own."""
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml=')
+    env.pop('WINEARCH', None)
+    query = subprocess.run([wine, 'reg', 'query', r'HKCR\.iso', '/ve'], env=env, capture_output=True,
+                           text=True, errors='replace', check=False)
+    value = re.search(r'REG_(?:EXPAND_)?SZ[ \t]+(.*)', query.stdout) if not query.returncode else None
+    # "(value not set)": a key without a default value.
+    if not value or value[1].strip() in ('', '(value not set)', ISO_CLASS):
+        regedit(wine, prefix, 'Windows Registry Editor Version 5.00\r\n\r\n'
+                f'[HKEY_CLASSES_ROOT\\.iso]\r\n@="{ISO_CLASS}"\r\n')
+
+
+def reg_values(text):
+    """The keys of .reg TEXT: {key in lower case: (key, {value name in lower
+    case, None the default: its line})}. Continuation lines are left out."""
+    keys, values = {}, None
+    for line in text.splitlines():
+        if line.startswith('[') and not line.startswith('[-'):
+            key = line[1:line.rindex(']')]
+            values = keys.setdefault(key.lower(), (key, {}))[1]
+        elif values is not None and (match := re.match(r'(@|"(?:[^"\\]|\\.)*")=', line)):
+            values[None if match[1] == '@' else match[1][1:-1].lower()] = line
+    return keys
+
+
+def file_types(hivecls, shell32, present):
+    """The .reg text that gives FILE_TYPES what XP's setup registers for them
+    (HIVECLS, its INF's text): the extension's class, the class's name,
+    AlwaysShowExt and icon; and the extensions of PERCEIVED_TYPES their kind
+    (SHELL32, its REGINST's text). Only values missing from PRESENT (an export
+    of HKCR) are added, and an extension that has another class keeps it."""
+    import xpreg
+    present = reg_values(present)
+    root = 'HKEY_CLASSES_ROOT\\'
+    added = {}
+
+    def default(keys, key):
+        line = keys.get((root + key).lower(), (None, {}))[1].get(None, '')
+        return line[3:-1] if line.startswith('@="') else ''
+
+    def add(key, name, line):
+        old = present.get((root + key).lower(), (None, {}))[1].get(name and name.lower())
+        if old is None or old == '@=""':
+            added.setdefault(root + key, {})[name] = line
+
+    extensions = reg_values(xpreg.hive_entries(hivecls, 'HKCR', FILE_TYPES))
+    classes = {extension: default(extensions, extension) for extension in FILE_TYPES}
+    xp = reg_values(xpreg.hive_entries(hivecls, 'HKCR', tuple(sorted(set(filter(None, classes.values()))))))
+    for extension, name in classes.items():
+        if not name or default(present, extension) not in ('', name):
+            continue
+        add(extension, None, f'@="{name}"')
+        for key, value in ((name, None), (name, 'AlwaysShowExt'), (name + '\\DefaultIcon', None)):
+            line = xp.get((root + key).lower(), (None, {}))[1].get(value and value.lower())
+            if line:
+                add(key, value, line)
+        if name in FILE_TYPE_ICONS:
+            icon = (FILE_TYPE_ICONS[name] + '\0').encode('utf-16le')
+            add(name + '\\DefaultIcon', None, '@=hex(2):' + ','.join(f'{b:02x}' for b in icon))
+    for key, values in reg_values(xpreg.hive_entries(shell32, 'HKCR', ('',))).values():
+        extension, line = key[len(root):], values.get('perceivedtype', '')
+        if extension.startswith('.') and '\\' not in extension and line.partition('=')[2].strip('"') in PERCEIVED_TYPES:
+            add(extension, 'PerceivedType', line)
+    # XP's setup gives text files' icon; wmp.inf has given audio's and video's.
+    text = r'SystemFileAssociations\text\DefaultIcon'
+    line = reg_values(xpreg.hive_entries(hivecls, 'HKCR', (text,))).get((root + text).lower(), (None, {}))[1].get(None)
+    if line:
+        add(text, None, line)
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for key, values in added.items():
+        lines += [f'[{key}]', *values.values(), '']
+    return '\r\n'.join(lines) + '\r\n'
+
+
+def add_file_types(assets, prefix, wine):
+    """XP's icons for file types, as far as the prefix has none (file_types)."""
+    import xpreg
+    inf = assets / 'inf/hivecls.inf'
+    if not inf.is_file():
+        return
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
+    env.pop('WINEARCH', None)
+    with tempfile.TemporaryDirectory() as temp:
+        export = Path(temp) / 'classes.reg'
+        subprocess.run([wine, r'C:\windows\syswow64\regedit.exe', '/E', 'Z:' + str(export).replace('/', '\\'),
+                        'HKEY_CLASSES_ROOT'], env=env, check=True)
+        present = xpreg.read_inf(export)
+    shell32 = xpreg.reginst(assets / 'system32/shell32.dll')
+    regedit(wine, prefix, file_types(xpreg.read_inf(inf), shell32, present))
+
+
+def removals():
+    """The keys of earlier versions that are in the way (Reg only adds)."""
+    keys = ''.join(f'[-HKEY_CLASSES_ROOT\\{key}\\shell\\linuxterminal]\r\n\r\n' for key in OLD_VERBS)
+    return 'Windows Registry Editor Version 5.00\r\n\r\n' + keys
 
 
 def keyboard_layouts(assets):
@@ -133,6 +436,18 @@ def regedit(wine, prefix, text):
                        env=env, check=True)
 
 
+def screen_saver_mapping(wine, prefix):
+    """Display Properties writes the chosen screen saver to system.ini's [boot]
+    and reads it from the registry: Windows keeps that entry in the registry
+    (IniFileMapping), which Wine follows once it is set up."""
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml=')
+    env.pop('WINEARCH', None)
+    # Wine reads the mapping from the 64-bit view only.
+    subprocess.run([wine, 'reg', 'add',
+                    r'HKLM\Software\Microsoft\Windows NT\CurrentVersion\IniFileMapping\system.ini\boot',
+                    '/v', 'SCRNSAVE.EXE', '/d', r'USR:Control Panel\Desktop', '/f', '/reg:64'], env=env, check=True)
+
+
 def stop(wine, prefix):
     env = dict(os.environ, WINEPREFIX=str(prefix))
     server = str(Path(shutil.which(wine) or wine).resolve().with_name('wineserver'))
@@ -151,6 +466,12 @@ def copy_files(assets, prefix):
     for path in [assets / 'system32/duser.dll', *(assets / 'cpl').glob('*'), *(assets / 'shell').glob('*')]:
         if path.is_file():
             shutil.copyfile(path, native / path.name)
+    # XP's screen savers where the Screen Saver tab looks for them: the 32-bit
+    # system directory (syswow64), with logon.scr ("Windows XP") from the cpl group.
+    system = prefix / 'drive_c/windows/syswow64'
+    for path in [assets / 'cpl/logon.scr', *(assets / 'screensavers').glob('*.scr')]:
+        if path.is_file() and system.is_dir():
+            shutil.copyfile(path, system / path.name)
     # XP's Windows Classic theme for Display Properties. A prefix has both
     # Wine's windows/resources/themes and win4wine's Resources/Themes; on
     # Linux they are two folders, and Display Properties lists one of them.
@@ -158,6 +479,19 @@ def copy_files(assets, prefix):
     for name in ('Resources/Themes', 'resources/themes'):
         if (assets / 'themes').is_dir() and (windows / name).is_dir():
             shutil.copytree(assets / 'themes', windows / name, dirs_exist_ok=True)
+    for name in COM:
+        if (assets / 'com' / name).is_file():
+            shutil.copyfile(assets / 'com' / name, native / name)
+    if (assets / 'network/netplwiz.dll').is_file():
+        for name in NETWORK:
+            shutil.copyfile(assets / 'network' / name, native / name)
+    if (assets / 'network' / SHARING).is_file():
+        shutil.copyfile(assets / 'network' / SHARING, native / SHARING)
+    if has_print(assets):
+        for name in PRINT:
+            shutil.copyfile(assets / 'print' / name, native / name)
+    if (assets / 'tray' / SP2_STRINGS).is_file():
+        shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
     if (assets / 'intl/input.dll').is_file():
         for name in INTL:
             shutil.copyfile(assets / 'intl' / name, native / name)
@@ -172,12 +506,7 @@ def themes(assets, prefix, wine):
     """Display Properties' Windows XP and Windows Classic themes."""
     env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all', WINEDLLOVERRIDES='themeui=n')
     env.pop('WINEARCH', None)
-    # The Windows XP theme (luna.theme) names %WinDir%\web\wallpaper\Bliss.bmp.
-    jpeg = prefix / 'drive_c/windows/Web/Wallpaper/Bliss.jpg'
-    converter = BRIDGE / 'wallpaper-convert.exe'
-    if jpeg.is_file() and converter.is_file() and not jpeg.with_suffix('.bmp').exists():
-        subprocess.run([wine, str(converter), 'Z:' + str(jpeg).replace('/', '\\'),
-                        'Z:' + str(jpeg.with_suffix('.bmp')).replace('/', '\\')], env=env, check=False)
+    # The Windows XP theme's Bliss.bmp: stage.py's stage_media, at each start.
     # themeui's own registration: Theme.Manager, the visual style folders,
     # .theme and .msstyles files.
     subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s', r'C:\windows\system32\themeui.dll'],
@@ -192,20 +521,20 @@ def themes(assets, prefix, wine):
 
 def stage(prefix, xpx=None):
     """XP's files back in syswow64 after Wine updates the prefix: XP
-    Explorer's, and the Regional and Language Options over Wine's intl.cpl."""
+    Explorer's, the COM proxies over Wine's, the Regional and Language
+    Options over Wine's intl.cpl, the network dialogs and the SP2 strings."""
     (xpx or xp_explorer()).stage(prefix)
     # The helpers as bridge-wm/build.sh last built them.
-    for helper in HELPERS:
-        source, target = BRIDGE / helper, prefix / 'drive_c/xp/bin' / helper
-        if source.is_file() and target.parent.is_dir() and \
-                (not target.is_file() or target.read_bytes() != source.read_bytes()):
+    system = prefix / 'drive_c/windows/syswow64'
+    for helper, folder in [(h, prefix / 'drive_c/xp/bin') for h in HELPERS] + [(h, system) for h in SYSTEM_HELPERS]:
+        source, target = BRIDGE / helper, folder / helper
+        if source.is_file() and target.parent.is_dir() and not same(source, target):
             temporary = target.with_name(f'.{helper}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
-    system = prefix / 'drive_c/windows/syswow64'
-    for name in INTL:
+    for name in INTL + COM + NETWORK + PRINT + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
-        if source.is_file() and (not target.is_file() or target.read_bytes() != source.read_bytes()):
+        if source.is_file() and not same(source, target):
             temporary = target.with_name(f'.{name}.xp')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
@@ -227,7 +556,7 @@ def wanted(xpx, wine):
 def apply(prefix, wine):
     config = json.loads((prefix / 'xp-shell.json').read_text())
     assets = Path(config['assets'])
-    missing = [h for h in HELPERS if not (BRIDGE / h).is_file()]
+    missing = [h for h in HELPERS + SYSTEM_HELPERS if not (BRIDGE / h).is_file()]
     if missing:
         raise SystemExit(f'Missing {", ".join(missing)}: run bridge-wm/build.sh first')
     xpx = xp_explorer()
@@ -237,8 +566,18 @@ def apply(prefix, wine):
     stop(wine, prefix)
     copy_files(assets, prefix)
     print('* XP Explorer additions: registry', flush=True)
+    regedit(wine, prefix, removals())
     regedit(wine, prefix, registry(xpx).text())
     regedit(wine, prefix, xpx.xp_registrations(assets))
+    if (assets / 'network' / SHARING).is_file():
+        regedit(wine, prefix, sharing_registry(xpx).text())
+    if has_print(assets):
+        regedit(wine, prefix, print_registry(xpx).text())
+    else:
+        print(f'* Left out: {" and ".join(PRINT)}, which Printers and Faxes needs, were not both extracted', flush=True)
+    regedit(wine, prefix, accounts_registry(xpx).text())
+    iso_class(wine, prefix)
+    screen_saver_mapping(wine, prefix)
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)
@@ -264,6 +603,9 @@ def apply(prefix, wine):
     regedit(wine, prefix, 'Windows Registry Editor Version 5.00\r\n\r\n'
             '[HKEY_CLASSES_ROOT\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\DefaultIcon]\r\n'
             '@="C:\\\\xp\\\\xp-explorer.exe,0"\r\n')
+    # After everything that registers file types of its own.
+    print("* XP's file types and their icons", flush=True)
+    add_file_types(assets, prefix, wine)
     stop(wine, prefix)
     stage(prefix, xpx)
     (prefix / MARKER).write_text(wanted(xpx, wine) + '\n')

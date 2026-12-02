@@ -6,6 +6,7 @@ In the X11 session it starts bridge-wm; in the Wayland session
 this as its session command and gives the IPC directory in WIN4WINE_IPC."""
 import argparse
 from collections import deque
+import ctypes
 import glob
 import json
 import os
@@ -21,13 +22,25 @@ from xml.sax.saxutils import escape
 from Xlib import X, display, error
 
 import dpi
+import logoff
+from screen import Screen
 from wineenv import SHELLS, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = Path.home() / '.config/win4wine/session.json'
 # Seconds the shut-down screen waits for the system to end the session (compositor)
 POWER_OFF_WAIT = 60
+# How long the started shell's taskbar may be away before the shell counts as
+# failed. A program that changes the display mode (a full-screen game going
+# to 640x480) leaves the taskbar outside the new screen for a moment, and
+# Wine unmaps a window that is wholly outside it until Explorer moves it in.
+TASKBAR_GRACE = 10
+# The lock screen checks the password with this PAM service (greeter/install.sh)
+LOCK_PAM = Path('/etc/pam.d/win4wine-lock')
+# polkit's setuid helper checks the password for the permission prompt (package polkitd)
+POLKIT_HELPER = Path('/usr/lib/polkit-1/polkit-agent-helper-1')
 IM_VARIABLES = ('XMODIFIERS', 'GTK_IM_MODULE', 'QT_IM_MODULE', 'SDL_IM_MODULE', 'CLUTTER_IM_MODULE')
+PR_SET_THP_DISABLE = 41
 
 
 class Session:
@@ -97,9 +110,28 @@ class Session:
         else:
             self.cursor_theme = None
         # Linux applications take the XP shell's UI font: MS UI Gothic on
-        # Japanese XP, Tahoma on English XP (the prefix's "language").
-        self.linux_font = config.get('linux_font', 'Tahoma' if self.language() == 'en' else 'MS UI Gothic')
+        # Japanese XP, Tahoma on Western XP (the prefix's "language").
+        self.linux_font = config.get('linux_font', 'MS UI Gothic' if self.language() == 'ja' else 'Tahoma')
         self.linux_menu = config.get('linux_menu', True)
+        # Devices on the local network in My Network Places (session/network_places.py):
+        # true, false, or its options ("show", "limit", "grace").
+        self.network_places = config.get('network_places', True)
+        if not isinstance(self.network_places, (bool, dict)):
+            raise SystemExit('Invalid network_places')
+        self.network = None
+        self.menu = self.pinned = None
+        self.due = []  # (when, function), see later()
+        # USB sticks and memory cards mounted as they come (session/removable.py):
+        # true, false, or {"forget_autoplay": true} to drop at each logon what
+        # AutoPlay's "Always do the selected action" kept (for a demonstration).
+        self.removable = config.get('removable', True)
+        if not isinstance(self.removable, (bool, dict)):
+            raise SystemExit('Invalid removable')
+        if isinstance(self.removable, dict) and self.removable.get('forget_autoplay'):
+            self.env['WIN4WINE_AUTOPLAY_FORGET'] = '1'
+        self.mounter = None
+        self.drive_watch = None
+        self.shares = None
         self.composite = config.get('composite', True)
         # The WM: bridge-wm/wm.c as bridge-wm/build.sh built it, else wm.py
         # ("wm": "python" picks wm.py; the two behave the same). A wm.c that
@@ -116,8 +148,25 @@ class Session:
         # so that the shell's exit ends the session instead of restarting it.
         self.request = self.state / 'session-request'
         self.env['WIN4WINE_SESSION_REQUEST'] = 'Z:' + str(self.request.resolve()).replace('/', '\\')
-        self.power_commands = {'shutdown': config.get('shutdown_command', ['systemctl', 'poweroff']),
-                               'reboot': config.get('reboot_command', ['systemctl', 'reboot'])}
+        # Without questions: nobody is left to answer one while the session ends.
+        self.power_commands = {
+            'shutdown': config.get('shutdown_command', ['systemctl', '--no-ask-password', 'poweroff']),
+            'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
+        # XP's screen savers and lock screen (session/screen.py), in the XP
+        # session on X. Wine's LockWorkStation asks for the lock in a file.
+        self.guard = None
+        self.guarded = self.shell['marker'] == 'xp-shell.json' and not self.compositor
+        self.screen_saver = config.get('screen_saver', True)
+        self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
+        self.lock_on_suspend = config.get('lock_on_suspend', True)
+        # A password prompt when Linux wants an administrator's (session/polkit_agent.py).
+        self.permission_prompt = config.get('permission_prompt', True)
+        self.dpms = config.get('dpms', 0)
+        if not isinstance(self.dpms, int) or self.dpms < 0:
+            raise SystemExit('Invalid dpms: the seconds until the monitor goes off, 0 for never')
+        if self.lock_screen:
+            request = self.ipc / 'lock-request'
+            self.env['WIN4WINE_LOCK_REQUEST'] = 'Z:' + str(request).replace('/', '\\')
         self.processes = []
         # XP's Welcome screen covers the shell's start and the session's end (greeter/xp-splash.py).
         self.welcome_screen = config.get('welcome_screen', True) and self.shell['welcome']
@@ -264,23 +313,63 @@ class Session:
         return self.spawn(['fcitx5'], 'fcitx5')
 
     def start_linux_menu(self):
-        """Put the Linux applications into the Start menu, then follow changes.
+        """Once the shell is up: put the Linux applications into the Start menu
+        and follow changes. The menu keeps them between sessions, so it has
+        them from the beginning; what changed since comes in now."""
+        if self.linux_menu and not self.menu:
+            self.menu = self.spawn([sys.executable, str(ROOT / 'session/linux_apps.py'), str(self.prefix),
+                                    '--wine', self.wine, '--watch'], 'linux-apps')
 
-        The first pass ends before the shell starts, so that its Start menu
-        has them from the beginning. A failure only leaves the menu as it was."""
-        menu = [sys.executable, str(ROOT / 'session/linux_apps.py'), str(self.prefix), '--wine', self.wine]
-        with (self.state / 'linux-apps.log').open('ab') as log:
-            log.write(f'\n--- sync {time.time()} ---\n'.encode())
-            log.flush()
-            try:
-                subprocess.run(menu, env=self.env, stdout=log, stderr=subprocess.STDOUT, timeout=180, check=False)
-            except subprocess.TimeoutExpired:
-                print('Linux menu sync timed out; see linux-apps.log', file=sys.stderr)
-        self.pin_recent()
-        # Wine's desktop process keeps the environment of the program that
-        # started it; let the shell start it with the session's own.
-        self.stop_wine()
-        self.spawn([*menu, '--watch'], 'linux-apps')
+    def start_network_places(self):
+        """Once the shell is up: it starts Wine, whose desktop process the shell
+        must be the first to start. Switched off, it removes its shortcuts."""
+        if self.network or self.shell['marker'] != 'xp-shell.json':
+            return
+        if not (ROOT / '.local/bridge/linux-links.exe').is_file():
+            return
+        command = [sys.executable, str(ROOT / 'session/network_places.py'), str(self.prefix), '--wine', self.wine]
+        if self.network_places is False:
+            command.append('--remove')
+        elif isinstance(self.network_places, dict):
+            command += ['--options', json.dumps(self.network_places)]
+        self.network = self.spawn(command, 'network-places')
+
+    def start_removable(self):
+        """Once the shell is up, so that it sees the drives arrive. Any shell:
+        Wine's mountmgr.sys makes the drives. In the XP shell xptray.exe and
+        autoplay.exe do the rest of XP's hotplug UI; the other shells have no
+        password dialog for an encrypted stick, which stays locked there."""
+        if self.mounter or self.removable is False:
+            return
+        if not shutil.which('udisksctl'):
+            return
+        self.mounter = self.spawn([sys.executable, str(ROOT / 'session/removable.py'), str(self.prefix),
+                                   '--wine', self.wine], 'removable')
+
+    def start_shell_verbs(self):
+        """Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso
+        files for the ReactOS and Windows 7 shells (session/shell_verbs.py; the
+        XP shell has them from prefix/extras.py). Nothing is done while they
+        are registered already."""
+        if self.shell['marker'] == 'xp-shell.json' or not (ROOT / '.local/bridge/linux-launch.exe').is_file():
+            return
+        self.spawn([sys.executable, str(ROOT / 'session/shell_verbs.py'), str(self.prefix), '--wine', self.wine],
+                   'shell-verbs')
+
+    def start_drive_watch(self):
+        """Once the shell is up: network drives (lunaticnp.dll) whose computer
+        does not answer are disconnected until it does. The XP shell only."""
+        if self.drive_watch or self.shell['marker'] != 'xp-shell.json':
+            return
+        self.drive_watch = self.spawn([sys.executable, str(ROOT / 'session/netdrive_watch.py'), str(self.prefix)],
+                                      'netdrives')
+
+    def start_shares(self):
+        """Once the shell is up: Samba, if folders are shared (lunaticshare.dll,
+        session/smb_share.py). It runs on after the session, as XP's shares do."""
+        if self.shares or self.shell['marker'] != 'xp-shell.json':
+            return
+        self.shares = self.spawn([sys.executable, str(ROOT / 'session/smb_share.py'), '--start'], 'shares')
 
     def play_sound(self, event):
         """An event of XP's sound scheme (the XP shell only), as XP plays it."""
@@ -293,32 +382,21 @@ class Session:
         """The session's keyboard layout from XP's input languages (Wine patch
         0043), or the Linux system's while the prefix has none."""
         if self.shell['marker'] != 'xp-shell.json':
-            return
-        with (self.state / 'keyboard.log').open('ab') as log:
-            subprocess.run([sys.executable, str(ROOT / 'session/keyboard.py'), 'apply', str(self.prefix)],
-                           env=self.env, stdout=log, stderr=subprocess.STDOUT, timeout=30, check=False)
-
-    def keyboard_watch(self):
-        """Follow the input languages that XP's Regional and Language Options set."""
-        watch = ROOT / '.local/bridge/keyboard-watch.exe'
-        if self.shell['marker'] == 'xp-shell.json' and watch.is_file():
-            self.spawn([self.wine, str(watch), str(ROOT / 'session/keyboard.py')], 'keyboard')
+            return None
+        return self.spawn([sys.executable, str(ROOT / 'session/keyboard.py'), 'apply', str(self.prefix)],
+                          'keyboard')
 
     def pin_recent(self):
         """Pin the most used programs in the Start menu's left column.
 
         XP's own list of them stays empty under Wine; XP Explorer's
-        startmenu.exe (prefix/extras.py) counts them from XP's usage data
-        before the shell starts, as XP Explorer's xpstart.exe does."""
+        startmenu.exe (prefix/extras.py) counts them from XP's usage data.
+        It runs in the shell's Wine, a while after the shell is up: before
+        the shell it had to start Wine and stop it again, which took 10 s
+        of each login on an Atom N550."""
         helper = self.prefix / 'drive_c/xp/bin/startmenu.exe'
-        if self.shell['marker'] != 'xp-shell.json' or not helper.is_file():
-            return
-        with (self.state / 'startmenu.log').open('ab') as log:
-            try:
-                subprocess.run([self.wine, r'C:\xp\bin\startmenu.exe', 'recent'], env=self.env, stdout=log,
-                               stderr=subprocess.STDOUT, timeout=60, check=False)
-            except subprocess.TimeoutExpired:
-                print('startmenu.exe recent timed out', file=sys.stderr)
+        if not self.pinned and self.shell['marker'] == 'xp-shell.json' and helper.is_file():
+            self.pinned = self.spawn([self.wine, r'C:\xp\bin\startmenu.exe', 'recent'], 'startmenu')
 
     def status(self, state, **extra):
         record = dict(state=state, time=time.time(), **extra)
@@ -326,6 +404,22 @@ class Session:
         tmp = self.state / 'status.tmp'
         tmp.write_text(json.dumps(record, indent=2) + '\n')
         tmp.replace(target)
+
+    def later(self, *tasks):
+        """Call each FUNCTION of the (SECONDS, FUNCTION) pairs that many seconds from now.
+
+        What the desktop does not need at once waits until it is up: each
+        Python helper costs 1 to 2 s of an Atom's CPU to start."""
+        now = time.monotonic()
+        self.due = [(now + seconds, function) for seconds, function in tasks]
+
+    def run_due(self):
+        """Call what is due; the seconds until the next, or None."""
+        now = time.monotonic()
+        ready, self.due = ([t for t in self.due if t[0] <= now], [t for t in self.due if t[0] > now])
+        for _, function in ready:
+            function()
+        return max(0, min(when for when, _ in self.due) - time.monotonic()) if self.due else None
 
     def spawn(self, args, name, env=None):
         log = (self.state / f'{name}.log').open('ab', buffering=0)
@@ -377,11 +471,65 @@ class Session:
             except OSError:
                 pass
 
+    def wait_wm(self, timeout=3):
+        """Wait until the WM manages the screen (_NET_SUPPORTING_WM_CHECK),
+        or has ended (check_wm then decides)."""
+        check = self.d.intern_atom('_NET_SUPPORTING_WM_CHECK')
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if self.wm.poll() is not None:
+                return
+            if self.d.screen().root.get_full_property(check, X.AnyPropertyType):
+                return
+            time.sleep(0.02)
+
     def hide_welcome(self):
         if self.welcome:
             self.halt(self.welcome)
             self.welcome.stdin.close()
             self.welcome = None
+
+    def agent_command(self):
+        """The polkit agent with its permission prompt, or None."""
+        if not self.permission_prompt:
+            return None
+        assets = self.xp_assets()
+        needed = (POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
+        missing = [str(path) for path in needed if not path.is_file()]
+        if missing:
+            print(f'no permission prompt: missing {", ".join(missing)}', file=sys.stderr, flush=True)
+            return None
+        command = [sys.executable, str(ROOT / 'session/polkit_agent.py'), '--dpi', str(self.dpi),
+                   '--assets', str(assets)]
+        if self.lock_screen:
+            command += ['--lock-request', str(self.ipc / 'lock-request')]
+        return command
+
+    def start_guard(self):
+        """Screen savers, the lock screen and the permission prompt, once the shell is up."""
+        if not self.guarded or self.guard:
+            return
+        idle = ROOT / '.local/bridge/idle-watch'
+        if self.screen_saver and not os.access(idle, os.X_OK):
+            print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
+        lock = logind = None
+        if self.lock_screen:
+            lock = [sys.executable, str(ROOT / 'greeter/xp-lock.py'), '--dpi', str(self.dpi),
+                    '--assets', str(self.xp_assets())]
+            if self.lock_on_suspend:
+                logind = [sys.executable, str(ROOT / 'session/logind-watch.py')]
+        self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
+                            saver_command=[self.wine],
+                            idle_command=[str(idle)] if self.screen_saver and os.access(idle, os.X_OK) else None,
+                            lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True,
+                            agent_command=self.agent_command())
+        self.guard.start()
+
+    def close_guard(self):
+        if self.guard:
+            self.guard.close(self.halt)
+            self.guard = None
+        self.guarded = False
 
     def tray(self):
         # The taskbar found last time is checked first; a full search asks
@@ -391,6 +539,8 @@ class Session:
             try:
                 p = w.get_full_property(self.class_atom, X.AnyPropertyType)
                 if p and bytes(p.value).rstrip(b'\0').lower() == b'shell_traywnd' and w.get_attributes().map_state == X.IsViewable:
+                    if self.tray_window is None or self.tray_window.id != w.id:
+                        self.watch(w)
                     self.tray_window = w
                     geometry = w.get_geometry()
                     # Along the screen's edge it is docked to: Windows 7's taskbar
@@ -402,19 +552,42 @@ class Session:
                 pass
         if self.tray_window is not None:
             self.tray_window = None
+            self.watch(None)
             return self.tray()
         return False
 
+    def watch(self, taskbar):
+        """Wake for the changes of TASKBAR only, or of every top-level window
+        while there is none. Each step of a window drag changes top-level
+        windows, and waking for them cost a tenth of a core on an Atom."""
+        root = self.d.screen().root
+        try:
+            if taskbar:
+                taskbar.change_attributes(event_mask=X.StructureNotifyMask)
+                root.change_attributes(event_mask=X.NoEventMask)
+            else:
+                root.change_attributes(event_mask=X.SubstructureNotifyMask)
+        except error.XError:
+            root.change_attributes(event_mask=X.SubstructureNotifyMask)
+
     def wait(self, processes, timeout=None):
-        """Sleep until a window changes, one of the processes exits, a signal comes or the timeout passes."""
+        """Sleep until a window changes, one of the processes exits, a signal comes or the timeout passes.
+
+        It also wakes for the screen savers and the lock screen, and handles them."""
         fds = [self.d.fileno(), self.wakeup[0]]
+        if self.guard:
+            fds += self.guard.fds()
+            guarded = self.guard.processes()
+            if any(p.poll() is not None for p in guarded):
+                timeout = 0  # exited since it was handled
+            processes = (*processes, *guarded)
+        for process in [p for p in self.pidfds if p.poll() is not None]:
+            os.close(self.pidfds.pop(process))
         for process in processes:
             if process and process.poll() is None:
                 if process not in self.pidfds:
                     self.pidfds[process] = os.pidfd_open(process.pid)
                 fds.append(self.pidfds[process])
-        for process in [p for p in self.pidfds if p.poll() is not None]:
-            os.close(self.pidfds.pop(process))
         while True:
             ready = []
             if not self.d.pending_events() and not self.stopping:
@@ -429,6 +602,8 @@ class Session:
             # Without a timeout the taskbar is up: windows that only move
             # or change size (each step of a drag) need no check.
             if timeout is not None or not moves or self.stopping or set(ready) - {self.d.fileno()}:
+                if self.guard and not self.stopping:
+                    self.guard.handle()
                 return
 
     def halt(self, *processes):
@@ -524,7 +699,7 @@ class Session:
         self.wm_c = False
         self.wm_command = self.wm_python
         self.start_wm()
-        time.sleep(.5)
+        self.wait_wm()
         if self.wm.poll() is not None:
             raise RuntimeError(f'WM exited {when}; see wm.log')
 
@@ -535,7 +710,7 @@ class Session:
         self.show_welcome('logon')
         if not self.compositor:
             self.start_wm()
-            time.sleep(.5)
+            self.wait_wm()
             self.check_wm('at its start')
         if self.cursor_theme and shutil.which('xsetroot') and not self.compositor:
             # The WM's root cursor comes from the core cursor font; xsetroot takes the theme's.
@@ -546,14 +721,19 @@ class Session:
         im = self.start_input_method()
         im_restarts = deque()
         # Install only the shell family in this dedicated prefix. Runtime overrides select them.
+        # The keyboard layout is set meanwhile; Wine reads it when it starts.
+        keyboard = self.keyboard()
         script, *command = self.shell['stage']
         subprocess.run(['python3', str(ROOT / script), *command, str(self.prefix), '--wine', self.wine], check=True)
-        self.keyboard()
-        if self.linux_menu:
-            self.start_linux_menu()
-        else:
-            self.pin_recent()
-            self.stop_wine()
+        if keyboard:
+            try:
+                keyboard.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.halt(keyboard)
+        # Wine's desktop process keeps the environment of the program that
+        # started it. stage.py stops any Wine it started; this is for one left
+        # from an earlier session, so that the shell starts the desktop.
+        self.stop_wine()
         crashes = deque()
         attempt = 0
         while not self.stopping:
@@ -561,11 +741,13 @@ class Session:
             attempt += 1
             self.request.unlink(missing_ok=True)
             ipc_win = 'Z:' + str(self.ipc).replace('/', '\\')
-            proxy = self.spawn([self.wine, str(self.proxy), ipc_win], 'proxy')
-            self.keyboard_watch()
+            # The XP session's proxy also follows XP's input languages (session/keyboard.py).
+            follow = [str(ROOT / 'session/keyboard.py')] if self.shell['marker'] == 'xp-shell.json' else []
+            proxy = self.spawn([self.wine, str(self.proxy), ipc_win, *follow], 'proxy')
             shell = self.spawn([self.wine, self.shell['command']], 'xp-shell')
             started = time.monotonic()
             ready = False
+            missing = None  # since when the started shell's taskbar is away
             while not self.stopping:
                 self.check_wm('during the session')
                 if im and im.poll() is not None:
@@ -577,7 +759,20 @@ class Session:
                     self.hide_welcome()
                     if attempt == 1:
                         self.play_sound('SystemStart')
-                if ready and not has_tray:
+                    self.start_guard()
+                    self.start_removable()
+                    # One at a time, while the desktop is already usable
+                    self.later((5, self.start_linux_menu), (8, self.start_shell_verbs), (10, self.start_drive_watch),
+                               (12, self.start_shares),
+                               (15, self.start_network_places), (30, self.pin_recent))
+                if ready and has_tray:
+                    missing = None
+                elif ready and (shell.poll() is not None or self.request.exists()):
+                    # The shell exited, or logs off: no waiting for the taskbar.
+                    break
+                elif ready and missing is None:
+                    missing = time.monotonic()
+                elif ready and time.monotonic()-missing > TASKBAR_GRACE:
                     break
                 if not ready and (time.monotonic()-started > self.readiness_timeout or shell.poll() is not None):
                     break
@@ -585,9 +780,11 @@ class Session:
                     break
                 # While the shell starts, its taskbar may get its class or
                 # size without an event this client sees; check every second.
-                self.wait((self.wm, im, proxy, shell), None if ready else 1)
+                next_due = self.run_due()
+                self.wait((self.wm, im, proxy, shell), next_due if ready and missing is None else 1)
             if self.stopping:
                 break
+            self.due = []  # the next shell's start plans them again
             if self.end_requested(shell):
                 return
             self.halt(shell)
@@ -623,6 +820,7 @@ class Session:
             return False
         if request not in ('logoff', 'shutdown', 'reboot'):
             return False
+        self.close_guard()
         self.show_welcome('logoff')
         self.wait_welcome()
         sound = self.play_sound('WindowsLogoff')
@@ -649,6 +847,8 @@ class Session:
 
     def fallback(self):
         self.hide_welcome()
+        if self.guard:
+            self.guard.stop_saving()
         env = dict(self.env)
         env.pop('WIN4WINE_EXTERNAL_SHELL', None)
         env.pop('WIN4WINE_SHELL', None)
@@ -668,11 +868,35 @@ class Session:
                 break
             self.wait((self.wm, fallback, terminal))
 
+    def end_programs(self):
+        """At a log off, end what else runs in the login session (logoff.py), while the X server is still there."""
+        try:
+            scope = logoff.login_scope(os.environ.get('DISPLAY'))
+            if scope is None:
+                return  # not the session's own supervisor
+            welcome = [self.welcome.pid] if self.welcome else []
+            ended, left = logoff.end(logoff.members(scope), keep=welcome)
+        except (OSError, ValueError, subprocess.SubprocessError) as problem:
+            print(f'Could not end the login session\'s other programs: {problem}', flush=True)
+            return
+        for what, names in (('Ended at log off', ended), ('Still running after SIGTERM', left)):
+            if names:
+                print(f'{what}: {", ".join(names)}', flush=True)
+
     def close(self):
         self.stopping = True
-        self.halt(*reversed(self.processes))
+        self.close_guard()
+        self.halt(*(p for p in reversed(self.processes) if p is not self.mounter))
         try:
             self.stop_wine()
+            if self.mounter:
+                # After Wine, which may hold files open: it locks the encrypted
+                # drives it unlocked.
+                self.halt(self.mounter)
+            if not self.powering_off and not self.compositor:
+                # Linux programs that left their process groups. The system ends them
+                # itself when it shuts down; a Wayland session is the compositor's.
+                self.end_programs()
             if self.powering_off and self.compositor and self.welcome and self.welcome.poll() is None:
                 # The compositor ends with this process, and the shut-down screen with it
                 # (on X11 it stays as the root window's background): keep it until the
@@ -691,11 +915,24 @@ class Session:
             self.status('stopped')
 
 
+def huge_pages(config):
+    """With "huge_pages": false, no transparent huge pages for this process and what it starts, which all inherit it.
+
+    They cost memory: khugepaged turns areas with one used page into whole 2 MB pages."""
+    if config.get('huge_pages', True) is not False:
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_THP_DISABLE, *(ctypes.c_ulong(value) for value in (1, 0, 0, 0))):
+        print(f'Could not switch huge pages off: {os.strerror(ctypes.get_errno())}', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
-    session = Session(json.loads(args.config.read_text()))
+    config = json.loads(args.config.read_text())
+    huge_pages(config)
+    session = Session(config)
     signal.set_wakeup_fd(session.wakeup[1])
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: setattr(session, 'stopping', True))

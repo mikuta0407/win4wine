@@ -15,6 +15,9 @@
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
 | `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）、コミット前の検査 |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
+| `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、ネットワーク プロバイダー（`lunaticnp.c`）、共有とアカウントのプロバイダー（`lunaticshare.c`、`lunaticaccounts.c`）、「ユーザー アカウント」の入口（`lunaticusers.c`） |
+| `tools/` | 手で使う道具: 保存された DACL の保存と復元（`dacl-backup.py`）、パスの権限の表示（`show-rights.py`）、前からある共有の権限の直し（`share-rights.py`） |
+| `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |
 | `localres/`, `.local/` | ISO、取り出したファイル、prefix、ビルド、ログ、画面。**Git の管理外です** |
 
 ## Git の設定
@@ -92,6 +95,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `tests/patch_state.py`, `tests/font_*.py`, `tests/workarea.py`, `tests/dpi_settings.py`, `tests/box64_wine.py` | 単体の試験 |
 | `tests/xp_language.py [ja=ASSETS] [en=ASSETS]` | 日本語版と英語版の XP で変わるレジストリの設定と、取り出したファイルの言語の判断 |
+| `tests/removable.py`, `tests/iso_mount.py`, `tests/smb_connect.py`, `tests/smb_share.py`, `tests/netdrive_watch.py`, `tests/network_places.py`, `tests/samba_setup.py`, `tests/account*.py`, `tests/polkit_agent.py`, `tests/permission_prompt.py`, `tests/screen_guard.py`, `tests/logind_watch.py`, `tests/logoff.py`, `tests/posix_acl.py`, `tests/wine_dacl.py`, `tests/dacl_backup.py`, `tests/share_rights.py`, `tests/linuxcols.py`, `tests/keyboard.py`, `tests/samefile.py`, `tests/shell_verbs.py` | LunaticOS から入った部分の単体の試験（`shell_verbs.py` は ReactOS と Windows 7 のシェルの右クリックの項目）。Wine も root も使わず、偽のコマンドと作った prefix で動きます（`tests/idle_watch.py BINARY` は Xvfb で `session/idle-watch.c` を、`tests/logind_watch.py` と `tests/tray_host.py` は `dbus-run-session` の中で） |
+| `tests/file_acl.py`, `tests/netbrowse.c`, `tests/netdrive.c`, `tests/netshare.c`, `tests/print-*.c`, `tests/cups-calls.c` | アクセス権、ネットワーク、プリンタのプローブ。LunaticOS の開発用の Docker の環境（`tools/bench/`、こちらには入れていません）の Samba や CUPS を前提にしたものがあります |
 | `tests/*.c` | 公開 API のプローブ。同じものを Wine と実際の XP で動かして数値を比べます（DPI は `dpi-metrics.c`、`char-widths-dpi.c`、`caption-glyph-dpi.c`、`text-bits-dpi.c`） |
 
 ## ウィンドウの中で試す（`xp.sh`）

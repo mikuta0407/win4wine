@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] hnetcfg: nothing blocks a firewall service
+
+Purpose: XP's Sharing tab offers to share a folder.
+XP behavior: showing the tab, ntshrui asks the firewall manager's current
+profile for the File and Printer Sharing service (INetFwServices::Item) and
+reads its Enabled and Scope (+hnetcfg trace). It then says that Windows
+Firewall allows the folder to be shared.
+Windows behavior: Enabled says whether the firewall lets the service through,
+Scope from which addresses.
+Wine before: both failed with E_NOTIMPL, and the tab greyed all its choices.
+Change: Wine has no firewall: a service is enabled, for every address.
+Evidence: tests/netshare.c, and XP's Sharing tab on the bench.
+Scope: all programs.
+---
+ dlls/hnetcfg/service.c | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/hnetcfg/service.c b/dlls/hnetcfg/service.c
+index 0ba1515..bedb5fa 100644
+--- a/dlls/hnetcfg/service.c
++++ b/dlls/hnetcfg/service.c
+@@ -197,8 +197,12 @@ static HRESULT WINAPI fw_service_get_Scope(
+ {
+     fw_service *This = impl_from_INetFwService( iface );
+ 
+-    FIXME("%p %p\n", This, scope);
+-    return E_NOTIMPL;
++    TRACE("%p %p\n", This, scope);
++
++    if (!scope) return E_POINTER;
++    /* Open to every address. */
++    *scope = NET_FW_SCOPE_ALL;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI fw_service_put_Scope(
+@@ -237,8 +241,14 @@ static HRESULT WINAPI fw_service_get_Enabled(
+ {
+     fw_service *This = impl_from_INetFwService( iface );
+ 
+-    FIXME("%p %p\n", This, enabled);
+-    return E_NOTIMPL;
++    TRACE("%p %p\n", This, enabled);
++
++    if (!enabled) return E_POINTER;
++    /* There is no firewall here, so nothing keeps a service out.  XP's Sharing
++     * tab offers nothing while it cannot read this for file and printer
++     * sharing. */
++    *enabled = VARIANT_TRUE;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI fw_service_put_Enabled(

@@ -1,0 +1,99 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mpr: show XP's connect and disconnect dialogs
+
+Purpose: XP's "Map Network Drive..." and "Disconnect Network Drive..." open
+XP's own dialogs.
+XP behavior: mpr.dll's WNetConnectionDialog1W, WNetDisconnectDialog and
+WNetDisconnectDialog1W call the functions of mprui.dll of the same names
+(MPRUI_...), which delay-loads netplwiz.dll for the Map Network Drive wizard
+and the Disconnect Network Drives dialog (its import tables).
+Wine before: stubs that failed with WN_NO_NETWORK, so XP's menu items did
+nothing.
+Change: with mprui.dll there (XP's, put in the prefix by prefix/extras.py),
+these functions call it. Without it they stay stubs.
+Evidence: in the XP session on the bench: Map Network Drive and Disconnect
+from My Computer's menu open XP's dialogs; they map and disconnect drives of
+a Samba server through xp-explorer/helpers/lunaticnp.c.
+Scope: opt-in (WIN4WINE_EXTERNAL_SHELL).
+---
+ dlls/mpr/wnet.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/dlls/mpr/wnet.c b/dlls/mpr/wnet.c
+index f4fbf97..8469e9a 100644
+--- a/dlls/mpr/wnet.c
++++ b/dlls/mpr/wnet.c
+@@ -34,6 +34,7 @@
+ #define WINE_MOUNTMGR_EXTENSIONS
+ #include "ddk/mountmgr.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ #include "mprres.h"
+ #include "wnetpriv.h"
+ 
+@@ -2870,6 +2871,20 @@ DWORD WINAPI WNetGetUserW( LPCWSTR lpName, LPWSTR lpUserID, LPDWORD lpBufferSize
+     return GetLastError();
+ }
+ 
++/* A function of XP's mprui.dll, which shows its mpr.dll's dialogs, or NULL.
++ * The library stays loaded: the dialogs' libraries may keep windows. */
++static void *get_mprui_proc( const char *name )
++{
++    static HMODULE mprui;
++    HMODULE module;
++
++    if (!win4wine_external_shell()) return NULL;
++    if (!mprui && (module = LoadLibraryW(L"mprui.dll")) &&
++        InterlockedCompareExchangePointer((void **)&mprui, module, NULL))
++        FreeLibrary(module);
++    return mprui ? (void *)GetProcAddress(mprui, name) : NULL;
++}
++
+ /*********************************************************************
+  * WNetConnectionDialog [MPR.@]
+  */
+@@ -2905,6 +2920,14 @@ DWORD WINAPI WNetConnectionDialog1A( LPCONNECTDLGSTRUCTA lpConnDlgStruct )
+  */
+ DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
+ {
++    DWORD (WINAPI *dialog)( LPCONNECTDLGSTRUCTW );
++
++    if ((dialog = get_mprui_proc("MPRUI_WNetConnectionDialog1W")))
++    {
++        TRACE("(%p)\n", lpConnDlgStruct);
++        return dialog(lpConnDlgStruct);
++    }
++
+     FIXME( "(%p): stub\n", lpConnDlgStruct );
+ 
+     SetLastError(WN_NO_NETWORK);
+@@ -2916,6 +2939,14 @@ DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
+  */
+ DWORD WINAPI WNetDisconnectDialog( HWND hwnd, DWORD dwType )
+ {
++    DWORD (WINAPI *dialog)( HWND, DWORD );
++
++    if ((dialog = get_mprui_proc("MPRUI_WNetDisconnectDialog")))
++    {
++        TRACE("(%p, %08lX)\n", hwnd, dwType);
++        return dialog(hwnd, dwType);
++    }
++
+     FIXME( "(%p, %08lX): stub\n", hwnd, dwType );
+ 
+     SetLastError(WN_NO_NETWORK);
+@@ -2938,6 +2969,14 @@ DWORD WINAPI WNetDisconnectDialog1A( LPDISCDLGSTRUCTA lpConnDlgStruct )
+  */
+ DWORD WINAPI WNetDisconnectDialog1W( LPDISCDLGSTRUCTW lpConnDlgStruct )
+ {
++    DWORD (WINAPI *dialog)( LPDISCDLGSTRUCTW );
++
++    if ((dialog = get_mprui_proc("MPRUI_WNetDisconnectDialog1W")))
++    {
++        TRACE("(%p)\n", lpConnDlgStruct);
++        return dialog(lpConnDlgStruct);
++    }
++
+     FIXME( "(%p): stub\n", lpConnDlgStruct );
+ 
+     SetLastError(WN_NO_NETWORK);

@@ -1,0 +1,374 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: XP pauses printers and cancels jobs in CUPS
+
+Purpose: XP's Printers and Faxes and its queue window change CUPS's queues: Pause
+Printing, Resume Printing, Cancel All Documents, and a document's Pause, Resume
+and Cancel.
+XP behavior: from our traces of XP SP3's printui.dll running on Wine, not from a
+real XP: SetPrinterW at level 0 with data NULL and command 1 (pause), 2 (resume)
+or 3 (purge); SetJobW at level 0 with data NULL and command 1 (pause), 4
+(restart), 5 (JOB_CONTROL_DELETE, for Cancel) with the number EnumJobsW gave.
+Resume is expected to be 2 (JOB_CONTROL_RESUME). Cancel asks first.
+Wine before: SetPrinterW at level 0 only logged "Ignoring command" and failed with
+"unimplemented level"; SetJobW refused the jobs of CUPS's queues.
+Change: a new Unix call, cups_request, with its WoW64 version: one operation from a
+fixed list (pause, resume, purge, hold, release, cancel; two more for later), a
+queue and, for jobs, CUPS's number, over a connection of its own with a 2 s limit
+that is closed afterwards, never a second request on a connection (task 5's full
+backlog), and a password callback that returns NULL, so that nothing waits for a
+password: the user is in lpadmin or CUPS says no. The Unix side refuses an
+operation that is not in the list, an empty queue, and a job number below 1 (to
+CUPS, job 0 is the current job). CUPS's answers become Windows errors: forbidden
+and not authorised ERROR_ACCESS_DENIED, not possible ERROR_NOT_SUPPORTED, not
+found ERROR_INVALID_PARAMETER for a job and ERROR_INVALID_PRINTER_NAME for a
+printer, anything else RPC_S_SERVER_UNAVAILABLE. SetPrinterW (level 0, a CUPS
+printer, port "CUPS:") and SetJobW (a job with 0x40000000, level 0) call it and
+change nothing in XP before CUPS says yes; any other command, level or printer
+gives ERROR_NOT_SUPPORTED. After a success the change worker, which polls every 3 s,
+looks at once (a second event), so XP shows the result soon.
+Evidence: Microsoft's documentation of SetPrinter, SetJob and PRINTER_CONTROL_*,
+JOB_CONTROL_*. plans/printers.md, task 6a, on the bench (tests/print-jobs.c and
+tests/cups-calls.c).
+Scope: winspool.drv only; documented API, no opt-in.
+---
+ dlls/winspool.drv/cups.c   | 112 +++++++++++++++++++++++++++++++++++++++++++++
+ dlls/winspool.drv/info.c   |  85 ++++++++++++++++++++++++++++++++--
+ dlls/winspool.drv/wspool.h |  21 +++++++++
+ 3 files changed, 214 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
+index 4f956a4..05200c7 100644
+--- a/dlls/winspool.drv/cups.c
++++ b/dlls/winspool.drv/cups.c
+@@ -80,6 +80,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(winspool);
+ static void *libcups_handle;
+ 
+ #define CUPS_FUNCS \
++    DO_FUNC(cupsCancelJob2); \
++    DO_FUNC(cupsDoRequest); \
+     DO_FUNC(cupsEncryption); \
+     DO_FUNC(cupsFreeDests); \
+     DO_FUNC(cupsFreeJobs); \
+@@ -88,6 +90,9 @@ static void *libcups_handle;
+     DO_FUNC(cupsGetOption); \
+     DO_FUNC(cupsLastError); \
+     DO_FUNC(cupsServer); \
++    DO_FUNC(cupsSetPasswordCB2); \
++    DO_FUNC(cupsUser); \
++    DO_FUNC(httpAssembleURIf); \
+     DO_FUNC(httpClose); \
+     DO_FUNC(httpClearFields); \
+     DO_FUNC(httpConnect2); \
+@@ -98,6 +103,10 @@ static void *libcups_handle;
+     DO_FUNC(httpSetTimeout); \
+     DO_FUNC(httpUpdate); \
+     DO_FUNC(httpWait); \
++    DO_FUNC(ippAddInteger); \
++    DO_FUNC(ippAddString); \
++    DO_FUNC(ippDelete); \
++    DO_FUNC(ippNewRequest); \
+     DO_FUNC(ippPort);
+ #define CUPS_OPT_FUNCS \
+     DO_FUNC(cupsGetPPD); \
+@@ -606,6 +615,94 @@ end:
+ #endif
+ }
+ 
++#ifdef SONAME_LIBCUPS
++/* Never wait for a password: the user is in lpadmin, or the request fails */
++static const char *cups_no_password( const char *prompt, http_t *http, const char *method,
++                                     const char *resource, void *data )
++{
++    return NULL;
++}
++#endif
++
++/* One change in CUPS, over a connection of its own that is closed afterwards.  The operation is
++ * one of ours, never a number from the caller, and a job number is at least 1 (to CUPS, job 0 is
++ * the current job). */
++static NTSTATUS cups_request( void *args )
++{
++    const struct cups_request_params *params = args;
++#ifdef SONAME_LIBCUPS
++    char *queue, uri[1024];
++    ipp_status_t error;
++    BOOL job_op, ok;
++    ipp_op_t op = 0;
++    http_t *http;
++    int len;
++
++    switch (params->op)
++    {
++    case CUPS_OP_PAUSE:       op = IPP_OP_PAUSE_PRINTER; job_op = FALSE; break;
++    case CUPS_OP_RESUME:      op = IPP_OP_RESUME_PRINTER; job_op = FALSE; break;
++    case CUPS_OP_PURGE:       op = IPP_OP_CANCEL_JOBS; job_op = FALSE; break;
++    case CUPS_OP_SET_DEFAULT: op = IPP_OP_CUPS_SET_DEFAULT; job_op = FALSE; break;
++    case CUPS_OP_DELETE:      op = IPP_OP_CUPS_DELETE_PRINTER; job_op = FALSE; break;
++    case CUPS_OP_HOLD_JOB:    op = IPP_OP_HOLD_JOB; job_op = TRUE; break;
++    case CUPS_OP_RELEASE_JOB: op = IPP_OP_RELEASE_JOB; job_op = TRUE; break;
++    case CUPS_OP_CANCEL_JOB:  job_op = TRUE; break;
++    default: return STATUS_NOT_SUPPORTED;
++    }
++    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
++    if (!params->queue || !params->queue[0]) return STATUS_INVALID_PARAMETER;
++    if (job_op && (params->job < 1 || params->job >= 0x40000000)) return STATUS_INVALID_PARAMETER;
++
++    len = wcslen( params->queue );
++    if (!(queue = malloc( len * 3 + 1 ))) return STATUS_NO_MEMORY;
++    ntdll_wcstoumbs( params->queue, len + 1, queue, len * 3 + 1, FALSE );
++
++    pcupsSetPasswordCB2( cups_no_password, NULL );
++    if (!(http = cups_connect()))
++    {
++        free( queue );
++        return STATUS_CONNECTION_REFUSED;
++    }
++    if (params->op == CUPS_OP_CANCEL_JOB)
++    {
++        pcupsCancelJob2( http, queue, params->job, 0 ); /* gives the status, which cupsLastError has too */
++        error = pcupsLastError();
++        ok = error <= IPP_STATUS_OK_CONFLICTING;
++    }
++    else
++    {
++        ipp_t *request = pippNewRequest( op ), *response;
++
++        phttpAssembleURIf( HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, "localhost", 0,
++                           "/printers/%s", queue );
++        pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri );
++        if (job_op) pippAddInteger( request, IPP_TAG_OPERATION, IPP_TAG_INTEGER, "job-id", params->job );
++        pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
++        response = pcupsDoRequest( http, request, job_op ? "/jobs" : "/admin/" );
++        error = pcupsLastError();
++        if (response) pippDelete( response );
++        ok = error <= IPP_STATUS_OK_CONFLICTING;
++    }
++    phttpClose( http );
++    free( queue );
++    TRACE( "op %u queue %s job %u: error %#x\n", params->op, debugstr_w( params->queue ), params->job, error );
++
++    if (ok && error <= IPP_STATUS_OK_CONFLICTING) return STATUS_SUCCESS;
++    switch (error)
++    {
++    case IPP_STATUS_ERROR_FORBIDDEN:
++    case IPP_STATUS_ERROR_NOT_AUTHENTICATED:
++    case IPP_STATUS_ERROR_NOT_AUTHORIZED: return STATUS_ACCESS_DENIED;
++    case IPP_STATUS_ERROR_NOT_POSSIBLE: return STATUS_NOT_SUPPORTED;
++    case IPP_STATUS_ERROR_NOT_FOUND: return STATUS_OBJECT_NAME_NOT_FOUND;
++    default: return STATUS_CONNECTION_REFUSED;
++    }
++#else
++    return STATUS_NOT_IMPLEMENTED;
++#endif
++}
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+     process_attach,
+@@ -613,6 +710,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     get_default_page_size,
+     get_ppd,
+     enum_jobs,
++    cups_request,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+@@ -757,6 +855,19 @@ static NTSTATUS wow64_enum_jobs( void *args )
+     return status;
+ }
+ 
++static NTSTATUS wow64_cups_request( void *args )
++{
++    struct
++    {
++        PTR32 queue;
++        unsigned int op;
++        unsigned int job;
++    } const *params32 = args;
++    struct cups_request_params params = { ULongToPtr( params32->queue ), params32->op, params32->job };
++
++    return cups_request( &params );
++}
++
+ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+ {
+     process_attach,
+@@ -764,6 +875,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     wow64_get_default_page_size,
+     wow64_get_ppd,
+     wow64_enum_jobs,
++    wow64_cups_request,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index c491b42..512b11b 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -609,6 +609,30 @@ static WCHAR *get_cups_queue( HANDLE printer )
+     return queue;
+ }
+ 
++static void wake_change_worker( void );
++
++/* Make one change in CUPS and say what went wrong as a Windows error (0 if it did not).  Nothing
++ * is changed in XP before CUPS has said yes; the change worker then looks at once. */
++static DWORD cups_change( const WCHAR *queue, unsigned int op, unsigned int job )
++{
++    struct cups_request_params params = { queue, op, job };
++    NTSTATUS status = UNIX_CALL( cups_request, &params );
++    BOOL job_op = op >= CUPS_OP_HOLD_JOB;
++
++    TRACE( "op %u queue %s job %u: %#lx\n", op, debugstr_w( queue ), job, status );
++    switch (status)
++    {
++    case STATUS_SUCCESS:
++        wake_change_worker();
++        return ERROR_SUCCESS;
++    case STATUS_ACCESS_DENIED: return ERROR_ACCESS_DENIED;
++    case STATUS_NOT_SUPPORTED: return ERROR_NOT_SUPPORTED;
++    case STATUS_INVALID_PARAMETER: return job_op ? ERROR_INVALID_PARAMETER : ERROR_INVALID_PRINTER_NAME;
++    case STATUS_OBJECT_NAME_NOT_FOUND: return job_op ? ERROR_INVALID_PARAMETER : ERROR_INVALID_PRINTER_NAME;
++    default: return RPC_S_SERVER_UNAVAILABLE;
++    }
++}
++
+ static BOOL get_internal_fallback_ppd( const WCHAR *ppd )
+ {
+     char *ptr, *end;
+@@ -3180,6 +3204,32 @@ BOOL WINAPI SetPrinterW( HANDLE printer, DWORD level, LPBYTE data, DWORD command
+ 
+     TRACE( "(%p, %ld, %p, %ld)\n", printer, level, data, command );
+ 
++    if (level == 0)
++    {
++        /* PRINTER_CONTROL_PAUSE, _RESUME and _PURGE: CUPS's queue is changed, then XP follows */
++        WCHAR *queue;
++        unsigned int op = 0;
++        DWORD err;
++
++        if (!get_opened_printer_name( printer ))
++        {
++            SetLastError( ERROR_INVALID_HANDLE );
++            return FALSE;
++        }
++        if (command == PRINTER_CONTROL_PAUSE) op = CUPS_OP_PAUSE;
++        else if (command == PRINTER_CONTROL_RESUME) op = CUPS_OP_RESUME;
++        else if (command == PRINTER_CONTROL_PURGE) op = CUPS_OP_PURGE;
++        if (!op || !(queue = get_cups_queue( printer )))
++        {
++            SetLastError( ERROR_NOT_SUPPORTED );
++            return FALSE;
++        }
++        err = cups_change( queue, op, 0 );
++        free( queue );
++        SetLastError( err );
++        return !err;
++    }
++
+     if (command != 0) FIXME( "Ignoring command %ld\n", command );
+ 
+     if (WINSPOOL_GetOpenedPrinterRegKey( printer, &key ))
+@@ -3325,12 +3375,25 @@ BOOL WINAPI SetJobW(HANDLE printer, DWORD job_id, DWORD level,
+ 
+     TRACE("(%p, %ld, %ld, %p, %ld)\n", printer, job_id, level, data, command);
+ 
+-    /* the commands for CUPS's jobs come with task 6 */
++    /* CUPS's jobs: the number is CUPS's with a bit, and only level 0 commands are known */
+     if ((job_id & CUPS_JOB_ID_BIT) && (queue = get_cups_queue( printer )))
+     {
++        unsigned int op = 0;
++        DWORD err;
++
++        if (level == 0 && !data)
++        {
++            if (command == JOB_CONTROL_PAUSE) op = CUPS_OP_HOLD_JOB;
++            else if (command == JOB_CONTROL_RESUME) op = CUPS_OP_RELEASE_JOB;
++            else if (command == JOB_CONTROL_CANCEL || command == JOB_CONTROL_DELETE) op = CUPS_OP_CANCEL_JOB;
++        }
++        if (!op) err = ERROR_NOT_SUPPORTED;
++        else if ((job_id & ~CUPS_JOB_ID_BIT) < 1 || (job_id & ~CUPS_JOB_ID_BIT) >= CUPS_JOB_ID_BIT)
++            err = ERROR_INVALID_PARAMETER; /* job 0 would be CUPS's current job */
++        else err = cups_change( queue, op, job_id & ~CUPS_JOB_ID_BIT );
+         free( queue );
+-        SetLastError( ERROR_NOT_SUPPORTED );
+-        return FALSE;
++        SetLastError( err );
++        return !err;
+     }
+ 
+     if (!handle)
+@@ -7728,13 +7791,26 @@ static void check_printer_changes( void )
+     LeaveCriticalSection( &change_cs );
+ }
+ 
++/* set after a change that this process made in CUPS, so that the worker looks at once */
++static HANDLE change_wake;
++
++static void wake_change_worker( void )
++{
++    EnterCriticalSection( &change_cs );
++    if (change_wake && change_worker_stop) SetEvent( change_wake );
++    LeaveCriticalSection( &change_cs );
++}
++
+ static DWORD WINAPI change_worker_proc( void *arg )
+ {
+     struct change_worker worker = *(struct change_worker *)arg;
++    HANDLE handles[2] = { worker.stop, change_wake };
++    DWORD ret;
+ 
+     free( arg );
+     do check_printer_changes();
+-    while (WaitForSingleObject( worker.stop, CHANGE_POLL_MS ) == WAIT_TIMEOUT);
++    while ((ret = WaitForMultipleObjects( 2, handles, FALSE, CHANGE_POLL_MS )) == WAIT_TIMEOUT ||
++           ret == WAIT_OBJECT_0 + 1);
+     CloseHandle( worker.stop );
+     FreeLibraryAndExitThread( worker.module, 0 );
+ }
+@@ -7747,6 +7823,7 @@ static BOOL start_change_worker( void )
+ 
+     if (!(worker = malloc( sizeof(*worker) ))) return FALSE;
+     if (!(worker->stop = stop = CreateEventW( NULL, TRUE, FALSE, NULL ))) goto failed;
++    if (!change_wake && !(change_wake = CreateEventW( NULL, FALSE, FALSE, NULL ))) goto failed;
+     /* the DLL stays while the thread runs */
+     if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)change_worker_proc,
+                              &worker->module )) goto failed;
+diff --git a/dlls/winspool.drv/wspool.h b/dlls/winspool.drv/wspool.h
+index 7064be1..adb6079 100644
+--- a/dlls/winspool.drv/wspool.h
++++ b/dlls/winspool.drv/wspool.h
+@@ -90,6 +90,26 @@ struct get_ppd_params
+     const WCHAR *ppd;
+ };
+ 
++/* The changes that XP may make in CUPS (cups_request) */
++enum cups_op
++{
++    CUPS_OP_PAUSE = 1,
++    CUPS_OP_RESUME,
++    CUPS_OP_PURGE,
++    CUPS_OP_SET_DEFAULT,
++    CUPS_OP_DELETE,
++    CUPS_OP_HOLD_JOB,
++    CUPS_OP_RELEASE_JOB,
++    CUPS_OP_CANCEL_JOB,
++};
++
++struct cups_request_params
++{
++    const WCHAR *queue;
++    unsigned int op;   /* enum cups_op */
++    unsigned int job;  /* CUPS's number, for the job operations */
++};
++
+ #define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
+ 
+ enum cups_funcs
+@@ -99,5 +119,6 @@ enum cups_funcs
+     unix_get_default_page_size,
+     unix_get_ppd,
+     unix_enum_jobs,
++    unix_cups_request,
+     unix_funcs_count,
+ };

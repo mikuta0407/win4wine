@@ -143,6 +143,18 @@ else
         printf 'Warning: written for Debian 13 (trixie); this is %s\n' "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
     fi
 fi
+# Access lists longer than about 4 KB (plans/acl-overhaul.md, task 5) are kept only on a file system
+# with ea_inode: ext4 without it refuses an attribute that big. A warning, not an error: a home folder
+# on another file system works, with shorter lists. Checked without root, with a temporary file.
+if ! python3 -I - "$HOME" <<'EOF' 2>/dev/null
+import os, sys, tempfile
+with tempfile.NamedTemporaryFile(dir=sys.argv[1]) as f:
+    os.setxattr(f.fileno(), 'user.lunaticos-probe', b'x' * 8000)
+EOF
+then
+    printf 'Warning: the file system of %s cannot keep extended attributes of 8 KB. Ext4 needs\n' "$HOME" >&2
+    printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
+fi
 step() { printf '\n=== %s\n' "$*"; }
 # Japanese input (session.json "input_method": "fcitx5"), only for a Japanese
 # shell: the packages also start fcitx5 in the other desktops of the machine
@@ -173,7 +185,7 @@ arch_packages() {
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
         base-devel flex bison pkgconf git ca-certificates gettext
         libx11 libxext libxrender libxrandr libxi libxcursor libxinerama
-        freetype2 fontconfig gnutls libglvnd alsa-lib dbus systemd-libs
+        freetype2 fontconfig gnutls libglvnd alsa-lib dbus systemd-libs libcups
         mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
@@ -182,6 +194,19 @@ arch_packages() {
         python-gobject glib2 gdk-pixbuf2 librsvg
         # the WM in C (bridge-wm/wm.c; libxcb has its headers); without it the session runs wm.py
         libxcb
+        # My Network Places: mDNS (session/network_places.py; enable avahi-daemon.service)
+        avahi
+        # the password prompt for administrator rights (greeter/xp-permission.py),
+        # which polkit's agent (session/polkit_agent.py) shows
+        python-cairo gtk3 pango
+        # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py)
+        udisks2 polkit
+        # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
+        # (the keyring holds their saved passwords)
+        gvfs gvfs-smb smbclient samba gnome-keyring
+        # XP's printers are CUPS's, with a printer that makes PDFs and the Linux
+        # program that adds printers. Without cups-browsed.
+        cups cups-pdf system-config-printer
     )
     # 7z: 7zip, unless p7zip (which conflicts with it) already gives one
     command -v 7z >/dev/null || packages+=(7zip)
@@ -226,7 +251,7 @@ else
         # Wine's translations (msgfmt): Wine's own programs and dialogs in the session's language
         gettext
         libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
-        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev libudev-dev
+        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev libudev-dev libcups2-dev
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth
@@ -235,6 +260,20 @@ else
         # the WM in C (bridge-wm/wm.c); without it the session runs wm.py
         libxcb1-dev
         python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
+        # My Network Places: mDNS (session/network_places.py)
+        avahi-daemon
+        # the password prompt for administrator rights (greeter/xp-permission.py),
+        # which polkit's agent (session/polkit_agent.py) shows
+        python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
+        # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py),
+        # without a password in the session
+        udisks2 polkitd pkexec libpam-systemd
+        # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
+        # (the keyring holds their saved passwords)
+        gvfs gvfs-backends gvfs-fuse smbclient samba gnome-keyring libpam-gnome-keyring
+        # XP's printers are CUPS's, with a printer that makes PDFs and the Linux
+        # program that adds printers. Without cups-browsed.
+        cups cups-client printer-driver-cups-pdf system-config-printer
         locales
     )
     if [[ $wayland == yes ]]; then
@@ -270,6 +309,11 @@ else
     else
         printf 'All installed\n'
     fi
+    # Samba runs only while something is shared (session/smb_share.py); Debian
+    # starts it as soon as it is installed.
+    if [[ " ${missing[*]} " == *' samba '* ]]; then
+        sudo systemctl disable --now smbd.service nmbd.service
+    fi
     if [[ $greeter == yes && $(cat /etc/X11/default-display-manager 2>/dev/null) != /usr/sbin/lightdm ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(cat /etc/X11/default-display-manager 2>/dev/null || echo none)"
         echo /usr/sbin/lightdm | sudo tee /etc/X11/default-display-manager >/dev/null
@@ -277,12 +321,55 @@ else
     fi
 fi
 
+# Sharing a folder is a Samba usershare, which needs this group (from the
+# next logon). Debian's samba makes it; on Arch Linux usershares are not set
+# up, and the Sharing tab says that sharing is unavailable. Sharing and XP's
+# User Accounts are the XP shell's (prefix/extras.py registers their providers):
+# the other shells leave Samba's configuration and the accounts alone.
+if [[ $shell == xp ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
+    sudo usermod -aG sambashare "$(id -un)"
+fi
+# Only folders shared from XP, visitors acting as this user, and the session may
+# start and stop Samba (session/samba_setup.py; "--undo" takes it back). Arch
+# Linux's samba comes without an smb.conf: sharing stays off there.
+if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
+    sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
+fi
+# Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
+# then no password (from the next logon).
+printers=lpadmin
+[[ $distro != arch ]] || printers=sys
+if getent group $printers >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx $printers; then
+    sudo usermod -aG $printers "$(id -un)"
+fi
+# A PDF printer, the default when there is none; Debian makes it only while
+# CUPS runs. Printing is not worth stopping the setup for.
+if [[ $distro == arch ]]; then
+    pdf_model=(-P /usr/share/cups/model/CUPS-PDF_opt.ppd)
+else
+    pdf_model=(-m lsb/usr/cups-pdf/CUPS-PDF_opt.ppd)
+fi
+if ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
+       { LC_ALL=C lpstat -v 2>/dev/null | grep -q 'cups-pdf:/' ||
+         sudo lpadmin -p PDF -E -v cups-pdf:/ "${pdf_model[@]}" -o printer-is-shared=no; } &&
+       { LC_ALL=C lpstat -d 2>/dev/null | grep -q '^system default destination:' || sudo lpadmin -d PDF; }; }; then
+    printf 'Warning: the PDF printer could not be set up (see journalctl -u cups)\n' >&2
+fi
+# XP's User Accounts changes accounts through a root copy of session/account_root.py,
+# which polkit runs after an administrator's password (session/account_setup.py).
+if [[ $shell == xp ]] && ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
+    sudo python3 "$root/session/account_setup.py" --user "$(id -un)"
+fi
+
 # The Unix locale of the session and its Wine prefix, in the shell's language:
 # for the XP shell that of its media (Japanese or English XP), for the
 # ReactOS shell --lang.
 make_locale() {
-    locale=ja_JP.UTF-8
-    [[ $lang == ja ]] || locale=en_US.UTF-8
+    case $lang in
+        ja) locale=ja_JP.UTF-8 ;;
+        de) locale=de_DE.UTF-8 ;;
+        *) locale=en_US.UTF-8 ;;
+    esac
     [[ $lang != ja ]] || install_input_method
     step "Locale $locale"
     if ! locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
@@ -307,13 +394,18 @@ if [[ -n $prebuilt ]]; then
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
 elif [[ -x $wine && -f $local/wine-install/lib/wine/x86_64-windows/win4wine-controls.dll &&
         $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]]; then
-    printf 'Built: %s\n' "$("$wine" --version)"
+    # Kept whatever its kind: a rebuild takes hours on a slow machine.
+    kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
+    printf 'Built: %s (%s build)\n' "$("$wine" --version)" "$kind"
+    [[ $kind == release ]] ||
+        printf 'For a release, smaller and faster to start, delete .local/wine-install and run this again\n'
 else
     if [[ -x $wine ]]; then
         printf 'The patches changed since the last build; rebuilding what they touch\n'
     fi
     printf 'Building Wine with %s jobs (log: .local/wine-build.log); this takes a long time\n' "$jobs"
-    JOBS=$jobs python3 "$root/scripts/progress.py" "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
+    # Optimised, without debug symbols (wine/build.sh)
+    JOBS=$jobs WIN4WINE_RELEASE=1 python3 "$root/scripts/progress.py" "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
         { tail -20 "$local/wine-build.log" >&2; printf 'Wine build failed; see .local/wine-build.log\n' >&2; exit 1; }
     "$wine" --version
 fi
@@ -359,7 +451,12 @@ if [[ $shell == xp ]]; then
         TMPDIR=$local/tmp python3 "$root/extract/extract.py" "${added[@]/#/--only=}" "$media" "$assets"
     fi
     lang=$(python3 "$root/extract/media.py" --warn "$assets")
-    printf 'Windows XP in %s\n' "$([[ $lang == ja ]] && echo Japanese || echo English)"
+    case $lang in
+        ja) name=Japanese ;;
+        de) name=German ;;
+        *) name=English ;;
+    esac
+    printf 'Windows XP in %s\n' "$name"
     make_locale
 
     step 'XP prefix'
@@ -415,6 +512,12 @@ if [[ $shell == xp ]]; then
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        # The additions update the prefix after a Wine build, so XP's registry
+        # profile is outdated now. Write it here, as the login would (it takes
+        # minutes on a slow machine); their Wine has ended.
+        xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/stage.py" "$prefix" --wine "$wine" \
+            >> "$local/prefix.log" 2>&1 ||
+            { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
     else
         printf 'XP Explorer additions: up to date\n'

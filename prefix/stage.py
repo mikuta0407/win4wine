@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Restore native shell DLLs atomically after Wine prefix updates."""
-import filecmp
 import argparse
 import json
 import os
@@ -10,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 import registry
+import samefile
+from samefile import same
 
 def shell_system(prefix):
     """The system directory of the 32-bit XP shell: syswow64 in a 64-bit prefix."""
@@ -84,7 +85,7 @@ def stage(prefix, wine=None):
         if not source.is_file():
             raise SystemExit('Rebuild patched Wine: missing self-built themed controls module')
         target = directory / 'win4wine-controls.dll'
-        if not target.is_file() or not filecmp.cmp(source, target, shallow=False):
+        if not same(source, target):
             with tempfile.NamedTemporaryFile(dir=directory, prefix='.wine-controls-', delete=False) as temp:
                 path = Path(temp.name)
             try:
@@ -102,7 +103,7 @@ def stage(prefix, wine=None):
         target = system / f'{name}.dll'
         if name in ('msgina', 'mydocs') and not source.is_file():
             continue
-        if target.is_file() and filecmp.cmp(source, target, shallow=False):
+        if same(source, target):
             continue
         # Never truncate an image that a running process may have mapped.
         with tempfile.NamedTemporaryFile(dir=system, prefix='.xp-stage-', delete=False) as temp:
@@ -135,22 +136,26 @@ def stage_media(prefix, wine=None):
     # from XP's user32.dll as data (Wine 0141), under a name that is not taken
     # for the loaded user32.
     source, target = assets / 'resources/user32.dll', prefix / 'drive_c/xp/res/user32-xp.dll'
-    if source.is_file() and not (target.is_file() and filecmp.cmp(source, target, shallow=False)):
+    if source.is_file() and not same(source, target):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     # XP converts a JPEG wallpaper to Wallpaper1.bmp; without it, XP's desktop
     # switches to the HTML Active Desktop that this shell does not provide.
+    # Display Properties' Windows XP theme (luna.theme) names
+    # %WinDir%\web\wallpaper\Bliss.bmp, which XP's setup installs beside Bliss.jpg.
     jpeg = prefix / 'drive_c/windows/Web/Wallpaper/Bliss.jpg'
-    bitmap = prefix / f'drive_c/users/{user}/AppData/Local/Microsoft/Wallpaper1.bmp'
+    bitmaps = [bitmap for bitmap in (prefix / f'drive_c/users/{user}/AppData/Local/Microsoft/Wallpaper1.bmp',
+                                     jpeg.with_suffix('.bmp')) if not bitmap.exists()]
     converter = Path(__file__).resolve().parents[1] / '.local/bridge/wallpaper-convert.exe'
-    if wine and jpeg.is_file() and converter.is_file() and not bitmap.exists():
-        bitmap.parent.mkdir(parents=True, exist_ok=True)
+    if wine and jpeg.is_file() and converter.is_file() and bitmaps:
         env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
         env.pop('WINEARCH', None)
         try:
-            subprocess.run([str(wine), str(converter), 'Z:' + str(jpeg).replace('/', '\\'),
-                            'Z:' + str(bitmap).replace('/', '\\')], env=env, check=False, timeout=120,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for bitmap in bitmaps:
+                bitmap.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run([str(wine), str(converter), 'Z:' + str(jpeg).replace('/', '\\'),
+                                'Z:' + str(bitmap).replace('/', '\\')], env=env, check=False, timeout=120,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         finally:
             # Do not leave a desktop started without the external shell flag.
             server = str(wine.with_name('wineserver'))
@@ -245,10 +250,10 @@ def stage_folders(prefix, wine):
 
 
 # Show Desktop in XP's Quick Launch: the names of XP's setup (shell.inf's
-# ShowDesktop string of the Japanese and the English media) and the command
+# ShowDesktop string of the Japanese, English and German media) and the command
 # file's documented format. Its icon is XP Explorer's, whose fourth icon is
 # Show Desktop's; "explorer.exe" would be Wine's own explorer.
-SHOW_DESKTOP = {'ja': 'デスクトップの表示.scf', 'en': 'Show Desktop.scf'}
+SHOW_DESKTOP = {'ja': 'デスクトップの表示.scf', 'en': 'Show Desktop.scf', 'de': 'Desktop anzeigen.scf'}
 SHOW_DESKTOP_COMMAND = ('[Shell]', 'Command=2', r'IconFile=C:\xp\xp-explorer.exe,3',
                         '[Taskbar]', 'Command=ToggleDesktop')
 
@@ -263,8 +268,9 @@ def stage_quick_launch(prefix):
     if folder.exists() or folder.is_symlink():
         return
     folder.mkdir(parents=True)
-    (folder / SHOW_DESKTOP[language(prefix)]).write_text('\r\n'.join(SHOW_DESKTOP_COMMAND) + '\r\n',
-                                                         encoding='ascii', newline='')
+    filename = SHOW_DESKTOP.get(language(prefix), SHOW_DESKTOP['en'])
+    (folder / filename).write_text('\r\n'.join(SHOW_DESKTOP_COMMAND) + '\r\n',
+                                   encoding='ascii', newline='')
 
 
 if __name__ == '__main__':
@@ -275,6 +281,7 @@ if __name__ == '__main__':
     prefix = args.prefix.resolve(strict=True)
     if not (prefix / 'xp-shell.json').is_file():
         raise SystemExit('Not a dedicated XP prefix')
+    samefile.use(prefix)
     if args.wine:
         prepare(prefix, args.wine.resolve(strict=True))
     stage(prefix, args.wine.resolve(strict=True) if args.wine else None)
