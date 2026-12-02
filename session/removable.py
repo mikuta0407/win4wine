@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mount USB sticks and memory cards as they come, for the XP shell.
+"""Mount USB sticks and memory cards as they come, for any shell.
 
   removable.py PREFIX --wine WINE
 
@@ -8,6 +8,10 @@ the mounting, at /media/USER/LABEL, so Linux programs see the files too, and
 Wine's mountmgr.sys, which follows UDisks2, makes the removable disk of it
 (Wine patches 0172 to 0174). The rest of XP's hotplug behaviour is Windows
 programs' (xptray.exe, autoplay.exe), which follow WM_DEVICECHANGE.
+
+The ReactOS and Windows 7 shells have no xptray.exe: there an encrypted stick
+stays locked (the dialog cannot start, as when it is cancelled) and a disk that
+cannot be mounted gets no message.
 
 It follows "udisksctl monitor", sleeping in read() while nothing happens, and
 after each change to a block device reads "udisksctl dump" once. A file system

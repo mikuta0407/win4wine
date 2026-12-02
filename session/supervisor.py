@@ -335,14 +335,26 @@ class Session:
         self.network = self.spawn(command, 'network-places')
 
     def start_removable(self):
-        """Once the shell is up, so that XP sees the drives arrive. The XP shell
-        only; xptray.exe and autoplay.exe do the rest of XP's hotplug UI."""
-        if self.mounter or self.removable is False or self.shell['marker'] != 'xp-shell.json':
+        """Once the shell is up, so that it sees the drives arrive. Any shell:
+        Wine's mountmgr.sys makes the drives. In the XP shell xptray.exe and
+        autoplay.exe do the rest of XP's hotplug UI; the other shells have no
+        password dialog for an encrypted stick, which stays locked there."""
+        if self.mounter or self.removable is False:
             return
         if not shutil.which('udisksctl'):
             return
         self.mounter = self.spawn([sys.executable, str(ROOT / 'session/removable.py'), str(self.prefix),
                                    '--wine', self.wine], 'removable')
+
+    def start_shell_verbs(self):
+        """Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso
+        files for the ReactOS and Windows 7 shells (session/shell_verbs.py; the
+        XP shell has them from prefix/extras.py). Nothing is done while they
+        are registered already."""
+        if self.shell['marker'] == 'xp-shell.json' or not (ROOT / '.local/bridge/linux-launch.exe').is_file():
+            return
+        self.spawn([sys.executable, str(ROOT / 'session/shell_verbs.py'), str(self.prefix), '--wine', self.wine],
+                   'shell-verbs')
 
     def start_drive_watch(self):
         """Once the shell is up: network drives (lunaticnp.dll) whose computer
@@ -750,7 +762,8 @@ class Session:
                     self.start_guard()
                     self.start_removable()
                     # One at a time, while the desktop is already usable
-                    self.later((5, self.start_linux_menu), (10, self.start_drive_watch), (12, self.start_shares),
+                    self.later((5, self.start_linux_menu), (8, self.start_shell_verbs), (10, self.start_drive_watch),
+                               (12, self.start_shares),
                                (15, self.start_network_places), (30, self.pin_recent))
                 if ready and has_tray:
                     missing = None
