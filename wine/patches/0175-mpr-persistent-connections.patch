@@ -33,8 +33,8 @@ connection (mountmgr). WNetGetConnection3W says whether a drive is connected
 WNetRestoreConnectionW does, without a window if asked to. A drive that
 cannot be reconnected for a window is reported in a message, as Windows does
 (XP's shell shows nothing itself).
-Evidence: tests/netdrive.c in the XP session on the bench, with LunaticOS's
-provider (xp-explorer/helpers/lunaticnp.c) against a Samba server.
+Evidence: tests/netdrive.c in the XP session on the bench, with win4wine's
+provider (xp-explorer/helpers/linuxnp.c) against a Samba server.
 Scope: all programs.
 ---
  dlls/mpr/mpr.rc   |   2 +

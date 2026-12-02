@@ -15,7 +15,7 @@ mountmgr deletes the "d::" links without a "d:" link that have no drive type in
 Software\Wine\Drives or name a /dev/sd*, /dev/mmcblk* or /dev/loop* device
 (UDisks2 reports the drives there are again), and the drives under /media or
 /run/media, with a device link, whose mount point does not exist.
-Evidence: tools/bench/udisks-mock.py in the XP session on the bench: sticks
+Evidence: a UDisks2 stand-in in the XP session on the bench: sticks
 plugged and pulled out, and leftover links made by hand before a start.
 Scope: all programs; drives UDisks reports, and leftover links of removable
 drives.

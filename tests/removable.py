@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """session/removable.py with a stand-in for udisksctl and the text udisksctl
-prints (taken from udisks 2.10 with tools/bench/udisks-mock.py, and shortened).
+prints (taken from udisks 2.10, and shortened).
 No Wine, no UDisks2, no devices.
 
     tests/removable.py

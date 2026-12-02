@@ -357,7 +357,7 @@ class Session:
                    'shell-verbs')
 
     def start_drive_watch(self):
-        """Once the shell is up: network drives (lunaticnp.dll) whose computer
+        """Once the shell is up: network drives (linuxnp.dll) whose computer
         does not answer are disconnected until it does. The XP shell only."""
         if self.drive_watch or self.shell['marker'] != 'xp-shell.json':
             return
@@ -365,7 +365,7 @@ class Session:
                                       'netdrives')
 
     def start_shares(self):
-        """Once the shell is up: Samba, if folders are shared (lunaticshare.dll,
+        """Once the shell is up: Samba, if folders are shared (linuxshare.dll,
         session/smb_share.py). It runs on after the session, as XP's shares do."""
         if self.shares or self.shell['marker'] != 'xp-shell.json':
             return

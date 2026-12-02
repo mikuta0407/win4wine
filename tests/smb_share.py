@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """session/smb_share.py with stand-ins for "net" and systemctl and a made-up
 usershare folder. Real folders and their POSIX ACLs under a temporary folder,
-so run it in the bench container, not on the computer that works on the
+so run it in a container or virtual machine, not on the computer that works on the
 change: it changes the rights of folders there.
 
     tests/smb_share.py
@@ -229,7 +229,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(result.read_text().split('\n')[:2], ['error', str(helper.INVALID_PARAMETER)])
         self.assertIn("'Photos'", log.getvalue())
 
-    # Entries on the folders above a share (plans/acl-overhaul.md, task 9).
+    # Entries on the folders above a share.
 
     def test_home_entry(self):
         pictures = self.home / 'Pictures'

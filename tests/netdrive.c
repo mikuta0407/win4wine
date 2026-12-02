@@ -1,9 +1,9 @@
 /* Network drives, as programs use them: mapping, listing, universal names,
  * passwords, open files, remembered connections. Needs the XP session with
- * LunaticOS's network provider (xp-explorer/helpers/lunaticnp.c, Wine patch
- * 0175) and a server with the shares of tools/bench/smb-peer.sh:
+ * win4wine's network provider (xp-explorer/helpers/linuxnp.c, Wine patch
+ * 0175) and a Samba server with the shares and the password the checks below
+ * expect (LunaticOS's test container had one):
  *
- *   tools/bench/bench.sh smb NAME
  *   netdrive-test.exe [SERVER]          SERVER is "laptop" by default
  *   netdrive-test.exe time \\SERVER\SHARE [FOLDER]
  *
@@ -18,7 +18,7 @@
  * Uses drive V:, which must be free, and forgets what it remembered. No other
  * drive may be on the server's shares, which would stay mounted for it. Prints
  * PASS or FAIL for each check; the exit code is the number of failures. Not for
- * a real XP: the shares and the password are the bench's. */
+ * a real XP: the shares and the password are the test server's. */
 #include <windows.h>
 #include <winnetwk.h>
 #include <stdio.h>

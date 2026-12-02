@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """session/polkit_agent.py: the queue of requests, every way one ends, "hide",
 the users and the texts the prompt gets, and the log, with a made-up prompt.
-No D-Bus, no X, no root; tools/bench/polkit-test.sh tries it with polkit.
+No D-Bus, no X, no root.
 
     tests/polkit_agent.py
 """

@@ -1,9 +1,9 @@
 /* Folder sharing as XP's Sharing tab (ntshrui.dll) does it: shares through
- * netapi32 (Wine patch 0180) and LunaticOS's share provider
- * (xp-explorer/helpers/lunaticshare.c), the firewall it asks about (0181),
+ * netapi32 (Wine patch 0180) and win4wine's share provider
+ * (xp-explorer/helpers/linuxshare.c), the firewall it asks about (0181),
  * the access it reads from a security descriptor (0182) and the class it asks
  * whether guests may come in. Needs the XP session with Samba set up
- * (session/samba_setup.py; in the bench "bench.sh start" does it):
+ * (session/samba_setup.py):
  *
  *   netshare-test.exe
  *

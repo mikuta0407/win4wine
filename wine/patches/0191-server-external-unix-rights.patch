@@ -46,7 +46,7 @@ Change: in the XP session only.
 - read_unix_acl, write_unix_acl (fd.c): the attributes system.posix_acl_access
   and system.posix_acl_default, version 2, at most 64 entries.
 Evidence: tests/file_acl.py --task 6 on the bench: 0 failures (C1 to C13, C18,
-C21 to C23, A). tests/recycle.c as startmenu.exe on C: and H: (plans/acl-overhaul.md, task 4): exit 0 and the bin lists the earlier files too.
+C21 to C23, A). tests/recycle.c as startmenu.exe on C: and H:: exit 0 and the bin lists the earlier files too.
 tests/netshare.c, tests/inherit-source.c and tests/home-rights.c pass; the home
 folder stays 0700. tests/file_acl.py case C28, and XP's Sharing tab on the
 bench: "Make this folder private" stays ticked.
@@ -462,7 +462,7 @@ index 4fc1dfc..a9bdfaa 100644
      return sd;
  }
  
-+/* In the XP session the list of a file or folder is made from its POSIX ACL (task 6 of plans/acl-overhaul.md):
++/* In the XP session the list of a file or folder is made from its POSIX ACL:
 + * what Linux programs see and what XP's dialogs show are then the same. */
 +static int opens_home( const struct stat *st );
 +static mode_t file_access_to_mode( unsigned int access );
@@ -968,7 +968,7 @@ index 81fd4a6..0732276 100644
  
 +struct stat;
 +
-+/* POSIX ACLs of files and folders (plans/acl-overhaul.md, task 6): the access ACL, and on folders the default ACL */
++/* POSIX ACLs of files and folders: the access ACL, and on folders the default ACL */
 +#define UNIX_ACL_USER_OBJ   0x01
 +#define UNIX_ACL_USER       0x02
 +#define UNIX_ACL_GROUP_OBJ  0x04

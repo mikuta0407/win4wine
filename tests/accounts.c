@@ -1,12 +1,11 @@
 /* XP's User Accounts' calls, as netplwiz makes them, through netapi32 and
- * advapi32 (Wine patches 0183 and 0184) into LunaticOS's account provider
- * (xp-explorer/helpers/lunaticaccounts.c). PASS or FAIL for each check; the
+ * advapi32 (Wine patches 0183 and 0184) into win4wine's account provider
+ * (xp-explorer/helpers/linuxaccounts.c). PASS or FAIL for each check; the
  * exit code is the number of failures.
  *
- *   accounts-test.exe                     the reads (the bench's "tester" is the
- *                                         administrator)
+ *   accounts-test.exe                     the reads
  *   WIN4WINE_ACCOUNT_TEST=1 accounts-test.exe
- *                                         also creates lunatictest, changes it and
+ *                                         also creates w4wtest, changes it and
  *                                         removes it: real accounts, bench only
  *
  * tests/accounts-provider.c checks the provider on its own. */
@@ -118,7 +117,7 @@ static void reads(void)
 
 static void changes(void)
 {
-    USER_INFO_1 add = {L"lunatictest", L"pw one", 0, USER_PRIV_USER, NULL, NULL, UF_SCRIPT, NULL};
+    USER_INFO_1 add = {L"w4wtest", L"pw one", 0, USER_PRIV_USER, NULL, NULL, UF_SCRIPT, NULL};
     USER_INFO_1 bad = {L"Bad Name", L"pw", 0, USER_PRIV_USER, NULL, NULL, UF_SCRIPT, NULL};
     USER_INFO_1003 password = {L"pw two"};
     LOCALGROUP_MEMBERS_INFO_3 member;
@@ -127,30 +126,30 @@ static void changes(void)
     BYTE *buffer = NULL;
 
     GetComputerNameW(computer, &computer_size);
-    _snwprintf(qualified, ARRAYSIZE(qualified), L"%ls\\lunatictest", computer);
+    _snwprintf(qualified, ARRAYSIZE(qualified), L"%ls\\w4wtest", computer);
     member.lgrmi3_domainandname = qualified;
 
-    check("NetUserAdd of lunatictest succeeds", NetUserAdd(NULL, 1, (BYTE *)&add, &parm) == NERR_Success);
-    check("NetUserAdd of lunatictest again is NERR_UserExists",
+    check("NetUserAdd of w4wtest succeeds", NetUserAdd(NULL, 1, (BYTE *)&add, &parm) == NERR_Success);
+    check("NetUserAdd of w4wtest again is NERR_UserExists",
           NetUserAdd(NULL, 1, (BYTE *)&add, &parm) == NERR_UserExists);
     check("NetUserAdd of a bad name is NERR_BadUsername",
           NetUserAdd(NULL, 1, (BYTE *)&bad, &parm) == NERR_BadUsername);
     check("NetLocalGroupAddMembers of Administrators (level 3) succeeds",
           NetLocalGroupAddMembers(NULL, L"Administrators", 3, (BYTE *)&member, 1) == NERR_Success);
-    check("NetUserGetLocalGroups lists Administrators for lunatictest",
-          NetUserGetLocalGroups(NULL, L"lunatictest", 0, 0, &buffer, MAX_PREFERRED_LENGTH, &entries, &total) ==
+    check("NetUserGetLocalGroups lists Administrators for w4wtest",
+          NetUserGetLocalGroups(NULL, L"w4wtest", 0, 0, &buffer, MAX_PREFERRED_LENGTH, &entries, &total) ==
           NERR_Success && entries == 1 && !wcscmp(((LOCALGROUP_USERS_INFO_0 *)buffer)->lgrui0_name, L"Administrators"));
     NetApiBufferFree(buffer);
     buffer = NULL;
     check("NetLocalGroupDelMembers takes it back",
           NetLocalGroupDelMembers(NULL, L"Administrators", 3, (BYTE *)&member, 1) == NERR_Success);
     check("NetUserSetInfo level 1003 changes the password",
-          NetUserSetInfo(NULL, L"lunatictest", 1003, (BYTE *)&password, &parm) == NERR_Success);
+          NetUserSetInfo(NULL, L"w4wtest", 1003, (BYTE *)&password, &parm) == NERR_Success);
     check("NetUserDel of tester is refused (ERROR_ACCESS_DENIED)",
           NetUserDel(NULL, L"tester") == ERROR_ACCESS_DENIED);
-    check("NetUserDel of lunatictest succeeds", NetUserDel(NULL, L"lunatictest") == NERR_Success);
-    check("NetUserDel of lunatictest again is NERR_UserNotFound",
-          NetUserDel(NULL, L"lunatictest") == NERR_UserNotFound);
+    check("NetUserDel of w4wtest succeeds", NetUserDel(NULL, L"w4wtest") == NERR_Success);
+    check("NetUserDel of w4wtest again is NERR_UserNotFound",
+          NetUserDel(NULL, L"w4wtest") == NERR_UserNotFound);
 }
 
 int wmain(void)

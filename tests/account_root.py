@@ -203,7 +203,7 @@ class Accounts(unittest.TestCase):
     def test_last_admin(self):
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'tester'], uid=1000)[:2],
                          ['error', str(helper.LAST_ADMIN)])
-        # audio is not a group LunaticOS manages.
+        # audio is not a group win4wine manages.
         self.assertEqual(self.answer(['group', 'remove', 'audio', 'tester'])[:2],
                          ['error', str(helper.INVALID_PARAMETER)])
 

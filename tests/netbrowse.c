@@ -1,10 +1,10 @@
 /* Browsing the network, as XP's shell does it: the workgroup, its computers,
  * a computer's shares, what a \\server\share name stands for, and connections
- * without a drive letter. Needs the XP session with LunaticOS's network
- * provider (xp-explorer/helpers/lunaticnp.c, Wine patch 0179) and a server
- * with the shares of tools/bench/smb-peer.sh:
+ * without a drive letter. Needs the XP session with win4wine's network
+ * provider (xp-explorer/helpers/linuxnp.c, Wine patch 0179) and a Samba
+ * server with the shares and the password the checks below expect (LunaticOS's
+ * test container had one):
  *
- *   tools/bench/bench.sh smb NAME
  *   netbrowse-test.exe [SERVER]          SERVER is "laptop" by default
  *
  * Run it with the session's D-Bus (DBUS_SESSION_BUS_ADDRESS), with no saved
@@ -14,7 +14,7 @@
  * The computers of the workgroup are those session/network_places.py lists; the
  * check writes its own list in place of that file and puts the old one back.
  * Prints PASS or FAIL for each check; the exit code is the number of failures.
- * Not for a real XP: the shares and the password are the bench's. */
+ * Not for a real XP: the shares and the password are the test server's. */
 #ifndef UNICODE
 #define UNICODE
 #endif

@@ -1,4 +1,4 @@
-LIBRARY lunaticnp.dll
+LIBRARY linuxnp.dll
 EXPORTS
     NPGetCaps@4
     NPAddConnection@12

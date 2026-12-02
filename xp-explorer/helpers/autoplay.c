@@ -34,7 +34,7 @@
 
 /* How long XP's Explorer gets, after a drive arrived, to take it in before a
  * window of it is asked for: one asked for too early shows "E:\" without the
- * label and an empty address bar, and keeps them. On the bench 2.6 s were too
+ * label and an empty address bar, and keeps them. In LunaticOS's tests 2.6 s were too
  * short and 3.2 s enough. */
 #define SETTLE_MS 3500
 /* How long looking at the files may take: the dialog must not wait for a large stick. */

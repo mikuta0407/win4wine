@@ -22,8 +22,8 @@ are given comes from our traces. The callback's form is the documented
 PFNPROPSHEETUI, and the spooler is documented to give CPSUI a driver's functions
 this way ("Methods for specifying pages", Windows driver documentation). The
 data of DocumentPropertySheets has the size of a DOCUMENTPROPERTYHEADER in our
-trace; the data of DevicePropertySheets we do not read. plans/printers.md,
-task 4, on the bench.
+trace; the data of DevicePropertySheets we do not read. Tried
+on the bench.
 Scope: all processes (no opt-in): both functions were missing.
 ---
  dlls/winspool.drv/info.c            | 62 +++++++++++++++++++++++++++++++++++++

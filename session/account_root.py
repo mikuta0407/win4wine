@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Change the EeePC's accounts for XP's User Accounts. Runs as root, through pkexec.
+"""Change this computer's accounts for XP's User Accounts. Runs as root, through pkexec.
 
   win4wine-account add NAME FULLNAME       the password on stdin, one line
   win4wine-account delete NAME
@@ -231,7 +231,7 @@ def fullname(system, name, new):
 def group(system, action, group_name, name):
     check_name(name)
     if group_name not in GROUPS:
-        raise Refused(INVALID_PARAMETER, f'Not a group LunaticOS manages: {group_name}')
+        raise Refused(INVALID_PARAMETER, f'Not a group win4wine manages: {group_name}')
     account = account_of(system, name)
     if action == 'add':
         if system.in_group(account, group_name):

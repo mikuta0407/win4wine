@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The session's polkit agent: it has the permission prompt ask for an
-administrator's password (plans/uac.md).
+administrator's password.
 
   polkit_agent.py [--dpi N] [--assets DIR] [--lock-request PATH] [--hidden]
   polkit_agent.py --process PID --prompt COMMAND    only for tests
@@ -8,7 +8,7 @@ administrator's password (plans/uac.md).
 --dpi, --assets and --lock-request (what Win+L in the prompt writes) go to the
 prompt. With --hidden it starts as after "hide".
 
-It registers with polkitd at /org/lunaticos/PolicyKit1/AuthenticationAgent as
+It registers with polkitd at /org/win4wine/PolicyKit1/AuthenticationAgent as
 the agent of this login session (XDG_SESSION_ID, or the one logind names for
 this process), or of the process PID, and again each time polkitd appears on
 the bus. Another agent being registered ends it with exit status 2.
@@ -57,7 +57,7 @@ import sys
 from gi.repository import Gio, GLib
 
 ROOT = Path(__file__).resolve().parents[1]
-PATH = '/org/lunaticos/PolicyKit1/AuthenticationAgent'
+PATH = '/org/win4wine/PolicyKit1/AuthenticationAgent'
 INTERFACE = 'org.freedesktop.PolicyKit1.AuthenticationAgent'
 XML = f'''<node><interface name="{INTERFACE}">
 <method name="BeginAuthentication">

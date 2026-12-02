@@ -183,7 +183,7 @@ def surface_of(data, width, height):
 # Drawing ------------------------------------------------------------
 
 def shield(cr, x, y, s):
-    """Ours: a night-blue shield with a silver rim and LunaticOS's crescent moon."""
+    """Ours: a night-blue shield with a silver rim and a crescent moon."""
     def outline(inset):
         u, v, k = x + inset, y + inset, s - 2 * inset
         cr.new_path()

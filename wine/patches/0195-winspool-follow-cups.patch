@@ -36,7 +36,7 @@ runs under the import's mutex; the printer then keeps Wine's built-in PPD.
 An import after the first one leaves the PPDs to be fetched again at the next
 start only, and an existing printer's comment and location follow CUPS.
 OpenPrinter looks at the import's deletion mark under the import's mutex.
-Evidence: plans/printers.md, task 3, on the bench (the XP session in Docker, the
+Evidence: on the bench (the XP session in Docker, the
 queues "PDF" and "Laser"): both are listed with PDF as the default; a queue added
 and deleted with lpadmin shows and goes within 10 s; 60 s without a change import
 nothing and fetch no PPD; ten openings leave the thread count as it was; with

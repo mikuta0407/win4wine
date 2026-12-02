@@ -9,8 +9,8 @@
  * of a new folder in it, which must not. Prints PASS or FAIL for each check;
  * the exit code is the number of failures. Needs the XP session's server, the
  * home folder closed to others (mode 0700), and no file home-rights-probe in
- * it. WITHOUT THE PATCH IT OPENS THE HOME FOLDER: run it on the bench only, and
- * "chmod 700" the home folder there if it fails. */
+ * it. WITHOUT THE PATCH IT OPENS THE HOME FOLDER: run it only in a container or
+ * virtual machine, and "chmod 700" the home folder there if it fails. */
 #ifndef UNICODE
 #define UNICODE
 #endif

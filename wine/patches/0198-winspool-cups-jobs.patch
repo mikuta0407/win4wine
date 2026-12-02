@@ -32,7 +32,7 @@ loop on a nearly full backlog, past the check of cups_connect in 0195). Only a
 server error (0x05xx) counts as no answer; another error, such as a refusal, is
 an answer, and the printers are still listed.
 Evidence: Microsoft's documentation of EnumJobs, GetJob, JOB_INFO_1, JOB_INFO_2
-and PRINTER_INFO_2. plans/printers.md, task 5, on the bench: the window lists the
+and PRINTER_INFO_2. On the bench: the window lists the
 jobs of a paused queue, a job added or cancelled shows within seconds without an
 import, an empty queue opens with no error, and CUPS out of reach gives "Failed
 to open, retrying" after 3 s. tests/print-jobs.c passes in both sizes. With

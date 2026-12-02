@@ -1,12 +1,11 @@
-/* LunaticOS's account provider (xp-explorer/helpers/lunaticaccounts.c) called
+/* win4wine's account provider (xp-explorer/helpers/linuxaccounts.c) called
  * directly, as Wine's netapi32 calls it (patch 0183): the lists, the
  * information, the groups, the SIDs and the changes, with PASS or FAIL for each
  * check. No netapi32 patch needed; the provider is loaded from C:\xp\bin, and
  * the changes go through session/account.py and the root helper (pkexec).
  *
- *   accounts-provider-test.exe           the reads (on the bench, "tester" is
- *                                        the administrator)
- *   WIN4WINE_ACCOUNT_TEST=1 ...          also creates lunatictest, changes it and
+ *   accounts-provider-test.exe           the reads
+ *   WIN4WINE_ACCOUNT_TEST=1 ...          also creates w4wtest, changes it and
  *                                        removes it. Real accounts: bench only.
  *
  * The exit code is the number of failures. */
@@ -21,10 +20,10 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-#define PROVIDER L"C:\\xp\\bin\\lunaticaccounts.dll"
-#define TEST_USER L"lunatictest"
+#define PROVIDER L"C:\\xp\\bin\\linuxaccounts.dll"
+#define TEST_USER L"w4wtest"
 /* The same account as a user may type it: names have no case in XP. */
-#define TYPED_USER L"LunaticTest"
+#define TYPED_USER L"W4WTest"
 
 typedef NET_API_STATUS (WINAPI *user_enum)(DWORD, DWORD, BYTE **, DWORD, DWORD *, DWORD *, DWORD *);
 typedef NET_API_STATUS (WINAPI *user_get_info)(const WCHAR *, DWORD, BYTE **);
@@ -226,8 +225,8 @@ static void changes(void)
     USER_INFO_1 add = {(WCHAR *)TYPED_USER, L"pw one", 0, USER_PRIV_USER, NULL, NULL, 0, NULL};
     USER_INFO_1 bad = {(WCHAR *)L"Bad Name", L"pw", 0, USER_PRIV_USER, NULL, NULL, 0, NULL};
     USER_INFO_1003 password = {L"pw two"};
-    USER_INFO_1011 full = {L"Lunatic Test"};
-    USER_INFO_1011 recapitalized = {L"lunatic TEST"};
+    USER_INFO_1011 full = {L"W4W Test"};
+    USER_INFO_1011 recapitalized = {L"w4w TEST"};
     USER_INFO_11 *info = NULL;
     LOCALGROUP_MEMBERS_INFO_3 qualified;
     WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1], qualified_name[64], typed_qualified[64];
@@ -240,27 +239,27 @@ static void changes(void)
     qualified.lgrmi3_domainandname = qualified_name;
     _snwprintf(typed_qualified, ARRAYSIZE(typed_qualified), L"%ls\\%ls", computer, TYPED_USER);
 
-    check("UserAdd of LunaticTest succeeds", api.add_user(1, (BYTE *)&add, &parm) == NERR_Success);
-    check("UserAdd of lunatictest again is NERR_UserExists (2224)",
+    check("UserAdd of W4WTest succeeds", api.add_user(1, (BYTE *)&add, &parm) == NERR_Success);
+    check("UserAdd of w4wtest again is NERR_UserExists (2224)",
           api.add_user(1, (BYTE *)&add, &parm) == 2224);
     check("UserAdd of a bad name is NERR_BadUsername (2202)", api.add_user(1, (BYTE *)&bad, &parm) == 2202);
-    check("UserGetInfo of it finds the account lunatictest, in lower case",
+    check("UserGetInfo of it finds the account w4wtest, in lower case",
           api.user_info(TYPED_USER, 11, (BYTE **)&info) == NERR_Success && !wcscmp(info->usri11_name, TEST_USER));
     NetApiBufferFree(info);
     info = NULL;
 
-    check("Administrators gets lunatictest (level 3)",
+    check("Administrators gets w4wtest (level 3)",
           api.add_members(L"Administrators", 3, (BYTE *)&qualified, 1) == NERR_Success);
-    check("lunatictest is then an administrator",
+    check("w4wtest is then an administrator",
           api.user_groups(TEST_USER, 0, 0, &buffer, MAX_PREFERRED_LENGTH, &entries, &total) == NERR_Success &&
           entries == 1 && !wcscmp(((LOCALGROUP_USERS_INFO_0 *)buffer)[0].lgrui0_name, L"Administrators"));
     NetApiBufferFree(buffer);
     buffer = NULL;
-    check("Administrators loses lunatictest again", api.del_members(L"Administrators", 3, (BYTE *)&qualified, 1) ==
+    check("Administrators loses w4wtest again", api.del_members(L"Administrators", 3, (BYTE *)&qualified, 1) ==
           NERR_Success);
-    check("Power Users already has lunatictest: success, not 1378",
+    check("Power Users already has w4wtest: success, not 1378",
           api.add_members(L"Power Users", 3, (BYTE *)&qualified, 1) == NERR_Success);
-    check("Power Users has lunatictest as a standard user",
+    check("Power Users has w4wtest as a standard user",
           api.user_groups(TEST_USER, 0, 0, &buffer, MAX_PREFERRED_LENGTH, &entries, &total) == NERR_Success &&
           entries == 1 && !wcscmp(((LOCALGROUP_USERS_INFO_0 *)buffer)[0].lgrui0_name, L"Power Users"));
     NetApiBufferFree(buffer);
@@ -270,21 +269,21 @@ static void changes(void)
           NERR_Success);
     check("SetInfo 1011 changes the full name", api.set_user(TEST_USER, 1011, (BYTE *)&full, &parm) == NERR_Success);
     check("the full name is the new one", api.user_info(TEST_USER, 11, (BYTE **)&info) == NERR_Success &&
-          !wcscmp(info->usri11_full_name, L"Lunatic Test"));
+          !wcscmp(info->usri11_full_name, L"W4W Test"));
     NetApiBufferFree(info);
     info = NULL;
     check("SetInfo 1011 changes the full name's capitals",
           api.set_user(TYPED_USER, 1011, (BYTE *)&recapitalized, &parm) == NERR_Success);
     check("the full name has the new capitals", api.user_info(TEST_USER, 11, (BYTE **)&info) == NERR_Success &&
-          !wcscmp(info->usri11_full_name, L"lunatic TEST"));
+          !wcscmp(info->usri11_full_name, L"w4w TEST"));
     NetApiBufferFree(info);
     info = NULL;
     check("SetInfo level 0 (a rename) is ERROR_NOT_SUPPORTED",
           api.set_user(TEST_USER, 0, (BYTE *)&add, &parm) == ERROR_NOT_SUPPORTED);
     check("tester cannot be deleted (ERROR_ACCESS_DENIED)", api.del_user(L"tester") == ERROR_ACCESS_DENIED);
-    check("UserDel of COMPUTER\\LunaticTest succeeds", api.del_user(typed_qualified) == NERR_Success);
-    check("UserGetInfo of lunatictest is gone", api.user_info(TEST_USER, 1, (BYTE **)&info) == NERR_UserNotFound);
-    check("UserDel of lunatictest again is NERR_UserNotFound (2221)", api.del_user(TEST_USER) == NERR_UserNotFound);
+    check("UserDel of COMPUTER\\W4WTest succeeds", api.del_user(typed_qualified) == NERR_Success);
+    check("UserGetInfo of w4wtest is gone", api.user_info(TEST_USER, 1, (BYTE **)&info) == NERR_UserNotFound);
+    check("UserDel of w4wtest again is NERR_UserNotFound (2221)", api.del_user(TEST_USER) == NERR_UserNotFound);
 }
 
 int wmain(void)

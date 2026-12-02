@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Share folders with Samba's usershares, for XP's Sharing tab.
 
-  smb_share.py REQUEST    as LunaticOS's share provider runs it
-                          (xp-explorer/helpers/lunaticshare.c)
+  smb_share.py REQUEST    as win4wine's share provider runs it
+                          (xp-explorer/helpers/linuxshare.c)
   smb_share.py --start    start Samba if something is shared (the session,
                           at logon); puts back what the folders above need
   smb_share.py --clear    take back every entry this made (for samba_setup.py
@@ -24,7 +24,7 @@ Samba runs only while something is shared: it is started with a share and
 stopped with the last one. session/samba_setup.py sets it up and lets the
 session's user do both; the user must be in the group sambashare.
 
-Visitors act as the account lunatic-net (samba_setup.py makes it). To reach a
+Visitors act as the account win4wine-net (samba_setup.py makes it). To reach a
 share they must pass through the folders above it, so each of those gets an
 entry for that account that lets it pass (execute, nothing else), unless it
 can pass already. Entries are kept in ~/.local/state/win4wine/share-entries.json
@@ -51,7 +51,7 @@ from smb_connect import Refused  # noqa: E402
 
 USERSHARES = '/var/lib/samba/usershares'
 # The account visitors act as (session/samba_setup.py makes it).
-ACCOUNT = 'lunatic-net'
+ACCOUNT = 'win4wine-net'
 # What a visitor's entry on a folder above a share gives: passing through, nothing else.
 EXECUTE = 1
 
@@ -103,8 +103,7 @@ def above(path):
 
 def is_private(path):
     """Whether PATH is a private folder. Never by the mode alone: its mode gives the group and others nothing, and
-    its stored list exists and gives none of OPEN_SIDS a right that children would not inherit (plans/acl-overhaul.md,
-    "How smb_share.py tells a private folder"). A list that cannot be read counts as private, the safe side."""
+    its stored list exists and gives none of OPEN_SIDS a right that children would not inherit. A list that cannot be read counts as private, the safe side."""
     if os.stat(path).st_mode & 0o077:
         return False
     try:

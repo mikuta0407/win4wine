@@ -364,7 +364,7 @@ index 03037b6..b30de51 100644
 +}
 +
 +/* Sets a file's or folder's security, and passes a change of what a folder's list hands down on to the children that
-+ * follow it, and from them further (plans/acl-overhaul.md, task 14).  A child whose list is protected keeps it, and
++ * follow it, and from them further.  A child whose list is protected keeps it, and
 + * so does all inside it; rights that open a folder up are not given to dot files or to files with several links.
 + * Returns the first error. */
 +static DWORD propagate_security( LPWSTR name, SECURITY_INFORMATION info, PSID owner, PSID group,

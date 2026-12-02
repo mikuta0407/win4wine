@@ -1,5 +1,5 @@
-/* Asking a Linux helper script beside the calling DLL, as LunaticOS's network
- * provider (lunaticnp.c) and share provider (lunaticshare.c) do.
+/* Asking a Linux helper script beside the calling DLL, as win4wine's network
+ * provider (linuxnp.c) and share provider (linuxshare.c) do.
  *
  * Wine gives a Linux program neither its standard input nor its exit status:
  * the request, which may hold a password, goes into a file in the user's
@@ -91,7 +91,7 @@ static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *re
         return ERROR_NO_NETWORK;
     wcscpy(slash + 1, name);
 
-    snprintf(unix_path, sizeof(unix_path), "/run/user/%lu/lunatic-%lu-%lu-%ld", uid, GetCurrentProcessId(),
+    snprintf(unix_path, sizeof(unix_path), "/run/user/%lu/win4wine-%lu-%lu-%ld", uid, GetCurrentProcessId(),
              GetTickCount(), InterlockedIncrement(&serial));
     snprintf(unix_answer, sizeof(unix_answer), "%s.result", unix_path);
     swprintf(path, MAX_PATH, L"Z:%hs", unix_path);

@@ -261,8 +261,8 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 
 ## LunaticOS から入った機能
 
-[LunaticOS](https://github.com/chrisnew/LunaticOS) で作られ、取り込んだものです。コードのコメントにある `plans/…` と
-`tools/bench/…` は LunaticOS のリポジトリのファイル（設計の記録と、開発用の Docker の環境）で、こちらには入れていません。
+[LunaticOS](https://github.com/chrisnew/LunaticOS) で作られ、取り込んだものです。パッチの説明やコメントにある「the bench」は
+LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作者が測った実機（Atom N550）のことです。
 
 ### USB メモリとディスク イメージ
 
@@ -280,12 +280,12 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 
 - マイ ネットワーク（`session/network_places.py`）: Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、Web ページ、プリンタ、SSH、
   共有のあるコンピュータのショートカットを置きます。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
-- ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `lunaticnp.dll`
-  （`xp-explorer/helpers/lunaticnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
+- ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `linuxnp.dll`
+  （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
   （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
   `session/netdrive_watch.py` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
   ほかのドライブが待たされないようにします）。
-- 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `lunaticshare.dll` に共有を頼み、
+- 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `linuxshare.dll` に共有を頼み、
   `session/smb_share.py` が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
 
 ### アクセス権とユーザー アカウント
@@ -293,7 +293,7 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 - Wine は DACL を拡張属性 `user.wine.dacl` に残します（0120）。XP のセッションでは 0187〜0194 で、XP のアクセス権を Linux の
   POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（`session/posix_acl.py` と `session/wine_dacl.py` は
   同じ形式を Python で読み書きします）。ホームフォルダはほかの人に開きません（0189）。
-- XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `lunaticaccounts.dll` にアカウントを頼み、
+- XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
   `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit_agent.py`）が、画面を灰色にした XP の見た目の

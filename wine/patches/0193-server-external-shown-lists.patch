@@ -171,7 +171,7 @@ index a9bdfaa..da3d017 100644
 +    return acl_within( a, b ) && acl_within( b, a );
 +}
 +
-+/* whether the list SD still gives the rights the file has (rule 2 of plans/acl-overhaul.md); with WITH_DEFAULT also
++/* whether the list SD still gives the rights the file has; with WITH_DEFAULT also
 + * what the folder, if it has a default ACL, passes on */
 +static int list_fits( int unix_fd, const struct stat *st, const struct security_descriptor *sd, int with_default )
 +{

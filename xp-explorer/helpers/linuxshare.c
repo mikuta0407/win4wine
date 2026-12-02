@@ -1,4 +1,4 @@
-/* LunaticOS's share provider: XP's folder sharing over Samba's usershares.
+/* win4wine's share provider: XP's folder sharing over Samba's usershares.
  *
  * XP's Sharing tab (ntshrui.dll) shares folders with netapi32's NetShare*
  * functions, which Wine does not have for the local computer: Wine's
@@ -13,7 +13,7 @@
  *
  * "Allow network users to change my files" is Everyone's access in the
  * share's security descriptor: full control with it, reading without. Visitors,
- * guests or with an account, act as lunatic-net (session/samba_setup.py).
+ * guests or with an account, act as win4wine-net (session/samba_setup.py).
  *
  * A usershare names a Linux folder; the Windows path it was shared by is kept
  * in HKLM\Software\win4wine\Shares, since several can lead to one folder, and
