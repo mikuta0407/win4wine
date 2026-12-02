@@ -7,7 +7,9 @@
 #include <stdio.h>
 int main(void)
 {
-    OSVERSIONINFOEXA v = {sizeof(v)};
+    OSVERSIONINFOEXA v;
+    ZeroMemory(&v, sizeof(v));
+    v.dwOSVersionInfoSize = sizeof(v);
     if (!GetVersionExA((OSVERSIONINFOA *)&v)) return 2;
     printf("%lu.%lu product type %u suite mask 0x%x\n", v.dwMajorVersion, v.dwMinorVersion, v.wProductType, v.wSuiteMask);
     {
