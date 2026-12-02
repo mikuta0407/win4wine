@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import signal
 import struct
+import subprocess
 from Xlib import X, XK, Xatom, Xutil, display, error, protocol
 from Xlib.ext import composite
 from icons import payload as icon_payload
@@ -17,16 +18,30 @@ IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
 VIRTUAL_KEYS = {XK.XK_Tab: 0x09, XK.XK_Pause: 0x13, XK.XK_Break: 0x13, XK.XK_space: 0x20,
                 XK.XK_Escape: 0x1b, XK.XK_Return: 0x0d,
                 XK.XK_Left: 0x25, XK.XK_Up: 0x26, XK.XK_Right: 0x27, XK.XK_Down: 0x28}
+# The keyboard's volume keys (XF86AudioRaiseVolume, XF86AudioLowerVolume,
+# XF86AudioMute) change the default sink, as XP's set its master volume,
+# through PipeWire (wpctl) or PulseAudio (pactl) like xptray's volume flyout.
+VOLUME_STEP = 3
+VOLUME_KEYS = {
+    0x1008ff13: f'if command -v wpctl >/dev/null; then wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ {VOLUME_STEP}%+; '
+                f'else v=$(pactl get-sink-volume @DEFAULT_SINK@ | awk \'/Volume/{{gsub("%","",$5); print $5; exit}}\'); '
+                f'if [ "${{v:-0}}" -ge {100 - VOLUME_STEP} ]; then pactl set-sink-volume @DEFAULT_SINK@ 100%; '
+                f'else pactl set-sink-volume @DEFAULT_SINK@ +{VOLUME_STEP}%; fi; fi',
+    0x1008ff11: f'if command -v wpctl >/dev/null; then wpctl set-volume @DEFAULT_AUDIO_SINK@ {VOLUME_STEP}%-; '
+                f'else pactl set-sink-volume @DEFAULT_SINK@ -{VOLUME_STEP}%; fi',
+    0x1008ff12: 'if command -v wpctl >/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; '
+                'else pactl set-sink-mute @DEFAULT_SINK@ toggle; fi',
+}
 
 
 class Inotify:
-    """Wake for the proxy's command and frame files in the IPC directory."""
+    """Wake for the proxy's command and frame files in the IPC directory
+    (MASK: the inotify events to wake for; tray.py's are only renamed)."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, mask=IN_CLOSE_WRITE | IN_MOVED_TO):
         libc = ctypes.CDLL(None, use_errno=True)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(directory),
-                                                 IN_CLOSE_WRITE | IN_MOVED_TO) < 0:
+        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(directory), mask) < 0:
             raise OSError(ctypes.get_errno(), 'inotify')
 
     def names(self):
@@ -83,7 +98,12 @@ class Manager:
         # Their frames are redirected only while they move (frame_moves).
         self.redirect = redirect and self.d.has_extension('Composite')
         self.previous_classes = None
+        self.previous_owners = None
         self.overlays = {}  # override-redirect Windows 7 shell windows kept above the taskbar and Start menu
+        # Mapped override-redirect top-level windows: Wine's menus (the Start
+        # menu's All Programs cascades), tooltips and other popups that place
+        # themselves and that raising the taskbar or Start menu must not cover.
+        self.unmanaged = set()
         # Windows without a cursor of their own, such as the menus of Linux
         # applications while they hold the pointer, show the root's: an
         # arrow, as window managers set, instead of the X server's cross.
@@ -99,7 +119,7 @@ class Manager:
                      '_NET_CLIENT_LIST_STACKING', '_NET_ACTIVE_WINDOW', '_NET_WORKAREA',
                      '_NET_NUMBER_OF_DESKTOPS', '_NET_CURRENT_DESKTOP', '_NET_WM_STATE',
                      '_NET_WM_STATE_HIDDEN', '_NET_WM_STATE_MAXIMIZED_VERT', '_NET_WM_STATE_MAXIMIZED_HORZ',
-                     '_NET_WM_STATE_ABOVE',
+                     '_NET_WM_STATE_ABOVE', '_NET_WM_STATE_FULLSCREEN',
                      '_NET_WM_WINDOW_TYPE', '_NET_WM_WINDOW_TYPE_DESKTOP', '_NET_WM_WINDOW_TYPE_DOCK',
                      '_NET_WM_ICON', '_NET_FRAME_EXTENTS', '_NET_CLOSE_WINDOW', '_NET_WM_STRUT', '_NET_WM_STRUT_PARTIAL']
         self.setprop(self.root, '_NET_SUPPORTED', Xatom.ATOM, [self.atom(a) for a in supported])
@@ -130,6 +150,12 @@ class Manager:
             self.root.grab_key(code, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeSync)
         for modifiers in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
             self.root.grab_key(self.escape, X.ControlMask | modifiers, True, X.GrabModeAsync, X.GrabModeSync)
+        self.volume_codes = {}
+        for keysym, script in VOLUME_KEYS.items():
+            code = self.d.keysym_to_keycode(keysym)
+            if code:
+                self.volume_codes[code] = script
+                self.root.grab_key(code, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeAsync)
         for w in self.root.query_tree().children:
             if w.get_attributes().map_state == X.IsViewable:
                 self.manage(w)
@@ -190,13 +216,16 @@ class Manager:
     def manage(self, w):
         attrs = w.get_attributes()
         if attrs.override_redirect or w.id == self.support.id:
+            if attrs.override_redirect:
+                self.unmanaged.add(w.id)
             w.map()
             return
         if w.id not in self.clients:
             r = w.get_geometry()
             self.clients[w.id] = {'w': w, 'hidden': False, 'kind': self.kind(w), 'restore': None, 'size': None,
                                   'geometry': (r.x, r.y, r.width, r.height, r.border_width),
-                                  'framed': False, 'icon_dirty': True, 'extents': None}
+                                  'framed': False, 'icon_dirty': True, 'extents': None,
+                                  'fullscreen': None, 'show_desktop': False}
             w.change_attributes(event_mask=X.PropertyChangeMask | X.FocusChangeMask)
             # Left and right clicks activate a window, as on XP (a right click
             # on the desktop opens its menu, which then needs the keyboard).
@@ -226,6 +255,9 @@ class Manager:
             x, y = max(ax, min(x, ax+awidth-width)), max(ay, min(y, ay+aheight-height))
             if (x, y, width, height) != client['geometry'][:4]:
                 self.configure(client, x=x, y=y, width=width, height=height)
+        # Mapped in full screen (mpv --fs, SDL games); kept again when it is mapped after a withdrawal
+        if self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(w, '_NET_WM_STATE'):
+            self.set_fullscreen(client, True)
         self.setprop(w, 'WM_STATE', self.atom('WM_STATE'), [1, 0])
         w.map()
         if client['kind'] in ('normal', 'popup'):
@@ -249,6 +281,11 @@ class Manager:
         caches follow PropertyNotify; geometry follows ConfigureNotify.
         """
         w = c['w']
+        if atom in (None, self.atom('_WIN4WINE_CLASS')):
+            # XP's WorkerW holding the desktop's icons (Show Desktop): an
+            # ordinary window to stack, but the desktop to the user.
+            cls = bytes(self.prop(w, '_WIN4WINE_CLASS')).decode('ascii', 'replace').strip('\0').lower()
+            c['show_desktop'] = cls == 'workerw'
         if atom in (None, self.atom('_WIN4WINE_HWND')):
             hwnd = self.prop(w, '_WIN4WINE_HWND')
             c['hwnd'] = int(hwnd[0]) if len(hwnd) else 0
@@ -278,6 +315,29 @@ class Manager:
         c['geometry'] = (values.get('x', x), values.get('y', y), values.get('width', width),
                          values.get('height', height), values.get('border_width', border))
         self.configure_notify(c['w'])
+
+    def fit_fullscreen(self, c):
+        """Cover the whole screen with native client C, without a border."""
+        r = self.root.get_geometry()
+        if c['geometry'] != (0, 0, r.width, r.height, 0):
+            self.configure(c, x=0, y=0, width=r.width, height=r.height, border_width=0)
+
+    def set_fullscreen(self, c, on):
+        """Put native client C in full screen or take it out (Wine sizes its own).
+
+        Its frame stays where it was, under the client: geometry.tsv gives the
+        proxy the rectangle without full screen ('fullscreen'), so the taskbar
+        button and the frame are kept and the client returns into the frame
+        afterwards."""
+        if c['kind'] != 'normal' or c['hwnd'] or bool(on) == (c['fullscreen'] is not None):
+            return
+        if on:
+            c['fullscreen'] = c['geometry'][:4]
+            self.fit_fullscreen(c)
+        else:
+            x, y, width, height = c['fullscreen']
+            c['fullscreen'] = None
+            self.configure(c, x=x, y=y, width=width, height=height)
 
     def redraw_native(self, w):
         # Wine keeps its own window surfaces. Native clients (notably xterm on
@@ -367,6 +427,14 @@ class Manager:
         finally:
             self.d.allow_events(mode, e.time)
 
+    def volume_key(self, code):
+        """Run a volume key's command; held keys repeat it."""
+        try:
+            subprocess.Popen(['/bin/sh', '-c', self.volume_codes[code]], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as err:
+            print(f'volume key: {err}', flush=True)
+
     def shell_combo_event(self, e):
         """A key while the WM holds the keyboard for the Windows key."""
         if e.type == X.KeyPress and e.detail not in self.super_codes:
@@ -387,6 +455,27 @@ class Manager:
         temporary = self.ipc / 'shellkeys.tmp'
         temporary.write_text(f'{self.shell_keys} {kind}' + ''.join(f' {k:x}' for k in keys) + '\n')
         temporary.replace(self.ipc / 'shellkeys.tsv')
+
+    def stacking(self):
+        """The root's children, bottom to top."""
+        try:
+            return [w.id for w in self.root.query_tree().children]
+        except error.XError:
+            return []
+
+    def keep_unmanaged_above(self, before, raised):
+        """Raise again, in their order, the override-redirect windows that were
+        above any of the RAISED windows in BEFORE (a stacking): the All
+        Programs menu over the Start menu that a restack had raised over it."""
+        positions = [before.index(i) for i in raised if i in before]
+        if not positions:
+            return
+        for window_id in before[min(positions)+1:]:
+            if window_id in self.unmanaged and window_id not in self.overlays:
+                try:
+                    self.d.create_resource_object('window', window_id).configure(stack_mode=X.Above)
+                except error.XError:
+                    self.unmanaged.discard(window_id)
 
     def raise_overlays(self):
         # Windows 7's Start button over the taskbar and the user picture over the
@@ -411,7 +500,9 @@ class Manager:
             # An XP Start popup needs real X keyboard focus for Wine activation,
             # without becoming the active application task or an Alt+Tab entry.
             w.map()
+            before = self.stacking()
             w.configure(stack_mode=X.Above)
+            self.keep_unmanaged_above(before, {w.id})
             self.raise_overlays()
             if self.atom('WM_TAKE_FOCUS') in self.prop(w, 'WM_PROTOCOLS'):
                 self.message(w, 'WM_PROTOCOLS', [self.atom('WM_TAKE_FOCUS'), X.CurrentTime, 0, 0, 0])
@@ -492,7 +583,11 @@ class Manager:
             w.kill_client()
 
     def unmanage(self, window_id):
-        self.clients.pop(window_id, None)
+        self.unmanaged.discard(window_id)
+        if self.clients.pop(window_id, None) is None and window_id not in self.frames.keys() | self.frames.values():
+            # Not a client: Wine destroys short-lived top-level windows (a
+            # submenu's toolbar) while the Start menu's cascades change.
+            return
         self.previous_icons.pop(window_id, None)
         (self.ipc / f'icon-{window_id:x}.argb').unlink(missing_ok=True)
         (self.ipc / f'icon-{window_id:x}-small.argb').unlink(missing_ok=True)
@@ -516,6 +611,8 @@ class Manager:
         # Native clients remain root children. The genuine Wine nonclient frame
         # sits immediately below its native client, so Wine draws the XP caption
         # and resize borders while the native pixels cover its unused client area.
+        before = self.stacking()
+        raised = set()
         for frame_id, native_id in self.frames.items():
             if frame_id in self.clients and native_id in self.clients:
                 self.clients[frame_id]['w'].configure(sibling=self.clients[native_id]['w'], stack_mode=X.Below)
@@ -525,21 +622,45 @@ class Manager:
         for c in self.clients.values():
             if c['kind'] == 'dock' and not c['hidden']:
                 c['w'].configure(stack_mode=X.Above)
+                raised.add(c['w'].id)
+        # The active full screen window covers the taskbar, as on XP, with the
+        # windows it owns (a dialog of it may be the active one); topmost
+        # windows stay above it. Show Desktop's window is as large as the
+        # screen but stays below the taskbar.
+        fullscreen = None
+        c = self.clients.get(self.active)
+        for _ in range(len(self.clients) + 1):
+            if not c or c['kind'] != 'normal' or c['hidden']:
+                break
+            if not c['show_desktop'] and self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(c['w'], '_NET_WM_STATE'):
+                fullscreen = c['w'].id
+            c = self.clients.get(c['owner']) if c['owner'] else None
+        if fullscreen:
+            self.clients[fullscreen]['w'].configure(stack_mode=X.Above)
+            raised.add(fullscreen)
+            for i, c in list(self.clients.items()):
+                if c['kind'] == 'normal' and not c['hidden'] and c['owner'] == fullscreen and i != fullscreen:
+                    c['w'].configure(stack_mode=X.Above)
+                    raised.add(i)
         # Win32 topmost windows (EWMH above), such as XP's dimmed shut down
         # screen, cover the topmost taskbar; keep their transients above them.
         above = self.atom('_NET_WM_STATE_ABOVE')
-        raised = set()
+        topmost = set()
         for c in list(self.clients.values()):
             if c['kind'] == 'normal' and not c['hidden'] and above in self.prop(c['w'], '_NET_WM_STATE'):
                 c['w'].configure(stack_mode=X.Above)
-                raised.add(c['w'].id)
+                topmost.add(c['w'].id)
         for i, c in list(self.clients.items()):
-            if c['kind'] == 'normal' and not c['hidden'] and i not in raised:
-                if c['owner'] in raised:
+            if c['kind'] == 'normal' and not c['hidden'] and i not in topmost:
+                if c['owner'] in topmost:
                     c['w'].configure(stack_mode=X.Above)
+                    raised.add(i)
+        raised |= topmost
         for c in self.clients.values():
             if c['kind'] == 'popup' and not c['hidden']:
                 c['w'].configure(stack_mode=X.Above)
+                raised.add(c['w'].id)
+        self.keep_unmanaged_above(before, raised)
         self.raise_overlays()
         ids = [i for i, c in self.clients.items() if c['kind'] != 'proxy']
         self.setprop(self.root, '_NET_CLIENT_LIST', Xatom.WINDOW, ids)
@@ -648,6 +769,21 @@ class Manager:
             self.setprop(w, '_NET_WM_STATE', Xatom.ATOM, list(states))
             self.focus(w)
             return
+        if c['fullscreen'] is not None:
+            # Maximized or restored under full screen: the rectangle it leaves
+            # full screen for changes (sync_frames fits it to the maximized
+            # frame), and the client keeps covering the screen.
+            if not restore and c['restore'] is None:
+                c['restore'] = c['fullscreen']
+            elif restore and c['restore'] is not None:
+                c['fullscreen'], c['restore'] = c['restore'], None
+            atoms = {self.atom('_NET_WM_STATE_MAXIMIZED_VERT'), self.atom('_NET_WM_STATE_MAXIMIZED_HORZ')}
+            states = set(self.prop(w, '_NET_WM_STATE')) - atoms
+            if not restore:
+                states.update(atoms)
+            self.setprop(w, '_NET_WM_STATE', Xatom.ATOM, list(states))
+            self.focus(w)
+            return
         if restore and c['restore']:
             x, y, width, height = c['restore']
             c['restore'] = None
@@ -655,9 +791,18 @@ class Manager:
             if c['restore'] is None:
                 c['restore'] = c['geometry'][:4]
             x, y, width, height = self.area
+            frame = next((self.clients[f]['w'] for f, n in self.frames.items() if n == w.id), None)
+            if frame and c['extents']:
+                # The proxy maximizes the frame (geometry.tsv says so) and
+                # sync_frames fits the client into it once frames.tsv has its
+                # maximized borders. Moving the client here first, to a guess
+                # from the restored frame, resized the frame twice more.
+                atoms = [self.atom('_NET_WM_STATE_MAXIMIZED_VERT'), self.atom('_NET_WM_STATE_MAXIMIZED_HORZ')]
+                self.setprop(w, '_NET_WM_STATE', Xatom.ATOM, list(set(self.prop(w, '_NET_WM_STATE')) | set(atoms)))
+                self.focus(w)
+                return
             # Fit the complete Wine border inside the work area, using its
             # measured extents rather than assuming classic or Luna metrics.
-            frame = next((self.clients[f]['w'] for f, n in self.frames.items() if n == w.id), None)
             if frame:
                 (nx, ny, nwidth, nheight, _), outer = c['geometry'], frame.get_geometry()
                 left, top = nx-outer.x, ny-outer.y
@@ -742,14 +887,18 @@ class Manager:
                             ax, ay, awidth, aheight = self.area
                             x = ax + left + max(0, (awidth-left-right-width) // 2)
                             y = ay + top + max(0, (aheight-top-bottom-height) // 2)
-                        elif self.positioned(native):
-                            # Keep an explicit position, but keep the first
-                            # caption visible above content placed at 0,0.
+                        elif native['owner'] or self.positioned(native):
+                            # Keep an explicit position (a dialog's: centred on
+                            # its owner), but keep the first caption visible
+                            # above content placed at 0,0.
                             x = max(nx, self.area[0]+left)
                             y = max(ny, self.area[1]+top)
                         else:
                             x, y = self.cascade(left, top)
-                        if (x, y, width, height) != (nx, ny, nwidth, nheight):
+                        if native['fullscreen'] is not None:
+                            # Mapped in full screen: placed so for when it leaves it.
+                            native['fullscreen'] = (x, y, width, height)
+                        elif (x, y, width, height) != (nx, ny, nwidth, nheight):
                             self.configure(native, x=x, y=y, width=width, height=height)
                         native['framed'] = True
                     if native['extents'] != [left, right, top, bottom]:
@@ -759,7 +908,9 @@ class Manager:
                         x, y, width, height = self.area
                         bx, by = clips.get(native_id, (0, 0))
                         wanted = (x+left-bx, y+top-by, max(1, width-left-right+2*bx), max(1, height-top-bottom+2*by))
-                        if native['geometry'][:4] != wanted:
+                        if native['fullscreen'] is not None:
+                            native['fullscreen'] = wanted
+                        elif native['geometry'][:4] != wanted:
                             self.configure(native, x=wanted[0], y=wanted[1], width=wanted[2], height=wanted[3])
                 if native['geometry'][4]:
                     self.configure(native, border_width=0)
@@ -802,7 +953,8 @@ class Manager:
         client moves first: where it already covers the frame's client
         area, the frame's move exposes nothing that Wine must paint."""
         native = self.clients.get(self.frames[frame_id])
-        if not native or native['hidden'] or native['restore'] is not None or not native['extents']:
+        if not native or native['hidden'] or native['restore'] is not None or native['fullscreen'] is not None or \
+                not native['extents']:
             return
         left, right, top, bottom = native['extents']
         x, y, width, height, _ = self.clients[frame_id]['geometry']
@@ -823,7 +975,8 @@ class Manager:
         takes the frame's new position from the X server as from any WM."""
         native = self.clients[native_id]
         frame = next((self.clients.get(f) for f, n in self.frames.items() if n == native_id), None)
-        if not frame or native['hidden'] or native['restore'] is not None or not native['extents']:
+        if not frame or native['hidden'] or native['restore'] is not None or native['fullscreen'] is not None or \
+                not native['extents']:
             return
         left, right, top, bottom = native['extents']
         x, y, width, height, _ = native['geometry']
@@ -837,7 +990,8 @@ class Manager:
         geometries = []
         for i, c in self.clients.items():
             if c['kind'] == 'normal' and not c['hwnd']:
-                x, y, width, height, _ = c['geometry']
+                # In full screen, where its frame stays: the rectangle without it.
+                x, y, width, height = c['fullscreen'] or c['geometry'][:4]
                 geometries.append(f'{i:x} {x} {y} {width} {height} {int(c["restore"] is not None)} {self.area[0]} {self.area[1]} {self.area[2]} {self.area[3]}\n')
         text = ''.join(geometries)
         if text != self.previous_geometry:
@@ -849,6 +1003,7 @@ class Manager:
     def snapshot(self):
         lines = []
         classes = []
+        owners = []
         focused = self.d.get_input_focus().focus
         # An XP menu can take focus without changing the EWMH active client.
         # Do not keep stealing Win32 foreground from that menu back to a proxy.
@@ -861,13 +1016,18 @@ class Manager:
             focused_id = 0
         for i, c in self.clients.items():
             w = c['w']
-            if c['kind'] != 'normal' or c['hwnd'] or c['owner']:
+            if c['kind'] != 'normal' or c['hwnd']:
                 continue
+            # Owned windows (dialogs) get a frame too, owned by their
+            # owner's frame as in XP, so without a taskbar button.
+            if c['owner']:
+                owners.append(f'{i:x}\t{c["owner"]:x}\n')
             if c['icon_dirty']:
                 # The caption's 16x16 icon beside the big one; the proxy
                 # reads both when the big file changes, so it goes last.
-                data = (icon_payload(self.d, w, self.atom('_NET_WM_ICON'), 16),
-                        icon_payload(self.d, w, self.atom('_NET_WM_ICON')))
+                hints = []  # a WM_HINTS pixmap is read once for both sizes
+                data = (icon_payload(self.d, w, self.atom('_NET_WM_ICON'), 16, hints),
+                        icon_payload(self.d, w, self.atom('_NET_WM_ICON'), hints=hints))
                 if i not in self.previous_icons or data != self.previous_icons[i]:
                     for name, payload in zip((f'icon-{i:x}-small.argb', f'icon-{i:x}.argb'), data):
                         target = self.ipc / name
@@ -887,6 +1047,13 @@ class Manager:
             temp.write_text(text, encoding='utf-8')
             temp.replace(self.ipc / 'classes.tsv')
             self.previous_classes = text
+        # Before windows.tsv, which the proxy reads it with.
+        text = ''.join(owners)
+        if text != self.previous_owners:
+            temp = self.ipc / 'owners.tmp'
+            temp.write_text(text, encoding='utf-8')
+            temp.replace(self.ipc / 'owners.tsv')
+            self.previous_owners = text
         text = ''.join(lines)
         if text != self.previous_snapshot:
             temp = self.ipc / 'windows.tmp'
@@ -908,7 +1075,9 @@ class Manager:
                     # Alt+Tab chose this window, which may also be a Wine one.
                     self.focus(c['w'])
                 elif c and c['kind'] == 'normal' and not c['hwnd']:
-                    if op == 'geometry' and len(args) == 4:
+                    if op == 'geometry' and c['fullscreen'] is not None:
+                        pass
+                    elif op == 'geometry' and len(args) == 4:
                         x, y, width, height = map(int, args)
                         wanted = (x, y, width, height)
                         # Rectangles that follow_frame has already applied
@@ -950,6 +1119,8 @@ class Manager:
         if e.type == X.MapRequest:
             self.manage(e.window)
         elif e.type == X.MapNotify:
+            if e.override:
+                self.unmanaged.add(e.window.id)
             if e.override and e.window.id not in self.overlays:
                 try:
                     cls = bytes(self.prop(e.window, '_WIN4WINE_CLASS')).strip(b'\0').lower()
@@ -969,7 +1140,10 @@ class Manager:
                        (X.CWBorderWidth, 'border_width'), (X.CWSibling, 'sibling'), (X.CWStackMode, 'stack_mode'))
                       if e.value_mask & bit}
             c = self.clients.get(e.window.id)
-            if c:
+            if c and c['fullscreen'] is not None:
+                # A client in full screen keeps covering the screen; it is told so.
+                self.configure(c, **{k: v for k, v in values.items() if k in ('sibling', 'stack_mode')})
+            elif c:
                 moves = e.value_mask & (X.CWX | X.CWY | X.CWWidth | X.CWHeight)
                 if moves and e.window.id in self.frames:
                     self.frame_moves(c, values)
@@ -987,6 +1161,7 @@ class Manager:
             self.overlays.pop(e.window.id, None)
             self.unmanage(e.window.id)
         elif e.type == X.UnmapNotify:
+            self.unmanaged.discard(e.window.id)
             c = self.clients.get(e.window.id)
             # A minimized client that withdraws itself sends only the synthetic
             # UnmapNotify (XWithdrawWindow); Wine 11 restores a minimized window
@@ -1035,6 +1210,8 @@ class Manager:
                 w.configure(width=max(64, width+dx), height=max(32, height+dy))
         elif e.type == X.ButtonRelease:
             self.drag = None
+        elif e.type == X.KeyPress and e.detail in self.volume_codes:
+            self.volume_key(e.detail)
         elif self.shell_combo is not None and e.type in (X.KeyPress, X.KeyRelease):
             # The WM holds the keyboard until the Windows key is released;
             # repeated presses of that key are ignored there.
@@ -1045,8 +1222,15 @@ class Manager:
         elif self.switch is not None and e.type in (X.KeyPress, X.KeyRelease):
             self.switch_event(e)
         elif e.type == X.KeyPress and e.detail == self.d.keysym_to_keycode(XK.string_to_keysym('F4')):
-            if self.active in self.clients:
-                self.close(self.clients[self.active]['w'])
+            shell = self.clients.get(self.focused_client())
+            c = self.clients.get(self.active)
+            if c and not c['show_desktop']:
+                self.close(c['w'])
+            elif c or shell is None or shell['kind'] in ('desktop', 'dock'):
+                # Nothing but the desktop or the taskbar has the keyboard: XP
+                # shows "Turn off computer"; the proxy asks the desktop for it.
+                # Closing Show Desktop's window would take the icons with it.
+                self.write_shell_keys('alt-f4', [])
         elif e.type == X.KeyPress and e.detail == self.tab:
             self.switch_key(bool(e.state & X.ShiftMask))
         elif e.type == X.FocusIn and e.mode == X.NotifyNormal and e.detail not in (X.NotifyPointer, X.NotifyPointerRoot, X.NotifyDetailNone) and e.window.id in self.clients:
@@ -1059,6 +1243,9 @@ class Manager:
         elif e.type == X.ConfigureNotify:
             if e.window.id == self.root.id:
                 self.workarea()
+                for c in list(self.clients.values()):
+                    if c['fullscreen'] is not None:
+                        self.fit_fullscreen(c)
             elif not e.send_event and e.window.id in self.clients:
                 c = self.clients[e.window.id]
                 c['geometry'] = (e.x, e.y, e.width, e.height, e.border_width)
@@ -1086,6 +1273,9 @@ class Manager:
                     else:
                         states.discard(atom)
                 self.setprop(e.window, '_NET_WM_STATE', Xatom.ATOM, list(states))
+                if self.atom('_NET_WM_STATE_FULLSCREEN') in values[1:3]:
+                    self.set_fullscreen(self.clients[e.window.id], self.atom('_NET_WM_STATE_FULLSCREEN') in states)
+                    self.restack()
                 if self.atom('_NET_WM_STATE_ABOVE') in values[1:3]:
                     self.restack()
                 maximize_atoms = {self.atom('_NET_WM_STATE_MAXIMIZED_VERT'), self.atom('_NET_WM_STATE_MAXIMIZED_HORZ')}
