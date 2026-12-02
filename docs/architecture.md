@@ -48,6 +48,9 @@ X11 のウィンドウマネージャーです。枠を自分では描かず（r
 `"wm": "python"` のときは `wm.py`（python-xlib）を動かします。`wm.py` は窓のドラッグの 1 歩ごとに Atom N550 の CPU を約 5 ms
 使い、そのほとんどが python-xlib でした。`wm.c` はその 5 分の 1 以下です。片方を変えたらもう片方も変え、`tests/wm_parity.py` で
 同じ状態になることを確かめます（[development.md](development.md)）。
+`wm.c` が起動直後やセッションの途中で終わると、supervisor は `wm.py` を起動して続けます（`wm.py` は起動のときに表示中の窓を
+引き継ぎます。最小化して隠していた窓は引き継げません）。そのビルドの `wm.c` は、`~/.local/state/win4wine/wm-c-failed` に
+ファイルの更新時刻を記録し、ビルドし直すまで使いません。`wm.py` も終わったときは、これまでどおりセッションを終えます。
 
 - Wine の X11 ドライバが付ける `_WIN4WINE_CLASS` と `_WIN4WINE_HWND`（パッチ 0025）で、XP のデスクトップ（Progman）、タスクバー
   （Shell_TrayWnd）、スタートメニュー（DV2ControlHost）、proxy の枠、普通の Wine の窓、Linux の窓を見分けます。
