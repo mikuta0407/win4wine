@@ -7,7 +7,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 ```text
 ディスプレイマネージャ（LightDM）
  └─ session/supervisor.py ……………… セッションの起動と見張り
-      ├─ bridge-wm/wm.py ……………… X11 のウィンドウマネージャー（WM）
+      ├─ bridge-wm/wm.c（wm.py）…… X11 のウィンドウマネージャー（WM）
       ├─ bridge-wm/tray.py …………… Linux のトレイアイコンの仲介
       ├─ fcitx5 …………………………… 日本語入力
       ├─ proxy.exe（Wine の上）……… Linux のウィンドウの代理と、XP の枠
@@ -39,16 +39,32 @@ win4wine がどの部品でできていて、どうつながっているかの�
   あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux_apps.py` の `relaunch.tsv`）。
   Wayland のセッションでは labwc が WM の代わりに `classes.tsv`（窓ごとの app_id か `WM_CLASS`）を書きます。
 
-## WM（`bridge-wm/wm.py`）
+## WM（`bridge-wm/wm.c`、`bridge-wm/wm.py`）
 
 X11 のウィンドウマネージャーです。枠を自分では描かず（reparent しません）、次のことをします。
+
+同じ動きをする 2 つの版があります（LunaticOS から）。`wm.c`（libxcb）は `bridge-wm/build.sh` が `.local/bridge/wm` にビルドし、
+セッションはこれを動かします。`wm.c` がビルドされていない（gcc か libxcb のヘッダーが無い）ときや、`session.json` が
+`"wm": "python"` のときは `wm.py`（python-xlib）を動かします。`wm.py` は窓のドラッグの 1 歩ごとに Atom N550 の CPU を約 5 ms
+使い、そのほとんどが python-xlib でした。`wm.c` はその 5 分の 1 以下です。片方を変えたらもう片方も変え、`tests/wm_parity.py` で
+同じ状態になることを確かめます（[development.md](development.md)）。
 
 - Wine の X11 ドライバが付ける `_WIN4WINE_CLASS` と `_WIN4WINE_HWND`（パッチ 0025）で、XP のデスクトップ（Progman）、タスクバー
   （Shell_TrayWnd）、スタートメニュー（DV2ControlHost）、proxy の枠、普通の Wine の窓、Linux の窓を見分けます。
 - デスクトップを一番下、タスクバーとスタートメニューを上に置きます。一番上の階層の WorkerW はデスクトップとして扱いません。
   XP と Windows 7 の「デスクトップの表示」は、窓を最小化したうえでデスクトップのアイコンを WorkerW に移し、それを窓の上に
-  上げるためです（実機で確認）。Win32 の最前面の窓（`_NET_WM_STATE_ABOVE`）と、
-  それが持つ窓はタスクバーより上に置きます。
+  上げるためです（実機で確認）。この WorkerW は画面全体を覆うので Wine は全画面にしますが、タスクバーより下に置きます。
+  その上の Alt+F4 は、閉じるとアイコンも一緒に消えるので、デスクトップと同じく「コンピュータの電源を切る」を開きます。
+  Win32 の最前面の窓（`_NET_WM_STATE_ABOVE`）と、それが持つ窓はタスクバーより上に置きます。
+- 全画面（`_NET_WM_STATE_FULLSCREEN`）を扱います。求めた（またはその状態で現れた）Linux の窓は、枠なしで画面全体を覆い、
+  やめると元の四角に戻ります。その間も XP の枠は元の四角に残り（`geometry.tsv` で proxy にその四角を渡します）、タスクバーの
+  ボタンも残ります。枠の移動、proxy の `geometry` コマンド、窓自身の要求ではその間は動かさず、最大化や元に戻すは戻り先の四角
+  だけを変えます。Wine の全画面の窓の大きさは Wine が決めます。XP と同じく、有効な全画面の窓（Linux でも Wine でも）は、それが
+  持つ窓と一緒にタスクバーを覆います。最前面の窓はその上に残ります。
+- デスクトップかタスクバーがキーボードを持っているときの Alt+F4 は、`shellkeys.tsv` の `alt-f4` で proxy に伝え、proxy が
+  デスクトップ（Progman）に WM_CLOSE を送って「コンピュータの電源を切る」を開きます（XP と同じ）。
+- キーボードの音量キー（XF86AudioRaiseVolume・LowerVolume・Mute）で、既定の出力の音量を変えます（PipeWire の `wpctl`、無ければ
+  PulseAudio の `pactl`）。
 - タスクバーの位置から作業領域（`_NET_WORKAREA`）を作ります。
 - クリックでウィンドウを有効にします。デスクトップとタスクバーをクリックすると、そこにキーボードを渡します。
   上げた窓が持つ窓（`WM_TRANSIENT_FOR`。モーダルのダイアログなど）は、Windows と同じくその上に保ちます。
@@ -90,11 +106,12 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | ファイル | 書く側 → 読む側 | 中身 |
 |---|---|---|
 | `windows.tsv` | WM → proxy | Linux の窓の一覧。1 行に `XID(16進) TAB 最小化(0/1) TAB 有効(0/1) TAB 題名` |
+| `owners.tsv` | WM → proxy | `windows.tsv` の持ち主のある（transient の）Linux の窓の持ち主。`XID TAB 持ち主の XID`。`windows.tsv` より先に書きます |
 | `geometry.tsv` | WM → proxy | `XID x y 幅 高さ 最大化(0/1) 作業領域x 作業領域y 作業領域幅 作業領域高さ`（Linux の窓の中身の位置） |
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
 | `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`。WM はプロセスごとに番号の順に読みます |
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
-| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc。`番号 windows VK...` または `番号 ctrl-escape` |
+| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
 | `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv` | tray.py → proxy | トレイアイコン（下の「トレイアイコン」） |
 | `*.tray` | proxy → tray.py | トレイアイコンのクリックとメニューの選択 |
@@ -123,7 +140,9 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   `WM_NCACTIVATE` で枠の見た目を直接切り替えます。Windows と同じく Wine は、最後の入力を受けていないプロセスの
   SetForegroundWindow を断り、入力は Linux の窓に届くので、代理は Win32 の前面にはなれないことが多いためです。
   Luna の枠も、XP と同じく前面の窓ではなく `WM_NCACTIVATE` の状態で描きます（パッチ 0069）。
-- transient（ダイアログ）の Linux の窓には枠を付けず、タスクバーにも出しません。作業領域より大きいもの（小さい画面での GTK の
+- transient（ダイアログ）の Linux の窓には、XP の持ち主のある窓と同じく、持ち主の枠が持つ枠を付けます（LunaticOS から）。
+  タスクバーのボタンと Alt+Tab の項目は無く、ボタンは閉じるだけです。proxy は持ち主の枠の後に作ります（`owners.tsv`）。
+  持ち主に枠が無いものには普通の枠を付けます。重ね配置はせず、現れた位置に置きます。作業領域より大きいもの（小さい画面での GTK の
   ファイルを選ぶダイアログ）は作業領域に収まるように縮め、位置を指定しないもの（GTK 4）は親の窓の中央に置きます。
 
 ## アイコン
@@ -139,6 +158,12 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   確定すると `switch XID` を送り、WM がその窓を有効にします。proxy が動いていなければ、WM が順に切り替えます。
   窓の形はシェルごとに違い（`WIN4WINE_SWITCHER`）、XP（既定）、ReactOS、Windows 7 の形があります。Windows 7 の形は
   テーマ（aero.msstyles）の `AltTab` クラスの部品で描き、項目に「デスクトップ」が入ります（選ぶとすべての窓を最小化します）。
+  項目の並びは最後に有効にした順です（LunaticOS から）。Windows では有効にした窓が上がるので Z order がその順になりますが、
+  ここでは Linux の窓の枠を有効にしても Win32 の Z order が変わらないので、proxy が順を覚えます。選んだ窓は proxy 自身が
+  Win32 の前面にします（前面のスレッドと入力を共有して頼みます）。XP と同じく、持ち主でつながる窓は、最初に見える 1 つの項目に
+  まとめます。モーダルのダイアログを開いたアプリは一覧に出て、選ぶとダイアログが有効になります。持ち主が隠れたダイアログ
+  （ファイルのプロパティ、ファイル名を指定して実行）は、タスクバーのボタンが無くても一覧に出ます。ツール ウィンドウと、
+  見える持ち主の横のダイアログは、自分の項目を持ちません。
 - **Windows キーと Ctrl+Esc**: Wine の窓にフォーカスがあるときは、そのまま Wine に渡します（パッチ 0029 でスタートメニューが
   開き、Win+R などのホットキーも Wine が処理します）。Linux の窓にフォーカスがあるときは、WM が Windows キーを離すまでの
   キーを受け取って `shellkeys.tsv` に書き、proxy が `SendInput` で Wine に入れます。
