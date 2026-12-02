@@ -589,14 +589,15 @@ class Session:
             return False
         self.show_welcome('logoff')
         self.wait_welcome()
-        sound = self.play_sound('WindowsLogoff')
+        # As XP: "Exit Windows" (Windows XP Shutdown.wav) when the computer turns off or restarts, "Log Off" otherwise.
+        sound = self.play_sound('WindowsLogoff' if request == 'logoff' else 'SystemExit')
         try:
             shell.wait(timeout=30)  # let wineboot end the applications first
         except subprocess.TimeoutExpired:
             pass
         if sound:
             try:
-                sound.wait(timeout=10)  # XP's log off sound ends before the session
+                sound.wait(timeout=10)  # the sound ends before the session
             except subprocess.TimeoutExpired:
                 pass
         self.status('ending', request=request)

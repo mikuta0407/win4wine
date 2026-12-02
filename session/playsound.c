@@ -1,5 +1,6 @@
 /* Play an event of XP's sound scheme: playsound.exe EVENT (SystemStart,
- * WindowsLogoff, ...), as XP plays them at logon and log off. The scheme is
+ * WindowsLogoff, SystemExit, ...), as XP plays them at logon, log off and
+ * shut down. The scheme is
  * the user's (Control Panel, Sounds and Audio Devices), and an event without
  * a sound plays nothing. Waits until the sound ends. Public Win32 APIs only. */
 #ifndef UNICODE

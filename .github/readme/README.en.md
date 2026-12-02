@@ -78,7 +78,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
   read their words from your ISO's XP files.
 - **From XP Explorer**: the folder task pane, Display Properties (the Windows XP and Windows Classic themes, styles and
   color schemes; the schemes are made from your ISO's HIVEDEF.INF and themeui.dll), image thumbnails and previews,
-  XP's sounds (startup, logon and logoff too),
+  XP's sounds (startup, logon, logoff and shutdown too),
   Network Connections, Internet Explorer 6, Windows Media Player 9, and the Start menu's left column (Internet,
   E-mail and the most used programs), all from your own ISO's files (`prefix/extras.py`).
 - **Keyboard layout**: the Linux system's (`localectl`) at first. Add input languages or change the default in
