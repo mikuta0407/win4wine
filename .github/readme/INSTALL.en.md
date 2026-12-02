@@ -76,12 +76,12 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 For USB sticks, network drives and sharing, user accounts and printers (features from LunaticOS) it also changes the
 machine's settings:
 
-- **Samba**: when the package is installed, `smbd` and `nmbd` are stopped and kept from starting at boot (the session runs
+- **Samba (XP shell)**: when the package is installed, `smbd` and `nmbd` are stopped and kept from starting at boot (the session runs
   them while something is shared). `session/samba_setup.py` turns off `[homes]`, `[printers]` and `[print$]` in
   `/etc/samba/smb.conf` and lets guests in as this user (the file as it was is kept as `smb.conf.lunaticos-orig`), and a
   polkit rule (`/etc/polkit-1/rules.d/50-lunaticos-samba.rules`) lets this user start and stop `smbd` and `nmbd`. The
   user joins `sambashare`, which shares need (from the next login). Arch Linux has no `smb.conf`: sharing is off there.
-- **User accounts**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
+- **User accounts (XP shell)**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
   accounts, and a polkit action that runs it only after an administrator's password
   (`/usr/share/polkit-1/actions/org.lunaticos.account.policy`; `session/account_setup.py`). The accounts made are for
   sharing and stay off the login screen.

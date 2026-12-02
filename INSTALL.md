@@ -73,12 +73,12 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 USB メモリ、ネットワーク ドライブと共有、ユーザー アカウント、プリンタのために、マシンの設定も次のように変えます
 （LunaticOS から取り込んだ機能です）。
 
-- **Samba**: パッケージを入れたときに `smbd` と `nmbd` を止め、起動時にも動かないようにします（セッションが、共有している
+- **Samba（XP のシェル）**: パッケージを入れたときに `smbd` と `nmbd` を止め、起動時にも動かないようにします（セッションが、共有している
   フォルダがある間だけ動かします）。`session/samba_setup.py` が `/etc/samba/smb.conf` の `[homes]`・`[printers]`・`[print$]` を
   無効にし、ゲストをこの利用者として扱う設定を足します（元のファイルは `smb.conf.lunaticos-orig` に残ります）。この利用者が
   `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-lunaticos-samba.rules`）も置きます。
   共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
-- **ユーザー アカウント**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
+- **ユーザー アカウント（XP のシェル）**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
   （`/usr/share/polkit-1/actions/org.lunaticos.account.policy`）を置きます（`session/account_setup.py`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。

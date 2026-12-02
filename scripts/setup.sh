@@ -323,14 +323,16 @@ fi
 
 # Sharing a folder is a Samba usershare, which needs this group (from the
 # next logon). Debian's samba makes it; on Arch Linux usershares are not set
-# up, and the Sharing tab says that sharing is unavailable.
-if getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
+# up, and the Sharing tab says that sharing is unavailable. Sharing and XP's
+# User Accounts are the XP shell's (prefix/extras.py registers their providers):
+# the other shells leave Samba's configuration and the accounts alone.
+if [[ $shell == xp ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"
 fi
 # Only folders shared from XP, visitors acting as this user, and the session may
 # start and stop Samba (session/samba_setup.py; "--undo" takes it back). Arch
 # Linux's samba comes without an smb.conf: sharing stays off there.
-if [[ -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
+if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
     sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
 fi
 # Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
@@ -355,7 +357,7 @@ if ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
 fi
 # XP's User Accounts changes accounts through a root copy of session/account_root.py,
 # which polkit runs after an administrator's password (session/account_setup.py).
-if ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
+if [[ $shell == xp ]] && ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
     sudo python3 "$root/session/account_setup.py" --user "$(id -un)"
 fi
 
