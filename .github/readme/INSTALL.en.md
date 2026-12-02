@@ -78,7 +78,8 @@ machine's settings:
 
 - **Samba (XP shell)**: when the package is installed, `smbd` and `nmbd` are stopped and kept from starting at boot (the session runs
   them while something is shared). `session/samba_setup.py` turns off `[homes]`, `[printers]` and `[print$]` in
-  `/etc/samba/smb.conf` and lets guests in as this user (the file as it was is kept as `smb.conf.lunaticos-orig`), and a
+  `/etc/samba/smb.conf` and lets visitors in as `lunatic-net`, a system account without a login that it makes when missing
+  (the file as it was is kept as `smb.conf.lunaticos-orig`), and a
   polkit rule (`/etc/polkit-1/rules.d/50-lunaticos-samba.rules`) lets this user start and stop `smbd` and `nmbd`. The
   user joins `sambashare`, which shares need (from the next login). Arch Linux has no `smb.conf`: sharing is off there.
 - **User accounts (XP shell)**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
