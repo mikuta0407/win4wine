@@ -1,0 +1,41 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: start no surrogate for a class without an AppID
+
+Purpose: XP's Explorer no longer leaves a dllhost.exe behind when it starts
+(on an Atom N550 with 2 GB: 11 to 16 MB, and about 1 s of CPU while the desktop
+loads).
+XP behavior: Microsoft's documentation of DLL surrogates asks for an AppID with
+a DllSurrogate value on the class; without one there is no surrogate. Not
+checked on a real XP.
+Wine before: create_surrogate_server returned the failure to find the class's
+AppID only after looking in the other registry view, which only 64-bit and
+WoW64 processes do. Any other process went on with an uninitialised key, started
+dllhost.exe, and returned the failure all the same. Patch 0023 tells XP's
+Explorer that it is not a WoW64 process, so its request for the class
+{DD522ACC-F821-461A-A407-50B198B896DC} (themeui.dll), which has no AppID, left
+a dllhost.exe running.
+Change: check for the failure after both lookups.
+Evidence: tests/surrogate.c (a class that does have an AppID and a
+DllSurrogate; 32-bit and 64-bit: S_OK and a new dllhost.exe, before and after).
+In an XP session, "pgrep -af dllhost" 20 s after the start showed
+dllhost.exe /PROCESSID:{DD522ACC-...} before, and nothing after.
+Scope: all of Wine (a failed lookup is reported, no opt-in).
+---
+ dlls/combase/rpc.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index bf42005..be70f2e 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -577,9 +577,9 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
+     if (FAILED(hr) && (arch == 64 || (IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64)))
+     {
+         hr = open_appidkey_from_clsid(rclsid, opposite | KEY_READ, &key);
+-        if (FAILED(hr)) return hr;
+         is_opposite = TRUE;
+     }
++    if (FAILED(hr)) return hr;
+ 
+     size = (MAX_PATH + 1) * sizeof(WCHAR);
+     ret = RegQueryValueExW(key, L"DllSurrogate", NULL, NULL, (LPBYTE)command, &size);

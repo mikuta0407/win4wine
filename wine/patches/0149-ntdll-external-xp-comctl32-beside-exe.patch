@@ -9,18 +9,25 @@ loaded, but the modules' manifests also loaded Wine's common controls 6,
 which created the property sheet with classic buttons.
 Change: with the opt-in, when the executable's folder has a comctl32.dll,
 skip the SxS redirection for comctl32; the normal search finds that copy.
+Evidence: tests/windows-folder-comctl32.c, 32-bit and 64-bit, gets Common
+Controls 6 and creates its controls from C:\windows as from another folder
+(before, version 5.81 and none of them); Notepad and Registry Editor run from
+C:\windows have their controls.
 Scope: only in the XP shell's session (WIN4WINE_EXTERNAL_SHELL without
-WIN4WINE_SHELL; 0143 serves ReactOS's shell) and with a comctl32.dll beside
-the executable (C:\xp\xp-explorer.exe and C:\windows\rundll32.exe here).
+WIN4WINE_SHELL; 0143 serves ReactOS's shell) and with a native comctl32.dll
+beside the executable (C:\xp\xp-explorer.exe and C:\windows\rundll32.exe
+here). In the Windows directory only rundll32.exe counts: the XP shell's
+32-bit comctl32.dll there is for it alone, and Wine's own programs beside it
+(64-bit Notepad and Registry Editor, 32-bit winhlp32) keep their manifest's.
 ---
- dlls/ntdll/loader.c | 36 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 35 insertions(+), 1 deletion(-)
+ dlls/ntdll/loader.c | 39 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 38 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
-index 76276c7..d3c9b2d 100644
+index 76276c7..e6d4aa8 100644
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c
-@@ -3349,6 +3349,39 @@ static WCHAR *shell_comctl32(void)
+@@ -3349,6 +3349,42 @@ static WCHAR *shell_comctl32(void)
      return NULL;
  }
  
@@ -29,7 +36,8 @@ index 76276c7..d3c9b2d 100644
 + * Display Properties) also stands in for the SxS redirection: otherwise a
 + * module's manifest loads Wine's common controls 6 beside XP's, and the
 + * shell's dialogs mix the two. Programs in the system directories are not
-+ * beside it: their comctl32.dll is Wine's, or XP's version 5. */
++ * beside it: their comctl32.dll is Wine's, or XP's version 5. In the Windows
++ * directory the file is there for rundll32 alone. */
 +static BOOL shell_comctl32_beside_exe( const WCHAR *libname )
 +{
 +    static int beside = -1;
@@ -47,7 +55,9 @@ index 76276c7..d3c9b2d 100644
 +            path[length] = 0;
 +            if ((slash = wcsrchr( path, '\\' )) &&
 +                (slash - path != 19 || (wcsnicmp( path, L"C:\\windows\\system32", 19 ) &&
-+                                        wcsnicmp( path, L"C:\\windows\\syswow64", 19 ))))
++                                        wcsnicmp( path, L"C:\\windows\\syswow64", 19 ))) &&
++                (slash - path != 10 || wcsnicmp( path, L"C:\\windows", 10 ) ||
++                 !wcsicmp( slash + 1, L"rundll32.exe" )))
 +            {
 +                wcscpy( (WCHAR *)slash + 1, L"comctl32.dll" );
 +                beside = native_pe_file( path ) ? 1 : 0;
@@ -60,7 +70,7 @@ index 76276c7..d3c9b2d 100644
  /***********************************************************************
   *	find_dll_file
   *
-@@ -3371,7 +3404,8 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
+@@ -3371,7 +3407,8 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
          status = find_apiset_dll( libname, &fullname );
          if (status == STATUS_DLL_NOT_FOUND) return status;
  

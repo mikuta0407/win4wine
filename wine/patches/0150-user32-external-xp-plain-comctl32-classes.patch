@@ -14,22 +14,24 @@ window was empty.
 Change: in the XP shell's session, with a comctl32.dll beside the
 program, common control class names are not redirected.
 Scope: processes of the XP shell's session with comctl32 beside their exe
-(ReactOS's beside ros-explorer.exe is left to 0143).
+(ReactOS's beside ros-explorer.exe is left to 0143); in the system
+directories none, in the Windows directory rundll32.exe alone (as 0149).
 ---
- dlls/user32/class.c | 39 +++++++++++++++++++++++++++++++++++++++
- 1 file changed, 39 insertions(+)
+ dlls/user32/class.c | 43 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
 
 diff --git a/dlls/user32/class.c b/dlls/user32/class.c
-index 910fb33..710f628 100644
+index 910fb33..eaa258f 100644
 --- a/dlls/user32/class.c
 +++ b/dlls/user32/class.c
-@@ -189,6 +189,42 @@ static ULONG_PTR set_menu_nameA( HWND hwnd, INT offset, ULONG_PTR newval )
+@@ -189,6 +189,46 @@ static ULONG_PTR set_menu_nameA( HWND hwnd, INT offset, ULONG_PTR newval )
      return 0;
  }
  
 +/* XP's comctl32 loaded from beside the program (Wine patch 0149) registers its
 + * classes without a version and has no RegisterClassNameW. As there, programs
-+ * in the system directories are not beside it, nor is Wine's own file. */
++ * in the system directories are not beside it, nor is Wine's own file, and in
++ * the Windows directory only rundll32 is. */
 +static BOOL shell_comctl32_beside_exe(void)
 +{
 +    static int beside = -1;
@@ -49,6 +51,9 @@ index 910fb33..710f628 100644
 +            if ((GetSystemDirectoryW( system, ARRAY_SIZE(system) ) && !wcsicmp( path, system )) ||
 +                (GetSystemWow64DirectoryW( system, ARRAY_SIZE(system) ) && !wcsicmp( path, system )))
 +                return FALSE;
++            if (GetWindowsDirectoryW( system, ARRAY_SIZE(system) ) && !wcsicmp( path, system ) &&
++                wcsicmp( slash + 1, L"rundll32.exe" ))
++                return FALSE;
 +            lstrcpyW( slash, L"\\comctl32.dll" );
 +            file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, 0 );
 +            if (file != INVALID_HANDLE_VALUE)
@@ -66,7 +71,7 @@ index 910fb33..710f628 100644
  void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load )
  {
      ACTCTX_SECTION_KEYED_DATA data = {.cbSize = sizeof(data)};
-@@ -198,6 +234,9 @@ void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load
+@@ -198,6 +238,9 @@ void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load
      memset( version, 0, sizeof(*version) );
  
      if (IS_INTRESOURCE( name->Buffer ) || is_builtin_class( name->Buffer )) return;

@@ -149,3 +149,15 @@
 0149-ntdll-external-xp-comctl32-beside-exe.patch
 0150-user32-external-xp-plain-comctl32-classes.patch
 0151-user32-two-size-icons-own-images.patch
+0152-win32u-external-hold-unpainted-surface.patch
+0153-win32u-external-shell-wallpaper-change.patch
+0154-user32-external-xp-shell-icon-file.patch
+0155-ntdll-unix-process-handles.patch
+0156-dlls-window-property-cache.patch
+0157-opengl32-batch-immediate-mode.patch
+0158-ole32-clipboard-window-thread-exit.patch
+0159-gdi32-uniscribe-script-cache-race.patch
+0160-server-release-clip-on-thread-exit.patch
+0161-shcore-reg-set-path-size.patch
+0162-msi-component-from-descriptor.patch
+0163-combase-surrogate-needs-appid.patch
