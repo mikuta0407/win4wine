@@ -19,7 +19,9 @@ Samba (ntshrui.dll, linuxshare.dll, smb-share); Control Panel's User
 Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
 and Language Options, whose input languages the session's keyboard layout follows
 (session/keyboard.c); and XP's database components, ADO and the Jet 4.0 engine,
-for programs with an Access database. This applies them to a prefix made by prefix/create.py, with
+for programs with an Access database; XP's accessories and games (Paint,
+Calculator, WordPad, Solitaire, Pinball ...) from the INFs of XP's optional
+components, and the New menu's items (prefix/xp_components.py). This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
 
   extras.py PREFIX --wine WINE      apply (scripts/setup.sh runs it)
@@ -39,13 +41,14 @@ import sys
 import tempfile
 
 from samefile import same
+import xp_components
 import xp_network
 import xp_schemes
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '40'
+VERSION = '41'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -175,8 +178,10 @@ DATA_OVERRIDES = ('msado15', 'oledb32', 'msdaps', 'msdasql')
 NETWORK_PROVIDER = 'linuxnp'
 # File types that take XP's class, name and icon from its HIVECLS.INF: Wine
 # registers some without an icon and others (.dll, .txt) not at all.
-FILE_TYPES = ('.ani', '.bat', '.cmd', '.cur', '.dll', '.drv', '.fon', '.hlp', '.ico', '.inf', '.ini', '.log',
-              '.otf', '.pnf', '.reg', '.scr', '.sys', '.ttc', '.ttf', '.txt')
+# .bfc, .doc and .wav: the New menu lists Briefcase, WordPad Document and Wave
+# Sound only with a named class.
+FILE_TYPES = ('.ani', '.bat', '.bfc', '.cmd', '.cur', '.dll', '.doc', '.drv', '.fon', '.hlp', '.ico', '.inf', '.ini',
+              '.log', '.otf', '.pnf', '.reg', '.scr', '.sys', '.ttc', '.ttf', '.txt', '.wav')
 # Where XP has an icon handler that this prefix lacks: shell32's TrueType icon
 # for fontext.dll's, and a screen saver's own icon, as a program's.
 TRUETYPE_ICON = r'%SystemRoot%\system32\shell32.dll,-156'
@@ -590,6 +595,62 @@ def add_file_types(assets, prefix, wine):
     regedit(wine, prefix, file_types(xpreg.read_inf(inf), shell32, present))
 
 
+def shell_new(assets):
+    """The New menu's items that XP's HIVECLS.INF registers (Text Document,
+    Rich Text Document, Wave Sound, Shortcut, Briefcase): its ShellNew keys, as
+    .reg text. The components' AddReg then changes some of them, as on XP."""
+    import xpreg
+    text = xpreg.read_inf(assets / 'inf/hivecls.inf')
+    keys = sorted({xpreg.fields(line)[1] for line in text.splitlines()
+                   if line.upper().startswith('HKCR,') and 'shellnew' in line.lower()})
+    return xpreg.hive_entries(text, 'HKCR', tuple(k for k in keys if k.lower().endswith('shellnew')))
+
+
+def install_components(assets, prefix, wine):
+    """XP's accessories and games, and the New menu (xp_components)."""
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
+    env.pop('WINEARCH', None)
+    if (assets / 'inf/hivecls.inf').is_file():
+        import xpreg
+        regedit(wine, prefix, shell_new(assets))
+        regedit(wine, prefix, xpreg.hive_entries(xpreg.read_inf(assets / 'inf/hivecls.inf'), 'HKCR',
+                                                 xp_components.CLASSES))
+
+    def links(text):
+        link_env = dict(env, WINEDLLOVERRIDES='winemenubuilder.exe=d')
+        result = subprocess.run([wine, str(prefix / 'drive_c/xp/bin/linux-links.exe')], env=link_env, input=text,
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
+        failed = [line for line in result.stdout.splitlines() if not line.startswith('ok ')]
+        if result.returncode or failed:
+            print(f'* Start menu items failed: {failed or result.stderr[-500:]}', flush=True)
+
+    def register(path):
+        subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s', path], env=env, check=False)
+
+    # XP's Wave Sound class (SoundRec, for .wav) has only Record; on XP, Windows
+    # Media Player's unregmp2.exe adds Play and Open in code. The same verbs as
+    # xp-explorer's install_wmp gives the other media types.
+    player = r'"%ProgramFiles%\Windows Media Player\wmplayer.exe"'
+    verbs = xp_explorer().Reg()
+    verbs.add(r'HKCR\SoundRec\shell', None, 'play')
+    for verb, option in (('open', '/Open'), ('play', '/Play')):
+        verbs.add(rf'HKCR\SoundRec\shell\{verb}\command', None, f'{player} {option} "%1"', 'REG_EXPAND_SZ')
+    regedit(wine, prefix, verbs.text())
+    copies, items = xp_components.install(assets, prefix, user(prefix), lambda text: regedit(wine, prefix, text),
+                                          links, register)
+    print(f'* {len(copies)} files, {sum(1 for i in items if i["file"])} Start menu items', flush=True)
+    # XP's shell keeps the New menu's list here and would not show the new items.
+    regedit(wine, prefix, 'Windows Registry Editor Version 5.00\r\n\r\n[-HKEY_CURRENT_USER\\Software\\Microsoft'
+            '\\Windows\\CurrentVersion\\Explorer\\Discardable\\PostSetup\\ShellNew]\r\n\r\n')
+
+
+def user(prefix):
+    """The user's profile folder name in the prefix."""
+    names = [p.name for p in (prefix / 'drive_c/users').iterdir()
+             if p.is_dir() and not p.is_symlink() and p.name.lower() not in ('public', 'default')]
+    return os.environ.get('USER') if os.environ.get('USER') in names else (names[0] if names else 'Public')
+
+
 def removals():
     """The keys of earlier versions that are in the way (Reg only adds)."""
     keys = ''.join(f'[-HKEY_CLASSES_ROOT\\{key}\\shell\\linuxterminal]\r\n\r\n' for key in OLD_VERBS)
@@ -929,6 +990,12 @@ def apply(prefix, wine):
         stage(prefix, xpx)
         install_data(prefix, wine)
         stop(wine, prefix)
+    if (assets / 'accessories/accessor.inf').is_file():
+        print("* XP's accessories and games, and the New menu", flush=True)
+        install_components(assets, prefix, wine)
+        stop(wine, prefix)
+    else:
+        print("* Left out: XP's accessories and games, which were not extracted", flush=True)
     # After everything that registers file types of its own.
     print("* XP's file types and their icons", flush=True)
     add_file_types(assets, prefix, wine)
