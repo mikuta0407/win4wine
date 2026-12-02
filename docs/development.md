@@ -80,6 +80,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 |---|---|
 | `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し）。どちらの WM にも使えます |
 | `tests/wm_parity.py --wm CMD` | WM に枠、コマンド、アイコン、最大化、重なり順を順に与え、1 歩ごとの状態を出します。`wm.py` と `wm.c` の出力が同じでなければなりません（それぞれ新しい Xvfb で動かし、`diff` します） |
+| `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（0202）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
+| `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（0203。XP Professional なら PASS） |
 | `tests/hung-window.c MODE [秒] [題名]` | 応答しなくなるプログラム（すぐ、クリックで、キーで、ドラッグ中、メニューを開いたまま、閉じるよう頼まれたとき、モーダルのダイアログを出して）を、指定の秒数かずっと。タスクバー、Alt+Tab、ゴーストの窓、「プログラムの終了」を試します（[architecture.md](architecture.md) の「応答しないプログラム」） |
 | `tests/alt-tab.c` | 動いているセッションで、proxy の Alt+Tab の決まり（モーダルのダイアログ、隠れた持ち主、ツール ウィンドウ）を試す窓。どれが一覧に出るかは先頭に書いてあります |
 | `tests/wine_restore.py` | Win32 から最小化して元に戻した Wine の窓が、もう一度表示される（`WINE` と `WINEPREFIX` を渡します） |

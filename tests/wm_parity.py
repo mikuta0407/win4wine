@@ -303,6 +303,27 @@ try:
     root.change_attributes(event_mask=X.NoEventMask)
     while d.pending_events():
         d.next_event()
+    # A saver of two topmost windows, as XP's logo one: the small one asks to
+    # be above the covering one, and stays there under the WM's restacks.
+    logo = make('saver-logo', 60, 300, 200, 60, mapped=False)
+    logo.set_wm_class('test.scr', 'test.scr')
+    logo.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_ABOVE')])
+    logo.map()
+    settle()
+    logo.configure(sibling=saver, stack_mode=X.Above)
+    dump('a second saver window above the first, locked')
+    command(f'activate {b.id:x}\n')
+    dump('restacked with both saver windows')
+    root.change_attributes(event_mask=X.SubstructureNotifyMask)
+    settle()
+    while d.pending_events():
+        d.next_event()
+    settle()
+    print('restacked with two while nothing happens', d.pending_events())
+    root.change_attributes(event_mask=X.NoEventMask)
+    while d.pending_events():
+        d.next_event()
+    logo.destroy()
     saver.destroy()
     dump('screen saver gone')
     small = make('saver-small', 40, 40, 300, 200, mapped=False)

@@ -540,17 +540,27 @@ class Manager:
             return
         try:
             g = self.root.get_geometry()
-            saver = None
-            for c in self.clients.values():
-                if not c['hidden'] and self.is_screen_saver(c) and c['geometry'][2] >= g.width \
-                        and c['geometry'][3] >= g.height:
-                    saver = c['w']
-            self.lock_top = (saver or self.lock_window).id
-            if saver:
-                saver.configure(stack_mode=X.Above)
-                self.lock_window.configure(sibling=saver, stack_mode=X.Below)
-            else:
+            covering = any(not c['hidden'] and self.is_screen_saver(c) and c['geometry'][2] >= g.width
+                           and c['geometry'][3] >= g.height for c in self.clients.values())
+            self.lock_top = self.lock_window.id
+            if not covering:
                 self.lock_window.configure(stack_mode=X.Above)
+                return
+            # All of the screen saver's windows, in the order they have, with the
+            # lock screen below them. A window already in its place is not moved.
+            above = None
+            for window_id in reversed(self.stacking()):
+                c = self.clients.get(window_id)
+                if not c or c['hidden'] or not self.is_screen_saver(c):
+                    continue
+                if above:
+                    c['w'].configure(sibling=above, stack_mode=X.Below)
+                else:
+                    self.lock_top = window_id
+                    c['w'].configure(stack_mode=X.Above)
+                above = c['w']
+            if above:
+                self.lock_window.configure(sibling=above, stack_mode=X.Below)
         except error.XError:
             pass  # It went meanwhile; its event follows.
 
@@ -899,9 +909,12 @@ class Manager:
                     raised.add(i)
         # Win32 topmost windows (EWMH above), such as XP's dimmed shut down
         # screen, cover the topmost taskbar; keep their transients above them.
+        # Among themselves they keep the order they have, which is the one their
+        # program asked for: the XP logo screen saver's logo is a topmost window
+        # over its topmost black one.
         above = self.atom('_NET_WM_STATE_ABOVE')
         topmost = set()
-        for c in list(self.clients.values()):
+        for c in [self.clients[i] for i in before if i in self.clients]:
             if c['kind'] == 'normal' and not c['hidden'] and above in self.prop(c['w'], '_NET_WM_STATE'):
                 c['w'].configure(stack_mode=X.Above)
                 topmost.add(c['w'].id)

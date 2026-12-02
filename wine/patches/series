@@ -199,3 +199,6 @@
 0199-winspool-cups-changes.patch
 0200-winspool-cups-default.patch
 0201-winspool-cups-delete.patch
+0202-user32-external-whole-frames.patch
+0203-shcore-isos-editions.patch
+0204-win32u-external-desktop-no-fullscreen-clip.patch
