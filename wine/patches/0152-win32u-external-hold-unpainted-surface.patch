@@ -17,27 +17,23 @@ window_surface_flush skips it, keeping its bounds dirty, while the
 wineserver reports a paint or non-client paint pending for the window or
 any of its children (get_update_region with UPDATE_ALLCHILDREN), for at
 most 300 ms. The next flush after its last paint shows it.
-Evidence: the same capture with this change.
+For a popup being shown (not layered), winex11 also gives the X window no
+background (as 0032 does for those without a class brush): while the surface
+is held, a black X background showed instead of the screen. XP's Show Desktop
+(Win+D) raises a full-screen WorkerW whose class has a brush, and the screen
+turned black before the wallpaper came back.
+Evidence: the same capture with this change; in the bench, root pixels read
+during Win+D were black for about 35 ms before, and never after.
 Scope: external shell opt-in only; top-level, non-layered windows, from
 the moment they show.
 ---
- dlls/win32u/win32u_private.h |    1 +
- dlls/win32u/dce.c            |   75 ++++++++++++++++++++++++++++++++++++++++++
- dlls/win32u/window.c         |    3 ++
- 3 files changed, 79 insertions(+)
+ dlls/win32u/dce.c            | 75 ++++++++++++++++++++++++++++++++++++++++++++
+ dlls/win32u/win32u_private.h |  1 +
+ dlls/win32u/window.c         |  3 ++
+ dlls/winex11.drv/window.c    | 13 ++++++--
+ dlls/winex11.drv/x11drv.h    |  1 +
+ 5 files changed, 90 insertions(+), 3 deletions(-)
 
-diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 99474bc..edcb470 100644
---- a/dlls/win32u/win32u_private.h
-+++ b/dlls/win32u/win32u_private.h
-@@ -49,6 +49,7 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s
- extern struct window_surface *get_driver_window_surface( struct window_surface *surface, UINT monitor_dpi );
- extern void erase_now( HWND hwnd, UINT rdw_flags );
- extern void flush_window_surfaces( BOOL idle );
-+extern void hold_window_surface( struct window_surface *surface, HWND hwnd );
- extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
- extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
-                                       const RECT *old_visible_rect, const RECT *valid_rects );
 diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
 index 9d34962..23cae11 100644
 --- a/dlls/win32u/dce.c
@@ -138,6 +134,18 @@ index 9d34962..23cae11 100644
      window_surface_lock( surface );
  
      /* align bounds / dirty rect to help with 1bpp shape bitmap updates */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 99474bc..edcb470 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -49,6 +49,7 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s
+ extern struct window_surface *get_driver_window_surface( struct window_surface *surface, UINT monitor_dpi );
+ extern void erase_now( HWND hwnd, UINT rdw_flags );
+ extern void flush_window_surfaces( BOOL idle );
++extern void hold_window_surface( struct window_surface *surface, HWND hwnd );
+ extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
+ extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+                                       const RECT *old_visible_rect, const RECT *valid_rects );
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
 index b7710ba..1cdaeca 100644
 --- a/dlls/win32u/window.c
@@ -152,3 +160,59 @@ index b7710ba..1cdaeca 100644
          if (old_surface)
          {
              if (valid_rects)
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 99a2e5a..10f786a 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -547,7 +547,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
+     attr->backing_store     = NotUseful;
+     attr->border_pixel      = 0;
+     attr->background_pixel  = 0;
+-    if (data->preserve_no_redraw) attr->background_pixmap = None;
++    if (data->preserve_no_redraw || data->show_through) attr->background_pixmap = None;
+     attr->event_mask        = (ExposureMask | KeyPressMask | KeyReleaseMask |
+                                FocusChangeMask | KeymapStateMask | StructureNotifyMask | PropertyChangeMask);
+     /* for transparent windows, exclude mouse events to allow mouse pass-through */
+@@ -555,7 +555,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
+                                                               ButtonReleaseMask | EnterWindowMask);
+ 
+     return (CWSaveUnder | CWColormap | CWBorderPixel |
+-            (data->preserve_no_redraw ? CWBackPixmap : CWBackPixel) |
++            (data->preserve_no_redraw || data->show_through ? CWBackPixmap : CWBackPixel) |
+             CWEventMask | CWBitGravity | CWBackingStore);
+ }
+ 
+@@ -3557,13 +3557,20 @@ BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const str
+     data->no_redraw_rect = rects->visible;
+     if (!(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_POPUP) ||
+         (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED))
+-        data->preserve_no_redraw = FALSE;
++        data->preserve_no_redraw = data->show_through = FALSE;
+     else if (swp_flags & SWP_SHOWWINDOW)
+         /* A popup whose class has no background brush never erases what lies
+          * under it either; XP's shut down screen reads that back to dim it. */
+         data->preserve_no_redraw = win4wine_external_shell() &&
+             ((swp_flags & SWP_NOREDRAW) || !NtUserGetClassLongPtrW( hwnd, GCLP_HBRBACKGROUND ));
+ 
++    /* win4wine: until a popup just shown has painted (win32u holds its surface
++     * back), the screen shows through it rather than an X background of black:
++     * XP's Show Desktop covers the screen with such a window, which flashed. */
++    if ((NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_POPUP) &&
++        !(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) && (swp_flags & SWP_SHOWWINDOW))
++        data->show_through = win4wine_external_shell();
++
+     ret = !!data->whole_window; /* use default surface if we don't have a window */
+     release_win_data( data );
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index c587f5f..7e3bf6a 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -697,6 +697,7 @@ struct x11drv_win_data
+     unsigned long configure_serial;    /* serial of last pending configure request */
+     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
+     BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
++    BOOL show_through;                /* opt-in popup: no X background */
+     Window shadows[2];                /* opt-in drop shadow windows: right and bottom, or one for a region */
+     BOOL shadow_pending;              /* mapped before its class asked for the shadow */
+     RECT no_redraw_rect;              /* pending raw visible rectangle */
