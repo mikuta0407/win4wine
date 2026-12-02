@@ -77,6 +77,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 |---|---|
 | `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し）。どちらの WM にも使えます |
 | `tests/wm_parity.py --wm CMD` | WM に枠、コマンド、アイコン、最大化、重なり順を順に与え、1 歩ごとの状態を出します。`wm.py` と `wm.c` の出力が同じでなければなりません（それぞれ新しい Xvfb で動かし、`diff` します） |
+| `tests/hung-window.c MODE [秒] [題名]` | 応答しなくなるプログラム（すぐ、クリックで、キーで、ドラッグ中、メニューを開いたまま、閉じるよう頼まれたとき、モーダルのダイアログを出して）を、指定の秒数かずっと。タスクバー、Alt+Tab、ゴーストの窓、「プログラムの終了」を試します（[architecture.md](architecture.md) の「応答しないプログラム」） |
 | `tests/alt-tab.c` | 動いているセッションで、proxy の Alt+Tab の決まり（モーダルのダイアログ、隠れた持ち主、ツール ウィンドウ）を試す窓。どれが一覧に出るかは先頭に書いてあります |
 | `tests/wine_restore.py` | Win32 から最小化して元に戻した Wine の窓が、もう一度表示される（`WINE` と `WINEPREFIX` を渡します） |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
