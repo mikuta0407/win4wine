@@ -42,7 +42,7 @@ class ShellVerbs(unittest.TestCase):
         self.prefix = base / 'prefix'
         (self.prefix / 'drive_c/windows/syswow64').mkdir(parents=True)
         (self.prefix / 'drive_c/windows/syswow64/regedit.exe').write_bytes(b'')
-        (self.prefix / 'reactos-shell.json').write_text('{}')
+        (self.prefix / 'win7-shell.json').write_text('{}')
         self.wine = base / 'wine'
         self.wine.write_text(FAKE_WINE)
         self.wine.chmod(self.wine.stat().st_mode | stat.S_IXUSR)
@@ -83,7 +83,7 @@ class ShellVerbs(unittest.TestCase):
     def test_language_of_the_shell(self):
         # The verbs in the shell's language; a change of language registers them again.
         verbs.install(self.prefix, str(self.wine))
-        (self.prefix / 'reactos-shell.json').write_text('{"lang": "ja"}')
+        (self.prefix / 'win7-shell.json').write_text('{"lang": "ja"}')
         self.assertTrue(verbs.install(self.prefix, str(self.wine)))
         text = self.regs()[-1]
         self.assertIn('@="Linux の端末で開く"', text)
@@ -115,8 +115,43 @@ class ShellVerbs(unittest.TestCase):
         self.assertIn('[-HKEY_CLASSES_ROOT\\Win4Wine.DiscImage]', text)
         self.assertFalse((self.prefix / verbs.STATE / 'shell-verbs.json').exists())
 
+    def test_reactos_menu_handler(self):
+        # ReactOS's shell32 runs no static verb on a background: linuxcols.dll's
+        # handler, copied beside linux-launch.exe, gives the item there.
+        (self.prefix / 'win7-shell.json').unlink()
+        (self.prefix / 'reactos-shell.json').write_text('{}')
+        dll = Path(self.tmp.name) / 'linuxcols.dll'
+        dll.write_bytes(b'MZ stand-in')
+        saved = verbs.HANDLER_FILES
+        verbs.HANDLER_FILES = ((dll, 'linuxcols.dll'),)
+        try:
+            self.assertTrue(verbs.install(self.prefix, str(self.wine)))
+            text = self.regs()[0]
+            self.assertEqual((self.prefix / verbs.STATE / 'linuxcols.dll').read_bytes(), b'MZ stand-in')
+            self.assertIn('[-HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
+            self.assertNotIn('[HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
+            for key in ('Directory', 'Drive', 'Directory\\Background'):
+                self.assertIn(f'[HKEY_CLASSES_ROOT\\{key}\\shellex\\ContextMenuHandlers\\LinuxTerminal]\r\n'
+                              f'@="{verbs.LINUX_TERMINAL}"', text)
+            self.assertIn('@="C:\\\\xp\\\\linux-apps\\\\linuxcols.dll"', text)
+            self.assertIn(f'"{verbs.LINUX_TERMINAL}"="Open in Linux Terminal"', text)
+            # A newer DLL is copied again.
+            self.log.unlink()
+            for reg in Path(self.tmp.name).glob('log.reg.*'):
+                reg.unlink()
+            self.assertFalse(verbs.install(self.prefix, str(self.wine)))
+            dll.write_bytes(b'MZ newer')
+            self.assertTrue(verbs.install(self.prefix, str(self.wine)))
+            self.assertEqual((self.prefix / verbs.STATE / 'linuxcols.dll').read_bytes(), b'MZ newer')
+            verbs.remove(self.prefix, str(self.wine))
+            self.assertFalse((self.prefix / verbs.STATE / 'linuxcols.dll').exists())
+            self.assertIn('[-HKEY_CLASSES_ROOT\\Directory\\Background\\shellex\\ContextMenuHandlers\\LinuxTerminal]',
+                          self.regs()[-1])
+        finally:
+            verbs.HANDLER_FILES = saved
+
     def test_xp_prefix_refused(self):
-        (self.prefix / 'reactos-shell.json').unlink()
+        (self.prefix / 'win7-shell.json').unlink()
         (self.prefix / 'xp-shell.json').write_text('{}')
         result = subprocess.run([sys.executable, str(ROOT / 'session/shell_verbs.py'), str(self.prefix),
                                  '--wine', str(self.wine)], capture_output=True, text=True)

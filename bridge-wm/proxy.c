@@ -1578,12 +1578,14 @@ static void switch_commit(void)
             return;
         }
     if (IsIconic(target)) ShowWindowAsync(target, SW_RESTORE);
+    command("switch", (unsigned long)(uintptr_t)GetPropW(target, L"__wine_x11_whole_window"));
     /* Win32's foreground too: Wine may let the WM's focus pass without
      * activating the window, and the foreground stayed where it was (a Linux
      * window's frame), so the next Alt+Tab started from there and chose
-     * the window that was already active. */
+     * the window that was already active. After the WM's command: made
+     * first, it left a Linux window that had the keyboard in front in the
+     * Wayland session (labwc), with the Wine window chosen behind it. */
     make_foreground(target);
-    command("switch", (unsigned long)(uintptr_t)GetPropW(target, L"__wine_x11_whole_window"));
 }
 
 static void switch_events(void)

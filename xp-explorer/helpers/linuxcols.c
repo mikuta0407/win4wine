@@ -18,7 +18,10 @@
  * The DLL also holds a context menu handler (IShellExtInit and IContextMenu),
  * "Open in Linux Terminal" on folders, drives and the background of a folder
  * window or the desktop. It adds nothing where there is no Linux path, and it
- * leaves the launching to linux-launch.exe --terminal (session/linux-launch.c).
+ * leaves the launching to linux-launch.exe --terminal (session/linux-launch.c),
+ * beside the DLL: C:\xp\bin in the XP shell's prefix, C:\xp\linux-apps in the
+ * ReactOS shell's (session/shell_verbs.py), whose shell32 runs no static verb
+ * on a background.
  *
  * HKCU\Software\win4wine\LinuxColumns, "Debug" = 1 reports the calls through
  * OutputDebugStringW (WINEDEBUG=warn+seh; read when XP loads the handler).
@@ -595,7 +598,7 @@ static IColumnProviderVtbl provider_vtbl =
 
 /* "Open in Linux Terminal" */
 
-#define LAUNCHER L"C:\\xp\\bin\\linux-launch.exe"
+static WCHAR launcher[MAX_PATH];  /* linux-launch.exe beside this DLL */
 #define TITLE (japanese() ? L"Linux の端末で開く(&T)" : L"Open in Linux &Terminal")
 #define VERB "linuxterminal"
 #define HELP (japanese() ? L"このフォルダで Linux の端末を開きます。" : L"Opens a Linux terminal in this folder.")
@@ -773,11 +776,11 @@ static HRESULT WINAPI menu_InvokeCommand(IContextMenu *iface, LPCMINVOKECOMMANDI
     if (HIWORD((ULONG_PTR)info->lpVerb) ? lstrcmpiA(info->lpVerb, VERB) : LOWORD((ULONG_PTR)info->lpVerb))
         return E_INVALIDARG;
     if (!menu->folder[0]) return E_FAIL;
-    wsprintfW(line, L"\"%s\" --terminal \"%s\"", LAUNCHER, menu->folder);
-    if (!CreateProcessW(LAUNCHER, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+    wsprintfW(line, L"\"%s\" --terminal \"%s\"", launcher, menu->folder);
+    if (!CreateProcessW(launcher, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
     {
         DWORD error = GetLastError();
-        report(L"linuxcols: %s: error %u", LAUNCHER, error);
+        report(L"linuxcols: %s: error %u", launcher, error);
         return HRESULT_FROM_WIN32(error);
     }
     CloseHandle(process.hThread);
@@ -926,8 +929,14 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH)
     {
+        WCHAR *slash;
         DisableThreadLibraryCalls(instance);
         InitializeCriticalSection(&lock);
+        if (GetModuleFileNameW(instance, launcher, MAX_PATH - 20) < MAX_PATH - 20 &&
+            (slash = wcsrchr(launcher, '\\')))
+            lstrcpyW(slash + 1, L"linux-launch.exe");
+        else
+            lstrcpyW(launcher, L"C:\\xp\\bin\\linux-launch.exe");
         query_information = (query_by_name)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
                                                                   "NtQueryInformationByName");
         get_unix_file_name = (unix_file_name)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
