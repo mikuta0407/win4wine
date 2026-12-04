@@ -1236,8 +1236,13 @@ class Manager:
         elif e.type == X.FocusIn and e.mode == X.NotifyNormal and e.detail not in (X.NotifyPointer, X.NotifyPointerRoot, X.NotifyDetailNone) and e.window.id in self.clients:
             # A FocusIn can arrive after the focus has moved on (an Alt+Tab
             # right after a window was focused); it must not take back the
-            # active window.
-            if self.clients[e.window.id]['kind'] == 'normal' and self.focused_client() == e.window.id:
+            # active window. Nor is it written again when it already is the
+            # active window: winex11 takes a _NET_ACTIVE_WINDOW change after a
+            # request it skipped (activating a window that is not mapped yet,
+            # such as XP's Log Off dialog over its dimmed screen) as the
+            # answer, and makes the other window active again.
+            if (self.clients[e.window.id]['kind'] == 'normal' and self.focused_client() == e.window.id
+                    and self.active != e.window.id):
                 self.active = e.window.id
                 self.setprop(self.root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW, [self.active])
         elif e.type == X.ConfigureNotify:
