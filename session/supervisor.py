@@ -691,7 +691,14 @@ class Session:
             return
         if not self.wm_c:
             raise RuntimeError(f'WM exited {when}; see wm.log')
-        print(f'wm.c exited {when} ({self.wm.returncode}); running wm.py instead, see wm.log', file=sys.stderr)
+        message = f'wm.c exited {when} ({self.wm.returncode}); running wm.py instead'
+        print(f'{message}, see wm.log', file=sys.stderr)
+        # wm.log, where the message points: the end of wm.c's output, before wm.py's.
+        try:
+            with (self.state / 'wm.log').open('a') as log:
+                log.write(message + '\n')
+        except OSError:
+            pass
         try:
             self.wm_failed.write_text(str(self.wm_binary.stat().st_mtime_ns) + '\n')
         except OSError:
