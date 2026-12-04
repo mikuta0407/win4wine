@@ -133,6 +133,14 @@ def check_entries():
     assert entries['Web page on nas (8080)']['arguments'] == 'http://192.168.1.5:8080/'
     assert entries['Printer on laser']['arguments'] == 'http://192.168.1.6/'
     assert entries['Printer on laser']['target'] == np.BROWSER
+    # In a Japanese prefix, the names in Japanese.
+    np.language = 'ja'
+    try:
+        names = [e['name'] for e in np.shortcuts(services, 'x-terminal-emulator')]
+    finally:
+        np.language = 'en'
+    assert names == ['Home & Router の Web ページ', 'nas の Web ページ', 'nas の Web ページ (8080)',
+                     'laser のプリンタ', 'nas の SSH', '-oProxyCommand=x', 'nas'], names
     ssh = entries['SSH on nas']
     assert ssh['arguments'].startswith('x-terminal-emulator -T "SSH on nas" -e sh -c ') and \
         ssh['arguments'].endswith(' ssh -p 22 -- 192.168.1.5'), ssh

@@ -143,8 +143,20 @@ def xp_explorer():
     return module
 
 
-def registry(xpx):
+# win4wine's own words in the registry, which XP has not: the prefix's
+# language (xp-shell.json), English when it has none of these.
+WORDS = {
+    'ja': {'Open in Linux Terminal': 'Linux の端末で開く', 'Disc Image File': 'ディスク イメージ ファイル',
+           '&Mount': 'マウント(&M)'},
+}
+
+
+def registry(xpx, language='en'):
     """What XP Explorer's registry profile adds to the session's (prefix/registry.py)."""
+    words = WORDS.get(language, {})
+
+    def word(text):
+        return words.get(text, text)
     r = xpx.Reg()
     cu = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\'
     advanced = cu + r'Explorer\Advanced'
@@ -222,18 +234,18 @@ def registry(xpx):
     # "Open in Linux Terminal" (linuxcols.dll's second class), which starts
     # linux-launch.exe (session/linux-launch.c).
     linux_terminal = 'HKCR\\CLSID\\' + LINUX_TERMINAL
-    r.add(linux_terminal, None, 'Open in Linux Terminal')
+    r.add(linux_terminal, None, word('Open in Linux Terminal'))
     r.add(linux_terminal + '\\InprocServer32', None, r'C:\xp\bin\linuxcols.dll')
     r.add(linux_terminal + '\\InprocServer32', 'ThreadingModel', 'Apartment')
     for key in TERMINAL_CLASSES:
         r.add('HKCR\\' + key + '\\shellex\\ContextMenuHandlers\\LinuxTerminal', None, LINUX_TERMINAL)
     r.add(r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved', LINUX_TERMINAL,
-          'Open in Linux Terminal')
+          word('Open in Linux Terminal'))
     iso = 'HKCR\\' + ISO_CLASS
-    r.add(iso, None, 'Disc Image File')
+    r.add(iso, None, word('Disc Image File'))
     r.add(iso + '\\DefaultIcon', None, r'C:\xp\bin\iso-disc.ico')
     r.add(iso + '\\shell', None, 'mount')
-    r.add(iso + '\\shell\\mount', None, '&Mount')
+    r.add(iso + '\\shell\\mount', None, word('&Mount'))
     r.add(iso + '\\shell\\mount\\command', None, r'"C:\xp\bin\linux-launch.exe" --mount-iso "%1"')
     # Network drives: Wine's mpr.dll loads the providers of this list.
     service = 'HKLM\\System\\CurrentControlSet\\Services\\' + NETWORK_PROVIDER
@@ -567,7 +579,7 @@ def apply(prefix, wine):
     copy_files(assets, prefix)
     print('* XP Explorer additions: registry', flush=True)
     regedit(wine, prefix, removals())
-    regedit(wine, prefix, registry(xpx).text())
+    regedit(wine, prefix, registry(xpx, config.get('language', 'en')).text())
     regedit(wine, prefix, xpx.xp_registrations(assets))
     if (assets / 'network' / SHARING).is_file():
         regedit(wine, prefix, sharing_registry(xpx).text())

@@ -46,6 +46,27 @@ BLUE = (58, 110, 165)  # the screen behind a preview
 TITLE = 'Administrator permission'
 HEADING = 'Linux needs your permission to continue'
 WRONG = 'The password is not correct. Try again.'
+# The dialog's words are ours, which XP has not: in the session's language
+# (Japanese XP's session is Japanese), else in English. "User Accounts" is
+# the program that session/account.py names (Linux keeps a process name
+# of 15 bytes: too short for the Japanese name).
+WORDS = {
+    'ja': {TITLE: '管理者の許可', HEADING: '続行するには Linux の管理者の許可が必要です',
+           WRONG: 'パスワードが正しくありません。もう一度入力してください。', 'Program:': 'プログラム:',
+           'Action:': '操作:', 'User name:': 'ユーザー名:', 'Password:': 'パスワード:', 'Cancel': 'キャンセル',
+           'User Accounts': 'ユーザー アカウント'},
+}
+# Japanese XP's dialogs: MS UI Gothic, 9 points.
+JAPANESE_FONT = ('MS UI Gothic', 9)
+
+
+def session_language():
+    locale = next((os.environ[n] for n in ('LC_ALL', 'LC_MESSAGES', 'LANG') if os.environ.get(n)), '')
+    return locale.split('_')[0].split('.')[0]
+
+
+def word(text):
+    return WORDS.get(session_language(), {}).get(text, text)
 ATTEMPTS = 3        # wrong passwords until the prompt gives up
 IDLE = 120          # s without a key or a click until it ends
 GRAB_LIMIT = 5      # s to get the keyboard and the pointer
@@ -217,6 +238,8 @@ class Dialog:
         """STRING as plain text in RECT, on at most LINES lines. Returns the
         Pango layout."""
         x, y, width, height = rect
+        if session_language() == 'ja':
+            family, points = JAPANESE_FONT
         layout = PangoCairo.create_layout(cr)
         description = Pango.FontDescription(family)
         description.set_weight(Pango.Weight.BOLD if bold else Pango.Weight.NORMAL)
@@ -265,7 +288,7 @@ class Dialog:
         luna.part(cr, 'Window.FrameLeft', 0, (0, caption, side, height - caption - side), px)
         luna.part(cr, 'Window.FrameRight', 0, (width - side, caption, side, height - caption - side), px)
         luna.part(cr, 'Window.FrameBottom', 0, (0, height - side, width, side), px)
-        self.text(cr, TITLE, r['title'], points=10, bold=True, color=(1, 1, 1), family='Trebuchet MS',
+        self.text(cr, word(TITLE), r['title'], points=10, bold=True, color=(1, 1, 1), family='Trebuchet MS',
                   shadow=luna.color('Window', 'TextShadowColor'))
         banner = self.banner
         stretch(cr, banner.surface, (0, 0, banner.width, banner.height), r['banner'], smooth=layout.dpi != 96)
@@ -274,15 +297,15 @@ class Dialog:
         if self.icon is not None:
             size = self.icon.get_width()
             stretch(cr, self.icon, (0, 0, size, size), r['icon'], smooth=size != r['icon'][2])
-        self.text(cr, HEADING, r['heading'], bold=True)
+        self.text(cr, word(HEADING), r['heading'], bold=True)
         self.text(cr, request.message, r['message'], lines=3)
-        self.text(cr, 'Program:', r['program_label'])
-        self.text(cr, request.program, r['program'])
-        self.text(cr, 'Action:', r['action_label'])
+        self.text(cr, word('Program:'), r['program_label'])
+        self.text(cr, word(request.program), r['program'])
+        self.text(cr, word('Action:'), r['action_label'])
         self.text(cr, request.action, r['action'], lines=2)
 
         busy = prompt.checking
-        self.text(cr, 'User name:', r['user_label'])
+        self.text(cr, word('User name:'), r['user_label'])
         self.field(cr, r['user'], 'Combobox', luna.color('Combobox', 'FillColor'))
         x, y, w, h = r['user']
         self.text(cr, plain(prompt.name, NAME), (x + px(5), y + px(3), w - px(26), px(15)))
@@ -290,14 +313,14 @@ class Dialog:
         luna.part(cr, 'Combobox.DropDownButton', state, r['drop'], px)
         luna.glyph(cr, 'Combobox.DropDownButton', state, r['drop'], px)
 
-        self.text(cr, 'Password:', r['password_label'])
+        self.text(cr, word('Password:'), r['password_label'])
         self.field(cr, r['password'], 'edit',
                    luna.color('edit.edittext(Disabled)' if busy else 'edit', 'FillColor'))
         self.dots(cr, prompt, r['password'])
         if prompt.error:
             self.text(cr, prompt.error, r['error'], color=(.65, 0, 0))
 
-        for name, label in (('ok', 'OK'), ('cancel', 'Cancel')):
+        for name, label in (('ok', 'OK'), ('cancel', word('Cancel'))):
             # button.bmp: normal, hot, pressed, disabled, the default button.
             if name == 'ok' and busy:
                 state = 3
@@ -596,7 +619,7 @@ class Prompt:
                 self.attempts += 1
                 if self.attempts >= ATTEMPTS:
                     self.end('failed')
-                self.password, self.error, self.caret, self.blink_at = '', self.said or WRONG, True, None
+                self.password, self.error, self.caret, self.blink_at = '', self.said or word(WRONG), True, None
             else:
                 self.checking = None
                 self.end('failed')

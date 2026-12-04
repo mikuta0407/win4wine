@@ -46,15 +46,41 @@ static WCHAR *arguments(WCHAR *line)
     return line;
 }
 
+/* win4wine's own words, which XP has not: in Japanese when the user interface
+ * is (the prefix of Japanese XP), else in English. */
+static BOOL japanese(void)
+{
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE;
+}
+#define T(english, japanese_text) (japanese() ? L"" japanese_text : L"" english)
+
+/* XP's shell32.dll: "%2 is not accessible. ...\n\n%1", which XP shows for a
+ * computer that does not answer, with the system's text of the error. */
+#define IDS_NOT_ACCESSIBLE 4225
+
 static int unreachable(const WCHAR *name)
 {
-    WCHAR title[96], message[512];
+    WCHAR title[96], message[1024], format[512], error[256];
+    HMODULE shell32 = LoadLibraryExW(L"C:\\xp\\native\\shell32.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    DWORD_PTR inserts[2];
+
     _snwprintf(title, 96, L"\\\\%ls", name);
     title[95] = 0;
-    _snwprintf(message, 512, L"%ls is not accessible. You might not have permission to use this network "
-               L"resource. Contact the administrator of this server to find out if you have access "
-               L"permissions.\n\nThe network path was not found.", title);
-    message[511] = 0;
+    if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, ERROR_BAD_NETPATH, 0,
+                        error, ARRAYSIZE(error), NULL))
+        wcscpy(error, L"The network path was not found.");
+    inserts[0] = (DWORD_PTR)error;
+    inserts[1] = (DWORD_PTR)title;
+    if (!shell32 || !LoadStringW(shell32, IDS_NOT_ACCESSIBLE, format, ARRAYSIZE(format)) ||
+        !FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY, format, 0, 0, message,
+                        ARRAYSIZE(message), (va_list *)inserts))
+    {
+        _snwprintf(message, 1024, L"%ls is not accessible. You might not have permission to use this network "
+                   L"resource. Contact the administrator of this server to find out if you have access "
+                   L"permissions.\n\n%ls", title, error);
+        message[1023] = 0;
+    }
+    if (shell32) FreeLibrary(shell32);
     MessageBoxW(NULL, message, title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 0;
 }
@@ -69,7 +95,8 @@ static int start(WCHAR *line, const WCHAR *directory)
     {
         WCHAR message[160];
         DWORD error = GetLastError();
-        _snwprintf(message, 160, L"The Linux program could not be started (error %lu).", error);
+        _snwprintf(message, 160, T("The Linux program could not be started (error %lu).",
+                                   "Linux のプログラムを起動できませんでした (エラー %lu)。"), error);
         message[159] = 0;
         MessageBoxW(NULL, message, L"Linux", MB_OK | MB_ICONERROR);
         return 1;
@@ -82,9 +109,11 @@ static int start(WCHAR *line, const WCHAR *directory)
 static int refuse(const WCHAR *path, const WCHAR *reason)
 {
     WCHAR message[640];
-    _snwprintf(message, 640, L"%.400ls %ls, so it cannot be opened in a Linux terminal.", path, reason);
+    _snwprintf(message, 640, T("%.400ls %ls, so it cannot be opened in a Linux terminal.",
+                               "%.400ls %ls。Linux の端末では開けません。"), path, reason);
     message[639] = 0;
-    MessageBoxW(NULL, message, L"Open in Linux Terminal", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    MessageBoxW(NULL, message, T("Open in Linux Terminal", "Linux の端末で開く"),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 1;
 }
 
@@ -162,18 +191,18 @@ static int terminal(WCHAR *path)
     path = unquoted(path);
     if (!*path) return 2;
     if (changed_by_wine(path))
-        return refuse(path, L"has a name that ends with a dot or a space");
+        return refuse(path, T("has a name that ends with a dot or a space", "は名前の最後がピリオドかスペースです"));
     /* A folder on a drive: Wine can start a Unix program in no other. */
     size = GetFullPathNameW(path, MAX_PATH, folder, NULL);
     if (!size || size >= MAX_PATH || folder[1] != ':')
-        return refuse(path, L"is not on the Linux file system");
+        return refuse(path, T("is not on the Linux file system", "は Linux のファイル システムにありません"));
     attributes = GetFileAttributesW(folder);
     if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
         !(name = unix_name(folder)))
-        return refuse(path, L"is not on the Linux file system");
+        return refuse(path, T("is not on the Linux file system", "は Linux のファイル システムにありません"));
     HeapFree(GetProcessHeap(), 0, name);
     if (!can_enter(folder))
-        return refuse(path, L"does not let you in");
+        return refuse(path, T("does not let you in", "には入るアクセス許可がありません"));
 
     wcscpy(line, clean);
     wcscat(line, GetFileAttributesW(L"Z:\\usr\\bin\\x-terminal-emulator") != INVALID_FILE_ATTRIBUTES ?
@@ -203,7 +232,7 @@ struct unix_drive
 
 static int not_mounted(const WCHAR *text)
 {
-    MessageBoxW(NULL, text, L"Mount", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    MessageBoxW(NULL, text, T("Mount", "マウント"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 1;
 }
 
@@ -362,7 +391,8 @@ static int mount_iso(WCHAR *path)
             unix_name(full) : NULL;
     if (!image)
     {
-        _snwprintf(message, 2048, L"%.400ls is not on the Linux file system, so it cannot be mounted.", path);
+        _snwprintf(message, 2048, T("%.400ls is not on the Linux file system, so it cannot be mounted.",
+                                   "%.400ls は Linux のファイル システムにないので、マウントできません。"), path);
         message[2047] = 0;
         return not_mounted(message);
     }
@@ -387,7 +417,7 @@ static int mount_iso(WCHAR *path)
     if (started)
     {
         if (reply) DeleteFileW(answer);
-        _snwprintf(message, 2048, L"%.400ls could not be mounted.", name);
+        _snwprintf(message, 2048, T("%.400ls could not be mounted.", "%.400ls をマウントできませんでした。"), name);
         message[2047] = 0;
         return not_mounted(message);
     }
@@ -407,8 +437,8 @@ static int mount_iso(WCHAR *path)
         return 0;
     }
     end = !strncmp(result, "error\n", 6) ? result + 6 : result;
-    if (!MultiByteToWideChar(CP_UTF8, 0, end, -1, reason, 1024)) wcscpy(reason, L"The reason does not fit here.");
-    _snwprintf(message, 2048, L"%.400ls could not be mounted:\n\n%ls", name, reason);
+    if (!MultiByteToWideChar(CP_UTF8, 0, end, -1, reason, 1024)) wcscpy(reason, T("The reason does not fit here.", "理由を表示できません。"));
+    _snwprintf(message, 2048, T("%.400ls could not be mounted:\n\n%ls", "%.400ls をマウントできませんでした:\n\n%ls"), name, reason);
     message[2047] = 0;
     return not_mounted(message);
 }

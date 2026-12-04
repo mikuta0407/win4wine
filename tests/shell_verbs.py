@@ -76,7 +76,18 @@ class ShellVerbs(unittest.TestCase):
         state = self.prefix / verbs.STATE
         for name in ('iso_mount.py', 'iso-disc.ico'):
             self.assertTrue((state / name).is_file(), name)
-        self.assertEqual(json.loads((state / 'shell-verbs.json').read_text()), {'version': verbs.VERSION})
+        self.assertEqual(json.loads((state / 'shell-verbs.json').read_text()), {'version': verbs.VERSION, 'lang': 'en'})
+        self.assertIn('@="Open in Linux Terminal"', text)
+        self.assertIn('@="&Mount"', text)
+
+    def test_language_of_the_shell(self):
+        # The verbs in the shell's language; a change of language registers them again.
+        verbs.install(self.prefix, str(self.wine))
+        (self.prefix / 'reactos-shell.json').write_text('{"lang": "ja"}')
+        self.assertTrue(verbs.install(self.prefix, str(self.wine)))
+        text = self.regs()[-1]
+        self.assertIn('@="Linux の端末で開く"', text)
+        self.assertIn('@="マウント(&M)"', text)
 
     def test_second_run_does_nothing(self):
         verbs.install(self.prefix, str(self.wine))

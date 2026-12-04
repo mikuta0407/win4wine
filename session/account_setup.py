@@ -44,7 +44,9 @@ ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
 <policyconfig>
   <action id="org.win4wine.account">
     <description>Change user accounts from XP's User Accounts</description>
+    <description xml:lang="ja">XP の [ユーザー アカウント] からユーザー アカウントを変更します</description>
     <message>Authentication is required to change user accounts</message>
+    <message xml:lang="ja">ユーザー アカウントを変更するには認証が必要です</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
@@ -81,7 +83,7 @@ def write(path, text, mode=0o644):
     """TEXT into PATH in one piece, with MODE."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f'.{path.name}.new')
-    temporary.write_text(text)
+    temporary.write_text(text, encoding='utf-8')
     temporary.chmod(mode)
     temporary.replace(path)
 
@@ -108,7 +110,7 @@ def needed(files):
         return True
     for path, text, _ in wanted(files):
         try:
-            if path.read_text() != text:
+            if path.read_text(encoding='utf-8') != text:
                 return True
         except OSError:
             return True
@@ -122,7 +124,7 @@ def apply(files):
     files.path(OLD_RULE).unlink(missing_ok=True)
     for path, text, mode in wanted(files):
         try:
-            if path.read_text() == text:
+            if path.read_text(encoding='utf-8') == text:
                 continue
         except OSError:
             pass

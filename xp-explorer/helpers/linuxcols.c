@@ -160,17 +160,37 @@ enum column { COLUMN_PERMISSIONS, COLUMN_OWNER, COLUMN_GROUP, COLUMN_PATH, COLUM
  * it does not know without a name, so their values bring one along. */
 #define DETAILS_COUNT (2 * COLUMN_COUNT)
 
-static const struct
+struct column_texts
 {
     const WCHAR *title, *description, *label;
     UINT chars;
-} columns[COLUMN_COUNT] =
+};
+
+static const struct column_texts columns_en[COLUMN_COUNT] =
 {
     {L"Linux Permissions", L"File type and permissions, as ls -l shows them.", L"Permissions: ", 20},
     {L"Linux Owner", L"The user the file belongs to.", L"Owner: ", 15},
     {L"Linux Group", L"The group the file belongs to.", L"Group: ", 15},
     {L"Linux Path", L"The file's path in Linux.", L"Linux Path: ", 40},
+}, columns_ja[COLUMN_COUNT] =
+{
+    {L"Linux のアクセス許可", L"ls -l が示すファイルの種類とアクセス許可です。", L"アクセス許可: ", 20},
+    {L"Linux の所有者", L"ファイルを所有するユーザーです。", L"所有者: ", 15},
+    {L"Linux のグループ", L"ファイルを所有するグループです。", L"グループ: ", 15},
+    {L"Linux のパス", L"Linux でのファイルのパスです。", L"Linux のパス: ", 40},
 };
+
+/* These are win4wine's own words, which XP has not: in Japanese when XP's
+ * user interface is (the prefix of Japanese XP), else in English. */
+static BOOL japanese(void)
+{
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE;
+}
+
+static const struct column_texts *column_texts(void)
+{
+    return japanese() ? columns_ja : columns_en;
+}
 
 /* FILE_STAT_LX_INFORMATION (the WDK's ntifs.h). */
 struct stat_lx
@@ -498,9 +518,9 @@ static HRESULT WINAPI provider_GetColumnInfo(IColumnProvider *iface, DWORD index
     info->csFlags = SHCOLSTATE_TYPE_STR | SHCOLSTATE_SLOW;
     if (index >= COLUMN_COUNT) info->csFlags |= SHCOLSTATE_HIDDEN;
     index %= COLUMN_COUNT;
-    info->cChars = columns[index].chars;
-    lstrcpynW(info->wszTitle, columns[index].title, MAX_COLUMN_NAME_LEN);
-    lstrcpynW(info->wszDescription, columns[index].description, MAX_COLUMN_DESC_LEN);
+    info->cChars = column_texts()[index].chars;
+    lstrcpynW(info->wszTitle, column_texts()[index].title, MAX_COLUMN_NAME_LEN);
+    lstrcpynW(info->wszDescription, column_texts()[index].description, MAX_COLUMN_DESC_LEN);
     return S_OK;
 }
 
@@ -523,7 +543,7 @@ static HRESULT WINAPI provider_GetItemData(IColumnProvider *iface, LPCSHCOLUMNID
     if (column >= COLUMN_COUNT)
     {
         column -= COLUMN_COUNT;
-        label = columns[column].label;
+        label = column_texts()[column].label;
     }
     /* Items on a drive only: "X:\..." */
     if (wmemchr(path, 0, MAX_PATH) == NULL || (unsigned int)((path[0] | 0x20) - 'a') >= 26 ||
@@ -576,9 +596,9 @@ static IColumnProviderVtbl provider_vtbl =
 /* "Open in Linux Terminal" */
 
 #define LAUNCHER L"C:\\xp\\bin\\linux-launch.exe"
-#define TITLE L"Open in Linux &Terminal"
+#define TITLE (japanese() ? L"Linux の端末で開く(&T)" : L"Open in Linux &Terminal")
 #define VERB "linuxterminal"
-#define HELP "Opens a Linux terminal in this folder."
+#define HELP (japanese() ? L"このフォルダで Linux の端末を開きます。" : L"Opens a Linux terminal in this folder.")
 
 struct menu
 {
@@ -775,8 +795,8 @@ static HRESULT WINAPI menu_GetCommandString(IContextMenu *iface, UINT_PTR id, UI
     {
     case GCS_VERBA: lstrcpynA(out, VERB, size); return S_OK;
     case GCS_VERBW: lstrcpynW((WCHAR *)out, L"" VERB, size); return S_OK;
-    case GCS_HELPTEXTA: lstrcpynA(out, HELP, size); return S_OK;
-    case GCS_HELPTEXTW: lstrcpynW((WCHAR *)out, L"" HELP, size); return S_OK;
+    case GCS_HELPTEXTA: WideCharToMultiByte(CP_ACP, 0, HELP, -1, out, size, NULL, NULL); return S_OK;
+    case GCS_HELPTEXTW: lstrcpynW((WCHAR *)out, HELP, size); return S_OK;
     case GCS_VALIDATEA:
     case GCS_VALIDATEW: return S_OK;
     default: return E_INVALIDARG;
