@@ -114,6 +114,20 @@ def stage(prefix, wine=None):
         finally:
             path.unlink(missing_ok=True)
 
+def theme_wallpaper(assets):
+    """The name of the Windows XP theme's wallpaper in %WinDir%\\web\\wallpaper:
+    themeui's string 2036 (luna.theme's Wallpaper.MUI), which is in the language
+    of the user's XP, as XP names the picture it makes from Bliss.jpg: Bliss.bmp
+    in English XP, 草原.bmp in Japanese XP. Bliss.bmp without themeui."""
+    try:
+        from xp_schemes import strings
+        text = strings(assets / 'cpl/themeui.dll').get(2036, '')
+    except (OSError, ValueError, KeyError, IndexError, ImportError):
+        text = ''
+    name = text.replace('/', '\\').rsplit('\\', 1)[-1].rstrip('\0')
+    return name if name.lower().endswith('.bmp') and name not in ('.bmp', '..bmp') else 'Bliss.bmp'
+
+
 def stage_media(prefix, wine=None):
     """Copy XP's default wallpaper and user picture from the local extraction.
 
@@ -142,10 +156,11 @@ def stage_media(prefix, wine=None):
     # XP converts a JPEG wallpaper to Wallpaper1.bmp; without it, XP's desktop
     # switches to the HTML Active Desktop that this shell does not provide.
     # Display Properties' Windows XP theme (luna.theme) names
-    # %WinDir%\web\wallpaper\Bliss.bmp, which XP's setup installs beside Bliss.jpg.
+    # %WinDir%\web\wallpaper\Bliss.bmp, which XP's setup installs beside Bliss.jpg,
+    # under the name of the XP's language (theme_wallpaper).
     jpeg = prefix / 'drive_c/windows/Web/Wallpaper/Bliss.jpg'
     bitmaps = [bitmap for bitmap in (prefix / f'drive_c/users/{user}/AppData/Local/Microsoft/Wallpaper1.bmp',
-                                     jpeg.with_suffix('.bmp')) if not bitmap.exists()]
+                                     jpeg.with_name(theme_wallpaper(assets))) if not bitmap.exists()]
     converter = Path(__file__).resolve().parents[1] / '.local/bridge/wallpaper-convert.exe'
     if wine and jpeg.is_file() and converter.is_file() and bitmaps:
         env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
