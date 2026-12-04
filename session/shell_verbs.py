@@ -34,13 +34,18 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = 1
+VERSION = 2
 STATE = 'drive_c/xp/linux-apps'
 WINDOWS_STATE = r'C:\xp\linux-apps'
 MARKERS = ('reactos-shell.json', 'win7-shell.json')
 ISO_CLASS = 'Win4Wine.DiscImage'
 FILES = ((ROOT / 'session/iso_mount.py', 'iso_mount.py'), (ROOT / 'resources/iso-disc.ico', 'iso-disc.ico'))
-TERMINAL = 'Open in Linux Terminal'
+# The verbs are win4wine's own words, in the shell's language (its marker's
+# "lang"); English for a language without them.
+WORDS = {
+    'en': {'terminal': 'Open in Linux Terminal', 'image': 'Disc Image File', 'mount': '&Mount'},
+    'ja': {'terminal': 'Linux の端末で開く', 'image': 'ディスク イメージ ファイル', 'mount': 'マウント(&M)'},
+}
 # A folder window's background has no item: %V is its folder.
 TERMINAL_KEYS = ((r'Directory\Background', '%V'),)
 
@@ -49,19 +54,30 @@ def reg_string(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def registry(iso_class_free):
+def language(prefix):
+    """The shell's language, from its marker."""
+    for name in MARKERS:
+        try:
+            return json.loads((prefix / name).read_text()).get('lang', 'en')
+        except (OSError, ValueError, AttributeError):
+            continue
+    return 'en'
+
+
+def registry(iso_class_free, lang='en'):
     """The .reg text of the verbs (or of their removal when ISO_CLASS_FREE is None)."""
     launcher = WINDOWS_STATE + r'\linux-launch.exe'
+    words = WORDS.get(lang, WORDS['en'])
     lines = ['Windows Registry Editor Version 5.00', '']
     for key, argument in TERMINAL_KEYS:
-        lines += [f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]', '@=' + reg_string(TERMINAL), '',
+        lines += [f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]', '@=' + reg_string(words['terminal']), '',
                   f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal\\command]',
                   '@=' + reg_string(f'"{launcher}" --terminal "{argument}"'), '']
     iso = f'HKEY_CLASSES_ROOT\\{ISO_CLASS}'
-    lines += [f'[{iso}]', '@="Disc Image File"', '',
+    lines += [f'[{iso}]', '@=' + reg_string(words['image']), '',
               f'[{iso}\\DefaultIcon]', '@=' + reg_string(WINDOWS_STATE + r'\iso-disc.ico'), '',
               f'[{iso}\\shell]', '@="mount"', '',
-              f'[{iso}\\shell\\mount]', '@="&Mount"', '',
+              f'[{iso}\\shell\\mount]', '@=' + reg_string(words['mount']), '',
               f'[{iso}\\shell\\mount\\command]', '@=' + reg_string(f'"{launcher}" --mount-iso "%1"'), '']
     if iso_class_free:
         lines += ['[HKEY_CLASSES_ROOT\\.iso]', '@=' + reg_string(ISO_CLASS), '']
@@ -111,7 +127,7 @@ def install(prefix, wine):
     state = prefix / STATE
     marker = state / 'shell-verbs.json'
     try:
-        if json.loads(marker.read_text()).get('version') == VERSION and \
+        if json.loads(marker.read_text()) == {'version': VERSION, 'lang': language(prefix)} and \
                 all((state / name).is_file() for _, name in FILES):
             return False
     except (OSError, ValueError, AttributeError):
@@ -125,9 +141,9 @@ def install(prefix, wine):
             temporary.replace(target)
     reg = Prefix(prefix, wine)
     current = reg.iso_class()
-    reg.regedit(registry(current in ('', ISO_CLASS)))
+    reg.regedit(registry(current in ('', ISO_CLASS), language(prefix)))
     temporary = marker.with_suffix('.tmp')
-    temporary.write_text(json.dumps({'version': VERSION}) + '\n')
+    temporary.write_text(json.dumps({'version': VERSION, 'lang': language(prefix)}) + '\n')
     temporary.replace(marker)
     return True
 

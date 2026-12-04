@@ -62,6 +62,19 @@ SERVICE_TYPES = {
 # (prefix/extras.py): only XP's makes a shortcut to \\\\HOST that opens.
 WRITER = 'network-links.exe'
 MAX_COMPUTERS = 200
+# The shortcuts' names are our words, in the prefix's language (xp-shell.json);
+# XP itself names a UPnP device by its own name, as the computers here are.
+WORDS = {
+    'en': {'printer': 'Printer on {name}', 'web': 'Web page on {name}', 'ssh': 'SSH on {name}',
+           'port': '{ip} port {port}', 'close': 'Press Enter to close this window.'},
+    'ja': {'printer': '{name} のプリンタ', 'web': '{name} の Web ページ', 'ssh': '{name} の SSH',
+           'port': '{ip} ポート {port}', 'close': 'Enter キーを押すと、このウィンドウを閉じます。'},
+}
+language = 'en'
+
+
+def word(key, **values):
+    return WORDS.get(language, WORDS['en'])[key].format(**values)
 SETTLE, LONGEST_WAIT = 3.0, 10.0   # Changes are collected: each write starts Wine.
 SEARCH_INTERVAL = 600              # Between M-SEARCHes; devices announce themselves in between.
 MAX_SERVICES, MAX_UPNP = 256, 64
@@ -368,10 +381,10 @@ def device_entries(members, terminal):
             url = pages[min(pages, key=lambda k: (k[1] not in (80, 443), k))]
         for key in [k for k, v in pages.items() if v == url]:
             del pages[key]
-        entry(f'Printer on {name}', 'printer', 'printer', url=url, description=url or printers[0]['ip'])
+        entry(word('printer', name=name), 'printer', 'printer', url=url, description=url or printers[0]['ip'])
     # The standard ports first, so that they get the name without a port.
     for index, key in enumerate(sorted(pages, key=lambda k: (k[1] not in (80, 443), k))):
-        title = f'Web page on {name}' + (f' ({key[1]})' if index else '')
+        title = word('web', name=name) + (f' ({key[1]})' if index else '')
         entry(title, 'web', 'web', url=pages[key])
     if terminal:
         ports = {}
@@ -380,10 +393,10 @@ def device_entries(members, terminal):
         for index, (port, ip) in enumerate(sorted(ports.items(), key=lambda p: (p[0] != 22, p[0]))):
             # The address, never the announced name, and after "--": a name such
             # as -oProxyCommand=... would be an option that runs a command.
-            script = 'ssh "$@" || { echo; echo "Press Enter to close this window."; read -r _; }'
-            command = [terminal, '-T', f'SSH on {name}', '-e', 'sh', '-c', script, 'ssh', '-p', str(port), '--', ip]
-            entry(f'SSH on {name}' + (f' ({port})' if index else ''), 'ssh', 'ssh', command=command,
-                  description=ip if port == 22 else f'{ip} port {port}')
+            script = 'ssh "$@" || { echo; echo "' + word('close') + '"; read -r _; }'
+            command = [terminal, '-T', word('ssh', name=name), '-e', 'sh', '-c', script, 'ssh', '-p', str(port), '--', ip]
+            entry(word('ssh', name=name) + (f' ({port})' if index else ''), 'ssh', 'ssh', command=command,
+                  description=ip if port == 22 else word('port', ip=ip, port=port))
     shared = shared_computer(members)
     if shared or not result:
         icon = next((s['icon'] for s in members if s['icon']), 'computer')
@@ -870,6 +883,11 @@ def main():
     prefix = args.prefix.resolve(strict=True)
     if not (prefix / 'xp-shell.json').is_file():
         raise SystemExit('Expected a dedicated XP prefix')
+    global language
+    try:
+        language = json.loads((prefix / 'xp-shell.json').read_text()).get('language', 'en')
+    except (OSError, ValueError, AttributeError):
+        pass
     show, limit, grace = options(args.options)
     folder = Folder(prefix, args.wine)
     removed = folder.remove_all()
