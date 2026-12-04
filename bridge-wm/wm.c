@@ -3385,8 +3385,12 @@ static void handle_event(xcb_generic_event_t *ev)
         {
             /* A FocusIn can arrive after the focus has moved on (an Alt+Tab
              * right after a window was focused); it must not take back the
-             * active window. */
-            if (c->kind == KIND_NORMAL && focused_client() == e->event) set_active(e->event);
+             * active window. Nor is it written again when it already is the
+             * active window: winex11 takes a _NET_ACTIVE_WINDOW change after a
+             * request it skipped (activating a window that is not mapped yet,
+             * such as XP's Log Off dialog over its dimmed screen) as the
+             * answer, and makes the other window active again. */
+            if (c->kind == KIND_NORMAL && focused_client() == e->event && active != e->event) set_active(e->event);
         }
         break;
     }
