@@ -14,7 +14,11 @@ commands as static verbs, which any shell's context menu shows:
   --terminal (session/linux-launch.c). Not on folders and drives themselves:
   a static verb there becomes the default of a double click where the class
   has no default verb of its own (Wine takes the first verb by name; see
-  prefix/registry.py for Directory\\shell in the XP prefix);
+  prefix/registry.py for Directory\\shell in the XP prefix). ReactOS's shell32
+  (0.4.16, CDefaultContextMenu::InvokeRegVerb) runs a static verb only for
+  selected items, never on a background: there it is the XP shell's context
+  menu handler instead, linuxcols.dll beside linux-launch.exe, on folders,
+  drives and backgrounds as in the XP shell (prefix/extras.py);
 - "Mount" on .iso files: linux-launch.exe --mount-iso, which runs iso_mount.py
   beside it (session/iso_mount.py). Wine's mountmgr.sys (patches 0169 to 0171)
   makes the mounted image a CD drive, whatever the shell.
@@ -34,12 +38,18 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = 2
+VERSION = 3
 STATE = 'drive_c/xp/linux-apps'
 WINDOWS_STATE = r'C:\xp\linux-apps'
 MARKERS = ('reactos-shell.json', 'win7-shell.json')
 ISO_CLASS = 'Win4Wine.DiscImage'
 FILES = ((ROOT / 'session/iso_mount.py', 'iso_mount.py'), (ROOT / 'resources/iso-disc.ico', 'iso-disc.ico'))
+# The ReactOS shell's: linuxcols.dll (xp-explorer/helpers/linuxcols.c, 32-bit
+# as ReactOS's explorer) and its menu handler, as prefix/extras.py has them.
+HANDLER_FILES = ((ROOT / '.local/bridge/linuxcols.dll', 'linuxcols.dll'),)
+LINUX_TERMINAL = '{8524E83F-A4B4-4B25-8120-520029CC6172}'
+HANDLER_CLASSES = ('Directory', 'Drive', r'Directory\Background')
+APPROVED = r'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved'
 # The verbs are win4wine's own words, in the shell's language (its marker's
 # "lang"); English for a language without them.
 WORDS = {
@@ -64,15 +74,41 @@ def language(prefix):
     return 'en'
 
 
-def registry(iso_class_free, lang='en'):
-    """The .reg text of the verbs (or of their removal when ISO_CLASS_FREE is None)."""
+def handler_shell(prefix):
+    """Whether the prefix's shell takes the terminal item from linuxcols.dll's
+    handler: ReactOS's."""
+    return (prefix / 'reactos-shell.json').is_file()
+
+
+def terminal_removal():
+    """The .reg lines that take both kinds of terminal item away."""
+    lines = [f'[-HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]' for key, _ in TERMINAL_KEYS]
+    lines += [f'[-HKEY_CLASSES_ROOT\\{key}\\shellex\\ContextMenuHandlers\\LinuxTerminal]' for key in HANDLER_CLASSES]
+    lines += [f'[-HKEY_CLASSES_ROOT\\CLSID\\{LINUX_TERMINAL}]', '', f'[{APPROVED}]', f'"{LINUX_TERMINAL}"=-', '']
+    return lines
+
+
+def registry(iso_class_free, lang='en', handler=False):
+    """The .reg text of the verbs. HANDLER: the terminal item from linuxcols.dll
+    (the ReactOS shell) instead of a static verb."""
     launcher = WINDOWS_STATE + r'\linux-launch.exe'
     words = WORDS.get(lang, WORDS['en'])
     lines = ['Windows Registry Editor Version 5.00', '']
-    for key, argument in TERMINAL_KEYS:
-        lines += [f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]', '@=' + reg_string(words['terminal']), '',
-                  f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal\\command]',
-                  '@=' + reg_string(f'"{launcher}" --terminal "{argument}"'), '']
+    if handler:
+        clsid = f'HKEY_CLASSES_ROOT\\CLSID\\{LINUX_TERMINAL}'
+        lines += [f'[-HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]' for key, _ in TERMINAL_KEYS]
+        lines += ['', f'[{clsid}]', '@=' + reg_string(words['terminal']), '',
+                  f'[{clsid}\\InprocServer32]', '@=' + reg_string(WINDOWS_STATE + r'\linuxcols.dll'),
+                  '"ThreadingModel"="Apartment"', '']
+        for key in HANDLER_CLASSES:
+            lines += [f'[HKEY_CLASSES_ROOT\\{key}\\shellex\\ContextMenuHandlers\\LinuxTerminal]',
+                      '@=' + reg_string(LINUX_TERMINAL), '']
+        lines += [f'[{APPROVED}]', f'"{LINUX_TERMINAL}"=' + reg_string(words['terminal']), '']
+    else:
+        for key, argument in TERMINAL_KEYS:
+            lines += [f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]', '@=' + reg_string(words['terminal']), '',
+                      f'[HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal\\command]',
+                      '@=' + reg_string(f'"{launcher}" --terminal "{argument}"'), '']
     iso = f'HKEY_CLASSES_ROOT\\{ISO_CLASS}'
     lines += [f'[{iso}]', '@=' + reg_string(words['image']), '',
               f'[{iso}\\DefaultIcon]', '@=' + reg_string(WINDOWS_STATE + r'\iso-disc.ico'), '',
@@ -86,7 +122,7 @@ def registry(iso_class_free, lang='en'):
 
 def removal():
     lines = ['Windows Registry Editor Version 5.00', '']
-    lines += [f'[-HKEY_CLASSES_ROOT\\{key}\\shell\\LinuxTerminal]' for key, _ in TERMINAL_KEYS]
+    lines += terminal_removal()
     lines += [f'[-HKEY_CLASSES_ROOT\\{ISO_CLASS}]', '']
     return '\r\n'.join(lines) + '\r\n'
 
@@ -123,17 +159,22 @@ class Prefix:
             os.unlink(file.name)
 
 
+def files(prefix):
+    return FILES + (HANDLER_FILES if handler_shell(prefix) else ())
+
+
 def install(prefix, wine):
     state = prefix / STATE
     marker = state / 'shell-verbs.json'
     try:
         if json.loads(marker.read_text()) == {'version': VERSION, 'lang': language(prefix)} and \
-                all((state / name).is_file() for _, name in FILES):
+                all((state / name).is_file() and (state / name).read_bytes() == source.read_bytes()
+                    for source, name in files(prefix)):
             return False
     except (OSError, ValueError, AttributeError):
         pass
     state.mkdir(parents=True, exist_ok=True)
-    for source, name in FILES:
+    for source, name in files(prefix):
         target = state / name
         if not target.is_file() or target.read_bytes() != source.read_bytes():
             temporary = target.with_suffix('.tmp')
@@ -141,7 +182,7 @@ def install(prefix, wine):
             temporary.replace(target)
     reg = Prefix(prefix, wine)
     current = reg.iso_class()
-    reg.regedit(registry(current in ('', ISO_CLASS), language(prefix)))
+    reg.regedit(registry(current in ('', ISO_CLASS), language(prefix), handler_shell(prefix)))
     temporary = marker.with_suffix('.tmp')
     temporary.write_text(json.dumps({'version': VERSION, 'lang': language(prefix)}) + '\n')
     temporary.replace(marker)
@@ -151,7 +192,7 @@ def install(prefix, wine):
 def remove(prefix, wine):
     reg = Prefix(prefix, wine)
     reg.regedit(removal())
-    for name in ('shell-verbs.json', *(name for _, name in FILES)):
+    for name in ('shell-verbs.json', *(name for _, name in FILES + HANDLER_FILES)):
         (prefix / STATE / name).unlink(missing_ok=True)
 
 
