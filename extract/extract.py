@@ -26,9 +26,10 @@ FILES = {
     **dict.fromkeys(('desk.cpl', 'themeui.dll', 'deskadp.dll', 'deskmon.dll', 'logon.scr'), 'cpl'),
     # Icons and dialog templates of the notification area's network, battery
     # and volume icons (xp-explorer/helpers/xptray.c). And winsrv.dll, for its
-    # "End Program" dialog and texts (bridge-wm/hung.c).
+    # "End Program" dialog and texts, and win32k.sys, for the "(Not Responding)"
+    # of a hung window's title, a message of its message table (bridge-wm/hung.c).
     **dict.fromkeys(('stobject.dll', 'powercfg.cpl', 'batmeter.dll', 'netshell.dll', 'sndvol32.exe', 'xpsp2res.dll',
-                     'winsrv.dll'), 'tray'),
+                     'winsrv.dll', 'win32k.sys'), 'tray'),
     # Internet Explorer 6 for the desktop's Internet icon, installed beside its
     # iexplore.exe (prefix/extras.py), never over Wine's system DLLs.
     **dict.fromkeys(('iexplore.exe', 'mshtml.dll', 'mshtmled.dll', 'mshtmler.dll', 'mshtml.tlb', 'jscript.dll',
@@ -135,7 +136,7 @@ def missing_groups(output):
     """The ADDED_GROUPS an extraction made before them lacks."""
     def has(paths):
         return all((output / path).exists() for path in ((paths,) if isinstance(paths, str) else paths))
-    checks = {'cpl': 'cpl/desk.cpl', 'tray': ('tray/xpsp2res.dll', 'tray/winsrv.dll'), 'ie': 'ie/iexplore.exe',
+    checks = {'cpl': 'cpl/desk.cpl', 'tray': ('tray/xpsp2res.dll', 'tray/winsrv.dll', 'tray/win32k.sys'), 'ie': 'ie/iexplore.exe',
               'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivedef.inf', 'shell': 'shell/shimgvw.dll',
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme'}
