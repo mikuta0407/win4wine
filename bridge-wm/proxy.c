@@ -328,11 +328,16 @@ static void key_input(INPUT *input, WORD vk, BOOL up)
     if (vk == VK_LWIN) input->ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
 }
 
+static BOOL shell_named(const WCHAR *name)
+{
+    WCHAR value[16];
+    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
+    return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, name);
+}
+
 static BOOL windows7_shell(void)
 {
-    WCHAR value[8];
-    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
-    return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, L"win7");
+    return shell_named(L"win7");
 }
 
 static void shell_key_events(BOOL start)
@@ -443,7 +448,9 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
 /* Whether the new task WINDOW takes a former one's place: a ghost (hung.c)
  * that of its hung window, or the other way round once the program answers.
  * XP's taskbar then keeps the button where it is (winuser.h: REPLACING with
- * the new window, then REPLACED with the old one). */
+ * the new window, then REPLACED with the old one). ReactOS's taskbar ignores
+ * these two (taskswnd.cpp), and Windows 7's showed a button for each window
+ * too: they are told that the old one went and the new one came. */
 static BOOL replaces_task(HWND window)
 {
     static struct { HWND ghost, hung; } pairs[16];
@@ -464,9 +471,17 @@ static BOOL replaces_task(HWND window)
         memset(&pairs[i], 0, sizeof(pairs[i]));
     }
     if (!contains(previous, previous_count, old)) return FALSE;
-    notify(HSHELL_WINDOWREPLACING, window);
-    notify(HSHELL_WINDOWREPLACED, old);
-    notify(HSHELL_REDRAW, window); /* the button's title */
+    if (shell_named(L"reactos") || windows7_shell())
+    {
+        notify(HSHELL_WINDOWDESTROYED, old);
+        notify(HSHELL_WINDOWCREATED, window);
+    }
+    else
+    {
+        notify(HSHELL_WINDOWREPLACING, window);
+        notify(HSHELL_WINDOWREPLACED, old);
+        notify(HSHELL_REDRAW, window); /* the button's title */
+    }
     for (i = 0; i < previous_count; ++i) if (previous[i] == old) previous[i] = window;
     return TRUE;
 }
