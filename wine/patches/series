@@ -202,3 +202,4 @@
 0202-user32-external-whole-frames.patch
 0203-shcore-isos-editions.patch
 0204-win32u-external-desktop-no-fullscreen-clip.patch
+0205-ntdll-external-xp-no-stream-files.patch
