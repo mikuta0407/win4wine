@@ -52,6 +52,8 @@
 #define MSG_LOCKED 0xd
 #define MSG_NOT_RESPONDING 0x13
 #define MSG_WAITING 0x15
+/* win32k.sys: " (Not Responding)", which XP adds to a hung window's title */
+#define MSG_GHOST_TITLE 0x800000f2
 
 struct ghost
 {
@@ -88,7 +90,8 @@ static unsigned listed_count;
 static struct { HWND hwnd; unsigned closes; } closed[ARRAYSIZE(listed)]; /* closes already handled */
 static struct ending endings[16];
 static HWND looping; /* a window being dragged, or with a menu open */
-static HMODULE winsrv;
+static HMODULE winsrv, win32k;
+static WCHAR ghost_suffix[64]; /* " (Not Responding)", from win32k.sys */
 
 static DWORD window_process(HWND hwnd)
 {
@@ -395,8 +398,8 @@ static void create_ghost(HWND hung)
 
     for (i = 0; i < ARRAYSIZE(ghosts) && !ghost; ++i) if (!ghosts[i].window) ghost = &ghosts[i];
     if (!ghost || !GetWindowRect(hung, &rect)) return;
-    GetWindowTextW(hung, title, ARRAYSIZE(title) - 32);
-    wcscat(title, L" (Not Responding)"); /* XP has it in win32k.sys */
+    GetWindowTextW(hung, title, ARRAYSIZE(title) - 64);
+    wcscat(title, ghost_suffix);
     /* Never owned by the hung window: their threads would share their input. */
     window = CreateWindowExW(ex & (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), L"Ghost",
                              title, style & (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
@@ -608,6 +611,11 @@ static DWORD WINAPI hung_thread(void *unused)
 
     winsrv = LoadLibraryExW(L"C:\\xp\\tray\\winsrv.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
     if (!winsrv) fprintf(stderr, "hung windows: no winsrv.dll, plain messages instead of End Program\n");
+    win32k = LoadLibraryExW(L"C:\\xp\\tray\\win32k.sys", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (!win32k || !FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, win32k, MSG_GHOST_TITLE,
+                                   0, ghost_suffix, ARRAYSIZE(ghost_suffix), NULL))
+        lstrcpynW(ghost_suffix, L" (Not Responding)", ARRAYSIZE(ghost_suffix));
+    ghost_suffix[wcscspn(ghost_suffix, L"\r\n")] = 0;
     cls.hInstance = GetModuleHandleW(NULL);
     cls.hCursor = LoadCursorW(NULL, IDC_WAIT);
     cls.lpfnWndProc = ghost_proc;
