@@ -13,14 +13,18 @@ Change: load the configured wallpaper in the painting process when the
 setting changes, and stretch it with HALFTONE for WallpaperStyle 2, 6 and
 10 as above. Tiled and centred wallpapers keep the existing code. The JPEG is converted to
 Wallpaper1.bmp beforehand, as XP does, by prefix/wallpaper-convert.c.
+Without a wallpaper the area is filled with the desktop colour's system
+brush: the desktop window's class brush is a handle of its own process,
+and filled nothing in the shell's (the desktop turned white when Windows
+Classic took the wallpaper away, 0153).
 Scope: only with WIN4WINE_EXTERNAL_SHELL.
 Old patches: 0056.
 ---
- dlls/user32/desktop.c | 64 ++++++++++++++++++++++++++++++++++++++++++++++++---
- 1 file changed, 61 insertions(+), 3 deletions(-)
+ dlls/user32/desktop.c | 67 ++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 64 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
-index 35cf39b..c7ebad1 100644
+index 35cf39b9..aa4e9f44 100644
 --- a/dlls/user32/desktop.c
 +++ b/dlls/user32/desktop.c
 @@ -27,11 +27,14 @@
@@ -56,7 +60,7 @@ index 35cf39b..c7ebad1 100644
  }
  
  /***********************************************************************
-@@ -126,12 +139,23 @@ BOOL WINAPI PaintDesktop(HDC hdc)
+@@ -126,14 +139,28 @@ BOOL WINAPI PaintDesktop(HDC hdc)
      {
          RECT rect;
  
@@ -81,8 +85,13 @@ index 35cf39b..c7ebad1 100644
 +             ((bitmapSize.cx < rect.right) || (bitmapSize.cy < rect.bottom))))
          {
              HBRUSH brush = hbrushPattern;
++            /* The desktop window's class brush is its own process's: the XP shell
++             * paints with the desktop color of its own. */
++            if (!brush && win4wine_external_shell()) brush = GetSysColorBrush( COLOR_BACKGROUND );
              if (!brush) brush = (HBRUSH)GetClassLongPtrW( hwnd, GCLP_HBRBACKGROUND );
-@@ -150,7 +174,41 @@ BOOL WINAPI PaintDesktop(HDC hdc)
+             /* Set colors in case pattern is a monochrome bitmap */
+             SetBkColor( hdc, RGB(0,0,0) );
+@@ -150,7 +177,41 @@ BOOL WINAPI PaintDesktop(HDC hdc)
  
              SelectObject( hMemDC, hbitmapWallPaper );
  

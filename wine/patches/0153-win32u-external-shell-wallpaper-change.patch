@@ -18,19 +18,24 @@ WM_WINE_DESKWALLPAPER to the shell window (GetShellWindow, XP's Progman;
 the Progman window if there is none) without waiting for it. The shell
 window's thread forgets the wallpaper and pattern it read, and invalidates
 and erases the shell window with its children, so PaintDesktop reads the
-new wallpaper and paints it.
+new wallpaper and paints it. It also sends the shell window
+WM_SETTINGCHANGE for SPI_SETDESKWALLPAPER: XP's desktop, without a
+wallpaper, fills itself with the desktop colour, and paints the wallpaper
+again only after that message (the Windows XP theme over Windows Classic
+stayed plain otherwise; Display Properties sets the wallpaper without
+SPIF_SENDCHANGE).
 Scope: external shell opt-in only. PaintDesktop (0049) loads the bitmap
 again only when the path changes, so a new WallpaperStyle with the same
 picture still shows from the next login.
 ---
  dlls/win32u/message.c        |  3 +++
- dlls/win32u/sysparams.c      | 21 +++++++++++++++++++++
+ dlls/win32u/sysparams.c      | 25 +++++++++++++++++++++++++
  dlls/win32u/win32u_private.h |  1 +
  include/ntuser.h             |  1 +
- 4 files changed, 26 insertions(+)
+ 4 files changed, 30 insertions(+)
 
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index b87c436..863042a 100644
+index b87c436a..863042a0 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -2290,6 +2290,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
@@ -44,10 +49,10 @@ index b87c436..863042a 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index dc54436..40bfdb8 100644
+index dc544366..32eff790 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -5973,6 +5973,25 @@ static BOOL update_desktop_wallpaper(void)
+@@ -5973,6 +5973,29 @@ static BOOL update_desktop_wallpaper(void)
      return TRUE;
  }
  
@@ -63,17 +68,21 @@ index dc54436..40bfdb8 100644
 +    send_notify_message( shell, WM_WINE_DESKWALLPAPER, 0, 0, FALSE );
 +}
 +
-+/* WM_WINE_DESKWALLPAPER, in the shell window's thread */
++/* WM_WINE_DESKWALLPAPER, in the shell window's thread. XP's shell paints the
++ * desktop itself: a wallpaper over no wallpaper shows only once it has had a
++ * WM_SETTINGCHANGE for it, which on Windows it gets from the program that set
++ * the wallpaper or never needs, as the desktop window paints the wallpaper. */
 +void reload_desk_wallpaper( HWND hwnd )
 +{
 +    update_desktop_wallpaper();
++    send_message( hwnd, WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER, 0 );
 +    NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
 +}
 +
  /***********************************************************************
   *	     NtUserSystemParametersInfoForDpi   (win32u.@)
   */
-@@ -6140,10 +6159,12 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6140,10 +6163,12 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
      case SPI_SETDESKWALLPAPER:
          if (!ptr || set_entry( &entry_DESKWALLPAPER, val, ptr, winini ))
              ret = update_desktop_wallpaper();
@@ -87,7 +96,7 @@ index dc54436..40bfdb8 100644
      case SPI_GETKEYBOARDDELAY:
          ret = get_entry( &entry_KEYBOARDDELAY, val, ptr );
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index edcb470..5d406bc 100644
+index edcb470e..5d406bc6 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -156,6 +156,7 @@ extern HBRUSH get_55aa_brush(void);
@@ -99,7 +108,7 @@ index edcb470..5d406bc 100644
  extern RECT get_display_rect( const WCHAR *display );
  extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
 diff --git a/include/ntuser.h b/include/ntuser.h
-index 99cc2d1..8fef550 100644
+index 99cc2d10..8fef5504 100644
 --- a/include/ntuser.h
 +++ b/include/ntuser.h
 @@ -685,6 +685,7 @@ enum wine_internal_message
