@@ -359,8 +359,11 @@ class Session:
         does not answer are disconnected until it does. The XP shell only."""
         if self.drive_watch or self.shell['marker'] != 'xp-shell.json':
             return
-        self.drive_watch = self.spawn([sys.executable, str(ROOT / 'session/netdrive_watch.py'), str(self.prefix)],
-                                      'netdrives')
+        watch = ROOT / '.local/bridge/netdrive-watch'
+        if not os.access(watch, os.X_OK):
+            print('netdrive-watch is not built (bridge-wm/build.sh)', file=sys.stderr)
+            return
+        self.drive_watch = self.spawn([str(watch), str(self.prefix)], 'netdrives')
 
     def start_shares(self):
         """Once the shell is up: Samba, if folders are shared (linuxshare.dll,

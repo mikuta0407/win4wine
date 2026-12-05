@@ -67,6 +67,8 @@ helper() {
 }
 # logind's Lock signal and sleep, for the lock screen.
 helper logind-watch gio-unix-2.0
+# XP's network drives taken off line while their server is away.
+helper netdrive-watch glib-2.0
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")
