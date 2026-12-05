@@ -192,7 +192,7 @@ arch_packages() {
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
         xorg-server xorg-xsetroot xorg-setxkbmap xterm python python-xlib
         python-gobject glib2 gdk-pixbuf2 librsvg
-        # the WM in C (bridge-wm/wm.c; libxcb has its headers); without it the session runs wm.py
+        # the WM (bridge-wm/wm.c; libxcb has its headers)
         libxcb
         # My Network Places: mDNS (session/network_places.py; enable avahi-daemon.service)
         avahi
@@ -257,7 +257,7 @@ else
         cabextract p7zip-full xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
         xserver-xorg x11-xserver-utils x11-xkb-utils xterm python3 python3-xlib
-        # the WM in C (bridge-wm/wm.c); without it the session runs wm.py
+        # the WM (bridge-wm/wm.c)
         libxcb1-dev
         python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
         # My Network Places: mDNS (session/network_places.py)
@@ -419,12 +419,8 @@ else
 fi
 
 step 'Bridge'
-"$root/bridge-wm/build.sh"
-if [[ -x $local/bridge/wm ]]; then
-    printf 'Built .local/bridge (the WM in C, wm.c)\n'
-else
-    printf 'Built .local/bridge (the session runs wm.py)\n'
-fi
+"$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
+printf 'Built .local/bridge\n'
 
 labwc=$local/labwc-install/bin/labwc
 if [[ $wayland == yes ]]; then

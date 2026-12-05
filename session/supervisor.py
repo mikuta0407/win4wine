@@ -35,6 +35,9 @@ POWER_OFF_WAIT = 60
 # to 640x480) leaves the taskbar outside the new screen for a moment, and
 # Wine unmaps a window that is wholly outside it until Explorer moves it in.
 TASKBAR_GRACE = 10
+# An X11 WM that ends is started again this many times within this many seconds
+WM_RESTARTS = 3
+WM_RESTART_WINDOW = 60
 # The lock screen checks the password with this PAM service (greeter/install.sh)
 LOCK_PAM = Path('/etc/pam.d/win4wine-lock')
 # polkit's setuid helper checks the password for the permission prompt (package polkitd)
@@ -133,16 +136,11 @@ class Session:
         self.drive_watch = None
         self.shares = None
         self.composite = config.get('composite', True)
-        # The WM: bridge-wm/wm.c as bridge-wm/build.sh built it, else wm.py
-        # ("wm": "python" picks wm.py; the two behave the same). A wm.c that
-        # ended in a session is replaced by wm.py there and is not used again
-        # until it is built anew (wm_c_failed).
-        self.wm_binary = ROOT / '.local/bridge/wm'
-        self.wm_failed = self.state / 'wm-c-failed'
-        self.wm_python = ['python3', str(ROOT / 'bridge-wm/wm.py')]
-        self.wm_c = (config.get('wm', 'c') == 'c' and os.access(self.wm_binary, os.X_OK)
-                     and not self.wm_c_failed())
-        self.wm_command = [str(self.wm_binary)] if self.wm_c else self.wm_python
+        # The WM: bridge-wm/wm.c as bridge-wm/build.sh built it. One that ends
+        # is started again (it manages the windows that are shown, as at the
+        # start of a session), WM_RESTARTS times within WM_RESTART_WINDOW.
+        self.wm_command = [str(ROOT / '.local/bridge/wm')]
+        self.wm_starts = deque()
         self.wm = None
         # Wine's ExitWindowsEx records log off / shut down / restart here,
         # so that the shell's exit ends the session instead of restarting it.
@@ -673,38 +671,30 @@ class Session:
         if len(command) > 1:
             subprocess.run(command, env=self.env, timeout=10, check=False)
 
-    def wm_c_failed(self):
-        """Whether this build of wm.c ended in a session before."""
-        try:
-            return self.wm_failed.read_text().strip() == str(self.wm_binary.stat().st_mtime_ns)
-        except OSError:
-            return False
-
     def start_wm(self):
+        if not os.access(self.wm_command[0], os.X_OK):
+            raise RuntimeError(f'No WM at {self.wm_command[0]}: run bridge-wm/build.sh (scripts/setup.sh does)')
         self.wm = self.spawn(self.wm_command + ['--ipc', str(self.ipc)] +
                              ([] if self.composite else ['--no-composite']), 'wm')
 
     def check_wm(self, when):
-        """Raise when the WM has ended. wm.c is replaced by wm.py once: it
-        manages the windows that are shown, as at the start of a session."""
+        """Start the WM again when it has ended; raise when it ends too often."""
         if not self.wm or self.wm.poll() is None or self.stopping:
             return
-        if not self.wm_c:
-            raise RuntimeError(f'WM exited {when}; see wm.log')
-        message = f'wm.c exited {when} ({self.wm.returncode}); running wm.py instead'
+        now = time.monotonic()
+        while self.wm_starts and now - self.wm_starts[0] > WM_RESTART_WINDOW:
+            self.wm_starts.popleft()
+        if len(self.wm_starts) >= WM_RESTARTS:
+            raise RuntimeError(f'WM exited {when} again; see wm.log')
+        self.wm_starts.append(now)
+        message = f'wm exited {when} ({self.wm.returncode}); starting it again'
         print(f'{message}, see wm.log', file=sys.stderr)
-        # wm.log, where the message points: the end of wm.c's output, before wm.py's.
+        # wm.log, where the message points: after the ended WM's output.
         try:
             with (self.state / 'wm.log').open('a') as log:
                 log.write(message + '\n')
         except OSError:
             pass
-        try:
-            self.wm_failed.write_text(str(self.wm_binary.stat().st_mtime_ns) + '\n')
-        except OSError:
-            pass
-        self.wm_c = False
-        self.wm_command = self.wm_python
         self.start_wm()
         self.wait_wm()
         if self.wm.poll() is not None:

@@ -80,7 +80,7 @@ void command(const char *op, unsigned long xid)
     write_command(data);
 }
 
-/* The X11 WM moves a native client with its frame itself (wm.py's
+/* The X11 WM moves a native client with its frame itself (wm.c's
  * follow_frame); labwc does not. */
 static BOOL wm_follows_frames;
 

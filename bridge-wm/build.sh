@@ -16,21 +16,21 @@ compile() {
         return 1
     fi
 }
-# The X11 WM (wm.c), a native program. Without gcc and libxcb's headers the
-# session runs wm.py instead. A new inode: the running WM keeps its own.
-if command -v gcc >/dev/null && [ -f /usr/include/xcb/xcb.h ]; then
-    temporary=$(mktemp "$root/.local/bridge/wm.XXXXXX")
-    if gcc -std=gnu11 -O2 -Wall -Wextra -Werror -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lm; then
-        chmod 755 "$temporary"
-        mv -f -- "$temporary" "$root/.local/bridge/wm"
-    else
-        # A compiler newer than the one it was written with may warn: run
-        # wm.py rather than stop the setup, and not an older wm.c.
-        rm -f -- "$temporary" "$root/.local/bridge/wm"
-        printf 'wm.c did not build: the session will run wm.py\n' >&2
-    fi
+# The X11 WM (wm.c), a native program: gcc and libxcb's headers. Not
+# -Werror: a compiler newer than the one it was written with may warn, and
+# the session has no other WM. A new inode: the running WM keeps its own.
+if ! command -v gcc >/dev/null || [ ! -f /usr/include/xcb/xcb.h ]; then
+    printf 'The WM (bridge-wm/wm.c) needs gcc and libxcb'"'"'s headers (libxcb1-dev, or libxcb)\n' >&2
+    exit 1
+fi
+temporary=$(mktemp "$root/.local/bridge/wm.XXXXXX")
+if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lm; then
+    chmod 755 "$temporary"
+    mv -f -- "$temporary" "$root/.local/bridge/wm"
 else
-    printf 'No gcc or libxcb headers (libxcb1-dev): the session will run wm.py\n' >&2
+    rm -f -- "$temporary"
+    printf 'The WM (bridge-wm/wm.c) did not build\n' >&2
+    exit 1
 fi
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then

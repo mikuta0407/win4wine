@@ -7,7 +7,7 @@
 | 場所 | 中身 |
 |---|---|
 | `wine/` | 基にする Wine（`upstream.env`）、パッチ（`patches/` と `series`）、ビルド（`build.sh`）、パッチの適用（`patch-state.py`） |
-| `bridge-wm/` | X11 の WM（`wm.c` と、同じ動きの `wm.py`）、Win32 の代理（`proxy.c`）、トレイの仲介（`tray.py`）、調査用の道具（`inspect.c`） |
+| `bridge-wm/` | X11 の WM（`wm.c`）、Win32 の代理（`proxy.c`）、トレイの仲介（`tray.py`）、調査用の道具（`inspect.c`） |
 | `wayland/` | Wayland のセッション: labwc と wlroots の版（`upstream.env`）、パッチ（`patches/`）、ビルド（`build.sh`）、labwc の設定（`labwc/`）、起動（`session.sh`） |
 | `session/` | セッションの起動と見張り（`supervisor.py`）、Linux のアプリのスタートメニュー（`linux_apps.py`）、セッションの外から使う `win4wine-wine`（`wine.py`。Wine の環境は `wineenv.py`）、セッションの登録 |
 | `prefix/` | prefix の作成（`create.py`）、更新（`stage.py`）、見た目と DPI（`display.py`）、レジストリの設定（registry profile） |
@@ -79,7 +79,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | 試験 | 内容 |
 |---|---|
 | `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し）。どちらの WM にも使えます |
-| `tests/wm_parity.py --wm CMD` | WM に枠、コマンド、アイコン、最大化、重なり順を順に与え、1 歩ごとの状態を出します。`wm.py` と `wm.c` の出力が同じでなければなりません（それぞれ新しい Xvfb で動かし、`diff` します） |
+| `tests/wm_steps.py` | WM に枠、コマンド、アイコン、最大化、重なり順を順に与え、1 歩ごとの状態を `tests/wm_steps.txt` と比べます（Python 版の WM と `wm.c` が同じだったときの記録。新しい Xvfb で動かします）。WM の動きを変えたときは、確かめてから `--record` で書き直します |
 | `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（0202）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（0203。XP Professional なら PASS） |
 | `tests/hung-window.c MODE [秒] [題名]` | 応答しなくなるプログラム（すぐ、クリックで、キーで、ドラッグ中、メニューを開いたまま、閉じるよう頼まれたとき、モーダルのダイアログを出して）を、指定の秒数かずっと。タスクバー、Alt+Tab、ゴーストの窓、「プログラムの終了」を試します（[architecture.md](architecture.md) の「応答しないプログラム」） |

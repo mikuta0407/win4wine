@@ -19,6 +19,7 @@ Files (all atomically renamed in the IPC directory):
   "context ID X Y" or "event ID SEQ ITEM".
 """
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import signal
@@ -33,7 +34,31 @@ from gi.repository import Gio, GLib, GdkPixbuf
 from Xlib import X, Xatom, display, error
 from Xlib.ext import composite, damage, shape, xtest
 from Xlib.protocol import event
-from wm import IN_MOVED_TO, Inotify
+
+IN_MOVED_TO = 0x80
+
+
+class Inotify:
+    """Wake for the files that the proxy renames into the IPC directory."""
+
+    def __init__(self, directory, mask=IN_MOVED_TO):
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(directory), mask) < 0:
+            raise OSError(ctypes.get_errno(), 'inotify')
+
+    def names(self):
+        names = []
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return names
+            offset = 0
+            while offset + 16 <= len(data):
+                length = struct.unpack_from('iIII', data, offset)[3]
+                names.append(data[offset+16:offset+16+length].rstrip(b'\0').decode('utf-8', 'replace'))
+                offset += 16 + length
 
 WATCHER = 'org.kde.StatusNotifierWatcher'
 ITEM = 'org.kde.StatusNotifierItem'

@@ -1,29 +1,40 @@
 #!/usr/bin/env python3
-"""Drive a WM through frames, commands, icons, maximizing and stacking, and
-print its state after each step, for comparing bridge-wm/wm.py with wm.c:
+"""Drive the WM through frames, commands, icons, maximizing and stacking,
+print its state after each step and compare it with tests/wm_steps.txt
+(recorded when the Python WM, bridge-wm/wm.py, and wm.c gave the same):
 
-    tests/wm_parity.py --wm 'python3 bridge-wm/wm.py' > py.txt
-    tests/wm_parity.py --wm .local/bridge/wm > c.txt
-    diff py.txt c.txt
+    tests/wm_steps.py                      # compare; exit 1 on a difference
+    tests/wm_steps.py --record             # write tests/wm_steps.txt anew
+    tests/wm_steps.py --wm CMD --output -  # another WM command; print only
 
 Needs an empty X display of its own (DISPLAY, e.g. Xvfb at 1024x600) and
 python3-xlib. No Wine: a plain window with _WIN4WINE_CLASS Win4WineProxy and
 a frames.tsv written here stand in for the proxy's frame."""
 import argparse
+import difflib
 import hashlib
+import io
 import os
 from pathlib import Path
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from Xlib import X, XK, Xatom, Xutil, display, protocol
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument('--wm', required=True, help='the WM command, without --ipc')
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED = ROOT / 'tests/wm_steps.txt'
+parser.add_argument('--wm', default=str(ROOT / '.local/bridge/wm'), help='the WM command, without --ipc')
+parser.add_argument('--record', action='store_true', help=f'write {EXPECTED.name} instead of comparing')
+parser.add_argument('--output', help='print the steps (-) or write them to this file, without comparing')
 parser.add_argument('--settle', type=float, default=0.4, help='seconds to wait after each step')
 args = parser.parse_args()
+# The steps' state, compared or written when the WM has ended
+steps = io.StringIO()
+stdout, sys.stdout = sys.stdout, steps
 
 ipc = Path(tempfile.mkdtemp(prefix='wm-parity-'))
 wm = subprocess.Popen(shlex.split(args.wm) + ['--ipc', str(ipc)])
@@ -406,3 +417,21 @@ try:
 finally:
     wm.terminate()
     wm.wait()
+    sys.stdout = stdout
+
+text = steps.getvalue()
+if args.output:
+    if args.output == '-':
+        sys.stdout.write(text)
+    else:
+        Path(args.output).write_text(text)
+elif args.record:
+    EXPECTED.write_text(text)
+    print(f'Recorded {EXPECTED}')
+else:
+    expected = EXPECTED.read_text()
+    if text != expected:
+        sys.stdout.writelines(difflib.unified_diff(expected.splitlines(True), text.splitlines(True),
+                                                   str(EXPECTED.name), 'this WM'))
+        sys.exit(1)
+    print('wm_steps: PASS')

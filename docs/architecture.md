@@ -7,7 +7,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 ```text
 ディスプレイマネージャ（LightDM）
  └─ session/supervisor.py ……………… セッションの起動と見張り
-      ├─ bridge-wm/wm.c（wm.py）…… X11 のウィンドウマネージャー（WM）
+      ├─ bridge-wm/wm.c ……………… X11 のウィンドウマネージャー（WM）
       ├─ bridge-wm/tray.py …………… Linux のトレイアイコンの仲介
       ├─ fcitx5 …………………………… 日本語入力
       ├─ proxy.exe（Wine の上）……… Linux のウィンドウの代理と、XP の枠
@@ -39,18 +39,16 @@ win4wine がどの部品でできていて、どうつながっているかの�
   あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux_apps.py` の `relaunch.tsv`）。
   Wayland のセッションでは labwc が WM の代わりに `classes.tsv`（窓ごとの app_id か `WM_CLASS`）を書きます。
 
-## WM（`bridge-wm/wm.c`、`bridge-wm/wm.py`）
+## WM（`bridge-wm/wm.c`）
 
 X11 のウィンドウマネージャーです。枠を自分では描かず（reparent しません）、次のことをします。
 
-同じ動きをする 2 つの版があります（LunaticOS から）。`wm.c`（libxcb）は `bridge-wm/build.sh` が `.local/bridge/wm` にビルドし、
-セッションはこれを動かします。`wm.c` がビルドされていない（gcc か libxcb のヘッダーが無い）ときや、`session.json` が
-`"wm": "python"` のときは `wm.py`（python-xlib）を動かします。`wm.py` は窓のドラッグの 1 歩ごとに Atom N550 の CPU を約 5 ms
-使い、そのほとんどが python-xlib でした。`wm.c` はその 5 分の 1 以下です。片方を変えたらもう片方も変え、`tests/wm_parity.py` で
-同じ状態になることを確かめます（[development.md](development.md)）。
-`wm.c` が起動直後やセッションの途中で終わると、supervisor は `wm.py` を起動して続けます（`wm.py` は起動のときに表示中の窓を
-引き継ぎます。最小化して隠していた窓は引き継げません）。そのビルドの `wm.c` は、`~/.local/state/win4wine/wm-c-failed` に
-ファイルの更新時刻を記録し、ビルドし直すまで使いません。`wm.py` も終わったときは、これまでどおりセッションを終えます。
+LunaticOS から入った libxcb の C の WM で、`bridge-wm/build.sh` が `.local/bridge/wm` にビルドします。以前は Python 版
+（`wm.py`、python-xlib）があり、窓のドラッグの 1 歩ごとに Atom N550 の CPU を約 5 ms 使っていました。`wm.c` はその 5 分の 1 以下です。
+2 つが同じ状態になっていたときの記録（`tests/wm_steps.txt`）と、`tests/wm_steps.py` で 1 歩ずつ比べます（[development.md](development.md)）。
+`wm.c` がセッションの途中で終わると、supervisor は起動し直します。起動のときに、表示中の窓と、前の WM が最小化した窓
+（WM_STATE が Iconic）を引き継ぎます。隠れている proxy の枠も管理に加え、窓が戻ると一緒に出します。前の WM が枠に合わせた
+Linux の窓（`_NET_FRAME_EXTENTS` がある）は、置き直しません。1 分の間に 3 回終わったときは、セッションを終えます。
 
 - Wine の X11 ドライバが付ける `_WIN4WINE_CLASS` と `_WIN4WINE_HWND`（パッチ 0025）で、XP のデスクトップ（Progman）、タスクバー
   （Shell_TrayWnd）、スタートメニュー（DV2ControlHost）、proxy の枠、普通の Wine の窓、Linux の窓を見分けます。
