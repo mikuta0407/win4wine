@@ -10,8 +10,8 @@ Wine before: explorer.exe is Wine's desktop manager in the external
 shell's prefix, so these commands opened Wine's own folder browser.
 Change: with the opt-in and WIN4WINE_FOLDER_SHELL naming an executable,
 explorer.exe started without /desktop runs that executable with the
-same command line and exits. The desktop manager is unchanged, and the
-XP shell's session does not set the variable.
+same command line and exits. The desktop manager is unchanged. The
+sessions of all three shells set the variable.
 Evidence: ReactOS 0.4.16 sources; session screenshots of the Start
 menu's Control Panel and Search.
 Scope: only with WIN4WINE_EXTERNAL_SHELL and WIN4WINE_FOLDER_SHELL.
