@@ -328,6 +328,26 @@ static void key_input(INPUT *input, WORD vk, BOOL up)
     if (vk == VK_LWIN) input->ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
 }
 
+/* The keys that Wine takes as held, released: under a native client Wine has
+ * no keyboard, so they are stale. A key released after the keyboard went to
+ * a native client stays down in Wine (Escape, when it closed the Start menu
+ * and the native window got the keyboard back), and Wine 0029 opens the
+ * Start menu only for a Windows key with no other key down. Ctrl of Ctrl+Esc
+ * is held too, and the Windows key that stands for it would not be alone.
+ * The mouse buttons are left as they are. Returns the inputs written, at
+ * most MAX. */
+#define KEYS 256
+static unsigned release_held_keys(INPUT *inputs, unsigned max)
+{
+    unsigned count = 0, vk;
+    for (vk = VK_CANCEL; vk < KEYS && count < max; ++vk)
+    {
+        if (vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2) continue;
+        if (GetAsyncKeyState(vk) & 0x8000) key_input(&inputs[count++], (WORD)vk, TRUE);
+    }
+    return count;
+}
+
 static BOOL shell_named(const WCHAR *name)
 {
     WCHAR value[16];
@@ -346,7 +366,7 @@ static void shell_key_events(BOOL start)
     WCHAR path[MAX_PATH + 32];
     char kind[16] = "";
     unsigned number = 0, vk, count = 0;
-    INPUT inputs[2 + 2 * 16 + 2];
+    INPUT inputs[KEYS + 2 + 2 * 16 + 2];
     FILE *file;
     swprintf(path, MAX_PATH + 32, L"%ls\\shellkeys.tsv", directory);
     if (!(file = _wfopen(path, L"rb"))) return;
@@ -370,11 +390,13 @@ static void shell_key_events(BOOL start)
      * reaches it; the Windows key alone opens it as Ctrl+Esc does. */
     else if (!strcmp(kind, "ctrl-escape") && windows7_shell())
     {
+        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2);
         key_input(&inputs[count++], VK_LWIN, FALSE);
         key_input(&inputs[count++], VK_LWIN, TRUE);
     }
     else if (!strcmp(kind, "ctrl-escape"))
     {
+        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 4);
         key_input(&inputs[count++], VK_CONTROL, FALSE);
         key_input(&inputs[count++], VK_ESCAPE, FALSE);
         key_input(&inputs[count++], VK_ESCAPE, TRUE);
@@ -382,6 +404,7 @@ static void shell_key_events(BOOL start)
     }
     else if (!strcmp(kind, "windows"))
     {
+        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 2 * 16);
         key_input(&inputs[count++], VK_LWIN, FALSE);
         while (count < ARRAYSIZE(inputs) - 3 && fscanf(file, "%x", &vk) == 1 && vk && vk < 0xff)
         {

@@ -13,7 +13,8 @@ Wine before: neither function was exported. Both calls ended in "unimplemented
 function": Properties showed an error box and then that question, Printing
 Preferences only the error box.
 Change: DevicePropertySheets adds one page, "Device Settings", which says that
-CUPS keeps the printer's settings and where to change them. It does not read its
+CUPS keeps the printer's settings and where to change them (in Japanese too,
+po/ja.po, with the Start menu item's Japanese name). It does not read its
 lParam. DocumentPropertySheets passes every call to the driver's
 DrvDocumentPropertySheets, taking the printer's name from the header it is
 given, and pins the driver's module when its pages are added.
@@ -30,7 +31,8 @@ Scope: all processes (no opt-in): both functions were missing.
  dlls/winspool.drv/winspool.drv.spec |  2 ++
  dlls/winspool.drv/winspool.rc       |  9 ++++++
  dlls/winspool.drv/wspool.h          |  2 ++
- 4 files changed, 75 insertions(+)
+ po/ja.po                            | 12 ++++++++++++
+ 5 files changed, 87 insertions(+)
 
 diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
 index ab296cc..68e8fae 100644
@@ -161,3 +163,26 @@ index df4f70b..40ed047 100644
  struct printer_info
  {
      WCHAR *name;
+diff --git a/po/ja.po b/po/ja.po
+index 538b97f8..aa5b4c11 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -13597,6 +13597,18 @@ msgstr ""
+ msgid "Unable to create the output file."
+ msgstr "出力ファイルを作成できませんでした。"
+ 
++#: dlls/winspool.drv/winspool.rc:47
++msgid "Device Settings"
++msgstr "デバイスの設定"
++
++#: dlls/winspool.drv/winspool.rc:50
++msgid ""
++"This printer's settings are kept by CUPS. To change them, open Print "
++"Settings (Linux) from the Start menu."
++msgstr ""
++"このプリンタの設定は CUPS が管理しています。変更するには、スタート メニュー"
++"の [印刷設定 (Linux)] を開いてください。"
++
+ #: dlls/wldap32/wldap32.rc:32
+ msgid "Success"
+ msgstr "成功"
