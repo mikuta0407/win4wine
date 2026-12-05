@@ -272,7 +272,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### USB メモリとディスク イメージ
 
-- `session/removable.py` が `udisksctl monitor` を見て、USB メモリとメモリーカードを UDisks2 でマウントします
+- `session/removable.c` が D-Bus で UDisks2 の変化を見て、USB メモリとメモリーカードを UDisks2 でマウントします
   （`/media/利用者/ラベル`。Linux のプログラムからも見えます）。Wine の mountmgr.sys は UDisks2 に従い、パッチ 0169〜0174 で
   1 つのドライブ文字の「リムーバブル ディスク」にし、取り出しでアンマウントと電源の切断をし、外したドライブの文字を空けます。
 - XP のシェルでは、接続の音とバルーン、「ハードウェアの安全な取り外し」を `xptray.exe` が、自動再生を `autoplay.exe` が
@@ -281,7 +281,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   取り外しの前に、そのドライブを表示しているフォルダの窓を閉じます（XP と同じ。窓の変更通知がフォルダを開いたままにし、
   アンマウントできませんでした）。
   LUKS で暗号化した USB メモリは `xptray.exe --unlock`（msgina の「コンピュータのロックの解除」のテンプレート）でパスワードを聞き、
-  パスワードはパイプだけを通って `udisksctl unlock` に渡ります。
+  パスワードはパイプと D-Bus だけを通って UDisks2 の Unlock に渡ります。
 - .iso の「マウント」は `linux-launch.exe --mount-iso` が `session/iso_mount.py` を起動し、UDisks2 でループデバイスに
   読み取り専用でつなぎます。mountmgr.sys が CD ドライブにし、0171 で「取り出し」がアンマウントになります（ReactOS のシェルの
   「取り出し」はドライブ `\\.\E:` を開くので、0207 でその名前も mountmgr.sys のデバイスに届きます）。

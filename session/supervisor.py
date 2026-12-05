@@ -125,7 +125,7 @@ class Session:
         self.network = None
         self.menu = self.pinned = None
         self.due = []  # (when, function), see later()
-        # USB sticks and memory cards mounted as they come (session/removable.py):
+        # USB sticks and memory cards mounted as they come (session/removable.c):
         # true, false, or {"forget_autoplay": true} to drop at each logon what
         # AutoPlay's "Always do the selected action" kept (for a demonstration).
         self.removable = config.get('removable', True)
@@ -345,9 +345,12 @@ class Session:
         if self.mounter or self.removable is False:
             return
         if not shutil.which('udisksctl'):
+            return  # no UDisks2 (the Debian package udisks2)
+        mounter = ROOT / '.local/bridge/removable'
+        if not os.access(mounter, os.X_OK):
+            print('removable is not built (bridge-wm/build.sh): no USB sticks', file=sys.stderr)
             return
-        self.mounter = self.spawn([sys.executable, str(ROOT / 'session/removable.py'), str(self.prefix),
-                                   '--wine', self.wine], 'removable')
+        self.mounter = self.spawn([str(mounter), str(self.prefix), '--wine', self.wine], 'removable')
 
     def start_shell_verbs(self):
         """Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso
