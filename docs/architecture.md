@@ -233,7 +233,12 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
-  スタートメニューのピン留め）を数秒ずつずらして起動します（Python の補助プログラムは、Atom では 1 つ 1〜2 秒かかります）。
+  スタートメニューのピン留め）を数秒ずつずらして起動します（Python のプログラムは、Atom では 1 つ 1〜2 秒かかります）。
+- セッションの間ずっと動いている見張りは C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が `.local/bridge` に
+  ビルドします）。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
+  （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
+  logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。Python のプログラムは、変化があったときに
+  起動して終わる部分（ショートカットを書くなど）と、画面を出すもの（ロック画面、管理者のパスワードの画面）に残っています。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
   終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
@@ -262,8 +267,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   名前には ` (Linux)` を付け、分類（Categories）から XP のフォルダ（アクセサリ、インターネットなど）に入れます。
 - ショートカットの先は `linux-launch.exe`（`session/linux-launch.c`）で、`/usr/bin/env` 経由で Linux のプログラムを起動します。
   アイコンはアイコンテーマから .ico を作ります。
-- 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は inotify で見張り、
-  パッケージの導入・削除に追従します。
+- 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
+  `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux_apps.py` を起動し直します。
 
 ## LunaticOS から入った機能
 

@@ -277,7 +277,9 @@ rebuilds the bridge. The new versions are used from the next login.
 - Installs from before 2026-12 ran the Python WM (`wm.py`). Updating as above installs libxcb1-dev and builds the C WM
   (`wm.c`), which the session runs from the next login (it takes far less CPU, when dragging windows for one). The Python
   WM is gone; a `"wm"` in `session.json` is ignored. The tray bridge is in C too (`tray.c`), and its headers (libxcb's
-  composite, damage, shape and xtest, GLib, GdkPixbuf) are installed as well.
+  composite, damage, shape and xtest, GLib, GdkPixbuf) are installed as well. The watches that run for the whole
+  session (USB sticks, My Network Places, network drives, Linux applications, the polkit agent, logind) are in C too
+  and are built with the bridge: about 120 MB less memory than the Python ones together.
 - The 2026-12 update brought USB sticks, network drives and sharing, user accounts, printers, screen savers and the lock
   screen. Updating installs Samba, CUPS and other packages and changes the machine's settings (see "What the script does").
   For the lock screen, run it with `--greeter`.
