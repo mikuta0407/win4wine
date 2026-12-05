@@ -75,6 +75,8 @@ helper linux-apps-watch glib-2.0
 helper polkit-agent gio-unix-2.0
 # USB sticks and memory cards, mounted with UDisks2.
 helper removable gio-unix-2.0
+# My Network Places: mDNS and SSDP, and session/network_places.py on a change.
+helper network-places gio-unix-2.0
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

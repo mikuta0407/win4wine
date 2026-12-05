@@ -117,7 +117,7 @@ class Session:
         # Japanese XP, Tahoma on Western XP (the prefix's "language").
         self.linux_font = config.get('linux_font', 'MS UI Gothic' if self.language() == 'ja' else 'Tahoma')
         self.linux_menu = config.get('linux_menu', True)
-        # Devices on the local network in My Network Places (session/network_places.py):
+        # Devices on the local network in My Network Places (session/network-places.c):
         # true, false, or its options ("show", "limit", "grace").
         self.network_places = config.get('network_places', True)
         if not isinstance(self.network_places, (bool, dict)):
@@ -330,11 +330,17 @@ class Session:
             return
         if not (ROOT / '.local/bridge/linux-links.exe').is_file():
             return
-        command = [sys.executable, str(ROOT / 'session/network_places.py'), str(self.prefix), '--wine', self.wine]
+        watch = ROOT / '.local/bridge/network-places'
         if self.network_places is False:
-            command.append('--remove')
-        elif isinstance(self.network_places, dict):
-            command += ['--options', json.dumps(self.network_places)]
+            command = [sys.executable, str(ROOT / 'session/network_places.py'), str(self.prefix), '--wine', self.wine,
+                       '--remove']
+        elif not os.access(watch, os.X_OK):
+            print('network-places is not built (bridge-wm/build.sh): no My Network Places', file=sys.stderr)
+            return
+        else:
+            command = [str(watch), str(self.prefix), '--wine', self.wine]
+            if isinstance(self.network_places, dict):
+                command += ['--options', json.dumps(self.network_places)]
         self.network = self.spawn(command, 'network-places')
 
     def start_removable(self):

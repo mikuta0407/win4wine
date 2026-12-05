@@ -288,8 +288,9 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### ネットワーク
 
-- マイ ネットワーク（`session/network_places.py`）: Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、Web ページ、プリンタ、SSH、
-  共有のあるコンピュータのショートカットを置きます。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
+- マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
+  `session/network_places.py --write` を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
+  （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
 - ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `linuxnp.dll`
   （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
   （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
