@@ -34,7 +34,7 @@ case ${1:-help} in
             libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev \
             libudev-dev libcups2-dev gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
             libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
-            libglib2.0-dev libgdk-pixbuf-2.0-dev
+            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev
         if ! sudo chroot "$fs" getent passwd "$(id -u)" >/dev/null; then
             sudo chroot "$fs" useradd -m -u "$(id -u)" builder
         fi

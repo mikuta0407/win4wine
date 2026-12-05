@@ -527,9 +527,11 @@ class Session:
         if self.screen_saver and not os.access(idle, os.X_OK):
             print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
         lock = logind = None
-        if self.lock_screen:
-            lock = [sys.executable, str(ROOT / 'greeter/xp-lock.py'), '--dpi', str(self.dpi),
-                    '--assets', str(self.xp_assets())]
+        locker = ROOT / '.local/bridge/xp-lock'
+        if self.lock_screen and not os.access(locker, os.X_OK):
+            print('xp-lock is not built (bridge-wm/build.sh): no lock screen', file=sys.stderr)
+        elif self.lock_screen:
+            lock = [str(locker), '--dpi', str(self.dpi), '--assets', str(self.xp_assets())]
             watch = ROOT / '.local/bridge/logind-watch'
             if self.lock_on_suspend and os.access(watch, os.X_OK):
                 logind = [str(watch)]

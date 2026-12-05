@@ -237,8 +237,10 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - セッションの間ずっと動いている見張りは C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が `.local/bridge` に
   ビルドします）。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
   （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
-  logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。Python のプログラムは、変化があったときに
-  起動して終わる部分（ショートカットを書くなど）と、画面を出すもの（ロック画面、管理者のパスワードの画面）に残っています。
+  logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。いつでもすぐ出せるように待っているロック画面も
+  C です（`greeter/xp-lock.c`。ログオン画面の `greeter/welcome.py` と同じ描き方で、`tests/lock_render.py` が画素を
+  比べます）。Python のプログラムは、変化があったときに起動して終わる部分（ショートカットを書くなど）と、
+  ログオン画面、管理者のパスワードの画面に残っています。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
   終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
@@ -324,7 +326,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 ### スクリーンセーバーとロック画面（XP のシェル、X11）
 
 - `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
-  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.py`）を起動します。
+  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.c`）を起動します。
   ロック画面は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。パスワードは PAM（`/etc/pam.d/win4wine-lock`）が確かめます。
 - Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
   いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と

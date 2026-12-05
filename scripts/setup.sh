@@ -192,9 +192,10 @@ arch_packages() {
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
         xorg-server xorg-xsetroot xorg-setxkbmap xterm python python-xlib
         python-gobject glib2 gdk-pixbuf2 librsvg
-        # the WM and the tray bridge (bridge-wm/wm.c, tray.c; libxcb, glib2 and
-        # gdk-pixbuf2 have their headers)
-        libxcb
+        # the WM, the tray bridge and the lock screen (bridge-wm/wm.c, tray.c,
+        # greeter/xp-lock.c; libxcb, glib2, gdk-pixbuf2, pango and cairo have
+        # their headers)
+        libxcb pango cairo
         # My Network Places: mDNS (session/network-places.c; enable avahi-daemon.service)
         avahi
         # the password prompt for administrator rights (greeter/xp-permission.py),
@@ -258,9 +259,10 @@ else
         cabextract p7zip-full xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
         xserver-xorg x11-xserver-utils x11-xkb-utils xterm python3 python3-xlib
-        # the WM and the tray bridge (bridge-wm/wm.c, tray.c)
+        # the WM, the tray bridge, the session's watches and the lock screen
+        # (bridge-wm/wm.c, tray.c, session/*.c, greeter/xp-lock.c)
         libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev
-        libglib2.0-dev libgdk-pixbuf-2.0-dev
+        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev
         python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
         # My Network Places: mDNS (session/network-places.c)
         avahi-daemon

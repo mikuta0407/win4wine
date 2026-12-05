@@ -18,7 +18,7 @@ polls nothing, so an idle machine is not woken up.
    screen or a screen saver shows, or the password typed there would go into
    the hidden prompt. A problem with the agent never keeps the screen from
    locking. An agent that ends is started again.
- * The lock screen (greeter/xp-lock.py) comes up when it is asked for: by
+ * The lock screen (greeter/xp-lock.c) comes up when it is asked for: by
    LockWorkStation (Wine patch 0167 writes IPC/lock-request), by logind (lid
    and suspend, session/logind-watch.c) or with "On resume, password
    protect" behind a starting screen saver. IPC/lock exists while the screen
