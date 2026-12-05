@@ -496,7 +496,10 @@ static void check(void)
             }
             ghost->activated = entry->active;
         }
-        else if (ghost->listed || !IsWindow(ghost->hung)) remove_ghost(ghost);
+        /* Gone from hung.tsv, or never seen there and answering again: the WM
+         * lists the window when the ghost maps and unlists it at its answer,
+         * which can both come between two checks (a ghost for a menu's loop). */
+        else if (ghost->listed || !IsWindow(ghost->hung) || !IsHungAppWindow(ghost->hung)) remove_ghost(ghost);
         else watch = TRUE; /* until the WM has it */
     }
     if (looping && !IsWindow(looping)) looping = NULL;
