@@ -272,6 +272,8 @@ static INT_PTR CALLBACK end_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
         HWND icon;
         e = (struct ending *)lp;
         e->dialog = dialog;
+        /* XP's has a taskbar button of its own, beside the ghost's. */
+        SetWindowLongW(dialog, GWL_EXSTYLE, GetWindowLongW(dialog, GWL_EXSTYLE) | WS_EX_APPWINDOW);
         GetWindowTextW(dialog, title, ARRAYSIZE(title) - 256); /* "End Program - " */
         window_title(e->hwnd, title + wcslen(title), 256);
         SetWindowTextW(dialog, title);
