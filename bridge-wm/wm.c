@@ -2336,7 +2336,7 @@ static void write_geometry(void)
     free(t.data);
 }
 
-/* ---- Icons (icons.py) --------------------------------------------------- */
+/* ---- Icons -------------------------------------------------------------- */
 
 #define MAX_SIDE 256
 #define MAX_WORDS 262144

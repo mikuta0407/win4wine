@@ -56,8 +56,9 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 1. パッケージを入れます（Wine のビルドの依存、Xorg、python3-xlib、fcitx5 + Mozc など）。ディスプレイマネージャが無ければ LightDM も入れます。
 2. Wine 11.0 を取得し、パッチを当ててビルドします（`.local/wine-install`。4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。
    ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
-3. bridge（ウィンドウマネージャーと代理ウィンドウ）をビルドします。ウィンドウマネージャーは `bridge-wm/wm.c` で、
-   gcc と libxcb のヘッダーが要ります（setup.sh が入れます）。ビルドできないときは、ここで止まります。
+3. bridge（ウィンドウマネージャー、トレイの仲介、代理ウィンドウ）をビルドします。ウィンドウマネージャー（`bridge-wm/wm.c`）と
+   トレイの仲介（`bridge-wm/tray.c`）には、gcc と libxcb・GLib・GdkPixbuf のヘッダーが要ります（setup.sh が入れます）。
+   ビルドできないときは、ここで止まります。
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
 6. XP 用の Wine の prefix を作ります（`.local/prefix`）。字体などはその XP に合わせます（下の「英語版の XP」）。
@@ -271,7 +272,8 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じ
 
 - 2026-12 より前に入れた環境では、ウィンドウマネージャーが Python 版（`wm.py`）でした。上のように更新すると libxcb1-dev が入り、
   C 版（`wm.c`）がビルドされて、次のログインから C 版に変わります（窓のドラッグなどで CPU をずっと少なく使います）。
-  Python 版は無くなりました。`session.json` に `"wm"` があっても使いません。
+  Python 版は無くなりました。`session.json` に `"wm"` があっても使いません。トレイの仲介も C 版（`tray.c`）になり、
+  そのヘッダー（libxcb の composite・damage・shape・xtest、GLib、GdkPixbuf）も入ります。
 - 2026-12 の更新で、USB メモリ、ネットワーク ドライブと共有、ユーザー アカウント、プリンタ、スクリーンセーバーとロック画面が
   入りました。更新すると Samba、CUPS などのパッケージが入り、マシンの設定も変わります（上の「2. スクリプトがすること」）。
   ロック画面を使うには、`--greeter` を付けて実行してください。

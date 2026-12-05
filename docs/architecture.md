@@ -8,11 +8,11 @@ win4wine がどの部品でできていて、どうつながっているかの�
 ディスプレイマネージャ（LightDM）
  └─ session/supervisor.py ……………… セッションの起動と見張り
       ├─ bridge-wm/wm.c ……………… X11 のウィンドウマネージャー（WM）
-      ├─ bridge-wm/tray.py …………… Linux のトレイアイコンの仲介
+      ├─ bridge-wm/tray.c ……………… Linux のトレイアイコンの仲介
       ├─ fcitx5 …………………………… 日本語入力
       ├─ proxy.exe（Wine の上）……… Linux のウィンドウの代理と、XP の枠
       └─ xp-explorer.exe（Wine の上）… XP のシェル（ISO から取り出した explorer.exe）
-                    ↑ ↓  IPC ディレクトリのファイル（WM ⇄ proxy ⇄ tray.py）
+                    ↑ ↓  IPC ディレクトリのファイル（WM ⇄ proxy ⇄ tray）
 ```
 
 準備の段階では、次のものを作ります。
@@ -100,7 +100,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 - 周期的には起きません。IPC ディレクトリの変更通知と、Win32 の WinEvent（前面化、最小化、窓の生成・破棄、題名の変更）で起きます。
 - 起動直後に 1 度だけ、タスクバーに今の大きさの `WM_SIZE` を送り、XP のシェル自身の配置で子の大きさを整えさせます。
 
-## IPC（WM・proxy・tray.py の間のファイル）
+## IPC（WM・proxy・tray の間のファイル）
 
 セッションごとに、本人だけが読める（0700）ディレクトリを `$XDG_RUNTIME_DIR` の下に作ります。ファイルは同じディレクトリで
 一時ファイルを書いてから rename するので、読み手は書きかけのファイルを見ません。どれも内容が変わったときだけ書きます。
@@ -117,8 +117,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
 | `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
-| `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv` | tray.py → proxy | トレイアイコン（下の「トレイアイコン」） |
-| `*.tray` | proxy → tray.py | トレイアイコンのクリックとメニューの選択 |
+| `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv` | tray → proxy | トレイアイコン（下の「トレイアイコン」） |
+| `*.tray` | proxy → tray | トレイアイコンのクリックとメニューの選択 |
 | `proxy.lock` | proxy | proxy が動いている間、先頭 1 バイトを LockFile で押さえます。WM は F_GETLK で proxy の生存を確かめます |
 
 ## Linux の窓の XP の枠
@@ -216,7 +216,11 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   `unsnap HWND` のコマンドで labwc に頼み、寄せた窓を `tiled.tsv` で知ります。ドラッグ中の行き先は labwc が `snapping.tsv` に書き、
   proxy が X11 と同じ網掛けの枠で示します。
 
-## トレイアイコン（`bridge-wm/tray.py`）
+## トレイアイコン（`bridge-wm/tray.c`）
+
+C（GIO、GdkPixbuf、libxcb）で書いた常駐のプログラムで、`.local/bridge/tray` にビルドされます。以前は同じ動きの
+Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の StatusNotifierItem と XEmbed のアイコンで確かめます。
+
 
 - **StatusNotifierItem**: セッションバスで `org.kde.StatusNotifierWatcher` を所有し、登録されたアイコンを `tray.tsv` と
   `tray-ID.argb` に書きます。右クリックのメニューは `com.canonical.dbusmenu` から読んで `menu-ID.tsv` に書きます。
@@ -227,7 +231,7 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 
 ## セッション（`session/supervisor.py`）
 
-- 起動の順: XP のログオン画面 → WM → tray.py → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
+- 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
   スタートメニューのピン留め）を数秒ずつずらして起動します（Python の補助プログラムは、Atom では 1 つ 1〜2 秒かかります）。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も

@@ -714,7 +714,11 @@ class Session:
             subprocess.run(['xsetroot', '-cursor_name', 'left_ptr'], env=self.env, check=False)
         # Linux tray icons (StatusNotifierItem) reach the XP notification
         # area through the proxy; the input method shows its mode there.
-        self.spawn(['python3', str(ROOT / 'bridge-wm/tray.py'), '--ipc', str(self.ipc)], 'tray')
+        tray = ROOT / '.local/bridge/tray'
+        if os.access(tray, os.X_OK):
+            self.spawn([str(tray), '--ipc', str(self.ipc)], 'tray')
+        else:
+            print(f'No tray bridge at {tray}: run bridge-wm/build.sh (scripts/setup.sh does)', file=sys.stderr)
         im = self.start_input_method()
         im_restarts = deque()
         # Install only the shell family in this dedicated prefix. Runtime overrides select them.

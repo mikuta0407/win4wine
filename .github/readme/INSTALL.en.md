@@ -58,8 +58,9 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 1. Installs packages (Wine's build dependencies, Xorg, python3-xlib, fcitx5 + Mozc, …), and LightDM if there is no display manager.
 2. Fetches Wine 11.0, applies the patches and builds it (`.local/wine-install`; about 90 minutes on 4 cores; log in `.local/wine-build.log`).
    While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
-3. Builds the bridge (the WM and the proxy windows). The WM, `bridge-wm/wm.c`, needs gcc and libxcb's headers (setup.sh
-   installs them); the setup stops if it does not build.
+3. Builds the bridge (the WM, the tray bridge and the proxy windows). The WM (`bridge-wm/wm.c`) and the tray bridge
+   (`bridge-wm/tray.c`) need gcc and the headers of libxcb, GLib and GdkPixbuf (setup.sh installs them); the setup stops
+   if they do not build.
 4. Extracts only the needed files from the ISO (`.local/assets`), and finds out the XP's language (Japanese or English).
 5. Generates the locale of that language (`ja_JP.UTF-8` or `en_US.UTF-8`).
 6. Creates the XP prefix (`.local/prefix`), with that XP's fonts and settings (see "English XP" below).
@@ -275,7 +276,8 @@ rebuilds the bridge. The new versions are used from the next login.
 
 - Installs from before 2026-12 ran the Python WM (`wm.py`). Updating as above installs libxcb1-dev and builds the C WM
   (`wm.c`), which the session runs from the next login (it takes far less CPU, when dragging windows for one). The Python
-  WM is gone; a `"wm"` in `session.json` is ignored.
+  WM is gone; a `"wm"` in `session.json` is ignored. The tray bridge is in C too (`tray.c`), and its headers (libxcb's
+  composite, damage, shape and xtest, GLib, GdkPixbuf) are installed as well.
 - The 2026-12 update brought USB sticks, network drives and sharing, user accounts, printers, screen savers and the lock
   screen. Updating installs Samba, CUPS and other packages and changes the machine's settings (see "What the script does").
   For the lock screen, run it with `--greeter`.

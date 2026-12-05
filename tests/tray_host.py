@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check bridge-wm/tray.py against a self-made StatusNotifierItem.
+"""Check the tray bridge (bridge-wm/tray.c) against a self-made StatusNotifierItem.
 
 Runs on a private session bus (dbus-run-session) and a temporary IPC
 directory: the item's pixmap and theme icon reach tray-ID.argb at the size
@@ -24,6 +24,8 @@ import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+# The tray bridge built by bridge-wm/build.sh, or another one to check
+TRAY = Path(os.environ.get('WIN4WINE_TRAY', ROOT / '.local/bridge/tray'))
 if not os.environ.get('TRAY_HOST_TEST_BUS'):
     os.environ['TRAY_HOST_TEST_BUS'] = '1'
     os.execvp('dbus-run-session', ['dbus-run-session', '--', sys.executable, *sys.argv])
@@ -298,7 +300,7 @@ def main():
         with os.fdopen(read_end) as pipe:
             os.environ['DISPLAY'] = ':' + pipe.readline().strip()
     log = (work / 'tray.log').open('w')
-    host = subprocess.Popen([sys.executable, str(ROOT / 'bridge-wm/tray.py'), '--ipc', str(ipc)],
+    host = subprocess.Popen([str(TRAY), '--ipc', str(ipc)],
                             stdout=log, stderr=subprocess.STDOUT)
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     item = Item(bus, theme)
@@ -345,7 +347,7 @@ def main():
         time.sleep(0.3)
         check(sum(c[0] == 'Event' for c in item.calls) == 1, 'stale menu choice ignored')
 
-        other = subprocess.run([sys.executable, str(ROOT / 'bridge-wm/tray.py'), '--ipc', str(work)],
+        other = subprocess.run([str(TRAY), '--ipc', str(work)],
                                capture_output=True, text=True, timeout=10)
         check(other.returncode == 0 and 'another StatusNotifierWatcher' in other.stderr,
               'second host defers to the first')

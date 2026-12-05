@@ -32,6 +32,23 @@ else
     printf 'The WM (bridge-wm/wm.c) did not build\n' >&2
     exit 1
 fi
+# The tray bridge (tray.c): Linux tray icons in the notification area. Also
+# needed by the session; not -Werror, as the WM.
+tray_libs="gio-2.0 gio-unix-2.0 gdk-pixbuf-2.0 xcb xcb-composite xcb-damage xcb-shape xcb-xtest"
+if ! pkg-config --exists $tray_libs; then
+    printf 'The tray bridge (bridge-wm/tray.c) needs the headers of: %s\n' "$tray_libs" >&2
+    exit 1
+fi
+temporary=$(mktemp "$root/.local/bridge/tray.XXXXXX")
+# shellcheck disable=SC2046
+if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/tray.c" $(pkg-config --cflags --libs $tray_libs) -lm; then
+    chmod 755 "$temporary"
+    mv -f -- "$temporary" "$root/.local/bridge/tray"
+else
+    rm -f -- "$temporary"
+    printf 'The tray bridge (bridge-wm/tray.c) did not build\n' >&2
+    exit 1
+fi
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

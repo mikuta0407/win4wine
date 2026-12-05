@@ -172,7 +172,7 @@ LightDM ─ XP Welcome greeter (greeter/)
         │    └─ XP's explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's or Windows 7's in their sessions)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)
-        └─ fcitx5 + Mozc, tray bridge (bridge-wm/tray.py)
+        └─ fcitx5 + Mozc, tray bridge (bridge-wm/tray.c)
 ```
 
 The design documents are in Japanese; [docs/README.md](../../docs/README.md) lists them.
