@@ -315,8 +315,12 @@ class Session:
         and follow changes. The menu keeps them between sessions, so it has
         them from the beginning; what changed since comes in now."""
         if self.linux_menu and not self.menu:
-            self.menu = self.spawn([sys.executable, str(ROOT / 'session/linux_apps.py'), str(self.prefix),
-                                    '--wine', self.wine, '--watch'], 'linux-apps')
+            watch = ROOT / '.local/bridge/linux-apps-watch'
+            if not os.access(watch, os.X_OK):
+                print('linux-apps-watch is not built (bridge-wm/build.sh): no Linux applications', file=sys.stderr)
+                return
+            self.menu = self.spawn([str(watch), '--', sys.executable, str(ROOT / 'session/linux_apps.py'),
+                                    str(self.prefix), '--wine', self.wine], 'linux-apps')
 
     def start_network_places(self):
         """Once the shell is up: it starts Wine, whose desktop process the shell

@@ -10,8 +10,9 @@ link): XP's Start menu counts the uses of a program by the executable its
 shortcut runs, so with one launcher for all, every application would count as
 one. Icons are converted from the icon theme. Only shortcuts
 that this module made are changed or removed; their list is kept in
-C:\\xp\\linux-apps\\state.json. With --watch it follows changes to the
-application directories until it is stopped; --remove takes them all out.
+C:\\xp\\linux-apps\\state.json. --remove takes them all out. The session
+runs it through .local/bridge/linux-apps-watch (session/linux-apps-watch.c),
+which runs it again after every change to the application directories.
 """
 import argparse
 import hashlib
@@ -19,12 +20,10 @@ import json
 import os
 import re
 from pathlib import Path
-import select
 import shutil
 import struct
 import subprocess
 import sys
-import ctypes
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = 'drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs'
@@ -601,62 +600,10 @@ class Menu:
         return len(lines), len(old.keys() - new.keys())
 
 
-IN_ATTRIB, IN_CLOSE_WRITE, IN_MOVED_FROM, IN_MOVED_TO = 0x4, 0x8, 0x40, 0x80
-IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MOVE_SELF = 0x100, 0x200, 0x400, 0x800
-WATCH = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF
-
-
-class Watcher:
-    """inotify on the application directories, and on their nearest existing parents."""
-
-    def __init__(self):
-        self.libc = ctypes.CDLL(None, use_errno=True)
-        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        if self.fd < 0:
-            raise OSError(ctypes.get_errno(), 'inotify')
-        self.watches = {}
-
-    def refresh(self):
-        wanted = set()
-        for base in data_dirs():
-            apps = base / 'applications'
-            if apps.is_dir():
-                wanted.add(apps)
-                for directory, subdirs, _ in os.walk(apps):
-                    wanted.update(Path(directory) / d for d in subdirs)
-            else:
-                parent = apps
-                while not parent.is_dir() and parent != parent.parent:
-                    parent = parent.parent
-                wanted.add(parent)
-        for path in wanted - self.watches.keys():
-            descriptor = self.libc.inotify_add_watch(self.fd, os.fsencode(path), WATCH)
-            if descriptor >= 0:
-                self.watches[path] = descriptor
-        for path in self.watches.keys() - wanted:
-            self.libc.inotify_rm_watch(self.fd, self.watches.pop(path))
-
-    def drain(self):
-        while True:
-            try:
-                if not os.read(self.fd, 65536):
-                    return
-            except BlockingIOError:
-                return
-
-    def wait(self, quiet):
-        """Block until a change, then until QUIET seconds pass without another."""
-        select.select([self.fd], [], [])
-        self.drain()
-        while select.select([self.fd], [], [], quiet)[0]:
-            self.drain()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('prefix', type=Path, help='the dedicated XP prefix')
     parser.add_argument('--wine', default=os.environ.get('WINE', 'wine'))
-    parser.add_argument('--watch', action='store_true', help='keep following changes until stopped')
     parser.add_argument('--remove', action='store_true', help='remove the shortcuts and folders made here')
     args = parser.parse_args()
     prefix = args.prefix.resolve(strict=True)
@@ -666,23 +613,9 @@ def main():
     if args.remove:
         print(f'linux-apps: {menu.sync(remove=True)[1]} removed')
         return
-    watcher = Watcher() if args.watch else None
-    if watcher:
-        watcher.refresh()
-    while True:
-        try:
-            written, removed = menu.sync()
-            if written or removed:
-                print(f'linux-apps: {written} written, {removed} removed', flush=True)
-        except (subprocess.SubprocessError, OSError) as failure:
-            if not watcher:
-                raise
-            print('linux-apps:', failure, file=sys.stderr, flush=True)
-        if not watcher:
-            return
-        # Package managers write several files; act once they are done.
-        watcher.wait(2.0)
-        watcher.refresh()
+    written, removed = menu.sync()
+    if written or removed:
+        print(f'linux-apps: {written} written, {removed} removed', flush=True)
 
 
 if __name__ == '__main__':

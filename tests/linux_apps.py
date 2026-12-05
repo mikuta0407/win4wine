@@ -6,9 +6,10 @@ entries and a self-made icon: which entries are shown, names, folders, the
 command line and the .ico file. With --wine, also writes the shortcuts into a
 new, discarded prefix on an owned Xvfb: a second pass changes nothing, a
 shortcut started through Wine's start.exe runs its Linux command (without the
-session's WINEDEBUG), and --watch follows an added and a removed entry,
-removing only its own shortcuts and the folders it made, as --remove does.
-Build first: bridge-wm/build.sh (linux-launch.exe, linux-links.exe).
+session's WINEDEBUG), and linux-apps-watch (session/linux-apps-watch.c) runs it
+again for an added and a removed entry, which removes only its own shortcuts
+and the folders it made, as --remove does. Build first: bridge-wm/build.sh
+(linux-launch.exe, linux-links.exe, linux-apps-watch).
 """
 import argparse
 import json
@@ -128,6 +129,40 @@ def wait_for(condition, what, timeout=30):
     raise AssertionError(f'Timed out waiting for {what}')
 
 
+def check_watch(base):
+    """linux-apps-watch runs its command at the start and once after changes,
+    also in an applications directory that appears only later."""
+    watch = ROOT / '.local/bridge/linux-apps-watch'
+    if not os.access(watch, os.X_OK):
+        print('linux-apps: linux-apps-watch is not built (bridge-wm/build.sh); skipped')
+        return
+    data = base / 'watch'
+    (data / 'home').mkdir(parents=True)
+    (data / 'system/applications/sub').mkdir(parents=True)
+    runs = data / 'runs'
+    env = dict(os.environ, XDG_DATA_HOME=str(data / 'home/share'), XDG_DATA_DIRS=str(data / 'system'))
+    watcher = subprocess.Popen([str(watch), '--', 'sh', '-c', f'echo run >> {runs}'], env=env)
+
+    def count():
+        return len(runs.read_text().splitlines()) if runs.exists() else 0
+    try:
+        wait_for(lambda: count() == 1, 'the first run', 5)
+        (data / 'home/share/applications').mkdir(parents=True)
+        (data / 'home/share/applications/a.desktop').write_text('[Desktop Entry]\n')
+        wait_for(lambda: count() == 2, 'a run for a new directory', 10)
+        time.sleep(0.5)
+        (data / 'home/share/applications/b.desktop').write_text('[Desktop Entry]\n')
+        for n in range(3):
+            (data / f'system/applications/sub/{n}.desktop').write_text('[Desktop Entry]\n')
+        wait_for(lambda: count() == 3, 'one run for several changes', 10)
+        time.sleep(3)
+        assert count() == 3, count()
+    finally:
+        watcher.terminate()
+        watcher.wait(timeout=10)
+    print('linux-apps: linux-apps-watch runs once per burst of changes, also in new directories')
+
+
 def check_wine(base, wine, system, marker):
     prefix = base / 'prefix'
     env = dict(os.environ, WINEPREFIX=str(prefix), WINEARCH='win64', WINEDEBUG='-all',
@@ -172,8 +207,8 @@ def check_wine(base, wine, system, marker):
         print('linux-apps: shortcuts written once; a shortcut starts its Linux program')
         # A file of the user's own in a folder made here keeps that folder.
         mine.write_text('kept\n')
-        watcher = subprocess.Popen([sys.executable, str(ROOT / 'session/linux_apps.py'), str(prefix),
-                                    '--wine', str(wine), '--watch'], env=env)
+        watcher = subprocess.Popen([str(ROOT / '.local/bridge/linux-apps-watch'), '--', sys.executable,
+                                    str(ROOT / 'session/linux_apps.py'), str(prefix), '--wine', str(wine)], env=env)
         entry(system / 'applications', 'added.desktop', 'Name=Added\nExec=true\nCategories=Office;\n')
         wait_for((programs / 'オフィス' / 'Added (Linux).lnk').is_file, 'the added entry')
         for name in ('added.desktop', 'kde/sub.desktop', 'editor.desktop', 'launch.desktop'):
@@ -183,7 +218,7 @@ def check_wine(base, wine, system, marker):
         assert mine.is_file() and not (programs / 'アクセサリ' / 'エディター (Linux).lnk').exists()
         assert sorted(json.loads((prefix / linux_apps.STATE / 'state.json').read_text())['links']) == \
             ['browser.desktop', 'plain.desktop', 'top.desktop', 'twin.desktop']
-        print('linux-apps: --watch follows added and removed entries')
+        print('linux-apps: linux-apps-watch follows added and removed entries')
         watcher.terminate()
         watcher.wait(timeout=10)
         watcher = None
@@ -207,6 +242,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='linux-apps-', dir=ROOT / '.local') as directory:
         base = Path(directory).resolve()
         system, marker = check_offline(base)
+        check_watch(base)
         if args.wine:
             check_wine(base, args.wine.resolve(), system, marker)
     print('linux-apps: PASS')
