@@ -204,3 +204,4 @@
 0204-win32u-external-desktop-no-fullscreen-clip.patch
 0205-ntdll-external-xp-no-stream-files.patch
 0206-localspl-cups-job-title-length.patch
+0207-ntdll-mountmgr-drive-device-eject.patch
