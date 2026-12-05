@@ -12,9 +12,10 @@ Change: the buffer's real size, len * 3 + 1, as for the printer's name
 above it.
 Evidence: Japanese XP session, the PDF printer's "Print Test Page": the CUPS
 control file's job-name was 10 bytes ("テスト ") before, and is the whole
-title (19 bytes) after. cups-pdf still names its file from the PostScript
-%%Title, which wineps writes in the ANSI code page ("203e_203X_..._job_6.pdf"),
-also with cups-pdf's TitlePref 1.
+title (19 bytes) after. cups-pdf names its file from the PostScript %%Title,
+which wineps writes in the ANSI code page ("203e_203X_..._job_6.pdf"), unless
+the queue's TitlePref is 1 (scripts/setup.sh sets it): then from the job's
+title, "テスト_ページ-job_23.pdf".
 Scope: printing through CUPS (all sessions); an ASCII title is unchanged.
 ---
  dlls/localspl/cups.c | 2 +-

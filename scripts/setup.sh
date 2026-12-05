@@ -349,11 +349,19 @@ if [[ $distro == arch ]]; then
 else
     pdf_model=(-m lsb/usr/cups-pdf/CUPS-PDF_opt.ppd)
 fi
+# Its files are named after the job's title, the document's name that the
+# program gave (TitlePref 1): cups-pdf's default takes the PostScript title,
+# which Wine writes in the Windows code page, and a Japanese one became
+# "203e_203X_..." (octal escapes).
 if ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
        { LC_ALL=C lpstat -v 2>/dev/null | grep -q 'cups-pdf:/' ||
-         sudo lpadmin -p PDF -E -v cups-pdf:/ "${pdf_model[@]}" -o printer-is-shared=no; } &&
+         sudo lpadmin -p PDF -E -v cups-pdf:/ "${pdf_model[@]}" -o printer-is-shared=no -o TitlePref-default=1; } &&
        { LC_ALL=C lpstat -d 2>/dev/null | grep -q '^system default destination:' || sudo lpadmin -d PDF; }; }; then
     printf 'Warning: the PDF printer could not be set up (see journalctl -u cups)\n' >&2
+fi
+# A PDF printer that an earlier setup made, with cups-pdf's default still
+if LC_ALL=C lpoptions -p PDF -l 2>/dev/null | grep -q '^TitlePref/.*: \*0'; then
+    sudo lpadmin -p PDF -o TitlePref-default=1 || true
 fi
 # XP's User Accounts changes accounts through a root copy of session/account_root.py,
 # which polkit runs after an administrator's password (session/account_setup.py).
