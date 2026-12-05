@@ -21,21 +21,27 @@ For a popup being shown (not layered), winex11 also gives the X window no
 background (as 0032 does for those without a class brush): while the surface
 is held, a black X background showed instead of the screen. XP's Show Desktop
 (Win+D) raises a full-screen WorkerW whose class has a brush, and the screen
-turned black before the wallpaper came back.
+turned black before the wallpaper came back. Other top-level windows (not
+layered) have no X background either: the window manager maps a window
+again when Show Desktop or the taskbar restores it, and its place was black
+until Wine drew its surface (Notepad, 3 restores in 10 on the test VM).
 Evidence: the same capture with this change; in the bench, root pixels read
-during Win+D were black for about 35 ms before, and never after.
+during Win+D were black for about 35 ms before, and never after. XP session
+in the test VM, two Notepads, Win+D 20 times: black samples where Notepad
+came back in 3 of 10 restores before the change to other windows, none
+after.
 Scope: external shell opt-in only; top-level, non-layered windows, from
-the moment they show.
+the moment they show; the X background of top-level, non-layered windows.
 ---
  dlls/win32u/dce.c            | 75 ++++++++++++++++++++++++++++++++++++++++++++
  dlls/win32u/win32u_private.h |  1 +
  dlls/win32u/window.c         |  3 ++
- dlls/winex11.drv/window.c    | 13 ++++++--
+ dlls/winex11.drv/window.c    | 20 ++++++++++--
  dlls/winex11.drv/x11drv.h    |  1 +
- 5 files changed, 90 insertions(+), 3 deletions(-)
+ 5 files changed, 98 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
-index 9d34962..23cae11 100644
+index 9d34962e..23cae112 100644
 --- a/dlls/win32u/dce.c
 +++ b/dlls/win32u/dce.c
 @@ -49,6 +49,20 @@ struct dce
@@ -135,7 +141,7 @@ index 9d34962..23cae11 100644
  
      /* align bounds / dirty rect to help with 1bpp shape bitmap updates */
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 99474bc..edcb470 100644
+index 99474bcc..edcb470e 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -49,6 +49,7 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s
@@ -147,7 +153,7 @@ index 99474bc..edcb470 100644
  extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
                                        const RECT *old_visible_rect, const RECT *valid_rects );
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index b7710ba..1cdaeca 100644
+index b7710ba4..1cdaecaa 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
 @@ -2392,6 +2392,9 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
@@ -161,7 +167,7 @@ index b7710ba..1cdaeca 100644
          {
              if (valid_rects)
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
-index 99a2e5a..10f786a 100644
+index 99a2e5a9..7f19a99f 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
 @@ -547,7 +547,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
@@ -182,12 +188,20 @@ index 99a2e5a..10f786a 100644
              CWEventMask | CWBitGravity | CWBackingStore);
  }
  
-@@ -3557,13 +3557,20 @@ BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const str
+@@ -3557,13 +3557,29 @@ BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const str
      data->no_redraw_rect = rects->visible;
      if (!(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_POPUP) ||
          (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED))
--        data->preserve_no_redraw = FALSE;
-+        data->preserve_no_redraw = data->show_through = FALSE;
++    {
+         data->preserve_no_redraw = FALSE;
++        /* win4wine: a top-level window that the window manager maps again (a
++         * window restored by Show Desktop or from the taskbar) shows the
++         * screen rather than an X background of black until its surface is
++         * drawn: Notepad flashed black as Win+D brought it back. */
++        data->show_through = win4wine_external_shell() &&
++            !(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) &&
++            NtUserGetAncestor( hwnd, GA_PARENT ) == NtUserGetDesktopWindow();
++    }
      else if (swp_flags & SWP_SHOWWINDOW)
          /* A popup whose class has no background brush never erases what lies
           * under it either; XP's shut down screen reads that back to dim it. */
@@ -205,7 +219,7 @@ index 99a2e5a..10f786a 100644
      release_win_data( data );
  
 diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
-index c587f5f..7e3bf6a 100644
+index c587f5f6..7e3bf6ad 100644
 --- a/dlls/winex11.drv/x11drv.h
 +++ b/dlls/winex11.drv/x11drv.h
 @@ -697,6 +697,7 @@ struct x11drv_win_data
