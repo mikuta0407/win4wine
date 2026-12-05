@@ -321,7 +321,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.py`）を起動します。
   ロック画面は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。パスワードは PAM（`/etc/pam.d/win4wine-lock`）が確かめます。
 - Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
-  いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.py` は、スリープの前と
+  いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と
   `loginctl lock-session` でロックします。
 
 ### フォルダの窓とそのほか

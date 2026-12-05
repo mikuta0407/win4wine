@@ -514,8 +514,11 @@ class Session:
         if self.lock_screen:
             lock = [sys.executable, str(ROOT / 'greeter/xp-lock.py'), '--dpi', str(self.dpi),
                     '--assets', str(self.xp_assets())]
-            if self.lock_on_suspend:
-                logind = [sys.executable, str(ROOT / 'session/logind-watch.py')]
+            watch = ROOT / '.local/bridge/logind-watch'
+            if self.lock_on_suspend and os.access(watch, os.X_OK):
+                logind = [str(watch)]
+            elif self.lock_on_suspend:
+                print('logind-watch is not built (bridge-wm/build.sh): no lock on suspend', file=sys.stderr)
         self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
                             saver_command=[self.wine],
                             idle_command=[str(idle)] if self.screen_saver and os.access(idle, os.X_OK) else None,

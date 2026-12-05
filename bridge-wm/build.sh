@@ -49,6 +49,24 @@ else
     printf 'The tray bridge (bridge-wm/tray.c) did not build\n' >&2
     exit 1
 fi
+# The session's resident helpers in C (session/*.c), each a small GLib program
+# that the supervisor runs; not -Werror, as the WM.
+helper() {
+    local name=$1 libs=$2
+    temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
+    # shellcheck disable=SC2046
+    if gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -o "$temporary" "$root/session/$name.c" \
+        $(pkg-config --cflags --libs $libs); then
+        chmod 755 "$temporary"
+        mv -f -- "$temporary" "$root/.local/bridge/$name"
+    else
+        rm -f -- "$temporary"
+        printf 'session/%s.c did not build\n' "$name" >&2
+        exit 1
+    fi
+}
+# logind's Lock signal and sleep, for the lock screen.
+helper logind-watch gio-unix-2.0
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

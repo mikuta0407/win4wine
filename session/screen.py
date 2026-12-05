@@ -20,7 +20,7 @@ polls nothing, so an idle machine is not woken up.
    locking. An agent that ends is started again.
  * The lock screen (greeter/xp-lock.py) comes up when it is asked for: by
    LockWorkStation (Wine patch 0167 writes IPC/lock-request), by logind (lid
-   and suspend, session/logind-watch.py) or with "On resume, password
+   and suspend, session/logind-watch.c) or with "On resume, password
    protect" behind a starting screen saver. IPC/lock exists while the screen
    is locked; a lock screen that dies without unlocking is started again.
 
