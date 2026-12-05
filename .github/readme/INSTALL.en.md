@@ -279,7 +279,8 @@ rebuilds the bridge. The new versions are used from the next login.
   WM is gone; a `"wm"` in `session.json` is ignored. The tray bridge is in C too (`tray.c`), and its headers (libxcb's
   composite, damage, shape and xtest, GLib, GdkPixbuf) are installed as well. The watches that run for the whole
   session (USB sticks, My Network Places, network drives, Linux applications, the polkit agent, logind) are in C too
-  and are built with the bridge: about 120 MB less memory than the Python ones together.
+  and so is the waiting lock screen; they are built with the bridge: about 150 MB less memory than the Python
+  ones together.
 - The 2026-12 update brought USB sticks, network drives and sharing, user accounts, printers, screen savers and the lock
   screen. Updating installs Samba, CUPS and other packages and changes the machine's settings (see "What the script does").
   For the lock screen, run it with `--greeter`.

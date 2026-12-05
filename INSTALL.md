@@ -275,7 +275,8 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じ
   Python 版は無くなりました。`session.json` に `"wm"` があっても使いません。トレイの仲介も C 版（`tray.c`）になり、
   そのヘッダー（libxcb の composite・damage・shape・xtest、GLib、GdkPixbuf）も入ります。
   セッションの間ずっと動く見張り（USB メモリ、マイ ネットワーク、ネットワーク ドライブ、Linux のアプリ、polkit の
-  エージェント、logind）も C 版になり、bridge のビルドでできます。Python 版より合わせて 120 MB ほどメモリが減ります。
+  エージェント、logind）と、待機しているロック画面も C 版になり、bridge のビルドでできます。Python 版より合わせて
+  150 MB ほどメモリが減ります。
 - 2026-12 の更新で、USB メモリ、ネットワーク ドライブと共有、ユーザー アカウント、プリンタ、スクリーンセーバーとロック画面が
   入りました。更新すると Samba、CUPS などのパッケージが入り、マシンの設定も変わります（上の「2. スクリプトがすること」）。
   ロック画面を使うには、`--greeter` を付けて実行してください。
