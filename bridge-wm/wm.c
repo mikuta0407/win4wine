@@ -1,11 +1,9 @@
 /* Small single-screen X11 WM and file IPC endpoint for the Win32 shell bridge.
  *
- * The C version of wm.py, with libxcb: the same command line, IPC files and
- * X behaviour. wm.py spent about 5 ms of an Atom N550's CPU on each step of a
- * window drag, nearly all of it in python-xlib (38% of a core at 60 Hz).
- * The session runs this one when bridge-wm/build.sh has built it and falls
- * back to wm.py otherwise; the two are kept in step (tests/wm_integration.py
- * runs against either).
+ * Written with libxcb in place of an earlier Python WM (python-xlib), whose
+ * every step of a window drag took about 5 ms of an Atom N550's CPU (38% of
+ * a core at 60 Hz). tests/wm_steps.py checks its state step by step against
+ * the record of the two; tests/wm_integration.py runs it with the proxy.
  *
  *   wm --ipc DIR [--no-composite]
  */
@@ -115,7 +113,7 @@ struct client
     uint32_t hwnd;
     char *title, *wm_class;
     xcb_window_t owner;
-    /* Rectangles follow_frame and follow_native applied (None or a list in wm.py) */
+    /* Rectangles follow_frame and follow_native applied */
     int followed_set, followed_count, followed[FOLLOWED][4];
     /* The icons last written for it (previous_icons) */
     int has_icons;
@@ -201,7 +199,7 @@ static int shell_keys;
 static int shell_combo_active, shell_combo[64], shell_combo_count, shell_combo_locks;
 static int switching, switch_value, switch_session;
 
-static int xerror; /* a request with a reply failed (an XError in wm.py) */
+static int xerror; /* a request with a reply failed */
 static volatile sig_atomic_t running = 1;
 static int wake_write = -1;
 
@@ -1882,7 +1880,9 @@ static void cascade(int left, int top, int *out_x, int *out_y)
     *out_y = y + slot * step_y + top;
 }
 
-static void manage(xcb_window_t w)
+/* Manage W, a window that is mapped or asks to be, or (ICONIC) one that a WM
+ * before this one minimized: it stays hidden until the taskbar restores it. */
+static void manage_window(xcb_window_t w, int iconic)
 {
     xcb_get_window_attributes_reply_t *attributes = REPLY(get_window_attributes, xcb_get_window_attributes(conn, w));
     struct client *client;
@@ -1926,6 +1926,21 @@ static void manage(xcb_window_t w)
     if (client->kind == KIND_PROXY)
     {
         if (!is_frame(w)) xcb_unmap_window(conn, w);
+        return;
+    }
+    if (iconic)
+    {
+        if (client->kind != KIND_NORMAL)
+        {
+            /* Only a normal window is minimized; anything else is left alone. */
+            unmanage(w);
+            return;
+        }
+        client->hidden = 1;
+        set_wm_state(w, 3);
+        edit_net_wm_state(w, NULL, 0, &A._NET_WM_STATE_HIDDEN, 1);
+        restack();
+        workarea();
         return;
     }
     client->hidden = 0;
@@ -1974,6 +1989,42 @@ static void manage(xcb_window_t w)
     if (client->kind == KIND_NORMAL || client->kind == KIND_POPUP) focus(w);
     restack();
     workarea();
+}
+
+static void manage(xcb_window_t w)
+{
+    manage_window(w, 0);
+}
+
+/* A Linux window that the WM before this one fitted into its frame (it set
+ * _NET_FRAME_EXTENTS): already placed, not cascaded again by sync_frames. */
+static void adopt_framed(xcb_window_t w)
+{
+    struct client *c = find_client(w);
+    uint32_t *values;
+    int count;
+    xcb_get_property_reply_t *r;
+    if (!c || c->kind != KIND_NORMAL || c->hwnd) return;
+    r = prop32(w, A._NET_FRAME_EXTENTS, &values, &count);
+    if (count >= 4)
+    {
+        c->framed = 1;
+        c->placed = 1;
+        for (int i = 0; i < 4; i++) c->extents[i] = (int)values[i];
+        c->has_extents = 1;
+    }
+    free(r);
+}
+
+/* Whether W's WM_STATE is IconicState (a WM minimized it). */
+static int is_iconic(xcb_window_t w)
+{
+    uint32_t *values;
+    int count, iconic;
+    xcb_get_property_reply_t *r = prop32(w, A.WM_STATE, &values, &count);
+    iconic = count >= 1 && values[0] == 3;
+    free(r);
+    return iconic;
 }
 
 static void maximize(xcb_window_t w, int restore)
@@ -2741,7 +2792,7 @@ struct frame_line
 };
 
 /* frames.tsv: "HWND NATIVE [LEFT RIGHT TOP BOTTOM MAXIMIZED [HIDDEN [CLIP_X CLIP_Y]]]";
- * any bad line voids them all, as in wm.py. */
+ * any bad line voids them all. */
 static int read_frames(struct frame_line **out)
 {
     char *text = read_ipc("frames.tsv"), *line, *save;
@@ -3679,7 +3730,7 @@ static void setup_wm(void)
         volume_codes[volume_count++].script = volume_keys[i].script;
         grab_key(code, XCB_MOD_MASK_ANY, XCB_GRAB_MODE_ASYNC);
     }
-    /* The work area before any client asks for it (wm.py had none yet) */
+    /* The work area before any client asks for it */
     {
         xcb_get_geometry_reply_t *g = get_geometry(root);
         if (g)
@@ -3703,8 +3754,16 @@ static void setup_wm(void)
                 xcb_get_window_attributes_reply_t *a =
                     REPLY(get_window_attributes, xcb_get_window_attributes(conn, copy[i]));
                 int viewable = a && a->map_state == XCB_MAP_STATE_VIEWABLE;
+                int ordinary = a && !a->override_redirect;
                 free(a);
+                int show_desktop;
                 if (viewable) manage(copy[i]);
+                /* Started again in a session: the windows the WM before minimized,
+                 * and the proxy's frames that it hid with them (sync_frames
+                 * shows a frame again with its window) */
+                else if (ordinary && window_kind(copy[i], &show_desktop) == KIND_PROXY) manage(copy[i]);
+                else if (ordinary && is_iconic(copy[i])) manage_window(copy[i], 1);
+                adopt_framed(copy[i]);
             }
             free(copy);
         }
