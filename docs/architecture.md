@@ -306,7 +306,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
   `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
-- 管理者のパスワード: セッションの polkit のエージェント（`session/polkit_agent.py`）が、画面を灰色にした XP の見た目の
+- 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/xp-permission.py`）で聞きます。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
 
 ### プリンタ

@@ -4,7 +4,7 @@
   xp-permission.py --assets DIR [--dpi N] [--lock-request PATH]
   xp-permission.py --assets DIR --preview OUT.png    draws it, without X
 
-The session's polkit agent (session/polkit_agent.py) runs it for one request,
+The session's polkit agent (session/polkit-agent.c) runs it for one request,
 a line of JSON on stdin: "cookie", "message", "action", "program" and "users"
 ({"uid", "name", "fullname"}). It takes a picture of the screen, fades it,
 draws the dialog (greeter/permission.py) on a window of its own, which the WM

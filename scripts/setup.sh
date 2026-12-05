@@ -198,7 +198,7 @@ arch_packages() {
         # My Network Places: mDNS (session/network_places.py; enable avahi-daemon.service)
         avahi
         # the password prompt for administrator rights (greeter/xp-permission.py),
-        # which polkit's agent (session/polkit_agent.py) shows
+        # which polkit's agent (session/polkit-agent.c) shows
         python-cairo gtk3 pango
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py)
         udisks2 polkit
@@ -265,7 +265,7 @@ else
         # My Network Places: mDNS (session/network_places.py)
         avahi-daemon
         # the password prompt for administrator rights (greeter/xp-permission.py),
-        # which polkit's agent (session/polkit_agent.py) shows
+        # which polkit's agent (session/polkit-agent.c) shows
         python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.py),
         # without a password in the session

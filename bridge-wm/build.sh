@@ -71,6 +71,8 @@ helper logind-watch gio-unix-2.0
 helper netdrive-watch glib-2.0
 # The Start menu's Linux applications: session/linux_apps.py again after a change.
 helper linux-apps-watch glib-2.0
+# The polkit agent, which runs the permission prompt (greeter/xp-permission.py).
+helper polkit-agent gio-unix-2.0
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

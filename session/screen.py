@@ -13,7 +13,7 @@ polls nothing, so an idle machine is not woken up.
  * One lock screen waits, ready but not shown (--standby), so that locking
    does not wait for a program to start; the next one is started when the
    screen is unlocked.
- * The polkit agent (session/polkit_agent.py) runs here too, as it must give
+ * The polkit agent (session/polkit-agent.c) runs here too, as it must give
    way: its prompt holds the keyboard, so it has to be gone before a lock
    screen or a screen saver shows, or the password typed there would go into
    the hidden prompt. A problem with the agent never keeps the screen from

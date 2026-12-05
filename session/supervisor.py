@@ -42,6 +42,7 @@ WM_RESTART_WINDOW = 60
 LOCK_PAM = Path('/etc/pam.d/win4wine-lock')
 # polkit's setuid helper checks the password for the permission prompt (package polkitd)
 POLKIT_HELPER = Path('/usr/lib/polkit-1/polkit-agent-helper-1')
+POLKIT_AGENT = ROOT / '.local/bridge/polkit-agent'  # session/polkit-agent.c
 IM_VARIABLES = ('XMODIFIERS', 'GTK_IM_MODULE', 'QT_IM_MODULE', 'SDL_IM_MODULE', 'CLUTTER_IM_MODULE')
 PR_SET_THP_DISABLE = 41
 
@@ -157,7 +158,7 @@ class Session:
         self.screen_saver = config.get('screen_saver', True)
         self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
-        # A password prompt when Linux wants an administrator's (session/polkit_agent.py).
+        # A password prompt when Linux wants an administrator's (session/polkit-agent.c).
         self.permission_prompt = config.get('permission_prompt', True)
         self.dpms = config.get('dpms', 0)
         if not isinstance(self.dpms, int) or self.dpms < 0:
@@ -499,13 +500,12 @@ class Session:
         if not self.permission_prompt:
             return None
         assets = self.xp_assets()
-        needed = (POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
+        needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
         missing = [str(path) for path in needed if not path.is_file()]
         if missing:
             print(f'no permission prompt: missing {", ".join(missing)}', file=sys.stderr, flush=True)
             return None
-        command = [sys.executable, str(ROOT / 'session/polkit_agent.py'), '--dpi', str(self.dpi),
-                   '--assets', str(assets)]
+        command = [str(POLKIT_AGENT), '--dpi', str(self.dpi), '--assets', str(assets)]
         if self.lock_screen:
             command += ['--lock-request', str(self.ipc / 'lock-request')]
         return command

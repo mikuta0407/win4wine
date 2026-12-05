@@ -1,29 +1,38 @@
 #!/usr/bin/env python3
-"""session/polkit_agent.py: the queue of requests, every way one ends, "hide",
-the users and the texts the prompt gets, and the log, with a made-up prompt.
-No D-Bus, no X, no root.
+"""session/polkit-agent.c: the queue of requests, every way one ends, "hide",
+the users and the texts the prompt gets, and the log, with a made-up prompt
+and a stand-in for polkitd on a private bus. No X, no root, no polkit.
 
     tests/polkit_agent.py
+
+It runs .local/bridge/polkit-agent (bridge-wm/build.sh), or
+$WIN4WINE_POLKIT_AGENT. Needs dbus-daemon and python3-gi.
 """
-from contextlib import redirect_stderr
-import io
 import json
 import os
 from pathlib import Path
 import pwd
 import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
 
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'session'))
-
-import polkit_agent  # noqa: E402
+AGENT = os.environ.get('WIN4WINE_POLKIT_AGENT', str(ROOT / '.local/bridge/polkit-agent'))
+AUTHORITY, AUTHORITY_PATH = 'org.freedesktop.PolicyKit1', '/org/freedesktop/PolicyKit1/Authority'
+PATH, INTERFACE = '/org/win4wine/PolicyKit1/AuthenticationAgent', 'org.freedesktop.PolicyKit1.AuthenticationAgent'
+ENVIRONMENT = ('PATH', 'HOME', 'LANG', 'DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR')
+XML = '''<node><interface name="org.freedesktop.PolicyKit1.Authority">
+<method name="RegisterAuthenticationAgent">
+<arg type="(sa{sv})" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+<method name="EnumerateActions"><arg type="s" direction="in"/><arg type="a(ssssssuuua{ss})" direction="out"/></method>
+</interface></node>'''
 
 # A stand-in for the prompt: it notes what it gets as N.json, N counting the
 # prompts, and does what the test writes into N.ctl ("say WORD", "exit
@@ -56,48 +65,96 @@ while True:
     time.sleep(0.01)
 '''
 
-POLKITD = ':1.7'
+
+class Polkitd:
+    """polkitd's Authority on the private bus, and its calls to the agent."""
+
+    def __init__(self, address):
+        self.address = address
+        self.agents = []            # (subject, locale, path, sender) registered
+        self.descriptions = {}      # action: description; None: EnumerateActions fails
+        self.taken = False          # another agent is registered
+        self.bus = self.connect()
+        self.bus.register_object(AUTHORITY_PATH, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], self.on_call,
+                                 None, None)
+        self.own()
+
+    def connect(self):
+        return Gio.DBusConnection.new_for_address_sync(
+            self.address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+
+    def own(self):
+        self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
+                           GLib.Variant('(su)', (AUTHORITY, 0)), None, Gio.DBusCallFlags.NONE, -1, None)
+
+    def release(self):
+        self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ReleaseName',
+                           GLib.Variant('(s)', (AUTHORITY,)), None, Gio.DBusCallFlags.NONE, -1, None)
+
+    def on_call(self, connection, sender, path, interface, method, parameters, invocation):
+        if method == 'RegisterAuthenticationAgent':
+            if self.taken:
+                invocation.return_dbus_error('org.freedesktop.PolicyKit1.Error.Failed',
+                                             'An authentication agent already exists for the given subject')
+                return
+            self.agents.append((*parameters.unpack(), sender))
+            invocation.return_value(None)
+        elif self.descriptions is None:
+            invocation.return_dbus_error('org.freedesktop.PolicyKit1.Error.Failed', 'no')
+        else:
+            invocation.return_value(GLib.Variant('(a(ssssssuuua{ss}))', (
+                [(action, text, '', '', '', '', 0, 0, 0, {}) for action, text in self.descriptions.items()],)))
 
 
 class Invocation:
-    """What the agent answers a D-Bus call with."""
+    """A call to the agent; its answer, once there."""
 
     def __init__(self):
-        self.answers = []
+        self.answer = None
 
-    def return_value(self, value):
-        self.answers.append('done')
-
-    def return_dbus_error(self, name, message):
-        self.answers.append(name.rsplit('.', 1)[1])
-
-    @property
-    def answer(self):
-        assert len(self.answers) <= 1, self.answers
-        return self.answers[0] if self.answers else None
+    def done(self, bus, result, _):
+        try:
+            bus.call_finish(result)
+            self.answer = 'done'
+        except GLib.Error as e:
+            self.answer = Gio.DBusError.get_remote_error(e).rsplit('.', 1)[1]
 
 
 class Agent(unittest.TestCase):
-    def setUp(self):
-        # Newer Python and PyGObject than Debian 13's warn on stderr, where the log is.
+    @classmethod
+    def setUpClass(cls):
         warnings.simplefilter('ignore', DeprecationWarning)
-        warnings.filterwarnings('ignore', message='.*unix_fd_add_full')
+        cls.daemon = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address'],
+                                      stdout=subprocess.PIPE, text=True)
+        cls.address = cls.daemon.stdout.readline().strip()
+        cls.loop = GLib.MainLoop()
+        threading.Thread(target=cls.loop.run, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.loop.quit()
+        cls.daemon.terminate()
+        cls.daemon.wait()
+
+    def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.addCleanup(self.kill_prompts)    # what a failed test left behind
         (self.root / 'fake.py').write_text(FAKE)
-        self.said, self.quits = [], []
-        self.log = io.StringIO()
-        capture = redirect_stderr(self.log)
-        capture.__enter__()
-        self.addCleanup(capture.__exit__, None, None, None)
+        self.polkitd = Polkitd(self.address)
+        self.addCleanup(self.polkitd.bus.close_sync, None)
+        self.stranger = self.polkitd.connect()
+        self.addCleanup(self.stranger.close_sync, None)
         self.agent = None
+        self.said = []
+        self.addCleanup(self.kill_prompts)    # what a failed test left behind
 
     def tearDown(self):
-        if self.agent:
-            self.agent.close()
-            self.pump(lambda: not self.agent.current, 3)
+        if self.agent and self.agent.poll() is None:
+            self.agent.stdin.close()
+            self.agent.wait(timeout=5)
 
     def kill_prompts(self):
         for number in self.prompts():
@@ -108,42 +165,70 @@ class Agent(unittest.TestCase):
             except OSError:
                 pass
 
-    def start(self, mode='plain', command=None, **options):
-        command = command or [sys.executable, str(self.root / 'fake.py'), str(self.root), mode]
-        options.setdefault('kill_after', 0.3)
-        self.agent = polkit_agent.Agent(command, say=self.said.append, quit=lambda: self.quits.append(1), **options)
-        self.agent.polkitd = POLKITD
+    def start(self, mode='plain', prompt=None, register=True, wait=None, kill_after=0.3, options=(), env=None):
+        prompt = prompt or f'{sys.executable} {self.root}/fake.py {self.root} {mode}'
+        command = [AGENT, '--process', str(os.getpid()), '--prompt', prompt, '--kill-after', str(kill_after),
+                   *options]
+        if wait is not None:
+            command += ['--wait', str(wait)]
+        self.log = self.root / 'agent.log'
+        with self.log.open('w') as log:
+            self.agent = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                          text=True, env=dict(env or os.environ, DBUS_SYSTEM_BUS_ADDRESS=self.address))
+        self.addCleanup(self.agent.stdout.close)
+        threading.Thread(target=self.listen, args=(self.agent.stdout,), daemon=True).start()
+        if register:
+            self.pump(lambda: self.polkitd.agents, 'the registration')
+            self.name = self.polkitd.agents[-1][3]
+
+    def listen(self, output):
+        for line in output:
+            self.said.append(line.strip())
 
     def ask(self, cookie='cookie-1', action='org.example.action', message='Authentication is required',
-            details=None, identities=None, sender=POLKITD):
+            details=None, identities=None, bus=None):
         invocation = Invocation()
-        identities = identities if identities is not None else [('unix-user', {'uid': os.getuid()})]
-        self.agent.call(sender, 'BeginAuthentication',
-                        (action, message, '', details or {}, cookie, identities), invocation)
+        if identities is None:
+            identities = [('unix-user', {'uid': GLib.Variant('u', os.getuid())})]
+        (bus or self.polkitd.bus).call(
+            self.name, PATH, INTERFACE, 'BeginAuthentication',
+            GLib.Variant('(sssa{ss}sa(sa{sv}))', (action, message, '', details or {}, cookie, identities)),
+            None, Gio.DBusCallFlags.NONE, 600000, None, invocation.done, None)
         return invocation
 
-    def cancel(self, cookie, sender=POLKITD):
+    def cancel(self, cookie, bus=None):
         invocation = Invocation()
-        self.agent.call(sender, 'CancelAuthentication', (cookie,), invocation)
+        (bus or self.polkitd.bus).call(self.name, PATH, INTERFACE, 'CancelAuthentication',
+                                       GLib.Variant('(s)', (cookie,)), None, Gio.DBusCallFlags.NONE, 600000, None,
+                                       invocation.done, None)
         return invocation
 
-    def pump(self, condition, timeout=10):
+    def command(self, word):
+        self.agent.stdin.write(word + '\n')
+        self.agent.stdin.flush()
+
+    def pump(self, condition, what='it', timeout=10):
         end = time.monotonic() + timeout
         while not condition():
             if time.monotonic() > end:
-                self.fail(f'timed out; prompts {self.prompts()}, log:\n{self.log.getvalue()}')
-            if not GLib.MainContext.default().iteration(False):
-                time.sleep(0.005)
+                self.fail(f'timed out waiting for {what}; prompts {self.prompts()}, log:\n{self.read_log()}')
+            time.sleep(0.01)
 
-    def settle(self, seconds=0.3):
-        end = time.monotonic() + seconds
-        self.pump(lambda: time.monotonic() > end)
+    def answered(self, *invocations):
+        self.pump(lambda: all(i.answer for i in invocations), 'answers')
+        return tuple(i.answer for i in invocations) if len(invocations) > 1 else invocations[0].answer
+
+    def read_log(self):
+        try:
+            return self.log.read_text()
+        except (AttributeError, OSError):
+            return ''
 
     def prompts(self):
         return sorted(int(p.stem) for p in self.root.glob('*.json'))
 
     def prompt(self, number=1):
-        self.pump(lambda: number in self.prompts())
+        self.pump(lambda: number in self.prompts(), f'prompt {number}')
         return json.loads((self.root / f'{number}.json').read_text())
 
     def tell(self, number, *lines):
@@ -162,8 +247,36 @@ class Agent(unittest.TestCase):
 
     def ends(self, number, invocation, *lines):
         self.tell(number, *lines)
-        self.pump(lambda: invocation.answer)
-        return invocation.answer
+        return self.answered(invocation)
+
+    # Registering ----------------------------------------------------
+
+    def test_registers_for_the_process(self):
+        self.start(env=dict(os.environ, LC_ALL='', LC_MESSAGES='ja_JP.UTF-8'))
+        (kind, values), locale, path, _ = self.polkitd.agents[0]
+        self.assertEqual((kind, sorted(values), values['pid'], locale, path),
+                         ('unix-process', ['pid', 'start-time', 'uid'], os.getpid(), 'ja_JP.UTF-8', PATH))
+        started = int(Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19])
+        self.assertEqual((values['start-time'], values['uid']), (started, os.getuid()))
+
+    def test_registers_again_when_polkitd_returns(self):
+        self.start()
+        first = self.ask('a')
+        self.prompt(1)
+        self.polkitd.release()
+        self.assertEqual(self.answered(first), 'Cancelled')
+        self.assertEqual(self.answered(self.ask('b')), 'AccessDenied')
+        self.polkitd.own()
+        self.pump(lambda: len(self.polkitd.agents) == 2, 'a second registration')
+        second = self.ask('c')
+        self.assertEqual(self.prompt(2)['request']['cookie'], 'c')
+        self.assertEqual(self.ends(2, second, 'say ok', 'exit 0'), 'done')
+
+    def test_another_agent(self):
+        self.polkitd.taken = True
+        self.start(register=False)
+        self.assertEqual(self.agent.wait(timeout=5), 2)
+        self.assertIn('another agent is registered already', self.read_log())
 
     # Every way a request ends ---------------------------------------
 
@@ -188,16 +301,17 @@ class Agent(unittest.TestCase):
         self.start()
         invocation = self.ask()
         self.tell(1, 'say ok')
-        self.settle()
+        time.sleep(0.3)
         self.assertIsNone(invocation.answer)
         self.assertFalse((self.root / '1.eof').exists(), 'stdin stays open while the prompt runs')
         self.assertEqual(self.ends(1, invocation, 'exit 0'), 'done')
 
     def test_prompt_that_cannot_start(self):
-        self.start(command=['/no/such/prompt'])
-        first, second = self.ask('a'), self.ask('b')
-        self.assertEqual((first.answer, second.answer), ('Failed', 'Failed'))
-        self.assertIsNone(self.agent.current)
+        self.start(prompt='/no/such/prompt')
+        first, second = self.ask('secret-a'), self.ask('secret-b')
+        self.assertEqual(self.answered(first, second), ('Failed', 'Failed'))
+        self.assertIn('cannot start the prompt', self.read_log())
+        self.assertNotIn('secret', self.read_log())
 
     # The queue ------------------------------------------------------
 
@@ -206,7 +320,7 @@ class Agent(unittest.TestCase):
         requests = [self.ask(f'cookie-{n}') for n in (1, 2, 3)]
         for number in (1, 2, 3):
             self.assertEqual(self.prompt(number)['request']['cookie'], f'cookie-{number}')
-            self.settle()
+            time.sleep(0.3)
             self.assertEqual(self.prompts(), list(range(1, number + 1)), 'one prompt at a time')
             self.assertEqual(self.ends(number, requests[number - 1], 'say ok', 'exit 0'), 'done')
 
@@ -214,10 +328,9 @@ class Agent(unittest.TestCase):
         self.start()
         first, second = self.ask('a'), self.ask('b')
         pid = self.prompt(1)['pid']
-        self.assertEqual(self.cancel('a').answer, 'done')
-        self.pump(lambda: first.answer)
-        self.assertEqual(first.answer, 'Cancelled')
-        self.assertFalse(self.alive(pid))
+        self.assertEqual(self.answered(self.cancel('a')), 'done')
+        self.assertEqual(self.answered(first), 'Cancelled')
+        self.pump(lambda: not self.alive(pid), 'the prompt to end')
         self.assertEqual(self.prompt(2)['request']['cookie'], 'b')
         self.assertIsNone(second.answer)
 
@@ -226,8 +339,8 @@ class Agent(unittest.TestCase):
         first, second, third = self.ask('a'), self.ask('b'), self.ask('c')
         self.prompt(1)
         self.cancel('b')
-        self.assertEqual(second.answer, 'Cancelled')
-        self.cancel('no-such-cookie')
+        self.assertEqual(self.answered(second), 'Cancelled')
+        self.answered(self.cancel('no-such-cookie'))
         self.assertEqual(self.ends(1, first, 'say ok', 'exit 0'), 'done')
         self.assertEqual(self.prompt(2)['request']['cookie'], 'c')
         self.assertIsNone(third.answer)
@@ -235,9 +348,8 @@ class Agent(unittest.TestCase):
     def test_waiting_too_long(self):
         self.start(wait=0.4)
         first, second = self.ask('a'), self.ask('b')
-        self.pump(lambda: second.answer)
-        self.assertEqual(second.answer, 'Cancelled')
-        self.settle(0.6)
+        self.assertEqual(self.answered(second), 'Cancelled')
+        time.sleep(0.6)
         self.assertIsNone(first.answer, 'the time a prompt is open does not count')
         self.assertEqual(self.ends(1, first, 'say ok', 'exit 0'), 'done')
         self.assertEqual(self.prompts(), [1])
@@ -248,123 +360,137 @@ class Agent(unittest.TestCase):
         self.start()
         first, second = self.ask('a'), self.ask('b')
         pid = self.prompt(1)['pid']
-        self.agent.command('hide')
-        self.assertEqual(second.answer, 'Cancelled')
-        self.assertEqual(self.said, [], 'not before the prompt has ended')
-        self.pump(lambda: self.said)
+        self.command('hide')
+        self.assertEqual(self.answered(second), 'Cancelled')
+        self.pump(lambda: self.said, '"hidden"')
         self.assertEqual(self.said, ['hidden'])
-        self.assertFalse(self.alive(pid))
-        self.assertEqual(first.answer, 'Cancelled')
-        self.assertEqual(self.ask('c').answer, 'Cancelled')
-        self.agent.command('hide')
-        self.assertEqual(self.said, ['hidden', 'hidden'])
-        self.agent.command('show')
+        self.assertFalse(self.alive(pid), 'hidden only once the prompt has ended')
+        self.assertEqual(self.answered(first), 'Cancelled')
+        self.assertEqual(self.answered(self.ask('c')), 'Cancelled')
+        self.command('hide')
+        self.pump(lambda: len(self.said) == 2, 'a second "hidden"')
+        self.command('show')
         fourth = self.ask('d')
         self.assertEqual(self.prompt(2)['request']['cookie'], 'd')
         self.assertEqual(self.ends(2, fourth, 'say ok', 'exit 0'), 'done')
+
+    def test_started_hidden(self):
+        self.start(options=['--hidden'])
+        self.assertEqual(self.answered(self.ask('a')), 'Cancelled')
+        self.command('show')
+        second = self.ask('b')
+        self.assertEqual(self.ends(1, second, 'say ok', 'exit 0'), 'done')
 
     def test_hide_a_stubborn_prompt(self):
         self.start('stubborn', kill_after=0.5)
         first = self.ask('a')
         pid = self.prompt(1)['pid']
         began = time.monotonic()
-        self.agent.command('hide')
-        self.pump(lambda: self.said)
+        self.command('hide')
+        self.pump(lambda: self.said, '"hidden"')
         self.assertFalse(self.alive(pid), 'hidden only when the process is gone')
         self.assertGreater(time.monotonic() - began, 0.45)
         self.assertLess(time.monotonic() - began, 2)
-        self.assertEqual(first.answer, 'Cancelled')
+        self.assertEqual(self.answered(first), 'Cancelled')
+        self.assertIn('the prompt does not end: killed', self.read_log())
 
     def test_hide_twice_while_it_ends(self):
         self.start('stubborn')
         self.ask('a')
         self.prompt(1)
         self.cancel('a')
-        self.agent.command('hide')
-        self.agent.command('hide')
-        self.pump(lambda: len(self.said) == 2)
+        self.command('hide')
+        self.command('hide')
+        self.pump(lambda: len(self.said) == 2, 'two "hidden"')
 
     def test_hide_after_the_answer(self):
         self.start()
         first = self.ask('a')
         self.tell(1, 'say ok')
-        self.settle()
-        self.agent.command('hide')
-        self.pump(lambda: self.said)
-        self.assertEqual(first.answer, 'Cancelled')
+        time.sleep(0.3)
+        self.command('hide')
+        self.pump(lambda: self.said, '"hidden"')
+        self.assertEqual(self.answered(first), 'Cancelled')
 
-    def test_close(self):
+    def test_end_of_input(self):
         self.start()
         first, second = self.ask('a'), self.ask('b')
         pid = self.prompt(1)['pid']
-        self.agent.close()
-        self.assertEqual(self.quits, [])
-        self.pump(lambda: self.quits)
+        self.agent.stdin.close()
+        self.assertEqual(self.agent.wait(timeout=5), 0)
         self.assertFalse(self.alive(pid))
-        self.assertEqual((first.answer, second.answer), ('Cancelled', 'Cancelled'))
-        self.agent.command('show')
-        self.assertEqual(self.ask('c').answer, 'Cancelled')
+        self.assertEqual(self.answered(first, second), ('Cancelled', 'Cancelled'))
 
-    def test_close_without_a_prompt(self):
+    def test_sigterm(self):
         self.start()
-        self.agent.close()
-        self.assertEqual(self.quits, [1])
+        first = self.ask('a')
+        pid = self.prompt(1)['pid']
+        self.agent.terminate()
+        self.assertEqual(self.agent.wait(timeout=5), 0)
+        self.assertFalse(self.alive(pid))
+        self.assertEqual(self.answered(first), 'Cancelled')
 
     # Who asks, and who is asked -------------------------------------
 
     def test_only_polkitd_may_call(self):
         self.start()
-        self.assertEqual(self.ask(sender=':1.8').answer, 'AccessDenied')
+        self.assertEqual(self.answered(self.ask(bus=self.stranger)), 'AccessDenied')
         first = self.ask('a')
         self.prompt(1)
-        self.assertEqual(self.cancel('a', sender=':1.8').answer, 'AccessDenied')
-        self.settle()
+        self.assertEqual(self.answered(self.cancel('a', bus=self.stranger)), 'AccessDenied')
+        time.sleep(0.3)
         self.assertIsNone(first.answer)
-        self.agent.polkitd = None  # polkitd is gone
-        self.assertEqual(self.ask('b').answer, 'AccessDenied')
-        self.assertEqual(self.ask('c', sender=None).answer, 'AccessDenied')
         self.assertEqual(self.prompts(), [1])
+        self.assertIn('which is not polkitd', self.read_log())
 
     def test_users(self):
         own, nobody = os.getuid(), pwd.getpwnam('nobody').pw_uid
         self.start()
-        self.ask(identities=[('unix-group', {'gid': 27}), ('unix-user', {'uid': 0}),
-                             ('unix-user', {'uid': 3999999999}), ('unix-netgroup', {'name': 'x'}),
-                             ('unix-user', {}), ('unix-user', {'uid': nobody}), ('unix-user', {'uid': own}),
-                             ('unix-user', {'uid': 0})])
+
+        def user(uid, kind='u'):
+            return ('unix-user', {'uid': GLib.Variant(kind, uid)})
+        self.ask(identities=[('unix-group', {'gid': GLib.Variant('u', 27)}), user(0), user(3999999999),
+                             ('unix-netgroup', {'name': GLib.Variant('s', 'x')}), ('unix-user', {}),
+                             user(nobody, 'i'), user(own), user(0)])
         users = self.prompt()['request']['users']
         expected = [own] + [u for u in (0, nobody) if u != own]
         self.assertEqual([u['uid'] for u in users], expected)
-        self.assertEqual(users[0]['name'], pwd.getpwuid(own).pw_name)
-        self.assertEqual(sorted(users[0]), ['fullname', 'name', 'uid'])
+        entry = pwd.getpwuid(own)
+        self.assertEqual(users[0], {'uid': own, 'name': entry.pw_name, 'fullname': entry.pw_gecos.split(',')[0]})
 
     def test_no_user(self):
         self.start()
-        for identities in ([], [('unix-group', {'gid': 27})], [('unix-user', {'uid': 3999999999})]):
-            self.assertEqual(self.ask(identities=identities).answer, 'Failed')
-        self.settle()
+        for identities in ([], [('unix-group', {'gid': GLib.Variant('u', 27)})],
+                           [('unix-user', {'uid': GLib.Variant('u', 3999999999)})]):
+            self.assertEqual(self.answered(self.ask(identities=identities)), 'Failed')
+        time.sleep(0.3)
         self.assertEqual(self.prompts(), [])
 
     # What the prompt gets -------------------------------------------
 
     def test_request(self):
-        os.environ['WIN4WINE_SECRET_TEST'] = 'x'
-        self.addCleanup(os.environ.pop, 'WIN4WINE_SECRET_TEST')
-        self.start(describe={'org.example.action': 'Manage things'}.get)
+        self.polkitd.descriptions = {'org.example.action': 'Manage things'}
+        self.start(env=dict(os.environ, WIN4WINE_SECRET_TEST='x', LC_TIME='C'))
         self.ask(details={'polkit.subject-pid': str(os.getpid()), 'polkit.caller-pid': '1'})
         got = self.prompt()
         self.assertEqual(got['request'], {
             'cookie': 'cookie-1', 'message': 'Authentication is required', 'action': 'Manage things',
             'program': Path('/proc/self/comm').read_text().rstrip('\n'), 'users': got['request']['users']})
         # LC_CTYPE is Python's own addition under the C locale.
-        extra = [n for n in got['env'] if n not in polkit_agent.ENVIRONMENT and not n.startswith('LC_')]
+        extra = [n for n in got['env'] if n not in ENVIRONMENT and not n.startswith('LC_')]
         self.assertEqual(extra, [])
-        self.assertEqual(got['group'], os.getpgrp(), "in the agent's process group")
+        self.assertIn('LC_TIME', got['env'])
+        self.assertEqual(got['group'], os.getpgid(self.agent.pid), "in the agent's process group")
+
+    def test_installed_since(self):
+        self.start()
+        self.polkitd.descriptions = {'org.example.new': 'New things'}
+        self.ask(action='org.example.new')
+        self.assertEqual(self.prompt()['request']['action'], 'New things')
 
     def test_without_a_description(self):
-        def describe(action):
-            raise GLib.Error('no')
-        self.start(describe=describe)
+        self.polkitd.descriptions = None
+        self.start()
         self.ask()
         self.assertEqual(self.prompt()['request']['action'], 'org.example.action')
 
@@ -373,25 +499,28 @@ class Agent(unittest.TestCase):
         for pid, name in (('10', b'parent\n'), ('11', b'bad \xff\x1b name\n')):
             (proc / pid).mkdir(parents=True)
             (proc / pid / 'comm').write_bytes(name)
-
-        def name(**pids):
-            return polkit_agent.program_name({f'polkit.{k}-pid': v for k, v in pids.items()}, proc)
-        self.assertEqual(name(subject='10', caller='11'), 'parent')
-        self.assertEqual(name(subject='12', caller='10'), 'parent')
-        self.assertEqual(name(caller='11'), 'bad �\x1b name')
-        for bad in ('', '../10', '-1', '²', '12'):
-            self.assertEqual(name(subject=bad), '')
-        self.assertEqual(name(), '')
+        self.start(options=['--proc', str(proc)])
+        cases = ((dict(subject='10', caller='11'), 'parent'), (dict(subject='12', caller='10'), 'parent'),
+                 (dict(caller='11'), 'bad �\x1b name'), *((dict(subject=bad), '') for bad in
+                                                               ('', '../10', '-1', '²', '12')), (dict(), ''))
+        for number, (pids, expected) in enumerate(cases, 1):
+            with self.subTest(pids=pids):
+                invocation = self.ask(f'c{number}', details={f'polkit.{k}-pid': v for k, v in pids.items()})
+                self.assertEqual(self.prompt(number)['request']['program'], expected)
+                self.ends(number, invocation, 'exit 0')
+        self.assertIn('bad \ufffd? name', self.read_log())
 
     def test_odd_and_long_texts(self):
         message = 'Start ‮bluetooth‬ <b>&amp;</b>\r\n\x07 über ' + 'x' * 100000
-        self.start(describe=lambda action: 'y' * 100000)
-        invocation = self.ask(action='a\nforged: ok ' + 'z' * 1000, message=message)
+        action = 'a\nforged: ok ' + 'z' * 1000
+        self.polkitd.descriptions = {action: 'y' * 100000}
+        self.start()
+        invocation = self.ask(action=action, message=message)
         request = self.prompt()['request']
         self.assertEqual(request['message'], message[:2000])
-        self.assertEqual(len(request['action']), 200)
+        self.assertEqual(request['action'], 'y' * 200)
         self.assertEqual(self.ends(1, invocation, 'say ok', 'exit 0'), 'done')
-        for line in self.log.getvalue().splitlines():
+        for line in self.read_log().splitlines():
             self.assertTrue(line.startswith('polkit-agent: '), line)
             self.assertLess(len(line), 700)
 
@@ -404,18 +533,16 @@ class Agent(unittest.TestCase):
         first = self.ask(cookie, message=message)
         self.assertEqual(self.ends(1, first, f'say {password}', 'exit 1'), 'Failed')
         second = self.ask(cookie, message=message)
+        self.prompt(2)
         self.cancel(cookie)
-        self.pump(lambda: second.answer)
+        self.answered(second)
         third, fourth = self.ask(cookie, message=message), self.ask(cookie, message=message)
-        self.assertEqual(self.ask(cookie, message=message, identities=[]).answer, 'Failed')
-        self.assertEqual(self.ask(cookie, message=message, sender=':1.9').answer, 'AccessDenied')
-        self.agent.command('hide')
-        self.pump(lambda: third.answer and fourth.answer)
-        self.agent.command('show')
-        # Starting the prompt fails with the request in hand.
-        self.agent.prompt = ['/no/such/prompt']
-        self.assertEqual(self.ask(cookie, message=message).answer, 'Failed')
-        log = self.log.getvalue()
+        self.assertEqual(self.answered(self.ask(cookie, message=message, identities=[])), 'Failed')
+        self.assertEqual(self.answered(self.ask(cookie, message=message, bus=self.stranger)), 'AccessDenied')
+        self.prompt(3)
+        self.command('hide')
+        self.answered(third, fourth)
+        log = self.read_log()
         self.assertIn('org.example.action', log)
         self.assertIn('failed', log)
         for secret in (cookie, password, message):
@@ -423,4 +550,6 @@ class Agent(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if not os.access(AGENT, os.X_OK):
+        sys.exit(f'{AGENT} is not built (bridge-wm/build.sh)')
     unittest.main()
