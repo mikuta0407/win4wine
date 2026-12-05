@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 8
+EXTRACT_VERSION = 9
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -33,12 +33,29 @@ LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 SYSTEM32 = ('explorerframe.dll', 'shell32.dll', 'shlwapi.dll', 'propsys.dll', 'shdocvw.dll',
             'dui70.dll', 'duser.dll', 'profapi.dll', 'sndvolsso.dll', 'winbrand.dll', 'shacct.dll',
             'thumbcache.dll', 'authui.dll', 'linkinfo.dll', 'actxprxy.dll',
-            'imageres.dll', 'sud.dll', 'DeviceCenter.dll')
+            'imageres.dll', 'sud.dll', 'DeviceCenter.dll', 'printui.dll', 'compstui.dll')
 # Their 32-bit copies (SysWOW64): every program of the session uses Windows 7's
 # shell DLLs for its file dialogs (prefix/win7.py).
 SYSWOW64 = ('explorerframe.dll', 'shell32.dll', 'shlwapi.dll', 'propsys.dll', 'shdocvw.dll', 'dui70.dll',
             'duser.dll', 'profapi.dll', 'sndvolsso.dll', 'winbrand.dll', 'shacct.dll', 'thumbcache.dll',
             'authui.dll', 'linkinfo.dll', 'actxprxy.dll', 'imageres.dll')
+# Devices and Printers (DeviceCenter.dll): Function Discovery and its providers
+# of devices (PnP) and printers, the provider process of the device display
+# objects with the device metadata it reads, Windows Search's query parser for
+# the view's filter, and the printers folder (prnfldr.dll) with its cache of
+# the print queues and printui's helper (puiapi.dll). None of them has a Wine
+# counterpart: placed in system32.
+DEVICES = ('fundisc.dll', 'fdProxy.dll', 'DDOIProxy.dll', 'DeviceDisplayObjectProvider.exe',
+           'DeviceDisplayStatusManager.dll', 'DDORes.dll', 'fdPnp.dll', 'fdprint.dll', 'PNPXAssoc.dll',
+           'PNPXAssocPrx.dll', 'DeviceMetadataParsers.dll', 'dmrc.dll', 'devobj.dll', 'devrtl.dll',
+           'StructuredQuery.dll', 'prncache.dll', 'prnfldr.dll', 'puiapi.dll')
+# Their components: the prefix imports their registry entries (registry-devices.reg).
+DEVICE_COMPONENTS = ('fundisc', 'fdproxy', 'microsoft-windows-ddoiproxy', 'microsoft-windows-fdddo',
+                     'microsoft-windows-d..isplaystatusmanager', 'microsoft-windows-ddores',
+                     'microsoft-windows-fdpnp', 'microsoft-windows-printing-fdprint', 'pnpxassoc', 'pnpxassocprx',
+                     'microsoft-windows-devicemetadataparsers', 'microsoft-windows-mrc',
+                     'windowssearchengine-structuredquery', 'microsoft-windows-printing-printcache',
+                     'microsoft-windows-p..randprintui-prnfldr')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',
@@ -165,6 +182,9 @@ def select(paths, lang_dir, lang):
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
+    for name in DEVICES:
+        want(f'Windows/System32/{name}', f'devices/{name}')
+        want(f'Windows/System32/{lang_dir}/{name}.mui', f'devices/{lang_dir}/{name}.mui', required=False)
     for name in SYSWOW64:
         want(f'Windows/SysWOW64/{name}', f'syswow64/{name}')
         want(f'Windows/SysWOW64/{lang_dir}/{name}.mui', f'syswow64/{lang_dir}/{name}.mui', required=False)
@@ -185,6 +205,13 @@ def select(paths, lang_dir, lang):
     # Component manifests, for the registry (not kept).
     # The 32-bit view of a component is in a manifest of its own: wow64_ for
     # components with 64-bit counterparts, x86_ for the others.
+    for component in DEVICE_COMPONENTS:
+        found = sorted((p for p in paths if re.match(
+            rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
+            key=version)
+        if not found:
+            raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
+        wanted[paths[found[-1]]] = f'manifests/devices/{component}.manifest'
     for arch, prefixes in (('amd64', ('amd64',)), ('wow64', ('wow64', 'x86'))):
         for component in COMPONENTS:
             for prefix in prefixes:
@@ -227,7 +254,7 @@ def extract(iso, output):
         run('7z', 'x', '-y', WIM, f'-o{files}', str(wim), f'@{listfile}', stdout=subprocess.DEVNULL)
         output.mkdir(parents=True)
         manifest = []
-        manifest_paths = {'amd64': [], 'wow64': []}
+        manifest_paths = {'amd64': [], 'wow64': [], 'devices': []}
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
                 continue
@@ -242,7 +269,8 @@ def extract(iso, output):
                              'sha256': hashlib.sha256(data).hexdigest()})
         icons = {'shell32.dll': media.resource_ids(output / 'system32/shell32.dll', RT_GROUP_ICON)}
         # registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
-        for arch, name in (('amd64', 'registry.reg'), ('wow64', 'registry-wow64.reg')):
+        for arch, name in (('amd64', 'registry.reg'), ('wow64', 'registry-wow64.reg'),
+                           ('devices', 'registry-devices.reg')):
             text, missing = manifests.convert(manifest_paths[arch], icons)
             (output / name).write_text(text, encoding='utf-16')
             for item in missing:
