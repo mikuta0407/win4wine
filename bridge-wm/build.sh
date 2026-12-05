@@ -16,21 +16,38 @@ compile() {
         return 1
     fi
 }
-# The X11 WM (wm.c), a native program. Without gcc and libxcb's headers the
-# session runs wm.py instead. A new inode: the running WM keeps its own.
-if command -v gcc >/dev/null && [ -f /usr/include/xcb/xcb.h ]; then
-    temporary=$(mktemp "$root/.local/bridge/wm.XXXXXX")
-    if gcc -std=gnu11 -O2 -Wall -Wextra -Werror -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lm; then
-        chmod 755 "$temporary"
-        mv -f -- "$temporary" "$root/.local/bridge/wm"
-    else
-        # A compiler newer than the one it was written with may warn: run
-        # wm.py rather than stop the setup, and not an older wm.c.
-        rm -f -- "$temporary" "$root/.local/bridge/wm"
-        printf 'wm.c did not build: the session will run wm.py\n' >&2
-    fi
+# The X11 WM (wm.c), a native program: gcc and libxcb's headers. Not
+# -Werror: a compiler newer than the one it was written with may warn, and
+# the session has no other WM. A new inode: the running WM keeps its own.
+if ! command -v gcc >/dev/null || [ ! -f /usr/include/xcb/xcb.h ]; then
+    printf 'The WM (bridge-wm/wm.c) needs gcc and libxcb'"'"'s headers (libxcb1-dev, or libxcb)\n' >&2
+    exit 1
+fi
+temporary=$(mktemp "$root/.local/bridge/wm.XXXXXX")
+if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lm; then
+    chmod 755 "$temporary"
+    mv -f -- "$temporary" "$root/.local/bridge/wm"
 else
-    printf 'No gcc or libxcb headers (libxcb1-dev): the session will run wm.py\n' >&2
+    rm -f -- "$temporary"
+    printf 'The WM (bridge-wm/wm.c) did not build\n' >&2
+    exit 1
+fi
+# The tray bridge (tray.c): Linux tray icons in the notification area. Also
+# needed by the session; not -Werror, as the WM.
+tray_libs="gio-2.0 gio-unix-2.0 gdk-pixbuf-2.0 xcb xcb-composite xcb-damage xcb-shape xcb-xtest"
+if ! pkg-config --exists $tray_libs; then
+    printf 'The tray bridge (bridge-wm/tray.c) needs the headers of: %s\n' "$tray_libs" >&2
+    exit 1
+fi
+temporary=$(mktemp "$root/.local/bridge/tray.XXXXXX")
+# shellcheck disable=SC2046
+if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/tray.c" $(pkg-config --cflags --libs $tray_libs) -lm; then
+    chmod 755 "$temporary"
+    mv -f -- "$temporary" "$root/.local/bridge/tray"
+else
+    rm -f -- "$temporary"
+    printf 'The tray bridge (bridge-wm/tray.c) did not build\n' >&2
+    exit 1
 fi
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then

@@ -170,7 +170,7 @@ LightDM ─ XP のようこそ画面 (greeter/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
-        └─ fcitx5 + Mozc, トレイの仲介 (bridge-wm/tray.py)
+        └─ fcitx5 + Mozc, トレイの仲介 (bridge-wm/tray.c)
 ```
 
 仕組みや設計の詳しい説明は [docs/](docs/README.md) にまとめています。

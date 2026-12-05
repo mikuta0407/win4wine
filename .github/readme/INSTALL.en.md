@@ -58,8 +58,9 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 1. Installs packages (Wine's build dependencies, Xorg, python3-xlib, fcitx5 + Mozc, …), and LightDM if there is no display manager.
 2. Fetches Wine 11.0, applies the patches and builds it (`.local/wine-install`; about 90 minutes on 4 cores; log in `.local/wine-build.log`).
    While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
-3. Builds the bridge (the WM and the proxy windows). The WM is the C version (`bridge-wm/wm.c`); without gcc and libxcb's
-   headers, or when it does not build, the Python version (`wm.py`), which behaves the same, is used.
+3. Builds the bridge (the WM, the tray bridge and the proxy windows). The WM (`bridge-wm/wm.c`) and the tray bridge
+   (`bridge-wm/tray.c`) need gcc and the headers of libxcb, GLib and GdkPixbuf (setup.sh installs them); the setup stops
+   if they do not build.
 4. Extracts only the needed files from the ISO (`.local/assets`), and finds out the XP's language (Japanese or English).
 5. Generates the locale of that language (`ja_JP.UTF-8` or `en_US.UTF-8`).
 6. Creates the XP prefix (`.local/prefix`), with that XP's fonts and settings (see "English XP" below).
@@ -219,7 +220,6 @@ Restart the display manager (or reboot).
 | `outputs` | (none) | the Wayland session's settings per output, e.g. `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}` (`mode` too; `wlr-randr` lists the names) |
 | `shell` | `xp` | `reactos` for ReactOS's shell (setup.sh writes it into `reactos-session.json`), `win7` for Windows 7's (`win7-session.json`) |
 | `primary` | the leftmost output | the output the Wayland session makes Win32's primary monitor; XP's desktop and taskbar are on it |
-| `wm` | `"c"` | the X11 window manager. `"c"` runs `wm.c` as `bridge-wm/build.sh` built it (`wm.py` when it is not built, or when that build ended in a session before); `"python"` runs `wm.py` (the same behaviour, more CPU) |
 | `composite` | `true` | the X server keeps the contents of Wine's windows (Composite's automatic redirection): moving or closing a window no longer shows the Wine windows below black until they repaint. `false` turns it off |
 | `removable` | `true` | mount USB sticks and memory cards as they are plugged in and show them in My Computer (needs `udisks2`; every shell). The XP shell asks for the password of LUKS-encrypted ones. `false` leaves them unmounted; `{"forget_autoplay": true}` also drops at each logon what AutoPlay's "Always do the selected action" kept |
 | `network_places` | `true` | show the local network's web pages, printers, SSH servers and computers in My Network Places (XP shell; mDNS needs `avahi-daemon`). `false` turns it off; `{"show": ["web", "printer"], "limit": 10}` shows only some kinds (`web`, `printer`, `ssh`, `computer`) or fewer entries (30 by default); `"grace"` is the seconds a device that left stays (60) |
@@ -275,8 +275,9 @@ Steps already done are skipped. It installs packages that are now needed, rebuil
 rebuilds the bridge. The new versions are used from the next login.
 
 - Installs from before 2026-12 ran the Python WM (`wm.py`). Updating as above installs libxcb1-dev and builds the C WM
-  (`wm.c`), which the session runs from the next login (it takes far less CPU, when dragging windows for one). There is no
-  need to change `session.json`.
+  (`wm.c`), which the session runs from the next login (it takes far less CPU, when dragging windows for one). The Python
+  WM is gone; a `"wm"` in `session.json` is ignored. The tray bridge is in C too (`tray.c`), and its headers (libxcb's
+  composite, damage, shape and xtest, GLib, GdkPixbuf) are installed as well.
 - The 2026-12 update brought USB sticks, network drives and sharing, user accounts, printers, screen savers and the lock
   screen. Updating installs Samba, CUPS and other packages and changes the machine's settings (see "What the script does").
   For the lock screen, run it with `--greeter`.
@@ -289,9 +290,8 @@ rebuilds the bridge. The new versions are used from the next login.
 
 - Session logs: `~/.local/state/win4wine/` (the previous run's in `*.log.1`).
 - If the XP shell keeps crashing, the session switches to Wine's own explorer and an xterm.
-- If the C WM (`wm.c`) ends, the session goes on with the Python WM (`wm.py`); Linux windows that were minimized then may
-  not come back. That build of `wm.c` is not used again until it is rebuilt (`~/.local/state/win4wine/wm-c-failed`); its log
-  is `wm.log`, and a bug report is welcome. `"wm": "python"` in `session.json` keeps the Python WM.
+- If the WM (`wm.c`) ends, the session starts it again, which takes over the windows shown and those minimized. When it
+  ends three times within a minute, the session ends. Its log is `wm.log`, and a bug report is welcome.
 - Before 2026-10-13, `setup.sh` could fail while setting a new prefix's look (`Setting the theme failed`).
   Update, then run `scripts/setup.sh --media ISO --theme luna` (or `classic`) again.
 - If the Welcome screen does not appear: `/var/log/lightdm/seat0-greeter.log`. When something it needs is missing, it falls back to LightDM's usual greeter.

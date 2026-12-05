@@ -1,0 +1,1521 @@
+== shell
+root active [] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock']
+root stacking ['desktop', 'dock']
+stack ['desktop', 'dock']
+focus other
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv ''
+classes.tsv ''
+owners.tsv ''
+geometry.tsv ''
+shellkeys.tsv None
+hung.tsv None
+commands left []
+received []
+== native a
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a']
+root stacking ['desktop', 'native-a', 'dock']
+stack ['desktop', 'native-a', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+native-a viewable (0, 0, 500, 300, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\n'
+classes.tsv 'native-a\tXTerm\n'
+owners.tsv ''
+geometry.tsv 'native-a 0 0 500 300 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+commands left []
+received []
+== native b with a WM_HINTS icon
+root active ['native-b'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b']
+root stacking ['desktop', 'native-a', 'native-b', 'dock']
+stack ['desktop', 'native-a', 'native-b', 'dock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+native-a viewable (0, 0, 500, 300, 0) WM_STATE [1, 0] state [] extents []
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t1\tLatin é name\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\n'
+owners.tsv ''
+geometry.tsv 'native-a 0 0 500 300 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== owned c, too large
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+stack ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+native-a viewable (0, 0, 500, 300, 0) WM_STATE [1, 0] state [] extents []
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 0 0 500 300 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('owned-c', 0, 0, 900, 570)]
+== frame without frames.tsv
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+stack ['desktop', 'native-a', 'native-b', 'owned-c', 'dock', 'frame-a']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (0, 0, 508, 334, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 0, 500, 300, 0) WM_STATE [1, 0] state [] extents []
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 0 0 500 300 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== frame of a
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (0, 0, 508, 334, 0) WM_STATE [] state [] extents []
+native-a viewable (26, 59, 500, 300, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 26 59 500 300 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 26, 59, 500, 300)]
+== frame moved
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 508, 334, 0) WM_STATE [] state [] extents []
+native-a viewable (44, 80, 500, 300, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 44 80 500 300 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 44, 80, 500, 300), ('frame-a', 40, 50, 508, 334)]
+== frame resized
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (44, 80, 592, 366, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 44 80 592 366 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 44, 80, 592, 366), ('frame-a', 40, 50, 600, 400)]
+== geometry commands
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'native-b', 'owned-c', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 60, 70, 320, 240)]
+== maximize command
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 1 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== maximized frame
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 26, 1024, 544, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 0 26 1024 544 1 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 0, 26, 1024, 544)]
+== restored
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 60, 70, 320, 240)]
+== b above
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'owned-c', 'dock', 'native-b']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'dock', 'native-b']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE'] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== b minimized
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [3, 0] state ['_NET_WM_STATE_HIDDEN'] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t1\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== b activated
+root active ['native-b'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== a maximized by message
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 1 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== a restored through its frame
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 60, 70, 320, 240)]
+== a full screen
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'dock', 'owned-c']
+stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 0, 0, 1024, 600)]
+== a full screen: frame moved, geometry command, own request
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'dock', 'owned-c']
+stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('frame-a', 30, 40, 600, 400), ('native-a', 0, 0, 1024, 600)]
+== a maximized under full screen
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'dock', 'owned-c']
+stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN', '_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 0 26 1024 544 1 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== a out of full screen, maximized
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 26, 1024, 544, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 0 26 1024 544 1 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 0, 26, 1024, 544)]
+== a full screen again (toggle)
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'dock', 'owned-c']
+stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 60, 70, 320, 240), ('native-a', 0, 0, 1024, 600)]
+== b active over a in full screen
+root active ['native-b'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== a out of full screen (toggle)
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-a', 60, 70, 320, 240)]
+== f mapped in full screen
+root active ['native-f'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'native-f']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'native-f']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'native-f']
+focus native-f
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\nnative-f\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\nnative-f\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\nnative-f 50 50 320 200 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('native-f', 0, 0, 1024, 600)]
+== a Wine window mapped in full screen
+root active ['wine-f'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'native-f', 'wine-f']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'native-f', 'dock', 'wine-f']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'native-f', 'dock', 'wine-f']
+focus wine-f
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+wine-f viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\nnative-f\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\nnative-f\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\nnative-f 50 50 320 200 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('wine-f', 'WM_PROTOCOLS', '_NET_WM_PING')]
+== f and the Wine window destroyed
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+wine-f gone
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== Show Desktop's window stays below the taskbar
+root active ['show-desktop'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'show-desktop']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'show-desktop', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'show-desktop', 'dock']
+focus show-desktop
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+show-desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents []
+windows.tsv 'native-a\t0\t0\tTab here é ÿ�(\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== title
+root active ['owned-c'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+show-desktop gone
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 570\nnative-b 100 100 300 200 0 0 0 1024 570\nowned-c 0 0 900 570 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== strut
+root active ['owned-c'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
+focus owned-c
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+show-desktop gone
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== popup
+root active ['owned-c'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'popup']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup']
+focus popup
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== overlay
+root active ['owned-c'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'popup']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup', 'start-button']
+focus popup
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== menu over b
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'start-button']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== lock screen
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'start-button', 'lock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== override window mapped while locked
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'start-button', 'menu-over-lock', 'lock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== override windows raised while locked
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'start-button', 'menu-over-lock', 'menu', 'lock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== windows activated while locked
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu-over-lock', 'menu', 'start-button', 'lock']
+focus popup
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== screen saver over the lock screen
+root active ['saver'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'saver']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'saver']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu-over-lock', 'menu', 'start-button', 'lock', 'saver']
+focus saver
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE', '_NET_WM_STATE_FULLSCREEN'] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('saver', 'WM_PROTOCOLS', '_NET_WM_PING')]
+== override window raised under the screen saver
+root active ['saver'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'saver']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'saver']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'start-button', 'menu-over-lock', 'lock', 'saver']
+focus saver
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE', '_NET_WM_STATE_FULLSCREEN'] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+restacked while nothing happens 0
+== a second saver window above the first, locked
+root active ['saver-logo'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'saver', 'saver-logo']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'saver', 'saver-logo']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'menu-over-lock', 'start-button', 'lock', 'saver', 'saver-logo']
+focus saver-logo
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE', '_NET_WM_STATE_FULLSCREEN'] extents []
+saver-logo viewable (60, 300, 200, 60, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE'] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\nsaver-logo\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\nsaver-logo\ttest.scr\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\nsaver-logo 60 300 200 60 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv 'saver\t60\t0\t0\n'
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('saver-logo', 60, 300, 200, 60)]
+== restacked with both saver windows
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'saver', 'saver-logo']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'saver', 'saver-logo']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'menu-over-lock', 'start-button', 'lock', 'saver', 'saver-logo']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE', '_NET_WM_STATE_FULLSCREEN'] extents []
+saver-logo viewable (60, 300, 200, 60, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE'] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\nsaver-logo\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\nsaver-logo\ttest.scr\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\nsaver-logo 60 300 200 60 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv 'saver\t60\t0\t0\n'
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+restacked with two while nothing happens 0
+== screen saver gone
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'menu-over-lock', 'start-button', 'lock']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+saver-logo gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv ''
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== a screen saver settings window stays below
+root active ['saver-small'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'saver-small']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'saver-small', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'saver-small', 'dock', 'popup', 'menu', 'menu-over-lock', 'start-button', 'lock']
+focus saver-small
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+saver-small viewable (40, 40, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\nsaver-small\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\nsaver-small\ttest.scr\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\nsaver-small 40 40 300 200 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv ''
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== and goes above once it covers the screen
+root active ['saver-small'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'saver-small']
+root stacking ['desktop', 'native-a', 'owned-c', 'native-b', 'saver-small', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup', 'menu', 'menu-over-lock', 'start-button', 'lock', 'saver-small']
+focus saver-small
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+saver-small viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\nsaver-small\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\nsaver-small\ttest.scr\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\nsaver-small 0 0 1024 600 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv ''
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('saver-small', 0, 0, 1024, 600)]
+== locked with the focus
+root active ['native-a'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'popup']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup', 'menu', 'start-button', 'lock']
+focus lock
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+saver-small gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv ''
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== unlocked
+root active ['native-a'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'popup']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup', 'menu', 'start-button']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+saver-small gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+windows.tsv 'native-a\t0\t1\tNew title\nnative-b\t0\t0\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv ''
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+Super_L+l lock request lock
+ shell keys None
+Super_L+Shift_L+l lock request None shell keys None
+Super_L+l lock request lock
+ shell keys None
+Super_L+Shift_L+l lock request None shell keys '1 windows 4c\n'
+== more commands
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'wine-window']
+root stacking ['desktop', 'native-a', 'owned-c', 'wine-window', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'wine-window', 'native-b', 'dock', 'popup', 'menu', 'start-button']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\tNew title\nnative-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received [('wine-window', 'WM_PROTOCOLS', '_NET_WM_PING'), ('native-a', 'WM_PROTOCOLS', 'WM_DELETE_WINDOW')]
+== a destroyed
+root active ['native-b'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-b', 'owned-c', 'popup', 'wine-window']
+root stacking ['desktop', 'owned-c', 'wine-window', 'native-b', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'wine-window', 'native-b', 'dock', 'popup', 'menu', 'start-button']
+focus native-b
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-b\t0\t1\tLatin é name\nowned-c\t0\t0\t\n'
+classes.tsv 'native-b\t\nowned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== b withdrawn
+root active ['wine-window'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window']
+root stacking ['desktop', 'owned-c', 'wine-window', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'dock', 'popup', 'menu', 'start-button']
+focus wine-window
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received []
+== hung, listed after a second
+root active ['hung'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'hung', 'hung-dialog']
+root stacking ['desktop', 'owned-c', 'wine-window', 'hung', 'hung-dialog', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 'hung', 'hung-dialog', 'dock', 'popup', 'menu', 'start-button']
+focus hung
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+hung viewable (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
+hung-menu viewable (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t0\t0\n'
+commands left []
+received []
+== hung, asked to close
+root active ['hung'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'hung', 'hung-dialog']
+root stacking ['desktop', 'owned-c', 'wine-window', 'hung', 'hung-dialog', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 'hung', 'hung-dialog', 'dock', 'popup', 'menu', 'start-button']
+focus hung
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+hung viewable (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
+hung-menu viewable (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t0\n'
+commands left []
+received []
+== ghost mapped
+root active ['ghost'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'hung', 'hung-dialog', 'ghost']
+root stacking ['desktop', 'owned-c', 'wine-window', 'hung', 'hung-dialog', 'ghost', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 'hung', 'hung-dialog', 'ghost', 'dock', 'popup', 'menu', 'start-button']
+focus ghost
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+ghost viewable (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung unmapped (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog unmapped (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
+hung-menu unmapped (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t1\n'
+commands left []
+received [('ghost', 'WM_PROTOCOLS', '_NET_WM_PING')]
+== ghost moved
+root active ['ghost'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'hung', 'hung-dialog', 'ghost']
+root stacking ['desktop', 'owned-c', 'wine-window', 'hung', 'hung-dialog', 'ghost', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 'hung', 'hung-dialog', 'ghost', 'dock', 'popup', 'menu', 'start-button']
+focus ghost
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+ghost viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung unmapped (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog unmapped (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
+hung-menu unmapped (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t1\n'
+commands left []
+received [('ghost', 350, 310, 200, 120)]
+== hung answered
+root active ['hung'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'hung', 'hung-dialog', 'ghost']
+root stacking ['desktop', 'owned-c', 'wine-window', 'ghost', 'hung', 'hung-dialog', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 'ghost', 'hung', 'hung-dialog', 'dock', 'popup', 'menu', 'start-button']
+focus hung
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+ghost viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
+hung-menu viewable (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\nghost\t90\t0\t0\n'
+commands left []
+received []
+== ghost gone
+root active ['hung'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'hung', 'hung-dialog']
+root stacking ['desktop', 'owned-c', 'wine-window', 'hung', 'hung-dialog', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 'hung', 'hung-dialog', 'dock', 'popup', 'menu', 'start-button']
+focus hung
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+ghost gone
+hung viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
+hung-menu viewable (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received []
+== hung thread gone
+root active ['wine-window'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window']
+root stacking ['desktop', 'owned-c', 'wine-window', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'dock', 'popup', 'menu', 'start-button']
+focus wine-window
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+ghost gone
+hung gone
+hung-dialog gone
+hung-menu gone
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t\n'
+classes.tsv 'owned-c\t\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 4c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received []

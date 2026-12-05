@@ -80,7 +80,7 @@ void command(const char *op, unsigned long xid)
     write_command(data);
 }
 
-/* The X11 WM moves a native client with its frame itself (wm.py's
+/* The X11 WM moves a native client with its frame itself (wm.c's
  * follow_frame); labwc does not. */
 static BOOL wm_follows_frames;
 
@@ -1639,10 +1639,10 @@ static void switch_events(void)
     else if (switcher.window) ShowWindow(switcher.window, SW_HIDE);
 }
 
-/* Linux tray icons. bridge-wm/tray.py hosts StatusNotifierItems and lists
+/* Linux tray icons. bridge-wm/tray.c hosts StatusNotifierItems and lists
  * them in tray.tsv with a W4I1 image each; they join the XP notification
  * area through the public Shell_NotifyIcon. Clicks go back as *.tray files,
- * and a context menu that tray.py fetched over D-Bus is shown here. */
+ * and a context menu that the tray bridge fetched over D-Bus is shown here. */
 #define MAX_TRAY 64
 #define TRAY_CALLBACK (WM_APP + 0x10)
 #define MAX_MENU 256
@@ -1882,7 +1882,7 @@ static void tray_start(void)
     if (!RegisterClassW(&cls)) return;
     tray_window = CreateWindowExW(WS_EX_TOOLWINDOW, L"Win4WineTray", L"", WS_POPUP, 0, 0, 0, 0,
                                   NULL, NULL, GetModuleHandleW(NULL), NULL);
-    /* tray.py renders the images at the notification area's icon size. */
+    /* The tray bridge renders the images at the notification area's icon size. */
     swprintf(path, MAX_PATH + 32, L"%ls\\tray-size.tmp", directory);
     snprintf(size, sizeof(size), "%d\n", GetSystemMetrics(SM_CXSMICON));
     if ((file = _wfopen(path, L"wb")))
