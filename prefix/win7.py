@@ -43,7 +43,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 18
+VERSION = 19
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -209,6 +209,34 @@ class Prefix:
         if reg.is_file():
             self.run(r'C:\windows\syswow64\regedit.exe', '/s', windows_path(reg), timeout=600)
             self.wait()
+
+    def proxies(self, assets):
+        """Windows 7's interface proxies again for the interfaces whose proxies
+        Wine's actxprxy.dll also has: a Wine update registers Wine's for them.
+        Wine's send only the first byte of an item ID list, so a folder that the
+        explorer's worker thread asked its window to browse to (a double click
+        on a folder or drive, Start's Computer) failed to open."""
+        _, _, clsid = PROXIES
+        pattern = re.compile(r'^\[HKEY_CLASSES_ROOT\\Interface\\(\{[0-9A-Fa-f-]+\})\\ProxyStubClsid32\\?\]\r?\n'
+                             r'@="' + re.escape(clsid) + r'"', re.MULTILINE | re.IGNORECASE)
+        for name, regedit in (('registry.reg', 'regedit'), ('registry-wow64.reg', r'C:\windows\syswow64\regedit.exe')):
+            source = assets / name
+            if not source.is_file():
+                continue
+            data = source.read_bytes()
+            text = data.decode('utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8', errors='replace')
+            lines = ['Windows Registry Editor Version 5.00', '']
+            for interface in pattern.findall(text):
+                lines += [rf'[HKEY_CLASSES_ROOT\Interface\{interface}\ProxyStubClsid32]', f'@="{clsid}"', '']
+            if len(lines) == 2:
+                continue
+            with tempfile.NamedTemporaryFile('w', suffix='.reg', encoding='utf-16', delete=False) as file:
+                file.write('\r\n'.join(lines) + '\r\n')
+            try:
+                self.run(regedit, '/s', windows_path(file.name), timeout=600)
+                self.wait()
+            finally:
+                os.unlink(file.name)
 
     def registrations(self):
         """What a Wine update of the prefix, or Wine's font setup, rewrites."""
@@ -721,6 +749,10 @@ def stage(dest, wine=None):
             wow64_files(prefix, assets, json.loads((assets / 'media.json').read_text())['ui_language'])
             prefix.overrides()
         prefix.registrations()
+        if config.get('assets') and (not wine_current or applied[:1] != [str(VERSION)]):
+            # After Wine's update, and once for prefixes that a Wine update before
+            # VERSION 19 left with Wine's proxies
+            prefix.proxies(Path(config['assets']))
         if applied and applied[0].isdigit() and int(applied[0]) < 9:
             # Prefixes made before Wine kept the style's padded border and caption widths
             appearance(prefix)
