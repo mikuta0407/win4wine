@@ -447,7 +447,7 @@ def unmount(request, prefix, gvfs):
 @contextlib.contextmanager
 def lock():
     """One at a time: two connections to one share, or one and the watch over
-    them (netdrive_watch.py), must not race on its link."""
+    them (session/netdrive-watch.c), must not race on its link."""
     runtime = os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()
     with open(os.path.join(runtime, f'win4wine-smb-{os.getuid()}.lock'), 'w') as file:
         fcntl.flock(file, fcntl.LOCK_EX)

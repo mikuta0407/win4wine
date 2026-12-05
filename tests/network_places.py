@@ -1,19 +1,46 @@
 #!/usr/bin/env python3
-"""Check session/network_places.py without Wine, Avahi or a network: what is
-made of announcements, hostile ones included, and which files are touched.
+"""Check My Network Places without Wine, Avahi or a network: what is made of
+announcements, hostile ones included, and which files are touched.
+session/network_places.py's functions directly; session/network-places.c
+(.local/bridge/network-places, bridge-wm/build.sh, or $WIN4WINE_NETWORK_PLACES)
+with its check options, a local HTTP server, and a stand-in for Avahi on a
+private bus (needs dbus-daemon and python3-gi).
 
   tests/network_places.py
 """
+import http.server
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'session'))
 import network_places as np  # noqa: E402
+
+WATCH = os.environ.get('WIN4WINE_NETWORK_PLACES', str(ROOT / '.local/bridge/network-places'))
+
+
+def ssdp_event(data, source):
+    """What network-places.c makes of an SSDP message, as a tuple, or None."""
+    out = subprocess.run([WATCH, '--check-ssdp', source], input=data, capture_output=True, check=True).stdout
+    fields = out.decode().rstrip('\n').split('\t')
+    if fields[0] == 'none':
+        return None
+    return ('alive', fields[1], fields[2], int(fields[3])) if fields[0] == 'alive' else tuple(fields)
+
+
+def parse_description(data):
+    """What network-places.c makes of a device description, or None."""
+    out = subprocess.run([WATCH, '--check-description'], input=data, capture_output=True, check=True).stdout
+    lines = out.decode().splitlines()
+    return None if lines == ['none'] else dict(line.split('=', 1) for line in lines)
 
 
 def check_names():
@@ -67,19 +94,19 @@ def check_ssdp():
     location = 'http://192.168.1.1:49000/desc.xml'
     alive = message('NOTIFY * HTTP/1.1', NT='upnp:rootdevice', NTS='ssdp:alive', USN='uuid:1::upnp:rootdevice',
                     LOCATION=location, CACHE_CONTROL='max-age = 120')
-    assert np.ssdp_event(alive, '192.168.1.1') == ('alive', 'uuid:1', location, 120)
+    assert ssdp_event(alive, '192.168.1.1') == ('alive', 'uuid:1', location, 120)
     found = message('HTTP/1.1 200 OK', ST='upnp:rootdevice', USN='uuid:1::upnp:rootdevice', LOCATION=location)
-    assert np.ssdp_event(found, '192.168.1.1') == ('alive', 'uuid:1', location, 1800)
+    assert ssdp_event(found, '192.168.1.1') == ('alive', 'uuid:1', location, 1800)
     # A description elsewhere, an address on the internet and other devices' types are ignored.
-    assert np.ssdp_event(alive, '192.168.1.66') is None
-    assert np.ssdp_event(alive.replace(b'192.168.1.1:', b'8.8.8.8:'), '8.8.8.8') is None
+    assert ssdp_event(alive, '192.168.1.66') is None
+    assert ssdp_event(alive.replace(b'192.168.1.1:', b'8.8.8.8:'), '8.8.8.8') is None
     for bad in (b'http://192.168.1.1:x/', b'file:///etc/passwd', b'http://user@evil/', b'http://[', b'http://192.168.1.1/\x01'):
-        assert np.ssdp_event(alive.replace(location.encode(), bad), '192.168.1.1') is None, bad
-    assert np.ssdp_event(alive.replace(b'NT: upnp:rootdevice', b'NT: uuid:1'), '192.168.1.1') is None
+        assert ssdp_event(alive.replace(location.encode(), bad), '192.168.1.1') is None, bad
+    assert ssdp_event(alive.replace(b'NT: upnp:rootdevice', b'NT: uuid:1'), '192.168.1.1') is None
     bye = message('NOTIFY * HTTP/1.1', NT='uuid:1', NTS='ssdp:byebye', USN='uuid:1')
-    assert np.ssdp_event(bye, '192.168.1.1') == ('gone', 'uuid:1')
-    assert np.ssdp_event(message('M-SEARCH * HTTP/1.1', ST='ssdp:all'), '192.168.1.1') is None
-    assert np.ssdp_event(b'\xff\x00 nonsense', '192.168.1.1') is None
+    assert ssdp_event(bye, '192.168.1.1') == ('gone', 'uuid:1')
+    assert ssdp_event(message('M-SEARCH * HTTP/1.1', ST='ssdp:all'), '192.168.1.1') is None
+    assert ssdp_event(b'\xff\x00 nonsense', '192.168.1.1') is None
 
 
 DESCRIPTION = b'''<?xml version="1.0"?>
@@ -91,7 +118,7 @@ DESCRIPTION = b'''<?xml version="1.0"?>
 
 
 def check_description():
-    found = np.parse_description(DESCRIPTION)
+    found = parse_description(DESCRIPTION)
     assert found['friendlyName'] == 'Home & Router' and found['presentationURL'] == 'http://router.example/', found
     router = np.upnp_service(found, 'http://192.168.1.1:49000/desc.xml', '192.168.1.1')
     assert (router['kind'], router['url'], router['icon']) == ('web', 'http://192.168.1.1/', 'router'), router
@@ -102,11 +129,11 @@ def check_description():
     for bad in (bomb, external, bomb.decode().replace('?>', ' encoding="utf-16"?>').encode('utf-16'),
                 b'<root>', b'', b'<html></html>', b'<a>' * 100 + b'</a>' * 100,
                 b'<?xml version="1.0" encoding="no-such"?><root/>'):
-        assert np.parse_description(bad) is None, bad[:80]
+        assert parse_description(bad) is None, bad[:80]
 
 
 def check_entries():
-    router = np.upnp_service(np.parse_description(DESCRIPTION), 'http://192.168.1.1/d.xml', '192.168.1.1')
+    router = np.upnp_service(parse_description(DESCRIPTION), 'http://192.168.1.1/d.xml', '192.168.1.1')
     services = [
         router,
         # The router's page over mDNS too, and over https: one shortcut, with the UPnP name.
@@ -177,24 +204,6 @@ def check_computers():
     assert [(e['name'], e['target']) for e in entry] == [('laptop', '\\\\laptop')], entry
     many = [smb(f'c{n}', f'c{n}.local', f'10.1.{n // 250}.{n % 250 + 1}') for n in range(np.MAX_COMPUTERS + 5)]
     assert len(np.computers(many)) == np.MAX_COMPUTERS
-
-
-def check_registry():
-    registry = np.Registry(60)
-    assert registry.add('a', {'n': 1}, 0) and not registry.add('a', {'n': 1}, 1)
-    assert registry.add('u', {'n': 2}, 0, lifetime=100) and registry.deadline() == 160
-    registry.remove('a', 10)
-    assert registry.deadline() == 70 and registry.expire(69) == []
-    registry.add('a', {'n': 1}, 50)   # Back within the grace period.
-    assert registry.deadline() == 160
-    registry.refresh('u', 150, 100)
-    assert registry.expire(200) == [] and registry.expire(310) == ['u']
-    registry.remove('a', 400)
-    registry.remove('a', 430)         # Removed again: the first time counts.
-    assert registry.expire(460) == ['a'] and registry.deadline() is None
-    for number in range(np.MAX_SERVICES + 5):
-        registry.add(number, {}, 0)
-    assert len(registry.services) == np.MAX_SERVICES
 
 
 def check_folder(base):
@@ -271,12 +280,212 @@ def check_options():
         raise AssertionError(bad)
 
 
+def check_service():
+    """network-places.c's lines into services, and what is refused of them."""
+    web = np.service(json.dumps({'source': 'mdns', 'kind_of': '_http._tcp', 'name': 'Admin', 'host': 'nas.local',
+                                 'ip': '10.0.0.5', 'port': 8080, 'txt': ['path=/admin', 'u=�']}))
+    assert web == np.mdns_service('_http._tcp', 'Admin', 'nas.local', '10.0.0.5', 8080, [b'path=/admin']), web
+    router = np.service(json.dumps({'source': 'upnp', 'location': 'http://192.168.1.1/d.xml', 'ip': '192.168.1.1',
+                                    'description': {'friendlyName': 'Router', 'presentationURL': '/ui'}}))
+    assert (router['name'], router['url']) == ('Router', 'http://192.168.1.1/ui'), router
+    for bad in ('', 'null', '[]', '{"source": "mdns"}', '{"source": "upnp", "location": "x", "ip": "8.8.8.8", '
+                '"description": {}}', '{"source": "mdns", "kind_of": "_http._tcp", "name": 1, "host": "h", '
+                '"ip": "10.0.0.1", "port": "x", "txt": []}'):
+        assert np.service(bad) is None, bad
+
+
+def check_more_descriptions():
+    latin = ('<?xml version="1.0" encoding="ISO-8859-1"?><root><device><friendlyName>Caf\xe9</friendlyName>'
+             '</device></root>').encode('latin-1')
+    assert parse_description(latin) == {'friendlyName': 'Café'}
+    wide = '<root><device><deviceType>urn:x:device:MediaServer:1</deviceType></device></root>'
+    assert parse_description(b'\xff\xfe' + wide.encode('utf-16-le')) == {'deviceType': 'urn:x:device:MediaServer:1'}
+    assert parse_description(b'<root><device><friendlyName>\xff</friendlyName></device></root>') is None
+    long = parse_description(b'<root><device><friendlyName>' + b'x' * 3000 + b'</friendlyName></device></root>')
+    assert long == {'friendlyName': 'x' * 1024}, len(long['friendlyName'])
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """Device descriptions as the path asks: plain, chunked, moved, missing, too large."""
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        body = DESCRIPTION
+        if self.path == '/moved':
+            self.send_response(302)
+            self.send_header('Location', '/desc.xml')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        if self.path == '/missing':
+            self.send_error(404)
+            return
+        self.send_response(200)
+        if self.path == '/chunked':
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            for part in (body[:50], body[50:]):
+                self.wfile.write(b'%x\r\n%s\r\n' % (len(part), part))
+            self.wfile.write(b'0\r\n\r\n')
+            return
+        if self.path == '/large':
+            body = b'<root><device><friendlyName>' + b'x' * (300 * 1024) + b'</friendlyName></device></root>'
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def check_fetch():
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+
+        def fetched(path):
+            return subprocess.run([WATCH, '--check-fetch', base + path], capture_output=True, text=True,
+                                  check=True, timeout=30).stdout.splitlines()
+        expected = ['deviceType=urn:schemas-upnp-org:device:InternetGatewayDevice:1',
+                    'friendlyName=Home & Router', 'presentationURL=http://router.example/']
+        assert fetched('/desc.xml') == expected, fetched('/desc.xml')
+        assert fetched('/chunked') == expected, fetched('/chunked')
+        for path in ('/moved', '/missing', '/large'):
+            assert fetched(path)[0].startswith('failed: '), (path, fetched(path))
+    finally:
+        server.shutdown()
+    print('network-places: device descriptions fetched with no redirect, within limits')
+
+
+AVAHI_XML = """<node>
+<interface name="org.freedesktop.Avahi.Server2"><method name="ServiceBrowserPrepare">
+<arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="in"/>
+<arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="o" direction="out"/></method></interface>
+<interface name="org.freedesktop.Avahi.Server"><method name="ResolveService">
+<arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+<arg type="s" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="in"/>
+<arg type="i" direction="out"/><arg type="i" direction="out"/><arg type="s" direction="out"/>
+<arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/>
+<arg type="i" direction="out"/><arg type="s" direction="out"/><arg type="q" direction="out"/>
+<arg type="aay" direction="out"/><arg type="u" direction="out"/></method></interface>
+<interface name="org.freedesktop.Avahi.ServiceBrowser"><method name="Start"/></interface>
+</node>"""
+
+# network_places.py's stand-in: notes each run as N.MODE with what it got on stdin.
+WRITER = r"""
+import os, sys
+directory = os.path.dirname(os.path.abspath(sys.argv[0]))
+mode = sys.argv[-1].lstrip('-')
+number = len([n for n in os.listdir(directory) if n.split('.')[-1] in ('write', 'remove')]) + 1
+data = sys.stdin.read() if mode == 'write' else ''
+open(os.path.join(directory, f'{number}.{mode}.new'), 'w').write(' '.join(sys.argv[1:-1]) + '\n' + data)
+os.replace(os.path.join(directory, f'{number}.{mode}.new'), os.path.join(directory, f'{number}.{mode}'))
+"""
+
+
+def check_watch(base):
+    """The services from Avahi into writes: resolved, settled, removed after the grace period."""
+    from gi.repository import Gio, GLib
+    (base / 'writer.py').write_text(WRITER)
+    prefix = base / 'prefix'
+    (prefix / 'drive_c/xp/bin').mkdir(parents=True)
+    (prefix / 'drive_c/xp/bin/iexplore.exe').write_bytes(b'')
+    daemon = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address'], stdout=subprocess.PIPE,
+                              text=True)
+    loop = GLib.MainLoop()
+    watch = None
+    try:
+        address = daemon.stdout.readline().strip()
+        bus = Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+        browsers, resolved = {}, []
+        info = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(AVAHI_XML).interfaces}
+
+        def call(connection, sender, path, interface, method, parameters, invocation):
+            if method == 'ServiceBrowserPrepare':
+                kind_of = parameters.unpack()[2]
+                path = f'/Client1/ServiceBrowser{len(browsers) + 1}'
+                bus.register_object(path, info['org.freedesktop.Avahi.ServiceBrowser'], call, None, None)
+                browsers[kind_of] = path
+                invocation.return_value(GLib.Variant('(o)', (path,)))
+            elif method == 'Start':
+                invocation.return_value(None)
+            else:
+                index, protocol, name, kind_of, domain, _, _ = parameters.unpack()
+                resolved.append(name)
+                invocation.return_value(GLib.Variant('(iissssisqaayu)', (
+                    index, protocol, name, kind_of, domain, 'nas.local', 0, '10.0.0.5', 8080,
+                    [b'path=/admin', b'bad=\xff'], 0)))
+
+        bus.register_object('/', info['org.freedesktop.Avahi.Server2'], call, None, None)
+        bus.register_object('/', info['org.freedesktop.Avahi.Server'], call, None, None)
+        bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
+                      GLib.Variant('(su)', ('org.freedesktop.Avahi', 0)), None, Gio.DBusCallFlags.NONE, -1, None)
+        threading.Thread(target=loop.run, daemon=True).start()
+
+        def runs(mode):
+            return sorted((p for p in base.glob(f'*.{mode}')), key=lambda p: int(p.name.split('.')[0]))
+
+        def wait(condition, what, timeout=15):
+            end = time.monotonic() + timeout
+            while not condition():
+                assert time.monotonic() < end, f'timed out waiting for {what}'
+                time.sleep(0.05)
+
+        def item(signal_name, name, flags=0):
+            bus.emit_signal(None, browsers['_http._tcp'], 'org.freedesktop.Avahi.ServiceBrowser', signal_name,
+                            GLib.Variant('(iisssu)', (2, 0, name, '_http._tcp', 'local', flags)))
+
+        watch = subprocess.Popen([WATCH, str(prefix), '--wine', 'wine', '--no-ssdp', '--options', '{"grace": 1}',
+                                  '--writer', f'{sys.executable} {base / "writer.py"}'],
+                                 env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=address))
+        wait(lambda: len(runs('remove')) == 1, 'the first --remove')
+        assert runs('remove')[0].read_text().splitlines()[0] == f'{prefix} --wine wine --options {{"grace": 1}}'
+        wait(lambda: '_http._tcp' in browsers and len(browsers) == 10, 'the browsers')
+        item('ItemNew', 'Our own', flags=16)
+        item('ItemNew', 'Admin')
+        started = time.monotonic()
+        wait(lambda: runs('write'), 'a write')
+        assert time.monotonic() - started > 2.5, 'changes are collected for three seconds'
+        assert resolved == ['Admin'], resolved
+        line = runs('write')[0].read_text().splitlines()[1]
+        assert np.service(line)['url'] == 'http://10.0.0.5:8080/admin', line
+        assert json.loads(line)['txt'] == ['path=/admin', 'bad=�'], line
+        item('ItemRemove', 'Admin')
+        time.sleep(0.5)
+        item('ItemNew', 'Admin')   # back within the grace period: no write
+        time.sleep(4)
+        assert len(runs('write')) == 1, runs('write')
+        item('ItemRemove', 'Admin')
+        wait(lambda: len(runs('write')) == 2, 'the write without it')
+        assert runs('write')[1].read_text().splitlines()[1:] == []
+        watch.send_signal(signal.SIGTERM)
+        assert watch.wait(timeout=10) == 0
+        assert len(runs('remove')) == 2, 'removed at the end'
+    finally:
+        if watch and watch.poll() is None:
+            watch.kill()
+        loop.quit()
+        daemon.terminate()
+        daemon.wait()
+        daemon.stdout.close()
+    print('network-places: Avahi into writes, settled, with the grace period; removed at the start and the end')
+
+
 def main():
-    for check in (check_names, check_urls, check_mdns, check_ssdp, check_description, check_entries,
-                  check_computers, check_registry, check_options):
+    for check in (check_names, check_urls, check_mdns, check_entries, check_computers, check_options,
+                  check_service):
         check()
     with tempfile.TemporaryDirectory() as directory:
         check_folder(Path(directory))
+    if not os.access(WATCH, os.X_OK):
+        sys.exit(f'{WATCH} is not built (bridge-wm/build.sh)')
+    for check in (check_ssdp, check_description, check_more_descriptions, check_fetch):
+        check()
+    with tempfile.TemporaryDirectory(dir=ROOT / '.local') as directory:
+        check_watch(Path(directory))
     print('network-places: PASS')
 
 

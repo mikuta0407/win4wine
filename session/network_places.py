@@ -1,48 +1,48 @@
 #!/usr/bin/env python3
 """Show what is on the local network in XP's My Network Places.
 
-Follows mDNS/DNS-SD through Avahi (D-Bus) and UPnP through SSDP, and keeps one
-shortcut per device and service in the user's Network Shortcuts folder: web
-pages, printers, SSH, computers with shares, and computers that announce nothing
-else. A web page opens in the Linux browser (XP Explorer's iexplore.exe
-stand-in), SSH opens a terminal, a computer with SMB shares opens as \\HOST in
-XP's folder window, and what cannot be opened shows XP's "not accessible"
-message. The computers with shares are also listed in
+  network_places.py PREFIX --wine WINE [--options JSON] --write | --remove
+
+.local/bridge/network-places (session/network-places.c) runs it: that program
+stays for the session, follows mDNS/DNS-SD through Avahi and UPnP through SSDP,
+and on a change runs this one with --write and the services on its input, one
+JSON object a line:
+
+  {"source": "mdns", "kind_of", "name", "host", "ip", "port", "txt": [...]}
+  {"source": "upnp", "location", "ip", "description": {"friendlyName", ...}}
+
+It keeps one shortcut per device and service in the user's Network Shortcuts
+folder: web pages, printers, SSH, computers with shares, and computers that
+announce nothing else. A web page opens in the Linux browser (XP Explorer's
+iexplore.exe stand-in), SSH opens a terminal, a computer with SMB shares opens
+as \\\\HOST in XP's folder window, and what cannot be opened shows XP's "not
+accessible" message. The computers with shares are also listed in
 C:\\xp\\network-places\\computers.txt, where the network provider
 (xp-explorer/helpers/linuxnp.c) takes the workgroup's computers from.
 
 Names and addresses come from the network and are not trusted: only private and
 link-local addresses count, file names are cleaned, URLs are rebuilt from the
-announced address (http and https only, percent encoded), SSH gets that address and never the announced name, and
-a UPnP device description is read with a time and size limit and without a DTD.
+announced address (http and https only, percent encoded), and SSH gets that
+address and never the announced name.
 
 Only shortcuts that this program made are changed or removed; their list is kept
-in C:\\xp\\network-places\\state.json. It removes them all when it starts and
-when it is stopped, so none stay behind from a crash or another network.
---remove takes them out and ends.
+in C:\\xp\\network-places\\state.json. --remove takes them all out; the watch
+runs it at its start and its end, so none stay behind from a crash or another
+network.
 """
 import argparse
-import fcntl
 import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
 import pwd
-import queue
 import re
 import shutil
-import signal
-import socket
-import struct
 import subprocess
 import sys
-import threading
-import time
 import unicodedata
 import urllib.parse
-import urllib.request
-from xml.parsers import expat
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = 'drive_c/xp/network-places'
@@ -75,11 +75,6 @@ language = 'en'
 
 def word(key, **values):
     return WORDS.get(language, WORDS['en'])[key].format(**values)
-SETTLE, LONGEST_WAIT = 3.0, 10.0   # Changes are collected: each write starts Wine.
-SEARCH_INTERVAL = 600              # Between M-SEARCHes; devices announce themselves in between.
-MAX_SERVICES, MAX_UPNP = 256, 64
-MAX_DESCRIPTION = 256 * 1024
-SSDP = ('239.255.255.250', 1900)
 
 
 # What was announced, and what to show of it. No input or output here.
@@ -129,10 +124,10 @@ def rebase_url(value, ip, base=None):
 
 
 def txt_record(items):
-    """DNS-SD TXT strings (bytes) as {lower-case key: value}; the first of a key counts."""
+    """DNS-SD TXT strings (bytes, or text) as {lower-case key: value}; the first of a key counts."""
     record = {}
     for item in items:
-        key, found, value = bytes(item).partition(b'=')
+        key, found, value = (item.encode() if isinstance(item, str) else bytes(item)).partition(b'=')
         if found:
             record.setdefault(key.decode('ascii', 'replace').lower(), value.decode('utf-8', 'replace'))
     return record
@@ -160,84 +155,6 @@ def mdns_service(kind_of, name, host, ip, port, txt):
                 smb=kind_of == '_smb._tcp')
 
 
-def parse_ssdp(data):
-    """('notify' or 'response', {lower-case header: value}), or None for anything else."""
-    lines = data.decode('latin-1').split('\r\n')
-    start = lines[0].upper()
-    if start.startswith('NOTIFY '):
-        kind = 'notify'
-    elif start.startswith('HTTP/1.') and start.split()[1:2] == ['200']:
-        kind = 'response'
-    else:
-        return None
-    headers = {}
-    for line in lines[1:]:
-        name, found, value = line.partition(':')
-        if found:
-            headers.setdefault(name.strip().lower(), value.strip())
-    return kind, headers
-
-
-def ssdp_event(data, source):
-    """What an SSDP message from SOURCE says: ('gone', UDN), ('alive', UDN,
-    LOCATION, SECONDS) for a root device, or None."""
-    message = parse_ssdp(data)
-    if not message or not address(source):
-        return None
-    headers = message[1]
-    udn = headers.get('usn', '').split('::')[0]
-    if not udn or len(udn) > 200:
-        return None
-    if headers.get('nts', '').lower() == 'ssdp:byebye':
-        return 'gone', udn
-    target = headers.get('nt' if message[0] == 'notify' else 'st', '')
-    if target.lower() != 'upnp:rootdevice':
-        return None
-    location = headers.get('location', '')
-    try:
-        parts = urllib.parse.urlsplit(location)
-        parts.port
-    except ValueError:
-        return None
-    # The description must come from the device that announced it.
-    if parts.scheme != 'http' or parts.hostname != source or len(location) > 1024 \
-            or any(c <= ' ' or c > '~' for c in location):
-        return None
-    age = re.search(r'max-age\s*=\s*(\d{1,9})', headers.get('cache-control', ''), re.IGNORECASE)
-    return 'alive', udn, location, min(max(int(age.group(1)), 60), 86400) if age else 1800
-
-
-def parse_description(data):
-    """The root device's friendlyName, deviceType and presentationURL of a UPnP
-    device description, or None. A document with a DTD is refused: no entities."""
-    wanted = ('friendlyName', 'deviceType', 'presentationURL')
-    stack, found = [], {}
-
-    def start(name, _):
-        stack.append(name.rsplit(':', 1)[-1])
-        if len(stack) > 32:
-            raise ValueError('too deep')
-
-    def text(value):
-        if len(stack) == 3 and stack[:2] == ['root', 'device'] and stack[2] in wanted:
-            found[stack[2]] = (found.get(stack[2], '') + value)[:1024]
-
-    def doctype(*_):
-        raise ValueError('DTD')
-
-    parser = expat.ParserCreate()
-    parser.StartElementHandler = start
-    parser.EndElementHandler = lambda _: stack.pop()
-    parser.CharacterDataHandler = text
-    parser.StartDoctypeDeclHandler = doctype
-    try:
-        parser.Parse(data, True)
-    except (expat.ExpatError, ValueError, LookupError):
-        return None
-    result = {key: value.strip() for key, value in found.items()}
-    return result if 'friendlyName' in result or 'deviceType' in result else None
-
-
 def upnp_service(description, location, ip):
     """A UPnP device as a service dict."""
     device = description.get('deviceType', '').split(':device:')[-1].split(':')[0]
@@ -251,44 +168,6 @@ def upnp_service(description, location, ip):
         else 'media' if device.startswith('Media') else ''
     return dict(source='upnp', kind=kind, ip=ip, port=0, url=url, host='',
                 name=description.get('friendlyName', ''), icon=icon, smb=False)
-
-
-class Registry:
-    """The services seen, by a key of their source; each stays until removed or expired."""
-
-    def __init__(self, grace):
-        self.grace = grace
-        self.services = {}   # key: [service, deadline or None]
-
-    def add(self, key, service, now, lifetime=None):
-        if key not in self.services and len(self.services) >= MAX_SERVICES:
-            return False
-        old = self.services.get(key)
-        self.services[key] = [service, None if lifetime is None else now + lifetime + self.grace]
-        return not old or old[0] != service
-
-    def refresh(self, key, now, lifetime):
-        if key in self.services:
-            self.services[key][1] = now + lifetime + self.grace
-
-    def remove(self, key, now):
-        """Gone, but kept for the grace period in case it comes back at once."""
-        item = self.services.get(key)
-        if item and (item[1] is None or item[1] > now + self.grace):
-            item[1] = now + self.grace
-
-    def expire(self, now):
-        """Drop what has been gone long enough; returns its keys."""
-        gone = [key for key, (_, until) in self.services.items() if until is not None and until <= now]
-        for key in gone:
-            del self.services[key]
-        return gone
-
-    def deadline(self):
-        return min((until for _, until in self.services.values() if until is not None), default=None)
-
-    def values(self):
-        return [self.services[key][0] for key in sorted(self.services, key=repr)]
 
 
 def devices(services):
@@ -524,340 +403,21 @@ class Folder:
         return len(done), len(gone)
 
 
-# The network.
+# What network-places.c passes on.
 
-def interfaces():
-    """{(index, IPv4 address)} of the interfaces that are up, without loopback."""
-    found = set()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        for index, name in socket.if_nameindex():
-            try:
-                reply = fcntl.ioctl(probe, 0x8915, struct.pack('256s', name.encode()[:15]))  # SIOCGIFADDR
-            except OSError:
-                continue
-            ip = socket.inet_ntoa(reply[20:24])
-            if address(ip):
-                found.add((index, ip))
-    return found
-
-
-def membership(index):
-    """struct ip_mreqn: the SSDP group on the interface of INDEX."""
-    return struct.pack('4s4si', socket.inet_aton(SSDP[0]), bytes(4), index)
-
-
-def fetch(location):
-    """The device description at LOCATION: no proxy, no redirect, bounded in size and time."""
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *_):
-            return None
-
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-    end = time.monotonic() + 10
-    with opener.open(location, timeout=5) as response:
-        data = bytearray()
-        while True:
-            chunk = response.read1(65536)
-            if not chunk:
-                return bytes(data)
-            data += chunk
-            if len(data) > MAX_DESCRIPTION or time.monotonic() > end:
-                raise OSError('device description too large or too slow')
-
-
-class Discovery:
-    """mDNS and SSDP into a Registry, and the Registry into the Folder, on a GLib main loop."""
-
-    def __init__(self, folder, terminal, show, limit, grace):
-        from gi.repository import Gio, GLib
-        self.Gio, self.GLib = Gio, GLib
-        self.folder, self.terminal, self.show, self.limit = folder, terminal, show, limit
-        self.registry = Registry(grace)
-        self.loop = GLib.MainLoop()
-        self.write_timer = self.expiry_timer = self.address_timer = None
-        self.changed_since = None
-        # UPnP: {UDN: (location, lifetime)} announced; a failed one is asked again later.
-        self.upnp, self.failed = {}, {}
-        self.fetches = queue.Queue(MAX_UPNP)
-        threading.Thread(target=self.fetcher, daemon=True).start()
-        self.addresses = set()
-        self.listener = None
-        self.searcher = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.searcher.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-        self.searcher.setblocking(False)
-        GLib.io_add_watch(self.searcher.fileno(), GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN,
-                          lambda *_: self.receive(self.searcher))
-        self.netlink = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
-        self.netlink.bind((0, 0x10))  # RTMGRP_IPV4_IFADDR
-        self.netlink.setblocking(False)
-        GLib.io_add_watch(self.netlink.fileno(), GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN, self.address_event)
-        self.join()
-        self.search()
-        GLib.timeout_add_seconds(SEARCH_INTERVAL, lambda: self.search() or True)
-        self.start_avahi()
-
-    # Changes
-
-    def changed(self):
-        """Write the shortcuts once the changes have settled."""
-        now = time.monotonic()
-        if self.changed_since is None:
-            self.changed_since = now
-        if self.write_timer:
-            self.GLib.source_remove(self.write_timer)
-        delay = max(0.0, min(SETTLE, self.changed_since + LONGEST_WAIT - now))
-        self.write_timer = self.GLib.timeout_add(int(delay * 1000), self.write)
-        self.schedule_expiry()
-
-    def write(self):
-        self.write_timer = self.changed_since = None
-        try:
-            self.folder.write_computers(computers(self.registry.values()))
-            written, removed = self.folder.sync(shortcuts(self.registry.values(), self.terminal,
-                                                          self.show, self.limit))
-            if written or removed:
-                print(f'network-places: {written} written, {removed} removed', flush=True)
-        except (subprocess.SubprocessError, OSError) as failure:
-            print('network-places:', failure, file=sys.stderr, flush=True)
-        return False
-
-    def schedule_expiry(self):
-        if self.expiry_timer:
-            self.GLib.source_remove(self.expiry_timer)
-            self.expiry_timer = None
-        deadline = self.registry.deadline()
-        if deadline is not None:
-            delay = max(0.0, deadline - time.monotonic())
-            self.expiry_timer = self.GLib.timeout_add(int(delay * 1000) + 100, self.expire)
-
-    def expire(self):
-        self.expiry_timer = None
-        gone = self.registry.expire(time.monotonic())
-        if gone:
-            for key in gone:
-                if key[0] == 'upnp':
-                    self.upnp.pop(key[1], None)  # Fetched again when it returns.
-            self.changed()
-        else:
-            self.schedule_expiry()
-        return False
-
-    # UPnP
-
-    def join(self):
-        """Listen for announcements on every interface there is now."""
-        self.addresses = interfaces()
-        if self.listener:
-            self.GLib.source_remove(self.listen_watch)
-            self.listener.close()
-            self.listener = None
-        try:
-            listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(SSDP)
-            listener.setblocking(False)
-        except OSError as failure:
-            print('network-places: no SSDP announcements:', failure, file=sys.stderr, flush=True)
-            return
-        for index in {index for index, _ in self.addresses}:
-            try:
-                listener.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership(index))
-            except OSError as failure:
-                print('network-places: no multicast on interface', index, failure, file=sys.stderr, flush=True)
-        self.listener = listener
-        self.listen_watch = self.GLib.io_add_watch(listener.fileno(), self.GLib.PRIORITY_DEFAULT,
-                                                   self.GLib.IOCondition.IN, lambda *_: self.receive(listener))
-
-    def search(self, again=True):
-        message = ('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\n'
-                   'MX: 3\r\nST: upnp:rootdevice\r\n\r\n').encode()
-        for index, _ in self.addresses:
-            try:
-                self.searcher.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, membership(index))
-                self.searcher.sendto(message, SSDP)
-            except OSError:
-                pass  # The interface went away.
-        if again:  # UDP: once more, in case it was lost.
-            self.GLib.timeout_add_seconds(2, lambda: self.search(False) or False)
-
-    def receive(self, source):
-        for _ in range(100):
-            try:
-                data, (ip, _) = source.recvfrom(4096)
-            except BlockingIOError:
-                break
-            except OSError:
-                break
-            if ip not in {own for _, own in self.addresses}:
-                self.ssdp(data, ip)
-        return True
-
-    def ssdp(self, data, ip):
-        event = ssdp_event(data, ip)
-        if not event:
-            return
-        now = time.monotonic()
-        if event[0] == 'gone':
-            if self.upnp.pop(event[1], None):
-                self.registry.remove(('upnp', event[1]), now)
-                self.schedule_expiry()
-            return
-        _, udn, location, lifetime = event
-        old = self.upnp.get(udn)
-        if not old and len(self.upnp) >= MAX_UPNP:
-            return
-        self.upnp[udn] = (location, lifetime)
-        if old and old[0] == location and now >= self.failed.get(location, 0):
-            if ('upnp', udn) in self.registry.services:
-                self.registry.refresh(('upnp', udn), now, lifetime)
-                self.schedule_expiry()
-                return
-            if location not in self.failed:
-                return  # Being fetched.
-        if now < self.failed.get(location, 0):
-            return
-        self.failed.pop(location, None)
-        try:
-            self.fetches.put_nowait((udn, location, ip))
-        except queue.Full:
-            del self.upnp[udn]  # At its next announcement.
-
-    def fetcher(self):
-        """In a thread of its own: a slow device holds up no other event."""
-        while True:
-            udn, location, ip = self.fetches.get()
-            try:
-                description = parse_description(fetch(location))
-            except Exception as failure:  # Whatever a device may send.
-                print('network-places:', location, failure, file=sys.stderr, flush=True)
-                description = None
-            self.GLib.idle_add(self.fetched, udn, location, ip, description)
-
-    def fetched(self, udn, location, ip, description):
-        if self.upnp.get(udn, ('',))[0] != location:
-            return False  # Gone or moved meanwhile.
-        now = time.monotonic()
-        if not description:
-            if len(self.failed) >= MAX_UPNP:
-                self.failed.clear()
-            self.failed[location] = now + SEARCH_INTERVAL
-        elif self.registry.add(('upnp', udn), upnp_service(description, location, ip), now, self.upnp[udn][1]):
-            self.changed()
-        return False
-
-    def address_event(self, *_):
-        while True:
-            try:
-                self.netlink.recv(65536)
-            except BlockingIOError:
-                break
-            except OSError:
-                break  # Overrun: the addresses are read anew anyway.
-        if not self.address_timer:
-            self.address_timer = self.GLib.timeout_add_seconds(2, self.addresses_changed)
-        return True
-
-    def addresses_changed(self):
-        self.address_timer = None
-        if interfaces() != self.addresses:
-            # Another network, perhaps: what does not answer again goes.
-            now = time.monotonic()
-            for udn in list(self.upnp):
-                self.registry.remove(('upnp', udn), now)
-            self.upnp.clear()
-            self.failed.clear()
-            self.join()
-            self.search()
-            self.schedule_expiry()
-        return False
-
-    # mDNS, through Avahi's D-Bus API
-
-    def start_avahi(self):
-        Gio = self.Gio
-        self.browsers, self.resolving = set(), set()
-        try:
-            self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-        except self.GLib.Error as failure:
-            print('network-places: no system bus, so no mDNS:', failure, file=sys.stderr, flush=True)
-            return
-        self.bus.signal_subscribe('org.freedesktop.Avahi', 'org.freedesktop.Avahi.ServiceBrowser', None, None,
-                                  None, Gio.DBusSignalFlags.NONE, self.browser_signal)
-        Gio.bus_watch_name_on_connection(self.bus, 'org.freedesktop.Avahi', Gio.BusNameWatcherFlags.NONE,
-                                         self.avahi_appeared, self.avahi_vanished)
-
-    def avahi_call(self, path, interface, method, signature, arguments, done=None):
-        parameters = self.GLib.Variant(signature, arguments) if signature else None
-        self.bus.call('org.freedesktop.Avahi', path, 'org.freedesktop.Avahi.' + interface, method, parameters,
-                      None, self.Gio.DBusCallFlags.NONE, 10000, None, done, None)
-
-    def avahi_appeared(self, *_):
-        for kind_of in SERVICE_TYPES:
-            self.browse(kind_of)
-
-    def browse(self, kind_of):
-        def prepared(bus, result, _):
-            try:
-                path = bus.call_finish(result).unpack()[0]
-            except self.GLib.Error as failure:
-                print('network-places: no browser for', kind_of, failure, file=sys.stderr, flush=True)
-                return
-            # Prepared first and started now, so that no signal is missed.
-            self.browsers.add(path)
-            self.avahi_call(path, 'ServiceBrowser', 'Start', None, None)
-
-        # Any interface, IPv4.
-        self.avahi_call('/', 'Server2', 'ServiceBrowserPrepare', '(iissu)', (-1, 0, kind_of, '', 0), prepared)
-
-    def avahi_vanished(self, *_):
-        now = time.monotonic()
-        self.browsers.clear()
-        self.resolving.clear()
-        for key in list(self.registry.services):
-            if key[0] == 'mdns':
-                self.registry.remove(key, now)
-        self.schedule_expiry()
-
-    def browser_signal(self, bus, sender, path, interface, signal_name, parameters):
-        if path not in self.browsers or signal_name not in ('ItemNew', 'ItemRemove'):
-            return
-        index, protocol, name, kind_of, domain, flags = parameters.unpack()
-        key = ('mdns', index, protocol, name, kind_of, domain)
-        if signal_name == 'ItemRemove':
-            self.resolving.discard(key)
-            self.registry.remove(key, time.monotonic())
-            self.schedule_expiry()
-            return
-        if flags & (8 | 16):  # AVAHI_LOOKUP_RESULT_LOCAL, _OUR_OWN: this machine.
-            return
-        if len(self.resolving) >= MAX_SERVICES:
-            return
-        self.resolving.add(key)
-
-        def resolved(bus, result, _):
-            if key not in self.resolving:
-                return  # Removed meanwhile.
-            self.resolving.discard(key)
-            try:
-                values = bus.call_finish(result)
-            except self.GLib.Error as failure:
-                print('network-places: not resolved:', repr(name), kind_of, failure, file=sys.stderr, flush=True)
-                return
-            host, ip, port = (values.get_child_value(i).unpack() for i in (5, 7, 8))
-            txt = values.get_child_value(9).unpack()
-            service = mdns_service(kind_of, name, host, ip, port, txt)
-            if service and self.registry.add(key, service, time.monotonic()):
-                self.changed()
-            elif service:
-                self.schedule_expiry()  # Back within the grace period.
-
-        self.avahi_call('/', 'Server', 'ResolveService', '(iisssiu)',
-                        (index, protocol, name, kind_of, domain, 0, 0), resolved)
-
-    def run(self):
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            self.GLib.unix_signal_add(self.GLib.PRIORITY_HIGH, number, lambda: self.loop.quit() or True)
-        self.loop.run()
+def service(line):
+    """A service dict of one line of network-places.c's, or None."""
+    try:
+        given = json.loads(line)
+        if given.get('source') == 'mdns':
+            return mdns_service(given['kind_of'], given['name'], given['host'], given['ip'], int(given['port']),
+                                list(given['txt']))
+        if given.get('source') == 'upnp':
+            description = {k: v for k, v in given['description'].items() if isinstance(v, str)}
+            return upnp_service(description, given['location'], given['ip']) if address(given['ip']) else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def options(text):
@@ -878,7 +438,9 @@ def main():
     parser.add_argument('prefix', type=Path, help='the dedicated XP prefix')
     parser.add_argument('--wine', default=os.environ.get('WINE', 'wine'))
     parser.add_argument('--options', help='JSON: "show" (kinds), "limit" (shortcuts), "grace" (seconds)')
-    parser.add_argument('--remove', action='store_true', help='remove the shortcuts made here and end')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--write', action='store_true', help='make the shortcuts of the services on stdin')
+    mode.add_argument('--remove', action='store_true', help='remove the shortcuts made here')
     args = parser.parse_args()
     prefix = args.prefix.resolve(strict=True)
     if not (prefix / 'xp-shell.json').is_file():
@@ -888,22 +450,21 @@ def main():
         language = json.loads((prefix / 'xp-shell.json').read_text()).get('language', 'en')
     except (OSError, ValueError, AttributeError):
         pass
-    show, limit, grace = options(args.options)
+    show, limit, _ = options(args.options)  # the grace period is the watch's
     folder = Folder(prefix, args.wine)
-    removed = folder.remove_all()
-    if removed:
-        print(f'network-places: {removed} removed', flush=True)
     if args.remove:
+        removed = folder.remove_all()
+        if removed:
+            print(f'network-places: {removed} removed', flush=True)
         return
-    if not (prefix / 'drive_c/xp/bin/iexplore.exe').is_file():
-        raise SystemExit('XP Explorer\'s additions are missing (prefix/extras.py)')
     terminal = None
     if shutil.which('ssh'):
         terminal = next((t for t in ('x-terminal-emulator', 'xterm') if shutil.which(t)), None)
-    try:
-        Discovery(folder, terminal, show, limit, grace).run()
-    finally:
-        folder.remove_all()
+    found = list(filter(None, map(service, sys.stdin)))
+    folder.write_computers(computers(found))
+    written, removed = folder.sync(shortcuts(found, terminal, show, limit))
+    if written or removed:
+        print(f'network-places: {written} written, {removed} removed', flush=True)
 
 
 if __name__ == '__main__':

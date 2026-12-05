@@ -49,6 +49,37 @@ else
     printf 'The tray bridge (bridge-wm/tray.c) did not build\n' >&2
     exit 1
 fi
+# The session's resident helpers in C (session/*.c, greeter/xp-lock.c), each a
+# small program that the supervisor runs; not -Werror, as the WM.
+helper() {
+    local name=$1 source=$2 libs=$3
+    shift 3
+    temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
+    # shellcheck disable=SC2046
+    if gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -o "$temporary" "$root/$source" \
+        $(pkg-config --cflags --libs $libs) "$@"; then
+        chmod 755 "$temporary"
+        mv -f -- "$temporary" "$root/.local/bridge/$name"
+    else
+        rm -f -- "$temporary"
+        printf '%s did not build\n' "$source" >&2
+        exit 1
+    fi
+}
+# logind's Lock signal and sleep, for the lock screen.
+helper logind-watch session/logind-watch.c gio-unix-2.0
+# XP's network drives taken off line while their server is away.
+helper netdrive-watch session/netdrive-watch.c glib-2.0
+# The Start menu's Linux applications: session/linux_apps.py again after a change.
+helper linux-apps-watch session/linux-apps-watch.c glib-2.0
+# The polkit agent, which runs the permission prompt (greeter/xp-permission.py).
+helper polkit-agent session/polkit-agent.c gio-unix-2.0
+# USB sticks and memory cards, mounted with UDisks2.
+helper removable session/removable.c gio-unix-2.0
+# My Network Places: mDNS and SSDP, and session/network_places.py on a change.
+helper network-places session/network-places.c gio-unix-2.0
+# The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
+helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -lpthread -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

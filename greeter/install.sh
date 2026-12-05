@@ -77,7 +77,7 @@ sudo install -d -m755 "$share/code" "$share/assets/system32" "$share/assets/font
     "$share/assets/themes/Luna"
 sudo install -m644 "$root"/greeter/{welcome,welcomeinput,xpres,xdraw}.py "$share/code/"
 sudo install -m755 "$root/greeter/xp-greeter.py" "$share/code/"
-# The session's lock screen (greeter/xp-lock.py) checks the password with this.
+# The session's lock screen (greeter/xp-lock.c) checks the password with this.
 sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"
 fonts=(fonts/msgothic.ttc fonts/arial.ttf)

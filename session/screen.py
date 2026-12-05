@@ -13,14 +13,14 @@ polls nothing, so an idle machine is not woken up.
  * One lock screen waits, ready but not shown (--standby), so that locking
    does not wait for a program to start; the next one is started when the
    screen is unlocked.
- * The polkit agent (session/polkit_agent.py) runs here too, as it must give
+ * The polkit agent (session/polkit-agent.c) runs here too, as it must give
    way: its prompt holds the keyboard, so it has to be gone before a lock
    screen or a screen saver shows, or the password typed there would go into
    the hidden prompt. A problem with the agent never keeps the screen from
    locking. An agent that ends is started again.
- * The lock screen (greeter/xp-lock.py) comes up when it is asked for: by
+ * The lock screen (greeter/xp-lock.c) comes up when it is asked for: by
    LockWorkStation (Wine patch 0167 writes IPC/lock-request), by logind (lid
-   and suspend, session/logind-watch.py) or with "On resume, password
+   and suspend, session/logind-watch.c) or with "On resume, password
    protect" behind a starting screen saver. IPC/lock exists while the screen
    is locked; a lock screen that dies without unlocking is started again.
 

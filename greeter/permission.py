@@ -95,7 +95,7 @@ def plain(text, length):
 
 
 class Request:
-    """What the agent says it wants (session/polkit_agent.py)."""
+    """What the agent says it wants (session/polkit-agent.c)."""
 
     def __init__(self, line):
         data = json.loads(line)

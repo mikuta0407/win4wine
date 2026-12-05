@@ -1307,7 +1307,7 @@ static void drive_arrived(int index)
     /* Mounted again shortly after it was unmounted: an eject that failed. */
     BOOL again = known && drives[index].unmounted && GetTickCount64() - drives[index].unmounted < 10000;
 
-    /* Mounted by session/removable.py after the logon: no news. */
+    /* Mounted by session/removable.c after the logon: no news. */
     BOOL quiet = known && drives[index].at_logon;
 
     if (!query_drive(index, &drive)) return;
@@ -1555,7 +1555,7 @@ static void hotplug_menu(void)
 /* ---- The password of an encrypted drive ----------------------------------
  * XP knew no encrypted sticks. The dialog is its "Unlock Computer" dialog, with
  * msgina's template and texts (C:\xp\native\msgina.dll), without the user name
- * and the domain. session/removable.py runs "xptray.exe --unlock NAME BYTES
+ * and the domain. session/removable.c runs "xptray.exe --unlock NAME BYTES
  * [--quiet]" for each locked drive, a process of its own: it writes
  * "passphrase:..." to its output for each try and reads "ok", "wrong", "failed"
  * or "gone" from its input. It exits with 1 when cancelled, otherwise 0. The
@@ -1634,7 +1634,7 @@ static void unlock_layout(HWND dialog)
                  width, height, SWP_SHOWWINDOW);
 }
 
-/* While udisksctl unlocks, which takes seconds on a slow computer. */
+/* While UDisks2 unlocks, which takes seconds on a slow computer. */
 static void unlock_busy(HWND dialog, BOOL busy)
 {
     WCHAR text[64];
@@ -1662,13 +1662,13 @@ static void send_password(HWND dialog)
     if (bytes) length += bytes - 1;
     line[length++] = '\n';
     unlock_busy(dialog, TRUE);
-    tell_tray_unlocking(120000);   /* longer than udisksctl is given */
+    tell_tray_unlocking(120000);   /* longer than removable.c gives UDisks2 */
     if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, length, &done, NULL)) EndDialog(dialog, 2);
     SecureZeroMemory(password, sizeof(password));
     SecureZeroMemory(line, sizeof(line));
 }
 
-/* removable.py's answers, a line each. */
+/* removable.c's answers, a line each. */
 static DWORD WINAPI unlock_replies(void *dialog)
 {
     static const char *const words[] = { "ok", "wrong", "failed", "gone" };

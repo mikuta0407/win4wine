@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""session/logind-watch.py against a stand-in for logind on a private bus: the
+"""session/logind-watch.c against a stand-in for logind on a private bus: the
 Lock signal, sleep delayed until the screen is locked or three seconds pass.
 
     tests/logind_watch.py
 
+It runs .local/bridge/logind-watch (bridge-wm/build.sh), or $WIN4WINE_LOGIND_WATCH.
 Needs dbus-daemon and python3-gi; no logind and no system bus.
 """
 import os
@@ -17,6 +18,7 @@ import time
 from gi.repository import Gio, GLib
 
 ROOT = Path(__file__).resolve().parents[1]
+WATCH = os.environ.get('WIN4WINE_LOGIND_WATCH', str(ROOT / '.local/bridge/logind-watch'))
 NAME, PATH, SESSION_PATH = 'org.freedesktop.login1', '/org/freedesktop/login1', '/org/freedesktop/login1/session/_1'
 XML = '''<node><interface name="org.freedesktop.login1.Manager">
 <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
@@ -66,7 +68,7 @@ try:
                   GLib.Variant('(su)', (NAME, 0)), None, Gio.DBusCallFlags.NONE, -1, None)
     threading.Thread(target=loop.run, daemon=True).start()
 
-    watch = subprocess.Popen([sys.executable, str(ROOT / 'session/logind-watch.py')], stdin=subprocess.PIPE,
+    watch = subprocess.Popen([WATCH], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, bufsize=0,
                              env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=address, XDG_SESSION_ID='1'))
 

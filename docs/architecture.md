@@ -233,7 +233,14 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
-  スタートメニューのピン留め）を数秒ずつずらして起動します（Python の補助プログラムは、Atom では 1 つ 1〜2 秒かかります）。
+  スタートメニューのピン留め）を数秒ずつずらして起動します（Python のプログラムは、Atom では 1 つ 1〜2 秒かかります）。
+- セッションの間ずっと動いている見張りは C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が `.local/bridge` に
+  ビルドします）。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
+  （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
+  logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。いつでもすぐ出せるように待っているロック画面も
+  C です（`greeter/xp-lock.c`。ログオン画面の `greeter/welcome.py` と同じ描き方で、`tests/lock_render.py` が画素を
+  比べます）。Python のプログラムは、変化があったときに起動して終わる部分（ショートカットを書くなど）と、
+  ログオン画面、管理者のパスワードの画面に残っています。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
   終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
@@ -262,8 +269,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   名前には ` (Linux)` を付け、分類（Categories）から XP のフォルダ（アクセサリ、インターネットなど）に入れます。
 - ショートカットの先は `linux-launch.exe`（`session/linux-launch.c`）で、`/usr/bin/env` 経由で Linux のプログラムを起動します。
   アイコンはアイコンテーマから .ico を作ります。
-- 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は inotify で見張り、
-  パッケージの導入・削除に追従します。
+- 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
+  `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux_apps.py` を起動し直します。
 
 ## LunaticOS から入った機能
 
@@ -272,7 +279,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### USB メモリとディスク イメージ
 
-- `session/removable.py` が `udisksctl monitor` を見て、USB メモリとメモリーカードを UDisks2 でマウントします
+- `session/removable.c` が D-Bus で UDisks2 の変化を見て、USB メモリとメモリーカードを UDisks2 でマウントします
   （`/media/利用者/ラベル`。Linux のプログラムからも見えます）。Wine の mountmgr.sys は UDisks2 に従い、パッチ 0169〜0174 で
   1 つのドライブ文字の「リムーバブル ディスク」にし、取り出しでアンマウントと電源の切断をし、外したドライブの文字を空けます。
 - XP のシェルでは、接続の音とバルーン、「ハードウェアの安全な取り外し」を `xptray.exe` が、自動再生を `autoplay.exe` が
@@ -281,19 +288,20 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   取り外しの前に、そのドライブを表示しているフォルダの窓を閉じます（XP と同じ。窓の変更通知がフォルダを開いたままにし、
   アンマウントできませんでした）。
   LUKS で暗号化した USB メモリは `xptray.exe --unlock`（msgina の「コンピュータのロックの解除」のテンプレート）でパスワードを聞き、
-  パスワードはパイプだけを通って `udisksctl unlock` に渡ります。
+  パスワードはパイプと D-Bus だけを通って UDisks2 の Unlock に渡ります。
 - .iso の「マウント」は `linux-launch.exe --mount-iso` が `session/iso_mount.py` を起動し、UDisks2 でループデバイスに
   読み取り専用でつなぎます。mountmgr.sys が CD ドライブにし、0171 で「取り出し」がアンマウントになります（ReactOS のシェルの
   「取り出し」はドライブ `\\.\E:` を開くので、0207 でその名前も mountmgr.sys のデバイスに届きます）。
 
 ### ネットワーク
 
-- マイ ネットワーク（`session/network_places.py`）: Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、Web ページ、プリンタ、SSH、
-  共有のあるコンピュータのショートカットを置きます。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
+- マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
+  `session/network_places.py --write` を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
+  （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
 - ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `linuxnp.dll`
   （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
   （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
-  `session/netdrive_watch.py` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
+  `session/netdrive-watch.c` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
   ほかのドライブが待たされないようにします）。
 - 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `linuxshare.dll` に共有を頼み、
   `session/smb_share.py` が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
@@ -306,7 +314,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
   `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
-- 管理者のパスワード: セッションの polkit のエージェント（`session/polkit_agent.py`）が、画面を灰色にした XP の見た目の
+- 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/xp-permission.py`）で聞きます。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
 
 ### プリンタ
@@ -318,10 +326,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 ### スクリーンセーバーとロック画面（XP のシェル、X11）
 
 - `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
-  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.py`）を起動します。
+  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.c`）を起動します。
   ロック画面は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。パスワードは PAM（`/etc/pam.d/win4wine-lock`）が確かめます。
 - Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
-  いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.py` は、スリープの前と
+  いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と
   `loginctl lock-session` でロックします。
 
 ### フォルダの窓とそのほか

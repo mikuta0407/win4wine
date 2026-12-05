@@ -13,7 +13,7 @@ USER is who logs on to the XP shell. It installs two files:
 - /usr/share/polkit-1/actions/org.win4wine.account.policy: the action, which
   pkexec may run only as that copy (`exec.path`), only in the active local
   session, and only after an administrator's password, which the session's
-  permission prompt asks for (session/polkit_agent.py). That password then
+  permission prompt asks for (session/polkit-agent.c). That password then
   holds for a few minutes for the same parent process (auth_admin_keep,
   session/account.py's keeper).
 

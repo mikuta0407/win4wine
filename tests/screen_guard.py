@@ -483,11 +483,13 @@ class Setting(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.assets = Path(temporary.name)
-        for name in ('credui/credui.dll', 'themes/Luna/luna.msstyles', 'helper'):
+        for name in ('credui/credui.dll', 'themes/Luna/luna.msstyles', 'helper', 'agent'):
             (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
             (self.assets / name).write_bytes(b'')
         self.addCleanup(setattr, supervisor, 'POLKIT_HELPER', supervisor.POLKIT_HELPER)
         supervisor.POLKIT_HELPER = self.assets / 'helper'
+        self.addCleanup(setattr, supervisor, 'POLKIT_AGENT', supervisor.POLKIT_AGENT)
+        supervisor.POLKIT_AGENT = self.assets / 'agent'
 
     def command(self, **changes):
         session = SimpleNamespace(permission_prompt=True, lock_screen=True, dpi=120, ipc=Path('/ipc'),
@@ -497,8 +499,8 @@ class Setting(unittest.TestCase):
 
     def test_command(self):
         command = self.command()
-        self.assertTrue(command[1].endswith('session/polkit_agent.py'))
-        self.assertEqual(command[2:], ['--dpi', '120', '--assets', str(self.assets), '--lock-request',
+        self.assertEqual(command[0], str(self.assets / 'agent'))
+        self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets), '--lock-request',
                                        '/ipc/lock-request'])
         self.assertNotIn('--lock-request', self.command(lock_screen=False))
 
@@ -506,7 +508,7 @@ class Setting(unittest.TestCase):
         self.assertIsNone(self.command(permission_prompt=False))
 
     def test_something_missing(self):
-        for name in ('helper', 'credui/credui.dll', 'themes/Luna/luna.msstyles'):
+        for name in ('agent', 'helper', 'credui/credui.dll', 'themes/Luna/luna.msstyles'):
             (self.assets / name).rename(self.assets / 'away')
             self.assertIsNone(self.command(), name)
             (self.assets / 'away').rename(self.assets / name)

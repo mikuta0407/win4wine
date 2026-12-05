@@ -42,6 +42,7 @@ WM_RESTART_WINDOW = 60
 LOCK_PAM = Path('/etc/pam.d/win4wine-lock')
 # polkit's setuid helper checks the password for the permission prompt (package polkitd)
 POLKIT_HELPER = Path('/usr/lib/polkit-1/polkit-agent-helper-1')
+POLKIT_AGENT = ROOT / '.local/bridge/polkit-agent'  # session/polkit-agent.c
 IM_VARIABLES = ('XMODIFIERS', 'GTK_IM_MODULE', 'QT_IM_MODULE', 'SDL_IM_MODULE', 'CLUTTER_IM_MODULE')
 PR_SET_THP_DISABLE = 41
 
@@ -116,7 +117,7 @@ class Session:
         # Japanese XP, Tahoma on Western XP (the prefix's "language").
         self.linux_font = config.get('linux_font', 'MS UI Gothic' if self.language() == 'ja' else 'Tahoma')
         self.linux_menu = config.get('linux_menu', True)
-        # Devices on the local network in My Network Places (session/network_places.py):
+        # Devices on the local network in My Network Places (session/network-places.c):
         # true, false, or its options ("show", "limit", "grace").
         self.network_places = config.get('network_places', True)
         if not isinstance(self.network_places, (bool, dict)):
@@ -124,7 +125,7 @@ class Session:
         self.network = None
         self.menu = self.pinned = None
         self.due = []  # (when, function), see later()
-        # USB sticks and memory cards mounted as they come (session/removable.py):
+        # USB sticks and memory cards mounted as they come (session/removable.c):
         # true, false, or {"forget_autoplay": true} to drop at each logon what
         # AutoPlay's "Always do the selected action" kept (for a demonstration).
         self.removable = config.get('removable', True)
@@ -157,7 +158,7 @@ class Session:
         self.screen_saver = config.get('screen_saver', True)
         self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
-        # A password prompt when Linux wants an administrator's (session/polkit_agent.py).
+        # A password prompt when Linux wants an administrator's (session/polkit-agent.c).
         self.permission_prompt = config.get('permission_prompt', True)
         self.dpms = config.get('dpms', 0)
         if not isinstance(self.dpms, int) or self.dpms < 0:
@@ -315,8 +316,12 @@ class Session:
         and follow changes. The menu keeps them between sessions, so it has
         them from the beginning; what changed since comes in now."""
         if self.linux_menu and not self.menu:
-            self.menu = self.spawn([sys.executable, str(ROOT / 'session/linux_apps.py'), str(self.prefix),
-                                    '--wine', self.wine, '--watch'], 'linux-apps')
+            watch = ROOT / '.local/bridge/linux-apps-watch'
+            if not os.access(watch, os.X_OK):
+                print('linux-apps-watch is not built (bridge-wm/build.sh): no Linux applications', file=sys.stderr)
+                return
+            self.menu = self.spawn([str(watch), '--', sys.executable, str(ROOT / 'session/linux_apps.py'),
+                                    str(self.prefix), '--wine', self.wine], 'linux-apps')
 
     def start_network_places(self):
         """Once the shell is up: it starts Wine, whose desktop process the shell
@@ -325,11 +330,17 @@ class Session:
             return
         if not (ROOT / '.local/bridge/linux-links.exe').is_file():
             return
-        command = [sys.executable, str(ROOT / 'session/network_places.py'), str(self.prefix), '--wine', self.wine]
+        watch = ROOT / '.local/bridge/network-places'
         if self.network_places is False:
-            command.append('--remove')
-        elif isinstance(self.network_places, dict):
-            command += ['--options', json.dumps(self.network_places)]
+            command = [sys.executable, str(ROOT / 'session/network_places.py'), str(self.prefix), '--wine', self.wine,
+                       '--remove']
+        elif not os.access(watch, os.X_OK):
+            print('network-places is not built (bridge-wm/build.sh): no My Network Places', file=sys.stderr)
+            return
+        else:
+            command = [str(watch), str(self.prefix), '--wine', self.wine]
+            if isinstance(self.network_places, dict):
+                command += ['--options', json.dumps(self.network_places)]
         self.network = self.spawn(command, 'network-places')
 
     def start_removable(self):
@@ -340,9 +351,12 @@ class Session:
         if self.mounter or self.removable is False:
             return
         if not shutil.which('udisksctl'):
+            return  # no UDisks2 (the Debian package udisks2)
+        mounter = ROOT / '.local/bridge/removable'
+        if not os.access(mounter, os.X_OK):
+            print('removable is not built (bridge-wm/build.sh): no USB sticks', file=sys.stderr)
             return
-        self.mounter = self.spawn([sys.executable, str(ROOT / 'session/removable.py'), str(self.prefix),
-                                   '--wine', self.wine], 'removable')
+        self.mounter = self.spawn([str(mounter), str(self.prefix), '--wine', self.wine], 'removable')
 
     def start_shell_verbs(self):
         """Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso
@@ -359,8 +373,11 @@ class Session:
         does not answer are disconnected until it does. The XP shell only."""
         if self.drive_watch or self.shell['marker'] != 'xp-shell.json':
             return
-        self.drive_watch = self.spawn([sys.executable, str(ROOT / 'session/netdrive_watch.py'), str(self.prefix)],
-                                      'netdrives')
+        watch = ROOT / '.local/bridge/netdrive-watch'
+        if not os.access(watch, os.X_OK):
+            print('netdrive-watch is not built (bridge-wm/build.sh)', file=sys.stderr)
+            return
+        self.drive_watch = self.spawn([str(watch), str(self.prefix)], 'netdrives')
 
     def start_shares(self):
         """Once the shell is up: Samba, if folders are shared (linuxshare.dll,
@@ -492,13 +509,12 @@ class Session:
         if not self.permission_prompt:
             return None
         assets = self.xp_assets()
-        needed = (POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
+        needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
         missing = [str(path) for path in needed if not path.is_file()]
         if missing:
             print(f'no permission prompt: missing {", ".join(missing)}', file=sys.stderr, flush=True)
             return None
-        command = [sys.executable, str(ROOT / 'session/polkit_agent.py'), '--dpi', str(self.dpi),
-                   '--assets', str(assets)]
+        command = [str(POLKIT_AGENT), '--dpi', str(self.dpi), '--assets', str(assets)]
         if self.lock_screen:
             command += ['--lock-request', str(self.ipc / 'lock-request')]
         return command
@@ -511,11 +527,16 @@ class Session:
         if self.screen_saver and not os.access(idle, os.X_OK):
             print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
         lock = logind = None
-        if self.lock_screen:
-            lock = [sys.executable, str(ROOT / 'greeter/xp-lock.py'), '--dpi', str(self.dpi),
-                    '--assets', str(self.xp_assets())]
-            if self.lock_on_suspend:
-                logind = [sys.executable, str(ROOT / 'session/logind-watch.py')]
+        locker = ROOT / '.local/bridge/xp-lock'
+        if self.lock_screen and not os.access(locker, os.X_OK):
+            print('xp-lock is not built (bridge-wm/build.sh): no lock screen', file=sys.stderr)
+        elif self.lock_screen:
+            lock = [str(locker), '--dpi', str(self.dpi), '--assets', str(self.xp_assets())]
+            watch = ROOT / '.local/bridge/logind-watch'
+            if self.lock_on_suspend and os.access(watch, os.X_OK):
+                logind = [str(watch)]
+            elif self.lock_on_suspend:
+                print('logind-watch is not built (bridge-wm/build.sh): no lock on suspend', file=sys.stderr)
         self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
                             saver_command=[self.wine],
                             idle_command=[str(idle)] if self.screen_saver and os.access(idle, os.X_OK) else None,
