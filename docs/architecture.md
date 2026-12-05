@@ -246,6 +246,9 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   `session/wineenv.py` が組み立てます。`win4wine-wine`（`session/wine.py`、`~/.local/bin` に入れます）も同じものを使い、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
   見た目になります）。セッションの中ではそのまま `wine` を起動します。
+  `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
+  シェルの窓に渡します（0090。XP、ReactOS、Windows 7 のどのシェルでも）。`control` と `control printers` もシェルの
+  コントロール パネルと「プリンタと FAX」を開きます（0208。XP と ReactOS）。
 - 周期的には起きません（起動中のタスクバーを待つ間だけ 1 秒ごとに確かめます）。ログは `~/.local/state/win4wine/` に書き、
   起動のたびに前回の分を `*.log.1` にします。Wine のログは既定ではエラーだけです（`WINEDEBUG=+timestamp,fixme-all`。
   セッションのすべての Windows のプログラムが受け継ぎます）。調べるときは `session.json` の `"debug"` で Wine のチャンネルを

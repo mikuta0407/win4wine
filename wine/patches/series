@@ -205,3 +205,4 @@
 0205-ntdll-external-xp-no-stream-files.patch
 0206-localspl-cups-job-title-length.patch
 0207-ntdll-mountmgr-drive-device-eject.patch
+0208-control-external-shell-folders.patch

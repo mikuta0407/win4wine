@@ -11,7 +11,7 @@ from pathlib import Path
 # start. XP's Welcome screen uses images extracted from the XP media.
 SHELLS = {
     'xp': dict(marker='xp-shell.json', module='xp-explorer', command=r'C:\xp\xp-explorer.exe',
-               stage=('prefix/stage.py',), welcome='greeter/xp-splash.py', folders=False, name=None, switcher=None),
+               stage=('prefix/stage.py',), welcome='greeter/xp-splash.py', folders=True, name=None, switcher=None),
     'reactos': dict(marker='reactos-shell.json', module='ros-explorer', command=r'C:\ros\ros-explorer.exe',
                     stage=('prefix/reactos.py', 'stage'), welcome=None, folders=True, name='reactos',
                     switcher='reactos'),
