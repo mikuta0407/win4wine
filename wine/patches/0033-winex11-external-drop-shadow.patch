@@ -15,24 +15,33 @@ beneath the shadow strips when the window is mapped, darken it with that
 profile and show it in two input-transparent override-redirect windows
 mapped just before the window; they go when it is unmapped, moved or
 destroyed. A popup mapped while its class lacked the style gets its shadow,
-stacked under it, when its position next changes. The darkening is computed
+stacked under it, when its position next changes. A popup with a window
+region (XP's tray balloons, whose rectangle reaches to the tail's tip) gets
+one window instead, shaped to the shadow outside the region: the part of the
+region that also lies five pixels down and to the right of itself, blurred
+along both axes with the steps of the same profile (for a rectangle within
+0.003 of the two strips). The darkening is computed
 in double so that the 32-bit (x87) and 64-bit (SSE) builds round alike.
 A rootless X server (Xwayland in win4wine's Wayland session) cannot read
 the root window back; the shadow is then a translucent black 32-bit window
 with the same profile as its alpha, which the compositor blends.
 Evidence: the ratios under the desktop's context menu equal XP's within 0.005.
+Under a tray balloon the shadow follows the body and the tail (the bench,
+2026-12-01); a menu's pixels are unchanged by the region case, and those of
+the Start panel, which has a region, differ by at most one level. XP's own
+shadow under a balloon has not been measured.
 Scope: only with WIN4WINE_EXTERNAL_SHELL.
 Old patches: 0072.
 ---
- dlls/winex11.drv/window.c | 194 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c | 330 ++++++++++++++++++++++++++++++++++++++++++++++
  dlls/winex11.drv/x11drv.h |   2 +
- 2 files changed, 196 insertions(+)
+ 2 files changed, 332 insertions(+)
 
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
-index 6eb70e8..9ad98c8 100644
+index 6eb70e8..7e85853 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -1400,6 +1400,192 @@ static void window_set_net_wm_state( struct x11drv_win_data *data, UINT new_stat
+@@ -1400,6 +1400,328 @@ static void window_set_net_wm_state( struct x11drv_win_data *data, UINT new_stat
      }
  }
  
@@ -77,15 +86,129 @@ index 6eb70e8..9ad98c8 100644
 +    return (double)shadow_edge[across] * fade;
 +}
 +
++/* The shadow of a window with a region, such as XP's balloons: one window
++ * around the whole of it, shaped to where the shadow falls outside the region. */
++struct shadow_shape
++{
++    double *darkness;       /* the strip's pixels, row by row */
++    XRectangle *rects;      /* where the shadow window shows, from its start */
++    int count;
++};
++
++static void free_shadow_shape( struct shadow_shape *shape )
++{
++    free( shape->darkness );
++    free( shape->rects );
++}
++
++/* The darkness of the shadow of 'mask', a window of width x height whose pixels
++ * are set where it shows. The profile of a rectangle's edges above is, within
++ * 0.003, half of the part of the window that also lies five pixels down and to
++ * the right of itself, blurred along both axes with the steps of shadow_fade;
++ * a region's shadow is made the same way. */
++static BOOL get_shadow_shape( const BYTE *mask, int width, int height, struct shadow_shape *shape )
++{
++    int cx = width + 5, cy = height + 5, i, k, n;
++    double weight[6], *blur;
++
++    for (n = 0; n < 6; n++) weight[n] = (double)shadow_fade[n] - (n ? (double)shadow_fade[n - 1] : 0.0);
++    blur = calloc( cx * cy, sizeof(*blur) );
++    shape->darkness = calloc( cx * cy, sizeof(*shape->darkness) );
++    /* at most every other pixel starts a run */
++    shape->rects = malloc( (cx + 1) / 2 * cy * sizeof(*shape->rects) );
++    shape->count = 0;
++    if (!blur || !shape->darkness || !shape->rects)
++    {
++        free( blur );
++        free_shadow_shape( shape );
++        return FALSE;
++    }
++    for (k = 5; k < height; k++)
++        for (i = 5; i < width; i++)
++            if (mask[k * width + i] && mask[(k - 5) * width + i - 5])
++                for (n = 0; n < 6; n++) blur[k * cx + i + n] += weight[n];
++    for (k = 0; k < cy; k++)
++        for (i = 0; i < cx; i++)
++            for (n = 0; n < 6 && n <= k; n++)
++                shape->darkness[k * cx + i] += 0.5 * weight[n] * blur[(k - n) * cx + i];
++    for (k = 0; k < cy; k++)
++    {
++        XRectangle *run = NULL;
++
++        for (i = 0; i < cx; i++)
++        {
++            if (shape->darkness[k * cx + i] < 1.0 / 255 || (i < width && k < height && mask[k * width + i]))
++                run = NULL;
++            else if (run) run->width++;
++            else
++            {
++                run = &shape->rects[shape->count++];
++                run->x = i;
++                run->y = k;
++                run->width = run->height = 1;
++            }
++        }
++    }
++    free( blur );
++    return TRUE;
++}
++
++/* The window's region over its visible rectangle, or NULL when the window shows
++ * the whole of it. */
++static BYTE *get_window_mask( struct x11drv_win_data *data, int width, int height )
++{
++    int dx = data->rects.window.left - data->rects.visible.left;
++    int dy = data->rects.window.top - data->rects.visible.top;
++    RGNDATA *region_data = NULL;
++    BYTE *mask = NULL;
++    HRGN hrgn;
++
++    if (width <= 0 || height <= 0) return NULL;
++    if (!(hrgn = NtGdiCreateRectRgn( 0, 0, 0, 0 ))) return NULL;
++    if (NtUserGetWindowRgnEx( data->hwnd, hrgn, 0 ) != ERROR)
++    {
++        if (NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL)
++            NtUserMirrorRgn( data->hwnd, hrgn );
++        region_data = X11DRV_GetRegionData( hrgn, 0 );
++    }
++    NtGdiDeleteObjectApp( hrgn );
++    if (region_data && (mask = calloc( width, height )))
++    {
++        const XRectangle *rect = (const XRectangle *)region_data->Buffer;
++
++        for (DWORD n = 0; n < region_data->rdh.nCount; n++, rect++)
++        {
++            int left = max( rect->x + dx, 0 ), right = min( rect->x + dx + rect->width, width );
++            int bottom = min( rect->y + dy + rect->height, height );
++
++            for (int k = max( rect->y + dy, 0 ); k < bottom; k++)
++                if (right > left) memset( mask + k * width + left, 1, right - left );
++        }
++        if (!memchr( mask, 0, width * height ))
++        {
++            free( mask );
++            mask = NULL;
++        }
++    }
++    free( region_data );
++    return mask;
++}
++
 +static int shadow_image_error( Display *display, XErrorEvent *event, void *arg )
 +{
 +    return 1;
 +}
 +
-+static void stack_and_map_shadow( Display *display, Window window, Window above )
++/* (dx, dy) is where the strip starts from the window, left of or above it when
++ * the strip starts off the screen */
++static void stack_and_map_shadow( Display *display, Window window, Window above,
++                                  const struct shadow_shape *shape, int dx, int dy )
 +{
 +#ifdef HAVE_LIBXSHAPE
 +    XShapeCombineRectangles( display, window, ShapeInput, 0, 0, NULL, 0, ShapeSet, YXBanded );
++    if (shape)
++        XShapeCombineRectangles( display, window, ShapeBounding, dx, dy, shape->rects, shape->count,
++                                 ShapeSet, YXBanded );
 +#endif
 +    if (above)
 +    {
@@ -99,7 +222,8 @@ index 6eb70e8..9ad98c8 100644
 +
 +/* A rootless X server (Xwayland) cannot read the root window back; its
 + * compositor blends a translucent black shadow instead. */
-+static Window create_alpha_shadow( Display *display, Window above, int part, int x, int y, int width, int height )
++static Window create_alpha_shadow( Display *display, Window above, int part, const struct shadow_shape *shape,
++                                   int x, int y, int width, int height )
 +{
 +    Window root = DefaultRootWindow( display ), window;
 +    XSetWindowAttributes attr;
@@ -119,7 +243,8 @@ index 6eb70e8..9ad98c8 100644
 +    for (int k = 0; k < height; k++)
 +        for (int i = 0; i < width; i++)
 +        {
-+            double darkness = shadow_darkness( part, i, k, part ? width : height );
++            double darkness = shape ? shape->darkness[k * width + i]
++                                    : shadow_darkness( part, i, k, part ? width : height );
 +            XPutPixel( image, i, k, (unsigned long)(darkness * 255 + 0.5) << 24 );
 +        }
 +    pixmap = XCreatePixmap( display, root, width, height, 32 );
@@ -135,11 +260,12 @@ index 6eb70e8..9ad98c8 100644
 +                            CWOverrideRedirect | CWBackPixmap | CWBorderPixel | CWColormap, &attr );
 +    XFreeColormap( display, attr.colormap );
 +    XFreePixmap( display, pixmap );
-+    stack_and_map_shadow( display, window, above );
++    stack_and_map_shadow( display, window, above, shape, 0, 0 );
 +    return window;
 +}
 +
-+static Window create_shadow( Display *display, Window above, int part, int x, int y, int width, int height )
++static Window create_shadow( Display *display, Window above, int part, const struct shadow_shape *shape,
++                             int x, int y, int width, int height )
 +{
 +    Window root = DefaultRootWindow( display ), window;
 +    int screen = DefaultScreen( display ), cx, cy, left = x, top = y;
@@ -159,7 +285,7 @@ index 6eb70e8..9ad98c8 100644
 +    if (X11DRV_check_error() || !image)
 +    {
 +        if (image) XDestroyImage( image );
-+        return create_alpha_shadow( display, above, part, left, top, width, height );
++        return create_alpha_shadow( display, above, part, shape, left, top, width, height );
 +    }
 +    if (image->bits_per_pixel != 32 || image->red_mask != 0xff0000 || image->green_mask != 0xff00 ||
 +        image->blue_mask != 0xff)
@@ -172,7 +298,8 @@ index 6eb70e8..9ad98c8 100644
 +        {
 +            unsigned long pixel = XGetPixel( image, i, k );
 +            /* in double: 32-bit (x87) and 64-bit builds then round alike */
-+            double keep = 1.0 - shadow_darkness( part, i + x - left, k + y - top, part ? width : height );
++            double keep = 1.0 - (shape ? shape->darkness[(k + y - top) * width + i + x - left]
++                                       : shadow_darkness( part, i + x - left, k + y - top, part ? width : height ));
 +            unsigned int r = ((pixel >> 16) & 0xff) * keep, g = ((pixel >> 8) & 0xff) * keep, b = (pixel & 0xff) * keep;
 +            XPutPixel( image, i, k, (pixel & ~0xffffffUL) | (r << 16) | (g << 8) | b );
 +        }
@@ -186,7 +313,7 @@ index 6eb70e8..9ad98c8 100644
 +    window = XCreateWindow( display, root, x, y, cx, cy, 0, DefaultDepth( display, screen ), InputOutput,
 +                            DefaultVisual( display, screen ), CWOverrideRedirect | CWBackPixmap, &attr );
 +    XFreePixmap( display, pixmap );
-+    stack_and_map_shadow( display, window, above );
++    stack_and_map_shadow( display, window, above, shape, left - x, top - y );
 +    return window;
 +}
 +
@@ -205,6 +332,7 @@ index 6eb70e8..9ad98c8 100644
 +{
 +    RECT rect = data->rects.visible;
 +    POINT pos;
++    BYTE *mask;
 +
 +    destroy_drop_shadow( data );
 +    if (!may_drop_shadow( data )) return;
@@ -217,15 +345,32 @@ index 6eb70e8..9ad98c8 100644
 +    }
 +    pos = virtual_screen_to_root( rect.left, rect.top );
 +    OffsetRect( &rect, pos.x - rect.left, pos.y - rect.top );
-+    data->shadows[0] = create_shadow( data->display, above, 0, rect.right, rect.top + 5, 5, rect.bottom - rect.top );
-+    data->shadows[1] = create_shadow( data->display, above, 1, rect.left + 5, rect.bottom,
++    if ((mask = get_window_mask( data, rect.right - rect.left, rect.bottom - rect.top )))
++    {
++#ifdef HAVE_LIBXSHAPE
++        struct shadow_shape shape;
++
++        if (get_shadow_shape( mask, rect.right - rect.left, rect.bottom - rect.top, &shape ))
++        {
++            if (shape.count)
++                data->shadows[0] = create_shadow( data->display, above, 0, &shape, rect.left, rect.top,
++                                                  rect.right - rect.left + 5, rect.bottom - rect.top + 5 );
++            free_shadow_shape( &shape );
++        }
++#endif
++        free( mask );
++        return;
++    }
++    data->shadows[0] = create_shadow( data->display, above, 0, NULL, rect.right, rect.top + 5,
++                                      5, rect.bottom - rect.top );
++    data->shadows[1] = create_shadow( data->display, above, 1, NULL, rect.left + 5, rect.bottom,
 +                                      rect.right - rect.left - 5, 5 );
 +}
 +
  static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL above )
  {
      UINT style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE ), mask = 0;
-@@ -1425,6 +1611,8 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+@@ -1425,6 +1747,8 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
      data->desired_state.above = above;
      if (!data->whole_window) return; /* no window, nothing to update */
      if (EqualRect( old_rect, new_rect ) && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
@@ -234,7 +379,7 @@ index 6eb70e8..9ad98c8 100644
      if (window_needs_config_change_delay( data ))
      {
          TRACE( "window %p/%lx is updating _NET_WM_STATE/_MOTIF_WM_HINTS, delaying request\n", data->hwnd, data->whole_window );
-@@ -1630,11 +1818,13 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
+@@ -1630,11 +1954,13 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
      case MAKELONG(WithdrawnState, IconicState):
      case MAKELONG(WithdrawnState, NormalState):
      case MAKELONG(IconicState, NormalState):
@@ -248,7 +393,7 @@ index 6eb70e8..9ad98c8 100644
          if (data->embedded) set_xembed_flags( data, 0 );
          else if (!data->managed) XUnmapWindow( data->display, data->whole_window );
          else XWithdrawWindow( data->display, data->whole_window, data->vis.screen );
-@@ -2645,6 +2835,7 @@ void X11DRV_DestroyWindow( HWND hwnd )
+@@ -2645,6 +2971,7 @@ void X11DRV_DestroyWindow( HWND hwnd )
  
      if (!(data = get_win_data( hwnd ))) return;
  
@@ -256,7 +401,7 @@ index 6eb70e8..9ad98c8 100644
      destroy_whole_window( data, FALSE );
      if (thread_data->last_focus == hwnd) thread_data->last_focus = 0;
      if (thread_data->last_xic_hwnd == hwnd) thread_data->last_xic_hwnd = 0;
-@@ -3356,6 +3547,9 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+@@ -3356,6 +3683,9 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
          update_net_wm_states( data );
      }
  
@@ -267,14 +412,14 @@ index 6eb70e8..9ad98c8 100644
      was_fullscreen &= data->desired_state.wm_state != NormalState;
  
 diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
-index b6cb5d7..d7cfed8 100644
+index b6cb5d7..7fda210 100644
 --- a/dlls/winex11.drv/x11drv.h
 +++ b/dlls/winex11.drv/x11drv.h
 @@ -695,6 +695,8 @@ struct x11drv_win_data
      unsigned long configure_serial;    /* serial of last pending configure request */
      unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
      BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
-+    Window shadows[2];                /* opt-in drop shadow windows, right and bottom */
++    Window shadows[2];                /* opt-in drop shadow windows: right and bottom, or one for a region */
 +    BOOL shadow_pending;              /* mapped before its class asked for the shadow */
      RECT no_redraw_rect;              /* pending raw visible rectangle */
  };

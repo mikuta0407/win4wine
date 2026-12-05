@@ -1,9 +1,26 @@
 #!/bin/bash
+# Fetch, patch, build and install Wine.
+#
+#   [WINE_SOURCE=DIR] [WINE_BUILD=DIR] [WINE_INSTALL=DIR] [JOBS=N] [WIN4WINE_RELEASE=1] wine/build.sh
+#
+# The default is a development build, with debug symbols (about 1.4 GB
+# installed). WIN4WINE_RELEASE=1, which scripts/setup.sh sets, builds a release:
+# the same optimisation without debug symbols, installed stripped (about
+# 420 MB), in its own build directory, .local/wine-build-release, because make
+# does not compile again when only the flags change. The file win4wine-build in
+# the install says which one it is.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 source "$root/wine/upstream.env"
 src=${WINE_SOURCE:-$root/.local/wine-upstream}
-build=${WINE_BUILD:-$root/.local/wine-build}
+kind=debug flags=() install_flags=()
+if [[ ${WIN4WINE_RELEASE:-} == 1 ]]; then
+    kind=release
+    flags=(CFLAGS=-O2 CROSSCFLAGS=-O2)  # configure's own default is "-g -O2"
+    # Wine's own way to strip: its PE modules keep the "Wine builtin DLL" signature.
+    install_flags=(INSTALL_PROGRAM_FLAGS=-s)
+fi
+build=${WINE_BUILD:-$root/.local/wine-build$([[ $kind == debug ]] || echo -release)}
 install=${WINE_INSTALL:-$root/.local/wine-install}
 if [[ ! -d $src/.git ]]; then
     echo '>>> Fetching Wine'
@@ -31,7 +48,11 @@ for version in {33..42} 46 47; do extra+=("--disable-d3dcompiler_$version"); don
 # New WoW64: 64-bit Unix libraries only, with i386 and x86_64 PE modules, so
 # the host needs no i386 libraries and runs 32-bit and 64-bit applications.
 echo '>>> Configuring'
-"$src/configure" --prefix="$install" --enable-archs=i386,x86_64 --without-wayland --disable-tests "${extra[@]}"
+"$src/configure" --prefix="$install" --enable-archs=i386,x86_64 --without-wayland --disable-tests "${extra[@]}" \
+    "${flags[@]}"
+# Without it Wine still builds, and XP has no printers.
+grep -q '^#define SONAME_LIBCUPS' include/config.h ||
+    { echo 'Wine would have no printers: install libcups2-dev' >&2; exit 1; }
 if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
     # For scripts/progress.py: the compiler runs that make has left to do
     echo '>>> Counting the files to compile'
@@ -39,9 +60,16 @@ if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
 else
     echo '>>> Compiling'
 fi
+# Make does not follow system headers: the two files that use ntsync are
+# compiled again when linux/ntsync.h changes (e.g. newer kernel headers).
+ntsync_stamp=$(sha256sum /usr/include/linux/ntsync.h 2>/dev/null || echo none)
+if [[ $(cat .win4wine-ntsync 2>/dev/null) != "$ntsync_stamp" ]]; then
+    rm -f dlls/ntdll/unix/sync.o server/inproc_sync.o
+    echo "$ntsync_stamp" > .win4wine-ntsync
+fi
 make -j"${JOBS:-6}"
 echo '>>> Installing'
-make install
+make install "${install_flags[@]}"
 # Isolate Wine's themed controls from the XP common-control module. Since
 # Wine 11 they are in comctl32_v6; comctl32 is the version 5 module.
 # Both architectures: 64-bit applications in the session load it too.
@@ -52,4 +80,5 @@ for arch in i386 x86_64; do
 done
 # The patches this install was built with, for scripts/setup.sh
 echo "$patches" > "$install/win4wine-patches"
+echo "$kind" > "$install/win4wine-build"  # no such file: made before releases, "debug"
 "$install/bin/wine" --version

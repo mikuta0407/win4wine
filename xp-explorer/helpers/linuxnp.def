@@ -1,0 +1,14 @@
+LIBRARY linuxnp.dll
+EXPORTS
+    NPGetCaps@4
+    NPAddConnection@12
+    NPAddConnection3@20
+    NPCancelConnection@8
+    NPGetConnection@12
+    NPOpenEnum@20
+    NPEnumResource@16
+    NPCloseEnum@4
+    NPGetResourceInformation@16
+    NPGetResourceParent@12
+    NPFormatNetworkName@20
+    ReconnectNetworkDrives@0

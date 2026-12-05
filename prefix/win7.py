@@ -31,6 +31,7 @@ registrations that Windows 7's shell reads, such as the name of Computer.
 """
 import argparse
 import filecmp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -43,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 18
+VERSION = 20
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -66,8 +67,10 @@ NAMES = (
 NATIVE = ('explorerframe', 'shell32', 'shlwapi', 'propsys', 'shdocvw', 'dui70', 'duser', 'profapi',
           'thumbcache', 'linkinfo')
 # Native in the shell only: the taskbar's volume, the Start menu's
-# branding, user picture and shut down.
-SHELL_ONLY = ('sndvolsso', 'winbrand', 'shacct', 'authui')
+# branding, user picture and shut down, and the print queue and printer
+# properties of Devices and Printers (Wine's printui.dll has no queue window,
+# and its compstui.dll not the functions that printui's property sheet uses).
+SHELL_ONLY = ('sndvolsso', 'winbrand', 'shacct', 'authui', 'printui', 'compstui')
 # Wine's programs that keep Wine's shell DLLs: its desktop and services, the
 # programs that link Wine to Linux (menus, the browser, start for `wine NAME`
 # and Linux launchers) and those built on Wine's shell32 (its Control Panel).
@@ -209,6 +212,44 @@ class Prefix:
         if reg.is_file():
             self.run(r'C:\windows\syswow64\regedit.exe', '/s', windows_path(reg), timeout=600)
             self.wait()
+
+    def proxies(self, assets):
+        """Windows 7's registrations again where a Wine update registers Wine's.
+
+        The interface proxies of the interfaces whose proxies Wine's
+        actxprxy.dll also has: Wine's send only the first byte of an item ID
+        list, so a folder that the explorer's worker thread asked its window to
+        browse to (a double click on a folder or drive, Start's Computer) failed
+        to open. And the in-process servers of the classes of Windows 7's DLLs
+        that Wine's DLLs register too: Wine's shell32 makes the shell item's
+        marshaller an apartment-threaded class (Windows 7's is both), and the
+        printers folder its own."""
+        _, _, clsid = PROXIES
+        pattern = re.compile(r'^\[HKEY_CLASSES_ROOT\\Interface\\(\{[0-9A-Fa-f-]+\})\\ProxyStubClsid32\\?\]\r?\n'
+                             r'@="' + re.escape(clsid) + r'"', re.MULTILINE | re.IGNORECASE)
+        dlls = {path.name.lower() for folder in ('system32', 'syswow64', 'devices')
+                for path in (assets / folder).glob('*.dll')}
+        for names, regedit in ((('registry.reg', 'registry-devices.reg'), 'regedit'),
+                               (('registry-wow64.reg',), r'C:\windows\syswow64\regedit.exe')):
+            lines = ['Windows Registry Editor Version 5.00', '']
+            for name in names:
+                source = assets / name
+                if not source.is_file():
+                    continue
+                data = source.read_bytes()
+                text = data.decode('utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8', errors='replace')
+                for interface in pattern.findall(text):
+                    lines += [rf'[HKEY_CLASSES_ROOT\Interface\{interface}\ProxyStubClsid32]', f'@="{clsid}"', '']
+                lines += class_servers(text, dlls, (clsid,))
+            if len(lines) == 2:
+                continue
+            with tempfile.NamedTemporaryFile('w', suffix='.reg', encoding='utf-16', delete=False) as file:
+                file.write('\r\n'.join(lines) + '\r\n')
+            try:
+                self.run(regedit, '/s', windows_path(file.name), timeout=600)
+                self.wait()
+            finally:
+                os.unlink(file.name)
 
     def registrations(self):
         """What a Wine update of the prefix, or Wine's font setup, rewrites."""
@@ -510,6 +551,64 @@ def mark_folders(prefix, user):
                        check=False)
 
 
+def reg_string(raw):
+    """The string of a .reg value: "text" or hex(2) (REG_EXPAND_SZ)."""
+    raw = raw.strip()
+    if raw.startswith('"'):
+        return raw[1:-1].replace('\\\\', '\\').replace('\\"', '"')
+    if raw.lower().startswith('hex(2):'):
+        data = bytes(int(byte, 16) for byte in raw[7:].replace('\\', '').split(',') if byte.strip())
+        return data.decode('utf-16-le', errors='replace').split('\0')[0]
+    return ''
+
+
+def class_servers(text, dlls, skip=()):
+    """The .reg lines of the in-process servers in TEXT (a .reg file) of
+    classes whose DLL is one of DLLS (lower-case file names), but SKIP's."""
+    lines = []
+    for section in re.split(r'\r?\n(?=\[)', text):
+        head, _, body = section.partition('\n')
+        match = re.match(r'\[HKEY_CLASSES_ROOT\\CLSID\\(\{[0-9A-Fa-f-]+\})\\InProcServer32\\?\]\s*$', head,
+                         re.IGNORECASE)
+        if not match or match[1].upper() in (name.upper() for name in skip):
+            continue
+        values = [line.rstrip('\r') for line in body.split('\n') if line.strip()]
+        server = next((reg_string(line[2:]) for line in values if line.startswith('@=')), '')
+        if server.replace('/', '\\').rsplit('\\', 1)[-1].lower() not in dlls:
+            continue
+        lines += [rf'[HKEY_CLASSES_ROOT\CLSID\{match[1]}\InProcServer32]', *values, '']
+    return lines
+
+
+def devices(prefix, assets):
+    """Devices and Printers (extract/win7.py's DEVICES): their files in
+    system32 where missing or older, the device metadata store that the
+    provider of the device display objects watches, and their registrations,
+    once per registry-devices.reg. Nothing for an extraction without them."""
+    source = assets / 'devices'
+    registry = assets / 'registry-devices.reg'
+    if not source.is_dir() or not registry.is_file():
+        return
+    ui = json.loads((assets / 'media.json').read_text())['ui_language']
+    for path in sorted(source.iterdir()):
+        if path.is_file():
+            prefix.place(path, prefix.system / path.name)
+    for path in sorted(source.glob(f'{ui}/*.mui')):
+        prefix.place(path, prefix.system / ui / path.name)
+    (prefix.path / 'drive_c/ProgramData/Microsoft/Windows/DeviceMetadataStore').mkdir(parents=True, exist_ok=True)
+    marker = prefix.path / '.w7-devices'
+    digest = hashlib.sha256(registry.read_bytes()).hexdigest()
+    if marker.is_file() and marker.read_text().strip() == digest:
+        return
+    print('Registering Devices and Printers', flush=True)
+    try:
+        prefix.run('regedit', '/s', windows_path(registry), timeout=600)
+        prefix.wait()
+    finally:
+        prefix.stop()
+    marker.write_text(digest + '\n')
+
+
 def wow64_files(prefix, assets, ui):
     """The 32-bit shell DLLs (and Common Controls 6) in C:\\w7\\wow64, from extract/win7.py's SysWOW64 files."""
     wow64 = prefix.path / 'drive_c/w7/wow64'
@@ -688,6 +787,7 @@ def stage(dest, wine=None):
         copy_fonts(dest, Path(config['assets']))
         controls_strings(prefix, Path(config['assets']))
         start_panel_defaults(prefix, Path(config['assets']))
+        devices(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:
@@ -721,6 +821,10 @@ def stage(dest, wine=None):
             wow64_files(prefix, assets, json.loads((assets / 'media.json').read_text())['ui_language'])
             prefix.overrides()
         prefix.registrations()
+        if config.get('assets') and (not wine_current or applied[:1] != [str(VERSION)]):
+            # After Wine's update, and once for prefixes that a Wine update before
+            # VERSION 19 left with Wine's proxies
+            prefix.proxies(Path(config['assets']))
         if applied and applied[0].isdigit() and int(applied[0]) < 9:
             # Prefixes made before Wine kept the style's padded border and caption widths
             appearance(prefix)

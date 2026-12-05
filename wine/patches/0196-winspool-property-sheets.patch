@@ -1,0 +1,188 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: add DevicePropertySheets and DocumentPropertySheets
+
+Purpose: a printer's Properties and Printing Preferences open in XP's Printers
+and Faxes, and its test page can be printed.
+XP behavior: from our traces of XP SP3's printui.dll and compstui.dll running on
+Wine, not from a real XP: for Properties, winspool.drv's DevicePropertySheets,
+and for Printing Preferences its DocumentPropertySheets, are called as pages
+callbacks, with reason 0 (INIT, lParam = lParamInit) and 2 (DESTROY). When
+DevicePropertySheets adds no page, XP says that the printer's driver is not
+installed.
+Wine before: neither function was exported. Both calls ended in "unimplemented
+function": Properties showed an error box and then that question, Printing
+Preferences only the error box.
+Change: DevicePropertySheets adds one page, "Device Settings", which says that
+CUPS keeps the printer's settings and where to change them (in Japanese too,
+po/ja.po, with the Start menu item's Japanese name). It does not read its
+lParam. DocumentPropertySheets passes every call to the driver's
+DrvDocumentPropertySheets, taking the printer's name from the header it is
+given, and pins the driver's module when its pages are added.
+Evidence: no public page describes these two functions of winspool.drv. What they
+are given comes from our traces. The callback's form is the documented
+PFNPROPSHEETUI, and the spooler is documented to give CPSUI a driver's functions
+this way ("Methods for specifying pages", Windows driver documentation). The
+data of DocumentPropertySheets has the size of a DOCUMENTPROPERTYHEADER in our
+trace; the data of DevicePropertySheets we do not read. Tried
+on the bench.
+Scope: all processes (no opt-in): both functions were missing.
+---
+ dlls/winspool.drv/info.c            | 62 +++++++++++++++++++++++++++++++++++++
+ dlls/winspool.drv/winspool.drv.spec |  2 ++
+ dlls/winspool.drv/winspool.rc       |  9 ++++++
+ dlls/winspool.drv/wspool.h          |  2 ++
+ po/ja.po                            | 12 ++++++++++++
+ 5 files changed, 87 insertions(+)
+
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index ab296cc..68e8fae 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -47,6 +47,8 @@
+ #include "wine/rbtree.h"
+ #include <wine/unixlib.h>
+ 
++#include "commctrl.h"
++#include "prsht.h"
+ #include "ddk/compstui.h"
+ #include "ddk/winsplp.h"
+ #include "wspool.h"
+@@ -1937,6 +1939,66 @@ LONG WINAPI DocumentPropertiesW(HWND hWnd, HANDLE hPrinter,
+     return ret;
+ }
+ 
++static INT_PTR CALLBACK device_settings_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    return FALSE;
++}
++
++/*****************************************************************************
++ *          DevicePropertySheets (WINSPOOL.@)
++ *
++ * Adds the pages for a printer's own settings to its properties.  The caller
++ * takes a function that adds none for a printer without a driver.  CUPS keeps
++ * these settings, so the one page only says where to change them.
++ */
++LONG WINAPI DevicePropertySheets( PROPSHEETUI_INFO *info, LPARAM lparam )
++{
++    PROPSHEETPAGEW page = { sizeof(page) };
++
++    TRACE( "(%p, %Ix)\n", info, lparam );
++
++    if (!info) return -1;
++    if (info->Reason != PROPSHEETUI_REASON_INIT) return 1;
++
++    page.hInstance = WINSPOOL_hInstance;
++    page.pszTemplate = MAKEINTRESOURCEW( DEVICE_SETTINGS_DIALOG );
++    page.pfnDlgProc = device_settings_proc;
++    if (info->pfnComPropSheet( info->hComPropSheet, CPSFUNC_ADD_PROPSHEETPAGEW, (LPARAM)&page, 0 ) <= 0)
++        return -1;
++    return 1;
++}
++
++/*****************************************************************************
++ *          DocumentPropertySheets (WINSPOOL.@)
++ *
++ * The pages for a document's settings are the driver's.
++ */
++LONG WINAPI DocumentPropertySheets( PROPSHEETUI_INFO *info, LPARAM lparam )
++{
++    DOCUMENTPROPERTYHEADERW *dph = (DOCUMENTPROPERTYHEADERW *)(info ? info->lParamInit : lparam);
++    config_module_t *config;
++    HMODULE pinned;
++    LONG ret;
++
++    TRACE( "(%p, %Ix)\n", info, lparam );
++
++    if (!dph || dph->cbSize < sizeof(*dph) || !dph->pszPrinterName) return -1;
++    if (!(config = get_config_module( dph->pszPrinterName, TRUE )))
++    {
++        WARN( "Could not load config module for %s\n", debugstr_w(dph->pszPrinterName) );
++        return -1;
++    }
++
++    /* The driver's pages stay open after this returns. */
++    if (info && info->Reason == PROPSHEETUI_REASON_INIT)
++        GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
++                            (const WCHAR *)config->pDrvDocumentPropertySheets, &pinned );
++
++    ret = config->pDrvDocumentPropertySheets( info, lparam );
++    release_config_module( config );
++    return ret;
++}
++
+ /*****************************************************************************
+  *          IsValidDevmodeA            [WINSPOOL.@]
+  *
+diff --git a/dlls/winspool.drv/winspool.drv.spec b/dlls/winspool.drv/winspool.drv.spec
+index 1ca94e1..0bfe017 100644
+--- a/dlls/winspool.drv/winspool.drv.spec
++++ b/dlls/winspool.drv/winspool.drv.spec
+@@ -95,9 +95,11 @@
+ @ stdcall DeviceCapabilitiesA(str str long ptr ptr)
+ @ stdcall DeviceCapabilitiesW(wstr wstr long ptr ptr)
+ @ stub DeviceMode
++@ stdcall DevicePropertySheets(ptr long)
+ @ stub DocumentEvent
+ @ stdcall DocumentPropertiesA(long long str ptr ptr long)
+ @ stdcall DocumentPropertiesW(long long wstr ptr ptr long)
++@ stdcall DocumentPropertySheets(ptr long)
+ @ stub EXTDEVICEMODE
+ @ stdcall EndDocPrinter(long)
+ @ stdcall EndPagePrinter(long)
+diff --git a/dlls/winspool.drv/winspool.rc b/dlls/winspool.drv/winspool.rc
+index d3db230..df67ac4 100644
+--- a/dlls/winspool.drv/winspool.rc
++++ b/dlls/winspool.drv/winspool.rc
+@@ -42,6 +42,15 @@ BEGIN
+     PUSHBUTTON "Cancel", IDCANCEL, 199, 27, 40, 14, WS_VISIBLE
+ END
+ 
++DEVICE_SETTINGS_DIALOG DIALOG 0, 0, 252, 216
++STYLE WS_CHILD | WS_DISABLED | WS_CAPTION
++CAPTION "Device Settings"
++FONT 8, "MS Shell Dlg"
++BEGIN
++    LTEXT "This printer's settings are kept by CUPS. To change them, open Print Settings (Linux) from the Start menu.",
++          -1, 7, 7, 238, 24
++END
++
+ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+ 
+ /* @makedep: generic.ppd */
+diff --git a/dlls/winspool.drv/wspool.h b/dlls/winspool.drv/wspool.h
+index df4f70b..40ed047 100644
+--- a/dlls/winspool.drv/wspool.h
++++ b/dlls/winspool.drv/wspool.h
+@@ -37,6 +37,8 @@ extern void WINSPOOL_LoadSystemPrinters(void);
+ #define FILENAME_DIALOG  100
+ #define EDITBOX 201
+ 
++#define DEVICE_SETTINGS_DIALOG 101
++
+ struct printer_info
+ {
+     WCHAR *name;
+diff --git a/po/ja.po b/po/ja.po
+index 538b97f8..aa5b4c11 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -13597,6 +13597,18 @@ msgstr ""
+ msgid "Unable to create the output file."
+ msgstr "出力ファイルを作成できませんでした。"
+ 
++#: dlls/winspool.drv/winspool.rc:47
++msgid "Device Settings"
++msgstr "デバイスの設定"
++
++#: dlls/winspool.drv/winspool.rc:50
++msgid ""
++"This printer's settings are kept by CUPS. To change them, open Print "
++"Settings (Linux) from the Start menu."
++msgstr ""
++"このプリンタの設定は CUPS が管理しています。変更するには、スタート メニュー"
++"の [印刷設定 (Linux)] を開いてください。"
++
+ #: dlls/wldap32/wldap32.rc:32
+ msgid "Success"
+ msgstr "成功"

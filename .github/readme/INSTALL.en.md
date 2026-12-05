@@ -18,6 +18,13 @@
   detected from the ISO.
 - Network access (packages and the Wine source) and **about 40 GB of free space** (Wine's source and build).
 - A user who can use sudo.
+- **Recommended: the home folder on ext4 with the `ea_inode` feature.** Without it a folder's Windows access list (DACL) can
+  be longer than an extended attribute holds (about 4 KB), and then the lists that the Sharing tab's "private" and the
+  shares' rights need are not kept. `scripts/setup.sh` warns when the feature is missing. Check it with
+  `sudo dumpe2fs -h /dev/DEVICE | grep ea_inode` (the device of `findmnt -T ~`). Make the file system with
+  `mkfs.ext4 -O ea_inode`, or add it to an existing one, after a backup and with the file system unmounted (the root file
+  system from a live system), with `sudo tune2fs -O ea_inode /dev/DEVICE` and then `sudo e2fsck -f /dev/DEVICE`. Without
+  it everything else works, with shorter lists.
 
 ## 1. Set everything up
 
@@ -51,7 +58,8 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 1. Installs packages (Wine's build dependencies, Xorg, python3-xlib, fcitx5 + Mozc, …), and LightDM if there is no display manager.
 2. Fetches Wine 11.0, applies the patches and builds it (`.local/wine-install`; about 90 minutes on 4 cores; log in `.local/wine-build.log`).
    While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
-3. Builds the bridge (the WM and the proxy windows).
+3. Builds the bridge (the WM and the proxy windows). The WM is the C version (`bridge-wm/wm.c`); without gcc and libxcb's
+   headers, or when it does not build, the Python version (`wm.py`), which behaves the same, is used.
 4. Extracts only the needed files from the ISO (`.local/assets`), and finds out the XP's language (Japanese or English).
 5. Generates the locale of that language (`ja_JP.UTF-8` or `en_US.UTF-8`).
 6. Creates the XP prefix (`.local/prefix`), with that XP's fonts and settings (see "English XP" below).
@@ -60,9 +68,27 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
    VBoxVGA and VBoxSVGA), makes X draw in memory first (`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`, modesetting's
    ShadowFB). Moving windows then costs the X server about half or less. It applies to every X session of the machine.
    `--no-shadowfb` skips it; virtio-gpu and VMware's virtual cards are left as they are.
-9. With `--greeter`, installs XP's Welcome screen.
+9. With `--greeter`, installs XP's Welcome screen, and the PAM file the XP shell's lock screen uses
+   (`/etc/pam.d/win4wine-lock`).
 10. With `--wayland`, builds labwc and wlroots with their patches (`.local/labwc-install`; log in `.local/labwc-build.log`)
    and registers the session "XP Shell (Wine, Wayland)" too.
+
+For USB sticks, network drives and sharing, user accounts and printers (features from LunaticOS) it also changes the
+machine's settings:
+
+- **Samba (XP shell)**: when the package is installed, `smbd` and `nmbd` are stopped and kept from starting at boot (the session runs
+  them while something is shared). `session/samba_setup.py` turns off `[homes]`, `[printers]` and `[print$]` in
+  `/etc/samba/smb.conf` and lets visitors in as `win4wine-net`, a system account without a login that it makes when missing
+  (the file as it was is kept as `smb.conf.win4wine-orig`), and a
+  polkit rule (`/etc/polkit-1/rules.d/50-win4wine-samba.rules`) lets this user start and stop `smbd` and `nmbd`. The
+  user joins `sambashare`, which shares need (from the next login). Arch Linux has no `smb.conf`: sharing is off there.
+- **User accounts (XP shell)**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
+  accounts, and a polkit action that runs it only after an administrator's password
+  (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `session/account_setup.py`). The accounts made are for
+  sharing and stay off the login screen.
+- **Printers**: CUPS is enabled and the user joins the printer administrators' group (`lpadmin` on Debian, `sys` on Arch
+  Linux). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
+  Linux's Print Settings (`system-config-printer`); XP's Add Printer is hidden, as Windows drivers cannot print here.
 
 ## English XP
 
@@ -189,11 +215,20 @@ Restart the display manager (or reboot).
 | `linux_menu` | `true` | list Linux applications in the Start menu |
 | `welcome_screen` | `true` | show XP's screens after login and while logging off (Windows 7's "Welcome", "Logging off" and so on for the Windows 7 shell) |
 | `cursor_theme` | `win4wine-xp` | cursor theme; `null` for none |
-| `shutdown_command`, `reboot_command` | `systemctl poweroff` / `reboot` | commands run by Turn Off Computer |
+| `shutdown_command`, `reboot_command` | `systemctl --no-ask-password poweroff` / `reboot` | commands run by Turn Off Computer |
 | `outputs` | (none) | the Wayland session's settings per output, e.g. `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}` (`mode` too; `wlr-randr` lists the names) |
 | `shell` | `xp` | `reactos` for ReactOS's shell (setup.sh writes it into `reactos-session.json`), `win7` for Windows 7's (`win7-session.json`) |
 | `primary` | the leftmost output | the output the Wayland session makes Win32's primary monitor; XP's desktop and taskbar are on it |
+| `wm` | `"c"` | the X11 window manager. `"c"` runs `wm.c` as `bridge-wm/build.sh` built it (`wm.py` when it is not built, or when that build ended in a session before); `"python"` runs `wm.py` (the same behaviour, more CPU) |
 | `composite` | `true` | the X server keeps the contents of Wine's windows (Composite's automatic redirection): moving or closing a window no longer shows the Wine windows below black until they repaint. `false` turns it off |
+| `removable` | `true` | mount USB sticks and memory cards as they are plugged in and show them in My Computer (needs `udisks2`; every shell). The XP shell asks for the password of LUKS-encrypted ones. `false` leaves them unmounted; `{"forget_autoplay": true}` also drops at each logon what AutoPlay's "Always do the selected action" kept |
+| `network_places` | `true` | show the local network's web pages, printers, SSH servers and computers in My Network Places (XP shell; mDNS needs `avahi-daemon`). `false` turns it off; `{"show": ["web", "printer"], "limit": 10}` shows only some kinds (`web`, `printer`, `ssh`, `computer`) or fewer entries (30 by default); `"grace"` is the seconds a device that left stays (60) |
+| `screen_saver` | `true` | start the screen saver chosen in XP's Display Properties after its wait time (XP shell, X11) |
+| `lock_screen` | `true` | lock the screen on Win+L, `LockWorkStation` and "On resume, password protect", in the look of XP's Welcome screen (XP shell, X11; needs `/etc/pam.d/win4wine-lock`, which `setup.sh --greeter` installs) |
+| `lock_on_suspend` | `true` | with the lock screen: lock before the machine sleeps and when logind asks (`loginctl lock-session`) |
+| `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop to grey and ask in a dialog of XP's look (XP shell, X11; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
+| `huge_pages` | `true` | `false`: no transparent huge pages for the session's processes, which saves a little memory (about 10 MB on LunaticOS's EeePC). The X server is not covered |
+| `dpms` | `0` | seconds idle after which the monitor goes off (the X server's power saving); `0` never. XP's Power Options do not set it |
 | `window_snap` | `false` | `true` lets windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
 
 ## Changing the look and the text size
@@ -228,10 +263,35 @@ session's Wine is not running: log off first.
 In the Wayland session Linux applications draw at each output's scale (`scale` in `outputs`) and the XP shell at its DPI,
 crisp on every output; set the DPI to the scale of the output you mostly use (144 for 1.5). See [docs/wayland.md](../../docs/wayland.md) (Japanese).
 
+## Updating
+
+```sh
+cd ~/win4wine
+git pull
+scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you used the first time
+```
+
+Steps already done are skipped. It installs packages that are now needed, rebuilds what changed patches touch in Wine and
+rebuilds the bridge. The new versions are used from the next login.
+
+- Installs from before 2026-12 ran the Python WM (`wm.py`). Updating as above installs libxcb1-dev and builds the C WM
+  (`wm.c`), which the session runs from the next login (it takes far less CPU, when dragging windows for one). There is no
+  need to change `session.json`.
+- The 2026-12 update brought USB sticks, network drives and sharing, user accounts, printers, screen savers and the lock
+  screen. Updating installs Samba, CUPS and other packages and changes the machine's settings (see "What the script does").
+  For the lock screen, run it with `--greeter`.
+- **Access rights (XP shell)**: from this update on, changing a file's or folder's access rights in the XP session (the
+  Sharing tab, "Make this folder private" and so on) changes its Linux permissions (POSIX ACLs and mode) the same way, and
+  a `chmod` on Linux shows in XP. Before updating, `tools/dacl-backup.py save ~/dacl-backup.json` keeps the lists Wine
+  stored, and `tools/dacl-backup.py restore ~/dacl-backup.json` puts them back (`getfacl -R` keeps the Linux permissions).
+
 ## Troubleshooting
 
 - Session logs: `~/.local/state/win4wine/` (the previous run's in `*.log.1`).
 - If the XP shell keeps crashing, the session switches to Wine's own explorer and an xterm.
+- If the C WM (`wm.c`) ends, the session goes on with the Python WM (`wm.py`); Linux windows that were minimized then may
+  not come back. That build of `wm.c` is not used again until it is rebuilt (`~/.local/state/win4wine/wm-c-failed`); its log
+  is `wm.log`, and a bug report is welcome. `"wm": "python"` in `session.json` keeps the Python WM.
 - Before 2026-10-13, `setup.sh` could fail while setting a new prefix's look (`Setting the theme failed`).
   Update, then run `scripts/setup.sh --media ISO --theme luna` (or `classic`) again.
 - If the Welcome screen does not appear: `/var/log/lightdm/seat0-greeter.log`. When something it needs is missing, it falls back to LightDM's usual greeter.
@@ -247,7 +307,11 @@ sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # and the Windows 7 shell's
 python3 session/linux_apps.py .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
+sudo python3 session/samba_setup.py --undo     # put Samba's settings back
+sudo python3 session/account_setup.py --undo   # remove the user accounts helper and its polkit action
+python3 session/shell_verbs.py .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
 ```
 
 The builds, extracted files and prefix go away with `.local/` of this checkout.
-Packages the script installed (LightDM included) and the switch of display manager are not undone.
+Packages the script installed (LightDM, Samba and CUPS included), the switch of display manager, the groups
+(`sambashare`, `lpadmin`) and CUPS's "PDF" printer are not undone.

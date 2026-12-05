@@ -1,0 +1,77 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: the home folder is not opened to others in the XP
+ session
+
+Purpose: trying to share the home folder, which is My Documents, does not open
+it. sshd takes no keys from a home folder that its group may write to
+(StrictModes), so the computer could no longer be reached.
+XP behavior: the Sharing tab (ntshrui) gives Everyone rights on the folder
+itself (SetNamedSecurityInfoW). It does so even when NetShareAdd has failed,
+after its error message is closed (seen on the bench).
+Wine before: the list became the folder's mode. A refused share of a home
+folder with mode 0700 left it at 0775, with the list stored (0120).
+Change: in the XP session, a list for the user's home folder that would give
+the group or others more than they have is refused with STATUS_ACCESS_DENIED,
+and neither the mode nor the stored list changes. The home folder is the one of
+the user's passwd entry, compared by device and inode: H:\, its path on Z: and
+links are all that folder. Folders in it are not affected.
+Evidence: tests/home-rights.c, and the Sharing tab on the bench: the mode stays
+0700 after the message is closed.
+Scope: only the XP shell session; the server decides from the environment it
+was started with.
+---
+ server/change.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/server/change.c b/server/change.c
+index 2e522e4..4ad9705 100644
+--- a/server/change.c
++++ b/server/change.c
+@@ -33,6 +33,7 @@
+ #include <errno.h>
+ #include <unistd.h>
+ #include <poll.h>
++#include <pwd.h>
+ #ifdef HAVE_SYS_INOTIFY_H
+ #include <sys/inotify.h>
+ #endif
+@@ -48,6 +49,7 @@
+ #include "process.h"
+ #include "security.h"
+ #include "winternl.h"
++#include "wine/win4wine.h"
+ 
+ /* dnotify support */
+ 
+@@ -366,6 +368,19 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
+     return sd;
+ }
+ 
++/* In the XP shell session the user's home folder is never opened to others:
++ * XP's Sharing tab gives Everyone rights even when the share is refused, and
++ * sshd takes no keys from a home folder that its group may write to. */
++static int opens_home( const struct stat *st, mode_t mode )
++{
++    const struct passwd *pwd;
++    struct stat home;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_XP || !(mode & ~st->st_mode & (S_IRWXG|S_IRWXO))) return 0;
++    return (pwd = getpwuid( getuid() )) && !stat( pwd->pw_dir, &home ) &&
++           home.st_dev == st->st_dev && home.st_ino == st->st_ino;
++}
++
+ static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
+                        unsigned int set_info )
+ {
+@@ -405,6 +420,11 @@ static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
+         mode = st.st_mode & (S_ISUID|S_ISGID|S_ISVTX);
+         mode |= sd_to_mode( sd, owner );
+ 
++        if (opens_home( &st, mode ))
++        {
++            set_error( STATUS_ACCESS_DENIED );
++            return 0;
++        }
+         if (((st.st_mode ^ mode) & (S_IRWXU|S_IRWXG|S_IRWXO)) && fchmod( unix_fd, mode ) == -1)
+         {
+             file_set_error();

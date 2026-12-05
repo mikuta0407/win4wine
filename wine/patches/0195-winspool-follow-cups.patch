@@ -1,0 +1,744 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: tell of printer changes and follow CUPS
+
+Purpose: XP's Printers and Faxes lists CUPS's printers, and printers added,
+changed or deleted in CUPS show while it is open.
+XP behavior: from our traces of XP SP3's printui.dll and shell32.dll running on
+Wine, not from a real XP: the folder opens the print server, calls
+FindFirstPrinterChangeNotification with filter 0 and PRINTER_NOTIFY_OPTIONS,
+and when that fails again with filter 0xff and no options. Once that succeeds it
+lists the printers, without waiting for a signal. After each signal it calls
+FindNextPrinterChangeNotification and lists them again. It calls
+FindClosePrinterChangeNotification when the window closes. The two forms
+are Microsoft's documented ones.
+Wine before: FindFirstPrinterChangeNotification was a stub that returned
+INVALID_HANDLE_VALUE, and the folder stayed empty. CUPS's printers were imported
+into the registry once, by the first process to load winspool.drv; while a
+process (in a session the shell) kept the import's mutex, nothing was imported
+again. An import that could not reach CUPS deleted every printer, with its
+settings, as none was listed. A server that did not answer was waited for on
+libcups' default connection without end.
+Change: the form with a filter works. The handle is a manual-reset event; while
+any is open, a thread asks CUPS every 3 seconds and, when the hash of the
+printers' names, comments, locations, states and default differs from what it
+imported last, imports them again and signals PRINTER_CHANGE_PRINTER. A
+process's first look always imports. The form with options alone fails with
+ERROR_CALL_NOT_IMPLEMENTED; no change is described, and FreePrinterNotifyInfo
+has nothing to free. CUPS is asked over a connection with a limit of 2 seconds,
+and an import that gets no answer changes nothing; no queues at all is an answer.
+A connection without a peer (getpeername fails) counts as CUPS out of reach: when
+the server's backlog is full, connect() gives EAGAIN, which libcups takes for a
+connection in progress, and then every request on it loops without end at 100%
+CPU, since sending gives ENOTCONN and cupsSendRequest reconnects "successfully"
+again and again; the 2 second limit never applies, as that is no timeout.
+A PPD download uses such a connection too and gives up after 2 seconds, since it
+runs under the import's mutex; the printer then keeps Wine's built-in PPD.
+An import after the first one leaves the PPDs to be fetched again at the next
+start only, and an existing printer's comment and location follow CUPS.
+OpenPrinter looks at the import's deletion mark under the import's mutex.
+Evidence: on the bench (the XP session in Docker, the
+queues "PDF" and "Laser"): both are listed with PDF as the default; a queue added
+and deleted with lpadmin shows and goes within 10 s; 60 s without a change import
+nothing and fetch no PPD; ten openings leave the thread count as it was; with
+CUPS out of reach the registry and the folder keep both printers, and with the
+import's order as before the registry loses them; deleting both queues empties
+both; Notepad prints a PDF with its text. Full backlog (libcups 2.4.10, a
+test server that never accept()s, its queue at 6 of 6): the shell used 99.9% of a
+core for good, and with the check in cups_connect no Wine process rose above 1%
+in a 10 s sample, and the folder opened in 3.2 s (6.2 s before).
+Scope: all processes (no opt-in): documented API, and Wine no longer loses
+printers' settings. Without libcups nothing is imported or deleted.
+---
+ dlls/winspool.drv/cups.c   | 133 +++++++++++++++--
+ dlls/winspool.drv/info.c   | 348 ++++++++++++++++++++++++++++++++++++++++-----
+ dlls/winspool.drv/wspool.h |   1 +
+ 3 files changed, 440 insertions(+), 42 deletions(-)
+
+diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
+index 02e0bdf..6cee6e0 100644
+--- a/dlls/winspool.drv/cups.c
++++ b/dlls/winspool.drv/cups.c
+@@ -24,6 +24,7 @@
+ #include "config.h"
+ 
+ #include <stdarg.h>
++#include <ctype.h>
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -33,6 +34,7 @@
+ #include <fcntl.h>
+ #include <errno.h>
+ #include <signal.h>
++#include <sys/socket.h>
+ #include <sys/wait.h>
+ #ifdef HAVE_CUPS_CUPS_H
+ #include <cups/cups.h>
+@@ -78,9 +80,23 @@ WINE_DEFAULT_DEBUG_CHANNEL(winspool);
+ static void *libcups_handle;
+ 
+ #define CUPS_FUNCS \
++    DO_FUNC(cupsEncryption); \
+     DO_FUNC(cupsFreeDests); \
+-    DO_FUNC(cupsGetDests); \
+-    DO_FUNC(cupsGetOption);
++    DO_FUNC(cupsGetDests2); \
++    DO_FUNC(cupsGetOption); \
++    DO_FUNC(cupsLastError); \
++    DO_FUNC(cupsServer); \
++    DO_FUNC(httpClose); \
++    DO_FUNC(httpClearFields); \
++    DO_FUNC(httpConnect2); \
++    DO_FUNC(httpGet); \
++    DO_FUNC(httpGetFd); \
++    DO_FUNC(httpGetLength2); \
++    DO_FUNC(httpRead2); \
++    DO_FUNC(httpSetTimeout); \
++    DO_FUNC(httpUpdate); \
++    DO_FUNC(httpWait); \
++    DO_FUNC(ippPort);
+ #define CUPS_OPT_FUNCS \
+     DO_FUNC(cupsGetPPD); \
+     DO_FUNC(cupsGetPPD3);
+@@ -155,6 +171,33 @@ static BOOL cups_is_scanner( cups_dest_t *dest )
+     return cups_get_printer_type( dest ) & 0x2000000 /* CUPS_PRINTER_SCANNER */;
+ }
+ 
++static int cups_timed_out( http_t *http, void *data )
++{
++    return 0; /* give up */
++}
++
++/* A connection of the caller's own, which gives up after 2 seconds: on libcups' default connection
++ * a server that does not answer is waited for without end.  Close it with httpClose.
++ * When the server's backlog is full, connect() gives EAGAIN, which libcups takes for success; a
++ * request then loops without end in cupsSendRequest, never waiting.  Such a socket has no peer. */
++static http_t *cups_connect( void )
++{
++    http_t *http = phttpConnect2( pcupsServer(), pippPort(), NULL, AF_UNSPEC, pcupsEncryption(),
++                                  1, 2000, NULL );
++    struct sockaddr_storage peer;
++    socklen_t len = sizeof(peer);
++
++    if (!http) return NULL;
++    if (getpeername( phttpGetFd( http ), (struct sockaddr *)&peer, &len ))
++    {
++        TRACE( "not connected, errno %d\n", errno );
++        phttpClose( http );
++        return NULL;
++    }
++    phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
++    return http;
++}
++
+ static BOOL copy_file( const char *src, const char *dst )
+ {
+     int fds[2] = { -1, -1 }, num;
+@@ -178,6 +221,47 @@ fail:
+     return ret;
+ }
+ 
++/* cupsGetPPD3 does not call the timeout callback and waits for a server that never answers.  So
++ * the download is done here, with a wait of at most 2 seconds before each read. */
++static http_status_t get_ppd_limited( http_t *http, const char *name, const char *file )
++{
++    char resource[512], buf[4096], *p = resource;
++    http_status_t status = HTTP_CONTINUE;
++    BOOL ok = TRUE;
++    int fd, n;
++    off_t remaining;
++
++    p += snprintf( p, sizeof(resource), "/printers/" );
++    for (; *name && p < resource + sizeof(resource) - 8; name++)
++    {
++        if (isalnum( (unsigned char)*name ) || *name == '-' || *name == '_' || *name == '.') *p++ = *name;
++        else p += sprintf( p, "%%%02X", (unsigned char)*name );
++    }
++    strcpy( p, ".ppd" );
++
++    phttpClearFields( http );
++    if (phttpGet( http, resource )) return HTTP_SERVICE_UNAVAILABLE;
++    while (status == HTTP_CONTINUE)
++    {
++        if (!phttpWait( http, 2000 )) return HTTP_SERVICE_UNAVAILABLE;
++        status = phttpUpdate( http );
++    }
++    if (status != HTTP_OK) return status;
++
++    if ((fd = open( file, O_CREAT | O_TRUNC | O_WRONLY, 0666 )) == -1) return HTTP_SERVICE_UNAVAILABLE;
++    remaining = phttpGetLength2( http ); /* -1 when chunked: then the end is read as data */
++    while (remaining != 0)
++    {
++        if (!phttpWait( http, 2000 )) { ok = FALSE; break; }
++        if ((n = phttpRead2( http, buf, sizeof(buf) )) < 0) { ok = FALSE; break; }
++        if (!n) break; /* the end of the file */
++        if (write( fd, buf, n ) != n) { ok = FALSE; break; }
++        if (remaining > 0) remaining -= n;
++    }
++    close( fd );
++    return ok ? status : HTTP_SERVICE_UNAVAILABLE;
++}
++
+ static http_status_t cupsGetPPD3_wrapper( http_t *http, const char *name, time_t *modtime,
+                                           char *buffer, size_t bufsize )
+ {
+@@ -212,12 +296,32 @@ static NTSTATUS enum_printers( void *args )
+     unsigned int num, i, name_len, comment_len, location_len, needed;
+     WCHAR *comment, *location, *ptr;
+     struct printer_info *info;
+-    cups_dest_t *dests;
++    cups_dest_t *dests = NULL;
++    const char *state;
++    ipp_status_t error;
++    http_t *http;
++    int count;
+ 
+     *params->num = 0;
+-    if (!pcupsGetDests) return STATUS_NOT_SUPPORTED;
++    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
++
++    if (!(http = cups_connect()))
++    {
++        TRACE( "CUPS cannot be reached, error %#x\n", pcupsLastError() );
++        return STATUS_CONNECTION_REFUSED;
++    }
++    count = pcupsGetDests2( http, &dests );
++    error = pcupsLastError();
++    phttpClose( http );
+ 
+-    num = pcupsGetDests( &dests );
++    /* No printers is a real answer, which CUPS may give as "not found"; any other error is none */
++    if (count <= 0 && error != IPP_STATUS_ERROR_NOT_FOUND && error > IPP_STATUS_OK_CONFLICTING)
++    {
++        TRACE( "CUPS did not answer, error %#x\n", error );
++        pcupsFreeDests( 0, dests );
++        return STATUS_CONNECTION_REFUSED;
++    }
++    num = count > 0 ? count : 0;
+ 
+     for (i = 0; i < num; i++)
+     {
+@@ -251,10 +355,12 @@ static NTSTATUS enum_printers( void *args )
+             info->name = ptr;
+             ntdll_umbstowcs( dests[i].name, name_len, info->name, name_len );
+             info->comment = comment ? ptr + name_len : NULL;
+-            memcpy( info->comment, comment, comment_len * sizeof(WCHAR) );
++            if (comment) memcpy( info->comment, comment, comment_len * sizeof(WCHAR) );
+             info->location = location ? ptr + name_len + comment_len : NULL;
+-            memcpy( info->location, location, location_len * sizeof(WCHAR) );
++            if (location) memcpy( info->location, location, location_len * sizeof(WCHAR) );
+             info->is_default = dests[i].is_default;
++            state = pcupsGetOption( "printer-state", dests[i].num_options, dests[i].options );
++            info->state = state ? strtoul( state, NULL, 10 ) : 0;
+             info++;
+             ptr += name_len + comment_len + location_len;
+         }
+@@ -294,6 +400,7 @@ static NTSTATUS get_ppd( void *args )
+     {
+ #ifdef SONAME_LIBCUPS
+         http_status_t http_status;
++        http_t *http = NULL;
+         time_t modtime = 0;
+         char *printer_name;
+         int len;
+@@ -302,7 +409,15 @@ static NTSTATUS get_ppd( void *args )
+         printer_name = malloc( len * 3 + 1 );
+         ntdll_wcstoumbs( params->printer, len + 1, printer_name, len * 3 + 1, FALSE );
+ 
+-        http_status = cupsGetPPD3_wrapper( 0, printer_name, &modtime, unix_ppd, strlen( unix_ppd ) + 1 );
++        /* A connection with a limit: this runs under init_mutex, which OpenPrinterW waits for.
++         * Without cupsGetPPD3 the fallback takes no connection and stays as it is. */
++        if (!pcupsGetPPD3)
++            http_status = cupsGetPPD3_wrapper( NULL, printer_name, &modtime, unix_ppd, strlen( unix_ppd ) + 1 );
++        else if ((http = cups_connect()))
++            http_status = get_ppd_limited( http, printer_name, unix_ppd );
++        else
++            http_status = HTTP_SERVICE_UNAVAILABLE;
++        if (http) phttpClose( http );
+         if (http_status != HTTP_OK)
+         {
+             unlink( unix_ppd );
+@@ -378,6 +493,7 @@ struct printer_info32
+     PTR32 comment;
+     PTR32 location;
+     BOOL  is_default;
++    unsigned int state;
+ };
+ 
+ static NTSTATUS wow64_enum_printers( void *args )
+@@ -411,6 +527,7 @@ static NTSTATUS wow64_enum_printers( void *args )
+             info32[i].comment = PtrToUlong(info[i].comment);
+             info32[i].location = PtrToUlong(info[i].location);
+             info32[i].is_default = info[i].is_default;
++            info32[i].state = info[i].state;
+         }
+     }
+     return status;
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index 722edcc..ab296cc 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -708,38 +708,98 @@ static WCHAR *get_ppd_dir( void )
+     return dir;
+ }
+ 
+-static BOOL init_unix_printers( void )
++/* CUPS's printers, in one buffer that the caller frees */
++static NTSTATUS get_cups_printers( struct printer_info **printers, unsigned int *num )
++{
++    unsigned int size;
++    struct enum_printers_params enum_params = { NULL, &size, num };
++    NTSTATUS status;
++
++    *printers = NULL;
++    *num = 0;
++    size = 10000;
++    do
++    {
++        size *= 2;
++        free( enum_params.printers );
++        if (!(enum_params.printers = malloc( size ))) return STATUS_NO_MEMORY;
++        status = UNIX_CALL( enum_printers, &enum_params );
++    } while (status == STATUS_BUFFER_OVERFLOW);
++
++    if (status) free( enum_params.printers );
++    else *printers = enum_params.printers;
++    return status;
++}
++
++/* FNV-1a */
++static ULONGLONG hash_bytes( ULONGLONG hash, const void *data, SIZE_T size )
++{
++    const BYTE *ptr = data;
++
++    while (size--) hash = (hash ^ *ptr++) * 0x100000001b3;
++    return hash;
++}
++
++static ULONGLONG hash_string( ULONGLONG hash, const WCHAR *str )
++{
++    if (!str) str = L"";
++    return hash_bytes( hash, str, (wcslen( str ) + 1) * sizeof(WCHAR) );
++}
++
++/* Of what the printers are, not of the buffer, which has pointers and unused bytes */
++static ULONGLONG hash_printers( const struct printer_info *printers, unsigned int num )
++{
++    ULONGLONG hash = 0xcbf29ce484222325;
++    unsigned int i;
++
++    for (i = 0; i < num; i++)
++    {
++        hash = hash_string( hash, printers[i].name );
++        hash = hash_string( hash, printers[i].comment );
++        hash = hash_string( hash, printers[i].location );
++        hash = hash_bytes( hash, &printers[i].state, sizeof(printers[i].state) );
++        hash = hash_bytes( hash, &printers[i].is_default, sizeof(printers[i].is_default) );
++    }
++    return hash;
++}
++
++/* Writes a printer's string if it differs: the registry says what CUPS says */
++static void update_reg_szW( HKEY key, const WCHAR *name, const WCHAR *value )
++{
++    WCHAR *old = NULL;
++    DWORD size = 0;
++
++    if (!value) value = L"";
++    if (!RegGetValueW( key, NULL, name, RRF_RT_REG_SZ, NULL, NULL, &size ) && (old = malloc( size )) &&
++        RegGetValueW( key, NULL, name, RRF_RT_REG_SZ, NULL, old, &size ))
++    {
++        free( old );
++        old = NULL;
++    }
++    if (wcscmp( old ? old : L"", value ))
++        RegSetValueExW( key, name, 0, REG_SZ, (const BYTE *)value, (wcslen( value ) + 1) * sizeof(WCHAR) );
++    free( old );
++}
++
++static void init_unix_printers( struct printer_info *printers, unsigned int num, BOOL startup )
+ {
+     WCHAR *port, *ppd_dir = NULL, *default_printer = NULL;
+-    unsigned int size, num;
+-    struct enum_printers_params enum_params = { NULL, &size, &num };
+     HKEY printer_key, printers_key;
+     HANDLE added_printer;
+     PRINTER_INFO_2W pi2;
+-    NTSTATUS status;
+     WCHAR raw[] = L"RAW", wineps[] = L"wineps", empty[] = L"";
+     int i;
+ 
+     if (create_printers_reg_key( system_printers_key, &printers_key ))
+     {
+         ERR( "Can't create Printers key\n" );
+-        return FALSE;
++        return;
+     }
+ 
+-    size = 10000;
+-    do
+-    {
+-        size *= 2;
+-        free( enum_params.printers );
+-        enum_params.printers = malloc( size );
+-        status = UNIX_CALL( enum_printers, &enum_params );
+-    } while (status == STATUS_BUFFER_OVERFLOW);
+-    if (status) goto end;
+-
+     TRACE( "Found %d CUPS %s:\n", num, (num == 1) ? "printer" : "printers" );
+     for (i = 0; i < num; i++)
+     {
+-        struct printer_info *printer = enum_params.printers + i;
++        struct printer_info *printer = printers + i;
+ 
+         if (RegOpenKeyW( printers_key, printer->name, &printer_key ) == ERROR_SUCCESS)
+         {
+@@ -748,8 +808,11 @@ static BOOL init_unix_printers( void )
+                and continue */
+             TRACE("Printer already exists\n");
+             RegDeleteValueW( printer_key, May_Delete_Value );
+-            /* flag that the PPD file should be checked for an update */
+-            set_reg_DWORD( printer_key, L"Status", status | PRINTER_STATUS_DRIVER_UPDATE_NEEDED );
++            /* flag that the PPD file should be checked for an update, once per start: a later
++               import would make every program that opens the printer fetch it again */
++            if (startup) set_reg_DWORD( printer_key, L"Status", status | PRINTER_STATUS_DRIVER_UPDATE_NEEDED );
++            update_reg_szW( printer_key, L"Description", printer->comment );
++            update_reg_szW( printer_key, L"Location", printer->location );
+             RegSetValueExW( printer_key, L"Print Processor", 0, REG_SZ, (const BYTE*)wineps,
+                     (wcslen( wineps ) + 1) * sizeof(WCHAR));
+             RegCloseKey( printer_key );
+@@ -785,7 +848,7 @@ static BOOL init_unix_printers( void )
+         if (printer->is_default) default_printer = printer->name;
+     }
+ 
+-    if (!default_printer && num) default_printer = enum_params.printers[0].name;
++    if (!default_printer && num) default_printer = printers[0].name;
+     if (default_printer) SetDefaultPrinterW( default_printer );
+ 
+     if (ppd_dir)
+@@ -793,10 +856,7 @@ static BOOL init_unix_printers( void )
+         RemoveDirectoryW( ppd_dir );
+         free( ppd_dir );
+     }
+-end:
+-    free( enum_params.printers );
+     RegCloseKey( printers_key );
+-    return TRUE;
+ }
+ 
+ static void set_ppd_overrides( HANDLE printer )
+@@ -1085,6 +1145,23 @@ static void old_printer_check( BOOL delete_phase )
+ 
+ static HANDLE init_mutex;
+ 
++/* Makes the registry's printers those of CUPS; the caller holds init_mutex.  hash, if not NULL, gets
++ * the hash of what was imported.  When CUPS does not answer, nothing is changed: it used to delete
++ * every printer, with its settings. */
++static BOOL import_printers( BOOL startup, ULONGLONG *hash )
++{
++    struct printer_info *printers;
++    unsigned int num;
++
++    if (get_cups_printers( &printers, &num )) return FALSE;
++    if (hash) *hash = hash_printers( printers, num );
++    old_printer_check( FALSE );
++    init_unix_printers( printers, num, startup );
++    old_printer_check( TRUE );
++    free( printers );
++    return TRUE;
++}
++
+ void WINSPOOL_LoadSystemPrinters(void)
+ {
+     HKEY printers_key, printer_key;
+@@ -1123,9 +1200,7 @@ void WINSPOOL_LoadSystemPrinters(void)
+         RegCloseKey( printers_key );
+     }
+ 
+-    old_printer_check( FALSE );
+-    init_unix_printers();
+-    old_printer_check( TRUE );
++    import_printers( TRUE, NULL );
+ 
+     ReleaseMutex( init_mutex );
+     return;
+@@ -2047,8 +2122,8 @@ BOOL WINAPI OpenPrinter2W(LPWSTR name, HANDLE *printer,
+     {
+         DWORD deleting = 0, size = sizeof( deleting ), type;
+         DWORD status;
+-        RegQueryValueExW( key, May_Delete_Value, NULL, &type, (LPBYTE)&deleting, &size );
+         WaitForSingleObject( init_mutex, INFINITE );
++        RegQueryValueExW( key, May_Delete_Value, NULL, &type, (LPBYTE)&deleting, &size );
+         status = get_dword_from_reg( key, L"Status" );
+         set_reg_DWORD( key, L"Status", status & ~PRINTER_STATUS_DRIVER_UPDATE_NEEDED );
+         ReleaseMutex( init_mutex );
+@@ -7230,26 +7305,217 @@ LONG WINAPI ExtDeviceMode( HWND hWnd, HANDLE hInst, LPDEVMODEA pDevModeOutput,
+     return -1;
+ }
+ 
++/* Change notifications.  Wine has no spooler that could tell a program when a printer changes, so
++ * while one waits for changes, a thread asks CUPS every few seconds, and imports the printers again
++ * when they differ. */
++
++#define CHANGE_POLL_MS 3000
++
++struct change_notification
++{
++    struct list entry;
++    HANDLE event;   /* the handle the program has and waits for; signalled while changed is not 0 */
++    DWORD filter;
++    DWORD changed;
++    WCHAR *name;    /* the printer's, NULL for the print server */
++};
++
++struct change_worker
++{
++    HANDLE stop;    /* the worker closes it */
++    HMODULE module;
++};
++
++static CRITICAL_SECTION change_cs;
++static CRITICAL_SECTION_DEBUG change_cs_debug =
++{
++    0, 0, &change_cs,
++    { &change_cs_debug.ProcessLocksList, &change_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": change_cs") }
++};
++static CRITICAL_SECTION change_cs = { &change_cs_debug, -1, 0, 0, 0, 0 };
++
++/* under change_cs, which is never held together with init_mutex */
++static struct list change_notifications = LIST_INIT( change_notifications );
++static HANDLE change_worker_stop; /* the running worker's, NULL if none runs */
++
++/* under init_mutex: what this process's workers imported last */
++static BOOL imported_valid;
++static ULONGLONG imported_hash;
++
++static void check_printer_changes( void )
++{
++    struct change_notification *notification;
++    struct printer_info *printers;
++    unsigned int num;
++    ULONGLONG hash;
++    BOOL imported = FALSE;
++
++    /* no lock held: CUPS may take seconds to answer */
++    if (get_cups_printers( &printers, &num )) return;
++    hash = hash_printers( printers, num );
++    free( printers );
++
++    WaitForSingleObject( init_mutex, INFINITE );
++    if (!imported_valid || hash != imported_hash)
++    {
++        /* CUPS may have changed again, so the hash is the one of what is imported now */
++        if ((imported = import_printers( FALSE, &hash )))
++        {
++            imported_valid = TRUE;
++            imported_hash = hash;
++        }
++    }
++    ReleaseMutex( init_mutex );
++    if (!imported) return;
++
++    EnterCriticalSection( &change_cs );
++    LIST_FOR_EACH_ENTRY( notification, &change_notifications, struct change_notification, entry )
++    {
++        notification->changed |= notification->filter & PRINTER_CHANGE_PRINTER;
++        if (notification->changed) SetEvent( notification->event );
++    }
++    LeaveCriticalSection( &change_cs );
++}
++
++static DWORD WINAPI change_worker_proc( void *arg )
++{
++    struct change_worker worker = *(struct change_worker *)arg;
++
++    free( arg );
++    do check_printer_changes();
++    while (WaitForSingleObject( worker.stop, CHANGE_POLL_MS ) == WAIT_TIMEOUT);
++    CloseHandle( worker.stop );
++    FreeLibraryAndExitThread( worker.module, 0 );
++}
++
++/* the caller holds change_cs */
++static BOOL start_change_worker( void )
++{
++    struct change_worker *worker;
++    HANDLE stop, thread;
++
++    if (!(worker = malloc( sizeof(*worker) ))) return FALSE;
++    if (!(worker->stop = stop = CreateEventW( NULL, TRUE, FALSE, NULL ))) goto failed;
++    /* the DLL stays while the thread runs */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)change_worker_proc,
++                             &worker->module )) goto failed;
++    if (!(thread = CreateThread( NULL, 0, change_worker_proc, worker, 0, NULL )))
++    {
++        FreeLibrary( worker->module );
++        goto failed;
++    }
++    CloseHandle( thread );
++    change_worker_stop = stop;
++    return TRUE;
++
++failed:
++    if (worker->stop) CloseHandle( worker->stop );
++    free( worker );
++    return FALSE;
++}
++
++/* the caller holds change_cs */
++static struct change_notification *find_change_notification( HANDLE handle )
++{
++    struct change_notification *notification;
++
++    LIST_FOR_EACH_ENTRY( notification, &change_notifications, struct change_notification, entry )
++        if (notification->event == handle) return notification;
++    return NULL;
++}
++
+ /*****************************************************************************
+  *          FindClosePrinterChangeNotification [WINSPOOL.@]
+  *
+  */
+ BOOL WINAPI FindClosePrinterChangeNotification( HANDLE hChange )
+ {
+-    FIXME("Stub: %p\n", hChange);
++    struct change_notification *notification;
++
++    TRACE("(%p)\n", hChange);
++
++    EnterCriticalSection( &change_cs );
++    if ((notification = find_change_notification( hChange )))
++    {
++        list_remove( &notification->entry );
++        /* not waited for: it may be waiting for CUPS, and the caller may be a UI thread */
++        if (list_empty( &change_notifications ) && change_worker_stop)
++        {
++            SetEvent( change_worker_stop );
++            change_worker_stop = NULL;
++        }
++    }
++    LeaveCriticalSection( &change_cs );
++
++    if (!notification)
++    {
++        SetLastError( ERROR_INVALID_HANDLE );
++        return FALSE;
++    }
++    CloseHandle( notification->event );
++    free( notification->name );
++    free( notification );
+     return TRUE;
+ }
+ 
+ /*****************************************************************************
+  *          FindFirstPrinterChangeNotification [WINSPOOL.@]
+  *
++ * Only the form with a filter: the changes are not described, so a caller that
++ * asks with options alone is refused, and XP's shell then asks with a filter.
+  */
+ HANDLE WINAPI FindFirstPrinterChangeNotification( HANDLE hPrinter,
+     DWORD fdwFlags, DWORD fdwOptions, LPVOID pPrinterNotifyOptions )
+ {
+-    FIXME("Stub: %p %lx %lx %p\n",
+-          hPrinter, fdwFlags, fdwOptions, pPrinterNotifyOptions);
+-    return INVALID_HANDLE_VALUE;
++    struct change_notification *notification;
++    opened_printer_t *printer;
++    const WCHAR *name;
++    HANDLE event = NULL;
++
++    TRACE("(%p %lx %lx %p)\n", hPrinter, fdwFlags, fdwOptions, pPrinterNotifyOptions);
++
++    if (!(printer = get_opened_printer( hPrinter )))
++    {
++        SetLastError( ERROR_INVALID_HANDLE );
++        return INVALID_HANDLE_VALUE;
++    }
++    if (!fdwFlags)
++    {
++        SetLastError( pPrinterNotifyOptions ? ERROR_CALL_NOT_IMPLEMENTED : ERROR_INVALID_PARAMETER );
++        return INVALID_HANDLE_VALUE;
++    }
++
++    name = get_basename_from_name( printer->name );
++    if (!(notification = calloc( 1, sizeof(*notification) )) ||
++        (name && !(notification->name = wcsdup( name ))))
++    {
++        free( notification );
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        return INVALID_HANDLE_VALUE;
++    }
++    notification->filter = fdwFlags;
++
++    if ((notification->event = CreateEventW( NULL, TRUE, FALSE, NULL )))
++    {
++        EnterCriticalSection( &change_cs );
++        list_add_tail( &change_notifications, &notification->entry );
++        if (change_worker_stop || start_change_worker()) event = notification->event;
++        else list_remove( &notification->entry );
++        LeaveCriticalSection( &change_cs );
++    }
++
++    if (!event)
++    {
++        DWORD error = GetLastError();
++
++        if (notification->event) CloseHandle( notification->event );
++        free( notification->name );
++        free( notification );
++        SetLastError( error );
++        return INVALID_HANDLE_VALUE;
++    }
++    return event;
+ }
+ 
+ /*****************************************************************************
+@@ -7259,9 +7525,22 @@ HANDLE WINAPI FindFirstPrinterChangeNotification( HANDLE hPrinter,
+ BOOL WINAPI FindNextPrinterChangeNotification( HANDLE hChange, PDWORD pdwChange,
+     LPVOID pPrinterNotifyOptions, LPVOID *ppPrinterNotifyInfo )
+ {
+-    FIXME("Stub: %p %p %p %p\n",
+-          hChange, pdwChange, pPrinterNotifyOptions, ppPrinterNotifyInfo);
+-    return FALSE;
++    struct change_notification *notification;
++
++    TRACE("(%p %p %p %p)\n", hChange, pdwChange, pPrinterNotifyOptions, ppPrinterNotifyInfo);
++
++    EnterCriticalSection( &change_cs );
++    if ((notification = find_change_notification( hChange )))
++    {
++        if (pdwChange) *pdwChange = notification->changed;
++        if (ppPrinterNotifyInfo) *ppPrinterNotifyInfo = NULL;
++        notification->changed = 0;
++        ResetEvent( notification->event );
++    }
++    LeaveCriticalSection( &change_cs );
++
++    if (!notification) SetLastError( ERROR_INVALID_HANDLE );
++    return notification != NULL;
+ }
+ 
+ /*****************************************************************************
+@@ -7270,7 +7549,8 @@ BOOL WINAPI FindNextPrinterChangeNotification( HANDLE hChange, PDWORD pdwChange,
+  */
+ BOOL WINAPI FreePrinterNotifyInfo( PPRINTER_NOTIFY_INFO pPrinterNotifyInfo )
+ {
+-    FIXME("Stub: %p\n", pPrinterNotifyInfo);
++    /* FindNextPrinterChangeNotification gives none */
++    if (pPrinterNotifyInfo) FIXME("Stub: %p\n", pPrinterNotifyInfo);
+     return TRUE;
+ }
+ 
+diff --git a/dlls/winspool.drv/wspool.h b/dlls/winspool.drv/wspool.h
+index 29a459e..df4f70b 100644
+--- a/dlls/winspool.drv/wspool.h
++++ b/dlls/winspool.drv/wspool.h
+@@ -43,6 +43,7 @@ struct printer_info
+     WCHAR *comment;
+     WCHAR *location;
+     BOOL is_default;
++    unsigned int state; /* IPP's printer-state: 3 idle, 4 printing, 5 stopped; 0 if unknown */
+ };
+ 
+ struct enum_printers_params

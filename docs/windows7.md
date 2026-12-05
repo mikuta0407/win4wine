@@ -25,9 +25,10 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 |---|---|
 | `explorer.exe` | `C:\w7\w7-explorer.exe` として置くシェル（x64） |
 | `explorerframe`、`shell32`、`shlwapi`、`propsys`、`shdocvw`、`dui70`、`duser`、`profapi`、`thumbcache`、`linkinfo` | Windows 7 のシェルの DLL。シェルと、セッションのプログラムのファイルのダイアログが使います（下の「どのプログラムが Windows 7 の DLL を使うか」） |
-| `sndvolsso`、`winbrand`、`shacct`、`authui` | シェルだけが使う DLL（通知領域の音量、スタートメニューのエディション名・利用者の画像・終了） |
-| `actxprxy` | Windows 7 のインターフェースの proxy。`w7actxprxy.dll` の名前で置きます（Wine の actxprxy.dll は Wine の DLL の proxy に残します） |
+| `sndvolsso`、`winbrand`、`shacct`、`authui`、`printui`、`compstui` | シェルだけが使う DLL（通知領域の音量、スタートメニューのエディション名・利用者の画像・終了、「デバイスとプリンター」の印刷キューとプリンターのプロパティ。Wine の printui には印刷キューの窓が無く、compstui にはプロパティのシートが使う機能が無いため） |
+| `actxprxy` | Windows 7 のインターフェースの proxy。`w7actxprxy.dll` の名前で置きます（Wine の actxprxy.dll は Wine の DLL の proxy に残します）。Wine の更新は、Wine の actxprxy.dll にもあるインターフェース（IShellBrowser など）の proxy を Wine のものに登録し直すので、更新のあと Windows 7 の登録に戻します（Wine のものは項目 ID の一覧を最初の 1 バイトしか送らず、フォルダーのダブルクリックやスタートの「コンピューター」が開かなかった） |
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
+| `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
@@ -75,6 +76,14 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   フォントとして保存します（`prefix/theme-fonts.c`。Windows でテーマを当てたときと同じ。日本語のフォント名はテーマの MUI にあるので、
   prefix の言語で動かします）。壁紙は Windows 7 と同じく `TranscodedWallpaper.bmp` に変換して使います。
 - 「ドキュメント」は Linux のホーム（`H:`）です（XP のシェルと同じ）。
+- 「デバイスとプリンター」: 上の表の Function Discovery などのファイルを `system32` に置き、`registry-devices.reg` を入れ、
+  デバイスのメタデータの置き場（`C:\ProgramData\Microsoft\Windows\DeviceMetadataStore`。無いとプロバイダーが終了します）を作ります
+  （`stage` が毎回確かめ、登録はその `.reg` が変わったときだけ入れます）。コンピューター本体、Wine のデバイス（マウス・キーボードなど）、
+  CUPS のプリンターが出ます。プリンターの右クリック（印刷ジョブの表示、通常使うプリンターに設定、印刷設定、プリンターのプロパティ）と
+  テスト ページの印刷も使えます。Wine 側はパッチ 0211（デバイスの木構造とプロパティ、private namespace、NDR の式、プリンターの変更通知の中身など）。
+  Wine の更新は Windows 7 の DLL のクラスの登録（`InProcServer32`）も Wine の shell32 のもので上書きするので（シェル項目のマーシャラーが
+  "Apartment" になり、スレッドの間で項目を渡せなかった。プリンター フォルダーは Wine のものに戻った）、更新のあとインターフェースの proxy と
+  一緒に Windows 7 の登録に戻します。
 - `win7.py stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録（「コンピューター」「コントロール パネル」
   「ネットワーク」の名前など）を入れ直します。
 

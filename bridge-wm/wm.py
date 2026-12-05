@@ -8,25 +8,42 @@ from pathlib import Path
 import select
 import signal
 import struct
+import subprocess
+import time
 from Xlib import X, XK, Xatom, Xutil, display, error, protocol
 from Xlib.ext import composite
 from icons import payload as icon_payload
 
 IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
+PING_WAIT = 1.0  # seconds a pinged Wine window has before it is listed in hung.tsv
 # Keys besides letters, digits and F1-F24 that XP's hotkeys use with the Windows key.
 VIRTUAL_KEYS = {XK.XK_Tab: 0x09, XK.XK_Pause: 0x13, XK.XK_Break: 0x13, XK.XK_space: 0x20,
                 XK.XK_Escape: 0x1b, XK.XK_Return: 0x0d,
                 XK.XK_Left: 0x25, XK.XK_Up: 0x26, XK.XK_Right: 0x27, XK.XK_Down: 0x28}
+# The keyboard's volume keys (XF86AudioRaiseVolume, XF86AudioLowerVolume,
+# XF86AudioMute) change the default sink, as XP's set its master volume,
+# through PipeWire (wpctl) or PulseAudio (pactl) like xptray's volume flyout.
+VOLUME_STEP = 3
+VOLUME_KEYS = {
+    0x1008ff13: f'if command -v wpctl >/dev/null; then wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ {VOLUME_STEP}%+; '
+                f'else v=$(pactl get-sink-volume @DEFAULT_SINK@ | awk \'/Volume/{{gsub("%","",$5); print $5; exit}}\'); '
+                f'if [ "${{v:-0}}" -ge {100 - VOLUME_STEP} ]; then pactl set-sink-volume @DEFAULT_SINK@ 100%; '
+                f'else pactl set-sink-volume @DEFAULT_SINK@ +{VOLUME_STEP}%; fi; fi',
+    0x1008ff11: f'if command -v wpctl >/dev/null; then wpctl set-volume @DEFAULT_AUDIO_SINK@ {VOLUME_STEP}%-; '
+                f'else pactl set-sink-volume @DEFAULT_SINK@ -{VOLUME_STEP}%; fi',
+    0x1008ff12: 'if command -v wpctl >/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; '
+                'else pactl set-sink-mute @DEFAULT_SINK@ toggle; fi',
+}
 
 
 class Inotify:
-    """Wake for the proxy's command and frame files in the IPC directory."""
+    """Wake for the proxy's command and frame files in the IPC directory
+    (MASK: the inotify events to wake for; tray.py's are only renamed)."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, mask=IN_CLOSE_WRITE | IN_MOVED_TO):
         libc = ctypes.CDLL(None, use_errno=True)
         self.fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(directory),
-                                                 IN_CLOSE_WRITE | IN_MOVED_TO) < 0:
+        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(directory), mask) < 0:
             raise OSError(ctypes.get_errno(), 'inotify')
 
     def names(self):
@@ -83,7 +100,18 @@ class Manager:
         # Their frames are redirected only while they move (frame_moves).
         self.redirect = redirect and self.d.has_extension('Composite')
         self.previous_classes = None
+        self.previous_owners = None
         self.overlays = {}  # override-redirect Windows 7 shell windows kept above the taskbar and Start menu
+        self.previous_hung = None
+        self.refocus = False  # focus_visible failed: once more after the events in the queue
+        # Windows hidden while a ghost stands for them: {window: the hung one} (bridge-wm/hung.c)
+        self.covered = {}
+        self.lock_window = None  # the lock screen's override-redirect window (greeter/xp-lock.py)
+        self.lock_top = 0  # the window keep_lock put on top: it, or a screen saver
+        # Mapped override-redirect top-level windows: Wine's menus (the Start
+        # menu's All Programs cascades), tooltips and other popups that place
+        # themselves and that raising the taskbar or Start menu must not cover.
+        self.unmanaged = set()
         # Windows without a cursor of their own, such as the menus of Linux
         # applications while they hold the pointer, show the root's: an
         # arrow, as window managers set, instead of the X server's cross.
@@ -99,7 +127,7 @@ class Manager:
                      '_NET_CLIENT_LIST_STACKING', '_NET_ACTIVE_WINDOW', '_NET_WORKAREA',
                      '_NET_NUMBER_OF_DESKTOPS', '_NET_CURRENT_DESKTOP', '_NET_WM_STATE',
                      '_NET_WM_STATE_HIDDEN', '_NET_WM_STATE_MAXIMIZED_VERT', '_NET_WM_STATE_MAXIMIZED_HORZ',
-                     '_NET_WM_STATE_ABOVE',
+                     '_NET_WM_STATE_ABOVE', '_NET_WM_STATE_FULLSCREEN',
                      '_NET_WM_WINDOW_TYPE', '_NET_WM_WINDOW_TYPE_DESKTOP', '_NET_WM_WINDOW_TYPE_DOCK',
                      '_NET_WM_ICON', '_NET_FRAME_EXTENTS', '_NET_CLOSE_WINDOW', '_NET_WM_STRUT', '_NET_WM_STRUT_PARTIAL']
         self.setprop(self.root, '_NET_SUPPORTED', Xatom.ATOM, [self.atom(a) for a in supported])
@@ -120,6 +148,10 @@ class Manager:
                                       X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE)
             self.root.grab_key(self.d.keysym_to_keycode(XK.string_to_keysym('F4')), X.Mod1Mask | modifiers,
                                True, X.GrabModeAsync, X.GrabModeAsync)
+        self.lock_code = self.d.keysym_to_keycode(XK.XK_l)
+        if self.lock_code:
+            for modifiers in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
+                self.root.grab_key(self.lock_code, X.Mod4Mask | modifiers, True, X.GrabModeAsync, X.GrabModeSync)
         # The Windows key with XP's hotkeys (Win+R, Win+E, ...) and Ctrl+Esc
         # belong to the shell even while a native client has the keyboard; see shell_key.
         self.super_codes = {self.d.keysym_to_keycode(XK.string_to_keysym(name)) for name in ('Super_L', 'Super_R')}
@@ -130,6 +162,12 @@ class Manager:
             self.root.grab_key(code, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeSync)
         for modifiers in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
             self.root.grab_key(self.escape, X.ControlMask | modifiers, True, X.GrabModeAsync, X.GrabModeSync)
+        self.volume_codes = {}
+        for keysym, script in VOLUME_KEYS.items():
+            code = self.d.keysym_to_keycode(keysym)
+            if code:
+                self.volume_codes[code] = script
+                self.root.grab_key(code, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeAsync)
         for w in self.root.query_tree().children:
             if w.get_attributes().map_state == X.IsViewable:
                 self.manage(w)
@@ -190,13 +228,18 @@ class Manager:
     def manage(self, w):
         attrs = w.get_attributes()
         if attrs.override_redirect or w.id == self.support.id:
+            if attrs.override_redirect:
+                self.unmanaged.add(w.id)
             w.map()
             return
         if w.id not in self.clients:
             r = w.get_geometry()
             self.clients[w.id] = {'w': w, 'hidden': False, 'kind': self.kind(w), 'restore': None, 'size': None,
                                   'geometry': (r.x, r.y, r.width, r.height, r.border_width),
-                                  'framed': False, 'icon_dirty': True, 'extents': None}
+                                  'framed': False, 'icon_dirty': True, 'extents': None,
+                                  'fullscreen': None, 'show_desktop': False,
+                                  # see "Programs that do not answer"
+                                  'pinged': 0, 'unanswered': False, 'closes': 0, 'ghost': 0, 'ghost_active': False}
             w.change_attributes(event_mask=X.PropertyChangeMask | X.FocusChangeMask)
             # Left and right clicks activate a window, as on XP (a right click
             # on the desktop opens its menu, which then needs the keyboard).
@@ -226,6 +269,18 @@ class Manager:
             x, y = max(ax, min(x, ax+awidth-width)), max(ay, min(y, ay+aheight-height))
             if (x, y, width, height) != client['geometry'][:4]:
                 self.configure(client, x=x, y=y, width=width, height=height)
+        hung = self.ghost_target(client['hwnd']) if client['hwnd'] else None
+        if hung and hung is not client and hung['ghost'] in (0, w.id):
+            if not hung['ghost']:
+                self.begin_ghost(client, hung)
+            else:
+                self.focus(w)  # restored
+            self.restack()
+            self.workarea()
+            return
+        # Mapped in full screen (mpv --fs, SDL games); kept again when it is mapped after a withdrawal
+        if self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(w, '_NET_WM_STATE'):
+            self.set_fullscreen(client, True)
         self.setprop(w, 'WM_STATE', self.atom('WM_STATE'), [1, 0])
         w.map()
         if client['kind'] in ('normal', 'popup'):
@@ -249,6 +304,11 @@ class Manager:
         caches follow PropertyNotify; geometry follows ConfigureNotify.
         """
         w = c['w']
+        if atom in (None, self.atom('_WIN4WINE_CLASS')):
+            # XP's WorkerW holding the desktop's icons (Show Desktop): an
+            # ordinary window to stack, but the desktop to the user.
+            cls = bytes(self.prop(w, '_WIN4WINE_CLASS')).decode('ascii', 'replace').strip('\0').lower()
+            c['show_desktop'] = cls == 'workerw'
         if atom in (None, self.atom('_WIN4WINE_HWND')):
             hwnd = self.prop(w, '_WIN4WINE_HWND')
             c['hwnd'] = int(hwnd[0]) if len(hwnd) else 0
@@ -278,6 +338,29 @@ class Manager:
         c['geometry'] = (values.get('x', x), values.get('y', y), values.get('width', width),
                          values.get('height', height), values.get('border_width', border))
         self.configure_notify(c['w'])
+
+    def fit_fullscreen(self, c):
+        """Cover the whole screen with native client C, without a border."""
+        r = self.root.get_geometry()
+        if c['geometry'] != (0, 0, r.width, r.height, 0):
+            self.configure(c, x=0, y=0, width=r.width, height=r.height, border_width=0)
+
+    def set_fullscreen(self, c, on):
+        """Put native client C in full screen or take it out (Wine sizes its own).
+
+        Its frame stays where it was, under the client: geometry.tsv gives the
+        proxy the rectangle without full screen ('fullscreen'), so the taskbar
+        button and the frame are kept and the client returns into the frame
+        afterwards."""
+        if c['kind'] != 'normal' or c['hwnd'] or bool(on) == (c['fullscreen'] is not None):
+            return
+        if on:
+            c['fullscreen'] = c['geometry'][:4]
+            self.fit_fullscreen(c)
+        else:
+            x, y, width, height = c['fullscreen']
+            c['fullscreen'] = None
+            self.configure(c, x=x, y=y, width=width, height=height)
 
     def redraw_native(self, w):
         # Wine keeps its own window surfaces. Native clients (notably xterm on
@@ -364,12 +447,35 @@ class Manager:
                     self.write_shell_keys('ctrl-escape', [])
                 else:
                     self.shell_combo = []
+                    self.shell_combo_locks = False
         finally:
             self.d.allow_events(mode, e.time)
 
+    def is_lock_key(self, e):
+        """Win+L, which XP's Explorer leaves to Windows itself (the session locks
+        the screen, session/screen.py)."""
+        return self.lock_code and e.detail == self.lock_code and \
+            not e.state & (X.ShiftMask | X.ControlMask | X.Mod1Mask)
+
+    def request_lock(self):
+        temporary = self.ipc / 'lock-request.tmp'
+        temporary.write_text('lock\n')
+        temporary.replace(self.ipc / 'lock-request')
+
+    def volume_key(self, code):
+        """Run a volume key's command; held keys repeat it."""
+        try:
+            subprocess.Popen(['/bin/sh', '-c', self.volume_codes[code]], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as err:
+            print(f'volume key: {err}', flush=True)
+
     def shell_combo_event(self, e):
         """A key while the WM holds the keyboard for the Windows key."""
-        if e.type == X.KeyPress and e.detail not in self.super_codes:
+        if e.type == X.KeyPress and self.is_lock_key(e):
+            self.shell_combo_locks = True
+            self.request_lock()
+        elif e.type == X.KeyPress and e.detail not in self.super_codes:
             keysym = self.d.keycode_to_keysym(e.detail, 0)
             vk = VIRTUAL_KEYS.get(keysym)
             if vk is None and (XK.XK_a <= keysym <= XK.XK_z or XK.XK_0 <= keysym <= XK.XK_9):
@@ -379,7 +485,9 @@ class Manager:
             if vk is not None:
                 self.shell_combo.append(vk)
         elif e.type == X.KeyRelease and e.detail in self.super_codes:
-            self.write_shell_keys('windows', self.shell_combo)
+            # After Win+L the Windows key alone would open the Start menu.
+            if not self.shell_combo_locks:
+                self.write_shell_keys('windows', self.shell_combo)
             self.shell_combo = None
 
     def write_shell_keys(self, kind, keys):
@@ -387,6 +495,27 @@ class Manager:
         temporary = self.ipc / 'shellkeys.tmp'
         temporary.write_text(f'{self.shell_keys} {kind}' + ''.join(f' {k:x}' for k in keys) + '\n')
         temporary.replace(self.ipc / 'shellkeys.tsv')
+
+    def stacking(self):
+        """The root's children, bottom to top."""
+        try:
+            return [w.id for w in self.root.query_tree().children]
+        except error.XError:
+            return []
+
+    def keep_unmanaged_above(self, before, raised):
+        """Raise again, in their order, the override-redirect windows that were
+        above any of the RAISED windows in BEFORE (a stacking): the All
+        Programs menu over the Start menu that a restack had raised over it."""
+        positions = [before.index(i) for i in raised if i in before]
+        if not positions:
+            return
+        for window_id in before[min(positions)+1:]:
+            if window_id in self.unmanaged and window_id not in self.overlays:
+                try:
+                    self.d.create_resource_object('window', window_id).configure(stack_mode=X.Above)
+                except error.XError:
+                    self.unmanaged.discard(window_id)
 
     def raise_overlays(self):
         # Windows 7's Start button over the taskbar and the user picture over the
@@ -398,6 +527,43 @@ class Manager:
             except error.XError:
                 self.overlays.pop(w.id, None)
 
+    @staticmethod
+    def is_screen_saver(c):
+        """Whether client C is a screen saver's window: its program is a .scr."""
+        name = c.get('class', '')
+        return c['kind'] == 'normal' and len(name) > 4 and name.lower().endswith('.scr')
+
+    def keep_lock(self):
+        """Keep the lock screen above every window, whatever is mapped or raised,
+        except a screen saver that covers the screen: that one stays above it."""
+        if not self.lock_window:
+            return
+        try:
+            g = self.root.get_geometry()
+            covering = any(not c['hidden'] and self.is_screen_saver(c) and c['geometry'][2] >= g.width
+                           and c['geometry'][3] >= g.height for c in self.clients.values())
+            self.lock_top = self.lock_window.id
+            if not covering:
+                self.lock_window.configure(stack_mode=X.Above)
+                return
+            # All of the screen saver's windows, in the order they have, with the
+            # lock screen below them. A window already in its place is not moved.
+            above = None
+            for window_id in reversed(self.stacking()):
+                c = self.clients.get(window_id)
+                if not c or c['hidden'] or not self.is_screen_saver(c):
+                    continue
+                if above:
+                    c['w'].configure(sibling=above, stack_mode=X.Below)
+                else:
+                    self.lock_top = window_id
+                    c['w'].configure(stack_mode=X.Above)
+                above = c['w']
+            if above:
+                self.lock_window.configure(sibling=above, stack_mode=X.Below)
+        except error.XError:
+            pass  # It went meanwhile; its event follows.
+
     def focus(self, w):
         # Wine activation targets the proxy's XID; the native client owns X
         # keyboard focus and the single EWMH task identity.
@@ -406,13 +572,19 @@ class Manager:
             if not native:
                 return
             w = native['w']
+        hung = self.clients.get(self.covered.get(w.id))
+        if hung and hung['ghost']:
+            w = self.d.create_resource_object('window', hung['ghost'])
         c = self.clients.get(w.id)
         if c and c['kind'] == 'popup':
             # An XP Start popup needs real X keyboard focus for Wine activation,
             # without becoming the active application task or an Alt+Tab entry.
             w.map()
+            before = self.stacking()
             w.configure(stack_mode=X.Above)
+            self.keep_unmanaged_above(before, {w.id})
             self.raise_overlays()
+            self.keep_lock()
             if self.atom('WM_TAKE_FOCUS') in self.prop(w, 'WM_PROTOCOLS'):
                 self.message(w, 'WM_PROTOCOLS', [self.atom('WM_TAKE_FOCUS'), X.CurrentTime, 0, 0, 0])
             w.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
@@ -435,8 +607,168 @@ class Manager:
         w.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
         self.active = w.id
         self.setprop(self.root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW, [w.id])
+        self.ping(c)
         self.restack()
         self.redraw_native(w)
+
+    # ---- Programs that do not answer (wm.c says more) ----------------------
+
+    def same_thread(self, a, b):
+        """Wine gives each thread an X connection: windows of one thread."""
+        mask = self.d.display.info.resource_id_mask
+        return a & ~mask == b & ~mask
+
+    def owned_by(self, c, owner):
+        for _ in range(len(self.clients) + 1):
+            if not c:
+                return False
+            if c['w'].id == owner:
+                return True
+            c = self.clients.get(c['owner']) if c['owner'] else None
+        return False
+
+    def ghost_target(self, hwnd):
+        """The client that the proxy's ghost HWND stands for (ghosts.tsv), or None."""
+        try:
+            text = (self.ipc / 'ghosts.tsv').read_text()
+        except OSError:
+            return None
+        for line in text.splitlines():
+            fields = line.split()
+            try:
+                ghost, target = int(fields[0], 16), int(fields[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if ghost == hwnd and target:
+                for c in self.clients.values():
+                    if c['hwnd'] == target and c['kind'] == 'normal':
+                        return c
+        return None
+
+    def write_hung(self):
+        text = ''.join(f'{i:x}\t{c["hwnd"]:x}\t{c["closes"]}\t{int(c["ghost_active"])}\n'
+                       for i, c in self.clients.items() if c['unanswered'])
+        if text != (self.previous_hung if self.previous_hung is not None else ''):
+            temporary = self.ipc / 'hung.tmp'
+            temporary.write_text(text)
+            temporary.replace(self.ipc / 'hung.tsv')
+            self.previous_hung = text
+
+    def list_unanswered(self, c):
+        c['unanswered'] = True
+        self.write_icons(c['w'].id, c)  # the ghost's: Wine's windows have none in Win32 for other processes
+
+    def send_ping(self, c):
+        if not c['pinged']:
+            c['pinged'] = time.monotonic()
+            self.message(c['w'], 'WM_PROTOCOLS', [self.atom('_NET_WM_PING'), X.CurrentTime, c['w'].id, 0, 0])
+
+    def ping(self, c):
+        """Ping the Wine window C, or the window that owns it, whose ghost then
+        stands for both. Returns the pinged client, or None."""
+        for _ in range(len(self.clients) + 1):
+            owner = self.clients.get(c['owner']) if c and c['owner'] else None
+            if (not owner or owner['kind'] != 'normal' or owner['hidden'] or
+                    not self.same_thread(owner['w'].id, c['w'].id)):
+                break
+            c = owner
+        if not c or not c['hwnd'] or c['kind'] != 'normal' or c['show_desktop']:
+            return None
+        self.send_ping(c)
+        return c
+
+    def check_pings(self):
+        """List what has not answered; the seconds until the next one is due, or None."""
+        now, wait, listed = time.monotonic(), None, False
+        for c in self.clients.values():
+            if not c['pinged'] or c['unanswered']:
+                continue
+            left = c['pinged'] + PING_WAIT - now
+            if left <= 0:
+                self.list_unanswered(c)
+                listed = True
+            elif wait is None or left < wait:
+                wait = left
+        if listed:
+            self.write_hung()
+        return wait
+
+    def end_ghost(self, hung):
+        """Show HUNG's windows again, where its ghost is now."""
+        ghost_id, hung_id = hung['ghost'], hung['w'].id
+        ghost = self.clients.get(ghost_id)
+        minimized = bool(ghost and ghost['hidden'])
+        hung['ghost'], hung['ghost_active'] = 0, False
+        windows = [w for w, h in self.covered.items() if h == hung_id]
+        for w in windows:
+            del self.covered[w]
+        if minimized and windows in ([], [hung_id]):
+            self.minimize(hung['w'])  # Wine minimizes it too
+            return
+        if ghost and not minimized:
+            if ghost['geometry'][:4] != hung['geometry'][:4]:
+                x, y, width, height = ghost['geometry'][:4]
+                self.configure(hung, x=x, y=y, width=width, height=height)
+            # Below the ghost, which the proxy removes next: nothing else shows through.
+            hung['w'].configure(sibling=ghost['w'], stack_mode=X.Below)
+        for w in windows:
+            c = self.clients.get(w)
+            if c:
+                c['hidden'] = False
+            self.d.create_resource_object('window', w).map()
+        if ghost_id == self.active:
+            self.focus(hung['w'])
+        else:
+            self.restack()
+
+    def begin_ghost(self, ghost, hung):
+        """GHOST, the proxy's window, maps: it takes HUNG's place."""
+        hung_id = hung['w'].id
+        active = self.clients.get(self.active)
+        was_active = self.active == ghost['w'].id or self.owned_by(active, hung_id)
+        self.send_ping(hung)  # its answer ends the ghost
+        self.list_unanswered(hung)
+        hung['ghost'], hung['ghost_active'] = ghost['w'].id, was_active
+        self.write_hung()
+        ghost['hidden'] = False
+        self.setprop(ghost['w'], 'WM_STATE', self.atom('WM_STATE'), [1, 0])
+        ghost['w'].configure(sibling=hung['w'], stack_mode=X.Above)
+        ghost['w'].map()
+        # Its own windows: those it owns, and what its thread shows without the
+        # WM (menus). A hidden window also loses a grab of the mouse.
+        new = []
+        for i, c in self.clients.items():
+            if (c['kind'] == 'normal' and not c['hidden'] and self.same_thread(i, hung_id) and
+                    self.owned_by(c, hung_id)):
+                new.append(i)
+                c['hidden'] = True
+        new += [i for i in self.unmanaged if self.same_thread(i, hung_id)]
+        for i in new:
+            self.covered[i] = hung_id
+        if was_active:
+            self.focus(ghost['w'])
+        for i in new:
+            self.d.create_resource_object('window', i).unmap()
+
+    def answered(self, window_id):
+        c = self.clients.get(window_id)
+        if not c:
+            return
+        c['pinged'], c['closes'] = 0, 0
+        if not c['unanswered']:
+            return
+        c['unanswered'] = False
+        if c['ghost']:
+            self.end_ghost(c)
+        self.write_hung()
+
+    def ghost_gone(self, window_id):
+        """WINDOW_ID was destroyed: a ghost, or a window that one stands for."""
+        for c in list(self.clients.values()):
+            if c['ghost'] and window_id in (c['ghost'], c['w'].id):
+                self.end_ghost(c)
+                break
+        self.covered.pop(window_id, None)
 
     def raise_owned(self, owner, seen=()):
         """Keep the windows that OWNER owns (WM_TRANSIENT_FOR) above it, as Windows
@@ -480,19 +812,47 @@ class Manager:
         """Focus the most recently managed client that is shown, or nothing."""
         visible = [c for c in self.clients.values() if c['kind'] == 'normal' and not c['hidden']]
         if visible:
-            self.focus(visible[-1]['w'])
+            try:
+                self.focus(visible[-1]['w'])
+            except error.XError:
+                # Gone already: a closing X connection takes all its windows
+                # (a program that was ended, with its dialog). Again once their
+                # events are in; wm.c's requests fail without an exception.
+                self.refocus = True
         else:
             self.root.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
             self.setprop(self.root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW, [0])
 
+    def lock_gone(self):
+        """The lock screen went: the keyboard goes back to the window that had it,
+        the active one, or else XP's desktop, as after unlocking XP."""
+        self.lock_window = None
+        c = self.clients.get(self.active)
+        if not c or c['hidden']:
+            for other in self.clients.values():
+                if other['kind'] == 'desktop':
+                    c = other
+        if c and not c['hidden']:
+            self.focus(c['w'])
+        else:
+            self.focus_visible()
+
     def close(self, w):
         if self.atom('WM_DELETE_WINDOW') in self.prop(w, 'WM_PROTOCOLS'):
             self.message(w, 'WM_PROTOCOLS', [self.atom('WM_DELETE_WINDOW'), X.CurrentTime, 0, 0, 0])
+            c = self.ping(self.clients.get(w.id))
+            if c:
+                c['closes'] += 1
+                self.write_hung()
         else:
             w.kill_client()
 
     def unmanage(self, window_id):
-        self.clients.pop(window_id, None)
+        self.unmanaged.discard(window_id)
+        if self.clients.pop(window_id, None) is None and window_id not in self.frames.keys() | self.frames.values():
+            # Not a client: Wine destroys short-lived top-level windows (a
+            # submenu's toolbar) while the Start menu's cascades change.
+            return
         self.previous_icons.pop(window_id, None)
         (self.ipc / f'icon-{window_id:x}.argb').unlink(missing_ok=True)
         (self.ipc / f'icon-{window_id:x}-small.argb').unlink(missing_ok=True)
@@ -516,6 +876,8 @@ class Manager:
         # Native clients remain root children. The genuine Wine nonclient frame
         # sits immediately below its native client, so Wine draws the XP caption
         # and resize borders while the native pixels cover its unused client area.
+        before = self.stacking()
+        raised = set()
         for frame_id, native_id in self.frames.items():
             if frame_id in self.clients and native_id in self.clients:
                 self.clients[frame_id]['w'].configure(sibling=self.clients[native_id]['w'], stack_mode=X.Below)
@@ -525,22 +887,50 @@ class Manager:
         for c in self.clients.values():
             if c['kind'] == 'dock' and not c['hidden']:
                 c['w'].configure(stack_mode=X.Above)
+                raised.add(c['w'].id)
+        # The active full screen window covers the taskbar, as on XP, with the
+        # windows it owns (a dialog of it may be the active one); topmost
+        # windows stay above it. Show Desktop's window is as large as the
+        # screen but stays below the taskbar.
+        fullscreen = None
+        c = self.clients.get(self.active)
+        for _ in range(len(self.clients) + 1):
+            if not c or c['kind'] != 'normal' or c['hidden']:
+                break
+            if not c['show_desktop'] and self.atom('_NET_WM_STATE_FULLSCREEN') in self.prop(c['w'], '_NET_WM_STATE'):
+                fullscreen = c['w'].id
+            c = self.clients.get(c['owner']) if c['owner'] else None
+        if fullscreen:
+            self.clients[fullscreen]['w'].configure(stack_mode=X.Above)
+            raised.add(fullscreen)
+            for i, c in list(self.clients.items()):
+                if c['kind'] == 'normal' and not c['hidden'] and c['owner'] == fullscreen and i != fullscreen:
+                    c['w'].configure(stack_mode=X.Above)
+                    raised.add(i)
         # Win32 topmost windows (EWMH above), such as XP's dimmed shut down
         # screen, cover the topmost taskbar; keep their transients above them.
+        # Among themselves they keep the order they have, which is the one their
+        # program asked for: the XP logo screen saver's logo is a topmost window
+        # over its topmost black one.
         above = self.atom('_NET_WM_STATE_ABOVE')
-        raised = set()
-        for c in list(self.clients.values()):
+        topmost = set()
+        for c in [self.clients[i] for i in before if i in self.clients]:
             if c['kind'] == 'normal' and not c['hidden'] and above in self.prop(c['w'], '_NET_WM_STATE'):
                 c['w'].configure(stack_mode=X.Above)
-                raised.add(c['w'].id)
+                topmost.add(c['w'].id)
         for i, c in list(self.clients.items()):
-            if c['kind'] == 'normal' and not c['hidden'] and i not in raised:
-                if c['owner'] in raised:
+            if c['kind'] == 'normal' and not c['hidden'] and i not in topmost:
+                if c['owner'] in topmost:
                     c['w'].configure(stack_mode=X.Above)
+                    raised.add(i)
+        raised |= topmost
         for c in self.clients.values():
             if c['kind'] == 'popup' and not c['hidden']:
                 c['w'].configure(stack_mode=X.Above)
+                raised.add(c['w'].id)
+        self.keep_unmanaged_above(before, raised)
         self.raise_overlays()
+        self.keep_lock()
         ids = [i for i, c in self.clients.items() if c['kind'] != 'proxy']
         self.setprop(self.root, '_NET_CLIENT_LIST', Xatom.WINDOW, ids)
         stack = [self.frames.get(w.id, w.id) for w in self.root.query_tree().children if w.id in ids or w.id in self.frames]
@@ -648,6 +1038,21 @@ class Manager:
             self.setprop(w, '_NET_WM_STATE', Xatom.ATOM, list(states))
             self.focus(w)
             return
+        if c['fullscreen'] is not None:
+            # Maximized or restored under full screen: the rectangle it leaves
+            # full screen for changes (sync_frames fits it to the maximized
+            # frame), and the client keeps covering the screen.
+            if not restore and c['restore'] is None:
+                c['restore'] = c['fullscreen']
+            elif restore and c['restore'] is not None:
+                c['fullscreen'], c['restore'] = c['restore'], None
+            atoms = {self.atom('_NET_WM_STATE_MAXIMIZED_VERT'), self.atom('_NET_WM_STATE_MAXIMIZED_HORZ')}
+            states = set(self.prop(w, '_NET_WM_STATE')) - atoms
+            if not restore:
+                states.update(atoms)
+            self.setprop(w, '_NET_WM_STATE', Xatom.ATOM, list(states))
+            self.focus(w)
+            return
         if restore and c['restore']:
             x, y, width, height = c['restore']
             c['restore'] = None
@@ -655,9 +1060,18 @@ class Manager:
             if c['restore'] is None:
                 c['restore'] = c['geometry'][:4]
             x, y, width, height = self.area
+            frame = next((self.clients[f]['w'] for f, n in self.frames.items() if n == w.id), None)
+            if frame and c['extents']:
+                # The proxy maximizes the frame (geometry.tsv says so) and
+                # sync_frames fits the client into it once frames.tsv has its
+                # maximized borders. Moving the client here first, to a guess
+                # from the restored frame, resized the frame twice more.
+                atoms = [self.atom('_NET_WM_STATE_MAXIMIZED_VERT'), self.atom('_NET_WM_STATE_MAXIMIZED_HORZ')]
+                self.setprop(w, '_NET_WM_STATE', Xatom.ATOM, list(set(self.prop(w, '_NET_WM_STATE')) | set(atoms)))
+                self.focus(w)
+                return
             # Fit the complete Wine border inside the work area, using its
             # measured extents rather than assuming classic or Luna metrics.
-            frame = next((self.clients[f]['w'] for f, n in self.frames.items() if n == w.id), None)
             if frame:
                 (nx, ny, nwidth, nheight, _), outer = c['geometry'], frame.get_geometry()
                 left, top = nx-outer.x, ny-outer.y
@@ -742,14 +1156,18 @@ class Manager:
                             ax, ay, awidth, aheight = self.area
                             x = ax + left + max(0, (awidth-left-right-width) // 2)
                             y = ay + top + max(0, (aheight-top-bottom-height) // 2)
-                        elif self.positioned(native):
-                            # Keep an explicit position, but keep the first
-                            # caption visible above content placed at 0,0.
+                        elif native['owner'] or self.positioned(native):
+                            # Keep an explicit position (a dialog's: centred on
+                            # its owner), but keep the first caption visible
+                            # above content placed at 0,0.
                             x = max(nx, self.area[0]+left)
                             y = max(ny, self.area[1]+top)
                         else:
                             x, y = self.cascade(left, top)
-                        if (x, y, width, height) != (nx, ny, nwidth, nheight):
+                        if native['fullscreen'] is not None:
+                            # Mapped in full screen: placed so for when it leaves it.
+                            native['fullscreen'] = (x, y, width, height)
+                        elif (x, y, width, height) != (nx, ny, nwidth, nheight):
                             self.configure(native, x=x, y=y, width=width, height=height)
                         native['framed'] = True
                     if native['extents'] != [left, right, top, bottom]:
@@ -759,7 +1177,9 @@ class Manager:
                         x, y, width, height = self.area
                         bx, by = clips.get(native_id, (0, 0))
                         wanted = (x+left-bx, y+top-by, max(1, width-left-right+2*bx), max(1, height-top-bottom+2*by))
-                        if native['geometry'][:4] != wanted:
+                        if native['fullscreen'] is not None:
+                            native['fullscreen'] = wanted
+                        elif native['geometry'][:4] != wanted:
                             self.configure(native, x=wanted[0], y=wanted[1], width=wanted[2], height=wanted[3])
                 if native['geometry'][4]:
                     self.configure(native, border_width=0)
@@ -802,7 +1222,8 @@ class Manager:
         client moves first: where it already covers the frame's client
         area, the frame's move exposes nothing that Wine must paint."""
         native = self.clients.get(self.frames[frame_id])
-        if not native or native['hidden'] or native['restore'] is not None or not native['extents']:
+        if not native or native['hidden'] or native['restore'] is not None or native['fullscreen'] is not None or \
+                not native['extents']:
             return
         left, right, top, bottom = native['extents']
         x, y, width, height, _ = self.clients[frame_id]['geometry']
@@ -823,7 +1244,8 @@ class Manager:
         takes the frame's new position from the X server as from any WM."""
         native = self.clients[native_id]
         frame = next((self.clients.get(f) for f, n in self.frames.items() if n == native_id), None)
-        if not frame or native['hidden'] or native['restore'] is not None or not native['extents']:
+        if not frame or native['hidden'] or native['restore'] is not None or native['fullscreen'] is not None or \
+                not native['extents']:
             return
         left, right, top, bottom = native['extents']
         x, y, width, height, _ = native['geometry']
@@ -837,7 +1259,8 @@ class Manager:
         geometries = []
         for i, c in self.clients.items():
             if c['kind'] == 'normal' and not c['hwnd']:
-                x, y, width, height, _ = c['geometry']
+                # In full screen, where its frame stays: the rectangle without it.
+                x, y, width, height = c['fullscreen'] or c['geometry'][:4]
                 geometries.append(f'{i:x} {x} {y} {width} {height} {int(c["restore"] is not None)} {self.area[0]} {self.area[1]} {self.area[2]} {self.area[3]}\n')
         text = ''.join(geometries)
         if text != self.previous_geometry:
@@ -849,6 +1272,7 @@ class Manager:
     def snapshot(self):
         lines = []
         classes = []
+        owners = []
         focused = self.d.get_input_focus().focus
         # An XP menu can take focus without changing the EWMH active client.
         # Do not keep stealing Win32 foreground from that menu back to a proxy.
@@ -861,23 +1285,14 @@ class Manager:
             focused_id = 0
         for i, c in self.clients.items():
             w = c['w']
-            if c['kind'] != 'normal' or c['hwnd'] or c['owner']:
+            if c['kind'] != 'normal' or c['hwnd']:
                 continue
+            # Owned windows (dialogs) get a frame too, owned by their
+            # owner's frame as in XP, so without a taskbar button.
+            if c['owner']:
+                owners.append(f'{i:x}\t{c["owner"]:x}\n')
             if c['icon_dirty']:
-                # The caption's 16x16 icon beside the big one; the proxy
-                # reads both when the big file changes, so it goes last.
-                data = (icon_payload(self.d, w, self.atom('_NET_WM_ICON'), 16),
-                        icon_payload(self.d, w, self.atom('_NET_WM_ICON')))
-                if i not in self.previous_icons or data != self.previous_icons[i]:
-                    for name, payload in zip((f'icon-{i:x}-small.argb', f'icon-{i:x}.argb'), data):
-                        target = self.ipc / name
-                        if payload and data[1]:
-                            temporary = target.with_suffix('.tmp')
-                            temporary.write_bytes(payload)
-                            temporary.replace(target)
-                        else:
-                            target.unlink(missing_ok=True)
-                    self.previous_icons[i] = data
+                self.write_icons(i, c)
                 c['icon_dirty'] = False
             lines.append(f'{i:x}\t{int(c["hidden"])}\t{int(i == self.active and i == focused_id)}\t{c["title"]}\n')
             classes.append(f'{i:x}\t{c.get("class", "")}\n')
@@ -887,12 +1302,37 @@ class Manager:
             temp.write_text(text, encoding='utf-8')
             temp.replace(self.ipc / 'classes.tsv')
             self.previous_classes = text
+        # Before windows.tsv, which the proxy reads it with.
+        text = ''.join(owners)
+        if text != self.previous_owners:
+            temp = self.ipc / 'owners.tmp'
+            temp.write_text(text, encoding='utf-8')
+            temp.replace(self.ipc / 'owners.tsv')
+            self.previous_owners = text
         text = ''.join(lines)
         if text != self.previous_snapshot:
             temp = self.ipc / 'windows.tmp'
             temp.write_text(text, encoding='utf-8')
             temp.replace(self.ipc / 'windows.tsv')
             self.previous_snapshot = text
+
+    def write_icons(self, i, c):
+        """The caption's 16x16 icon beside the big one; the proxy reads both
+        when the big file changes, so it goes last."""
+        w = c['w']
+        hints = []  # a WM_HINTS pixmap is read once for both sizes
+        data = (icon_payload(self.d, w, self.atom('_NET_WM_ICON'), 16, hints),
+                icon_payload(self.d, w, self.atom('_NET_WM_ICON'), hints=hints))
+        if i not in self.previous_icons or data != self.previous_icons[i]:
+            for name, payload in zip((f'icon-{i:x}-small.argb', f'icon-{i:x}.argb'), data):
+                target = self.ipc / name
+                if payload and data[1]:
+                    temporary = target.with_suffix('.tmp')
+                    temporary.write_bytes(payload)
+                    temporary.replace(target)
+                else:
+                    target.unlink(missing_ok=True)
+            self.previous_icons[i] = data
 
     def commands(self):
         def order(path):
@@ -908,7 +1348,9 @@ class Manager:
                     # Alt+Tab chose this window, which may also be a Wine one.
                     self.focus(c['w'])
                 elif c and c['kind'] == 'normal' and not c['hwnd']:
-                    if op == 'geometry' and len(args) == 4:
+                    if op == 'geometry' and c['fullscreen'] is not None:
+                        pass
+                    elif op == 'geometry' and len(args) == 4:
                         x, y, width, height = map(int, args)
                         wanted = (x, y, width, height)
                         # Rectangles that follow_frame has already applied
@@ -936,6 +1378,8 @@ class Manager:
         whole pass for each of them made the WM a large part of a drag."""
         if e.type in (X.MotionNotify, X.ButtonRelease):
             return 0
+        if e.type == X.ClientMessage and e.client_type == self.atom('WM_PROTOCOLS'):
+            return 0  # the answer to a ping
         # A native client's request is published at once, from the cache,
         # without waiting for its notify.
         if e.type in (X.ConfigureRequest, X.ConfigureNotify) and e.window.id != self.root.id:
@@ -950,6 +1394,14 @@ class Manager:
         if e.type == X.MapRequest:
             self.manage(e.window)
         elif e.type == X.MapNotify:
+            if e.override:
+                self.unmanaged.add(e.window.id)
+                try:
+                    if len(self.prop(e.window, '_WIN4WINE_LOCK')):
+                        self.lock_window = e.window
+                except error.XError:
+                    pass
+            self.keep_lock()
             if e.override and e.window.id not in self.overlays:
                 try:
                     cls = bytes(self.prop(e.window, '_WIN4WINE_CLASS')).strip(b'\0').lower()
@@ -969,7 +1421,10 @@ class Manager:
                        (X.CWBorderWidth, 'border_width'), (X.CWSibling, 'sibling'), (X.CWStackMode, 'stack_mode'))
                       if e.value_mask & bit}
             c = self.clients.get(e.window.id)
-            if c:
+            if c and c['fullscreen'] is not None:
+                # A client in full screen keeps covering the screen; it is told so.
+                self.configure(c, **{k: v for k, v in values.items() if k in ('sibling', 'stack_mode')})
+            elif c:
                 moves = e.value_mask & (X.CWX | X.CWY | X.CWWidth | X.CWHeight)
                 if moves and e.window.id in self.frames:
                     self.frame_moves(c, values)
@@ -985,8 +1440,15 @@ class Manager:
                 self.workarea()
         elif e.type == X.DestroyNotify:
             self.overlays.pop(e.window.id, None)
+            self.ghost_gone(e.window.id)
+            if self.lock_window and e.window.id == self.lock_window.id:
+                self.lock_gone()
             self.unmanage(e.window.id)
+            self.write_hung()
         elif e.type == X.UnmapNotify:
+            self.unmanaged.discard(e.window.id)
+            if self.lock_window and e.window.id == self.lock_window.id:
+                self.lock_gone()
             c = self.clients.get(e.window.id)
             # A minimized client that withdraws itself sends only the synthetic
             # UnmapNotify (XWithdrawWindow); Wine 11 restores a minimized window
@@ -998,6 +1460,7 @@ class Manager:
                 # iconic clients and deliberately hidden proxy frames registered.
                 e.window.delete_property(self.atom('WM_STATE'))
                 self.unmanage(e.window.id)
+                self.write_hung()
         elif e.type == X.PropertyNotify:
             c = self.clients.get(e.window.id)
             if c:
@@ -1035,6 +1498,8 @@ class Manager:
                 w.configure(width=max(64, width+dx), height=max(32, height+dy))
         elif e.type == X.ButtonRelease:
             self.drag = None
+        elif e.type == X.KeyPress and e.detail in self.volume_codes:
+            self.volume_key(e.detail)
         elif self.shell_combo is not None and e.type in (X.KeyPress, X.KeyRelease):
             # The WM holds the keyboard until the Windows key is released;
             # repeated presses of that key are ignored there.
@@ -1042,23 +1507,43 @@ class Manager:
         elif e.type == X.KeyPress and (e.detail in self.super_codes or
                                        e.detail == self.escape and e.state & X.ControlMask):
             self.shell_key(e)
+        elif e.type == X.KeyPress and e.state & X.Mod4Mask and self.is_lock_key(e):
+            # Wine gets the key too (and drops it, patch 0167): it saw the
+            # Windows key go down, and would open the Start menu for it alone.
+            self.request_lock()
+            self.d.allow_events(X.ReplayKeyboard, e.time)
         elif self.switch is not None and e.type in (X.KeyPress, X.KeyRelease):
             self.switch_event(e)
         elif e.type == X.KeyPress and e.detail == self.d.keysym_to_keycode(XK.string_to_keysym('F4')):
-            if self.active in self.clients:
-                self.close(self.clients[self.active]['w'])
+            shell = self.clients.get(self.focused_client())
+            c = self.clients.get(self.active)
+            if c and not c['show_desktop']:
+                self.close(c['w'])
+            elif c or shell is None or shell['kind'] in ('desktop', 'dock'):
+                # Nothing but the desktop or the taskbar has the keyboard: XP
+                # shows "Turn off computer"; the proxy asks the desktop for it.
+                # Closing Show Desktop's window would take the icons with it.
+                self.write_shell_keys('alt-f4', [])
         elif e.type == X.KeyPress and e.detail == self.tab:
             self.switch_key(bool(e.state & X.ShiftMask))
         elif e.type == X.FocusIn and e.mode == X.NotifyNormal and e.detail not in (X.NotifyPointer, X.NotifyPointerRoot, X.NotifyDetailNone) and e.window.id in self.clients:
             # A FocusIn can arrive after the focus has moved on (an Alt+Tab
             # right after a window was focused); it must not take back the
-            # active window.
-            if self.clients[e.window.id]['kind'] == 'normal' and self.focused_client() == e.window.id:
+            # active window. Nor is it written again when it already is the
+            # active window: winex11 takes a _NET_ACTIVE_WINDOW change after a
+            # request it skipped (activating a window that is not mapped yet,
+            # such as XP's Log Off dialog over its dimmed screen) as the
+            # answer, and makes the other window active again.
+            if (self.clients[e.window.id]['kind'] == 'normal' and self.focused_client() == e.window.id
+                    and self.active != e.window.id):
                 self.active = e.window.id
                 self.setprop(self.root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW, [self.active])
         elif e.type == X.ConfigureNotify:
             if e.window.id == self.root.id:
                 self.workarea()
+                for c in list(self.clients.values()):
+                    if c['fullscreen'] is not None:
+                        self.fit_fullscreen(c)
             elif not e.send_event and e.window.id in self.clients:
                 c = self.clients[e.window.id]
                 c['geometry'] = (e.x, e.y, e.width, e.height, e.border_width)
@@ -1067,9 +1552,20 @@ class Manager:
                     c['size'] = size
                     if c['kind'] == 'normal' and not c['hidden']:
                         self.redraw_native(e.window)
+            # A window put above the lock screen or the screen saver over it, or
+            # a screen saver that now covers the screen.
+            lock = self.lock_window
+            if lock and e.window.id not in (lock.id, self.root.id):
+                c = self.clients.get(e.window.id)
+                above = getattr(e.above_sibling, 'id', e.above_sibling)
+                if above in (lock.id, self.lock_top) or c and self.is_screen_saver(c):
+                    self.keep_lock()
         elif e.type == X.ClientMessage:
             values = e.data[1]
-            if e.client_type == self.atom('_NET_ACTIVE_WINDOW'):
+            if e.client_type == self.atom('WM_PROTOCOLS'):
+                if values[0] == self.atom('_NET_WM_PING') and e.window.id == self.root.id:
+                    self.answered(values[2])
+            elif e.client_type == self.atom('_NET_ACTIVE_WINDOW'):
                 self.focus(e.window)
             elif e.client_type == self.atom('_NET_CLOSE_WINDOW'):
                 self.close(e.window)
@@ -1086,6 +1582,9 @@ class Manager:
                     else:
                         states.discard(atom)
                 self.setprop(e.window, '_NET_WM_STATE', Xatom.ATOM, list(states))
+                if self.atom('_NET_WM_STATE_FULLSCREEN') in values[1:3]:
+                    self.set_fullscreen(self.clients[e.window.id], self.atom('_NET_WM_STATE_FULLSCREEN') in states)
+                    self.restack()
                 if self.atom('_NET_WM_STATE_ABOVE') in values[1:3]:
                     self.restack()
                 maximize_atoms = {self.atom('_NET_WM_STATE_MAXIMIZED_VERT'), self.atom('_NET_WM_STATE_MAXIMIZED_HORZ')}
@@ -1118,6 +1617,13 @@ class Manager:
                     dirty = max(dirty, self.changes_bridge(e))
                 except error.XError:
                     dirty = 2  # A client may disappear between any two requests.
+            if self.refocus:
+                self.refocus = False
+                if not self.active:
+                    try:
+                        self.focus_visible()
+                    except error.XError:
+                        self.refocus = True
             if any(name.endswith('.cmd') or name == 'frames.tsv' for name in changes.names()):
                 dirty = 2
             if dirty:
@@ -1130,10 +1636,11 @@ class Manager:
                 except error.XError:
                     pass
                 dirty = 0
+            wait = self.check_pings()
             self.d.flush()
             if self.d.pending_events():
                 continue  # Replies to this pass queued more events.
-            ready = select.select([self.d.fileno(), changes.fd, wake_read], [], [])[0]
+            ready = select.select([self.d.fileno(), changes.fd, wake_read], [], [], wait)[0]
             if wake_read in ready:
                 while True:
                     try:

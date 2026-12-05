@@ -17,6 +17,12 @@
   どちらかは ISO から自動で判断します。
 - ネットワーク（パッケージと Wine のソースの取得に使います）と、**40 GB ほどの空き**（Wine のソースとビルド）。
 - sudo を使える利用者。
+- **おすすめ: ホームフォルダを `ea_inode` 付きの ext4 に置くこと**。フォルダの Windows のアクセス権（DACL）は、この機能が無いと
+  拡張属性に入りきらない（4 KB ほどまで）ことがあり、そのとき「共有」タブの「プライベート」や共有フォルダの権限の DACL が残りません。
+  無ければ `scripts/setup.sh` が警告します。`sudo dumpe2fs -h /dev/デバイス | grep ea_inode`（デバイスは `findmnt -T ~` で分かります）で
+  確かめられます。ext4 を作るときは `mkfs.ext4 -O ea_inode`、今のものに足すときは、バックアップを取ったうえで、アンマウントした状態
+  （ルートのファイルシステムならライブ環境から）で `sudo tune2fs -O ea_inode /dev/デバイス` と `sudo e2fsck -f /dev/デバイス` を
+  実行します。無くても、DACL が短くなるだけで、ほかは動きます。
 
 ## 1. まとめて入れる
 
@@ -50,7 +56,8 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 1. パッケージを入れます（Wine のビルドの依存、Xorg、python3-xlib、fcitx5 + Mozc など）。ディスプレイマネージャが無ければ LightDM も入れます。
 2. Wine 11.0 を取得し、パッチを当ててビルドします（`.local/wine-install`。4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。
    ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
-3. bridge（ウィンドウマネージャーと代理ウィンドウ）をビルドします。
+3. bridge（ウィンドウマネージャーと代理ウィンドウ）をビルドします。ウィンドウマネージャーは C 版（`bridge-wm/wm.c`）です。
+   gcc と libxcb のヘッダーが無いか、ビルドに失敗したときは、同じ動きの Python 版（`wm.py`）を使います。
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
 6. XP 用の Wine の prefix を作ります（`.local/prefix`）。字体などはその XP に合わせます（下の「英語版の XP」）。
@@ -59,9 +66,25 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
    VBoxVGA・VBoxSVGA）なら、X がまずメモリーの中に描くようにします（`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`、
    modesetting の ShadowFB）。窓を動かしたときの X の負担がおよそ半分以下になります。マシンの X のすべてのセッションに効きます。
    `--no-shadowfb` で省けます。virtio-gpu や VMware の仮想のカードでは何もしません。
-9. `--greeter` のときは XP のようこそ画面を入れます。
+9. `--greeter` のときは XP のようこそ画面を入れます。XP のシェルのロック画面が使う PAM の設定（`/etc/pam.d/win4wine-lock`）も入れます。
 10. `--wayland` のときは labwc と wlroots にパッチを当ててビルドし（`.local/labwc-install`。ログは `.local/labwc-build.log`）、
    セッション「XP Shell (Wine, Wayland)」も登録します。
+
+USB メモリ、ネットワーク ドライブと共有、ユーザー アカウント、プリンタのために、マシンの設定も次のように変えます
+（LunaticOS から取り込んだ機能です）。
+
+- **Samba（XP のシェル）**: パッケージを入れたときに `smbd` と `nmbd` を止め、起動時にも動かないようにします（セッションが、共有している
+  フォルダがある間だけ動かします）。`session/samba_setup.py` が `/etc/samba/smb.conf` の `[homes]`・`[printers]`・`[print$]` を
+  無効にし、共有を見に来た人を、ログインできないシステム アカウント `win4wine-net` として扱う設定を足します（アカウントが無ければ作ります。元のファイルは `smb.conf.win4wine-orig` に残ります）。この利用者が
+  `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）も置きます。
+  共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
+- **ユーザー アカウント（XP のシェル）**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
+  （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
+  （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account_setup.py`）。
+  作ったアカウントは共有のためのもので、ログイン画面には出ません。
+- **プリンタ**: CUPS を有効にし、プリンタを管理するグループ（Debian は `lpadmin`、Arch Linux は `sys`）にこの利用者を入れます。
+  プリンタが無ければ、PDF を作るプリンタ「PDF」を作って既定にします。プリンタは Linux の「プリンタの設定」
+  （`system-config-printer`）で足します。XP の「プリンタの追加」は、Windows のドライバーでは印刷できないので出しません。
 
 ## 英語版の XP
 
@@ -189,11 +212,20 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 | `linux_menu` | `true` | Linux のアプリをスタートメニューに入れます |
 | `welcome_screen` | `true` | ログイン後とログオフ中に XP の画面（Windows 7 のシェルでは「ようこそ」「ログオフしています」など）を出します |
 | `cursor_theme` | `win4wine-xp` | カーソルのテーマ。`null` で使いません |
-| `shutdown_command`, `reboot_command` | `systemctl poweroff` / `reboot` | 終了オプションで実行するコマンド |
+| `shutdown_command`, `reboot_command` | `systemctl --no-ask-password poweroff` / `reboot` | 終了オプションで実行するコマンド |
 | `outputs` | （無し） | Wayland のセッションの、出力ごとの設定。例: `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}`（`mode` も書けます。出力の名前は `wlr-randr` で見られます） |
 | `shell` | `xp` | `reactos` で ReactOS のシェル（`reactos-session.json` に setup.sh が書きます）、`win7` で Windows 7 のシェル（`win7-session.json`） |
 | `primary` | 一番左の出力 | Wayland のセッションで Win32 の主モニターにする出力の名前。XP のデスクトップとタスクバーはここに出ます |
+| `wm` | `"c"` | X11 のウィンドウマネージャー。`"c"` は `bridge-wm/build.sh` がビルドした `wm.c` を使います（ビルドされていないときと、そのビルドが前に落ちたときは `wm.py`）。`"python"` で `wm.py` を使います（同じ動きで、CPU を多く使います） |
 | `composite` | `true` | Wine の窓の中身を X サーバーに覚えさせます（Composite の自動リダイレクト）。窓を動かしたり閉じたりしたとき、下の Wine の窓が描き直すまで黒く見えることがなくなります。`false` で使いません |
+| `removable` | `true` | USB メモリとメモリーカードを挿したときにマウントし、マイ コンピュータに出します（`udisks2` が要ります。どのシェルでも）。XP のシェルでは、LUKS で暗号化したものはパスワードを聞きます。`false` でマウントしません。`{"forget_autoplay": true}` で、自動再生の「常に選択した動作を実行する」の記憶をログオンのたびに消します |
+| `network_places` | `true` | LAN の Web ページ、プリンタ、SSH のサーバー、コンピュータをマイ ネットワークに出します（XP のシェル。mDNS に `avahi-daemon` が要ります）。`false` で出しません。`{"show": ["web", "printer"], "limit": 10}` で種類（`web`、`printer`、`ssh`、`computer`）や数（既定は 30）を絞れます。`"grace"` は、いなくなった機器を残しておく秒数です（60） |
+| `screen_saver` | `true` | 画面のプロパティで選んだ XP のスクリーンセーバーを、待ち時間の後に動かします（XP のシェル、X11） |
+| `lock_screen` | `true` | Win+L、`LockWorkStation`、「パスワードによる保護」で、XP のようこそ画面の見た目のロック画面を出します（XP のシェル、X11。`setup.sh --greeter` が入れる `/etc/pam.d/win4wine-lock` が要ります） |
+| `lock_on_suspend` | `true` | ロック画面があるとき、スリープの前と、logind に頼まれたとき（`loginctl lock-session`）にロックします |
+| `permission_prompt` | `true` | Linux が管理者のパスワードを求めたとき（XP の「ユーザー アカウント」、`pkexec`、`systemctl` など polkit を使うもの）、デスクトップを灰色にして XP の見た目のダイアログで聞きます（XP のシェル、X11。`polkitd` が要ります）。`false` では聞かずに断るので、「ユーザー アカウント」では何も変えられません |
+| `huge_pages` | `true` | `false` で、セッションのプロセスに透過的 huge pages を使わせません。メモリーが少し減ります（LunaticOS の EeePC で 10 MB ほど）。X サーバーは対象外です |
+| `dpms` | `0` | 操作が無いまま、モニターの電源を切るまでの秒数（X サーバーの省電力）。`0` で切りません。XP の「電源オプション」は使いません |
 | `window_snap` | `false` | `true` で窓を画面の半分に寄せられます（Windows 7 の Aero Snap 風。XP には無い機能です）。Win+←/→ で左右の半分、Win+↑ で最大化、Win+↓ で元に戻す・最小化。タイトルバーを画面の左右の端へドラッグすると半分に、上端へドラッグすると最大化します。最大化した窓は、タイトルバーをドラッグすると元の大きさに戻ります。次にログインしたときから効きます |
 
 ## 見た目と文字の大きさを変える
@@ -227,10 +259,37 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 Wayland のセッションでは、Linux のアプリは出力ごとの倍率（`outputs` の `scale`）で描かれ、XP のシェルは DPI で描かれて、
 どの出力でもぼけません。DPI は主に使う出力の倍率に合わせてください（倍率 1.5 なら 144）。詳しくは [docs/wayland.md](docs/wayland.md) にあります。
 
+## 更新する
+
+```sh
+cd ~/win4wine
+git pull
+scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じオプションで
+```
+
+済んでいる段階は省きます。新しく要るパッケージを入れ、パッチが変わっていれば Wine の変わった部分をビルドし直し、bridge を
+ビルドし直します。次にログインしたときから新しいものを使います。
+
+- 2026-12 より前に入れた環境では、ウィンドウマネージャーが Python 版（`wm.py`）でした。上のように更新すると libxcb1-dev が入り、
+  C 版（`wm.c`）がビルドされて、次のログインから C 版に変わります（窓のドラッグなどで CPU をずっと少なく使います）。
+  `session.json` を書き換える必要はありません。
+- 2026-12 の更新で、USB メモリ、ネットワーク ドライブと共有、ユーザー アカウント、プリンタ、スクリーンセーバーとロック画面が
+  入りました。更新すると Samba、CUPS などのパッケージが入り、マシンの設定も変わります（上の「2. スクリプトがすること」）。
+  ロック画面を使うには、`--greeter` を付けて実行してください。
+- **アクセス権の注意（XP のシェル）**: この更新から、XP のセッションでファイルやフォルダのアクセス権（「共有」タブ、
+  「このフォルダをプライベートにする」など）を変えると、Linux の権限（POSIX ACL とモード）も同じように変わります。
+  逆に Linux で `chmod` などをすると、XP の表示もそれに従います。更新の前に、Wine が残した DACL を
+  `tools/dacl-backup.py save ~/dacl-backup.json` で保存しておくと、`tools/dacl-backup.py restore ~/dacl-backup.json` で戻せます
+  （Linux の権限そのものは `getfacl -R` で保存できます）。
+
 ## うまく動かないとき
 
 - セッションのログは `~/.local/state/win4wine/` にあります（前回の分は `*.log.1`）。
 - XP のシェルが続けて落ちると、Wine 標準の explorer と xterm に切り替わります。
+- C 版のウィンドウマネージャー（`wm.c`）が落ちると、セッションはそのまま Python 版（`wm.py`）に切り替えて続けます
+  （そのとき最小化していた Linux の窓は戻らないことがあります）。そのビルドの C 版は、ビルドし直すまで使いません
+  （`~/.local/state/win4wine/wm-c-failed`）。ログは `wm.log` です。不具合として知らせてもらえると助かります。
+  Python 版に固定するときは `session.json` に `"wm": "python"` を書きます。
 - 2026-10-13 より前の `setup.sh` は、新しい prefix の見た目の設定（`Setting the theme failed`）で失敗することがありました。
   更新してから `scripts/setup.sh --media ISO --theme luna`（または `classic`）を実行し直してください。
 - ようこそ画面が出ないときは `/var/log/lightdm/seat0-greeter.log` を見てください。必要なものが足りないと、通常の LightDM の画面に切り替わります。
@@ -246,7 +305,11 @@ sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # Windows 7 のシェルのセッションも
 python3 session/linux_apps.py .local/prefix --wine .local/wine-install/bin/wine --remove   # 作ったスタートメニューの項目を消す
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # 仮想マシンの X の設定を消す（次に X を起動したときから）
+sudo python3 session/samba_setup.py --undo     # Samba の設定を元に戻す
+sudo python3 session/account_setup.py --undo   # ユーザー アカウントの補助プログラムと polkit のアクションを消す
+python3 session/shell_verbs.py .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # ReactOS のシェルの右クリックの項目を消す（Windows 7 は .local/prefix-win7）
 ```
 
 ビルドしたもの、取り出したファイル、prefix は、このチェックアウトの `.local/` を消せば消えます。
-スクリプトが入れたパッケージ（LightDM を含みます）と、ディスプレイマネージャの切り替えは元に戻しません。
+スクリプトが入れたパッケージ（LightDM、Samba、CUPS を含みます）、ディスプレイマネージャの切り替え、グループ（`sambashare`、
+`lpadmin`）、CUPS の「PDF」プリンタは元に戻しません。

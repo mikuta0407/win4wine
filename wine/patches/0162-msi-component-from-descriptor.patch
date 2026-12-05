@@ -1,0 +1,219 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] msi: MsiProvideComponentFromDescriptorA and W give the
+ command a descriptor stands for
+
+Purpose: Documents of a program that an MSI package installed open from
+Explorer and from Start, Run. Office registers the verbs of its file types with
+a "command" value: an MSI descriptor with the arguments after it, which the
+shell turns into a command line with CommandLineFromMsiDescriptor (advapi32),
+and that calls MsiProvideComponentFromDescriptorW.
+XP behavior: (XP SP3's msi.dll, run under Wine and called through its public
+functions) the result is the component's file in quotes, followed by whatever
+follows the descriptor, exactly as it stands there. The arguments offset is set
+to 0 for every descriptor that can be decomposed. The length is the result's,
+without the null; with a buffer too small for it, ERROR_MORE_DATA and the
+buffer is left alone. A buffer without a length is ERROR_INSTALL_FAILURE; every
+pointer may be NULL. A string that is no descriptor, or NULL, is
+ERROR_INVALID_PARAMETER; then ERROR_UNKNOWN_PRODUCT, ERROR_UNKNOWN_FEATURE, and
+ERROR_INSTALL_FAILURE for a component that is not registered or whose file is
+missing. A descriptor without a component means the feature's first.
+Wine before: both functions were stubs that returned
+ERROR_CALL_NOT_IMPLEMENTED: with Office XP, a double-click on a document did
+nothing, and Start, Run said "Call not implemented".
+Change: implement both. The search for a feature's first component moves out of
+the qualified component lookup into a function both use. Installing a missing
+or advertised component on demand is not implemented (XP's msi would).
+Evidence: tests/msi-descriptor.c (23 checks, 32-bit and 64-bit), which XP SP3's
+msi.dll passes too.
+Scope: all of Wine (documented installer behaviour, no opt-in).
+---
+ dlls/msi/msi.c | 155 +++++++++++++++++++++++++++++++++++++++++++--------------
+ 1 file changed, 117 insertions(+), 38 deletions(-)
+
+diff --git a/dlls/msi/msi.c b/dlls/msi/msi.c
+index 6edee9c..e33c27e 100644
+--- a/dlls/msi/msi.c
++++ b/dlls/msi/msi.c
+@@ -2494,20 +2494,6 @@ UINT WINAPI MsiProvideAssemblyW( const WCHAR *szAssemblyName, const WCHAR *szApp
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+ 
+-UINT WINAPI MsiProvideComponentFromDescriptorA( LPCSTR szDescriptor,
+-                LPSTR szPath, LPDWORD pcchPath, LPDWORD pcchArgs )
+-{
+-    FIXME("%s %p %p %p\n", debugstr_a(szDescriptor), szPath, pcchPath, pcchArgs );
+-    return ERROR_CALL_NOT_IMPLEMENTED;
+-}
+-
+-UINT WINAPI MsiProvideComponentFromDescriptorW( LPCWSTR szDescriptor,
+-                LPWSTR szPath, LPDWORD pcchPath, LPDWORD pcchArgs )
+-{
+-    FIXME("%s %p %p %p\n", debugstr_w(szDescriptor), szPath, pcchPath, pcchArgs );
+-    return ERROR_CALL_NOT_IMPLEMENTED;
+-}
+-
+ HRESULT WINAPI MsiGetFileSignatureInformationA( const char *path, DWORD flags, PCCERT_CONTEXT *cert, BYTE *hash,
+                                                 DWORD *hashlen )
+ {
+@@ -3373,6 +3359,31 @@ static WCHAR *reg_get_sz( HKEY hkey, const WCHAR *name )
+ 
+ #define BASE85_SIZE 20
+ 
++/* the first component of a feature, for a descriptor that names none */
++static UINT get_first_component( const WCHAR *product, const WCHAR *feature, WCHAR *comp, int comp_len )
++{
++    MSIINSTALLCONTEXT ctx;
++    WCHAR *components;
++    GUID guid;
++    HKEY hkey;
++    UINT ret;
++
++    if ((ret = msi_locate_product( product, &ctx ))) return ret;
++    if (MSIREG_OpenUserDataFeaturesKey( product, NULL, ctx, &hkey, FALSE )) return ERROR_FILE_NOT_FOUND;
++    components = reg_get_sz( hkey, feature );
++    RegCloseKey( hkey );
++    if (!components) return ERROR_FILE_NOT_FOUND;
++
++    if (lstrlenW( components ) < BASE85_SIZE || !decode_base85_guid( components, &guid ))
++    {
++        free( components );
++        return ERROR_FILE_NOT_FOUND;
++    }
++    free( components );
++    StringFromGUID2( &guid, comp, comp_len );
++    return ERROR_SUCCESS;
++}
++
+ /***********************************************************************
+  * MSI_ProvideQualifiedComponentEx [internal]
+  */
+@@ -3400,30 +3411,7 @@ static UINT MSI_ProvideQualifiedComponentEx(LPCWSTR szComponent,
+     if (ret != ERROR_SUCCESS) return ret;
+ 
+     if (!szProduct) szProduct = product;
+-    if (!comp[0])
+-    {
+-        MSIINSTALLCONTEXT ctx;
+-        WCHAR *components;
+-        GUID guid;
+-
+-        /* use the first component of the feature if the descriptor component is empty */
+-        if ((ret = msi_locate_product( szProduct, &ctx ))) return ret;
+-        if ((ret = MSIREG_OpenUserDataFeaturesKey( szProduct, NULL, ctx, &hkey, FALSE )))
+-        {
+-            return ERROR_FILE_NOT_FOUND;
+-        }
+-        components = reg_get_sz( hkey, feature );
+-        RegCloseKey( hkey );
+-        if (!components) return ERROR_FILE_NOT_FOUND;
+-
+-        if (lstrlenW( components ) < BASE85_SIZE || !decode_base85_guid( components, &guid ))
+-        {
+-            free( components );
+-            return ERROR_FILE_NOT_FOUND;
+-        }
+-        free( components );
+-        StringFromGUID2( &guid, comp, ARRAY_SIZE( comp ));
+-    }
++    if (!comp[0] && (ret = get_first_component( szProduct, feature, comp, ARRAY_SIZE( comp ) ))) return ret;
+ 
+     state = MSI_GetComponentPath( szProduct, comp, L"S-1-1-0", MSIINSTALLCONTEXT_ALL, lpPathBuf, pcchPathBuf );
+ 
+@@ -4297,6 +4285,97 @@ UINT WINAPI MsiProvideComponentW( const WCHAR *product, const WCHAR *feature, co
+     }
+ }
+ 
++/* The command a descriptor stands for: the component's file in quotes, then
++ * whatever follows the descriptor, which is how the "command" value of a file
++ * type keeps the arguments. */
++static UINT get_descriptor_command( const WCHAR *descriptor, WCHAR **command, DWORD *args_offset )
++{
++    WCHAR product[MAX_FEATURE_CHARS+1], feature[MAX_FEATURE_CHARS+1], comp[MAX_FEATURE_CHARS+1];
++    MSIINSTALLCONTEXT ctx;
++    DWORD used, len = 0;
++    const WCHAR *args;
++    WCHAR *ret;
++    UINT r;
++
++    if (!descriptor) return ERROR_INVALID_PARAMETER;
++    if ((r = MsiDecomposeDescriptorW( descriptor, product, feature, comp, &used ))) return r;
++    /* XP gives 0 for every descriptor it can decompose */
++    if (args_offset) *args_offset = 0;
++    args = descriptor + used;
++
++    if ((r = msi_locate_product( product, &ctx ))) return r;
++    if (MsiQueryFeatureStateW( product, feature ) == INSTALLSTATE_UNKNOWN) return ERROR_UNKNOWN_FEATURE;
++    if (!comp[0] && get_first_component( product, feature, comp, ARRAY_SIZE( comp ) ))
++        return ERROR_INSTALL_FAILURE;
++
++    /* Installing what is missing is not implemented. */
++    if (MsiGetComponentPathW( product, comp, NULL, &len ) != INSTALLSTATE_LOCAL) return ERROR_INSTALL_FAILURE;
++    if (!(ret = malloc( (++len + lstrlenW( args ) + 2) * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
++    ret[0] = '"';
++    if (MsiGetComponentPathW( product, comp, ret + 1, &len ) != INSTALLSTATE_LOCAL)
++    {
++        free( ret );
++        return ERROR_INSTALL_FAILURE;
++    }
++    lstrcatW( ret, L"\"" );
++    lstrcatW( ret, args );
++    MsiUseFeatureW( product, feature );
++
++    *command = ret;
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ * MsiProvideComponentFromDescriptorW     [MSI.@]
++ */
++UINT WINAPI MsiProvideComponentFromDescriptorW( const WCHAR *descriptor, WCHAR *path, DWORD *path_len,
++                                                DWORD *args_offset )
++{
++    WCHAR *command;
++    DWORD len;
++    UINT r;
++
++    TRACE( "%s, %p, %p, %p\n", debugstr_w(descriptor), path, path_len, args_offset );
++
++    if ((r = get_descriptor_command( descriptor, &command, args_offset ))) return r;
++    len = lstrlenW( command );
++
++    if (path && !path_len) r = ERROR_INSTALL_FAILURE;
++    else if (path && len >= *path_len) r = ERROR_MORE_DATA;
++    else if (path) lstrcpyW( path, command );
++    if (path_len) *path_len = len;
++
++    free( command );
++    return r;
++}
++
++/***********************************************************************
++ * MsiProvideComponentFromDescriptorA     [MSI.@]
++ */
++UINT WINAPI MsiProvideComponentFromDescriptorA( const char *descriptor, char *path, DWORD *path_len,
++                                                DWORD *args_offset )
++{
++    WCHAR *descriptorW = NULL, *command;
++    DWORD len;
++    UINT r;
++
++    TRACE( "%s, %p, %p, %p\n", debugstr_a(descriptor), path, path_len, args_offset );
++
++    if (descriptor && !(descriptorW = strdupAtoW( descriptor ))) return ERROR_OUTOFMEMORY;
++    r = get_descriptor_command( descriptorW, &command, args_offset );
++    free( descriptorW );
++    if (r != ERROR_SUCCESS) return r;
++    len = WideCharToMultiByte( CP_ACP, 0, command, -1, NULL, 0, NULL, NULL ) - 1;
++
++    if (path && !path_len) r = ERROR_INSTALL_FAILURE;
++    else if (path && len >= *path_len) r = ERROR_MORE_DATA;
++    else if (path) WideCharToMultiByte( CP_ACP, 0, command, -1, path, *path_len, NULL, NULL );
++    if (path_len) *path_len = len;
++
++    free( command );
++    return r;
++}
++
+ /***********************************************************************
+  * MsiBeginTransactionA     [MSI.@]
+  */

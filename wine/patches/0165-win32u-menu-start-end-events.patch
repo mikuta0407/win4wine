@@ -1,0 +1,56 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: report EVENT_SYSTEM_MENUSTART and EVENT_SYSTEM_MENUEND
+
+Purpose: the proxy learns when a program opens a menu, so that it can tell
+when one hangs with its menu open (bridge-wm/hung.c): such a thread holds the
+mouse (its X grab), and no click reaches the WM, which would otherwise notice.
+Windows behavior: documented (WinEvents): EVENT_SYSTEM_MENUSTART when a menu
+bar or the window menu is entered, EVENT_SYSTEM_MENUEND when it is left, for
+the window with OBJID_MENU or OBJID_SYSMENU; a popup menu (TrackPopupMenu) has
+OBJID_WINDOW here. The object of popups is not checked on Windows.
+Wine before: the menu loop sent neither event.
+Change: init_tracking and exit_tracking send them.
+Evidence: tests/hung-window.c menu in the bench: with the program hanging
+while its menu was open, its ghost showed after 5 seconds and the Start menu
+opened again; before, no click reached anything until the program answered.
+Scope: all of Wine (no opt-in); only out-of-context WinEvent hooks see more.
+---
+ dlls/win32u/menu.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 81167d4..772139a 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -4846,6 +4846,13 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+     return executed_menu_id;
+ }
+ 
++/* the object of EVENT_SYSTEM_MENUSTART and EVENT_SYSTEM_MENUEND */
++static LONG get_tracking_object( const struct menu *menu, BOOL is_popup )
++{
++    if (is_popup) return OBJID_WINDOW;
++    return menu && (menu->wFlags & MF_SYSMENU) ? OBJID_SYSMENU : OBJID_MENU;
++}
++
+ static BOOL init_tracking( HWND hwnd, HMENU handle, BOOL is_popup, UINT flags )
+ {
+     struct menu *menu;
+@@ -4869,6 +4876,8 @@ static BOOL init_tracking( HWND hwnd, HMENU handle, BOOL is_popup, UINT flags )
+ 
+     exit_menu = FALSE;
+ 
++    NtUserNotifyWinEvent( EVENT_SYSTEM_MENUSTART, hwnd, get_tracking_object( menu, is_popup ), CHILDID_SELF );
++
+     /* Send WM_ENTERMENULOOP and WM_INITMENU message only if TPM_NONOTIFY flag is not specified */
+     if (!(flags & TPM_NONOTIFY))
+        send_message( hwnd, WM_ENTERMENULOOP, is_popup, 0 );
+@@ -4890,6 +4899,8 @@ static BOOL exit_tracking( HWND hwnd, BOOL is_popup )
+     TRACE( "hwnd=%p\n", hwnd );
+ 
+     send_message( hwnd, WM_EXITMENULOOP, is_popup, 0 );
++    NtUserNotifyWinEvent( EVENT_SYSTEM_MENUEND, hwnd, get_tracking_object( unsafe_menu_ptr( top_popup_hmenu ), is_popup ),
++                          CHILDID_SELF );
+     NtUserShowCaret( 0 );
+     top_popup = 0;
+     top_popup_hmenu = NULL;

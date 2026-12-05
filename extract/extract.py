@@ -24,9 +24,17 @@ FILES = {
                      'duser.dll'), 'system32'),
     # XP's Display Properties (Themes, Desktop, Screen Saver, Appearance, Settings).
     **dict.fromkeys(('desk.cpl', 'themeui.dll', 'deskadp.dll', 'deskmon.dll', 'logon.scr'), 'cpl'),
+    # XP's other screen savers, listed by the Screen Saver tab (prefix/extras.py
+    # puts them in syswow64 with logon.scr, "Windows XP").
+    **dict.fromkeys(('scrnsave.scr', 'ss3dfo.scr', 'ssbezier.scr', 'ssflwbox.scr', 'ssmarque.scr',
+                     'ssmypics.scr', 'ssmyst.scr', 'sspipes.scr', 'ssstars.scr', 'sstext3d.scr'), 'screensavers'),
     # Icons and dialog templates of the notification area's network, battery
-    # and volume icons (xp-explorer/helpers/xptray.c).
-    **dict.fromkeys(('stobject.dll', 'powercfg.cpl', 'batmeter.dll', 'netshell.dll', 'sndvol32.exe', 'xpsp2res.dll'), 'tray'),
+    # and volume icons, and the icons and texts of its hotplug balloons
+    # (xp-explorer/helpers/xptray.c). And winsrv.dll, for its "End Program"
+    # dialog and texts, and win32k.sys, for the "(Not Responding)" of a hung
+    # window's title, a message of its message table (bridge-wm/hung.c).
+    **dict.fromkeys(('stobject.dll', 'powercfg.cpl', 'batmeter.dll', 'netshell.dll', 'sndvol32.exe', 'xpsp2res.dll',
+                     'hotplug.dll', 'newdev.dll', 'winsrv.dll', 'win32k.sys'), 'tray'),
     # Internet Explorer 6 for the desktop's Internet icon, installed beside its
     # iexplore.exe (prefix/extras.py), never over Wine's system DLLs.
     **dict.fromkeys(('iexplore.exe', 'mshtml.dll', 'mshtmled.dll', 'mshtmler.dll', 'mshtml.tlb', 'jscript.dll',
@@ -46,8 +54,23 @@ FILES = {
     # Languages (input.dll) and what they load, and the INFs that list XP's
     # keyboard layouts (prefix/extras.py).
     **dict.fromkeys(('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll', 'intl.inf', 'hivesys.inf'), 'intl'),
-    # XP's registry defaults (sounds, Explorer settings), read by prefix/extras.py.
-    **dict.fromkeys(('hivedef.inf', 'hivesft.inf'), 'inf'),
+    # XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
+    # Wine's mpr.dll asks mprui.dll for (patch 0176), and what mprui loads that
+    # Wine does not have; and XP's Sharing tab, ntshrui.dll (prefix/extras.py).
+    **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
+                     'ntshrui.dll'), 'network'),
+    # XP's "Enter Network Password" dialog, whose banner of keys the permission
+    # prompt draws (greeter/permission.py).
+    'credui.dll': 'credui',
+    # XP's Printers and Faxes: its folder, queue and property windows, which
+    # Wine's printui.dll does not have (prefix/extras.py).
+    **dict.fromkeys(('printui.dll', 'compstui.dll'), 'print'),
+    # XP's registry defaults (sounds, Explorer settings, file types and their
+    # icons), read by prefix/extras.py.
+    **dict.fromkeys(('hivedef.inf', 'hivesft.inf', 'hivecls.inf'), 'inf'),
+    # XP's proxies for the shell's COM interfaces. Taskbar Properties' Customize
+    # Notifications reaches the notification area through two that Wine's lacks.
+    'actxprxy.dll': 'com',
     # Image thumbnails and previews in folder windows (and Windows Picture and Fax Viewer).
     'shimgvw.dll': 'shell',
     # XP's Windows Classic theme for Display Properties (CLASSIC.THE_ on the CD).
@@ -69,19 +92,19 @@ FILES = {
     'metal_ss.dll': 'themes/Luna/Shell/Metallic',
 }
 
-# English XP's own fonts where Japanese XP uses MS UI Gothic: its Luna theme's
+# Western XP fonts where Japanese XP uses MS UI Gothic: the Luna theme's
 # Franklin Gothic Medium (Start panel), the Welcome screen's Arial with its
 # bold and italic faces, Microsoft Sans Serif behind MS Shell Dlg, and the
-# console's raster Terminal font (code page 437), which Wine does not have.
-LANGUAGE_FILES = {
-    'en': dict.fromkeys(('framd.ttf', 'framdit.ttf', 'arialbd.ttf', 'arialbi.ttf', 'ariali.ttf',
-                         'micross.ttf', 'vgaoem.fon'), 'fonts'),
-}
+# console's raster Terminal fonts, which Wine does not have.
+WESTERN_FONTS = dict.fromkeys(('framd.ttf', 'framdit.ttf', 'arialbd.ttf', 'arialbi.ttf', 'ariali.ttf',
+                               'micross.ttf', 'vgaoem.fon'), 'fonts')
+LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}}
 
 # Files that XP's setup installs under another name (LAYOUT.INF).
 RENAMED = {'classic.the': 'Windows Classic.theme'}
 # Groups a later version added; setup.sh adds them to an earlier extraction (--only).
-ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes')
+ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes',
+                'screensavers', 'com', 'network', 'credui', 'print')
 
 
 def setup_sources(paths):
@@ -131,12 +154,14 @@ def media_files(paths):
 
 def missing_groups(output):
     """The ADDED_GROUPS an extraction made before them lacks."""
-    def has(path):
-        return (output / path).exists()
-    checks = {'cpl': 'cpl/desk.cpl', 'tray': 'tray/xpsp2res.dll', 'ie': 'ie/iexplore.exe',
-              'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivedef.inf', 'shell': 'shell/shimgvw.dll',
+    def has(paths):
+        return all((output / path).exists() for path in ((paths,) if isinstance(paths, str) else paths))
+    checks = {'cpl': 'cpl/desk.cpl', 'tray': ('tray/hotplug.dll', 'tray/winsrv.dll', 'tray/win32k.sys'),
+              'ie': 'ie/iexplore.exe', 'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': 'shell/shimgvw.dll',
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
-              'themes': 'themes/Windows Classic.theme'}
+              'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
+              'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
+              'print': ('print/printui.dll', 'print/compstui.dll')}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 

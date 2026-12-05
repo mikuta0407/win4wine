@@ -11,7 +11,7 @@ from pathlib import Path
 # start. XP's Welcome screen uses images extracted from the XP media.
 SHELLS = {
     'xp': dict(marker='xp-shell.json', module='xp-explorer', command=r'C:\xp\xp-explorer.exe',
-               stage=('prefix/stage.py',), welcome='greeter/xp-splash.py', folders=False, name=None, switcher=None),
+               stage=('prefix/stage.py',), welcome='greeter/xp-splash.py', folders=True, name=None, switcher=None),
     'reactos': dict(marker='reactos-shell.json', module='ros-explorer', command=r'C:\ros\ros-explorer.exe',
                     stage=('prefix/reactos.py', 'stage'), welcome=None, folders=True, name='reactos',
                     switcher='reactos'),
@@ -35,8 +35,15 @@ def environment(base, config, shell):
     prefix = Path(config['prefix']).resolve(strict=True)
     # WIN4WINE_EXTERNAL_SHELL is the opt-in of win4wine's Wine changes: without
     # it a program gets Wine's own behaviour (no Windows 7 Basic frames, for one).
+    # No winemenubuilder: for each link an installer saves on the desktop it
+    # writes a Linux launcher (NAME.desktop) beside it, into the prefix's
+    # Desktop folder, which the shell shows as a desktop item of its own.
+    # No Mono and no Gecko. In XP's prefix the registry disables mshtml (for
+    # every program but iexplore.exe, which gets XP's): an override here would
+    # beat it and leave Internet Explorer 6 without its HTML engine.
+    disabled = 'mscoree' if shell['module'] == 'xp-explorer' else 'mscoree,mshtml'
     env = dict(base, WINEPREFIX=str(prefix), WIN4WINE_EXTERNAL_SHELL='1',
-               WINEDLLOVERRIDES=f'explorer=b;{shell["module"]}=n;mscoree,mshtml=;uxtheme=b')
+               WINEDLLOVERRIDES=f'explorer=b;{shell["module"]}=n;{disabled}=;uxtheme=b;winemenubuilder.exe=d')
     if shell['folders']:
         # Wine's explorer.exe hands folder windows to the shell's own explorer.
         env['WIN4WINE_FOLDER_SHELL'] = shell['command']

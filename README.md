@@ -46,11 +46,29 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
   配色は ISO の HIVEDEF.INF と themeui.dll から作ります）、画像の縮小版とプレビュー、XP のサウンド（起動、ログオン、ログオフも）、
   ネットワーク接続、Internet Explorer 6、Windows Media Player 9、スタートメニューの左の列（インターネット、電子メール、
   よく使うプログラム）。どれもお手元の ISO のファイルで動きます（`prefix/extras.py`）。
+- **USB メモリとディスク イメージ**: USB メモリやメモリーカードを挿すと自動でマウントされ、「リムーバブル ディスク」として
+  ドライブ文字が付きます。XP の「取り出し」と「ハードウェアの安全な取り外し」、接続の音とバルーン、自動再生、暗号化（LUKS）した
+  USB メモリのパスワードの画面も XP のものです。.iso ファイルは右クリックの「マウント」で CD ドライブになります
+  （マウントとドライブ文字はどのシェルでも使えます。XP 以外のシェルでは、暗号化した USB メモリは開けません）。
+- **ネットワーク**: 「マイ ネットワーク」に LAN の機器（mDNS）が並びます。「ネットワーク ドライブの割り当て」で SMB の
+  共有フォルダをドライブにでき（gvfs）、ワークグループのコンピュータもたどれます。フォルダの「共有」タブから Samba で
+  フォルダを共有できます（XP のシェル）。
+- **ユーザー アカウントとアクセス権（XP のシェル）**: XP の「ユーザー アカウント」で、共有用の Linux のアカウントを作ったり
+  変えたりできます。管理者の権限が要るときは XP 風のパスワードの画面が出ます（polkit）。XP のアクセス権は Linux の
+  POSIX ACL と連動し、「このフォルダをプライベートにする」は Linux のプログラムにも効きます（[INSTALL.md](INSTALL.md) の注意も）。
+- **プリンタ**: CUPS のプリンタが「プリンタと FAX」に並び、プロパティ、印刷キュー、一時停止、通常使うプリンタ、削除が
+  CUPS に伝わります。PDF を作るプリンタも用意します。プリンタの追加は Linux の「プリンタの設定」で行います。
+  CUPS とのやり取りは Wine の中なので、どのシェルでも使えます。
+- **スクリーンセーバーとロック画面（XP のシェル、X11）**: XP のスクリーンセーバーが選べます。Win+L や、ふたを閉じたときに、
+  XP のようこそ画面の見た目のロック画面が出ます。
+- **フォルダの窓の追加**: 詳細表示に Linux のパーミッション、所有者、グループ、パスの列が出ます（XP のシェル）。
+  右クリックの「Linux の端末で開く」（ReactOS と Windows 7 のシェルではフォルダの窓の背景の右クリック）、ファイルの種類ごとの
+  XP のアイコン、「通知のカスタマイズ」の一覧もあります。
 - **キーボードの配列**: 最初は Linux のシステムの配列（`localectl`）です。コントロール パネルの「地域と言語のオプション」→
   「言語」→「詳細」（XP 自身のもの）で入力言語を足したり既定を変えたりすると、セッションの配列（Wayland では labwc、
   X11 では setxkbmap）がすぐに従います。2 つ以上なら XP と同じ左 Alt+Shift で切り替わります（`session/keyboard.py`）。
 - **日本語入力**: fcitx5 + Mozc です。Ctrl+Space（または全角/半角）で切り替えます。GTK、Qt、Wine のアプリで使えます。
-- **日本語版と英語版の XP**: どちらの ISO でも動きます。言語は ISO から自動で判断し、字体（英語版は Tahoma など）、
+- **日本語版と英語版の XP**: どちらの ISO でも動きます（ドイツ語版の ISO も認識します）。言語は ISO から自動で判断し、字体（英語版は Tahoma など）、
   ロケール、ようこそ画面をその XP に合わせます（英語版では日本語入力は設定しません）。
 - **Windows のアプリ**: WoW64 の Wine 11.0 で、32bit と 64bit のアプリが動きます。端末で `wine setup.exe` と打つと、
   インストーラーが作るショートカットは XP のスタートメニューに入ります。
@@ -148,7 +166,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```text
 LightDM ─ XP のようこそ画面 (greeter/)
    └─ XP Shell セッション (session/supervisor.py)
-        ├─ Wine 11.0 + 151 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 211 本のパッチ (wine/patches/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
@@ -175,6 +193,7 @@ LightDM ─ XP のようこそ画面 (greeter/)
   起動中のようこそ画面、タイトルバーのアニメーションと小さいアイコン、Arch Linux への対応、`xp.sh` など。
 - [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine 0094 の NdrStubCall3）。
 - [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
+- [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストの窓と「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（0152〜0201）、USB メモリとディスク イメージ、ネットワーク ドライブと共有、ユーザー アカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
 
 ## ライセンス
 

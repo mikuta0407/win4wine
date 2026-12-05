@@ -7,7 +7,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 ```text
 ディスプレイマネージャ（LightDM）
  └─ session/supervisor.py ……………… セッションの起動と見張り
-      ├─ bridge-wm/wm.py ……………… X11 のウィンドウマネージャー（WM）
+      ├─ bridge-wm/wm.c（wm.py）…… X11 のウィンドウマネージャー（WM）
       ├─ bridge-wm/tray.py …………… Linux のトレイアイコンの仲介
       ├─ fcitx5 …………………………… 日本語入力
       ├─ proxy.exe（Wine の上）……… Linux のウィンドウの代理と、XP の枠
@@ -39,16 +39,36 @@ win4wine がどの部品でできていて、どうつながっているかの�
   あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux_apps.py` の `relaunch.tsv`）。
   Wayland のセッションでは labwc が WM の代わりに `classes.tsv`（窓ごとの app_id か `WM_CLASS`）を書きます。
 
-## WM（`bridge-wm/wm.py`）
+## WM（`bridge-wm/wm.c`、`bridge-wm/wm.py`）
 
 X11 のウィンドウマネージャーです。枠を自分では描かず（reparent しません）、次のことをします。
+
+同じ動きをする 2 つの版があります（LunaticOS から）。`wm.c`（libxcb）は `bridge-wm/build.sh` が `.local/bridge/wm` にビルドし、
+セッションはこれを動かします。`wm.c` がビルドされていない（gcc か libxcb のヘッダーが無い）ときや、`session.json` が
+`"wm": "python"` のときは `wm.py`（python-xlib）を動かします。`wm.py` は窓のドラッグの 1 歩ごとに Atom N550 の CPU を約 5 ms
+使い、そのほとんどが python-xlib でした。`wm.c` はその 5 分の 1 以下です。片方を変えたらもう片方も変え、`tests/wm_parity.py` で
+同じ状態になることを確かめます（[development.md](development.md)）。
+`wm.c` が起動直後やセッションの途中で終わると、supervisor は `wm.py` を起動して続けます（`wm.py` は起動のときに表示中の窓を
+引き継ぎます。最小化して隠していた窓は引き継げません）。そのビルドの `wm.c` は、`~/.local/state/win4wine/wm-c-failed` に
+ファイルの更新時刻を記録し、ビルドし直すまで使いません。`wm.py` も終わったときは、これまでどおりセッションを終えます。
 
 - Wine の X11 ドライバが付ける `_WIN4WINE_CLASS` と `_WIN4WINE_HWND`（パッチ 0025）で、XP のデスクトップ（Progman）、タスクバー
   （Shell_TrayWnd）、スタートメニュー（DV2ControlHost）、proxy の枠、普通の Wine の窓、Linux の窓を見分けます。
 - デスクトップを一番下、タスクバーとスタートメニューを上に置きます。一番上の階層の WorkerW はデスクトップとして扱いません。
   XP と Windows 7 の「デスクトップの表示」は、窓を最小化したうえでデスクトップのアイコンを WorkerW に移し、それを窓の上に
-  上げるためです（実機で確認）。Win32 の最前面の窓（`_NET_WM_STATE_ABOVE`）と、
-  それが持つ窓はタスクバーより上に置きます。
+  上げるためです（実機で確認）。この WorkerW は画面全体を覆うので Wine は全画面にしますが、タスクバーより下に置きます。
+  その上の Alt+F4 は、閉じるとアイコンも一緒に消えるので、デスクトップと同じく「コンピュータの電源を切る」を開きます。
+  Win32 の最前面の窓（`_NET_WM_STATE_ABOVE`）と、それが持つ窓はタスクバーより上に置きます。最前面の窓同士は、プログラムが求めた順を
+  保ちます（XP のロゴのスクリーンセーバーは、最前面の黒い窓の上に最前面のロゴの窓を置きます）。ロック画面の上には、スクリーンセーバーの窓を全部その順で置きます。
+- 全画面（`_NET_WM_STATE_FULLSCREEN`）を扱います。求めた（またはその状態で現れた）Linux の窓は、枠なしで画面全体を覆い、
+  やめると元の四角に戻ります。その間も XP の枠は元の四角に残り（`geometry.tsv` で proxy にその四角を渡します）、タスクバーの
+  ボタンも残ります。枠の移動、proxy の `geometry` コマンド、窓自身の要求ではその間は動かさず、最大化や元に戻すは戻り先の四角
+  だけを変えます。Wine の全画面の窓の大きさは Wine が決めます。XP と同じく、有効な全画面の窓（Linux でも Wine でも）は、それが
+  持つ窓と一緒にタスクバーを覆います。最前面の窓はその上に残ります。
+- デスクトップかタスクバーがキーボードを持っているときの Alt+F4 は、`shellkeys.tsv` の `alt-f4` で proxy に伝え、proxy が
+  デスクトップ（Progman）に WM_CLOSE を送って「コンピュータの電源を切る」を開きます（XP と同じ）。
+- キーボードの音量キー（XF86AudioRaiseVolume・LowerVolume・Mute）で、既定の出力の音量を変えます（PipeWire の `wpctl`、無ければ
+  PulseAudio の `pactl`）。
 - タスクバーの位置から作業領域（`_NET_WORKAREA`）を作ります。
 - クリックでウィンドウを有効にします。デスクトップとタスクバーをクリックすると、そこにキーボードを渡します。
   上げた窓が持つ窓（`WM_TRANSIENT_FOR`。モーダルのダイアログなど）は、Windows と同じくその上に保ちます。
@@ -90,11 +110,14 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | ファイル | 書く側 → 読む側 | 中身 |
 |---|---|---|
 | `windows.tsv` | WM → proxy | Linux の窓の一覧。1 行に `XID(16進) TAB 最小化(0/1) TAB 有効(0/1) TAB 題名` |
+| `hung.tsv` | WM → proxy | ping に 1 秒答えていない Wine の窓。`XID TAB HWND TAB 閉じる途中か TAB 有効か`（下の「応答しないプログラム」） |
+| `ghosts.tsv` | proxy → WM | ゴーストの窓と、それが代わりをする窓。`ゴーストの HWND と窓の HWND`（16 進）。ゴーストを出す前に書きます |
+| `owners.tsv` | WM → proxy | `windows.tsv` の持ち主のある（transient の）Linux の窓の持ち主。`XID TAB 持ち主の XID`。`windows.tsv` より先に書きます |
 | `geometry.tsv` | WM → proxy | `XID x y 幅 高さ 最大化(0/1) 作業領域x 作業領域y 作業領域幅 作業領域高さ`（Linux の窓の中身の位置） |
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
 | `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`。WM はプロセスごとに番号の順に読みます |
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
-| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc。`番号 windows VK...` または `番号 ctrl-escape` |
+| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
 | `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv` | tray.py → proxy | トレイアイコン（下の「トレイアイコン」） |
 | `*.tray` | proxy → tray.py | トレイアイコンのクリックとメニューの選択 |
@@ -123,8 +146,44 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   `WM_NCACTIVATE` で枠の見た目を直接切り替えます。Windows と同じく Wine は、最後の入力を受けていないプロセスの
   SetForegroundWindow を断り、入力は Linux の窓に届くので、代理は Win32 の前面にはなれないことが多いためです。
   Luna の枠も、XP と同じく前面の窓ではなく `WM_NCACTIVATE` の状態で描きます（パッチ 0069）。
-- transient（ダイアログ）の Linux の窓には枠を付けず、タスクバーにも出しません。作業領域より大きいもの（小さい画面での GTK の
+- transient（ダイアログ）の Linux の窓には、XP の持ち主のある窓と同じく、持ち主の枠が持つ枠を付けます（LunaticOS から）。
+  タスクバーのボタンと Alt+Tab の項目は無く、ボタンは閉じるだけです。proxy は持ち主の枠の後に作ります（`owners.tsv`）。
+  持ち主に枠が無いものには普通の枠を付けます。重ね配置はせず、現れた位置に置きます。作業領域より大きいもの（小さい画面での GTK の
   ファイルを選ぶダイアログ）は作業領域に収まるように縮め、位置を指定しないもの（GTK 4）は親の窓の中央に置きます。
+
+## 応答しないプログラム（`bridge-wm/hung.c`）
+
+LunaticOS から取り込んだ仕組みです。Wine のスレッドは、自分の窓を自分で描き、動かし、上げ、有効にします。そのスレッドが固まると
+窓はそのまま残り、それを待つものも止まっていました。XP のタスクバーは `SwitchToThisWindow` で窓を切り替え、これが窓のスレッドを
+待っていました。proxy も Win32 の前面の決まりを通すために前面のスレッドと入力を共有していたので、有効にする処理が待っていました。
+窓のドラッグ中やメニューを開いたまま固まったスレッドは X のマウスのつかみも持ったままなので、ほかのどこにもクリックが
+届きませんでした。パッチ 0164 で `SwitchToThisWindow` は待たずに頼むようになり、proxy はどのスレッドとも入力を共有しません。
+
+固まった窓には、XP と同じく**ゴースト**が付きます。`Ghost` クラスの窓が、枠、最後の画像（窓の中身を覚えている X サーバーから）、
+題名の「（応答なし）」付きで、その窓の場所に出ます。動かす、最小化する、閉じることができます。閉じると XP の**「プログラムの終了」**の
+ダイアログで確かめます。ダイアログのテンプレートと文字は XP の `winsrv.dll`（`C:\xp\tray`。取り出しのグループ `tray`）のものです。
+「すぐに終了」でプログラムのプロセスを終わらせます。プログラムがまた応答すると、窓はゴーストの場所に戻り、ゴーストは消えます。
+シェルと proxy の窓は終わらせず、XP の「システムによってロックされています」のメッセージを出します（終わらせると supervisor が
+Wine を起動し直し、すべてのプログラムが終わるためです）。ReactOS と Windows 7 のシェルのセッションには `C:\xp\tray\winsrv.dll` が
+無いので、XP のダイアログの代わりに普通のメッセージを出します。
+
+- **気づき方**: WM は、Wine の窓を有効にするとき（クリック、Alt+Tab、タスクバー）と閉じるように頼むときに ping します
+  （`_NET_WM_PING`。Wine はスレッドのメッセージ ループから答えます）。1 秒たっても答えない窓は、答えるまで `hung.tsv` に載せます。
+  WM が起きるのはその 1 秒の間だけです。proxy の応答しない窓のためのスレッドは、それから `IsHungAppWindow`（5 秒間メッセージを
+  見ていない。タスク マネージャーと同じ判定）を 0.5 秒ごとに、固まっていなければ最長 30 秒聞きます。すべてのプログラムが答えて
+  いる間は何も見に行きません。ドラッグ中とメニューを開いた窓は、`EVENT_SYSTEM_MOVESIZESTART` と `EVENT_SYSTEM_MENUSTART`
+  （パッチ 0165）から、そのループが終わるまで 1 秒ごとに見ます。
+- **入れ替え**: proxy はゴーストを出す前に `ghosts.tsv` を書きます。WM はゴーストを窓のすぐ上に出し、窓と、それが持つ窓と、
+  そのスレッドが WM を通さずに出すもの（メニュー。見えなくなった窓はつかみを失います）を隠し、窓がキーボードを持っていれば
+  ゴーストに渡します。Wine はスレッドごとに X の接続を持つので、同じ resource base の窓が同じスレッドの窓です。タスクバーの
+  ボタンは同じ場所に残り（`HSHELL_WINDOWREPLACING`、続いて `HSHELL_WINDOWREPLACED`）、Alt+Tab には窓の代わりにゴーストが出ます。
+- **終わり**: ping に答えると WM が終わりにし、窓をゴーストの場所に戻します（ゴーストが最小化されていれば窓を最小化します）。
+  proxy はそれからゴーストを消します。プログラムが終われば、窓と一緒にゴーストも消えます。
+- **ゴーストの無い「プログラムの終了」**: タイトル バーの無い窓（全画面のゲーム）にはゴーストを付けませんが、固まった後の Alt+F4、
+  タスクバーのボタンの「閉じる」、タスク マネージャーの「タスクの終了」（`EndTask`、パッチ 0164）でダイアログを出します。
+  応答しても `EndTask` から 5 秒たって閉じないプログラムには、XP の「応答を待っています」のダイアログを出します。
+- ゴーストのアイコンは、WM が Linux の窓と同じく書く、窓の X のアイコンです（ほかのプロセスは、窓に聞かずに Win32 のアイコンを
+  得られないためです）。
 
 ## アイコン
 
@@ -139,6 +198,12 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   確定すると `switch XID` を送り、WM がその窓を有効にします。proxy が動いていなければ、WM が順に切り替えます。
   窓の形はシェルごとに違い（`WIN4WINE_SWITCHER`）、XP（既定）、ReactOS、Windows 7 の形があります。Windows 7 の形は
   テーマ（aero.msstyles）の `AltTab` クラスの部品で描き、項目に「デスクトップ」が入ります（選ぶとすべての窓を最小化します）。
+  項目の並びは最後に有効にした順です（LunaticOS から）。Windows では有効にした窓が上がるので Z order がその順になりますが、
+  ここでは Linux の窓の枠を有効にしても Win32 の Z order が変わらないので、proxy が順を覚えます。選んだ窓は proxy 自身が
+  Win32 の前面にします（前面のスレッドと入力を共有して頼みます）。XP と同じく、持ち主でつながる窓は、最初に見える 1 つの項目に
+  まとめます。モーダルのダイアログを開いたアプリは一覧に出て、選ぶとダイアログが有効になります。持ち主が隠れたダイアログ
+  （ファイルのプロパティ、ファイル名を指定して実行）は、タスクバーのボタンが無くても一覧に出ます。ツール ウィンドウと、
+  見える持ち主の横のダイアログは、自分の項目を持ちません。
 - **Windows キーと Ctrl+Esc**: Wine の窓にフォーカスがあるときは、そのまま Wine に渡します（パッチ 0029 でスタートメニューが
   開き、Win+R などのホットキーも Wine が処理します）。Linux の窓にフォーカスがあるときは、WM が Windows キーを離すまでの
   キーを受け取って `shellkeys.tsv` に書き、proxy が `SendInput` で Wine に入れます。
@@ -164,8 +229,12 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 
 ## セッション（`session/supervisor.py`）
 
-- 起動の順: XP のログオン画面 → WM → tray.py → fcitx5 → prefix の更新（`prefix/stage.py`）→ Linux のアプリのスタートメニュー
-  → proxy → XP のシェル。
+- 起動の順: XP のログオン画面 → WM → tray.py → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
+  デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
+  スタートメニューのピン留め）を数秒ずつずらして起動します（Python の補助プログラムは、Atom では 1 つ 1〜2 秒かかります）。
+- ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
+  終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
+- 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
 - タスクバーが出たら起動できたとみなします。XP のシェルや proxy が落ちたら、Wine を止めてやり直します。
   120 秒に 3 回失敗すると、XP の DLL を使わない別の prefix で、Wine 標準の explorer と xterm を起動します（復旧用）。
   このときは `WIN4WINE_EXTERNAL_SHELL` と `WIN4WINE_SHELL` を外し、パッチの変更が効かない素の Wine にします。
@@ -177,6 +246,9 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   `session/wineenv.py` が組み立てます。`win4wine-wine`（`session/wine.py`、`~/.local/bin` に入れます）も同じものを使い、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
   見た目になります）。セッションの中ではそのまま `wine` を起動します。
+  `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
+  シェルの窓に渡します（0090。XP、ReactOS、Windows 7 のどのシェルでも）。`control` と `control printers` もシェルの
+  コントロール パネルと「プリンタと FAX」を開きます（0208。XP と ReactOS）。
 - 周期的には起きません（起動中のタスクバーを待つ間だけ 1 秒ごとに確かめます）。ログは `~/.local/state/win4wine/` に書き、
   起動のたびに前回の分を `*.log.1` にします。Wine のログは既定ではエラーだけです（`WINEDEBUG=+timestamp,fixme-all`。
   セッションのすべての Windows のプログラムが受け継ぎます）。調べるときは `session.json` の `"debug"` で Wine のチャンネルを
@@ -190,6 +262,87 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   アイコンはアイコンテーマから .ico を作ります。
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は inotify で見張り、
   パッケージの導入・削除に追従します。
+
+## LunaticOS から入った機能
+
+[LunaticOS](https://github.com/chrisnew/LunaticOS) で作られ、取り込んだものです。パッチの説明やコメントにある「the bench」は
+LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作者が測った実機（Atom N550）のことです。
+
+### USB メモリとディスク イメージ
+
+- `session/removable.py` が `udisksctl monitor` を見て、USB メモリとメモリーカードを UDisks2 でマウントします
+  （`/media/利用者/ラベル`。Linux のプログラムからも見えます）。Wine の mountmgr.sys は UDisks2 に従い、パッチ 0169〜0174 で
+  1 つのドライブ文字の「リムーバブル ディスク」にし、取り出しでアンマウントと電源の切断をし、外したドライブの文字を空けます。
+- XP のシェルでは、接続の音とバルーン、「ハードウェアの安全な取り外し」を `xptray.exe` が、自動再生を `autoplay.exe` が
+  XP のファイルの文字とテンプレートで出します（XP では Shell Hardware Detection サービスがしていたこと）。
+  「ハードウェアの安全な取り外し」は USB メモリとディスク イメージだけを出し（コンピュータ自身の CD ドライブは出しません。0209）、
+  取り外しの前に、そのドライブを表示しているフォルダの窓を閉じます（XP と同じ。窓の変更通知がフォルダを開いたままにし、
+  アンマウントできませんでした）。
+  LUKS で暗号化した USB メモリは `xptray.exe --unlock`（msgina の「コンピュータのロックの解除」のテンプレート）でパスワードを聞き、
+  パスワードはパイプだけを通って `udisksctl unlock` に渡ります。
+- .iso の「マウント」は `linux-launch.exe --mount-iso` が `session/iso_mount.py` を起動し、UDisks2 でループデバイスに
+  読み取り専用でつなぎます。mountmgr.sys が CD ドライブにし、0171 で「取り出し」がアンマウントになります（ReactOS のシェルの
+  「取り出し」はドライブ `\\.\E:` を開くので、0207 でその名前も mountmgr.sys のデバイスに届きます）。
+
+### ネットワーク
+
+- マイ ネットワーク（`session/network_places.py`）: Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、Web ページ、プリンタ、SSH、
+  共有のあるコンピュータのショートカットを置きます。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
+- ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `linuxnp.dll`
+  （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
+  （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
+  `session/netdrive_watch.py` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
+  ほかのドライブが待たされないようにします）。
+- 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `linuxshare.dll` に共有を頼み、
+  `session/smb_share.py` が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
+
+### アクセス権とユーザー アカウント
+
+- Wine は DACL を拡張属性 `user.wine.dacl` に残します（0120）。XP のセッションでは 0187〜0194 で、XP のアクセス権を Linux の
+  POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（`session/posix_acl.py` と `session/wine_dacl.py` は
+  同じ形式を Python で読み書きします）。ホームフォルダはほかの人に開きません（0189）。
+- XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
+  `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
+  Linux と Samba のアカウントを変えます。
+- 管理者のパスワード: セッションの polkit のエージェント（`session/polkit_agent.py`）が、画面を灰色にした XP の見た目の
+  ダイアログ（`greeter/xp-permission.py`）で聞きます。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+
+### プリンタ
+
+- Wine の winspool（0195〜0201）が CUPS に従います。プリンタの変化の通知、プロパティのページ、印刷ジョブの一覧、
+  一時停止と取り消し、既定のプリンタ、削除を CUPS に伝えます。XP のシェルでは、XP の printui.dll と compstui.dll を
+  「プリンタと FAX」に使います（両方そろっているときだけ）。
+
+### スクリーンセーバーとロック画面（XP のシェル、X11）
+
+- `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
+  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.py`）を起動します。
+  ロック画面は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。パスワードは PAM（`/etc/pam.d/win4wine-lock`）が確かめます。
+- Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
+  いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.py` は、スリープの前と
+  `loginctl lock-session` でロックします。
+
+### フォルダの窓とそのほか
+
+- Linux の列: `linuxcols.dll`（XP の列ハンドラー）が NtQueryInformationByName（0168）でパーミッション、所有者、グループ、
+  Linux のパスを出します。同じ DLL の「Linux の端末で開く」は `linux-launch.exe --terminal` を起動します。
+- ReactOS と Windows 7 のシェルでは、`session/shell_verbs.py` が .iso の「マウント」と「Linux の端末で開く」を登録します
+  （`C:\xp\linux-apps` の `linux-launch.exe` を使います）。Windows 7 の端末は静的な動詞で、フォルダの窓の背景だけです。
+  フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
+  動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
+  背景に出します。
+- キーボードの配列: XP のセッションでは、proxy のスレッドが XP の入力言語のレジストリのキーを見て `session/keyboard.py` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
+
+### シェルごとの対応
+
+| 機能 | XP | ReactOS・Windows 7 |
+|---|---|---|
+| USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
+| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。Windows 7 の端末はフォルダの窓の背景だけ） |
+| プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
+| ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
+| スクリーンセーバー、ロック画面、管理者のパスワードの画面 | ○（X11） | ×（XP のファイルの画面を使います） |
+| Linux の列、ファイルの種類の XP のアイコン | ○ | × |
 
 ## ログイン画面（`greeter/`）
 

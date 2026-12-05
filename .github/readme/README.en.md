@@ -81,12 +81,29 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
   XP's sounds (startup, logon and logoff too),
   Network Connections, Internet Explorer 6, Windows Media Player 9, and the Start menu's left column (Internet,
   E-mail and the most used programs), all from your own ISO's files (`prefix/extras.py`).
+- **USB sticks and disc images**: USB sticks and memory cards are mounted as they are plugged in and become a "Removable
+  Disk" with a drive letter. XP's Eject and Safely Remove Hardware, the hotplug sounds and balloons, AutoPlay and the
+  password dialog of an encrypted (LUKS) stick are XP's own. "Mount" on an .iso file makes it a CD drive (mounting and
+  drive letters work in every shell; outside the XP shell an encrypted stick cannot be opened).
+- **Network**: My Network Places lists the devices of the local network (mDNS). Map Network Drive connects SMB shares
+  (through gvfs), and the workgroup's computers can be browsed. A folder's Sharing tab shares it through Samba (XP shell).
+- **User accounts and access rights (XP shell)**: XP's User Accounts makes and changes Linux accounts for sharing, after
+  an XP-style password prompt for administrator rights (polkit). XP's access rights follow Linux's POSIX ACLs and back,
+  so "Make this folder private" holds for Linux programs too (see the note in [INSTALL.en.md](INSTALL.en.md)).
+- **Printers**: CUPS's printers are listed in Printers and Faxes; Properties, the print queue, Pause, the default printer
+  and Delete reach CUPS. A PDF printer is set up. Printers are added with Linux's Print Settings. The CUPS part is in Wine,
+  so every shell has it.
+- **Screen savers and the lock screen (XP shell, X11)**: XP's screen savers, and a lock screen in the look of XP's Welcome
+  screen on Win+L or when the lid is closed.
+- **Folder windows**: the Details view shows Linux permissions, owner, group and path (XP shell); "Open in Linux
+  Terminal" on the context menu (in the ReactOS and Windows 7 shells, on a folder window's background), XP's icons for
+  file types, and Customize Notifications' list.
 - **Keyboard layout**: the Linux system's (`localectl`) at first. Add input languages or change the default in
   Control Panel, Regional and Language Options, Languages, Details (XP's own), and the session's layout (labwc on
   Wayland, setxkbmap on X11) follows at once; with two or more, Left Alt+Shift switches them as on XP
   (`session/keyboard.py`).
 - **Japanese input**: fcitx5 + Mozc, toggled with Ctrl+Space (or Zenkaku/Hankaku), in GTK, Qt and Wine applications.
-- **Japanese or English XP**: either ISO works. The language is detected from the ISO, and the fonts (Tahoma and others on
+- **Japanese or English XP**: either ISO works (German XP media is recognized too). The language is detected from the ISO, and the fonts (Tahoma and others on
   English XP), the locale and the Welcome screen follow that XP (no Japanese input is set up for English XP).
 - **Windows applications**: a WoW64 Wine 11.0 runs 32-bit and 64-bit programs. Run `wine setup.exe` in a terminal and
   the installer's shortcuts land in XP's Start menu.
@@ -151,7 +168,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
 ```text
 LightDM ─ XP Welcome greeter (greeter/)
    └─ XP Shell session (session/supervisor.py)
-        ├─ Wine 11.0 + 151 patches (wine/patches/)
+        ├─ Wine 11.0 + 211 patches (wine/patches/)
         │    └─ XP's explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's or Windows 7's in their sessions)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)
@@ -179,6 +196,7 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
   support, `xp.sh` and more.
 - [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in Wine 0094).
 - [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
+- [chrisnew](https://github.com/chrisnew) (Christian R.; [LunaticOS](https://github.com/chrisnew/LunaticOS)): the WM in C (`bridge-wm/wm.c`), ghost windows and End Program for programs that do not answer, frames for Linux dialogs, full screen, Alt+Tab's order, Wine fixes (0152 to 0201), USB sticks and disc images, network drives and sharing, user accounts and access rights, printers, screen savers and the lock screen, and more.
 
 ## License
 

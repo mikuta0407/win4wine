@@ -1,10 +1,11 @@
 /* Network, power and volume icons for XP's notification area.
  *
  * On XP these came from systray.exe/stobject.dll and netshell.dll; under Wine
- * there are none, so this program reads the Linux state instead:
+ * there are none, so this program reads the Linux state instead (and has XP's
+ * hotplug UI for removable drives, below):
  *   power    /sys/class/power_supply (battery level, AC, time remaining)
  *   network  /sys/class/net, /proc/net/route and nmcli (SSID, signal, speed)
- *   volume   wpctl (PipeWire) or pactl (PulseAudio)
+ *   volume   a bash helper on pactl subscribe (PulseAudio) or wpctl (PipeWire)
  * and shows XP's own icons, flyouts and the Network Connections panel, from
  * the user's ISO extracted into C:\xp\tray.
  *
@@ -14,9 +15,17 @@
 #define UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
+#include <ole2.h>
+#include <exdisp.h>
+#include <shlguid.h>
 #include <commctrl.h>
+#include <mmsystem.h>
 #include <shellapi.h>
+#include <shlwapi.h>
+#include <winioctl.h>
+#include <dbt.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +38,21 @@
 #define ID_POWER     1
 #define ID_NETWORK   2
 #define ID_VOLUME    3
-#define ID_COUNT     4
+#define ID_HOTPLUG   4
+#define ID_NEW_HARDWARE 5
+#define ID_DRIVES    6           /* network drives that were not reconnected */
+#define ID_COUNT     7
+#define WM_DRIVE     (WM_APP + 4)  /* wParam: the drive; lParam: event and flags */
+#define WM_EJECTED   (WM_APP + 5)  /* wParam: the drive; lParam: the error */
+#define WM_NOT_FORMATTED (WM_APP + 6)  /* wParam: the drive */
+#define WM_UNLOCKING (WM_APP + 7)  /* wParam: how long an unlocked drive may still take to arrive, ms */
+#define WM_UNLOCK_REPLY (WM_APP + 8)  /* to the password dialog; wParam: REPLY_... */
+#define WM_DRIVES_FAILED (WM_APP + 9)  /* network drives could not be reconnected */
+#define TIMER_NEW_HARDWARE 8
+#define TIMER_BALLOON 9
+#define TIMER_DRIVES 10
+#define TIMER_EJECTED 100          /* + the drive */
+#define CMD_EJECT    300           /* + the drive */
 #define TIMER_POLL   1
 #define TIMER_FIND   2
 #define TIMER_APPLY  3
@@ -158,7 +181,17 @@ static struct { const WCHAR *file; int id; HICON icon; } xp_icons[] = {
     { L"xpsp2res.dll", 1003, NULL }, /* 10 wireless connected */
     { L"xpsp2res.dll", 1004, NULL }, /* 11 wireless not connected */
     { L"xpsp2res.dll", 1018, NULL }, /* 12 wireless limited connectivity */
+    { L"stobject.dll", 210, NULL },  /* 13 safely remove hardware */
+    { L"newdev.dll", 200, NULL },    /* 14 found new hardware */
+    { L"C:\\xp\\native\\shell32.dll", 11, NULL }, /* 15 disconnected network drive */
 };
+
+/* Where XP's FILE is: among the files extracted for these icons, unless it
+ * names a path of its own. */
+static void xp_path(const WCHAR *file, WCHAR path[MAX_PATH])
+{
+    swprintf(path, MAX_PATH, wcschr(file, ':') ? L"%ls" : L"C:\\xp\\tray\\%ls", file);
+}
 
 static HICON xp_icon(int index)
 {
@@ -166,7 +199,7 @@ static HICON xp_icon(int index)
     {
         WCHAR path[MAX_PATH];
         HMODULE module;
-        swprintf(path, MAX_PATH, L"C:\\xp\\tray\\%ls", xp_icons[index].file);
+        xp_path(xp_icons[index].file, path);
         if ((module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE)))
             xp_icons[index].icon = LoadImageW(module, MAKEINTRESOURCEW(xp_icons[index].id), IMAGE_ICON, 16, 16, 0);
         if (!xp_icons[index].icon) xp_icons[index].icon = LoadIconW(NULL, IDI_APPLICATION);
@@ -239,15 +272,68 @@ static void set_icon(UINT id, BOOL show, HICON icon, const WCHAR *tip, const WCH
 
 /* ---- Linux side --------------------------------------------------------- */
 
-/* Reads a small file such as one of sysfs; returns FALSE if it is missing. */
+/* The sysfs and procfs files read in each poll stay open. A read from offset 0
+ * gives their current text, and Wine reads an open file without wineserver,
+ * where each CreateFile and CloseHandle is a request of its own: about 80 a
+ * second while the desktop is idle, with some 25 files read every second. */
+#define OPEN_FILES 48
+static struct
+{
+    WCHAR path[MAX_PATH];
+    HANDLE file;
+    ULONGLONG used;
+} open_files[OPEN_FILES];
+
+/* Reads all of a small file such as one of sysfs or procfs, at most SIZE - 1
+ * bytes; returns FALSE if it is missing. */
+static BOOL read_file(const WCHAR *path, char *buffer, DWORD size)
+{
+    int slot = -1, oldest = 0;
+    buffer[0] = 0;
+    for (int i = 0; i < OPEN_FILES; i++)
+    {
+        if (open_files[i].file && !wcscmp(open_files[i].path, path))
+        {
+            slot = i;
+            break;
+        }
+        if (open_files[i].used < open_files[oldest].used) oldest = i;
+    }
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        OVERLAPPED start = {0};
+        DWORD done = 0;
+        if (slot < 0)
+        {
+            HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (file == INVALID_HANDLE_VALUE) return FALSE;
+            slot = oldest;
+            if (open_files[slot].file) CloseHandle(open_files[slot].file);
+            wcsncpy(open_files[slot].path, path, MAX_PATH - 1);
+            open_files[slot].path[MAX_PATH - 1] = 0;
+            open_files[slot].file = file;
+        }
+        open_files[slot].used = GetTickCount64();
+        if (ReadFile(open_files[slot].file, buffer, size - 1, &done, &start))
+        {
+            buffer[done] = 0;
+            return TRUE;
+        }
+        /* Gone with its device (an interface or a battery): open it once more. */
+        CloseHandle(open_files[slot].file);
+        open_files[slot].file = NULL;
+        open_files[slot].path[0] = 0;
+        open_files[slot].used = 0;
+        oldest = slot;
+        slot = -1;
+    }
+    return FALSE;
+}
+
+/* Reads the first line of a small file such as one of sysfs; returns FALSE if it is missing. */
 static BOOL read_text(const WCHAR *path, char *buffer, DWORD size)
 {
-    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    DWORD done = 0;
-    if (file == INVALID_HANDLE_VALUE) return FALSE;
-    ReadFile(file, buffer, size - 1, &done, NULL);
-    CloseHandle(file);
-    buffer[done] = 0;
+    if (!read_file(path, buffer, size)) return FALSE;
     buffer[strcspn(buffer, "\r\n")] = 0;
     return TRUE;
 }
@@ -356,9 +442,173 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
     return ok;
 }
 
+/* The volume comes from a Unix helper (bash) that runs as long as xptray:
+ * with PulseAudio (or pipewire-pulse) it waits on `pactl subscribe` and
+ * writes "Volume: 0.62 [MUTED]" (or "none") to a state file when a sink or
+ * the default sink changes; with wpctl only, it reads the volume every 2 s
+ * itself. xptray reads that file each second through a handle that stays
+ * open, so the volume costs it no process starts and no wineserver requests.
+ * Wine starts a Unix program in a process of its own (it forks twice), so
+ * the helper cannot see xptray end through its parent. Instead xptray writes
+ * to an "alive" file each second, and the helper ends when that file is 30 s
+ * old (xptray ended or hangs); xptray starts a new one when the state file
+ * is gone. */
+static const char volume_script[] =
+    "f=$1 a=$2\n"
+    "alive() { local now t; printf -v now '%(%s)T' -1; t=$(stat -c %Y \"$a\" 2>/dev/null) || return 1; (( now - t < 30 )); }\n"
+    "vol() {\n"
+    "  local v m=\n"
+    "  if [ -n \"$pulse\" ]; then\n"
+    "    v=$(pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | awk '/Volume/{gsub(\"%\",\"\",$5); printf \"%.2f\", $5/100; exit}')\n"
+    "    case $(pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null) in *yes*) m=' [MUTED]';; esac\n"
+    "    if [ -n \"$v\" ]; then printf 'Volume: %s%s\\n' \"$v\" \"$m\"; else echo none; fi > \"$f\"\n"
+    "  else\n"
+    "    v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep Volume:)\n"
+    "    echo \"${v:-none}\" > \"$f\"\n"
+    "  fi\n"
+    "}\n"
+    "while alive; do\n"
+    "  if command -v pactl >/dev/null && pactl info >/dev/null 2>&1; then\n"
+    "    pulse=1\n"
+    "    coproc P { exec pactl subscribe 2>/dev/null; }\n"
+    "    vol\n"
+    "    while alive && [ -n \"${P[0]}\" ]; do\n"
+    "      if read -r -t 5 -u \"${P[0]}\" line; then\n"
+    "        case $line in\n"
+    "        *\" on sink \"*|*\" on server \"*)\n"
+    /* A held volume key sends a burst: read the volume once after it. */
+    "          while read -r -t 0.1 -u \"${P[0]}\" line; do :; done\n"
+    "          vol;;\n"
+    "        esac\n"
+    "      elif (( $? <= 128 )); then break\n" /* pactl ended (the sound server restarts) */
+    "      fi\n"
+    "    done\n"
+    "    kill \"$P_PID\" 2>/dev/null; wait \"$P_PID\" 2>/dev/null\n"
+    "  else\n"
+    "    pulse=; command -v wpctl >/dev/null && vol || echo none > \"$f\"\n"
+    "  fi\n"
+    "  sleep 2\n"
+    "done\n"
+    "rm -f \"$f\" \"$a\" \"$0\"\n";
+
+static WCHAR volume_state[MAX_PATH], volume_alive_path[MAX_PATH + 8];
+static HANDLE volume_alive = INVALID_HANDLE_VALUE;
+static ULONGLONG volume_helper_started;
+static BOOL volume_helper_failed, volume_helper_heard;
+
+static void unix_path(const WCHAR *dos, WCHAR *out)
+{
+    wcscpy(out, dos + 2);
+    for (WCHAR *p = out; *p; p++) if (*p == L'\\') *p = L'/';
+}
+
+static void touch_volume_alive(void)
+{
+    OVERLAPPED start = {0};
+    DWORD done;
+    WriteFile(volume_alive, "1", 1, &done, &start);
+}
+
+static BOOL start_volume_helper(void)
+{
+    WCHAR script_path[MAX_PATH + 8], state_unix[MAX_PATH], alive_unix[MAX_PATH + 8], script_unix[MAX_PATH + 8];
+    WCHAR command[4 * MAX_PATH];
+    HANDLE file;
+    DWORD done;
+    BOOL ok;
+
+    if (!exists(L"Z:\\bin\\bash") && !exists(L"Z:\\usr\\bin\\bash")) return FALSE;
+    if (!GetTempFileNameW(L"Z:\\tmp", L"xpv", 0, volume_state)) return FALSE;
+    swprintf(script_path, ARRAYSIZE(script_path), L"%ls.sh", volume_state);
+    swprintf(volume_alive_path, ARRAYSIZE(volume_alive_path), L"%ls.alive", volume_state);
+    file = CreateFileW(script_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    ok = WriteFile(file, volume_script, sizeof(volume_script) - 1, &done, NULL);
+    CloseHandle(file);
+    volume_alive = CreateFileW(volume_alive_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                               CREATE_ALWAYS, 0, NULL);
+    if (ok && volume_alive != INVALID_HANDLE_VALUE)
+    {
+        touch_volume_alive();
+        unix_path(volume_state, state_unix);
+        unix_path(volume_alive_path, alive_unix);
+        unix_path(script_path, script_unix);
+        swprintf(command, ARRAYSIZE(command), L"exec bash '%ls' '%ls' '%ls' </dev/null >/dev/null 2>&1",
+                 script_unix, state_unix, alive_unix);
+        ok = spawn(command, NULL);
+    }
+    else ok = FALSE;
+    if (!ok)
+    {
+        if (volume_alive != INVALID_HANDLE_VALUE) CloseHandle(volume_alive);
+        volume_alive = INVALID_HANDLE_VALUE;
+        DeleteFileW(volume_alive_path);
+        DeleteFileW(script_path);
+        DeleteFileW(volume_state);
+        return FALSE;
+    }
+    volume_helper_started = GetTickCount64();
+    return TRUE;
+}
+
+static void stop_volume_helper(void)
+{
+    if (volume_alive == INVALID_HANDLE_VALUE) return;
+    CloseHandle(volume_alive);
+    volume_alive = INVALID_HANDLE_VALUE;
+    /* The helper ends at its next check, within 5 s, and removes the rest. */
+    DeleteFileW(volume_alive_path);
+}
+
+/* With the helper running, TRUE and the volume from its state file. An empty
+ * file (before the first reading, or while the helper rewrites it) keeps the
+ * last volume. */
+static BOOL read_volume_helper(void)
+{
+    char out[256], *p;
+    if (volume_helper_failed) return FALSE;
+    if (volume_alive == INVALID_HANDLE_VALUE && !start_volume_helper())
+    {
+        volume_helper_failed = TRUE;
+        return FALSE;
+    }
+    /* The helper ended (it removes its files): start another. */
+    if (tick % 10 == 5 && !exists(volume_state))
+    {
+        stop_volume_helper();
+        volume_helper_heard = FALSE;
+        if (!start_volume_helper())
+        {
+            volume_helper_failed = TRUE;
+            return FALSE;
+        }
+    }
+    touch_volume_alive();
+    if (!read_file(volume_state, out, sizeof(out)) || !out[0])
+    {
+        /* No answer in 10 s: give it up and read the volume as before. */
+        if (!volume_helper_heard && GetTickCount64() - volume_helper_started > 10000)
+        {
+            stop_volume_helper();
+            volume_helper_failed = TRUE;
+            return FALSE;
+        }
+        return TRUE;
+    }
+    volume_helper_heard = TRUE;
+    if (!(p = strstr(out, "Volume:"))) volume = -1;
+    else
+    {
+        volume = (int)(atof(p + 7) * 100 + 0.5);
+        muted = strstr(out, "MUTED") != NULL;
+    }
+    return TRUE;
+}
+
 static void poll_volume(void)
 {
     char out[1024], *p;
+    if (read_volume_helper()) return;
     /* Their warnings (PipeWire's about RTKit) would come before the volume. */
     if (!capture(L"if command -v wpctl >/dev/null; then wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null; "
                  L"elif command -v pactl >/dev/null; then "
@@ -374,23 +624,51 @@ static void poll_volume(void)
     muted = strstr(out, "MUTED") != NULL;
 }
 
+/* The entries of a directory such as /sys/class/net, listed again every ten
+ * seconds: adapters and batteries come and go rarely, and each listing costs
+ * wineserver requests of its own. */
+typedef struct
+{
+    WCHAR names[16][32];
+    int count;
+    ULONGLONG listed;
+} LISTING;
+
+static int list_directory(const WCHAR *pattern, LISTING *list)
+{
+    ULONGLONG now = GetTickCount64();
+    if (!list->listed || now - list->listed >= 10000)
+    {
+        WIN32_FIND_DATAW found;
+        HANDLE search = FindFirstFileW(pattern, &found);
+        list->count = 0;
+        list->listed = now;
+        if (search != INVALID_HANDLE_VALUE)
+        {
+            do
+                if (found.cFileName[0] != '.' && list->count < 16 && wcslen(found.cFileName) < 32)
+                    wcscpy(list->names[list->count++], found.cFileName);
+            while (FindNextFileW(search, &found));
+            FindClose(search);
+        }
+    }
+    return list->count;
+}
+
 static void poll_power(void)
 {
-    WIN32_FIND_DATAW found;
-    HANDLE search = FindFirstFileW(L"Z:\\sys\\class\\power_supply\\*", &found);
+    static LISTING supplies;
     long long energy = 0, full = 0, power = 0;
-    int batteries = 0;
+    int batteries = 0, count = list_directory(L"Z:\\sys\\class\\power_supply\\*", &supplies);
     battery = -1;
     on_ac = 0;
     charging = 0;
     minutes_left = -1;
-    if (search == INVALID_HANDLE_VALUE) return;
-    do
+    for (int i = 0; i < count; i++)
     {
         WCHAR directory[MAX_PATH], path[MAX_PATH];
         char text[64];
-        if (found.cFileName[0] == '.') continue;
-        swprintf(directory, MAX_PATH, L"Z:\\sys\\class\\power_supply\\%ls", found.cFileName);
+        swprintf(directory, MAX_PATH, L"Z:\\sys\\class\\power_supply\\%ls", supplies.names[i]);
         swprintf(path, MAX_PATH, L"%ls\\type", directory);
         if (!read_text(path, text, sizeof(text))) continue;
         if (!strcmp(text, "Mains"))
@@ -410,8 +688,7 @@ static void poll_power(void)
             if (read_text(path, text, sizeof(text)) && !strcmp(text, "Charging")) charging = 1;
             if (battery < 0) battery = (int)read_number(directory, L"capacity", -1);
         }
-    } while (FindNextFileW(search, &found));
-    FindClose(search);
+    }
     if (!batteries) return;
     if (full > 0) battery = (int)(energy * 100 / full);
     if (battery > 100) battery = 100;
@@ -421,13 +698,7 @@ static void poll_power(void)
 /* The whole routing table: read_text keeps only a first line. */
 static void read_routes(char *route, DWORD size)
 {
-    HANDLE file = CreateFileW(L"Z:\\proc\\net\\route", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    DWORD done = 0;
-    route[0] = 0;
-    if (file == INVALID_HANDLE_VALUE) return;
-    ReadFile(file, route, size - 1, &done, NULL);
-    CloseHandle(file);
-    route[done] = 0;
+    read_file(L"Z:\\proc\\net\\route", route, size);
 }
 
 /* Whether NAME has a route in ROUTE, or with DEFAULT_ONLY the default route. */
@@ -516,15 +787,10 @@ static void poll_interface(NETSTATE *state, const char *route, BOOL detail)
     }
     /* Without NetworkManager: the link quality of /proc/net/wireless (out of 70). */
     {
-        HANDLE file = CreateFileW(L"Z:\\proc\\net\\wireless", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        DWORD done = 0;
         char name[32];
         state->signal = -1;
         state->ssid[0] = 0;
-        if (file == INVALID_HANDLE_VALUE) return;
-        ReadFile(file, text, sizeof(text) - 1, &done, NULL);
-        CloseHandle(file);
-        text[done] = 0;
+        if (!read_file(L"Z:\\proc\\net\\wireless", text, sizeof(text))) return;
         WideCharToMultiByte(CP_UTF8, 0, state->name, -1, name, sizeof(name), NULL, NULL);
         for (line = strtok(text, "\n"); line; line = strtok(NULL, "\n"))
         {
@@ -543,38 +809,33 @@ static void poll_interface(NETSTATE *state, const char *route, BOOL detail)
  * left out. The poll also notes when each interface came up. */
 static void poll_network(BOOL detail)
 {
-    WIN32_FIND_DATAW found;
-    HANDLE search;
+    static LISTING interfaces;
     char route[8192];
     WCHAR best[32] = L"", path[MAX_PATH], directory[MAX_PATH];
-    int best_rank = 0;
+    int best_rank = 0, count;
 
     read_routes(route, sizeof(route));
-    search = FindFirstFileW(L"Z:\\sys\\class\\net\\*", &found);
-    if (search != INVALID_HANDLE_VALUE)
+    count = list_directory(L"Z:\\sys\\class\\net\\*", &interfaces);
+    for (int i = 0; i < count; i++)
     {
-        do
+        const WCHAR *name = interfaces.names[i];
+        ULONGLONG *since;
+        int rank;
+        swprintf(directory, MAX_PATH, L"Z:\\sys\\class\\net\\%ls", name);
+        if ((since = net_time(name)))
         {
-            ULONGLONG *since;
-            int rank;
-            if (found.cFileName[0] == '.') continue;
-            swprintf(directory, MAX_PATH, L"Z:\\sys\\class\\net\\%ls", found.cFileName);
-            if ((since = net_time(found.cFileName)))
-            {
-                if (!interface_up(directory)) *since = 0;
-                else if (!*since) *since = GetTickCount64();
-            }
-            swprintf(path, MAX_PATH, L"%ls\\device", directory);
-            if (!exists(path)) continue;
-            swprintf(path, MAX_PATH, L"%ls\\wireless", directory);
-            rank = has_route(route, found.cFileName, TRUE) ? 3 : exists(path) ? 2 : 1;
-            if (rank > best_rank)
-            {
-                best_rank = rank;
-                wcsncpy(best, found.cFileName, 31);
-            }
-        } while (FindNextFileW(search, &found));
-        FindClose(search);
+            if (!interface_up(directory)) *since = 0;
+            else if (!*since) *since = GetTickCount64();
+        }
+        swprintf(path, MAX_PATH, L"%ls\\device", directory);
+        if (!exists(path)) continue;
+        swprintf(path, MAX_PATH, L"%ls\\wireless", directory);
+        rank = has_route(route, name, TRUE) ? 3 : exists(path) ? 2 : 1;
+        if (rank > best_rank)
+        {
+            best_rank = rank;
+            wcsncpy(best, name, 31);
+        }
     }
     if (!best_rank)
     {
@@ -633,9 +894,8 @@ static const WORD *template_string(const WORD *p, const WCHAR **text)
     return p + wcslen((const WCHAR *)p) + 1;
 }
 
-static void xp_dialog_text(const WCHAR *file, UINT dialog, int control, const WCHAR *fallback, WCHAR *out, int size)
+static void dialog_text(HMODULE module, UINT dialog, int control, const WCHAR *fallback, WCHAR *out, int size)
 {
-    HMODULE module = xp_module(file);
     HRSRC resource = module ? FindResourceW(module, MAKEINTRESOURCEW(dialog), (LPCWSTR)RT_DIALOG) : NULL;
     const WORD *p = resource ? LockResource(LoadResource(module, resource)) : NULL;
     const WCHAR *text = NULL;
@@ -681,6 +941,11 @@ static void xp_dialog_text(const WCHAR *file, UINT dialog, int control, const WC
         }
         p = (const WORD *)((const BYTE *)p + 2 + *p);
     }
+}
+
+static void xp_dialog_text(const WCHAR *file, UINT dialog, int control, const WCHAR *fallback, WCHAR *out, int size)
+{
+    dialog_text(xp_module(file), dialog, control, fallback, out, size);
 }
 
 /* xptray's own words, for what XP's files have no text: Japanese in a
@@ -854,6 +1119,702 @@ static void show_network(void)
     set_icon(ID_NETWORK, TRUE, xp_icon(index), tip, balloon ? title : NULL, balloon ? info : NULL, NIIF_INFO);
 }
 
+/* ---- XP's hotplug UI ----------------------------------------------------
+ * On XP these came from the PnP manager (the Found New Hardware balloons),
+ * stobject.dll with hotplug.dll (the Safely Remove Hardware icon) and the Shell
+ * Hardware Detection service (AutoPlay). Here they follow the WM_DEVICECHANGE
+ * messages that Wine's mountmgr.sys broadcasts for USB sticks, memory cards and
+ * mounted disc images (Wine patch 0170): the sounds, the balloons, the icon and
+ * its menu, and autoplay.exe for each drive that arrives. Windows APIs only. */
+
+typedef struct
+{
+    BOOL listed;            /* a removable drive or disc the notifications told of */
+    BOOL media;             /* it has a volume */
+    BOOL stick;             /* a USB stick or memory card: real hardware */
+    BOOL sd;                /* on an SD bus */
+    BOOL image;             /* a disc image's drive (mountmgr.sys: a file's) */
+    BOOL at_logon;          /* there before xptray, and not yet mounted */
+    ULONGLONG unmounted;    /* when its volume went */
+    WCHAR serial[128];      /* the drive's, the same for its partitions */
+} DRIVE;
+
+static DRIVE drives[26];
+static BOOL ejecting[26];           /* by us, from the menu, */
+static DRIVE ejected[26];           /* and what the drive was then */
+static WCHAR safe_serial[128];      /* the drive last said to be safe to remove, */
+static ULONGLONG safe_time;         /* and when */
+static ULONGLONG balloon_until;     /* the Safely Remove icon stays for its balloon */
+static int new_hardware_stage;
+static ULONGLONG unlocking_until;   /* the next stick is one just unlocked: no sound */
+
+/* String ID of XP's FILE as it stands, with its %s, or FALLBACK. */
+static void xp_string(const WCHAR *file, UINT id, const WCHAR *fallback, WCHAR *out, int size)
+{
+    HMODULE module = xp_module(file);
+    if (!module || !LoadStringW(module, id, out, size)) lstrcpynW(out, fallback, size);
+}
+
+/* What the drive's kind is called, as XP's drivers named their devices. */
+static const WCHAR *device_name(const DRIVE *drive)
+{
+    if (!drive->stick) return own_text(L"Disc Image", L"ディスク イメージ");
+    if (drive->sd) return L"SD Storage Device";
+    return own_text(L"USB Mass Storage Device", L"USB 大容量記憶装置デバイス");
+}
+
+/* Describes drive INDEX (0 is A:); FALSE unless it is removable or a disc. */
+static BOOL query_drive(int index, DRIVE *drive)
+{
+    WCHAR root[] = L"A:\\", volume[64];
+    DWORD serial = 0, done;
+    UINT type;
+    HANDLE device;
+
+    memset(drive, 0, sizeof(*drive));
+    root[0] = L'A' + index;
+    type = GetDriveTypeW(root);
+    if (type != DRIVE_REMOVABLE && type != DRIVE_CDROM) return FALSE;
+    drive->media = GetVolumeInformationW(root, NULL, 0, &serial, NULL, NULL, NULL, 0);
+    if (!GetVolumeNameForVolumeMountPointW(root, volume, ARRAYSIZE(volume))) return TRUE;
+    volume[wcslen(volume) - 1] = 0;
+    device = CreateFileW(volume, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (device != INVALID_HANDLE_VALUE)
+    {
+        STORAGE_PROPERTY_QUERY query = {StorageDeviceProperty, PropertyStandardQuery, {0}};
+        union { STORAGE_DEVICE_DESCRIPTOR d; char bytes[1024]; } answer;
+        memset(&answer, 0, sizeof(answer));
+        if (DeviceIoControl(device, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &answer,
+                            sizeof(answer) - 1, &done, NULL))
+        {
+            /* BusTypeUsb and BusTypeSd, which older headers lack */
+            drive->stick = answer.d.RemovableMedia && (answer.d.BusType == 7 || answer.d.BusType == 12);
+            drive->sd = answer.d.BusType == 12;
+            drive->image = answer.d.BusType == 15; /* BusTypeFileBackedVirtual */
+            if (drive->stick && answer.d.SerialNumberOffset && answer.d.SerialNumberOffset < sizeof(answer) - 1)
+                MultiByteToWideChar(CP_ACP, 0, answer.bytes + answer.d.SerialNumberOffset, -1, drive->serial,
+                                    ARRAYSIZE(drive->serial) - 1);
+        }
+        CloseHandle(device);
+    }
+    if (drive->stick && !drive->serial[0])
+        swprintf(drive->serial, ARRAYSIZE(drive->serial), L"volume %08lx", serial);
+    return TRUE;
+}
+
+/* What Safely Remove Hardware lists: sticks and disc images with a volume.
+ * A computer's own CD drive is not, as on XP. */
+static BOOL removable(const DRIVE *drive)
+{
+    return drive->listed && drive->media && (drive->stick || drive->image);
+}
+
+static void hotplug_icon(void)
+{
+    WCHAR tip[64];
+    BOOL show = GetTickCount64() < balloon_until;
+    for (int i = 2; i < 26; i++) show |= removable(&drives[i]);
+    xp_string(L"stobject.dll", 211, L"Safely Remove Hardware", tip, ARRAYSIZE(tip));
+    set_icon(ID_HOTPLUG, show, show ? xp_icon(13) : NULL, tip, NULL, NULL, 0);
+}
+
+/* "Safe To Remove Hardware", once for a drive and all its partitions. */
+static void safe_to_remove(const DRIVE *drive)
+{
+    WCHAR title[64], format[256], text[256], tip[64];
+    ULONGLONG now = GetTickCount64();
+    if (drive->serial[0] && !wcscmp(drive->serial, safe_serial) && now - safe_time < 10000) return;
+    wcscpy(safe_serial, drive->serial);
+    safe_time = now;
+    xp_string(L"hotplug.dll", 2261, L"Safe To Remove Hardware", title, ARRAYSIZE(title));
+    xp_string(L"hotplug.dll", 2260, L"The '%s' device can now be safely removed from the system.", format,
+              ARRAYSIZE(format));
+    insert_text(format, device_name(drive), text, ARRAYSIZE(text));
+    xp_string(L"stobject.dll", 211, L"Safely Remove Hardware", tip, ARRAYSIZE(tip));
+    balloon_until = now + 8000;
+    SetTimer(window, TIMER_BALLOON, 8100, NULL);
+    set_icon(ID_HOTPLUG, TRUE, xp_icon(13), tip, title, text, NIIF_INFO);
+}
+
+static void new_hardware_balloon(const WCHAR *text)
+{
+    WCHAR title[64];
+    xp_string(L"newdev.dll", 2123, L"Found New Hardware", title, ARRAYSIZE(title));
+    set_icon(ID_NEW_HARDWARE, TRUE, xp_icon(14), title, title, text, NIIF_INFO);
+}
+
+/* The balloons of a stick or card reader seen for the first time. */
+static void found_new_hardware(const DRIVE *drive)
+{
+    HKEY key;
+    DWORD one = 1;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\win4wine\\Hotplug\\Seen", 0, NULL, 0, KEY_ALL_ACCESS,
+                        NULL, &key, NULL)) return;
+    if (RegQueryValueExW(key, drive->serial, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+    {
+        RegSetValueExW(key, drive->serial, 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        new_hardware_stage = 1;
+        new_hardware_balloon(device_name(drive));
+        SetTimer(window, TIMER_NEW_HARDWARE, 2500, NULL);
+    }
+    RegCloseKey(key);
+}
+
+static void new_hardware_timer(void)
+{
+    if (new_hardware_stage == 1)
+    {
+        WCHAR text[128];
+        xp_string(L"newdev.dll", 2151, L"Your new hardware is installed and ready to use.", text, ARRAYSIZE(text));
+        new_hardware_stage = 2;
+        new_hardware_balloon(text);
+        SetTimer(window, TIMER_NEW_HARDWARE, 7000, NULL);
+    }
+    else
+    {
+        KillTimer(window, TIMER_NEW_HARDWARE);
+        new_hardware_stage = 0;
+        set_icon(ID_NEW_HARDWARE, FALSE, NULL, L"", NULL, NULL, 0);
+    }
+}
+
+/* The event of XP's sound scheme, once for the partitions of one drive. */
+static void device_sound(BOOL arrival)
+{
+    static ULONGLONG played[2];
+    ULONGLONG now = GetTickCount64();
+    if (played[arrival] && now - played[arrival] < 1500) return;
+    played[arrival] = now;
+    PlaySoundW(arrival ? L"DeviceConnect" : L"DeviceDisconnect", NULL, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+}
+
+static void autoplay(int index)
+{
+    static const WCHAR program[] = L"C:\\xp\\bin\\autoplay.exe";
+    WCHAR line[64];
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION process;
+    swprintf(line, ARRAYSIZE(line), L"\"%ls\" %c:", program, L'A' + index);
+    if (!CreateProcessW(program, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) return;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
+static void drive_arrived(int index)
+{
+    DRIVE drive;
+    BOOL known = drives[index].listed, had_media = known && drives[index].media;
+    /* Mounted again shortly after it was unmounted: an eject that failed. */
+    BOOL again = known && drives[index].unmounted && GetTickCount64() - drives[index].unmounted < 10000;
+
+    /* Mounted by session/removable.py after the logon: no news. */
+    BOOL quiet = known && drives[index].at_logon;
+
+    if (!query_drive(index, &drive)) return;
+    /* Back again: the next eject is told of anew. */
+    if (drive.serial[0] && !wcscmp(drive.serial, safe_serial)) safe_serial[0] = 0;
+    drive.listed = drive.media = TRUE;
+    KillTimer(window, TIMER_EJECTED + index);
+    drives[index] = drive;
+    if (!had_media)
+    {
+        if (!known)
+        {
+            /* An encrypted one was heard when it was plugged in, as its password
+             * dialog opened. */
+            if (drive.stick && GetTickCount64() < unlocking_until) unlocking_until = 0;
+            else device_sound(TRUE);
+            if (drive.stick) found_new_hardware(&drive);
+        }
+        if (!again && !quiet && !ejecting[index]) autoplay(index);
+    }
+    hotplug_icon();
+}
+
+static void drive_removed(int index, UINT flags)
+{
+    DRIVE drive = drives[index];
+    if (!drive.listed) return;
+    if (flags & DBTF_MEDIA)
+    {
+        /* Unmounted. A stick goes next, once it is powered off; a card whose
+         * reader cannot be powered off stays, and is safe to take out. */
+        drives[index].media = FALSE;
+        drives[index].unmounted = GetTickCount64();
+        if (drive.stick) SetTimer(window, TIMER_EJECTED + index, 3000, NULL);
+    }
+    else
+    {
+        KillTimer(window, TIMER_EJECTED + index);
+        memset(&drives[index], 0, sizeof(drives[index]));
+        device_sound(FALSE);
+        /* Unmounted first: ejected, not pulled out. */
+        if (drive.stick && !drive.media) safe_to_remove(&drive);
+    }
+    hotplug_icon();
+}
+
+/* ---- Network drives ----------------------------------------------------- */
+
+/* Whether there is a network drive to reconnect or to drop: one remembered
+ * (HKCU\Network) or one left by the last session. */
+static BOOL network_drives(void)
+{
+    WCHAR root[] = L"A:\\";
+    DWORD keys = 0;
+    HKEY key;
+
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Network", 0, KEY_READ, &key))
+    {
+        RegQueryInfoKeyW(key, NULL, NULL, NULL, &keys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        RegCloseKey(key);
+    }
+    for (; !keys && root[0] <= 'Z'; root[0]++) keys = GetDriveTypeW(root) == DRIVE_REMOTE;
+    return keys != 0;
+}
+
+/* win4wine's network provider (linuxnp.c) beside this program does the
+ * work, which takes as long as the servers: in a thread of its own. */
+static DWORD WINAPI reconnect_thread(void *unused)
+{
+    typedef DWORD (WINAPI *reconnect)(void);
+    HMODULE provider = LoadLibraryW(L"C:\\xp\\bin\\linuxnp.dll");
+    reconnect run;
+    (void)unused;
+    if (provider && (run = (reconnect)(void *)GetProcAddress(provider, "ReconnectNetworkDrives")) && run())
+        PostMessageW(window, WM_DRIVES_FAILED, 0, 0);
+    return 0;
+}
+
+static void reconnect_network_drives(void)
+{
+    HANDLE thread;
+    if (network_drives() && (thread = CreateThread(NULL, 0, reconnect_thread, NULL, 0, NULL))) CloseHandle(thread);
+}
+
+/* XP's balloon at logon. */
+static void drives_not_reconnected(void)
+{
+    WCHAR title[64], text[256];
+    xp_string(L"C:\\xp\\native\\shell32.dll", 29184, L"Could not reconnect all network drives", title,
+              ARRAYSIZE(title));
+    xp_string(L"C:\\xp\\native\\shell32.dll", 29185,
+              L"Click here to open My Computer and see the status of your network drives.", text, ARRAYSIZE(text));
+    set_icon(ID_DRIVES, TRUE, xp_icon(15), title, title, text, NIIF_WARNING);
+    SetTimer(window, TIMER_DRIVES, 30000, NULL);
+}
+
+static void open_my_computer(void)
+{
+    ShellExecuteW(NULL, NULL, L"C:\\xp\\xp-explorer.exe", L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", NULL,
+                  SW_SHOWNORMAL);
+}
+
+/* The drives there at the start: listed, without sounds, balloons or AutoPlay. */
+static void scan_drives(void)
+{
+    DWORD present = GetLogicalDrives();
+    for (int i = 2; i < 26; i++)
+        if ((present & (1u << i)) && query_drive(i, &drives[i]))
+        {
+            drives[i].listed = TRUE;
+            drives[i].at_logon = !drives[i].media;
+        }
+}
+
+/* Closes the shell's folder windows that show a folder on one of the drives
+ * in LETTERS (bit 0 is A:), as XP's do when their drive is removed. Their
+ * change notifications hold the folder open, and the drive could not be
+ * unmounted while one was there. */
+static void close_folder_windows(DWORD letters)
+{
+    IShellWindows *windows;
+    long count = 0;
+
+    if (FAILED(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL, &IID_IShellWindows, (void **)&windows)))
+        return;
+    IShellWindows_get_Count(windows, &count);
+    /* From the last: a window that closes leaves the list. */
+    for (long i = count - 1; i >= 0; i--)
+    {
+        VARIANT item;
+        IDispatch *dispatch = NULL;
+        IWebBrowser2 *browser;
+        BSTR url = NULL;
+
+        V_VT(&item) = VT_I4;
+        V_I4(&item) = i;
+        if (FAILED(IShellWindows_Item(windows, item, &dispatch)) || !dispatch) continue;
+        if (SUCCEEDED(IDispatch_QueryInterface(dispatch, &IID_IWebBrowser2, (void **)&browser)))
+        {
+            /* file:///E:/... */
+            if (SUCCEEDED(IWebBrowser2_get_LocationURL(browser, &url)) && url && wcslen(url) >= 10 &&
+                !_wcsnicmp(url, L"file:///", 8) && url[9] == L':')
+            {
+                WCHAR letter = towupper(url[8]);
+                if (letter >= L'A' && letter <= L'Z' && (letters & (1u << (letter - L'A'))))
+                    IWebBrowser2_Quit(browser);
+            }
+            SysFreeString(url);
+            IWebBrowser2_Release(browser);
+        }
+        IDispatch_Release(dispatch);
+    }
+    IShellWindows_Release(windows);
+}
+
+/* Ejects a drive as XP's Eject does. In a thread of its own: unmounting writes
+ * what is not yet written, and mountmgr.sys tells this window of it meanwhile.
+ * PARAMETER: the drive's index in bits 0 to 4, and the letters of the
+ * drive's volumes from bit 5 on (bit 5 is A:). */
+static DWORD WINAPI eject_thread(void *parameter)
+{
+    int index = (int)((UINT_PTR)parameter & 0x1f);
+    WCHAR root[] = L"A:\\", volume[64];
+    DWORD done, error = 0;
+    HANDLE device = INVALID_HANDLE_VALUE;
+
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)))
+    {
+        close_folder_windows((DWORD)((UINT_PTR)parameter >> 5));
+        CoUninitialize();
+    }
+    root[0] = L'A' + index;
+    if (GetVolumeNameForVolumeMountPointW(root, volume, ARRAYSIZE(volume)))
+    {
+        volume[wcslen(volume) - 1] = 0;
+        device = CreateFileW(volume, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    }
+    if (device == INVALID_HANDLE_VALUE) error = GetLastError();
+    else
+    {
+        if (!DeviceIoControl(device, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &done, NULL))
+            error = GetLastError();
+        CloseHandle(device);
+    }
+    PostMessageW(window, WM_EJECTED, index, error);
+    return 0;
+}
+
+static void eject(int index)
+{
+    HANDLE thread;
+    DWORD letters = 1u << index;
+    if (ejecting[index]) return;
+    ejecting[index] = TRUE;
+    ejected[index] = drives[index];
+    /* The stick's other partitions go with it. */
+    for (int j = 2; j < 26 && drives[index].stick; j++)
+        if (drives[j].listed && drives[j].stick && !wcscmp(drives[j].serial, drives[index].serial)) letters |= 1u << j;
+    if ((thread = CreateThread(NULL, 0, eject_thread, (void *)(((UINT_PTR)letters << 5) | index), 0, NULL)))
+        CloseHandle(thread);
+    else ejecting[index] = FALSE;
+}
+
+/* XP's "Safely remove USB Mass Storage Device - Drive(E:)", for each drive. */
+static void hotplug_menu(void)
+{
+    HMENU menu = CreatePopupMenu();
+    WCHAR format[128], drive_format[32], letters[96], name[192], item[256];
+    BOOL done[26] = {FALSE};
+    POINT cursor;
+    int command;
+
+    xp_string(L"stobject.dll", 216, L"Safely remove %s", format, ARRAYSIZE(format));
+    for (int i = 2; i < 26; i++)
+    {
+        int count = 0;
+        if (done[i] || !removable(&drives[i])) continue;
+        letters[0] = 0;
+        /* The partitions of one drive are one entry. */
+        for (int j = i; j < 26; j++)
+        {
+            if (!removable(&drives[j])) continue;
+            if (j != i && (!drives[i].stick || wcscmp(drives[i].serial, drives[j].serial))) continue;
+            done[j] = TRUE;
+            swprintf(letters + wcslen(letters), ARRAYSIZE(letters) - wcslen(letters), L"%ls%c:",
+                     count++ ? L", " : L"", L'A' + j);
+        }
+        wcscpy(drive_format, count > 1 ? own_text(L"Drives", L"ドライブ") : own_text(L"Drive", L"ドライブ"));
+        swprintf(name, ARRAYSIZE(name), L"%ls - %ls(%ls)", device_name(&drives[i]), drive_format, letters);
+        insert_text(format, name, item, ARRAYSIZE(item));
+        AppendMenuW(menu, MF_STRING, CMD_EJECT + i, item);
+    }
+    if (GetMenuItemCount(menu) > 0)
+    {
+        GetCursorPos(&cursor);
+        SetForegroundWindow(window);
+        command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, cursor.x, cursor.y, 0,
+                                 window, NULL);
+        PostMessageW(window, WM_NULL, 0, 0);
+        if (command >= CMD_EJECT) eject(command - CMD_EJECT);
+    }
+    DestroyMenu(menu);
+}
+
+/* ---- The password of an encrypted drive ----------------------------------
+ * XP knew no encrypted sticks. The dialog is its "Unlock Computer" dialog, with
+ * msgina's template and texts (C:\xp\native\msgina.dll), without the user name
+ * and the domain. session/removable.py runs "xptray.exe --unlock NAME BYTES
+ * [--quiet]" for each locked drive, a process of its own: it writes
+ * "passphrase:..." to its output for each try and reads "ok", "wrong", "failed"
+ * or "gone" from its input. It exits with 1 when cancelled, otherwise 0. The
+ * password goes nowhere else. */
+#define UNLOCK_DIALOG    1950   /* msgina's "Unlock Computer" */
+#define LOGON_FAILED     2507   /* its "Logon Failed" box, for the title */
+#define WRONG_PASSWORD   1553   /* "The password is incorrect. ..." */
+#define KEY_ICON         21     /* msgina's logon key */
+#define UNLOCK_LINE1     1852
+#define UNLOCK_LINE2     1952
+#define USER_LABEL       1858
+#define USER_EDIT        1953
+#define PASSWORD_LABEL   1931
+#define PASSWORD_EDIT    1954
+#define DOMAIN_LABEL     1957
+#define DOMAIN_LIST      1956
+#define SMALL_ICON       2406
+#define OPTIONS_BUTTON   2401
+#define LARGE_ICON       2404
+#define PASSWORD_LIMIT   512
+
+enum { REPLY_OK, REPLY_WRONG, REPLY_FAILED, REPLY_GONE };
+
+static struct
+{
+    HMODULE msgina;
+    const WCHAR *name;
+    unsigned long long size;
+    BOOL quiet, busy;
+    WCHAR prompt[256];
+} unlock;
+
+/* The drive that arrives within MS is the one unlocked here: no sound for it. */
+static void tell_tray_unlocking(DWORD ms)
+{
+    HWND tray = FindWindowW(L"XPTrayHelper", L"XP notification icons");
+    if (tray) PostMessageW(tray, WM_UNLOCKING, ms, 0);
+}
+
+static RECT control_rect(HWND dialog, int id)
+{
+    RECT rect = {0};
+    GetWindowRect(GetDlgItem(dialog, id), &rect);
+    MapWindowPoints(NULL, dialog, (POINT *)&rect, 2);
+    return rect;
+}
+
+static void move_control(HWND dialog, int id, int right, int down)
+{
+    RECT rect = control_rect(dialog, id);
+    SetWindowPos(GetDlgItem(dialog, id), NULL, rect.left + right, rect.top + down, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/* The password takes the user name's row, the buttons and the dialog's bottom
+ * move up by the two rows that go, and the buttons right by the one that goes.
+ * All from the template's own places. */
+static void unlock_layout(HWND dialog)
+{
+    static const int hidden[] = { USER_LABEL, USER_EDIT, DOMAIN_LABEL, DOMAIN_LIST, SMALL_ICON, OPTIONS_BUTTON };
+    RECT user = control_rect(dialog, USER_EDIT), password = control_rect(dialog, PASSWORD_EDIT);
+    RECT domain = control_rect(dialog, DOMAIN_LIST), cancel = control_rect(dialog, IDCANCEL);
+    RECT options = control_rect(dialog, OPTIONS_BUTTON), window_rect;
+    int up = domain.top - user.top, right = options.left - cancel.left;
+
+    for (unsigned i = 0; i < ARRAYSIZE(hidden); i++) ShowWindow(GetDlgItem(dialog, hidden[i]), SW_HIDE);
+    move_control(dialog, PASSWORD_LABEL, 0, user.top - password.top);
+    move_control(dialog, PASSWORD_EDIT, 0, user.top - password.top);
+    move_control(dialog, IDOK, right, -up);
+    move_control(dialog, IDCANCEL, right, -up);
+    GetWindowRect(dialog, &window_rect);
+    int width = window_rect.right - window_rect.left, height = window_rect.bottom - window_rect.top - up;
+    RECT work;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    SetWindowPos(dialog, HWND_TOPMOST, (work.left + work.right - width) / 2, (work.top + work.bottom - height) / 3,
+                 width, height, SWP_SHOWWINDOW);
+}
+
+/* While udisksctl unlocks, which takes seconds on a slow computer. */
+static void unlock_busy(HWND dialog, BOOL busy)
+{
+    WCHAR text[64];
+    unlock.busy = busy;
+    EnableWindow(GetDlgItem(dialog, IDOK), !busy);
+    EnableWindow(GetDlgItem(dialog, IDCANCEL), !busy);
+    EnableWindow(GetDlgItem(dialog, PASSWORD_EDIT), !busy);
+    lstrcpynW(text, own_text(L"Unlocking...", L"ロックを解除しています..."), ARRAYSIZE(text));
+    SetDlgItemTextW(dialog, UNLOCK_LINE2, busy ? text : unlock.prompt);
+    SetCursor(LoadCursorW(NULL, busy ? IDC_WAIT : IDC_ARROW));
+    if (!busy) SetFocus(GetDlgItem(dialog, PASSWORD_EDIT));
+}
+
+static void send_password(HWND dialog)
+{
+    static const char prefix[] = "passphrase:";
+    WCHAR password[PASSWORD_LIMIT + 1];
+    char line[sizeof(prefix) + 3 * PASSWORD_LIMIT + 1];
+    int length = sizeof(prefix) - 1, bytes;
+    DWORD done;
+
+    GetDlgItemTextW(dialog, PASSWORD_EDIT, password, ARRAYSIZE(password));
+    memcpy(line, prefix, length);
+    bytes = WideCharToMultiByte(CP_UTF8, 0, password, -1, line + length, sizeof(line) - length, NULL, NULL);
+    if (bytes) length += bytes - 1;
+    line[length++] = '\n';
+    unlock_busy(dialog, TRUE);
+    tell_tray_unlocking(120000);   /* longer than udisksctl is given */
+    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, length, &done, NULL)) EndDialog(dialog, 2);
+    SecureZeroMemory(password, sizeof(password));
+    SecureZeroMemory(line, sizeof(line));
+}
+
+/* removable.py's answers, a line each. */
+static DWORD WINAPI unlock_replies(void *dialog)
+{
+    static const char *const words[] = { "ok", "wrong", "failed", "gone" };
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    char line[16];
+    unsigned length = 0;
+    char c;
+    DWORD done;
+
+    while (ReadFile(input, &c, 1, &done, NULL) && done)
+    {
+        if (c != '\n')
+        {
+            if (length < sizeof(line) - 1) line[length++] = c;
+            continue;
+        }
+        line[length] = 0;
+        length = 0;
+        for (unsigned i = 0; i < ARRAYSIZE(words); i++)
+            if (!strcmp(line, words[i])) PostMessageW(dialog, WM_UNLOCK_REPLY, i, 0);
+    }
+    /* Nobody is listening any more. */
+    ExitProcess(0);
+}
+
+static void unlock_reply(HWND dialog, WPARAM reply)
+{
+    WCHAR title[64], text[256];
+
+    /* Unlocked: it is mounted next, if there is anything to mount. */
+    if (reply != REPLY_OK) tell_tray_unlocking(0);
+    else if (unlock.busy) tell_tray_unlocking(10000);
+    if (reply == REPLY_GONE)
+    {
+        /* Pulled out. Not EndDialog: a message box of ours may be open. */
+        ShowWindow(dialog, SW_HIDE);
+        PlaySoundW(L"DeviceDisconnect", NULL, SND_ALIAS | SND_SYNC | SND_NODEFAULT);
+    }
+    if (reply == REPLY_OK || reply == REPLY_GONE) ExitProcess(0);
+
+    /* The dialog as it was, behind the message. */
+    SetDlgItemTextW(dialog, PASSWORD_EDIT, L"");
+    unlock_busy(dialog, FALSE);
+    if (reply == REPLY_FAILED)
+    {
+        GetWindowTextW(dialog, title, ARRAYSIZE(title));
+        lstrcpynW(text, own_text(L"This drive could not be unlocked.", L"このドライブのロックを解除できませんでした。"),
+                  ARRAYSIZE(text));
+        MessageBoxW(dialog, text, title, MB_OK | MB_ICONERROR);
+        ExitProcess(0);
+    }
+    /* A wrong password, as XP's logon told of one. */
+    dialog_text(unlock.msgina, LOGON_FAILED, -1, L"Logon Failed", title, ARRAYSIZE(title));
+    if (!unlock.msgina || !LoadStringW(unlock.msgina, WRONG_PASSWORD, text, ARRAYSIZE(text)))
+        lstrcpynW(text, L"The password is incorrect.  Please retype your password.  Letters in passwords "
+                  L"must be typed using the correct case.", ARRAYSIZE(text));
+    MessageBoxW(dialog, text, title, MB_OK | MB_ICONEXCLAMATION);
+    SetFocus(GetDlgItem(dialog, PASSWORD_EDIT));
+}
+
+static INT_PTR CALLBACK unlock_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    (void)lparam;
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        WCHAR size[32], name[128];
+        const WCHAR *inserts[2];
+        HICON icon = unlock.msgina ? LoadImageW(unlock.msgina, MAKEINTRESOURCEW(KEY_ICON), IMAGE_ICON, 32, 32, 0)
+                                   : NULL;
+        HANDLE thread;
+
+        lstrcpynW(name, unlock.name[0] ? unlock.name : L"Removable Disk", ARRAYSIZE(name));
+        StrFormatByteSizeW(unlock.size, size, ARRAYSIZE(size));
+        inserts[0] = name;
+        inserts[1] = size;
+        FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY,
+                       own_text(L"Type the password to unlock %1 (%2).",
+                                L"%1 (%2) のロックを解除するパスワードを入力してください。"),
+                       0, 0, unlock.prompt, ARRAYSIZE(unlock.prompt), (va_list *)inserts);
+        SetWindowTextW(dialog, own_text(L"Unlock Drive", L"ドライブのロック解除"));
+        SetDlgItemTextW(dialog, UNLOCK_LINE1, own_text(L"This drive is protected with a password.",
+                        L"このドライブはパスワードで保護されています。"));
+        SetDlgItemTextW(dialog, UNLOCK_LINE2, unlock.prompt);
+        SendDlgItemMessageW(dialog, LARGE_ICON, STM_SETICON,
+                            (WPARAM)(icon ? icon : LoadIconW(NULL, IDI_QUESTION)), 0);
+        if (unlock.msgina)   /* for the title bar and the taskbar button */
+            SendMessageW(dialog, WM_SETICON, ICON_SMALL,
+                         (LPARAM)LoadImageW(unlock.msgina, MAKEINTRESOURCEW(KEY_ICON), IMAGE_ICON, 16, 16, 0));
+        SendDlgItemMessageW(dialog, PASSWORD_EDIT, EM_SETLIMITTEXT, PASSWORD_LIMIT, 0);
+        unlock_layout(dialog);
+        if ((thread = CreateThread(NULL, 0, unlock_replies, dialog, 0, NULL))) CloseHandle(thread);
+        SetForegroundWindow(dialog);
+        SetFocus(GetDlgItem(dialog, PASSWORD_EDIT));
+        if (!unlock.quiet) PlaySoundW(L"DeviceConnect", NULL, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        return FALSE;
+    }
+    case WM_COMMAND:
+        if (unlock.busy) return TRUE;
+        if (LOWORD(wparam) == IDOK) send_password(dialog);
+        else if (LOWORD(wparam) == IDCANCEL) EndDialog(dialog, 1);
+        else return FALSE;
+        return TRUE;
+    case WM_SETCURSOR:
+        if (!unlock.busy) return FALSE;
+        SetCursor(LoadCursorW(NULL, IDC_WAIT));
+        SetWindowLongPtrW(dialog, DWLP_MSGRESULT, TRUE);
+        return TRUE;
+    case WM_UNLOCK_REPLY:
+        unlock_reply(dialog, wparam);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static int unlock_drive(HINSTANCE instance)
+{
+    int count, status;
+    WCHAR **arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES};
+    HRSRC resource;
+    HMODULE module;
+
+    if (!arguments || count < 4) return 2;
+    unlock.name = arguments[2];
+    unlock.size = _wcstoui64(arguments[3], NULL, 10);
+    unlock.quiet = count > 4 && !wcscmp(arguments[4], L"--quiet");
+    InitCommonControlsEx(&controls);
+    /* At the logon, the notification area is not there yet. */
+    for (int i = 0; i < 60 && !FindWindowW(L"XPTrayHelper", L"XP notification icons"); i++) Sleep(500);
+    unlock.msgina = LoadLibraryExW(L"C:\\xp\\native\\msgina.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    module = unlock.msgina;
+    resource = module ? FindResourceW(module, MAKEINTRESOURCEW(UNLOCK_DIALOG), (LPCWSTR)RT_DIALOG) : NULL;
+    if (!resource)
+    {
+        /* An older extraction without msgina: our own dialog of the same kind. */
+        module = instance;
+        resource = FindResourceW(module, MAKEINTRESOURCEW(UNLOCK_DIALOG), (LPCWSTR)RT_DIALOG);
+    }
+    if (!resource) return 2;
+    status = (int)DialogBoxIndirectParamW(instance, LockResource(LoadResource(module, resource)), NULL,
+                                          unlock_proc, 0);
+    return status < 0 ? 2 : status;
+}
+
 static void poll(void)
 {
     static int last_up = -2;
@@ -864,7 +1825,7 @@ static void poll(void)
     if (net.up != last_up || tick % 10 == 0) poll_network(TRUE);
     last_up = net.up;
     show_network();
-    if (tick % 2 == 0 || volume < 0)
+    if (tick % 2 == 0 || volume < 0 || volume_alive != INVALID_HANDLE_VALUE)
     {
         poll_volume();
         show_volume();
@@ -877,6 +1838,7 @@ static void add_all(void)
     for (int i = 0; i < ID_COUNT; i++) icons[i].shown = FALSE;
     tick = 0;
     poll();
+    hotplug_icon();
 }
 
 static void run_settings(UINT command);
@@ -893,13 +1855,13 @@ static void run_settings(UINT command);
 static HMODULE xp_module(const WCHAR *file)
 {
     /* Loaded once each: the tips read their strings every second. */
-    static struct { const WCHAR *file; HMODULE module; } loaded[8];
+    static struct { const WCHAR *file; HMODULE module; } loaded[12];
     static unsigned count;
     WCHAR path[MAX_PATH];
     HMODULE module;
     for (unsigned i = 0; i < count; i++)
         if (!wcscmp(loaded[i].file, file)) return loaded[i].module;
-    swprintf(path, MAX_PATH, L"C:\\xp\\tray\\%ls", file);
+    xp_path(file, path);
     module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
     if (module && count < ARRAYSIZE(loaded))
     {
@@ -2491,8 +3453,70 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     }
     switch (message)
     {
+    case WM_DEVICECHANGE:
+    {
+        const DEV_BROADCAST_VOLUME *volume = (const DEV_BROADCAST_VOLUME *)lparam;
+        if ((wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) && volume &&
+            volume->dbcv_devicetype == DBT_DEVTYP_VOLUME)
+            /* Answer at once: the broadcaster waits. */
+            for (int i = 2; i < 26; i++)
+                if (volume->dbcv_unitmask & (1u << i))
+                    PostMessageW(hwnd, WM_DRIVE, i, MAKELPARAM(wparam == DBT_DEVICEARRIVAL, volume->dbcv_flags));
+        return TRUE;
+    }
+    case WM_DRIVE:
+        if (LOWORD(lparam)) drive_arrived((int)wparam);
+        else drive_removed((int)wparam, HIWORD(lparam));
+        return 0;
+    case WM_EJECTED:
+    {
+        /* The drive itself may be gone by now. */
+        DRIVE drive = ejected[wparam];
+        ejecting[wparam] = FALSE;
+        if (!lparam) safe_to_remove(&drive);
+        else
+        {
+            WCHAR title[128], format[256], text[256];
+            xp_string(L"hotplug.dll", 2254, L"Problem Ejecting %s", format, ARRAYSIZE(format));
+            insert_text(format, device_name(&drive), title, ARRAYSIZE(title));
+            xp_string(L"hotplug.dll", 1206, L"The device '%s' cannot be stopped right now.  Try stopping the "
+                      L"device again later.", format, ARRAYSIZE(format));
+            insert_text(format, own_text(L"Generic volume", L"汎用ボリューム"), text, ARRAYSIZE(text));
+            MessageBoxW(NULL, text, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+        }
+        return 0;
+    }
+    case WM_NOT_FORMATTED:
+    {
+        WCHAR title[64], text[128];
+        lstrcpynW(title, own_text(L"Disk is not formatted", L"フォーマットされていないディスク"), ARRAYSIZE(title));
+        swprintf(text, ARRAYSIZE(text), own_text(L"The disk in drive %c: is not formatted.",
+                 L"ドライブ %c: のディスクはフォーマットされていません。"), (WCHAR)wparam);
+        MessageBoxW(NULL, text, title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+        return 0;
+    }
+    case WM_UNLOCKING:
+        unlocking_until = wparam ? GetTickCount64() + wparam : 0;
+        return 0;
     case WM_TIMER:
-        if (wparam == TIMER_FIND)
+        if (wparam >= TIMER_EJECTED && wparam < TIMER_EJECTED + 26)
+        {
+            int index = (int)wparam - TIMER_EJECTED;
+            KillTimer(hwnd, wparam);
+            if (drives[index].listed && !drives[index].media) safe_to_remove(&drives[index]);
+        }
+        else if (wparam == TIMER_NEW_HARDWARE) new_hardware_timer();
+        else if (wparam == TIMER_DRIVES)
+        {
+            KillTimer(hwnd, TIMER_DRIVES);
+            set_icon(ID_DRIVES, FALSE, NULL, L"", NULL, NULL, 0);
+        }
+        else if (wparam == TIMER_BALLOON)
+        {
+            KillTimer(hwnd, TIMER_BALLOON);
+            hotplug_icon();
+        }
+        else if (wparam == TIMER_FIND)
         {
             if (find_tray())
             {
@@ -2518,11 +3542,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             }
         }
         return 0;
+    case WM_DRIVES_FAILED:
+        drives_not_reconnected();
+        return 0;
     case WM_TRAY:
+        if (wparam == ID_DRIVES)
+        {
+            if (LOWORD(lparam) == NIN_BALLOONUSERCLICK || LOWORD(lparam) == WM_LBUTTONUP) open_my_computer();
+            if (LOWORD(lparam) == NIN_BALLOONUSERCLICK || LOWORD(lparam) == WM_LBUTTONUP ||
+                LOWORD(lparam) == NIN_BALLOONTIMEOUT)
+                set_icon(ID_DRIVES, FALSE, NULL, L"", NULL, NULL, 0);
+            return 0;
+        }
         switch (LOWORD(lparam))
         {
         case WM_LBUTTONUP:
-            if (wparam == ID_VOLUME) show_popup();
+            if (wparam == ID_HOTPLUG) hotplug_menu();
+            else if (wparam == ID_NEW_HARDWARE) break;
+            else if (wparam == ID_VOLUME) show_popup();
             else if (wparam == ID_NETWORK) show_wireless_networks();
             else show_power_meter();
             break;
@@ -2530,11 +3567,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             if (wparam == ID_VOLUME) run_settings(CMD_MIXER);
             break;
         case WM_RBUTTONUP:
-            context_menu((UINT)wparam);
+            if (wparam == ID_HOTPLUG) hotplug_menu();
+            else if (wparam == ID_NEW_HARDWARE) break;
+            else context_menu((UINT)wparam);
             break;
         }
         return 0;
     case WM_DESTROY:
+        stop_volume_helper();
         for (UINT id = 1; id < ID_COUNT; id++)
             if (icons[id].shown) tray_send(NIM_DELETE, id, NULL, NULL, 0);
         PostQuitMessage(0);
@@ -2550,8 +3590,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     MSG message;
     BOOL open_connections = command_line && wcsstr(command_line, L"connections") != NULL;
     BOOL open_wireless = command_line && wcsstr(command_line, L"wireless") != NULL;
+    const WCHAR *not_formatted = command_line ? wcsstr(command_line, L"--not-formatted ") : NULL;
     (void)previous; (void)show;
 
+    if (command_line && !wcsncmp(command_line, L"--unlock ", 9)) return unlock_drive(instance);
     CreateMutexW(NULL, TRUE, L"XPTrayHelperRunning");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
     {
@@ -2561,8 +3603,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
             if (existing) SendMessageTimeoutW(existing, open_wireless ? WM_OPEN_WIRELESS : WM_OPEN_CONNECTIONS,
                                              0, 0, SMTO_ABORTIFHUNG, 3000, NULL);
         }
+        if (not_formatted)
+        {
+            HWND existing = FindWindowW(L"XPTrayHelper", L"XP notification icons");
+            if (existing) PostMessageW(existing, WM_NOT_FORMATTED, not_formatted[16], 0);
+        }
         return 0;
     }
+    /* session.json's "removable": {"forget_autoplay": true} */
+    if (GetEnvironmentVariableW(L"WIN4WINE_AUTOPLAY_FORGET", NULL, 0))
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+                       L"AutoplayHandlers\\UserChosenExecuteHandlers");
     InitCommonControlsEx(&controls);
     RegisterClassW(&main_class);
     /* stobject's Power Meter template names systray's own dialog class. */
@@ -2576,6 +3627,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     window = CreateWindowW(L"XPTrayHelper", L"XP notification icons", WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window) return 1;
+    scan_drives();
+    reconnect_network_drives();
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);
     SetTimer(window, TIMER_FIND, 500, NULL);

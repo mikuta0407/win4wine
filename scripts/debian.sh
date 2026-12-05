@@ -32,7 +32,7 @@ case ${1:-help} in
             python3-gi-cairo gir1.2-pango-1.0 \
             libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
             libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev \
-            libudev-dev gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
+            libudev-dev libcups2-dev gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         if ! sudo chroot "$fs" getent passwd "$(id -u)" >/dev/null; then
             sudo chroot "$fs" useradd -m -u "$(id -u)" builder
         fi

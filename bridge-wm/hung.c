@@ -1,0 +1,663 @@
+/* Windows programs that do not answer, as XP handles them.
+ *
+ * A Wine thread draws, moves and raises its windows itself, so those of one
+ * that hangs are stuck. As XP's window manager does, the proxy then shows a
+ * "ghost": a window of class Ghost in its place, with its frame, its last
+ * picture and "(Not Responding)" in the title, which can be moved, minimized
+ * and closed. Closing it asks with XP's "End Program" dialog, XP's own
+ * template and texts (winsrv.dll, dialog 10 and its message table), whether
+ * to end the program.
+ *
+ * The WM pings a window when the user turns to it and lists those that do
+ * not answer within a second in hung.tsv ("XID HWND CLOSES ACTIVE": CLOSES
+ * counts the times it was asked to close since, and ACTIVE is 1 once its
+ * ghost took the place of the active window). One hangs when IsHungAppWindow
+ * says so (no look at its messages for 5 seconds), which Task Manager asks
+ * too. ghosts.tsv ("GHOST HWND") tells the WM which window each ghost stands
+ * for, before the ghost shows: it puts the ghost in that window's place and
+ * hides the window, until it answers the ping and leaves hung.tsv; then the
+ * ghost goes. A thread that hangs while it drags a window or has a menu open
+ * holds the mouse, so that no click reaches the WM: such a loop is watched
+ * from its start (WinEvents). Nothing is polled while all programs answer.
+ *
+ * Wine's user32 (0164) posts to the window Win4WineHungWindows: WM_APP for
+ * EndTask ("Close" on a hung window's taskbar button, "End Task" in Task
+ * Manager), WM_APP + 1 for a window that SwitchToThisWindow (the taskbar) got
+ * no answer from.
+ *
+ * All of this has a thread of its own, which never waits for another one:
+ * the rest of the proxy and the ghosts do not hold each other up. */
+#ifndef UNICODE
+#define UNICODE
+#endif
+#define _UNICODE
+#define WIN32_LEAN_AND_MEAN
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include "hung.h"
+
+#define WM_HUNG_CHANGED (WM_APP + 2)
+#define CHECK_TIMER 1
+/* How long a program that answers may take to close (XP's HungAppTimeout) */
+#define CLOSE_TIMEOUT 5000
+/* How long a window that reads its messages but not the ping is checked */
+#define LISTED_WATCH 30000
+
+/* winsrv.dll */
+#define IDD_END_PROGRAM 10
+#define IDC_REASON 257
+#define IDC_END_NOW 259
+#define MSG_LOCKED 0xd
+#define MSG_NOT_RESPONDING 0x13
+#define MSG_WAITING 0x15
+/* win32k.sys: " (Not Responding)", which XP adds to a hung window's title */
+#define MSG_GHOST_TITLE 0x800000f2
+
+struct ghost
+{
+    HWND hung, window;
+    BOOL listed;       /* hung.tsv had it; it goes when that no longer does */
+    BOOL activated;
+    HBITMAP picture;   /* the hung window, frame included */
+    SIZE size, offset; /* of the picture, and of its client area in it */
+    HICON icon, small_icon;
+};
+
+struct listed
+{
+    HWND hwnd;
+    unsigned long xid;
+    unsigned closes;
+    int active;
+    DWORD since; /* listed */
+};
+
+struct ending
+{
+    HWND hwnd, dialog; /* the window to close, and its dialog once it shows */
+    DWORD since;       /* when it was asked to close */
+    BOOL responding;   /* the dialog says that the program waits for the user */
+};
+
+static const WCHAR *directory;
+static HWND helper;
+static CRITICAL_SECTION lock; /* ghosts' windows, which the proxy's thread reads */
+static struct ghost ghosts[16];
+static struct listed listed[64];
+static unsigned listed_count;
+static struct { HWND hwnd; unsigned closes; } closed[ARRAYSIZE(listed)]; /* closes already handled */
+static struct ending endings[16];
+static HWND looping; /* a window being dragged, or with a menu open */
+static HMODULE winsrv, win32k;
+static WCHAR ghost_suffix[64]; /* " (Not Responding)", from win32k.sys */
+
+static DWORD window_process(HWND hwnd)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    return pid;
+}
+
+BOOL hung_replaced(HWND hwnd)
+{
+    BOOL found = FALSE;
+    unsigned i;
+    EnterCriticalSection(&lock);
+    for (i = 0; i < ARRAYSIZE(ghosts) && !found; ++i) found = hwnd && ghosts[i].hung == hwnd;
+    LeaveCriticalSection(&lock);
+    return found;
+}
+
+HWND hung_window(HWND ghost)
+{
+    HWND found = NULL;
+    unsigned i;
+    EnterCriticalSection(&lock);
+    for (i = 0; i < ARRAYSIZE(ghosts) && !found; ++i) if (ghost && ghosts[i].window == ghost) found = ghosts[i].hung;
+    LeaveCriticalSection(&lock);
+    return found;
+}
+
+void hung_changed(void)
+{
+    if (helper) PostMessageW(helper, WM_HUNG_CHANGED, 0, 0);
+}
+
+static struct ghost *find_ghost(HWND hung, HWND window)
+{
+    unsigned i;
+    for (i = 0; i < ARRAYSIZE(ghosts); ++i)
+        if (ghosts[i].window && (ghosts[i].hung == hung || ghosts[i].window == window)) return &ghosts[i];
+    return NULL;
+}
+
+static const struct listed *find_listed(HWND hwnd)
+{
+    unsigned i;
+    for (i = 0; i < listed_count; ++i) if (listed[i].hwnd == hwnd) return &listed[i];
+    return NULL;
+}
+
+static void read_listed(void)
+{
+    static struct listed before[ARRAYSIZE(listed)];
+    unsigned before_count = listed_count, i;
+    WCHAR path[MAX_PATH + 32];
+    unsigned long hwnd;
+    FILE *file;
+    memcpy(before, listed, sizeof(listed));
+    swprintf(path, ARRAYSIZE(path), L"%ls\\hung.tsv", directory);
+    listed_count = 0;
+    if (!(file = _wfopen(path, L"rb"))) return;
+    while (listed_count < ARRAYSIZE(listed) &&
+           fscanf(file, "%lx %lx %u %d", &listed[listed_count].xid, &hwnd, &listed[listed_count].closes,
+                  &listed[listed_count].active) == 4)
+    {
+        struct listed *entry = &listed[listed_count++];
+        entry->hwnd = (HWND)(ULONG_PTR)hwnd;
+        entry->since = GetTickCount();
+        for (i = 0; i < before_count; ++i) if (before[i].hwnd == entry->hwnd) entry->since = before[i].since;
+    }
+    fclose(file);
+}
+
+static void write_ghosts(void)
+{
+    WCHAR temp[MAX_PATH + 32], target[MAX_PATH + 32];
+    char data[ARRAYSIZE(ghosts) * 24] = "";
+    HANDLE file;
+    DWORD written;
+    unsigned i;
+    for (i = 0; i < ARRAYSIZE(ghosts); ++i)
+        if (ghosts[i].window)
+            snprintf(data + strlen(data), sizeof(data) - strlen(data), "%lx %lx\n",
+                     (unsigned long)(ULONG_PTR)ghosts[i].window, (unsigned long)(ULONG_PTR)ghosts[i].hung);
+    swprintf(temp, ARRAYSIZE(temp), L"%ls\\ghosts.tmp", directory);
+    swprintf(target, ARRAYSIZE(target), L"%ls\\ghosts.tsv", directory);
+    if (!*data)
+    {
+        DeleteFileW(target);
+        return;
+    }
+    file = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return;
+    WriteFile(file, data, (DWORD)strlen(data), &written, NULL);
+    CloseHandle(file);
+    MoveFileExW(temp, target, MOVEFILE_REPLACE_EXISTING);
+}
+
+/* The window's X icon, which the WM exports for the windows in hung.tsv (its
+ * Win32 one is known only to its program), or its class's. Never asks it. */
+static HICON hung_icon(HWND hwnd, BOOL small_icon)
+{
+    WCHAR path[MAX_PATH + 40];
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    HICON icon = NULL;
+    swprintf(path, ARRAYSIZE(path), L"%ls\\icon-%lx%ls.argb", directory,
+             (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window"), small_icon ? L"-small" : L"");
+    if (GetFileAttributesExW(path, GetFileExInfoStandard, &attrs) && !attrs.nFileSizeHigh &&
+        attrs.nFileSizeLow <= 12 + 256 * 256 * 4)
+        icon = read_icon(path, attrs.nFileSizeLow);
+    if (!icon)
+    {
+        HICON shared = small_icon ? (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM) : NULL;
+        if (!shared) shared = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
+        if (!shared) shared = LoadIconW(NULL, IDI_APPLICATION);
+        icon = CopyIcon(shared);
+    }
+    return icon;
+}
+
+/* ---- "End Program" ------------------------------------------------------ */
+
+static const WCHAR *reason_text(DWORD id, const WCHAR *fallback, WCHAR *text, DWORD size)
+{
+    if (!winsrv || !FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, winsrv, id, 0, text,
+                                   size, NULL))
+        lstrcpynW(text, fallback, size);
+    text[wcscspn(text, L"\r\n")] = 0;
+    return text;
+}
+
+static void window_title(HWND hwnd, WCHAR *title, int size)
+{
+    if (!GetWindowTextW(hwnd, title, size)) GetClassNameW(hwnd, title, size);
+}
+
+/* The shell's windows belong to the session, as do the proxy's: the
+ * supervisor starts Wine anew without them, which ends every program. */
+static BOOL locked(HWND hwnd)
+{
+    DWORD pid = window_process(hwnd);
+    return !pid || pid == GetCurrentProcessId() || pid == window_process(GetShellWindow());
+}
+
+static void end_now(HWND hwnd)
+{
+    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, window_process(hwnd));
+    fprintf(stderr, "end program: window %p, process %lu\n", (void *)hwnd, window_process(hwnd));
+    if (!process || !TerminateProcess(process, 1))
+        fprintf(stderr, "end program: failed, error %lu\n", GetLastError());
+    if (process) CloseHandle(process);
+}
+
+static struct ending *find_ending(HWND hwnd, HWND dialog)
+{
+    unsigned i;
+    for (i = 0; i < ARRAYSIZE(endings); ++i)
+        if (endings[i].hwnd && (endings[i].hwnd == hwnd || (dialog && endings[i].dialog == dialog))) return &endings[i];
+    return NULL;
+}
+
+static struct ending *new_ending(HWND hwnd)
+{
+    unsigned i;
+    struct ending *e = find_ending(hwnd, NULL);
+    for (i = 0; i < ARRAYSIZE(endings) && !e; ++i) if (!endings[i].hwnd) e = &endings[i];
+    if (e) e->hwnd = hwnd;
+    return e;
+}
+
+static INT_PTR CALLBACK end_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
+{
+    struct ending *e;
+    switch (msg)
+    {
+    case WM_INITDIALOG:
+    {
+        WCHAR title[512], text[256];
+        RECT place = {8, 8, 8, 8};
+        HWND icon;
+        e = (struct ending *)lp;
+        e->dialog = dialog;
+        /* XP's has a taskbar button of its own, beside the ghost's. */
+        SetWindowLongW(dialog, GWL_EXSTYLE, GetWindowLongW(dialog, GWL_EXSTYLE) | WS_EX_APPWINDOW);
+        GetWindowTextW(dialog, title, ARRAYSIZE(title) - 256); /* "End Program - " */
+        window_title(e->hwnd, title + wcslen(title), 256);
+        SetWindowTextW(dialog, title);
+        SetDlgItemTextW(dialog, IDC_REASON, e->responding
+            ? reason_text(MSG_WAITING, L"The program is waiting for a response from you.", text, ARRAYSIZE(text))
+            : reason_text(MSG_NOT_RESPONDING, L"This program is not responding.", text, ARRAYSIZE(text)));
+        MapDialogRect(dialog, &place);
+        icon = CreateWindowExW(0, L"Static", NULL, WS_CHILD | WS_VISIBLE | SS_ICON, place.left, place.top, 32, 32,
+                               dialog, NULL, NULL, NULL);
+        SendMessageW(icon, STM_SETICON, (WPARAM)hung_icon(e->hwnd, FALSE), 0);
+        SetFocus(GetDlgItem(dialog, IDCANCEL)); /* the template's default */
+        return FALSE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) != IDC_END_NOW && LOWORD(wp) != IDCANCEL) return FALSE;
+        if ((e = find_ending(NULL, dialog)) && LOWORD(wp) == IDC_END_NOW) end_now(e->hwnd);
+        DestroyWindow(dialog);
+        return TRUE;
+    case WM_DESTROY:
+        DestroyIcon((HICON)SendMessageW(FindWindowExW(dialog, NULL, L"Static", L""), STM_GETICON, 0, 0));
+        if ((e = find_ending(NULL, dialog))) memset(e, 0, sizeof(*e));
+        return FALSE;
+    }
+    return FALSE;
+}
+
+static void end_program(HWND hwnd, BOOL responding)
+{
+    struct ghost *ghost = find_ghost(hwnd, NULL);
+    struct ending *e;
+    HWND owner = ghost ? ghost->window : NULL, dialog;
+    WCHAR title[256], text[256];
+
+    if (locked(hwnd))
+    {
+        window_title(hwnd, title, ARRAYSIZE(title));
+        reason_text(MSG_LOCKED, L"This program cannot be closed because it is locked by the system.", text,
+                    ARRAYSIZE(text));
+        MessageBoxW(owner, text, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        return;
+    }
+    if (!(e = new_ending(hwnd))) return;
+    if (!(dialog = e->dialog))
+    {
+        e->responding = responding;
+        if (!winsrv || !(dialog = CreateDialogParamW(winsrv, MAKEINTRESOURCEW(IDD_END_PROGRAM), owner, end_proc,
+                                                     (LPARAM)e)))
+        {
+            /* Without XP's file */
+            memset(e, 0, sizeof(*e));
+            window_title(hwnd, title, ARRAYSIZE(title));
+            if (MessageBoxW(owner, L"This program is not responding. End it now? Unsaved data will be lost.", title,
+                            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES)
+                end_now(hwnd);
+            return;
+        }
+        ShowWindow(dialog, SW_SHOW);
+    }
+    /* The user asked for it from another program, such as the taskbar. */
+    SwitchToThisWindow(dialog, TRUE);
+}
+
+/* ---- Ghosts ------------------------------------------------------------- */
+
+static LRESULT CALLBACK ghost_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    struct ghost *ghost = find_ghost(NULL, hwnd);
+    switch (msg)
+    {
+    case WM_CLOSE:
+        if (ghost) end_program(ghost->hung, FALSE);
+        return 0;
+    case WM_SYSCOMMAND:
+        /* Its program decides its size when maximized. */
+        if ((wp & 0xfff0) == SC_MAXIMIZE || ((wp & 0xfff0) == SC_RESTORE && !IsIconic(hwnd))) return 0;
+        break;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rect;
+        GetClientRect(hwnd, &rect);
+        if (ghost && ghost->picture)
+        {
+            HDC memory = CreateCompatibleDC(dc);
+            HGDIOBJ old = SelectObject(memory, ghost->picture);
+            /* The client area with its menu bar, without the frame's other side. */
+            int width = ghost->size.cx - 2 * ghost->offset.cx;
+            int height = ghost->size.cy - ghost->offset.cy - ghost->offset.cx;
+            BitBlt(dc, 0, 0, width, height, memory, ghost->offset.cx, ghost->offset.cy, SRCCOPY);
+            ExcludeClipRect(dc, 0, 0, width, height);
+            SelectObject(memory, old);
+            DeleteDC(memory);
+        }
+        FillRect(dc, &rect, GetSysColorBrush(COLOR_WINDOW));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* Windows with a title bar; a game's full screen window, say, may be loading
+ * and has nothing to move. */
+static BOOL can_have_ghost(HWND hwnd)
+{
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+    return (style & (WS_CAPTION | WS_VISIBLE)) == (WS_CAPTION | WS_VISIBLE) &&
+           !(style & (WS_CHILD | WS_MINIMIZE)) && window_process(hwnd) != GetCurrentProcessId();
+}
+
+static void create_ghost(HWND hung)
+{
+    DWORD style = GetWindowLongW(hung, GWL_STYLE), ex = GetWindowLongW(hung, GWL_EXSTYLE);
+    WCHAR title[512];
+    struct ghost *ghost = NULL;
+    POINT origin = {0, 0};
+    RECT rect;
+    HWND window;
+    HDC source;
+    unsigned i;
+
+    for (i = 0; i < ARRAYSIZE(ghosts) && !ghost; ++i) if (!ghosts[i].window) ghost = &ghosts[i];
+    if (!ghost || !GetWindowRect(hung, &rect)) return;
+    GetWindowTextW(hung, title, ARRAYSIZE(title) - 64);
+    wcscat(title, ghost_suffix);
+    /* Never owned by the hung window: their threads would share their input. */
+    window = CreateWindowExW(ex & (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), L"Ghost",
+                             title, style & (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
+                                             WS_MAXIMIZEBOX),
+                             rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                             NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!window) return;
+    memset(ghost, 0, sizeof(*ghost));
+    ghost->size.cx = rect.right - rect.left;
+    ghost->size.cy = rect.bottom - rect.top;
+    ClientToScreen(window, &origin);
+    ghost->offset.cx = origin.x - rect.left;
+    ghost->offset.cy = origin.y - rect.top;
+    /* From the X server, which keeps the windows' pictures (Composite). */
+    if ((source = GetWindowDC(hung)))
+    {
+        HDC memory = CreateCompatibleDC(source);
+        HGDIOBJ old;
+        ghost->picture = CreateCompatibleBitmap(source, ghost->size.cx, ghost->size.cy);
+        old = SelectObject(memory, ghost->picture);
+        if (!BitBlt(memory, 0, 0, ghost->size.cx, ghost->size.cy, source, 0, 0, SRCCOPY))
+        {
+            SelectObject(memory, old);
+            DeleteObject(ghost->picture);
+            ghost->picture = NULL;
+        }
+        else SelectObject(memory, old);
+        DeleteDC(memory);
+        ReleaseDC(hung, source);
+    }
+    ghost->icon = hung_icon(hung, FALSE);
+    ghost->small_icon = hung_icon(hung, TRUE);
+    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)ghost->icon);
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)ghost->small_icon);
+    if (style & WS_MAXIMIZE) SetWindowLongW(window, GWL_STYLE, GetWindowLongW(window, GWL_STYLE) | WS_MAXIMIZE);
+    EnterCriticalSection(&lock);
+    ghost->hung = hung;
+    ghost->window = window;
+    LeaveCriticalSection(&lock);
+    fprintf(stderr, "ghost %p for window %p\n", (void *)window, (void *)hung);
+    write_ghosts();
+    ShowWindow(window, SW_SHOWNA);
+}
+
+static void remove_ghost(struct ghost *ghost)
+{
+    struct ghost old = *ghost;
+    fprintf(stderr, "ghost %p of window %p goes\n", (void *)old.window, (void *)old.hung);
+    EnterCriticalSection(&lock);
+    memset(ghost, 0, sizeof(*ghost));
+    LeaveCriticalSection(&lock);
+    DestroyWindow(old.window);
+    write_ghosts();
+    if (old.picture) DeleteObject(old.picture);
+    DestroyIcon(old.icon);
+    DestroyIcon(old.small_icon);
+}
+
+/* ---- The thread --------------------------------------------------------- */
+
+/* The closes of a listed window already answered with the dialog. */
+static unsigned *handled_closes(HWND hwnd)
+{
+    unsigned i, unused = 0;
+    for (i = 0; i < ARRAYSIZE(closed); ++i)
+    {
+        if (closed[i].hwnd == hwnd) return &closed[i].closes;
+        if (!closed[i].hwnd || !find_listed(closed[i].hwnd)) unused = i;
+    }
+    closed[unused].hwnd = hwnd;
+    closed[unused].closes = 0;
+    return &closed[unused].closes;
+}
+
+static void check(void)
+{
+    const struct listed *entry;
+    BOOL watch = FALSE;
+    unsigned i;
+
+    for (i = 0; i < ARRAYSIZE(ghosts); ++i)
+    {
+        struct ghost *ghost = &ghosts[i];
+        if (!ghost->window) continue;
+        if ((entry = find_listed(ghost->hung)))
+        {
+            ghost->listed = TRUE;
+            /* The WM gave it the X focus. Wine would change Win32's
+             * foreground in the thread that has it, which may be the hung one. */
+            if (entry->active && !ghost->activated && !IsIconic(ghost->window))
+            {
+                struct ending *e = find_ending(ghost->hung, NULL);
+                SwitchToThisWindow(e && e->dialog ? e->dialog : ghost->window, TRUE);
+            }
+            ghost->activated = entry->active;
+        }
+        /* Gone from hung.tsv, or never seen there and answering again: the WM
+         * lists the window when the ghost maps and unlists it at its answer,
+         * which can both come between two checks (a ghost for a menu's loop). */
+        else if (ghost->listed || !IsWindow(ghost->hung) || !IsHungAppWindow(ghost->hung)) remove_ghost(ghost);
+        else watch = TRUE; /* until the WM has it */
+    }
+    if (looping && !IsWindow(looping)) looping = NULL;
+    if (looping)
+    {
+        watch = TRUE;
+        if (!find_ghost(looping, NULL) && can_have_ghost(looping) && IsHungAppWindow(looping))
+        {
+            create_ghost(looping);
+            looping = NULL;
+        }
+    }
+    for (i = 0; i < listed_count; ++i)
+    {
+        HWND hwnd = listed[i].hwnd;
+        unsigned *handled = handled_closes(hwnd), closes = listed[i].closes;
+        BOOL ghost = find_ghost(hwnd, NULL) != NULL, wanted = !ghost && can_have_ghost(hwnd);
+        if (!IsWindow(hwnd) || (!wanted && closes <= *handled)) continue;
+        if (!IsHungAppWindow(hwnd))
+        {
+            /* It may answer soon, or hang (5 s without reading its messages);
+             * one that reads them but leaves the ping is no longer asked. */
+            watch |= GetTickCount() - listed[i].since < LISTED_WATCH;
+            continue;
+        }
+        if (wanted) create_ghost(hwnd);
+        if (closes > *handled)
+        {
+            *handled = closes;
+            end_program(hwnd, FALSE);
+        }
+    }
+    for (i = 0; i < ARRAYSIZE(endings); ++i)
+    {
+        struct ending *e = &endings[i];
+        HWND hwnd = e->hwnd;
+        if (!hwnd) continue;
+        if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || (e->dialog && !e->responding && !IsHungAppWindow(hwnd)))
+        {
+            /* It closed, or it answers again. */
+            if (e->dialog) DestroyWindow(e->dialog);
+            else memset(e, 0, sizeof(*e));
+            continue;
+        }
+        watch = TRUE;
+        if (!e->dialog)
+        {
+            BOOL hangs = IsHungAppWindow(hwnd);
+            if (hangs || GetTickCount() - e->since >= CLOSE_TIMEOUT) end_program(hwnd, !hangs);
+        }
+    }
+    if (watch) SetTimer(helper, CHECK_TIMER, 500, NULL);
+    else KillTimer(helper, CHECK_TIMER);
+}
+
+static LRESULT CALLBACK helper_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    HWND target = (HWND)wp;
+    struct ending *e;
+    switch (msg)
+    {
+    case WM_HUNG_CHANGED:
+        read_listed();
+        /* fall through */
+    case WM_TIMER:
+        check();
+        return 0;
+    case WM_APP: /* EndTask */
+        if (!IsWindow(target) || locked(target) || IsHungAppWindow(target))
+        {
+            if (IsWindow(target)) end_program(target, FALSE);
+        }
+        else if ((e = new_ending(target)) && !e->dialog)
+        {
+            e->since = GetTickCount();
+            PostMessageW(target, WM_CLOSE, 0, 0);
+        }
+        check();
+        return 0;
+    case WM_APP + 1: /* SwitchToThisWindow: the WM raises and pings it */
+        if (IsWindow(target) && !IsIconic(target))
+            command("switch", (unsigned long)(ULONG_PTR)GetPropW(target, L"__wine_x11_whole_window"));
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* A thread that moves or sizes a window or has a menu open holds the mouse:
+ * if it hangs then, no click reaches the WM. */
+static void CALLBACK loop_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child, DWORD thread,
+                                DWORD time)
+{
+    HWND owner;
+    (void)hook; (void)object; (void)child; (void)thread; (void)time;
+    if (event == EVENT_SYSTEM_MOVESIZEEND || event == EVENT_SYSTEM_MENUEND)
+    {
+        looping = NULL;
+        return;
+    }
+    if (event != EVENT_SYSTEM_MOVESIZESTART && event != EVENT_SYSTEM_MENUSTART) return;
+    looping = hwnd ? GetAncestor(hwnd, GA_ROOT) : NULL;
+    while (looping && (owner = GetWindow(looping, GW_OWNER)) && IsWindowVisible(owner)) looping = owner;
+    if (looping && can_have_ghost(looping)) SetTimer(helper, CHECK_TIMER, 1000, NULL);
+    else looping = NULL;
+}
+
+static DWORD WINAPI hung_thread(void *unused)
+{
+    WNDCLASSW cls = {0};
+    MSG msg;
+    (void)unused;
+
+    winsrv = LoadLibraryExW(L"C:\\xp\\tray\\winsrv.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (!winsrv) fprintf(stderr, "hung windows: no winsrv.dll, plain messages instead of End Program\n");
+    win32k = LoadLibraryExW(L"C:\\xp\\tray\\win32k.sys", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (!win32k || !FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, win32k, MSG_GHOST_TITLE,
+                                   0, ghost_suffix, ARRAYSIZE(ghost_suffix), NULL))
+        lstrcpynW(ghost_suffix, L" (Not Responding)", ARRAYSIZE(ghost_suffix));
+    ghost_suffix[wcscspn(ghost_suffix, L"\r\n")] = 0;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.hCursor = LoadCursorW(NULL, IDC_WAIT);
+    cls.lpfnWndProc = ghost_proc;
+    cls.lpszClassName = L"Ghost";
+    RegisterClassW(&cls);
+    cls.lpfnWndProc = helper_proc;
+    cls.lpszClassName = L"Win4WineHungWindows";
+    RegisterClassW(&cls);
+    /* Not message-only: FindWindow must find it. */
+    helper = CreateWindowExW(WS_EX_TOOLWINDOW, cls.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL,
+                             cls.hInstance, NULL);
+    if (!helper) return 1;
+    SetWinEventHook(EVENT_SYSTEM_MENUSTART, EVENT_SYSTEM_MENUEND, NULL, loop_event, 0, 0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, loop_event, 0, 0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    write_ghosts();  /* none: those of an earlier proxy went with it */
+    hung_changed(); /* a WM that was there before the proxy */
+    while (GetMessageW(&msg, NULL, 0, 0) > 0)
+    {
+        unsigned i;
+        BOOL done = FALSE;
+        for (i = 0; i < ARRAYSIZE(endings) && !done; ++i)
+            done = endings[i].dialog && IsDialogMessageW(endings[i].dialog, &msg);
+        if (done) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return 0;
+}
+
+void hung_start(const WCHAR *ipc)
+{
+    HANDLE thread;
+    directory = ipc;
+    InitializeCriticalSection(&lock);
+    thread = CreateThread(NULL, 0, hung_thread, NULL, 0, NULL);
+    if (thread) CloseHandle(thread);
+    else fprintf(stderr, "hung windows are not watched: %lu\n", GetLastError());
+}

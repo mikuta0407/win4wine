@@ -24,12 +24,16 @@ for name in shellhook title-change wine-restore exit-windows shell-activation sh
     compile "$out/$name-test.exe" -municode "$root/tests/$name.c" -luser32 -lgdi32
 done
 compile "$out/size-move-snap-test.exe" "$root/tests/size-move-snap.c" -luser32
+compile "$out/file-acl-test.exe" -municode "$root/tests/file-acl.c" -ladvapi32
+compile "$out/accounts-test.exe" -municode "$root/tests/accounts.c" -ladvapi32 -lnetapi32
+compile "$out/accounts-provider-test.exe" -municode "$root/tests/accounts-provider.c" -ladvapi32 -lnetapi32
 compile "$out/toolbar-layout-test.exe" "$root/tests/toolbar-layout.c" -luser32 -lgdi32
 compile "$out/stretch-map-test.exe" "$root/tests/stretch-map.c" -lgdi32 -lmsimg32
 compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32
 compile "$out/foreground-focus-test.exe" -mwindows "$root/tests/foreground-focus.c" -luser32
+compile "$out/alt-tab-test.exe" -municode "$root/tests/alt-tab.c" -luser32
 compile "$out/alpha-blend-test.exe" "$root/tests/alpha-blend.c" -lgdi32
 compile "$out/part-black-test.exe" "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
 compile "$out/notify-icon-test.exe" "$root/tests/notify-icon.c" -luxtheme -lshell32 -lgdi32 -luser32
@@ -48,11 +52,31 @@ compile "$out/rebar-bands-test.exe" -municode "$root/tests/rebar-bands.c" -luser
 compile "$out/number-format-test.exe" -municode "$root/tests/number-format.c"
 compile "$out/notify-broadcast-test.exe" -municode "$root/tests/notify-broadcast.c" -luser32
 compile "$out/dm-reposition-test.exe" -municode "$root/tests/dm-reposition.c" -luser32
+compile "$out/screen-saver-test.exe" "$root/tests/screen-saver.c" -luser32 -ladvapi32
+compile "$out/stat-lx-probe-test.exe" -municode "$root/tests/stat-lx-probe.c"
 compile "$out/shell-item-images-test.exe" -municode "$root/tests/shell-item-images.c" -lshell32 -lole32 -luuid -lgdi32
+compile "$out/nc-activate-flash-test.exe" "$root/tests/nc-activate-flash.c" -luser32
+compile "$out/os-edition-test.exe" "$root/tests/os-edition.c"
 compile "$out/caption-ncactivate-test.exe" "$root/tests/caption-ncactivate.c" -lgdi32 -luser32
 compile "$out/cleartype-test.exe" -municode "$root/tests/cleartype.c" -luser32 -lgdi32 -ladvapi32
 compile "$out/icon-alpha-test.exe" "$root/tests/icon-alpha.c" -luser32 -lgdi32
 compile "$out/gl-perf-test.exe" "$root/tests/gl-perf.c" -lopengl32 -lgdi32 -luser32
+compile "$out/clip-exit-test.exe" "$root/tests/clip-exit.c" -luser32 -lgdi32
+compile "$out/shreg-set-path-test.exe" "$root/tests/shreg-set-path.c" -lshlwapi -ladvapi32
+compile "$out/msi-descriptor-test.exe" -municode "$root/tests/msi-descriptor.c" -ladvapi32
+compile "$out/surrogate-test.exe" "$root/tests/surrogate.c" -lole32 -luuid -ladvapi32
+# Its manifest names no architecture, so it serves the 64-bit build too.
+"${MINGW_WINDRES:-i686-w64-mingw32-windres}" -I "$root/tests" \
+    "$root/tests/windows-folder-comctl32.rc" "$out/windows-folder-comctl32-res.o"
+compile "$out/windows-folder-comctl32-test.exe" -municode \
+    "$root/tests/windows-folder-comctl32.c" "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
+
+compile "$out/hung-window-test.exe" -municode "$root/tests/hung-window.c" -luser32 -lgdi32
+compile "$out/netdrive-test.exe" "$root/tests/netdrive.c" -lmpr -ladvapi32
+compile "$out/netbrowse-test.exe" "$root/tests/netbrowse.c" -lmpr
+compile "$out/netshare-test.exe" "$root/tests/netshare.c" -lnetapi32 -ladvapi32 -lole32 -loleaut32
+compile "$out/inherit-source-test.exe" "$root/tests/inherit-source.c" -ladvapi32
+compile "$out/home-rights-test.exe" -municode "$root/tests/home-rights.c" -ladvapi32
 compile "$out/class-probe.exe" -municode "$root/prefix/class-probe.c" -lole32 -luuid
 
 compile "$out/display-test.exe" -s "$root/tests/display.c" -luxtheme -lgdi32
@@ -67,14 +91,24 @@ done
 
 compile "$out/shell-names-test.exe" -municode "$root/tests/shell-names.c" -ladvapi32
 compile "$out/desktop-icons.exe" -municode "$root/tests/desktop-icons.c" -ladvapi32 -lshell32
+compile "$out/file-icons-test.exe" -municode "$root/tests/file-icons.c" -lshell32 -lole32 -ladvapi32
+compile "$out/desktop-items-test.exe" -municode "$root/tests/desktop-items.c" -luser32 -lshell32 -lshlwapi -lole32 -luuid
 compile "$out/text-widths-test.exe" -municode "$root/tests/text-widths.c" -lgdi32 -luser32
 compile "$out/folder-icons-test.exe" -municode "$root/tests/folder-icons.c" -lshell32 -lole32 -luuid
 compile "$out/desktop-menu-test.exe" -municode "$root/tests/desktop-menu.c" -lshell32 -lole32 -luuid -ladvapi32 -luser32
+compile "$out/recycle-test.exe" -municode "$root/tests/recycle.c" -lshell32 -lshlwapi -lole32 -luuid -ladvapi32
+compile "$out/hotplug-probe.exe" "$root/tests/hotplug-probe.c" -luser32 -lshell32
+compile "$out/security-time-test.exe" -municode "$root/tests/security-time.c" -ladvapi32
 compile "$out/reg-dump-test.exe" -municode "$root/tests/reg-dump.c" -ladvapi32
 compile "$out/string-id-test.exe" -municode "$root/tests/string-id.c"
+compile "$out/ole-clipboard-thread-test.exe" "$root/tests/ole-clipboard-thread.c" -lole32
+compile "$out/uniscribe-thread-test.exe" "$root/tests/uniscribe-thread.c" -lusp10 -lgdi32
 compile "$out/transparent-shrink-test.exe" -municode "$root/tests/transparent-shrink.c" -lmsimg32 -lgdi32
 
 compile "$out/nonclient-theme-test.exe" -municode "$root/tests/nonclient-theme.c" -luxtheme -lgdi32
+
+compile "$out/print-jobs-test.exe" "$root/tests/print-jobs.c" -lwinspool
+compile "$out/print-changes-test.exe" "$root/tests/print-changes.c" -lwinspool
 
 # Synthetic strings exercise the source parser without reading theme assets.
 python3 "$root/tests/font_parser.py"

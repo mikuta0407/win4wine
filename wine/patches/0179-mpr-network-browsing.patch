@@ -1,0 +1,194 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mpr: XP's shell can browse a provider's computers and shares
+
+Purpose: XP's network folders open: My Network Places' "View workgroup
+computers", Entire Network, a computer's shares, \\server typed into Run or
+the address bar, and the wizard's Browse.
+XP behavior: shell32 delay-loads WNetGetProviderTypeW,
+WNetGetResourceParentW and WNetFormatNetworkNameW from mpr.dll (its import
+table). Showing a computer, it asks WNetGetResourceInformationW what the name
+stands for, then the provider's type and, up to the network, what holds it
+(WNetGetResourceParentW); the names in its lists come from
+WNetFormatNetworkNameW with WNFMT_INENUM and WNFMT_ABBREVIATED. A computer
+whose list is refused, and a share that is opened, it connects with
+WNetUseConnectionW without a local name, CONNECT_INTERACTIVE and
+CONNECT_TEMPORARY (traced with +mpr).
+Windows behavior: mpr passes these questions to the provider named, by
+NPGetResourceParent and NPFormatNetworkName of the provider interface.
+Wine before: WNetGetProviderTypeW was not exported, so the thread of XP's
+folder window ended Explorer with an "unimplemented function" error.
+WNetGetResourceParentW was a stub, and WNetFormatNetworkNameW a spec stub.
+WNetUseConnectionW with CONNECT_UPDATE_PROFILE and no local name read the
+first letter of a NULL pointer.
+Change: WNetGetResourceParentW and WNetFormatNetworkNameW call the provider
+that says it can (WNNC_DLG_GETRESOURCEPARENT, WNNC_DLG_FORMATNETWORKNAME);
+without NPFormatNetworkName the name is returned as it is.
+WNetGetProviderTypeW returns the provider's network type. Only a connection
+with a local name is remembered.
+Evidence: tests/netbrowse.c in the XP session on the bench, with win4wine's
+provider (xp-explorer/helpers/linuxnp.c) against a Samba server, and XP's
+folder windows there.
+Scope: all programs.
+---
+ dlls/mpr/mpr.spec |  3 +-
+ dlls/mpr/wnet.c   | 97 ++++++++++++++++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 94 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/mpr/mpr.spec b/dlls/mpr/mpr.spec
+index 7cf0026..6d3b6dd 100644
+--- a/dlls/mpr/mpr.spec
++++ b/dlls/mpr/mpr.spec
+@@ -70,7 +70,7 @@
+ @ stub WNetFMXGetPermCaps
+ @ stub WNetFMXGetPermHelp
+ @ stub WNetFormatNetworkNameA
+-@ stub WNetFormatNetworkNameW
++@ stdcall WNetFormatNetworkNameW(wstr wstr ptr ptr long long)
+ @ stdcall WNetGetCachedPassword(ptr long ptr ptr long)
+ @ stdcall WNetGetConnectionA(str ptr ptr)
+ @ stdcall WNetGetConnection3W(ptr ptr ptr ptr ptr)
+@@ -85,6 +85,7 @@
+ @ stub WNetGetPropertyTextA
+ @ stdcall WNetGetProviderNameA(long ptr ptr)
+ @ stdcall WNetGetProviderNameW(long ptr ptr)
++@ stdcall WNetGetProviderTypeW(wstr ptr)
+ @ stdcall WNetGetResourceInformationA(ptr ptr ptr ptr)
+ @ stdcall WNetGetResourceInformationW(ptr ptr ptr ptr)
+ @ stdcall WNetGetResourceParentA(ptr ptr ptr)
+diff --git a/dlls/mpr/wnet.c b/dlls/mpr/wnet.c
+index c90b29e..ea0b446 100644
+--- a/dlls/mpr/wnet.c
++++ b/dlls/mpr/wnet.c
+@@ -40,6 +40,10 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mpr);
+ 
++/* not in npapi.h */
++typedef DWORD (APIENTRY *PF_NPGetResourceParent)(LPNETRESOURCEW lpNetResource,
++ LPVOID lpBuffer, LPDWORD lpcbBuffer);
++
+ /* Data structures representing network service providers.  Assumes only one
+  * thread creates them, and that they are constant for the life of the process
+  * (and therefore doesn't synchronize access).
+@@ -58,6 +62,8 @@ typedef struct _WNetProvider
+     PF_NPEnumResource enumResource;
+     PF_NPCloseEnum    closeEnum;
+     PF_NPGetResourceInformation getResourceInformation;
++    PF_NPGetResourceParent getResourceParent;
++    PF_NPFormatNetworkName formatNetworkName;
+     PF_NPAddConnection addConnection;
+     PF_NPAddConnection3 addConnection3;
+     PF_NPCancelConnection cancelConnection;
+@@ -211,6 +217,10 @@ static void _tryLoadProvider(PCWSTR provider)
+                                 WARN("Couldn't load enumeration functions\n");
+                             }
+                         }
++                        if (getCaps(WNNC_DIALOG) & WNNC_DLG_GETRESOURCEPARENT)
++                            provider->getResourceParent = MPR_GETPROC(NPGetResourceParent);
++                        if (getCaps(WNNC_DIALOG) & WNNC_DLG_FORMATNETWORKNAME)
++                            provider->formatNetworkName = MPR_GETPROC(NPFormatNetworkName);
+                         connectCap = getCaps(WNNC_CONNECTION);
+                         if (connectCap & WNNC_CON_ADDCONNECTION)
+                             provider->addConnection = MPR_GETPROC(NPAddConnection);
+@@ -1818,11 +1828,87 @@ DWORD WINAPI WNetGetResourceParentA( LPNETRESOURCEA lpNetResource,
+ DWORD WINAPI WNetGetResourceParentW( LPNETRESOURCEW lpNetResource,
+                                      LPVOID lpBuffer, LPDWORD lpBufferSize )
+ {
+-    FIXME( "(%p, %p, %p): stub\n",
+-           lpNetResource, lpBuffer, lpBufferSize );
++    DWORD ret, index;
+ 
+-    SetLastError(WN_NO_NETWORK);
+-    return WN_NO_NETWORK;
++    TRACE( "(%p, %p, %p)\n", lpNetResource, lpBuffer, lpBufferSize );
++
++    if (!providerTable || providerTable->numProviders == 0)
++        ret = WN_NO_NETWORK;
++    else if (!lpNetResource || !lpBufferSize)
++        ret = WN_BAD_POINTER;
++    else if (!lpNetResource->lpProvider ||
++             (index = _findProviderIndexW(lpNetResource->lpProvider)) == BAD_PROVIDER_INDEX)
++        ret = WN_BAD_PROVIDER;
++    else if (!providerTable->table[index].getResourceParent)
++        ret = WN_NOT_SUPPORTED;
++    else
++        ret = providerTable->table[index].getResourceParent(lpNetResource, lpBuffer, lpBufferSize);
++
++    if (ret)
++        SetLastError(ret);
++    return ret;
++}
++
++/*********************************************************************
++ * WNetGetProviderTypeW [MPR.@]
++ *
++ * XP's shell delay-loads it: its folder of network resources asks for the
++ * type of the provider that a resource names.
++ */
++DWORD WINAPI WNetGetProviderTypeW( const WCHAR *provider, DWORD *type )
++{
++    DWORD ret = WN_SUCCESS, index;
++
++    TRACE( "(%s, %p)\n", debugstr_w(provider), type );
++
++    if (!provider || !type)
++        ret = WN_BAD_POINTER;
++    else if ((index = _findProviderIndexW(provider)) == BAD_PROVIDER_INDEX)
++        ret = WN_BAD_PROVIDER;
++    else
++        *type = providerTable->table[index].dwNetType;
++
++    if (ret)
++        SetLastError(ret);
++    return ret;
++}
++
++/*********************************************************************
++ * WNetFormatNetworkNameW [MPR.@]
++ *
++ * A provider without NPFormatNetworkName leaves the name as it is.
++ */
++DWORD WINAPI WNetFormatNetworkNameW( const WCHAR *provider, const WCHAR *remote, WCHAR *formatted,
++                                     DWORD *length, DWORD flags, DWORD chars_per_line )
++{
++    DWORD ret, index, needed;
++
++    TRACE( "(%s, %s, %p, %p, 0x%lx, %lu)\n", debugstr_w(provider), debugstr_w(remote), formatted,
++           length, flags, chars_per_line );
++
++    if (!provider || !remote || !length)
++        ret = WN_BAD_POINTER;
++    else if ((index = _findProviderIndexW(provider)) == BAD_PROVIDER_INDEX)
++        ret = WN_BAD_PROVIDER;
++    else if (providerTable->table[index].formatNetworkName)
++        ret = providerTable->table[index].formatNetworkName((WCHAR *)remote, formatted, length,
++                                                            flags, chars_per_line);
++    else if (*length < (needed = lstrlenW(remote) + 1))
++    {
++        *length = needed;
++        ret = WN_MORE_DATA;
++    }
++    else if (!formatted)
++        ret = WN_BAD_POINTER;
++    else
++    {
++        lstrcpyW(formatted, remote);
++        ret = WN_SUCCESS;
++    }
++
++    if (ret)
++        SetLastError(ret);
++    return ret;
+ }
+ 
+ 
+@@ -2033,7 +2119,8 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
+         }
+     }
+ 
+-    if (ret == WN_SUCCESS && ctxt->flags & CONNECT_UPDATE_PROFILE)
++    /* only a connection with a drive letter is remembered */
++    if (ret == WN_SUCCESS && ctxt->flags & CONNECT_UPDATE_PROFILE && netres.lpLocalName)
+     {
+         HKEY user_profile;
+ 
