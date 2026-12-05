@@ -20,22 +20,29 @@ from its mapped file name, without WoW64 file system redirection: a
 32-bit process that maps a 64-bit system32 DLL through sysnative finds the
 MUI file beside it) is mapped read-only as a data file, once per module, and the resource is looked up there; LdrAccessResource returns
 data of the MUI file for entries found in it. Modules without an RT_MUI
-resource, among them Wine's own, are unchanged.
+resource, among them Wine's own, are unchanged. The module's file name is
+kept with the MUI file: a module unloaded and another loaded at its base
+gets its own lookup (Devices and Printers came up without its strings,
+as "Device Center", in about a third of the sessions: DeviceCenter.dll
+had been loaded where LINKINFO.dll or wininet.dll had been, whose entry
+said "no MUI file").
 Evidence: Windows 7 SP1 x64 explorer.exe, shell32.dll, explorerframe.dll
 and the other shell DLLs with system32\ja-JP\*.mui: the Start menu, the
 taskbar and the folder windows show their Japanese strings, as with the
 merged copies before. A 32-bit program that loads sysnative\shell32.dll as
 a data file gets string 4162 ("デスクトップ") from system32\ja-JP.
+Devices and Printers in 5 sessions in a row, two of them with
+DeviceCenter.dll at a reused base: its Japanese title and layout each time.
 Scope: language neutral modules with a MUI file beside them.
 ---
- dlls/ntdll/resource.c | 200 +++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 198 insertions(+), 2 deletions(-)
+ dlls/ntdll/resource.c | 220 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 218 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
-index 3de932e..3bae45b 100644
+index 3de932e2..da9603d9 100644
 --- a/dlls/ntdll/resource.c
 +++ b/dlls/ntdll/resource.c
-@@ -251,6 +251,200 @@ done:
+@@ -251,6 +251,220 @@ done:
  }
  
  
@@ -52,6 +59,7 @@ index 3de932e..3bae45b 100644
 +    const void *module;  /* module base (without the data file bits) */
 +    HMODULE     handle;  /* the MUI file mapped as data, or 0 */
 +    SIZE_T      size;
++    WCHAR      *name;    /* the module's NT file name, or NULL */
 +};
 +
 +static struct mui_file *mui_files;
@@ -165,12 +173,25 @@ index 3de932e..3bae45b 100644
 +    unsigned int i;
 +
 +    RtlEnterCriticalSection( &mui_section );
++    if (!get_module_file_name( hmod, &name, buffer, sizeof(buffer) )) name.Length = 0;
 +    for (i = 0; i < mui_count; i++)
 +        if (mui_files[i].module == base) break;
++    /* A module unloaded and another loaded at its base (a DLL loaded as a data
++     * file for an icon or a string, then DeviceCenter.dll): the entry is the
++     * other module's. Its MUI file stays mapped: its resources may be in use. */
++    if (i < mui_count && name.Length && (!mui_files[i].name ||
++        wcsnicmp( mui_files[i].name, name.Buffer, name.Length / sizeof(WCHAR) ) ||
++        mui_files[i].name[name.Length / sizeof(WCHAR)]))
++    {
++        TRACE( "%p is now %s\n", base, debugstr_us( &name ));
++        RtlFreeHeap( GetProcessHeap(), 0, mui_files[i].name );
++        mui_files[i] = mui_files[--mui_count];
++        i = mui_count;
++    }
 +    if (i < mui_count) handle = mui_files[i].handle;
 +    else
 +    {
-+        if (is_language_neutral( hmod ) && get_module_file_name( hmod, &name, buffer, sizeof(buffer) ))
++        if (name.Length && is_language_neutral( hmod ))
 +            handle = open_mui_file( &name, &size );
 +        if (mui_count == mui_capacity)
 +        {
@@ -188,6 +209,12 @@ index 3de932e..3bae45b 100644
 +            mui_files[mui_count].module = base;
 +            mui_files[mui_count].handle = handle;
 +            mui_files[mui_count].size = size;
++            mui_files[mui_count].name = NULL;
++            if (name.Length && (mui_files[mui_count].name = RtlAllocateHeap( GetProcessHeap(), 0, name.Length + sizeof(WCHAR) )))
++            {
++                memcpy( mui_files[mui_count].name, name.Buffer, name.Length );
++                mui_files[mui_count].name[name.Length / sizeof(WCHAR)] = 0;
++            }
 +            mui_count++;
 +        }
 +    }
@@ -236,7 +263,7 @@ index 3de932e..3bae45b 100644
  /**********************************************************************
   *	LdrFindResourceDirectory_U  (NTDLL.@)
   */
-@@ -267,7 +461,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, cons
+@@ -267,7 +481,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, cons
                       level > 1 ? debugstr_w((LPCWSTR)info->Name) : "",
                       level > 2 ? info->Language : 0, level );
  
@@ -245,7 +272,7 @@ index 3de932e..3bae45b 100644
          if (status == STATUS_SUCCESS) *dir = res;
      }
      __EXCEPT_PAGE_FAULT
-@@ -295,7 +489,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RES
+@@ -295,7 +509,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RES
                       level > 1 ? debugstr_w((LPCWSTR)info->Name) : "",
                       level > 2 ? info->Language : 0, level );
  
@@ -254,7 +281,7 @@ index 3de932e..3bae45b 100644
          if (status == STATUS_SUCCESS) *entry = res;
      }
      __EXCEPT_PAGE_FAULT
-@@ -317,7 +511,9 @@ static inline NTSTATUS access_resource( HMODULE hmod, const IMAGE_RESOURCE_DATA_
+@@ -317,7 +531,9 @@ static inline NTSTATUS access_resource( HMODULE hmod, const IMAGE_RESOURCE_DATA_
  #endif
  {
      NTSTATUS status;
