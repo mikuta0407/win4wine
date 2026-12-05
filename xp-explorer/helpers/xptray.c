@@ -15,7 +15,11 @@
 #define UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
+#include <ole2.h>
+#include <exdisp.h>
+#include <shlguid.h>
 #include <commctrl.h>
 #include <mmsystem.h>
 #include <shellapi.h>
@@ -1129,6 +1133,7 @@ typedef struct
     BOOL media;             /* it has a volume */
     BOOL stick;             /* a USB stick or memory card: real hardware */
     BOOL sd;                /* on an SD bus */
+    BOOL image;             /* a disc image's drive (mountmgr.sys: a file's) */
     BOOL at_logon;          /* there before xptray, and not yet mounted */
     ULONGLONG unmounted;    /* when its volume went */
     WCHAR serial[128];      /* the drive's, the same for its partitions */
@@ -1185,6 +1190,7 @@ static BOOL query_drive(int index, DRIVE *drive)
             /* BusTypeUsb and BusTypeSd, which older headers lack */
             drive->stick = answer.d.RemovableMedia && (answer.d.BusType == 7 || answer.d.BusType == 12);
             drive->sd = answer.d.BusType == 12;
+            drive->image = answer.d.BusType == 15; /* BusTypeFileBackedVirtual */
             if (drive->stick && answer.d.SerialNumberOffset && answer.d.SerialNumberOffset < sizeof(answer) - 1)
                 MultiByteToWideChar(CP_ACP, 0, answer.bytes + answer.d.SerialNumberOffset, -1, drive->serial,
                                     ARRAYSIZE(drive->serial) - 1);
@@ -1196,11 +1202,18 @@ static BOOL query_drive(int index, DRIVE *drive)
     return TRUE;
 }
 
+/* What Safely Remove Hardware lists: sticks and disc images with a volume.
+ * A computer's own CD drive is not, as on XP. */
+static BOOL removable(const DRIVE *drive)
+{
+    return drive->listed && drive->media && (drive->stick || drive->image);
+}
+
 static void hotplug_icon(void)
 {
     WCHAR tip[64];
     BOOL show = GetTickCount64() < balloon_until;
-    for (int i = 2; i < 26; i++) show |= drives[i].listed && drives[i].media;
+    for (int i = 2; i < 26; i++) show |= removable(&drives[i]);
     xp_string(L"stobject.dll", 211, L"Safely Remove Hardware", tip, ARRAYSIZE(tip));
     set_icon(ID_HOTPLUG, show, show ? xp_icon(13) : NULL, tip, NULL, NULL, 0);
 }
@@ -1409,15 +1422,63 @@ static void scan_drives(void)
         }
 }
 
+/* Closes the shell's folder windows that show a folder on one of the drives
+ * in LETTERS (bit 0 is A:), as XP's do when their drive is removed. Their
+ * change notifications hold the folder open, and the drive could not be
+ * unmounted while one was there. */
+static void close_folder_windows(DWORD letters)
+{
+    IShellWindows *windows;
+    long count = 0;
+
+    if (FAILED(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL, &IID_IShellWindows, (void **)&windows)))
+        return;
+    IShellWindows_get_Count(windows, &count);
+    /* From the last: a window that closes leaves the list. */
+    for (long i = count - 1; i >= 0; i--)
+    {
+        VARIANT item;
+        IDispatch *dispatch = NULL;
+        IWebBrowser2 *browser;
+        BSTR url = NULL;
+
+        V_VT(&item) = VT_I4;
+        V_I4(&item) = i;
+        if (FAILED(IShellWindows_Item(windows, item, &dispatch)) || !dispatch) continue;
+        if (SUCCEEDED(IDispatch_QueryInterface(dispatch, &IID_IWebBrowser2, (void **)&browser)))
+        {
+            /* file:///E:/... */
+            if (SUCCEEDED(IWebBrowser2_get_LocationURL(browser, &url)) && url && wcslen(url) >= 10 &&
+                !_wcsnicmp(url, L"file:///", 8) && url[9] == L':')
+            {
+                WCHAR letter = towupper(url[8]);
+                if (letter >= L'A' && letter <= L'Z' && (letters & (1u << (letter - L'A'))))
+                    IWebBrowser2_Quit(browser);
+            }
+            SysFreeString(url);
+            IWebBrowser2_Release(browser);
+        }
+        IDispatch_Release(dispatch);
+    }
+    IShellWindows_Release(windows);
+}
+
 /* Ejects a drive as XP's Eject does. In a thread of its own: unmounting writes
- * what is not yet written, and mountmgr.sys tells this window of it meanwhile. */
+ * what is not yet written, and mountmgr.sys tells this window of it meanwhile.
+ * PARAMETER: the drive's index in bits 0 to 4, and the letters of the
+ * drive's volumes from bit 5 on (bit 5 is A:). */
 static DWORD WINAPI eject_thread(void *parameter)
 {
-    int index = (int)(INT_PTR)parameter;
+    int index = (int)((UINT_PTR)parameter & 0x1f);
     WCHAR root[] = L"A:\\", volume[64];
     DWORD done, error = 0;
     HANDLE device = INVALID_HANDLE_VALUE;
 
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)))
+    {
+        close_folder_windows((DWORD)((UINT_PTR)parameter >> 5));
+        CoUninitialize();
+    }
     root[0] = L'A' + index;
     if (GetVolumeNameForVolumeMountPointW(root, volume, ARRAYSIZE(volume)))
     {
@@ -1438,10 +1499,15 @@ static DWORD WINAPI eject_thread(void *parameter)
 static void eject(int index)
 {
     HANDLE thread;
+    DWORD letters = 1u << index;
     if (ejecting[index]) return;
     ejecting[index] = TRUE;
     ejected[index] = drives[index];
-    if ((thread = CreateThread(NULL, 0, eject_thread, (void *)(INT_PTR)index, 0, NULL))) CloseHandle(thread);
+    /* The stick's other partitions go with it. */
+    for (int j = 2; j < 26 && drives[index].stick; j++)
+        if (drives[j].listed && drives[j].stick && !wcscmp(drives[j].serial, drives[index].serial)) letters |= 1u << j;
+    if ((thread = CreateThread(NULL, 0, eject_thread, (void *)(((UINT_PTR)letters << 5) | index), 0, NULL)))
+        CloseHandle(thread);
     else ejecting[index] = FALSE;
 }
 
@@ -1458,12 +1524,12 @@ static void hotplug_menu(void)
     for (int i = 2; i < 26; i++)
     {
         int count = 0;
-        if (done[i] || !drives[i].listed || !drives[i].media) continue;
+        if (done[i] || !removable(&drives[i])) continue;
         letters[0] = 0;
         /* The partitions of one drive are one entry. */
         for (int j = i; j < 26; j++)
         {
-            if (!drives[j].listed || !drives[j].media) continue;
+            if (!removable(&drives[j])) continue;
             if (j != i && (!drives[i].stick || wcscmp(drives[i].serial, drives[j].serial))) continue;
             done[j] = TRUE;
             swprintf(letters + wcslen(letters), ARRAYSIZE(letters) - wcslen(letters), L"%ls%c:",

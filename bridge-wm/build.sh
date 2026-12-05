@@ -74,7 +74,7 @@ compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindow
 helpers=$root/xp-explorer/helpers
 i686-w64-mingw32-windres -I "$helpers" "$helpers/xptray.rc" -O coff -o "$root/.local/bridge/xptray.res"
 compile "$root/.local/bridge/xptray.exe" -std=gnu11 "$helpers/xptray.c" "$root/.local/bridge/xptray.res" \
-    -mwindows -lcomctl32 -lgdi32 -luser32 -lkernel32 -ladvapi32 -lwinmm -lshell32 -lshlwapi
+    -mwindows -lcomctl32 -lgdi32 -luser32 -lkernel32 -ladvapi32 -lwinmm -lshell32 -lshlwapi -lole32 -loleaut32 -luuid
 rm -f "$root/.local/bridge/xptray.res"
 # AutoPlay and AutoRun for sticks and disc images, which xptray.exe starts.
 i686-w64-mingw32-windres -I "$helpers" "$helpers/autoplay.rc" -O coff -o "$root/.local/bridge/autoplay.res"
