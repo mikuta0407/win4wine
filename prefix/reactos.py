@@ -20,6 +20,7 @@ starts under another locale.
 """
 import argparse
 import filecmp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,23 @@ SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'zipfldr'
 EXTRA_DLLS = ('msgina',)
 SXS = 'x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
+# Fixes to ReactOS 0.4.16's own DLLs, applied to C:\ros\native before they are
+# placed: name -> (SHA-256 of the release's file, [(offset, old bytes, new bytes)],
+# SHA-256 after). A file with another digest is left as it is.
+#
+# shell32.dll, CChangeNotifyServer::ShouldNotify
+# (dll/win32/shell32/shelldesktop/CChangeNotifyServer.cpp): SHCNE_DRIVEADD is
+# one of SHCNE_GLOBALEVENTS, sent to every registered window whatever its
+# folder. CDefView::OnChangeNotify takes any absolute ID list (its first item,
+# My Computer, is a "special folder") as one of its own items, so every open
+# folder window showed a new drive as an item "E:\". The mask's SHCNE_DRIVEADD
+# bit is cleared: a new drive goes to the windows of My Computer and to the
+# folder trees (registered at the desktop, recursively) as any other new item.
+FIXES = {
+    'shell32': ('88858710130e8e97eecfc246e61dd1aaf45b410718f4b818be39a9a69a01cf72',
+                [(0x15ee0, bytes.fromhex('81e2e081050c'), bytes.fromhex('81e2e080050c'))],
+                'bd0ca5fa32731b2affb9c4cf6040edac5899b05b3d2694fac45a576fe1ed1d71'),
+}
 # The code pages Wine records for each language (locale_current)
 CODEPAGES = {'ja': '932,932', 'en': '1252,437'}
 # ReactOS's visual styles: directory and file, color and size names (their COLORNAMES and SIZENAMES).
@@ -130,6 +148,7 @@ class Prefix:
 
     def place_files(self):
         native = self.path / 'drive_c/ros/native'
+        fix_dlls(native)
         for name in SHELL_DLLS + EXTRA_DLLS:
             self.place(native / f'{name}.dll', self.system / f'{name}.dll')
         # ReactOS's Common Controls 6 beside the shell, which takes it from
@@ -258,6 +277,27 @@ def quick_launch(dest):
     folder = dest / f'drive_c/users/{user}/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch'
     if not folder.exists() and not folder.is_symlink():
         folder.mkdir(parents=True)
+
+
+def fix_dlls(native):
+    """Apply FIXES to the DLLs in NATIVE (C:\\ros\\native)."""
+    for name, (original, changes, fixed) in FIXES.items():
+        path = native / f'{name}.dll'
+        try:
+            data = bytearray(path.read_bytes())
+        except OSError:
+            continue
+        if hashlib.sha256(data).hexdigest() != original:
+            continue
+        for offset, old, new in changes:
+            if data[offset:offset + len(old)] != old:
+                raise SystemExit(f'Unexpected bytes in {path} at {offset:#x}')
+            data[offset:offset + len(new)] = new
+        if hashlib.sha256(data).hexdigest() != fixed:
+            raise SystemExit(f'Unexpected result fixing {path}')
+        temp = path.with_name(path.name + '.tmp')
+        temp.write_bytes(data)
+        temp.replace(path)
 
 
 def copy_themes(assets, dest):

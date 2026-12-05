@@ -55,6 +55,11 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 - 見た目（作るときだけ）: テーマを切り（クラシック）、ReactOS の既定の配色（`win32ss/gdi/ntgdi/stockobj.c`）と寸法と
   フォント（`boot/bootdata/hivedef.inf`）、壁紙 Nebula（塗りつぶし）、スタートメニューの「ログオフ」。
   Wine の名前空間の「Internet」と「/」はデスクトップに出しません。「ヘルプとサポート」は出しません（Wine にヘルプが無いため）。
+- ReactOS 0.4.16 の shell32.dll の 1 バイトを直します（`prefix/reactos.py` の `FIXES`。リリースのファイルと SHA-256 が
+  一致するときだけ）。`CChangeNotifyServer::ShouldNotify` は「ドライブが増えた」（`SHCNE_DRIVEADD`）を全部の窓に送り、
+  `CDefView::OnChangeNotify` はそれを自分の項目として足すため、ドライブが増えると開いているフォルダの窓に「E:\」の項目が
+  出ていました。マスク `SHCNE_GLOBALEVENTS` からこのビットを外し、マイ コンピュータの窓とフォルダのツリーにだけ届けます。
+  取り出したファイル（`extract/reactos.py`）はそのままで、prefix の `C:\ros\native` の写しを直します。
 - `reactos.py stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録を入れ直します。
 
 ## セッション
