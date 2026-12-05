@@ -1,0 +1,60 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mountmgr: a disc image's drive is a file-backed virtual one
+
+Purpose: programs can tell a mounted disc image from the computer's own CD
+or DVD drive; the XP session's Safely Remove Hardware lists only images
+(and sticks).
+Windows behavior: a mounted ISO's drive reports BusTypeFileBackedVirtual
+in its STORAGE_DEVICE_DESCRIPTOR (Windows 8 and later; the value is in the
+Windows SDK's STORAGE_BUS_TYPE, after BusTypeVirtual).
+Wine before: every drive that is not a hotplugged one said BusTypeScsi, a
+loop device's (0171) as a real drive's. Wine's STORAGE_BUS_TYPE ended at
+BusTypeMmc.
+Change: ntddstor.h gets BusTypeVirtual and BusTypeFileBackedVirtual, and
+mountmgr.sys answers BusTypeFileBackedVirtual for a disc image (a loop
+device that is a CD or DVD drive, 0207's is_disc_image).
+Evidence: the XP session in the test VM: its Safely Remove Hardware listed
+the VM's empty DVD drive as "Disc Image - Drive(D:)" beside a mounted
+image; with this, only the image.
+Scope: all programs; disc images only.
+---
+ dlls/mountmgr.sys/device.c | 5 ++++-
+ include/ntddstor.h         | 2 ++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
+index d1b18324..0bb7c766 100644
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -1671,6 +1671,8 @@ static DWORD add_property_string( void *base, char **end, const char *string )
+     return offset;
+ }
+ 
++static BOOL is_disc_image( const struct disk_device *dev );
++
+ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+ {
+     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+@@ -1726,7 +1728,8 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+             descriptor->RemovableMedia = device->hotplug.bus != NULL;
+             descriptor->CommandQueueing = FALSE;
+             descriptor->ProductRevisionOffset = 0;
+-            if (!device->hotplug.bus) descriptor->BusType = BusTypeScsi;
++            /* A disc image's drive is a file's, as a mounted image is on Windows. */
++            if (!device->hotplug.bus) descriptor->BusType = is_disc_image( device ) ? BusTypeFileBackedVirtual : BusTypeScsi;
+             else if (!strcmp( device->hotplug.bus, "usb" )) descriptor->BusType = BusTypeUsb;
+             else if (!strcmp( device->hotplug.bus, "sdio" )) descriptor->BusType = BusTypeSd;
+             else descriptor->BusType = BusTypeScsi;
+diff --git a/include/ntddstor.h b/include/ntddstor.h
+index 5604e665..009d2995 100644
+--- a/include/ntddstor.h
++++ b/include/ntddstor.h
+@@ -286,6 +286,8 @@ typedef enum _STORAGE_BUS_TYPE {
+     BusTypeSata,
+     BusTypeSd,
+     BusTypeMmc,
++    BusTypeVirtual,
++    BusTypeFileBackedVirtual,
+     BusTypeMaxReserved = 0x7F
+ } STORAGE_BUS_TYPE, *PSTORAGE_BUS_TYPE;
+ 
