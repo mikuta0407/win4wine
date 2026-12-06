@@ -96,6 +96,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）。ASSETS は `extract/reactos.py` が取り出したもの |
 | `tests/reactos_fixes.py [ASSETS]` | ReactOS の DLL のバイトの直し（`prefix/reactos.py` の `FIXES`）。ASSETS があればリリースの shell32.dll でも |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
+| `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること |
 | `tests/patch_state.py`, `tests/font_*.py`, `tests/workarea.py`, `tests/dpi_settings.py`, `tests/box64_wine.py` | 単体の試験 |
 | `tests/win7_proxies.py` | Windows 7 のシェルの prefix で、Wine の更新のあとにインターフェイスのプロキシを Windows 7 のものに戻す（`prefix/win7.py` の `proxies`）。Wine は使いません |
 | `tests/xp_language.py [ja=ASSETS] [en=ASSETS]` | 日本語版と英語版の XP で変わるレジストリの設定と、取り出したファイルの言語の判断 |
