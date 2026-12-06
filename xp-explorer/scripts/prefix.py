@@ -574,6 +574,10 @@ def install_wmp(assets, prefix, wine, env):
         target.mkdir(parents=True, exist_ok=True)
         for path in source.iterdir():
             shutil.copyfile(path, target / path.name)
+    # wmplayer.exe looks for setup_wm.exe in the current directory and the system
+    # directories (XP's setup puts it in system32), not beside itself, and quits
+    # silently when it is not there. The 32-bit player's system directory is syswow64.
+    shutil.copyfile(source / 'setup_wm.exe', prefix / 'drive_c/windows/syswow64/setup_wm.exe')
     r = Reg()
     natives = [p.stem for p in source.glob('*.dll')]
     r.add(r'HKCU\Software\Wine\DllOverrides', 'wmplayer.exe', 'native')
@@ -581,10 +585,13 @@ def install_wmp(assets, prefix, wine, env):
         for dll in natives:
             r.add(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', dll,
                   'native,builtin' if program == 'regsvr32.exe' else 'native')
-    # No first-run wizard: XP set this up on the first logon.
-    preferences = r'HKCU\Software\Microsoft\MediaPlayer\Preferences'
-    r.add(preferences, 'AcceptedPrivacyStatement', '1', 'REG_DWORD')
-    r.add(preferences, 'FirstTime', '1', 'REG_DWORD')
+    # Its window is HTML: it needs IE6's engine, as iexplore.exe does (without it
+    # the player starts, finds no mshtml and ends without a window).
+    # urlmon and wininet also load for wmvcore.dll, beside the player and not in
+    # IE's folder: Wine's own serve it there.
+    for dll in IE_NATIVE:
+        r.add(r'HKCU\Software\Wine\AppDefaults\wmplayer.exe\DllOverrides', dll,
+              'native,builtin' if dll in ('urlmon', 'wininet') else 'native')
     texts = [r.text()]
     inf = xpreg.read_inf(source / 'wmp.inf')
     folder = r'%ProgramFiles%\Windows Media Player'
@@ -604,6 +611,11 @@ def install_wmp(assets, prefix, wine, env):
         subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s',
                         rf'C:\Program Files (x86)\Windows Media Player\{dll}'], env=env)
     r = Reg()
+    # No first-run wizard: XP set this up on the first logon. After wmp.inf's
+    # PerUserStub, which writes AcceptedPrivacyStatement 0 and so starts setup_wm.
+    preferences = r'HKCU\Software\Microsoft\MediaPlayer\Preferences'
+    r.add(preferences, 'AcceptedPrivacyStatement', '1', 'REG_DWORD')
+    r.add(preferences, 'FirstTime', '1', 'REG_DWORD')
     player = r'"%ProgramFiles%\Windows Media Player\wmplayer.exe"'
     r.add(r'HKCR\Applications\wmplayer.exe\shell\open\command', None, player + r' /Open "%1"',
           'REG_EXPAND_SZ')
