@@ -57,6 +57,10 @@ if args.menu:
     subprocess.run([wine, str(helper), args.menu], env=menu_env, check=True)
 if args.dpi:
     reg(r'HKCU\Control Panel\Desktop', 'LogPixels', args.dpi, 'REG_DWORD')
+    # Where XP keeps it, and its Display Properties shows it (Settings, Advanced).
+    reg(r'HKLM\System\CurrentControlSet\Hardware Profiles\Current\Software\Fonts', 'LogPixels', args.dpi,
+        'REG_DWORD')
+    reg(r'HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontDPI', 'LogPixels', args.dpi, 'REG_DWORD')
 if args.font_smoothing:
     # What XP's Display Properties write (SPI_SETFONTSMOOTHING and
     # SPI_SETFONTSMOOTHINGTYPE): ClearType with XP's RGB order. The shell's

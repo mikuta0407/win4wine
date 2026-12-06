@@ -725,6 +725,13 @@ class Session:
         if self.compositor:
             # win4wine's labwc manages the windows; it ends the session when this exits.
             self.configure_outputs()
+        if not self.compositor:
+            # The screen resolution that Display Properties kept (session/settings.py).
+            try:
+                subprocess.run([sys.executable, str(ROOT / 'session/settings.py'), 'display-restore'],
+                               env=self.env, timeout=30, check=False)
+            except subprocess.TimeoutExpired:
+                print('display-restore did not finish', file=sys.stderr)
         self.show_welcome('logon')
         if not self.compositor:
             self.start_wm()

@@ -276,6 +276,9 @@ else
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.c),
         # without a password in the session
         udisks2 polkitd pkexec libpam-systemd
+        # System Properties' Computer Name renames the computer (session/settings.py):
+        # the new name resolves without /etc/hosts. Arch Linux's systemd has it.
+        libnss-myhostname
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
         # (the keyring holds their saved passwords)
         gvfs gvfs-backends gvfs-fuse smbclient samba gnome-keyring libpam-gnome-keyring

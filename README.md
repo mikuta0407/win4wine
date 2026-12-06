@@ -67,6 +67,10 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
 - **キーボードの配列**: 最初は Linux のシステムの配列（`localectl`）です。コントロール パネルの「地域と言語のオプション」→
   「言語」→「詳細」（XP 自身のもの）で入力言語を足したり既定を変えたりすると、セッションの配列（Wayland では labwc、
   X11 では setxkbmap）がすぐに従います。2 つ以上なら XP と同じ左 Alt+Shift で切り替わります（`session/keyboard.py`）。
+- **Linux の設定（XP のシェル）**: XP 自身の「日付と時刻」、「マウス」と「キーボード」、「電源オプション」、「サウンドとオーディオ デバイス」、
+  「画面のプロパティ」の解像度と DPI、「システムのプロパティ」のコンピュータ名と説明、ネットワーク接続の
+  TCP/IP のプロパティ（NetworkManager）が、Linux の設定を変えます。管理者の
+  パスワードは XP 風の画面で聞きます（polkit）。つないでいないものは [architecture.md](docs/architecture.md) に書いてあります。
 - **日本語入力**: fcitx5 + Mozc です。Ctrl+Space（または全角/半角）で切り替えます。GTK、Qt、Wine のアプリで使えます。
 - **日本語版と英語版の XP**: どちらの ISO でも動きます（ドイツ語版の ISO も認識します）。言語は ISO から自動で判断し、字体（英語版は Tahoma など）、
   ロケール、ようこそ画面をその XP に合わせます（英語版では日本語入力は設定しません）。
@@ -166,7 +170,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```text
 LightDM ─ XP のようこそ画面 (greeter/)
    └─ XP Shell セッション (session/supervisor.py)
-        ├─ Wine 11.0 + 216 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 218 本のパッチ (wine/patches/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
