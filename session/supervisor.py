@@ -23,6 +23,7 @@ from Xlib import X, display, error
 
 import dpi
 import logoff
+import xsettings
 from screen import Screen
 from wineenv import SHELLS, environment
 
@@ -180,6 +181,13 @@ class Session:
             raise SystemExit('Invalid recovery limits')
         self.d = display.Display()
         dpi.set_xft(self.d, self.dpi, self.cleartype)
+        # GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME.
+        self.xsettings = None
+        if self.cursor_theme:
+            settings = {'Gtk/CursorThemeName': self.cursor_theme}
+            if self.env.get('XCURSOR_SIZE', '').isdigit():
+                settings['Gtk/CursorThemeSize'] = int(self.env['XCURSOR_SIZE'])
+            self.xsettings = xsettings.serve(self.d, settings)
         self.class_atom = self.d.intern_atom('_WIN4WINE_CLASS')
         # The supervisor sleeps until a top-level window changes, a child
         # exits or a signal comes; signal handlers write to this pipe.
