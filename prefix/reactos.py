@@ -25,15 +25,17 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 4
+VERSION = 7
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'zipfldr')
 # ReactOS-only modules (no Wine builtin of the name): ros-explorer.exe loads them by name.
@@ -146,6 +148,64 @@ class Prefix:
         finally:
             path.unlink(missing_ok=True)
 
+    def place_settings(self, assets):
+        """ReactOS's settings dialogs (ASSETS/settings, extract/reactos.py
+        SETTINGS) in the 32-bit system directory, where its Control Panel and
+        rundll32 find them. Assets extracted before they were wanted have none."""
+        settings = Path(assets) / 'settings'
+        if settings.is_dir():
+            for source in settings.iterdir():
+                self.place(source, self.system / source.name)
+
+    def power_schemes(self, assets):
+        """Power Options' schemes as ReactOS sets them up for a new user, in
+        the prefix's language (registry.inf, extract/reactos.py): Wine has
+        none, and ReactOS's Power Options cannot open without them. Wine patch
+        0215 reads and writes them where ReactOS keeps them (as XP); the
+        session (session/screen.py) follows the active one. A prefix that has
+        them already keeps the user's choices."""
+        inf = Path(assets) / 'inf/registry.inf'
+        if not inf.is_file():
+            return
+        sys.path.insert(0, str(ROOT / 'xp-explorer/scripts'))
+        import xpreg
+        # Setup's INFs, one after another, each in UTF-16 with its byte order mark.
+        texts = [part.decode('utf-16-le', 'replace') for part in inf.read_bytes().split(b'\xff\xfe')[1:]]
+        # The names in the user's language: [Strings.LLLL], or the primary language's [Strings.00LL].
+        language = {'ja': 0x411}.get(self.lang, 0x409)
+        regs = []
+        for root, key, hive in (('HKCU', r'Control Panel\PowerCfg', 'user.reg'),
+                                ('HKLM', r'SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\PowerCfg',
+                                 'system.reg')):
+            # (the machine's in the 32-bit view: under Software\\Wow6432Node)
+            present = key.split('\\', 1)[1].replace('\\', '\\\\') + '\\\\GlobalPowerPolicy]'
+            if present.lower() in (self.path / hive).read_text(errors='replace').lower():
+                continue
+            text = next((t for t in texts if f'{root},"{key}' in t), None)
+            if text is None:
+                continue
+            strings = {}
+            for name in (f'strings.{language & 0x3ff:04x}', f'strings.{language:04x}'):
+                strings.update(inf_section(text, name))
+            regs.append(xpreg.hive_entries(text, root, (key,), extra=strings))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'power.reg'
+            for reg in regs:
+                # The machine's part where the 32-bit Power Options reads it.
+                path.write_text(reg, encoding='utf-16')
+                self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(path).replace('/', '\\'))
+
+    def volume_lines(self):
+        """Volume Control shows the lines the user chose under Options >
+        Properties, none until then: show the master volume of PulseAudio's
+        default device, as XP's does on its own. A choice of the user's stays."""
+        key = r'Software\Microsoft\Windows\CurrentVersion\Applets\Volume Control\PulseAudio Output\Master Volume'
+        if '[' + key.replace('\\', '\\\\') + ']' in (self.path / 'user.reg').read_text(errors='replace'):
+            return
+        # SNDVOL_REG_LINESTATE: the flags (0x4: hidden), the line's name in 64 characters.
+        state = struct.pack('<I', 0) + 'Master Volume'.encode('utf-16-le').ljust(128, b'\0')
+        self.reg('HKCU\\' + key, 'LineStates', state.hex(), 'REG_BINARY')
+
     def place_files(self):
         native = self.path / 'drive_c/ros/native'
         fix_dlls(native)
@@ -166,6 +226,9 @@ class Prefix:
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')
             self.reg(r'HKCU\Software\Wine\AppDefaults\ros-explorer.exe\DllOverrides', name, 'native')
+        # ReactOS's Display Properties over Wine's applet of the name, wherever
+        # it is loaded (the Control Panel's folder, control.exe, rundll32).
+        self.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native,builtin')
         # ReactOS's explorer becomes the shell only when Winlogon names it (explorer.cpp).
         for view in (32, 64):
             self.reg(r'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Shell', 'ros-explorer.exe',
@@ -180,6 +243,10 @@ class Prefix:
         try:
             for name in ('shell32', 'browseui', 'shdocvw'):
                 self.run(r'C:\windows\syswow64\regsvr32.exe', '/s', f'C:\\windows\\system32\\{name}.dll')
+            # The taskbar's volume and power icons (stobject.dll, a shell
+            # service object that the taskbar loads), from the settings.
+            if (self.system / 'stobject.dll').is_file():
+                self.run(r'C:\windows\syswow64\regsvr32.exe', '/s', r'C:\windows\system32\stobject.dll')
         finally:
             self.run('reg', 'delete', r'HKCU\Software\Wine\AppDefaults\regsvr32.exe', '/f', check=False)
         # Folders open in ReactOS's explorer (boot/bootdata/hivecls.inf); a new
@@ -267,6 +334,19 @@ class Prefix:
             self.theme(theme)
 
 
+def inf_section(text, name):
+    """The KEY=VALUE lines of section NAME (lowercase) of an INF's TEXT."""
+    values, section = {}, None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('['):
+            section = line[1:].split(']')[0].strip().lower()
+        elif section == name and '=' in line and not line.startswith(';'):
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip().strip('"')
+    return values
+
+
 def quick_launch(dest):
     """The Quick Launch folder, as ReactOS's setup makes it (media/inf/shortcuts.inf).
 
@@ -349,7 +429,10 @@ def create(assets, dest, home, wine, lang, theme='classic'):
         prefix.reg(r'HKCU\Control Panel\Desktop', 'LogPixels', 96, 'REG_DWORD')
         prefix.wait()
         prefix.place_files()
+        prefix.place_settings(assets)
         prefix.registrations()
+        prefix.power_schemes(assets)
+        prefix.volume_lines()
         prefix.appearance(theme)
     finally:
         prefix.stop()
@@ -407,6 +490,7 @@ def stage(dest, wine=None):
     if wine_current and applied == [str(VERSION), current] and locale_current(dest, lang):
         # Nothing changed, but a first wineboot or an update may have replaced files.
         prefix.place_files()
+        prefix.place_settings(config['assets'])
         return
     print('Updating the ReactOS shell prefix', flush=True)
     try:
@@ -414,7 +498,10 @@ def stage(dest, wine=None):
             prefix.run('wineboot', '-u', timeout=900)
             prefix.wait()
         prefix.place_files()
+        prefix.place_settings(config['assets'])
         prefix.registrations()
+        prefix.power_schemes(config['assets'])
+        prefix.volume_lines()
         current = timestamp.read_text().strip() if timestamp.is_file() else ''
         temp = version.with_suffix('.tmp')
         temp.write_text(f'{VERSION} {current}\n')

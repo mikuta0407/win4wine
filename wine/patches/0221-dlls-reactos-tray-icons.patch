@@ -1,0 +1,203 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi, winmm: ReactOS's taskbar volume and power icons
+
+Purpose: the ReactOS shell's taskbar shows ReactOS's own volume and power
+icons (stobject.dll from the ReactOS ISO, a shell service object that
+ReactOS's taskbar loads), showing the Linux system's volume and mute.
+Windows behavior: setupapi exports CM_Request_Device_Eject_ExA/W, the
+remote-machine forms of CM_Request_Device_EjectA/W.
+Wine before: setupapi had no CM_Request_Device_Eject_ExW, which
+stobject.dll imports, so the DLL did not load. In the ReactOS shell the
+mixer's master line had the volume as control 0 and the mute switch as
+control 1; ReactOS's volume icon (dll/shellext/stobject/volume.cpp)
+returns before it looks up the mute control and reads control 0 as the
+mute switch, so it showed the muted icon while the volume was not 0.
+Change: CM_Request_Device_Eject_ExA/W call the local forms (stubs). In
+the ReactOS shell the master line's mute switch is control 0 and its
+volume control 1, in every call that takes or gives control IDs; the
+change notifications already name both. ReactOS's Volume Control and
+Sounds and Audio Devices look the controls up by type.
+Scope: the exports everywhere; the control IDs in the ReactOS shell only
+(WIN4WINE_SHELL=reactos).
+---
+ dlls/setupapi/setupapi.spec |  2 ++
+ dlls/setupapi/stubs.c       | 20 ++++++++++++++++++++
+ dlls/winmm/waveform.c       | 31 +++++++++++++++++++++----------
+ include/cfgmgr32.h          |  2 ++
+ 4 files changed, 45 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/setupapi/setupapi.spec b/dlls/setupapi/setupapi.spec
+index 226bfa3a..4e49b08b 100644
+--- a/dlls/setupapi/setupapi.spec
++++ b/dlls/setupapi/setupapi.spec
+@@ -176,6 +176,8 @@
+ @ stub CM_Remove_Unmarked_Children_Ex
+ @ stdcall CM_Request_Device_EjectA(ptr ptr ptr long long)
+ @ stdcall CM_Request_Device_EjectW(ptr ptr ptr long long)
++@ stdcall CM_Request_Device_Eject_ExA(ptr ptr ptr long long ptr)
++@ stdcall CM_Request_Device_Eject_ExW(ptr ptr ptr long long ptr)
+ @ stub CM_Request_Eject_PC
+ @ stub CM_Reset_Children_Marks
+ @ stub CM_Reset_Children_Marks_Ex
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+index a2d17ce3..f8611a40 100644
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -462,6 +462,26 @@ CONFIGRET WINAPI CM_Request_Device_EjectW(DEVINST dev, PPNP_VETO_TYPE type, LPWS
+     return CR_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *              CM_Request_Device_Eject_ExA  (SETUPAPI.@)
++ *
++ * win4wine: ReactOS's tray icons (stobject.dll) import it.
++ */
++CONFIGRET WINAPI CM_Request_Device_Eject_ExA(DEVINST dev, PPNP_VETO_TYPE type, LPSTR name, ULONG length, ULONG flags,
++                                             HMACHINE machine)
++{
++    return CM_Request_Device_EjectA(dev, type, name, length, flags);
++}
++
++/***********************************************************************
++ *              CM_Request_Device_Eject_ExW  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Request_Device_Eject_ExW(DEVINST dev, PPNP_VETO_TYPE type, LPWSTR name, ULONG length, ULONG flags,
++                                             HMACHINE machine)
++{
++    return CM_Request_Device_EjectW(dev, type, name, length, flags);
++}
++
+ BOOL WINAPI SetupDiGetClassRegistryPropertyW(const GUID *class, DWORD prop, DWORD *datatype, BYTE *buff, DWORD size,
+     DWORD *req_size, const WCHAR *name, VOID *reserved)
+ {
+diff --git a/dlls/winmm/waveform.c b/dlls/winmm/waveform.c
+index 16e03f7d..46065ffb 100644
+--- a/dlls/winmm/waveform.c
++++ b/dlls/winmm/waveform.c
+@@ -2281,10 +2281,20 @@ static BOOL MXD_SystemVolume(WINMM_MMDevice *mmdevice)
+     return ret;
+ }
+ 
++/* win4wine: in the ReactOS shell the master line's mute switch is control 0
++ * and its volume control 1. ReactOS's taskbar volume icon (stobject.dll)
++ * reads control 0 as the mute switch without looking it up; the other
++ * programs look the controls up by type. */
++static DWORD mixer_control_id(DWORD id)
++{
++    return id < 2 && win4wine_shell() == WIN4WINE_SHELL_REACTOS ? id ^ 1 : id;
++}
++
+ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
+ {
+     WINMM_MMDevice *mmdevice;
+     MIXERCONTROLDETAILS *control = details->details;
++    DWORD id = mixer_control_id(control->dwControlID);
+     HRESULT hr;
+ 
+     TRACE("(%p)\n", details->hmix);
+@@ -2305,7 +2315,7 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
+         }
+     }
+ 
+-    if(control->dwControlID == 0){
++    if(id == 0){
+         float vol;
+         MIXERCONTROLDETAILS_UNSIGNED *udet;
+ 
+@@ -2333,7 +2343,7 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
+             for(i = 1; i < control->cChannels; i++)
+                 udet[i].dwValue = udet->dwValue;
+         }
+-    }else if(control->dwControlID == 1){
++    }else if(id == 1){
+         BOOL mute;
+         MIXERCONTROLDETAILS_BOOLEAN *bdet;
+ 
+@@ -2360,7 +2370,7 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
+             for(i = 1; i < control->cChannels; i++)
+                 bdet[i].fValue = mute;
+         }
+-    }else if((control->dwControlID == 2 || control->dwControlID == 3) && !mmdevice->endpoint){
++    }else if((id == 2 || id == 3) && !mmdevice->endpoint){
+         FIXME("What should the sw-side mixer controls map to?\n");
+     }else{
+         LeaveCriticalSection(&mmdevice->lock);
+@@ -2376,6 +2386,7 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
+ {
+     WINMM_MMDevice *mmdevice;
+     MIXERCONTROLDETAILS *control = details->details;
++    DWORD id = mixer_control_id(control->dwControlID);
+     HRESULT hr;
+ 
+     TRACE("(%p)\n", details->hmix);
+@@ -2396,7 +2407,7 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
+         }
+     }
+ 
+-    if(control->dwControlID == 0){
++    if(id == 0){
+         float vol;
+         MIXERCONTROLDETAILS_UNSIGNED *udet;
+ 
+@@ -2431,7 +2442,7 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
+             LeaveCriticalSection(&mmdevice->lock);
+             return MMSYSERR_ERROR;
+         }
+-    }else if(control->dwControlID == 1){
++    }else if(id == 1){
+         BOOL mute;
+         MIXERCONTROLDETAILS_BOOLEAN *bdet;
+ 
+@@ -2453,7 +2464,7 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
+             LeaveCriticalSection(&mmdevice->lock);
+             return MMSYSERR_ERROR;
+         }
+-    }else if((control->dwControlID == 2 || control->dwControlID == 3) && !mmdevice->endpoint){
++    }else if((id == 2 || id == 3) && !mmdevice->endpoint){
+         FIXME("What should the sw-side mixer controls map to?\n");
+     }else{
+         LeaveCriticalSection(&mmdevice->lock);
+@@ -4222,7 +4233,7 @@ UINT WINAPI mixerGetLineControlsA(HMIXEROBJ hmix, LPMIXERLINECONTROLSA lpmlcA,
+ static UINT WINMM_GetVolumeLineControl(WINMM_MMDevice *mmdevice, DWORD line,
+         MIXERCONTROLW *ctl, DWORD flags)
+ {
+-    ctl->dwControlID = (line == 0xFFFF0000) ? 0 : 2;
++    ctl->dwControlID = mixer_control_id((line == 0xFFFF0000) ? 0 : 2);
+     ctl->dwControlType = MIXERCONTROL_CONTROLTYPE_VOLUME;
+     ctl->fdwControl = MIXERCONTROL_CONTROLF_UNIFORM;
+     ctl->cMultipleItems = 0;
+@@ -4238,7 +4249,7 @@ static UINT WINMM_GetVolumeLineControl(WINMM_MMDevice *mmdevice, DWORD line,
+ static UINT WINMM_GetMuteLineControl(WINMM_MMDevice *mmdevice, DWORD line,
+         MIXERCONTROLW *ctl, DWORD flags)
+ {
+-    ctl->dwControlID = (line == 0xFFFF0000) ? 1 : 3;
++    ctl->dwControlID = mixer_control_id((line == 0xFFFF0000) ? 1 : 3);
+     ctl->dwControlType = MIXERCONTROL_CONTROLTYPE_MUTE;
+     ctl->fdwControl = MIXERCONTROL_CONTROLF_UNIFORM;
+     ctl->cMultipleItems = 0;
+@@ -4314,10 +4325,10 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
+         }
+         if(lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000)
+             return MIXERR_INVALLINE;
+-        if(lpmlcW->dwControlID == 0)
++        if(mixer_control_id(lpmlcW->dwControlID) == 0)
+             return WINMM_GetVolumeLineControl(mmdevice, lpmlcW->dwLineID,
+                     lpmlcW->pamxctrl, fdwControls);
+-        if(lpmlcW->dwControlID == 1)
++        if(mixer_control_id(lpmlcW->dwControlID) == 1)
+             return WINMM_GetMuteLineControl(mmdevice, lpmlcW->dwLineID,
+                     lpmlcW->pamxctrl, fdwControls);
+         return MMSYSERR_NOTSUPPORTED;
+diff --git a/include/cfgmgr32.h b/include/cfgmgr32.h
+index ee84533a..98956e11 100644
+--- a/include/cfgmgr32.h
++++ b/include/cfgmgr32.h
+@@ -350,6 +350,8 @@ CMAPI CONFIGRET WINAPI CM_Register_Notification(PCM_NOTIFY_FILTER,PVOID,PCM_NOTI
+ CMAPI CONFIGRET WINAPI CM_Unregister_Notification(HCMNOTIFICATION);
+ CMAPI CONFIGRET WINAPI CM_Request_Device_EjectA(DEVINST dev, PPNP_VETO_TYPE type, LPSTR name, ULONG length, ULONG flags);
+ CMAPI CONFIGRET WINAPI CM_Request_Device_EjectW(DEVINST dev, PPNP_VETO_TYPE type, LPWSTR name, ULONG length, ULONG flags);
++CMAPI CONFIGRET WINAPI CM_Request_Device_Eject_ExA(DEVINST dev, PPNP_VETO_TYPE type, LPSTR name, ULONG length, ULONG flags, HMACHINE machine);
++CMAPI CONFIGRET WINAPI CM_Request_Device_Eject_ExW(DEVINST dev, PPNP_VETO_TYPE type, LPWSTR name, ULONG length, ULONG flags, HMACHINE machine);
+ #define     CM_Request_Device_Eject WINELIB_NAME_AW(CM_Get_Device_ID_List_Ex)
+ 
+ #ifdef __cplusplus

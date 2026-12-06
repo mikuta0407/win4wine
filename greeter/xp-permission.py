@@ -79,10 +79,14 @@ def load(args, line):
     import welcome
     assets = Path(args.assets or json.loads(welcome.CONFIG.read_text())['assets'])
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'win4wine/welcome'
-    welcome.use_fonts(assets, cache)  # before any text is drawn
+    if (assets / 'manifest.json').is_file() and 'reactos' in json.loads((assets / 'manifest.json').read_text()):
+        # ReactOS's shell: its Tahoma and the LiveCD's CJK fallback (greeter/rosdialog.py).
+        os.environ['FONTCONFIG_FILE'] = str(welcome.fontconfig(assets / 'fonts', cache))
+    else:
+        welcome.use_fonts(assets, cache)  # before any text is drawn
     import permission
     request = permission.Request(line)
-    dialog = permission.Dialog(assets, args.dpi)
+    dialog = permission.dialog(assets, args.dpi)
     helper = shlex.split(args.helper) if args.helper else [permission.HELPER]
     return dialog, permission.Prompt(request, dialog.layout, helper)
 

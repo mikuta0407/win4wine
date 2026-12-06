@@ -578,7 +578,12 @@ elif [[ $shell == win7 ]]; then
 else
     step 'ReactOS files'
     assets=$local/assets-reactos
-    if [[ -f $assets/manifest.json ]]; then
+    if [[ -f $assets/manifest.json ]] && ! python3 "$root/extract/reactos.py" "$assets" --missing; then
+        # Extracted before ReactOS's settings dialogs were wanted: again, from the kept zip.
+        rm -rf "$assets.old" && mv "$assets" "$assets.old"
+        mkdir -p "$local/tmp"
+        TMPDIR=$local/tmp python3 "$root/extract/reactos.py" "$assets" --cache "$local/dl" && rm -rf "$assets.old"
+    elif [[ -f $assets/manifest.json ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
         # The release zip is kept in .local/dl; 7z needs room for the ISO, out of a small /tmp.

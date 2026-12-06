@@ -300,6 +300,69 @@ class Drawing(unittest.TestCase):
             theme.bitmap('Window.Caption')
 
 
+ROS_ASSETS = Path(os.environ.get('ROS_ASSETS', ROOT / '.local/assets-reactos'))
+
+
+@unittest.skipUnless((ROS_ASSETS / permission.ROS_CREDUI).is_file(), f'no ReactOS files in {ROS_ASSETS}')
+class ClassicDrawing(unittest.TestCase):
+    """The ReactOS shell's dialog (ClassicDialog), with extract/reactos.py's
+    output in ROS_ASSETS (.local/assets-reactos by default)."""
+
+    def draw(self, dialog, prompt):
+        return Drawing.draw(self, dialog, prompt)
+
+    def test_chosen_by_the_manifest(self):
+        self.assertIsInstance(permission.dialog(ROS_ASSETS), permission.ClassicDialog)
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / 'manifest.json').write_text('{"files": []}')
+            with self.assertRaises(Exception):  # XP's dialog wants XP's files
+                permission.dialog(other)
+
+    def test_padlock_and_banner(self):
+        for dpi in (96, 144):
+            dialog = permission.ClassicDialog(ROS_ASSETS, dpi)
+            self.assertIsNotNone(dialog.icon, f'{dpi} DPI')
+            self.assertGreater(dialog.banner.width, 0)
+
+    def test_texts_stay_in_their_places(self):
+        for dpi in (96, 120):
+            dialog = permission.ClassicDialog(ROS_ASSETS, dpi)
+            width = dialog.layout.width
+            empty = self.draw(dialog, permission.Prompt(request(message='', action='', program=''), dialog.layout))
+            for what, text in MESSAGES.items():
+                prompt = permission.Prompt(request(message=text, action=text, program=text), dialog.layout)
+                drawn = self.draw(dialog, prompt)
+                allowed = [dialog.layout.rects[n] for n in ('message', 'action', 'program')]
+                outside = [(i % width, i // width) for i in range(len(drawn) // 4)
+                           if drawn[4 * i:4 * i + 3] != empty[4 * i:4 * i + 3] and not any(
+                               x <= i % width <= x + w and y - 1 <= i // width <= y + h + 1 for x, y, w, h in allowed)]
+                self.assertEqual(outside[:5], [], f'{what} at {dpi} DPI')
+                self.assertNotEqual(drawn, empty)
+
+    def test_states(self):
+        dialog = permission.ClassicDialog(ROS_ASSETS)
+        prompt = permission.Prompt(request(), dialog.layout)
+        pictures = {self.draw(dialog, prompt)}
+
+        def new(what):
+            picture = self.draw(dialog, prompt)
+            self.assertNotIn(picture, pictures, what)
+            pictures.add(picture)
+        prompt.ready = True
+        new('the caret')
+        prompt.password = 'abc'
+        new('dots')
+        prompt.error = permission.WRONG
+        new('the error')
+        for name in ('ok', 'cancel', 'user'):
+            prompt.hover, prompt.pressed = name, None
+            prompt.pressed = name
+            new(f'{name} pressed')
+        prompt.hover = prompt.pressed = None
+        prompt.checking = object()
+        new('checking')
+
+
 class Padlock(unittest.TestCase):
     def test_without_shell32(self):
         """Without the user's shell32.dll the dialog has no icon, and nothing fails."""

@@ -152,12 +152,15 @@ class Session:
         self.power_commands = {
             'shutdown': config.get('shutdown_command', ['systemctl', '--no-ask-password', 'poweroff']),
             'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
-        # XP's screen savers and lock screen (session/screen.py), in the XP
-        # session on X. Wine's LockWorkStation asks for the lock in a file.
+        # Screen savers, Power Options' monitor and standby timers, XP's lock
+        # screen and the permission prompt (session/screen.py), in the XP and
+        # ReactOS sessions on X. Wine's LockWorkStation asks for the lock in a
+        # file. The lock screen is XP's: the ReactOS session has none yet.
         self.guard = None
-        self.guarded = self.shell['marker'] == 'xp-shell.json' and not self.compositor
+        xp = self.shell['marker'] == 'xp-shell.json'
+        self.guarded = (xp or self.shell['name'] == 'reactos') and not self.compositor
         self.screen_saver = config.get('screen_saver', True)
-        self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
+        self.lock_screen = xp and self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
         # A password prompt when Linux wants an administrator's (session/polkit-agent.c).
         self.permission_prompt = config.get('permission_prompt', True)
@@ -453,6 +456,16 @@ class Session:
         self.processes.append(process)
         return process
 
+    def shell_assets(self):
+        """The shell's files the prefix was made from: XP's (xp_assets) or, for
+        ReactOS's shell, its marker's "assets" (prefix/reactos.py)."""
+        if self.shell['name'] == 'reactos':
+            try:
+                return Path(json.loads((self.prefix / self.shell['marker']).read_text())['assets'])
+            except (OSError, ValueError, KeyError):
+                return ROOT / '.local/assets-reactos'
+        return self.xp_assets()
+
     def xp_assets(self):
         """The XP files the prefix was made from (xp-shell.json), or this checkout's."""
         try:
@@ -516,8 +529,12 @@ class Session:
         """The polkit agent with its permission prompt, or None."""
         if not self.permission_prompt:
             return None
-        assets = self.xp_assets()
-        needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
+        assets = self.shell_assets()
+        if (assets / 'manifest.json').is_file() and self.shell['name'] == 'reactos':
+            # ReactOS's classic look (greeter/permission.py ClassicDialog).
+            needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'resources/credui.dll', assets / 'fonts/tahoma.ttf')
+        else:
+            needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
         missing = [str(path) for path in needed if not path.is_file()]
         if missing:
             print(f'no permission prompt: missing {", ".join(missing)}', file=sys.stderr, flush=True)
