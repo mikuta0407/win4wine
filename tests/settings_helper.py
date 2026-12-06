@@ -2,14 +2,15 @@
 """session/settings.py with stand-ins for busctl, xinput and xset: what it asks
 timedated for the clock and the time zone, the Windows zone names it knows,
 the mouse and keyboard settings for X and for labwc's rc.xml, standby
-and hibernation, the outputs' modes it records and sets again (xrandr), and
-its exit status. No D-Bus, no X, no root.
+and hibernation, the outputs' modes it records and sets again (xrandr), the
+host name and the description it asks hostnamed for, and its exit status. No D-Bus, no X, no root.
 
     tests/settings_helper.py
 """
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,33 @@ class Settings(unittest.TestCase):
         done = self.run_settings('sleep', 'hibernate')
         self.assertEqual(done.returncode, 1)
         self.assertIn('swap space', done.stderr)
+
+    def test_hostname(self):
+        self.assertEqual(self.run_settings('hostname', 'kitchen-pc').returncode, 0)
+        self.assertEqual(self.calls(), ['call --allow-interactive-authorization=yes --timeout=120 '
+                                        'org.freedesktop.hostname1 /org/freedesktop/hostname1 '
+                                        'org.freedesktop.hostname1 SetStaticHostname sb kitchen-pc true'])
+
+    def test_hostname_same(self):
+        self.assertEqual(self.run_settings('hostname', socket.gethostname()).returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_hostname_invalid(self):
+        for name in ('bad_name', '-start', 'end-', 'a' * 65, 'two words', ''):
+            self.assertEqual(self.run_settings('hostname', name).returncode, 3, name)
+        self.assertEqual(self.calls(), [])
+        # Dots separate labels, as a DNS name.
+        self.assertEqual(self.run_settings('hostname', 'pc.example').returncode, 0)
+
+    def test_hostname_refused(self):
+        (self.dir / 'fail').touch()
+        self.assertEqual(self.run_settings('hostname', 'kitchen-pc').returncode, 1)
+
+    def test_description(self):
+        self.assertEqual(self.run_settings('description', "Kitchen PC's box").returncode, 0)
+        self.assertTrue(self.calls()[0].endswith("SetPrettyHostname sb Kitchen PC's box true"), self.calls())
+        (self.dir / 'fail').touch()
+        self.assertEqual(self.run_settings('description', 'x').returncode, 1)
 
     def test_table(self):
         # Every zone CLDR names maps to a zone this system knows (tzdata).

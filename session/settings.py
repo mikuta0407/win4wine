@@ -8,6 +8,8 @@
   settings.py sleep ACTION        suspend or hibernate the system now
   settings.py display             record the outputs' modes, as Windows keeps them
   settings.py display-restore     set the recorded modes again (at logon)
+  settings.py hostname NAME       rename the computer
+  settings.py description TEXT    describe it (its "pretty" host name)
 
 The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0213)
 when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
@@ -39,11 +41,21 @@ the session's state directory, and the session sets them again at the next
 logon on X ("display-restore"), as Windows starts with its saved mode.
 Outputs that are not connected then, or no longer offer the mode, keep
 theirs.
+
+System Properties' Computer Name (SetComputerNameEx; Wine patch 0218) renames
+the Linux system through systemd-hostnamed, its static host name, which a
+host name that DHCP gives does not override. Linux takes letters, digits and
+hyphens only, where Windows takes more: the others end with exit status 3,
+and Windows says the name is not valid. /etc/hosts keeps the old name;
+libnss-myhostname (scripts/setup.sh) resolves the new one. The computer's
+description, which Windows keeps for the network, is Linux's "pretty" host
+name, a free text; Wine's NetServerSetInfo sets it, NetServerGetInfo reads it.
 """
 import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
@@ -68,20 +80,28 @@ RENAMED = {
     'Asia/Rangoon': 'Asia/Yangon',
 }
 TIMEDATE = ('org.freedesktop.timedate1', '/org/freedesktop/timedate1', 'org.freedesktop.timedate1')
+HOSTNAME = ('org.freedesktop.hostname1', '/org/freedesktop/hostname1', 'org.freedesktop.hostname1')
+# A host name Linux takes: labels of letters, digits and hyphens, not at either end.
+LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+HOST_NAME = re.compile(rf'{LABEL}(?:\.{LABEL})*')
 
 
 def log(text):
     print(f'settings: {text}', file=sys.stderr, flush=True)
 
 
-def timedate(method, signature, *arguments):
-    """Call timedated; polkit may ask for a password. Whether it worked."""
+def call(service, method, signature, *arguments):
+    """Call a systemd service; polkit may ask for a password. Whether it worked."""
     done = subprocess.run(['busctl', 'call', '--allow-interactive-authorization=yes', '--timeout=120',
-                           *TIMEDATE, method, signature, *map(str, arguments)],
+                           *service, method, signature, *map(str, arguments)],
                           capture_output=True, text=True)
     if done.returncode:
         log(f'{method}: {done.stderr.strip()}')
     return done.returncode == 0
+
+
+def timedate(method, signature, *arguments):
+    return call(TIMEDATE, method, signature, *arguments)
 
 
 def set_time(seconds):
@@ -319,6 +339,20 @@ def restore_display():
     return done.returncode == 0
 
 
+def set_hostname(name):
+    """Exit status: 0 renamed (or already the name), 1 refused, 3 not a Linux host name."""
+    if name == socket.gethostname():
+        return 0
+    if len(name) > 64 or not HOST_NAME.fullmatch(name):
+        log(f'not a Linux host name: {name!r}')
+        return 3
+    return 0 if call(HOSTNAME, 'SetStaticHostname', 'sb', name, 'true') else 1
+
+
+def set_description(text):
+    return call(HOSTNAME, 'SetPrettyHostname', 'sb', text, 'true')
+
+
 def sleep(action):
     done = subprocess.run(['systemctl', action], capture_output=True, text=True)
     if done.returncode:
@@ -335,6 +369,10 @@ def main(arguments):
         return 0 if set_input(values) else 1
     if len(arguments) == 2 and arguments[0] == 'sleep' and arguments[1] in ('suspend', 'hibernate'):
         return 0 if sleep(arguments[1]) else 1
+    if len(arguments) == 2 and arguments[0] == 'hostname':
+        return set_hostname(arguments[1])
+    if len(arguments) == 2 and arguments[0] == 'description':
+        return 0 if set_description(arguments[1]) else 1
     if arguments == ['display']:
         return 0 if save_display() else 1
     if arguments == ['display-restore']:

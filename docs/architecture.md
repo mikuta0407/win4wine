@@ -314,12 +314,13 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `C:\windows\inf\font.inf` の `[Font Sizes]` から作られるので、win4wine 自身の font.inf と layout.inf
   （`prefix/extras.py`。フォントのファイルはコピーしません。Wine は DPI から自分でシステムのフォントを選びます）を置き、
   利用者ごとの値（HKCU）を消して HKLM の値が使われるようにします。`prefix/display.py --dpi` は両方に書きます。
+- システムのプロパティ（XP の sysdm.cpl と、「コンピュータ名」タブの netid.dll）: 「変更」で決めたコンピュータ名は、Wine（パッチ 0218）の `SetComputerNameExW` が設定の補助に渡し、systemd-hostnamed が Linux のホスト名にします（管理者のパスワードは polkit が聞きます）。XP と同じく、新しい名前は再起動（ログオフし直す）までタブに「変更は再起動後に有効」と出ます。Linux が受け付けない名前（`_` など）は「コンピューター名が正しくありません」になります。新しい名前を引けるよう、`scripts/setup.sh` は libnss-myhostname を入れます（無いと sudo が「unable to resolve host」と言います）。「コンピュータの説明」は Linux の pretty host name（`/etc/machine-info`）です。ワークグループは XP と同じく WORKGROUP から始まり、変えると prefix のレジストリに残ります。タブと「変更」が XP と同じく使えるよう、Wine は Workstation サービスを動かし、TCP/IP をアダプタに結び付けた形にします。
 - まだ Linux につないでいないもの: 「インターネット時刻」タブ（NTP）、電源オプションの「電源ボタンを押したとき」と
   「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
   「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
   サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の
   左右の比はそのまま残します）、Wayland のセッションの解像度（Wine はモードを真似るだけで出力は変わらず、記録もしません。
-  `session.json` の `outputs` で決めます）、画面の「詳細設定」の「アダプタ」と「モニタ」のタブ（リフレッシュレートの選択）。
+  `session.json` の `outputs` で決めます）、画面の「詳細設定」の「アダプタ」と「モニタ」のタブ（リフレッシュレートの選択）、システムのプロパティのワークグループ（Samba の`workgroup` には渡しません）、「ハードウェア プロファイル」（レジストリが壊れていると出ます）、「ドライバの署名」と「Windows Update」（何も開きません）、「デバイス マネージャ」（XP の mmc.exe がありません）、「パフォーマンス オプション」の視覚効果の一覧、「起動と回復」（boot.ini が無いので、XP の画面は灰色のままです）、Wayland のセッションのホスト名（同じく変わりますが、まだ確かめていません）。
 
 ## LunaticOS から入った機能
 

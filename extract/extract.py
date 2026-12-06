@@ -63,8 +63,10 @@ FILES = {
     # Linux system through Wine patch 0213 and session/settings.py (prefix/extras.py).
     # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
-    # (and opens Volume Control, sndvol32.exe of the tray group).
-    **dict.fromkeys(('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'mmdriver.inf'), 'settings'),
+    # (and opens Volume Control, sndvol32.exe of the tray group); System
+    # Properties, whose Computer Name tab is netid.dll.
+    **dict.fromkeys(('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'mmdriver.inf', 'sysdm.cpl', 'netid.dll'),
+                    'settings'),
     # XP's "Enter Network Password" dialog, whose banner of keys the permission
     # prompt draws (greeter/permission.py).
     'credui.dll': 'credui',
@@ -168,7 +170,7 @@ def missing_groups(output):
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
               'print': ('print/printui.dll', 'print/compstui.dll'), 'settings': ('settings/timedate.cpl', 'settings/main.cpl', 'settings/devmgr.dll',
-                           'settings/mmsys.cpl', 'settings/mmdriver.inf')}
+                           'settings/mmsys.cpl', 'settings/mmdriver.inf', 'settings/sysdm.cpl', 'settings/netid.dll')}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 
