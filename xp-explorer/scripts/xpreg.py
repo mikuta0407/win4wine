@@ -24,8 +24,9 @@ def read_inf(path):
     return data.decode('latin-1')
 
 
-def reginst(path):
-    """The REGINST resource of a PE file, as text."""
+def reginst(path, encoding='latin-1'):
+    """The REGINST resource of a PE file, as text. An ANSI one is in the
+    code page of the file's language (ENCODING; Latin-1 keeps every byte)."""
     data = Path(path).read_bytes()
     pe = struct.unpack_from('<I', data, 0x3c)[0]
     count, optional = struct.unpack_from('<H12xH', data, pe + 6)
@@ -59,16 +60,19 @@ def reginst(path):
             for _, leaf in entries(base + (name_dir & 0x7fffffff)):
                 rva, size = struct.unpack_from('<II', data, base + leaf)
                 raw = data[offset(rva):offset(rva) + size]
-                return raw.decode('utf-16le') if raw[1:2] == b'\0' else raw.decode('latin-1')
+                return raw.decode('utf-16le') if raw[1:2] == b'\0' else raw.decode(encoding, 'replace')
     raise SystemExit(f'{path}: no REGINST resource')
 
 
 def fields(line):
-    """The comma-separated fields of an INF line, with quotes removed."""
+    """The comma-separated fields of an INF line, with quotes and a trailing
+    comment removed."""
     out, current, quoted = [], '', False
     for c in line:
         if c == '"':
             quoted = not quoted
+        elif c == ';' and not quoted:
+            break
         elif c == ',' and not quoted:
             out.append(current.strip())
             current = ''
@@ -90,7 +94,7 @@ def convert(text, module, classes, renames=()):
             continue
         if section == 'strings' and '=' in line:
             key, value = line.split('=', 1)
-            strings[key.strip().lower()] = value.strip().strip('"')
+            strings[key.strip().lower()] = ','.join(fields(value))
     builtin = {'11': r'C:\windows\system32', '25': r'C:\windows', '10': r'C:\windows',
                '_sys_mod_path': rf'C:\windows\system32\{module}', '_mod_path': rf'C:\windows\system32\{module}'}
 
@@ -146,7 +150,7 @@ def hive_entries(text, root, prefixes, exclude=(), extra=None, renames=(), insta
             section = line.strip('[]').lower()
         elif section == 'strings' and '=' in line and not line.startswith(';'):
             key, value = line.split('=', 1)
-            strings[key.strip().lower()] = value.strip().strip('"')
+            strings[key.strip().lower()] = ','.join(fields(value))
     strings.update({k.lower(): v for k, v in (extra or {}).items()})
 
     def expand(value):
