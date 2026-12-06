@@ -6,7 +6,10 @@
  *   hnetwiz.dll   "Set up a home or small office network" (HomeNetWizardRunDll)
  *   wzcdlg.dll    "Set up a wireless network ..." (FlashConfigCreateNetwork)
  *   powercfg.cpl  Power Options, which Display Properties' Power button runs
- *   ncpa.cpl      Network Connections, Properties of My Network Places
+ *   ncpa.cpl      Network Connections, Properties of My Network Places, and the
+ *                 server of XP's Network Connections folder (see below)
+ * and, in all of them, the in-process server of XP's Mail Recipient drop target
+ * (see below), which "E-mail this file" asks for.
  * What it does depends on the file's own name (see "programs"): it says "Not
  * implemented yet." in an information box, or, where a Linux program does the
  * job, starts that through /usr/bin/env, as iexplore.exe does, and says it only
@@ -19,6 +22,8 @@
 #include <windows.h>
 #include <cpl.h>
 #include <shellapi.h>
+#include <objbase.h>
+#include <oleidl.h>
 #include <stdio.h>
 #include <wchar.h>
 
@@ -147,4 +152,131 @@ LONG APIENTRY CPlApplet(HWND owner, UINT message, LPARAM param1, LPARAM param2)
         return TRUE;
     }
     return 0;
+}
+
+/* The Network Connections folder, {7007ACC7-3202-11D1-AAD2-00805FC1270E}, which
+ * "View network connections" in My Network Places browses to: XP's netshell.dll
+ * serves it and is not here, so the class had no server and the task did
+ * nothing. This server makes no folder: asked to create one it runs the same
+ * as the control panel item (the connection editor) and fails, as before, so
+ * the folder window does not open. Once per second at most: Explorer asks
+ * again when it retries. */
+static const GUID CLSID_NetworkConnections =
+    {0x7007ACC7, 0x3202, 0x11D1, {0xAA, 0xD2, 0x00, 0x80, 0x5F, 0xC1, 0x27, 0x0E}};
+
+/* The Mail Recipient drop target, {9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}: "E-mail
+ * this file" in File and Folder Tasks creates it (asking for IDropTarget) and drops
+ * the files on it. XP's is sendmail.dll, which is not registered; this one answers
+ * the drop with "Not implemented yet." */
+static const GUID CLSID_MailRecipient =
+    {0x9E56BE60, 0xC50F, 0x11CF, {0x9A, 0x2C, 0x00, 0xA0, 0xC9, 0x0A, 0x90, 0xCE}};
+
+static HRESULT WINAPI target_query(IDropTarget *iface, REFIID riid, void **out)
+{
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDropTarget))
+    {
+        *out = iface;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI target_ref(IDropTarget *iface)
+{
+    (void)iface;
+    return 2;
+}
+
+static HRESULT WINAPI target_enter(IDropTarget *iface, IDataObject *data, DWORD keys, POINTL point, DWORD *effect)
+{
+    (void)iface; (void)data; (void)keys; (void)point;
+    *effect = DROPEFFECT_COPY;
+    return S_OK;
+}
+
+static HRESULT WINAPI target_over(IDropTarget *iface, DWORD keys, POINTL point, DWORD *effect)
+{
+    (void)iface; (void)keys; (void)point;
+    *effect = DROPEFFECT_COPY;
+    return S_OK;
+}
+
+static HRESULT WINAPI target_leave(IDropTarget *iface)
+{
+    (void)iface;
+    return S_OK;
+}
+
+static HRESULT WINAPI target_drop(IDropTarget *iface, IDataObject *data, DWORD keys, POINTL point, DWORD *effect)
+{
+    (void)iface; (void)data; (void)keys; (void)point;
+    MessageBoxW(NULL, L"Not implemented yet.", L"E-mail this file", MB_OK | MB_ICONINFORMATION);
+    *effect = DROPEFFECT_NONE;
+    return S_OK;
+}
+
+static IDropTargetVtbl target_vtbl = {target_query, target_ref, target_ref, target_enter, target_over,
+                                      target_leave, target_drop};
+static IDropTarget target = {&target_vtbl};
+
+static HRESULT WINAPI factory_query(IClassFactory *iface, REFIID riid, void **out)
+{
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IClassFactory))
+    {
+        *out = iface;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI factory_ref(IClassFactory *iface)
+{
+    (void)iface;
+    return 2;
+}
+
+static HRESULT WINAPI mail_create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+    (void)iface;
+    *out = NULL;
+    if (outer) return CLASS_E_NOAGGREGATION;
+    return target_query(&target, riid, out);
+}
+
+static HRESULT WINAPI factory_create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+    static DWORD last;
+    DWORD now = GetTickCount();
+    (void)iface; (void)riid;
+    *out = NULL;
+    if (outer) return CLASS_E_NOAGGREGATION;
+    if (!last || now - last > 1000) run(NULL);
+    last = now ? now : 1;
+    return E_FAIL;
+}
+
+static HRESULT WINAPI factory_lock(IClassFactory *iface, BOOL lock)
+{
+    (void)iface; (void)lock;
+    return S_OK;
+}
+
+static IClassFactoryVtbl factory_vtbl = {factory_query, factory_ref, factory_ref, factory_create, factory_lock};
+static IClassFactory factory = {&factory_vtbl};
+static IClassFactoryVtbl mail_vtbl = {factory_query, factory_ref, factory_ref, mail_create, factory_lock};
+static IClassFactory mail_factory = {&mail_vtbl};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
+{
+    *out = NULL;
+    if (IsEqualCLSID(clsid, &CLSID_NetworkConnections)) return factory_query(&factory, riid, out);
+    if (IsEqualCLSID(clsid, &CLSID_MailRecipient)) return factory_query(&mail_factory, riid, out);
+    return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void)
+{
+    return S_FALSE;
 }

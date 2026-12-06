@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '44'
+VERSION = '45'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -69,6 +69,7 @@ SYSTEM_HELPERS = ('nusrmgr.cpl', 'systray.exe')
 # holds NOT_IMPLEMENTED). Set up a home or small office network (hnetwiz.dll)
 # and Set up a wireless network (wzcdlg.dll).
 STAND_INS = ('hnetwiz.dll', 'wzcdlg.dll')
+MAIL_RECIPIENT = '{9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}'
 NOT_IMPLEMENTED = 'Not implemented yet.'.encode('utf-16-le')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
@@ -301,6 +302,12 @@ def registry(xpx, language='en'):
     for clsid, dll in xpx.SERVERS:
         r.add('HKCR\\CLSID\\' + clsid + '\\InprocServer32', None, dll)
         r.add('HKCR\\CLSID\\' + clsid + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    # "E-mail this file" drops the files on XP's Mail Recipient (sendmail.dll, not here):
+    # the stand-in answers with "Not implemented yet."
+    mail = 'HKCR\\CLSID\\' + MAIL_RECIPIENT
+    r.add(mail, None, 'Mail Recipient')
+    r.add(mail + '\\InprocServer32', None, r'C:\windows\syswow64\wzcdlg.dll')
+    r.add(mail + '\\InprocServer32', 'ThreadingModel', 'Apartment')
     # Linux permissions, owner, group and path in folder windows' Details view.
     linux_columns = 'HKCR\\CLSID\\' + LINUX_COLUMNS
     r.add(linux_columns, None, 'Linux columns')
