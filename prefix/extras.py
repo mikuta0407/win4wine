@@ -43,7 +43,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '27'
+VERSION = '28'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -51,8 +51,10 @@ HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux
            'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'linuxaccounts.dll', 'account.py')
 # What goes from .local/bridge to the system directory: our nusrmgr.cpl
 # (xp-explorer/helpers/linuxusers.c), Control Panel's User Accounts, which
-# opens XP's dialog in netplwiz.dll in place of XP's HTML panel.
-SYSTEM_HELPERS = ('nusrmgr.cpl',)
+# opens XP's dialog in netplwiz.dll in place of XP's HTML panel; and our
+# systray.exe (xp-explorer/helpers/systray.c), which Sounds and Audio Devices
+# runs to show the volume icon.
+SYSTEM_HELPERS = ('nusrmgr.cpl', 'systray.exe')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
 LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
@@ -73,8 +75,11 @@ INTL = ('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll')
 INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
 # XP's own settings dialogs (assets/settings), in the 32-bit system directory
 # where XP's Control Panel finds them: Date and Time, Mouse and Keyboard (with
-# the Device Manager pages of their Hardware tabs). Wine has none of its own.
-SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'powercfg.cpl', 'batmeter.dll')
+# the Device Manager pages of their Hardware tabs), Power Options, Sounds and
+# Audio Devices with Volume Control, which Wine patch 0216 gives the system's
+# volume. Wine has none of its own.
+SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'powercfg.cpl', 'batmeter.dll', 'mmsys.cpl', 'mmdriver.inf',
+            'sndvol32.exe')
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
 # apartments, native in XP Explorer only. It covers every interface of Wine's
 # actxprxy and has the same class ID. Wine's lacks ITrayNotify and

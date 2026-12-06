@@ -296,9 +296,18 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
   スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
   XP の「コンピュータの電源を切る」のスタンバイも logind に頼みます。
+- サウンドとオーディオ デバイス（XP の mmsys.cpl と mmdriver.inf）とボリューム コントロール（XP の sndvol32.exe）:
+  Wine は PulseAudio（PipeWire の pipewire-pulse でも）で音を出し、デバイスの音量（`IAudioEndpointVolume`）を PulseAudio の
+  シンクとソースの音量・ミュートにします（パッチ 0216）。XP と ReactOS のシェルでは、winmm のミキサーのマスターもその音量で、
+  ほかで変えたときは画面のつまみも動きます。「タスクバーに音量アイコンを配置する」は、XP と同じく `SystemTray_Main` の窓
+  （xptray.exe）への知らせと `systray.exe 4`（`xp-explorer/helpers/systray.c`）でアイコンを出し入れし、HKCU の
+  `Applets\SysTray` の `Services` に残します。音量アイコンのダブルクリックと「オーディオ プロパティの調整」は、XP の
+  ボリューム コントロールとサウンドとオーディオ デバイスを開きます（電源アイコンの「電源プロパティの調整」も XP の電源オプション）。
 - まだ Linux につないでいないもの: 「インターネット時刻」タブ（NTP）、電源オプションの「電源ボタンを押したとき」と
   「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
-  「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）。
+  「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
+  サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の
+  左右の比はそのまま残します）。
 
 ## LunaticOS から入った機能
 

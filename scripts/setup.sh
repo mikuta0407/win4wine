@@ -185,7 +185,8 @@ arch_packages() {
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
         base-devel flex bison pkgconf git ca-certificates gettext
         libx11 libxext libxrender libxrandr libxi libxcursor libxinerama
-        freetype2 fontconfig gnutls libglvnd alsa-lib dbus systemd-libs libcups
+        # (libpulse: Wine plays through PipeWire or PulseAudio and sets the system volume)
+        freetype2 fontconfig gnutls libglvnd alsa-lib libpulse dbus systemd-libs libcups
         mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
@@ -254,7 +255,8 @@ else
         # Wine's translations (msgfmt): Wine's own programs and dialogs in the session's language
         gettext
         libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
-        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev libudev-dev libcups2-dev
+        # (libpulse-dev: Wine plays through PipeWire or PulseAudio and sets the system volume)
+        libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth

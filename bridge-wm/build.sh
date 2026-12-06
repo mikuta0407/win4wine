@@ -158,3 +158,6 @@ install -m 644 "$root/session/account.py" "$root/.local/bridge/account.py"
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
     -Wl,--kill-at -static-libgcc -luser32
+# XP's systray.exe, which Sounds and Audio Devices runs to show the volume icon
+# (xptray.exe's); in the system directory too.
+compile "$root/.local/bridge/systray.exe" -std=gnu11 "$helpers/systray.c" -mwindows -luser32 -ladvapi32

@@ -53,6 +53,10 @@ echo '>>> Configuring'
 # Without it Wine still builds, and XP has no printers.
 grep -q '^#define SONAME_LIBCUPS' include/config.h ||
     { echo 'Wine would have no printers: install libcups2-dev' >&2; exit 1; }
+# Without it Wine plays through ALSA alone, past PipeWire, and the volume
+# settings do not reach the system.
+grep -q '^PULSE_LIBS = .*-lpulse' Makefile ||
+    { echo 'Wine would have no PulseAudio/PipeWire sound: install libpulse-dev (Arch: libpulse)' >&2; exit 1; }
 if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
     # For scripts/progress.py: the compiler runs that make has left to do
     echo '>>> Counting the files to compile'
