@@ -8,8 +8,8 @@
  *   powercfg.cpl  Power Options, which Display Properties' Power button runs
  *   ncpa.cpl      Network Connections, Properties of My Network Places, and the
  *                 server of XP's Network Connections folder (see below)
- * and, in all of them, the in-process server of XP's Mail Recipient drop target
- * (see below), which "E-mail this file" asks for.
+ * and, in all of them, the in-process servers of the drop targets that "E-mail
+ * this file" and "Print pictures" ask for (see below).
  * What it does depends on the file's own name (see "programs"): it says "Not
  * implemented yet." in an information box, or, where a Linux program does the
  * job, starts that through /usr/bin/env, as iexplore.exe does, and says it only
@@ -164,12 +164,22 @@ LONG APIENTRY CPlApplet(HWND owner, UINT message, LPARAM param1, LPARAM param2)
 static const GUID CLSID_NetworkConnections =
     {0x7007ACC7, 0x3202, 0x11D1, {0xAA, 0xD2, 0x00, 0x80, 0x5F, 0xC1, 0x27, 0x0E}};
 
-/* The Mail Recipient drop target, {9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}: "E-mail
- * this file" in File and Folder Tasks creates it (asking for IDropTarget) and drops
- * the files on it. XP's is sendmail.dll, which is not registered; this one answers
- * the drop with "Not implemented yet." */
+/* Drop targets that the folder tasks create (asking for IDropTarget) and drop the
+ * selected files on, which here answer the drop with "Not implemented yet.":
+ * the Mail Recipient, {9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}, of "E-mail this
+ * file" (XP's is sendmail.dll, not registered), and the Photo Printing Wizard,
+ * {60FD46DE-F830-4894-A628-6FA81BC0190D}, of "Print pictures" (XP's photowiz.dll
+ * opens, but its layout page needs mshtml, which the session turns off). */
 static const GUID CLSID_MailRecipient =
     {0x9E56BE60, 0xC50F, 0x11CF, {0x9A, 0x2C, 0x00, 0xA0, 0xC9, 0x0A, 0x90, 0xCE}};
+static const GUID CLSID_PhotoPrinting =
+    {0x60FD46DE, 0xF830, 0x4894, {0xA6, 0x28, 0x6F, 0xA8, 0x1B, 0xC0, 0x19, 0x0D}};
+
+struct target
+{
+    IDropTarget iface;
+    const WCHAR *title;
+};
 
 static HRESULT WINAPI target_query(IDropTarget *iface, REFIID riid, void **out)
 {
@@ -210,15 +220,17 @@ static HRESULT WINAPI target_leave(IDropTarget *iface)
 
 static HRESULT WINAPI target_drop(IDropTarget *iface, IDataObject *data, DWORD keys, POINTL point, DWORD *effect)
 {
-    (void)iface; (void)data; (void)keys; (void)point;
-    MessageBoxW(NULL, L"Not implemented yet.", L"E-mail this file", MB_OK | MB_ICONINFORMATION);
+    (void)data; (void)keys; (void)point;
+    MessageBoxW(NULL, L"Not implemented yet.", CONTAINING_RECORD(iface, struct target, iface)->title,
+                MB_OK | MB_ICONINFORMATION);
     *effect = DROPEFFECT_NONE;
     return S_OK;
 }
 
 static IDropTargetVtbl target_vtbl = {target_query, target_ref, target_ref, target_enter, target_over,
                                       target_leave, target_drop};
-static IDropTarget target = {&target_vtbl};
+static struct target mail_target = {{&target_vtbl}, L"E-mail this file"};
+static struct target print_target = {{&target_vtbl}, L"Print Pictures"};
 
 static HRESULT WINAPI factory_query(IClassFactory *iface, REFIID riid, void **out)
 {
@@ -242,7 +254,15 @@ static HRESULT WINAPI mail_create(IClassFactory *iface, IUnknown *outer, REFIID 
     (void)iface;
     *out = NULL;
     if (outer) return CLASS_E_NOAGGREGATION;
-    return target_query(&target, riid, out);
+    return target_query(&mail_target.iface, riid, out);
+}
+
+static HRESULT WINAPI print_create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+    (void)iface;
+    *out = NULL;
+    if (outer) return CLASS_E_NOAGGREGATION;
+    return target_query(&print_target.iface, riid, out);
 }
 
 static HRESULT WINAPI factory_create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
@@ -267,12 +287,15 @@ static IClassFactoryVtbl factory_vtbl = {factory_query, factory_ref, factory_ref
 static IClassFactory factory = {&factory_vtbl};
 static IClassFactoryVtbl mail_vtbl = {factory_query, factory_ref, factory_ref, mail_create, factory_lock};
 static IClassFactory mail_factory = {&mail_vtbl};
+static IClassFactoryVtbl print_vtbl = {factory_query, factory_ref, factory_ref, print_create, factory_lock};
+static IClassFactory print_factory = {&print_vtbl};
 
 HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
 {
     *out = NULL;
     if (IsEqualCLSID(clsid, &CLSID_NetworkConnections)) return factory_query(&factory, riid, out);
     if (IsEqualCLSID(clsid, &CLSID_MailRecipient)) return factory_query(&mail_factory, riid, out);
+    if (IsEqualCLSID(clsid, &CLSID_PhotoPrinting)) return factory_query(&print_factory, riid, out);
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 

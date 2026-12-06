@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '45'
+VERSION = '46'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -70,6 +70,7 @@ SYSTEM_HELPERS = ('nusrmgr.cpl', 'systray.exe')
 # and Set up a wireless network (wzcdlg.dll).
 STAND_INS = ('hnetwiz.dll', 'wzcdlg.dll')
 MAIL_RECIPIENT = '{9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}'
+PHOTO_PRINTING = '{60FD46DE-F830-4894-A628-6FA81BC0190D}'
 NOT_IMPLEMENTED = 'Not implemented yet.'.encode('utf-16-le')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
@@ -308,6 +309,13 @@ def registry(xpx, language='en'):
     r.add(mail, None, 'Mail Recipient')
     r.add(mail + '\\InprocServer32', None, r'C:\windows\syswow64\wzcdlg.dll')
     r.add(mail + '\\InprocServer32', 'ThreadingModel', 'Apartment')
+    # "Print pictures" drops the pictures on XP's Photo Printing Wizard (photowiz.dll). It opens
+    # on the bench but its layout page stays empty, as it needs mshtml: the same helper answers
+    # with "Not implemented yet." (dead-ends.md task 8).
+    photos = 'HKCR\\CLSID\\' + PHOTO_PRINTING
+    r.add(photos, None, 'DropTarget Object for Photo Printing Wizard')
+    r.add(photos + '\\InprocServer32', None, r'C:\windows\syswow64\wzcdlg.dll')
+    r.add(photos + '\\InprocServer32', 'ThreadingModel', 'Apartment')
     # Linux permissions, owner, group and path in folder windows' Details view.
     linux_columns = 'HKCR\\CLSID\\' + LINUX_COLUMNS
     r.add(linux_columns, None, 'Linux columns')
