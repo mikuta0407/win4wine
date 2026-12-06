@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '42'
+VERSION = '43'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -222,6 +222,10 @@ def registry(xpx, language='en'):
         return words.get(text, text)
     r = xpx.Reg()
     cu = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\'
+    # "Publish this folder to the Web" and "Order prints online" lead to
+    # Microsoft's online services, which are gone.
+    for name in ('NoPublishingWizard', 'NoOnlinePrintsWizard'):
+        r.add(cu + r'Policies\Explorer', name, '1', 'REG_DWORD')
     advanced = cu + r'Explorer\Advanced'
     # XP's Internet Explorer 6 (and the Linux browser stand-in, also named
     # iexplore.exe); IE6's engine is native in it only.
