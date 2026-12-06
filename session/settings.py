@@ -6,6 +6,8 @@
   settings.py input NAME=VALUE... the mouse and the keyboard, as Windows has them
   settings.py input-prefix PREFIX the same from the prefix's registry (at logon)
   settings.py sleep ACTION        suspend or hibernate the system now
+  settings.py display             record the outputs' modes, as Windows keeps them
+  settings.py display-restore     set the recorded modes again (at logon)
 
 The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0213)
 when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
@@ -29,6 +31,14 @@ alike; Wine leaves the buttons to the X server then.
 Standby and hibernation from Windows (SetSuspendState, as XP's Turn Off
 Computer calls it; Wine patch 0215) go to logind through systemctl; logind
 has the session lock the screen first (session/logind-watch.c).
+
+Display Properties' screen resolution (Wine patch 0217): Wine sets the mode
+through XRandR itself and runs "display" when the mode is kept in the
+registry; the outputs' modes, rates and places then go to displays.json in
+the session's state directory, and the session sets them again at the next
+logon on X ("display-restore"), as Windows starts with its saved mode.
+Outputs that are not connected then, or no longer offer the mode, keep
+theirs.
 """
 import os
 from pathlib import Path
@@ -221,6 +231,94 @@ def prefix_input(prefix):
             'rate': number(keys, 'KeyboardSpeed', 31), 'seq': 0}
 
 
+def displays_file():
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    return state / 'win4wine/displays.json'
+
+
+def x_outputs():
+    """The X server's connected outputs (xrandr): name -> active (mode, rate,
+    position, primary; None when off) and the modes it offers."""
+    listing = subprocess.run(['xrandr', '--current'], capture_output=True, text=True, timeout=10)
+    outputs, name = {}, None
+    for line in listing.stdout.splitlines():
+        if not line.startswith(' '):
+            name = None
+            match = re.match(r'(\S+) connected( primary)?(?: (\d+x\d+)\+(-?\d+)\+(-?\d+))?', line)
+            if match:
+                name = match.group(1)
+                outputs[name] = {'active': None, 'modes': set(), 'primary': bool(match.group(2)),
+                                 'position': match.group(3) and f'{match.group(4)},{match.group(5)}'}
+            continue
+        fields = line.split()
+        if not name or not fields or not re.fullmatch(r'\d+x\d+i?', fields[0]):
+            continue
+        output = outputs[name]
+        output['modes'].add(fields[0])
+        for rate in fields[1:]:
+            if '*' in rate and output['position']:
+                output['active'] = {'mode': fields[0], 'rate': rate.strip('*+'), 'position': output['position'],
+                                    'primary': output['primary']}
+    return outputs
+
+
+def save_display():
+    """Record the outputs as Wine has just set them, for the next logon."""
+    if os.environ.get('WIN4WINE_LABWC_RC'):
+        log('display: not recorded on Wayland')
+        return False
+    import fcntl
+    import json
+    path = displays_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name('displays.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            outputs = x_outputs()
+        except (OSError, subprocess.SubprocessError) as error:
+            log(f'display: {error}')
+            return False
+        active = {name: output['active'] for name, output in outputs.items() if output['active']}
+        if not active:
+            return False
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(active, indent=2, sort_keys=True) + '\n')
+        temporary.replace(path)
+        log(f'display: {active}')
+    return True
+
+
+def restore_display():
+    """Set the recorded outputs' modes again (X); True when nothing was to be done."""
+    import json
+    try:
+        saved = json.loads(displays_file().read_text())
+        outputs = x_outputs()
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log(f'display-restore: {error}')
+        return False
+    command = ['xrandr']
+    for name, mode in saved.items():
+        output = outputs.get(name)
+        if not isinstance(mode, dict) or not output or mode.get('mode') not in output['modes']:
+            continue
+        if output['active'] == mode:
+            continue
+        command += ['--output', name, '--mode', mode['mode'], '--pos', str(mode.get('position', '0,0')).replace(',', 'x')]
+        if mode.get('rate'):
+            command += ['--rate', str(mode['rate'])]
+        if mode.get('primary'):
+            command.append('--primary')
+    if len(command) == 1:
+        return True
+    done = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    if done.returncode:
+        log(f'display-restore: {" ".join(command)}: {done.stderr.strip()}')
+    return done.returncode == 0
+
+
 def sleep(action):
     done = subprocess.run(['systemctl', action], capture_output=True, text=True)
     if done.returncode:
@@ -237,6 +335,10 @@ def main(arguments):
         return 0 if set_input(values) else 1
     if len(arguments) == 2 and arguments[0] == 'sleep' and arguments[1] in ('suspend', 'hibernate'):
         return 0 if sleep(arguments[1]) else 1
+    if arguments == ['display']:
+        return 0 if save_display() else 1
+    if arguments == ['display-restore']:
+        return 0 if restore_display() else 1
     if len(arguments) == 2 and arguments[0] == 'input-prefix':
         return 0 if set_input(prefix_input(arguments[1])) else 1
     print(__doc__, file=sys.stderr)

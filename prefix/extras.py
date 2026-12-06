@@ -43,7 +43,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '28'
+VERSION = '29'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -567,6 +567,7 @@ def copy_files(assets, prefix):
             if (assets / group / name).is_file():
                 shutil.copyfile(assets / group / name, native / name)
                 break
+    write_infs(windows)
     if (assets / 'intl/input.dll').is_file():
         for name in INTL:
             shutil.copyfile(assets / 'intl' / name, native / name)
@@ -575,6 +576,38 @@ def copy_files(assets, prefix):
     # Ours, so that XP Explorer's stage() keeps the common controls 6 assembly
     # in winsxs and puts XP's comctl32 beside rundll32 (Wine patch 0149).
     (prefix / '.patched-wine').write_text('1\n')
+
+
+# Display Properties' DPI setting (Settings, Advanced) lists the sizes of
+# C:\windows\inf\font.inf's [Font Sizes] and installs its section
+# Font.CP<OEM code page>.<DPI>, with the source disks of its LayoutFile.
+# Ours have neither files nor disks: Wine chooses its system fonts by the DPI
+# itself. Display Properties keeps the DPI where XP does (HKLM's hardware
+# profile, Wine's fallback); the section drops the user's own value, which
+# Wine and session/dpi.py would read first.
+FONT_SIZES = (96, 120)
+CODE_PAGES = (437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 862, 863, 864, 865, 866, 869, 874, 932, 936, 949,
+              950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258)
+
+
+def font_inf():
+    lines = ['[Version]', 'Signature="$Windows NT$"', 'LayoutFile=layout.inf', '',
+             '[Font Sizes]', 'Normal=96', 'Large=120', '',
+             '[UserDPI]', 'HKCU,"Control Panel\\Desktop","LogPixels"', '']
+    for code_page in CODE_PAGES:
+        for dpi in FONT_SIZES:
+            lines += [f'[Font.CP{code_page}.{dpi}]', 'DelReg=UserDPI', '']
+    return '\r\n'.join(lines)
+
+
+LAYOUT_INF = '[Version]\r\nSignature="$Windows NT$"\r\n\r\n[SourceDisksNames]\r\n1=win4wine\r\n'
+
+
+def write_infs(windows):
+    inf = windows / 'inf'
+    inf.mkdir(exist_ok=True)
+    for name, text in (('font.inf', font_inf()), ('layout.inf', LAYOUT_INF)):
+        (inf / name).write_text(text, encoding='ascii', newline='')
 
 
 def themes(assets, prefix, wine):

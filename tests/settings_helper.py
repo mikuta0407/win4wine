@@ -2,10 +2,12 @@
 """session/settings.py with stand-ins for busctl, xinput and xset: what it asks
 timedated for the clock and the time zone, the Windows zone names it knows,
 the mouse and keyboard settings for X and for labwc's rc.xml, standby
-and hibernation, and its exit status. No D-Bus, no X, no root.
+and hibernation, the outputs' modes it records and sets again (xrandr), and
+its exit status. No D-Bus, no X, no root.
 
     tests/settings_helper.py
 """
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -51,18 +53,39 @@ echo "systemctl $*" >> "$(dirname "$0")/calls"
 exit 0
 '''
 
+# xrandr: prints the file "screen" for --current, notes anything else.
+XRANDR = '''#!/bin/sh
+d=$(dirname "$0")
+if [ "$*" = --current ]; then cat "$d/screen"; else echo "xrandr $*" >> "$d/calls"; fi
+'''
+SCREEN = '''Screen 0: minimum 320 x 200, current 2304 x 768, maximum 8192 x 8192
+eDP-1 connected primary 1024x768+0+0 (normal left inverted right x axis y axis) 300mm x 190mm
+   1280x800      59.91 +  74.99
+   1024x768      60.00*   75.03
+   800x600       60.32
+HDMI-1 connected 1280x720+1024+0 (normal left inverted right x axis y axis) 520mm x 290mm
+   1920x1080     60.00 +  50.00
+   1280x720      60.00*   50.00
+   1920x1080i    60.00
+DP-1 disconnected (normal left inverted right x axis y axis)
+VGA-1 connected (normal left inverted right x axis y axis)
+   1024x768      60.00
+'''
+
 
 class Settings(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.dir = Path(temporary.name)
-        for name, text in (('busctl', FAKE), ('xinput', XINPUT), ('xset', XSET), ('systemctl', SYSTEMCTL)):
+        for name, text in (('busctl', FAKE), ('xinput', XINPUT), ('xset', XSET), ('systemctl', SYSTEMCTL),
+                           ('xrandr', XRANDR)):
             (self.dir / name).write_text(text)
             (self.dir / name).chmod(0o755)
 
     def run_settings(self, *arguments, **extra):
-        env = dict(os.environ, PATH=f'{self.dir}:{os.environ["PATH"]}', DISPLAY=':99', XDG_RUNTIME_DIR=str(self.dir))
+        env = dict(os.environ, PATH=f'{self.dir}:{os.environ["PATH"]}', DISPLAY=':99', XDG_RUNTIME_DIR=str(self.dir),
+                   XDG_STATE_HOME=str(self.dir / 'state'))
         env.pop('WIN4WINE_LABWC_RC', None)
         env.update(extra)
         return subprocess.run([str(SETTINGS), *arguments], env=env, capture_output=True, text=True)
@@ -106,6 +129,35 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.run_settings('volume', '3').returncode, 2)
         self.assertEqual(self.run_settings('input-prefix').returncode, 2)
         self.assertEqual(self.calls(), [])
+
+    def test_display_record(self):
+        (self.dir / 'screen').write_text(SCREEN)
+        self.assertEqual(self.run_settings('display').returncode, 0)
+        saved = json.loads((self.dir / 'state/win4wine/displays.json').read_text())
+        self.assertEqual(saved, {
+            'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True},
+            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False}})
+        # Set again as recorded: nothing to do.
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_display_restore(self):
+        (self.dir / 'screen').write_text(SCREEN)
+        (self.dir / 'state/win4wine').mkdir(parents=True)
+        (self.dir / 'state/win4wine/displays.json').write_text(json.dumps({
+            'eDP-1': {'mode': '1280x800', 'rate': '74.99', 'position': '0,0', 'primary': True},
+            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False},
+            'DP-1': {'mode': '1920x1080', 'rate': '60.00', 'position': '1280,0', 'primary': False},
+            'VGA-1': {'mode': '640x480', 'rate': '60.00', 'position': '0,0', 'primary': False}}))
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        # Unchanged HDMI-1, disconnected DP-1 and VGA-1 without the mode are left alone.
+        self.assertEqual(self.calls(), ['xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
+
+    def test_display_none(self):
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.run_settings('display', WIN4WINE_LABWC_RC=str(self.dir / 'rc.xml')).returncode, 1)
+        self.assertFalse((self.dir / 'state/win4wine/displays.json').exists())
 
     def test_input_x(self):
         done = self.run_settings('input', 'speed=16', 'accel=0', 'swap=1', 'delay=3', 'rate=0', 'seq=5')
