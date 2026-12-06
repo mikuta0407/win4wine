@@ -59,6 +59,9 @@ FILES = {
     # Wine does not have; and XP's Sharing tab, ntshrui.dll (prefix/extras.py).
     **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
                      'ntshrui.dll'), 'network'),
+    # XP's own settings dialogs for the Control Panel, whose changes reach the
+    # Linux system through Wine patch 0213 and session/settings.py (prefix/extras.py).
+    **dict.fromkeys(('timedate.cpl',), 'settings'),
     # XP's "Enter Network Password" dialog, whose banner of keys the permission
     # prompt draws (greeter/permission.py).
     'credui.dll': 'credui',
@@ -104,7 +107,7 @@ LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fo
 RENAMED = {'classic.the': 'Windows Classic.theme'}
 # Groups a later version added; setup.sh adds them to an earlier extraction (--only).
 ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes',
-                'screensavers', 'com', 'network', 'credui', 'print')
+                'screensavers', 'com', 'network', 'credui', 'print', 'settings')
 
 
 def setup_sources(paths):
@@ -161,7 +164,7 @@ def missing_groups(output):
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
-              'print': ('print/printui.dll', 'print/compstui.dll')}
+              'print': ('print/printui.dll', 'print/compstui.dll'), 'settings': 'settings/timedate.cpl'}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 

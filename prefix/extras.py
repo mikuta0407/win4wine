@@ -43,7 +43,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '25'
+VERSION = '26'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -71,6 +71,9 @@ LINUX_DETAILS = 'prop:Name;Type;' + ''.join(f'{LINUX_PROPERTIES} {n};' for n in 
 # in rundll32 and in XP Explorer, whose Control Panel lists it.
 INTL = ('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll')
 INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
+# XP's own settings dialogs (assets/settings), in the 32-bit system directory
+# where XP's Control Panel finds them: Date and Time. Wine has none of its own.
+SETTINGS = ('timedate.cpl',)
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
 # apartments, native in XP Explorer only. It covers every interface of Wine's
 # actxprxy and has the same class ID. Wine's lacks ITrayNotify and
@@ -437,15 +440,43 @@ def keyboard_layouts(assets):
     return texts
 
 
-def regedit(wine, prefix, text):
+def regedit(wine, prefix, text, programs=(r'C:\windows\syswow64\regedit.exe',)):
     env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
     env.pop('WINEARCH', None)
     with tempfile.TemporaryDirectory() as temp:
         reg = Path(temp) / 'extras.reg'
         reg.write_text(text, encoding='utf-16')
         # The 32-bit regedit writes the view that the 32-bit XP shell reads.
-        subprocess.run([wine, r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(reg).replace('/', '\\')],
-                       env=env, check=True)
+        for program in programs:
+            subprocess.run([wine, program, '/S', 'Z:' + str(reg).replace('/', '\\')], env=env, check=True)
+
+
+# Wine's languages of the prefix languages, for tz-names.exe.
+LOCALES = {'ja': 'ja_JP.UTF-8', 'de': 'de_DE.UTF-8'}
+
+
+def time_zones(assets, prefix, wine, language):
+    """XP's Date and Time Properties with Wine's time zones: their names in the
+    prefix's language and XP's MapID (the world map's regions of a zone), from
+    the user's HIVESFT.INF (prefix/tz-names.c)."""
+    import xpreg
+    helper = BRIDGE / 'tz-names.exe'
+    hivesft = assets / 'inf/hivesft.inf'
+    if not helper.is_file():
+        print('* Left out: time zone names, tz-names.exe is not built (bridge-wm/build.sh)', flush=True)
+        return
+    if hivesft.is_file():
+        zones = re.findall(r'Time Zones\\([^"]+)","MapID",0x00000002,"([^"]*)"', xpreg.read_inf(hivesft))
+        key = r'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones'
+        text = 'Windows Registry Editor Version 5.00\n\n' + ''.join(
+            f'[{key}\\{name}]\n"MapID"="{value}"\n\n' for name, value in zones)
+        # Both registry views (C:\windows\regedit.exe is the 64-bit one).
+        regedit(wine, prefix, text, programs=(r'C:\windows\syswow64\regedit.exe', r'C:\windows\regedit.exe'))
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
+    env.pop('WINEARCH', None)
+    locale = LOCALES.get(language, 'en_US.UTF-8')
+    env.update(LANG=locale, LC_ALL=locale)
+    subprocess.run([wine, str(helper)], env=env, check=False)
 
 
 def screen_saver_mapping(wine, prefix):
@@ -504,6 +535,9 @@ def copy_files(assets, prefix):
             shutil.copyfile(assets / 'print' / name, native / name)
     if (assets / 'tray' / SP2_STRINGS).is_file():
         shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
+    for name in SETTINGS:
+        if (assets / 'settings' / name).is_file():
+            shutil.copyfile(assets / 'settings' / name, native / name)
     if (assets / 'intl/input.dll').is_file():
         for name in INTL:
             shutil.copyfile(assets / 'intl' / name, native / name)
@@ -534,7 +568,8 @@ def themes(assets, prefix, wine):
 def stage(prefix, xpx=None):
     """XP's files back in syswow64 after Wine updates the prefix: XP
     Explorer's, the COM proxies over Wine's, the Regional and Language
-    Options over Wine's intl.cpl, the network dialogs and the SP2 strings."""
+    Options over Wine's intl.cpl, the network dialogs, XP's settings dialogs and
+    the SP2 strings."""
     (xpx or xp_explorer()).stage(prefix)
     # The helpers as bridge-wm/build.sh last built them.
     system = prefix / 'drive_c/windows/syswow64'
@@ -544,7 +579,7 @@ def stage(prefix, xpx=None):
             temporary = target.with_name(f'.{helper}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
-    for name in INTL + COM + NETWORK + PRINT + (SHARING, SP2_STRINGS):
+    for name in INTL + COM + NETWORK + PRINT + SETTINGS + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and not same(source, target):
             temporary = target.with_name(f'.{name}.xp')
@@ -590,6 +625,7 @@ def apply(prefix, wine):
     regedit(wine, prefix, accounts_registry(xpx).text())
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)
+    time_zones(assets, prefix, wine, config.get('language', 'en'))
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)

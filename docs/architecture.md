@@ -272,6 +272,21 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
   `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux_apps.py` を起動し直します。
 
+## Windows の設定画面で Linux を設定する（`session/settings.py`）
+
+- シェルの設定は、できるだけ Windows 自身の設定画面で行います。XP のシェルでは、利用者の XP のメディアから
+  取り出した本物のコントロール パネルの項目を使い（`extract/extract.py` の `settings`、`prefix/extras.py`）、
+  その変更を Wine が Linux に渡します。Windows の API で受けるので、ReactOS と Windows 7 のシェルの設定画面にも効きます。
+- 日付と時刻（XP の timedate.cpl）: 時刻（`SetLocalTime` など）とタイムゾーン（`SetTimeZoneInformation`、
+  `SetDynamicTimeZoneInformation`）の変更を、Wine（パッチ 0213）が `WIN4WINE_SETTINGS` の `session/settings.py` に渡し、
+  systemd-timedated が変えます。管理者のパスワードは polkit がセッションのエージェント（XP の見た目の画面）で聞きます。
+  Windows のタイムゾーンの名前から Linux の名前へは、Unicode CLDR の表（`session/windows_zones.py`）で変えます。
+  動いている Windows のプログラムも、`/etc/localtime` の変化に気づいて新しいタイムゾーンで時刻を出します。
+- タイムゾーンの一覧の名前は、Wine の英語の名前を prefix の言語の名前に書き換えます（`prefix/tz-names.c`）。
+  XP の画面は、今のタイムゾーンをその名前で探すためです。地図の地域（MapID）は利用者の XP の HIVESFT.INF から入れ、
+  XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
+- 「インターネット時刻」タブは、まだ Linux の時刻の同期（NTP）につないでいません。
+
 ## LunaticOS から入った機能
 
 [LunaticOS](https://github.com/chrisnew/LunaticOS) で作られ、取り込んだものです。パッチの説明やコメントにある「the bench」は
