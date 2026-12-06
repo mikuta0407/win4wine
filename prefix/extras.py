@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '47'
+VERSION = '48'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -277,6 +277,9 @@ def registry(xpx, language='en'):
     r.add(advanced, 'WebView', '1', 'REG_DWORD')
     r.add(advanced, 'Start_ShowRun', '1', 'REG_DWORD')
     r.add(advanced, 'Start_ShowNetPlaces', '1', 'REG_DWORD')
+    # XP's shell32 adds a document to My Recent Documents (SHAddToRecentDocs) only
+    # when this is 1; XP's setup writes it and this prefix did not.
+    r.add(advanced, 'Start_TrackDocs', '1', 'REG_DWORD')
     # XP's own list of most used programs stays empty under Wine; the pins of
     # startmenu.exe recent stand in for it, without empty rows. StartMenuInit:
     # XP's first logon would clear the usage data and the pins.
