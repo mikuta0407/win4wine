@@ -745,6 +745,9 @@ class Session:
         # Install only the shell family in this dedicated prefix. Runtime overrides select them.
         # The keyboard layout is set meanwhile; Wine reads it when it starts.
         keyboard = self.keyboard()
+        # The mouse and keyboard settings of Mouse and Keyboard Properties, which
+        # Wine passes on as they change (session/settings.py).
+        self.spawn([sys.executable, str(ROOT / 'session/settings.py'), 'input-prefix', str(self.prefix)], 'input')
         script, *command = self.shell['stage']
         subprocess.run(['python3', str(ROOT / script), *command, str(self.prefix), '--wine', self.wine], check=True)
         if keyboard:

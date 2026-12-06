@@ -285,6 +285,10 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - タイムゾーンの一覧の名前は、Wine の英語の名前を prefix の言語の名前に書き換えます（`prefix/tz-names.c`）。
   XP の画面は、今のタイムゾーンをその名前で探すためです。地図の地域（MapID）は利用者の XP の HIVESFT.INF から入れ、
   XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
+- マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も）: ポインタの速さ、
+  「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ 0214）が設定の補助に
+  渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
+  Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
 - 「インターネット時刻」タブは、まだ Linux の時刻の同期（NTP）につないでいません。
 
 ## LunaticOS から入った機能

@@ -72,8 +72,9 @@ LINUX_DETAILS = 'prop:Name;Type;' + ''.join(f'{LINUX_PROPERTIES} {n};' for n in 
 INTL = ('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll')
 INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
 # XP's own settings dialogs (assets/settings), in the 32-bit system directory
-# where XP's Control Panel finds them: Date and Time. Wine has none of its own.
-SETTINGS = ('timedate.cpl',)
+# where XP's Control Panel finds them: Date and Time, Mouse and Keyboard (with
+# the Device Manager pages of their Hardware tabs). Wine has none of its own.
+SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll')
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
 # apartments, native in XP Explorer only. It covers every interface of Wine's
 # actxprxy and has the same class ID. Wine's lacks ITrayNotify and

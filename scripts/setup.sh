@@ -189,8 +189,9 @@ arch_packages() {
         mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
-        # the session: X, the WM and tray bridge, recovery terminal, root cursor
-        xorg-server xorg-xsetroot xorg-setxkbmap xterm python python-xlib
+        # the session: X, the WM and tray bridge, recovery terminal, root cursor,
+        # Mouse Properties' settings (xinput)
+        xorg-server xorg-xsetroot xorg-setxkbmap xorg-xinput xterm python python-xlib
         python-gobject glib2 gdk-pixbuf2 librsvg
         # the WM, the tray bridge and the lock screen (bridge-wm/wm.c, tray.c,
         # greeter/xp-lock.c; libxcb, glib2, gdk-pixbuf2, pango and cairo have
@@ -257,8 +258,9 @@ else
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth
-        # the session: X, the WM and tray bridge, recovery terminal, root cursor
-        xserver-xorg x11-xserver-utils x11-xkb-utils xterm python3 python3-xlib
+        # the session: X, the WM and tray bridge, recovery terminal, root cursor,
+        # Mouse Properties' settings (xinput)
+        xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm python3 python3-xlib
         # the WM, the tray bridge, the session's watches and the lock screen
         # (bridge-wm/wm.c, tray.c, session/*.c, greeter/xp-lock.c)
         libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev
