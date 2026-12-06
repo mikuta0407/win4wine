@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '43'
+VERSION = '44'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -63,6 +63,13 @@ OLD_HELPERS = ('iso_mount.py', 'smb_connect.py', 'smb_share.py', 'posix_acl.py',
 # systray.exe (xp-explorer/helpers/systray.c), which Sounds and Audio Devices
 # runs to show the volume icon.
 SYSTEM_HELPERS = ('nusrmgr.cpl', 'systray.exe')
+# Stand-ins for XP programs the prefix lacks (xp-explorer/helpers/notimpl.c):
+# "Not implemented yet". They go into the system directory only where no other
+# file of the name is, and are updated while the file there is still ours (it
+# holds NOT_IMPLEMENTED). Set up a home or small office network (hnetwiz.dll)
+# and Set up a wireless network (wzcdlg.dll).
+STAND_INS = ('hnetwiz.dll', 'wzcdlg.dll')
+NOT_IMPLEMENTED = 'Not implemented yet.'.encode('utf-16-le')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
 LINUX_COLUMNS = '{48E91554-B8E3-45CE-A5C9-E7E65E654FF0}'
@@ -920,6 +927,16 @@ def stage(prefix, xpx=None):
             # With its mode: the Linux helpers are programs.
             shutil.copy(source, temporary)
             temporary.replace(target)
+    for name in STAND_INS:
+        source, target = BRIDGE / name, system / name
+        if not source.is_file() or not system.is_dir():
+            continue
+        if target.exists() and NOT_IMPLEMENTED not in target.read_bytes():
+            print(f'* {name} is there already ({target}): left alone', flush=True)
+        elif not same(source, target):
+            temporary = target.with_name(f'.{name}.new')
+            shutil.copyfile(source, temporary)
+            temporary.replace(target)
     for name in INTL + COM + NETWORK + PRINT + SETTINGS + CONNECTIONS + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and not same(source, target):
@@ -945,7 +962,7 @@ def wanted(xpx, wine):
 def apply(prefix, wine):
     config = json.loads((prefix / 'xp-shell.json').read_text())
     assets = Path(config['assets'])
-    missing = [h for h in HELPERS + SYSTEM_HELPERS if not (BRIDGE / h).is_file()]
+    missing = [h for h in HELPERS + SYSTEM_HELPERS + STAND_INS if not (BRIDGE / h).is_file()]
     if missing:
         raise SystemExit(f'Missing {", ".join(missing)}: run bridge-wm/build.sh first')
     xpx = xp_explorer()

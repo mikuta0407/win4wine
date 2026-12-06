@@ -259,6 +259,12 @@ rm -f -- "$def64"
 # loads from Drivers32 (Wine patch 0207).
 compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
     "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
+# Stand-ins for XP programs that the prefix lacks: one source under two names;
+# prefix/extras.py installs each only where XP has none.
+for name in hnetwiz.dll wzcdlg.dll; do
+    compile "$root/.local/bridge/$name" -std=gnu11 -shared "$helpers/notimpl.c" "$helpers/notimpl.def" \
+        -Wl,--kill-at -static-libgcc -luser32 -lshell32
+done
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
