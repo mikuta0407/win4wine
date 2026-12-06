@@ -272,6 +272,43 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
   `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux_apps.py` を起動し直します。
 
+## Windows の設定画面で Linux を設定する（`session/settings.py`）
+
+- シェルの設定は、できるだけ Windows 自身の設定画面で行います。XP のシェルでは、利用者の XP のメディアから
+  取り出した本物のコントロール パネルの項目を使い（`extract/extract.py` の `settings`、`prefix/extras.py`）、
+  その変更を Wine が Linux に渡します。Windows の API で受けるので、ReactOS と Windows 7 のシェルの設定画面にも効きます。
+- 日付と時刻（XP の timedate.cpl）: 時刻（`SetLocalTime` など）とタイムゾーン（`SetTimeZoneInformation`、
+  `SetDynamicTimeZoneInformation`）の変更を、Wine（パッチ 0213）が `WIN4WINE_SETTINGS` の `session/settings.py` に渡し、
+  systemd-timedated が変えます。管理者のパスワードは polkit がセッションのエージェント（XP の見た目の画面）で聞きます。
+  Windows のタイムゾーンの名前から Linux の名前へは、Unicode CLDR の表（`session/windows_zones.py`）で変えます。
+  動いている Windows のプログラムも、`/etc/localtime` の変化に気づいて新しいタイムゾーンで時刻を出します。
+- タイムゾーンの一覧の名前は、Wine の英語の名前を prefix の言語の名前に書き換えます（`prefix/tz-names.c`）。
+  XP の画面は、今のタイムゾーンをその名前で探すためです。地図の地域（MapID）は利用者の XP の HIVESFT.INF から入れ、
+  XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
+- マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も）: ポインタの速さ、
+  「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ 0214）が設定の補助に
+  渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
+  Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
+- 電源オプション（XP の powercfg.cpl と batmeter.dll）: 電源設定は XP と同じくレジストリに置き（パッチ 0215。最初の電源設定は
+  利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
+  セッション（`session/screen.py`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
+  （休止状態は `hibernate`）で、logind がその前に画面をロックさせます。電池で動いているときは「バッテリ使用」の値を使います
+  （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
+  スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
+  XP の「コンピュータの電源を切る」のスタンバイも logind に頼みます。
+- サウンドとオーディオ デバイス（XP の mmsys.cpl と mmdriver.inf）とボリューム コントロール（XP の sndvol32.exe）:
+  Wine は PulseAudio（PipeWire の pipewire-pulse でも）で音を出し、デバイスの音量（`IAudioEndpointVolume`）を PulseAudio の
+  シンクとソースの音量・ミュートにします（パッチ 0216）。XP と ReactOS のシェルでは、winmm のミキサーのマスターもその音量で、
+  ほかで変えたときは画面のつまみも動きます。「タスクバーに音量アイコンを配置する」は、XP と同じく `SystemTray_Main` の窓
+  （xptray.exe）への知らせと `systray.exe 4`（`xp-explorer/helpers/systray.c`）でアイコンを出し入れし、HKCU の
+  `Applets\SysTray` の `Services` に残します。音量アイコンのダブルクリックと「オーディオ プロパティの調整」は、XP の
+  ボリューム コントロールとサウンドとオーディオ デバイスを開きます（電源アイコンの「電源プロパティの調整」も XP の電源オプション）。
+- まだ Linux につないでいないもの: 「インターネット時刻」タブ（NTP）、電源オプションの「電源ボタンを押したとき」と
+  「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
+  「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
+  サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の
+  左右の比はそのまま残します）。
+
 ## LunaticOS から入った機能
 
 [LunaticOS](https://github.com/chrisnew/LunaticOS) で作られ、取り込んだものです。パッチの説明やコメントにある「the bench」は

@@ -10,6 +10,11 @@ polls nothing, so an idle machine is not woken up.
    in the prefix's user.reg, which is watched with inotify; the wineserver
    writes it within half a minute of a change).
  * The screen saver is the .scr the user chose, run with /s as XP runs it.
+ * Power Options' scheme (HKCU\\Control Panel\\PowerCfg, Wine patch 0215)
+   says when the monitor goes off (DPMS, which the X server then does) and
+   when the system goes to standby or hibernates (systemd, through logind,
+   which locks the screen first as for any suspend). Without a scheme the
+   session's "dpms" setting holds and the system does not sleep.
  * One lock screen waits, ready but not shown (--standby), so that locking
    does not wait for a program to start; the next one is started when the
    screen is unlocked.
@@ -64,6 +69,54 @@ GRACE = 5
 LOCK_FAILURES = 3
 # Seconds the agent has to end its prompt before it is killed
 HIDE_WAIT = 2
+
+
+POWER_KEY = r'Control Panel\PowerCfg'
+# USER_POWER_POLICY: IdleAc.Action, IdleTimeoutAc, VideoTimeoutAc and the
+# same on batteries (Dc).
+POWER_ACTIONS = {2: 'suspend', 3: 'hibernate'}   # PowerActionSleep, PowerActionHibernate
+
+
+class Power(NamedTuple):
+    video: int      # seconds idle before the monitor goes off, 0 for never
+    sleep: int      # seconds idle before ACTION, 0 for never
+    action: str     # 'suspend' or 'hibernate'
+
+
+def on_batteries():
+    """Whether the machine runs on its batteries: none of its mains supplies is online."""
+    mains, online = False, False
+    for supply in Path('/sys/class/power_supply').glob('*'):
+        try:
+            kind = (supply / 'type').read_text().strip()
+            if kind == 'Mains':
+                mains = True
+                online = online or (supply / 'online').read_text().strip() == '1'
+        except OSError:
+            continue
+    return mains and not online
+
+
+def power(prefix, batteries=None):
+    """The active Power Options scheme's times, as the AC or battery part
+    applies now; None when the prefix has no scheme."""
+    current = keyboard.registry_values(Path(prefix), POWER_KEY).get('CurrentPowerPolicy', '')
+    if not current.isdigit():
+        return None
+    data = keyboard.registry_binary(Path(prefix), rf'{POWER_KEY}\PowerPolicies\{current}', 'Policies')
+    if not data or len(data) < 64:
+        return None
+    (action_ac,) = struct.unpack_from('<I', data, 4)
+    (action_dc,) = struct.unpack_from('<I', data, 16)
+    idle_ac, idle_dc = struct.unpack_from('<II', data, 28)
+    video_ac, video_dc = struct.unpack_from('<II', data, 56)
+    if on_batteries() if batteries is None else batteries:
+        action, idle, video = action_dc, idle_dc, video_dc
+    else:
+        action, idle, video = action_ac, idle_ac, video_ac
+    if action not in POWER_ACTIONS:
+        idle = 0
+    return Power(video, idle, POWER_ACTIONS.get(action, 'suspend'))
 
 
 class Settings(NamedTuple):
@@ -209,6 +262,8 @@ class Screen:
         self.watch = None
         self.current = Settings('', 0, False)
         self.sent = None            # the idle command idle-watch has
+        self.power = None           # the Power Options times it has
+        self.sleeper = None         # systemctl suspend or hibernate
         self.lock_ready = False     # the lock screen reported that it is up
         self.lock_failures = 0
         self.suspending = False     # logind waits for the screen to be locked
@@ -270,6 +325,8 @@ class Screen:
                 self.logind.close()
                 self.logind = None
                 self.suspending = False
+        if self.sleeper and self.sleeper.poll() is not None:
+            self.sleeper = None
         if self.saver and self.saver.poll() is not None:
             self.saver = None
             if self.lock:
@@ -321,14 +378,20 @@ class Screen:
 
     def start_idle(self):
         self.idle = Helper(self.idle_command, self.logs / 'idle-watch.log', self.env)
-        self.idle.send(f'dpms {self.dpms}')
-        self.sent = None
+        self.sent = self.power = None
         self.apply_settings()
 
     def apply_settings(self):
         self.current = settings(self.prefix)
         if not self.idle:
             return
+        scheme = power(self.prefix) or Power(self.dpms, 0, 'suspend')
+        if scheme != self.power:
+            if not self.power or scheme.video != self.power.video:
+                self.idle.send(f'dpms {scheme.video}')
+            if not self.power or scheme.sleep != self.power.sleep:
+                self.idle.send(f'sleep {scheme.sleep}')
+            self.power = scheme
         command = f'idle {self.current.timeout}' if self.current.timeout else 'off'
         if command != self.sent:
             # Only a change: a new time starts idle-watch's report afresh.
@@ -339,6 +402,8 @@ class Screen:
         for line in self.idle.lines():
             if line == 'idle':
                 self.start_saver()
+            elif line == 'sleep' and self.power and self.power.sleep:
+                self.sleep(self.power.action)
         if self.idle.process.poll() is not None:
             self.idle.close()
             self.idle = None
@@ -350,6 +415,18 @@ class Screen:
                 print('idle-watch keeps exiting: no screen saver; see idle-watch.log', flush=True)
             else:
                 self.start_idle()
+
+    def sleep(self, action):
+        """Power Options' standby or hibernation, through logind: it locks the
+        screen first (logind-watch) and refuses what the machine cannot do."""
+        with open(self.logs / 'power.log', 'ab', buffering=0) as log:
+            log.write(f'{time.time()} {action}\n'.encode())
+            try:
+                # Not waited for: logind asks this loop to lock the screen first.
+                self.sleeper = subprocess.Popen(['systemctl', action], env=self.env, stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                log.write(f'{e}\n'.encode())
 
     def start_saver(self):
         """idle-watch reports "idle" once until the user comes back, so a

@@ -983,10 +983,29 @@ static void speed_text(int speed, WCHAR *out, size_t size)
     else xp_text(L"netshell.dll", 1026, L"Unknown", out, size);
 }
 
+/* XP's own choice of icons, stobject's "Services" value: Sounds and Audio
+ * Devices' "Place volume icon in the taskbar" sets the volume's bit through
+ * the SystemTray_Main window (WM_USER + 220 sets, + 221 asks; as ReactOS's
+ * mmsys.cpl and stobject have it). Without the value every icon shows. */
+#define SYSTRAY_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\SysTray"
+#define SERVICE_POWER   0x1
+#define SERVICE_HOTPLUG 0x2
+#define SERVICE_VOLUME  0x4
+#define WM_SERVICE_ENABLE  (WM_USER + 220)
+#define WM_SERVICE_ENABLED (WM_USER + 221)
+static DWORD services = SERVICE_POWER | SERVICE_HOTPLUG | SERVICE_VOLUME;
+
+static void read_services(void)
+{
+    DWORD value, size = sizeof(value);
+    if (!RegGetValueW(HKEY_CURRENT_USER, SYSTRAY_KEY, L"Services", RRF_RT_REG_DWORD, NULL, &value, &size))
+        services = value;
+}
+
 static void show_volume(void)
 {
     WCHAR tip[64];
-    if (volume < 0)
+    if (volume < 0 || !(services & SERVICE_VOLUME))
     {
         set_icon(ID_VOLUME, FALSE, NULL, L"", NULL, NULL, 0);
         return;
@@ -3366,8 +3385,34 @@ static void show_wireless_networks(void)
 
 /* ---- Main window -------------------------------------------------------- */
 
+/* XP's own program or Control Panel item NAME in the system directory, when
+ * the session's Wine passes its settings to Linux (WIN4WINE_SETTINGS);
+ * FALSE when it cannot. */
+static BOOL run_xp_settings(const WCHAR *name, BOOL applet)
+{
+    WCHAR path[MAX_PATH], program[MAX_PATH], line[MAX_PATH * 2];
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION process;
+    UINT length = GetSystemDirectoryW(path, MAX_PATH);
+    if (!GetEnvironmentVariableW(L"WIN4WINE_SETTINGS", NULL, 0) || !length || length > MAX_PATH - 32) return FALSE;
+    swprintf(program, MAX_PATH, L"%ls\\%ls", path, name);
+    if (GetFileAttributesW(program) == INVALID_FILE_ATTRIBUTES) return FALSE;
+    /* Control Panel items through control.exe, which XP's applets expect
+     * (Sounds and Audio Devices shows its Volume tab then). */
+    if (applet) swprintf(program, MAX_PATH, L"%ls\\control.exe", path);
+    swprintf(line, ARRAYSIZE(line), applet ? L"\"%ls\" %ls" : L"\"%ls\"", program, name);
+    if (!CreateProcessW(program, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) return FALSE;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return TRUE;
+}
+
 static void run_settings(UINT command)
 {
+    if ((command == CMD_MIXER && run_xp_settings(L"sndvol32.exe", FALSE)) ||
+        (command == CMD_SOUND && run_xp_settings(L"mmsys.cpl", TRUE)) ||
+        (command == CMD_POWER && run_xp_settings(L"powercfg.cpl", TRUE)))
+        return;
     switch (command)
     {
     case CMD_MIXER:
@@ -3583,6 +3628,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+static LRESULT CALLBACK services_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_SERVICE_ENABLE)
+    {
+        DWORD value;
+        if (lparam) services |= (DWORD)wparam;
+        else services &= ~(DWORD)wparam;
+        value = services;
+        RegSetKeyValueW(HKEY_CURRENT_USER, SYSTRAY_KEY, L"Services", REG_DWORD, &value, sizeof(value));
+        if (wparam & SERVICE_VOLUME) show_volume();
+        return 0;
+    }
+    if (message == WM_SERVICE_ENABLED) return (services & (DWORD)wparam) != 0;
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line, int show)
 {
     WNDCLASSW main_class = {.lpfnWndProc = window_proc, .hInstance = instance, .lpszClassName = L"XPTrayHelper"};
@@ -3627,6 +3688,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     window = CreateWindowW(L"XPTrayHelper", L"XP notification icons", WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window) return 1;
+    read_services();
+    /* The window the settings dialogs find by its class (a dialog class, for
+     * stobject's Power Meter template: its own procedure here). */
+    {
+        HWND systray = CreateWindowW(L"SystemTray_Main", NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+        if (systray) SetWindowLongPtrW(systray, GWLP_WNDPROC, (LONG_PTR)services_proc);
+    }
     scan_drives();
     reconnect_network_drives();
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);

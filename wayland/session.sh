@@ -19,12 +19,13 @@ for argument in "$@"; do
     [[ $argument == --config=* ]] && config=${argument#--config=}
     previous=$argument
 done
-rc=$root/wayland/labwc/rc.xml
+# A copy of rc.xml, which the mouse and keyboard settings change (session/settings.py).
+rc=$ipc/rc.xml
+cp "$root/wayland/labwc/rc.xml" "$rc"
 if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1])).get("window_snap"))' "$config" 2>/dev/null; then
-    rc=$ipc/rc.xml
-    sed -e 's|<range>0</range>|<range>1</range>|' -e 's|<topMaximize>no</topMaximize>|<topMaximize>yes</topMaximize>|' \
-        "$root/wayland/labwc/rc.xml" > "$rc"
+    sed -i -e 's|<range>0</range>|<range>1</range>|' -e 's|<topMaximize>no</topMaximize>|<topMaximize>yes</topMaximize>|' "$rc"
 fi
+export WIN4WINE_LABWC_RC=$rc
 # labwc's configuration directory, with the keyboard layout of XP's input
 # languages in its environment file; the supervisor rewrites it when they
 # change and labwc rereads it on SIGHUP (session/keyboard.py).

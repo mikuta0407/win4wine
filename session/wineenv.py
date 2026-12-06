@@ -55,6 +55,9 @@ def environment(base, config, shell):
         # with Windows 7's shell the XP shell's taskbar replacements are
         # left out and the Windows 7 changes apply (patches 0120 to 0137).
         env['WIN4WINE_SHELL'] = shell['name']
+    # Windows' settings dialogs change the Linux system's clock and time zone
+    # through this helper (Wine patch 0213).
+    env['WIN4WINE_SETTINGS'] = str(Path(__file__).resolve().with_name('settings.py'))
     # The prefix decides its architecture; the recovery prefix takes Wine's default.
     env.pop('WINEARCH', None)
     # "wine" in the session's prefix must be this Wine, not another one in

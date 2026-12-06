@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""session/idle-watch.c on a real X server: its reports, input and
-XResetScreenSaver holding them off, DPMS, and that it sleeps while idle.
+"""session/idle-watch.c on a real X server: its reports (the screen saver's
+and Power Options' sleep), input and XResetScreenSaver holding them off,
+DPMS, and that it sleeps while idle.
 
     tests/idle_watch.py IDLE_WATCH
 
@@ -87,6 +88,21 @@ try:
     before = switches()
     time.sleep(5)
     check(f'sleeps while idle ({switches() - before} context switches in 5 s)', switches() == before)
+    # Power Options' sleep: a second time, with reports of its own.
+    move()
+    say('idle 2')
+    say('sleep 3')
+    start = time.monotonic()
+    check('idle first', line(4) == 'idle')
+    check('then sleep after 3 s', line(3) == 'sleep' and 2.7 < time.monotonic() - start < 4)
+    move()
+    reports = sorted(filter(None, (line(1), line(1))))
+    check(f'back: both say so ({reports})', reports == ['active', 'awake'])
+    say('sleep 0')
+    move()
+    check('sleep 0: the idle time alone', line(4) == 'idle' and line(4) is None)
+    move()
+    check('active', line(1) == 'active')
     say('off')
     say('nonsense')
     move()

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import struct
 import sys
 import tempfile
 import time
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'session'))
 
 import screen  # noqa: E402
+
+ORIGINAL_BATTERIES = screen.on_batteries
 
 # A stand-in: it notes its arguments and what it reads, and does what the
 # test writes into ROLE.ctl ("say WORD", "exit STATUS").
@@ -100,12 +103,27 @@ class Guard(unittest.TestCase):
     def fake(self, role):
         return [sys.executable, str(self.root / 'fake.py'), role, str(self.root / 'fake')]
 
-    def registry(self, active='1', saver=r'C:\\windows\\system32\\ssstars.scr', timeout='60', secure='0'):
+    def registry(self, active='1', saver=r'C:\\windows\\system32\\ssstars.scr', timeout='60', secure='0',
+                 scheme=None):
+        """SCHEME: (action, standby seconds, monitor seconds) of an active Power Options scheme, on AC."""
         target = self.root / 'prefix/user.reg'
         temporary = target.with_name('user.tmp')
+        power = ''
+        if scheme:
+            action, standby, video = scheme
+            data = bytearray(80)
+            data[0] = 1
+            struct.pack_into('<I', data, 4, action)
+            struct.pack_into('<I', data, 28, standby)
+            struct.pack_into('<I', data, 56, video)
+            # Wine's long values go on over lines.
+            hexes = ','.join(f'{b:02x}' for b in data)
+            power = ('\n[Control Panel\\\\PowerCfg] 1\n"CurrentPowerPolicy"="3"\n\n'
+                     '[Control Panel\\\\PowerCfg\\\\PowerPolicies\\\\3] 1\n"Name"="x"\n'
+                     f'"Policies"=hex:{hexes[:120]}\\\n  {hexes[120:]}\n')
         temporary.write_text('WINE REGISTRY Version 2\n\n[Control Panel\\\\Desktop] 1\n'
                              f'"ScreenSaveActive"="{active}"\n"SCRNSAVE.EXE"="{saver}"\n'
-                             f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n')
+                             f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n' + power)
         temporary.replace(target)
 
     def start(self, lock=True, logind=False, standby=False, agent=None):
@@ -176,7 +194,7 @@ class Guard(unittest.TestCase):
 
     def test_saver_once_per_idle_time(self):
         self.start()
-        self.pump(lambda: self.read('idle.in') == ['dpms 0', 'idle 60'])
+        self.pump(lambda: self.read('idle.in') == ['dpms 0', 'sleep 0', 'idle 60'])
         self.tell('idle', 'say idle')
         self.pump(lambda: self.read('saver.args'))
         self.assertTrue(self.read('saver.args')[0].endswith(r'syswow64\ssstars.scr /s'))
@@ -197,7 +215,7 @@ class Guard(unittest.TestCase):
         self.settle()
         self.registry(active='0')
         self.pump(lambda: self.read('idle.in')[-1:] == ['off'])
-        self.assertEqual(self.read('idle.in'), ['dpms 0', 'idle 60', 'idle 120', 'off'])
+        self.assertEqual(self.read('idle.in'), ['dpms 0', 'sleep 0', 'idle 60', 'idle 120', 'off'])
 
     def test_secure_saver(self):
         self.registry(secure='1')
@@ -460,6 +478,45 @@ class Guard(unittest.TestCase):
         process = self.guard.agent.process
         self.guard.close(lambda *processes: self.guard.halting(processes))
         self.assertIsNotNone(process.poll())
+
+    def test_power(self):
+        prefix = self.root / 'prefix'
+        self.assertIsNone(screen.power(prefix))
+        self.registry(scheme=(2, 600, 1200))
+        self.assertEqual(screen.power(prefix, batteries=False), screen.Power(1200, 600, 'suspend'))
+        self.assertEqual(screen.power(prefix, batteries=True), screen.Power(0, 0, 'suspend'))
+        self.registry(scheme=(3, 900, 0))
+        self.assertEqual(screen.power(prefix, batteries=False), screen.Power(0, 900, 'hibernate'))
+        self.registry(scheme=(0, 900, 60))  # no action: the time alone does nothing
+        self.assertEqual(screen.power(prefix, batteries=False), screen.Power(60, 0, 'suspend'))
+
+    def test_power_followed(self):
+        bin_ = self.root / 'bin'
+        bin_.mkdir()
+        (bin_ / 'systemctl').write_text(f'#!/bin/sh\necho "$*" >> {self.root}/fake/systemctl\n')
+        (bin_ / 'systemctl').chmod(0o755)
+        path = os.environ['PATH']
+        os.environ['PATH'] = f'{bin_}:{path}'
+        self.addCleanup(os.environ.__setitem__, 'PATH', path)
+        screen.on_batteries = lambda: False
+        self.addCleanup(setattr, screen, 'on_batteries', ORIGINAL_BATTERIES)
+        self.start()
+        self.pump(lambda: self.read('idle.in') == ['dpms 0', 'sleep 0', 'idle 60'])
+        self.tell('idle', 'say sleep')  # no scheme: no sleep
+        self.settle()
+        self.assertEqual(self.read('systemctl'), [])
+        self.registry(scheme=(2, 600, 1200))
+        self.pump(lambda: self.read('idle.in')[3:] == ['dpms 1200', 'sleep 600'])
+        self.registry(scheme=(2, 600, 300))  # only what changed
+        self.pump(lambda: self.read('idle.in')[5:] == ['dpms 300'])
+        self.tell('idle', 'say sleep')
+        self.pump(lambda: self.read('systemctl') == ['suspend'])
+        self.registry(scheme=(3, 900, 300))
+        self.pump(lambda: self.read('idle.in')[6:] == ['sleep 900'])
+        self.tell('idle', 'say awake', 'say sleep')
+        self.pump(lambda: self.read('systemctl') == ['suspend', 'hibernate'])
+        self.registry()  # the scheme is gone: the session's dpms, no sleep
+        self.pump(lambda: self.read('idle.in')[7:] == ['dpms 0', 'sleep 0'])
 
     def test_idle_watch_restarted(self):
         self.start()
