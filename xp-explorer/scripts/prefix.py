@@ -53,6 +53,9 @@ SERVERS = [(c, 'browseui.dll') for c in (
     ('{A5E46E3A-8849-11D1-9D8C-00C04FC99D61}', 'shdocvw.dll'),
     ('{42AEDC87-2188-41FD-B9A3-0C966FEABEC1}', 'shdocvw.dll'),
     ('{EFA24E64-B078-11D0-89E4-00C04FC9E26E}', 'shdocvw.dll'),
+    # MruLongList, which shell32's SHAddToRecentDocs creates; XP's shdocvw serves it (Wine's own
+    # registration points at shell32, whose native file has no such class).
+    ('{53BD6B4E-3780-4693-AFC3-7161C2F3EE9C}', 'shdocvw.dll'),
 ] + [(c, 'shell32.dll') for c in (
     '{26FDC864-BE88-46E7-9235-032D8EA5162E}', '{7EB5FBE4-2100-49E6-8593-17E130122F91}',
     '{5B4DAE26-B807-11D0-9815-00C04FD91972}', '{4622AD11-FF23-11D0-8D34-00A0C90F2719}',
