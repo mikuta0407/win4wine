@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """session/settings.py with stand-ins for busctl, xinput and xset: what it asks
 timedated for the clock and the time zone, the Windows zone names it knows,
-the mouse and keyboard settings for X and for labwc's rc.xml, and its exit
-status. No D-Bus, no X, no root.
+the mouse and keyboard settings for X and for labwc's rc.xml, standby
+and hibernation, and its exit status. No D-Bus, no X, no root.
 
     tests/settings_helper.py
 """
@@ -45,6 +45,11 @@ esac
 XSET = '''#!/bin/sh
 echo "xset $*" >> "$(dirname "$0")/calls"
 '''
+SYSTEMCTL = '''#!/bin/sh
+echo "systemctl $*" >> "$(dirname "$0")/calls"
+[ -e "$(dirname "$0")/fail" ] && { echo "Failed to hibernate system: Not enough suitable swap space" >&2; exit 1; }
+exit 0
+'''
 
 
 class Settings(unittest.TestCase):
@@ -52,7 +57,7 @@ class Settings(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.dir = Path(temporary.name)
-        for name, text in (('busctl', FAKE), ('xinput', XINPUT), ('xset', XSET)):
+        for name, text in (('busctl', FAKE), ('xinput', XINPUT), ('xset', XSET), ('systemctl', SYSTEMCTL)):
             (self.dir / name).write_text(text)
             (self.dir / name).chmod(0o755)
 
@@ -149,6 +154,15 @@ class Settings(unittest.TestCase):
             'xinput 8 libinput Accel Speed 1.00', 'xinput 8 libinput Accel Profile Enabled 0 1 0',
             'xinput 8 libinput Left Handed Enabled 1', 'xinput 9 libinput Left Handed Enabled 1',
             'xset r rate 750 16'])
+
+    def test_sleep(self):
+        self.assertEqual(self.run_settings('sleep', 'suspend').returncode, 0)
+        self.assertEqual(self.calls(), ['systemctl suspend'])
+        self.assertEqual(self.run_settings('sleep', 'reboot').returncode, 2)
+        (self.dir / 'fail').touch()
+        done = self.run_settings('sleep', 'hibernate')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('swap space', done.stderr)
 
     def test_table(self):
         # Every zone CLDR names maps to a zone this system knows (tzdata).

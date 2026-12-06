@@ -13,9 +13,13 @@
  *
  *   stdin:  idle SECONDS   report "idle" after SECONDS without input
  *           off            report nothing
+ *           sleep SECONDS  report "sleep" after SECONDS without input (Power
+ *                          Options' standby or hibernation); 0: never
  *           dpms SECONDS   turn the monitor off after SECONDS; 0: never
  *   stdout: idle           the idle time was reached
  *           active         input came after "idle"
+ *           sleep          the sleeping time was reached
+ *           awake          input came after "sleep"
  *
  * It exits when stdin ends or the X server goes away. */
 #include <errno.h>
@@ -33,10 +37,16 @@
 
 static Display *display;
 static XSyncCounter counter;
-static XSyncAlarm alarm_id = None;
 static int alarm_event;
-static int timeout_ms;  /* 0: off */
-static int idle;        /* "idle" was reported, and "active" not yet */
+
+/* Two times without input, each with its alarm: the screen saver's and Power Options' sleep. */
+static struct watch
+{
+    const char *reached, *back;   /* what is reported */
+    XSyncAlarm alarm;
+    int timeout_ms;               /* 0: off */
+    int idle;                     /* REACHED was reported, and BACK not yet */
+} watches[2] = {{"idle", "active", None, 0, 0}, {"sleep", "awake", None, 0, 0}};
 
 static void report(const char *word)
 {
@@ -51,51 +61,51 @@ static long long idle_time(void)
     return ((long long)XSyncValueHigh32(value) << 32) | XSyncValueLow32(value);
 }
 
-static void disarm(void)
+static void disarm(struct watch *w)
 {
-    if (alarm_id != None) XSyncDestroyAlarm(display, alarm_id);
-    alarm_id = None;
+    if (w->alarm != None) XSyncDestroyAlarm(display, w->alarm);
+    w->alarm = None;
 }
 
 /* One alarm for the counter crossing MS upwards or downwards. */
-static void set_alarm(XSyncTestType test, int ms)
+static void set_alarm(struct watch *w, XSyncTestType test, int ms)
 {
     XSyncAlarmAttributes attributes;
-    disarm();
+    disarm(w);
     attributes.trigger.counter = counter;
     attributes.trigger.value_type = XSyncAbsolute;
     attributes.trigger.test_type = test;
     XSyncIntToValue(&attributes.trigger.wait_value, ms);
     XSyncIntToValue(&attributes.delta, 0);
     attributes.events = True;
-    alarm_id = XSyncCreateAlarm(display, XSyncCACounter | XSyncCAValueType | XSyncCATestType | XSyncCAValue |
+    w->alarm = XSyncCreateAlarm(display, XSyncCACounter | XSyncCAValueType | XSyncCATestType | XSyncCAValue |
                                 XSyncCADelta | XSyncCAEvents, &attributes);
 }
 
 /* Wait for the next change. The counter is read after the alarm is set: an
  * alarm only sees the counter cross its value, which it may just have done. */
-static void arm(void)
+static void arm(struct watch *w)
 {
     for (;;)
     {
-        if (idle)
+        if (w->idle)
         {
-            set_alarm(XSyncNegativeTransition, timeout_ms - 1);
-            if (idle_time() >= timeout_ms) return;
-            idle = 0;
-            report("active");
+            set_alarm(w, XSyncNegativeTransition, w->timeout_ms - 1);
+            if (idle_time() >= w->timeout_ms) return;
+            w->idle = 0;
+            report(w->back);
         }
         else
         {
-            if (!timeout_ms)
+            if (!w->timeout_ms)
             {
-                disarm();
+                disarm(w);
                 return;
             }
-            set_alarm(XSyncPositiveTransition, timeout_ms);
-            if (idle_time() < timeout_ms) return;
-            idle = 1;
-            report("idle");
+            set_alarm(w, XSyncPositiveTransition, w->timeout_ms);
+            if (idle_time() < w->timeout_ms) return;
+            w->idle = 1;
+            report(w->reached);
         }
     }
 }
@@ -124,18 +134,19 @@ static void command(char *line)
         if (errno || end == value || *end || seconds < 0) value = NULL;
         if (seconds > LONGEST) seconds = LONGEST;
     }
-    if (!strcmp(line, "idle") && value)
+    if ((!strcmp(line, "idle") || !strcmp(line, "sleep")) && value)
     {
-        /* A new time starts afresh: "idle" is reported again if it is reached. */
-        idle = 0;
-        timeout_ms = seconds * 1000;
-        arm();
+        /* A new time starts afresh: it is reported again if it is reached. */
+        struct watch *w = &watches[line[0] == 's'];
+        w->idle = 0;
+        w->timeout_ms = seconds * 1000;
+        arm(w);
     }
     else if (!strcmp(line, "off"))
     {
-        idle = 0;
-        timeout_ms = 0;
-        disarm();
+        watches[0].idle = 0;
+        watches[0].timeout_ms = 0;
+        disarm(&watches[0]);
     }
     else if (!strcmp(line, "dpms") && value) set_dpms(seconds);
     else fprintf(stderr, "idle-watch: unknown command %s\n", line);
@@ -181,11 +192,15 @@ int main(void)
             XEvent event;
             XSyncAlarmNotifyEvent *notify = (XSyncAlarmNotifyEvent *)&event;
             XNextEvent(display, &event);
-            if (event.type != alarm_event || notify->alarm != alarm_id || notify->state == XSyncAlarmDestroyed)
-                continue;
-            idle = !idle;
-            report(idle ? "idle" : "active");
-            arm();
+            if (event.type != alarm_event || notify->state == XSyncAlarmDestroyed) continue;
+            for (i = 0; i < 2; i++)
+            {
+                struct watch *w = &watches[i];
+                if (w->alarm == None || notify->alarm != w->alarm) continue;
+                w->idle = !w->idle;
+                report(w->idle ? w->reached : w->back);
+                arm(w);
+            }
         }
         XFlush(display);
         if (poll(fds, 2, -1) < 0)

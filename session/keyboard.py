@@ -130,6 +130,35 @@ def registry_values(prefix, key):
     return values
 
 
+def registry_binary(prefix, key, name):
+    """The bytes of a binary value (hex:) of an HKCU key in the prefix's user.reg; None without it."""
+    header = '[' + key.replace('\\', '\\\\') + ']'
+    inside, text = False, None
+    try:
+        lines = (prefix / 'user.reg').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    wanted = '"' + name.lower() + '"=hex:'
+    for line in lines:
+        if text is not None:
+            # A long value goes on over lines that end in a backslash.
+            text += line.strip()
+        elif line.startswith('['):
+            inside = line[:line.rfind(']') + 1].lower() == header.lower()
+        elif inside and line.lower().startswith(wanted):
+            text = line[len(wanted):]
+        if text is not None and not text.endswith('\\'):
+            break
+        if text is not None:
+            text = text[:-1]
+    if text is None:
+        return None
+    try:
+        return bytes(int(part, 16) for part in text.split(',') if part)
+    except ValueError:
+        return None
+
+
 def preload(prefix):
     """The prefix's input languages (Substitutes applied) and its switching key."""
     order = registry_values(prefix, r'Keyboard Layout\Preload')

@@ -43,7 +43,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '26'
+VERSION = '27'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -74,7 +74,7 @@ INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
 # XP's own settings dialogs (assets/settings), in the 32-bit system directory
 # where XP's Control Panel finds them: Date and Time, Mouse and Keyboard (with
 # the Device Manager pages of their Hardware tabs). Wine has none of its own.
-SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll')
+SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'powercfg.cpl', 'batmeter.dll')
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
 # apartments, native in XP Explorer only. It covers every interface of Wine's
 # actxprxy and has the same class ID. Wine's lacks ITrayNotify and
@@ -480,6 +480,26 @@ def time_zones(assets, prefix, wine, language):
     subprocess.run([wine, str(helper)], env=env, check=False)
 
 
+def power_schemes(assets, prefix, wine):
+    """Power Options' schemes as XP sets them up, from the user's HIVEDEF.INF
+    (the user's part: names, monitor and standby times, the active scheme) and
+    HIVESFT.INF (the machine's): Wine has none. Wine patch 0215 reads and
+    writes them where XP keeps them; the session (session/screen.py) follows
+    the active one. A prefix that has them already keeps the user's choices."""
+    import xpreg
+    hivedef, hivesft = assets / 'inf/hivedef.inf', assets / 'inf/hivesft.inf'
+    if not (hivedef.is_file() and hivesft.is_file()):
+        return
+    if re.search(r'^\[Control Panel\\\\PowerCfg\]', (prefix / 'user.reg').read_text(errors='replace'), re.MULTILINE):
+        return
+    user = xpreg.hive_entries(xpreg.read_inf(hivedef), 'HKCU', (r'Control Panel\PowerCfg',))
+    machine = xpreg.hive_entries(xpreg.read_inf(hivesft), 'HKLM',
+                                 (r'SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\PowerCfg',))
+    regedit(wine, prefix, user)
+    # The machine's part where the 32-bit Power Options reads it.
+    regedit(wine, prefix, machine)
+
+
 def screen_saver_mapping(wine, prefix):
     """Display Properties writes the chosen screen saver to system.ini's [boot]
     and reads it from the registry: Windows keeps that entry in the registry
@@ -537,8 +557,11 @@ def copy_files(assets, prefix):
     if (assets / 'tray' / SP2_STRINGS).is_file():
         shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
     for name in SETTINGS:
-        if (assets / 'settings' / name).is_file():
-            shutil.copyfile(assets / 'settings' / name, native / name)
+        # Power Options and its battery meter come with the tray (stobject.dll).
+        for group in ('settings', 'tray'):
+            if (assets / group / name).is_file():
+                shutil.copyfile(assets / group / name, native / name)
+                break
     if (assets / 'intl/input.dll').is_file():
         for name in INTL:
             shutil.copyfile(assets / 'intl' / name, native / name)
@@ -627,6 +650,7 @@ def apply(prefix, wine):
     iso_class(wine, prefix)
     screen_saver_mapping(wine, prefix)
     time_zones(assets, prefix, wine, config.get('language', 'en'))
+    power_schemes(assets, prefix, wine)
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)

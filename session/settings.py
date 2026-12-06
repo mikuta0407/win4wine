@@ -5,6 +5,7 @@
   settings.py timezone KEY        set the time zone, by its Windows key name
   settings.py input NAME=VALUE... the mouse and the keyboard, as Windows has them
   settings.py input-prefix PREFIX the same from the prefix's registry (at logon)
+  settings.py sleep ACTION        suspend or hibernate the system now
 
 The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0213)
 when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
@@ -24,6 +25,10 @@ go to libinput's properties of every pointer (xinput) and to the server's
 autorepeat (xset), on Wayland into labwc's rc.xml (WIN4WINE_LABWC_RC),
 which it reads again on SIGHUP. Linux programs and Windows ones follow
 alike; Wine leaves the buttons to the X server then.
+
+Standby and hibernation from Windows (SetSuspendState, as XP's Turn Off
+Computer calls it; Wine patch 0215) go to logind through systemctl; logind
+has the session lock the screen first (session/logind-watch.c).
 """
 import os
 from pathlib import Path
@@ -216,6 +221,13 @@ def prefix_input(prefix):
             'rate': number(keys, 'KeyboardSpeed', 31), 'seq': 0}
 
 
+def sleep(action):
+    done = subprocess.run(['systemctl', action], capture_output=True, text=True)
+    if done.returncode:
+        log(f'{action}: {done.stderr.strip()}')
+    return done.returncode == 0
+
+
 def main(arguments):
     if len(arguments) == 2 and arguments[0] == 'time':
         return 0 if set_time(arguments[1]) else 1
@@ -223,6 +235,8 @@ def main(arguments):
         return 0 if set_timezone(arguments[1]) else 1
     if arguments[:1] == ['input'] and (values := input_values(arguments[1:])) is not None:
         return 0 if set_input(values) else 1
+    if len(arguments) == 2 and arguments[0] == 'sleep' and arguments[1] in ('suspend', 'hibernate'):
+        return 0 if sleep(arguments[1]) else 1
     if len(arguments) == 2 and arguments[0] == 'input-prefix':
         return 0 if set_input(prefix_input(arguments[1])) else 1
     print(__doc__, file=sys.stderr)
