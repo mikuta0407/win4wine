@@ -341,7 +341,7 @@ def stage(prefix):
 
 
 # Bumped when xp_defaults() changes; xp.sh runs it again on existing prefixes.
-DEFAULTS_VERSION = '12'
+DEFAULTS_VERSION = '13'
 EXPLORER = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer'
 # HIVESFT.INF's item of My Network Places whose class nothing here registers: it
 # showed without a name, with a generic icon.
@@ -414,6 +414,17 @@ def xp_defaults(assets, prefix, wine, folders=True):
         texts.append(xpreg.hive_entries(hivedef, 'HKCU', ('AppEvents', r'Control Panel\Sound',
                                                            EXPLORER.replace('SOFTWARE', 'Software')),
                                         (EXPLORER.replace('SOFTWARE', 'Software') + r'\User Shell Folders',)))
+    # Folder Options' Advanced settings, Performance Options' visual effects
+    # and the classic Start menu's options list what shell32 registers under
+    # these keys (its REGINST, in the code page of XP's language), with their
+    # defaults: XP's My Computer leaves out Control Panel unless the option
+    # is checked (HideMyComputerIcons).
+    import media
+    encoding = 'cp932' if media.language(assets) == 'ja' else 'cp1252'
+    texts.append(xpreg.hive_entries(xpreg.reginst(shell32, encoding), 'HKLM',
+                                    tuple(EXPLORER + '\\' + key for key in
+                                          ('Advanced', 'VisualEffects', 'StartMenu', 'HideMyComputerIcons')),
+                                    extra=module))
     if (inf / 'hivesft.inf').is_file():
         hivesft = xpreg.read_inf(inf / 'hivesft.inf')
         # Controls Folder\Desk: with its page handler, XP's Display Properties
