@@ -32,9 +32,12 @@ FILES = {
     # and volume icons, and the icons and texts of its hotplug balloons
     # (xp-explorer/helpers/xptray.c). And winsrv.dll, for its "End Program"
     # dialog and texts, and win32k.sys, for the "(Not Responding)" of a hung
-    # window's title, a message of its message table (bridge-wm/hung.c).
+    # window's title, a message of its message table (bridge-wm/hung.c). And
+    # a connection's Properties (xp-explorer/helpers/netprops.c): netcfgx.dll's
+    # TCP/IP pages and texts, and the network INFs that name the items.
     **dict.fromkeys(('stobject.dll', 'powercfg.cpl', 'batmeter.dll', 'netshell.dll', 'sndvol32.exe', 'xpsp2res.dll',
-                     'hotplug.dll', 'newdev.dll', 'winsrv.dll', 'win32k.sys'), 'tray'),
+                     'hotplug.dll', 'newdev.dll', 'winsrv.dll', 'win32k.sys', 'netcfgx.dll', 'nettcpip.inf',
+                     'netmscli.inf', 'netserv.inf', 'netpschd.inf'), 'tray'),
     # Internet Explorer 6 for the desktop's Internet icon, installed beside its
     # iexplore.exe (prefix/extras.py), never over Wine's system DLLs.
     **dict.fromkeys(('iexplore.exe', 'mshtml.dll', 'mshtmled.dll', 'mshtmler.dll', 'mshtml.tlb', 'jscript.dll',
@@ -164,7 +167,8 @@ def missing_groups(output):
     """The ADDED_GROUPS an extraction made before them lacks."""
     def has(paths):
         return all((output / path).exists() for path in ((paths,) if isinstance(paths, str) else paths))
-    checks = {'cpl': 'cpl/desk.cpl', 'tray': ('tray/hotplug.dll', 'tray/winsrv.dll', 'tray/win32k.sys'),
+    checks = {'cpl': 'cpl/desk.cpl',
+              'tray': ('tray/hotplug.dll', 'tray/winsrv.dll', 'tray/win32k.sys', 'tray/netcfgx.dll', 'tray/nettcpip.inf'),
               'ie': 'ie/iexplore.exe', 'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': 'shell/shimgvw.dll',
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',

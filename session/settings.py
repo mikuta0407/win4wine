@@ -10,6 +10,8 @@
   settings.py display-restore     set the recorded modes again (at logon)
   settings.py hostname NAME       rename the computer
   settings.py description TEXT    describe it (its "pretty" host name)
+  settings.py ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
+  settings.py ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)
 
 The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0213)
 when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
@@ -50,6 +52,21 @@ and Windows says the name is not valid. /etc/hosts keeps the old name;
 libnss-myhostname (scripts/setup.sh) resolves the new one. The computer's
 description, which Windows keeps for the network, is Linux's "pretty" host
 name, a free text; Wine's NetServerSetInfo sets it, NetServerGetInfo reads it.
+
+A network connection's Internet Protocol (TCP/IP) Properties, XP's own
+dialogs that the notification area's helper shows (xp-explorer/helpers/
+netprops.c), are its NetworkManager profile's IPv4 settings. ipv4-get prints
+and ipv4-set takes: method (auto, which XP calls "obtain automatically", or
+manual), address (IP/PREFIX, repeated), gateway (IP or IP/METRIC, repeated:
+the first is the profile's gateway, the others default routes), dns (IP,
+repeated), dns-auto (1: the DHCP server's too, 0: these only), search (DNS
+suffix, repeated) and metric (the interface metric, -1 automatic); ipv4-get
+also device and active. With method auto the addresses and the gateways are
+dropped, as XP drops them for DHCP. An active connection's device takes the
+new settings (nmcli device reapply), or the connection is activated again,
+without waiting for it. NetworkManager asks polkit for an administrator's
+password where the system wants one. Exit status 0 when the change was made,
+3 for a value NetworkManager does not take.
 """
 import os
 from pathlib import Path
@@ -58,6 +75,7 @@ import signal
 import socket
 import subprocess
 import sys
+import ipaddress
 import xml.etree.ElementTree as ElementTree
 
 from windows_zones import ZONES
@@ -353,6 +371,132 @@ def set_description(text):
     return call(HOSTNAME, 'SetPrettyHostname', 'sb', text, 'true')
 
 
+IPV4_FIELDS = ('ipv4.method', 'ipv4.addresses', 'ipv4.gateway', 'ipv4.dns', 'ipv4.ignore-auto-dns',
+               'ipv4.dns-search', 'ipv4.route-metric', 'ipv4.routes', 'connection.interface-name', 'GENERAL.STATE')
+UUID = re.compile(r'[0-9A-Fa-f-]{8,64}')
+
+
+def nmcli(*arguments):
+    return subprocess.run(['nmcli', *arguments], capture_output=True, text=True)
+
+
+def nm_list(value):
+    """nmcli's list of values: comma separated, and a space after the comma in some."""
+    return [item.strip() for item in value.split(',') if item.strip() and item.strip() != '--']
+
+
+def default_routes(routes):
+    """The profile's routes: the default routes as (gateway, metric), and the others as they are."""
+    gateways, others = [], []
+    for route in nm_list(routes):
+        parts = route.split()
+        if parts and parts[0] == '0.0.0.0/0' and len(parts) >= 2 and '=' not in parts[1]:
+            metric = parts[2] if len(parts) > 2 and parts[2].isdigit() else None
+            gateways.append((parts[1], metric))
+        else:
+            others.append(route)
+    return gateways, others
+
+
+def ipv4_get(uuid):
+    done = nmcli('-t', '-g', ','.join(IPV4_FIELDS), 'connection', 'show', 'uuid', uuid)
+    if done.returncode:
+        log(f'ipv4-get: {done.stderr.strip()}')
+        return 1
+    values = dict(zip(IPV4_FIELDS, done.stdout.split('\n')))
+    lines = [f"method={values.get('ipv4.method', '')}"]
+    lines += [f'address={address}' for address in nm_list(values.get('ipv4.addresses', ''))]
+    gateways, _ = default_routes(values.get('ipv4.routes', ''))
+    if values.get('ipv4.gateway', '').strip() not in ('', '--'):
+        lines.append(f"gateway={values['ipv4.gateway'].strip()}")
+    lines += [f'gateway={gateway}/{metric}' if metric else f'gateway={gateway}' for gateway, metric in gateways]
+    lines += [f'dns={server}' for server in nm_list(values.get('ipv4.dns', ''))]
+    lines.append(f"dns-auto={0 if values.get('ipv4.ignore-auto-dns', '').strip() == 'yes' else 1}")
+    lines += [f'search={suffix}' for suffix in nm_list(values.get('ipv4.dns-search', ''))]
+    lines.append(f"metric={values.get('ipv4.route-metric', '-1').strip() or '-1'}")
+    device = values.get('connection.interface-name', '').strip()
+    lines.append(f"device={'' if device == '--' else device}")
+    lines.append(f"active={1 if values.get('GENERAL.STATE', '').strip() == 'activated' else 0}")
+    print('\n'.join(lines))
+    return 0
+
+
+def ipv4_values(arguments):
+    """KEY=VALUE arguments of ipv4-set, checked; None when one is wrong."""
+    values = {'address': [], 'gateway': [], 'dns': [], 'search': []}
+    try:
+        for argument in arguments:
+            key, _, value = argument.partition('=')
+            if key in values:
+                if key == 'address':
+                    ipaddress.IPv4Interface(value)
+                    if '/' not in value:
+                        raise ValueError(value)
+                elif key == 'gateway':
+                    address, _, metric = value.partition('/')
+                    ipaddress.IPv4Address(address)
+                    if metric and not (metric.isdigit() and 1 <= int(metric) <= 9999):
+                        raise ValueError(value)
+                elif key == 'dns':
+                    ipaddress.IPv4Address(value)
+                elif not HOST_NAME.fullmatch(value):
+                    raise ValueError(value)
+                values[key].append(value)
+            elif key == 'method' and value in ('auto', 'manual'):
+                values[key] = value
+            elif key == 'dns-auto' and value in ('0', '1'):
+                values[key] = value == '1'
+            elif key == 'metric' and re.fullmatch(r'-1|\d{1,4}', value):
+                values[key] = int(value)
+            else:
+                raise ValueError(argument)
+    except ValueError as error:
+        log(f'ipv4-set: not a TCP/IP setting: {error}')
+        return None
+    if 'method' not in values or (values['method'] == 'manual' and not values['address']):
+        log('ipv4-set: no method, or no address for a manual one')
+        return None
+    return values
+
+
+def ipv4_set(uuid, values):
+    done = nmcli('-t', '-g', 'ipv4.routes,GENERAL.STATE,GENERAL.DEVICES', 'connection', 'show', 'uuid', uuid)
+    if done.returncode:
+        log(f'ipv4-set: {done.stderr.strip()}')
+        return 1
+    routes, state, device = (done.stdout.split('\n') + ['', '', ''])[:3]
+    _, others = default_routes(routes)
+    manual = values['method'] == 'manual'
+    gateways = values['gateway'] if manual else []
+    first = gateways[0].partition('/')[0] if gateways else ''
+    for gateway in gateways[1:]:
+        address, _, metric = gateway.partition('/')
+        others.append(f'0.0.0.0/0 {address}' + (f' {metric}' if metric else ''))
+    dns_auto = values.get('dns-auto', True) if not manual else False
+    changes = ['ipv4.method', values['method'],
+               'ipv4.addresses', ','.join(values['address']) if manual else '',
+               'ipv4.gateway', first,
+               'ipv4.routes', ','.join(others),
+               'ipv4.dns', ','.join(values['dns']),
+               'ipv4.ignore-auto-dns', 'no' if dns_auto else 'yes',
+               'ipv4.dns-search', ','.join(values['search']),
+               'ipv4.route-metric', str(values.get('metric', -1))]
+    done = nmcli('connection', 'modify', 'uuid', uuid, *changes)
+    if done.returncode:
+        log(f'ipv4-set: {done.stderr.strip()}')
+        # nmcli's exit status 2 is an argument it does not take; 3 a timeout, 4 activation.
+        return 3 if done.returncode == 2 else 1
+    if state.strip() in ('activated', 'activating'):
+        # The device takes the new settings as it is; when it cannot, the
+        # connection comes up again, which with DHCP takes a while that
+        # Windows does not wait either.
+        done = nmcli('--wait', '10', 'device', 'reapply', device.strip()) if device.strip() else None
+        if not done or done.returncode:
+            subprocess.Popen(['nmcli', 'connection', 'up', 'uuid', uuid], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    return 0
+
+
 def sleep(action):
     done = subprocess.run(['systemctl', action], capture_output=True, text=True)
     if done.returncode:
@@ -373,6 +517,11 @@ def main(arguments):
         return set_hostname(arguments[1])
     if len(arguments) == 2 and arguments[0] == 'description':
         return 0 if set_description(arguments[1]) else 1
+    if len(arguments) == 2 and arguments[0] == 'ipv4-get' and UUID.fullmatch(arguments[1]):
+        return ipv4_get(arguments[1])
+    if len(arguments) >= 2 and arguments[0] == 'ipv4-set' and UUID.fullmatch(arguments[1]):
+        values = ipv4_values(arguments[2:])
+        return 3 if values is None else ipv4_set(arguments[1], values)
     if arguments == ['display']:
         return 0 if save_display() else 1
     if arguments == ['display-restore']:

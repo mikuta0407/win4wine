@@ -103,8 +103,8 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
   Wayland, setxkbmap on X11) follows at once; with two or more, Left Alt+Shift switches them as on XP
   (`session/keyboard.py`).
 - **Linux settings (XP shell)**: XP's own Date and Time, Mouse and Keyboard, Power Options, Sounds and Audio Devices,
-  Display Properties' resolution and DPI, and System Properties' computer name and description change the Linux
-  system's settings, asking for an administrator's password in XP's look (polkit). What is not linked yet is in
+  Display Properties' resolution and DPI, System Properties' computer name and description, and a network
+  connection's TCP/IP Properties (NetworkManager) change the Linux system's settings, asking for an administrator's password in XP's look (polkit). What is not linked yet is in
   [architecture.md](../../docs/architecture.md).
 - **Japanese input**: fcitx5 + Mozc, toggled with Ctrl+Space (or Zenkaku/Hankaku), in GTK, Qt and Wine applications.
 - **Japanese or English XP**: either ISO works (German XP media is recognized too). The language is detected from the ISO, and the fonts (Tahoma and others on

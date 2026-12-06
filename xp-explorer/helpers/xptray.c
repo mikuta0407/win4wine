@@ -399,8 +399,9 @@ static BOOL spawn(const WCHAR *script, HANDLE unused)
     return ok;
 }
 
-/* Runs SCRIPT and returns what it printed (at most SIZE - 1 bytes). */
-static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
+/* Runs SCRIPT and returns what it printed (at most SIZE - 1 bytes), waiting
+ * at most WAIT milliseconds. */
+static BOOL capture_wait(const WCHAR *script, char *buffer, DWORD size, DWORD wait)
 {
     WCHAR path[MAX_PATH], done_path[MAX_PATH + 8], unix_path[MAX_PATH], *command;
     HANDLE file;
@@ -423,7 +424,7 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
             ULONGLONG started = GetTickCount64();
             /* Wine cannot wait on the process handle of a native Unix child. */
             while (GetFileAttributesW(done_path) == INVALID_FILE_ATTRIBUTES &&
-                   GetTickCount64() - started < 10000) Sleep(20);
+                   GetTickCount64() - started < wait) Sleep(20);
             if (GetFileAttributesW(done_path) != INVALID_FILE_ATTRIBUTES)
             {
                 file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -440,6 +441,11 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
     DeleteFileW(done_path);
     buffer[done] = 0;
     return ok;
+}
+
+static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
+{
+    return capture_wait(script, buffer, size, 10000);
 }
 
 /* The volume comes from a Unix helper (bash) that runs as long as xptray:
@@ -2068,6 +2074,7 @@ static void show_power_meter(void)
 
 /* "<connection> Status": netshell's General and Support pages. */
 static HWND net_sheet, net_general, net_support;
+static WCHAR net_label[96];  /* the status sheet's connection name */
 
 static void thousands(unsigned long long value, WCHAR *out, size_t size)
 {
@@ -2181,6 +2188,8 @@ static void net_support_update(void)
     SetDlgItemTextW(net_support, 1052, wide);
 }
 
+#include "netprops.c"
+
 static INT_PTR CALLBACK net_general_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
 {
     WCHAR script[256];
@@ -2211,7 +2220,7 @@ static INT_PTR CALLBACK net_general_proc(HWND dialog, UINT message, WPARAM wpara
         return TRUE;
     }
     case WM_COMMAND:
-        if (LOWORD(wparam) == 1026) run_settings(CMD_NETWORK_SETTINGS);
+        if (LOWORD(wparam) == 1026) show_device_properties(net_sheet, sheet.name, net_label);
         else if (LOWORD(wparam) == 1025)
         {
             /* Disable or enable, as XP's button does, through NetworkManager. */
@@ -2350,6 +2359,7 @@ static void show_network_status(const WCHAR *device, const WCHAR *label)
     if (label && label[0]) lstrcpynW(name, label, ARRAYSIZE(name));
     else if (sheet.wireless) xp_text(L"xpsp2res.dll", 16022, L"Wireless Network Connection", name, ARRAYSIZE(name));
     else xp_text(L"netshell.dll", 1811, L"Local Area Connection", name, ARRAYSIZE(name));
+    lstrcpynW(net_label, name, ARRAYSIZE(net_label));
     xp_text(L"netshell.dll", 23041, L"%1 Status", title, ARRAYSIZE(title), name);
     header.dwSize = sizeof(header);
     header.dwFlags = PSH_PROPSHEETPAGE | PSH_MODELESS | PSH_NOAPPLYNOW | PSH_NOCONTEXTHELP;
@@ -2656,7 +2666,14 @@ static LRESULT CALLBACK connections_proc(HWND hwnd, UINT message, WPARAM wparam,
             if (index >= 0) show_network_status(connections[index].device, connections[index].name);
             return 0;
         }
-        case CONN_SETTINGS: run_settings(CMD_NETWORK_SETTINGS); return 0;
+        case CONN_SETTINGS:
+        {
+            /* XP's Properties of the selected connection; without one, Linux's editor. */
+            int index = selected_connection();
+            if (index >= 0) show_connection_properties(hwnd, connections[index].uuid, connections[index].name);
+            else run_settings(CMD_NETWORK_SETTINGS);
+            return 0;
+        }
         case CONN_CLOSE: DestroyWindow(hwnd); return 0;
         }
         break;

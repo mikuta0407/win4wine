@@ -3,7 +3,8 @@
 timedated for the clock and the time zone, the Windows zone names it knows,
 the mouse and keyboard settings for X and for labwc's rc.xml, standby
 and hibernation, the outputs' modes it records and sets again (xrandr), the
-host name and the description it asks hostnamed for, and its exit status. No D-Bus, no X, no root.
+host name and the description it asks hostnamed for, a connection's TCP/IP
+settings it reads from and gives NetworkManager (nmcli), and its exit status. No D-Bus, no X, no root.
 
     tests/settings_helper.py
 """
@@ -14,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +75,32 @@ VGA-1 connected (normal left inverted right x axis y axis)
    1024x768      60.00
 '''
 
+# nmcli: "connection show" prints the file "profile" (the -g fields, one a
+# line); anything else is noted, and fails when the file "fail" exists.
+NMCLI = '''#!/bin/sh
+d=$(dirname "$0")
+case "$*" in
+*"connection show"*) cat "$d/profile" ;;
+*) echo "nmcli $*" >> "$d/calls"
+   [ -e "$d/fail" ] && { echo "Error: Failed to modify connection: Insufficient privileges" >&2; exit 1; }
+   case "$*" in *"device reapply"*) [ -e "$d/no-reapply" ] && exit 1 ;; esac ;;
+esac
+exit 0
+'''
+UUID = '5afde7de-9245-4b3f-8a9e-5251b61297bb'
+# ipv4.method … GENERAL.STATE, as ipv4-get asks for them.
+PROFILE = '''manual
+192.168.50.10/24, 10.0.0.5/8
+192.168.50.1
+1.1.1.1,8.8.8.8
+yes
+example.com
+-1
+0.0.0.0/0 192.168.50.2 50, 10.9.0.0/16 192.168.50.3
+dummy0
+activated
+'''
+
 
 class Settings(unittest.TestCase):
     def setUp(self):
@@ -80,7 +108,7 @@ class Settings(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.dir = Path(temporary.name)
         for name, text in (('busctl', FAKE), ('xinput', XINPUT), ('xset', XSET), ('systemctl', SYSTEMCTL),
-                           ('xrandr', XRANDR)):
+                           ('xrandr', XRANDR), ('nmcli', NMCLI)):
             (self.dir / name).write_text(text)
             (self.dir / name).chmod(0o755)
 
@@ -243,6 +271,64 @@ class Settings(unittest.TestCase):
         self.assertTrue(self.calls()[0].endswith("SetPrettyHostname sb Kitchen PC's box true"), self.calls())
         (self.dir / 'fail').touch()
         self.assertEqual(self.run_settings('description', 'x').returncode, 1)
+
+    def test_ipv4_get(self):
+        (self.dir / 'profile').write_text(PROFILE)
+        done = self.run_settings('ipv4-get', UUID)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), [
+            'method=manual', 'address=192.168.50.10/24', 'address=10.0.0.5/8', 'gateway=192.168.50.1',
+            'gateway=192.168.50.2/50', 'dns=1.1.1.1', 'dns=8.8.8.8', 'dns-auto=0', 'search=example.com', 'metric=-1',
+            'device=dummy0', 'active=1'])
+
+    def test_ipv4_set(self):
+        # ipv4-set reads the routes, the state and the device.
+        (self.dir / 'profile').write_text('0.0.0.0/0 192.168.50.2 50, 10.9.0.0/16 192.168.50.3\nactivated\ndummy0\n')
+        done = self.run_settings('ipv4-set', UUID, 'method=manual', 'address=192.168.50.20/24', 'gateway=192.168.50.1',
+                                 'gateway=192.168.50.4/20', 'dns=9.9.9.9', 'dns=8.8.4.4', 'dns-auto=0', 'search=lan',
+                                 'metric=10')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls(), [
+            f'nmcli connection modify uuid {UUID} ipv4.method manual ipv4.addresses 192.168.50.20/24 '
+            'ipv4.gateway 192.168.50.1 ipv4.routes 10.9.0.0/16 192.168.50.3,0.0.0.0/0 192.168.50.4 20 '
+            'ipv4.dns 9.9.9.9,8.8.4.4 ipv4.ignore-auto-dns yes ipv4.dns-search lan ipv4.route-metric 10',
+            'nmcli --wait 10 device reapply dummy0'])
+
+    def test_ipv4_dhcp(self):
+        """DHCP drops the addresses and the gateways, as XP does; the DNS servers may stay."""
+        (self.dir / 'profile').write_text('0.0.0.0/0 192.168.50.2 50\ndeactivated\n\n')
+        self.assertEqual(self.run_settings('ipv4-set', UUID, 'method=auto', 'address=192.168.50.20/24',
+                                           'gateway=192.168.50.1', 'dns=9.9.9.9', 'dns-auto=0').returncode, 0)
+        self.assertEqual(self.calls(), [
+            f'nmcli connection modify uuid {UUID} ipv4.method auto ipv4.addresses  ipv4.gateway  ipv4.routes  '
+            'ipv4.dns 9.9.9.9 ipv4.ignore-auto-dns yes ipv4.dns-search  ipv4.route-metric -1'])
+
+    def test_ipv4_reactivate(self):
+        """When the device cannot take the settings as it is, the connection comes up again."""
+        (self.dir / 'profile').write_text('\nactivating\ndummy0\n')
+        (self.dir / 'no-reapply').touch()
+        self.assertEqual(self.run_settings('ipv4-set', UUID, 'method=auto').returncode, 0)
+        for _ in range(50):
+            if len(self.calls()) == 3:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.calls()[1:], ['nmcli --wait 10 device reapply dummy0', f'nmcli connection up uuid {UUID}'])
+
+    def test_ipv4_wrong(self):
+        (self.dir / 'profile').write_text('\nactivated\ndummy0\n')
+        for arguments in (('method=manual',), ('method=manual', 'address=300.1.1.1/24'), ('method=static',),
+                          ('method=auto', 'gateway=10.0.0.1/0'), ('method=auto', 'search=bad name'),
+                          ('method=auto', 'volume=3'), ('method=manual', 'address=10.0.0.1')):
+            self.assertEqual(self.run_settings('ipv4-set', UUID, *arguments).returncode, 3, arguments)
+        self.assertEqual(self.run_settings('ipv4-set', 'not a uuid', 'method=auto').returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_ipv4_refused(self):
+        (self.dir / 'profile').write_text('\nactivated\ndummy0\n')
+        (self.dir / 'fail').touch()
+        done = self.run_settings('ipv4-set', UUID, 'method=auto')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('Insufficient privileges', done.stderr)
 
     def test_table(self):
         # Every zone CLDR names maps to a zone this system knows (tzdata).
