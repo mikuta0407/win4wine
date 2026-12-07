@@ -228,3 +228,8 @@
 0228-user32-win7-calculate-popup-position.patch
 0229-win32u-win7-dialog-keyboard-cues.patch
 0230-comctl32-win7-trackbar-focus-cues.patch
+0231-kernelbase-calendar-date-functions.patch
+0232-wkscli-logoncli-forwarders.patch
+0233-ntdll-win7-module-activation-context.patch
+0234-comctl32-win7-propsheet-page-font.patch
+0235-shell32-win7-cpl-messages.patch

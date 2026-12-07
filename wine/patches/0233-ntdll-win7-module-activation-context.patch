@@ -1,0 +1,45 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: In Windows 7 sessions a DLL without a manifest keeps the activation context it is loaded in
+
+Purpose: Windows 7's Date and Time shows its links (SysLink controls of
+Common Controls 6).
+Windows behavior: a DLL without a manifest of its own (resource 2 or 3)
+gets the activation context that is active when it is loaded;
+QueryActCtxW with QUERY_ACTCTX_FLAG_ACTCTX_IS_HMODULE then gives that
+context (Windows 7, measured with a probe). rundll32 activates
+timedate.cpl's manifest (#123) before the applet loads its helpers,
+whose windows are then of Common Controls 6.
+Wine before: such a DLL had no context, so its windows were created
+without Common Controls 6 and SysLink failed (error 1407).
+Change: in a Windows 7 session (WIN4WINE_SHELL=win7) the loader keeps
+the active context for a DLL without a manifest.
+Scope: Windows 7 sessions only.
+---
+ dlls/ntdll/loader.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index e6d4aa8d..6890883e 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1290,6 +1290,20 @@ static NTSTATUS create_module_activation_context( LDR_DATA_TABLE_ENTRY *module )
+         ctx.lpResourceName = (LPCWSTR)ISOLATIONAWARE_MANIFEST_RESOURCE_ID;
+         status = RtlCreateActivationContext( &module->ActivationContext, &ctx );
+     }
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        /* win4wine: as Windows, a module without a manifest of its own keeps
++         * the context active when it is loaded. Windows 7's applets ask for it
++         * (by their address) when they have no manifest #3, and need the
++         * Common Controls 6 that Control_RunDLL activates for them. */
++        struct _ACTIVATION_CONTEXT *context;
++
++        if (!RtlGetActiveActivationContext( &context ) && context)
++        {
++            module->ActivationContext = context;  /* holds the reference taken */
++            status = STATUS_SUCCESS;
++        }
++    }
+     return status;
+ }
+ 
