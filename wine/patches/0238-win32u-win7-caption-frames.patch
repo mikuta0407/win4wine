@@ -1,0 +1,173 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, uxtheme: Give Windows 7's captioned windows the sizing frame's width
+
+Purpose: the Windows 7 shell's dialogs and other windows with a caption
+have Windows 7's frame, as wide as a resizable window's.
+Windows 7 behavior: measured on Windows 7 SP1 (Basic, 96 DPI) with
+probes that create top-level windows of each style and compare
+GetWindowRect, GetClientRect and AdjustWindowRectEx: every window with
+WS_CAPTION has the sizing frame, padded border included, with or
+without WS_THICKFRAME (a popup with a caption: 8 on each side and 30 at
+the top; a tool window's: 29; with WS_EX_CLIENTEDGE: 10 and 32;
+Date and Time's property sheet: 8 and 30), the same for programs made
+for Windows 7 and for older ones. Windows without a caption keep their
+frames (WS_DLGFRAME 3, WS_THICKFRAME alone 7, WS_BORDER 1). The wider
+frame of a dialog does not resize it.
+Wine before: a captioned window without WS_THICKFRAME had the dialog
+frame (3, and 25 at the top), so the session's dialogs and message
+boxes were 10 pixels narrower and lower than Windows 7's, with a thin
+border.
+Change: in the Windows 7 shell (WIN4WINE_SHELL win7), win32u gives
+top-level windows with WS_CAPTION the sizing frame in
+AdjustWindowRectEx (and so WM_NCCALCSIZE), the inside rectangle, the
+classic frame and hit testing (HTBORDER there, not a sizing edge);
+uxtheme's themed frame and caption buttons use the same width.
+Scope: the Windows 7 shell only; XP's and ReactOS's frames are
+unchanged.
+---
+ dlls/uxtheme/window.c | 28 +++++++++++++++++++---------
+ dlls/win32u/defwnd.c  | 22 ++++++++++++++++++----
+ 2 files changed, 37 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index a19e7f17..7d9539cf 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -335,6 +335,16 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+     CloseThemeData(theme);
+ }
+ 
++/* The frame around a captioned window: the sizing frame's, or the dialog
++ * frame's without WS_THICKFRAME, except in Windows 7, which gives every
++ * top-level captioned window the sizing frame's (as win32u does). */
++static int frame_width(DWORD style, BOOL vertical)
++{
++    if ((style & WS_THICKFRAME) || win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        return GetSystemMetrics(vertical ? SM_CYFRAME : SM_CXFRAME);
++    return GetSystemMetrics(vertical ? SM_CYDLGFRAME : SM_CXDLGFRAME);
++}
++
+ /* Caption button assets are independent of the classic SM_CXSIZE values.
+  * Share their true geometry between painting and hit testing. */
+ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
+@@ -343,7 +353,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+     SIZE image;
+     UINT dpi = GetDpiForWindow(hwnd);
+     DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+-    int border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
++    int border_x = frame_width(style, FALSE);
+     /* XP keeps 2px between the buttons and to the frame at every DPI. */
+     int gap = 2, padding = 2;
+     int width = GetSystemMetrics(SM_CXSIZE), height = GetSystemMetrics(SM_CYSIZE) - 2;
+@@ -351,7 +361,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+     GetWindowRect(hwnd, &window);
+     OffsetRect(&window, -window.left, -window.top);
+     *caption = window;
+-    caption->bottom = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME)
++    caption->bottom = frame_width(style, TRUE)
+         + GetSystemMetrics(SM_CYCAPTION) - 1;
+     if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
+         caption->bottom = min(caption->bottom, MulDiv(image.cy, dpi, 96));
+@@ -392,8 +402,8 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+     CloseThemeData(theme);
+     GetWindowRect(hwnd, &window);
+     point.x -= window.left; point.y -= window.top;
+-    border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
+-    border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
++    border_x = frame_width(style, FALSE);
++    border_y = frame_width(style, TRUE);
+     if (original == HTSYSMENU && point.x >= border_x + GetSystemMetrics(SM_CXSMICON)
+         + MulDiv(3, GetDpiForWindow(hwnd), 96)) return HTCAPTION;
+     /* XP's public NC hit regions include caption padding around the images.
+@@ -447,7 +457,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+     GetClientRect(hwnd, &client);
+     ClientToScreen(hwnd, &origin);
+     OffsetRect(&client, origin.x - window.left, origin.y - window.top);
+-    border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
++    border_y = frame_width(style, TRUE);
+     themed_caption_geometry(hwnd, theme, band, buttons);
+     /* As draw_non_client stretches the caption image. */
+     band->bottom = max(band->bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
+@@ -490,8 +500,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+         saved = SaveDC(dc);
+         GetWindowRect(hwnd, &part);
+         OffsetRect(&part, -part.left, -part.top);
+-        border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
+-        border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
++        border_x = frame_width(style, FALSE);
++        border_y = frame_width(style, TRUE);
+         part.right -= border_x + GetSystemMetrics(SM_CXSIZE);
+         part.left = part.right - GetSystemMetrics(SM_CXSIZE);
+         part.top = border_y + 2;
+@@ -526,8 +536,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     active = caption_active(hwnd);
+     maximized = IsZoomed(hwnd) || !!GetPropW(hwnd, L"Win4WineMaximized");
+     state = active ? CS_ACTIVE : CS_INACTIVE;
+-    border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
+-    border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
++    border_x = frame_width(style, FALSE);
++    border_y = frame_width(style, TRUE);
+     caption_height = GetSystemMetrics(SM_CYCAPTION) - 1;
+     themed_caption_geometry(hwnd, theme, &caption, buttons);
+     /* The buttons and title are placed against the raw caption height, but XP
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index f9051594..9e487e5b 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -51,6 +51,17 @@ static BOOL has_thick_frame( UINT style, UINT ex_style )
+     return (style & WS_THICKFRAME) && (style & (WS_DLGFRAME|WS_BORDER)) != WS_DLGFRAME;
+ }
+ 
++/* Windows 7 (its Basic and Aero styles) gives every top-level window with a
++ * caption the sizing frame's width, padded border included (8 pixels at 96
++ * DPI), with or without WS_THICKFRAME; only WS_THICKFRAME's frame resizes. */
++static BOOL has_wide_frame( UINT style, UINT ex_style )
++{
++    static int win7 = -1;
++    if ((style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) || (ex_style & WS_EX_MDICHILD)) return FALSE;
++    if (win7 < 0) win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
++    return win7;
++}
++
+ static BOOL has_thin_frame( UINT style )
+ {
+     return (style & WS_BORDER) || !(style & (WS_CHILD | WS_POPUP));
+@@ -264,7 +275,7 @@ BOOL adjust_window_rect( RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UIN
+     else if ((ex_style & WS_EX_DLGMODALFRAME) || (style & (WS_THICKFRAME|WS_DLGFRAME)))
+         adjust = 2; /* outer */
+ 
+-    if (style & WS_THICKFRAME)
++    if ((style & WS_THICKFRAME) || has_wide_frame( style, ex_style ))
+         adjust += ncm.iBorderWidth + ncm.iPaddedBorderWidth; /* The resize border */
+ 
+     if ((style & (WS_BORDER|WS_DLGFRAME)) || (ex_style & WS_EX_DLGMODALFRAME))
+@@ -1140,7 +1151,7 @@ static void get_inside_rect( HWND hwnd, enum coords_relative relative, RECT *rec
+     get_window_rect_rel( hwnd, relative, rect, get_thread_dpi() );
+ 
+     /* Remove frame from rectangle */
+-    if (has_thick_frame( style, ex_style ))
++    if (has_thick_frame( style, ex_style ) || has_wide_frame( style, ex_style ))
+     {
+         InflateRect( rect, -get_system_metrics( SM_CXFRAME ), -get_system_metrics( SM_CYFRAME ));
+     }
+@@ -1184,7 +1195,7 @@ static void draw_nc_frame( HDC  hdc, RECT  *rect, BOOL  active, DWORD style, DWO
+ {
+     INT width, height;
+ 
+-    if (style & WS_THICKFRAME)
++    if ((style & WS_THICKFRAME) || has_wide_frame( style, ex_style ))
+     {
+         width  = get_system_metrics( SM_CXFRAME ) - get_system_metrics( SM_CXDLGFRAME );
+         height = get_system_metrics( SM_CYFRAME ) - get_system_metrics( SM_CYDLGFRAME );
+@@ -2095,7 +2106,10 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+     }
+     else  /* No thick frame */
+     {
+-        if (has_dialog_frame( style, ex_style ))
++        if (has_wide_frame( style, ex_style ))
++            InflateRect( &rects.window, -get_system_metrics( SM_CXFRAME ),
++                         -get_system_metrics( SM_CYFRAME ));
++        else if (has_dialog_frame( style, ex_style ))
+             InflateRect( &rects.window, -get_system_metrics( SM_CXDLGFRAME ),
+                          -get_system_metrics( SM_CYDLGFRAME ));
+         else if (has_thin_frame( style ))

@@ -1,0 +1,120 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Own Windows 7's control panel applets by a RunDLL window with their icon
+
+Purpose: Windows 7's control panel applets (Date and Time) have their
+icon in the caption and a taskbar button, as on Windows 7.
+Windows 7 behavior: measured on Windows 7 SP1 with a probe that lists
+the windows of Date and Time (timedate.cpl run from Run): the property
+sheet is owned by a hidden, disabled "RunDLL" window titled with the
+applet's name, whose class icons are the applet's; the process's dialog
+class (#32770) has the applet's icon as its small icon, which the
+sheet's caption shows; the sheet has WS_EX_APPWINDOW (00050101), which
+a property sheet made elsewhere does not have (00010501, measured with
+a modeless sheet without an owner, with a hidden owner and with a
+visible one), so it has a taskbar button.
+Wine before: the applets were owned by rundll32's window, which has no
+icon: no icon in the caption and no taskbar button.
+Change: in the Windows 7 shell, Control_RunDLL creates the RunDLL
+window for the applet (class icons from CPL_INQUIRE/CPL_NEWINQUIRE),
+gives #32770 the applet's small icon, and gives the applet's top-level
+windows owned by that window WS_EX_APPWINDOW (a WH_CALLWNDPROC hook on
+WM_CREATE while the applet runs; Wine's CBT hook does not take changes
+to CREATESTRUCT).
+Scope: the Windows 7 shell only.
+---
+ dlls/shell32/control.c | 61 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index a611706b..5fae1134 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -715,6 +715,53 @@ static	void	Control_DoWindow(CPanel* panel, HWND hWnd, HINSTANCE hInst)
+     Control_DoInterface(panel, hWnd, hInst);
+ }
+ 
++/* win4wine: as Windows 7 (measured with Date and Time): the applet's windows
++ * are owned by a hidden "RunDLL" window with the applet's name, whose class
++ * icons are the applet's, and the process's dialogs have the applet's icon as
++ * their class's small icon, which their captions show. */
++static HWND win7_stub;
++
++/* The applet's own top-level windows under the stub are on the taskbar
++ * (Windows 7's Date and Time has WS_EX_APPWINDOW, which its sheet lacks
++ * elsewhere). */
++static LRESULT CALLBACK win7_stub_hook(int code, WPARAM wparam, LPARAM lparam)
++{
++    const CWPSTRUCT *msg = (const CWPSTRUCT *)lparam;
++    if (code == HC_ACTION && msg->message == WM_CREATE && msg->lParam)
++    {
++        const CREATESTRUCTW *cs = (const CREATESTRUCTW *)msg->lParam;
++        if (!(cs->style & WS_CHILD) && cs->hwndParent && cs->hwndParent == win7_stub)
++            SetWindowLongW(msg->hwnd, GWL_EXSTYLE, GetWindowLongW(msg->hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
++    }
++    return CallNextHookEx(NULL, code, wparam, lparam);
++}
++
++static HWND win7_stub_window(const struct applet_info *info)
++{
++    static const WCHAR class_name[] = L"RunDLL";
++    int cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
++    HICON small_icon = info->icon ? CopyImage(info->icon, IMAGE_ICON, cx, cy, LR_COPYFROMRESOURCE) : NULL;
++    WNDCLASSEXW wc = {sizeof(wc)};
++    HWND stub, dialog;
++
++    wc.lpfnWndProc = DefWindowProcW;
++    wc.hInstance = shell32_hInstance;
++    wc.hIcon = info->icon;
++    wc.hIconSm = small_icon;
++    wc.hCursor = LoadCursorW(NULL, (LPWSTR)IDC_ARROW);
++    wc.lpszClassName = class_name;
++    RegisterClassExW(&wc);
++    stub = CreateWindowExW(0, class_name, info->name, WS_OVERLAPPED | WS_CAPTION | WS_CLIPSIBLINGS,
++                           0, 0, 0, 0, NULL, NULL, shell32_hInstance, NULL);
++    if (small_icon && (dialog = CreateWindowExW(0, (LPCWSTR)WC_DIALOG, NULL, WS_POPUP, 0, 0, 0, 0,
++                                           NULL, NULL, shell32_hInstance, NULL)))
++    {
++        SetClassLongPtrW(dialog, GCLP_HICONSM, (LONG_PTR)small_icon);
++        DestroyWindow(dialog);
++    }
++    return stub;
++}
++
+ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+    /* forms to parse:
+     *	foo.cpl,@sp,str
+@@ -735,6 +782,7 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+     LPWSTR	extraPmts = NULL;
+     BOOL        quoted = FALSE;
+     CPlApplet *applet;
++    HHOOK       hook = NULL;
+ 
+     buffer = malloc((wcslen(wszCmd) + 1) * sizeof(*wszCmd));
+     if (!buffer) return;
+@@ -819,6 +867,13 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+             sp = 0;
+         }
+ 
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            HWND stub = win7_stub_window(&applet->info[sp]);
++            if (stub) applet->hWnd = win7_stub = stub;
++            hook = SetWindowsHookExW(WH_CALLWNDPROC, win7_stub_hook, NULL, GetCurrentThreadId());
++        }
++
+         if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
+         {
+             /* win4wine: as Windows 7 (measured with an applet that logs its
+@@ -850,6 +905,12 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+         else if (!applet->proc(applet->hWnd, CPL_STARTWPARMSW, sp, (LPARAM)extraPmts))
+             applet->proc(applet->hWnd, CPL_DBLCLK, sp, applet->info[sp].data);
+ 
++        if (hook) UnhookWindowsHookEx(hook);
++        if (applet->hWnd != hWnd)
++        {
++            DestroyWindow(applet->hWnd);
++            applet->hWnd = hWnd;
++        }
+         Control_UnloadApplet(applet);
+     }
+ 

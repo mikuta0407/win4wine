@@ -235,3 +235,5 @@
 0235-shell32-win7-cpl-messages.patch
 0236-shlwapi-win7-registry-ordinals.patch
 0237-w32time-linux-ntp-service.patch
+0238-win32u-win7-caption-frames.patch
+0239-shell32-win7-rundll-window.patch
