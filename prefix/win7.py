@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 23
+VERSION = 24
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -322,6 +322,11 @@ class Prefix:
         # open Display or Screen Resolution in.
         self.run('reg', 'delete', r'HKCR\CLSID\{9BA05972-F6A8-11CF-A442-00A0C90A8F39}\InprocServer32', '/f',
                  '/reg:64', check=False)
+        # Windows 7 SP1's service pack (the System page's "Service Pack 1"); the
+        # version stays Windows 10's: with Windows 7's (Wine's Version=win7)
+        # the page left out its System Protection link.
+        self.reg(nt, 'CSDVersion', 'Service Pack 1')
+        self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Linux tray icons and the input method's mode stay in the notification
         # area (Windows 7's "always show all icons and notifications").
         self.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer', 'EnableAutoTray', 0, 'REG_DWORD')

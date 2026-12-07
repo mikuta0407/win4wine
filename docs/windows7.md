@@ -119,8 +119,12 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   「システム」のページ（systemcpl.dll）を開きます。ページが import する slc.dll の関数を Wine の 0257 が持ち（ライセンス認証は「状態を確認できません」）、エディションの名前と
   ロゴは `win7.py stage` が `C:\Windows\Branding` に置く basebrd.dll（と MUI）と shellbrd.dll から出ます。左の「システムの詳細設定」は
   `SystemPropertiesAdvanced.exe` の「詳細設定」タブを開きます。「リモートの設定」「システムの保護」はそのタブが無いので「コンピューター名」
-  タブで開きます。プレフィックスは Wine の既定の Windows 10 なので「Service Pack 1」の行は出ず、Windows エクスペリエンス インデックス
-  （WinSAT）は「システムの評価を取得しています」のままです。
+  タブで開きます。「Service Pack 1」の行は `win7.py stage` がレジストリに書く `CSDVersion`（Windows 7 SP1 と同じ「Service Pack 1」
+  と 0x100）から出ます。版は Wine の既定の Windows 10 のままです（Wine の `Version` を win7 にすると、ページから「システムの保護」の
+  リンクが消えました）。Windows エクスペリエンス インデックスは評価を実行していない Windows 7 と同じく「システムの評価を利用できません。」
+  です（ページの裏のスレッドが評価の文字列とビットマップを COM で窓のスレッドに渡し、その受け取りを Wine の 0262 が直します。
+  前は「システムの評価を取得しています」のままでした）。WinSAT とその「パフォーマンスの情報とツール」は入れていないので、そのリンクは何も
+  開きません。Windows 7 の左にある「デバイス マネージャー」は mmc.exe が無いので出ません。
 - ディスプレイ: 上の表の `Display.dll` と `shgina.dll` を同じく置き、`registry-settings.reg` に入れます（コントロール パネルの項目、
   デスクトップの右クリックの「画面の解像度」）。どちらも Windows 7 のコントロール パネルの窓（スタート メニューの「コントロール
   パネル」）の中のページです。窓の中の絵は 32bit のビットマップを縮めたもので、Wine の 0252 がアルファを残して縮めます（前は窓が

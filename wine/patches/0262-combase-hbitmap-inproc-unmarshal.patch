@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: HBITMAP_UserUnmarshal reads an in-process handle as the ULONG it was marshalled as.
+
+Purpose: Windows 7's System page (systemcpl.dll) stayed at "Getting the
+system's rating" forever. Its worker thread hands the rating's text and
+picture (an HBITMAP, NULL when there is no rating) to the window's thread
+through COM; Wine failed that call while unmarshalling the bitmap.
+Windows behavior: in an in-process call the handle is sent as a 32-bit
+value after WDT_INPROC_CALL (12 bytes from the start of the buffer, which
+Wine's own test checks); unmarshalling reads the same 32 bits back.
+Wine before: HBITMAP_UserMarshal wrote 32 bits, HBITMAP_UserUnmarshal read
+sizeof(HBITMAP) bytes: on 64-bit it ran past the end of the buffer
+("validate_size buffer overflow") and the call failed.
+Change: HBITMAP_UserUnmarshal reads the in-process handle as a 32-bit value
+and sign-extends it, as the other handles' unmarshalling does. The test
+also checks the unmarshalled handle and the end that unmarshalling returns.
+Scope: all programs (a fix of Wine's own marshalling; 32-bit is unchanged).
+---
+ dlls/combase/usrmarshal.c     | 5 +++--
+ dlls/ole32/tests/usrmarshal.c | 5 +++--
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/combase/usrmarshal.c b/dlls/combase/usrmarshal.c
+index 1d9afd0d..7b813563 100644
+--- a/dlls/combase/usrmarshal.c
++++ b/dlls/combase/usrmarshal.c
+@@ -476,8 +476,9 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
+ 
+     if (context == WDT_INPROC_CALL)
+     {
+-        *bmp = *(HBITMAP *)buffer;
+-        buffer += sizeof(*bmp);
++        /* HBITMAP_UserMarshal writes the handle as a ULONG */
++        *bmp = (HBITMAP)(LONG_PTR)*(LONG *)buffer;
++        buffer += sizeof(ULONG);
+     }
+     else if (context == WDT_REMOTE_CALL)
+     {
+diff --git a/dlls/ole32/tests/usrmarshal.c b/dlls/ole32/tests/usrmarshal.c
+index 825e848a..ff2e1275 100644
+--- a/dlls/ole32/tests/usrmarshal.c
++++ b/dlls/ole32/tests/usrmarshal.c
+@@ -1235,8 +1235,9 @@ static void test_marshal_HBITMAP(void)
+     ok(*(ULONG *)(buffer + 0x8) == (ULONG)(ULONG_PTR)hBitmap, "wirestgm + 0x4 should be bitmap handle instead of 0x%08lx\n", *(ULONG *)(buffer + 0x8));
+ 
+     init_user_marshal_cb(&umcb, &stub_msg, &rpc_msg, buffer, size, MSHCTX_INPROC);
+-    HBITMAP_UserUnmarshal(&umcb.Flags, buffer + 1, &hBitmap2);
+-    ok(hBitmap2 != NULL, "Didn't unmarshal properly\n");
++    buffer_end = HBITMAP_UserUnmarshal(&umcb.Flags, buffer + 1, &hBitmap2);
++    ok(buffer_end == buffer + 0xc, "HBITMAP_UserUnmarshal() returned wrong size %ld\n", (LONG)(buffer_end - buffer));
++    ok(hBitmap2 == hBitmap, "Didn't unmarshal properly\n");
+     free(buffer);
+ 
+     init_user_marshal_cb(&umcb, &stub_msg, &rpc_msg, NULL, 0, MSHCTX_INPROC);

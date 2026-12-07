@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 261 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 262 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -383,6 +383,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0259 | rundll32: Windows 7 のセッションで、Wine の shell32 に無い入口（`Options_RunDLL`。コントロール パネルの「フォルダー オプション」「タスク バーと [スタート] メニュー」）を求められたら、同じコマンド ラインを `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の複製。この名前は Windows 7 の shell の DLL を使う）で動かし直す。前は「入口が見つからない」で何も開かなかった。Wine の環境変数では、子プロセスが Windows 側の環境を Unix の環境に持たないので切り替えられない | Windows 7 のセッション |
 | 0260 | iphlpapi: GetAdaptersInfo の DhcpEnabled を、Windows と同じくアダプタの TCP/IP の設定（`Tcpip\Parameters\Interfaces\{GUID}` の `EnableDHCP`）から答える（値が無ければ前と同じく TRUE）。前はいつも TRUE で、ReactOS の TCP/IP の画面がいつも「自動的に取得する」だった | 値のある prefix（ReactOS のシェルの prefix）だけ変わる |
 | 0261 | setupapi: ReactOS のシェルのセッションで、ネットワーク アダプタのクラス（すべてのクラス）を数えるとき、Linux の Ethernet と無線のインターフェイスを Windows のクラス インストーラと同じ形のデバイスにする（`Enum\Root\NET`、ドライバのキーの `NetCfgInstanceId`、接続の名前、TCP/IP の設定。設定の補助の `adapters` から）。TCP/IP の設定の変更を待ち、変わったアダプタの設定を NetworkManager のプロファイルに渡す（`ipv4-set`）。前は ReactOS のネットワーク接続が空だった | ReactOS のシェル、設定の補助のあるセッション |
+| 0262 | combase: `HBITMAP_UserUnmarshal` がプロセス内の呼び出しのハンドルを、`HBITMAP_UserMarshal` が書いた 32bit の値として読む（前は 64bit で 8 バイト読んでバッファの外に出て、呼び出しが失敗した。Windows 7 の「システム」のページの評価の行が「取得しています」のままだった） | すべて |
 
 ## 並び順の考え方
 

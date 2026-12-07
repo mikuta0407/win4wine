@@ -259,3 +259,4 @@
 0259-rundll32-win7-shell32-entry-points.patch
 0260-iphlpapi-dhcp-enabled-from-tcpip-parameters.patch
 0261-setupapi-reactos-network-adapters.patch
+0262-combase-hbitmap-inproc-unmarshal.patch
