@@ -261,3 +261,4 @@
 0261-setupapi-reactos-network-adapters.patch
 0262-combase-hbitmap-inproc-unmarshal.patch
 0263-win32u-shell-standard-smoothing.patch
+0264-shell32-win7-applet-name.patch

@@ -147,8 +147,12 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   を起動し、Wine の shell32 にはその入口が無いので、Wine の 0259 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
   複製。WINE_PROGRAMS でないので Windows 7 の shell32 を使います）で動かし直します。Windows 7 と同じダイアログが開きます。「既定の
   プログラム」は Windows 7 のページ、「キーボード」「マウス」「プログラムの追加と削除」は Wine のダイアログです。「詳細な電源オプション」
-  （rundll32 から powercfg.cpl。ページの SysLink のクラスが見つからず開きません）と、Windows 7 の「電源オプション」のページ
-  （powercpl.dll。登録すると開きますが、どのプランも「お気に入りのプラン」に入らず、実機と分け方が違うので入れていません）はまだです。
+  は `control.exe "powercfg.cpl",詳細な電源オプション` で、名前は applet を選ぶだけなので（Wine の 0264。前は名前が引数として渡り、
+  powercfg.cpl がコントロール パネルの窓のページを開こうとして何も開きませんでした）、引数の無いときと同じく詳細設定のダイアログが
+  開きます。そのダイアログは SysLink を持ち、powercfg.cpl は活性化コンテキストを外して（NULL で）作るので、Common Controls 6 の
+  マニフェストを持たないプロセス（Wine の rundll32.exe）からは開きません（control.exe からは開きます）。Windows 7 の「電源オプション」
+  のページ（powercpl.dll。登録すると開きますが、どのプランも「お気に入りのプラン」に入らず、実機と分け方が違うので入れていません）は
+  まだです。
   「管理ツール」は空のフォルダーです。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の 0240 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
