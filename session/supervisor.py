@@ -154,8 +154,8 @@ class Session:
             'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
         # Screen savers, Power Options' monitor and standby timers, XP's lock
         # screen and the permission prompt (session/screen.py), in the XP and
-        # ReactOS sessions on X; in the Windows 7 session on X only the
-        # permission prompt. Wine's LockWorkStation asks for the lock in a
+        # ReactOS sessions on X; in the Windows 7 session on X the power
+        # plan's timers and the permission prompt. Wine's LockWorkStation asks for the lock in a
         # file. The lock screen is XP's: the ReactOS session has none yet.
         self.guard = None
         xp = self.shell['marker'] == 'xp-shell.json'
@@ -556,7 +556,9 @@ class Session:
         if not self.guarded or self.guard:
             return
         idle = ROOT / '.local/bridge/idle-watch'
-        saver = self.screen_saver and not self.win7  # Windows 7's: not yet
+        # In the Windows 7 session idle-watch serves the power plan only: its
+        # screen savers are not there yet.
+        saver = self.screen_saver
         if saver and not os.access(idle, os.X_OK):
             print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
         lock = logind = None
@@ -574,7 +576,7 @@ class Session:
                             saver_command=[self.wine],
                             idle_command=[str(idle)] if saver and os.access(idle, os.X_OK) else None,
                             lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True,
-                            agent_command=self.agent_command())
+                            agent_command=self.agent_command(), win7=self.win7)
         self.guard.start()
 
     def close_guard(self):

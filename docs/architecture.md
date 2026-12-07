@@ -331,6 +331,11 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   そこで設定の補助（`settings.py time`）は先に Linux の同期を切ってから時刻を設定し（時刻が設定できなかったときは同期を戻します）、
   Wine（パッチ 0245）がサービスの `Type` を NoSync にするので、「インターネット時刻」は次に開いたときから同期がオフと出ます。
   polkit は同期のオフと時刻の設定で 2 回パスワードを聞きます（別の操作のため）。
+- 電源オプション（Windows 7 の powercfg.cpl の詳細設定）: 電源プランは Windows 7 と同じくレジストリの `Control\Power` に
+  あり（パッチ 0246）、`session/screen.py` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
+  「ディスプレイの電源を切る」を DPMS に、「スリープ」（無ければ「休止状態」）を logind のスリープ・休止状態にします
+  （電源と電池のどちらの値かは XP と同じく今の電源で決めます）。prefix の system.reg を見張るので、変えると 30 秒ほどで効きます。
+  Windows 7 のセッションでは idle-watch はこのためだけに動き、スクリーン セーバーはまだ動かしません。
 - ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
   マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
   そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission.py` の `ClassicDialog`。ReactOS の
