@@ -246,3 +246,6 @@
 0246-powrprof-power-plans.patch
 0247-comctl32-propsheet-lastchanceapply.patch
 0248-shell32-win7-power-options-advanced.patch
+0249-netjoin-licensing-check.patch
+0250-netapi32-name-validate.patch
+0251-ntdll-win7-system-properties-comctl32.patch

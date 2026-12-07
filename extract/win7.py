@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 13
+EXTRACT_VERSION = 14
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -70,9 +70,13 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # Playback and Recording devices; Wine patches 0243 and 0244 give its device
 # list and its tiles) and Power Options' advanced settings (powercfg.cpl, with
 # the power plan object of powercpl.dll that saves them; Wine patches 0246 and
-# 0247 give the plans and the saving).
+# 0247 give the plans and the saving) and System Properties' Computer Name
+# (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
+# name goes to the Linux host name, Wine patch 0218; 0249 to 0251 give what
+# netid.dll needs).
 # Placed in system32 as DEVICES.
-SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll')
+SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
+            'SystemPropertiesComputerName.exe')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys')
 # The components of these files, whose registry entries the prefix gets.
