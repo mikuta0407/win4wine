@@ -135,9 +135,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   同じく「このディスプレイ設定をそのままにしますか?」が出て、15 秒で元に戻ります。「テキストやその他の項目の大きさの変更」の
   100%・125%・150% は `HKCU\Control Panel\Desktop\LogPixels` に書き（Wine の 0256）、次のログオンから効きます（「今すぐ
   ログオフ」も使えます）。「詳細設定」（アダプターとモニターのプロパティ）、「配色の変更」と「スクリーン セーバーの変更」
-  （themeui.dll。Vista からの uxtheme の文書の無い序数を使います）、ClearType の調整（cttune.exe）はまだ開きません。ログオン
-  直後に「ディスプレイ」が「Display1」になり「(推奨)」の付かないことがあります（Wine が最初に画面を数えるときモニターの EDID を
-  読めていないことがあり、解像度を一度変えると「QEMU Monitor」などモニターの名前になります）。
+  （themeui.dll。Vista からの uxtheme の文書の無い序数を使います）、ClearType の調整（cttune.exe）はまだ開きません。「詳細設定」は
+  themeui.dll の「Windows Display Settings」を作り、それにはアダプターとモニターのプロパティ ページ（deskadp.dll、deskmon.dll）と、
+  Wine に無いビデオ ドライバーのサービスの登録（`Control\Video\{GUID}\Video` の `Service`）も要ります。「ディスプレイ」には
+  モニターの EDID の名前（VM なら「QEMU Monitor」）と推奨の解像度が出ます（ログオンの X サーバーのリセットの後、出力の EDID は
+  プローブまで無いので、セッションが Wine の前に出力をプローブします。前はログオン直後に「Display1」でした）。
 - コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`
   を起動し、Wine の shell32 にはその入口が無いので、Wine の 0259 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
   複製。WINE_PROGRAMS でないので Windows 7 の shell32 を使います）で動かし直します。Windows 7 と同じダイアログが開きます。「既定の

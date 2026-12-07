@@ -58,9 +58,11 @@ echo "systemctl $*" >> "$(dirname "$0")/calls"
 exit 0
 '''
 
-# xrandr: prints the file "screen" for --current, notes anything else.
+# xrandr: prints the file "screen" for --current and for a probe (no
+# arguments, which it notes as "xrandr"), notes anything else.
 XRANDR = '''#!/bin/sh
 d=$(dirname "$0")
+if [ -z "$*" ]; then echo xrandr >> "$d/calls"; cat "$d/screen" 2>/dev/null; exit 0; fi
 if [ "$*" = --current ]; then cat "$d/screen"; else echo "xrandr $*" >> "$d/calls"; fi
 '''
 SCREEN = '''Screen 0: minimum 320 x 200, current 2304 x 768, maximum 8192 x 8192
@@ -187,9 +189,9 @@ class Settings(unittest.TestCase):
         self.assertEqual(saved, {
             'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True},
             'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False}})
-        # Set again as recorded: nothing to do.
+        # Set again as recorded: nothing to do but the probe.
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.calls(), ['xrandr'])
 
     def test_display_restore(self):
         (self.dir / 'screen').write_text(SCREEN)
@@ -201,11 +203,12 @@ class Settings(unittest.TestCase):
             'VGA-1': {'mode': '640x480', 'rate': '60.00', 'position': '0,0', 'primary': False}}))
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         # Unchanged HDMI-1, disconnected DP-1 and VGA-1 without the mode are left alone.
-        self.assertEqual(self.calls(), ['xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
 
     def test_display_none(self):
+        # The outputs are probed (their EDID for Wine) also when nothing was recorded.
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.calls(), ['xrandr'])
         self.assertEqual(self.run_settings('display', WIN4WINE_LABWC_RC=str(self.dir / 'rc.xml')).returncode, 1)
         self.assertFalse((self.dir / 'state/win4wine/displays.json').exists())
 

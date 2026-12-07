@@ -7,7 +7,7 @@
   settings.py input-prefix PREFIX the same from the prefix's registry (at logon)
   settings.py sleep ACTION        suspend or hibernate the system now
   settings.py display             record the outputs' modes, as Windows keeps them
-  settings.py display-restore     set the recorded modes again (at logon)
+  settings.py display-restore     probe the outputs, set the recorded modes again (at logon)
   settings.py hostname NAME       rename the computer
   settings.py description TEXT    describe it (its "pretty" host name)
   settings.py ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
@@ -47,7 +47,9 @@ Display Properties' screen resolution (Wine patch 0217): Wine sets the mode
 through XRandR itself and runs "display" when the mode is kept in the
 registry; the outputs' modes, rates and places then go to displays.json in
 the session's state directory, and the session sets them again at the next
-logon on X ("display-restore"), as Windows starts with its saved mode.
+logon on X ("display-restore", which first has the X server probe the
+outputs: after its reset at logon an output has no EDID until a probe, and
+Wine named the monitor without it), as Windows starts with its saved mode.
 Outputs that are not connected then, or no longer offer the mode, keep
 theirs.
 
@@ -388,10 +390,12 @@ def displays_file():
     return state / 'win4wine/displays.json'
 
 
-def x_outputs():
+def x_outputs(probe=False):
     """The X server's connected outputs (xrandr): name -> active (mode, rate,
-    position, primary; None when off) and the modes it offers."""
-    listing = subprocess.run(['xrandr', '--current'], capture_output=True, text=True, timeout=10)
+    position, primary; None when off) and the modes it offers. PROBE asks the
+    server to probe the outputs first."""
+    listing = subprocess.run(['xrandr'] if probe else ['xrandr', '--current'], capture_output=True, text=True,
+                             timeout=10)
     outputs, name = {}, None
     for line in listing.stdout.splitlines():
         if not line.startswith(' '):
@@ -441,11 +445,16 @@ def save_display():
 
 
 def restore_display():
-    """Set the recorded outputs' modes again (X); True when nothing was to be done."""
+    """Set the recorded outputs' modes again (X); True when nothing was to be done.
+
+    The outputs are probed first, also when nothing was recorded: after the X
+    server's reset at logon an output has no EDID property until a probe, and
+    Wine, which does not probe, took the monitor for one without EDID
+    ("Display1", a Generic Non-PnP Monitor) until the next mode change."""
     import json
     try:
+        outputs = x_outputs(probe=True)
         saved = json.loads(displays_file().read_text())
-        outputs = x_outputs()
     except FileNotFoundError:
         return True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
