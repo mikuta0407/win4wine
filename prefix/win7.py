@@ -670,14 +670,15 @@ def settings_dialogs(prefix, assets):
 
 
 def branding(prefix, assets):
-    """The edition's name, which winbrand.dll reads from
-    C:\\Windows\\Branding\\Basebrd as on Windows 7 (the System page's Windows Edition)."""
+    """The edition's name and logo, which winbrand.dll reads from
+    C:\\Windows\\Branding as on Windows 7 (the System page's Windows Edition)."""
     source = assets / 'branding'
-    target = prefix.path / 'drive_c/windows/Branding/Basebrd'
+    target = prefix.path / 'drive_c/windows/Branding'
     ui = json.loads((assets / 'media.json').read_text())['ui_language']
-    for name in ('basebrd.dll', f'{ui}/basebrd.dll.mui'):
+    for name, folder in (('basebrd.dll', 'Basebrd'), (f'{ui}/basebrd.dll.mui', 'Basebrd'),
+                         ('shellbrd.dll', 'ShellBrd')):
         if (source / name).is_file():
-            prefix.place(source / name, target / name)
+            prefix.place(source / name, target / folder / name)
 
 
 def wow64_files(prefix, assets, ui):

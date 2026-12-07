@@ -116,9 +116,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   XP と同じく Wine の 0218 が Linux のホスト名にし（polkit がセッションの Windows 7 の見た目の画面でパスワードを聞きます）、
   Windows 7 と同じく再起動を求めるメッセージと「後で再起動する」が出ます。「システムの保護」と「リモート」のタブは入れていません。
   スタート メニューの「コンピューター」の「プロパティ」（`control system`、Wine の 0258）は Windows 7 と同じくコントロール パネルの
-  「システム」のページ（systemcpl.dll）を開きます。ページが import する slc.dll の関数を Wine の 0257 が持ち（ライセンス認証は「状態を確認できません」）、エディションの名前は
-  `win7.py stage` が `C:\Windows\Branding\Basebrd` に置く basebrd.dll（と MUI）から出ます。ロゴ（shellbrd.dll）は、置くとスタート
-  メニューが描かれなくなったので入れていません。左の「システムの詳細設定」は
+  「システム」のページ（systemcpl.dll）を開きます。ページが import する slc.dll の関数を Wine の 0257 が持ち（ライセンス認証は「状態を確認できません」）、エディションの名前と
+  ロゴは `win7.py stage` が `C:\Windows\Branding` に置く basebrd.dll（と MUI）と shellbrd.dll から出ます。左の「システムの詳細設定」は
   `SystemPropertiesAdvanced.exe` の「詳細設定」タブを開きます。「リモートの設定」「システムの保護」はそのタブが無いので「コンピューター名」
   タブで開きます。プレフィックスは Wine の既定の Windows 10 なので「Service Pack 1」の行は出ず、Windows エクスペリエンス インデックス
   （WinSAT）は「システムの評価を取得しています」のままです。

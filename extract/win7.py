@@ -78,7 +78,7 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # {60664caf-...}, without which Display.dll opens no window; Wine patches 0252 to 0256 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
-# from basebrd.dll below, its links to System Properties' tabs).
+# and logo from the branding DLLs below, its links to System Properties' tabs).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
@@ -223,11 +223,11 @@ def select(paths, lang_dir, lang):
         want(f'Windows/SysWOW64/{name}', f'syswow64/{name}')
         want(f'Windows/SysWOW64/{lang_dir}/{name}.mui', f'syswow64/{lang_dir}/{name}.mui', required=False)
     # The edition's name on the logon screen (greeter/w7logon.py), and with its
-    # strings on the System page (prefix/win7.py). Not shellbrd.dll, the System
-    # page's logo: with it the Start menu was not drawn.
+    # strings and the logo (shellbrd.dll) on the System page (prefix/win7.py)
     want('Windows/Branding/Basebrd/basebrd.dll', 'branding/basebrd.dll')
     want(f'Windows/Branding/Basebrd/{lang_dir}/basebrd.dll.mui', f'branding/{lang_dir}/basebrd.dll.mui',
          required=False)
+    want('Windows/Branding/ShellBrd/shellbrd.dll', 'branding/shellbrd.dll', required=False)
     # Read for its I-beam and crosshair cursors only (greeter/cursors.py --win7)
     want('Windows/System32/user32.dll', 'cursors/user32.dll')
     # Read for the text file's type names only ("Text Document", prefix/win7.py)
