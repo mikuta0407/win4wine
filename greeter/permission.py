@@ -4,7 +4,9 @@ pointer, and polkit's helper. It needs no X connection.
 
 The dialog is our own layout with the banner of XP's "Enter Network Password"
 (credui.dll's bitmap 1101), XP's padlock (shell32.dll's icon at index 47),
-Luna's frame, buttons and fields, and Tahoma. Its title is ours.
+Luna's frame, buttons and fields, and Tahoma. Its title is ours. The ReactOS
+shell's is ClassicDialog, the Windows 7 shell's greeter/w7permission.py
+(dialog() chooses by the shell's files).
 
 Everything polkit passes on may come from any program: it is drawn as plain
 text, without control and bidirectional characters, and cut to what fits.
@@ -359,6 +361,14 @@ class Dialog:
             cr.fill()
         cr.restore()
 
+    def current(self, prompt):
+        """The layout for what PROMPT shows (one for XP's and ReactOS's)."""
+        return self.layout
+
+    def fade(self, data, width, height):
+        """The screen behind the dialog: XP's fade (fade())."""
+        return fade(data, width, height)
+
     def render(self, prompt, background, x, y):
         """The dialog over the part of BACKGROUND at X, Y: a surface of its size."""
         surface = cairo.ImageSurface(cairo.FORMAT_RGB24, self.layout.width, self.layout.height)
@@ -493,14 +503,25 @@ class ClassicDialog(Dialog):
             self.text(cr, label, (x + pushed, y + pushed, w, h), color=color, center=True)
 
 
-def dialog(assets, dpi=96):
-    """The dialog for the shell whose files ASSETS are: ReactOS's
-    (extract/reactos.py's manifest names it) or XP's."""
+def shell_of(assets):
+    """Whose files ASSETS are: 'reactos' (extract/reactos.py's manifest names
+    it), 'win7' (extract/win7.py's, with aero.msstyles) or 'xp'."""
+    assets = Path(assets)
     try:
-        reactos = 'reactos' in json.loads((Path(assets) / 'manifest.json').read_text())
+        if 'reactos' in json.loads((assets / 'manifest.json').read_text()):
+            return 'reactos'
     except (OSError, ValueError):
-        reactos = False
-    return (ClassicDialog if reactos else Dialog)(assets, dpi)
+        pass
+    return 'win7' if (assets / 'themes/Aero/aero.msstyles').is_file() else 'xp'
+
+
+def dialog(assets, dpi=96):
+    """The dialog for the shell whose files ASSETS are."""
+    shell = shell_of(assets)
+    if shell == 'win7':
+        import w7permission  # Windows 7's look (greeter/w7permission.py)
+        return w7permission.Dialog(assets, dpi)
+    return (ClassicDialog if shell == 'reactos' else Dialog)(assets, dpi)
 
 
 # polkit's helper ----------------------------------------------------
@@ -704,7 +725,7 @@ class Prompt:
         self.changed()
         if self.answer or pressed is None or pressed != self.hover:
             return
-        if pressed == 'cancel':
+        if pressed in ('cancel', 'close'):
             self.end('cancel')
         elif self.ready and not self.checking:
             if pressed == 'ok':

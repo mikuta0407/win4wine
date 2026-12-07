@@ -388,7 +388,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
-  ダイアログ（`greeter/xp-permission.py`）で聞きます。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+  ダイアログ（`greeter/xp-permission.py`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
+  ユーザー アカウント制御の見た目。`greeter/w7permission.py`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
 
 ### プリンタ
 
@@ -424,7 +425,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
-| スクリーンセーバー、ロック画面、管理者のパスワードの画面 | ○（X11） | ×（XP のファイルの画面を使います） |
+| スクリーンセーバー、ロック画面 | ○（X11） | ReactOS はスクリーンセーバーだけ（X11）、Windows 7 は × |
+| 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
 | Linux の列、ファイルの種類の XP のアイコン | ○ | × |
 
 ## ログイン画面（`greeter/`）

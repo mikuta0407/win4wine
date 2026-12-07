@@ -548,9 +548,9 @@ class Setting(unittest.TestCase):
         self.addCleanup(setattr, supervisor, 'POLKIT_AGENT', supervisor.POLKIT_AGENT)
         supervisor.POLKIT_AGENT = self.assets / 'agent'
 
-    def command(self, **changes):
+    def command(self, shell='xp', **changes):
         session = SimpleNamespace(permission_prompt=True, lock_screen=True, dpi=120, ipc=Path('/ipc'),
-                                  xp_assets=lambda: self.assets)
+                                  shell={'name': shell}, win7=shell == 'win7', shell_assets=lambda: self.assets)
         vars(session).update(changes)
         return self.supervisor.Session.agent_command(session)
 
@@ -569,6 +569,19 @@ class Setting(unittest.TestCase):
             (self.assets / name).rename(self.assets / 'away')
             self.assertIsNone(self.command(), name)
             (self.assets / 'away').rename(self.assets / name)
+
+    def test_other_shells(self):
+        """ReactOS's and Windows 7's prompts want their own shell's files."""
+        (self.assets / 'manifest.json').write_text('{}')
+        for shell, names in (('reactos', ('resources/credui.dll', 'fonts/tahoma.ttf')),
+                             ('win7', ('themes/Aero/aero.msstyles', 'system32/imageres.dll',
+                                       'system32/authui.dll'))):
+            self.assertIsNone(self.command(shell), shell)
+            for name in names:
+                (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.assets / name).write_bytes(b'')
+            command = self.command(shell, lock_screen=False)
+            self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets)], shell)
 
 
 if __name__ == '__main__':

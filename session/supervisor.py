@@ -154,11 +154,13 @@ class Session:
             'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
         # Screen savers, Power Options' monitor and standby timers, XP's lock
         # screen and the permission prompt (session/screen.py), in the XP and
-        # ReactOS sessions on X. Wine's LockWorkStation asks for the lock in a
+        # ReactOS sessions on X; in the Windows 7 session on X only the
+        # permission prompt. Wine's LockWorkStation asks for the lock in a
         # file. The lock screen is XP's: the ReactOS session has none yet.
         self.guard = None
         xp = self.shell['marker'] == 'xp-shell.json'
-        self.guarded = (xp or self.shell['name'] == 'reactos') and not self.compositor
+        self.win7 = self.shell['name'] == 'win7'
+        self.guarded = (xp or self.shell['name'] == 'reactos' or self.win7) and not self.compositor
         self.screen_saver = config.get('screen_saver', True)
         self.lock_screen = xp and self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
@@ -458,12 +460,13 @@ class Session:
 
     def shell_assets(self):
         """The shell's files the prefix was made from: XP's (xp_assets) or, for
-        ReactOS's shell, its marker's "assets" (prefix/reactos.py)."""
-        if self.shell['name'] == 'reactos':
+        ReactOS's and Windows 7's shells, their marker's "assets"
+        (prefix/reactos.py, prefix/win7.py)."""
+        if self.shell['name'] in ('reactos', 'win7'):
             try:
                 return Path(json.loads((self.prefix / self.shell['marker']).read_text())['assets'])
             except (OSError, ValueError, KeyError):
-                return ROOT / '.local/assets-reactos'
+                return ROOT / f'.local/assets-{self.shell["name"]}'
         return self.xp_assets()
 
     def xp_assets(self):
@@ -533,6 +536,10 @@ class Session:
         if (assets / 'manifest.json').is_file() and self.shell['name'] == 'reactos':
             # ReactOS's classic look (greeter/permission.py ClassicDialog).
             needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'resources/credui.dll', assets / 'fonts/tahoma.ttf')
+        elif self.win7:
+            # Windows 7's User Account Control look (greeter/w7permission.py).
+            needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'themes/Aero/aero.msstyles',
+                      assets / 'system32/imageres.dll', assets / 'system32/authui.dll')
         else:
             needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
         missing = [str(path) for path in needed if not path.is_file()]
@@ -549,7 +556,8 @@ class Session:
         if not self.guarded or self.guard:
             return
         idle = ROOT / '.local/bridge/idle-watch'
-        if self.screen_saver and not os.access(idle, os.X_OK):
+        saver = self.screen_saver and not self.win7  # Windows 7's: not yet
+        if saver and not os.access(idle, os.X_OK):
             print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
         lock = logind = None
         locker = ROOT / '.local/bridge/xp-lock'
@@ -564,7 +572,7 @@ class Session:
                 print('logind-watch is not built (bridge-wm/build.sh): no lock on suspend', file=sys.stderr)
         self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
                             saver_command=[self.wine],
-                            idle_command=[str(idle)] if self.screen_saver and os.access(idle, os.X_OK) else None,
+                            idle_command=[str(idle)] if saver and os.access(idle, os.X_OK) else None,
                             lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True,
                             agent_command=self.agent_command())
         self.guard.start()
