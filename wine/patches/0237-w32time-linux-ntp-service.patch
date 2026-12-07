@@ -21,33 +21,41 @@ synchronization off, and starts it to turn it on; ReactOS's only writes
 Parameters\Type and calls W32TimeSyncNow.
 Wine before: there was no w32time.dll; Windows 7's page said that the
 service did not run and XP's that it could not get the status.
-Change: a builtin w32time.dll and a W32Time service (wine.inf,
-automatic start, the LocalServiceNetworkRestricted svchost). In a
-win4wine session (WIN4WINE_SETTINGS) it takes the Linux settings
-through session/settings.py ntp-status at each start: whether
-systemd-timedated synchronizes (Type NTP or NoSync), the server
-(NtpServer, and the one selected in DateTime\Servers, in the registry
-of 64-bit and 32-bit programs) and when it last did. A change to Type
-(PARAMCHANGE, a stop, a start, or the registry watched) turns Linux's
-on or off (settings.py ntp, polkit asks for a password); a Linux change
-made meanwhile wins at the next start. Another server is not taken: the
-registry goes back to Linux's. W32TimeSyncNow runs settings.py
-ntp-sync (systemd-timesyncd restarted). The status functions report
-Linux's: the last synchronization, the next (from timesyncd's poll
-interval) and the server. Outside a session the status comes from
-systemd-timesyncd's files. Tests (they pass on Windows 7).
+Change: a builtin w32time.dll and a W32Time service (wine.inf, automatic
+start, the LocalServiceNetworkRestricted svchost). In a win4wine session
+(WIN4WINE_SETTINGS) it takes the Linux settings through
+session/settings.py ntp-status at each start: whether systemd-timedated
+synchronizes (Type NTP or NoSync), the server (NtpServer, and the one
+selected in DateTime\Servers, in the registry of 64-bit and 32-bit
+programs) and when it last did. A change to Type (PARAMCHANGE, a stop, a
+start, or the registry watched) turns Linux's on or off (settings.py
+ntp, polkit asks for a password); a Linux change made meanwhile wins at
+the next start. When Linux does not change (the password is not given),
+a stop does not stop the service: it runs again and starts automatically
+(Windows 7's Date and Time disables it to turn synchronization off and
+shows synchronization by it running). Another server is not taken: the
+registry goes back to Linux's. W32TimeSyncNow runs settings.py ntp-sync
+(systemd-timesyncd restarted). The status functions report Linux's: the
+last synchronization, the next (from timesyncd's poll interval) and the
+server. Outside a session the status comes from systemd-timesyncd's
+files. Tests (they pass on Windows 7).
 Scope: every prefix (a prefix gets the service with its next update);
 the Linux settings only in a win4wine session.
 ---
  configure                      |   3 +
  configure.ac                   |   2 +
  dlls/w32time/Makefile.in       |   5 +
- dlls/w32time/main.c            | 669 +++++++++++++++++++++++++++++++++
+ dlls/w32time/main.c            | 685 +++++++++++++++++++++++++++++++++
  dlls/w32time/tests/Makefile.in |   5 +
  dlls/w32time/tests/w32time.c   | 223 +++++++++++
  dlls/w32time/w32time.spec      |  29 ++
  loader/wine.inf.in             |  28 ++
- 8 files changed, 964 insertions(+)
+ 8 files changed, 980 insertions(+)
+ create mode 100644 dlls/w32time/Makefile.in
+ create mode 100644 dlls/w32time/main.c
+ create mode 100644 dlls/w32time/tests/Makefile.in
+ create mode 100644 dlls/w32time/tests/w32time.c
+ create mode 100644 dlls/w32time/w32time.spec
 
 diff --git a/configure b/configure
 index 8d84cdf2..646535f5 100755
@@ -96,10 +104,10 @@ index 00000000..e2f9fb9c
 +	main.c
 diff --git a/dlls/w32time/main.c b/dlls/w32time/main.c
 new file mode 100644
-index 00000000..3a46c9bb
+index 00000000..4f0df945
 --- /dev/null
 +++ b/dlls/w32time/main.c
-@@ -0,0 +1,669 @@
+@@ -0,0 +1,685 @@
 +/*
 + * Windows Time service
 + *
@@ -490,6 +498,23 @@ index 00000000..3a46c9bb
 +    registry_from_linux( &ntp );
 +}
 +
++/* Date and Time makes it start on demand (XP) or disables it (Windows 7)
++ * when it turns synchronization off, as Windows 7's starts when the network
++ * comes up; this one takes the Linux settings at each logon */
++static void start_automatically(void)
++{
++    SC_HANDLE manager, service;
++
++    if (!(manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_CONNECT ))) return;
++    if ((service = OpenServiceW( manager, L"W32Time", SERVICE_CHANGE_CONFIG )))
++    {
++        ChangeServiceConfigW( service, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
++                              NULL, NULL, NULL, NULL, NULL, NULL, NULL );
++        CloseServiceHandle( service );
++    }
++    CloseServiceHandle( manager );
++}
++
 +/* At the start: the Linux system's settings, if they changed since the
 + * service last took them; otherwise the registry's, which Date and Time
 + * changes before it starts the service (it stops it to turn
@@ -498,22 +523,9 @@ index 00000000..3a46c9bb
 +{
 +    struct linux_ntp ntp;
 +    WCHAR *mirror = get_string( MIRROR, L"LinuxType" );
-+    SC_HANDLE manager, service;
 +    BOOL linux_changed;
 +
-+    /* Date and Time makes it start on demand, as Windows 7's starts when the
-+     * network comes up; this one takes the Linux settings at each logon */
-+    if ((manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_CONNECT )))
-+    {
-+        if ((service = OpenServiceW( manager, L"W32Time", SERVICE_CHANGE_CONFIG )))
-+        {
-+            ChangeServiceConfigW( service, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
-+                                  NULL, NULL, NULL, NULL, NULL, NULL, NULL );
-+            CloseServiceHandle( service );
-+        }
-+        CloseServiceHandle( manager );
-+    }
-+
++    start_automatically();
 +    get_linux_ntp( &ntp );
 +    linux_changed = !mirror || wcscmp( mirror, ntp.enabled ? L"NTP" : L"NoSync" );
 +    free( mirror );
@@ -549,12 +561,24 @@ index 00000000..3a46c9bb
 +    for (;;)
 +    {
 +        if (parameters) RegNotifyChangeKeyValue( parameters, FALSE, REG_NOTIFY_CHANGE_LAST_SET, registry_event, TRUE );
-+        if (WaitForMultipleObjects( parameters ? 3 : 2, events, FALSE, INFINITE ) == WAIT_OBJECT_0) break;
-+        if (in_session()) apply_settings();
++        if (WaitForMultipleObjects( parameters ? 3 : 2, events, FALSE, INFINITE ) != WAIT_OBJECT_0)
++        {
++            if (in_session()) apply_settings();
++            continue;
++        }
++        if (!stopped || !in_session()) break;
++        /* Date and Time stops the service to turn synchronization off; when
++         * Linux does not (the password was not given), the service goes on,
++         * as Date and Time shows synchronization by it running */
++        apply_settings();
++        if (!type_synchronizes()) break;
++        TRACE( "Linux still synchronizes, running again\n" );
++        stopped = FALSE;
++        ResetEvent( stop_event );
++        set_state( SERVICE_RUNNING );
++        start_automatically();
 +    }
 +    if (parameters) RegCloseKey( parameters );
-+    /* Date and Time stops the service to turn synchronization off */
-+    if (stopped && in_session()) apply_settings();
 +
 +    set_state( SERVICE_STOPPED );
 +    CloseHandle( registry_event );
