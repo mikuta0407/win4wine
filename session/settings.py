@@ -12,6 +12,7 @@
   settings.py description TEXT    describe it (its "pretty" host name)
   settings.py ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
   settings.py ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)
+  settings.py adapters FILE       the network adapters and their TCP/IP settings, into FILE
   settings.py ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE
   settings.py ntp on|off          synchronize with network time servers, or not
   settings.py ntp-sync            synchronize now; exit status 0 when it did
@@ -74,6 +75,15 @@ without waiting for it. NetworkManager asks polkit for an administrator's
 password where the system wants one. Exit status 0 when the change was made,
 3 for a value NetworkManager does not take.
 
+ReactOS's Network Connections (its netshell.dll and netcfgx.dll) list the
+network adapters that Wine's setupapi.dll makes of the Linux interfaces
+(Wine patch 0261), from adapters: a block of KEY=VALUE lines for each
+Ethernet or wireless interface, the blocks apart by an empty line, with
+index (the interface's index, which Wine's adapter has too), name, model
+(the device's, from udev), uuid (the NetworkManager profile that the
+interface uses or would use, or none) and that profile's ipv4-get settings.
+The TCP/IP settings that ReactOS's dialogs change go back with ipv4-set.
+
 Internet Time (Wine's w32time.dll, Wine patch 0237, the Windows Time
 service that Date and Time asks): ntp-status writes can (the system has an
 NTP client that systemd-timedated drives), enabled (it runs), synchronized
@@ -92,6 +102,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import shutil
 import subprocess
 import sys
 import time
@@ -477,6 +488,7 @@ def set_description(text):
 IPV4_FIELDS = ('ipv4.method', 'ipv4.addresses', 'ipv4.gateway', 'ipv4.dns', 'ipv4.ignore-auto-dns',
                'ipv4.dns-search', 'ipv4.route-metric', 'ipv4.routes', 'connection.interface-name', 'GENERAL.STATE')
 UUID = re.compile(r'[0-9A-Fa-f-]{8,64}')
+SYS_NET = Path('/sys/class/net')
 
 
 def nmcli(*arguments):
@@ -502,10 +514,18 @@ def default_routes(routes):
 
 
 def ipv4_get(uuid):
+    lines = ipv4_lines(uuid)
+    if lines is None:
+        return 1
+    print('\n'.join(lines))
+    return 0
+
+
+def ipv4_lines(uuid):
     done = nmcli('-t', '-g', ','.join(IPV4_FIELDS), 'connection', 'show', 'uuid', uuid)
     if done.returncode:
         log(f'ipv4-get: {done.stderr.strip()}')
-        return 1
+        return None
     values = dict(zip(IPV4_FIELDS, done.stdout.split('\n')))
     lines = [f"method={values.get('ipv4.method', '')}"]
     lines += [f'address={address}' for address in nm_list(values.get('ipv4.addresses', ''))]
@@ -520,8 +540,60 @@ def ipv4_get(uuid):
     device = values.get('connection.interface-name', '').strip()
     lines.append(f"device={'' if device == '--' else device}")
     lines.append(f"active={1 if values.get('GENERAL.STATE', '').strip() == 'activated' else 0}")
-    print('\n'.join(lines))
-    return 0
+    return lines
+
+
+def interface_profiles():
+    """Interface name -> the UUID of the NetworkManager profile it uses: the
+    active one, or else one made for it (the first that names it)."""
+    profiles = {}
+    done = nmcli('-t', '-f', 'UUID,DEVICE', 'connection', 'show', '--active')
+    for line in done.stdout.splitlines() if not done.returncode else []:
+        uuid, _, device = line.partition(':')
+        if device and device not in profiles:
+            profiles[device] = uuid
+    done = nmcli('-t', '-g', 'UUID', 'connection', 'show')
+    for uuid in done.stdout.split() if not done.returncode else []:
+        named = nmcli('-t', '-g', 'connection.interface-name', 'connection', 'show', 'uuid', uuid)
+        device = named.stdout.strip() if not named.returncode else ''
+        if device and device not in profiles:
+            profiles[device] = uuid
+    return profiles
+
+
+def adapters(target):
+    """The Ethernet and wireless interfaces (ARPHRD_ETHER, not bridges), with
+    their profiles' TCP/IP settings, into TARGET."""
+    blocks = []
+    profiles = interface_profiles() if shutil.which('nmcli') else {}
+    interfaces = []
+    for path in SYS_NET.iterdir():
+        try:
+            if (path / 'type').read_text().strip() == '1' and not (path / 'bridge').exists():
+                interfaces.append((int((path / 'ifindex').read_text()), path))
+        except (OSError, ValueError):
+            continue
+    # in the order the system made them, as Windows names new connections
+    for index, path in sorted(interfaces):
+        model = ''
+        done = subprocess.run(['udevadm', 'info', '-q', 'property', '-p', str(path)],
+                              capture_output=True, text=True)
+        properties = dict(line.partition('=')[::2] for line in done.stdout.splitlines())
+        vendor = properties.get('ID_VENDOR_FROM_DATABASE', '')
+        model = properties.get('ID_MODEL_FROM_DATABASE', '')
+        model = f'{vendor} {model}'.strip() if model else ''
+        uuid = profiles.get(path.name, '')
+        lines = [f'index={index}', f'name={path.name}', f'model={model}', f'uuid={uuid}',
+                 f"wireless={1 if (path / 'wireless').exists() else 0}"]
+        settings = ipv4_lines(uuid) if uuid else None
+        lines += [line for line in settings or [] if not line.startswith(('device=', 'active='))]
+        blocks.append('\n'.join(lines) + '\n')
+    try:
+        Path(target).write_text('\n'.join(blocks))
+    except OSError as error:
+        log(f'adapters: {error}')
+        return False
+    return True
 
 
 def ipv4_values(arguments):
@@ -625,6 +697,8 @@ def main(arguments):
     if len(arguments) >= 2 and arguments[0] == 'ipv4-set' and UUID.fullmatch(arguments[1]):
         values = ipv4_values(arguments[2:])
         return 3 if values is None else ipv4_set(arguments[1], values)
+    if len(arguments) == 2 and arguments[0] == 'adapters':
+        return 0 if adapters(arguments[1]) else 1
     if len(arguments) == 2 and arguments[0] == 'ntp-status':
         return 0 if ntp_status(arguments[1]) else 1
     if len(arguments) == 2 and arguments[0] == 'ntp' and arguments[1] in ('on', 'off'):

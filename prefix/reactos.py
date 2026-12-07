@@ -35,8 +35,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 8
+VERSION = 9
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
+# TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
+TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'zipfldr')
 # ReactOS-only modules (no Wine builtin of the name): ros-explorer.exe loads them by name.
 EXTRA_DLLS = ('msgina',)
@@ -204,6 +206,42 @@ class Prefix:
                 # The machine's part where the 32-bit Power Options reads it.
                 path.write_text(reg, encoding='utf-16')
                 self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(path).replace('/', '\\'))
+
+    def network(self, assets):
+        """ReactOS's Network Connections (netshell.dll, netcfgx.dll and
+        ncpa.cpl, extract/reactos.py SETTINGS) as ReactOS's setup leaves them:
+        its INetCfg in ReactOS's explorer, whose folders show the connections
+        (Wine has a netcfgx.dll of its own), the class of TCP/IP's property
+        pages and TCP/IP itself (nettcpip.inf), in the prefix's language.
+        Wine patch 0261 makes the adapters of the Linux interfaces, and sends
+        the TCP/IP settings that the pages change to NetworkManager."""
+        settings, inf = Path(assets) / 'settings', Path(assets) / 'inf/nettcpip.inf'
+        if not (settings / 'netshell.dll').is_file() or not inf.is_file():
+            return
+        self.reg(r'HKCU\Software\Wine\AppDefaults\ros-explorer.exe\DllOverrides', 'netcfgx', 'native')
+        clsid = r'HKCR\CLSID\{A907657F-6FDF-11D0-8EFB-00C04FD912B2}\InProcServer32'
+        self.reg(clsid, None, r'C:\windows\system32\netcfgx.dll', view=32)
+        self.reg(clsid, 'ThreadingModel', 'Both', view=32)
+        text = inf.read_bytes().decode('utf-16', 'replace')
+        language = {'ja': 0x411}.get(self.lang, 0x409)
+        strings = inf_section(text, 'strings')
+        for name in (f'strings.{language & 0x3ff:04x}', f'strings.{language:04x}'):
+            strings.update(inf_section(text, name))
+        key = (r'HKLM\System\CurrentControlSet\Control\Network\{4D36E975-E325-11CE-BFC1-08002BE10318}'
+               + '\\' + TCPIP_INSTANCE)
+        self.reg(key, 'ComponentId', 'ms_tcpip')
+        self.reg(key, 'Description', strings.get('MS_TCPIP.DisplayName', 'Internet Protocol Version 4 (TCP/IPv4)'))
+        self.reg(key, 'Characteristics', 0xa0, 'REG_DWORD')
+        self.reg(key + r'\Ndi', 'ClsId', '{A907657F-6FDF-11D0-8EFB-00C04FD912B2}')
+        self.reg(key + r'\Ndi', 'HelpText', strings.get('TCPIP_DEF', 'Transmission Control Protocol/Internet Protocol'))
+        self.reg(key + r'\Ndi', 'Service', 'Tcpip')
+        # nettcpip.inf's; without it ReactOS's TCP/IP pages cannot save their settings
+        parameters = registry_values(self.path / 'system.reg',
+                                     r'System\\ControlSet001\\Services\\Tcpip\\Parameters')
+        if 'SearchList' not in parameters:
+            self.reg(r'HKLM\System\CurrentControlSet\Services\Tcpip\Parameters', 'SearchList', '')
+        # the folder, and the connections' notification icons that the taskbar loads
+        self.run(r'C:\windows\syswow64\regsvr32.exe', '/s', r'C:\windows\system32\netshell.dll')
 
     def volume_lines(self):
         """Volume Control shows the lines the user chose under Options >
@@ -442,6 +480,7 @@ def create(assets, dest, home, wine, lang, theme='classic'):
         prefix.place_settings(assets)
         prefix.registrations()
         prefix.power_schemes(assets)
+        prefix.network(assets)
         prefix.volume_lines()
         prefix.appearance(theme)
     finally:
@@ -511,6 +550,7 @@ def stage(dest, wine=None):
         prefix.place_settings(config['assets'])
         prefix.registrations()
         prefix.power_schemes(config['assets'])
+        prefix.network(config['assets'])
         prefix.volume_lines()
         current = timestamp.read_text().strip() if timestamp.is_file() else ''
         temp = version.with_suffix('.tmp')

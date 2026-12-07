@@ -347,7 +347,19 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `NV Hostname` から、説明をレジストリの `srvcomment` から読み書きするので、Wine（パッチ 0220）はその値を Linux の
   ホスト名と pretty host name に合わせます。画面の「設定」の解像度は、ReactOS と同じく今と同じリフレッシュレートの
   モードだけが出ます。
-- まだ Linux につないでいないもの: ReactOS のシェルのネットワーク接続（ReactOS の ncpa.cpl）、「インターネット時刻」で選んだサーバー、電源オプションの「電源ボタンを押したとき」と
+- ReactOS のシェルのネットワーク接続（ReactOS の netshell.dll、netcfgx.dll、ncpa.cpl）: Wine にはネットワーク アダプタの
+  デバイスが無いので、ReactOS のセッションでは Wine の setupapi（パッチ 0261）が、アダプタのクラスを数えるときに、Linux の
+  Ethernet と無線のインターフェイスのデバイスと接続のキーを、Windows のクラス インストーラと同じ形でレジストリに書きます
+  （設定の補助の `settings.py adapters` が、インターフェイスの番号、名前、udev の型名、NetworkManager のプロファイルと
+  その IPv4 の設定を出します）。接続の名前は ReactOS と同じ「Network Connection」に番号です。状態の画面（速度と
+  送受信のバイト数）も ReactOS のものです。TCP/IP の設定は Windows と同じく
+  `Tcpip\Parameters\Interfaces\{GUID}` に置き、ReactOS の「インターネット プロトコル (TCP/IP) のプロパティ」が書き換えると、
+  Wine がそれを見て（1 秒待ってから）そのプロファイルに `settings.py ipv4-set` で渡します（自動取得か手動のアドレス・マスク・
+  ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。自動取得かどうかは GetAdaptersInfo がこの設定から
+  答えます（パッチ 0260）。prefix（`prefix/reactos.py`）は、ReactOS の explorer に ReactOS の netcfgx.dll を使わせ、
+  TCP/IP の画面のクラスと TCP/IP の項目（名前は nettcpip.inf から）、ReactOS の導入が書く `SearchList`（無いと ReactOS の
+  TCP/IP の画面が保存で落ちます）を入れます。コントロール パネルの「Network Connections」から開きます。
+- まだ Linux につないでいないもの: ReactOS のネットワーク接続の「無効にする」「修復」「構成」、プロファイルの無いインターフェイス（変更は渡しません）、つないだ後に増えたインターフェイスの TCP/IP の項目のチェック、「インターネット時刻」で選んだサーバー、電源オプションの「電源ボタンを押したとき」と
   「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
   「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
   サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の

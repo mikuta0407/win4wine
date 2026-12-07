@@ -257,3 +257,5 @@
 0257-slc-genuine-local.patch
 0258-control-win7-system-page.patch
 0259-rundll32-win7-shell32-entry-points.patch
+0260-iphlpapi-dhcp-enabled-from-tcpip-parameters.patch
+0261-setupapi-reactos-network-adapters.patch

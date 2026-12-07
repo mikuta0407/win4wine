@@ -335,6 +335,50 @@ class Settings(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.calls()[1:], ['nmcli --wait 10 device reapply dummy0', f'nmcli connection up uuid {UUID}'])
 
+    def test_adapters(self):
+        """Ethernet and wireless interfaces in index order, with their profiles' settings."""
+        net = self.dir / 'net'
+        for name, index, kind, extra in (('wlan0', 5, '1', 'wireless'), ('lo', 1, '772', None),
+                                          ('enp1s0', 2, '1', None), ('br0', 3, '1', 'bridge'),
+                                          ('eth9', 7, '1', None)):
+            (net / name).mkdir(parents=True)
+            (net / name / 'ifindex').write_text(f'{index}\n')
+            (net / name / 'type').write_text(f'{kind}\n')
+            if extra:
+                (net / name / extra).mkdir()
+        (self.dir / 'udevadm').write_text("""#!/bin/sh
+case "$*" in *enp1s0*) echo ID_VENDOR_FROM_DATABASE=Intel Corporation; echo ID_MODEL_FROM_DATABASE=I211 ;; esac
+""")
+        (self.dir / 'nmcli').write_text(f"""#!/bin/sh
+case "$*" in
+*"--active"*) echo "{UUID}:enp1s0" ;;
+*"-g UUID connection show") echo {UUID}; echo 11111111-2222-3333-4444-555555555555 ;;
+*"ipv4.method"*"uuid {UUID}") cat "$(dirname "$0")/profile" ;;
+*"ipv4.method"*) printf 'auto\\n\\n\\n\\nno\\n\\n-1\\n\\nwlan0\\nactivated\\n' ;;
+*"connection.interface-name connection show uuid 1111"*) echo wlan0 ;;
+*"connection.interface-name"*) echo enp1s0 ;;
+esac
+""")
+        for name in ('udevadm', 'nmcli'):
+            (self.dir / name).chmod(0o755)
+        (self.dir / 'profile').write_text(PROFILE)
+        old_path, old_net = os.environ['PATH'], settings.SYS_NET
+        os.environ['PATH'] = f'{self.dir}:{old_path}'
+        settings.SYS_NET = net
+        try:
+            self.assertTrue(settings.adapters(self.dir / 'adapters'))
+        finally:
+            os.environ['PATH'], settings.SYS_NET = old_path, old_net
+        blocks = [block.splitlines() for block in (self.dir / 'adapters').read_text().split('\n\n')]
+        self.assertEqual(blocks, [
+            ['index=2', 'name=enp1s0', 'model=Intel Corporation I211', f'uuid={UUID}', 'wireless=0',
+             'method=manual', 'address=192.168.50.10/24', 'address=10.0.0.5/8', 'gateway=192.168.50.1',
+             'gateway=192.168.50.2/50', 'dns=1.1.1.1', 'dns=8.8.8.8', 'dns-auto=0', 'search=example.com',
+             'metric=-1'],
+            ['index=5', 'name=wlan0', 'model=', 'uuid=11111111-2222-3333-4444-555555555555', 'wireless=1',
+             'method=auto', 'dns-auto=1', 'metric=-1'],
+            ['index=7', 'name=eth9', 'model=', 'uuid=', 'wireless=0']])
+
     def test_ipv4_wrong(self):
         (self.dir / 'profile').write_text('\nactivated\ndummy0\n')
         for arguments in (('method=manual',), ('method=manual', 'address=300.1.1.1/24'), ('method=static',),

@@ -23,7 +23,8 @@ SOURCE = f'https://github.com/reactos/reactos/tree/{VERSION}-release'
 ISO = f'ReactOS-{VERSION}-i386.iso'
 
 SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'sndvol32.exe', 'powercfg.cpl',
-            'sysdm.cpl', 'netid.dll', 'desk.cpl', 'deskadp.dll', 'deskmon.dll', 'stobject.dll')
+            'sysdm.cpl', 'netid.dll', 'desk.cpl', 'deskadp.dll', 'deskmon.dll', 'stobject.dll',
+            'netshell.dll', 'ncpa.cpl', 'netcfgx.dll')
 
 # Paths inside the ISO outside reactos/ -> path in the output: the registry's
 # defaults (Power Options' schemes in the user's language, prefix/reactos.py).
@@ -52,9 +53,12 @@ FILES = {
     # patches as XP's (0213 to 0218): Date and Time (its Internet Time asks
     # Wine's w32time.dll, patch 0237), Mouse and Keyboard and Sounds and Audio Devices
     # (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
-    # System Properties with its Computer Name tab (netid.dll), and Display
-    # Properties with its adapter and monitor pages.
+    # System Properties with its Computer Name tab (netid.dll), Display
+    # Properties with its adapter and monitor pages, and Network Connections
+    # (netshell.dll, netcfgx.dll; Wine patches 0260 and 0261).
     **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
+    # TCP/IP's names for Network Connections (prefix/reactos.py network).
+    'inf/nettcpip.inf': 'inf/nettcpip.inf',
     # The cursors are read from user32.dll's resources (greeter/cursors.py).
     'system32/user32.dll': 'resources/user32.dll',
     # The permission prompt's banner of keys (greeter/permission.py).
