@@ -22,7 +22,7 @@ SHA256 = 'e5851510cf5b79ef51a76b8155dd5ef7faca1155f44d0a1d41c35b77ece4ce2a'
 SOURCE = f'https://github.com/reactos/reactos/tree/{VERSION}-release'
 ISO = f'ReactOS-{VERSION}-i386.iso'
 
-SETTINGS = ('timedate.cpl', 'w32time.dll', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'sndvol32.exe', 'powercfg.cpl',
+SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'sndvol32.exe', 'powercfg.cpl',
             'sysdm.cpl', 'netid.dll', 'desk.cpl', 'deskadp.dll', 'deskmon.dll', 'stobject.dll')
 
 # Paths inside the ISO outside reactos/ -> path in the output: the registry's
@@ -49,8 +49,8 @@ FILES = {
         'tahoma.ttf', 'tahomabd.ttf', 'Marlett.ttf', 'DroidSansFallback.ttf')},
     # ReactOS's own settings dialogs for its Control Panel (prefix/reactos.py
     # SETTINGS), whose changes reach the Linux system through the same Wine
-    # patches as XP's (0213 to 0218): Date and Time (with its Internet Time
-    # client w32time.dll), Mouse and Keyboard and Sounds and Audio Devices
+    # patches as XP's (0213 to 0218): Date and Time (its Internet Time asks
+    # Wine's w32time.dll, patch 0237), Mouse and Keyboard and Sounds and Audio Devices
     # (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
     # System Properties with its Computer Name tab (netid.dll), and Display
     # Properties with its adapter and monitor pages.

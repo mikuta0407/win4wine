@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 235 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 237 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -357,6 +357,8 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0233 | ntdll: Windows 7 のシェルでは、自分のマニフェストを持たない DLL が、読み込まれたときに有効なアクティベーション コンテキストを持つ（Windows 7 で測った動き）。「日付と時刻」のリンク（Common Controls 6 の SysLink）が作れなかった | Windows 7 のシェル |
 | 0234 | comctl32: Windows 7 のシェルでは、プロパティ シートの各ページを、そのページ自身のテンプレートのフォント（Common Controls 6 は `DS_SETFONT`、5 は `DS_SHELLFONT`）の単位で大きさを決める（Windows 7 で測った規則）。シートより大きなフォントのページが切れていた | Windows 7 のシェル |
 | 0235 | shell32: Windows 7 のシェルでは、`Control_RunDLL` がアプレットに送るメッセージの順を Windows 7 と同じにする（パラメータがあるときだけ `CPL_STARTWPARMSW`、0 なら `CPL_STARTWPARMSA`、どちらも開かなければ `CPL_DBLCLK`） | Windows 7 のシェル |
+| 0236 | shcore・shlwapi: Windows 7 の shlwapi の序数 630（`SHRegGetBoolValueFromHKCUHKLM`。HKCU に値があればそれだけで決め、なければ HKLM、なければ既定値。"1"/"yes"/"true" と "0"/"no"/"false"）と 631（`SHRegSetValue`）を、Windows 7 で測った動きどおりに足す。「日付と時刻」が 630 で「インターネット時刻」タブを足すかを決めていて、別の関数につながってタブが出なかった | すべての prefix |
+| 0237 | w32time: Windows Time サービス（W32Time）と w32time.dll を足し、Linux の NTP クライアントの代わりにする。セッションでは起動のたびに Linux の設定（同期するか、サーバー、前回の同期）をレジストリに写し、「日付と時刻」の「インターネット時刻」（XP・ReactOS・Windows 7）でのオン・オフを Linux に渡す（`session/settings.py ntp`、polkit）。「今すぐ更新」は systemd-timesyncd を再起動する。状態の関数（MS-W32T の `W32TimeQueryStatus` ほか）と設定の関数は Windows 7 で測った戻り値どおり。別のサーバーは Linux に渡さない（Linux のサーバーに戻る） | すべての prefix（Linux への反映はセッションだけ） |
 
 ## 並び順の考え方
 

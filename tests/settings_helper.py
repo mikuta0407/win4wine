@@ -4,7 +4,9 @@ timedated for the clock and the time zone, the Windows zone names it knows,
 the mouse and keyboard settings for X and for labwc's rc.xml, standby
 and hibernation, the outputs' modes it records and sets again (xrandr), the
 host name and the description it asks hostnamed for, a connection's TCP/IP
-settings it reads from and gives NetworkManager (nmcli), and its exit status. No D-Bus, no X, no root.
+settings it reads from and gives NetworkManager (nmcli), network time
+synchronization (timedated, timesyncd), and its exit status. No D-Bus, no X,
+no root.
 
     tests/settings_helper.py
 """
@@ -100,6 +102,25 @@ example.com
 dummy0
 activated
 '''
+
+# busctl for network time: get-property answers from the file "props.json"
+# (the property's name -> its value; a missing one fails); anything else is
+# noted, and fails when the file "fail" exists.
+BUSCTL_PROPERTIES = """#!/usr/bin/env python3
+import json, os, sys
+d = os.path.dirname(sys.argv[0])
+arguments = sys.argv[1:]
+with open(os.path.join(d, 'calls'), 'a') as calls:
+    calls.write(' '.join(arguments) + '\\n')
+if arguments[0] == 'get-property':
+    with open(os.path.join(d, 'props.json')) as props:
+        value = json.load(props).get(arguments[-1])
+    if value is None:
+        sys.exit(1)
+    print(json.dumps({'type': 'x', 'data': value}))
+    sys.exit(0)
+sys.exit(1 if os.path.exists(os.path.join(d, 'fail')) else 0)
+"""
 
 
 class Settings(unittest.TestCase):
@@ -329,6 +350,82 @@ class Settings(unittest.TestCase):
         done = self.run_settings('ipv4-set', UUID, 'method=auto')
         self.assertEqual(done.returncode, 1)
         self.assertIn('Insufficient privileges', done.stderr)
+
+    def ntp(self, props, clock=None):
+        """Network time with these properties of timedated and timesyncd, and
+        timesyncd's clock file touched at CLOCK (seconds since 1970) or none."""
+        (self.dir / 'busctl').write_text(BUSCTL_PROPERTIES)
+        (self.dir / 'props.json').write_text(json.dumps(props))
+        path = self.dir / 'clock'
+        if clock is not None:
+            path.touch()
+            os.utime(path, (clock, clock))
+        old = settings.TIMESYNC_CLOCK, os.environ['PATH']
+        settings.TIMESYNC_CLOCK = path
+        os.environ['PATH'] = f'{self.dir}:{old[1]}'
+
+        def restore():
+            settings.TIMESYNC_CLOCK = old[0]
+            os.environ['PATH'] = old[1]
+        self.addCleanup(restore)
+
+    def ntp_status(self):
+        out = self.dir / 'status'
+        self.assertTrue(settings.ntp_status(out))
+        return dict(line.split('=', 1) for line in out.read_text().splitlines())
+
+    def test_ntp_status(self):
+        self.ntp({'CanNTP': True, 'NTP': True, 'NTPSynchronized': True, 'ServerName': 'ntp.example.org',
+                  'PollIntervalUSec': 2048000000}, clock=1796600000)
+        self.assertEqual(self.ntp_status(), {'can': '1', 'enabled': '1', 'synchronized': '1',
+                                             'server': 'ntp.example.org', 'last': '1796600000', 'poll': '2048'})
+
+    def test_ntp_status_servers(self):
+        # Not yet connected: the first server it is given.
+        self.ntp({'CanNTP': True, 'NTP': True, 'NTPSynchronized': False, 'ServerName': '',
+                  'SystemNTPServers': [], 'FallbackNTPServers': ['0.debian.pool.ntp.org', '1.debian.pool.ntp.org']})
+        self.assertEqual(self.ntp_status(), {'can': '1', 'enabled': '1', 'synchronized': '0',
+                                             'server': '0.debian.pool.ntp.org', 'last': '0', 'poll': '0'})
+
+    def test_ntp_status_off(self):
+        # Off: no server, and timesyncd is not asked for one (D-Bus would start
+        # it); the last synchronization stays.
+        self.ntp({'CanNTP': True, 'NTP': False, 'NTPSynchronized': True, 'ServerName': 'ntp.example.org',
+                  'PollIntervalUSec': 2048000000}, clock=1796600000)
+        self.assertEqual(self.ntp_status(), {'can': '1', 'enabled': '0', 'synchronized': '1', 'server': '',
+                                             'last': '1796600000', 'poll': '0'})
+        self.assertFalse([call for call in self.calls() if 'timesync1' in call], self.calls())
+
+    def test_ntp_on_off(self):
+        self.assertEqual(self.run_settings('ntp', 'off').returncode, 0)
+        self.assertEqual(self.run_settings('ntp', 'on').returncode, 0)
+        self.assertEqual(self.calls(), [f'call --allow-interactive-authorization=yes --timeout=120 '
+                                        f'org.freedesktop.timedate1 /org/freedesktop/timedate1 '
+                                        f'org.freedesktop.timedate1 SetNTP bb {on} true' for on in ('false', 'true')])
+        self.assertEqual(self.run_settings('ntp', 'maybe').returncode, 2)
+        (self.dir / 'fail').touch()
+        self.assertEqual(self.run_settings('ntp', 'on').returncode, 1)
+
+    def test_ntp_sync(self):
+        # systemd-timesyncd: restarted, one request for polkit.
+        self.ntp({'NTP': True, 'PollIntervalUSec': 32000000}, clock=time.time() + 60)
+        self.assertTrue(settings.ntp_sync())
+        changes = [call for call in self.calls() if call.startswith('call ')]
+        self.assertEqual(changes, ['call --allow-interactive-authorization=yes --timeout=120 '
+                                   'org.freedesktop.systemd1 /org/freedesktop/systemd1 '
+                                   'org.freedesktop.systemd1.Manager RestartUnit ss systemd-timesyncd.service replace'])
+
+    def test_ntp_sync_other_client(self):
+        # Another client: off and on through timedated.
+        self.ntp({'NTP': True, 'NTPSynchronized': True})
+        self.assertTrue(settings.ntp_sync())
+        changes = [call.split()[-3:] for call in self.calls() if call.startswith('call ')]
+        self.assertEqual(changes, [['bb', 'false', 'true'], ['bb', 'true', 'true']])
+
+    def test_ntp_sync_off(self):
+        self.ntp({'NTP': False})
+        self.assertFalse(settings.ntp_sync())
+        self.assertFalse([call for call in self.calls() if call.startswith('call ')])
 
     def test_table(self):
         # Every zone CLDR names maps to a zone this system knows (tzdata).

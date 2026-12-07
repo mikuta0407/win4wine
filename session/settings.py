@@ -12,6 +12,9 @@
   settings.py description TEXT    describe it (its "pretty" host name)
   settings.py ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
   settings.py ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)
+  settings.py ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE
+  settings.py ntp on|off          synchronize with network time servers, or not
+  settings.py ntp-sync            synchronize now; exit status 0 when it did
 
 The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0213)
 when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
@@ -67,7 +70,20 @@ new settings (nmcli device reapply), or the connection is activated again,
 without waiting for it. NetworkManager asks polkit for an administrator's
 password where the system wants one. Exit status 0 when the change was made,
 3 for a value NetworkManager does not take.
+
+Internet Time (Wine's w32time.dll, Wine patch 0237, the Windows Time
+service that Date and Time asks): ntp-status writes can (the system has an
+NTP client that systemd-timedated drives), enabled (it runs), synchronized
+(the kernel's clock is), server (the server systemd-timesyncd uses, or the
+first it is given; empty for other clients), last (systemd-timesyncd's last
+synchronization, seconds since 1970; 0 when not known) and poll (its
+seconds between synchronizations; 0 when not known). ntp turns the client
+on or off through timedated; ntp-sync has it synchronize again (restarting
+systemd-timesyncd, or turning another client off and on), waiting up to 15
+seconds. polkit asks for an administrator's password where the system wants
+one.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -75,6 +91,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 import ipaddress
 import xml.etree.ElementTree as ElementTree
 
@@ -98,6 +115,10 @@ RENAMED = {
     'Asia/Rangoon': 'Asia/Yangon',
 }
 TIMEDATE = ('org.freedesktop.timedate1', '/org/freedesktop/timedate1', 'org.freedesktop.timedate1')
+TIMESYNC = ('org.freedesktop.timesync1', '/org/freedesktop/timesync1', 'org.freedesktop.timesync1.Manager')
+# Touched by systemd-timesyncd at each synchronization.
+TIMESYNC_CLOCK = Path('/var/lib/systemd/timesync/clock')
+SYSTEMD = ('org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager')
 HOSTNAME = ('org.freedesktop.hostname1', '/org/freedesktop/hostname1', 'org.freedesktop.hostname1')
 # A host name Linux takes: labels of letters, digits and hyphens, not at either end.
 LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
@@ -133,6 +154,70 @@ def set_timezone(key):
         log(f'no Linux time zone for {key!r}')
         return False
     return timedate('SetTimezone', 'sb', zone, 'true')
+
+
+def get_property(service, name):
+    """A property of a systemd service, or None."""
+    done = subprocess.run(['busctl', 'get-property', '--json=short', *service, name],
+                          capture_output=True, text=True)
+    if done.returncode:
+        return None
+    try:
+        return json.loads(done.stdout)['data']
+    except (ValueError, KeyError):
+        return None
+
+
+def clock_time():
+    try:
+        return TIMESYNC_CLOCK.stat().st_mtime
+    except OSError:
+        return None
+
+
+def ntp_status(path):
+    can, enabled = get_property(TIMEDATE, 'CanNTP'), get_property(TIMEDATE, 'NTP')
+    # Not asked while off: D-Bus would start systemd-timesyncd.
+    server = (get_property(TIMESYNC, 'ServerName') if enabled else None) or ''
+    if not server and enabled:
+        for name in ('LinkNTPServers', 'SystemNTPServers', 'FallbackNTPServers'):
+            servers = get_property(TIMESYNC, name)
+            if servers:
+                server = servers[0]
+                break
+    # the last synchronization holds while the client is off, as on Windows
+    last = clock_time()
+    lines = [f'can={int(bool(can))}', f'enabled={int(bool(enabled))}',
+             f'synchronized={int(bool(get_property(TIMEDATE, "NTPSynchronized")))}',
+             f'server={server}', f'last={int(last or 0)}',
+             f'poll={((get_property(TIMESYNC, "PollIntervalUSec") if enabled else None) or 0) // 1000000}']
+    Path(path).write_text('\n'.join(lines) + '\n')
+    return True
+
+
+def set_ntp(on):
+    return timedate('SetNTP', 'bb', 'true' if on else 'false', 'true')
+
+
+def ntp_sync():
+    """Restart the NTP client, then wait for it to synchronize."""
+    if not get_property(TIMEDATE, 'NTP'):
+        return False
+    start = time.time()
+    # One request, so that polkit asks once: systemd-timesyncd synchronizes
+    # when it starts; another client is turned off and on through timedated.
+    if get_property(TIMESYNC, 'PollIntervalUSec') is not None:
+        if not call(SYSTEMD, 'RestartUnit', 'ss', 'systemd-timesyncd.service', 'replace'):
+            return False
+    elif not set_ntp(False) or not set_ntp(True):
+        return False
+    while time.time() - start < 15:
+        last = clock_time()
+        if (last is not None and last >= int(start)) or (last is None and get_property(TIMEDATE, 'NTPSynchronized')):
+            return True
+        time.sleep(0.5)
+    log('ntp-sync: not synchronized')
+    return False
 
 
 INPUT_DEFAULTS = {'speed': 10, 'accel': 1, 'swap': 0, 'delay': 1, 'rate': 31, 'seq': 0}
@@ -522,6 +607,12 @@ def main(arguments):
     if len(arguments) >= 2 and arguments[0] == 'ipv4-set' and UUID.fullmatch(arguments[1]):
         values = ipv4_values(arguments[2:])
         return 3 if values is None else ipv4_set(arguments[1], values)
+    if len(arguments) == 2 and arguments[0] == 'ntp-status':
+        return 0 if ntp_status(arguments[1]) else 1
+    if len(arguments) == 2 and arguments[0] == 'ntp' and arguments[1] in ('on', 'off'):
+        return 0 if set_ntp(arguments[1] == 'on') else 1
+    if arguments == ['ntp-sync']:
+        return 0 if ntp_sync() else 1
     if arguments == ['display']:
         return 0 if save_display() else 1
     if arguments == ['display-restore']:

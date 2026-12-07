@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 7
+VERSION = 8
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'zipfldr')
 # ReactOS-only modules (no Wine builtin of the name): ros-explorer.exe loads them by name.
@@ -155,6 +155,16 @@ class Prefix:
         settings = Path(assets) / 'settings'
         if settings.is_dir():
             for source in settings.iterdir():
+                # Assets extracted earlier have ReactOS's w32time.dll, which
+                # sets the clock itself: Wine's (patch 0237) leaves that to
+                # the Linux system, and takes the place of ReactOS's in a
+                # prefix that had it.
+                if source.name.lower() == 'w32time.dll':
+                    placed = self.system / source.name
+                    builtin = self.wine.parent.parent / 'lib/wine/i386-windows/w32time.dll'
+                    if placed.is_file() and filecmp.cmp(source, placed, shallow=False) and builtin.is_file():
+                        self.place(builtin, placed)
+                    continue
                 self.place(source, self.system / source.name)
 
     def power_schemes(self, assets):

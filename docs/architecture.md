@@ -318,6 +318,15 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   利用者ごとの値（HKCU）を消して HKLM の値が使われるようにします。`prefix/display.py --dpi` は両方に書きます。
 - システムのプロパティ（XP の sysdm.cpl と、「コンピュータ名」タブの netid.dll）: 「変更」で決めたコンピュータ名は、Wine（パッチ 0218）の `SetComputerNameExW` が設定の補助に渡し、systemd-hostnamed が Linux のホスト名にします（管理者のパスワードは polkit が聞きます）。XP と同じく、新しい名前は再起動（ログオフし直す）までタブに「変更は再起動後に有効」と出ます。Linux が受け付けない名前（`_` など）は「コンピューター名が正しくありません」になります。新しい名前を引けるよう、`scripts/setup.sh` は libnss-myhostname を入れます（無いと sudo が「unable to resolve host」と言います）。「コンピュータの説明」は Linux の pretty host name（`/etc/machine-info`）です。ワークグループは XP と同じく WORKGROUP から始まり、変えると prefix のレジストリに残ります。タブと「変更」が XP と同じく使えるよう、Wine は Workstation サービスを動かし、TCP/IP をアダプタに結び付けた形にします。
 - ネットワーク接続の「プロパティ」（XP の netshell.dll の「全般」と、netcfgx.dll の「インターネット プロトコル (TCP/IP) のプロパティ」と「TCP/IP 詳細設定」の「IP 設定」「DNS」）: 通知領域の補助（`xp-explorer/helpers/netprops.c`。xptray.exe の一部）が、利用者の XP のファイルのダイアログを出し、NetworkManager の接続のプロファイルの IPv4 の設定を設定の補助（`settings.py ipv4-get`・`ipv4-set`）で読み書きします。IP アドレスの自動取得（DHCP）か手動のアドレス・サブネット マスク・デフォルト ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリックです（2 つ目からのゲートウェイは既定の経路にします）。XP と同じく、TCP/IP の画面の「OK」では残さず、接続のプロパティを「閉じる」と変えます。確かめ方とメッセージは XP のもの（netcfgx.dll の文字列）です。使っている接続はすぐ新しい設定になります（`nmcli device reapply`、できなければ接続し直し）。管理者のパスワードは、システムの決まりのとおり polkit が聞きます（Debian では sudo のグループの人には聞きません）。項目の名前は XP のネットワークの INF から取ります。ネットワーク接続の窓の「プロパティ」と、状態の画面の「プロパティ」から開きます。
+- 日付と時刻の「インターネット時刻」（XP、ReactOS、Windows 7）: Wine（パッチ 0237）の Windows Time サービス（W32Time。
+  w32time.dll）が Linux の NTP クライアントの代わりをします。ログオンのたびに、設定の補助（`settings.py ntp-status`）で
+  systemd-timedated が同期しているか、systemd-timesyncd のサーバー、前回の同期と同期の間隔を読み、レジストリ（`W32Time\Parameters`
+  の `Type` と `NtpServer`、`DateTime\Servers` で選ばれているサーバー）に写すので、タブには Linux のサーバーと前回・次回の
+  同期が出ます。「自動的に同期する」のオン・オフは Linux の NTP のオン・オフになり（`settings.py ntp`。管理者のパスワードは
+  polkit が聞きます）、「今すぐ更新」は systemd-timesyncd を再起動して同期させます（`settings.py ntp-sync`）。XP と
+  Windows 7 の画面はサービスに知らせ（設定の変更、オフでサービスを止め、オンで始める）、ReactOS の画面はレジストリに書くだけなので、
+  サービスはレジストリも見張ります。その間に Linux 側で変えたときは、次の起動で Linux の設定が勝ちます。別のサーバーを選んでも
+  Linux には渡さず、Linux のサーバーに戻ります（systemd-timesyncd のサーバーは設定ファイルにしかありません）。
 - ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
   マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
   そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission.py` の `ClassicDialog`。ReactOS の
@@ -329,7 +338,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `NV Hostname` から、説明をレジストリの `srvcomment` から読み書きするので、Wine（パッチ 0220）はその値を Linux の
   ホスト名と pretty host name に合わせます。画面の「設定」の解像度は、ReactOS と同じく今と同じリフレッシュレートの
   モードだけが出ます。
-- まだ Linux につないでいないもの: ReactOS のシェルのネットワーク接続（ReactOS の ncpa.cpl）、「インターネット時刻」タブ（NTP）、電源オプションの「電源ボタンを押したとき」と
+- まだ Linux につないでいないもの: ReactOS のシェルのネットワーク接続（ReactOS の ncpa.cpl）、「インターネット時刻」で選んだサーバー、電源オプションの「電源ボタンを押したとき」と
   「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
   「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
   サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の

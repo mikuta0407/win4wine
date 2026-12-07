@@ -233,3 +233,5 @@
 0233-ntdll-win7-module-activation-context.patch
 0234-comctl32-win7-propsheet-page-font.patch
 0235-shell32-win7-cpl-messages.patch
+0236-shlwapi-win7-registry-ordinals.patch
+0237-w32time-linux-ntp-service.patch

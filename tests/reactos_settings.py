@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """prefix/reactos.py's defaults for ReactOS's settings dialogs: Power
-Options' schemes from ReactOS's registry.inf in the prefix's language, and
-Volume Control's master line, with a made-up prefix and no Wine.
+Options' schemes from ReactOS's registry.inf in the prefix's language,
+Volume Control's master line, and the dialogs it places (Wine's w32time.dll
+for ReactOS's), with a made-up prefix and no Wine.
 
     tests/reactos_settings.py [ASSETS]     extract/reactos.py's output,
                                            .local/assets-reactos by default;
@@ -66,6 +67,42 @@ class VolumeLines(unittest.TestCase):
             prefix.values.clear()
             prefix.volume_lines()
             self.assertEqual(prefix.values, [])
+
+
+class PlaceSettings(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / 'prefix').mkdir()
+        self.prefix = Fake(root / 'prefix', 'en')
+        self.assets = root / 'assets'
+        (self.assets / 'settings').mkdir(parents=True)
+        (self.assets / 'settings/timedate.cpl').write_bytes(b'ReactOS timedate')
+        (self.assets / 'settings/w32time.dll').write_bytes(b'ReactOS w32time')
+        # Wine's 32-bit w32time.dll beside bin/wine, as an installed Wine has it.
+        self.prefix.wine = root / 'wine/bin/wine'
+        self.builtin = root / 'wine/lib/wine/i386-windows/w32time.dll'
+        self.builtin.parent.mkdir(parents=True)
+        self.builtin.write_bytes(b'Wine w32time')
+        self.prefix.system.mkdir(parents=True)
+
+    def test_new_prefix(self):
+        self.prefix.place_settings(self.assets)
+        self.assertEqual((self.prefix.system / 'timedate.cpl').read_bytes(), b'ReactOS timedate')
+        self.assertFalse((self.prefix.system / 'w32time.dll').exists(), "ReactOS's is not placed")
+
+    def test_reactos_replaced(self):
+        """A prefix that had ReactOS's gets Wine's."""
+        (self.prefix.system / 'w32time.dll').write_bytes(b'ReactOS w32time')
+        self.prefix.place_settings(self.assets)
+        self.assertEqual((self.prefix.system / 'w32time.dll').read_bytes(), b'Wine w32time')
+
+    def test_other_kept(self):
+        """Anything else there stays (Wine's own, or the user's)."""
+        (self.prefix.system / 'w32time.dll').write_bytes(b'another w32time')
+        self.prefix.place_settings(self.assets)
+        self.assertEqual((self.prefix.system / 'w32time.dll').read_bytes(), b'another w32time')
 
 
 @unittest.skipUnless(INF.is_file(), f'no {INF}')
