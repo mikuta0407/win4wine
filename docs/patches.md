@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 258 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 259 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -380,6 +380,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0256 | ntdll: `RTL_REGISTRY_USER` を今のユーザーのキー（`\Registry\User\<SID>`）にする。Windows 7 の Display.dll は文字の大きさ（`LogPixels`）を `RtlWriteRegistryValue(RTL_REGISTRY_USER, ...)` で書く（Windows 7 では `HKCU\Control Panel\Desktop\LogPixels` に入る）。前は無いキー `\Registry\User\CurrentUser` を開いて失敗していた。テストつき | すべて |
 | 0257 | slc: `SLIsWindowsGenuineLocal` と、`SLGetSLIDList`・`SLGetPKeyInformation`・`SLGetProductSkuInformation`（Wine のほかのライセンスの問い合わせと同じく `SL_E_RIGHT_NOT_GRANTED`）、`SLRegisterEvent`・`SLUnregisterEvent`（成功）。型は SDK の文書のとおり。Windows 7 の「システム」のページ（systemcpl.dll）が import する。前は無いか例外を出すスタブで、ページの窓が落ちていた | すべて |
 | 0258 | control: Windows 7 のセッションで、`control system`（スタート メニューの「コンピューター」の「プロパティ」が起動する）が、Windows 7 の systemcpl.dll があれば Windows 7 と同じく「システム」のページ（`shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}`）を explorer.exe で開く。前は `Control_RunDLL` に渡して何も開かなかった | Windows 7 のセッション |
+| 0259 | rundll32: Windows 7 のセッションで、Wine の shell32 に無い入口（`Options_RunDLL`。コントロール パネルの「フォルダー オプション」「タスク バーと [スタート] メニュー」）を求められたら、同じコマンド ラインを `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の複製。この名前は Windows 7 の shell の DLL を使う）で動かし直す。前は「入口が見つからない」で何も開かなかった。Wine の環境変数では、子プロセスが Windows 側の環境を Unix の環境に持たないので切り替えられない | Windows 7 のセッション |
 
 ## 並び順の考え方
 

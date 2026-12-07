@@ -173,6 +173,13 @@ class Prefix:
                 self.place(source, system / source.name)
             for source in sorted(native.glob('*/*.mui')):
                 self.place(source, system / source.parent.name / source.name)
+        # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
+        # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
+        # Windows 7's shell32 has in it (Wine 0259), as the Control Panel's Folder
+        # Options and Taskbar and Start Menu.
+        rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
+        if rundll32.is_file():
+            self.place(rundll32, self.path / 'drive_c/w7/w7-rundll32.exe')
         # Wine's own Common Controls 6, for every other program.
         wine_controls = self.wine.parent.parent / 'lib/wine/x86_64-windows/comctl32_v6.dll'
         assembly = self.path / f'drive_c/windows/winsxs/{SXS}/comctl32.dll'

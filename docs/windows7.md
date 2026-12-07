@@ -134,6 +134,13 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   （themeui.dll。Vista からの uxtheme の文書の無い序数を使います）、ClearType の調整（cttune.exe）はまだ開きません。ログオン
   直後に「ディスプレイ」が「Display1」になり「(推奨)」の付かないことがあります（Wine が最初に画面を数えるときモニターの EDID を
   読めていないことがあり、解像度を一度変えると「QEMU Monitor」などモニターの名前になります）。
+- コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`
+  を起動し、Wine の shell32 にはその入口が無いので、Wine の 0259 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
+  複製。WINE_PROGRAMS でないので Windows 7 の shell32 を使います）で動かし直します。Windows 7 と同じダイアログが開きます。「既定の
+  プログラム」は Windows 7 のページ、「キーボード」「マウス」「プログラムの追加と削除」は Wine のダイアログです。「詳細な電源オプション」
+  （rundll32 から powercfg.cpl。ページの SysLink のクラスが見つからず開きません）と、Windows 7 の「電源オプション」のページ
+  （powercpl.dll。登録すると開きますが、どのプランも「お気に入りのプラン」に入らず、実機と分け方が違うので入れていません）はまだです。
+  「管理ツール」は空のフォルダーです。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の 0240 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
   （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も 0240 で Windows 7 に
