@@ -254,3 +254,5 @@
 0254-user32-align-rects.patch
 0255-user32-set-display-config.patch
 0256-ntdll-rtl-registry-user.patch
+0257-slc-genuine-local.patch
+0258-control-win7-system-page.patch

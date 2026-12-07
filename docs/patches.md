@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 256 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 258 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -378,6 +378,8 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0254 | user32: `AlignRects`。主の矩形を原点に動かし、ほかの矩形もいっしょに動かす。フラグ 1 が無ければ 8 ドットの格子に合わせ、フラグ 2 が無ければ主の矩形に重なる・離れる矩形をいちばん近い辺に付ける。いつも TRUE（Windows 7 で測ったとおり）。前は FALSE を返すスタブで、Windows 7 の「画面の解像度」で選んでも「適用」が有効にならなかった | すべて |
 | 0255 | user32: `SetDisplayConfig` が渡された構成（`SDC_USE_SUPPLIED_DISPLAY_CONFIG`）の各パスのソースのモード（大きさ、位置、色数、向き、新しい大きさにあればパスのリフレッシュ レート）を `CDS_TEST` で確かめ、`SDC_APPLY` なら `CDS_NORESET`（`SDC_SAVE_TO_DATABASE` なら `CDS_UPDATEREGISTRY` も）で置いてまとめて変える。`SDC_*` の定数も足す。前は何もしないスタブで、Windows 7 の「画面の解像度」の「適用」が何も変えなかった | すべて |
 | 0256 | ntdll: `RTL_REGISTRY_USER` を今のユーザーのキー（`\Registry\User\<SID>`）にする。Windows 7 の Display.dll は文字の大きさ（`LogPixels`）を `RtlWriteRegistryValue(RTL_REGISTRY_USER, ...)` で書く（Windows 7 では `HKCU\Control Panel\Desktop\LogPixels` に入る）。前は無いキー `\Registry\User\CurrentUser` を開いて失敗していた。テストつき | すべて |
+| 0257 | slc: `SLIsWindowsGenuineLocal` と、`SLGetSLIDList`・`SLGetPKeyInformation`・`SLGetProductSkuInformation`（Wine のほかのライセンスの問い合わせと同じく `SL_E_RIGHT_NOT_GRANTED`）、`SLRegisterEvent`・`SLUnregisterEvent`（成功）。型は SDK の文書のとおり。Windows 7 の「システム」のページ（systemcpl.dll）が import する。前は無いか例外を出すスタブで、ページの窓が落ちていた | すべて |
+| 0258 | control: Windows 7 のセッションで、`control system`（スタート メニューの「コンピューター」の「プロパティ」が起動する）が、Windows 7 の systemcpl.dll があれば Windows 7 と同じく「システム」のページ（`shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}`）を explorer.exe で開く。前は `Control_RunDLL` に渡して何も開かなかった | Windows 7 のセッション |
 
 ## 並び順の考え方
 

@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 15
+EXTRACT_VERSION = 16
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -77,13 +77,15 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # (Display.dll: text size, screen resolution; shgina.dll's local machine object
 # {60664caf-...}, without which Display.dll opens no window; Wine patches 0252 to 0256 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
-# text size).
+# text size) and System (systemcpl.dll, the Computer's Properties; its edition
+# from basebrd.dll below, its links to System Properties' tabs).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
-            'SystemPropertiesComputerName.exe', 'Display.dll', 'shgina.dll')
+            'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
+            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
-                       'microsoft-windows-shgina')
+                       'microsoft-windows-shgina', 'microsoft-windows-systemcpl')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',
@@ -220,8 +222,12 @@ def select(paths, lang_dir, lang):
     for name in SYSWOW64:
         want(f'Windows/SysWOW64/{name}', f'syswow64/{name}')
         want(f'Windows/SysWOW64/{lang_dir}/{name}.mui', f'syswow64/{lang_dir}/{name}.mui', required=False)
-    # The edition's name on the logon screen (greeter/w7logon.py)
+    # The edition's name on the logon screen (greeter/w7logon.py), and with its
+    # strings on the System page (prefix/win7.py). Not shellbrd.dll, the System
+    # page's logo: with it the Start menu was not drawn.
     want('Windows/Branding/Basebrd/basebrd.dll', 'branding/basebrd.dll')
+    want(f'Windows/Branding/Basebrd/{lang_dir}/basebrd.dll.mui', f'branding/{lang_dir}/basebrd.dll.mui',
+         required=False)
     # Read for its I-beam and crosshair cursors only (greeter/cursors.py --win7)
     want('Windows/System32/user32.dll', 'cursors/user32.dll')
     # Read for the text file's type names only ("Text Document", prefix/win7.py)

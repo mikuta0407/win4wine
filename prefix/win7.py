@@ -654,7 +654,7 @@ POWER_PLAN_OBJECT = '{5BFF4E02-D379-4050-A382-C6504A980D46}'
 
 def settings_dialogs(prefix, assets):
     """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
-    Power Options, System Properties' Computer Name, and Display's pages in the
+    Power Options, System Properties, and the Display and System pages in the
     Control Panel window)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
     if not (assets / 'settings/powercpl.dll').is_file():
@@ -667,6 +667,17 @@ def settings_dialogs(prefix, assets):
             prefix.reg(rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', 'ThreadingModel', 'Apartment')
         finally:
             prefix.stop()
+
+
+def branding(prefix, assets):
+    """The edition's name, which winbrand.dll reads from
+    C:\\Windows\\Branding\\Basebrd as on Windows 7 (the System page's Windows Edition)."""
+    source = assets / 'branding'
+    target = prefix.path / 'drive_c/windows/Branding/Basebrd'
+    ui = json.loads((assets / 'media.json').read_text())['ui_language']
+    for name in ('basebrd.dll', f'{ui}/basebrd.dll.mui'):
+        if (source / name).is_file():
+            prefix.place(source / name, target / name)
 
 
 def wow64_files(prefix, assets, ui):
@@ -850,6 +861,7 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
+        branding(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:
