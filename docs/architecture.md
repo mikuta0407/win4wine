@@ -480,6 +480,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   MS UI Gothic などの埋め込みビットマップのある大きさ（22 ピクセルまで）は、XP と同じく ClearType になりません。
 - supervisor は Linux のアプリにも RGB のサブピクセルで描くように伝えます（`session/dpi.py`。`Xft.rgba`、fontconfig の `rgba`）。
   Wayland のアプリ（GTK など）は自分の設定（GNOME の `font-rgba-order` など）に従います。
+- 設定を変えると、その後に起動したプログラムから効きます。「標準」にしたときも、ClearType でログオンしたセッションの fontconfig
+  （サブピクセルの並び）より prefix の設定を優先します（パッチ 0263）。動いているシェルと Linux のアプリは次のログオンからです。
 - ようこそ画面は変わりません。
 
 ## Wayland のセッション（`wayland/`）

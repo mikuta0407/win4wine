@@ -260,3 +260,4 @@
 0260-iphlpapi-dhcp-enabled-from-tcpip-parameters.patch
 0261-setupapi-reactos-network-adapters.patch
 0262-combase-hbitmap-inproc-unmarshal.patch
+0263-win32u-shell-standard-smoothing.patch

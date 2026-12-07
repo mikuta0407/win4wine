@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 16
+EXTRACT_VERSION = 17
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -78,11 +78,13 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # {60664caf-...}, without which Display.dll opens no window; Wine patches 0252 to 0256 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
-# and logo from the branding DLLs below, its links to System Properties' tabs).
+# and logo from the branding DLLs below, its links to System Properties' tabs)
+# and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
+# the user, its elevated server for all users is left out).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
-            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll')
+            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl')

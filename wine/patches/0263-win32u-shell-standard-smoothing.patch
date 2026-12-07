@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: The shell session's standard font smoothing applies whatever fontconfig chooses.
+
+Purpose: after a logon with ClearType, turning ClearType off (Windows 7's
+ClearType Text Tuner, XP's Display Properties) left programs started
+afterwards drawing ClearType: the session's fontconfig keeps ClearType's
+subpixel order until the next logon, and Wine took the font's fontconfig
+setting over the prefix's standard smoothing.
+Windows behavior: the smoothing chosen in the settings applies to text drawn
+afterwards (FontSmoothing and FontSmoothingType 1, standard).
+Wine before: patch 0062 made the prefix's ClearType win over fontconfig; with
+standard smoothing each font's fontconfig rgba still chose subpixel
+rendering.
+Change: in the shell's session (win4wine_external_shell()), standard
+smoothing chosen in the prefix applies like ClearType does, whatever
+fontconfig and the X resources choose. Smoothing turned off (FontSmoothing
+0, as the ReactOS prefix has it) still leaves the choice to fontconfig.
+Programs that are running keep the setting they started with, as before.
+Scope: XP and Windows 7 shell sessions with standard smoothing.
+---
+ dlls/win32u/font.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index a2e2ac75..e642aa62 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -196,6 +196,10 @@ static const WCHAR font_assoc_keyW[] =
+ static UINT font_smoothing = GGO_BITMAP;
+ static UINT subpixel_orientation = GGO_GRAY4_BITMAP;
+ static BOOL external_cleartype;
++/* Standard smoothing chosen in the shell's session: it applies, as ClearType
++   does, whatever fontconfig chooses (the session's fontconfig keeps the
++   subpixel order of a ClearType logon until the next one). */
++static BOOL external_standard;
+ 
+ /* Whether XP's ClearType setting is on in the shell's session. */
+ BOOL font_external_cleartype(void)
+@@ -4607,9 +4611,9 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
+ 
+         if (font)
+         {
+-            /* XP's ClearType setting applies to the shell's session, whatever
+-               fontconfig and the X resources choose for Linux applications. */
+-            if (external_cleartype && lf.lfQuality != NONANTIALIASED_QUALITY &&
++            /* The shell's ClearType or standard smoothing applies to its session,
++               whatever fontconfig and the X resources choose for Linux applications. */
++            if ((external_cleartype || external_standard) && lf.lfQuality != NONANTIALIASED_QUALITY &&
+                 lf.lfQuality != ANTIALIASED_QUALITY && *aa_flags != GGO_BITMAP)
+                 *aa_flags = font_smoothing;
+             if (!*aa_flags) *aa_flags = font->aa_flags;
+@@ -4777,7 +4781,10 @@ static UINT init_font_options(void)
+                 external_cleartype = win4wine_external_shell() && font_smoothing != GGO_GRAY4_BITMAP;
+             }
+             else
++            {
+                 font_smoothing = GGO_GRAY4_BITMAP;
++                external_standard = win4wine_external_shell();
++            }
+         }
+         if (get_key_value( key, "FontSmoothingGamma", &val ) && val)
+         {
