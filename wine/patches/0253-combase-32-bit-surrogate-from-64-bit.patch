@@ -1,0 +1,124 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: Start the 32-bit surrogate for a 64-bit client asking for a 32-bit server
+
+Purpose: Windows 7's Control Panel opens its pages (Display, Screen
+Resolution) through IOpenControlPanel; that object could not be created,
+so the links did nothing.
+Windows behavior: COpenControlPanel {06622D85-6856-4460-8DE1-A81921B41C4B}
+has an AppID with an empty DllSurrogate and runs in the 32-bit dllhost
+(SysWOW64) on 64-bit Windows 7, as its registry and the process list of the
+reference machine show; 64-bit shell32 asks for it with
+CLSCTX_LOCAL_SERVER | CLSCTX_ACTIVATE_32_BIT_SERVER.
+Wine before: a 64-bit client looked the class up in the 64-bit view only,
+where it has no surrogate, and got REGDB_E_CLASSNOTREG.
+Change: a 64-bit client asking for a 32-bit server (and not a 64-bit one)
+gets the class from the 32-bit view, in the 32-bit surrogate.
+Scope: every shell; only 64-bit clients passing
+CLSCTX_ACTIVATE_32_BIT_SERVER without CLSCTX_ACTIVATE_64_BIT_SERVER.
+---
+ dlls/combase/combase.c         |  2 +-
+ dlls/combase/combase_private.h |  2 +-
+ dlls/combase/rpc.c             | 39 +++++++++++++++++++++++-----------
+ 3 files changed, 29 insertions(+), 14 deletions(-)
+
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 9a9c49eb..53991997 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -1899,7 +1899,7 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
+     /* Next try out of process */
+     if (clscontext & CLSCTX_LOCAL_SERVER)
+     {
+-        hr = rpc_get_local_class_object(rclsid, riid, obj);
++        hr = rpc_get_local_class_object(rclsid, clscontext, riid, obj);
+         if (SUCCEEDED(hr))
+             return hr;
+     }
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index ca79356e..a05084a5 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -120,7 +120,7 @@ HRESULT apartment_disconnectproxies(struct apartment *apt);
+ 
+ /* RpcSs interface */
+ HRESULT rpcss_get_next_seqid(DWORD *id);
+-HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj);
++HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID riid, void **obj);
+ HRESULT rpc_register_local_server(REFCLSID clsid, IStream *stream, DWORD flags, unsigned int *cookie);
+ HRESULT rpc_revoke_local_server(unsigned int cookie);
+ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid, const OXID_INFO *oxid_info, const IID *iid,
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index be70f2e5..8421ce9d 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -551,7 +551,7 @@ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
+     return S_OK;
+ }
+ 
+-static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
++static HRESULT create_surrogate_server(REFCLSID rclsid, DWORD clscontext, HANDLE *process)
+ {
+     static const WCHAR processidW[] = L" /PROCESSID:";
+     HKEY key;
+@@ -567,19 +567,34 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
+ 
+     TRACE("Attempting to start surrogate server for %s\n", debugstr_guid(rclsid));
+ 
+-    hr = open_key_for_clsid(rclsid, NULL, KEY_READ, &key);
+-    if (FAILED(hr) && (arch == 64 || (IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64)))
+-        hr = open_key_for_clsid(rclsid, NULL, opposite | KEY_READ, &key);
+-    if (FAILED(hr)) return hr;
+-    RegCloseKey(key);
+-
+-    hr = open_appidkey_from_clsid(rclsid, KEY_READ, &key);
+-    if (FAILED(hr) && (arch == 64 || (IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64)))
++    /* A 64-bit client asking for a 32-bit server gets the class of the 32-bit view
++     * in the 32-bit surrogate, as Windows 7's shell32 does to list 32-bit applets. */
++    if (arch == 64 && (clscontext & CLSCTX_ACTIVATE_32_BIT_SERVER) &&
++        !(clscontext & CLSCTX_ACTIVATE_64_BIT_SERVER))
+     {
++        hr = open_key_for_clsid(rclsid, NULL, opposite | KEY_READ, &key);
++        if (FAILED(hr)) return hr;
++        RegCloseKey(key);
+         hr = open_appidkey_from_clsid(rclsid, opposite | KEY_READ, &key);
++        if (FAILED(hr)) return hr;
+         is_opposite = TRUE;
+     }
+-    if (FAILED(hr)) return hr;
++    else
++    {
++        hr = open_key_for_clsid(rclsid, NULL, KEY_READ, &key);
++        if (FAILED(hr) && (arch == 64 || (IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64)))
++            hr = open_key_for_clsid(rclsid, NULL, opposite | KEY_READ, &key);
++        if (FAILED(hr)) return hr;
++        RegCloseKey(key);
++
++        hr = open_appidkey_from_clsid(rclsid, KEY_READ, &key);
++        if (FAILED(hr) && (arch == 64 || (IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64)))
++        {
++            hr = open_appidkey_from_clsid(rclsid, opposite | KEY_READ, &key);
++            is_opposite = TRUE;
++        }
++        if (FAILED(hr)) return hr;
++    }
+ 
+     size = (MAX_PATH + 1) * sizeof(WCHAR);
+     ret = RegQueryValueExW(key, L"DllSurrogate", NULL, NULL, (LPBYTE)command, &size);
+@@ -631,7 +646,7 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
+     return S_OK;
+ }
+ 
+-HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
++HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID riid, void **obj)
+ {
+     PMInterfacePointer objref = NULL;
+     IServiceProvider *local_server;
+@@ -656,7 +671,7 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
+         if (tries == 1)
+         {
+             if ((hr = create_local_service(rclsid)) && (hr = create_server(rclsid, &process)) &&
+-                (hr = create_surrogate_server(rclsid, &process)) )
++                (hr = create_surrogate_server(rclsid, clscontext, &process)) )
+                 return hr;
+         }
+ 

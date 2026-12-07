@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 14
+EXTRACT_VERSION = 15
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -73,12 +73,17 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # 0247 give the plans and the saving) and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
 # name goes to the Linux host name, Wine patch 0218; 0249 to 0251 give what
-# netid.dll needs).
+# netid.dll needs) and Display's pages in the Control Panel window
+# (Display.dll: text size, screen resolution; shgina.dll's local machine object
+# {60664caf-...}, without which Display.dll opens no window; Wine patches 0252 to 0256 give
+# the Control Panel's pictures, its page navigation, the resolution change and the
+# text size).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
-            'SystemPropertiesComputerName.exe')
+            'SystemPropertiesComputerName.exe', 'Display.dll', 'shgina.dll')
 # Their registrations (registry-settings.reg).
-SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys')
+SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
+                       'microsoft-windows-shgina')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',

@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 251 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 256 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -373,6 +373,11 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0249 | netjoin: Windows 7 の netid.dll（システムのプロパティの「コンピューター名」タブ）が import する netjoin.dll と `NetpDomainJoinLicensingCheck`。Windows 7 Professional で測ったとおり、引数に関わらず 0 を返し、何も書かない。前は netjoin.dll が無く、タブが出なかった | すべて |
 | 0250 | netapi32: `NetpwNameValidate`。名前の種類（1〜13）ごとの使えない文字、長さの上限、空の名前、点と空白だけの名前、フラグを Windows 7 で測ったとおりに判定する（正しければ 0、正しくなければ `ERROR_INVALID_NAME`、知らない種類やフラグは `ERROR_INVALID_PARAMETER`）。前はスタブで、Windows 7 の「コンピューター名/ドメイン名の変更」の OK で落ちていた | すべて |
 | 0251 | ntdll: Windows 7 のセッションで、Windows 7 のシステムのプロパティ（`SystemProperties*.exe`）も Windows 7 の Common Controls 6 を使う。シートとページ（自分のマニフェストを持つ netid.dll が作るページ）を同じ Common Controls にする。前はシートが Wine の、ページが Windows 7 の Common Controls で、Wine の PropertySheetW がページを写そうとして落ちていた | Windows 7 のセッション |
+| 0252 | user32: Windows 7 のセッションで、`LoadImage` が 32bit のビットマップを大きさを変えて読むとき、`HALFTONE` でなく画素を繰り返して縮め、アルファを残す（Windows 7 で測ったとおり）。前はアルファが消え、Windows 7 のコントロール パネルの窓（shell32 の DirectUI）の絵が透明になって窓が空だった | Windows 7 のセッション |
+| 0253 | combase: 64bit のプログラムが 32bit のサーバー（`CLSCTX_ACTIVATE_32_BIT_SERVER`、64bit の指定なし）を求めたら、32bit の側の登録のクラスを 32bit の代理（dllhost）で出す。Windows 7 のコントロール パネルの `IOpenControlPanel`（`DllSurrogate` の AppID を持ち、Windows でも SysWOW64 の dllhost で動く）がこれで作られ、「ディスプレイ」や「画面の解像度」に移れる。前は 64bit の側だけを探して「登録されていない」だった | すべて（64bit のプログラムが 32bit だけを求めるとき） |
+| 0254 | user32: `AlignRects`。主の矩形を原点に動かし、ほかの矩形もいっしょに動かす。フラグ 1 が無ければ 8 ドットの格子に合わせ、フラグ 2 が無ければ主の矩形に重なる・離れる矩形をいちばん近い辺に付ける。いつも TRUE（Windows 7 で測ったとおり）。前は FALSE を返すスタブで、Windows 7 の「画面の解像度」で選んでも「適用」が有効にならなかった | すべて |
+| 0255 | user32: `SetDisplayConfig` が渡された構成（`SDC_USE_SUPPLIED_DISPLAY_CONFIG`）の各パスのソースのモード（大きさ、位置、色数、向き、新しい大きさにあればパスのリフレッシュ レート）を `CDS_TEST` で確かめ、`SDC_APPLY` なら `CDS_NORESET`（`SDC_SAVE_TO_DATABASE` なら `CDS_UPDATEREGISTRY` も）で置いてまとめて変える。`SDC_*` の定数も足す。前は何もしないスタブで、Windows 7 の「画面の解像度」の「適用」が何も変えなかった | すべて |
+| 0256 | ntdll: `RTL_REGISTRY_USER` を今のユーザーのキー（`\Registry\User\<SID>`）にする。Windows 7 の Display.dll は文字の大きさ（`LogPixels`）を `RtlWriteRegistryValue(RTL_REGISTRY_USER, ...)` で書く（Windows 7 では `HKCU\Control Panel\Desktop\LogPixels` に入る）。前は無いキー `\Registry\User\CurrentUser` を開いて失敗していた。テストつき | すべて |
 
 ## 並び順の考え方
 

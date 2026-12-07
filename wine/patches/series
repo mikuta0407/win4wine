@@ -249,3 +249,8 @@
 0249-netjoin-licensing-check.patch
 0250-netapi32-name-validate.patch
 0251-ntdll-win7-system-properties-comctl32.patch
+0252-user32-win7-stretch-keeps-alpha.patch
+0253-combase-32-bit-surrogate-from-64-bit.patch
+0254-user32-align-rects.patch
+0255-user32-set-display-config.patch
+0256-ntdll-rtl-registry-user.patch

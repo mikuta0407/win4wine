@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 22
+VERSION = 23
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -309,6 +309,12 @@ class Prefix:
                          '/d', r'@C:\w7\res\notepad.exe.mui,-469', '/f', view)
                 self.run('reg', 'add', r'HKCR\.txt\ShellNew', '/v', 'ItemName', '/t', 'REG_EXPAND_SZ',
                          '/d', r'@C:\w7\res\notepad.exe.mui,-470', '/f', view)
+        # ShellWindows is the shell's own (explorer registers it, as on Windows 7,
+        # where the class has no InprocServer32): with Wine's ieframe.dll in the
+        # 64-bit view, the Control Panel's IOpenControlPanel found no window to
+        # open Display or Screen Resolution in.
+        self.run('reg', 'delete', r'HKCR\CLSID\{9BA05972-F6A8-11CF-A442-00A0C90A8F39}\InprocServer32', '/f',
+                 '/reg:64', check=False)
         # Linux tray icons and the input method's mode stay in the notification
         # area (Windows 7's "always show all icons and notifications").
         self.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer', 'EnableAutoTray', 0, 'REG_DWORD')
@@ -647,7 +653,9 @@ POWER_PLAN_OBJECT = '{5BFF4E02-D379-4050-A382-C6504A980D46}'
 
 
 def settings_dialogs(prefix, assets):
-    """Windows 7's settings dialogs that work in the session (Date and Time, Sound, Power Options)."""
+    """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
+    Power Options, System Properties' Computer Name, and Display's pages in the
+    Control Panel window)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
     if not (assets / 'settings/powercpl.dll').is_file():
         return
