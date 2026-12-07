@@ -1,0 +1,59 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi: Endpoint state masks as Windows 7 checks them
+
+Purpose: Windows 7's Sound control panel (mmsys.cpl) lists the audio
+devices.
+Windows behavior: IMMDeviceEnumerator::EnumAudioEndpoints fails with
+E_INVALIDARG only when the mask has none of the DEVICE_STATE_* bits and
+none of bits 28 to 30; other bits are ignored (Windows 7, measured with
+a probe). mmsys.cpl asks for 0x1000000f.
+Wine before: any bit outside DEVICE_STATEMASK_ALL was E_INVALIDARG, so
+the Sound panel found no device.
+Change: the mask is checked as Windows 7 does and only its state bits
+are used. Tests for masks 0, 0x80000000, 0x1000000f and 0x40000000.
+Scope: every prefix.
+---
+ dlls/mmdevapi/devenum.c         |  7 +++++--
+ dlls/mmdevapi/tests/mmdevenum.c | 10 ++++++++++
+ 2 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index d147d246..ebff203c 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -1120,9 +1120,12 @@ static HRESULT WINAPI MMDevEnum_EnumAudioEndpoints(IMMDeviceEnumerator *iface, E
+     *devices = NULL;
+     if (flow >= EDataFlow_enum_count)
+         return E_INVALIDARG;
+-    if (mask & ~DEVICE_STATEMASK_ALL)
++    /* win4wine: as Windows 7 (measured): a mask with none of the states and
++     * none of bits 28 to 30 is invalid, and other bits are ignored. Windows 7's
++     * Sound (mmsys.cpl) asks for 0x1000000f. */
++    if (!(mask & (DEVICE_STATEMASK_ALL | 0x70000000)))
+         return E_INVALIDARG;
+-    return MMDevCol_Create(devices, flow, mask);
++    return MMDevCol_Create(devices, flow, mask & DEVICE_STATEMASK_ALL);
+ }
+ 
+ static HRESULT WINAPI MMDevEnum_GetDefaultAudioEndpoint(IMMDeviceEnumerator *iface, EDataFlow flow, ERole role, IMMDevice **device)
+diff --git a/dlls/mmdevapi/tests/mmdevenum.c b/dlls/mmdevapi/tests/mmdevenum.c
+index 3bceefb9..c319cb12 100644
+--- a/dlls/mmdevapi/tests/mmdevenum.c
++++ b/dlls/mmdevapi/tests/mmdevenum.c
+@@ -507,6 +507,16 @@ START_TEST(mmdevenum)
+     hr = IMMDeviceEnumerator_EnumAudioEndpoints(mme, eAll, DEVICE_STATEMASK_ALL+1, &col);
+     ok(hr == E_INVALIDARG, "Setting invalid mask returned 0x%08lx\n", hr);
+ 
++    hr = IMMDeviceEnumerator_EnumAudioEndpoints(mme, eAll, 0, &col);
++    ok(hr == E_INVALIDARG, "Mask 0 returned 0x%08lx\n", hr);
++    hr = IMMDeviceEnumerator_EnumAudioEndpoints(mme, eAll, 0x80000000, &col);
++    ok(hr == E_INVALIDARG, "Mask 0x80000000 returned 0x%08lx\n", hr);
++    hr = IMMDeviceEnumerator_EnumAudioEndpoints(mme, eAll, DEVICE_STATEMASK_ALL | 0x10000000, &col);
++    ok(hr == S_OK, "Mask 0x1000000f returned 0x%08lx\n", hr);
++    if (hr == S_OK) IMMDeviceCollection_Release(col);
++    hr = IMMDeviceEnumerator_EnumAudioEndpoints(mme, eAll, 0x40000000, &col);
++    ok(hr == S_OK, "Mask 0x40000000 returned 0x%08lx\n", hr);
++    if (hr == S_OK) IMMDeviceCollection_Release(col);
+     hr = IMMDeviceEnumerator_EnumAudioEndpoints(mme, eAll, DEVICE_STATEMASK_ALL, NULL);
+     ok(hr == E_POINTER, "Invalid pointer returned: 0x%08lx\n", hr);
+ 

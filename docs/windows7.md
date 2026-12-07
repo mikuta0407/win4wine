@@ -29,6 +29,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `actxprxy` | Windows 7 のインターフェースの proxy。`w7actxprxy.dll` の名前で置きます（Wine の actxprxy.dll は Wine の DLL の proxy に残します）。Wine の更新は、Wine の actxprxy.dll にもあるインターフェース（IShellBrowser など）の proxy を Wine のものに登録し直すので、更新のあと Windows 7 の登録に戻します（Wine のものは項目 ID の一覧を最初の 1 バイトしか送らず、フォルダーのダブルクリックやスタートの「コンピューター」が開かなかった） |
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
+| `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
@@ -84,6 +85,12 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Wine の更新は Windows 7 の DLL のクラスの登録（`InProcServer32`）も Wine の shell32 のもので上書きするので（シェル項目のマーシャラーが
   "Apartment" になり、スレッドの間で項目を渡せなかった。プリンター フォルダーは Wine のものに戻った）、更新のあとインターフェースの proxy と
   一緒に Windows 7 の登録に戻します。
+- 通知領域の音量: 上の表の `stobject` などを `system32` に置き、`registry-tray.reg` を入れます（「デバイスとプリンター」と同じく、
+  登録はその `.reg` が変わったときだけ）。音量アイコンは Windows Audio サービス（Wine の 0227）が動いていることと装置のアイコン（0224）を
+  確かめて出ます。アイコンのクリックで開くフライアウト（`SndVol.exe -f`）は、Wine の 0225（ピーク メーター）、0228（タスクバーの上の
+  位置）、0229・0230（マウスで開いたときはフォーカス枠を出さない）で Windows 7 と同じに出ます。prefix は Windows 10 を名乗り、
+  `SndVol.exe` はそのときデスクトップの合成（Wine は有効と答えます）を前提にした枠を作るので、`SndVol.exe` だけ AppDefaults で
+  Windows 7 にします。
 - `win7.py stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録（「コンピューター」「コントロール パネル」
   「ネットワーク」の名前など）を入れ直します。
 

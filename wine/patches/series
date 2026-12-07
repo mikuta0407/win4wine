@@ -220,3 +220,11 @@
 0220-dlls-reactos-computer-name-to-linux.patch
 0221-dlls-reactos-tray-icons.patch
 0222-uxtheme-reactos-clock.patch
+0223-mmdevapi-win7-endpoint-masks.patch
+0224-mmdevapi-win7-endpoint-icons.patch
+0225-mmdevapi-winepulse-peak-meter.patch
+0226-comctl32-vertical-trackbar-channel.patch
+0227-audiosrv-windows-audio-service.patch
+0228-user32-win7-calculate-popup-position.patch
+0229-win32u-win7-dialog-keyboard-cues.patch
+0230-comctl32-win7-trackbar-focus-cues.patch

@@ -1,0 +1,241 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32, server: Windows 7's dialogs opened with the mouse hide their keyboard cues
+
+Purpose: in the Windows 7 shell, dialogs opened with the mouse (such as
+the volume flyout) show no focus rectangle or access key underlines
+until the keyboard is used, as on Windows 7.
+Windows behavior (Windows 7, measured with probes and a message hook):
+after WM_INITDIALOG the dialog manager sends a top-level dialog
+WM_CHANGEUISTATE(UIS_INITIALIZE, 0). DefWindowProc turns UIS_INITIALIZE
+into UIS_CLEAR after key input and UIS_SET after mouse input, for both
+cues when none is named, and sends WM_UPDATEUISTATE with the result.
+Wine before: patch 0045's keyboard cues start shown (measured on XP
+with keyboard input) and nothing sends UIS_INITIALIZE; UIS_INITIALIZE
+without flags was ignored.
+Change: the server records whether the last key or mouse button input
+was a key (get_last_input_time's new keyboard field); DefWindowProc
+converts UIS_INITIALIZE by it; the dialog manager sends UIS_INITIALIZE
+after WM_INITDIALOG.
+Scope: the Windows 7 shell only (WIN4WINE_SHELL=win7); the server's
+extra field everywhere.
+---
+ dlls/user32/dialog.c           |  5 +++++
+ dlls/win32u/defwnd.c           | 30 ++++++++++++++++++++++++++++--
+ dlls/win32u/input.c            | 19 +++++++++++++++++++
+ dlls/win32u/win32u_private.h   |  1 +
+ include/wine/server_protocol.h |  4 ++--
+ server/protocol.def            |  1 +
+ server/queue.c                 |  4 ++++
+ server/request_handlers.h      |  1 +
+ server/request_trace.h         |  1 +
+ 9 files changed, 62 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/user32/dialog.c b/dlls/user32/dialog.c
+index 478bd009..5e662950 100644
+--- a/dlls/user32/dialog.c
++++ b/dlls/user32/dialog.c
+@@ -710,6 +710,11 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
+             }
+         }
+ 
++        /* Windows 7 (measured): after WM_INITDIALOG, a top-level dialog's
++         * keyboard cues are set by the last input, hidden after mouse input. */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !(template.style & WS_CHILD) && IsWindow( hwnd ))
++            SendMessageW( hwnd, WM_CHANGEUISTATE, UIS_INITIALIZE, 0 );
++
+         if (modal_owner && (capture = GetCapture()))
+             SendMessageW( capture, WM_CANCELMODE, 0, 0 );
+ 
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 5199124f..f9051594 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -2559,9 +2559,30 @@ static UINT get_ui_state( HWND hwnd )
+     return 0;
+ }
+ 
++/* Windows 7 shell (measured on Windows 7): UIS_INITIALIZE becomes UIS_CLEAR
++ * after key input and UIS_SET after mouse input, for both cues when it names
++ * none. The dialog manager sends it to top-level dialogs: those opened with
++ * the mouse hide their focus rectangles and access keys. */
++static BOOL win7_ui_state(void)
++{
++    static int win7 = -1;
++    if (win7 < 0) win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
++    return win7;
++}
++
++static WPARAM initialized_ui_state( WPARAM wparam )
++{
++    UINT flags = HIWORD( wparam );
++
++    if (LOWORD( wparam ) != UIS_INITIALIZE || !win7_ui_state()) return wparam;
++    if (!flags) flags = UISF_HIDEFOCUS | UISF_HIDEACCEL;
++    return MAKEWPARAM( keyboard_cues() || last_input_keyboard() ? UIS_CLEAR : UIS_SET, flags );
++}
++
+ static BOOL valid_ui_state_change( WPARAM wparam )
+ {
+     UINT action = LOWORD( wparam ), flags = HIWORD( wparam );
++    if (action == UIS_INITIALIZE && !flags && win7_ui_state()) return TRUE;
+     return action >= UIS_SET && action <= UIS_INITIALIZE && flags && !(flags & ~UI_STATE_MASK);
+ }
+ 
+@@ -2583,6 +2604,7 @@ static void update_ui_state( HWND hwnd, WPARAM wparam )
+     int i;
+ 
+     if (!valid_ui_state_change( wparam )) return;
++    wparam = initialized_ui_state( wparam );
+     state = changed_ui_state( get_ui_state( hwnd ), wparam );
+     NtUserSetProp( hwnd, ui_state_prop, ULongToHandle( state | UI_STATE_SET ));
+     if (!(list = list_window_children( hwnd ))) return;
+@@ -2596,8 +2618,12 @@ static void change_ui_state( HWND hwnd, WPARAM wparam, LPARAM lparam )
+ 
+     if (!valid_ui_state_change( wparam )) return;
+     if ((get_window_long( hwnd, GWL_STYLE ) & WS_CHILD) && parent && parent != get_desktop_window())
+-        send_message( parent, WM_CHANGEUISTATE, wparam, lparam );
+-    else if (changed_ui_state( get_ui_state( hwnd ), wparam ) != get_ui_state( hwnd ))
++    {
++        send_message( parent, WM_CHANGEUISTATE, initialized_ui_state( wparam ), lparam );
++        return;
++    }
++    wparam = initialized_ui_state( wparam );
++    if (changed_ui_state( get_ui_state( hwnd ), wparam ) != get_ui_state( hwnd ))
+         send_message( hwnd, WM_UPDATEUISTATE, wparam, 0 );
+ }
+ 
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index d693ef9b..9928740b 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -953,6 +953,25 @@ DWORD get_last_input_time(void)
+     return ret;
+ }
+ 
++/***********************************************************************
++ *           last_input_keyboard
++ *
++ * Whether the last key or mouse button input (of any thread) was a key: what
++ * UIS_INITIALIZE shows or hides the keyboard cues by.
++ */
++BOOL last_input_keyboard(void)
++{
++    BOOL ret;
++
++    SERVER_START_REQ( get_last_input_time )
++    {
++        wine_server_call( req );
++        ret = reply->keyboard;
++    }
++    SERVER_END_REQ;
++    return ret;
++}
++
+ /***********************************************************************
+  *           get_preload_layouts
+  *
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 25c999d8..4951b3bb 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -95,6 +95,7 @@ extern HWND get_capture(void);
+ extern HWND get_focus(void);
+ extern DWORD get_input_state(void);
+ extern DWORD get_last_input_time(void);
++extern BOOL last_input_keyboard(void);
+ extern BOOL get_async_keyboard_state( BYTE state[256] );
+ extern BOOL set_capture_window( HWND hwnd, UINT gui_flags, HWND *prev_ret );
+ extern BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL force );
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 91ac8e9f..50bc685a 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -4268,7 +4268,7 @@ struct get_last_input_time_reply
+ {
+     struct reply_header __header;
+     unsigned int time;
+-    char __pad_12[4];
++    int          keyboard;
+ };
+ 
+ 
+@@ -7143,6 +7143,6 @@ union generic_reply
+     struct get_shared_icon_reply get_shared_icon_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 932
++#define SERVER_PROTOCOL_VERSION 933
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/protocol.def b/server/protocol.def
+index 3d763b0b..484f39f0 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -3115,6 +3115,7 @@ enum coords_relative
+ @REQ(get_last_input_time)
+ @REPLY
+     unsigned int time;
++    int          keyboard;     /* whether the last key or button input was a key */
+ @END
+ 
+ 
+diff --git a/server/queue.c b/server/queue.c
+index bf419215..890c75a1 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -224,6 +224,7 @@ static const struct object_ops thread_input_ops =
+ 
+ /* pointer to input structure of foreground thread */
+ static unsigned int last_input_time;
++static int last_input_keyboard;  /* whether the last key or button input was a key */
+ 
+ static struct cursor_pos cursor_history[64];
+ static unsigned int cursor_history_latest;
+@@ -1906,6 +1907,7 @@ static void queue_hardware_message( struct desktop *desktop, struct message *msg
+     switch ((msg_bit = get_hardware_msg_bit( msg->msg )))
+     {
+     case QS_KEY:
++        last_input_keyboard = 1;
+         if (queue_hotkey_message( desktop, msg )) return;
+         if (desktop_shm->keystate[VK_MENU] & 0x80) msg->lparam |= KF_ALTDOWN << 16;
+         if (msg->wparam == VK_SHIFT || msg->wparam == VK_LSHIFT || msg->wparam == VK_RSHIFT)
+@@ -1915,6 +1917,7 @@ static void queue_hardware_message( struct desktop *desktop, struct message *msg
+         prepend_cursor_history( msg->x, msg->y, msg->time, msg_data->info );
+         /* fallthrough */
+     case QS_MOUSEBUTTON:
++        if (msg_bit == QS_MOUSEBUTTON) last_input_keyboard = 0;
+         if (update_desktop_cursor_pos( desktop, msg->win, msg->x, msg->y )) always_queue = 1;
+         if (desktop_shm->keystate[VK_LBUTTON] & 0x80)  msg->wparam |= MK_LBUTTON;
+         if (desktop_shm->keystate[VK_MBUTTON] & 0x80)  msg->wparam |= MK_MBUTTON;
+@@ -4014,6 +4017,7 @@ DECL_HANDLER(set_caret_info)
+ DECL_HANDLER(get_last_input_time)
+ {
+     reply->time = last_input_time;
++    reply->keyboard = last_input_keyboard;
+ }
+ 
+ /* set/get the current cursor */
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+index ca45db81..89621d81 100644
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -1744,6 +1744,7 @@ C_ASSERT( offsetof(struct get_thread_input_reply, locator) == 8 );
+ C_ASSERT( sizeof(struct get_thread_input_reply) == 24 );
+ C_ASSERT( sizeof(struct get_last_input_time_request) == 16 );
+ C_ASSERT( offsetof(struct get_last_input_time_reply, time) == 8 );
++C_ASSERT( offsetof(struct get_last_input_time_reply, keyboard) == 12 );
+ C_ASSERT( sizeof(struct get_last_input_time_reply) == 16 );
+ C_ASSERT( offsetof(struct get_key_state_request, async) == 12 );
+ C_ASSERT( offsetof(struct get_key_state_request, key) == 16 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+index 579e2569..c44b23d1 100644
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -2218,6 +2218,7 @@ static void dump_get_last_input_time_request( const struct get_last_input_time_r
+ static void dump_get_last_input_time_reply( const struct get_last_input_time_reply *req )
+ {
+     fprintf( stderr, " time=%08x", req->time );
++    fprintf( stderr, ", keyboard=%d", req->keyboard );
+ }
+ 
+ static void dump_get_key_state_request( const struct get_key_state_request *req )

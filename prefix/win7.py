@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 20
+VERSION = 21
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -580,13 +580,13 @@ def class_servers(text, dlls, skip=()):
     return lines
 
 
-def devices(prefix, assets):
-    """Devices and Printers (extract/win7.py's DEVICES): their files in
-    system32 where missing or older, the device metadata store that the
-    provider of the device display objects watches, and their registrations,
-    once per registry-devices.reg. Nothing for an extraction without them."""
-    source = assets / 'devices'
-    registry = assets / 'registry-devices.reg'
+def system_files(prefix, assets, folder, title):
+    """Windows 7's files that have no Wine counterpart (extract/win7.py's
+    DEVICES in devices/, TRAY in tray/): placed in system32 where missing or
+    older, and their registrations imported once per registry-FOLDER.reg.
+    Nothing for an extraction without them."""
+    source = assets / folder
+    registry = assets / f'registry-{folder}.reg'
     if not source.is_dir() or not registry.is_file():
         return
     ui = json.loads((assets / 'media.json').read_text())['ui_language']
@@ -595,18 +595,40 @@ def devices(prefix, assets):
             prefix.place(path, prefix.system / path.name)
     for path in sorted(source.glob(f'{ui}/*.mui')):
         prefix.place(path, prefix.system / ui / path.name)
-    (prefix.path / 'drive_c/ProgramData/Microsoft/Windows/DeviceMetadataStore').mkdir(parents=True, exist_ok=True)
-    marker = prefix.path / '.w7-devices'
+    marker = prefix.path / f'.w7-{folder}'
     digest = hashlib.sha256(registry.read_bytes()).hexdigest()
     if marker.is_file() and marker.read_text().strip() == digest:
         return
-    print('Registering Devices and Printers', flush=True)
+    print(f'Registering {title}', flush=True)
     try:
         prefix.run('regedit', '/s', windows_path(registry), timeout=600)
         prefix.wait()
     finally:
         prefix.stop()
     marker.write_text(digest + '\n')
+
+
+def devices(prefix, assets):
+    """Devices and Printers, with the device metadata store that the provider
+    of the device display objects watches."""
+    if (assets / 'devices').is_dir():
+        (prefix.path / 'drive_c/ProgramData/Microsoft/Windows/DeviceMetadataStore').mkdir(parents=True, exist_ok=True)
+    system_files(prefix, assets, 'devices', 'Devices and Printers')
+
+
+def tray(prefix, assets):
+    """The notification area's volume and power icons. The volume flyout
+    (SndVol.exe) takes the frameless look of Windows 7 without glass only
+    when it is told it runs on Windows 7: the prefix says Windows 10, for
+    which it expects the desktop composition that Wine reports."""
+    system_files(prefix, assets, 'tray', 'the notification area\'s system icons')
+    if (assets / 'tray').is_dir():
+        if registry_values(prefix.path / 'user.reg',
+                           r'Software\\Wine\\AppDefaults\\SndVol.exe').get('Version') != '"win7"':
+            try:
+                prefix.reg(r'HKCU\Software\Wine\AppDefaults\SndVol.exe', 'Version', 'win7')
+            finally:
+                prefix.stop()
 
 
 def wow64_files(prefix, assets, ui):
@@ -788,6 +810,7 @@ def stage(dest, wine=None):
         controls_strings(prefix, Path(config['assets']))
         start_panel_defaults(prefix, Path(config['assets']))
         devices(prefix, Path(config['assets']))
+        tray(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:

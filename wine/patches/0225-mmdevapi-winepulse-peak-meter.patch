@@ -1,0 +1,528 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi, winepulse.drv: Audio endpoints have a peak meter
+
+Purpose: the peak meters of Windows 7's volume flyout and Volume Mixer
+move with the sound played.
+Windows behavior: IMMDevice::Activate gives IAudioMeterInformation for
+render and capture endpoints: GetPeakValue, GetChannelsPeakValues,
+GetMeteringChannelCount and QueryHardwareSupport (0: metered in
+software).
+Wine before: IAudioMeterInformation could not be activated on a device
+(only on an audio client's session), and endpointvolume.idl did not
+declare it.
+Change: mmdevapi implements the device meter with a new unix call,
+endpoint_peak. winepulse.drv reads the peaks from the sink's monitor
+source (the capture device's own source for capture); the other drivers
+report not implemented, and the meter then shows silence.
+Scope: every prefix; meters move with PulseAudio (and PipeWire's Pulse
+server) only.
+---
+ dlls/mmdevapi/audiovolume.c        | 145 +++++++++++++++++++++++++
+ dlls/mmdevapi/devenum.c            |   2 +
+ dlls/mmdevapi/mmdevapi_private.h   |   1 +
+ dlls/mmdevapi/unixlib.h            |  14 +++
+ dlls/winealsa.drv/alsa.c           |   2 +
+ dlls/winecoreaudio.drv/coreaudio.c |   2 +
+ dlls/wineoss.drv/oss.c             |   2 +
+ dlls/winepulse.drv/pulse.c         | 165 +++++++++++++++++++++++++++++
+ include/endpointvolume.idl         |  24 +++++
+ 9 files changed, 357 insertions(+)
+
+diff --git a/dlls/mmdevapi/audiovolume.c b/dlls/mmdevapi/audiovolume.c
+index 90ed9ead..882a4141 100644
+--- a/dlls/mmdevapi/audiovolume.c
++++ b/dlls/mmdevapi/audiovolume.c
+@@ -574,3 +574,148 @@ HRESULT AudioEndpointVolume_Create(MMDevice *parent, IAudioEndpointVolumeEx **pp
+     *ppv = &This->IAudioEndpointVolumeEx_iface;
+     return S_OK;
+ }
++
++/* win4wine: IAudioMeterInformation of a device: the peaks of what it plays or
++ * records, as the driver reads them from the system's mixer (in the session);
++ * silence where it cannot. Windows 7's Volume Mixer (SndVol.exe) needs it. */
++typedef struct
++{
++    IAudioMeterInformation IAudioMeterInformation_iface;
++    LONG ref;
++    char *device;
++    EDataFlow flow;
++} MeterImpl;
++
++static inline MeterImpl *impl_from_IAudioMeterInformation(IAudioMeterInformation *iface)
++{
++    return CONTAINING_RECORD(iface, MeterImpl, IAudioMeterInformation_iface);
++}
++
++/* The channels and their peaks now: 2 silent channels without a meter. */
++static UINT meter_peaks(MeterImpl *This, float *peaks)
++{
++    struct endpoint_peak_params params;
++    UINT i;
++
++    memset(&params, 0, sizeof(params));
++    params.result = E_NOTIMPL;
++    if (This->device && SUCCEEDED(main_loop_start()))
++    {
++        lstrcpynA(params.device, This->device, sizeof(params.device));
++        params.flow = This->flow;
++        if (__wine_unix_call(drvs.module_unixlib, endpoint_peak, &params)) params.result = E_NOTIMPL;
++    }
++    if (FAILED(params.result) || !params.channels || params.channels > ENDPOINT_PEAK_CHANNELS)
++    {
++        params.channels = 2;
++        memset(params.peaks, 0, sizeof(params.peaks));
++    }
++    for (i = 0; peaks && i < params.channels; i++) peaks[i] = params.peaks[i];
++    return params.channels;
++}
++
++static HRESULT WINAPI meter_QueryInterface(IAudioMeterInformation *iface, REFIID riid, void **ppv)
++{
++    MeterImpl *This = impl_from_IAudioMeterInformation(iface);
++
++    TRACE("(%p)->(%s, %p)\n", This, debugstr_guid(riid), ppv);
++    if (!ppv) return E_POINTER;
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAudioMeterInformation))
++    {
++        *ppv = iface;
++        IAudioMeterInformation_AddRef(iface);
++        return S_OK;
++    }
++    *ppv = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI meter_AddRef(IAudioMeterInformation *iface)
++{
++    MeterImpl *This = impl_from_IAudioMeterInformation(iface);
++    return InterlockedIncrement(&This->ref);
++}
++
++static ULONG WINAPI meter_Release(IAudioMeterInformation *iface)
++{
++    MeterImpl *This = impl_from_IAudioMeterInformation(iface);
++    ULONG ref = InterlockedDecrement(&This->ref);
++
++    if (!ref)
++    {
++        free(This->device);
++        free(This);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI meter_GetPeakValue(IAudioMeterInformation *iface, float *peak)
++{
++    MeterImpl *This = impl_from_IAudioMeterInformation(iface);
++    float peaks[ENDPOINT_PEAK_CHANNELS];
++    UINT count, i;
++
++    TRACE("(%p)->(%p)\n", This, peak);
++    if (!peak) return E_POINTER;
++    count = meter_peaks(This, peaks);
++    *peak = 0.0f;
++    for (i = 0; i < count; i++) if (peaks[i] > *peak) *peak = peaks[i];
++    return S_OK;
++}
++
++static HRESULT WINAPI meter_GetMeteringChannelCount(IAudioMeterInformation *iface, UINT *count)
++{
++    MeterImpl *This = impl_from_IAudioMeterInformation(iface);
++
++    TRACE("(%p)->(%p)\n", This, count);
++    if (!count) return E_POINTER;
++    *count = meter_peaks(This, NULL);
++    return S_OK;
++}
++
++static HRESULT WINAPI meter_GetChannelsPeakValues(IAudioMeterInformation *iface, UINT32 count, float *peaks)
++{
++    MeterImpl *This = impl_from_IAudioMeterInformation(iface);
++    float values[ENDPOINT_PEAK_CHANNELS];
++    UINT have;
++
++    TRACE("(%p)->(%u, %p)\n", This, count, peaks);
++    if (!peaks) return E_POINTER;
++    have = meter_peaks(This, values);
++    if (count != have) return E_INVALIDARG;
++    memcpy(peaks, values, count * sizeof(float));
++    return S_OK;
++}
++
++static HRESULT WINAPI meter_QueryHardwareSupport(IAudioMeterInformation *iface, DWORD *mask)
++{
++    TRACE("(%p)->(%p)\n", iface, mask);
++    if (!mask) return E_POINTER;
++    *mask = 0; /* metered in software */
++    return S_OK;
++}
++
++static const IAudioMeterInformationVtbl MeterImpl_Vtbl =
++{
++    meter_QueryInterface,
++    meter_AddRef,
++    meter_Release,
++    meter_GetPeakValue,
++    meter_GetMeteringChannelCount,
++    meter_GetChannelsPeakValues,
++    meter_QueryHardwareSupport,
++};
++
++HRESULT AudioMeterInformation_Create(MMDevice *parent, IAudioMeterInformation **ppv)
++{
++    MeterImpl *This;
++
++    *ppv = NULL;
++    if (!(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
++    This->IAudioMeterInformation_iface.lpVtbl = &MeterImpl_Vtbl;
++    This->ref = 1;
++    if (!get_device_name_from_guid(&parent->devguid, &This->device, &This->flow))
++        This->device = NULL;
++    *ppv = &This->IAudioMeterInformation_iface;
++    return S_OK;
++}
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index 67235fa3..977cc30c 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -784,6 +784,8 @@ static HRESULT WINAPI MMDevice_Activate(IMMDevice *iface, REFIID riid, DWORD cls
+     }else if (IsEqualIID(riid, &IID_IAudioEndpointVolume) ||
+             IsEqualIID(riid, &IID_IAudioEndpointVolumeEx))
+         hr = AudioEndpointVolume_Create(This, (IAudioEndpointVolumeEx**)ppv);
++    else if (IsEqualIID(riid, &IID_IAudioMeterInformation))
++        hr = AudioMeterInformation_Create(This, (IAudioMeterInformation**)ppv);
+     else if (IsEqualIID(riid, &IID_IAudioSessionManager)
+              || IsEqualIID(riid, &IID_IAudioSessionManager2))
+     {
+diff --git a/dlls/mmdevapi/mmdevapi_private.h b/dlls/mmdevapi/mmdevapi_private.h
+index f3ff9595..73a8bae8 100644
+--- a/dlls/mmdevapi/mmdevapi_private.h
++++ b/dlls/mmdevapi/mmdevapi_private.h
+@@ -122,6 +122,7 @@ static inline void wine_unix_call(const unsigned int code, void *args)
+ 
+ extern HRESULT AudioClient_Create(GUID *guid, IMMDevice *device, IAudioClient **out);
+ extern HRESULT AudioEndpointVolume_Create(MMDevice *parent, IAudioEndpointVolumeEx **ppv);
++extern HRESULT AudioMeterInformation_Create(MMDevice *parent, IAudioMeterInformation **ppv);
+ extern HRESULT AudioSessionManager_Create(IMMDevice *device, IAudioSessionManager2 **ppv);
+ extern HRESULT SpatialAudioClient_Create(IMMDevice *device, ISpatialAudioClient **out);
+ 
+diff --git a/dlls/mmdevapi/unixlib.h b/dlls/mmdevapi/unixlib.h
+index 7cfd2523..0bfdc754 100644
+--- a/dlls/mmdevapi/unixlib.h
++++ b/dlls/mmdevapi/unixlib.h
+@@ -328,6 +328,19 @@ struct endpoint_volume_params
+     HRESULT result;      /* E_NOTIMPL: the driver has no system volume */
+ };
+ 
++/* win4wine: the device's peak levels now (IAudioMeterInformation), from the
++ * system's mixer where the driver can read them. */
++#define ENDPOINT_PEAK_CHANNELS 8
++
++struct endpoint_peak_params
++{
++    char device[512];    /* the driver's device name; "" for the default */
++    EDataFlow flow;
++    UINT channels;       /* out: the channels metered */
++    float peaks[ENDPOINT_PEAK_CHANNELS]; /* out: 0 to 1 */
++    HRESULT result;      /* E_NOTIMPL: the driver has no meter */
++};
++
+ struct wait_endpoint_change_params
+ {
+     UINT64 serial;       /* in: the change the caller has seen; out: the newer one */
+@@ -375,5 +388,6 @@ enum unix_funcs
+     aux_message,
+     endpoint_volume,
+     wait_endpoint_change,
++    endpoint_peak,
+     funcs_count
+ };
+diff --git a/dlls/winealsa.drv/alsa.c b/dlls/winealsa.drv/alsa.c
+index 10d7dc54..d1277d26 100644
+--- a/dlls/winealsa.drv/alsa.c
++++ b/dlls/winealsa.drv/alsa.c
+@@ -2456,6 +2456,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     alsa_not_implemented,
+     alsa_not_implemented,
+     alsa_not_implemented,
++    alsa_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -2915,6 +2916,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     alsa_not_implemented,
+     alsa_not_implemented,
+     alsa_not_implemented,
++    alsa_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index 189ddca3..d1b243ec 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -1819,6 +1819,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     unix_not_implemented,
+     unix_not_implemented,
+     unix_not_implemented,
++    unix_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -2277,6 +2278,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     unix_not_implemented,
+     unix_not_implemented,
+     unix_not_implemented,
++    unix_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/dlls/wineoss.drv/oss.c b/dlls/wineoss.drv/oss.c
+index c71be4ac..0f196584 100644
+--- a/dlls/wineoss.drv/oss.c
++++ b/dlls/wineoss.drv/oss.c
+@@ -1676,6 +1676,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     oss_aux_message,
+     oss_not_implemented,
+     oss_not_implemented,
++    oss_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -2174,6 +2175,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     oss_wow64_aux_message,
+     oss_not_implemented,
+     oss_not_implemented,
++    oss_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/dlls/winepulse.drv/pulse.c b/dlls/winepulse.drv/pulse.c
+index 5e920939..7d5ddbbd 100644
+--- a/dlls/winepulse.drv/pulse.c
++++ b/dlls/winepulse.drv/pulse.c
+@@ -27,6 +27,9 @@
+ #include <pthread.h>
+ #include <math.h>
+ #include <poll.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
+ 
+ #include <pulse/pulseaudio.h>
+ 
+@@ -2695,6 +2698,166 @@ static NTSTATUS pulse_wait_endpoint_change(void *args)
+     return STATUS_SUCCESS;
+ }
+ 
++/* win4wine: the device's peak levels (IAudioMeterInformation) in the session
++ * (WIN4WINE_SETTINGS): a peak-detecting record stream on the sink's monitor
++ * (render) or the source (capture) gives about 30 peaks a second. A meter
++ * nobody has asked for in 3 seconds ends. */
++struct endpoint_meter
++{
++    struct list entry;
++    char *device;        /* as asked: "" for the default */
++    EDataFlow flow;
++    pa_stream *stream;
++    UINT channels;
++    float peaks[ENDPOINT_PEAK_CHANNELS];
++    ULONGLONG asked;     /* ms */
++};
++
++static struct list endpoint_meters = LIST_INIT(endpoint_meters);
++
++static ULONGLONG endpoint_now(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (ULONGLONG)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++static void endpoint_meter_read_cb(pa_stream *stream, size_t bytes, void *user)
++{
++    struct endpoint_meter *meter = user;
++    const void *data;
++    size_t size;
++
++    while (pa_stream_readable_size(stream) > 0 && !pa_stream_peek(stream, &data, &size) && size)
++    {
++        if (data)
++        {
++            const float *frames = data;
++            size_t count = size / sizeof(float), i;
++
++            /* the newest fragment's peaks */
++            for (i = 0; i < meter->channels; i++) meter->peaks[i] = 0.0f;
++            for (i = 0; i < count; i++)
++            {
++                float value = fabsf(frames[i]);
++                UINT channel = i % meter->channels;
++                if (value > 1.0f) value = 1.0f;
++                if (value > meter->peaks[channel]) meter->peaks[channel] = value;
++            }
++        }
++        pa_stream_drop(stream);
++    }
++}
++
++static void endpoint_meter_end(struct endpoint_meter *meter)
++{
++    list_remove(&meter->entry);
++    if (meter->stream)
++    {
++        pa_stream_set_read_callback(meter->stream, NULL, NULL);
++        pa_stream_disconnect(meter->stream);
++        pa_stream_unref(meter->stream);
++    }
++    free(meter->device);
++    free(meter);
++}
++
++static void endpoint_monitor_cb(pa_context *c, const pa_sink_info *info, int eol, void *user)
++{
++    char **name = user;
++
++    if (!eol && info && info->monitor_source_name && !*name) *name = strdup(info->monitor_source_name);
++    pulse_broadcast();
++}
++
++static struct endpoint_meter *endpoint_meter_start(const char *device, EDataFlow flow)
++{
++    struct endpoint_meter *meter;
++    pa_sample_spec spec = { PA_SAMPLE_FLOAT32NE, 30, 2 };
++    pa_buffer_attr attr = { (uint32_t)-1, (uint32_t)-1, (uint32_t)-1, (uint32_t)-1, 0 };
++    char *source = NULL;
++
++    if (flow == eRender)
++    {
++        /* the sink's monitor source */
++        wait_pa_operation_complete(pa_context_get_sink_info_by_name(pulse_ctx, *device ? device : "@DEFAULT_SINK@",
++                                                                    endpoint_monitor_cb, &source));
++        if (!source) return NULL;
++    }
++    else source = strdup(*device ? device : "@DEFAULT_SOURCE@");
++    if (!(meter = calloc(1, sizeof(*meter))))
++    {
++        free(source);
++        return NULL;
++    }
++    meter->device = strdup(device);
++    meter->flow = flow;
++    meter->channels = spec.channels;
++    attr.fragsize = sizeof(float) * spec.channels;
++    if (!(meter->stream = pa_stream_new(pulse_ctx, "Peak meter", &spec, NULL)))
++    {
++        free(source);
++        free(meter->device);
++        free(meter);
++        return NULL;
++    }
++    pa_stream_set_read_callback(meter->stream, endpoint_meter_read_cb, meter);
++    list_add_tail(&endpoint_meters, &meter->entry);
++    if (pa_stream_connect_record(meter->stream, source, &attr, PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY |
++                                 PA_STREAM_DONT_MOVE | PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND) < 0)
++    {
++        free(source);
++        endpoint_meter_end(meter);
++        return NULL;
++    }
++    free(source);
++    return meter;
++}
++
++static NTSTATUS pulse_endpoint_peak(void *args)
++{
++    static const WCHAR wine[] = {'W','i','n','e',0};
++    struct endpoint_peak_params *params = args;
++    struct endpoint_meter *meter, *next, *found = NULL;
++    ULONGLONG now = endpoint_now();
++
++    if (!endpoint_volume_wanted())
++    {
++        params->result = E_NOTIMPL;
++        return STATUS_SUCCESS;
++    }
++    params->device[sizeof(params->device) - 1] = 0;
++    pulse_lock();
++    if (!endpoint_connect(wine))
++    {
++        pulse_unlock();
++        params->result = E_FAIL;
++        return STATUS_SUCCESS;
++    }
++    LIST_FOR_EACH_ENTRY_SAFE(meter, next, &endpoint_meters, struct endpoint_meter, entry)
++    {
++        pa_stream_state_t state = pa_stream_get_state(meter->stream);
++
++        if (!PA_STREAM_IS_GOOD(state) || pa_stream_get_context(meter->stream) != pulse_ctx)
++            endpoint_meter_end(meter);
++        else if (meter->flow == params->flow && !strcmp(meter->device, params->device))
++            found = meter;
++        else if (now - meter->asked > 3000)
++            endpoint_meter_end(meter);
++    }
++    if (!found) found = endpoint_meter_start(params->device, params->flow);
++    if (found)
++    {
++        found->asked = now;
++        params->channels = found->channels;
++        memcpy(params->peaks, found->peaks, sizeof(found->peaks));
++        params->result = S_OK;
++    }
++    else params->result = E_FAIL;
++    pulse_unlock();
++    return STATUS_SUCCESS;
++}
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+     pulse_process_attach,
+@@ -2736,6 +2899,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     pulse_not_implemented,
+     pulse_endpoint_volume,
+     pulse_wait_endpoint_change,
++    pulse_endpoint_peak,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -3235,6 +3399,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     pulse_not_implemented,
+     pulse_endpoint_volume,
+     pulse_wait_endpoint_change,
++    pulse_endpoint_peak,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/include/endpointvolume.idl b/include/endpointvolume.idl
+index eaf4f8a1..3c43549f 100644
+--- a/include/endpointvolume.idl
++++ b/include/endpointvolume.idl
+@@ -146,3 +146,27 @@ interface IAudioEndpointVolumeEx : IAudioEndpointVolume
+         [out] FLOAT *pflVolumeIncrementdB
+     );
+ }
++
++[
++    pointer_default(unique),
++    nonextensible,
++    uuid(c02216f6-8c67-4b5b-9d00-d008e73e0064),
++    local,
++    object
++]
++interface IAudioMeterInformation : IUnknown
++{
++    HRESULT GetPeakValue(
++        [out] float *pfPeak
++    );
++    HRESULT GetMeteringChannelCount(
++        [out] UINT *pnChannelCount
++    );
++    HRESULT GetChannelsPeakValues(
++        [in] UINT32 u32ChannelCount,
++        [out, size_is(u32ChannelCount)] float *afPeakValues
++    );
++    HRESULT QueryHardwareSupport(
++        [out] DWORD *pdwHardwareSupportMask
++    );
++}

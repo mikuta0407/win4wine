@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 9
+EXTRACT_VERSION = 10
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -56,6 +56,14 @@ DEVICE_COMPONENTS = ('fundisc', 'fdproxy', 'microsoft-windows-ddoiproxy', 'micro
                      'microsoft-windows-devicemetadataparsers', 'microsoft-windows-mrc',
                      'windowssearchengine-structuredquery', 'microsoft-windows-printing-printcache',
                      'microsoft-windows-p..randprintui-prnfldr')
+# The notification area's system icons (stobject.dll: volume and power, with
+# batmeter.dll's battery meter), the endpoints' icons (mmres.dll) and the
+# volume flyout and mixer (SndVol.exe), which the volume icon opens. Placed in
+# system32 as DEVICES.
+TRAY = ('stobject.dll', 'batmeter.dll', 'mmres.dll', 'SndVol.exe')
+# Their registrations (registry-tray.reg): the system tray object, and the power
+# settings and schemes that its power icon and the Power Options read.
+TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-definitions')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',
@@ -182,9 +190,10 @@ def select(paths, lang_dir, lang):
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
-    for name in DEVICES:
-        want(f'Windows/System32/{name}', f'devices/{name}')
-        want(f'Windows/System32/{lang_dir}/{name}.mui', f'devices/{lang_dir}/{name}.mui', required=False)
+    for names, folder in ((DEVICES, 'devices'), (TRAY, 'tray')):
+        for name in names:
+            want(f'Windows/System32/{name}', f'{folder}/{name}')
+            want(f'Windows/System32/{lang_dir}/{name}.mui', f'{folder}/{lang_dir}/{name}.mui', required=False)
     for name in SYSWOW64:
         want(f'Windows/SysWOW64/{name}', f'syswow64/{name}')
         want(f'Windows/SysWOW64/{lang_dir}/{name}.mui', f'syswow64/{lang_dir}/{name}.mui', required=False)
@@ -205,13 +214,14 @@ def select(paths, lang_dir, lang):
     # Component manifests, for the registry (not kept).
     # The 32-bit view of a component is in a manifest of its own: wow64_ for
     # components with 64-bit counterparts, x86_ for the others.
-    for component in DEVICE_COMPONENTS:
-        found = sorted((p for p in paths if re.match(
-            rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
-            key=version)
-        if not found:
-            raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
-        wanted[paths[found[-1]]] = f'manifests/devices/{component}.manifest'
+    for components, folder in ((DEVICE_COMPONENTS, 'devices'), (TRAY_COMPONENTS, 'tray')):
+        for component in components:
+            found = sorted((p for p in paths if re.match(
+                rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
+                key=version)
+            if not found:
+                raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
+            wanted[paths[found[-1]]] = f'manifests/{folder}/{component}.manifest'
     for arch, prefixes in (('amd64', ('amd64',)), ('wow64', ('wow64', 'x86'))):
         for component in COMPONENTS:
             for prefix in prefixes:
@@ -254,7 +264,7 @@ def extract(iso, output):
         run('7z', 'x', '-y', WIM, f'-o{files}', str(wim), f'@{listfile}', stdout=subprocess.DEVNULL)
         output.mkdir(parents=True)
         manifest = []
-        manifest_paths = {'amd64': [], 'wow64': [], 'devices': []}
+        manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': []}
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
                 continue
@@ -270,7 +280,7 @@ def extract(iso, output):
         icons = {'shell32.dll': media.resource_ids(output / 'system32/shell32.dll', RT_GROUP_ICON)}
         # registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
         for arch, name in (('amd64', 'registry.reg'), ('wow64', 'registry-wow64.reg'),
-                           ('devices', 'registry-devices.reg')):
+                           ('devices', 'registry-devices.reg'), ('tray', 'registry-tray.reg')):
             text, missing = manifests.convert(manifest_paths[arch], icons)
             (output / name).write_text(text, encoding='utf-16')
             for item in missing:

@@ -1,0 +1,209 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: CalculatePopupWindowPosition places popups as Windows 7 does
+
+Purpose: Windows 7's volume flyout opens above the taskbar beside its
+icon, not over the taskbar.
+Windows behavior (Windows 7, measured with a probe: 1260 cases of
+anchors, sizes, flags and exclude rectangles): the alignment flags place
+the popup; the area is the work area with TPM_WORKAREA (0x10000) or when
+the anchor is in the work area, else the monitor; the popup is clamped
+to it, keeping the aligned edge; if its part inside the area overlaps
+the exclude rectangle it moves beside it, across first (down with
+TPM_VERTICAL), to the alignment's side first, then the other side, then
+the other axis, taking only places where it fits. Flags outside 0x1fdff
+fail with ERROR_INVALID_FLAGS; a NULL anchor, size or result fails
+without an error code.
+Wine before: patch 0094's CalculatePopupWindowPosition aligned and
+clamped to the monitor only, so the flyout covered the taskbar.
+Change: the measured rules, TPM_WORKAREA and the function's declaration
+in winuser.h. Tests (all 1260 measured cases match).
+Scope: every prefix.
+---
+ dlls/user32/misc.c          | 60 ++++++++++++++++++++++++++++++++-----
+ dlls/user32/tests/monitor.c | 55 ++++++++++++++++++++++++++++++++++
+ include/winuser.h           |  2 ++
+ 3 files changed, 109 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+index 2c8ac33a..aac4520b 100644
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -620,33 +620,77 @@ BOOL WINAPI IsSETEnabled(void)
+ /***********************************************************************
+  *      CalculatePopupWindowPosition (USER32.@)
+  *
+- * Place a popup of SIZE at ANCHOR inside the work area of the anchor's
+- * monitor, flipping it to the other side of the anchor when it does not fit.
++ * As Windows 7 places a popup of SIZE at ANCHOR (measured over anchors,
++ * sizes, flags and excluded rectangles):
++ *  - the alignment flags put the popup's left, center or right edge and its
++ *    top, middle or bottom edge at the anchor;
++ *  - it is moved into the area: the work area of the anchor's monitor with
++ *    TPM_WORKAREA or when the anchor is inside that work area, else the
++ *    monitor; a popup larger than the area keeps the aligned edge inside
++ *    (its right edge with TPM_RIGHTALIGN, its bottom with TPM_BOTTOMALIGN);
++ *  - when the part of it inside the area covers EXCLUDE, it is moved beside
++ *    EXCLUDE: left or right (up or down with TPM_VERTICAL), on the side of
++ *    its alignment first, then the other side, then along the other
++ *    direction; only places where it fits in the area are taken, and it
++ *    stays where it is when there is none.
+  */
+ BOOL WINAPI CalculatePopupWindowPosition( const POINT *anchor, const SIZE *size, UINT flags,
+                                           RECT *exclude, RECT *popup )
+ {
+     MONITORINFO info = {sizeof(info)};
+     HMONITOR monitor;
++    const RECT *area;
++    RECT inside;
+     LONG x, y;
+ 
+-    if (!anchor || !size || !popup)
++    if (!anchor || !size || !popup) return FALSE;
++    if (flags & ~0x1fdff)
+     {
+-        SetLastError( ERROR_INVALID_PARAMETER );
++        SetLastError( ERROR_INVALID_FLAGS );
+         return FALSE;
+     }
+     monitor = MonitorFromPoint( *anchor, MONITOR_DEFAULTTONEAREST );
+     if (!GetMonitorInfoW( monitor, &info )) return FALSE;
++    area = (flags & TPM_WORKAREA) || PtInRect( &info.rcWork, *anchor ) ? &info.rcWork : &info.rcMonitor;
++
+     if (flags & TPM_CENTERALIGN) x = anchor->x - size->cx / 2;
+     else if (flags & TPM_RIGHTALIGN) x = anchor->x - size->cx;
+     else x = anchor->x;
+     if (flags & TPM_VCENTERALIGN) y = anchor->y - size->cy / 2;
+     else if (flags & TPM_BOTTOMALIGN) y = anchor->y - size->cy;
+     else y = anchor->y;
+-    if (x + size->cx > info.rcWork.right) x = (flags & TPM_RIGHTALIGN) ? info.rcWork.right - size->cx : anchor->x - size->cx;
+-    if (y + size->cy > info.rcWork.bottom) y = anchor->y - size->cy;
+-    if (x < info.rcWork.left) x = info.rcWork.left;
+-    if (y < info.rcWork.top) y = info.rcWork.top;
++
++    if (flags & TPM_RIGHTALIGN) x = min( max( x, area->left ), area->right - size->cx );
++    else x = max( min( x, area->right - size->cx ), area->left );
++    if (flags & TPM_BOTTOMALIGN) y = min( max( y, area->top ), area->bottom - size->cy );
++    else y = max( min( y, area->bottom - size->cy ), area->top );
++
++    SetRect( &inside, max( x, area->left ), max( y, area->top ),
++             min( x + size->cx, area->right ), min( y + size->cy, area->bottom ) );
++    if (exclude && inside.left < exclude->right && exclude->left < inside.right &&
++        inside.top < exclude->bottom && exclude->top < inside.bottom)
++    {
++        LONG across[2], down[2];
++        BOOL vertical = !!(flags & TPM_VERTICAL);
++        int i, pass;
++
++        across[0] = (flags & TPM_RIGHTALIGN) ? exclude->left - size->cx : exclude->right;
++        across[1] = (flags & TPM_RIGHTALIGN) ? exclude->right : exclude->left - size->cx;
++        down[0] = (flags & TPM_BOTTOMALIGN) ? exclude->top - size->cy : exclude->bottom;
++        down[1] = (flags & TPM_BOTTOMALIGN) ? exclude->bottom : exclude->top - size->cy;
++        for (pass = 0; pass < 2; pass++, vertical = !vertical)
++        {
++            for (i = 0; i < 2; i++)
++            {
++                if (vertical && down[i] >= area->top && down[i] + size->cy <= area->bottom) break;
++                if (!vertical && across[i] >= area->left && across[i] + size->cx <= area->right) break;
++            }
++            if (i == 2) continue;
++            if (vertical) y = down[i];
++            else x = across[i];
++            break;
++        }
++    }
+     SetRect( popup, x, y, x + size->cx, y + size->cy );
+     return TRUE;
+ }
+diff --git a/dlls/user32/tests/monitor.c b/dlls/user32/tests/monitor.c
+index 69a46fab..03f4686d 100644
+--- a/dlls/user32/tests/monitor.c
++++ b/dlls/user32/tests/monitor.c
+@@ -3773,6 +3773,60 @@ static void test_monitor_dpi(void)
+     ChangeDisplaySettingsExW( NULL, NULL, 0, 0, NULL );
+ }
+ 
++static void test_popup_position(void)
++{
++    MONITORINFO info = {sizeof(info)};
++    POINT anchor;
++    SIZE size = {50, 40};
++    RECT popup, exclude;
++    BOOL ret;
++
++    GetMonitorInfoW( MonitorFromPoint( (POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY ), &info );
++    anchor.x = (info.rcWork.left + info.rcWork.right) / 2;
++    anchor.y = (info.rcWork.top + info.rcWork.bottom) / 2;
++
++    ret = CalculatePopupWindowPosition( &anchor, &size, 0, NULL, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.left == anchor.x && popup.top == anchor.y && popup.right == anchor.x + 50 && popup.bottom == anchor.y + 40,
++        "got %s\n", wine_dbgstr_rect( &popup ) );
++    ret = CalculatePopupWindowPosition( &anchor, &size, TPM_CENTERALIGN | TPM_BOTTOMALIGN, NULL, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.left == anchor.x - 25 && popup.top == anchor.y - 40, "got %s\n", wine_dbgstr_rect( &popup ) );
++
++    SetLastError( 0xdeadbeef );
++    ret = CalculatePopupWindowPosition( &anchor, &size, 0x200, NULL, &popup );
++    ok( !ret && GetLastError() == ERROR_INVALID_FLAGS, "got %d, error %lu\n", ret, GetLastError() );
++    ret = CalculatePopupWindowPosition( &anchor, &size, TPM_WORKAREA | TPM_LAYOUTRTL | TPM_RETURNCMD, NULL, &popup );
++    ok( ret, "got %d\n", ret );
++    SetLastError( 0xdeadbeef );
++    ret = CalculatePopupWindowPosition( &anchor, NULL, 0, NULL, &popup );
++    ok( !ret && GetLastError() == 0xdeadbeef, "got %d, error %lu\n", ret, GetLastError() );
++
++    /* kept inside the work area, which contains the anchor */
++    anchor.x = info.rcWork.right - 10;
++    anchor.y = info.rcWork.bottom - 10;
++    ret = CalculatePopupWindowPosition( &anchor, &size, 0, NULL, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.left == info.rcWork.right - 50 && popup.top == info.rcWork.bottom - 40, "got %s\n", wine_dbgstr_rect( &popup ) );
++
++    /* moved beside the excluded rectangle: across, or down with TPM_VERTICAL */
++    anchor.x = (info.rcWork.left + info.rcWork.right) / 2;
++    anchor.y = (info.rcWork.top + info.rcWork.bottom) / 2;
++    SetRect( &exclude, anchor.x - 12, anchor.y - 13, anchor.x + 12, anchor.y + 15 );
++    ret = CalculatePopupWindowPosition( &anchor, &size, 0, &exclude, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.left == exclude.right && popup.top == anchor.y, "got %s\n", wine_dbgstr_rect( &popup ) );
++    ret = CalculatePopupWindowPosition( &anchor, &size, TPM_RIGHTALIGN, &exclude, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.right == exclude.left && popup.top == anchor.y, "got %s\n", wine_dbgstr_rect( &popup ) );
++    ret = CalculatePopupWindowPosition( &anchor, &size, TPM_VERTICAL, &exclude, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.left == anchor.x && popup.top == exclude.bottom, "got %s\n", wine_dbgstr_rect( &popup ) );
++    ret = CalculatePopupWindowPosition( &anchor, &size, TPM_VERTICAL | TPM_BOTTOMALIGN, &exclude, &popup );
++    ok( ret, "got %d\n", ret );
++    ok( popup.left == anchor.x && popup.bottom == exclude.top, "got %s\n", wine_dbgstr_rect( &popup ) );
++}
++
+ START_TEST(monitor)
+ {
+     char** myARGV;
+@@ -3802,6 +3856,7 @@ START_TEST(monitor)
+     test_monitor_dpi();
+     test_monitors();
+     test_work_area();
++    test_popup_position();
+     test_display_config();
+     test_handles();
+     test_display_dc();
+diff --git a/include/winuser.h b/include/winuser.h
+index bb99de15..b3749af6 100644
+--- a/include/winuser.h
++++ b/include/winuser.h
+@@ -1652,6 +1652,7 @@ typedef struct tagACCEL
+ #define TPM_VERNEGANIMATION 0x2000
+ #define TPM_NOANIMATION     0x4000
+ #define TPM_LAYOUTRTL       0x8000
++#define TPM_WORKAREA        0x10000
+ 
+ typedef struct tagTPMPARAMS
+ {
+@@ -3913,6 +3914,7 @@ WINUSERAPI LONG        WINAPI BroadcastSystemMessageExA(DWORD,LPDWORD,UINT,WPARA
+ WINUSERAPI LONG        WINAPI BroadcastSystemMessageExW(DWORD,LPDWORD,UINT,WPARAM,LPARAM,PBSMINFO);
+ #define                       BroadcastSystemMessageEx WINELIB_NAME_AW(BroadcastSystemMessageEx)
+ WINUSERAPI void        WINAPI CalcChildScroll(HWND, INT);
++WINUSERAPI BOOL        WINAPI CalculatePopupWindowPosition(const POINT*,const SIZE*,UINT,RECT*,RECT*);
+ WINUSERAPI BOOL        WINAPI CallMsgFilterA(LPMSG,INT);
+ WINUSERAPI BOOL        WINAPI CallMsgFilterW(LPMSG,INT);
+ #define                       CallMsgFilter WINELIB_NAME_AW(CallMsgFilter)
