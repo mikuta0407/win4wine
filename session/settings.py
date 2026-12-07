@@ -23,8 +23,11 @@ Properties does. systemd-timedated makes the change; polkit asks for an
 administrator's password where the system wants one, through the session's
 agent (session/polkit-agent.c). Exit status 0 when the change was made.
 
-The clock is not set while the system synchronizes it with network time
-servers: timedated refuses, as it would undo the change.
+timedated does not set the clock while the system synchronizes it with
+network time servers (it would undo the change): a time set by hand turns
+the synchronization off first (exit status 2: Wine then says so to the time
+service, so Internet Time shows it off), and on again if the time is not set
+after all.
 
 Mouse and Keyboard Properties (Wine patch 0214 passes their values whenever
 one changes): speed (pointer speed 1 to 20), accel ("Enhance pointer
@@ -144,7 +147,22 @@ def timedate(method, signature, *arguments):
 
 
 def set_time(seconds):
-    return timedate('SetTime', 'xbb', round(float(seconds) * 1000000), 'false', 'true')
+    """Set the clock; the exit status: 0 when set, 2 when set with network
+    time synchronization turned off, 1 when not set. timedated refuses while
+    NTP is on ("Automatic time synchronization is enabled"): a time set by
+    hand turns synchronization off first (Wine patch 0213 then writes the
+    time service's setting, which Internet Time shows), and on again if the
+    time is not set after all."""
+    ntp = bool(get_property(TIMEDATE, 'NTP'))
+    if ntp:
+        log('turning NTP off for a time set by hand')
+        if not set_ntp(False):
+            return 1
+    if timedate('SetTime', 'xbb', round(float(seconds) * 1000000), 'false', 'true'):
+        return 2 if ntp else 0
+    if ntp:
+        set_ntp(True)
+    return 1
 
 
 def set_timezone(key):
@@ -591,7 +609,7 @@ def sleep(action):
 
 def main(arguments):
     if len(arguments) == 2 and arguments[0] == 'time':
-        return 0 if set_time(arguments[1]) else 1
+        return set_time(arguments[1])
     if len(arguments) == 2 and arguments[0] == 'timezone':
         return 0 if set_timezone(arguments[1]) else 1
     if arguments[:1] == ['input'] and (values := input_values(arguments[1:])) is not None:

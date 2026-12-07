@@ -327,6 +327,10 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Windows 7 の画面はサービスに知らせ（設定の変更、オフでサービスを止め、オンで始める）、ReactOS の画面はレジストリに書くだけなので、
   サービスはレジストリも見張ります。その間に Linux 側で変えたときは、次の起動で Linux の設定が勝ちます。別のサーバーを選んでも
   Linux には渡さず、Linux のサーバーに戻ります（systemd-timesyncd のサーバーは設定ファイルにしかありません）。
+  同期がオンのまま「日付と時刻の変更」で時刻を変えると、Linux（systemd-timedated）は同期が時刻を戻してしまうので断ります。
+  そこで設定の補助（`settings.py time`）は先に Linux の同期を切ってから時刻を設定し（時刻が設定できなかったときは同期を戻します）、
+  Wine（パッチ 0245）がサービスの `Type` を NoSync にするので、「インターネット時刻」は次に開いたときから同期がオフと出ます。
+  polkit は同期のオフと時刻の設定で 2 回パスワードを聞きます（別の操作のため）。
 - ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
   マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
   そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission.py` の `ClassicDialog`。ReactOS の
