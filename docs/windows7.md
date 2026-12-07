@@ -30,6 +30,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
+| `timedate.cpl` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
@@ -91,6 +92,10 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   位置）、0229・0230（マウスで開いたときはフォーカス枠を出さない）で Windows 7 と同じに出ます。prefix は Windows 10 を名乗り、
   `SndVol.exe` はそのときデスクトップの合成（Wine は有効と答えます）を前提にした枠を作るので、`SndVol.exe` だけ AppDefaults で
   Windows 7 にします。
+- 日付と時刻: 上の表の `timedate.cpl` を `system32` に置き、`registry-settings.reg` を入れます（`tray` と同じ）。Windows 7 の
+  timedate.cpl は shlwapi の序数 630 で「インターネット時刻」のタブを出すかを聞くので、Wine の 0236 がそれを持ちます。暦の関数
+  （0231）、wkscli と logoncli（0232）、マニフェストの無い DLL の activation context（0233）、プロパティ シートのページのフォント（0234）、
+  `Control_RunDLL` がアプレットに送るメッセージの順（0235）も要ります。「インターネット時刻」は XP と同じく Linux の NTP です（architecture.md）。
 - `win7.py stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録（「コンピューター」「コントロール パネル」
   「ネットワーク」の名前など）を入れ直します。
 

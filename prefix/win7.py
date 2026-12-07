@@ -582,9 +582,9 @@ def class_servers(text, dlls, skip=()):
 
 def system_files(prefix, assets, folder, title):
     """Windows 7's files that have no Wine counterpart (extract/win7.py's
-    DEVICES in devices/, TRAY in tray/): placed in system32 where missing or
-    older, and their registrations imported once per registry-FOLDER.reg.
-    Nothing for an extraction without them."""
+    DEVICES in devices/, TRAY in tray/, SETTINGS in settings/): placed in
+    system32 where missing or older, and their registrations imported once
+    per registry-FOLDER.reg. Nothing for an extraction without them."""
     source = assets / folder
     registry = assets / f'registry-{folder}.reg'
     if not source.is_dir() or not registry.is_file():
@@ -629,6 +629,11 @@ def tray(prefix, assets):
                 prefix.reg(r'HKCU\Software\Wine\AppDefaults\SndVol.exe', 'Version', 'win7')
             finally:
                 prefix.stop()
+
+
+def settings_dialogs(prefix, assets):
+    """Windows 7's settings dialogs that work in the session (Date and Time)."""
+    system_files(prefix, assets, 'settings', 'the settings dialogs')
 
 
 def wow64_files(prefix, assets, ui):
@@ -811,6 +816,7 @@ def stage(dest, wine=None):
         start_panel_defaults(prefix, Path(config['assets']))
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
+        settings_dialogs(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:
