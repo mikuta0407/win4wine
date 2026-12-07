@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 245 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 248 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -367,6 +367,9 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0243 | mmdevapi: Windows 7 のセッションの 64bit のプログラムで、装置が Windows 7 の「サウンド」（mmsys.cpl）の求める文書の無いインターフェース `{ed899cbb-…}` を返す（メソッドは呼び出し側のデータを変えずに成功する）。無いと「オーディオ デバイスがインストールされていません」と出ていた。状態の行（「既定のデバイス」）、既定の装置のチェック、レベル メーターはまだ出ない | Win7 |
 | 0244 | comctl32: list view のタイル表示（`LV_VIEW_TILE`）。大きいアイコンの右にラベルと、項目の列（`LVIF_COLUMNS`、`LVM_SETTILEINFO`）の副項目を灰色で `cLines` 行。`LVM_[GS]ETTILEVIEWINFO` の大きさ・行数・余白、Explorer テーマの選択と hot。位置は Windows 7 の「サウンド」で測ったとおり。前は `LVM_SETVIEW` が失敗し、「サウンド」の一覧が欠けたアイコンだけだった | すべて |
 | 0245 | ntdll: Linux が NTP で同期しているときに手で時刻を設定すると、設定の補助（`settings.py time`）が先に同期を切ってから設定し（終了コード 2）、NtSetSystemTime が W32Time の `Parameters\Type` を NoSync にする。「インターネット時刻」は次に開いたとき同期がオフと出る。前は systemd-timedated が断り、「変更を保存できませんでした」になっていた | `WIN4WINE_SETTINGS` |
+| 0246 | powrprof: Windows 7 の電源オプションが使う電源プランの関数（`PowerEnumerate`、`PowerReadACValueIndex` などの読み書き、`PowerGetActiveScheme`・`PowerSetActiveScheme`、名前・説明・単位・範囲・選択肢、`PowerRestoreIndividualDefaultPowerScheme`）。値は Windows 7 と同じくレジストリの `Control\Power`（`PowerSettings` の既定値と `User\PowerSchemes` のプランの値）で、名前と単位は利用者の powrprof.dll.mui から読む。初めて変えるプランは先に `User\Default\PowerSchemes` に写し、「既定のプランの復元」はそこから戻す。前はほとんどがスタブで、詳細設定は空だった | すべて（Windows 7 の prefix だけがデータを持つ） |
+| 0247 | comctl32: Common Controls 6 のプロパティ シートは「OK」と「適用」のあと各ページに `PSN_LASTCHANCEAPPLY` を送る（Windows 7 で測ったとおり）。Windows 7 の電源オプションの詳細設定はそのときだけ値を書く。前は送らず、変えても残らなかった | すべて（Wine の comctl32 6） |
+| 0248 | shell32: Windows 7 のセッションで引数の無い `powercfg.cpl`（コントロール パネルの「詳細な電源オプション」や `control powercfg.cpl`）を `powercfg.cpl,,3` として開く。引数が無いと Windows 7 のコントロール パネルの窓のページを開こうとして何も出なかった | Windows 7 のセッション |
 
 ## 並び順の考え方
 

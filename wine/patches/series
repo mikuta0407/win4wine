@@ -243,3 +243,6 @@
 0243-mmdevapi-win7-sound-device-interface.patch
 0244-comctl32-listview-tile-view.patch
 0245-ntdll-time-set-turns-sync-off.patch
+0246-powrprof-power-plans.patch
+0247-comctl32-propsheet-lastchanceapply.patch
+0248-shell32-win7-power-options-advanced.patch

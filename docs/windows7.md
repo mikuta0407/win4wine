@@ -30,7 +30,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
-| `timedate.cpl`、`mmsys.cpl` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
+| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
@@ -100,6 +100,15 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   求めるので Wine の 0243 がそれを返し（Windows 7 のセッションの 64bit だけ）、タイル表示で並べるので Wine の 0244 が list view の
   タイル表示を持ちます（タイルとアイコン・文字の位置は実機と同じ）。装置の名前は Wine の名前（「Out: default」など）で、状態の行
   （「既定のデバイス」）、既定の装置のチェック、レベル メーターはまだ出ません。「サウンド」「通信」のタブも開きます。
+- 電源オプション: 上の表の `powercfg.cpl` と `powercpl.dll` を同じく置き、`win7.py stage` が powercpl.dll の電源プランのオブジェクト
+  （`{5BFF4E02-D379-4050-A382-C6504A980D46}`）だけを登録します（コンポーネントの残りはコントロール パネルの窓の電源オプションの
+  ページで、Windows 7 のコントロール パネルの窓が要るので入れません）。開くのは詳細設定のダイアログで、引数の無い `powercfg.cpl` も
+  Wine の 0248 がそれにします。プランと値は Wine の 0246 の powrprof がレジストリから読み書きし、「OK」「適用」で書くのは 0247 の
+  `PSN_LASTCHANCEAPPLY` のときです。「既定のプランの復元」も使えます。選んだプランの「ディスプレイの電源を切る」「スリープ」
+  「休止状態」はセッションが X の DPMS と logind のスリープにします（architecture.md）。dui70 と duser は Wine に無いので、
+  Wine のプログラム（control.exe や rundll32.exe）に builtin を指定しません（指定すると powercpl.dll が読み込めませんでした）。
+  「復帰時のパスワードを必要とする」は Windows 7 では管理者の権限が要る灰色ですが、Wine は昇格したまま動くので変えられます
+  （セッションはスタンバイから戻るとき `lock_on_suspend` のとおりロックします）。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の 0240 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
   （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も 0240 で Windows 7 に

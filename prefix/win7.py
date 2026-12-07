@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 21
+VERSION = 22
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -66,6 +66,10 @@ NAMES = (
 # thumbnails).
 NATIVE = ('explorerframe', 'shell32', 'shlwapi', 'propsys', 'shdocvw', 'dui70', 'duser', 'profapi',
           'thumbcache', 'linkinfo')
+# Those of NATIVE that Wine has no DLL of: Wine's programs get no override for
+# them (builtin only made them fail to load, as Power Options' powercpl.dll
+# did in rundll32.exe).
+NO_BUILTIN = ('dui70', 'duser', 'thumbcache', 'linkinfo')
 # Native in the shell only: the taskbar's volume, the Start menu's
 # branding, user picture and shut down, and the print queue and printer
 # properties of Devices and Printers (Wine's printui.dll has no queue window,
@@ -183,7 +187,11 @@ class Prefix:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'native,builtin')
             self.reg(r'HKCU\Software\Wine\AppDefaults\w7-explorer.exe\DllOverrides', name, 'native')
             for program in WINE_PROGRAMS:
-                self.reg(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', name, 'builtin')
+                if name in NO_BUILTIN:
+                    self.run('reg', 'delete', rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides',
+                             '/v', name, '/f', check=False)
+                else:
+                    self.reg(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', name, 'builtin')
         for name in SHELL_ONLY:
             # Prefixes made before SHELL_ONLY had them in every program.
             self.run('reg', 'delete', r'HKCU\Software\Wine\DllOverrides', '/v', name, '/f', check=False)
@@ -631,9 +639,26 @@ def tray(prefix, assets):
                 prefix.stop()
 
 
+# The power plan object of powercpl.dll, which Power Options' advanced settings
+# create to save their changes. Registered alone: the rest of powercpl.dll's
+# component is the Control Panel page of Power Options, which needs Windows 7's
+# own Control Panel window.
+POWER_PLAN_OBJECT = '{5BFF4E02-D379-4050-A382-C6504A980D46}'
+
+
 def settings_dialogs(prefix, assets):
-    """Windows 7's settings dialogs that work in the session (Date and Time, Sound)."""
+    """Windows 7's settings dialogs that work in the session (Date and Time, Sound, Power Options)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
+    if not (assets / 'settings/powercpl.dll').is_file():
+        return
+    key = rf'Software\\Classes\\CLSID\\{POWER_PLAN_OBJECT}\\InProcServer32'
+    if registry_values(prefix.path / 'system.reg', key).get('ThreadingModel') != '"Apartment"':
+        try:
+            prefix.run('reg', 'add', rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', '/ve', '/t', 'REG_EXPAND_SZ',
+                       '/d', r'%SystemRoot%\system32\powercpl.dll', '/f', '/reg:64')
+            prefix.reg(rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', 'ThreadingModel', 'Apartment')
+        finally:
+            prefix.stop()
 
 
 def wow64_files(prefix, assets, ui):
