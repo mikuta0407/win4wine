@@ -240,3 +240,5 @@
 0240-kernelbase-win7-calendar-functions.patch
 0241-gdi32-bidi-format-controls.patch
 0242-comctl32-taskdialog-resource-title.patch
+0243-mmdevapi-win7-sound-device-interface.patch
+0244-comctl32-listview-tile-view.patch

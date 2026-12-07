@@ -30,7 +30,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
-| `timedate.cpl` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
+| `timedate.cpl`、`mmsys.cpl` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
@@ -96,6 +96,10 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   timedate.cpl は shlwapi の序数 630 で「インターネット時刻」のタブを出すかを聞くので、Wine の 0236 がそれを持ちます。暦の関数
   （0231）、wkscli と logoncli（0232）、マニフェストの無い DLL の activation context（0233）、プロパティ シートのページのフォント（0234）、
   `Control_RunDLL` がアプレットに送るメッセージの順（0235）も要ります。「インターネット時刻」は XP と同じく Linux の NTP です（architecture.md）。
+- サウンド: 上の表の `mmsys.cpl` を「日付と時刻」と同じく置きます。装置の一覧は、各装置に文書の無いインターフェースを
+  求めるので Wine の 0243 がそれを返し（Windows 7 のセッションの 64bit だけ）、タイル表示で並べるので Wine の 0244 が list view の
+  タイル表示を持ちます（タイルとアイコン・文字の位置は実機と同じ）。装置の名前は Wine の名前（「Out: default」など）で、状態の行
+  （「既定のデバイス」）、既定の装置のチェック、レベル メーターはまだ出ません。「サウンド」「通信」のタブも開きます。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の 0240 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
   （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も 0240 で Windows 7 に

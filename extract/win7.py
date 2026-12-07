@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 11
+EXTRACT_VERSION = 12
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -66,10 +66,13 @@ TRAY = ('stobject.dll', 'batmeter.dll', 'mmres.dll', 'SndVol.exe')
 TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-definitions')
 # Windows 7's own settings dialogs that work in the session: Date and Time
 # (its changes reach the Linux system through Wine patches 0213 and 0237;
-# its classes give the clock's calendar flyout). Placed in system32 as DEVICES.
-SETTINGS = ('timedate.cpl',)
+# its classes give the clock's calendar flyout) and Sound (the volume icon's
+# Playback and Recording devices; Wine patches 0243 and 0244 give its device
+# list and its tiles).
+# Placed in system32 as DEVICES.
+SETTINGS = ('timedate.cpl', 'mmsys.cpl')
 # Their registrations (registry-settings.reg).
-SETTINGS_COMPONENTS = ('microsoft-windows-timedate',)
+SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',

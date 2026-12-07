@@ -632,7 +632,7 @@ def tray(prefix, assets):
 
 
 def settings_dialogs(prefix, assets):
-    """Windows 7's settings dialogs that work in the session (Date and Time)."""
+    """Windows 7's settings dialogs that work in the session (Date and Time, Sound)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
 
 
