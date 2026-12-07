@@ -237,3 +237,5 @@
 0237-w32time-linux-ntp-service.patch
 0238-win32u-win7-caption-frames.patch
 0239-shell32-win7-rundll-window.patch
+0240-kernelbase-win7-calendar-functions.patch
+0241-gdi32-bidi-format-controls.patch
