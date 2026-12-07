@@ -1,0 +1,109 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Take the task dialog's title from a string table without running past the string
+
+Purpose: a task dialog whose title is a string resource has that
+string as its title: Windows 7's Date and Time's error box ("変更を保存で
+きませんでした") showed "日付と時刻□日付、時刻とタイム ゾーンを設定しま
+す。1この..." as its title.
+Windows behavior: TaskDialogIndirect takes pszWindowTitle as a string
+resource of hInstance when it is MAKEINTRESOURCE; the title is that
+string. The strings of a string table are counted, not terminated by a
+null (Windows' resource files do not have one).
+Wine before: the title took LoadStringW's read-only pointer as a
+null-terminated string and ran into the next strings of the table and
+their counts.
+Change: copy as many characters as LoadStringW counts. A conformance
+test with the test's own string table (it failed with
+"abc\0006|p|q|r..." before).
+Scope: every shell (Wine's comctl32 6).
+---
+ dlls/comctl32/tests/taskdialog.c | 30 ++++++++++++++++++++++++++++++
+ dlls/comctl32_v6/taskdialog.c    | 11 +++++++++--
+ 2 files changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/comctl32/tests/taskdialog.c b/dlls/comctl32/tests/taskdialog.c
+index 5fbe5a65..26e7b247 100644
+--- a/dlls/comctl32/tests/taskdialog.c
++++ b/dlls/comctl32/tests/taskdialog.c
+@@ -27,6 +27,7 @@
+ #include "wine/test.h"
+ #include "v6util.h"
+ #include "msg.h"
++#include "resources.h"
+ 
+ #define WM_TD_CALLBACK (WM_APP) /* Custom dummy message to wrap callback notifications */
+ 
+@@ -858,6 +859,34 @@ static void test_wm_close(void)
+     run_test(&info, IDCANCEL, 0, FALSE, msg_handle_wm_close, "send WM_CLOSE with a cancel button");
+ }
+ 
++static HRESULT CALLBACK resource_title_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LONG_PTR data)
++{
++    WCHAR title[64];
++
++    if (msg == TDN_CREATED)
++    {
++        GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
++        /* the string only: the strings of a string table need not end with a null */
++        ok(!lstrcmpW(title, L"abc"), "got %s\n", wine_dbgstr_w(title));
++        SendMessageW(hwnd, TDM_CLICK_BUTTON, IDOK, 0);
++    }
++    return S_OK;
++}
++
++static void test_resource_title(void)
++{
++    TASKDIALOGCONFIG info = {0};
++    HRESULT hr;
++
++    info.cbSize = sizeof(info);
++    info.hInstance = GetModuleHandleW(NULL);
++    info.pszWindowTitle = MAKEINTRESOURCEW(IDS_TBADD1);
++    info.dwCommonButtons = TDCBF_OK_BUTTON;
++    info.pfCallback = resource_title_proc;
++    hr = pTaskDialogIndirect(&info, NULL, NULL, NULL);
++    ok(hr == S_OK, "got %#lx\n", hr);
++}
++
+ START_TEST(taskdialog)
+ {
+     ULONG_PTR ctx_cookie;
+@@ -900,6 +929,7 @@ START_TEST(taskdialog)
+     test_verification_box();
+     test_navigate_page();
+     test_wm_close();
++    test_resource_title();
+ 
+     unload_v6_module(ctx_cookie, hCtx);
+ }
+diff --git a/dlls/comctl32_v6/taskdialog.c b/dlls/comctl32_v6/taskdialog.c
+index 9354a470..ca474228 100644
+--- a/dlls/comctl32_v6/taskdialog.c
++++ b/dlls/comctl32_v6/taskdialog.c
+@@ -144,17 +144,24 @@ static DLGTEMPLATE *create_taskdialog_template(const TASKDIALOGCONFIG *taskconfi
+ {
+     unsigned int size, title_size;
+     static const WORD fontsize = 0x7fff;
+-    const WCHAR *titleW = NULL;
++    const WCHAR *titleW = NULL, *resW;
+     DLGTEMPLATE *template;
+     WCHAR pathW[MAX_PATH];
+     char *ptr;
++    int length;
+ 
+     /* Window title */
+     if (!taskconfig->pszWindowTitle)
+         titleW = taskdialog_get_exe_name(pathW, ARRAY_SIZE(pathW));
+     else if (IS_INTRESOURCE(taskconfig->pszWindowTitle))
+     {
+-        if (!LoadStringW(taskconfig->hInstance, LOWORD(taskconfig->pszWindowTitle), (WCHAR *)&titleW, 0))
++        /* a string of a string table need not end with a null (Windows' do not) */
++        if ((length = LoadStringW(taskconfig->hInstance, LOWORD(taskconfig->pszWindowTitle), (WCHAR *)&resW, 0)))
++        {
++            lstrcpynW(pathW, resW, min(length + 1, ARRAY_SIZE(pathW)));
++            titleW = pathW;
++        }
++        else
+             titleW = taskdialog_get_exe_name(pathW, ARRAY_SIZE(pathW));
+     }
+     else
