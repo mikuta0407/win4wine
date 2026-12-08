@@ -93,16 +93,27 @@ def config_dpi(config):
     return value if 19 <= value <= 480 else 96
 
 
+def shell_of(session):
+    """The shell a session runs: its name without the display server
+    ("windows7-shell-wayland" -> "windows7-shell")."""
+    return session.removesuffix('-wayland') if session else session
+
+
 def login_session(saved, installed, default):
     """The session to start for a user: the one they last used (SAVED), or the
     greeter's own (DEFAULT, LightDM's user-session). These screens have no
     session menu, so a saved session that cannot have been chosen here is not
     kept: one that is no longer installed (LightDM would refuse to start it),
-    and LightDM's "lightdm-xsession" (the system's default X session, which
-    LightDM records for a user who logged in through its usual greeter before
-    this one was installed: on a system without a desktop that is a lone
-    terminal, and the user could never get to the shell)."""
-    if saved and saved in installed and saved not in ('lightdm-xsession', 'default'):
+    one of another shell (with XP and Windows 7 both installed, the Windows 7
+    logon screen would otherwise log a user who last used XP in to XP, with no
+    way to get to Windows 7: the logon screen chooses the shell, the saved
+    session only X11 or Wayland), and LightDM's "lightdm-xsession" (the
+    system's default X session, which LightDM records for a user who logged in
+    through its usual greeter before this one was installed: on a system
+    without a desktop that is a lone terminal, and the user could never get
+    to the shell)."""
+    if (saved and saved in installed and saved not in ('lightdm-xsession', 'default')
+            and (not default or shell_of(saved) == shell_of(default))):
         return saved
     return default
 
