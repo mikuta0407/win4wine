@@ -266,3 +266,5 @@
 0266-ntdll-win7-comctl32-builtin-programs.patch
 0267-comctl32-propsheet-fusion-context.patch
 0268-shell32-win7-power-options-page.patch
+0269-mmdevapi-win7-sound-device-state.patch
+0270-comctl32-win7-listview-double-buffer.patch
