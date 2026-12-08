@@ -382,12 +382,32 @@ def set_input(values):
         return ok
 
 
+def registry_values(prefix, key):
+    """The string values of an HKCU key in the prefix's user.reg (Wine's text format)."""
+    def unescape(text):
+        return re.sub(r'\\(x[0-9a-fA-F]{1,4}|.)',
+                      lambda m: chr(int(m.group(1)[1:], 16)) if len(m.group(1)) > 1 else m.group(1), text)
+    header = '[' + key.replace('\\', '\\\\') + ']'
+    values, inside = {}, False
+    try:
+        lines = (prefix / 'user.reg').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        if line.startswith('['):
+            # The key's name, which may hold spaces, then the time it was written.
+            inside = line[:line.rfind(']') + 1].lower() == header.lower()
+        elif inside:
+            m = re.match(r'"((?:[^"\\]|\\.)*)"=(?:str\(2\):)?"((?:[^"\\]|\\.)*)"$', line)
+            if m:
+                values[unescape(m.group(1))] = unescape(m.group(2))
+    return values
+
+
 def prefix_input(prefix):
     """The values from the prefix's registry, as Windows keeps them (Control Panel\\Mouse, Keyboard)."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import keyboard
-    mouse = keyboard.registry_values(Path(prefix), r'Control Panel\Mouse')
-    keys = keyboard.registry_values(Path(prefix), r'Control Panel\Keyboard')
+    mouse = registry_values(Path(prefix), r'Control Panel\Mouse')
+    keys = registry_values(Path(prefix), r'Control Panel\Keyboard')
 
     def number(table, name, default):
         try:

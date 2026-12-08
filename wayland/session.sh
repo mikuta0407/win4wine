@@ -28,7 +28,7 @@ fi
 export WIN4WINE_LABWC_RC=$rc
 # labwc's configuration directory, with the keyboard layout of XP's input
 # languages in its environment file; the supervisor rewrites it when they
-# change and labwc rereads it on SIGHUP (session/keyboard.py).
+# change and labwc rereads it on SIGHUP (session/keyboard.c).
 labwc_config=$ipc/labwc
 mkdir -p "$labwc_config"
 for file in "$root"/wayland/labwc/*; do
@@ -36,7 +36,7 @@ for file in "$root"/wayland/labwc/*; do
 done
 prefix=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["prefix"])' "$config" 2>/dev/null || true)
 if [[ -n $prefix && -f $prefix/xp-shell.json ]]; then
-    python3 "$root/session/keyboard.py" env "$prefix" > "$labwc_config/environment" || true
+    "$root/.local/bridge/keyboard" env "$prefix" > "$labwc_config/environment" || true
 fi
 export WIN4WINE_LABWC_ENV=$labwc_config/environment
 status=0

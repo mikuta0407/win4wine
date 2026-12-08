@@ -925,11 +925,11 @@ static Proc *keyboard(void)
 {
     if (!S.xp)
         return NULL;
-    char *script = python_script("session/keyboard.py");
-    char **command = strv_new(PYTHON, script, "apply", S.prefix, NULL);
+    char *program = bridge("keyboard");
+    char **command = strv_new(program, "apply", S.prefix, NULL);
     Proc *p = spawn(command, "keyboard");
     g_strfreev(command);
-    g_free(script);
+    g_free(program);
     return p;
 }
 
@@ -1596,9 +1596,9 @@ static void run(void)
         unlink(S.request);
         char *ipc_win = windows_path(S.ipc);
         char **proxy_command = strv_new(S.wine, S.proxy, ipc_win, NULL);
-        /* The XP session's proxy also follows XP's input languages (session/keyboard.py). */
+        /* The XP session's proxy also follows XP's input languages (session/keyboard.c). */
         if (S.xp) {
-            char *follow = python_script("session/keyboard.py");
+            char *follow = bridge("keyboard");
             strv_append(&proxy_command, follow);
             g_free(follow);
         }

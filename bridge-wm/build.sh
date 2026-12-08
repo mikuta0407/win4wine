@@ -86,6 +86,9 @@ helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -l
 # (session/xsettings.c) and what the session's programs in C share (session/w4w.c).
 helper supervisor session/supervisor.c "xcb glib-2.0" -I"$root/session" "$root/session/screen.c" \
     "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/w4w.c" -lm
+# The keyboard layout of XP's input languages (session/keyboard.c), for the
+# supervisor, proxy.exe, the Wayland session and prefix/extras.py.
+helper keyboard session/keyboard.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

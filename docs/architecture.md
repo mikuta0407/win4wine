@@ -448,7 +448,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
   背景に出します。
-- キーボードの配列: XP のセッションでは、proxy のスレッドが XP の入力言語のレジストリのキーを見て `session/keyboard.py` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
+- キーボードの配列: XP のセッションでは、proxy のスレッドが XP の入力言語のレジストリのキーを見て `session/keyboard.c` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
 
 ### シェルごとの対応
 
