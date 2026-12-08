@@ -19,7 +19,7 @@ for argument in "$@"; do
     [[ $argument == --config=* ]] && config=${argument#--config=}
     previous=$argument
 done
-# A copy of rc.xml, which the mouse and keyboard settings change (session/settings.py).
+# A copy of rc.xml, which the mouse and keyboard settings change (session/settings.c).
 rc=$ipc/rc.xml
 cp "$root/wayland/labwc/rc.xml" "$rc"
 if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1])).get("window_snap"))' "$config" 2>/dev/null; then

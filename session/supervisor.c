@@ -242,7 +242,7 @@ static char **environment(char **env)
     if (S.shell->name)
         env = env_set(env, "WIN4WINE_SHELL", S.shell->name);
     /* Windows' settings dialogs change the Linux system through this helper (Wine patch 0213). */
-    char *settings = path(S.root, "session/settings.py", NULL);
+    char *settings = bridge("settings");
     env = env_set(env, "WIN4WINE_SETTINGS", settings);
     g_free(settings);
     /* The prefix decides its architecture; the recovery prefix takes Wine's default. */
@@ -1524,13 +1524,13 @@ static void run(void)
         /* win4wine's labwc manages the windows; it ends the session when this exits. */
         configure_outputs();
     } else {
-        /* The screen resolution that Display Properties kept (session/settings.py). */
-        char *script = python_script("session/settings.py");
-        char **command = strv_new(PYTHON, script, "display-restore", NULL);
+        /* The screen resolution that Display Properties kept (session/settings.c). */
+        char *helper = bridge("settings");
+        char **command = strv_new(helper, "display-restore", NULL);
         if (run_command(command, S.env, NULL, false, 30) == -1001)
             say("display-restore did not finish");
         g_strfreev(command);
-        g_free(script);
+        g_free(helper);
     }
     show_welcome("logon");
     if (!S.compositor) {
@@ -1563,9 +1563,9 @@ static void run(void)
     /* The keyboard layout is set meanwhile; Wine reads it when it starts. */
     Proc *layout = keyboard();
     /* The mouse and keyboard settings of Mouse and Keyboard Properties, which
-     * Wine passes on as they change (session/settings.py). */
-    char *settings = python_script("session/settings.py");
-    char **input = strv_new(PYTHON, settings, "input-prefix", S.prefix, NULL);
+     * Wine passes on as they change (session/settings.c). */
+    char *settings = bridge("settings");
+    char **input = strv_new(settings, "input-prefix", S.prefix, NULL);
     spawn(input, "input");
     g_strfreev(input);
     g_free(settings);

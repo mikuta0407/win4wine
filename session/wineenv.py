@@ -57,7 +57,7 @@ def environment(base, config, shell):
         env['WIN4WINE_SHELL'] = shell['name']
     # Windows' settings dialogs change the Linux system's clock and time zone
     # through this helper (Wine patch 0213).
-    env['WIN4WINE_SETTINGS'] = str(Path(__file__).resolve().with_name('settings.py'))
+    env['WIN4WINE_SETTINGS'] = str(Path(__file__).resolve().parents[1] / '.local/bridge/settings')
     # The prefix decides its architecture; the recovery prefix takes Wine's default.
     env.pop('WINEARCH', None)
     # "wine" in the session's prefix must be this Wine, not another one in

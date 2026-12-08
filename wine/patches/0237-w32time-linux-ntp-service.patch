@@ -24,17 +24,17 @@ service did not run and XP's that it could not get the status.
 Change: a builtin w32time.dll and a W32Time service (wine.inf, automatic
 start, the LocalServiceNetworkRestricted svchost). In a win4wine session
 (WIN4WINE_SETTINGS) it takes the Linux settings through
-session/settings.py ntp-status at each start: whether systemd-timedated
+session/settings.c ntp-status at each start: whether systemd-timedated
 synchronizes (Type NTP or NoSync), the server (NtpServer, and the one
 selected in DateTime\Servers, in the registry of 64-bit and 32-bit
 programs) and when it last did. A change to Type (PARAMCHANGE, a stop, a
-start, or the registry watched) turns Linux's on or off (settings.py
+start, or the registry watched) turns Linux's on or off (settings
 ntp, polkit asks for a password); a Linux change made meanwhile wins at
 the next start. When Linux does not change (the password is not given),
 a stop does not stop the service: it runs again and starts automatically
 (Windows 7's Date and Time disables it to turn synchronization off and
 shows synchronization by it running). Another server is not taken: the
-registry goes back to Linux's. W32TimeSyncNow runs settings.py ntp-sync
+registry goes back to Linux's. W32TimeSyncNow runs settings ntp-sync
 (systemd-timesyncd restarted). The status functions report Linux's: the
 last synchronization, the next (from timesyncd's poll interval) and the
 server. Outside a session the status comes from systemd-timesyncd's
@@ -133,7 +133,7 @@ index 00000000..4f0df945
 + * w32time.dll. On Linux the system does that (systemd-timesyncd or another
 + * NTP client that systemd-timedated drives): this service only stands for
 + * it. In a win4wine session (WIN4WINE_SETTINGS names the session's settings
-+ * helper, session/settings.py), the service's settings are the Linux
++ * helper, session/settings.c), the service's settings are the Linux
 + * system's: whether it synchronizes (Parameters\Type, NTP or NoSync) and the
 + * server it uses (Parameters\NtpServer, and the one selected in
 + * DateTime\Servers). A change to Type changes Linux's, however Date and Time
@@ -268,7 +268,7 @@ index 00000000..4f0df945
 +    return time.QuadPart > TICKS_1601_TO_1970 ? (time.QuadPart - TICKS_1601_TO_1970) / TICKS_PER_SECOND : 0;
 +}
 +
-+/* The state as "settings.py ntp-status" writes it, or else as
++/* The state as "settings ntp-status" writes it, or else as
 + * systemd-timesyncd leaves it in its files. */
 +static void get_linux_ntp( struct linux_ntp *ntp )
 +{

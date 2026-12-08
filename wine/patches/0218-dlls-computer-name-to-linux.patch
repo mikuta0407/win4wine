@@ -300,7 +300,7 @@ index 238da3f7..7970df04 100644
  
  
 +/* win4wine: System Properties' Computer Name renames the Linux system too,
-+ * through the session's settings helper (session/settings.py), which asks
++ * through the session's settings helper (session/settings.c), which asks
 + * systemd-hostnamed; the registry follows only when it did. A name that is
 + * already the computer's is left alone: wineboot sets the Linux one at each
 + * start. The helper's exit status 3 is a name that Linux does not take. */
@@ -396,7 +396,7 @@ index 78e37e3d..929a7627 100644
   */
 +/* win4wine: the computer's description (System Properties' "Computer
 + * description"), in the registry where Windows keeps it, and in the session
-+ * the Linux system's "pretty" host name, which session/settings.py sets
++ * the Linux system's "pretty" host name, which session/settings.c sets
 + * through systemd-hostnamed. */
 +#define SERVER_PARAMETERS L"System\\CurrentControlSet\\Services\\LanmanServer\\Parameters"
 +

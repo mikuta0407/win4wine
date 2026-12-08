@@ -18,7 +18,7 @@ USER is who logs on to the XP shell. It installs two files:
   holds for a few minutes for the same parent process (auth_admin_keep,
   session/account.py's keeper).
 
-And the same for the Repair (session/network_root.py, session/settings.py
+And the same for the Repair (session/network_root.py, session/settings.c
 neigh-flush): /usr/local/libexec/win4wine-network and
 /usr/share/polkit-1/actions/org.win4wine.network.policy.
 

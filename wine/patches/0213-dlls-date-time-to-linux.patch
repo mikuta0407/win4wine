@@ -16,7 +16,7 @@ registry's -60 and its daylight name, so XP's Date and Time Properties said
 "東京 (夏時間)". The C library reads /etc/localtime once, so a running Wine
 never noticed a new Linux time zone.
 Change: with WIN4WINE_SETTINGS (the session's settings helper,
-session/settings.py) NtSetSystemTime passes a change of two seconds or more
+session/settings.c) NtSetSystemTime passes a change of two seconds or more
 to it ("time SECONDS"; Date and Time Properties sets the clock to what it
 shows at each Apply), and SetTimeZoneInformation finds the registry's zone
 by its Std name and passes the key ("timezone KEY"); SetDynamicTimeZoneInformation

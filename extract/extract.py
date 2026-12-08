@@ -63,7 +63,7 @@ FILES = {
     **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
                      'ntshrui.dll'), 'network'),
     # XP's own settings dialogs for the Control Panel, whose changes reach the
-    # Linux system through Wine patch 0213 and session/settings.py (prefix/extras.py).
+    # Linux system through Wine patch 0213 and session/settings.c (prefix/extras.py).
     # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
     # (and opens Volume Control, sndvol32.exe of the tray group); System

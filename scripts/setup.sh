@@ -276,7 +276,7 @@ else
         # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.c),
         # without a password in the session
         udisks2 polkitd pkexec libpam-systemd
-        # System Properties' Computer Name renames the computer (session/settings.py):
+        # System Properties' Computer Name renames the computer (session/settings.c):
         # the new name resolves without /etc/hosts. Arch Linux's systemd has it.
         libnss-myhostname
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)

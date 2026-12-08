@@ -46,7 +46,7 @@ index 41b23728..625ff6b5 100644
  
 +/* win4wine: a display mode kept in the registry, as Display Properties keeps
 + * one, is the Linux system's too: the session's settings helper
-+ * (WIN4WINE_SETTINGS, session/settings.py) records the outputs' modes, which
++ * (WIN4WINE_SETTINGS, session/settings.c) records the outputs' modes, which
 + * the session sets again at the next logon. A mode that a program sets for
 + * itself only (without CDS_UPDATEREGISTRY) is not recorded, as on Windows. */
 +static void linux_display_settings( const DEVMODEW *devmode, DWORD flags )

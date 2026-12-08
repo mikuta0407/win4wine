@@ -10,7 +10,7 @@ caller: it refuses to run otherwise, so that no file the user can write ever
 runs as root. polkit asks for an administrator's password first (the action
 org.win4wine.network), as Windows asks an administrator for a repair.
 
-The session's settings helper (session/settings.py neigh-flush) runs it for
+The session's settings helper (session/settings.c neigh-flush) runs it for
 Wine's FlushIpNetTable. Exit status 0 when the cache was cleared.
 """
 import os

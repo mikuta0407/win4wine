@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""session/settings.py with stand-ins for busctl, xinput and xset: what it asks
+"""session/settings.c with stand-ins for busctl, xinput and xset: what it asks
 timedated for the clock and the time zone, the Windows zone names it knows,
 the mouse and keyboard settings for X and for labwc's rc.xml, standby
 and hibernation, the outputs' modes it records and sets again (xrandr), the
@@ -8,7 +8,7 @@ settings it reads from and gives NetworkManager (nmcli), network time
 synchronization (timedated, timesyncd), and its exit status. No D-Bus, no X,
 no root.
 
-    tests/settings_helper.py
+    tests/settings_helper.py [.local/bridge/settings]
 """
 import json
 import os
@@ -21,10 +21,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SETTINGS = ROOT / 'session/settings.py'
-sys.path.insert(0, str(ROOT / 'session'))
-import settings  # noqa: E402
-import windows_zones  # noqa: E402
+SETTINGS = Path(sys.argv.pop(1) if len(sys.argv) > 1 else ROOT / '.local/bridge/settings')
 
 # busctl: notes its arguments, and fails when the file "fail" exists.
 FAKE = '''#!/bin/sh
@@ -127,6 +124,8 @@ sys.exit(1 if os.path.exists(os.path.join(d, 'fail')) else 0)
 
 class Settings(unittest.TestCase):
     def setUp(self):
+        if not os.access(SETTINGS, os.X_OK):
+            self.skipTest(f'{SETTINGS} is not built (bridge-wm/build.sh)')
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.dir = Path(temporary.name)
@@ -134,11 +133,13 @@ class Settings(unittest.TestCase):
                            ('xrandr', XRANDR), ('nmcli', NMCLI)):
             (self.dir / name).write_text(text)
             (self.dir / name).chmod(0o755)
+        self.extra = {}
 
     def run_settings(self, *arguments, **extra):
         env = dict(os.environ, PATH=f'{self.dir}:{os.environ["PATH"]}', DISPLAY=':99', XDG_RUNTIME_DIR=str(self.dir),
                    XDG_STATE_HOME=str(self.dir / 'state'))
         env.pop('WIN4WINE_LABWC_RC', None)
+        env.update(self.extra)
         env.update(extra)
         return subprocess.run([str(SETTINGS), *arguments], env=env, capture_output=True, text=True)
 
@@ -380,13 +381,8 @@ esac
         for name in ('udevadm', 'nmcli'):
             (self.dir / name).chmod(0o755)
         (self.dir / 'profile').write_text(PROFILE)
-        old_path, old_net = os.environ['PATH'], settings.SYS_NET
-        os.environ['PATH'] = f'{self.dir}:{old_path}'
-        settings.SYS_NET = net
-        try:
-            self.assertTrue(settings.adapters(self.dir / 'adapters'))
-        finally:
-            os.environ['PATH'], settings.SYS_NET = old_path, old_net
+        done = self.run_settings('adapters', str(self.dir / 'adapters'), WIN4WINE_SYS_NET=str(net))
+        self.assertEqual(done.returncode, 0, done.stderr)
         blocks = [block.splitlines() for block in (self.dir / 'adapters').read_text().split('\n\n')]
         self.assertEqual(blocks, [
             ['index=2', 'name=enp1s0', 'model=Intel Corporation I211', f'uuid={UUID}', 'wireless=0',
@@ -419,10 +415,9 @@ esac
 
     def test_neigh_flush_without_helper(self):
         """Without the root helper (session/account_setup.py) the Repair's ARP flush fails."""
-        old = settings.NETWORK_HELPER
-        settings.NETWORK_HELPER = str(self.dir / 'missing')
-        self.addCleanup(setattr, settings, 'NETWORK_HELPER', old)
-        self.assertFalse(settings.neigh_flush('vtest'))
+        done = self.run_settings('neigh-flush', 'vtest', WIN4WINE_NETWORK_HELPER=str(self.dir / 'missing'))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('is not installed', done.stderr)
 
     def test_ipv4_refused(self):
         (self.dir / 'profile').write_text('\nactivated\ndummy0\n')
@@ -440,18 +435,11 @@ esac
         if clock is not None:
             path.touch()
             os.utime(path, (clock, clock))
-        old = settings.TIMESYNC_CLOCK, os.environ['PATH']
-        settings.TIMESYNC_CLOCK = path
-        os.environ['PATH'] = f'{self.dir}:{old[1]}'
-
-        def restore():
-            settings.TIMESYNC_CLOCK = old[0]
-            os.environ['PATH'] = old[1]
-        self.addCleanup(restore)
+        self.extra['WIN4WINE_TIMESYNC_CLOCK'] = str(path)
 
     def ntp_status(self):
         out = self.dir / 'status'
-        self.assertTrue(settings.ntp_status(out))
+        self.assertEqual(self.run_settings('ntp-status', str(out)).returncode, 0)
         return dict(line.split('=', 1) for line in out.read_text().splitlines())
 
     def test_ntp_status(self):
@@ -489,7 +477,7 @@ esac
     def test_ntp_sync(self):
         # systemd-timesyncd: restarted, one request for polkit.
         self.ntp({'NTP': True, 'PollIntervalUSec': 32000000}, clock=time.time() + 60)
-        self.assertTrue(settings.ntp_sync())
+        self.assertEqual(self.run_settings('ntp-sync').returncode, 0)
         changes = [call for call in self.calls() if call.startswith('call ')]
         self.assertEqual(changes, ['call --allow-interactive-authorization=yes --timeout=120 '
                                    'org.freedesktop.systemd1 /org/freedesktop/systemd1 '
@@ -498,13 +486,13 @@ esac
     def test_ntp_sync_other_client(self):
         # Another client: off and on through timedated.
         self.ntp({'NTP': True, 'NTPSynchronized': True})
-        self.assertTrue(settings.ntp_sync())
+        self.assertEqual(self.run_settings('ntp-sync').returncode, 0)
         changes = [call.split()[-3:] for call in self.calls() if call.startswith('call ')]
         self.assertEqual(changes, [['bb', 'false', 'true'], ['bb', 'true', 'true']])
 
     def test_ntp_sync_off(self):
         self.ntp({'NTP': False})
-        self.assertFalse(settings.ntp_sync())
+        self.assertEqual(self.run_settings('ntp-sync').returncode, 1)
         self.assertFalse([call for call in self.calls() if call.startswith('call ')])
 
     def test_table(self):
@@ -512,8 +500,8 @@ esac
         zoneinfo = Path('/usr/share/zoneinfo')
         if not zoneinfo.is_dir():
             self.skipTest('no /usr/share/zoneinfo')
-        names = (*windows_zones.ZONES.values(), *settings.LEGACY.values())
-        zones = [settings.RENAMED.get(zone, zone) for zone in names]
+        zones = self.run_settings('zones').stdout.split()
+        self.assertGreater(len(zones), 100)
         missing = [zone for zone in zones if not (zoneinfo / zone).exists()]
         self.assertEqual(missing, [])
 
