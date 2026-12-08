@@ -2691,9 +2691,26 @@ static LRESULT CALLBACK connections_proc(HWND hwnd, UINT message, WPARAM wparam,
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+/* XP's own Network Connections folder (netshell.dll), which prefix/extras.py
+ * registers when the XP media had its files. It opens in the shell's process,
+ * where a connection's Status window finds the notification area's object. */
+static BOOL open_connections_folder(void)
+{
+    WCHAR server[MAX_PATH];
+    DWORD size = sizeof(server);
+
+    if (RegGetValueW(HKEY_CLASSES_ROOT, L"CLSID\\{7007ACC7-3202-11D1-AAD2-00805FC1270E}\\InprocServer32", NULL,
+                     RRF_RT_REG_SZ, NULL, server, &size) || !StrStrIW(server, L"netshell.dll"))
+        return FALSE;
+    return (INT_PTR)ShellExecuteW(NULL, NULL, L"C:\\xp\\xp-explorer.exe",
+                                  L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
+                                  L"\\::{7007ACC7-3202-11D1-AAD2-00805FC1270E}", NULL, SW_SHOWNORMAL) > 32;
+}
+
 static void show_network_connections(void)
 {
     HINSTANCE instance = GetModuleHandleW(NULL);
+    if (open_connections_folder()) return;
     WNDCLASSW cls = {.style = CS_DBLCLKS, .lpfnWndProc = connections_proc, .hInstance = instance,
                      .hCursor = LoadCursorW(NULL, IDC_ARROW), .hIcon = xp_icon(4),
                      .hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1), .lpszClassName = CONNECTIONS_CLASS};

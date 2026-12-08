@@ -392,9 +392,9 @@ esac
             ['index=2', 'name=enp1s0', 'model=Intel Corporation I211', f'uuid={UUID}', 'wireless=0',
              'method=manual', 'address=192.168.50.10/24', 'address=10.0.0.5/8', 'gateway=192.168.50.1',
              'gateway=192.168.50.2/50', 'dns=1.1.1.1', 'dns=8.8.8.8', 'dns-auto=0', 'search=example.com',
-             'metric=-1'],
+             'metric=-1', 'active=1'],
             ['index=5', 'name=wlan0', 'model=', 'uuid=11111111-2222-3333-4444-555555555555', 'wireless=1',
-             'method=auto', 'dns-auto=1', 'metric=-1'],
+             'method=auto', 'dns-auto=1', 'metric=-1', 'active=1'],
             ['index=7', 'name=eth9', 'model=', 'uuid=', 'wireless=0']])
 
     def test_ipv4_wrong(self):
@@ -405,6 +405,24 @@ esac
             self.assertEqual(self.run_settings('ipv4-set', UUID, *arguments).returncode, 3, arguments)
         self.assertEqual(self.run_settings('ipv4-set', 'not a uuid', 'method=auto').returncode, 2)
         self.assertEqual(self.calls(), [])
+
+    def test_device(self):
+        """A connection's Enable, Disable and the Repair's renewed lease: its device connects or disconnects."""
+        for action in ('up', 'down', 'renew'):
+            self.assertEqual(self.run_settings('device', 'vtest', action).returncode, 0, action)
+        self.assertEqual(self.calls(), ['nmcli device connect vtest', 'nmcli device disconnect vtest',
+                                        'nmcli device connect vtest'])
+        for arguments in (('device', 'a/b', 'up'), ('device', 'vtest', 'off'), ('device', 'x' * 16, 'up'),
+                          ('neigh-flush', 'a b')):
+            self.assertNotEqual(self.run_settings(*arguments).returncode, 0, arguments)
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_neigh_flush_without_helper(self):
+        """Without the root helper (session/account_setup.py) the Repair's ARP flush fails."""
+        old = settings.NETWORK_HELPER
+        settings.NETWORK_HELPER = str(self.dir / 'missing')
+        self.addCleanup(setattr, settings, 'NETWORK_HELPER', old)
+        self.assertFalse(settings.neigh_flush('vtest'))
 
     def test_ipv4_refused(self):
         (self.dir / 'profile').write_text('\nactivated\ndummy0\n')

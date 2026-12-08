@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 264 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 291 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -400,6 +400,19 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0276 | dnsapi、dhcpcsvc、mswsock: TCP/IP のプロパティが「OK」で呼ぶ `DnsQueryConfigDword`、`DnsSetConfigDword`、`DnsResolverOp`、`DhcpHandlePnPEvent`、`MigrateWinsockConfiguration` が成功を返す（設定そのものはレジストリから 0275 で渡る） | すべて（新しい関数だけ） |
 | 0277 | rpcrt4: `RpcMgmtInqServerPrincName(A/W)` が `RPC_S_BINDING_HAS_NO_AUTH` を返す（Windows 7 の接続の「状態」が NLA のサーバーに聞いて、前は止まった） | すべて（新しい関数だけ） |
 | 0278 | netman: LAN 接続の「名前の変更」が名前を `Control\Network\{クラス}\{GUID}\Connection` の `Name` に書く（Windows と同じ場所。前は何もしなかった） | netman.dll の LAN 接続 |
+| 0279 | rtutils: トレースの API の残り（`TraceDeregister*`、`TracePrintf*`、`TraceVprintfEx*`、`TracePutsEx*`）が成功を返し、rtutils のチャンネルに出す（XP の netshell.dll と 802.1X の DLL が import して、前は読み込めなかった） | すべて（新しい関数だけ） |
+| 0280 | mprapi: `MprAdminServerConnect` が `RPC_S_UNKNOWN_IF` を返す（ルーティングとリモート アクセスのサービスが無いときの XP の値。XP で測った）。`MprAdminServerDisconnect`、`MprConfigServerDisconnect`、`MprConfigBufferFree` も持つ（XP の TCP/IP のプロパティが「OK」で呼ぶ） | すべて（新しい関数だけ） |
+| 0281 | wow64win: 32bit のプロセスの `SetWindowLongPtr` は、`GWLP_HINSTANCE` と `GWLP_WNDPROC` のほかは窓の追加のバイトに 4 バイト書く（32bit の Windows と同じ。前は 8 バイト書き、ダイアログの `DWLP_DLGPROC` が `DWLP_USER` を消して、XP のネットワーク接続のダイアログが落ちた） | WoW64 の 32bit のプロセス |
+| 0282 | setupapi: XP のシェルのセッションでも 0261 のネットワーク アダプタのデバイスを書き、XP の netcfgx.dll が読むドライバのキーの値（`Linkage` の `Export`、上のバインドは TCP/IP だけ）を書く。接続の名前は XP の「ローカル エリア接続」。デバイスの `ConfigFlags` を残し、無効にした接続はプロファイルが有効になるまで無効のまま。設定の補助が一覧を出せなかったときはデバイスを消さない | XP、ReactOS と Windows 7 のシェル |
+| 0283 | netman: XP のネットワーク接続のためのグループ ポリシーのクラス（`{BA126AD8-...}`、どの変更も許す）、XP の形の `INetLanConnection` の情報（通知領域のアイコンと接続が限られたときの通知のチェック。接続のキーに残す）、アイコンを出す接続の特性 0x10、接続マネージャーの接続ポイント（`INetConnectionNotifySink` に、状態、アドレス、名前、プロパティの変化を XP で測った順で知らせる。リンクは `MediaConnectState` で見る）、「無効にする」「有効にする」（Linux のインターフェイスを設定の補助で切断・接続し、デバイスを無効の印にする） | netman.dll の LAN 接続（XP の形と特性は XP のシェルだけ） |
+| 0284 | ndis.sys: XP の接続の「状態」が使う `IOCTL_NDIS_RESERVED7`（OID の一覧を受け取り、{OID, 大きさ, 値} を並べて返す。XP で測った形）で、カウンター、リンクの速度、メディアの状態、接続している秒数を返す。どちらの ioctl もインターフェイスの今の値を読む（nsiproxy.sys と同じプロセスなので、要求を保留して別のスレッドで答える） | ndis.sys |
+| 0285 | nsiproxy.sys: インターフェイスのリンクの速度を `/sys/class/net/<名前>/speed` から読む（前は Linux では速度が無かった） | Linux |
+| 0286 | ndis.sys: インターフェイスごとに NetBIOS over TCP/IP のデバイス（`\Device\NetBT_Tcpip_{GUID}`）を作り、XP の「修復」が送る名前のキャッシュの消去（0x210078）と名前の解放・再登録（0x2100cc）に成功を返す（Wine は NetBIOS の名前を持たないので、することは無い。前はデバイスが無く「NetBT の消去」で止まった） | ndis.sys |
+| 0287 | iphlpapi: シェルのセッションで、`FlushIpNetTable` が設定の補助（`settings.py neigh-flush`）で Linux のインターフェイスの IPv4 の近隣を消す（root の補助を polkit が管理者のパスワードの後に動かす。断られたら `ERROR_ACCESS_DENIED`。前はスタブで、XP の「修復」が「ARP キャッシュの消去」で止まった） | シェルのセッションの `FlushIpNetTable` |
+| 0288 | dhcpcsvc: `DhcpAcquireParameters(ByBroadcast)` がリースを取り直す（設定の補助の `device 名前 renew` で NetworkManager のデバイスを接続し直す）、`DhcpStaticRefreshParams` が成功を返す（Linux は DNS に名前を動的に登録しない。前は XP の「修復」がこれらのスタブを呼んでシェルが終わった） | dhcpcsvc.dll |
+| 0289 | dhcpcsvc: `DhcpNotifyConfigChange(Ex)` と `DhcpFallbackRefreshParams` が成功を返す（XP の TCP/IP のプロパティが新しいアドレスを適用するときに DHCP に知らせる。アドレスは NetworkManager が自分で取る。前はスタブで、呼び出しが止まり XP が再起動を求めた） | dhcpcsvc.dll |
+| 0290 | tcpip.sys: 何もしない TCP/IP のドライバを Tcpip サービス（自動開始、NDIS・nsiproxy と同じ winedevice）として入れる（Wine の TCP/IP はホストのもの。XP の TCP/IP のプロパティは、これが動いていないと新しいアドレスに再起動を求めた） | 全 prefix の Tcpip サービス |
+| 0291 | dnsrslvr: DNS Client サービス（Dnscache。自動開始、W32Time などと同じ svchost）。動いて STOP・PARAMCHANGE を受けるだけ（名前はホストが引く。XP の TCP/IP のプロパティは、これが無いと新しいアドレスに再起動を求めた。XP SP3 で DNS Client を止めても再起動は求めないことを確かめた） | 全 prefix の Dnscache サービス |
 
 ## 並び順の考え方
 

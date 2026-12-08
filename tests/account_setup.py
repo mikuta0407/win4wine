@@ -27,7 +27,9 @@ class Accounts(unittest.TestCase):
         self.root = Path(temporary.name)
         self.source = self.root / 'account_root.py'
         self.source.write_text('print("helper")\n')
-        self.files = setup.Files(self.root / 'system', self.source)
+        self.network_source = self.root / 'network_root.py'
+        self.network_source.write_text('print("network")\n')
+        self.files = setup.Files(self.root / 'system', self.source, self.network_source)
 
     def test_apply_and_check(self):
         self.assertTrue(setup.needed(self.files))
@@ -40,6 +42,14 @@ class Accounts(unittest.TestCase):
         # One password for the changes of a wizard (session/account.py's keeper).
         self.assertIn('<allow_active>auth_admin_keep</allow_active>', action)
         self.assertIn('<allow_any>no</allow_any>', action)
+        # The Repair's helper: its own copy and action, after a password too.
+        network = self.files.path(setup.NETWORK_HELPER)
+        self.assertEqual(network.read_text(), 'print("network")\n')
+        self.assertEqual(network.stat().st_mode & 0o777, 0o755)
+        network_action = self.files.path(setup.NETWORK_ACTION).read_text()
+        self.assertIn('org.win4wine.network', network_action)
+        self.assertIn('<allow_active>auth_admin_keep</allow_active>', network_action)
+        self.assertIn('/usr/local/libexec/win4wine-network', network_action)
         # A new installation has no rule, and nothing it writes lets anyone through.
         self.assertFalse(self.files.path(setup.OLD_RULE).exists())
         for path in (self.root / 'system').rglob('*'):

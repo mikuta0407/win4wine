@@ -1,0 +1,102 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mprapi: MprAdminServerConnect and the disconnect and free
+
+Purpose: applying Windows XP's Internet Protocol (TCP/IP) Properties
+(netcfgx.dll) called unimplemented mprapi functions.
+Windows behavior: without the Routing and Remote Access service,
+MprAdminServerConnect returns RPC_S_UNKNOWN_IF (measured on XP SP3), and
+XP's TCP/IP settings carry on.
+Wine before: MprAdminServerConnect, MprAdminServerDisconnect,
+MprConfigServerDisconnect and MprConfigBufferFree were stubs.
+Change: MprAdminServerConnect returns RPC_S_UNKNOWN_IF; the others do
+nothing.
+Scope: mprapi.dll.
+---
+ dlls/mprapi/mprapi.c    | 43 +++++++++++++++++++++++++++++++++++++++++
+ dlls/mprapi/mprapi.spec |  8 ++++----
+ 2 files changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/mprapi/mprapi.c b/dlls/mprapi/mprapi.c
+index 8af9ebf0..d5657db7 100644
+--- a/dlls/mprapi/mprapi.c
++++ b/dlls/mprapi/mprapi.c
+@@ -72,3 +72,46 @@ DWORD APIENTRY MprConfigServerConnect(LPWSTR server_name, HANDLE *hmprconfig)
+ 
+     return ERROR_NOT_SUPPORTED;
+ }
++
++/***********************************************************************
++ *      MprAdminServerConnect (MPRAPI.@)
++ *
++ * There is no Routing and Remote Access service. Windows XP's TCP/IP
++ * settings ask it when they are applied, and carry on without it; Windows XP
++ * returns RPC_S_UNKNOWN_IF when the service is not running (its RPC
++ * interface is not registered).
++ */
++DWORD APIENTRY MprAdminServerConnect(LPWSTR server_name, HANDLE *server)
++{
++    FIXME("server_name %s, server %p semi-stub.\n", debugstr_w(server_name), server);
++
++    if (server) *server = NULL;
++
++    return RPC_S_UNKNOWN_IF;
++}
++
++/***********************************************************************
++ *      MprAdminServerDisconnect (MPRAPI.@)
++ */
++void APIENTRY MprAdminServerDisconnect(HANDLE server)
++{
++    TRACE("server %p.\n", server);
++}
++
++/***********************************************************************
++ *      MprConfigServerDisconnect (MPRAPI.@)
++ */
++void APIENTRY MprConfigServerDisconnect(HANDLE hmprconfig)
++{
++    TRACE("hmprconfig %p.\n", hmprconfig);
++}
++
++/***********************************************************************
++ *      MprConfigBufferFree (MPRAPI.@)
++ */
++DWORD APIENTRY MprConfigBufferFree(void *buffer)
++{
++    TRACE("buffer %p.\n", buffer);
++
++    return NO_ERROR;
++}
+diff --git a/dlls/mprapi/mprapi.spec b/dlls/mprapi/mprapi.spec
+index 21d39841..997b25cc 100644
+--- a/dlls/mprapi/mprapi.spec
++++ b/dlls/mprapi/mprapi.spec
+@@ -47,8 +47,8 @@
+ @ stub MprAdminPortReset
+ @ stub MprAdminRegisterConnectionNotification
+ @ stub MprAdminSendUserMessage
+-@ stub MprAdminServerConnect
+-@ stub MprAdminServerDisconnect
++@ stdcall MprAdminServerConnect(wstr ptr)
++@ stdcall MprAdminServerDisconnect(ptr)
+ @ stub MprAdminServerGetCredentials
+ @ stub MprAdminServerGetInfo
+ @ stub MprAdminServerSetCredentials
+@@ -66,7 +66,7 @@
+ @ stub MprAdminUserSetInfo
+ @ stub MprAdminUserWrite
+ @ stub MprAdminUserWriteProfFlags
+-@ stub MprConfigBufferFree
++@ stdcall MprConfigBufferFree(ptr)
+ @ stub MprConfigGetFriendlyName
+ @ stub MprConfigGetGuidName
+ @ stub MprConfigInterfaceCreate
+@@ -83,7 +83,7 @@
+ @ stub MprConfigInterfaceTransportSetInfo
+ @ stub MprConfigServerBackup
+ @ stdcall MprConfigServerConnect(wstr ptr)
+-@ stub MprConfigServerDisconnect
++@ stdcall MprConfigServerDisconnect(ptr)
+ @ stub MprConfigServerGetInfo
+ @ stub MprConfigServerInstall
+ @ stub MprConfigServerRefresh

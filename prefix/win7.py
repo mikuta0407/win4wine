@@ -678,16 +678,22 @@ NOTIFY_OBJECTS = {'{A907657F-6FDF-11D0-8EFB-00C04FD912B2}': 'tcpipcfg.dll',
                   '{0C41D1E6-9D16-41ED-9CDD-D0665039857B}': 'tcpipcfg.dll',
                   '{57C06EAA-8784-11D0-83D4-00A0C911E5DF}': 'netcfgx.dll',
                   '{7F368827-9516-11D0-83D9-00A0C911E5DF}': 'netcfgx.dll'}
+# NetBIOS over TCP/IP's service key (NetBT), which Windows 7's setup installs
+# with TCP/IP and Wine has none of: TCP/IP's properties (tcpipcfg.dll) open it
+# when they are applied, and ask to restart the computer when they can't
+# (measured in the session: with the key, a new address applies at once). It
+# is demand-started and has no driver: there is none to load.
+NETBT_KEY = r'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\NetBT'
 # Bump when network()'s own registrations change.
-NETWORK_VERSION = 1
+NETWORK_VERSION = 2
 
 
 def network(prefix, assets):
     """Windows 7's Network Connections, a connection's properties and TCP/IP's
     (extract/win7.py's NETWORK): its files in system32 (netcfgx.dll over Wine's
     own, native), the INF strings' translations in DriverStore, Windows 7's
-    setupapi.dll for the device classes' icons, and the classes that Wine
-    serves in the process."""
+    setupapi.dll for the device classes' icons, the classes that Wine serves
+    in the process and NetBT's key."""
     if not (assets / 'network').is_dir():
         return
     system_files(prefix, assets, 'network', 'Network Connections')
@@ -706,6 +712,8 @@ def network(prefix, assets):
         lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
                   rf'@="{dll}"', '"ThreadingModel"="Both"', '']
     lines += [r'[HKEY_CURRENT_USER\Software\Wine\DllOverrides]', '"netcfgx"="native"', '']
+    lines += [f'[{NETBT_KEY}]', '"Start"=dword:00000003', '"Type"=dword:00000001',
+              '"ErrorControl"=dword:00000001', '', f'[{NETBT_KEY}\\Parameters]', '']
     registry = prefix.path / 'drive_c/w7/network.reg'
     registry.parent.mkdir(parents=True, exist_ok=True)
     registry.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-16')

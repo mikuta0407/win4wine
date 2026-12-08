@@ -38,12 +38,13 @@ import sys
 import tempfile
 
 from samefile import same
+import xp_network
 import xp_schemes
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '32'
+VERSION = '33'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -119,6 +120,22 @@ READ_ONLY_SHARE = (struct.pack('<BBHIIII', 1, 0, 0x8004, 0, 0, 0, 20)       # th
                    + struct.pack('<BBHHH', 2, 0, 28, 1, 0)                  # the list: one entry
                    + struct.pack('<BBHI', 0, 0, 20, 0x001200a9)             # allow
                    + struct.pack('<BB6sI', 1, 1, bytes((0, 0, 0, 0, 0, 1)), 0))  # S-1-1-0, Everyone
+# XP's Network Connections folder, in the 32-bit system directory: netshell.dll
+# and netcfgx.dll (assets/tray), and the wired and wireless authentication DLLs
+# netshell.dll loads (assets/connections). Wine's own netcfgx.dll and
+# wzcsapi.dll stay everywhere but in XP Explorer. Wine's netman.dll serves the
+# connections in the process (Wine patches 0272 and 0273), as XP's Network
+# Connections service does: its managers, a LAN connection and the group
+# policies, which XP's folder asks whether the user may change connections.
+# XP's Explorer loads the folder's object in the notification area
+# (ShellServiceObjectDelayLoad), which shows the connections' icons and
+# their Status windows.
+CONNECTIONS = ('netshell.dll', 'netcfgx.dll', 'dot3api.dll', 'dot3dlg.dll', 'onex.dll', 'eappcfg.dll',
+               'eappprxy.dll', 'wzcsapi.dll')
+CONNECTIONS_NATIVE = ('netcfgx', 'wzcsapi')
+NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
+                  '{BA126ADB-2166-11D1-B1D0-00805FC1270E}', '{BA126AD8-2166-11D1-B1D0-00805FC1270E}')
+CONNECTION_TRAY = '{7007ACCF-3202-11D1-AAD2-00805FC1270E}'
 # XP's SP2 strings (assets/tray), in the system directory where XP's shell32
 # looks for them: a network drive's name, "share on 'server'", among them.
 SP2_STRINGS = 'xpsp2res.dll'
@@ -263,6 +280,57 @@ def registry(xpx, language='en'):
     r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\linuxnp.dll')
     r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
     return r
+
+
+def connection_file(assets, name):
+    """Where the extraction has one of CONNECTIONS: the tray group or its own."""
+    for group in ('tray', 'connections'):
+        if (assets / group / name).is_file():
+            return assets / group / name
+    return None
+
+
+def has_connections(assets):
+    """Whether XP's Network Connections folder can be set up: all its files and
+    the network INFs (prefix/xp_network.py)."""
+    return all(connection_file(assets, name) for name in CONNECTIONS) and bool(xp_network.registry(assets / 'tray'))
+
+
+def connections_registry(xpx):
+    r = xpx.Reg()
+    for dll in CONNECTIONS_NATIVE:
+        r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', dll, 'native')
+    for clsid in NETMAN_CLASSES:
+        key = 'HKCR\\CLSID\\' + clsid + '\\InprocServer32'
+        r.add(key, None, 'netman.dll')
+        r.add(key, 'ThreadingModel', 'Both')
+        r.add(key, 'LocalServerInProcess', '')
+    r.add(r'HKLM\Software\Microsoft\Windows\CurrentVersion\ShellServiceObjectDelayLoad', 'Network.ConnectionTray',
+          CONNECTION_TRAY)
+    # The New Connection Wizard makes Remote Access (dial-up, VPN, PPPoE)
+    # connections, which have nothing under them here (Wine's rasapi32): XP's
+    # own policy leaves it out of the folder, for administrators too (as
+    # measured on XP SP3).
+    policies = r'HKCU\Software\Policies\Microsoft\Windows\Network Connections'
+    r.add(policies, 'NC_NewConnectionWizard', '0', 'REG_DWORD')
+    r.add(policies, 'NC_EnableAdminProhibits', '1', 'REG_DWORD')
+    return r
+
+
+def connections(assets, prefix, wine, xpx):
+    """XP's Network Connections folder: netshell.dll's and netcfgx.dll's own
+    registrations, the classes and overrides of connections_registry, and XP's network components
+    (prefix/xp_network.py), with the files already in syswow64 (stage)."""
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG='-all')
+    env.pop('WINEARCH', None)
+    subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s', r'C:\windows\syswow64\netshell.dll'],
+                   env=env, check=False)
+    # XP's netcfgx.dll registers the components' notify objects, TCP/IP's
+    # (its Properties) among them; Wine's own registers none.
+    subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s', r'C:\windows\syswow64\netcfgx.dll'],
+                   env=dict(env, WINEDLLOVERRIDES='netcfgx=n'), check=False)
+    regedit(wine, prefix, connections_registry(xpx).text())
+    regedit(wine, prefix, xp_network.registry(assets / 'tray'))
 
 
 def has_print(assets):
@@ -562,6 +630,9 @@ def copy_files(assets, prefix):
             shutil.copyfile(assets / 'print' / name, native / name)
     if (assets / 'tray' / SP2_STRINGS).is_file():
         shutil.copyfile(assets / 'tray' / SP2_STRINGS, native / SP2_STRINGS)
+    if has_connections(assets):
+        for name in CONNECTIONS:
+            shutil.copyfile(connection_file(assets, name), native / name)
     for name in SETTINGS:
         # Power Options and its battery meter come with the tray (stobject.dll).
         for group in ('settings', 'tray'):
@@ -642,7 +713,7 @@ def stage(prefix, xpx=None):
             temporary = target.with_name(f'.{helper}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
-    for name in INTL + COM + NETWORK + PRINT + SETTINGS + (SHARING, SP2_STRINGS):
+    for name in INTL + COM + NETWORK + PRINT + SETTINGS + CONNECTIONS + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and not same(source, target):
             temporary = target.with_name(f'.{name}.xp')
@@ -720,6 +791,12 @@ def apply(prefix, wine):
     add_file_types(assets, prefix, wine)
     stop(wine, prefix)
     stage(prefix, xpx)
+    if has_connections(assets):
+        print("* XP's Network Connections", flush=True)
+        connections(assets, prefix, wine, xpx)
+        stop(wine, prefix)
+    else:
+        print('* Left out: XP\'s Network Connections folder, whose files were not all extracted', flush=True)
     (prefix / MARKER).write_text(wanted(xpx, wine) + '\n')
 
 

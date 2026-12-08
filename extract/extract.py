@@ -70,6 +70,11 @@ FILES = {
     # Properties, whose Computer Name tab is netid.dll.
     **dict.fromkeys(('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'mmdriver.inf', 'sysdm.cpl', 'netid.dll'),
                     'settings'),
+    # XP's Network Connections folder (netshell.dll and netcfgx.dll of the tray
+    # group) and what netshell.dll loads that Wine does not have: the wired
+    # and wireless authentication DLLs of SP3 (prefix/extras.py).
+    **dict.fromkeys(('dot3api.dll', 'dot3dlg.dll', 'onex.dll', 'eappcfg.dll', 'eappprxy.dll', 'wzcsapi.dll'),
+                    'connections'),
     # XP's "Enter Network Password" dialog, whose banner of keys the permission
     # prompt draws (greeter/permission.py).
     'credui.dll': 'credui',
@@ -111,11 +116,14 @@ WESTERN_FONTS = dict.fromkeys(('framd.ttf', 'framdit.ttf', 'arialbd.ttf', 'arial
                                'micross.ttf', 'vgaoem.fon'), 'fonts')
 LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}}
 
+# The service pack's cabinet, which holds the files that SP3 added and the
+# medium has nowhere else (wzcsapi.dll).
+SERVICE_PACK_CAB = 'sp3.cab'
 # Files that XP's setup installs under another name (LAYOUT.INF).
 RENAMED = {'classic.the': 'Windows Classic.theme'}
 # Groups a later version added; setup.sh adds them to an earlier extraction (--only).
 ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes',
-                'screensavers', 'com', 'network', 'credui', 'print', 'settings')
+                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections')
 
 
 def setup_sources(paths):
@@ -174,7 +182,8 @@ def missing_groups(output):
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
               'print': ('print/printui.dll', 'print/compstui.dll'), 'settings': ('settings/timedate.cpl', 'settings/main.cpl', 'settings/devmgr.dll',
-                           'settings/mmsys.cpl', 'settings/mmdriver.inf', 'settings/sysdm.cpl', 'settings/netid.dll')}
+                           'settings/mmsys.cpl', 'settings/mmdriver.inf', 'settings/sysdm.cpl', 'settings/netid.dll'),
+              'connections': tuple(f'connections/{name}' for name, group in FILES.items() if group == 'connections')}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 
@@ -210,7 +219,7 @@ def extract(source, output, only=None):
             # System32 controls v5 must not accidentally be replaced with SxS v6.
             matches.sort(key=lambda p: (any(s.lower() in ('winsxs', 'asms') for s in p.parts), len(p.parts)))
             if not matches:
-                return
+                return from_cabinet(name, group)
             original = matches[0]
             target = output / group / ('shellstyle.dll' if name.endswith('_ss.dll') else RENAMED.get(name, name))
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +237,25 @@ def extract(source, output, only=None):
                 shutil.copyfile(original, target)
             manifest.append({'name': str(target.relative_to(output)),
                              'source': str(original.relative_to(media)),
+                             'sha256': hashlib.sha256(target.read_bytes()).hexdigest()})
+        def from_cabinet(name, group):
+            cabinet = next((p for p in paths if p.name.lower() == SERVICE_PACK_CAB), None)
+            if not cabinet:
+                return
+            stage = root / 'cabinet'
+            if stage.exists():
+                shutil.rmtree(stage)
+            stage.mkdir()
+            subprocess.run(['cabextract', '-q', '-F', name, '-d', str(stage), str(cabinet)],
+                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            expanded = [p for p in stage.iterdir() if p.name.lower() == name]
+            if not expanded:
+                return
+            target = output / group / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(expanded[0], target)
+            manifest.append({'name': str(target.relative_to(output)),
+                             'source': f'{cabinet.relative_to(media)}:{name}',
                              'sha256': hashlib.sha256(target.read_bytes()).hexdigest()})
         sounds = media_files(paths)
         RENAMED.update(sounds)

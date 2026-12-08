@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ndis.sys: An interface's NetBIOS over TCP/IP device for
+
+Purpose: Windows XP's Network Connections' Repair stopped at "Clearing the
+NetBT cache".
+Windows behavior: netbt.sys makes \Device\NetBT_Tcpip_{adapter GUID} for
+each interface; the Repair (as nbtstat -R and -RR) sends it ioctls 0x210078
+(purge the remote names' cache) and 0x2100cc (release and register the
+local names again) and needs them to succeed.
+Wine before: no such device: opening it failed.
+Change: ndis.sys makes the device beside the interface's own; Wine has no
+NetBIOS name cache and registers no names, so both ioctls succeed with
+nothing to do; others are not supported.
+Scope: ndis.sys.
+---
+ dlls/ndis.sys/main.c | 41 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ndis.sys/main.c b/dlls/ndis.sys/main.c
+index 7ce1b845..f15000da 100644
+--- a/dlls/ndis.sys/main.c
++++ b/dlls/ndis.sys/main.c
+@@ -266,12 +266,45 @@ static NTSTATUS start_stats( IRP *irp, const MIB_IF_ROW2 *netdev )
+     return STATUS_PENDING;
+ }
+ 
++/* NetBIOS over TCP/IP's requests (FILE_DEVICE_TRANSPORT) that Windows XP's
++ * Network Connections' Repair makes, as nbtstat -R and -RR do: the remote
++ * names' cache purged, the local names released and registered again. */
++#define IOCTL_NETBT_PURGE_CACHE          CTL_CODE(FILE_DEVICE_TRANSPORT, 30, METHOD_BUFFERED, FILE_ANY_ACCESS)
++#define IOCTL_NETBT_NAME_RELEASE_REFRESH CTL_CODE(FILE_DEVICE_TRANSPORT, 51, METHOD_BUFFERED, FILE_ANY_ACCESS)
++
++/* An interface's NetBIOS over TCP/IP device. Wine has no NetBIOS name cache
++ * and registers no names: purging and refreshing them has nothing to do. */
++static NTSTATUS netbt_ioctl( DEVICE_OBJECT *device, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    NTSTATUS status;
++
++    switch (irpsp->Parameters.DeviceIoControl.IoControlCode)
++    {
++    case IOCTL_NETBT_PURGE_CACHE:
++    case IOCTL_NETBT_NAME_RELEASE_REFRESH:
++        TRACE( "ioctl %lx\n", irpsp->Parameters.DeviceIoControl.IoControlCode );
++        status = STATUS_SUCCESS;
++        break;
++    default:
++        FIXME( "NetBT ioctl %lx not supported\n", irpsp->Parameters.DeviceIoControl.IoControlCode );
++        status = STATUS_NOT_SUPPORTED;
++        break;
++    }
++    irp->IoStatus.Status = status;
++    irp->IoStatus.Information = 0;
++    IoCompleteRequest( irp, IO_NO_INCREMENT );
++    return status;
++}
++
+ static NTSTATUS WINAPI ndis_ioctl(DEVICE_OBJECT *device, IRP *irp)
+ {
+     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+     MIB_IF_ROW2 *netdev = device->DeviceExtension;
+     NTSTATUS status;
+ 
++    if (device->DeviceType == FILE_DEVICE_TRANSPORT) return netbt_ioctl( device, irp );
++
+     TRACE( "ioctl %lx insize %lu outsize %lu\n",
+            irpsp->Parameters.DeviceIoControl.IoControlCode,
+            irpsp->Parameters.DeviceIoControl.InputBufferLength,
+@@ -312,7 +345,7 @@ static void add_key(const WCHAR *guidstrW, const MIB_IF_ROW2 *netdev)
+ 
+ static int add_device(DRIVER_OBJECT *driver, const WCHAR *guidstrW, MIB_IF_ROW2 *netdev)
+ {
+-    WCHAR nameW[47], linkW[51];
++    WCHAR nameW[64], linkW[51];
+     UNICODE_STRING name, link;
+     DEVICE_OBJECT *device;
+     NTSTATUS status;
+@@ -332,6 +365,12 @@ static int add_device(DRIVER_OBJECT *driver, const WCHAR *guidstrW, MIB_IF_ROW2
+     }
+ 
+     memcpy( device->DeviceExtension, netdev, sizeof(*netdev) );
++
++    /* and its NetBIOS over TCP/IP device, which Windows' netbt.sys makes */
++    swprintf( nameW, ARRAY_SIZE(nameW), L"\\Device\\NetBT_Tcpip_%s", guidstrW );
++    RtlInitUnicodeString( &name, nameW );
++    if (!IoCreateDevice( driver, sizeof(*netdev), &name, FILE_DEVICE_TRANSPORT, 0, FALSE, &device ))
++        memcpy( device->DeviceExtension, netdev, sizeof(*netdev) );
+     return 1;
+ }
+ 

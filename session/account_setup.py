@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Let XP's User Accounts change this computer's accounts. Run as root.
+"""Let XP's User Accounts change this computer's accounts, and XP's Network
+Connections' Repair clear an interface's neighbour cache. Run as root.
 
   sudo account_setup.py --user USER           apply it (scripts/setup.sh runs it)
   sudo account_setup.py --user USER --check   exit 1 when it needs applying
@@ -16,6 +17,10 @@ USER is who logs on to the XP shell. It installs two files:
   permission prompt asks for (session/polkit-agent.c). That password then
   holds for a few minutes for the same parent process (auth_admin_keep,
   session/account.py's keeper).
+
+And the same for the Repair (session/network_root.py, session/settings.py
+neigh-flush): /usr/local/libexec/win4wine-network and
+/usr/share/polkit-1/actions/org.win4wine.network.policy.
 
 An earlier version also wrote
 /etc/polkit-1/rules.d/50-win4wine-accounts.rules, which let USER change
@@ -37,6 +42,9 @@ ACTION = 'usr/share/polkit-1/actions/org.win4wine.account.policy'
 # An earlier version's rule, which let the changes through without a password.
 OLD_RULE = 'etc/polkit-1/rules.d/50-win4wine-accounts.rules'
 SOURCE = Path(__file__).resolve().with_name('account_root.py')
+NETWORK_HELPER = 'usr/local/libexec/win4wine-network'
+NETWORK_ACTION = 'usr/share/polkit-1/actions/org.win4wine.network.policy'
+NETWORK_SOURCE = Path(__file__).resolve().with_name('network_root.py')
 
 ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
@@ -57,6 +65,25 @@ ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
 </policyconfig>
 '''
 
+NETWORK_ACTION_TEXT = '''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="org.win4wine.network">
+    <description>Repair a network connection from XP's Network Connections</description>
+    <description xml:lang="ja">XP の [ネットワーク接続] からネットワーク接続を修復します</description>
+    <message>Authentication is required to repair a network connection</message>
+    <message xml:lang="ja">ネットワーク接続を修復するには認証が必要です</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/win4wine-network</annotate>
+  </action>
+</policyconfig>
+'''
+
 
 def check_user(name):
     """NAME, the user who logs on: one that exists and is not root."""
@@ -71,9 +98,10 @@ def check_user(name):
 
 
 class Files:
-    def __init__(self, root='/', source=SOURCE):
+    def __init__(self, root='/', source=SOURCE, network_source=NETWORK_SOURCE):
         self.root = Path(root)
         self.source = source
+        self.network_source = network_source
 
     def path(self, name):
         return self.root / name
@@ -91,7 +119,9 @@ def write(path, text, mode=0o644):
 def wanted(files):
     """Each file's path and the text it must hold."""
     return [(files.path(HELPER), files.source.read_text(), 0o755),
-            (files.path(ACTION), ACTION_TEXT, 0o644)]
+            (files.path(ACTION), ACTION_TEXT, 0o644),
+            (files.path(NETWORK_HELPER), files.network_source.read_text(), 0o755),
+            (files.path(NETWORK_ACTION), NETWORK_ACTION_TEXT, 0o644)]
 
 
 def old_rule(files):
@@ -134,7 +164,7 @@ def apply(files):
 
 
 def undo(files):
-    for name in (HELPER, ACTION, OLD_RULE):
+    for name in (HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, OLD_RULE):
         files.path(name).unlink(missing_ok=True)
 
 
@@ -149,7 +179,7 @@ def main():
     files = Files(args.root)
     if args.undo:
         undo(files)
-        print('Accounts: win4wine-account and its polkit action removed')
+        print('Accounts: win4wine-account, win4wine-network and their polkit actions removed')
         return
     if not args.user:
         parser.error('--user is needed')
@@ -162,7 +192,8 @@ def main():
         print('Accounts: set up already')
         return
     # polkit reads its rules and actions again on its own: nothing to restart.
-    print("Accounts: XP's User Accounts changes accounts after an administrator's password")
+    print("Accounts: XP's User Accounts changes accounts, and Network Connections repairs a connection, "
+          "after an administrator's password")
 
 
 if __name__ == '__main__':
