@@ -289,3 +289,4 @@
 0289-dhcpcsvc-notify-config-change.patch
 0290-tcpip-driver.patch
 0291-dnsrslvr-dns-client-service.patch
+0292-comctl32-propsheet-frame-own-context.patch

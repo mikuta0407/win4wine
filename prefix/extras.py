@@ -237,6 +237,12 @@ def registry(xpx, language='en'):
     r.add(associations, 'KillList', '%1;explorer.exe;dvdplay.exe;mplay32.exe;msohtmed.exe;quikview.exe;'
           'rundll.exe;rundll32.exe;taskman.exe;bck32api.dll;')
     r.add(associations, 'CutList', ['Application File', 'MFC Application'], 'REG_MULTI_SZ')
+    # A Control Panel item opened by its file (Run's desk.cpl, a shortcut) runs
+    # where XP's Control Panel and desktop run it: C:\windows\rundll32.exe,
+    # beside XP's common controls 6 (Wine patch 0149). system32's had version
+    # 5 and gave Display Properties a second, Windows 95-style Settings page.
+    r.add(r'HKCR\cplfile\shell\cplopen\command', None,
+          r'C:\windows\rundll32.exe shell32.dll,Control_RunDLL "%1",%*')
     # XP's .theme files name their visual style with %ResourceDir%.
     r.add(r'HKLM\System\CurrentControlSet\Control\Session Manager\Environment', 'ResourceDir',
           r'%SystemRoot%\resources', 'REG_EXPAND_SZ')

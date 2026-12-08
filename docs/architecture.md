@@ -303,7 +303,11 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   （xptray.exe）への知らせと `systray.exe 4`（`xp-explorer/helpers/systray.c`）でアイコンを出し入れし、HKCU の
   `Applets\SysTray` の `Services` に残します。音量アイコンのダブルクリックと「オーディオ プロパティの調整」は、XP の
   ボリューム コントロールとサウンドとオーディオ デバイスを開きます（電源アイコンの「電源プロパティの調整」も XP の電源オプション）。
-- 画面のプロパティ（XP の desk.cpl と themeui.dll）の「設定」: 解像度は Wine が XRandR でそのまま変え、XP と同じく
+- 画面のプロパティ（XP の desk.cpl と themeui.dll）は、デスクトップ、コントロール パネル、「ファイル名を指定して実行」の
+  `desk.cpl` のどれから開いても `C:\windows\rundll32.exe` で動き、隣の XP の Common Controls 6 を使います（.cpl の
+  「開く」の登録は `prefix/extras.py`。system32 の rundll32 では XP の Common Controls 5 になり、XP には無い Windows 95 風の
+  「設定」のページが増えました）。プロパティ シートの枠は、呼び出し側のコンテキストによらず Common Controls 6 のものです（パッチ 0292）。
+- 画面のプロパティの「設定」: 解像度は Wine が XRandR でそのまま変え、XP と同じく
   「この設定を保存しますか?」で戻せます。残した解像度（`CDS_UPDATEREGISTRY`）は、Wine（パッチ 0217）が設定の補助に知らせ、
   補助が X の出力のモード・リフレッシュレート・位置をセッションの状態のディレクトリの `displays.json` に記録します。
   次のログオンでは、ようこそ画面の前にセッションがそれを `xrandr` で当て直します（XP が保存したモードで起動するのと同じです）。
