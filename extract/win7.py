@@ -102,12 +102,16 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
 # properties (tcpipcfg.dll): Wine patches 0271 to 0278 give the connections
 # (the Linux interfaces, setupapi and netman), the components' strings and
-# icons and the settings, which go to NetworkManager. Placed in system32 as
-# DEVICES, netcfgx.dll over Wine's own.
-NETWORK = ('ncpa.cpl', 'netshell.dll', 'nlaapi.dll', 'wlanutil.dll', 'netcfgx.dll', 'tcpipcfg.dll')
+# icons and the settings, which go to NetworkManager. The Network and Sharing
+# Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
+# connections ("Change adapter settings"); without the network location
+# service, its network's state is unknown. Placed in system32 as DEVICES,
+# netcfgx.dll over Wine's own.
+NETWORK = ('ncpa.cpl', 'netshell.dll', 'nlaapi.dll', 'wlanutil.dll', 'netcfgx.dll', 'tcpipcfg.dll',
+           'netcenter.dll', 'qutil.dll')
 # Their registrations (registry-network.reg), with the network components'
 # keys from the image's SYSTEM hive (network_registry).
-NETWORK_COMPONENTS = ('microsoft-windows-netshell',)
+NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkcenter')
 # The network components' classes, their keys in the SYSTEM hive.
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
