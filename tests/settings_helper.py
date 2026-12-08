@@ -149,10 +149,25 @@ class Settings(unittest.TestCase):
             return []
 
     def test_time(self):
+        self.ntp({'NTP': False})
         self.assertEqual(self.run_settings('time', '1796534100.5000000').returncode, 0)
-        self.assertEqual(self.calls(), ['call --allow-interactive-authorization=yes --timeout=120 '
-                                        'org.freedesktop.timedate1 /org/freedesktop/timedate1 '
-                                        'org.freedesktop.timedate1 SetTime xbb 1796534100500000 false true'])
+        self.assertEqual(self.calls()[1:], ['call --allow-interactive-authorization=yes --timeout=120 '
+                                            'org.freedesktop.timedate1 /org/freedesktop/timedate1 '
+                                            'org.freedesktop.timedate1 SetTime xbb 1796534100500000 false true'])
+
+    def test_time_ntp(self):
+        # timedated refuses a time while NTP is on: it goes off first (exit 2)
+        self.ntp({'NTP': True})
+        self.assertEqual(self.run_settings('time', '1796534100.5000000').returncode, 2)
+        self.assertEqual([call.split()[-4:] for call in self.calls()[1:]],
+                         [['SetNTP', 'bb', 'false', 'true'], ['xbb', '1796534100500000', 'false', 'true']])
+
+    def test_time_ntp_refused(self):
+        # NTP cannot be turned off (the prompt is cancelled): the time is not set
+        self.ntp({'NTP': True})
+        (self.dir / 'fail').touch()
+        self.assertEqual(self.run_settings('time', '1796534100.5000000').returncode, 1)
+        self.assertEqual([call.split()[-4:] for call in self.calls()[1:]], [['SetNTP', 'bb', 'false', 'true']])
 
     def test_timezone(self):
         self.assertEqual(self.run_settings('timezone', 'Tokyo Standard Time').returncode, 0)
