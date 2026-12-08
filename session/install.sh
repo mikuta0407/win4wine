@@ -31,7 +31,7 @@ trap 'rm -f "$wrapper"' EXIT
 # --reactos or --win7 alone there is no session.json, and the login screen
 # would list an "XP Shell" session that ends at once.
 if [[ $reactos == no && $win7 == no ]]; then
-    printf '#!/bin/bash\nexec python3 %q "$@"\n' "$root/session/supervisor.py" > "$wrapper"
+    printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/supervisor" > "$wrapper"
     as_root install -Dm755 "$wrapper" /usr/local/bin/xp-shell-session
     as_root install -Dm644 "$root/session/xp-shell.desktop" /usr/share/xsessions/xp-shell.desktop
     printf 'Installed Xsession. Configuration: ~/.config/win4wine/session.json\n'
@@ -42,15 +42,15 @@ printf '#!/bin/bash\nexec python3 %q "$@"\n' "$root/session/wine.py" > "$wrapper
 install -Dm755 "$wrapper" "$HOME/.local/bin/win4wine-wine"
 printf 'Installed ~/.local/bin/win4wine-wine\n'
 if [[ $reactos == yes ]]; then
-    printf '#!/bin/bash\nexec python3 %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/reactos-session.json" "$@"\n' \
-        "$root/session/supervisor.py" > "$wrapper"
+    printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/reactos-session.json" "$@"\n' \
+        "$root/.local/bridge/supervisor" > "$wrapper"
     as_root install -Dm755 "$wrapper" /usr/local/bin/reactos-shell-session
     as_root install -Dm644 "$root/session/reactos-shell.desktop" /usr/share/xsessions/reactos-shell.desktop
     printf 'Installed the ReactOS shell Xsession. Configuration: ~/.config/win4wine/reactos-session.json\n'
 fi
 if [[ $win7 == yes ]]; then
-    printf '#!/bin/bash\nexec python3 %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/win7-session.json" "$@"\n' \
-        "$root/session/supervisor.py" > "$wrapper"
+    printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/win7-session.json" "$@"\n' \
+        "$root/.local/bridge/supervisor" > "$wrapper"
     as_root install -Dm755 "$wrapper" /usr/local/bin/windows7-shell-session
     as_root install -Dm644 "$root/session/windows7-shell.desktop" /usr/share/xsessions/windows7-shell.desktop
     printf 'Installed the Windows 7 shell Xsession. Configuration: ~/.config/win4wine/win7-session.json\n'

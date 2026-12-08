@@ -9,7 +9,7 @@ shift
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 ipc=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/win4wine-$(id -u)-XXXXXX")
 export WIN4WINE_IPC=$ipc XDG_CURRENT_DESKTOP=XP-Shell XDG_SESSION_DESKTOP=xp-shell
-command=$(printf ' %q' python3 "$root/session/supervisor.py" "$@")
+command=$(printf ' %q' "$root/.local/bridge/supervisor" "$@")
 # Opt-in window snapping (session.json "window_snap"): labwc moves Wine's
 # windows and snaps them itself when they are dragged to an edge.
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/session.json

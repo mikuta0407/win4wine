@@ -23,7 +23,7 @@ pointer, then removes the window, then answers; the X server does the first
 two for a prompt that is killed.
 
 Win+L: the prompt holds the keyboard, so the WM does not see it. With
---lock-request it cancels and asks the session to lock (session/screen.py).
+--lock-request it cancels and asks the session to lock (session/screen.c).
 
 --helper COMMAND asks another program than polkit's helper, only for tests.
 """

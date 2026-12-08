@@ -158,7 +158,7 @@ EOF
     # session's tray bridge does not take the desktop's StatusNotifierWatcher.
     env -u WAYLAND_DISPLAY -u WIN4WINE_IPC -u XDG_SESSION_TYPE -u SESSION_MANAGER \
         DISPLAY="$display" GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb XDG_SESSION_TYPE=x11 \
-        dbus-run-session -- python3 "$root/session/supervisor.py" --config "$state/session.json" ||
+        dbus-run-session -- "$root/.local/bridge/supervisor" --config "$state/session.json" ||
         echo "The session ended with an error; see $state" >&2
     ;;
 log)

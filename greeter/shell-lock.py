@@ -4,7 +4,7 @@
   shell-lock.py --shell win7|reactos --assets DIR [--lang ja|en] [--grace SECONDS] [--behind]
   shell-lock.py --shell win7|reactos --assets DIR --render OUT.png [--size WxH] [--state STATE]
 
-The session supervisor runs it (session/screen.py) as it runs XP's
+The session supervisor runs it (session/screen.c) as it runs XP's
 greeter/xp-lock.c, with the same lines on stdin and stdout, when the screen is
 to be locked; it is not kept waiting (no --standby), so nothing of it stays in
 memory while the screen is unlocked. Its window covers the screen, the WM
@@ -503,7 +503,7 @@ class Lock:
             ready = select.select([self.d.fileno(), signals] + ([stdin] if stdin is not None else []), [], [],
                                   wait)[0]
             if signals in ready and os.read(signals, 64):
-                # The session ends (or the lock is to be started again: screen.py
+                # The session ends (or the lock is to be started again: screen.c
                 # starts another for a lock screen that ends while locked).
                 return 1
             if self.shown and not self.grabbed:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session/logoff.py, which ends the login session's other programs at a log off.
+"""Check session/logoff.c, which ends the login session's other programs at a log off.
 
 Whose login session may be ended (only that of the session's own supervisor), and what the
 ending does to real processes: one that ends, one that ignores SIGTERM, one that is spared,
@@ -13,8 +13,70 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'session'))
-import logoff  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from c_build import build  # noqa: E402
+import ctypes  # noqa: E402
+
+lib = build(['logoff.c'])
+if isinstance(lib, str):
+    raise SystemExit(f'SKIP: session/logoff.c needs {lib} to build')
+glib = ctypes.CDLL('libglib-2.0.so.0')
+glib.g_strdup.restype = ctypes.c_void_p
+glib.g_strdup.argtypes = [ctypes.c_char_p]
+glib.g_free.argtypes = [ctypes.c_void_p]
+glib.g_ptr_array_new.restype = ctypes.c_void_p
+glib.g_ptr_array_free.restype = ctypes.c_void_p
+glib.g_ptr_array_free.argtypes = [ctypes.c_void_p, ctypes.c_int]
+glib.g_strfreev.argtypes = [ctypes.c_void_p]
+Show = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_char_p)
+lib.logoff_login_scope.restype = ctypes.c_void_p
+lib.logoff_login_scope.argtypes = [ctypes.c_char_p, ctypes.c_char_p, Show]
+lib.logoff_end.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int,
+                           ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p]
+
+
+class logoff:
+    """session/logoff.c with the names of the Python module it replaced."""
+    CGROUPS = Path('/sys/fs/cgroup')
+
+    @staticmethod
+    def ancestors(pid):
+        found = []
+        while True:
+            try:
+                stat = Path(f'/proc/{pid}/stat').read_bytes()
+            except OSError:
+                return found
+            pid = int(stat[stat.rindex(b')') + 2:].split()[1])
+            if pid <= 0:
+                return found
+            found.append(pid)
+
+    @staticmethod
+    def login_scope(display, cgroup, show):
+        callback = Show(lambda name: glib.g_strdup(show(name.decode()).encode()))
+        pointer = lib.logoff_login_scope(display.encode() if display else None, cgroup.encode(), callback)
+        if not pointer:
+            return None
+        result = Path(ctypes.string_at(pointer).decode())
+        glib.g_free(pointer)
+        return result
+
+    @staticmethod
+    def end(pids, keep=(), wait=5):
+        lists = [glib.g_ptr_array_new(), glib.g_ptr_array_new()]
+        lib.logoff_end((ctypes.c_int * len(pids))(*pids), len(pids), (ctypes.c_int * max(1, len(keep)))(*keep),
+                       len(keep), wait, *lists)
+        result = []
+        for array in lists:
+            glib.g_ptr_array_add(ctypes.c_void_p(array), None)
+            strings = ctypes.cast(glib.g_ptr_array_free(array, 0), ctypes.POINTER(ctypes.c_char_p))
+            items = []
+            while strings[len(items)] is not None:
+                items.append(strings[len(items)].decode())
+            glib.g_strfreev(ctypes.cast(strings, ctypes.c_void_p))
+            result.append(items)
+        return result
 
 
 def check(what, good):

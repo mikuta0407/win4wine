@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""session/screen.py: the XP settings, and when the screen saver and the lock
+"""session/screen.c: the XP settings, and when the screen saver and the lock
 screen start, and how the polkit agent gives way to them, with stand-ins for
 idle-watch, the screen saver, the lock screen, logind-watch and the agent. No X
-and no Wine.
+and no Wine. It builds screen.c (tests/c_screen.py), as do the tests of
+which agent and lock screen the supervisor starts.
 
     tests/screen_guard.py
 """
@@ -14,13 +15,15 @@ import struct
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'session'))
+sys.path.insert(0, str(ROOT / 'tests'))
 
-import screen  # noqa: E402
+try:
+    import c_screen as screen
+except ImportError as e:
+    raise unittest.SkipTest(f'screen.c needs {e.name} to build') from None
 
 ORIGINAL_BATTERIES = screen.on_batteries
 
@@ -98,7 +101,7 @@ class Guard(unittest.TestCase):
 
     def tearDown(self):
         if self.guard:
-            self.guard.close(lambda *processes: self.guard.halting(processes))
+            self.guard.close()
 
     def fake(self, role):
         return [sys.executable, str(self.root / 'fake.py'), role, str(self.root / 'fake')]
@@ -476,7 +479,7 @@ class Guard(unittest.TestCase):
     def test_agent_ends_with_the_session(self):
         self.start(agent='answers')
         process = self.guard.agent.process
-        self.guard.close(lambda *processes: self.guard.halting(processes))
+        self.guard.close()
         self.assertIsNotNone(process.poll())
 
     def test_power(self):
@@ -557,30 +560,19 @@ class Guard(unittest.TestCase):
 
 
 class Setting(unittest.TestCase):
-    """Which agent the supervisor gives the guard."""
+    """Which agent and which lock screen the supervisor gives the guard."""
 
     def setUp(self):
-        try:
-            import supervisor
-        except ImportError as e:
-            self.skipTest(f'the supervisor needs {e.name}')
-        self.supervisor = supervisor
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.assets = Path(temporary.name)
         for name in ('credui/credui.dll', 'themes/Luna/luna.msstyles', 'helper', 'agent'):
             (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
             (self.assets / name).write_bytes(b'')
-        self.addCleanup(setattr, supervisor, 'POLKIT_HELPER', supervisor.POLKIT_HELPER)
-        supervisor.POLKIT_HELPER = self.assets / 'helper'
-        self.addCleanup(setattr, supervisor, 'POLKIT_AGENT', supervisor.POLKIT_AGENT)
-        supervisor.POLKIT_AGENT = self.assets / 'agent'
 
-    def command(self, shell='xp', **changes):
-        session = SimpleNamespace(permission_prompt=True, lock_screen=True, dpi=120, ipc=Path('/ipc'),
-                                  shell={'name': shell}, win7=shell == 'win7', shell_assets=lambda: self.assets)
-        vars(session).update(changes)
-        return self.supervisor.Session.agent_command(session)
+    def command(self, shell=None, lock_screen=True):
+        return screen.agent_command(self.assets / 'agent', self.assets / 'helper', self.assets, shell, 120,
+                                    '/ipc/lock-request' if lock_screen else None)
 
     def test_command(self):
         command = self.command()
@@ -588,9 +580,6 @@ class Setting(unittest.TestCase):
         self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets), '--lock-request',
                                        '/ipc/lock-request'])
         self.assertNotIn('--lock-request', self.command(lock_screen=False))
-
-    def test_off(self):
-        self.assertIsNone(self.command(permission_prompt=False))
 
     def test_something_missing(self):
         for name in ('agent', 'helper', 'credui/credui.dll', 'themes/Luna/luna.msstyles'):
@@ -611,24 +600,16 @@ class Setting(unittest.TestCase):
             command = self.command(shell, lock_screen=False)
             self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets)], shell)
 
-    def lock(self, shell, **changes):
-        session = SimpleNamespace(lock_screen=True, dpi=120, shell={'name': shell}, win7=shell == 'win7',
-                                  shell_assets=lambda: self.assets, xp_assets=lambda: self.assets,
-                                  language=lambda: 'ja')
-        vars(session).update(changes)
-        return self.supervisor.Session.lock_command(session)
-
     def test_lock_screens(self):
         """Windows 7's and ReactOS's lock screens (greeter/shell-lock.py), with their shell's files."""
+        script = ROOT / 'greeter/shell-lock.py'
         for shell, name in (('win7', 'system32/authui.dll'), ('reactos', 'system32/msgina.dll')):
-            self.assertIsNone(self.lock(shell), shell)
+            self.assertIsNone(screen.shell_lock_command('python3', script, shell, self.assets, 'ja', 120), shell)
             (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
             (self.assets / name).write_bytes(b'')
-            command = self.lock(shell)
-            self.assertEqual(command[1], str(self.supervisor.ROOT / 'greeter/shell-lock.py'))
-            self.assertEqual(command[2:], ['--shell', shell, '--assets', str(self.assets), '--lang', 'ja',
-                                           '--dpi', '120'])
-            self.assertIsNone(self.lock(shell, lock_screen=False))
+            command = screen.shell_lock_command('python3', script, shell, self.assets, 'ja', 120)
+            self.assertEqual(command, ['python3', str(script), '--shell', shell, '--assets', str(self.assets),
+                                       '--lang', 'ja', '--dpi', '120'])
 
 
 if __name__ == '__main__':

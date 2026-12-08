@@ -6,7 +6,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 
 ```text
 ディスプレイマネージャ（LightDM）
- └─ session/supervisor.py ……………… セッションの起動と見張り
+ └─ session/supervisor.c ……………… セッションの起動と見張り
       ├─ bridge-wm/wm.c ……………… X11 のウィンドウマネージャー（WM）
       ├─ bridge-wm/tray.c ……………… Linux のトレイアイコンの仲介
       ├─ fcitx5 …………………………… 日本語入力
@@ -229,20 +229,20 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Composite で画像を読みます。クリックは XTest で本物の押下を入れます。
 - proxy は `Shell_NotifyIconW` で XP の通知領域にアイコンを出します。XP の Explorer が読める形式で届くのは、パッチ 0034 によります。
 
-## セッション（`session/supervisor.py`）
+## セッション（`session/supervisor.c`）
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
   スタートメニューのピン留め）を数秒ずつずらして起動します（Python のプログラムは、Atom では 1 つ 1〜2 秒かかります）。
-- セッションの間ずっと動いている見張りは C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が `.local/bridge` に
-  ビルドします）。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
+- supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が
+  `.local/bridge` にビルドします）。supervisor は数 MB で、終わった子プロセスはすぐに回収します。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
   （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
   logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。いつでもすぐ出せるように待っているロック画面も
   C です（`greeter/xp-lock.c`。ログオン画面の `greeter/welcome.py` と同じ描き方で、`tests/lock_render.py` が画素を
   比べます）。Python のプログラムは、変化があったときに起動して終わる部分（ショートカットを書くなど）と、
   ログオン画面、管理者のパスワードの画面に残っています。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
-  終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
+  終わらせます（`session/logoff.c`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
 - タスクバーが出たら起動できたとみなします。XP のシェルや proxy が落ちたら、Wine を止めてやり直します。
   120 秒に 3 回失敗すると、XP の DLL を使わない別の prefix で、Wine 標準の explorer と xterm を起動します（復旧用）。
@@ -252,7 +252,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 環境: Wine と Linux のアプリの `PATH` の先頭にセッションの Wine を置きます。日本語入力の変数（`XMODIFIERS` など）、
   字体の設定（`linux_font` の fontconfig）、DPI の設定（下の「DPI」）、カーソルのテーマも入れます。
   Wine のプログラムの変数（prefix、`WIN4WINE_EXTERNAL_SHELL` などの opt-in、`WINEDLLOVERRIDES`、ロケール）は
-  `session/wineenv.py` が組み立てます。`win4wine-wine`（`session/wine.py`、`~/.local/bin` に入れます）も同じものを使い、
+  supervisor（`environment()`）が組み立てます。`win4wine-wine`（`session/wine.py`、`~/.local/bin` に入れます）は
+  `session/wineenv.py` で同じものを組み立て（変えるときは両方を変えます）、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
   見た目になります）。セッションの中ではそのまま `wine` を起動します。
   `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
@@ -291,7 +292,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
 - 電源オプション（XP の powercfg.cpl と batmeter.dll）: 電源設定は XP と同じくレジストリに置き（パッチ 0215。最初の電源設定は
   利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
-  セッション（`session/screen.py`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
+  セッション（`session/screen.c`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
   （休止状態は `hibernate`）で、logind がその前に画面をロックさせます。電池で動いているときは「バッテリ使用」の値を使います
   （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
   スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
@@ -338,7 +339,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Wine（パッチ 0245）がサービスの `Type` を NoSync にするので、「インターネット時刻」は次に開いたときから同期がオフと出ます。
   polkit は同期のオフと時刻の設定で 2 回パスワードを聞きます（別の操作のため）。
 - 電源オプション（Windows 7 の powercfg.cpl の詳細設定）: 電源プランは Windows 7 と同じくレジストリの `Control\Power` に
-  あり（パッチ 0246）、`session/screen.py` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
+  あり（パッチ 0246）、`session/screen.c` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
   「ディスプレイの電源を切る」を DPMS に、「スリープ」（無ければ「休止状態」）を logind のスリープ・休止状態にします
   （電源と電池のどちらの値かは XP と同じく今の電源で決めます）。prefix の system.reg を見張るので、変えると 30 秒ほどで効きます。
   Windows 7 のセッションでは idle-watch はこのためだけに動き、スクリーン セーバーはまだ動かしません。
@@ -426,7 +427,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### スクリーンセーバーとロック画面（X11）
 
-- `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
+- `session/screen.c` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
   （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面を起動します。XP のロック画面
   （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
   （`greeter/shell-lock.py`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
@@ -469,7 +470,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - ログオン中とログオフ中の XP の画面は、セッションの中で `greeter/xp-splash.py` が出します。シェルが起動するまでは、
   XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
 - XP のカーソルは `greeter/cursors.py` が利用者の user32.dll から X のカーソルテーマ（`win4wine-xp`）として作ります。
-  セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.py`。`Gtk/CursorThemeName`）でも
+  セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.c`。`Gtk/CursorThemeName`）でも
   渡します。GTK は利用者の `~/.config/gtk-3.0/settings.ini` のカーソルテーマ（KDE Plasma などが書きます）を `XCURSOR_THEME` より
   優先しますが、XSETTINGS はそれより優先します。ほかの XSETTINGS のマネージャがあればそれに任せます。ReactOS と Windows 7 のシェルも同じです。
 
@@ -477,7 +478,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - DPI は XP と同じく prefix の `HKCU\Control Panel\Desktop\LogPixels` で決めます（`prefix/display.py --dpi`）。
 - XP のシェルと Wine のアプリは、その DPI で自分で描きます（パッチ 0061 で system DPI aware にします）。
-- supervisor は同じ値を Linux のアプリに渡します（`session/dpi.py`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
+- supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
   192 以上では GTK の `GDK_SCALE` も設定します。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
@@ -487,7 +488,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   `FontSmoothing` と `FontSmoothingType`（1 か 2）で決めます（`prefix/display.py --font-smoothing`）。既定は XP と同じく「標準」です。
 - ClearType では、XP のシェルと Wine のアプリの文字をパッチ 0062 が XP と同じ方式で描きます。
   MS UI Gothic などの埋め込みビットマップのある大きさ（22 ピクセルまで）は、XP と同じく ClearType になりません。
-- supervisor は Linux のアプリにも RGB のサブピクセルで描くように伝えます（`session/dpi.py`。`Xft.rgba`、fontconfig の `rgba`）。
+- supervisor は Linux のアプリにも RGB のサブピクセルで描くように伝えます（`session/dpi.c`。`Xft.rgba`、fontconfig の `rgba`）。
   Wayland のアプリ（GTK など）は自分の設定（GNOME の `font-rgba-order` など）に従います。
 - 設定を変えると、その後に起動したプログラムから効きます。「標準」にしたときも、ClearType でログオンしたセッションの fontconfig
   （サブピクセルの並び）より prefix の設定を優先します（パッチ 0263）。動いているシェルと Linux のアプリは次のログオンからです。

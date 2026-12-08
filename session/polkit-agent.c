@@ -33,7 +33,7 @@
  * end the request, and polkit knows from its helper whether it is approved) or
  * "cancel". Anything else fails the request. SIGTERM ends it.
  *
- * Lines on stdin, from the supervisor (session/screen.py):
+ * Lines on stdin, from the supervisor (session/screen.c):
  *   hide    end the prompt and cancel all requests, those to come too; then
  *           print "hidden", once the prompt's process has ended
  *   show    take requests again

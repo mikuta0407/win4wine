@@ -2,7 +2,7 @@
  *
  *   xp-lock [--dpi N] [--assets DIR] [--behind] [--grace SECONDS] [--standby]
  *
- * The session supervisor runs this (session/screen.py). It covers the screen
+ * The session supervisor runs this (session/screen.c). It covers the screen
  * with a window of its own, which the WM keeps on top (_WIN4WINE_LOCK), holds
  * the keyboard and the pointer, and shows the session's user with the number of
  * programs running. PAM checks the password (/etc/pam.d/win4wine-lock,

@@ -2,7 +2,7 @@
  *
  *   removable PREFIX --wine WINE
  *
- * The session (session/supervisor.py, setting "removable") runs it. UDisks2 does
+ * The session (session/supervisor.c, setting "removable") runs it. UDisks2 does
  * the mounting, at /media/USER/LABEL, so Linux programs see the files too, and
  * Wine's mountmgr.sys, which follows UDisks2, makes the removable disk of it
  * (Wine patches 0172 to 0174). The rest of XP's hotplug behaviour is Windows

@@ -1,6 +1,6 @@
 """The shells a session can start, and the environment its Wine programs run in.
 
-Shared by the session (supervisor.py) and win4wine-wine (wine.py), so that a
+Used by win4wine-wine (wine.py); the session (supervisor.c, environment()) builds the same, so that a
 program started with "win4wine-wine" outside the session gets the session's
 prefix, Wine and opt-ins, and looks and behaves as one started from the shell."""
 import os

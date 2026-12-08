@@ -9,7 +9,7 @@
 | `wine/` | 基にする Wine（`upstream.env`）、パッチ（`patches/` と `series`）、ビルド（`build.sh`）、パッチの適用（`patch-state.py`） |
 | `bridge-wm/` | X11 の WM（`wm.c`）、Win32 の代理（`proxy.c`）、トレイの仲介（`tray.c`）、調査用の道具（`inspect.c`） |
 | `wayland/` | Wayland のセッション: labwc と wlroots の版（`upstream.env`）、パッチ（`patches/`）、ビルド（`build.sh`）、labwc の設定（`labwc/`）、起動（`session.sh`） |
-| `session/` | セッションの起動と見張り（`supervisor.py`）、常駐する C の見張り（`*.c`。`bridge-wm/build.sh` がビルド）、Linux のアプリのスタートメニュー（`linux_apps.py`）、セッションの外から使う `win4wine-wine`（`wine.py`。Wine の環境は `wineenv.py`）、セッションの登録 |
+| `session/` | セッションの起動と見張り（`supervisor.c`。画面のロックなどは `screen.c`）、常駐する C の見張り（`*.c`。`bridge-wm/build.sh` がビルド）、Linux のアプリのスタートメニュー（`linux_apps.py`）、セッションの外から使う `win4wine-wine`（`wine.py`。Wine の環境は `wineenv.py`。supervisor の `environment()` と同じものです）、セッションの登録 |
 | `prefix/` | prefix の作成（`create.py`）、更新（`stage.py`）、見た目と DPI（`display.py`）、レジストリの設定（registry profile） |
 | `extract/` | ISO から必要なファイルだけを取り出す（`extract.py`）、XP の言語の判断（`media.py`） |
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
@@ -98,7 +98,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/reactos_fixes.py [ASSETS]` | ReactOS の DLL のバイトの直し（`prefix/reactos.py` の `FIXES`）。ASSETS があればリリースの shell32.dll でも |
 | `tests/reactos_settings.py [ASSETS]` | ReactOS のシェルの設定画面の初めの値（`prefix/reactos.py`）: registry.inf から prefix の言語で入れる電源設定と、ボリューム コントロールのマスターの行。ASSETS が無ければ電源設定は飛ばします |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
-| `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること |
+| `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |
 | `tests/patch_state.py`, `tests/font_*.py`, `tests/workarea.py`, `tests/dpi_settings.py`, `tests/box64_wine.py` | 単体の試験 |
 | `tests/win7_proxies.py` | Windows 7 のシェルの prefix で、Wine の更新のあとにインターフェイスのプロキシを Windows 7 のものに戻す（`prefix/win7.py` の `proxies`）。Wine は使いません |
 | `tests/xp_language.py [ja=ASSETS] [en=ASSETS]` | 日本語版と英語版の XP で変わるレジストリの設定と、取り出したファイルの言語の判断 |
@@ -114,7 +114,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 
 ```sh
 ./xp.sh setup /path/to/WindowsXP-SP3.iso   # Wine、bridge、取り出し、prefix（setup.sh と同じ .local/ に作る）
-./xp.sh run 1280x800                       # Xephyr の窓の中で本物のセッション（supervisor.py）を動かす
+./xp.sh run 1280x800                       # Xephyr の窓の中で本物のセッション（.local/bridge/supervisor）を動かす
 ./xp.sh log proxy                          # 動いているセッションのログ（既定は xp-shell）
 ./xp.sh kill                               # セッションと prefix のプロセスを止める
 ```
@@ -146,7 +146,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 
 見た目と DPI は、セッションを止めてから `prefix/display.py --theme luna|classic --menu xp|classic --dpi N` で変えます（`--theme` は XP のテーマと同じく壁紙も変えます。classic はなし、luna は Bliss）。N は XP と
 同じく 96（通常）、120（大きいサイズ）、またはカスタムの 19〜480 です。セッションは同じ DPI を Linux のアプリにも渡します
-（`Xft.dpi`、fontconfig、カーソルの大きさ、192 以上では GTK の `GDK_SCALE`。`session/dpi.py`）。ようこそ画面の DPI は
+（`Xft.dpi`、fontconfig、カーソルの大きさ、192 以上では GTK の `GDK_SCALE`。`session/dpi.c`）。ようこそ画面の DPI は
 `/etc/win4wine/greeter.json` の `"dpi"` で決めます（XP でもマシン全体の設定です）。
 
 ## 既存の XP のハイブから取り込む

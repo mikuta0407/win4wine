@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a running ReactOS shell session (session.json "shell": "reactos").
 
-Run on the display of a session that session/supervisor.py --config CONFIG
+Run on the display of a session that session/supervisor.c --config CONFIG
 started, with the same CONFIG; build the probes first (tests/build.sh). It
 checks that ReactOS's explorer is the taskbar and the desktop, that a folder
 opened by running explorer.exe opens in ReactOS's explorer (Wine patch 0090),

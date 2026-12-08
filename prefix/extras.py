@@ -564,7 +564,7 @@ def power_schemes(assets, prefix, wine):
     """Power Options' schemes as XP sets them up, from the user's HIVEDEF.INF
     (the user's part: names, monitor and standby times, the active scheme) and
     HIVESFT.INF (the machine's): Wine has none. Wine patch 0215 reads and
-    writes them where XP keeps them; the session (session/screen.py) follows
+    writes them where XP keeps them; the session (session/screen.c) follows
     the active one. A prefix that has them already keeps the user's choices."""
     import xpreg
     hivedef, hivesft = assets / 'inf/hivedef.inf', assets / 'inf/hivesft.inf'
@@ -662,7 +662,7 @@ def copy_files(assets, prefix):
 # Ours have neither files nor disks: Wine chooses its system fonts by the DPI
 # itself. Display Properties keeps the DPI where XP does (HKLM's hardware
 # profile, Wine's fallback); the section drops the user's own value, which
-# Wine and session/dpi.py would read first.
+# Wine and session/dpi.c would read first.
 FONT_SIZES = (96, 120)
 CODE_PAGES = (437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 862, 863, 864, 865, 866, 869, 874, 932, 936, 949,
               950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258)

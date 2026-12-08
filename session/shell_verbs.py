@@ -23,7 +23,7 @@ commands as static verbs, which any shell's context menu shows:
   beside it (session/iso_mount.py). Wine's mountmgr.sys (patches 0169 to 0171)
   makes the mounted image a CD drive, whatever the shell.
 
-The session (session/supervisor.py) runs it once the shell is up. VERSION in
+The session (session/supervisor.c) runs it once the shell is up. VERSION in
 C:\\xp\\linux-apps\\shell-verbs.json says what was registered; nothing is done
 while it is current. A class that a program gave .iso files stays theirs.
 """

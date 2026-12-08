@@ -80,6 +80,12 @@ helper removable session/removable.c gio-unix-2.0
 helper network-places session/network-places.c gio-unix-2.0
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
 helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -lpthread -lm
+# The session's supervisor, with its screen savers, lock screen and permission
+# prompt (session/screen.c), the shell's DPI for Linux applications
+# (session/dpi.c), its log off (session/logoff.c), its XSETTINGS manager
+# (session/xsettings.c) and what the session's programs in C share (session/w4w.c).
+helper supervisor session/supervisor.c "xcb glib-2.0" -I"$root/session" "$root/session/screen.c" \
+    "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/w4w.c" -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")
@@ -116,7 +122,7 @@ install -m 644 "$root/session/iso_mount.py" "$root/.local/bridge/iso_mount.py"
 # The icon of .iso files (prefix/extras.py).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
-# XP's logon and log off sounds (session/supervisor.py).
+# XP's logon and log off sounds (session/supervisor.c).
 compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
