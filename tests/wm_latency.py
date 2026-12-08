@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import statistics
 import time
-from Xlib import X, Xatom, display
+from Xlib import X, Xatom, display, error
 
 ipc = Path(os.environ['XP_BRIDGE_DIR']).resolve()
 prefix = os.environ.get('WINEPREFIX', '')
@@ -45,9 +45,12 @@ def frame_for(w):
     except OSError:
         return None
     for child in root.query_tree().children:
-        hwnd = prop(child, '_WIN4WINE_HWND')
-        if hwnd and pairs.get(hwnd[0]) == w.id and child.get_attributes().map_state == X.IsViewable:
-            return child
+        try:
+            hwnd = prop(child, '_WIN4WINE_HWND')
+            if hwnd and pairs.get(hwnd[0]) == w.id and child.get_attributes().map_state == X.IsViewable:
+                return child
+        except error.BadWindow:
+            pass  # destroyed since the query (another program's window, a replaced frame)
 
 
 def paired():
