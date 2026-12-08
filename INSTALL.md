@@ -189,6 +189,10 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 
 - `--greeter` のとき: XP のようこそ画面で利用者を選び、パスワードを入れます。
 - そうでないとき: ログイン画面でセッション「**XP Shell (Wine, X11)**」（`--wayland` のときは「**XP Shell (Wine, Wayland)**」も選べます）を選びます。
+- ログイン画面はマシンで一つで、最後に `--greeter` で入れたシェルのものになります（XP、ReactOS、Windows 7）。その画面からは
+  そのシェルに入ります。前にほかのシェルを使っていた利用者もです（X11 と Wayland は前に使った方）。ほかのシェルに入るには、そのシェルを
+  `--greeter` を付けて入れ直す（ログイン画面だけが変わります）か、`greeter/install.sh --remove` で LightDM の普通の画面に戻して
+  セッションを選びます。
 
 ## 使い方
 

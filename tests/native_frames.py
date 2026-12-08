@@ -147,8 +147,11 @@ def visible_icon(pixels):
                     return left, top
     return None
 
-def paired():
-    f, n = frame.get_geometry(), native.get_geometry()
+def paired(f=None):
+    try:
+        f, n = (f or frame).get_geometry(), native.get_geometry()
+    except (error.BadDrawable, error.BadWindow):
+        return False  # a frame replaced since it was found, e.g. during withdrawal and remap
     metrics = prop(native, '_NET_FRAME_EXTENTS')
     if len(metrics) != 4:
         return False
@@ -335,8 +338,9 @@ try:
                     data=(32, [1, 0, 0, 0, 0])), event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
     native.map()
     d.flush()
-    frame = wait(lambda: frame_for(native), 'withdrawn client can map with an associated frame')
-    wait(paired, 'remapped native client has matching frame')
+    wait(lambda: frame_for(native), 'withdrawn client can map with an associated frame')
+    # The frame found first may still be the orphan one, replaced right after.
+    frame = wait(lambda: (f := frame_for(native)) and paired(f) and f, 'remapped native client has matching frame')
     wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [native.id], 'queued orphan activation does not break WM')
     print('PASS: genuine Wine frame, single task identity, stacking, caption drag, resize, maximize/restore, minimize, close, withdrawal/remap')
 except Exception:
