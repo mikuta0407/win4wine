@@ -168,8 +168,8 @@ static const GUID CLSID_NetworkConnections =
  * selected files on, which here answer the drop with "Not implemented yet.":
  * the Mail Recipient, {9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}, of "E-mail this
  * file" (XP's is sendmail.dll, not registered), and the Photo Printing Wizard,
- * {60FD46DE-F830-4894-A628-6FA81BC0190D}, of "Print pictures" (XP's photowiz.dll
- * opens, but its layout page needs mshtml, which the session turns off). */
+ * {60FD46DE-F830-4894-A628-6FA81BC0190D}, of "Print pictures" when XP's
+ * photowiz.dll was not extracted (prefix/extras.py registers it over this). */
 static const GUID CLSID_MailRecipient =
     {0x9E56BE60, 0xC50F, 0x11CF, {0x9A, 0x2C, 0x00, 0xA0, 0xC9, 0x0A, 0x90, 0xCE}};
 static const GUID CLSID_PhotoPrinting =

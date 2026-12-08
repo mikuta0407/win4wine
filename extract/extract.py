@@ -94,6 +94,8 @@ FILES = {
     'actxprxy.dll': 'com',
     # Image thumbnails and previews in folder windows (and Windows Picture and Fax Viewer).
     'shimgvw.dll': 'shell',
+    # XP's Photo Printing Wizard, Picture Tasks' "Print pictures" (prefix/extras.py).
+    'photowiz.dll': 'shell',
     # XP's Windows Classic theme for Display Properties (CLASSIC.THE_ on the CD).
     'classic.the': 'themes',
     **dict.fromkeys(('tahoma.ttf', 'tahomabd.ttf', 'msgothic.ttc', 'marlett.ttf',
@@ -204,7 +206,7 @@ def missing_groups(output):
         return all((output / path).exists() for path in ((paths,) if isinstance(paths, str) else paths))
     checks = {'cpl': 'cpl/desk.cpl',
               'tray': ('tray/hotplug.dll', 'tray/winsrv.dll', 'tray/win32k.sys', 'tray/netcfgx.dll', 'tray/nettcpip.inf'),
-              'ie': 'ie/iexplore.exe', 'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': 'shell/shimgvw.dll',
+              'ie': 'ie/iexplore.exe', 'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': ('shell/shimgvw.dll', 'shell/photowiz.dll'),
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',

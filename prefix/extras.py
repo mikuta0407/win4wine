@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '49'
+VERSION = '50'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -71,6 +71,21 @@ SYSTEM_HELPERS = ('nusrmgr.cpl', 'systray.exe')
 STAND_INS = ('hnetwiz.dll', 'wzcdlg.dll')
 MAIL_RECIPIENT = '{9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}'
 PHOTO_PRINTING = '{60FD46DE-F830-4894-A628-6FA81BC0190D}'
+# IE6's engine (assets/ie) for XP's wizards that show HTML:
+# Add a network place (netplwiz.dll, started through rundll32) and Print
+# pictures (photowiz.dll, in XP Explorer's own process). COM loads mshtml.dll
+# by its path in IE's folder, where its imports are found. urlmon, wininet and
+# mlang stay Wine's (builtin) here: IE's are not on these programs' search path
+# (XP's shlwapi delay-loads mlang, and a native-only mlang ends XP Explorer),
+# and COM would load IE's urlmon by its registered path, which lacks CreateUri
+# that Wine's own DLLs call (native,builtin ends XP Explorer too).
+IE_ENGINE_HOSTS = ('rundll32.exe', 'xp-explorer.exe')
+IE_SHARED = ('urlmon', 'wininet', 'mlang')
+# XP's Photo Printing Wizard (assets/shell), in syswow64, and the class of
+# netplwiz's Add Network Place Wizard ("Shell Publishing Wizard Object"), which
+# netplwiz registers in its REGINST only (Wine's regsvr32 does not apply it).
+PHOTO_WIZARD = 'photowiz.dll'
+PUBLISHING_WIZARD = '{6B33163C-76A5-4B6C-BF21-45DE9CD503A1}'
 NOT_IMPLEMENTED = 'Not implemented yet.'.encode('utf-16-le')
 # linuxcols.dll's column handler (xp-explorer/helpers/linuxcols.c), and the
 # property set of its columns.
@@ -312,9 +327,9 @@ def registry(xpx, language='en'):
     r.add(mail, None, 'Mail Recipient')
     r.add(mail + '\\InprocServer32', None, r'C:\windows\syswow64\wzcdlg.dll')
     r.add(mail + '\\InprocServer32', 'ThreadingModel', 'Apartment')
-    # "Print pictures" drops the pictures on XP's Photo Printing Wizard (photowiz.dll). It opens
-    # on the bench but its layout page stays empty, as it needs mshtml: the same helper answers
-    # with "Not implemented yet." (dead-ends.md task 8).
+    # "Print pictures" drops the pictures on XP's Photo Printing Wizard (photowiz.dll). Without
+    # it in the extraction, the same helper answers with "Not implemented yet." (dead-ends.md
+    # task 8); wizards() registers XP's over it.
     photos = 'HKCR\\CLSID\\' + PHOTO_PRINTING
     r.add(photos, None, 'DropTarget Object for Photo Printing Wizard')
     r.add(photos + '\\InprocServer32', None, r'C:\windows\syswow64\wzcdlg.dll')
@@ -412,6 +427,31 @@ def connections(assets, prefix, wine, xpx):
                    env=dict(env, WINEDLLOVERRIDES='netcfgx=n'), check=False)
     regedit(wine, prefix, connections_registry(xpx).text())
     regedit(wine, prefix, xp_network.registry(assets / 'tray'))
+
+
+def wizards(assets, xpx):
+    """IE6's engine in rundll32 and XP Explorer, and the classes of XP's wizards
+    that use it (IE_ENGINE_HOSTS), as .reg text."""
+    import xpreg
+    r = xpx.Reg()
+    for program in IE_ENGINE_HOSTS:
+        for dll in xpx.IE_NATIVE:
+            r.add(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', dll,
+                  'builtin' if dll in IE_SHARED else 'native')
+    texts = [r.text()]
+
+    def module(name):
+        path = rf'%SystemRoot%\system32\{name}'
+        return {'_SYS_MOD_PATH': path, '_MOD_PATH': path}
+    netplwiz = assets / 'network/netplwiz.dll'
+    if netplwiz.is_file():
+        texts.append(xpreg.hive_entries(xpreg.reginst(netplwiz), 'HKCR', ('CLSID\\' + PUBLISHING_WIZARD,),
+                                        extra=module('netplwiz.dll')))
+    photowiz = assets / 'shell' / PHOTO_WIZARD
+    if photowiz.is_file():
+        text = xpreg.reginst(photowiz)
+        texts += [xpreg.hive_entries(text, root, ('',), extra=module(PHOTO_WIZARD)) for root in ('HKCR', 'HKLM')]
+    return texts
 
 
 def has_print(assets):
@@ -955,7 +995,7 @@ def stage(prefix, xpx=None):
             temporary = target.with_name(f'.{name}.new')
             shutil.copyfile(source, temporary)
             temporary.replace(target)
-    for name in INTL + COM + NETWORK + PRINT + SETTINGS + CONNECTIONS + (SHARING, SP2_STRINGS):
+    for name in INTL + COM + NETWORK + PRINT + SETTINGS + CONNECTIONS + (SHARING, SP2_STRINGS, PHOTO_WIZARD):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
         if source.is_file() and not same(source, target):
             temporary = target.with_name(f'.{name}.xp')
@@ -1000,6 +1040,8 @@ def apply(prefix, wine):
     else:
         print(f'* Left out: {" and ".join(PRINT)}, which Printers and Faxes needs, were not both extracted', flush=True)
     regedit(wine, prefix, accounts_registry(xpx).text())
+    for text in wizards(assets, xpx):
+        regedit(wine, prefix, text)
     if has_data(assets):
         regedit(wine, prefix, data_registry(xpx).text())
     else:
