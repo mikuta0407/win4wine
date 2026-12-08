@@ -611,6 +611,25 @@ class Setting(unittest.TestCase):
             command = self.command(shell, lock_screen=False)
             self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets)], shell)
 
+    def lock(self, shell, **changes):
+        session = SimpleNamespace(lock_screen=True, dpi=120, shell={'name': shell}, win7=shell == 'win7',
+                                  shell_assets=lambda: self.assets, xp_assets=lambda: self.assets,
+                                  language=lambda: 'ja')
+        vars(session).update(changes)
+        return self.supervisor.Session.lock_command(session)
+
+    def test_lock_screens(self):
+        """Windows 7's and ReactOS's lock screens (greeter/shell-lock.py), with their shell's files."""
+        for shell, name in (('win7', 'system32/authui.dll'), ('reactos', 'system32/msgina.dll')):
+            self.assertIsNone(self.lock(shell), shell)
+            (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.assets / name).write_bytes(b'')
+            command = self.lock(shell)
+            self.assertEqual(command[1], str(self.supervisor.ROOT / 'greeter/shell-lock.py'))
+            self.assertEqual(command[2:], ['--shell', shell, '--assets', str(self.assets), '--lang', 'ja',
+                                           '--dpi', '120'])
+            self.assertIsNone(self.lock(shell, lock_screen=False))
+
 
 if __name__ == '__main__':
     unittest.main()

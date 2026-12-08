@@ -420,11 +420,16 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   一時停止と取り消し、既定のプリンタ、削除を CUPS に伝えます。XP のシェルでは、XP の printui.dll と compstui.dll を
   「プリンタと FAX」に使います（両方そろっているときだけ）。
 
-### スクリーンセーバーとロック画面（XP のシェル、X11）
+### スクリーンセーバーとロック画面（X11）
 
 - `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
-  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面（`greeter/xp-lock.c`）を起動します。
-  ロック画面は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。パスワードは PAM（`/etc/pam.d/win4wine-lock`）が確かめます。
+  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面を起動します。XP のロック画面
+  （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
+  （`greeter/shell-lock.py`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
+  Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.py` で
+  描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
+  ReactOS のものは msgina の「コンピュータはロック中です」と、Ctrl+Alt+Del の後の「コンピュータをアンロックする」
+  （`greeter/rosdialog.py`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
 - Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
   いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と
   `loginctl lock-session` でロックします。
@@ -448,7 +453,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
-| スクリーンセーバー、ロック画面 | ○（X11） | ReactOS はスクリーンセーバーだけ（X11）、Windows 7 は × |
+| スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面。スクリーンセーバーは ReactOS だけ） |
 | 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
 | Linux の列、ファイルの種類の XP のアイコン | ○ | × |
 
