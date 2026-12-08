@@ -308,7 +308,7 @@ sudo rm /usr/share/wayland-sessions/xp-shell-wayland.desktop /usr/local/bin/xp-s
 sudo rm /usr/share/xsessions/reactos-shell.desktop /usr/local/bin/reactos-shell-session   # and the ReactOS shell's
 sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin/reactos-shell-wayland-session
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # and the Windows 7 shell's
-python3 session/linux_apps.py .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
+.local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo python3 session/samba_setup.py --undo     # put Samba's settings back
 sudo python3 session/account_setup.py --undo   # remove the user accounts helper and its polkit action

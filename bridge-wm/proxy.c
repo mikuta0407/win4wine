@@ -787,7 +787,7 @@ static const WCHAR *const relaunch_properties[3] = {
 };
 
 /* The Linux application of class NAME from the Start menu's shortcuts
- * (session/linux_apps.py writes relaunch.tsv: key, name, command, icon). */
+ * (session/linux-apps.c writes relaunch.tsv: key, name, command, icon). */
 static void client_relaunch(struct client *c, const WCHAR *name)
 {
     WCHAR key[101], *fields[4], line[2048], *p;

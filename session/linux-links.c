@@ -1,4 +1,4 @@
-/* Write Start menu shortcuts for session/linux_apps.py through IShellLinkW.
+/* Write Start menu shortcuts for session/linux-apps.c through IShellLinkW.
  * Reads UTF-8 lines from standard input, one shortcut each, with tab-separated
  * fields: LINK TARGET ARGUMENTS WORKING-DIRECTORY ICON DESCRIPTION (Windows
  * paths; empty fields are left unset; ICON may end in |INDEX to take another

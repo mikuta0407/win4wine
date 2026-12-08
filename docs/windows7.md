@@ -248,7 +248,7 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - `WIN4WINE_SHELL=win7` を設定します。Windows 7 のためだけの Wine のパッチ（0120、0121、0123〜0125 の一部）は、これがあるときだけ効きます。
 - Linux の窓は、アプリ（X11 の `WM_CLASS`、Wayland の app_id）ごとにタスクバーのボタンにまとまります（proxy が窓に
   AppUserModelID を付けます）。スタートメニューにあるアプリなら、ジャンプリストの題とアイコンはそのアプリのもので、
-  「タスク バーにこのプログラムを表示する」で固定でき、固定したボタンから起動できます（`session/linux_apps.py` が
+  「タスク バーにこのプログラムを表示する」で固定でき、固定したボタンから起動できます（`session/linux-apps.c` が
   `C:\xp\linux-apps\relaunch.tsv` に名前・コマンド・アイコンを書き、proxy が Windows 7 の shell32 と同じ窓のプロパティ
   （AppUserModel の RelaunchCommand、RelaunchIconResource、RelaunchDisplayNameResource）に付けます。以前は題が "proxy" でした）。
 - Linux のトレイアイコン（StatusNotifierItem と XEmbed）は、Windows 7 の通知領域に出ます（Wine の 0124）。

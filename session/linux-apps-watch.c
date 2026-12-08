@@ -3,8 +3,9 @@
  *
  *   linux-apps-watch -- COMMAND [ARGS...]
  *
- * The session runs it with session/linux_apps.py as COMMAND, which brings the
- * shortcuts up to date and ends; only this small watch stays for the session.
+ * The session runs it with .local/bridge/linux-apps (session/linux-apps.c) as
+ * COMMAND, which brings the shortcuts up to date and ends; only this small
+ * watch stays for the session.
  * It follows, with inotify, the "applications" directories of the XDG data
  * directories ($XDG_DATA_HOME, $XDG_DATA_DIRS) and their subdirectories, and for
  * one that does not exist yet its nearest existing parent. Package managers

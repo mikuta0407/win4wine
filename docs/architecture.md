@@ -36,7 +36,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
   動かします（[reactos.md](reactos.md)、[windows7.md](windows7.md)）。session.json の `shell` で選び、supervisor はその prefix の
   `stage`（`prefix/reactos.py`、`prefix/win7.py`）を使います。Windows 7 のシェルでは `WIN4WINE_SHELL=win7` も設定し、proxy は
   Linux の窓に `WM_CLASS` ごとの AppUserModelID を付けます（Windows 7 のタスクバーはこれでボタンをまとめます）。スタートメニューに
-  あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux_apps.py` の `relaunch.tsv`）。
+  あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux-apps.c` の `relaunch.tsv`）。
   Wayland のセッションでは labwc が WM の代わりに `classes.tsv`（窓ごとの app_id か `WM_CLASS`）を書きます。
 
 ## WM（`bridge-wm/wm.c`）
@@ -264,14 +264,14 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   セッションのすべての Windows のプログラムが受け継ぎます）。調べるときは `session.json` の `"debug"` で Wine のチャンネルを
   選びます（例: `"+timestamp,+seh,+loaddll"`）。
 
-## Linux のアプリのスタートメニュー（`session/linux_apps.py`）
+## Linux のアプリのスタートメニュー（`session/linux-apps.c`）
 
 - XDG の `applications` の desktop entry を読み、表示するアプリごとに、prefix の共通の Programs にショートカットを置きます。
   名前には ` (Linux)` を付け、分類（Categories）から XP のフォルダ（アクセサリ、インターネットなど）に入れます。
 - ショートカットの先は `linux-launch.exe`（`session/linux-launch.c`）で、`/usr/bin/env` 経由で Linux のプログラムを起動します。
   アイコンはアイコンテーマから .ico を作ります。
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
-  `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux_apps.py` を起動し直します。
+  `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux-apps.c` を起動し直します。
 
 ## Windows の設定画面で Linux を設定する（`session/settings.c`）
 

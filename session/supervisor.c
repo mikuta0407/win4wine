@@ -723,11 +723,11 @@ static void start_linux_menu(void)
         g_free(watch);
         return;
     }
-    char *script = python_script("session/linux_apps.py");
-    char **command = strv_new(watch, "--", PYTHON, script, S.prefix, "--wine", S.wine, NULL);
+    char *apps = bridge("linux-apps");
+    char **command = strv_new(watch, "--", apps, S.prefix, "--wine", S.wine, NULL);
     S.menu = spawn(command, "linux-apps");
     g_strfreev(command);
-    g_free(script);
+    g_free(apps);
     g_free(watch);
 }
 

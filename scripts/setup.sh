@@ -521,7 +521,7 @@ if [[ $shell == xp ]]; then
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
         xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
             python3 "$1/prefix/extras.py" "$2" --wine "$3" &&
-            python3 "$1/session/linux_apps.py" "$2" --wine "$3" &&
+            "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
             python3 "$1/xp-explorer/scripts/pins.py" "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
             >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }

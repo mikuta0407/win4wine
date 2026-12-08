@@ -5,7 +5,7 @@
 
 The XP shell has both from prefix/extras.py: a context menu handler in
 linuxcols.dll and the class of .iso files, beside C:\\xp\\bin's helpers. The
-other shells' prefixes have no C:\\xp\\bin; session/linux_apps.py puts
+other shells' prefixes have no C:\\xp\\bin; session/linux-apps.c puts
 linux-launch.exe into C:\\xp\\linux-apps for every shell. This puts
 iso_mount.py and the disc image's icon beside it and registers the same two
 commands as static verbs, which any shell's context menu shows:
