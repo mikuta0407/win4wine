@@ -1,0 +1,51 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: A class registered with LocalServerInProcess is created in the process when asked for out of process
+
+Purpose: Windows 7's Network Connections asks for its connection managers
+out of process (CLSCTX_LOCAL_SERVER), from the Network Connections service,
+which a Wine prefix does not run.
+Windows behavior: the class is served by the service's process.
+Wine before: the request failed with REGDB_E_CLASSNOTREG.
+Change: a class whose InprocServer32 key has a LocalServerInProcess value is
+created in the process when it is asked for as a local server only.
+Scope: classes registered with that value (Wine's netman.dll classes in the
+Windows 7 shell prefix).
+---
+ dlls/combase/combase.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 53991997..e957f311 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -1752,6 +1752,18 @@ HRESULT WINAPI CoCreateInstanceFromApp(REFCLSID rclsid, IUnknown *outer, DWORD c
+             count, results);
+ }
+ 
++/* win4wine: the class's InprocServer32 key has "LocalServerInProcess". */
++static BOOL local_server_in_process(REFCLSID rclsid)
++{
++    HKEY hkey;
++    BOOL ret;
++
++    if (FAILED(open_key_for_clsid(rclsid, L"InprocServer32", KEY_READ, &hkey))) return FALSE;
++    ret = !RegQueryValueExW(hkey, L"LocalServerInProcess", NULL, NULL, NULL, NULL);
++    RegCloseKey(hkey);
++    return ret;
++}
++
+ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
+         COSERVERINFO *server_info, REFIID riid, void **obj)
+ {
+@@ -1902,6 +1914,11 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
+         hr = rpc_get_local_class_object(rclsid, clscontext, riid, obj);
+         if (SUCCEEDED(hr))
+             return hr;
++        /* win4wine: a class of a Windows service that Wine serves in each
++         * process instead (Windows 7's network connection manager, netman.dll)
++         * is created in the process when it is asked for out of process. */
++        if (!(clscontext & CLSCTX_INPROC_SERVER) && local_server_in_process(rclsid))
++            return com_get_class_object(rclsid, CLSCTX_INPROC_SERVER, server_info, riid, obj);
+     }
+ 
+     /* Finally try remote: this requires networked DCOM (a lot of work) */

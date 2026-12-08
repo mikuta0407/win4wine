@@ -1,0 +1,815 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi: What Windows 7's Network Connections, netcfgx.dll and tcpipcfg.dll need in the Windows 7 session
+
+Purpose: a connection's Properties in Windows 7 (netcfgx.dll) showed no
+components, without their names and icons, and the TCP/IP properties
+(tcpipcfg.dll) did not open.
+Windows behavior: setupapi gives pSetupLoadIndirectString ("@inf,%str%;def"
+and "@module,-id", the INF strings translated in
+DriverStore\<language>\<inf>_loc), the device classes' image list and
+icons from their IconPath, and the network adapters' driver keys with their
+interface type, bindings and device ID; netcfgx.dll builds the bindings
+(Control\Network\Config) when they are missing.
+Wine before: none of these functions; the adapters' keys had no driver
+values.
+Change: these functions as measured on Windows 7; in the Windows 7 session
+the adapters' driver keys get Windows 7's values and the bindings are
+dropped when the adapters change, for netcfgx.dll to build them again;
+the adapters' pending settings are sent before they are read again.
+Scope: the new functions everywhere; the adapters' keys in the ReactOS and
+Windows 7 sessions, the bindings in Windows 7's only.
+---
+ dlls/setupapi/Makefile.in   |   2 +-
+ dlls/setupapi/devinst.c     |  71 ++++++++++++++
+ dlls/setupapi/misc.c        | 143 ++++++++++++++++++++++++++++
+ dlls/setupapi/netadapters.c | 185 +++++++++++++++++++++++++++---------
+ dlls/setupapi/setupapi.spec |  13 ++-
+ dlls/setupapi/stubs.c       | 146 ++++++++++++++++++++++++++--
+ 6 files changed, 501 insertions(+), 59 deletions(-)
+
+diff --git a/dlls/setupapi/Makefile.in b/dlls/setupapi/Makefile.in
+index 49c6a925..88830a56 100644
+--- a/dlls/setupapi/Makefile.in
++++ b/dlls/setupapi/Makefile.in
+@@ -2,7 +2,7 @@ EXTRADEFS = -D_SETUPAPI_
+ MODULE    = setupapi.dll
+ IMPORTLIB = setupapi
+ IMPORTS   = uuid advapi32 rpcrt4 kernelbase
+-DELAYIMPORTS = cabinet shell32 wintrust ole32 comdlg32 user32 iphlpapi
++DELAYIMPORTS = cabinet shell32 wintrust ole32 comdlg32 user32 iphlpapi comctl32
+ 
+ SOURCES = \
+ 	devinst.c \
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+index e217c144..d0626466 100644
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -7738,3 +7738,74 @@ HRESULT WINAPI DriverStoreDeleteDriverPackageA(const char *inf_path, void *unk1,
+     free(inf_pathW);
+     return hr;
+ }
++
++/***********************************************************************
++ *		SetupDiGetDeviceInfoListClass  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetDeviceInfoListClass(HDEVINFO devinfo, GUID *class_guid)
++{
++    struct DeviceInfoSet *set;
++
++    TRACE("devinfo %p, class_guid %p.\n", devinfo, class_guid);
++
++    if (!(set = get_device_set(devinfo)))
++        return FALSE;
++    if (IsEqualGUID(&set->ClassGuid, &GUID_NULL))
++    {
++        SetLastError(ERROR_NO_ASSOCIATED_CLASS);
++        return FALSE;
++    }
++    *class_guid = set->ClassGuid;
++    return TRUE;
++}
++
++/***********************************************************************
++ *		SetupDiGetClassInstallParamsW  (SETUPAPI.@)
++ *
++ * Wine keeps no class install parameters: none were set.
++ */
++BOOL WINAPI SetupDiGetClassInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
++        SP_CLASSINSTALL_HEADER *params, DWORD size, DWORD *required)
++{
++    FIXME("devinfo %p, device_data %p, params %p, size %lu, required %p, semi-stub.\n",
++            devinfo, device_data, params, size, required);
++
++    if (!get_device_set(devinfo))
++        return FALSE;
++    SetLastError(ERROR_NO_CLASSINSTALL_PARAMS);
++    return FALSE;
++}
++
++/***********************************************************************
++ *		SetupDiGetDriverInstallParamsW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetDriverInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
++        SP_DRVINFO_DATA_W *driver_data, SP_DRVINSTALL_PARAMS *params)
++{
++    FIXME("devinfo %p, device_data %p, driver_data %p, params %p, semi-stub.\n",
++            devinfo, device_data, driver_data, params);
++
++    if (!get_device_set(devinfo))
++        return FALSE;
++    if (!params || params->cbSize != sizeof(*params))
++    {
++        SetLastError(ERROR_INVALID_USER_BUFFER);
++        return FALSE;
++    }
++    memset(&params->Rank, 0, sizeof(*params) - offsetof(SP_DRVINSTALL_PARAMS, Rank));
++    return TRUE;
++}
++
++/***********************************************************************
++ *		SetupDiSetDriverInstallParamsW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiSetDriverInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
++        SP_DRVINFO_DATA_W *driver_data, SP_DRVINSTALL_PARAMS *params)
++{
++    FIXME("devinfo %p, device_data %p, driver_data %p, params %p, stub.\n",
++            devinfo, device_data, driver_data, params);
++
++    if (!get_device_set(devinfo))
++        return FALSE;
++    return TRUE;
++}
+diff --git a/dlls/setupapi/misc.c b/dlls/setupapi/misc.c
+index 30f55323..978d09f7 100644
+--- a/dlls/setupapi/misc.c
++++ b/dlls/setupapi/misc.c
+@@ -1498,3 +1498,146 @@ WORD WINAPI CM_Get_Version(void)
+     TRACE("()\n");
+     return 0x0400;
+ }
++
++/***********************************************************************
++ *      SetupGetThreadLogToken  (SETUPAPI.@)
++ *
++ * Wine writes no setup log: no thread has a log token.
++ */
++DWORD64 WINAPI SetupGetThreadLogToken(void)
++{
++    TRACE("\n");
++    return 0; /* LOGTOKEN_UNSPECIFIED */
++}
++
++/***********************************************************************
++ *      SetupSetThreadLogToken  (SETUPAPI.@)
++ */
++void WINAPI SetupSetThreadLogToken(DWORD64 token)
++{
++    TRACE("%s\n", wine_dbgstr_longlong(token));
++}
++
++/***********************************************************************
++ *      SetupWriteTextLog  (SETUPAPI.@)
++ */
++void WINAPIV SetupWriteTextLog(DWORD64 token, DWORD category, DWORD flags, const char *format, ...)
++{
++    TRACE("%s %#lx %#lx %s\n", wine_dbgstr_longlong(token), category, flags, debugstr_a(format));
++}
++
++/***********************************************************************
++ *      SetupWriteTextLogError  (SETUPAPI.@)
++ */
++void WINAPIV SetupWriteTextLogError(DWORD64 token, DWORD category, DWORD flags, DWORD error,
++                                    const char *format, ...)
++{
++    TRACE("%s %#lx %#lx %lu %s\n", wine_dbgstr_longlong(token), category, flags, error, debugstr_a(format));
++}
++
++/* "@file.inf,%key%;default": the string KEY of the user's language
++ * ([Strings.LANGID] of DriverStore\<language>\file.inf_loc, as Windows 7
++ * keeps the translations, or of the INF itself), the INF's [Strings], or the
++ * default. */
++static BOOL load_inf_string( const WCHAR *spec, WCHAR *text, DWORD size )
++{
++    WCHAR file[MAX_PATH], key[128], section[16], locale[LOCALE_NAME_MAX_LENGTH], path[MAX_PATH];
++    const WCHAR *comma, *key_end, *fallback;
++    INFCONTEXT context;
++    HINF hinf;
++    BOOL found = FALSE;
++
++    if (!(comma = wcschr( spec, ',' )) || comma - spec >= MAX_PATH || comma[1] != '%') return FALSE;
++    if (!(key_end = wcschr( comma + 2, '%' )) || key_end - comma - 2 >= ARRAY_SIZE(key)) return FALSE;
++    lstrcpynW( file, spec, comma - spec + 1 );
++    lstrcpynW( key, comma + 2, key_end - comma - 1 );
++    fallback = wcschr( key_end, ';' );
++
++    swprintf( section, ARRAY_SIZE(section), L"Strings.%04x", GetUserDefaultUILanguage() );
++    /* the language's strings: DriverStore\<language>\<file>_loc */
++    if (LCIDToLocaleName( MAKELCID( GetUserDefaultUILanguage(), SORT_DEFAULT ), locale, ARRAY_SIZE(locale), 0 ))
++    {
++        GetSystemDirectoryW( path, ARRAY_SIZE(path) );
++        swprintf( path + wcslen( path ), ARRAY_SIZE(path) - wcslen( path ), L"\\DriverStore\\%s\\%s_loc", locale, file );
++        hinf = SetupOpenInfFileW( path, NULL, INF_STYLE_OLDNT, NULL );  /* it has no [Version] */
++        if (hinf != INVALID_HANDLE_VALUE)
++        {
++            if (SetupFindFirstLineW( hinf, section, key, &context ))
++                found = SetupGetStringFieldW( &context, 1, text, size, NULL );
++            SetupCloseInfFile( hinf );
++        }
++    }
++    if (!found && (hinf = SetupOpenInfFileW( file, NULL, INF_STYLE_WIN4, NULL )) != INVALID_HANDLE_VALUE)
++    {
++        if (SetupFindFirstLineW( hinf, section, key, &context ) || SetupFindFirstLineW( hinf, L"Strings", key, &context ))
++            found = SetupGetStringFieldW( &context, 1, text, size, NULL );
++        SetupCloseInfFile( hinf );
++    }
++    if (!found && fallback)
++    {
++        lstrcpynW( text, fallback + 1, size );
++        found = TRUE;
++    }
++    return found;
++}
++
++/* "@module,-id": the module's string ID. */
++static BOOL load_module_string( const WCHAR *spec, WCHAR *text, DWORD size )
++{
++    WCHAR file[MAX_PATH], expanded[MAX_PATH];
++    const WCHAR *comma = wcsrchr( spec, ',' );
++    HMODULE module;
++    int id, len;
++
++    if (!comma || comma[1] != '-' || comma - spec >= MAX_PATH) return FALSE;
++    lstrcpynW( file, spec, comma - spec + 1 );
++    id = wcstol( comma + 2, NULL, 10 );
++    if (!ExpandEnvironmentStringsW( file, expanded, ARRAY_SIZE(expanded) )) return FALSE;
++    if (!(module = LoadLibraryExW( expanded, NULL, LOAD_LIBRARY_AS_DATAFILE )))
++        return FALSE;
++    len = LoadStringW( module, id, text, size );
++    FreeLibrary( module );
++    return len > 0;
++}
++
++/***********************************************************************
++ *      pSetupLoadIndirectString  (SETUPAPI.@)
++ *
++ * An indirect string as network components' LocDescription has them:
++ * "@file.inf,%key%;default" or "@module,-id". Measured on Windows 7: TRUE
++ * and the length with the terminator in *required; FALSE with
++ * ERROR_INSUFFICIENT_BUFFER (and *required) when it does not fit, and
++ * ERROR_INVALID_DATA for a string that is not indirect.
++ */
++BOOL WINAPI pSetupLoadIndirectString( const WCHAR *source, WCHAR *buffer, DWORD size, DWORD *required )
++{
++    WCHAR text[1024];
++    DWORD len;
++    BOOL ok;
++
++    TRACE( "%s %p %lu %p\n", debugstr_w(source), buffer, size, required );
++
++    if (!source || source[0] != '@')
++    {
++        SetLastError( ERROR_INVALID_DATA );
++        return FALSE;
++    }
++    text[0] = 0;
++    if (wcschr( source, '%' )) ok = load_inf_string( source + 1, text, ARRAY_SIZE(text) );
++    else ok = load_module_string( source + 1, text, ARRAY_SIZE(text) );
++    if (!ok)
++    {
++        SetLastError( ERROR_INVALID_DATA );
++        return FALSE;
++    }
++    len = lstrlenW( text ) + 1;
++    if (required) *required = len;
++    if (!buffer || size < len)
++    {
++        SetLastError( ERROR_INSUFFICIENT_BUFFER );
++        return FALSE;
++    }
++    memcpy( buffer, text, len * sizeof(WCHAR) );
++    SetLastError( 0 );
++    return TRUE;
++}
+diff --git a/dlls/setupapi/netadapters.c b/dlls/setupapi/netadapters.c
+index ae4dad74..c2fe2563 100644
+--- a/dlls/setupapi/netadapters.c
++++ b/dlls/setupapi/netadapters.c
+@@ -2,8 +2,10 @@
+  * win4wine: the Linux network interfaces as Windows' network adapters
+  *
+  * ReactOS's Network Connections (its netshell.dll and netcfgx.dll, from the
+- * user's ReactOS files) list the devices of the network adapters' class,
+- * which Windows' class installer sets up when it installs an adapter:
++ * user's ReactOS files) and Windows 7's (netshell.dll through the connection
++ * manager, netman, and Windows 7's netcfgx.dll and tcpipcfg.dll) list the
++ * devices of the network adapters' class, which Windows' class installer
++ * sets up when it installs an adapter:
+  *
+  *   Enum\Root\NET\NNNN            the device: its class and driver key
+  *   Control\Class\{4D36E972-...}\NNNN
+@@ -16,14 +18,20 @@
+  *                                 Internet Protocol (TCP/IP) Properties read
+  *                                 and write
+  *
+- * Wine has no such devices. In the ReactOS shell's session, enumerating the
+- * class writes them for the Linux system's Ethernet and wireless interfaces,
+- * with their NetworkManager profiles' TCP/IP settings, as the session's
+- * settings helper gives them (WIN4WINE_SETTINGS, "adapters"); a device whose
+- * interface is gone is removed, its connection keeps its name. TCP/IP's
+- * settings that a program changes then go to the profile ("ipv4-set"): a
+- * thread waits for changes to them, as Windows' TCP/IP takes its settings
+- * from there.
++ * Wine has no such devices. In the ReactOS and Windows 7 shells' sessions,
++ * enumerating the class writes them for the Linux system's Ethernet and
++ * wireless interfaces, with their NetworkManager profiles' TCP/IP settings,
++ * as the session's settings helper gives them (WIN4WINE_SETTINGS,
++ * "adapters"); a device whose interface is gone is removed, its connection
++ * keeps its name. TCP/IP's settings that a program changes then go to the
++ * profile ("ipv4-set"): a thread waits for changes to them, as Windows' TCP/IP
++ * takes its settings from there.
++ *
++ * Windows 7's netcfgx.dll also wants what the adapter's driver installation
++ * writes to the driver key (its interface type, media and binding
++ * interfaces) and keeps the network components and their bindings in
++ * Control\Network's Config, which it builds from the components' keys when
++ * there is none: when an adapter comes or goes, Config is removed.
+  *
+  * Copyright 2026 win4wine contributors
+  *
+@@ -87,6 +95,7 @@ struct adapter
+     char  search[MAX_VALUES][128];
+     int   addresses, gateways, servers, suffixes, metric;
+     BOOL  dns_auto;
++    BOOL  wireless;
+     WCHAR written[1024];         /* TCP/IP's settings as last written or sent */
+ };
+ 
+@@ -212,6 +221,7 @@ static unsigned int read_adapters( struct adapter *list )
+                 lstrcpynA( adapter->search[adapter->suffixes++], value, sizeof(adapter->search[0]) );
+             else if (!strcmp( line, "dns-auto" )) adapter->dns_auto = atoi( value );
+             else if (!strcmp( line, "metric" )) adapter->metric = atoi( value );
++            else if (!strcmp( line, "wireless" )) adapter->wireless = atoi( value );
+         }
+         fclose( file );
+     }
+@@ -467,12 +477,27 @@ static void send_settings( struct adapter *adapter, const WCHAR *current )
+     if ((status = run_helper( args ))) WARN( "settings helper failed: %d\n", status );
+ }
+ 
+-/* TCP/IP's settings that changed go to the profiles. */
+-static DWORD WINAPI watch_settings( void *arg )
++/* TCP/IP's settings that a program changed go to the profiles. */
++static void send_changes(void)
+ {
+-    HANDLE event = CreateEventW( NULL, FALSE, FALSE, NULL );
+     WCHAR current[1024];
+     unsigned int i;
++
++    EnterCriticalSection( &section );
++    for (i = 0; i < adapter_count; i++)
++    {
++        read_settings( adapters[i].guid, current, ARRAY_SIZE(current) );
++        if (!wcscmp( current, adapters[i].written )) continue;
++        if (adapters[i].uuid[0]) send_settings( &adapters[i], current );
++        else WARN( "%s (%s) has no NetworkManager profile\n", debugstr_w(adapters[i].guid), adapters[i].name );
++        lstrcpynW( adapters[i].written, current, ARRAY_SIZE(current) );
++    }
++    LeaveCriticalSection( &section );
++}
++
++static DWORD WINAPI watch_settings( void *arg )
++{
++    HANDLE event = CreateEventW( NULL, FALSE, FALSE, NULL );
+     HKEY key;
+ 
+     if (!event || RegCreateKeyExW( HKEY_LOCAL_MACHINE, INTERFACES, 0, NULL, 0, KEY_NOTIFY, NULL, &key, NULL ))
+@@ -486,37 +511,57 @@ static DWORD WINAPI watch_settings( void *arg )
+         do RegNotifyChangeKeyValue( key, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, event, TRUE );
+         while (WaitForSingleObject( event, 1000 ) == WAIT_OBJECT_0);
+ 
+-        EnterCriticalSection( &section );
+-        for (i = 0; i < adapter_count; i++)
+-        {
+-            read_settings( adapters[i].guid, current, ARRAY_SIZE(current) );
+-            if (!wcscmp( current, adapters[i].written )) continue;
+-            if (adapters[i].uuid[0]) send_settings( &adapters[i], current );
+-            else WARN( "%s (%s) has no NetworkManager profile\n", debugstr_w(adapters[i].guid), adapters[i].name );
+-            lstrcpynW( adapters[i].written, current, ARRAY_SIZE(current) );
+-        }
+-        LeaveCriticalSection( &section );
++        send_changes();
+     }
+     RegCloseKey( key );
+     return 0;
+ }
+ 
+-/* The connection's name for a new adapter, as ReactOS's netcfgx.dll names it. */
+-static void connection_name( HKEY network, WCHAR *name, DWORD size )
++/* The connection's name for a new adapter, as ReactOS's netcfgx.dll names it
++ * (its string 8000, numbered from the second) or, in the Windows 7 shell, as
++ * Windows 7 does: "Local Area Connection" or "Wireless Network Connection"
++ * (netshell.dll's strings 1811 and 1813), numbered from the second of each. */
++static void connection_name( HKEY network, const struct adapter *adapter, WCHAR *name, DWORD size )
+ {
+-    WCHAR base[64] = L"Network Connection";
+-    DWORD subkeys = 0;
+-    HMODULE netcfgx;
++    WCHAR base[64] = L"Network Connection", text[64], sub[40], other[96];
++    BOOL win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
++    DWORD subkeys = 0, len, i, used = 0;
++    HMODULE module;
++    HKEY key;
+ 
+-    if ((netcfgx = LoadLibraryExW( L"netcfgx.dll", NULL, LOAD_LIBRARY_AS_DATAFILE )))
++    if (win7) lstrcpyW( base, adapter->wireless ? L"Wireless Network Connection" : L"Local Area Connection" );
++    if ((module = LoadLibraryExW( win7 ? L"netshell.dll" : L"netcfgx.dll", NULL, LOAD_LIBRARY_AS_DATAFILE )))
++    {
++        if (LoadStringW( module, win7 ? (adapter->wireless ? 1813 : 1811) : 8000, text, ARRAY_SIZE(text) ))
++            lstrcpyW( base, text );
++        FreeLibrary( module );
++    }
++    if (!win7)
+     {
+-        WCHAR text[64];
+-        if (LoadStringW( netcfgx, 8000, text, ARRAY_SIZE(text) )) lstrcpyW( base, text );
+-        FreeLibrary( netcfgx );
++        RegQueryInfoKeyW( network, NULL, NULL, NULL, &subkeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL );
++        if (subkeys) swprintf( name, size, L"%s %lu", base, subkeys + 1 );
++        else lstrcpynW( name, base, size );
++        return;
+     }
+-    RegQueryInfoKeyW( network, NULL, NULL, NULL, &subkeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL );
+-    if (subkeys) swprintf( name, size, L"%s %lu", base, subkeys + 1 );
+-    else lstrcpynW( name, base, size );
++    /* the first free of "base", "base 2", "base 3"... */
++    for (i = 0; len = ARRAY_SIZE(sub), !RegEnumKeyExW( network, i, sub, &len, NULL, NULL, NULL, NULL ); i++)
++    {
++        DWORD n, bytes = sizeof(other);
++        size_t base_len = wcslen( base );
++
++        swprintf( text, ARRAY_SIZE(text), L"%s\\Connection", sub );
++        if (RegOpenKeyExW( network, text, 0, KEY_QUERY_VALUE, &key )) continue;
++        if (!RegQueryValueExW( key, L"Name", NULL, NULL, (BYTE *)other, &bytes ) && !wcsncmp( other, base, base_len ))
++        {
++            if (!other[base_len]) used |= 1;
++            else if (other[base_len] == ' ' && (n = wcstoul( other + base_len + 1, NULL, 10 )) >= 2 && n < 32)
++                used |= 1u << (n - 1);
++        }
++        RegCloseKey( key );
++    }
++    for (i = 0; i < 32 && (used & (1u << i)); i++) ;
++    if (!i) lstrcpynW( name, base, size );
++    else swprintf( name, size, L"%s %lu", base, i + 1 );
+ }
+ 
+ /* The driver key's number of the adapter GUID, or of a free one. */
+@@ -546,14 +591,47 @@ static int driver_number( HKEY class, const WCHAR *guid, BOOL *found )
+     return free_number;
+ }
+ 
+-static void write_device( HKEY enum_key, HKEY class, HKEY network, const struct adapter *adapter )
++/* what Windows 7's netcfgx.dll reads of an adapter's driver key */
++static void write_win7_driver( HKEY key, const struct adapter *adapter, const WCHAR *instance )
++{
++    static const WCHAR upper_bind[] = L"Tcpip\0Tcpip6\0";
++    HKEY sub;
++
++    set_string( key, L"ComponentId", L"root\\linuxnet" );
++    set_string( key, L"MatchingDeviceId", L"root\\linuxnet" );
++    set_string( key, L"DeviceInstanceID", instance );
++    set_dword( key, L"*IfType", adapter->wireless ? 71 : 6 );  /* IF_TYPE_IEEE80211 or ETHERNET_CSMACD */
++    set_dword( key, L"*MediaType", adapter->wireless ? 16 : 0 );  /* NdisMediumNative802_11 or 802_3 */
++    set_dword( key, L"*PhysicalMediaType", adapter->wireless ? 9 : 14 );  /* Native802_11 or 802_3 */
++    if (!RegCreateKeyExW( key, L"Ndi\\Interfaces", 0, NULL, 0, KEY_SET_VALUE, NULL, &sub, NULL ))
++    {
++        set_string( sub, L"UpperRange", L"ndis5" );
++        set_string( sub, L"LowerRange", adapter->wireless ? L"wlan,ethernet" : L"ethernet" );
++        RegCloseKey( sub );
++    }
++    if (!RegCreateKeyExW( key, L"Ndi", 0, NULL, 0, KEY_SET_VALUE, NULL, &sub, NULL ))
++    {
++        set_string( sub, L"Service", L"linuxnet" );
++        RegCloseKey( sub );
++    }
++    if (!RegCreateKeyExW( key, L"Linkage", 0, NULL, 0, KEY_SET_VALUE, NULL, &sub, NULL ))
++    {
++        RegSetValueExW( sub, L"UpperBind", 0, REG_MULTI_SZ, (const BYTE *)upper_bind, sizeof(upper_bind) );
++        RegSetValueExW( sub, L"RootDevice", 0, REG_MULTI_SZ, (const BYTE *)adapter->guid,
++                        (lstrlenW( adapter->guid ) + 2) * sizeof(WCHAR) );
++        RegCloseKey( sub );
++    }
++}
++
++/* whether the adapter's device is new */
++static BOOL write_device( HKEY enum_key, HKEY class, HKEY network, const struct adapter *adapter )
+ {
+     WCHAR sub[16], driver[64], instance[32], path[64], name[96];
+     BOOL found;
+     int number = driver_number( class, adapter->guid, &found );
+     HKEY key, linkage;
+ 
+-    if (number < 0) return;
++    if (number < 0) return FALSE;
+     swprintf( sub, ARRAY_SIZE(sub), L"%04d", number );
+     swprintf( driver, ARRAY_SIZE(driver), NET_CLASS L"\\%s", sub );
+     swprintf( instance, ARRAY_SIZE(instance), L"ROOT\\NET\\%s", sub );
+@@ -580,22 +658,25 @@ static void write_device( HKEY enum_key, HKEY class, HKEY network, const struct
+             set_string( linkage, L"UpperBind", L"Tcpip" );
+             RegCloseKey( linkage );
+         }
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) write_win7_driver( key, adapter, instance );
+         RegCloseKey( key );
+     }
+     swprintf( path, ARRAY_SIZE(path), L"%s\\Connection", adapter->guid );
+     if (RegOpenKeyExW( network, path, 0, KEY_SET_VALUE, &key ))
+     {
+-        connection_name( network, name, ARRAY_SIZE(name) );
+-        if (RegCreateKeyExW( network, path, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL )) return;
++        connection_name( network, adapter, name, ARRAY_SIZE(name) );
++        if (RegCreateKeyExW( network, path, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL )) return !found;
+         set_string( key, L"Name", name );
+     }
+     set_string( key, L"PnpInstanceID", instance );
+     RegCloseKey( key );
++    return !found;
+ }
+ 
+-/* The devices of interfaces that are gone. */
+-static void remove_devices( HKEY enum_key, HKEY class, const struct adapter *list, unsigned int count )
++/* The devices of interfaces that are gone; whether there were any. */
++static BOOL remove_devices( HKEY enum_key, HKEY class, const struct adapter *list, unsigned int count )
+ {
++    BOOL removed = FALSE;
+     WCHAR sub[16], value[40];
+     DWORD len, size;
+     unsigned int i, j;
+@@ -614,8 +695,13 @@ static void remove_devices( HKEY enum_key, HKEY class, const struct adapter *lis
+         }
+         for (j = 0; j < count; j++) if (list[j].guid[0] && !wcsicmp( list[j].guid, value )) present = TRUE;
+         if (present || RegDeleteTreeW( enum_key, sub )) i++;
+-        else TRACE( "removed %s (%s)\n", debugstr_w(sub), debugstr_w(value) );
++        else
++        {
++            TRACE( "removed %s (%s)\n", debugstr_w(sub), debugstr_w(value) );
++            removed = TRUE;
++        }
+     }
++    return removed;
+ }
+ 
+ void win4wine_net_adapters( const GUID *class_guid )
+@@ -626,11 +712,15 @@ void win4wine_net_adapters( const GUID *class_guid )
+     HKEY enum_key, class, network;
+     char helper[4];
+ 
+-    if (win4wine_shell() != WIN4WINE_SHELL_REACTOS) return;
++    if (win4wine_shell() != WIN4WINE_SHELL_REACTOS && win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
+     if (class_guid && !IsEqualGUID( class_guid, &net )) return;
+     if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) )) return;
+     if (!(list = calloc( MAX_ADAPTERS, sizeof(*list) ))) return;
+ 
++    /* changes the watch has not sent yet, before the profiles' settings are
++     * written again (Windows 7's Network Connections enumerates the adapters
++     * again as soon as their TCP/IP properties are applied) */
++    send_changes();
+     count = read_adapters( list );
+     match_guids( list, count );
+ 
+@@ -641,8 +731,13 @@ void win4wine_net_adapters( const GUID *class_guid )
+         {
+             if (!RegCreateKeyExW( HKEY_LOCAL_MACHINE, NETWORK_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &network, NULL ))
+             {
+-                for (i = 0; i < count; i++) if (list[i].guid[0]) write_device( enum_key, class, network, &list[i] );
+-                remove_devices( enum_key, class, list, count );
++                BOOL changed = FALSE;
++
++                for (i = 0; i < count; i++)
++                    if (list[i].guid[0] && write_device( enum_key, class, network, &list[i] )) changed = TRUE;
++                if (remove_devices( enum_key, class, list, count )) changed = TRUE;
++                if (changed && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++                    RegDeleteKeyValueW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\Network", L"Config" );
+                 RegCloseKey( network );
+             }
+             RegCloseKey( class );
+diff --git a/dlls/setupapi/setupapi.spec b/dlls/setupapi/setupapi.spec
+index 6c52423e..2d2f7d9e 100644
+--- a/dlls/setupapi/setupapi.spec
++++ b/dlls/setupapi/setupapi.spec
+@@ -349,11 +349,11 @@
+ @ stub SetupDiGetClassImageListExA
+ @ stub SetupDiGetClassImageListExW
+ @ stub SetupDiGetClassInstallParamsA
+-@ stub SetupDiGetClassInstallParamsW
++@ stdcall SetupDiGetClassInstallParamsW(ptr ptr ptr long ptr)
+ @ stdcall SetupDiGetClassRegistryPropertyW(ptr long ptr ptr long ptr wstr ptr)
+ @ stdcall SetupDiGetCustomDevicePropertyA(ptr ptr str long ptr ptr long ptr)
+ @ stdcall SetupDiGetCustomDevicePropertyW(ptr ptr wstr long ptr ptr long ptr)
+-@ stub SetupDiGetDeviceInfoListClass
++@ stdcall SetupDiGetDeviceInfoListClass(ptr ptr)
+ @ stdcall SetupDiGetDeviceInfoListDetailA(ptr ptr)
+ @ stdcall SetupDiGetDeviceInfoListDetailW(ptr ptr)
+ @ stdcall SetupDiGetDeviceInstallParamsA(ptr ptr ptr)
+@@ -372,7 +372,7 @@
+ @ stdcall SetupDiGetDriverInfoDetailA(ptr ptr ptr ptr long ptr)
+ @ stdcall SetupDiGetDriverInfoDetailW(ptr ptr ptr ptr long ptr)
+ @ stub SetupDiGetDriverInstallParamsA
+-@ stub SetupDiGetDriverInstallParamsW
++@ stdcall SetupDiGetDriverInstallParamsW(ptr ptr ptr ptr)
+ @ stub SetupDiGetHwProfileFriendlyNameA
+ @ stub SetupDiGetHwProfileFriendlyNameExA
+ @ stub SetupDiGetHwProfileFriendlyNameExW
+@@ -420,7 +420,7 @@
+ @ stdcall SetupDiSetDeviceRegistryPropertyA(ptr ptr long ptr long)
+ @ stdcall SetupDiSetDeviceRegistryPropertyW(ptr ptr long ptr long)
+ @ stub SetupDiSetDriverInstallParamsA
+-@ stub SetupDiSetDriverInstallParamsW
++@ stdcall SetupDiSetDriverInstallParamsW(ptr ptr ptr ptr)
+ @ stdcall SetupDiSetSelectedDevice(ptr ptr)
+ @ stub SetupDiSetSelectedDriverA
+ @ stub SetupDiSetSelectedDriverW
+@@ -625,3 +625,8 @@
+ @ stdcall pSetupStringTableSetExtraData(ptr long ptr long) StringTableSetExtraData
+ @ stub pSetupVerifyCatalogFile
+ @ stub pSetupVerifyQueuedCatalogs
++@ stdcall SetupGetThreadLogToken()
++@ stdcall SetupSetThreadLogToken(int64)
++@ varargs SetupWriteTextLog(int64 long long str)
++@ varargs SetupWriteTextLogError(int64 long long long str)
++@ stdcall pSetupLoadIndirectString(wstr ptr long ptr)
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+index f8611a40..613c011b 100644
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdlib.h>
+ 
+ #include "wine/debug.h"
+ #include "windef.h"
+@@ -29,6 +30,9 @@
+ #include "cfgmgr32.h"
+ #include "setupapi.h"
+ #include "winnls.h"
++#include "winternl.h"
++#include "commctrl.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
+ 
+@@ -189,30 +193,148 @@ BOOL WINAPI SetupSetSourceListW(DWORD flags, PCWSTR *list, UINT count)
+     return FALSE;
+ }
+ 
++/* win4wine: in the Windows 7 shell's session, the device classes' icons as
++ * Windows 7 has them: their class keys' IconPath, "file,-id" (the setup
++ * classes of networking point at Windows 7's own files), as Windows 7's
++ * Network Connections shows them for an adapter and the items it uses. */
++#define CLASS_KEY L"System\\CurrentControlSet\\Control\\Class"
++
++struct class_images
++{
++    unsigned int count;
++    GUID         classes[1];
++};
++
++static HICON load_class_icon( const GUID *class, int size )
++{
++    WCHAR name[40], path[MAX_PATH], expanded[MAX_PATH], *comma;
++    HMODULE module;
++    HICON icon = NULL;
++    DWORD len = sizeof(path) - sizeof(WCHAR);
++    HKEY key;
++    int id;
++
++    swprintf( name, ARRAY_SIZE(name), L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", class->Data1, class->Data2,
++              class->Data3, class->Data4[0], class->Data4[1], class->Data4[2], class->Data4[3], class->Data4[4],
++              class->Data4[5], class->Data4[6], class->Data4[7] );
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, CLASS_KEY, 0, KEY_READ, &key )) return NULL;
++    memset( path, 0, sizeof(path) );
++    if (RegGetValueW( key, name, L"IconPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_MULTI_SZ | RRF_NOEXPAND,
++                      NULL, path, &len ))
++        path[0] = 0;
++    RegCloseKey( key );
++    if (!(comma = wcsrchr( path, ',' ))) return NULL;
++    *comma = 0;
++    id = abs( wcstol( comma + 1, NULL, 10 ) );
++    if (!ExpandEnvironmentStringsW( path, expanded, ARRAY_SIZE(expanded) )) return NULL;
++    if ((module = LoadLibraryExW( expanded, NULL, LOAD_LIBRARY_AS_DATAFILE )))
++    {
++        icon = LoadImageW( module, MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, 0 );
++        FreeLibrary( module );
++    }
++    return icon;
++}
++
++static BOOL win7_shell(void)
++{
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7;
++}
++
+ /***********************************************************************
+  *      SetupDiDestroyClassImageList (SETUPAPI.@)
+  */
+ BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassListImageData)
+ {
+-    FIXME("(%p) stub\n", ClassListImageData);
++    TRACE("(%p)\n", ClassListImageData);
++    if (win7_shell() && ClassListImageData && ClassListImageData->Reserved)
++    {
++        ImageList_Destroy( ClassListImageData->ImageList );
++        free( (void *)ClassListImageData->Reserved );
++        ClassListImageData->Reserved = 0;
++    }
+     return TRUE;
+ }
+ 
+ /***********************************************************************
+  *      SetupDiGetClassImageList (SETUPAPI.@)
++ *
++ * The image list's first image is that of an unknown class.
+  */
+ BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+ {
+-    FIXME("(%p) stub\n", ClassImageListData);
+-    return FALSE;
++    struct class_images *images;
++    WCHAR name[40];
++    DWORD i, subkeys = 0;
++    HICON icon;
++    HKEY key;
++    GUID guid;
++
++    TRACE("(%p)\n", ClassImageListData);
++    if (!win7_shell())
++    {
++        FIXME("(%p) stub\n", ClassImageListData);
++        return FALSE;
++    }
++    if (!ClassImageListData || ClassImageListData->cbSize != sizeof(*ClassImageListData))
++    {
++        SetLastError( ERROR_INVALID_USER_BUFFER );
++        return FALSE;
++    }
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, CLASS_KEY, 0, KEY_READ, &key )) return FALSE;
++    RegQueryInfoKeyW( key, NULL, NULL, NULL, &subkeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL );
++    if (!(images = calloc( 1, offsetof(struct class_images, classes[subkeys + 1]) )))
++    {
++        RegCloseKey( key );
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        return FALSE;
++    }
++    ClassImageListData->ImageList = ImageList_Create( GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
++                                                      ILC_COLOR32 | ILC_MASK, subkeys + 1, 8 );
++    icon = LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, GetSystemMetrics( SM_CXSMICON ),
++                       GetSystemMetrics( SM_CYSMICON ), LR_SHARED );
++    ImageList_AddIcon( ClassImageListData->ImageList, icon );
++    for (i = 0; i < subkeys && !RegEnumKeyW( key, i, name, ARRAY_SIZE(name) ); i++)
++    {
++        UNICODE_STRING str;
++
++        RtlInitUnicodeString( &str, name );
++        if (RtlGUIDFromString( &str, &guid )) continue;
++        if (!(icon = load_class_icon( &guid, GetSystemMetrics( SM_CXSMICON ) ))) continue;
++        if (ImageList_AddIcon( ClassImageListData->ImageList, icon ) != -1) images->classes[images->count++] = guid;
++        DestroyIcon( icon );
++    }
++    RegCloseKey( key );
++    ClassImageListData->Reserved = (ULONG_PTR)images;
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+- *      SetupDiGetClassImageList (SETUPAPI.@)
++ *      SetupDiGetClassImageIndex (SETUPAPI.@)
+  */
+ BOOL WINAPI SetupDiGetClassImageIndex(PSP_CLASSIMAGELIST_DATA ClassImageListData, const GUID *class, PINT index)
+ {
+-    FIXME("%p %p %p\n", ClassImageListData, class, index);
++    struct class_images *images;
++    unsigned int i;
++
++    TRACE("%p %s %p\n", ClassImageListData, debugstr_guid(class), index);
++    if (!win7_shell())
++    {
++        FIXME("%p %p %p\n", ClassImageListData, class, index);
++        return FALSE;
++    }
++    if (!ClassImageListData || !(images = (struct class_images *)ClassImageListData->Reserved) || !class || !index)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    *index = 0;
++    for (i = 0; i < images->count; i++)
++        if (IsEqualGUID( &images->classes[i], class ))
++        {
++            *index = i + 1;
++            return TRUE;
++        }
++    SetLastError( ERROR_INVALID_CLASS );
+     return FALSE;
+ }
+ 
+@@ -428,10 +550,16 @@ BOOL WINAPI SetupDiGetClassBitmapIndex(const GUID *ClassGuid, PINT MiniIconIndex
+  */
+ BOOL WINAPI SetupDiLoadClassIcon(const GUID *ClassGuid, HICON *LargeIcon, PINT MiniIconIndex)
+ {
+-    FIXME(": stub %s, %p, %p\n", debugstr_guid(ClassGuid), LargeIcon, MiniIconIndex);
+-
+-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+-    return FALSE;
++    if (!win7_shell() || !ClassGuid || !LargeIcon || MiniIconIndex)
++    {
++        FIXME(": stub %s, %p, %p\n", debugstr_guid(ClassGuid), LargeIcon, MiniIconIndex);
++        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
++        return FALSE;
++    }
++    TRACE("%s, %p\n", debugstr_guid(ClassGuid), LargeIcon);
++    if (!(*LargeIcon = load_class_icon( ClassGuid, GetSystemMetrics( SM_CXICON ) )))
++        *LargeIcon = LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED );
++    return *LargeIcon != NULL;
+ }
+ 
+ /***********************************************************************

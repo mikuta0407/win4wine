@@ -664,6 +664,61 @@ def settings_dialogs(prefix, assets):
     system_files(prefix, assets, 'settings', 'the settings dialogs')
 
 
+# Network Connections' classes that Wine's netman.dll serves in the process
+# (Wine patch 0273): the connection managers and a LAN connection, which
+# Windows 7 serves from its Network Connections service. Combase creates
+# them in the process for a local server's request (LocalServerInProcess,
+# Wine patch 0272).
+NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
+                  '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
+# The network components' notify objects, which Windows 7's setup registers
+# from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
+# they are), and the Microsoft client's and server's.
+NOTIFY_OBJECTS = {'{A907657F-6FDF-11D0-8EFB-00C04FD912B2}': 'tcpipcfg.dll',
+                  '{0C41D1E6-9D16-41ED-9CDD-D0665039857B}': 'tcpipcfg.dll',
+                  '{57C06EAA-8784-11D0-83D4-00A0C911E5DF}': 'netcfgx.dll',
+                  '{7F368827-9516-11D0-83D9-00A0C911E5DF}': 'netcfgx.dll'}
+# Bump when network()'s own registrations change.
+NETWORK_VERSION = 1
+
+
+def network(prefix, assets):
+    """Windows 7's Network Connections, a connection's properties and TCP/IP's
+    (extract/win7.py's NETWORK): its files in system32 (netcfgx.dll over Wine's
+    own, native), the INF strings' translations in DriverStore, Windows 7's
+    setupapi.dll for the device classes' icons, and the classes that Wine
+    serves in the process."""
+    if not (assets / 'network').is_dir():
+        return
+    system_files(prefix, assets, 'network', 'Network Connections')
+    for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
+        prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
+    if (assets / 'res/setupapi.dll').is_file():
+        prefix.place(assets / 'res/setupapi.dll', prefix.path / 'drive_c/w7/res/setupapi.dll')
+    marker = prefix.path / '.w7-network-wine'
+    if marker.is_file() and marker.read_text().strip() == str(NETWORK_VERSION):
+        return
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for clsid in NETMAN_CLASSES:
+        lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
+                  '@="netman.dll"', '"ThreadingModel"="Both"', '"LocalServerInProcess"=""', '']
+    for clsid, dll in NOTIFY_OBJECTS.items():
+        lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
+                  rf'@="{dll}"', '"ThreadingModel"="Both"', '']
+    lines += [r'[HKEY_CURRENT_USER\Software\Wine\DllOverrides]', '"netcfgx"="native"', '']
+    registry = prefix.path / 'drive_c/w7/network.reg'
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-16')
+    print('Registering Network Connections\' classes', flush=True)
+    try:
+        prefix.run('regedit', '/s', windows_path(registry), timeout=600)
+        prefix.wait()
+    finally:
+        prefix.stop()
+    registry.unlink()
+    marker.write_text(f'{NETWORK_VERSION}\n')
+
+
 def branding(prefix, assets):
     """The edition's name and logo, which winbrand.dll reads from
     C:\\Windows\\Branding as on Windows 7 (the System page's Windows Edition)."""
@@ -857,6 +912,7 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
+        network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items

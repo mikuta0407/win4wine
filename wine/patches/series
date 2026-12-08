@@ -268,3 +268,11 @@
 0268-shell32-win7-power-options-page.patch
 0269-mmdevapi-win7-sound-device-state.patch
 0270-comctl32-win7-listview-double-buffer.patch
+0271-rasdlg-win7-manual-dial.patch
+0272-combase-local-server-in-process.patch
+0273-netman-win7-connections.patch
+0274-setupapi-win7-network-components.patch
+0275-iphlpapi-win7-internal-store.patch
+0276-dnsapi-dhcpcsvc-mswsock-win7-apply.patch
+0277-rpcrt4-inq-server-princ-name.patch
+0278-netman-win7-rename.patch

@@ -1,0 +1,67 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rasdlg: RasUserGetManualDial, RasUserEnableManualDial and RasUserPrefsDlg for Windows 7's Network Connections
+
+Purpose: Windows 7's Network Connections folder (netshell.dll) aborted on
+opening: it imports rasdlg.dll's manual dial functions.
+Windows behavior: RasUserGetManualDial and RasUserEnableManualDial read and
+set whether dial-up connections are dialed by hand; RasUserPrefsDlg shows
+the dial-up preferences.
+Wine before: rasdlg.dll had none of them.
+Change: the getter returns "not by hand" (as for an administrator), the
+setter accepts the value, the dialog reports success without one.
+Scope: callers of these functions only.
+---
+ dlls/rasdlg/rasdlg.spec   |  6 +++---
+ dlls/rasdlg/rasdlg_main.c | 25 +++++++++++++++++++++++++
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/rasdlg/rasdlg.spec b/dlls/rasdlg/rasdlg.spec
+index 0dbd7b09..7a906161 100644
+--- a/dlls/rasdlg/rasdlg.spec
++++ b/dlls/rasdlg/rasdlg.spec
+@@ -22,9 +22,9 @@
+ @ stub RasSrvIsConnectionConnected
+ @ stub RasSrvIsServiceRunning
+ @ stub RasSrvQueryShowIcon
+-@ stub RasUserEnableManualDial
+-@ stub RasUserGetManualDial
+-@ stub RasUserPrefsDlg
++@ stdcall RasUserEnableManualDial(ptr long long)
++@ stdcall RasUserGetManualDial(ptr long ptr)
++@ stdcall RasUserPrefsDlg(ptr)
+ @ stub RasWizCreateNewEntry
+ @ stub RasWizGetNCCFlags
+ @ stub RasWizGetSuggestedEntryName
+diff --git a/dlls/rasdlg/rasdlg_main.c b/dlls/rasdlg/rasdlg_main.c
+index 149ed022..ffc939b0 100644
+--- a/dlls/rasdlg/rasdlg_main.c
++++ b/dlls/rasdlg/rasdlg_main.c
+@@ -32,3 +32,28 @@ BOOL WINAPI RasEntryDlgW(LPWSTR phonebook, LPWSTR entry, RASENTRYDLGW *lpInfo)
+     FIXME("(%s %s %p) stub\n", debugstr_w(phonebook), debugstr_w(entry), lpInfo);
+     return FALSE;
+ }
++
++/* Operator-assisted dialing, a setting of Network Connections' Advanced menu
++ * (Windows 7's netshell.dll asks for it). As on Windows 7 without the setting
++ * (a probe on the reference machine): off, and 0 for the user's setting
++ * (flag 0); for the logon's (flag 1) ERROR_ACCESS_DENIED for one who is not
++ * an administrator, the value written FALSE all the same. Here 0 for both,
++ * as for an administrator. */
++DWORD WINAPI RasUserGetManualDial(HWND hwnd, BOOL logon, BOOL *enabled)
++{
++    TRACE("(%p %d %p)\n", hwnd, logon, enabled);
++    if (enabled) *enabled = FALSE;
++    return 0;
++}
++
++DWORD WINAPI RasUserEnableManualDial(HWND hwnd, BOOL logon, BOOL enable)
++{
++    FIXME("(%p %d %d) stub\n", hwnd, logon, enable);
++    return 0;
++}
++
++DWORD WINAPI RasUserPrefsDlg(HWND hwnd)
++{
++    FIXME("(%p) stub\n", hwnd);
++    return 0;
++}
