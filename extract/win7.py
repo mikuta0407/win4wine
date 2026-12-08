@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 17
+EXTRACT_VERSION = 18
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -68,9 +68,10 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # (its changes reach the Linux system through Wine patches 0213 and 0237;
 # its classes give the clock's calendar flyout) and Sound (the volume icon's
 # Playback and Recording devices; Wine patches 0243 and 0244 give its device
-# list and its tiles) and Power Options' advanced settings (powercfg.cpl, with
-# the power plan object of powercpl.dll that saves them; Wine patches 0246 and
-# 0247 give the plans and the saving) and System Properties' Computer Name
+# list and its tiles) and Power Options (its page in the Control Panel window,
+# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0246 and
+# 0247 give the plans and the saving, 0267 the advanced settings from the page)
+# and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
 # name goes to the Linux host name, Wine patch 0218; 0249 to 0251 give what
 # netid.dll needs) and Display's pages in the Control Panel window
@@ -80,14 +81,21 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
 # and logo from the branding DLLs below, its links to System Properties' tabs)
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
-# the user, its elevated server for all users is left out).
+# the user, its elevated server for all users is left out) and Mouse and
+# Keyboard (main.cpl: their changes reach the Linux input through Wine patch
+# 0214; devmgr.dll for their Hardware tabs, Wine patches 0265 and 0266; the
+# tabs' device lists stay empty, as XP's).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
-            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe')
+            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
+            'main.cpl', 'devmgr.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
-                       'microsoft-windows-shgina', 'microsoft-windows-systemcpl')
+                       'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
+                       # Power Options' page and its plan object (powercpl.dll); powercfg.cpl
+                       # left out of Control Panel's items ("don't load"), as on Windows 7
+                       'microsoft-windows-powercpl', 'microsoft-windows-powercfg')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',

@@ -657,28 +657,11 @@ def tray(prefix, assets):
                 prefix.stop()
 
 
-# The power plan object of powercpl.dll, which Power Options' advanced settings
-# create to save their changes. Registered alone: the rest of powercpl.dll's
-# component is the Control Panel page of Power Options, which needs Windows 7's
-# own Control Panel window.
-POWER_PLAN_OBJECT = '{5BFF4E02-D379-4050-A382-C6504A980D46}'
-
-
 def settings_dialogs(prefix, assets):
     """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
-    Power Options, System Properties, and the Display and System pages in the
-    Control Panel window)."""
+    Mouse and Keyboard, Power Options, System Properties, and the Display, System
+    and Power Options pages in the Control Panel window)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
-    if not (assets / 'settings/powercpl.dll').is_file():
-        return
-    key = rf'Software\\Classes\\CLSID\\{POWER_PLAN_OBJECT}\\InProcServer32'
-    if registry_values(prefix.path / 'system.reg', key).get('ThreadingModel') != '"Apartment"':
-        try:
-            prefix.run('reg', 'add', rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', '/ve', '/t', 'REG_EXPAND_SZ',
-                       '/d', r'%SystemRoot%\system32\powercpl.dll', '/f', '/reg:64')
-            prefix.reg(rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', 'ThreadingModel', 'Apartment')
-        finally:
-            prefix.stop()
 
 
 def branding(prefix, assets):

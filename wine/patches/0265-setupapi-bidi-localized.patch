@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi: Add pSetupIsBiDiLocalizedSystem(Ex).
+
+Purpose: the Hardware tabs of Windows 7's Mouse and Keyboard (devmgr.dll)
+aborted on an import that Wine's setupapi does not export.
+Windows behavior: setupapi exports pSetupIsBiDiLocalizedSystem and
+pSetupIsBiDiLocalizedSystemEx, private functions that tell whether the user
+interface reads right to left (judged from their names and their use; no
+documentation).
+Wine before: no such exports; the call aborted with an unimplemented function.
+Change: both exports return FALSE: no language that win4wine sets up reads
+right to left.
+Scope: all sessions (new exports only).
+---
+ dlls/setupapi/misc.c        | 23 +++++++++++++++++++++++
+ dlls/setupapi/setupapi.spec |  2 ++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/dlls/setupapi/misc.c b/dlls/setupapi/misc.c
+index bef8bfd7..30f55323 100644
+--- a/dlls/setupapi/misc.c
++++ b/dlls/setupapi/misc.c
+@@ -791,6 +791,29 @@ DWORD WINAPI pSetupGetGlobalFlags(void)
+ }
+ 
+ 
++/***********************************************************************
++ *		pSetupIsBiDiLocalizedSystemEx  (SETUPAPI.@)
++ *
++ * Whether the user interface reads right to left. Windows 7's Device
++ * Manager pages (the Hardware tabs of Mouse and Keyboard) ask it. No
++ * language that win4wine sets up is right to left.
++ */
++BOOL WINAPI pSetupIsBiDiLocalizedSystemEx( DWORD flags )
++{
++    TRACE( "%#lx\n", flags );
++    return FALSE;
++}
++
++
++/***********************************************************************
++ *		pSetupIsBiDiLocalizedSystem  (SETUPAPI.@)
++ */
++BOOL WINAPI pSetupIsBiDiLocalizedSystem(void)
++{
++    return pSetupIsBiDiLocalizedSystemEx( 0 );
++}
++
++
+ /***********************************************************************
+  *		pSetupSetGlobalFlags  (SETUPAPI.@)
+  */
+diff --git a/dlls/setupapi/setupapi.spec b/dlls/setupapi/setupapi.spec
+index 4e49b08b..6c52423e 100644
+--- a/dlls/setupapi/setupapi.spec
++++ b/dlls/setupapi/setupapi.spec
+@@ -600,6 +600,8 @@
+ @ stdcall pSetupGetQueueFlags(ptr)
+ @ stub pSetupGetVersionDatum
+ @ stub pSetupGuidFromString
++@ stdcall pSetupIsBiDiLocalizedSystem()
++@ stdcall pSetupIsBiDiLocalizedSystemEx(long)
+ @ stub pSetupIsGuidNull
+ @ stdcall pSetupInstallCatalog(wstr wstr ptr)
+ @ stdcall pSetupIsUserAdmin() IsUserAdmin
