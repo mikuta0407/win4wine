@@ -252,8 +252,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 環境: Wine と Linux のアプリの `PATH` の先頭にセッションの Wine を置きます。日本語入力の変数（`XMODIFIERS` など）、
   字体の設定（`linux_font` の fontconfig）、DPI の設定（下の「DPI」）、カーソルのテーマも入れます。
   Wine のプログラムの変数（prefix、`WIN4WINE_EXTERNAL_SHELL` などの opt-in、`WINEDLLOVERRIDES`、ロケール）は
-  supervisor（`environment()`）が組み立てます。`win4wine-wine`（`session/wine.py`、`~/.local/bin` に入れます）は
-  `session/wineenv.py` で同じものを組み立て（変えるときは両方を変えます）、
+  `session/shells.c` が組み立て、supervisor と `win4wine-wine`（`session/wine.c`、`~/.local/bin` に入れます）が使います。
+  `win4wine-wine` は、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
   見た目になります）。セッションの中ではそのまま `wine` を起動します。
   `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを

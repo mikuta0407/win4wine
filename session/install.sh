@@ -5,7 +5,7 @@
 # (with --wayland also its Wayland session). With --win7, instead the "Windows 7 Shell"
 # session, which reads ~/.config/win4wine/win7-session.json (with --wayland
 # also its Wayland session). The sessions of shells set up earlier stay.
-# Also, per user, ~/.local/bin/win4wine-wine (session/wine.py).
+# Also, per user, ~/.local/bin/win4wine-wine (session/wine.c).
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 [[ $root != *$'\n'* ]] || exit 1
@@ -38,7 +38,7 @@ if [[ $reactos == no && $win7 == no ]]; then
 fi
 # win4wine-wine: "wine" as the session runs it, for terminals outside the
 # session. Per user, as it runs this user's checkout and session.json.
-printf '#!/bin/bash\nexec python3 %q "$@"\n' "$root/session/wine.py" > "$wrapper"
+printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/win4wine-wine" > "$wrapper"
 install -Dm755 "$wrapper" "$HOME/.local/bin/win4wine-wine"
 printf 'Installed ~/.local/bin/win4wine-wine\n'
 if [[ $reactos == yes ]]; then

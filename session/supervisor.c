@@ -16,6 +16,7 @@
 #include "dpi.h"
 #include "logoff.h"
 #include "screen.h"
+#include "shells.h"
 #include "w4w.h"
 #include "xsettings.h"
 
@@ -59,27 +60,6 @@
 #define POLKIT_HELPER "/usr/lib/polkit-1/polkit-agent-helper-1"
 /* What runs the Python parts that are not in C yet */
 #define PYTHON "python3"
-
-/* The shells a session can start. The prefix is made for one of them
- * (prefix/create.py, prefix/reactos.py, prefix/win7.py); its staging step
- * runs before each start. */
-typedef struct {
-    const char *key, *marker, *module, *command;
-    const char *stage[2];
-    const char *welcome; /* the screen over the shell's start and the session's end */
-    bool folders;
-    const char *name, *switcher;
-} Shell;
-
-static const Shell SHELLS[] = {
-    { "xp", "xp-shell.json", "xp-explorer", "C:\\xp\\xp-explorer.exe", { "prefix/stage.py", NULL },
-      "greeter/xp-splash.py", true, NULL, NULL },
-    { "reactos", "reactos-shell.json", "ros-explorer", "C:\\ros\\ros-explorer.exe", { "prefix/reactos.py", "stage" },
-      NULL, true, "reactos", "reactos" },
-    /* Experimental: Windows 7's x64 explorer (prefix/win7.py). */
-    { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "prefix/win7.py", "stage" },
-      "greeter/w7-splash.py", true, "win7", "win7" },
-};
 
 typedef void (*Task)(void);
 typedef struct {
@@ -212,57 +192,12 @@ static char **env_set(char **env, const char *name, const char *value)
 }
 
 /* BASE with the variables every Wine program of the shell's session needs
- * (session/wine.c shares this with win4wine-wine). */
+ * (session/shells.c, which win4wine-wine shares). */
 static char **environment(char **env)
 {
-    /* WIN4WINE_EXTERNAL_SHELL is the opt-in of win4wine's Wine changes: without
-     * it a program gets Wine's own behaviour (no Windows 7 Basic frames, for one).
-     * No winemenubuilder: for each link an installer saves on the desktop it
-     * writes a Linux launcher (NAME.desktop) beside it, into the prefix's
-     * Desktop folder, which the shell shows as a desktop item of its own.
-     * No Mono and no Gecko. In XP's prefix the registry disables mshtml (for
-     * every program but iexplore.exe, which gets XP's): an override here would
-     * beat it and leave Internet Explorer 6 without its HTML engine. */
-    const char *disabled = !strcmp(S.shell->module, "xp-explorer") ? "mscoree" : "mscoree,mshtml";
-    char *overrides = g_strdup_printf("explorer=b;%s=n;%s=;uxtheme=b;winemenubuilder.exe=d", S.shell->module,
-                                      disabled);
-    env = env_set(env, "WINEPREFIX", S.prefix);
-    env = env_set(env, "WIN4WINE_EXTERNAL_SHELL", "1");
-    env = env_set(env, "WINEDLLOVERRIDES", overrides);
-    g_free(overrides);
-    /* Wine's explorer.exe hands folder windows to the shell's own explorer. */
-    if (S.shell->folders)
-        env = env_set(env, "WIN4WINE_FOLDER_SHELL", S.shell->command);
-    /* The proxy draws ReactOS's Alt+Tab window instead of XP's. */
-    if (S.shell->switcher)
-        env = env_set(env, "WIN4WINE_SWITCHER", S.shell->switcher);
-    /* Wine leaves ReactOS's own controls to it (Start button, dialogs); with
-     * Windows 7's shell the XP shell's taskbar replacements are left out and
-     * the Windows 7 changes apply (patches 0120 to 0137). */
-    if (S.shell->name)
-        env = env_set(env, "WIN4WINE_SHELL", S.shell->name);
-    /* Windows' settings dialogs change the Linux system through this helper (Wine patch 0213). */
     char *settings = bridge("settings");
-    env = env_set(env, "WIN4WINE_SETTINGS", settings);
+    env = shell_environment(env, S.shell, S.wine, S.prefix, json_str(S.config, "locale", NULL), settings);
     g_free(settings);
-    /* The prefix decides its architecture; the recovery prefix takes Wine's default. */
-    env = g_environ_unsetenv(env, "WINEARCH");
-    /* "wine" in the session's prefix must be this Wine, not another one in
-     * PATH, which would update the prefix to its own version. */
-    char *directory = g_path_get_dirname(S.wine);
-    const char *old = g_environ_getenv(env, "PATH");
-    char *joined = old && *old ? g_strconcat(directory, ":", old, NULL) : g_strdup(directory);
-    env = env_set(env, "PATH", joined);
-    g_free(joined);
-    g_free(directory);
-    /* Wine derives its user locale and ANSI code page from the Unix locale.
-     * A Japanese XP shell expects Japanese formats and code page 932 even
-     * when the Linux session itself runs in another locale. */
-    const char *locale = json_str(S.config, "locale", NULL);
-    if (locale && *locale) {
-        env = env_set(env, "LANG", locale);
-        env = env_set(env, "LC_ALL", locale);
-    }
     return env;
 }
 
@@ -1760,9 +1695,7 @@ static void setup(const char *config_path)
     S.prefix = resolve("prefix", json_str(S.config, "prefix", NULL));
     /* The shell: XP's explorer from the user's media, or ReactOS's or Windows 7's explorer in a prefix made for it. */
     const char *key = json_str(S.config, "shell", "xp");
-    for (size_t i = 0; i < G_N_ELEMENTS(SHELLS); i++)
-        if (!strcmp(SHELLS[i].key, key))
-            S.shell = &SHELLS[i];
+    S.shell = shell_find(key);
     if (!S.shell)
         fatal("Unsupported shell");
     char *marker_path = path(S.prefix, S.shell->marker, NULL);

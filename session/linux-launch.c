@@ -182,7 +182,7 @@ static int terminal(WCHAR *path)
 {
     /* The session's debug channels and font configuration are not for the
      * user's shell. Its Wine variables stay, so that "wine" there starts
-     * programs as the shell does (session/wine.py). */
+     * programs as the shell does (session/wine.c). */
     static const WCHAR clean[] = L"/usr/bin/env -u WINEDEBUG -u FONTCONFIG_FILE ";
     WCHAR folder[MAX_PATH], line[96];
     DWORD size, attributes;

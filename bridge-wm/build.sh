@@ -85,13 +85,17 @@ helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -l
 # (session/dpi.c), its log off (session/logoff.c), its XSETTINGS manager
 # (session/xsettings.c) and what the session's programs in C share (session/w4w.c).
 helper supervisor session/supervisor.c "xcb glib-2.0" -I"$root/session" "$root/session/screen.c" \
-    "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/w4w.c" -lm
+    "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/shells.c" \
+    "$root/session/w4w.c" -lm
 # The keyboard layout of XP's input languages (session/keyboard.c), for the
 # supervisor, proxy.exe, the Wayland session and prefix/extras.py.
 helper keyboard session/keyboard.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # What Windows' settings dialogs change on the Linux system (session/settings.c),
 # which Wine runs (WIN4WINE_SETTINGS) and the supervisor at logon.
 helper settings session/settings.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
+# win4wine-wine (session/wine.c): "wine" as the session runs it, from outside
+# the session; session/install.sh puts it into ~/.local/bin.
+helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/shells.c" "$root/session/w4w.c" -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")

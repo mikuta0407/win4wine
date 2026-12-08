@@ -1,0 +1,35 @@
+/* The shells a session can start, and the environment its Wine programs run
+ * in: the supervisor's (session/supervisor.c) and win4wine-wine's
+ * (session/wine.c), so that a program started from outside the session gets
+ * the session's prefix, Wine and opt-ins. */
+#ifndef WIN4WINE_SHELLS_H
+#define WIN4WINE_SHELLS_H
+
+#include <glib.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+/* The prefix is made for one of them (prefix/create.py, prefix/reactos.py,
+ * prefix/win7.py); its staging step runs before each start. */
+typedef struct {
+    const char *key, *marker, *module, *command;
+    const char *stage[2];
+    const char *welcome; /* the screen over the shell's start and the session's end */
+    bool folders;
+    const char *name, *switcher;
+    const char *config;  /* its session.json in ~/.config/win4wine (scripts/setup.sh) */
+} Shell;
+
+extern const Shell SHELLS[];
+extern const size_t SHELL_COUNT;
+
+/* The shell of KEY (xp, reactos, win7), or NULL. */
+const Shell *shell_find(const char *key);
+
+/* ENV (consumed) with the variables every Wine program of SHELL's session
+ * needs: WINE and PREFIX resolved, LOCALE (may be NULL) the session.json's,
+ * SETTINGS the settings helper (session/settings.c). */
+char **shell_environment(char **env, const Shell *shell, const char *wine, const char *prefix, const char *locale,
+                         const char *settings);
+
+#endif
