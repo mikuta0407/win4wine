@@ -44,7 +44,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '33'
+VERSION = '34'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -285,6 +285,13 @@ def registry(xpx, language='en'):
     r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
     r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\linuxnp.dll')
     r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
+    if language == 'ja':
+        # Japanese text in a font without it (Notepad's FixedSys): Windows
+        # takes the characters from MS Gothic; Wine's Uniscribe, which edit
+        # controls draw with, from SimSun, which the prefix lacks (Wine 0293
+        # puts the text on the line's baseline). The scripts' tags: hani, kana.
+        for tag in ('696e6168', '616e616b'):
+            r.add(r'HKCU\Software\Wine\Uniscribe\Fallback', tag, 'MS Gothic')
     return r
 
 
@@ -580,6 +587,20 @@ def power_schemes(assets, prefix, wine):
     regedit(wine, prefix, machine)
 
 
+def notepad_defaults(assets, prefix, wine):
+    """Notepad's font as XP sets it up, from the user's HIVEDEF.INF (FixedSys,
+    9 points); Wine's own default is System. A font the user chose stays."""
+    import xpreg
+    hivedef = assets / 'inf/hivedef.inf'
+    if not hivedef.is_file():
+        return
+    match = re.search(r'^\[Software\\\\Microsoft\\\\Notepad\][^\[]*?^"lfFaceName"="([^"]*)"',
+                      (prefix / 'user.reg').read_text(errors='replace'), re.MULTILINE | re.DOTALL)
+    if match and match.group(1) != 'System':
+        return
+    regedit(wine, prefix, xpreg.hive_entries(xpreg.read_inf(hivedef), 'HKCU', (r'Software\Microsoft\Notepad',)))
+
+
 def screen_saver_mapping(wine, prefix):
     """Display Properties writes the chosen screen saver to system.ini's [boot]
     and reads it from the registry: Windows keeps that entry in the registry
@@ -767,6 +788,7 @@ def apply(prefix, wine):
     screen_saver_mapping(wine, prefix)
     time_zones(assets, prefix, wine, config.get('language', 'en'))
     power_schemes(assets, prefix, wine)
+    notepad_defaults(assets, prefix, wine)
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)

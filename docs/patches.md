@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 292 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 293 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -414,6 +414,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0290 | tcpip.sys: 何もしない TCP/IP のドライバを Tcpip サービス（自動開始、NDIS・nsiproxy と同じ winedevice）として入れる（Wine の TCP/IP はホストのもの。XP の TCP/IP のプロパティは、これが動いていないと新しいアドレスに再起動を求めた） | 全 prefix の Tcpip サービス |
 | 0291 | dnsrslvr: DNS Client サービス（Dnscache。自動開始、W32Time などと同じ svchost）。動いて STOP・PARAMCHANGE を受けるだけ（名前はホストが引く。XP の TCP/IP のプロパティは、これが無いと新しいアドレスに再起動を求めた。XP SP3 で DNS Client を止めても再起動は求めないことを確かめた） | 全 prefix の Dnscache サービス |
 | 0292 | comctl32: Common Controls 6 のプロパティ シートの枠を、6 自身のマニフェストの活性化コンテキストで作る（ページは呼び出し側のコンテキストのまま）。前は呼び出し側のコンテキストで作り、コンテキスト無しで PropertySheet を呼ぶ XP の desk.cpl では枠のタブが XP の comctl32 5 のものになり、XP の themeui が 6 のタブとして扱って落ちた | すべて（Common Controls 6。コンテキストに 6 が無い呼び出し側だけで変わる） |
+| 0293 | gdi32（Uniscribe）: 足りない文字を代わりのフォントで描くとき、その文字を文字列のベースラインにそろえる（TA_TOP と TA_BOTTOM でも）。前は文字列と同じ y に描き、edit コントロール（TA_TOP）では、日本語の XP のメモ帳の既定の FixedSys の横の日本語（MS ゴシック）が上にずれた | すべて（Uniscribe が代わりのフォントで描く文字だけ） |
 
 ## 並び順の考え方
 
