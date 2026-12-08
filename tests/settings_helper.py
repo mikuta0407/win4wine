@@ -4,7 +4,9 @@ timedated for the clock and the time zone, the Windows zone names it knows,
 the mouse and keyboard settings for X and for labwc's rc.xml, standby
 and hibernation, the outputs' modes it records and sets again (xrandr), the
 host name and the description it asks hostnamed for, a connection's TCP/IP
-settings it reads from and gives NetworkManager (nmcli), and its exit status. No D-Bus, no X, no root.
+settings it reads from and gives NetworkManager (nmcli), network time
+synchronization (timedated, timesyncd), and its exit status. No D-Bus, no X,
+no root.
 
     tests/settings_helper.py
 """
@@ -56,9 +58,11 @@ echo "systemctl $*" >> "$(dirname "$0")/calls"
 exit 0
 '''
 
-# xrandr: prints the file "screen" for --current, notes anything else.
+# xrandr: prints the file "screen" for --current and for a probe (no
+# arguments, which it notes as "xrandr"), notes anything else.
 XRANDR = '''#!/bin/sh
 d=$(dirname "$0")
+if [ -z "$*" ]; then echo xrandr >> "$d/calls"; cat "$d/screen" 2>/dev/null; exit 0; fi
 if [ "$*" = --current ]; then cat "$d/screen"; else echo "xrandr $*" >> "$d/calls"; fi
 '''
 SCREEN = '''Screen 0: minimum 320 x 200, current 2304 x 768, maximum 8192 x 8192
@@ -101,6 +105,25 @@ dummy0
 activated
 '''
 
+# busctl for network time: get-property answers from the file "props.json"
+# (the property's name -> its value; a missing one fails); anything else is
+# noted, and fails when the file "fail" exists.
+BUSCTL_PROPERTIES = """#!/usr/bin/env python3
+import json, os, sys
+d = os.path.dirname(sys.argv[0])
+arguments = sys.argv[1:]
+with open(os.path.join(d, 'calls'), 'a') as calls:
+    calls.write(' '.join(arguments) + '\\n')
+if arguments[0] == 'get-property':
+    with open(os.path.join(d, 'props.json')) as props:
+        value = json.load(props).get(arguments[-1])
+    if value is None:
+        sys.exit(1)
+    print(json.dumps({'type': 'x', 'data': value}))
+    sys.exit(0)
+sys.exit(1 if os.path.exists(os.path.join(d, 'fail')) else 0)
+"""
+
 
 class Settings(unittest.TestCase):
     def setUp(self):
@@ -126,10 +149,25 @@ class Settings(unittest.TestCase):
             return []
 
     def test_time(self):
+        self.ntp({'NTP': False})
         self.assertEqual(self.run_settings('time', '1796534100.5000000').returncode, 0)
-        self.assertEqual(self.calls(), ['call --allow-interactive-authorization=yes --timeout=120 '
-                                        'org.freedesktop.timedate1 /org/freedesktop/timedate1 '
-                                        'org.freedesktop.timedate1 SetTime xbb 1796534100500000 false true'])
+        self.assertEqual(self.calls()[1:], ['call --allow-interactive-authorization=yes --timeout=120 '
+                                            'org.freedesktop.timedate1 /org/freedesktop/timedate1 '
+                                            'org.freedesktop.timedate1 SetTime xbb 1796534100500000 false true'])
+
+    def test_time_ntp(self):
+        # timedated refuses a time while NTP is on: it goes off first (exit 2)
+        self.ntp({'NTP': True})
+        self.assertEqual(self.run_settings('time', '1796534100.5000000').returncode, 2)
+        self.assertEqual([call.split()[-4:] for call in self.calls()[1:]],
+                         [['SetNTP', 'bb', 'false', 'true'], ['xbb', '1796534100500000', 'false', 'true']])
+
+    def test_time_ntp_refused(self):
+        # NTP cannot be turned off (the prompt is cancelled): the time is not set
+        self.ntp({'NTP': True})
+        (self.dir / 'fail').touch()
+        self.assertEqual(self.run_settings('time', '1796534100.5000000').returncode, 1)
+        self.assertEqual([call.split()[-4:] for call in self.calls()[1:]], [['SetNTP', 'bb', 'false', 'true']])
 
     def test_timezone(self):
         self.assertEqual(self.run_settings('timezone', 'Tokyo Standard Time').returncode, 0)
@@ -166,9 +204,9 @@ class Settings(unittest.TestCase):
         self.assertEqual(saved, {
             'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True},
             'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False}})
-        # Set again as recorded: nothing to do.
+        # Set again as recorded: nothing to do but the probe.
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.calls(), ['xrandr'])
 
     def test_display_restore(self):
         (self.dir / 'screen').write_text(SCREEN)
@@ -180,11 +218,12 @@ class Settings(unittest.TestCase):
             'VGA-1': {'mode': '640x480', 'rate': '60.00', 'position': '0,0', 'primary': False}}))
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         # Unchanged HDMI-1, disconnected DP-1 and VGA-1 without the mode are left alone.
-        self.assertEqual(self.calls(), ['xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
 
     def test_display_none(self):
+        # The outputs are probed (their EDID for Wine) also when nothing was recorded.
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.calls(), ['xrandr'])
         self.assertEqual(self.run_settings('display', WIN4WINE_LABWC_RC=str(self.dir / 'rc.xml')).returncode, 1)
         self.assertFalse((self.dir / 'state/win4wine/displays.json').exists())
 
@@ -314,6 +353,50 @@ class Settings(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.calls()[1:], ['nmcli --wait 10 device reapply dummy0', f'nmcli connection up uuid {UUID}'])
 
+    def test_adapters(self):
+        """Ethernet and wireless interfaces in index order, with their profiles' settings."""
+        net = self.dir / 'net'
+        for name, index, kind, extra in (('wlan0', 5, '1', 'wireless'), ('lo', 1, '772', None),
+                                          ('enp1s0', 2, '1', None), ('br0', 3, '1', 'bridge'),
+                                          ('eth9', 7, '1', None)):
+            (net / name).mkdir(parents=True)
+            (net / name / 'ifindex').write_text(f'{index}\n')
+            (net / name / 'type').write_text(f'{kind}\n')
+            if extra:
+                (net / name / extra).mkdir()
+        (self.dir / 'udevadm').write_text("""#!/bin/sh
+case "$*" in *enp1s0*) echo ID_VENDOR_FROM_DATABASE=Intel Corporation; echo ID_MODEL_FROM_DATABASE=I211 ;; esac
+""")
+        (self.dir / 'nmcli').write_text(f"""#!/bin/sh
+case "$*" in
+*"--active"*) echo "{UUID}:enp1s0" ;;
+*"-g UUID connection show") echo {UUID}; echo 11111111-2222-3333-4444-555555555555 ;;
+*"ipv4.method"*"uuid {UUID}") cat "$(dirname "$0")/profile" ;;
+*"ipv4.method"*) printf 'auto\\n\\n\\n\\nno\\n\\n-1\\n\\nwlan0\\nactivated\\n' ;;
+*"connection.interface-name connection show uuid 1111"*) echo wlan0 ;;
+*"connection.interface-name"*) echo enp1s0 ;;
+esac
+""")
+        for name in ('udevadm', 'nmcli'):
+            (self.dir / name).chmod(0o755)
+        (self.dir / 'profile').write_text(PROFILE)
+        old_path, old_net = os.environ['PATH'], settings.SYS_NET
+        os.environ['PATH'] = f'{self.dir}:{old_path}'
+        settings.SYS_NET = net
+        try:
+            self.assertTrue(settings.adapters(self.dir / 'adapters'))
+        finally:
+            os.environ['PATH'], settings.SYS_NET = old_path, old_net
+        blocks = [block.splitlines() for block in (self.dir / 'adapters').read_text().split('\n\n')]
+        self.assertEqual(blocks, [
+            ['index=2', 'name=enp1s0', 'model=Intel Corporation I211', f'uuid={UUID}', 'wireless=0',
+             'method=manual', 'address=192.168.50.10/24', 'address=10.0.0.5/8', 'gateway=192.168.50.1',
+             'gateway=192.168.50.2/50', 'dns=1.1.1.1', 'dns=8.8.8.8', 'dns-auto=0', 'search=example.com',
+             'metric=-1'],
+            ['index=5', 'name=wlan0', 'model=', 'uuid=11111111-2222-3333-4444-555555555555', 'wireless=1',
+             'method=auto', 'dns-auto=1', 'metric=-1'],
+            ['index=7', 'name=eth9', 'model=', 'uuid=', 'wireless=0']])
+
     def test_ipv4_wrong(self):
         (self.dir / 'profile').write_text('\nactivated\ndummy0\n')
         for arguments in (('method=manual',), ('method=manual', 'address=300.1.1.1/24'), ('method=static',),
@@ -329,6 +412,82 @@ class Settings(unittest.TestCase):
         done = self.run_settings('ipv4-set', UUID, 'method=auto')
         self.assertEqual(done.returncode, 1)
         self.assertIn('Insufficient privileges', done.stderr)
+
+    def ntp(self, props, clock=None):
+        """Network time with these properties of timedated and timesyncd, and
+        timesyncd's clock file touched at CLOCK (seconds since 1970) or none."""
+        (self.dir / 'busctl').write_text(BUSCTL_PROPERTIES)
+        (self.dir / 'props.json').write_text(json.dumps(props))
+        path = self.dir / 'clock'
+        if clock is not None:
+            path.touch()
+            os.utime(path, (clock, clock))
+        old = settings.TIMESYNC_CLOCK, os.environ['PATH']
+        settings.TIMESYNC_CLOCK = path
+        os.environ['PATH'] = f'{self.dir}:{old[1]}'
+
+        def restore():
+            settings.TIMESYNC_CLOCK = old[0]
+            os.environ['PATH'] = old[1]
+        self.addCleanup(restore)
+
+    def ntp_status(self):
+        out = self.dir / 'status'
+        self.assertTrue(settings.ntp_status(out))
+        return dict(line.split('=', 1) for line in out.read_text().splitlines())
+
+    def test_ntp_status(self):
+        self.ntp({'CanNTP': True, 'NTP': True, 'NTPSynchronized': True, 'ServerName': 'ntp.example.org',
+                  'PollIntervalUSec': 2048000000}, clock=1796600000)
+        self.assertEqual(self.ntp_status(), {'can': '1', 'enabled': '1', 'synchronized': '1',
+                                             'server': 'ntp.example.org', 'last': '1796600000', 'poll': '2048'})
+
+    def test_ntp_status_servers(self):
+        # Not yet connected: the first server it is given.
+        self.ntp({'CanNTP': True, 'NTP': True, 'NTPSynchronized': False, 'ServerName': '',
+                  'SystemNTPServers': [], 'FallbackNTPServers': ['0.debian.pool.ntp.org', '1.debian.pool.ntp.org']})
+        self.assertEqual(self.ntp_status(), {'can': '1', 'enabled': '1', 'synchronized': '0',
+                                             'server': '0.debian.pool.ntp.org', 'last': '0', 'poll': '0'})
+
+    def test_ntp_status_off(self):
+        # Off: no server, and timesyncd is not asked for one (D-Bus would start
+        # it); the last synchronization stays.
+        self.ntp({'CanNTP': True, 'NTP': False, 'NTPSynchronized': True, 'ServerName': 'ntp.example.org',
+                  'PollIntervalUSec': 2048000000}, clock=1796600000)
+        self.assertEqual(self.ntp_status(), {'can': '1', 'enabled': '0', 'synchronized': '1', 'server': '',
+                                             'last': '1796600000', 'poll': '0'})
+        self.assertFalse([call for call in self.calls() if 'timesync1' in call], self.calls())
+
+    def test_ntp_on_off(self):
+        self.assertEqual(self.run_settings('ntp', 'off').returncode, 0)
+        self.assertEqual(self.run_settings('ntp', 'on').returncode, 0)
+        self.assertEqual(self.calls(), [f'call --allow-interactive-authorization=yes --timeout=120 '
+                                        f'org.freedesktop.timedate1 /org/freedesktop/timedate1 '
+                                        f'org.freedesktop.timedate1 SetNTP bb {on} true' for on in ('false', 'true')])
+        self.assertEqual(self.run_settings('ntp', 'maybe').returncode, 2)
+        (self.dir / 'fail').touch()
+        self.assertEqual(self.run_settings('ntp', 'on').returncode, 1)
+
+    def test_ntp_sync(self):
+        # systemd-timesyncd: restarted, one request for polkit.
+        self.ntp({'NTP': True, 'PollIntervalUSec': 32000000}, clock=time.time() + 60)
+        self.assertTrue(settings.ntp_sync())
+        changes = [call for call in self.calls() if call.startswith('call ')]
+        self.assertEqual(changes, ['call --allow-interactive-authorization=yes --timeout=120 '
+                                   'org.freedesktop.systemd1 /org/freedesktop/systemd1 '
+                                   'org.freedesktop.systemd1.Manager RestartUnit ss systemd-timesyncd.service replace'])
+
+    def test_ntp_sync_other_client(self):
+        # Another client: off and on through timedated.
+        self.ntp({'NTP': True, 'NTPSynchronized': True})
+        self.assertTrue(settings.ntp_sync())
+        changes = [call.split()[-3:] for call in self.calls() if call.startswith('call ')]
+        self.assertEqual(changes, [['bb', 'false', 'true'], ['bb', 'true', 'true']])
+
+    def test_ntp_sync_off(self):
+        self.ntp({'NTP': False})
+        self.assertFalse(settings.ntp_sync())
+        self.assertFalse([call for call in self.calls() if call.startswith('call ')])
 
     def test_table(self):
         # Every zone CLDR names maps to a zone this system knows (tzdata).

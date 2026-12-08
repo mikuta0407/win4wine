@@ -4,7 +4,9 @@ pointer, and polkit's helper. It needs no X connection.
 
 The dialog is our own layout with the banner of XP's "Enter Network Password"
 (credui.dll's bitmap 1101), XP's padlock (shell32.dll's icon at index 47),
-Luna's frame, buttons and fields, and Tahoma. Its title is ours.
+Luna's frame, buttons and fields, and Tahoma. Its title is ours. The ReactOS
+shell's is ClassicDialog, the Windows 7 shell's greeter/w7permission.py
+(dialog() chooses by the shell's files).
 
 Everything polkit passes on may come from any program: it is drawn as plain
 text, without control and bidirectional characters, and cut to what fits.
@@ -41,6 +43,8 @@ HELPER = '/usr/lib/polkit-1/polkit-agent-helper-1'
 THEME, CREDUI, SHELL32 = 'themes/Luna/luna.msstyles', 'credui/credui.dll', 'system32/shell32.dll'
 PADLOCK = 47  # the index of XP's padlock among shell32.dll's icons
 BANNER = 1101       # credui's bitmap of keys, 320x60
+# ReactOS's: its credui.dll (Wine's) has the keys as bitmap 200, also 320x60.
+ROS_CREDUI, ROS_SHELL32, ROS_BANNER = 'resources/credui.dll', 'system32/shell32.dll', 200
 BLUE = (58, 110, 165)  # the screen behind a preview
 
 TITLE = 'Administrator permission'
@@ -138,12 +142,16 @@ HEIGHT, CAPTION, SIDE = 325, 30, 3
 
 
 class Layout:
-    def __init__(self, dpi=96):
+    def __init__(self, dpi=96, caption=CAPTION):
+        """CAPTION is the frame's top down to the banner: Luna's 30 pixels, or
+        the classic frame's 3 and caption bar's 19 (ClassicDialog)."""
         self.dpi = dpi
-        self.rects = {name: tuple(self.px(n) for n in rect) for name, rect in RECTS.items()}
-        self.side, self.caption = self.px(SIDE), self.px(CAPTION)
+        shift = caption - CAPTION
+        self.rects = {name: tuple(self.px(n + (shift if i == 1 and name != 'title' else 0))
+                                  for i, n in enumerate(rect)) for name, rect in RECTS.items()}
+        self.side, self.caption = self.px(SIDE), self.px(caption)
         self.width = self.rects['banner'][2] + 2 * self.side
-        self.height = self.px(HEIGHT)
+        self.height = self.px(HEIGHT + shift)
 
     def px(self, value):
         """VALUE pixels at 96 DPI at the screen's DPI, rounded as MulDiv does."""
@@ -205,11 +213,12 @@ def surface_of(data, width, height):
 
 # Drawing ------------------------------------------------------------
 
-def icon(assets, size):
+def icon(assets, size, shell32=None):
     """XP's padlock, the icon XP's shell32.dll has at index 47 (Windows counts "shell32.dll,47" so), in SIZE
-    pixels, as a cairo surface; or None when the user's shell32.dll has none of that size."""
+    pixels, as a cairo surface; or None when the user's shell32.dll has none of that size. ReactOS's
+    shell32.dll has its padlock at the same index."""
     try:
-        resources = Resources(Path(assets) / SHELL32)
+        resources = Resources(Path(assets) / (shell32 or SHELL32))
         names = resources.names(RT_GROUP_ICON)
         return resources.icon(names[PADLOCK], size) if len(names) > PADLOCK else None
     except (OSError, ValueError, struct.error):
@@ -218,6 +227,8 @@ def icon(assets, size):
 
 class Dialog:
     """Draws the dialog. welcome.use_fonts() must have been called."""
+
+    JAPANESE = JAPANESE_FONT
 
     def __init__(self, assets, dpi=96):
         assets = Path(assets)
@@ -239,7 +250,7 @@ class Dialog:
         Pango layout."""
         x, y, width, height = rect
         if session_language() == 'ja':
-            family, points = JAPANESE_FONT
+            family, points = self.JAPANESE
         layout = PangoCairo.create_layout(cr)
         description = Pango.FontDescription(family)
         description.set_weight(Pango.Weight.BOLD if bold else Pango.Weight.NORMAL)
@@ -350,6 +361,14 @@ class Dialog:
             cr.fill()
         cr.restore()
 
+    def current(self, prompt):
+        """The layout for what PROMPT shows (one for XP's and ReactOS's)."""
+        return self.layout
+
+    def fade(self, data, width, height):
+        """The screen behind the dialog: XP's fade (fade())."""
+        return fade(data, width, height)
+
     def render(self, prompt, background, x, y):
         """The dialog over the part of BACKGROUND at X, Y: a surface of its size."""
         surface = cairo.ImageSurface(cairo.FORMAT_RGB24, self.layout.width, self.layout.height)
@@ -369,6 +388,140 @@ class Dialog:
         cr.translate(x, y)
         self.draw(cr, prompt)
         surface.write_to_png(str(path))
+
+
+class ClassicDialog(Dialog):
+    """The dialog in ReactOS's classic look (greeter/rosdialog.py: no visual
+    style, the "Windows Standard" colors, Tahoma), with the banner of keys of
+    ReactOS's credui.dll and the padlock of its shell32.dll. ASSETS is
+    extract/reactos.py's output."""
+
+    CAPTION = 3 + 19
+    JAPANESE = ('Tahoma, Droid Sans Fallback', 8)
+
+    def __init__(self, assets, dpi=96):
+        assets = Path(assets)
+        self.layout = Layout(dpi, self.CAPTION)
+        data = Resources(assets / ROS_CREDUI).find(RT_BITMAP, ROS_BANNER)
+        if data is None:
+            raise KeyError(f'{assets / ROS_CREDUI}: no bitmap {ROS_BANNER}')
+        self.banner = bitmap(data)
+        side = self.layout.rects['icon'][2]
+        self.icon = (side >= 48 and icon(assets, 48, ROS_SHELL32)) or icon(assets, 32, ROS_SHELL32)
+        if self.icon is None:
+            log(f'{assets / ROS_SHELL32}: no 32-bit padlock; the dialog goes without it')
+
+    def text(self, cr, string, rect, **options):
+        # ReactOS draws Tahoma without smoothing (its default); Japanese with
+        # the LiveCD's CJK fallback.
+        options.pop('family', None)
+        cr.save()
+        font = cairo.FontOptions()
+        font.set_antialias(cairo.ANTIALIAS_NONE)
+        font.set_hint_style(cairo.HINT_STYLE_FULL)
+        cr.set_font_options(font)  # Pango takes them from the context
+        layout = super().text(cr, string, rect, family='Tahoma', **options)
+        cr.restore()
+        return layout
+
+    def edge(self, cr, rect, edges):
+        import rosdialog
+        rosdialog.edge(cr, *rect, *edges)
+
+    def draw(self, cr, prompt):
+        import rosdialog
+        layout, px = self.layout, self.layout.px
+        r, width, height = layout.rects, layout.width, layout.height
+        frame = px(3)
+        rosdialog.fill(cr, rosdialog.FACE, 0, 0, width, height)
+        self.edge(cr, (0, 0, width, height), rosdialog.FRAMED)
+        # The caption bar: the active title's gradient, its text bold and white.
+        bar = (frame, frame, width - 2 * frame, px(18))
+        gradient = cairo.LinearGradient(bar[0], 0, bar[0] + bar[2], 0)
+        gradient.add_color_stop_rgb(0, *(c / 255 for c in rosdialog.CAPTION))
+        gradient.add_color_stop_rgb(1, *(c / 255 for c in rosdialog.CAPTION_END))
+        cr.set_source(gradient)
+        cr.rectangle(*bar)
+        cr.fill()
+        self.text(cr, word(TITLE), (bar[0] + px(4), bar[1] + px(2), bar[2] - px(8), px(15)), bold=True,
+                  color=(1, 1, 1))
+        banner = self.banner
+        stretch(cr, banner.surface, (0, 0, banner.width, banner.height), r['banner'], smooth=layout.dpi != 96)
+
+        request = prompt.request
+        if self.icon is not None:
+            size = self.icon.get_width()
+            stretch(cr, self.icon, (0, 0, size, size), r['icon'], smooth=size != r['icon'][2])
+        self.text(cr, word(HEADING), r['heading'], bold=True)
+        self.text(cr, request.message, r['message'], lines=3)
+        self.text(cr, word('Program:'), r['program_label'])
+        self.text(cr, word(request.program), r['program'])
+        self.text(cr, word('Action:'), r['action_label'])
+        self.text(cr, request.action, r['action'], lines=2)
+
+        busy = prompt.checking
+        gray = tuple(c / 255 for c in rosdialog.GRAY)
+        self.text(cr, word('User name:'), r['user_label'])
+        x, y, w, h = r['user']
+        rosdialog.fill(cr, rosdialog.WINDOW, x, y, w, h)
+        self.edge(cr, r['user'], rosdialog.SUNKEN)
+        self.text(cr, plain(prompt.name, NAME), (x + px(4), y + px(3), w - px(26), px(15)))
+        dx, dy, dw, dh = r['drop']
+        pushed = prompt.pressed == prompt.hover == 'user' and not busy
+        rosdialog.fill(cr, rosdialog.FACE, dx, dy, dw, dh)
+        self.edge(cr, r['drop'], rosdialog.PUSHED if pushed else rosdialog.RAISED)
+        # The arrow: a triangle of 7, 5, 3 and 1 pixels.
+        cx, cy = dx + dw // 2 + pushed, dy + dh // 2 - 1 + pushed
+        rosdialog.rgb(cr, rosdialog.GRAY if busy else rosdialog.TEXT)
+        for i in range(4):
+            cr.rectangle(cx - 3 + i, cy - 1 + i, 7 - 2 * i, 1)
+        cr.fill()
+
+        self.text(cr, word('Password:'), r['password_label'])
+        x, y, w, h = r['password']
+        rosdialog.fill(cr, rosdialog.FACE if busy else rosdialog.WINDOW, x, y, w, h)
+        self.edge(cr, r['password'], rosdialog.SUNKEN)
+        self.dots(cr, prompt, r['password'])
+        if prompt.error:
+            self.text(cr, prompt.error, r['error'], color=(.65, 0, 0))
+
+        for name, label in (('ok', 'OK'), ('cancel', word('Cancel'))):
+            x, y, w, h = r[name]
+            pushed = prompt.hover == name and prompt.pressed == name and not (name == 'ok' and busy)
+            rosdialog.fill(cr, rosdialog.FACE, x, y, w, h)
+            if name == 'ok':
+                # The default button's black line around its edges.
+                rosdialog.rgb(cr, rosdialog.TEXT)
+                cr.rectangle(x + .5, y + .5, w - 1, h - 1)
+                cr.set_line_width(1)
+                cr.stroke()
+                inner = (x + 1, y + 1, w - 2, h - 2)
+            else:
+                inner = r[name]
+            self.edge(cr, inner, rosdialog.PUSHED if pushed else rosdialog.RAISED)
+            color = gray if name == 'ok' and busy else (0, 0, 0)
+            self.text(cr, label, (x + pushed, y + pushed, w, h), color=color, center=True)
+
+
+def shell_of(assets):
+    """Whose files ASSETS are: 'reactos' (extract/reactos.py's manifest names
+    it), 'win7' (extract/win7.py's, with aero.msstyles) or 'xp'."""
+    assets = Path(assets)
+    try:
+        if 'reactos' in json.loads((assets / 'manifest.json').read_text()):
+            return 'reactos'
+    except (OSError, ValueError):
+        pass
+    return 'win7' if (assets / 'themes/Aero/aero.msstyles').is_file() else 'xp'
+
+
+def dialog(assets, dpi=96):
+    """The dialog for the shell whose files ASSETS are."""
+    shell = shell_of(assets)
+    if shell == 'win7':
+        import w7permission  # Windows 7's look (greeter/w7permission.py)
+        return w7permission.Dialog(assets, dpi)
+    return (ClassicDialog if shell == 'reactos' else Dialog)(assets, dpi)
 
 
 # polkit's helper ----------------------------------------------------
@@ -572,7 +725,7 @@ class Prompt:
         self.changed()
         if self.answer or pressed is None or pressed != self.hover:
             return
-        if pressed == 'cancel':
+        if pressed in ('cancel', 'close'):
             self.end('cancel')
         elif self.ready and not self.checking:
             if pressed == 'ok':

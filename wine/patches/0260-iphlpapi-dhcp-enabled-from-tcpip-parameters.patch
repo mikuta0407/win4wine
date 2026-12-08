@@ -1,0 +1,63 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] iphlpapi: GetAdaptersInfo takes DhcpEnabled from TCP/IP's parameters for the adapter
+
+Purpose: ReactOS's Internet Protocol (TCP/IP) Properties always offered
+"Obtain an IP address automatically", whatever the Linux interface has.
+Windows behavior: GetAdaptersInfo's DhcpEnabled says whether TCP/IP takes
+the adapter's address from DHCP, which Windows keeps in TCP/IP's parameters
+for the adapter (Services\Tcpip\Parameters\Interfaces\{GUID}\EnableDHCP);
+ReactOS's netcfgx.dll reads the choice from there (its source,
+dll/win32/netcfgx/tcpipconf_notify.c).
+Wine before: DhcpEnabled was TRUE for every adapter ("FIXME").
+Change: DhcpEnabled is that EnableDHCP value when the adapter has one, TRUE
+as before otherwise. Wine 0261 writes it in the ReactOS shell's session from
+the interface's NetworkManager profile.
+Scope: every program; nothing changes where the value is absent, which is
+everywhere but the ReactOS shell's prefix.
+---
+ dlls/iphlpapi/iphlpapi_main.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+index 7b37c1e4..710bfdee 100644
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -19,6 +19,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ #include <stdarg.h>
++#include <stdio.h>
+ 
+ #define IPHLPAPI_DLL_LINKAGE
+ #include "ntstatus.h"
+@@ -585,6 +586,21 @@ static void ip_addr_string_init( IP_ADDR_STRING *s, const IN_ADDR *addr, const I
+     s->Context = ctxt;
+ }
+ 
++/* win4wine: whether TCP/IP takes the adapter's address from DHCP, as Windows
++ * keeps it in TCP/IP's parameters for the adapter (EnableDHCP); without them,
++ * as before. ReactOS's Internet Protocol (TCP/IP) Properties offer the choice
++ * from here, and Wine's setupapi writes the Linux system's (patch 0261). */
++static BOOL dhcp_enabled( const char *adapter_name )
++{
++    char path[128];
++    DWORD value, size = sizeof(value);
++
++    snprintf( path, sizeof(path), "System\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\%s",
++              adapter_name );
++    if (RegGetValueA( HKEY_LOCAL_MACHINE, path, "EnableDHCP", RRF_RT_REG_DWORD, NULL, &value, &size )) return TRUE;
++    return value != 0;
++}
++
+ /******************************************************************
+  *    GetAdaptersInfo (IPHLPAPI.@)
+  *
+@@ -668,7 +684,7 @@ DWORD WINAPI GetAdaptersInfo( IP_ADAPTER_INFO *info, ULONG *size )
+         memset( info->Address + info->AddressLength, 0, sizeof(info->Address) - info->AddressLength );
+         info->Index = if_stat[i].if_index;
+         info->Type = if_stat[i].type;
+-        info->DhcpEnabled = TRUE; /* FIXME */
++        info->DhcpEnabled = dhcp_enabled( info->AdapterName );
+         info->CurrentIpAddress = NULL;
+ 
+         cursor = NULL;

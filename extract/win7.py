@@ -25,7 +25,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 9
+EXTRACT_VERSION = 17
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -56,6 +56,38 @@ DEVICE_COMPONENTS = ('fundisc', 'fdproxy', 'microsoft-windows-ddoiproxy', 'micro
                      'microsoft-windows-devicemetadataparsers', 'microsoft-windows-mrc',
                      'windowssearchengine-structuredquery', 'microsoft-windows-printing-printcache',
                      'microsoft-windows-p..randprintui-prnfldr')
+# The notification area's system icons (stobject.dll: volume and power, with
+# batmeter.dll's battery meter), the endpoints' icons (mmres.dll) and the
+# volume flyout and mixer (SndVol.exe), which the volume icon opens. Placed in
+# system32 as DEVICES.
+TRAY = ('stobject.dll', 'batmeter.dll', 'mmres.dll', 'SndVol.exe')
+# Their registrations (registry-tray.reg): the system tray object, and the power
+# settings and schemes that its power icon and the Power Options read.
+TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-definitions')
+# Windows 7's own settings dialogs that work in the session: Date and Time
+# (its changes reach the Linux system through Wine patches 0213 and 0237;
+# its classes give the clock's calendar flyout) and Sound (the volume icon's
+# Playback and Recording devices; Wine patches 0243 and 0244 give its device
+# list and its tiles) and Power Options' advanced settings (powercfg.cpl, with
+# the power plan object of powercpl.dll that saves them; Wine patches 0246 and
+# 0247 give the plans and the saving) and System Properties' Computer Name
+# (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
+# name goes to the Linux host name, Wine patch 0218; 0249 to 0251 give what
+# netid.dll needs) and Display's pages in the Control Panel window
+# (Display.dll: text size, screen resolution; shgina.dll's local machine object
+# {60664caf-...}, without which Display.dll opens no window; Wine patches 0252 to 0256 give
+# the Control Panel's pictures, its page navigation, the resolution change and the
+# text size) and System (systemcpl.dll, the Computer's Properties; its edition
+# and logo from the branding DLLs below, its links to System Properties' tabs)
+# and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
+# the user, its elevated server for all users is left out).
+# Placed in system32 as DEVICES.
+SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
+            'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
+            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe')
+# Their registrations (registry-settings.reg).
+SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
+                       'microsoft-windows-shgina', 'microsoft-windows-systemcpl')
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',
@@ -182,14 +214,22 @@ def select(paths, lang_dir, lang):
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
-    for name in DEVICES:
-        want(f'Windows/System32/{name}', f'devices/{name}')
-        want(f'Windows/System32/{lang_dir}/{name}.mui', f'devices/{lang_dir}/{name}.mui', required=False)
+    for names, folder in ((DEVICES, 'devices'), (TRAY, 'tray'), (SETTINGS, 'settings')):
+        for name in names:
+            want(f'Windows/System32/{name}', f'{folder}/{name}')
+            want(f'Windows/System32/{lang_dir}/{name}.mui', f'{folder}/{lang_dir}/{name}.mui', required=False)
+    # Only the strings of powrprof.dll, which Wine's powrprof.dll loads (the
+    # power settings' units: "10 分", not "600 秒")
+    want(f'Windows/System32/{lang_dir}/powrprof.dll.mui', f'settings/{lang_dir}/powrprof.dll.mui', required=False)
     for name in SYSWOW64:
         want(f'Windows/SysWOW64/{name}', f'syswow64/{name}')
         want(f'Windows/SysWOW64/{lang_dir}/{name}.mui', f'syswow64/{lang_dir}/{name}.mui', required=False)
-    # The edition's name on the logon screen (greeter/w7logon.py)
+    # The edition's name on the logon screen (greeter/w7logon.py), and with its
+    # strings and the logo (shellbrd.dll) on the System page (prefix/win7.py)
     want('Windows/Branding/Basebrd/basebrd.dll', 'branding/basebrd.dll')
+    want(f'Windows/Branding/Basebrd/{lang_dir}/basebrd.dll.mui', f'branding/{lang_dir}/basebrd.dll.mui',
+         required=False)
+    want('Windows/Branding/ShellBrd/shellbrd.dll', 'branding/shellbrd.dll', required=False)
     # Read for its I-beam and crosshair cursors only (greeter/cursors.py --win7)
     want('Windows/System32/user32.dll', 'cursors/user32.dll')
     # Read for the text file's type names only ("Text Document", prefix/win7.py)
@@ -205,13 +245,15 @@ def select(paths, lang_dir, lang):
     # Component manifests, for the registry (not kept).
     # The 32-bit view of a component is in a manifest of its own: wow64_ for
     # components with 64-bit counterparts, x86_ for the others.
-    for component in DEVICE_COMPONENTS:
-        found = sorted((p for p in paths if re.match(
-            rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
-            key=version)
-        if not found:
-            raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
-        wanted[paths[found[-1]]] = f'manifests/devices/{component}.manifest'
+    for components, folder in ((DEVICE_COMPONENTS, 'devices'), (TRAY_COMPONENTS, 'tray'),
+                               (SETTINGS_COMPONENTS, 'settings')):
+        for component in components:
+            found = sorted((p for p in paths if re.match(
+                rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
+                key=version)
+            if not found:
+                raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
+            wanted[paths[found[-1]]] = f'manifests/{folder}/{component}.manifest'
     for arch, prefixes in (('amd64', ('amd64',)), ('wow64', ('wow64', 'x86'))):
         for component in COMPONENTS:
             for prefix in prefixes:
@@ -254,7 +296,7 @@ def extract(iso, output):
         run('7z', 'x', '-y', WIM, f'-o{files}', str(wim), f'@{listfile}', stdout=subprocess.DEVNULL)
         output.mkdir(parents=True)
         manifest = []
-        manifest_paths = {'amd64': [], 'wow64': [], 'devices': []}
+        manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': [], 'settings': []}
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
                 continue
@@ -270,7 +312,8 @@ def extract(iso, output):
         icons = {'shell32.dll': media.resource_ids(output / 'system32/shell32.dll', RT_GROUP_ICON)}
         # registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
         for arch, name in (('amd64', 'registry.reg'), ('wow64', 'registry-wow64.reg'),
-                           ('devices', 'registry-devices.reg')):
+                           ('devices', 'registry-devices.reg'), ('tray', 'registry-tray.reg'),
+                           ('settings', 'registry-settings.reg')):
             text, missing = manifests.convert(manifest_paths[arch], icons)
             (output / name).write_text(text, encoding='utf-16')
             for item in missing:

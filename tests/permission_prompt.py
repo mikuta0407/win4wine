@@ -7,6 +7,10 @@ nowhere but into the helper's stdin, with a made-up helper. No X.
     tests/permission_prompt.py [ASSETS]     extract.py's output, .local/assets
                                             by default; without it the drawing
                                             is skipped
+
+ROS_ASSETS and W7_ASSETS name extract/reactos.py's and extract/win7.py's
+output for the ReactOS and Windows 7 dialogs (.local/assets-reactos and
+.local/assets-win7 by default).
 """
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -299,6 +303,200 @@ class Drawing(unittest.TestCase):
         with self.assertRaisesRegex(KeyError, 'BLUE_NOTHING_BMP'):
             theme.bitmap('Window.Caption')
 
+
+ROS_ASSETS = Path(os.environ.get('ROS_ASSETS', ROOT / '.local/assets-reactos'))
+
+
+@unittest.skipUnless((ROS_ASSETS / permission.ROS_CREDUI).is_file(), f'no ReactOS files in {ROS_ASSETS}')
+class ClassicDrawing(unittest.TestCase):
+    """The ReactOS shell's dialog (ClassicDialog), with extract/reactos.py's
+    output in ROS_ASSETS (.local/assets-reactos by default)."""
+
+    def draw(self, dialog, prompt):
+        return Drawing.draw(self, dialog, prompt)
+
+    def test_chosen_by_the_manifest(self):
+        self.assertIsInstance(permission.dialog(ROS_ASSETS), permission.ClassicDialog)
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / 'manifest.json').write_text('{"files": []}')
+            with self.assertRaises(Exception):  # XP's dialog wants XP's files
+                permission.dialog(other)
+
+    def test_padlock_and_banner(self):
+        for dpi in (96, 144):
+            dialog = permission.ClassicDialog(ROS_ASSETS, dpi)
+            self.assertIsNotNone(dialog.icon, f'{dpi} DPI')
+            self.assertGreater(dialog.banner.width, 0)
+
+    def test_texts_stay_in_their_places(self):
+        for dpi in (96, 120):
+            dialog = permission.ClassicDialog(ROS_ASSETS, dpi)
+            width = dialog.layout.width
+            empty = self.draw(dialog, permission.Prompt(request(message='', action='', program=''), dialog.layout))
+            for what, text in MESSAGES.items():
+                prompt = permission.Prompt(request(message=text, action=text, program=text), dialog.layout)
+                drawn = self.draw(dialog, prompt)
+                allowed = [dialog.layout.rects[n] for n in ('message', 'action', 'program')]
+                outside = [(i % width, i // width) for i in range(len(drawn) // 4)
+                           if drawn[4 * i:4 * i + 3] != empty[4 * i:4 * i + 3] and not any(
+                               x <= i % width <= x + w and y - 1 <= i // width <= y + h + 1 for x, y, w, h in allowed)]
+                self.assertEqual(outside[:5], [], f'{what} at {dpi} DPI')
+                self.assertNotEqual(drawn, empty)
+
+    def test_states(self):
+        dialog = permission.ClassicDialog(ROS_ASSETS)
+        prompt = permission.Prompt(request(), dialog.layout)
+        pictures = {self.draw(dialog, prompt)}
+
+        def new(what):
+            picture = self.draw(dialog, prompt)
+            self.assertNotIn(picture, pictures, what)
+            pictures.add(picture)
+        prompt.ready = True
+        new('the caret')
+        prompt.password = 'abc'
+        new('dots')
+        prompt.error = permission.WRONG
+        new('the error')
+        for name in ('ok', 'cancel', 'user'):
+            prompt.hover, prompt.pressed = name, None
+            prompt.pressed = name
+            new(f'{name} pressed')
+        prompt.hover = prompt.pressed = None
+        prompt.checking = object()
+        new('checking')
+
+
+W7_ASSETS = Path(os.environ.get('W7_ASSETS', ROOT / '.local/assets-win7'))
+
+
+@unittest.skipUnless((W7_ASSETS / 'themes/Aero/aero.msstyles').is_file(), f'no Windows 7 files in {W7_ASSETS}')
+class W7Drawing(unittest.TestCase):
+    """The Windows 7 shell's dialog (greeter/w7permission.py), with
+    extract/win7.py's output in W7_ASSETS (.local/assets-win7 by default)."""
+
+    @classmethod
+    def setUpClass(cls):
+        warnings.simplefilter('ignore', ResourceWarning)
+        cls.cache = tempfile.TemporaryDirectory()
+        os.environ['FONTCONFIG_FILE'] = str(welcome.fontconfig(W7_ASSETS / 'fonts', cls.cache.name))
+        import w7permission
+        cls.w7 = w7permission
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.cache.cleanup()
+
+    def draw(self, dialog, prompt):
+        layout = dialog.current(prompt)
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, layout.width, layout.height)
+        dialog.draw(cairo.Context(surface), prompt)
+        surface.flush()
+        return bytes(surface.get_data())
+
+    def test_chosen_by_aero(self):
+        self.assertIsInstance(permission.dialog(W7_ASSETS), self.w7.Dialog)
+        self.assertEqual(permission.shell_of(W7_ASSETS), 'win7')
+
+    def test_size_and_error(self):
+        """Windows 7's measured frame and client area; an error makes it 40
+        higher, still in the middle of the screen."""
+        dialog = self.w7.Dialog(W7_ASSETS)
+        prompt = permission.Prompt(request(), dialog.layout)
+        plain = dialog.current(prompt)
+        self.assertEqual((plain.width, plain.height), (464, 339))
+        self.assertEqual(plain.client[:3], (7, 30, 450))
+        prompt.error = permission.WRONG
+        grown = dialog.current(prompt)
+        self.assertIs(prompt.layout, grown)
+        self.assertEqual((grown.width, grown.height), (464, 379))
+        self.assertEqual(plain.origin(1280, 800)[1] - grown.origin(1280, 800)[1], 20)
+        bigger = self.w7.Dialog(W7_ASSETS, 144).current(prompt)
+        self.assertLessEqual(abs(bigger.width - 1.5 * grown.width), 2)
+        self.assertLessEqual(abs(bigger.height - 1.5 * grown.height), 2)
+
+    def test_targets(self):
+        layout = self.w7.Dialog(W7_ASSETS).layout
+        for name, target in (('ok', 'ok'), ('cancel', 'cancel'), ('close', 'close'), ('tile', 'user')):
+            x, y, w, h = layout.rects[name]
+            self.assertEqual(layout.target(x + w // 2, y + h // 2), target, name)
+        self.assertIsNone(layout.target(1, 1))
+
+    def test_close_cancels(self):
+        dialog = self.w7.Dialog(W7_ASSETS)
+        prompt = permission.Prompt(request(), dialog.layout)
+        x, y, w, h = dialog.layout.rects['close']
+        prompt.press(x + 3, y + 3)
+        prompt.release(x + 3, y + 3)
+        self.assertEqual(prompt.answer, 'cancel')
+
+    def test_dimmed(self):
+        dialog = self.w7.Dialog(W7_ASSETS)
+        data = bytes((0, 127, 255, 0)) * 6
+        self.assertEqual(bytes(dialog.fade(data, 3, 2)), bytes((0, 40, 80, 0)) * 6)
+
+    def test_texts_stay_in_their_places(self):
+        """Whatever polkit's texts are, only their own rectangles differ."""
+        for dpi in (96, 120):
+            dialog = self.w7.Dialog(W7_ASSETS, dpi)
+            width = dialog.layout.width
+            empty = self.draw(dialog, permission.Prompt(request(message='', action='', program=''), dialog.layout))
+            for what, text in MESSAGES.items():
+                prompt = permission.Prompt(request(message=text, action=text, program=text), dialog.layout)
+                drawn = self.draw(dialog, prompt)
+                allowed = [dialog.layout.rects[n] for n in ('message', 'value0', 'value1')]
+                # ClearType's filter reaches a pixel beside a glyph.
+                outside = [(i % width, i // width) for i in range(len(drawn) // 4)
+                           if drawn[4 * i:4 * i + 3] != empty[4 * i:4 * i + 3] and not any(
+                               x - 1 <= i % width <= x + w + 1 and y - 1 <= i // width <= y + h + 1
+                               for x, y, w, h in allowed)]
+                self.assertEqual(outside[:5], [], f'{what} at {dpi} DPI')
+                self.assertNotEqual(drawn, empty)
+
+    def test_states(self):
+        dialog = self.w7.Dialog(W7_ASSETS)
+        prompt = permission.Prompt(request(), dialog.layout)
+        pictures = {self.draw(dialog, prompt)}
+
+        def new(what):
+            picture = self.draw(dialog, prompt)
+            self.assertNotIn(picture, pictures, what)
+            pictures.add(picture)
+        prompt.ready = True
+        new('the caret')
+        prompt.password = 'abc'
+        new('dots')
+        prompt.password = ''
+        prompt.error = permission.WRONG
+        new('the error')
+        for name in ('ok', 'cancel', 'close'):
+            prompt.hover, prompt.pressed = name, None
+            new(f'{name} hot')
+            prompt.pressed = name
+            new(f'{name} pressed')
+        prompt.hover = prompt.pressed = None
+        prompt.checking = object()
+        new('checking')
+
+    def test_parts(self):
+        """The shield, the error icon, the program's icon and the picture's frame."""
+        dialog = self.w7.Dialog(W7_ASSETS)
+        for name in ('shield_small', 'shield', 'error_icon', 'program_icon'):
+            self.assertIsNotNone(getattr(dialog, name), name)
+        self.assertEqual(dialog.shield.get_width(), 32)
+        self.assertEqual((dialog.frame.width, dialog.frame.height), (80, 80))
+        self.assertIsNotNone(dialog.picture('nobody-with-this-name'), "Windows 7's user.bmp")
+
+    def test_theme(self):
+        from aero import Aero
+        theme = Aero(W7_ASSETS / 'themes/Aero/aero.msstyles')
+        self.assertEqual(theme.value('Window', 18, 1, 2401), (8,))            # the close button's states
+        self.assertEqual(theme.value('Explorer::ListView', 1, 3, 3601), (3, 3, 3, 3))
+        self.assertEqual(theme.value('Explorer::ListView', 1, 3, 2401, (1,)), (1,))
+        with self.assertRaises(KeyError):
+            theme.value('Window', 18, 1, 9999)
+        image = theme.image(theme.value('Window', 18, 1, 3001))
+        self.assertEqual((image.get_width(), image.get_height()), (28, 136))
 
 class Padlock(unittest.TestCase):
     def test_without_shell32(self):

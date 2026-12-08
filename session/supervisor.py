@@ -152,12 +152,17 @@ class Session:
         self.power_commands = {
             'shutdown': config.get('shutdown_command', ['systemctl', '--no-ask-password', 'poweroff']),
             'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
-        # XP's screen savers and lock screen (session/screen.py), in the XP
-        # session on X. Wine's LockWorkStation asks for the lock in a file.
+        # Screen savers, Power Options' monitor and standby timers, XP's lock
+        # screen and the permission prompt (session/screen.py), in the XP and
+        # ReactOS sessions on X; in the Windows 7 session on X the power
+        # plan's timers and the permission prompt. Wine's LockWorkStation asks for the lock in a
+        # file. The lock screen is XP's: the ReactOS session has none yet.
         self.guard = None
-        self.guarded = self.shell['marker'] == 'xp-shell.json' and not self.compositor
+        xp = self.shell['marker'] == 'xp-shell.json'
+        self.win7 = self.shell['name'] == 'win7'
+        self.guarded = (xp or self.shell['name'] == 'reactos' or self.win7) and not self.compositor
         self.screen_saver = config.get('screen_saver', True)
-        self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
+        self.lock_screen = xp and self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
         # A password prompt when Linux wants an administrator's (session/polkit-agent.c).
         self.permission_prompt = config.get('permission_prompt', True)
@@ -453,6 +458,17 @@ class Session:
         self.processes.append(process)
         return process
 
+    def shell_assets(self):
+        """The shell's files the prefix was made from: XP's (xp_assets) or, for
+        ReactOS's and Windows 7's shells, their marker's "assets"
+        (prefix/reactos.py, prefix/win7.py)."""
+        if self.shell['name'] in ('reactos', 'win7'):
+            try:
+                return Path(json.loads((self.prefix / self.shell['marker']).read_text())['assets'])
+            except (OSError, ValueError, KeyError):
+                return ROOT / f'.local/assets-{self.shell["name"]}'
+        return self.xp_assets()
+
     def xp_assets(self):
         """The XP files the prefix was made from (xp-shell.json), or this checkout's."""
         try:
@@ -516,8 +532,16 @@ class Session:
         """The polkit agent with its permission prompt, or None."""
         if not self.permission_prompt:
             return None
-        assets = self.xp_assets()
-        needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
+        assets = self.shell_assets()
+        if (assets / 'manifest.json').is_file() and self.shell['name'] == 'reactos':
+            # ReactOS's classic look (greeter/permission.py ClassicDialog).
+            needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'resources/credui.dll', assets / 'fonts/tahoma.ttf')
+        elif self.win7:
+            # Windows 7's User Account Control look (greeter/w7permission.py).
+            needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'themes/Aero/aero.msstyles',
+                      assets / 'system32/imageres.dll', assets / 'system32/authui.dll')
+        else:
+            needed = (POLKIT_AGENT, POLKIT_HELPER, assets / 'credui/credui.dll', assets / 'themes/Luna/luna.msstyles')
         missing = [str(path) for path in needed if not path.is_file()]
         if missing:
             print(f'no permission prompt: missing {", ".join(missing)}', file=sys.stderr, flush=True)
@@ -532,7 +556,10 @@ class Session:
         if not self.guarded or self.guard:
             return
         idle = ROOT / '.local/bridge/idle-watch'
-        if self.screen_saver and not os.access(idle, os.X_OK):
+        # In the Windows 7 session idle-watch serves the power plan only: its
+        # screen savers are not there yet.
+        saver = self.screen_saver
+        if saver and not os.access(idle, os.X_OK):
             print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
         lock = logind = None
         locker = ROOT / '.local/bridge/xp-lock'
@@ -547,9 +574,9 @@ class Session:
                 print('logind-watch is not built (bridge-wm/build.sh): no lock on suspend', file=sys.stderr)
         self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
                             saver_command=[self.wine],
-                            idle_command=[str(idle)] if self.screen_saver and os.access(idle, os.X_OK) else None,
+                            idle_command=[str(idle)] if saver and os.access(idle, os.X_OK) else None,
                             lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True,
-                            agent_command=self.agent_command())
+                            agent_command=self.agent_command(), win7=self.win7)
         self.guard.start()
 
     def close_guard(self):

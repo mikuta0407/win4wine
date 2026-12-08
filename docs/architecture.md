@@ -285,7 +285,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - タイムゾーンの一覧の名前は、Wine の英語の名前を prefix の言語の名前に書き換えます（`prefix/tz-names.c`）。
   XP の画面は、今のタイムゾーンをその名前で探すためです。地図の地域（MapID）は利用者の XP の HIVESFT.INF から入れ、
   XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
-- マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も）: ポインタの速さ、
+- マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も。タブのデバイスの一覧は空です）: ポインタの速さ、
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ 0214）が設定の補助に
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
@@ -307,16 +307,61 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「この設定を保存しますか?」で戻せます。残した解像度（`CDS_UPDATEREGISTRY`）は、Wine（パッチ 0217）が設定の補助に知らせ、
   補助が X の出力のモード・リフレッシュレート・位置をセッションの状態のディレクトリの `displays.json` に記録します。
   次のログオンでは、ようこそ画面の前にセッションがそれを `xrandr` で当て直します（XP が保存したモードで起動するのと同じです）。
+  その前にセッションは出力をプローブします。ログオンで X サーバーがリセットされると、出力の EDID のプロパティはプローブまで無く、
+  プローブしない Wine はモニターを EDID の無いもの（Default_Monitor）として数えていました。
   つながっていない出力や、そのモードが無くなった出力はそのままです。画面を小さくしてから戻しても、XP のデスクトップが
   画面いっぱいに戻るよう、モードが変わったらそれまでの作業領域を捨てます（Windows と同じ）。
+  `xrandr` や Linux の画面の設定、モニタの抜き差しで変わったときも、Windows と同じくすべての窓に知らせ（パッチ 0219）、
+  シェルのタスクバーとデスクトップがついていきます。
   「詳細設定」の DPI は、XP と同じく HKLM（ハードウェア プロファイル）の `LogPixels` に入り、次のログオンから効きます
   （「今すぐ再起動しますか?」の「はい」は Linux を再起動します。ログオフし直すだけでも効きます）。一覧は
   `C:\windows\inf\font.inf` の `[Font Sizes]` から作られるので、win4wine 自身の font.inf と layout.inf
   （`prefix/extras.py`。フォントのファイルはコピーしません。Wine は DPI から自分でシステムのフォントを選びます）を置き、
   利用者ごとの値（HKCU）を消して HKLM の値が使われるようにします。`prefix/display.py --dpi` は両方に書きます。
-- システムのプロパティ（XP の sysdm.cpl と、「コンピュータ名」タブの netid.dll）: 「変更」で決めたコンピュータ名は、Wine（パッチ 0218）の `SetComputerNameExW` が設定の補助に渡し、systemd-hostnamed が Linux のホスト名にします（管理者のパスワードは polkit が聞きます）。XP と同じく、新しい名前は再起動（ログオフし直す）までタブに「変更は再起動後に有効」と出ます。Linux が受け付けない名前（`_` など）は「コンピューター名が正しくありません」になります。新しい名前を引けるよう、`scripts/setup.sh` は libnss-myhostname を入れます（無いと sudo が「unable to resolve host」と言います）。「コンピュータの説明」は Linux の pretty host name（`/etc/machine-info`）です。ワークグループは XP と同じく WORKGROUP から始まり、変えると prefix のレジストリに残ります。タブと「変更」が XP と同じく使えるよう、Wine は Workstation サービスを動かし、TCP/IP をアダプタに結び付けた形にします。
+- システムのプロパティ（XP の sysdm.cpl と、「コンピュータ名」タブの netid.dll。Windows 7 の同じタブも、windows7.md）: 「変更」で決めたコンピュータ名は、Wine（パッチ 0218）の `SetComputerNameExW` が設定の補助に渡し、systemd-hostnamed が Linux のホスト名にします（管理者のパスワードは polkit が聞きます）。XP と同じく、新しい名前は再起動（ログオフし直す）までタブに「変更は再起動後に有効」と出ます。Linux が受け付けない名前（`_` など）は「コンピューター名が正しくありません」になります。新しい名前を引けるよう、`scripts/setup.sh` は libnss-myhostname を入れます（無いと sudo が「unable to resolve host」と言います）。「コンピュータの説明」は Linux の pretty host name（`/etc/machine-info`）です。ワークグループは XP と同じく WORKGROUP から始まり、変えると prefix のレジストリに残ります。タブと「変更」が XP と同じく使えるよう、Wine は Workstation サービスを動かし、TCP/IP をアダプタに結び付けた形にします。
 - ネットワーク接続の「プロパティ」（XP の netshell.dll の「全般」と、netcfgx.dll の「インターネット プロトコル (TCP/IP) のプロパティ」と「TCP/IP 詳細設定」の「IP 設定」「DNS」）: 通知領域の補助（`xp-explorer/helpers/netprops.c`。xptray.exe の一部）が、利用者の XP のファイルのダイアログを出し、NetworkManager の接続のプロファイルの IPv4 の設定を設定の補助（`settings.py ipv4-get`・`ipv4-set`）で読み書きします。IP アドレスの自動取得（DHCP）か手動のアドレス・サブネット マスク・デフォルト ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリックです（2 つ目からのゲートウェイは既定の経路にします）。XP と同じく、TCP/IP の画面の「OK」では残さず、接続のプロパティを「閉じる」と変えます。確かめ方とメッセージは XP のもの（netcfgx.dll の文字列）です。使っている接続はすぐ新しい設定になります（`nmcli device reapply`、できなければ接続し直し）。管理者のパスワードは、システムの決まりのとおり polkit が聞きます（Debian では sudo のグループの人には聞きません）。項目の名前は XP のネットワークの INF から取ります。ネットワーク接続の窓の「プロパティ」と、状態の画面の「プロパティ」から開きます。
-- まだ Linux につないでいないもの: 「インターネット時刻」タブ（NTP）、電源オプションの「電源ボタンを押したとき」と
+- 日付と時刻の「インターネット時刻」（XP、ReactOS、Windows 7）: Wine（パッチ 0237）の Windows Time サービス（W32Time。
+  w32time.dll）が Linux の NTP クライアントの代わりをします。ログオンのたびに、設定の補助（`settings.py ntp-status`）で
+  systemd-timedated が同期しているか、systemd-timesyncd のサーバー、前回の同期と同期の間隔を読み、レジストリ（`W32Time\Parameters`
+  の `Type` と `NtpServer`、`DateTime\Servers` で選ばれているサーバー）に写すので、タブには Linux のサーバーと前回・次回の
+  同期が出ます。「自動的に同期する」のオン・オフは Linux の NTP のオン・オフになり（`settings.py ntp`。管理者のパスワードは
+  polkit が聞きます）、「今すぐ更新」は systemd-timesyncd を再起動して同期させます（`settings.py ntp-sync`）。XP と
+  Windows 7 の画面はサービスに知らせ（設定の変更、オフでサービスを止め、オンで始める）、ReactOS の画面はレジストリに書くだけなので、
+  サービスはレジストリも見張ります。その間に Linux 側で変えたときは、次の起動で Linux の設定が勝ちます。別のサーバーを選んでも
+  Linux には渡さず、Linux のサーバーに戻ります（systemd-timesyncd のサーバーは設定ファイルにしかありません）。
+  同期がオンのまま「日付と時刻の変更」で時刻を変えると、Linux（systemd-timedated）は同期が時刻を戻してしまうので断ります。
+  そこで設定の補助（`settings.py time`）は先に Linux の同期を切ってから時刻を設定し（時刻が設定できなかったときは同期を戻します）、
+  Wine（パッチ 0245）がサービスの `Type` を NoSync にするので、「インターネット時刻」は次に開いたときから同期がオフと出ます。
+  polkit は同期のオフと時刻の設定で 2 回パスワードを聞きます（別の操作のため）。
+- 電源オプション（Windows 7 の powercfg.cpl の詳細設定）: 電源プランは Windows 7 と同じくレジストリの `Control\Power` に
+  あり（パッチ 0246）、`session/screen.py` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
+  「ディスプレイの電源を切る」を DPMS に、「スリープ」（無ければ「休止状態」）を logind のスリープ・休止状態にします
+  （電源と電池のどちらの値かは XP と同じく今の電源で決めます）。prefix の system.reg を見張るので、変えると 30 秒ほどで効きます。
+  Windows 7 のセッションでは idle-watch はこのためだけに動き、スクリーン セーバーはまだ動かしません。
+- ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
+  マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
+  そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission.py` の `ClassicDialog`。ReactOS の
+  credui.dll の絵と Tahoma）。電源設定の初めの値は ReactOS の registry.inf から prefix の言語で入れます（ReactOS に訳の
+  無い名前は英語です。`prefix/reactos.py`）。ReactOS のボリューム コントロールは「オプション」の「プロパティ」で選ぶまで
+  何も出さないので、XP と同じくマスターの音量を出すようにしておきます。タスクバーの音量と電源のアイコンは ReactOS の
+  stobject.dll で（パッチ 0221）、クリックで音量のつまみ、ダブルクリックでボリューム コントロールと電源オプションが開き、
+  サウンドの「タスクバーに音量アイコンを配置する」で出し入れできます。ReactOS のシステムのプロパティは、コンピュータ名を
+  `NV Hostname` から、説明をレジストリの `srvcomment` から読み書きするので、Wine（パッチ 0220）はその値を Linux の
+  ホスト名と pretty host name に合わせます。画面の「設定」の解像度は、ReactOS と同じく今と同じリフレッシュレートの
+  モードだけが出ます。
+- ReactOS のシェルのネットワーク接続（ReactOS の netshell.dll、netcfgx.dll、ncpa.cpl）: Wine にはネットワーク アダプタの
+  デバイスが無いので、ReactOS のセッションでは Wine の setupapi（パッチ 0261）が、アダプタのクラスを数えるときに、Linux の
+  Ethernet と無線のインターフェイスのデバイスと接続のキーを、Windows のクラス インストーラと同じ形でレジストリに書きます
+  （設定の補助の `settings.py adapters` が、インターフェイスの番号、名前、udev の型名、NetworkManager のプロファイルと
+  その IPv4 の設定を出します）。接続の名前は ReactOS と同じ「Network Connection」に番号です。状態の画面（速度と
+  送受信のバイト数）も ReactOS のものです。TCP/IP の設定は Windows と同じく
+  `Tcpip\Parameters\Interfaces\{GUID}` に置き、ReactOS の「インターネット プロトコル (TCP/IP) のプロパティ」が書き換えると、
+  Wine がそれを見て（1 秒待ってから）そのプロファイルに `settings.py ipv4-set` で渡します（自動取得か手動のアドレス・マスク・
+  ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。自動取得かどうかは GetAdaptersInfo がこの設定から
+  答えます（パッチ 0260）。prefix（`prefix/reactos.py`）は、ReactOS の explorer に ReactOS の netcfgx.dll を使わせ、
+  TCP/IP の画面のクラスと TCP/IP の項目（名前は nettcpip.inf から）、ReactOS の導入が書く `SearchList`（無いと ReactOS の
+  TCP/IP の画面が保存で落ちます）を入れます。コントロール パネルの「Network Connections」から開きます。
+- まだ Linux につないでいないもの: ReactOS のネットワーク接続の「無効にする」「修復」「構成」、プロファイルの無いインターフェイス（変更は渡しません）、つないだ後に増えたインターフェイスの TCP/IP の項目のチェック、「インターネット時刻」で選んだサーバー、電源オプションの「電源ボタンを押したとき」と
   「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
   「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
   サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の
@@ -366,7 +411,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
-  ダイアログ（`greeter/xp-permission.py`）で聞きます。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+  ダイアログ（`greeter/xp-permission.py`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
+  ユーザー アカウント制御の見た目。`greeter/w7permission.py`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
 
 ### プリンタ
 
@@ -402,7 +448,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
-| スクリーンセーバー、ロック画面、管理者のパスワードの画面 | ○（X11） | ×（XP のファイルの画面を使います） |
+| スクリーンセーバー、ロック画面 | ○（X11） | ReactOS はスクリーンセーバーだけ（X11）、Windows 7 は × |
+| 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
 | Linux の列、ファイルの種類の XP のアイコン | ○ | × |
 
 ## ログイン画面（`greeter/`）
@@ -433,6 +480,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   MS UI Gothic などの埋め込みビットマップのある大きさ（22 ピクセルまで）は、XP と同じく ClearType になりません。
 - supervisor は Linux のアプリにも RGB のサブピクセルで描くように伝えます（`session/dpi.py`。`Xft.rgba`、fontconfig の `rgba`）。
   Wayland のアプリ（GTK など）は自分の設定（GNOME の `font-rgba-order` など）に従います。
+- 設定を変えると、その後に起動したプログラムから効きます。「標準」にしたときも、ClearType でログオンしたセッションの fontconfig
+  （サブピクセルの並び）より prefix の設定を優先します（パッチ 0263）。動いているシェルと Linux のアプリは次のログオンからです。
 - ようこそ画面は変わりません。
 
 ## Wayland のセッション（`wayland/`）

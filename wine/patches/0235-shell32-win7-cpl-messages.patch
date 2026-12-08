@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Send Windows 7's control panel applets the messages that Windows 7 sends
+
+Purpose: Windows 7's control panel applets open as they do on
+Windows 7.
+Windows behavior: Control_RunDLL sends CPL_INIT, CPL_GETCOUNT,
+CPL_INQUIRE, CPL_NEWINQUIRE, CPL_DBLCLK, CPL_STOP and CPL_EXIT; with
+parameters it sends CPL_STARTWPARMSW first, CPL_STARTWPARMSA when that
+returns 0, and CPL_DBLCLK only when neither opens the applet. ",@0"
+counts as no parameters (Windows 7, measured with a probe applet).
+Wine before: CPL_STARTWPARMSW was sent without parameters too.
+Change: Control_DoLaunch sends the messages as Windows 7 does.
+Scope: Windows 7 sessions only.
+---
+ dlls/shell32/control.c | 31 ++++++++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index 8a77ec69..a611706b 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -39,6 +39,7 @@
+ #include "cpanel.h"
+ #include "shresdef.h"
+ #include "shell32_main.h"
++#include "wine/win4wine.h"
+ 
+ #define MAX_STRING_LEN      1024
+ 
+@@ -818,7 +819,35 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+             sp = 0;
+         }
+ 
+-        if (!applet->proc(applet->hWnd, CPL_STARTWPARMSW, sp, (LPARAM)extraPmts))
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            /* win4wine: as Windows 7 (measured with an applet that logs its
++             * messages): parameters go with CPL_STARTWPARMSW, then with
++             * CPL_STARTWPARMSA when the applet does not take them; without
++             * parameters, CPL_DBLCLK only (Wine sends CPL_STARTWPARMSW with
++             * no parameters, which Windows 7's applets do not expect). */
++            BOOL handled = FALSE;
++
++            if (extraPmts)
++            {
++                handled = applet->proc(applet->hWnd, CPL_STARTWPARMSW, sp, (LPARAM)extraPmts);
++                if (!handled)
++                {
++                    int len = WideCharToMultiByte(CP_ACP, 0, extraPmts, -1, NULL, 0, NULL, NULL);
++                    char *params = malloc(len);
++
++                    if (params)
++                    {
++                        WideCharToMultiByte(CP_ACP, 0, extraPmts, -1, params, len, NULL, NULL);
++                        handled = applet->proc(applet->hWnd, CPL_STARTWPARMSA, sp, (LPARAM)params);
++                        free(params);
++                    }
++                }
++            }
++            if (!handled)
++                applet->proc(applet->hWnd, CPL_DBLCLK, sp, applet->info[sp].data);
++        }
++        else if (!applet->proc(applet->hWnd, CPL_STARTWPARMSW, sp, (LPARAM)extraPmts))
+             applet->proc(applet->hWnd, CPL_DBLCLK, sp, applet->info[sp].data);
+ 
+         Control_UnloadApplet(applet);

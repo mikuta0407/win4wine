@@ -14,7 +14,10 @@ polls nothing, so an idle machine is not woken up.
    says when the monitor goes off (DPMS, which the X server then does) and
    when the system goes to standby or hibernates (systemd, through logind,
    which locks the screen first as for any suspend). Without a scheme the
-   session's "dpms" setting holds and the system does not sleep.
+   session's "dpms" setting holds and the system does not sleep. In the
+   Windows 7 session it is the active power plan instead (HKLM's
+   Control\\Power in system.reg, Wine patch 0246), and screen savers are
+   left out (win7=True).
  * One lock screen waits, ready but not shown (--standby), so that locking
    does not wait for a program to start; the next one is started when the
    screen is unlocked.
@@ -77,6 +80,14 @@ POWER_KEY = r'Control Panel\PowerCfg'
 POWER_ACTIONS = {2: 'suspend', 3: 'hibernate'}   # PowerActionSleep, PowerActionHibernate
 
 
+# Windows 7's power plans (system.reg): the subgroup and setting of the
+# monitor's timeout, of sleep and of hibernation, in seconds.
+WIN7_POWER_KEY = r'System\ControlSet001\Control\Power'
+WIN7_VIDEO = ('7516b95f-f776-4464-8c53-06167f40cc99', '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e')
+WIN7_SLEEP = ('238c9fa8-0aad-41ed-83f4-97be242c8f20', '29f6c1db-86da-48c5-9fdb-f2b67b1f44da')
+WIN7_HIBERNATE = ('238c9fa8-0aad-41ed-83f4-97be242c8f20', '9d7815a6-7ee4-497e-8888-515a05f02364')
+
+
 class Power(NamedTuple):
     video: int      # seconds idle before the monitor goes off, 0 for never
     sleep: int      # seconds idle before ACTION, 0 for never
@@ -97,9 +108,58 @@ def on_batteries():
     return mains and not online
 
 
-def power(prefix, batteries=None):
+def power_sections(prefix):
+    """The keys under Windows 7's Control\\Power in the prefix's system.reg:
+    their paths below it (in lower case) -> their values (names in lower
+    case; dwords as numbers, strings as text)."""
+    start = '[' + WIN7_POWER_KEY.replace('\\', '\\\\').lower() + '\\\\'
+    sections, values = {}, None
+    try:
+        lines = (Path(prefix) / 'system.reg').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return sections
+    for line in lines:
+        if line.startswith('['):
+            name = line[:line.rfind(']')].lower()
+            values = None
+            if name.startswith(start):
+                values = sections.setdefault(name[len(start):].replace('\\\\', '\\'), {})
+        elif values is not None:
+            m = re.match(r'"((?:[^"\\]|\\.)*)"=(?:dword:([0-9a-fA-F]{8})|"((?:[^"\\]|\\.)*)")$', line)
+            if m:
+                values[keyboard.unescape(m.group(1)).lower()] = \
+                    int(m.group(2), 16) if m.group(2) else keyboard.unescape(m.group(3))
+    return sections
+
+
+def win7_power(prefix, batteries=None):
+    """The active power plan's times in a Windows 7 prefix, as the AC or
+    battery part applies now; None without Windows 7's power plans. Sleep
+    comes first; hibernation only when the plan does not sleep."""
+    sections = power_sections(prefix)
+    plan = str(sections.get('user\\powerschemes', {}).get('activepowerscheme', '')).lower()
+    if not plan:
+        return None
+    part = 'dc' if (on_batteries() if batteries is None else batteries) else 'ac'
+
+    def seconds(subgroup, setting):
+        value = sections.get(f'user\\powerschemes\\{plan}\\{subgroup}\\{setting}', {}).get(f'{part}settingindex')
+        if value is None:
+            value = sections.get(f'powersettings\\{subgroup}\\{setting}\\defaultpowerschemevalues\\{plan}',
+                                 {}).get(f'{part}settingindex', 0)
+        return value if isinstance(value, int) else 0
+    video, sleep, hibernate = seconds(*WIN7_VIDEO), seconds(*WIN7_SLEEP), seconds(*WIN7_HIBERNATE)
+    if sleep:
+        return Power(video, sleep, 'suspend')
+    return Power(video, hibernate, 'hibernate' if hibernate else 'suspend')
+
+
+def power(prefix, batteries=None, win7=False):
     """The active Power Options scheme's times, as the AC or battery part
-    applies now; None when the prefix has no scheme."""
+    applies now; None when the prefix has no scheme. WIN7: the Windows 7
+    session's power plan instead."""
+    if win7:
+        return win7_power(prefix, batteries)
     current = keyboard.registry_values(Path(prefix), POWER_KEY).get('CurrentPowerPolicy', '')
     if not current.isdigit():
         return None
@@ -241,15 +301,18 @@ class Helper:
 
 class Screen:
     def __init__(self, *, prefix, ipc, logs, env, saver_command, idle_command=None, lock_command=None,
-                 logind_command=None, dpms=0, standby=False, agent_command=None):
+                 logind_command=None, dpms=0, standby=False, agent_command=None, win7=False):
         """SAVER_COMMAND runs a Windows program (the session's Wine); a
         command that is None leaves its part out. DPMS: seconds idle before
         the monitor goes off, 0 for never. STANDBY: keep a lock screen
-        started and waiting. AGENT_COMMAND: the polkit agent."""
+        started and waiting. AGENT_COMMAND: the polkit agent. WIN7: the
+        Windows 7 session: its power plan, and no screen savers (idle-watch
+        then serves the power times only)."""
         self.prefix, self.ipc, self.logs, self.env = Path(prefix), Path(ipc), Path(logs), env
         self.saver_command = list(saver_command)
         self.idle_command, self.lock_command, self.logind_command = idle_command, lock_command, logind_command
         self.dpms = dpms
+        self.win7 = win7
         self.idle = self.logind = self.lock = None  # Helpers
         self.standby = None                         # the lock screen that waits
         self.standby_wanted = standby
@@ -310,7 +373,7 @@ class Screen:
         if not self.started:
             return
         changed = self.watch.paths() if self.watch else set()
-        if self.prefix / 'user.reg' in changed:
+        if {self.prefix / 'user.reg', self.prefix / 'system.reg'} & changed:
             self.apply_settings()
         if self.request in changed and self.request.exists():
             self.request.unlink(missing_ok=True)
@@ -385,14 +448,14 @@ class Screen:
         self.current = settings(self.prefix)
         if not self.idle:
             return
-        scheme = power(self.prefix) or Power(self.dpms, 0, 'suspend')
+        scheme = power(self.prefix, win7=self.win7) or Power(self.dpms, 0, 'suspend')
         if scheme != self.power:
             if not self.power or scheme.video != self.power.video:
                 self.idle.send(f'dpms {scheme.video}')
             if not self.power or scheme.sleep != self.power.sleep:
                 self.idle.send(f'sleep {scheme.sleep}')
             self.power = scheme
-        command = f'idle {self.current.timeout}' if self.current.timeout else 'off'
+        command = f'idle {self.current.timeout}' if self.current.timeout and not self.win7 else 'off'
         if command != self.sent:
             # Only a change: a new time starts idle-watch's report afresh.
             self.sent = command

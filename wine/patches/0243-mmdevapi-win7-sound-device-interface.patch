@@ -1,0 +1,140 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi: Give Windows 7's Sound dialog the device interface it asks for in the Windows 7 session
+
+Purpose: Windows 7's Sound dialog (mmsys.cpl, from the volume icon's
+Playback and Recording devices) lists the audio devices: it said "オー
+ディオ デバイスがインストールされていません" (no audio devices are
+installed) in the Windows 7 session.
+Windows 7 behavior: the dialog enumerates the endpoints and asks each
+IMMDevice for an interface {ed899cbb-5613-4541-a78f-66302f0ce211}, which
+is not documented; a device without it is not listed.
+Wine before: MMDevice's QueryInterface knows IMMDevice and IMMEndpoint
+only (E_NOINTERFACE).
+Change: in the Windows 7 session, 64-bit devices give an object for that
+interface whose methods succeed without changing the caller's data. The
+dialog calls its 5th and 9th methods with a pointer into its own record
+of the device (traced, not disassembled); with methods that fail it still
+lists nothing, with these it lists Wine's endpoints and their properties
+open. Only on x64, where the caller removes the arguments, which are not
+known, from the stack.
+Evidence: +mmdevapi shows the QueryInterface for each endpoint; the
+Playback and Recording tabs list "Out: default" and "PulseAudio Input",
+and their Properties open.
+Scope: only with WIN4WINE_SHELL=win7 and only 64-bit; the dialog's status
+line ("既定のデバイス"), the default device's check mark and the level
+meter do not come yet.
+---
+ dlls/mmdevapi/devenum.c          | 59 ++++++++++++++++++++++++++++++++
+ dlls/mmdevapi/mmdevapi_private.h |  1 +
+ 2 files changed, 60 insertions(+)
+
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index 977cc30c..de9b4fca 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -39,6 +39,7 @@
+ 
+ #include "mmdevapi_private.h"
+ #include "devpkey.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
+ 
+@@ -67,6 +68,9 @@ static const IMMDeviceCollectionVtbl MMDevColVtbl;
+ static const IMMDeviceVtbl MMDeviceVtbl;
+ static const IPropertyStoreVtbl MMDevPropVtbl;
+ static const IMMEndpointVtbl MMEndpointVtbl;
++#ifdef _WIN64
++static const void *win7_device_vtbl[19];
++#endif
+ 
+ static MMDevEnumImpl enumerator;
+ static struct list device_list = LIST_INIT(device_list);
+@@ -471,6 +475,9 @@ static MMDevice *MMDevice_Create(const WCHAR *name, GUID *id, EDataFlow flow, DW
+ 
+         cur->IMMDevice_iface.lpVtbl = &MMDeviceVtbl;
+         cur->IMMEndpoint_iface.lpVtbl = &MMEndpointVtbl;
++#ifdef _WIN64
++        cur->win7_iface.lpVtbl = (void *)win7_device_vtbl;
++#endif
+ 
+         list_add_tail(&device_list, &cur->entry);
+     }else if(cur->ref > 0)
+@@ -725,6 +732,54 @@ static inline MMDevice *impl_from_IMMDevice(IMMDevice *iface)
+     return CONTAINING_RECORD(iface, MMDevice, IMMDevice_iface);
+ }
+ 
++#ifdef _WIN64
++/***********************************************************************
++ * An interface that Windows 7's Sound dialog (mmsys.cpl) asks each device
++ * for, which is not documented. Without it the dialog lists no devices
++ * ("no audio devices are installed"); with methods that succeed and leave
++ * the dialog's data as it is, it lists them. Only in the Windows 7 session,
++ * and only for 64-bit programs: the methods take arguments that are not
++ * known, which the caller removes from the stack on x64 alone.
++ */
++static const GUID IID_win7_sound_device = {0xed899cbb,0x5613,0x4541,{0xa7,0x8f,0x66,0x30,0x2f,0x0c,0xe2,0x11}};
++
++static MMDevice *impl_from_win7_iface(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, MMDevice, win7_iface);
++}
++
++static HRESULT WINAPI win7_device_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
++{
++    return IMMDevice_QueryInterface(&impl_from_win7_iface(iface)->IMMDevice_iface, riid, ppv);
++}
++
++static ULONG WINAPI win7_device_AddRef(IUnknown *iface)
++{
++    return IMMDevice_AddRef(&impl_from_win7_iface(iface)->IMMDevice_iface);
++}
++
++static ULONG WINAPI win7_device_Release(IUnknown *iface)
++{
++    return IMMDevice_Release(&impl_from_win7_iface(iface)->IMMDevice_iface);
++}
++
++static HRESULT WINAPI win7_device_method(IUnknown *iface)
++{
++    TRACE("(%p)\n", iface);
++    return S_OK;
++}
++
++/* the dialog calls the 5th and 9th methods; more are given in case */
++static const void *win7_device_vtbl[19] =
++{
++    win7_device_QueryInterface, win7_device_AddRef, win7_device_Release,
++    win7_device_method, win7_device_method, win7_device_method, win7_device_method,
++    win7_device_method, win7_device_method, win7_device_method, win7_device_method,
++    win7_device_method, win7_device_method, win7_device_method, win7_device_method,
++    win7_device_method, win7_device_method, win7_device_method, win7_device_method,
++};
++#endif
++
+ static HRESULT WINAPI MMDevice_QueryInterface(IMMDevice *iface, REFIID riid, void **ppv)
+ {
+     MMDevice *This = impl_from_IMMDevice(iface);
+@@ -738,6 +793,10 @@ static HRESULT WINAPI MMDevice_QueryInterface(IMMDevice *iface, REFIID riid, voi
+         *ppv = &This->IMMDevice_iface;
+     else if (IsEqualIID(riid, &IID_IMMEndpoint))
+         *ppv = &This->IMMEndpoint_iface;
++#ifdef _WIN64
++    else if (IsEqualIID(riid, &IID_win7_sound_device) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        *ppv = &This->win7_iface;
++#endif
+     if (*ppv)
+     {
+         IUnknown_AddRef((IUnknown*)*ppv);
+diff --git a/dlls/mmdevapi/mmdevapi_private.h b/dlls/mmdevapi/mmdevapi_private.h
+index 73a8bae8..667eadef 100644
+--- a/dlls/mmdevapi/mmdevapi_private.h
++++ b/dlls/mmdevapi/mmdevapi_private.h
+@@ -104,6 +104,7 @@ extern DriverFuncs drvs;
+ typedef struct MMDevice {
+     IMMDevice IMMDevice_iface;
+     IMMEndpoint IMMEndpoint_iface;
++    IUnknown win7_iface;
+     LONG ref;
+ 
+     EDataFlow flow;

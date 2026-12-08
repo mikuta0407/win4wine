@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Ask for an administrator's password, over the screen faded to XP's grey.
+"""Ask for an administrator's password, over the screen faded to XP's grey
+(dimmed as Windows 7's secure desktop in the Windows 7 shell).
 
   xp-permission.py --assets DIR [--dpi N] [--lock-request PATH]
   xp-permission.py --assets DIR --preview OUT.png    draws it, without X
@@ -79,10 +80,15 @@ def load(args, line):
     import welcome
     assets = Path(args.assets or json.loads(welcome.CONFIG.read_text())['assets'])
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'win4wine/welcome'
-    welcome.use_fonts(assets, cache)  # before any text is drawn
     import permission
+    if permission.shell_of(assets) in ('reactos', 'win7'):
+        # ReactOS's shell: its Tahoma and the LiveCD's CJK fallback (greeter/rosdialog.py);
+        # Windows 7's: Segoe UI and Meiryo.
+        os.environ['FONTCONFIG_FILE'] = str(welcome.fontconfig(assets / 'fonts', cache))
+    else:
+        welcome.use_fonts(assets, cache)  # before any text is drawn
     request = permission.Request(line)
-    dialog = permission.Dialog(assets, args.dpi)
+    dialog = permission.dialog(assets, args.dpi)
     helper = shlex.split(args.helper) if args.helper else [permission.HELPER]
     return dialog, permission.Prompt(request, dialog.layout, helper)
 
@@ -157,9 +163,9 @@ def show(args, dialog, prompt, signals):
                     canvas[start:start + row] = image[y * row:(y + 1) * row]
             return bytes(canvas)
 
-        faded = permission.fade(picture(), width, height)
+        faded = dialog.fade(picture(), width, height)
         background = permission.surface_of(faded, width, height)
-        x, y = dialog.layout.origin(width, height)
+        x, y = dialog.current(prompt).origin(width, height)
         pixmap = root.create_pixmap(width, height, depth)
         gc = pixmap.create_gc()
 
@@ -174,20 +180,26 @@ def show(args, dialog, prompt, signals):
             window.change_attributes(background_pixmap=pixmap)
             window.clear_area(left, top, w, h)
 
-        frames, drawn = {}, None
+        frames, drawn, placed = {}, None, None
 
         def draw(whole=False):
-            nonlocal drawn
+            nonlocal drawn, placed, x, y
             wanted = prompt.version, prompt.caret
             if wanted == drawn and not whole:
                 return
+            # Windows 7's grows for an error, and stays in the middle.
+            layout = dialog.current(prompt)
+            x, y = layout.origin(width, height)
+            if placed not in (None, (x, y, layout.width, layout.height)):
+                whole = True
+            placed = x, y, layout.width, layout.height
             # A blinking caret goes between two images.
             if drawn is None or drawn[0] != prompt.version:
                 frames.clear()
             if prompt.caret not in frames:
                 frames[prompt.caret] = bytes(dialog.render(prompt, background, x, y).get_data())
             data = frames[prompt.caret]
-            w, h = dialog.layout.width, dialog.layout.height
+            w, h = layout.width, layout.height
             if whole:
                 # At once, so that the screen goes from itself to the finished picture.
                 picture = bytearray(faded)

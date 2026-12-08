@@ -1,0 +1,82 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rundll32: Run Windows 7's shell32 entry points in the Windows 7 shell's copy of rundll32
+
+Purpose: Windows 7's Control Panel items Folder Options and Taskbar and
+Start Menu opened nothing.
+Windows behavior: the items run "rundll32.exe shell32.dll,Options_RunDLL 0"
+and "... 1" (+process trace in Wine); Windows 7's shell32 shows the Folder
+Options dialog and has the shell open its taskbar properties.
+Wine before: in the Windows 7 shell's session rundll32.exe keeps Wine's
+shell32 (the prefix's per-program overrides), which has no
+Options_RunDLL; rundll32 logged "Unable to find the entry point".
+Change: in the Windows 7 shell's session, when shell32.dll lacks the entry
+point, rundll32 runs the same command line in C:\w7\w7-rundll32.exe, a copy
+of Wine's rundll32 that the prefix keeps (prefix/win7.py) and that gets
+Windows 7's shell DLLs like the session's other programs, and returns its
+exit code. A Wine environment variable cannot do it: a new process gets the
+Unix environment of its parent, not the Windows one.
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7), and
+only for entry points that Wine's shell32 does not have.
+---
+ programs/rundll32/rundll32.c | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/programs/rundll32/rundll32.c b/programs/rundll32/rundll32.c
+index 2ab635a2..63afedf4 100644
+--- a/programs/rundll32/rundll32.c
++++ b/programs/rundll32/rundll32.c
+@@ -39,6 +39,7 @@
+ #include "wine/winbase16.h"
+ #include "wine/asm.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(rundll32);
+ 
+@@ -214,6 +215,37 @@ static WCHAR *parse_arguments( WCHAR *cmdline, WCHAR **dll, WCHAR **entrypoint )
+     return p;
+ }
+ 
++/* In the Windows 7 shell's session, an entry point of shell32.dll that Wine's
++ * shell32 does not have (Options_RunDLL: the Control Panel's Folder Options
++ * and Taskbar and Start Menu) runs in the copy of rundll32 that prefix/win7.py
++ * keeps as C:\\w7\\w7-rundll32.exe: that name gets Windows 7's shell DLLs, as
++ * the session's other programs do, where rundll32.exe keeps Wine's. */
++static void reexec_win7_shell( WCHAR *args, const WCHAR *dll )
++{
++    static const WCHAR app[] = L"C:\\w7\\w7-rundll32.exe";
++    const WCHAR *name = wcsrchr( dll, '\\' ) ? wcsrchr( dll, '\\' ) + 1 : dll;
++    STARTUPINFOW si = { sizeof(si) };
++    PROCESS_INFORMATION pi;
++    WCHAR self[MAX_PATH], *cmdline;
++    DWORD exit_code;
++    SIZE_T len;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    if (wcsicmp( name, L"shell32.dll" ) && wcsicmp( name, L"shell32" )) return;
++    if (GetFileAttributesW( app ) == INVALID_FILE_ATTRIBUTES) return;
++    if (GetModuleFileNameW( NULL, self, MAX_PATH ) && !wcsicmp( self, app )) return;
++
++    len = wcslen(app) + wcslen(args) + 4;
++    cmdline = malloc( len * sizeof(WCHAR) );
++    swprintf( cmdline, len, L"\"%s\" %s", app, args );
++    TRACE( "restarting with Windows 7's shell DLLs: %s\n", debugstr_w(cmdline) );
++    GetStartupInfoW( &si );
++    if (!CreateProcessW( app, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi )) return;
++    WaitForSingleObject( pi.hProcess, INFINITE );
++    GetExitCodeProcess( pi.hProcess, &exit_code );
++    ExitProcess( exit_code );
++}
++
+ static void reexec_self( WCHAR *args, WORD machine )
+ {
+     SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION machines[8];
+@@ -324,6 +356,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE hOldInstance, LPWSTR szCmdLine
+ #endif
+     }
+ 
++    if (!entry_point && hDll) reexec_win7_shell( szCmdLine, szDllName );
++
+     if (!entry_point)
+     {
+         /* Windows has a MessageBox here... */

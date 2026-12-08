@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 20
+VERSION = 24
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -66,6 +66,10 @@ NAMES = (
 # thumbnails).
 NATIVE = ('explorerframe', 'shell32', 'shlwapi', 'propsys', 'shdocvw', 'dui70', 'duser', 'profapi',
           'thumbcache', 'linkinfo')
+# Those of NATIVE that Wine has no DLL of: Wine's programs get no override for
+# them (builtin only made them fail to load, as Power Options' powercpl.dll
+# did in rundll32.exe).
+NO_BUILTIN = ('dui70', 'duser', 'thumbcache', 'linkinfo')
 # Native in the shell only: the taskbar's volume, the Start menu's
 # branding, user picture and shut down, and the print queue and printer
 # properties of Devices and Printers (Wine's printui.dll has no queue window,
@@ -169,6 +173,13 @@ class Prefix:
                 self.place(source, system / source.name)
             for source in sorted(native.glob('*/*.mui')):
                 self.place(source, system / source.parent.name / source.name)
+        # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
+        # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
+        # Windows 7's shell32 has in it (Wine 0259), as the Control Panel's Folder
+        # Options and Taskbar and Start Menu.
+        rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
+        if rundll32.is_file():
+            self.place(rundll32, self.path / 'drive_c/w7/w7-rundll32.exe')
         # Wine's own Common Controls 6, for every other program.
         wine_controls = self.wine.parent.parent / 'lib/wine/x86_64-windows/comctl32_v6.dll'
         assembly = self.path / f'drive_c/windows/winsxs/{SXS}/comctl32.dll'
@@ -183,7 +194,11 @@ class Prefix:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'native,builtin')
             self.reg(r'HKCU\Software\Wine\AppDefaults\w7-explorer.exe\DllOverrides', name, 'native')
             for program in WINE_PROGRAMS:
-                self.reg(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', name, 'builtin')
+                if name in NO_BUILTIN:
+                    self.run('reg', 'delete', rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides',
+                             '/v', name, '/f', check=False)
+                else:
+                    self.reg(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', name, 'builtin')
         for name in SHELL_ONLY:
             # Prefixes made before SHELL_ONLY had them in every program.
             self.run('reg', 'delete', r'HKCU\Software\Wine\DllOverrides', '/v', name, '/f', check=False)
@@ -301,6 +316,17 @@ class Prefix:
                          '/d', r'@C:\w7\res\notepad.exe.mui,-469', '/f', view)
                 self.run('reg', 'add', r'HKCR\.txt\ShellNew', '/v', 'ItemName', '/t', 'REG_EXPAND_SZ',
                          '/d', r'@C:\w7\res\notepad.exe.mui,-470', '/f', view)
+        # ShellWindows is the shell's own (explorer registers it, as on Windows 7,
+        # where the class has no InprocServer32): with Wine's ieframe.dll in the
+        # 64-bit view, the Control Panel's IOpenControlPanel found no window to
+        # open Display or Screen Resolution in.
+        self.run('reg', 'delete', r'HKCR\CLSID\{9BA05972-F6A8-11CF-A442-00A0C90A8F39}\InprocServer32', '/f',
+                 '/reg:64', check=False)
+        # Windows 7 SP1's service pack (the System page's "Service Pack 1"); the
+        # version stays Windows 10's: with Windows 7's (Wine's Version=win7)
+        # the page left out its System Protection link.
+        self.reg(nt, 'CSDVersion', 'Service Pack 1')
+        self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Linux tray icons and the input method's mode stay in the notification
         # area (Windows 7's "always show all icons and notifications").
         self.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer', 'EnableAutoTray', 0, 'REG_DWORD')
@@ -580,13 +606,13 @@ def class_servers(text, dlls, skip=()):
     return lines
 
 
-def devices(prefix, assets):
-    """Devices and Printers (extract/win7.py's DEVICES): their files in
-    system32 where missing or older, the device metadata store that the
-    provider of the device display objects watches, and their registrations,
-    once per registry-devices.reg. Nothing for an extraction without them."""
-    source = assets / 'devices'
-    registry = assets / 'registry-devices.reg'
+def system_files(prefix, assets, folder, title):
+    """Windows 7's files that have no Wine counterpart (extract/win7.py's
+    DEVICES in devices/, TRAY in tray/, SETTINGS in settings/): placed in
+    system32 where missing or older, and their registrations imported once
+    per registry-FOLDER.reg. Nothing for an extraction without them."""
+    source = assets / folder
+    registry = assets / f'registry-{folder}.reg'
     if not source.is_dir() or not registry.is_file():
         return
     ui = json.loads((assets / 'media.json').read_text())['ui_language']
@@ -595,18 +621,76 @@ def devices(prefix, assets):
             prefix.place(path, prefix.system / path.name)
     for path in sorted(source.glob(f'{ui}/*.mui')):
         prefix.place(path, prefix.system / ui / path.name)
-    (prefix.path / 'drive_c/ProgramData/Microsoft/Windows/DeviceMetadataStore').mkdir(parents=True, exist_ok=True)
-    marker = prefix.path / '.w7-devices'
+    marker = prefix.path / f'.w7-{folder}'
     digest = hashlib.sha256(registry.read_bytes()).hexdigest()
     if marker.is_file() and marker.read_text().strip() == digest:
         return
-    print('Registering Devices and Printers', flush=True)
+    print(f'Registering {title}', flush=True)
     try:
         prefix.run('regedit', '/s', windows_path(registry), timeout=600)
         prefix.wait()
     finally:
         prefix.stop()
     marker.write_text(digest + '\n')
+
+
+def devices(prefix, assets):
+    """Devices and Printers, with the device metadata store that the provider
+    of the device display objects watches."""
+    if (assets / 'devices').is_dir():
+        (prefix.path / 'drive_c/ProgramData/Microsoft/Windows/DeviceMetadataStore').mkdir(parents=True, exist_ok=True)
+    system_files(prefix, assets, 'devices', 'Devices and Printers')
+
+
+def tray(prefix, assets):
+    """The notification area's volume and power icons. The volume flyout
+    (SndVol.exe) takes the frameless look of Windows 7 without glass only
+    when it is told it runs on Windows 7: the prefix says Windows 10, for
+    which it expects the desktop composition that Wine reports."""
+    system_files(prefix, assets, 'tray', 'the notification area\'s system icons')
+    if (assets / 'tray').is_dir():
+        if registry_values(prefix.path / 'user.reg',
+                           r'Software\\Wine\\AppDefaults\\SndVol.exe').get('Version') != '"win7"':
+            try:
+                prefix.reg(r'HKCU\Software\Wine\AppDefaults\SndVol.exe', 'Version', 'win7')
+            finally:
+                prefix.stop()
+
+
+# The power plan object of powercpl.dll, which Power Options' advanced settings
+# create to save their changes. Registered alone: the rest of powercpl.dll's
+# component is the Control Panel page of Power Options, which needs Windows 7's
+# own Control Panel window.
+POWER_PLAN_OBJECT = '{5BFF4E02-D379-4050-A382-C6504A980D46}'
+
+
+def settings_dialogs(prefix, assets):
+    """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
+    Power Options, System Properties, and the Display and System pages in the
+    Control Panel window)."""
+    system_files(prefix, assets, 'settings', 'the settings dialogs')
+    if not (assets / 'settings/powercpl.dll').is_file():
+        return
+    key = rf'Software\\Classes\\CLSID\\{POWER_PLAN_OBJECT}\\InProcServer32'
+    if registry_values(prefix.path / 'system.reg', key).get('ThreadingModel') != '"Apartment"':
+        try:
+            prefix.run('reg', 'add', rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', '/ve', '/t', 'REG_EXPAND_SZ',
+                       '/d', r'%SystemRoot%\system32\powercpl.dll', '/f', '/reg:64')
+            prefix.reg(rf'HKCR\CLSID\{POWER_PLAN_OBJECT}\InProcServer32', 'ThreadingModel', 'Apartment')
+        finally:
+            prefix.stop()
+
+
+def branding(prefix, assets):
+    """The edition's name and logo, which winbrand.dll reads from
+    C:\\Windows\\Branding as on Windows 7 (the System page's Windows Edition)."""
+    source = assets / 'branding'
+    target = prefix.path / 'drive_c/windows/Branding'
+    ui = json.loads((assets / 'media.json').read_text())['ui_language']
+    for name, folder in (('basebrd.dll', 'Basebrd'), (f'{ui}/basebrd.dll.mui', 'Basebrd'),
+                         ('shellbrd.dll', 'ShellBrd')):
+        if (source / name).is_file():
+            prefix.place(source / name, target / folder / name)
 
 
 def wow64_files(prefix, assets, ui):
@@ -788,6 +872,9 @@ def stage(dest, wine=None):
         controls_strings(prefix, Path(config['assets']))
         start_panel_defaults(prefix, Path(config['assets']))
         devices(prefix, Path(config['assets']))
+        tray(prefix, Path(config['assets']))
+        settings_dialogs(prefix, Path(config['assets']))
+        branding(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:

@@ -448,7 +448,9 @@ static BOOL CALLBACK collect(HWND hwnd, LPARAM unused)
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     (void)unused;
     if (hung_replaced(hwnd)) return TRUE;
-    if (!IsWindowVisible(hwnd) || ((ex & WS_EX_TOOLWINDOW) && !(ex & WS_EX_APPWINDOW))) return TRUE;
+    /* As Windows: tool windows and WS_EX_NOACTIVATE ones (such as Windows 7's
+     * volume flyout) have no button unless WS_EX_APPWINDOW asks for one. */
+    if (!IsWindowVisible(hwnd) || ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) && !(ex & WS_EX_APPWINDOW))) return TRUE;
     if (GetWindow(hwnd, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return TRUE;
     GetClassNameW(hwnd, name, 80);
     if (!wcsicmp(name, L"Progman") || !wcsicmp(name, L"Shell_TrayWnd") || !wcsicmp(name, L"WorkerW") || !wcsicmp(name, L"DV2ControlHost")) return TRUE;

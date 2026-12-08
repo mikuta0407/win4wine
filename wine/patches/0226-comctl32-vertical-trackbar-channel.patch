@@ -1,0 +1,80 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: A vertical trackbar's channel rectangle as Windows gives it
+
+Purpose: Windows 7's Volume Mixer draws its peak meters beside the
+volume sliders at the slider channel's size.
+Windows behavior: TBM_GETCHANNELRECT of a TBS_VERT trackbar gives the
+channel as if the trackbar were horizontal: its x and y swapped
+(Windows 7 and XP's Common Controls 5, measured with a probe).
+Wine before: the channel rectangle in client coordinates, so the mixer's
+meters were drawn sideways and too wide.
+Change: TBM_GETCHANNELRECT swaps x and y for TBS_VERT. Tests.
+Scope: every prefix.
+---
+ dlls/comctl32/tests/trackbar.c | 23 +++++++++++++++++++++++
+ dlls/comctl32/trackbar.c       | 11 +++++++++++
+ 2 files changed, 34 insertions(+)
+
+diff --git a/dlls/comctl32/tests/trackbar.c b/dlls/comctl32/tests/trackbar.c
+index 86fb1ce1..ca27a6d6 100644
+--- a/dlls/comctl32/tests/trackbar.c
++++ b/dlls/comctl32/tests/trackbar.c
+@@ -1418,6 +1418,28 @@ static void test_create(void)
+     DestroyWindow(hWndTrackbar);
+ }
+ 
++static void test_channel_rect(void)
++{
++    RECT channel, client;
++    HWND hwnd;
++
++    /* a vertical trackbar's channel comes with its x and y swapped */
++    hwnd = CreateWindowA(TRACKBAR_CLASSA, "", WS_CHILD | WS_VISIBLE | TBS_VERT | TBS_NOTICKS, 0, 0, 30, 169,
++                         hWndParent, NULL, NULL, NULL);
++    GetClientRect(hwnd, &client);
++    SendMessageA(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
++    ok(channel.right - channel.left > client.right, "Unexpected channel %s\n", wine_dbgstr_rect(&channel));
++    ok(channel.bottom - channel.top < client.right, "Unexpected channel %s\n", wine_dbgstr_rect(&channel));
++    DestroyWindow(hwnd);
++
++    hwnd = CreateWindowA(TRACKBAR_CLASSA, "", WS_CHILD | WS_VISIBLE | TBS_NOTICKS, 0, 0, 169, 30,
++                         hWndParent, NULL, NULL, NULL);
++    SendMessageA(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&channel);
++    ok(channel.right - channel.left > 100, "Unexpected channel %s\n", wine_dbgstr_rect(&channel));
++    ok(channel.bottom - channel.top < 30, "Unexpected channel %s\n", wine_dbgstr_rect(&channel));
++    DestroyWindow(hwnd);
++}
++
+ START_TEST(trackbar)
+ {
+     ULONG_PTR cookie;
+@@ -1453,6 +1475,7 @@ START_TEST(trackbar)
+     test_TBS_AUTOTICKS();
+     test_ignore_selection();
+     test_initial_state();
++    test_channel_rect();
+ 
+     if (!load_v6_module(&cookie, &ctxt))
+         return;
+diff --git a/dlls/comctl32/trackbar.c b/dlls/comctl32/trackbar.c
+index 3ffb8e0a..5142e792 100644
+--- a/dlls/comctl32/trackbar.c
++++ b/dlls/comctl32/trackbar.c
+@@ -1159,6 +1159,17 @@ TRACKBAR_GetChannelRect (const TRACKBAR_INFO *infoPtr, LPRECT lprc)
+ {
+     if (lprc == NULL) return 0;
+ 
++    /* win4wine: a vertical trackbar's channel comes as if it were horizontal,
++     * its x and y swapped (Windows 7, measured); Windows 7's Volume Mixer
++     * sizes its meter from it. */
++    if (infoPtr->dwStyle & TBS_VERT)
++    {
++        lprc->left   = infoPtr->rcChannel.top;
++        lprc->right  = infoPtr->rcChannel.bottom;
++        lprc->top    = infoPtr->rcChannel.left;
++        lprc->bottom = infoPtr->rcChannel.right;
++        return 0;
++    }
+     lprc->left   = infoPtr->rcChannel.left;
+     lprc->right  = infoPtr->rcChannel.right;
+     lprc->bottom = infoPtr->rcChannel.bottom;

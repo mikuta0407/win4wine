@@ -7,11 +7,15 @@
   settings.py input-prefix PREFIX the same from the prefix's registry (at logon)
   settings.py sleep ACTION        suspend or hibernate the system now
   settings.py display             record the outputs' modes, as Windows keeps them
-  settings.py display-restore     set the recorded modes again (at logon)
+  settings.py display-restore     probe the outputs, set the recorded modes again (at logon)
   settings.py hostname NAME       rename the computer
   settings.py description TEXT    describe it (its "pretty" host name)
   settings.py ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
   settings.py ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)
+  settings.py adapters FILE       the network adapters and their TCP/IP settings, into FILE
+  settings.py ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE
+  settings.py ntp on|off          synchronize with network time servers, or not
+  settings.py ntp-sync            synchronize now; exit status 0 when it did
 
 The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0213)
 when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
@@ -20,8 +24,11 @@ Properties does. systemd-timedated makes the change; polkit asks for an
 administrator's password where the system wants one, through the session's
 agent (session/polkit-agent.c). Exit status 0 when the change was made.
 
-The clock is not set while the system synchronizes it with network time
-servers: timedated refuses, as it would undo the change.
+timedated does not set the clock while the system synchronizes it with
+network time servers (it would undo the change): a time set by hand turns
+the synchronization off first (exit status 2: Wine then says so to the time
+service, so Internet Time shows it off), and on again if the time is not set
+after all.
 
 Mouse and Keyboard Properties (Wine patch 0214 passes their values whenever
 one changes): speed (pointer speed 1 to 20), accel ("Enhance pointer
@@ -40,7 +47,9 @@ Display Properties' screen resolution (Wine patch 0217): Wine sets the mode
 through XRandR itself and runs "display" when the mode is kept in the
 registry; the outputs' modes, rates and places then go to displays.json in
 the session's state directory, and the session sets them again at the next
-logon on X ("display-restore"), as Windows starts with its saved mode.
+logon on X ("display-restore", which first has the X server probe the
+outputs: after its reset at logon an output has no EDID until a probe, and
+Wine named the monitor without it), as Windows starts with its saved mode.
 Outputs that are not connected then, or no longer offer the mode, keep
 theirs.
 
@@ -67,14 +76,38 @@ new settings (nmcli device reapply), or the connection is activated again,
 without waiting for it. NetworkManager asks polkit for an administrator's
 password where the system wants one. Exit status 0 when the change was made,
 3 for a value NetworkManager does not take.
+
+ReactOS's Network Connections (its netshell.dll and netcfgx.dll) list the
+network adapters that Wine's setupapi.dll makes of the Linux interfaces
+(Wine patch 0261), from adapters: a block of KEY=VALUE lines for each
+Ethernet or wireless interface, the blocks apart by an empty line, with
+index (the interface's index, which Wine's adapter has too), name, model
+(the device's, from udev), uuid (the NetworkManager profile that the
+interface uses or would use, or none) and that profile's ipv4-get settings.
+The TCP/IP settings that ReactOS's dialogs change go back with ipv4-set.
+
+Internet Time (Wine's w32time.dll, Wine patch 0237, the Windows Time
+service that Date and Time asks): ntp-status writes can (the system has an
+NTP client that systemd-timedated drives), enabled (it runs), synchronized
+(the kernel's clock is), server (the server systemd-timesyncd uses, or the
+first it is given; empty for other clients), last (systemd-timesyncd's last
+synchronization, seconds since 1970; 0 when not known) and poll (its
+seconds between synchronizations; 0 when not known). ntp turns the client
+on or off through timedated; ntp-sync has it synchronize again (restarting
+systemd-timesyncd, or turning another client off and on), waiting up to 15
+seconds. polkit asks for an administrator's password where the system wants
+one.
 """
+import json
 import os
 from pathlib import Path
 import re
 import signal
 import socket
+import shutil
 import subprocess
 import sys
+import time
 import ipaddress
 import xml.etree.ElementTree as ElementTree
 
@@ -98,6 +131,10 @@ RENAMED = {
     'Asia/Rangoon': 'Asia/Yangon',
 }
 TIMEDATE = ('org.freedesktop.timedate1', '/org/freedesktop/timedate1', 'org.freedesktop.timedate1')
+TIMESYNC = ('org.freedesktop.timesync1', '/org/freedesktop/timesync1', 'org.freedesktop.timesync1.Manager')
+# Touched by systemd-timesyncd at each synchronization.
+TIMESYNC_CLOCK = Path('/var/lib/systemd/timesync/clock')
+SYSTEMD = ('org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager')
 HOSTNAME = ('org.freedesktop.hostname1', '/org/freedesktop/hostname1', 'org.freedesktop.hostname1')
 # A host name Linux takes: labels of letters, digits and hyphens, not at either end.
 LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
@@ -123,7 +160,22 @@ def timedate(method, signature, *arguments):
 
 
 def set_time(seconds):
-    return timedate('SetTime', 'xbb', round(float(seconds) * 1000000), 'false', 'true')
+    """Set the clock; the exit status: 0 when set, 2 when set with network
+    time synchronization turned off, 1 when not set. timedated refuses while
+    NTP is on ("Automatic time synchronization is enabled"): a time set by
+    hand turns synchronization off first (Wine patch 0213 then writes the
+    time service's setting, which Internet Time shows), and on again if the
+    time is not set after all."""
+    ntp = bool(get_property(TIMEDATE, 'NTP'))
+    if ntp:
+        log('turning NTP off for a time set by hand')
+        if not set_ntp(False):
+            return 1
+    if timedate('SetTime', 'xbb', round(float(seconds) * 1000000), 'false', 'true'):
+        return 2 if ntp else 0
+    if ntp:
+        set_ntp(True)
+    return 1
 
 
 def set_timezone(key):
@@ -133,6 +185,70 @@ def set_timezone(key):
         log(f'no Linux time zone for {key!r}')
         return False
     return timedate('SetTimezone', 'sb', zone, 'true')
+
+
+def get_property(service, name):
+    """A property of a systemd service, or None."""
+    done = subprocess.run(['busctl', 'get-property', '--json=short', *service, name],
+                          capture_output=True, text=True)
+    if done.returncode:
+        return None
+    try:
+        return json.loads(done.stdout)['data']
+    except (ValueError, KeyError):
+        return None
+
+
+def clock_time():
+    try:
+        return TIMESYNC_CLOCK.stat().st_mtime
+    except OSError:
+        return None
+
+
+def ntp_status(path):
+    can, enabled = get_property(TIMEDATE, 'CanNTP'), get_property(TIMEDATE, 'NTP')
+    # Not asked while off: D-Bus would start systemd-timesyncd.
+    server = (get_property(TIMESYNC, 'ServerName') if enabled else None) or ''
+    if not server and enabled:
+        for name in ('LinkNTPServers', 'SystemNTPServers', 'FallbackNTPServers'):
+            servers = get_property(TIMESYNC, name)
+            if servers:
+                server = servers[0]
+                break
+    # the last synchronization holds while the client is off, as on Windows
+    last = clock_time()
+    lines = [f'can={int(bool(can))}', f'enabled={int(bool(enabled))}',
+             f'synchronized={int(bool(get_property(TIMEDATE, "NTPSynchronized")))}',
+             f'server={server}', f'last={int(last or 0)}',
+             f'poll={((get_property(TIMESYNC, "PollIntervalUSec") if enabled else None) or 0) // 1000000}']
+    Path(path).write_text('\n'.join(lines) + '\n')
+    return True
+
+
+def set_ntp(on):
+    return timedate('SetNTP', 'bb', 'true' if on else 'false', 'true')
+
+
+def ntp_sync():
+    """Restart the NTP client, then wait for it to synchronize."""
+    if not get_property(TIMEDATE, 'NTP'):
+        return False
+    start = time.time()
+    # One request, so that polkit asks once: systemd-timesyncd synchronizes
+    # when it starts; another client is turned off and on through timedated.
+    if get_property(TIMESYNC, 'PollIntervalUSec') is not None:
+        if not call(SYSTEMD, 'RestartUnit', 'ss', 'systemd-timesyncd.service', 'replace'):
+            return False
+    elif not set_ntp(False) or not set_ntp(True):
+        return False
+    while time.time() - start < 15:
+        last = clock_time()
+        if (last is not None and last >= int(start)) or (last is None and get_property(TIMEDATE, 'NTPSynchronized')):
+            return True
+        time.sleep(0.5)
+    log('ntp-sync: not synchronized')
+    return False
 
 
 INPUT_DEFAULTS = {'speed': 10, 'accel': 1, 'swap': 0, 'delay': 1, 'rate': 31, 'seq': 0}
@@ -274,10 +390,12 @@ def displays_file():
     return state / 'win4wine/displays.json'
 
 
-def x_outputs():
+def x_outputs(probe=False):
     """The X server's connected outputs (xrandr): name -> active (mode, rate,
-    position, primary; None when off) and the modes it offers."""
-    listing = subprocess.run(['xrandr', '--current'], capture_output=True, text=True, timeout=10)
+    position, primary; None when off) and the modes it offers. PROBE asks the
+    server to probe the outputs first."""
+    listing = subprocess.run(['xrandr'] if probe else ['xrandr', '--current'], capture_output=True, text=True,
+                             timeout=10)
     outputs, name = {}, None
     for line in listing.stdout.splitlines():
         if not line.startswith(' '):
@@ -327,11 +445,16 @@ def save_display():
 
 
 def restore_display():
-    """Set the recorded outputs' modes again (X); True when nothing was to be done."""
+    """Set the recorded outputs' modes again (X); True when nothing was to be done.
+
+    The outputs are probed first, also when nothing was recorded: after the X
+    server's reset at logon an output has no EDID property until a probe, and
+    Wine, which does not probe, took the monitor for one without EDID
+    ("Display1", a Generic Non-PnP Monitor) until the next mode change."""
     import json
     try:
+        outputs = x_outputs(probe=True)
         saved = json.loads(displays_file().read_text())
-        outputs = x_outputs()
     except FileNotFoundError:
         return True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -374,6 +497,7 @@ def set_description(text):
 IPV4_FIELDS = ('ipv4.method', 'ipv4.addresses', 'ipv4.gateway', 'ipv4.dns', 'ipv4.ignore-auto-dns',
                'ipv4.dns-search', 'ipv4.route-metric', 'ipv4.routes', 'connection.interface-name', 'GENERAL.STATE')
 UUID = re.compile(r'[0-9A-Fa-f-]{8,64}')
+SYS_NET = Path('/sys/class/net')
 
 
 def nmcli(*arguments):
@@ -399,10 +523,18 @@ def default_routes(routes):
 
 
 def ipv4_get(uuid):
+    lines = ipv4_lines(uuid)
+    if lines is None:
+        return 1
+    print('\n'.join(lines))
+    return 0
+
+
+def ipv4_lines(uuid):
     done = nmcli('-t', '-g', ','.join(IPV4_FIELDS), 'connection', 'show', 'uuid', uuid)
     if done.returncode:
         log(f'ipv4-get: {done.stderr.strip()}')
-        return 1
+        return None
     values = dict(zip(IPV4_FIELDS, done.stdout.split('\n')))
     lines = [f"method={values.get('ipv4.method', '')}"]
     lines += [f'address={address}' for address in nm_list(values.get('ipv4.addresses', ''))]
@@ -417,8 +549,60 @@ def ipv4_get(uuid):
     device = values.get('connection.interface-name', '').strip()
     lines.append(f"device={'' if device == '--' else device}")
     lines.append(f"active={1 if values.get('GENERAL.STATE', '').strip() == 'activated' else 0}")
-    print('\n'.join(lines))
-    return 0
+    return lines
+
+
+def interface_profiles():
+    """Interface name -> the UUID of the NetworkManager profile it uses: the
+    active one, or else one made for it (the first that names it)."""
+    profiles = {}
+    done = nmcli('-t', '-f', 'UUID,DEVICE', 'connection', 'show', '--active')
+    for line in done.stdout.splitlines() if not done.returncode else []:
+        uuid, _, device = line.partition(':')
+        if device and device not in profiles:
+            profiles[device] = uuid
+    done = nmcli('-t', '-g', 'UUID', 'connection', 'show')
+    for uuid in done.stdout.split() if not done.returncode else []:
+        named = nmcli('-t', '-g', 'connection.interface-name', 'connection', 'show', 'uuid', uuid)
+        device = named.stdout.strip() if not named.returncode else ''
+        if device and device not in profiles:
+            profiles[device] = uuid
+    return profiles
+
+
+def adapters(target):
+    """The Ethernet and wireless interfaces (ARPHRD_ETHER, not bridges), with
+    their profiles' TCP/IP settings, into TARGET."""
+    blocks = []
+    profiles = interface_profiles() if shutil.which('nmcli') else {}
+    interfaces = []
+    for path in SYS_NET.iterdir():
+        try:
+            if (path / 'type').read_text().strip() == '1' and not (path / 'bridge').exists():
+                interfaces.append((int((path / 'ifindex').read_text()), path))
+        except (OSError, ValueError):
+            continue
+    # in the order the system made them, as Windows names new connections
+    for index, path in sorted(interfaces):
+        model = ''
+        done = subprocess.run(['udevadm', 'info', '-q', 'property', '-p', str(path)],
+                              capture_output=True, text=True)
+        properties = dict(line.partition('=')[::2] for line in done.stdout.splitlines())
+        vendor = properties.get('ID_VENDOR_FROM_DATABASE', '')
+        model = properties.get('ID_MODEL_FROM_DATABASE', '')
+        model = f'{vendor} {model}'.strip() if model else ''
+        uuid = profiles.get(path.name, '')
+        lines = [f'index={index}', f'name={path.name}', f'model={model}', f'uuid={uuid}',
+                 f"wireless={1 if (path / 'wireless').exists() else 0}"]
+        settings = ipv4_lines(uuid) if uuid else None
+        lines += [line for line in settings or [] if not line.startswith(('device=', 'active='))]
+        blocks.append('\n'.join(lines) + '\n')
+    try:
+        Path(target).write_text('\n'.join(blocks))
+    except OSError as error:
+        log(f'adapters: {error}')
+        return False
+    return True
 
 
 def ipv4_values(arguments):
@@ -506,7 +690,7 @@ def sleep(action):
 
 def main(arguments):
     if len(arguments) == 2 and arguments[0] == 'time':
-        return 0 if set_time(arguments[1]) else 1
+        return set_time(arguments[1])
     if len(arguments) == 2 and arguments[0] == 'timezone':
         return 0 if set_timezone(arguments[1]) else 1
     if arguments[:1] == ['input'] and (values := input_values(arguments[1:])) is not None:
@@ -522,6 +706,14 @@ def main(arguments):
     if len(arguments) >= 2 and arguments[0] == 'ipv4-set' and UUID.fullmatch(arguments[1]):
         values = ipv4_values(arguments[2:])
         return 3 if values is None else ipv4_set(arguments[1], values)
+    if len(arguments) == 2 and arguments[0] == 'adapters':
+        return 0 if adapters(arguments[1]) else 1
+    if len(arguments) == 2 and arguments[0] == 'ntp-status':
+        return 0 if ntp_status(arguments[1]) else 1
+    if len(arguments) == 2 and arguments[0] == 'ntp' and arguments[1] in ('on', 'off'):
+        return 0 if set_ntp(arguments[1] == 'on') else 1
+    if arguments == ['ntp-sync']:
+        return 0 if ntp_sync() else 1
     if arguments == ['display']:
         return 0 if save_display() else 1
     if arguments == ['display-restore']:

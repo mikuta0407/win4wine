@@ -490,6 +490,34 @@ class Guard(unittest.TestCase):
         self.registry(scheme=(0, 900, 60))  # no action: the time alone does nothing
         self.assertEqual(screen.power(prefix, batteries=False), screen.Power(60, 0, 'suspend'))
 
+    def test_win7_power(self):
+        """Windows 7's active power plan: its own values, else the defaults; only in the Windows 7 session."""
+        prefix = self.root / 'prefix'
+        self.registry(scheme=(2, 600, 1200))
+        base = 'System\\\\ControlSet001\\\\Control\\\\Power'
+        plan = '381b4222-f694-41f0-9685-ff5bb260df2e'
+
+        def default(subgroup, setting, ac, dc):
+            return (f'[{base}\\\\PowerSettings\\\\{subgroup}\\\\{setting}\\\\DefaultPowerSchemeValues'
+                    f'\\\\{plan}] 1\n"AcSettingIndex"=dword:{ac:08x}\n"DcSettingIndex"=dword:{dc:08x}\n\n')
+        text = ('WINE REGISTRY Version 2\n\n'
+                f'[{base}\\\\User\\\\PowerSchemes] 1\n"ActivePowerScheme"="{plan}"\n\n'
+                + default('7516B95F-F776-4464-8C53-06167F40CC99', '3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e', 600, 300)
+                + default('238C9FA8-0AAD-41ED-83F4-97BE242C8F20', '29f6c1db-86da-48c5-9fdb-f2b67b1f44da', 0, 900)
+                + default('238C9FA8-0AAD-41ED-83F4-97BE242C8F20', '9d7815a6-7ee4-497e-8888-515a05f02364', 1800, 0))
+        (prefix / 'system.reg').write_text(text)
+        self.assertEqual(screen.power(prefix, batteries=False, win7=True), screen.Power(600, 1800, 'hibernate'))
+        self.assertEqual(screen.power(prefix, batteries=True, win7=True), screen.Power(300, 900, 'suspend'))
+        # The other sessions keep XP's scheme.
+        self.assertEqual(screen.power(prefix, batteries=False), screen.Power(1200, 600, 'suspend'))
+        # A changed value of the plan
+        text += (f'[{base}\\\\User\\\\PowerSchemes\\\\{plan}\\\\7516b95f-f776-4464-8c53-06167f40cc99'
+                 '\\\\3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e] 1\n"ACSettingIndex"=dword:000002d0\n\n')
+        (prefix / 'system.reg').write_text(text)
+        self.assertEqual(screen.power(prefix, batteries=False, win7=True), screen.Power(720, 1800, 'hibernate'))
+        (prefix / 'system.reg').unlink()
+        self.assertIsNone(screen.power(prefix, batteries=False, win7=True))
+
     def test_power_followed(self):
         bin_ = self.root / 'bin'
         bin_.mkdir()
@@ -548,9 +576,9 @@ class Setting(unittest.TestCase):
         self.addCleanup(setattr, supervisor, 'POLKIT_AGENT', supervisor.POLKIT_AGENT)
         supervisor.POLKIT_AGENT = self.assets / 'agent'
 
-    def command(self, **changes):
+    def command(self, shell='xp', **changes):
         session = SimpleNamespace(permission_prompt=True, lock_screen=True, dpi=120, ipc=Path('/ipc'),
-                                  xp_assets=lambda: self.assets)
+                                  shell={'name': shell}, win7=shell == 'win7', shell_assets=lambda: self.assets)
         vars(session).update(changes)
         return self.supervisor.Session.agent_command(session)
 
@@ -569,6 +597,19 @@ class Setting(unittest.TestCase):
             (self.assets / name).rename(self.assets / 'away')
             self.assertIsNone(self.command(), name)
             (self.assets / 'away').rename(self.assets / name)
+
+    def test_other_shells(self):
+        """ReactOS's and Windows 7's prompts want their own shell's files."""
+        (self.assets / 'manifest.json').write_text('{}')
+        for shell, names in (('reactos', ('resources/credui.dll', 'fonts/tahoma.ttf')),
+                             ('win7', ('themes/Aero/aero.msstyles', 'system32/imageres.dll',
+                                       'system32/authui.dll'))):
+            self.assertIsNone(self.command(shell), shell)
+            for name in names:
+                (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.assets / name).write_bytes(b'')
+            command = self.command(shell, lock_screen=False)
+            self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets)], shell)
 
 
 if __name__ == '__main__':

@@ -22,6 +22,14 @@ SHA256 = 'e5851510cf5b79ef51a76b8155dd5ef7faca1155f44d0a1d41c35b77ece4ce2a'
 SOURCE = f'https://github.com/reactos/reactos/tree/{VERSION}-release'
 ISO = f'ReactOS-{VERSION}-i386.iso'
 
+SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'sndvol32.exe', 'powercfg.cpl',
+            'sysdm.cpl', 'netid.dll', 'desk.cpl', 'deskadp.dll', 'deskmon.dll', 'stobject.dll',
+            'netshell.dll', 'ncpa.cpl', 'netcfgx.dll')
+
+# Paths inside the ISO outside reactos/ -> path in the output: the registry's
+# defaults (Power Options' schemes in the user's language, prefix/reactos.py).
+ISO_FILES = {'i386/registry.inf': 'inf/registry.inf'}
+
 # Path inside the ISO (under reactos/) -> path in the output.
 FILES = {
     'explorer.exe': 'shell/ros-explorer.exe',
@@ -40,8 +48,21 @@ FILES = {
     # of its menus and the CJK fallback of its LiveCD).
     **{f'Fonts/{name}': f'fonts/{name}' for name in (
         'tahoma.ttf', 'tahomabd.ttf', 'Marlett.ttf', 'DroidSansFallback.ttf')},
+    # ReactOS's own settings dialogs for its Control Panel (prefix/reactos.py
+    # SETTINGS), whose changes reach the Linux system through the same Wine
+    # patches as XP's (0213 to 0218): Date and Time (its Internet Time asks
+    # Wine's w32time.dll, patch 0237), Mouse and Keyboard and Sounds and Audio Devices
+    # (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
+    # System Properties with its Computer Name tab (netid.dll), Display
+    # Properties with its adapter and monitor pages, and Network Connections
+    # (netshell.dll, netcfgx.dll; Wine patches 0260 and 0261).
+    **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
+    # TCP/IP's names for Network Connections (prefix/reactos.py network).
+    'inf/nettcpip.inf': 'inf/nettcpip.inf',
     # The cursors are read from user32.dll's resources (greeter/cursors.py).
     'system32/user32.dll': 'resources/user32.dll',
+    # The permission prompt's banner of keys (greeter/permission.py).
+    'system32/credui.dll': 'resources/credui.dll',
     'Web/Wallpaper/Nebula.bmp': 'wallpaper/Nebula.bmp',
     # ReactOS's visual styles, for the shell's optional themes (classic is the default).
     **{f'Resources/Themes/{name}/{name.lower()}.msstyles': f'themes/{name}/{name.lower()}.msstyles'
@@ -72,21 +93,21 @@ def extract(output, archive):
     with tempfile.TemporaryDirectory(prefix='reactos-extract-') as temp:
         root = Path(temp)
         subprocess.run(['7z', 'x', '-y', f'-o{root}', str(archive), ISO], check=True, stdout=subprocess.DEVNULL)
-        names = ['reactos/' + name for name in FILES]
+        names = ['reactos/' + name for name in FILES] + list(ISO_FILES)
         subprocess.run(['7z', 'x', '-y', f'-o{root / "iso"}', str(root / ISO), *names],
                        check=True, stdout=subprocess.DEVNULL)
         staging = output.with_name(output.name + '.part')
         if staging.exists():
             shutil.rmtree(staging)
         manifest = []
-        for name, target in FILES.items():
-            source = root / 'iso/reactos' / name
+        for name, target in [*(('reactos/' + n, t) for n, t in FILES.items()), *ISO_FILES.items()]:
+            source = root / 'iso' / name
             if not source.is_file():
                 raise SystemExit(f'Missing {name} in {ISO}')
             dest = staging / target
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
-            manifest.append({'name': target, 'source': f'{ISO}/reactos/{name}',
+            manifest.append({'name': target, 'source': f'{ISO}/{name}',
                              'sha256': hashlib.sha256(dest.read_bytes()).hexdigest()})
         (staging / 'manifest.json').write_text(json.dumps(
             {'reactos': VERSION, 'url': URL, 'sha256': SHA256, 'source': SOURCE, 'files': manifest},
@@ -101,7 +122,13 @@ if __name__ == '__main__':
     parser.add_argument('--zip', type=Path,
                         help=f'a local copy of ReactOS-{VERSION}-i386.zip (otherwise it is downloaded)')
     parser.add_argument('--cache', type=Path, help='where to keep the downloaded zip (default: beside OUTPUT)')
+    parser.add_argument('--missing', action='store_true', help='exit 1 when OUTPUT lacks files wanted now')
     args = parser.parse_args()
+    if args.missing:
+        # Exit 1 when OUTPUT was extracted before some of today's files were wanted.
+        manifest = json.loads((args.output / 'manifest.json').read_text())
+        have = {entry['name'] for entry in manifest['files']}
+        raise SystemExit(0 if {*FILES.values(), *ISO_FILES.values()} <= have else 1)
     archive = args.zip
     if archive is None:
         cache = (args.cache or args.output.resolve().parent)
