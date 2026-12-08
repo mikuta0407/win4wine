@@ -31,6 +31,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
 | `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
+| `ncpa.cpl`、`netshell.dll`、`nlaapi.dll`、`wlanutil.dll`、`netcfgx.dll`、`tcpipcfg.dll`、`netcenter.dll`、`qutil.dll`、`DriverStore\ja-JP\*.inf_loc`、`setupapi.dll`（データ） | 「ネットワーク接続」（netshell.dll のフォルダー）と接続のプロパティ（netcfgx.dll。ネットワークのコンポーネントとバインド）と「インターネット プロトコル バージョン 4 (TCP/IPv4) のプロパティ」（tcpipcfg.dll）と「ネットワークと共有センター」（netcenter.dll。qutil.dll を import します）。`devices` と同じく `system32` に置き（`.local/assets-win7/network`。netcfgx.dll は Wine の fake の上に置き、native で読みます）、登録は `registry-network.reg` に入れます。`inf_loc` はコンポーネントの名前の訳（Wine の setupapi が Windows 7 と同じく `system32\DriverStore\<言語>` から読みます）で、イメージのレジストリが持つコンポーネントの INF のものだけを取ります。setupapi.dll はデバイスのクラスのアイコンだけを読み、`C:\w7\res\setupapi.dll` に置きます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
@@ -57,6 +58,13 @@ Windows 7 は、部品（component）ごとのマニフェスト（`WinSxS\Manif
 
 Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの「参照」が開くダイアログ）は、prefix/win7.py が Wine の comdlg32 の
 ダイアログに向けます（部品のファイルは Wine のものなので、取り出しません）。
+
+ネットワークのコンポーネント（クライアント、サービス、プロトコル）は INF からセットアップで入るもので、マニフェストに登録が
+ありません。`registry-network.reg` には、イメージの SYSTEM ハイブ（`Windows\System32\config\SYSTEM`。取り出して読むだけで、
+残しません）から、そのクラスのキーと `Control\Network` のキーを入れます。`Control\Network` の `Config`（コンポーネントの
+バインド）は入れず、Windows 7 と同じく netcfgx.dll がセッションのアダプタに合わせて作ります。アダプタのクラスはキーそのもの
+だけで、アダプタは Wine の 0261/0274 が Linux のインターフェイスから作ります。クラスの `IconPath` は `C:\w7\res\setupapi.dll` に
+書き換えます。
 
 ## prefix（`prefix/win7.py`）
 
@@ -159,6 +167,18 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   暦の関数を使うので、Wine の 0240 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
   （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も 0240 で Windows 7 に
   合わせています（XP でも同じ書式です）。カレンダーが数字の前に入れる左から右への記号は、Windows と同じく描きません（0241）。
+- ネットワーク接続: 上の表のネットワークのファイルを置きます。Windows 7 と同じく、コントロール パネルの「ネットワークとインターネット」の
+  「ネットワークと共有センター」の「アダプターの設定の変更」から開きます（`ncpa.cpl` からも）。共有センターのネットワークの状態は、
+  ネットワークの場所の認識（NLA）のサービスが無いので「不明」（「この状態を検出するサービスが無効になっています」）です。Windows 7 ではネットワーク接続のサービス（netman）が接続を持ちますが、
+  prefix にそのサービスは無いので、Wine の netman.dll（0273）が接続マネージャーをプロセスの中に作ります（`win7.py stage` が
+  クラスに `LocalServerInProcess` を付け、Wine の 0272 がローカル サーバーの求めをプロセスの中にします）。接続は Linux の
+  Ethernet と無線のインターフェイスで（0261/0274。名前の変更は 0278）、「プロパティ」は Windows 7 と同じコンポーネントの一覧と
+  アイコンと日本語の名前（0274）を出し、「インターネット プロトコル バージョン 4 (TCP/IPv4)」のプロパティは今の設定（NetworkManager
+  のプロファイル）を出して、「OK」で IP アドレス、サブネット マスク、デフォルト ゲートウェイ、DNS サーバーを NetworkManager の
+  プロファイルに書きます（0275、0276。設定の補助の `ipv4-set`）。Windows 7 と同じく、新しいアドレスはその場で効き、再起動は求めません（TCP/IP の画面は NetBIOS over TCP/IP のサービス（NetBT）のキーを開けないと再起動を求めるので、`win7.py stage` がそのキーを入れます）。「状態」と「詳細」は今のアドレスを出します。「状態」の
+  IPv4/IPv6 の接続は、ネットワークの場所の認識（NLA）のサービスが無いので「接続していません」と出ます。「無効にする」「診断する」は
+  何もしません。TCP/IP のコンポーネントの通知オブジェクト（tcpipcfg.dll、netcfgx.dll）は INF からの登録なので、`win7.py stage`
+  が登録します。
 - `win7.py stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録（「コンピューター」「コントロール パネル」
   「ネットワーク」の名前など）を入れ直します。
 
@@ -217,7 +237,8 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
   `ConsentPromptBehaviorAdmin` 1 で出したもの）で測りました。パスワードが違うときは Windows 7 と同じく、エラーの分だけ高くなって
   画面の中央に残ります。言葉は win4wine のもの（XP の画面と同じ）で、「詳細を表示する」はありません。利用者の写真は Linux の
   アカウントのもの（AccountsService）か Windows 7 の既定の `user.bmp` です。キーボードとポインタはこの画面が持ちます（XP と同じ）。
-  Windows 7 のセッションでは、スクリーンセーバーとロック画面はまだありません。
+  ロック画面（Win+L、スタートメニューの「ロック」、スリープの前）は Windows 7 の Win+L の画面です（`greeter/shell-lock.py`。
+  [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。スクリーンセーバーはまだありません。
 
 ## セッション
 
@@ -312,7 +333,8 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。
-- ネットワーク、ヘルプとサポート、コントロール パネルの中身は、Wine にその部品が無いので使えません。
-- スタートメニューの「ロック」「スリープ」「休止状態」は何もしません。
+- ネットワークは「ネットワーク接続」と「ネットワークと共有センター」（上）です。ネットワークの状態と名前（NLA。共有センターの
+  「不明」、接続の「状態」の接続の有無）、「無効にする」「診断する」、ホームグループはまだです。ヘルプとサポートは使えません。
+- スタートメニューの「スリープ」「休止状態」は何もしません（「ロック」はロック画面を出します）。
 - Wine は利用者を管理者として動かすので、管理者かどうかを題名に出すアプリ（Notepad++ の「[Administrator]」など）はそう表示します
   （Windows Vista 以降として動く prefix の Wine で同じです。Windows 7 の DLL によるものではありません）。

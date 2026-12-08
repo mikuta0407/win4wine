@@ -19,13 +19,14 @@ import subprocess
 import sys
 import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hive  # noqa: E402
 import manifests  # noqa: E402
 import media  # noqa: E402
 
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 17
+EXTRACT_VERSION = 19
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -68,9 +69,10 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # (its changes reach the Linux system through Wine patches 0213 and 0237;
 # its classes give the clock's calendar flyout) and Sound (the volume icon's
 # Playback and Recording devices; Wine patches 0243 and 0244 give its device
-# list and its tiles) and Power Options' advanced settings (powercfg.cpl, with
-# the power plan object of powercpl.dll that saves them; Wine patches 0246 and
-# 0247 give the plans and the saving) and System Properties' Computer Name
+# list and its tiles) and Power Options (its page in the Control Panel window,
+# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0246 and
+# 0247 give the plans and the saving, 0267 the advanced settings from the page)
+# and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
 # name goes to the Linux host name, Wine patch 0218; 0249 to 0251 give what
 # netid.dll needs) and Display's pages in the Control Panel window
@@ -80,14 +82,43 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
 # and logo from the branding DLLs below, its links to System Properties' tabs)
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
-# the user, its elevated server for all users is left out).
+# the user, its elevated server for all users is left out) and Mouse and
+# Keyboard (main.cpl: their changes reach the Linux input through Wine patch
+# 0214; devmgr.dll for their Hardware tabs, Wine patches 0265 and 0266; the
+# tabs' device lists stay empty, as XP's).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
-            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe')
+            'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
+            'main.cpl', 'devmgr.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
-                       'microsoft-windows-shgina', 'microsoft-windows-systemcpl')
+                       'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
+                       # Power Options' page and its plan object (powercpl.dll); powercfg.cpl
+                       # left out of Control Panel's items ("don't load"), as on Windows 7
+                       'microsoft-windows-powercpl', 'microsoft-windows-powercfg')
+# Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
+# which loads nlaapi.dll and wlanutil.dll), a connection's properties
+# (netcfgx.dll: the network components and their bindings) and the TCP/IP
+# properties (tcpipcfg.dll): Wine patches 0271 to 0278 give the connections
+# (the Linux interfaces, setupapi and netman), the components' strings and
+# icons and the settings, which go to NetworkManager. The Network and Sharing
+# Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
+# connections ("Change adapter settings"); without the network location
+# service, its network's state is unknown. Placed in system32 as DEVICES,
+# netcfgx.dll over Wine's own.
+NETWORK = ('ncpa.cpl', 'netshell.dll', 'nlaapi.dll', 'wlanutil.dll', 'netcfgx.dll', 'tcpipcfg.dll',
+           'netcenter.dll', 'qutil.dll')
+# Their registrations (registry-network.reg), with the network components'
+# keys from the image's SYSTEM hive (network_registry).
+NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkcenter')
+# The network components' classes, their keys in the SYSTEM hive.
+NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
+                   '{4D36E975-E325-11CE-BFC1-08002BE10318}')
+NET_CLASS = '{4D36E972-E325-11CE-BFC1-08002BE10318}'
+# Where the prefix keeps Windows 7's setupapi.dll, read for the device
+# classes' icons (the class keys' IconPath) only.
+CLASS_ICONS = r'C:\w7\res\setupapi.dll'
 # The components of these files, whose registry entries the prefix gets.
 COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', 'microsoft-windows-shell32',
               'microsoft-windows-shlwapi', 'microsoft-windows-propsys', 'microsoft-windows-shdocvw',
@@ -214,7 +245,17 @@ def select(paths, lang_dir, lang):
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
-    for names, folder in ((DEVICES, 'devices'), (TRAY, 'tray'), (SETTINGS, 'settings')):
+    # The SYSTEM hive, for the network components' keys (not kept)
+    want('Windows/System32/config/SYSTEM', 'hive/SYSTEM')
+    # Read for the device classes' icons only (prefix/win7.py)
+    want('Windows/System32/setupapi.dll', 'res/setupapi.dll')
+    # The translations of the network components' INF strings (their names),
+    # which Wine's setupapi reads from DriverStore\<language> as Windows 7 does
+    for path in paths:
+        m = re.match(rf'windows/system32/driverstore/{re.escape(lang_dir.lower())}/([^/]*\.inf_loc)$', path)
+        if m:
+            wanted[paths[path]] = f'network/DriverStore/{lang_dir}/{PurePosixPath(paths[path]).name}'
+    for names, folder in ((DEVICES, 'devices'), (TRAY, 'tray'), (SETTINGS, 'settings'), (NETWORK, 'network')):
         for name in names:
             want(f'Windows/System32/{name}', f'{folder}/{name}')
             want(f'Windows/System32/{lang_dir}/{name}.mui', f'{folder}/{lang_dir}/{name}.mui', required=False)
@@ -246,7 +287,7 @@ def select(paths, lang_dir, lang):
     # The 32-bit view of a component is in a manifest of its own: wow64_ for
     # components with 64-bit counterparts, x86_ for the others.
     for components, folder in ((DEVICE_COMPONENTS, 'devices'), (TRAY_COMPONENTS, 'tray'),
-                               (SETTINGS_COMPONENTS, 'settings')):
+                               (SETTINGS_COMPONENTS, 'settings'), (NETWORK_COMPONENTS, 'network')):
         for component in components:
             found = sorted((p for p in paths if re.match(
                 rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
@@ -267,6 +308,61 @@ def select(paths, lang_dir, lang):
                 if arch == 'amd64':
                     raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
     return wanted
+
+
+def network_infs(path):
+    """The INF files of the network components that the SYSTEM hive at PATH
+    has (their names lower case, without .inf): only their strings'
+    translations are kept."""
+    system = hive.Hive(path)
+    names = set()
+
+    def walk(key):
+        for value, kind, data in system.values(key):
+            if value.lower() == 'infpath' and kind == 1:
+                names.add(data.decode('utf-16-le').split('\0')[0].lower().removesuffix('.inf'))
+        for _, sub in system.subkeys(key):
+            walk(sub)
+
+    for name in NETWORK_CLASSES:
+        key = system.open(f'ControlSet001\\Control\\Network\\{name}')
+        if key:
+            walk(key)
+    return names
+
+
+def network_registry(path):
+    """The .reg text of the network components (the clients, services and
+    protocols: their classes' keys and Control\\Network's) and of the network
+    adapters' class key itself, from the SYSTEM hive at PATH, as Windows 7's
+    setup leaves them. Control\\Network's Config, the components' bindings, is
+    left out: netcfgx.dll builds it for the components and the session's
+    adapters. The classes' icons are those of Windows 7's setupapi.dll, which
+    the prefix keeps as CLASS_ICONS."""
+    system = hive.Hive(path)
+    select = system.open('Select')
+    current = next((int.from_bytes(data[:4], 'little') for name, _, data in system.values(select)
+                    if name == 'Current'), 1) if select else 1
+    source = f'ControlSet{current:03d}'
+    target = r'HKEY_LOCAL_MACHINE\System\CurrentControlSet'
+
+    def icons(key, name, kind, data):
+        if name.lower() == 'iconpath':
+            text = data.decode('utf-16-le').split('\0')[0]
+            m = re.match(r'%systemroot%\\system32\\setupapi\.dll,(-?\d+)$', text, re.I)
+            if m:
+                return 1, (f'{CLASS_ICONS},{m.group(1)}\0').encode('utf-16-le')
+        return kind, data
+
+    lines = []
+    hive.export(system, f'{source}\\Control\\Network', f'{target}\\Control\\Network', lines,
+                skip_keys=(NET_CLASS.lower(),), skip_values=('config',))
+    for name in NETWORK_CLASSES:
+        hive.export(system, f'{source}\\Control\\Class\\{name}', f'{target}\\Control\\Class\\{name}', lines,
+                    value=icons)
+    hive.export(system, f'{source}\\Control\\Class\\{NET_CLASS}', f'{target}\\Control\\Class\\{NET_CLASS}',
+                lines, recurse=False, value=icons)
+    return '\n'.join(lines) + '\n'
 
 
 def extract(iso, output):
@@ -296,13 +392,19 @@ def extract(iso, output):
         run('7z', 'x', '-y', WIM, f'-o{files}', str(wim), f'@{listfile}', stdout=subprocess.DEVNULL)
         output.mkdir(parents=True)
         manifest = []
-        manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': [], 'settings': []}
+        manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': [], 'settings': [], 'network': []}
+        system_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/SYSTEM')
+        components = network_infs(system_hive)
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
+                continue
+            if target.lower().endswith('.inf_loc') and PurePosixPath(target).stem.lower() not in components:
                 continue
             data = (files / index / source).read_bytes()
             if target.startswith('manifests/'):
                 manifest_paths[target.split('/')[1]].append(files / index / source)
+                continue
+            if target == 'hive/SYSTEM':
                 continue
             dest = output / target
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -313,8 +415,10 @@ def extract(iso, output):
         # registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
         for arch, name in (('amd64', 'registry.reg'), ('wow64', 'registry-wow64.reg'),
                            ('devices', 'registry-devices.reg'), ('tray', 'registry-tray.reg'),
-                           ('settings', 'registry-settings.reg')):
+                           ('settings', 'registry-settings.reg'), ('network', 'registry-network.reg')):
             text, missing = manifests.convert(manifest_paths[arch], icons)
+            if arch == 'network':
+                text += network_registry(system_hive)
             (output / name).write_text(text, encoding='utf-16')
             for item in missing:
                 print(f'Registry entry left out ({arch}):', item, file=sys.stderr)

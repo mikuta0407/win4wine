@@ -1,0 +1,128 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Create a property sheet's frame in Common Controls
+
+Purpose: Windows XP's Display Properties crashed when it was run with
+syswow64's rundll32 (XP's shell32 Control_RunDLL, desk.cpl).
+Windows behavior: a property sheet's frame is Common Controls 6's own
+dialog; its tab control is version 6's whatever context the caller has
+active (XP's themeui then sends the tab control's messages to version 6's
+window procedure, which it takes from GetClassInfoEx in its own context).
+Wine before: the frame's dialog was created in the caller's context. desk.cpl
+calls PropertySheet with no context active, so the frame got the version 5
+tab control that XP's comctl32 (native, in the process) registered; themeui
+sent its messages to version 6's procedure, which read version 5's data and
+crashed on a tab index it took from it.
+Change: in Common Controls 6 the frame is created with the context of its
+own manifest active; its pages are still created in the caller's context
+(PSP_USEFUSIONCONTEXT's on top of it).
+Scope: all sessions, Common Controls 6 only; it changes something only for a
+caller without Common Controls 6 in its context.
+---
+ dlls/comctl32/propsheet.c | 64 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 63 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index bb36c8ff..a4df5aa5 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -136,6 +136,10 @@ typedef struct tagPropSheetInfo
+   HIMAGELIST hImageList;
+   BOOL ended;
+   INT result;
++  /* win4wine: while the frame is created in Common Controls 6's own
++   * context, the caller's, in which its pages are created */
++  BOOL in_own_actctx;
++  HANDLE caller_actctx;
+ } PropSheetInfo;
+ 
+ typedef struct
+@@ -1043,8 +1047,35 @@ static BOOL PROPSHEET_CollectPageInfo(HPROPSHEETPAGE hpsp,
+  *
+  * Creates the actual property sheet.
+  */
++#if __WINE_COMCTL32_VERSION == 6
++/* win4wine: Common Controls 6's own activation context (its assembly
++ * manifest), in which the sheet's frame is created. */
++static HANDLE PROPSHEET_GetOwnActCtx(void)
++{
++  static HANDLE ctx;
++
++  if (!ctx)
++  {
++    ACTCTXW actctx = { sizeof(actctx) };
++    HANDLE handle;
++
++    actctx.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
++    actctx.hModule = COMCTL32_hModule;
++    actctx.lpResourceName = L"WINE_MANIFEST";
++    handle = CreateActCtxW(&actctx);
++    if (InterlockedCompareExchangePointer(&ctx, handle, NULL) && handle != INVALID_HANDLE_VALUE)
++      ReleaseActCtx(handle);
++  }
++  return ctx;
++}
++#endif
++
+ static INT_PTR PROPSHEET_CreateDialog(PropSheetInfo* psInfo)
+ {
++#if __WINE_COMCTL32_VERSION == 6
++  ULONG_PTR cookie;
++  BOOL activated;
++#endif
+   LRESULT ret;
+   LPCVOID template;
+   LPVOID temp = 0;
+@@ -1105,6 +1136,19 @@ static INT_PTR PROPSHEET_CreateDialog(PropSheetInfo* psInfo)
+   if (psInfo->useCallback)
+     (*(psInfo->ppshheader.pfnCallback))(0, PSCB_PRECREATE, (LPARAM)temp);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  /* The sheet's frame is Common Controls 6's own dialog: its tab control
++   * is version 6's whatever context the caller has active. A caller with
++   * none (Windows XP's desk.cpl run by its shell32's Control_RunDLL)
++   * otherwise got the version 5 tab control that native comctl32
++   * registered, which Windows XP's themeui then sent to version 6's. */
++  activated = PROPSHEET_GetOwnActCtx() != INVALID_HANDLE_VALUE &&
++              GetCurrentActCtx(&psInfo->caller_actctx);
++  if (activated && !(activated = ActivateActCtx(PROPSHEET_GetOwnActCtx(), &cookie)))
++    ReleaseActCtx(psInfo->caller_actctx);
++  psInfo->in_own_actctx = activated;
++#endif
++
+   /* NOTE: MSDN states "Returns a positive value if successful, or -1
+    * otherwise for modal property sheets.", but this is wrong. The
+    * actual return value is either TRUE (success), FALSE (cancel) or
+@@ -1124,6 +1168,14 @@ static INT_PTR PROPSHEET_CreateDialog(PropSheetInfo* psInfo)
+     if ( !ret ) ret = -1;
+   }
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  if (activated)
++  {
++    DeactivateActCtx(0, cookie);
++    psInfo->in_own_actctx = FALSE;
++    ReleaseActCtx(psInfo->caller_actctx);
++  }
++#endif
+   Free(temp);
+ 
+   return ret;
+@@ -1700,7 +1752,17 @@ static BOOL PROPSHEET_CreatePage(HWND hwndParent,
+   }
+ 
+   HPSP_call_callback(hpsp, PSPCB_CREATE);
+-  hwndPage = HPSP_create_page(hpsp, pTemplateCopy, hwndParent);
++  if (psInfo->in_own_actctx)
++  {
++    /* a page is the caller's: the first one, created with the frame, too */
++    ULONG_PTR cookie;
++    BOOL activated = ActivateActCtx(psInfo->caller_actctx, &cookie);
++
++    hwndPage = HPSP_create_page(hpsp, pTemplateCopy, hwndParent);
++    if (activated) DeactivateActCtx(0, cookie);
++  }
++  else
++    hwndPage = HPSP_create_page(hpsp, pTemplateCopy, hwndParent);
+   /* Free a no more needed copy */
+   Free(pTemplateCopy);
+ 

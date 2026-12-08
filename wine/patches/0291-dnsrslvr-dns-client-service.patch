@@ -1,0 +1,232 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dnsrslvr: A DNS Client service
+
+Purpose: Windows XP's TCP/IP properties apply a new address without
+asking for a restart.
+Windows behavior: the DNS Client service (Dnscache, dnsrslvr.dll in
+svchost) caches names and takes new DNS settings
+(SERVICE_CONTROL_PARAMCHANGE). After an address change XP's TCP/IP
+notify object (netcfgx.dll) opens it and sends PARAMCHANGE. Measured in a
+win4wine session with relay traces: with no Dnscache service XP asks to
+restart the computer; with a stopped one (ControlService fails with
+ERROR_SERVICE_NOT_ACTIVE) or a running one it applies the address. On
+XP SP3 with the DNS Client stopped, an address change applies without a
+restart.
+Wine before: there was no Dnscache service.
+Change: dnsrslvr.dll, a service that runs and accepts STOP, SHUTDOWN and
+PARAMCHANGE, and does nothing else: the host resolves Wine's names and
+reads its own settings. wine.inf installs it as Dnscache, automatic
+start, in the LocalServiceNetworkRestricted svchost that already hosts
+EventLog, AudioSrv and W32Time (no new process).
+---
+ configure                   |  2 +
+ configure.ac                |  1 +
+ dlls/dnsrslvr/Makefile.in   |  5 +++
+ dlls/dnsrslvr/dnsrslvr.spec |  1 +
+ dlls/dnsrslvr/main.c        | 88 +++++++++++++++++++++++++++++++++++++
+ loader/wine.inf.in          | 17 +++++++
+ 6 files changed, 114 insertions(+)
+ create mode 100644 dlls/dnsrslvr/Makefile.in
+ create mode 100644 dlls/dnsrslvr/dnsrslvr.spec
+ create mode 100644 dlls/dnsrslvr/main.c
+
+diff --git a/configure b/configure
+index cba88566..917aa609 100755
+--- a/configure
++++ b/configure
+@@ -1130,6 +1130,7 @@ enable_dmsynth
+ enable_dmusic
+ enable_dmusic32
+ enable_dnsapi
++enable_dnsrslvr
+ enable_dplay
+ enable_dplayx
+ enable_dpnaddr
+@@ -22561,6 +22562,7 @@ wine_fn_config_makefile dlls/dmusic/tests enable_tests
+ wine_fn_config_makefile dlls/dmusic32 enable_dmusic32
+ wine_fn_config_makefile dlls/dnsapi enable_dnsapi
+ wine_fn_config_makefile dlls/dnsapi/tests enable_tests
++wine_fn_config_makefile dlls/dnsrslvr enable_dnsrslvr
+ wine_fn_config_makefile dlls/dplay enable_dplay
+ wine_fn_config_makefile dlls/dplayx enable_dplayx
+ wine_fn_config_makefile dlls/dplayx/tests enable_tests
+diff --git a/configure.ac b/configure.ac
+index 09e7c1c5..8d289cfa 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2693,6 +2693,7 @@ WINE_CONFIG_MAKEFILE(dlls/dmusic/tests)
+ WINE_CONFIG_MAKEFILE(dlls/dmusic32)
+ WINE_CONFIG_MAKEFILE(dlls/dnsapi)
+ WINE_CONFIG_MAKEFILE(dlls/dnsapi/tests)
++WINE_CONFIG_MAKEFILE(dlls/dnsrslvr)
+ WINE_CONFIG_MAKEFILE(dlls/dplay)
+ WINE_CONFIG_MAKEFILE(dlls/dplayx)
+ WINE_CONFIG_MAKEFILE(dlls/dplayx/tests)
+diff --git a/dlls/dnsrslvr/Makefile.in b/dlls/dnsrslvr/Makefile.in
+new file mode 100644
+index 00000000..72c90350
+--- /dev/null
++++ b/dlls/dnsrslvr/Makefile.in
+@@ -0,0 +1,5 @@
++MODULE    = dnsrslvr.dll
++IMPORTS   = advapi32
++
++SOURCES = \
++	main.c
+diff --git a/dlls/dnsrslvr/dnsrslvr.spec b/dlls/dnsrslvr/dnsrslvr.spec
+new file mode 100644
+index 00000000..1b27fe53
+--- /dev/null
++++ b/dlls/dnsrslvr/dnsrslvr.spec
+@@ -0,0 +1 @@
++@ stdcall ServiceMain(long ptr)
+diff --git a/dlls/dnsrslvr/main.c b/dlls/dnsrslvr/main.c
+new file mode 100644
+index 00000000..cafec657
+--- /dev/null
++++ b/dlls/dnsrslvr/main.c
+@@ -0,0 +1,88 @@
++/*
++ * DNS Client service
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winsvc.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dnsrslvr);
++
++/* Windows' DNS Client service caches names and takes new DNS settings
++ * (SERVICE_CONTROL_PARAMCHANGE) from the network settings. Wine's names
++ * are resolved by the host, which reads its own settings: the service
++ * has nothing to do but be there. Windows XP's TCP/IP settings
++ * (netcfgx.dll) ask for a restart to apply a new address when it is
++ * missing; a stopped service is fine. */
++
++static SERVICE_STATUS_HANDLE service_handle;
++static HANDLE stop_event;
++
++static void set_state( DWORD state )
++{
++    SERVICE_STATUS status = { 0 };
++
++    status.dwServiceType  = SERVICE_WIN32_SHARE_PROCESS;
++    status.dwCurrentState = state;
++    if (state == SERVICE_RUNNING)
++        status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_PARAMCHANGE;
++    SetServiceStatus( service_handle, &status );
++}
++
++static DWORD WINAPI service_handler( DWORD ctrl, DWORD event_type, void *event_data, void *context )
++{
++    switch (ctrl)
++    {
++    case SERVICE_CONTROL_STOP:
++    case SERVICE_CONTROL_SHUTDOWN:
++        TRACE( "shutting down\n" );
++        set_state( SERVICE_STOP_PENDING );
++        SetEvent( stop_event );
++        return NO_ERROR;
++    case SERVICE_CONTROL_PARAMCHANGE:
++        TRACE( "settings changed\n" );
++        return NO_ERROR;
++    case SERVICE_CONTROL_INTERROGATE:
++        set_state( SERVICE_RUNNING );
++        return NO_ERROR;
++    default:
++        return ERROR_CALL_NOT_IMPLEMENTED;
++    }
++}
++
++/***********************************************************************
++ *		ServiceMain (dnsrslvr.@)
++ */
++void WINAPI ServiceMain( DWORD argc, WCHAR **argv )
++{
++    TRACE( "starting service\n" );
++
++    stop_event = CreateEventW( NULL, TRUE, FALSE, NULL );
++    if (!(service_handle = RegisterServiceCtrlHandlerExW( L"Dnscache", service_handler, NULL ))) return;
++
++    set_state( SERVICE_RUNNING );
++    WaitForSingleObject( stop_event, INFINITE );
++    set_state( SERVICE_STOPPED );
++    CloseHandle( stop_event );
++    TRACE( "service stopped\n" );
++}
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 411fbad1..c22714e2 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -149,6 +149,7 @@ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
++AddService=Dnscache,0,DnscacheService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -173,6 +174,7 @@ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
++AddService=Dnscache,0,DnscacheService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -197,6 +199,7 @@ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
++AddService=Dnscache,0,DnscacheService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -221,6 +224,7 @@ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
++AddService=Dnscache,0,DnscacheService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -1127,6 +1131,19 @@ HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"Audi
+ ; win4wine: Windows Time. Date and Time's Internet Time asks it how the
+ ; clock is synchronized; it stands for the Linux system's NTP client
+ ; (dlls/w32time). In AudioSrv's group, so that no other svchost runs.
++[DnscacheService]
++AddReg=DnscacheServiceKeys
++Description="Resolves Domain Name System (DNS) names for this computer through the host system's resolver."
++DisplayName="DNS Client"
++ServiceBinary="%11%\svchost.exe -k LocalServiceNetworkRestricted"
++ServiceType=32
++StartType=2
++ErrorControl=1
++
++[DnscacheServiceKeys]
++HKR,Parameters,"ServiceDll",,"%11%\dnsrslvr.dll"
++HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"Dnscache"
++
+ [W32TimeService]
+ AddReg=W32TimeServiceKeys
+ Description="Maintains date and time synchronization with the system's network time servers."

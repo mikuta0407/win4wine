@@ -152,17 +152,19 @@ class Session:
         self.power_commands = {
             'shutdown': config.get('shutdown_command', ['systemctl', '--no-ask-password', 'poweroff']),
             'reboot': config.get('reboot_command', ['systemctl', '--no-ask-password', 'reboot'])}
-        # Screen savers, Power Options' monitor and standby timers, XP's lock
+        # Screen savers, Power Options' monitor and standby timers, the lock
         # screen and the permission prompt (session/screen.py), in the XP and
         # ReactOS sessions on X; in the Windows 7 session on X the power
-        # plan's timers and the permission prompt. Wine's LockWorkStation asks for the lock in a
-        # file. The lock screen is XP's: the ReactOS session has none yet.
+        # plan's timers, the lock screen and the permission prompt. Wine's
+        # LockWorkStation asks for the lock in a file. Each shell has its own
+        # lock screen: XP's greeter/xp-lock.c, Windows 7's and ReactOS's
+        # greeter/shell-lock.py.
         self.guard = None
         xp = self.shell['marker'] == 'xp-shell.json'
         self.win7 = self.shell['name'] == 'win7'
         self.guarded = (xp or self.shell['name'] == 'reactos' or self.win7) and not self.compositor
         self.screen_saver = config.get('screen_saver', True)
-        self.lock_screen = xp and self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
+        self.lock_screen = self.guarded and config.get('lock_screen', True) and LOCK_PAM.is_file()
         self.lock_on_suspend = config.get('lock_on_suspend', True)
         # A password prompt when Linux wants an administrator's (session/polkit-agent.c).
         self.permission_prompt = config.get('permission_prompt', True)
@@ -561,12 +563,9 @@ class Session:
         saver = self.screen_saver
         if saver and not os.access(idle, os.X_OK):
             print('idle-watch is not built (bridge-wm/build.sh): no screen saver', file=sys.stderr)
-        lock = logind = None
-        locker = ROOT / '.local/bridge/xp-lock'
-        if self.lock_screen and not os.access(locker, os.X_OK):
-            print('xp-lock is not built (bridge-wm/build.sh): no lock screen', file=sys.stderr)
-        elif self.lock_screen:
-            lock = [str(locker), '--dpi', str(self.dpi), '--assets', str(self.xp_assets())]
+        lock = self.lock_command()
+        logind = None
+        if lock:
             watch = ROOT / '.local/bridge/logind-watch'
             if self.lock_on_suspend and os.access(watch, os.X_OK):
                 logind = [str(watch)]
@@ -575,9 +574,31 @@ class Session:
         self.guard = Screen(prefix=self.prefix, ipc=self.ipc, logs=self.state, env=self.env,
                             saver_command=[self.wine],
                             idle_command=[str(idle)] if saver and os.access(idle, os.X_OK) else None,
-                            lock_command=lock, logind_command=logind, dpms=self.dpms, standby=True,
+                            lock_command=lock, logind_command=logind, dpms=self.dpms,
+                            standby=self.shell['marker'] == 'xp-shell.json',
                             agent_command=self.agent_command(), win7=self.win7)
         self.guard.start()
+
+    def lock_command(self):
+        """The shell's lock screen, or None. XP's (greeter/xp-lock.c) is kept
+        ready (session/screen.py's standby); Windows 7's and ReactOS's
+        (greeter/shell-lock.py, in Python) start when the screen locks, so
+        that they take no memory while it is unlocked."""
+        if not self.lock_screen:
+            return None
+        if self.shell['name'] in ('win7', 'reactos'):
+            assets = self.shell_assets()
+            needed = assets / ('system32/authui.dll' if self.win7 else 'system32/msgina.dll')
+            if not needed.is_file():
+                print(f'no lock screen: missing {needed}', file=sys.stderr, flush=True)
+                return None
+            return [sys.executable, str(ROOT / 'greeter/shell-lock.py'), '--shell', self.shell['name'],
+                    '--assets', str(assets), '--lang', self.language(), '--dpi', str(self.dpi)]
+        locker = ROOT / '.local/bridge/xp-lock'
+        if not os.access(locker, os.X_OK):
+            print('xp-lock is not built (bridge-wm/build.sh): no lock screen', file=sys.stderr)
+            return None
+        return [str(locker), '--dpi', str(self.dpi), '--assets', str(self.xp_assets())]
 
     def close_guard(self):
         if self.guard:

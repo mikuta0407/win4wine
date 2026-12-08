@@ -12,7 +12,7 @@
 #                                Windows 7's logon screen (greeter/win7-greeter.py) from
 #                                extract/win7.py's output; SESSION defaults to windows7-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
-# With XP's greeter the XP session can also lock the screen (/etc/pam.d/win4wine-lock).
+# With any of them the session can also lock the screen (/etc/pam.d/win4wine-lock).
 # Restart LightDM afterwards. Without the XP files the greeter starts lightdm-gtk-greeter.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -34,6 +34,8 @@ if [[ ${1:-} == --win7 ]]; then
     sudo install -d -m755 "$share/code" "$share/win7/$ui" "$share/win7/fonts"
     sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,w7logon}.py "$share/code/"
     sudo install -m755 "$root/greeter/win7-greeter.py" "$share/code/"
+    # The session's lock screen (greeter/shell-lock.py) checks the password with this.
+    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets"/system32/{authui,imageres}.dll "$assets/branding/basebrd.dll" "$assets/pictures/user.bmp" \
         "$share/win7/"
     sudo install -m644 "$assets/system32/$ui/authui.dll.mui" "$share/win7/$ui/"
@@ -58,6 +60,7 @@ if [[ ${1:-} == --reactos ]]; then
     sudo install -d -m755 "$share/code" "$share/reactos/system32" "$share/reactos/wallpaper" "$share/reactos/fonts"
     sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,rosdialog}.py "$share/code/"
     sudo install -m755 "$root/greeter/reactos-greeter.py" "$share/code/"
+    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets/system32/msgina.dll" "$share/reactos/system32/"
     sudo install -m644 "$assets/wallpaper/Nebula.bmp" "$share/reactos/wallpaper/"
     sudo install -m644 "$assets"/fonts/{tahoma.ttf,tahomabd.ttf,DroidSansFallback.ttf} "$share/reactos/fonts/"

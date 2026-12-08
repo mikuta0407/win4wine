@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Create a property sheet page in its activation context with PSP_USEFUSIONCONTEXT.
+
+Purpose: "Change advanced power settings" on Windows 7's Power Options page
+opened nothing.
+Windows behavior: a property sheet page with PSP_USEFUSIONCONTEXT is created
+in its activation context (hActCtx, PROPSHEETPAGE_V3; documented).
+Wine before: the flag was not implemented; the page was created in the
+process's context. The link runs powercfg.cpl in rundll32, whose own context
+has no Common Controls 6: the page's SysLink control was not found, the page
+was not created and the sheet closed at once.
+Change: with PSP_USEFUSIONCONTEXT and an activation context in the page, the
+page's dialog is created with that context active.
+Scope: all sessions (pages that set the flag).
+---
+ dlls/comctl32/propsheet.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index 5e60765e..bb36c8ff 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -44,7 +44,6 @@
+  *     o PSH_USEPAGELANG
+  *     o PSH_USEPSTARTPAGE
+  *   - Page styles:
+- *     o PSP_USEFUSIONCONTEXT
+  *     o PSP_USEREFPARENT
+  */
+ 
+@@ -499,8 +498,18 @@ static LRESULT HPSP_get_template(HPROPSHEETPAGE hpsp)
+ 
+ static HWND HPSP_create_page(HPROPSHEETPAGE hpsp, DLGTEMPLATE *template, HWND parent)
+ {
++    ULONG_PTR cookie;
++    BOOL activated = FALSE;
+     HWND hwnd;
+ 
++    /* PSP_USEFUSIONCONTEXT: the page is created in its activation context
++     * (hActCtx, from PROPSHEETPAGE_V3), as on Windows. Windows' own pages
++     * that ask for Common Controls 6 in their manifest (Windows 7's
++     * powercfg.cpl in rundll32) otherwise find no SysLink class. */
++    if ((hpsp->pspW.dwFlags & PSP_USEFUSIONCONTEXT) && hpsp->pspW.dwSize >= PROPSHEETPAGEW_V3_SIZE &&
++        hpsp->pspW.hActCtx)
++        activated = ActivateActCtx(hpsp->pspW.hActCtx, &cookie);
++
+     if (hpsp->unicode)
+     {
+         hwnd = CreateDialogIndirectParamW(hpsp->pspW.hInstance, template,
+@@ -512,6 +521,7 @@ static HWND HPSP_create_page(HPROPSHEETPAGE hpsp, DLGTEMPLATE *template, HWND pa
+                 parent, hpsp->pspA.pfnDlgProc, (LPARAM)&hpsp->pspA);
+     }
+ 
++    if (activated) DeactivateActCtx(0, cookie);
+     return hwnd;
+ }
+ 

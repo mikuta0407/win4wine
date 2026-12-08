@@ -9,8 +9,9 @@ each state shows) and was measured on Windows 7 SP1 at 1024x768 and 1280x800.
 
   python3 greeter/w7logon.py ASSETS OUT.png [WIDTH HEIGHT] [USER]
 renders the screen to a file (for comparisons); W7LOGON_USERS=a,b lists users (with
-USER, that one's tile and Switch User); W7LOGON_STATE=message or menu
-renders a failed logon or the shutdown options' menu.
+USER, that one's tile and Switch User); W7LOGON_STATE=message, menu or locked
+renders a failed logon, the shutdown options' menu or the locked computer
+(greeter/shell-lock.py).
 """
 import io
 import json
@@ -79,6 +80,11 @@ LIST_FRAME = {'normal': 12222, 'hot': 12218, 'selected': 12219, 'selectedhot': 1
 LIST_SIZE, LIST_INSET, LIST_PICTURE = 80, 16, 48
 LIST_STEP, LIST_Y, LIST_ROW = 180, 31, 143
 SWITCH_SHIFT, IDS_SWITCH_USER = -15, 12123
+# The locked computer (measured on Windows 7 SP1 at 1280x800, Win+L): the
+# chosen user's layout with Switch User, the tile and the name 18 higher,
+# "Locked" between the name and the password field (its glyphs 33 below the
+# name's), and no shutdown buttons.
+IDS_LOCKED, LOCKED_Y, LOCKED_SHIFT = 13019, 36, -18
 LIST_NAME_Y = 0      # the name's top below the frame
 
 
@@ -94,12 +100,17 @@ def setup(cache):
 
 class Assets:
     def __init__(self, root):
+        """ROOT: the files greeter/install.sh --win7 copies, or extract/win7.py's
+        output itself (its system32, branding and pictures folders)."""
         self.root = Path(root)
-        self.authui = Resources(self.root / 'authui.dll')
-        mui = sorted(self.root.glob('*/authui.dll.mui'))
+        extracted = (self.root / 'system32/authui.dll').is_file()
+        system = self.root / 'system32' if extracted else self.root
+        self.authui = Resources(system / 'authui.dll')
+        mui = sorted(system.glob('*/authui.dll.mui'))
         self.strings = Resources(mui[0]) if mui else self.authui
-        self.imageres = Resources(self.root / 'imageres.dll')
-        self.basebrd = Resources(self.root / 'basebrd.dll')
+        self.imageres = Resources(system / 'imageres.dll')
+        self.basebrd = Resources(self.root / 'branding/basebrd.dll' if extracted else self.root / 'basebrd.dll')
+        self.default_picture = self.root / 'pictures/user.bmp' if extracted else self.root / 'user.bmp'
         self.bitmaps = {}
 
     def bitmap(self, number, resources=None):
@@ -145,7 +156,7 @@ class Assets:
 
     def picture(self, path=None):
         """The user's picture (an image LightDM knows of) or Windows 7's default user.bmp."""
-        for candidate in (path, self.root / 'user.bmp'):
+        for candidate in (path, self.default_picture):
             if candidate and Path(candidate).is_file():
                 try:
                     return GdkPixbuf.Pixbuf.new_from_file(str(candidate))
@@ -234,6 +245,7 @@ class Screen:
         self.menu_hover = None
         self.subpixel = True
         self.shadow = SHADOW
+        self.locked = False          # the locked computer: Switch User always, no shutdown buttons
 
     # Geometry -------------------------------------------------------
 
@@ -289,20 +301,23 @@ class Screen:
             tiles = {f'tile:{i}': (x - (LIST_STEP - LIST_SIZE) // 2, y, LIST_STEP, 123 - 20)
                      for i, (x, y, _, _) in enumerate(self.list_rects(width, height))}
             return dict(tiles, **options)
-        cy += SWITCH_SHIFT if len(self.users) > 1 else 0
-        tile = (cx + TILE_X, cy + TILE_Y, TILE_SIZE, TILE_SIZE)
+        switch = len(self.users) > 1 or self.locked
+        cy += SWITCH_SHIFT if switch else 0
+        tile = (cx + TILE_X, cy + TILE_Y + (LOCKED_SHIFT if self.locked else 0), TILE_SIZE, TILE_SIZE)
         edit = (cx + EDIT_X, cy + EDIT_Y + 3, EDIT_W, EDIT_H)
         submit = (cx + EDIT_X + EDIT_W + 4, cy + EDIT_Y, SUBMIT_SIZE, SUBMIT_SIZE)
         rects = {'tile': tile, 'password': edit, 'submit': submit}
-        if len(self.users) > 1:
+        if switch:
             rects['switch'] = self.switch_rect(width, height)
+        if self.locked:
+            options = {'accessibility': accessibility}
         return dict(rects, **options)
 
     def hit(self, width, height, px, py):
         rects = self.rects(width, height)
         if self.message:
-            rects = {'ok': self.ok_rect(width, height), 'accessibility': rects['accessibility'],
-                     'shutdown': rects['shutdown'], 'more': rects['more']}
+            rects = {'ok': self.ok_rect(width, height),
+                     **{k: rects[k] for k in ('accessibility', 'shutdown', 'more') if k in rects}}
         for name, (x, y, w, h) in rects.items():
             if name != 'tile' and x <= px < x + w and y <= py < y + h:
                 return name
@@ -394,6 +409,9 @@ class Screen:
         cr.set_source_surface(frame.surface, tx, ty)
         cr.paint()
         self.text(cr, self.user, FONTS['large'], -1, ty + TILE_SIZE - 1, center_width=width)
+        if self.locked:
+            self.text(cr, self.assets.string(IDS_LOCKED), FONTS['small'], -1, ty + TILE_SIZE - 1 + LOCKED_Y,
+                      center_width=width)
 
         if not self.busy:
             # The password field, its cue while empty, and the arrow
@@ -453,8 +471,9 @@ class Screen:
         cr.set_source_surface(brand.surface, (width - brand.width) // 2,
                               height - OPTIONS_HEIGHT + (OPTIONS_HEIGHT - brand.height) // 2)
         cr.paint()
-        self.button(cr, r['shutdown'], SHUTDOWN, (4, 1, 4, 1), SHUTDOWN_GLYPH, 'shutdown')
-        self.button(cr, r['more'], MORE, (4, 3, 4, 3), MORE_GLYPH, 'more')
+        if 'shutdown' in r:
+            self.button(cr, r['shutdown'], SHUTDOWN, (4, 1, 4, 1), SHUTDOWN_GLYPH, 'shutdown')
+            self.button(cr, r['more'], MORE, (4, 3, 4, 3), MORE_GLYPH, 'more')
         if self.menu:
             self.draw_menu(cr, width, height, r)
         return surface
@@ -552,6 +571,7 @@ if __name__ == '__main__':
     else:
         screen = Screen(Assets(root), sys.argv[5] if len(sys.argv) > 5 else 'tester')
     mode = os.environ.get('W7LOGON_STATE', '')
+    screen.locked = mode == 'locked'
     if mode == 'message':
         screen.message = screen.assets.string(IDS_WRONG)
     elif mode == 'menu':

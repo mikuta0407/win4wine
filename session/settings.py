@@ -83,8 +83,22 @@ network adapters that Wine's setupapi.dll makes of the Linux interfaces
 Ethernet or wireless interface, the blocks apart by an empty line, with
 index (the interface's index, which Wine's adapter has too), name, model
 (the device's, from udev), uuid (the NetworkManager profile that the
-interface uses or would use, or none) and that profile's ipv4-get settings.
-The TCP/IP settings that ReactOS's dialogs change go back with ipv4-set.
+interface uses or would use, or none) and that profile's ipv4-get settings
+with active (whether the profile is active; a disabled connection's device
+stays disabled until it is). The TCP/IP settings that ReactOS's dialogs change go back with ipv4-set.
+
+Enabling or disabling a network connection (Wine's netman.dll, the XP and
+Windows 7 Network Connections' Enable and Disable) is device NAME up or
+down: the interface's NetworkManager device connects (activating its
+profile) or disconnects, which keeps it from connecting by itself again
+until it is connected. Exit status 0 when NetworkManager did it.
+
+XP's Network Connections' Repair: device NAME renew (Wine's dhcpcsvc.dll,
+the adapter's lease taken again) connects the device again, which activates
+its profile again; neigh-flush NAME (Wine's FlushIpNetTable) clears the
+interface's ARP cache through /usr/local/libexec/win4wine-network
+(session/network_root.py, installed by session/account_setup.py), which
+pkexec runs after an administrator's password. Exit status 0 when it was done.
 
 Internet Time (Wine's w32time.dll, Wine patch 0237, the Windows Time
 service that Date and Time asks): ntp-status writes can (the system has an
@@ -497,6 +511,8 @@ def set_description(text):
 IPV4_FIELDS = ('ipv4.method', 'ipv4.addresses', 'ipv4.gateway', 'ipv4.dns', 'ipv4.ignore-auto-dns',
                'ipv4.dns-search', 'ipv4.route-metric', 'ipv4.routes', 'connection.interface-name', 'GENERAL.STATE')
 UUID = re.compile(r'[0-9A-Fa-f-]{8,64}')
+# A Linux network interface's name: up to 15 bytes, no slash or white space.
+INTERFACE = re.compile(r'[^/\s]{1,15}')
 SYS_NET = Path('/sys/class/net')
 
 
@@ -595,7 +611,7 @@ def adapters(target):
         lines = [f'index={index}', f'name={path.name}', f'model={model}', f'uuid={uuid}',
                  f"wireless={1 if (path / 'wireless').exists() else 0}"]
         settings = ipv4_lines(uuid) if uuid else None
-        lines += [line for line in settings or [] if not line.startswith(('device=', 'active='))]
+        lines += [line for line in settings or [] if not line.startswith('device=')]
         blocks.append('\n'.join(lines) + '\n')
     try:
         Path(target).write_text('\n'.join(blocks))
@@ -681,6 +697,27 @@ def ipv4_set(uuid, values):
     return 0
 
 
+def set_device(name, up):
+    done = nmcli('device', 'connect' if up else 'disconnect', name)
+    if done.returncode:
+        log(f'device {name}: {done.stderr.strip()}')
+    return done.returncode == 0
+
+
+NETWORK_HELPER = '/usr/local/libexec/win4wine-network'
+
+
+def neigh_flush(name):
+    if not os.access(NETWORK_HELPER, os.X_OK):
+        log(f'neigh-flush {name}: {NETWORK_HELPER} is not installed (session/account_setup.py)')
+        return False
+    done = subprocess.run(['pkexec', NETWORK_HELPER, 'neigh-flush', name], capture_output=True, text=True,
+                          check=False)
+    if done.returncode:
+        log(f'neigh-flush {name}: {done.stderr.strip()}')
+    return done.returncode == 0
+
+
 def sleep(action):
     done = subprocess.run(['systemctl', action], capture_output=True, text=True)
     if done.returncode:
@@ -706,6 +743,12 @@ def main(arguments):
     if len(arguments) >= 2 and arguments[0] == 'ipv4-set' and UUID.fullmatch(arguments[1]):
         values = ipv4_values(arguments[2:])
         return 3 if values is None else ipv4_set(arguments[1], values)
+    if len(arguments) == 3 and arguments[0] == 'device' and INTERFACE.fullmatch(arguments[1]) \
+            and arguments[2] in ('up', 'down', 'renew'):
+        # Connecting an active device activates its profile again: a new lease.
+        return 0 if set_device(arguments[1], arguments[2] != 'down') else 1
+    if len(arguments) == 2 and arguments[0] == 'neigh-flush' and INTERFACE.fullmatch(arguments[1]):
+        return 0 if neigh_flush(arguments[1]) else 1
     if len(arguments) == 2 and arguments[0] == 'adapters':
         return 0 if adapters(arguments[1]) else 1
     if len(arguments) == 2 and arguments[0] == 'ntp-status':

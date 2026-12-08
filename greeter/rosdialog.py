@@ -30,6 +30,14 @@ CAPTION_HEIGHT, FRAME = 18, 3   # SM_CYCAPTION, SM_CXDLGFRAME (classic)
 
 IDD_WELCOME, IDD_LOGON, IDD_SHUTDOWN = 1100, 1200, 1800
 IDC_USERNAME, IDC_PASSWORD, IDC_DOMAIN, IDC_SHUTDOWN = 1201, 1202, 1203, 1204
+# The locked computer (greeter/shell-lock.py): "Computer Locked", and after
+# Ctrl+Alt+Delete "Unlock Computer", whose message msgina sets from
+# IDS_LOCKMSG with the computer's and the user's names; a wrong password's
+# message box (IDS_COMPUTERLOCKED over IDS_LOCKEDWRONGPASSWORD)
+IDD_LOCKED, IDD_UNLOCK = 1400, 1500
+IDC_LOCKED_MESSAGE, IDC_UNLOCK_MESSAGE, IDC_UNLOCK_USERNAME, IDC_UNLOCK_PASSWORD = 1401, 1501, 1502, 1503
+IDS_COMPUTERLOCKED, IDS_LOCKEDWRONGPASSWORD, IDS_LOCKMSG = 40009, 40010, 40011
+IDI_LOCK = 115
 IDC_ACTION, IDC_DESCRIPTION = 2001, 2002
 IDS_SHUTDOWN, IDS_RESTART, IDS_SLEEP = 50001, 50002, 50003
 IDS_SHUTDOWN_DESC, IDS_RESTART_DESC, IDS_SLEEP_DESC = 50006, 50007, 50008
@@ -131,7 +139,7 @@ class Assets:
         self.banner = Bitmap(self.msgina.bitmap(20000))
         self.bar = Bitmap(self.msgina.bitmap(20001))
         self.wallpaper = Bitmap((self.root / 'wallpaper/Nebula.bmp').read_bytes())
-        self.icons = {n: icon_image(self.msgina, n) for n in (IDI_KEYBOARD, IDI_SHUTDOWN)}
+        self.icons = {n: icon_image(self.msgina, n) for n in (IDI_KEYBOARD, IDI_SHUTDOWN, IDI_LOCK)}
 
     def dialog(self, number):
         return self.msgina.dialog(number, self.language)
@@ -167,6 +175,7 @@ class Screen:
         self.actions = [(IDS_SHUTDOWN, IDS_SHUTDOWN_DESC), (IDS_RESTART, IDS_RESTART_DESC)]
         self.action = 0
         self.can_sleep = False
+        self.lock_message = ''         # IDS_LOCKMSG for the locked computer's dialogs
         face = assets.dialog(IDD_LOGON)['font']
         ja = face and face[0] == 'MS UI Gothic'
         self.family = 'Tahoma, Droid Sans Fallback' if ja else 'Tahoma'
@@ -246,7 +255,8 @@ class Screen:
     # Layout ---------------------------------------------------------
 
     def dialog_number(self):
-        return {'welcome': IDD_WELCOME, 'logon': IDD_LOGON, 'shutdown': IDD_SHUTDOWN}[self.page]
+        return {'welcome': IDD_WELCOME, 'logon': IDD_LOGON, 'shutdown': IDD_SHUTDOWN, 'locked': IDD_LOCKED,
+                'unlock': IDD_UNLOCK}[self.page]
 
     def controls(self):
         template = self.assets.dialog(self.dialog_number())
@@ -343,13 +353,17 @@ class Screen:
                     cr.paint()
             elif c.kind == 'static':
                 text = c.text
+                message = c.ident in (IDC_LOCKED_MESSAGE, IDC_UNLOCK_MESSAGE)
                 if c.ident == IDC_DESCRIPTION:
                     text = self.assets.string(self.actions[self.action][1])
-                self.text(cr, text, px, py, width=pw, wrap=c.ident == IDC_DESCRIPTION)
+                elif message:
+                    text = self.lock_message
+                self.text(cr, text, px, py, width=pw, wrap=c.ident == IDC_DESCRIPTION or message)
             elif c.kind == 'edit':
                 fill(cr, WINDOW, px, py, pw, ph)
                 edge(cr, px, py, pw, ph, *SUNKEN)
-                value = self.user if c.ident == IDC_USERNAME else '*' * len(self.password)
+                user = c.ident in (IDC_USERNAME, IDC_UNLOCK_USERNAME)
+                value = self.user if user else '*' * len(self.password)
                 # A single-line edit's text starts below its 2-pixel border and 1-pixel margin.
                 end = self.text(cr, value, px + 4, py + 3) if value else 0
                 if self.focus == c.ident and self.caret and not self.message:
