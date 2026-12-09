@@ -129,6 +129,10 @@ helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"
 # LightDM's greeter that looks like XP's Welcome screen (greeter/install.sh installs it).
 helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# The permission prompt, which the session's polkit agent runs for each request.
+helper xp-permission greeter/permission.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/permission-xp.c" "$root/greeter/luna.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lpthread -lm
 # The Welcome screen's drawing (greeter/welcome.c) alone, for tests/welcome_render.py.
 helper welcome-render tests/welcome-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/session/w4w.c" -lm

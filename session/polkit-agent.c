@@ -25,7 +25,7 @@
  *   CancelAuthentication(cookie)
  *       ends that prompt, or takes the request out of the queue.
  *
- * The prompt (greeter/xp-permission.py) gets one line of JSON on stdin, which
+ * The prompt (greeter/permission.c) gets one line of JSON on stdin, which
  * stays open while it runs: "cookie", "message", "action" (the action's
  * description, or its ID), "program" (the name of the process that asks, or
  * empty) and "users", the administrators as {"uid", "name", "fullname"}, the
@@ -838,17 +838,15 @@ int main(int argc, char **argv)
             return 1;
         }
     } else {
-        /* greeter/xp-permission.py, from .local/bridge where this program is. */
-        char *self = g_file_read_link("/proc/self/exe", NULL), *bridge, *root;
+        /* xp-permission (greeter/permission.c), from .local/bridge where this program is. */
+        char *self = g_file_read_link("/proc/self/exe", NULL), *bridge;
         GPtrArray *command = g_ptr_array_new();
         if (!self) {
             fprintf(stderr, "polkit-agent: cannot find itself\n");
             return 1;
         }
         bridge = g_path_get_dirname(self);
-        root = g_build_filename(bridge, "..", "..", NULL);
-        g_ptr_array_add(command, g_strdup("python3"));
-        g_ptr_array_add(command, g_build_filename(root, "greeter", "xp-permission.py", NULL));
+        g_ptr_array_add(command, g_build_filename(bridge, "xp-permission", NULL));
         g_ptr_array_add(command, g_strdup("--dpi"));
         g_ptr_array_add(command, g_strdup_printf("%d", dpi));
         if (assets) {
@@ -861,7 +859,6 @@ int main(int argc, char **argv)
         }
         g_ptr_array_add(command, NULL);
         prompt = (char **)g_ptr_array_free(command, FALSE);
-        g_free(root);
         g_free(bridge);
         g_free(self);
     }
