@@ -294,3 +294,4 @@
 0294-win32u-shell32-win7-applet-position.patch
 0295-ntdll-winsta-win7-switch-user.patch
 0296-setupapi-input-devices.patch
+0297-powrprof-setting-value.patch

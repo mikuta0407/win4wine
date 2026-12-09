@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 296 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 297 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -418,6 +418,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0294 | win32u, shell32: Windows 7 のセッションのコントロール パネルの項目（日付と時刻、マウスなど）を、実機と同じく既定の位置（39px 右・25px 下ずつずれ、作業領域の 1/4 を越えると戻る）に開く。前は画面の左上に開いた | Windows 7 のシェル |
 | 0295 | ntdll, wineboot, winsta: Windows 7 のスタート メニューの「ユーザーの切り替え」。ワークステーションの版に VER_SUITE_SINGLEUSERTS、共有データに VER_SUITE_TERMINAL とコンソールのセッション 1 を持たせ（実機で測った値）、`WinStationDisconnect` で画面をロックしてログオン画面に切り替える | Windows 7 のシェル（`WinStationDisconnect` は外部シェルのセッション） |
 | 0296 | setupapi, cfgmgr32, newdev, advapi32, shell32: マウスとキーボードの「ハードウェア」タブに Linux のマウスとキーボードを、Windows 7 で測ったハードウェア ID とプロパティのデバイスとして出す（シェルの msmouse.inf・keyboard.inf・input.inf と照らす）。デバイス マネージャーのページが使う関数（クラスとデバイスのプロパティ、ハードウェア プロファイル、クラス インストールのパラメーター、`SetupDiLoadDeviceIcon` など）を持つ。前は一覧が空で、プロパティは未実装の関数で止まった | デバイスは XP・ReactOS・Windows 7 のシェル。関数はすべて |
+| 0297 | powrprof: `PowerReadACValue`・`PowerReadDCValue` は、プランの番号が選ぶ「取りうる値」の `SettingValue` をその型で返す（Windows 7 で測った値: プランのパーソナリティは既定のプランの GUID の REG_BINARY）。前は番号の DWORD を返し、Windows 7 の電源オプションのページがどのプランも「お気に入りのプラン」に入れなかった | すべて（0246 のプランの関数） |
 
 ## 並び順の考え方
 

@@ -662,11 +662,28 @@ def tray(prefix, assets):
                 prefix.stop()
 
 
+# Windows 7's default power plans (Balanced, High performance, Power saver)
+# and the battery meter's flyout key (settings_dialogs).
+DEFAULT_PLANS = ('381b4222-f694-41f0-9685-ff5bb260df2e', '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
+                 'a1841308-3541-4fab-bc81-f71556f20b4a')
+FLYOUT_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\SysTray\\BattMeter\\Flyout'
+
+
 def settings_dialogs(prefix, assets):
     """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
     Mouse and Keyboard, Power Options, System Properties, and the Display, System
     and Power Options pages in the Control Panel window)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
+    # Power Options' page lists as favourites the active plan and those that
+    # the battery meter's flyout key maps a default plan to (each default
+    # plan's GUID to itself on a new Windows 7; the page rewrites it when a
+    # plan is chosen). Set once, as Windows 7 has it.
+    if (assets / 'settings/powercpl.dll').is_file() and not registry_values(prefix.path / 'system.reg', FLYOUT_KEY):
+        try:
+            for plan in DEFAULT_PLANS:
+                prefix.reg('HKLM\\' + FLYOUT_KEY.replace('\\\\', '\\'), plan, plan)
+        finally:
+            prefix.stop()
 
 
 # Network Connections' classes that Wine's netman.dll serves in the process
