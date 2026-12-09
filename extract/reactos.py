@@ -59,7 +59,7 @@ FILES = {
     **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
     # TCP/IP's names for Network Connections (prefix/reactos.py network).
     'inf/nettcpip.inf': 'inf/nettcpip.inf',
-    # The cursors are read from user32.dll's resources (greeter/cursors.py).
+    # The cursors are read from user32.dll's resources (greeter/cursors.c).
     'system32/user32.dll': 'resources/user32.dll',
     # The permission prompt's banner of keys (greeter/permission.c).
     'system32/credui.dll': 'resources/credui.dll',

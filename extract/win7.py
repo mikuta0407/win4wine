@@ -271,7 +271,7 @@ def select(paths, lang_dir, lang):
     want(f'Windows/Branding/Basebrd/{lang_dir}/basebrd.dll.mui', f'branding/{lang_dir}/basebrd.dll.mui',
          required=False)
     want('Windows/Branding/ShellBrd/shellbrd.dll', 'branding/shellbrd.dll', required=False)
-    # Read for its I-beam and crosshair cursors only (greeter/cursors.py --win7)
+    # Read for its I-beam and crosshair cursors only (greeter/cursors.c --win7)
     want('Windows/System32/user32.dll', 'cursors/user32.dll')
     # Read for the text file's type names only ("Text Document", prefix/win7.py)
     want(f'Windows/System32/{lang_dir}/notepad.exe.mui', f'res/{lang_dir}/notepad.exe.mui', required=False)

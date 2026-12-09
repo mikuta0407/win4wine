@@ -391,7 +391,7 @@ int main(int argc, char **argv)
                                        problem ? problem : ROS_CONFIG " is missing");
         ldm_fallback(NAME, ROS_CONFIG, reason);
     }
-    /* ReactOS's cursors (greeter/cursors.py), for this window and the root. */
+    /* ReactOS's cursors (greeter/cursors.c), for this window and the root. */
     if (!theme)
         theme = g_strdup("win4wine-reactos");
     char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);

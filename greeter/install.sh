@@ -113,7 +113,7 @@ fi
 # XP's cursors as an X cursor theme, for the greeter, Wine and Linux applications in the session.
 if [[ -f $assets/resources/user32.dll ]]; then
     theme=$(mktemp -d)
-    python3 "$root/greeter/cursors.py" "$assets/resources/user32.dll" "$theme/win4wine-xp"
+    "$root/.local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-xp"
     sudo rm -rf /usr/share/icons/win4wine-xp
     sudo cp -r "$theme/win4wine-xp" /usr/share/icons/
     sudo chmod -R a+rX /usr/share/icons/win4wine-xp

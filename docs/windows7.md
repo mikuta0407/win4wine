@@ -211,7 +211,7 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
 
 ## カーソルとログオン画面
 
-- カーソル: `greeter/cursors.py --win7` が、Windows 7 の Aero の配色（shell-cursors の部品のマニフェストにある既定の割り当て）の
+- カーソル: `greeter/cursors.c`（`.local/bridge/cursor-theme --win7`）が、Windows 7 の Aero の配色（shell-cursors の部品のマニフェストにある既定の割り当て）の
   `.cur`・`.ani` を X のカーソルのテーマ `win4wine-win7` にします。画像の影は Windows 7 のファイルに入っているものです。待ち（`aero_busy.ani`）と
   バックグラウンドで作業中（`aero_working.ani`）は動くカーソルです。Wine のアプリも Linux のアプリも、このテーマのカーソルを使います。
 - ログオン画面: `greeter/win7-greeter.c`（LightDM の greeter。`bridge-wm/build.sh` が作り、`greeter/install.sh --win7` が

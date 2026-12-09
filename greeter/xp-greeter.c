@@ -538,7 +538,7 @@ int main(int argc, char **argv)
         ldm_fallback("xp-greeter", WELCOME_CONFIG, reason);
     }
     int dpi = config_dpi(config);
-    /* XP's cursors (greeter/cursors.py), for this window and the root. */
+    /* XP's cursors (greeter/cursors.c), for this window and the root. */
     if (!theme)
         theme = g_strdup("win4wine-xp");
     char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);

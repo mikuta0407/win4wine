@@ -497,7 +497,7 @@ int main(int argc, char **argv)
                                        problem ? problem : W7_CONFIG " is missing");
         ldm_fallback(NAME, W7_CONFIG, reason);
     }
-    /* Windows 7's cursors (greeter/cursors.py), for this window and the root. */
+    /* Windows 7's cursors (greeter/cursors.c), for this window and the root. */
     if (!theme)
         theme = g_strdup("win4wine-win7");
     char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);
