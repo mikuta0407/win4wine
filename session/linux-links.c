@@ -4,7 +4,7 @@
  * paths; empty fields are left unset; ICON may end in |INDEX to take another
  * icon of the file than its first). Creates the link's folder as needed and
  * prints "ok LINK" or "fail HRESULT LINK" per line. Public Win32 APIs only.
- * session/network_places.py writes its shortcuts with it too. */
+ * session/network-shortcuts.c writes its shortcuts with it too. */
 #ifndef UNICODE
 #define UNICODE
 #endif

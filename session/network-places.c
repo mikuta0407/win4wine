@@ -6,22 +6,22 @@
  * through SSDP, and keeps the services seen: a resolved mDNS service until Avahi
  * says it is gone, a UPnP root device for the lifetime it announced. When they
  * change, once three seconds pass without another change (ten at most), it runs
- * session/network_places.py --write with the services as JSON lines on its
+ * .local/bridge/network-shortcuts --write (session/network-shortcuts.c) with the services as JSON lines on its
  * input; that program makes the shortcuts of them with Wine and ends. Only this
  * program stays for the session. At its start and its end (SIGTERM) it has
- * network_places.py --remove take the shortcuts away, so that none stay behind
+ * network-shortcuts --remove take the shortcuts away, so that none stay behind
  * from a crash or another network.
  *
  * Names and addresses come from the network and are not trusted: an SSDP
  * announcement counts only from a private or link-local address and with its
  * description on that same address, which is read with a time and size limit,
- * without a proxy, a redirect or a DTD. network_places.py checks the rest.
+ * without a proxy, a redirect or a DTD. network-shortcuts checks the rest.
  *
  * --options is session.json's "network_places" object, passed on to
- * network_places.py, which checks it; "grace" (seconds a service that went is
+ * network-shortcuts, which checks it; "grace" (seconds a service that went is
  * kept, 60) is read here too.
  *
- * For tests: --writer COMMAND runs COMMAND instead of network_places.py, --no-ssdp
+ * For tests: --writer COMMAND runs COMMAND instead of network-shortcuts, --no-ssdp
  * leaves SSDP out, --check-ssdp SOURCE or --check-description reads one message
  * or one device description on stdin, and --check-fetch URL reads a description
  * from URL; they print what is made of it.
@@ -511,7 +511,7 @@ static GBytes *fetch(const char *location, const char **why)
     return body;
 }
 
-/* ---- JSON for network_places.py ---------------------------------------------- */
+/* ---- JSON for network-shortcuts ---------------------------------------------- */
 
 static void json_string(GString *out, const char *text)
 {
@@ -533,7 +533,7 @@ static void json_string(GString *out, const char *text)
 /* ---- the services seen -------------------------------------------------------- */
 
 typedef struct {
-    char *json;      /* the service, as network_places.py gets it */
+    char *json;      /* the service, as network-shortcuts gets it */
     double deadline; /* < 0: none */
 } Service;
 
@@ -616,7 +616,7 @@ static double registry_deadline(void)
 
 /* ---- writing the shortcuts ---------------------------------------------------- */
 
-static char **writer;            /* network_places.py and the arguments for it */
+static char **writer;            /* network-shortcuts and the arguments for it */
 static GMainLoop *loop;
 static guint write_timer, expiry_timer;
 static gint64 changed_since;     /* 0: nothing waits */
@@ -687,7 +687,7 @@ static void on_written(GPid pid, gint status, gpointer data)
     g_spawn_close_pid(pid);
     writing = 0;
     if (!g_spawn_check_wait_status(status, &error)) {
-        fprintf(stderr, "network-places: network_places.py --write: %s\n", error->message);
+        fprintf(stderr, "network-places: network-shortcuts --write: %s\n", error->message);
         g_error_free(error);
     }
     if (write_again) {
@@ -1225,7 +1225,7 @@ static void on_resolved(GObject *source, GAsyncResult *result, gpointer data)
     }
     g_variant_iter_free(txt);
     g_string_append(json, "]}");
-    /* An address that cannot be a local device's is left to network_places.py to refuse. */
+    /* An address that cannot be a local device's is left to network-shortcuts to refuse. */
     if (registry_add(r->key, json->str, now_s(), -1))
         changed();
     else
@@ -1407,10 +1407,9 @@ int main(int argc, char **argv)
             g_ptr_array_add(command, *w);
         g_free(words);
     } else {
-        /* session/network_places.py, from .local/bridge where this program is. */
+        /* network-shortcuts, from .local/bridge where this program is. */
         char *self = g_file_read_link("/proc/self/exe", NULL), *bridge = g_path_get_dirname(self ? self : ".");
-        g_ptr_array_add(command, g_strdup("python3"));
-        g_ptr_array_add(command, g_build_filename(bridge, "..", "..", "session", "network_places.py", NULL));
+        g_ptr_array_add(command, g_build_filename(bridge, "network-shortcuts", NULL));
         g_free(bridge);
         g_free(self);
     }

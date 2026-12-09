@@ -6,7 +6,7 @@
  * shortcut's working directory becomes the program's. Public Win32 APIs only.
  *
  * linux-launch.exe --unreachable NAME starts nothing: it says, as XP does, that
- * the computer NAME is not accessible (session/network_places.py's shortcuts of
+ * the computer NAME is not accessible (session/network-shortcuts.c's shortcuts of
  * computers with nothing to open).
  *
  * linux-launch.exe --terminal PATH opens a Linux terminal in the folder PATH,

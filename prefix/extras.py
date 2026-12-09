@@ -211,7 +211,7 @@ def registry(xpx, language='en'):
         r.add('HKCR\\Interface\\' + iid + '\\ProxyStubClsid32', None, COM_PROXY)
     # startmenu.exe drives XP's own Start panel settings and pins.
     # network-links.exe writes My Network Places' shortcuts
-    # (session/network_places.py): one to \\HOST opens only if XP's shell32
+    # (session/network-shortcuts.c): one to \\HOST opens only if XP's shell32
     # made it.
     for program in ('startmenu.exe', 'network-links.exe'):
         for dll in ('shell32', 'shlwapi', 'comctl32', 'linkinfo', 'shdocvw', 'browseui'):

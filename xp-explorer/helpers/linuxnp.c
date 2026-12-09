@@ -6,7 +6,7 @@
  * ntlanman.dll, talks to the LanMan redirector, which Wine does not have.
  *
  * It also answers XP's shell about the network: the workgroup, its computers
- * (those that session/network_places.py saw announce SMB, listed in
+ * (those that session/network-shortcuts.c saw announce SMB, listed in
  * C:\xp\network-places\computers.txt), a computer's shares (listed by
  * smb_connect.py), what a \\server\share name stands for and what holds it.
  * A connection to \\server alone logs on to it, for its list of shares; XP's
@@ -65,7 +65,7 @@ struct unix_drive
 /* The one workgroup that computers are listed in, as Wine's
  * NetGetJoinInformation names this computer's. */
 #define WORKGROUP L"Workgroup"
-/* The computers that offer shares, as session/network_places.py lists them. */
+/* The computers that offer shares, as session/network-shortcuts.c lists them. */
 #define COMPUTERS L"C:\\xp\\network-places\\computers.txt"
 
 static HINSTANCE module;
@@ -523,7 +523,7 @@ static BOOL add_lines(struct enumeration *enumeration, char *lines, const WCHAR 
     return TRUE;
 }
 
-/* The computers of the workgroup: what network_places.py last wrote. */
+/* The computers of the workgroup: what network-shortcuts last wrote. */
 static DWORD list_computers(struct enumeration *enumeration)
 {
     HANDLE file = CreateFileW(COMPUTERS, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,

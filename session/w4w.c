@@ -94,7 +94,12 @@ static char *parse_string(Parser *ps)
                     ps->p += 6;
                 }
             }
-            g_string_append_unichar(out, ch);
+            if (ch)
+                g_string_append_unichar(out, ch);
+            else
+                /* U+0000 as two bytes (as Java's modified UTF-8): a C string
+                 * would end there. */
+                g_string_append(out, "\xc0\x80");
             break;
         }
         default:
@@ -333,7 +338,15 @@ void json_quote(GString *out, const char *text)
                 /* Python's ensure_ascii: \uXXXX for what is not ASCII. */
                 gunichar ch = g_utf8_get_char_validated((const char *)p, -1);
                 if (ch == (gunichar)-1 || ch == (gunichar)-2) {
-                    g_string_append_c(out, *p);
+                    /* What parse_string keeps of \u0000 and of a lone surrogate. */
+                    if (p[0] == 0xc0 && p[1] == 0x80) {
+                        g_string_append(out, "\\u0000");
+                        p++;
+                    } else if (p[0] == 0xed && (p[1] & 0xe0) == 0xa0 && (p[2] & 0xc0) == 0x80) {
+                        g_string_append_printf(out, "\\u%04x", 0xd000 | (p[1] & 0x3f) << 6 | (p[2] & 0x3f));
+                        p += 2;
+                    } else
+                        g_string_append_c(out, *p);
                     continue;
                 }
                 if (ch >= 0x10000) {

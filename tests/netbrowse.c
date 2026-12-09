@@ -11,7 +11,7 @@
  * password for the server (secret-tool clear protocol smb), no drive on its
  * shares and no folder window on them.
  *
- * The computers of the workgroup are those session/network_places.py lists; the
+ * The computers of the workgroup are those session/network-shortcuts.c lists; the
  * check writes its own list in place of that file and puts the old one back.
  * Prints PASS or FAIL for each check; the exit code is the number of failures.
  * Not for a real XP: the shares and the password are the test server's. */

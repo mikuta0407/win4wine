@@ -82,8 +82,10 @@ helper shell-verbs session/shell-verbs.c glib-2.0 -I"$root/session" "$root/sessi
 helper polkit-agent session/polkit-agent.c gio-unix-2.0
 # USB sticks and memory cards, mounted with UDisks2.
 helper removable session/removable.c gio-unix-2.0
-# My Network Places: mDNS and SSDP, and session/network_places.py on a change.
+# My Network Places: mDNS and SSDP, and network-shortcuts on a change.
 helper network-places session/network-places.c gio-unix-2.0
+# Its shortcuts in My Network Places, written after each change.
+helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
 helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -lpthread -lm
 # The session's supervisor, with its screen savers, lock screen and permission

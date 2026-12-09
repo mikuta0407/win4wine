@@ -745,9 +745,9 @@ static void start_network_places(void)
     char *watch = bridge("network-places");
     char **command = NULL;
     if (S.network_places && S.network_places->type == J_BOOL && !S.network_places->boolean) {
-        char *script = python_script("session/network_places.py");
-        command = strv_new(PYTHON, script, S.prefix, "--wine", S.wine, "--remove", NULL);
-        g_free(script);
+        char *shortcuts = bridge("network-shortcuts");
+        command = strv_new(shortcuts, S.prefix, "--wine", S.wine, "--remove", NULL);
+        g_free(shortcuts);
     } else if (!is_executable(watch)) {
         say("network-places is not built (bridge-wm/build.sh): no My Network Places");
         g_free(watch);
