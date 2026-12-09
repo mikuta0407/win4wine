@@ -685,7 +685,7 @@ static gboolean printable(gunichar c)
                          type == G_UNICODE_SPACE_SEPARATOR);
 }
 
-/* welcomeinput.Input.key(), for the lock's one user. */
+/* The keys of the Welcome screen (as greeter/xp-greeter.c's key), for the lock's one user. */
 static void key(const char *name, gunichar character)
 {
     if (screen.selected && screen.prompt) {

@@ -464,7 +464,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ## ログイン画面（`greeter/`）
 
-- `greeter/xp-greeter.py` は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
+- `xp-greeter`（`greeter/xp-greeter.c`）は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
   画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.py` が cairo と Pango で描きます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、

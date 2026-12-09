@@ -36,7 +36,8 @@ from gi.repository import Pango, PangoCairo  # noqa: E402
 
 import welcome  # noqa: E402
 from luna import Luna, bitmap, stretch  # noqa: E402
-from welcomeinput import CARET_BLINK, LONGEST  # noqa: E402
+CARET_BLINK = 530      # ms, Windows' default
+LONGEST = 127          # characters of a password, as XP's box takes
 from xpres import RT_BITMAP, RT_GROUP_ICON, Resources  # noqa: E402
 
 HELPER = '/usr/lib/polkit-1/polkit-agent-helper-1'

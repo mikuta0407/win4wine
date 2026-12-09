@@ -13,7 +13,8 @@
  * --assets is extract/extract.py's output, without the greeter's configuration.
  *
  * For tests: --render FILE.png --size WxH [--word WORD] draws the screen (for
- * 'logoff' with WORD's line) into a PNG file and ends, without a display.
+ * 'logoff' with WORD's line) into a PNG file and ends, without a display;
+ * --print-string N prints winlogon's string N.
  *
  * bridge-wm/build.sh builds it into .local/bridge/xp-splash. */
 #define _GNU_SOURCE
@@ -58,7 +59,7 @@ static void on_terminate(int number)
 
 int main(int argc, char **argv)
 {
-    int dpi = 96, width = 0, height = 0;
+    int dpi = 96, width = 0, height = 0, print_string = 0;
     char *assets_option = NULL, *render_file = NULL, *render_size = NULL, *render_word = NULL;
     GOptionEntry entries[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the XP shell's LogPixels", "N"},
@@ -67,6 +68,7 @@ int main(int argc, char **argv)
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
         {"word", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_word, NULL, NULL},
+        {"print-string", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_INT, &print_string, NULL, NULL},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
     GOptionContext *context = g_option_context_new("logon|logoff");
@@ -92,6 +94,11 @@ int main(int argc, char **argv)
     if (!assets) {   /* Not set up: the session runs without it. */
         fprintf(stderr, "xp-splash: %s\n", problem ? problem : WELCOME_CONFIG " is missing");
         return 2;
+    }
+    if (print_string) {
+        char *line = assets_string(assets, MODULE_WINLOGON, print_string);
+        puts(line);
+        return 0;
     }
     struct passwd *entry = getpwuid(getuid());
     const char *name = entry ? entry->pw_name : "?";

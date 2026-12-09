@@ -1,5 +1,5 @@
 #!/bin/bash
-# Make LightDM show XP's Welcome screen (greeter/xp-greeter.py).
+# Make LightDM show XP's Welcome screen (greeter/xp-greeter.c, built by bridge-wm/build.sh).
 #   greeter/install.sh ASSETS [SESSION]
 #                                copy the greeter and the XP files it reads from ASSETS
 #                                (extract/extract.py's output), then make it LightDM's greeter;
@@ -76,10 +76,13 @@ for f in system32/logonui.exe system32/msgina.dll system32/winlogon.exe fonts/ms
     [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/extract.py\n' "$assets/$f" >&2; exit 1; }
 done
 # LightDM runs the greeter as its own user, which cannot read a private home or checkout.
-sudo install -d -m755 "$share/code" "$share/assets/system32" "$share/assets/fonts" "$share/assets/pictures" \
+[[ -x $root/.local/bridge/xp-greeter ]] ||
+    { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/xp-greeter" >&2; exit 1; }
+sudo install -d -m755 "$share/assets/system32" "$share/assets/fonts" "$share/assets/pictures" \
     "$share/assets/themes/Luna"
-sudo install -m644 "$root"/greeter/{welcome,welcomeinput,xpres,xdraw}.py "$share/code/"
-sudo install -m755 "$root/greeter/xp-greeter.py" "$share/code/"
+# The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
+sudo install -Dm755 "$root/.local/bridge/xp-greeter" /usr/local/libexec/win4wine-xp-greeter
+sudo rm -f "$share"/code/{xp-greeter,welcomeinput}.py
 # The session's lock screen (greeter/xp-lock.c) checks the password with this.
 sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"

@@ -22,4 +22,24 @@ void xwin_set_root_background(Display *d, cairo_surface_t *surface);
 /* A window over the whole screen that no window manager handles, not yet mapped. */
 Window xwin_cover(Display *d, long event_mask, int *width, int *height);
 
+/* A window's picture kept on the server: only the rows that changed are sent. */
+typedef struct {
+    Pixmap pixmap;
+    unsigned char *shown;
+    int width, height, stride;
+} XwinFrame;
+
+/* SURFACE as WINDOW's background, through FRAME (zeroed at first). */
+void xwin_present(Display *d, Window window, XwinFrame *frame, cairo_surface_t *surface);
+/* Forget what FRAME holds (the window's size changed). */
+void xwin_frame_reset(Display *d, XwinFrame *frame);
+
+/* The display, opened with the keyboard extension; NULL when there is none. */
+Display *xwin_open(void);
+/* A key press as its X keysym name ("" without one) and the character it types
+ * (0 for none; Ctrl, Alt and Win combinations type nothing). */
+const char *xwin_key(Display *d, XKeyEvent *event, unsigned int *character);
+/* The theme's arrow and hand. */
+void xwin_cursors(Display *d, Cursor *arrow, Cursor *hand);
+
 #endif
