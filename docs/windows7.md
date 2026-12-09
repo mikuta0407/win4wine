@@ -30,7 +30,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
-| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
+| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe`、`main.cpl`、`devmgr.dll`、`themecpl.dll`、`themeui.dll`、`desk.cpl` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）と「マウス」「キーボード」（main.cpl。ハードウェアのタブは devmgr.dll）と「個人設定」（themecpl.dll）と「ウィンドウの色とデザイン」（themeui.dll と desk.cpl。desk.cpl は Wine のものの代わりに native）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
 | `ncpa.cpl`、`netshell.dll`、`nlaapi.dll`、`wlanutil.dll`、`netcfgx.dll`、`tcpipcfg.dll`、`netcenter.dll`、`qutil.dll`、`DriverStore\ja-JP\*.inf_loc`、`setupapi.dll`（データ） | 「ネットワーク接続」（netshell.dll のフォルダー）と接続のプロパティ（netcfgx.dll。ネットワークのコンポーネントとバインド）と「インターネット プロトコル バージョン 4 (TCP/IPv4) のプロパティ」（tcpipcfg.dll）と「ネットワークと共有センター」（netcenter.dll。qutil.dll を import します）。`devices` と同じく `system32` に置き（`.local/assets-win7/network`。netcfgx.dll は Wine の fake の上に置き、native で読みます）、登録は `registry-network.reg` に入れます。`inf_loc` はコンポーネントの名前の訳（Wine の setupapi が Windows 7 と同じく `system32\DriverStore\<言語>` から読みます）で、イメージのレジストリが持つコンポーネントの INF のものだけを取ります。setupapi.dll はデバイスのクラスのアイコンだけを読み、`C:\w7\res\setupapi.dll` に置きます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
@@ -142,8 +142,14 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   `SetDisplayConfig` が `ChangeDisplaySettingsEx` にして X の解像度を変えます（0217 で次のログオンにも残ります）。Windows 7 と
   同じく「このディスプレイ設定をそのままにしますか?」が出て、15 秒で元に戻ります。「テキストやその他の項目の大きさの変更」の
   100%・125%・150% は `HKCU\Control Panel\Desktop\LogPixels` に書き（Wine の 0256）、次のログオンから効きます（「今すぐ
-  ログオフ」も使えます）。「詳細設定」（アダプターとモニターのプロパティ）、「配色の変更」と「スクリーン セーバーの変更」
-  （themeui.dll。Vista からの uxtheme の文書の無い序数を使います）はまだ開きません。「ClearType テキストの調整」は Windows 7 の
+  ログオフ」も使えます）。「詳細設定」（アダプターとモニターのプロパティ）と「スクリーン セーバーの変更」はまだ開きません。
+- 個人設定と「ウィンドウの色とデザイン」: Windows 7 の themecpl.dll（個人設定のページ）、themeui.dll、desk.cpl（Wine のものの
+  代わりに native）を置き、`registry-settings.reg` に入れます。個人設定にはエディションのライセンスの値
+  （`Personalization-Enabled`）が要り、`win7.py stage` が `HKLM\Software\Wine\LicenseInformation` に入れます。ディスプレイの
+  「配色の変更」と個人設定の「ウィンドウの色」は `desk.cpl,Advanced,@Advanced` で「ウィンドウの色とデザイン」を開き、Windows 7 と
+  同じ見た目です（Wine の 0299〜0303: dwmapi の序数 106、shlwapi の `SHPropertyBag_`、uxtheme の序数 69 `EnumThemeProperties`、
+  shell32 の `Control_RunDLL` の引数の読み方と themeui が作るクラス）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の 0304。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも 0304 です）。**既知の制限**: ここでの変更は「適用」「OK」を押しても
+  まだ反映されません（Windows 7 では「未保存のテーマ」ができますが、その仕組みは公開の情報からは追えませんでした）。「ClearType テキストの調整」は Windows 7 の
   cttune.exe を開き、選んだ設定（ClearType か標準、並び、コントラスト）を `HKCU\Control Panel\Desktop` に書きます。その後に
   起動したプログラムから効き（標準にしたときも、Wine の 0263 がセッションの fontconfig より優先します）、動いているシェルは次の
   ログオンからです。「詳細設定」は
@@ -337,6 +343,12 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。
 - ネットワークは「ネットワーク接続」と「ネットワークと共有センター」（上）です。ネットワークの状態と名前（NLA。共有センターの
   「不明」、接続の「状態」の接続の有無）、「無効にする」「診断する」、ホームグループはまだです。ヘルプとサポートは使えません。
+- 個人設定（デスクトップの右クリックの「個人設定」）: 「ウィンドウの色」（ウィンドウの色とデザイン）は開きますが、変更を「適用」
+  「OK」しても反映されません。テーマの一覧は「classic」だけで（Windows 7 の .theme ファイルを置いていません）、「サウンド」は
+  「読み込んでいます」のまま開きません（サウンドの「サウンド」タブは `mmsys.cpl,,2` で開きます）。「デスクトップの背景」は単色を
+  選んで保存でき、「Windows デスクトップの背景」の画像の一覧は出ません。「スクリーン セーバー」は設定のダイアログが開き、一覧は
+  「(なし)」だけです。「デスクトップ アイコンの変更」（`desk.cpl,,0`）は「システム管理者により…使用できない」と出ます（そのページは
+  Windows 7 の shell32 のもので、desk.cpl を動かす rundll32 は Wine の shell32 を使います）。
 - スタートメニューの「スリープ」「休止状態」は何もしません（「ロック」はロック画面を出します）。
 - Wine は利用者を管理者として動かすので、管理者かどうかを題名に出すアプリ（Notepad++ の「[Administrator]」など）はそう表示します
   （Windows Vista 以降として動く prefix の Wine で同じです。Windows 7 の DLL によるものではありません）。

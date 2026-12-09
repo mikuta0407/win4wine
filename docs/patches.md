@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 298 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 304 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -420,6 +420,12 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0296 | setupapi, cfgmgr32, newdev, advapi32, shell32: マウスとキーボードの「ハードウェア」タブに Linux のマウスとキーボードを、Windows 7 で測ったハードウェア ID とプロパティのデバイスとして出す（シェルの msmouse.inf・keyboard.inf・input.inf と照らす）。デバイス マネージャーのページが使う関数（クラスとデバイスのプロパティ、ハードウェア プロファイル、クラス インストールのパラメーター、`SetupDiLoadDeviceIcon` など）を持つ。前は一覧が空で、プロパティは未実装の関数で止まった | デバイスは XP・ReactOS・Windows 7 のシェル。関数はすべて |
 | 0297 | powrprof: `PowerReadACValue`・`PowerReadDCValue` は、プランの番号が選ぶ「取りうる値」の `SettingValue` をその型で返す（Windows 7 で測った値: プランのパーソナリティは既定のプランの GUID の REG_BINARY）。前は番号の DWORD を返し、Windows 7 の電源オプションのページがどのプランも「お気に入りのプラン」に入れなかった | すべて（0246 のプランの関数） |
 | 0298 | user32, uxtheme, comctl32: Windows 7 では、親が WM_ERASEBKGND と WM_PRINTCLIENT の両方を DefWindowProc に任せたときだけ `DrawThemeParentBackground` が S_FALSE を返し、テーマ付きのチェック ボックスとラジオ ボタンはそのときだけ WM_CTLCOLORSTATIC のブラシで塗る（Windows 7 で測った）。前はいつも塗り、電源オプションのプランの行に灰色の帯が出た。DefWindowProc から uxtheme への新しいフックで判定する | Windows 7 のシェル |
+| 0299 | dwmapi: 非公開の序数 106 `DwmpIsCompositionCapable` を実装（Windows 7 で測った通り、S_OK と FALSE）。前はスタブで、Windows 7 の個人設定がシェルのコントロール パネルを落としていた | すべてのプログラム |
+| 0300 | shlwapi: 残りの `SHPropertyBag_` 関数（SDK に記載あり）を IPropertyBag の上に実装。前はスタブで、Windows 7 の「ウィンドウの色とデザイン」（themeui）が rundll32 を落としていた | すべてのプログラム |
+| 0301 | uxtheme: 序数 69 `EnumThemeProperties` を実装（名前と構造体は Microsoft の公開シンボルから、出力は Windows 7 で測った値と一致）。前は Wine のビルドが序数 69 を GetThemeMetric に割り当て、themeui が uxtheme の中で落ちていた。GetThemeMetric は名前でのみ公開 | すべてのプログラム |
+| 0302 | shell32: Windows 7 では `Control_RunDLL` の「file.cpl,アプレット,パラメーター」を位置で読む（`desk.cpl,Advanced,@Advanced` の 3 番目は @ で始まってもアプレットに渡す。Windows 7 で測った）。前は @ をアプレット番号と読み、画面の解像度ページが開いていた | Windows 7 のシェル |
+| 0303 | shell32: Windows 7 の themeui が使う「Display Control Panel HTML Extensions」クラス（{3FC0B520-...}、IBasePropPage と IObjectWithSite。メソッドの順は公開シンボルから）を追加。ページは出さない。前はクラスがなく、ウィンドウの色とデザインが開かなかった | Windows 7 のシェル |
+| 0304 | shell32: Windows 7 では Open Control Panel オブジェクト（{06622D85-...}、`IOpenControlPanel`。SDK に記載あり）を持ち、名前（System.ApplicationName）の項目を「すべてのコントロール パネル項目」の下にシェルの窓で開く（desk.cpl の `,,2` → 個人設定）。`Control_RunDLL` は引数なしと 3・4 の desk.cpl をディスプレイの「画面の解像度」にする（Windows 7 で測った。desk.cpl そのものはウィンドウの色とデザインを開く） | Windows 7 のシェル |
 
 ## 並び順の考え方
 

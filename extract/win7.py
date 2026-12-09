@@ -26,7 +26,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 20
+EXTRACT_VERSION = 21
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -85,18 +85,24 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # the user, its elevated server for all users is left out) and Mouse and
 # Keyboard (main.cpl: their changes reach the Linux input through Wine patch
 # 0214; devmgr.dll for their Hardware tabs, Wine patches 0265 and 0266, whose
-# devices Wine patch 0296 makes of the Linux mice and keyboards).
+# devices Wine patch 0296 makes of the Linux mice and keyboards) and
+# Personalization (themecpl.dll, Display's "Change color scheme") with its
+# Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
+# patches 0299 to 0304 give what they need; its changes are not applied yet).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
             'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
-            'main.cpl', 'devmgr.dll')
+            'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
                        # Power Options' page and its plan object (powercpl.dll); powercfg.cpl
                        # left out of Control Panel's items ("don't load"), as on Windows 7
-                       'microsoft-windows-powercpl', 'microsoft-windows-powercfg')
+                       'microsoft-windows-powercpl', 'microsoft-windows-powercfg',
+                       # Personalization, its Window Color and Appearance and desk.cpl
+                       'microsoft-windows-themecpl', 'microsoft-windows-themeui', 'microsoft-windows-desk',
+                       'microsoft-windows-personalization')
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP

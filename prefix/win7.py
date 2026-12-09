@@ -672,12 +672,24 @@ FLYOUT_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\SysTray\\B
 def settings_dialogs(prefix, assets):
     """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
     Mouse and Keyboard, Power Options, System Properties, and the Display, System
-    and Power Options pages in the Control Panel window)."""
+    and Power Options pages in the Control Panel window, Personalization)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
     # Power Options' page lists as favourites the active plan and those that
     # the battery meter's flyout key maps a default plan to (each default
     # plan's GUID to itself on a new Windows 7; the page rewrites it when a
     # plan is chosen). Set once, as Windows 7 has it.
+    # Personalization and Window Color and Appearance: Windows 7's desk.cpl
+    # over Wine's, and the edition's licence for them (themecpl.dll asks for
+    # Personalization-Enabled, and without it says that the edition has no
+    # Personalization). Set once.
+    if (assets / 'settings/desk.cpl').is_file() and \
+            registry_values(prefix.path / 'user.reg', r'Software\\Wine\\DllOverrides').get('desk.cpl') != '"native"':
+        try:
+            prefix.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native')
+            for name in ('Personalization-Enabled', 'ChangeDesktopBackground-Enabled'):
+                prefix.reg(r'HKLM\Software\Wine\LicenseInformation', name, 1, 'REG_DWORD')
+        finally:
+            prefix.stop()
     if (assets / 'settings/powercpl.dll').is_file() and not registry_values(prefix.path / 'system.reg', FLYOUT_KEY):
         try:
             for plan in DEFAULT_PLANS:

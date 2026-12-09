@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi: Implement DwmpIsCompositionCapable (ordinal 106)
+
+Purpose: Windows 7's Personalization (themecpl.dll) aborted the shell's
+Control Panel window when it opened.
+Windows behavior: measured on Windows 7 SP1 without desktop composition
+with a probe that calls ordinal 106: S_OK and FALSE in the second
+argument, the first argument left alone; E_INVALIDARG for a NULL second
+argument.
+Wine before: the ordinal was a stub; the call raised an exception.
+Change: return as measured, always FALSE (Wine has no composition).
+Scope: every program; only callers of the private ordinal are affected.
+---
+ dlls/dwmapi/dwmapi.spec   |  2 +-
+ dlls/dwmapi/dwmapi_main.c | 17 +++++++++++++++++
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index a6e82ef..5ddfac7 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -4,7 +4,7 @@
+ 103 stub -noname DwmpRestartComposition
+ 104 stub -noname DwmpSetColorizationColor
+ 105 stub -noname DwmpStartOrStopFlip3D
+-106 stub -noname DwmpIsCompositionCapable
++106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
+ 107 stub -noname DwmpGetGlobalState
+ 108 stub -noname DwmpEnableRedirection
+ 109 stub -noname DwmpOpenGraphicsStream
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index bf3a5df..e2c7e63 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -389,6 +389,23 @@ HRESULT WINAPI DwmSetIconicThumbnail(HWND hwnd, HBITMAP hbmp, DWORD flags)
+     return S_OK;
+ };
+ 
++/**********************************************************************
++ *           DwmpIsCompositionCapable         (DWMAPI.106)
++ *
++ * Windows 7's Personalization asks it. Measured on Windows 7 without
++ * composition: S_OK and FALSE in the second argument (the first is left
++ * alone), E_INVALIDARG for NULL. Wine has no composition.
++ */
++HRESULT WINAPI DwmpIsCompositionCapable(void *reserved, BOOL *capable)
++{
++    TRACE("(%p %p)\n", reserved, capable);
++
++    if (!capable)
++        return E_INVALIDARG;
++    *capable = FALSE;
++    return S_OK;
++}
++
+ /**********************************************************************
+  *           DwmpGetColorizationParameters         (DWMAPI.@)
+  */

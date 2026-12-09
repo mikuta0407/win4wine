@@ -296,3 +296,9 @@
 0296-setupapi-input-devices.patch
 0297-powrprof-setting-value.patch
 0298-dtpb-unhandled-parent.patch
+0299-dwmapi-composition-capable.patch
+0300-shlwapi-property-bag.patch
+0301-uxtheme-enum-theme-properties.patch
+0302-shell32-win7-control-rundll-fields.patch
+0303-shell32-display-html-extensions.patch
+0304-shell32-win7-open-control-panel.patch
