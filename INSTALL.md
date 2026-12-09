@@ -81,7 +81,7 @@ USB メモリ、ネットワーク ドライブと共有、ユーザー アカ�
   共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
 - **ユーザー アカウント（XP のシェル）**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
-  （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account_setup.py`）。
+  （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account-setup.c` の `.local/bridge/account-setup`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。
 - **プリンタ**: CUPS を有効にし、プリンタを管理するグループ（Debian は `lpadmin`、Arch Linux は `sys`）にこの利用者を入れます。
   プリンタが無ければ、PDF を作るプリンタ「PDF」を作って既定にします。プリンタは Linux の「プリンタの設定」
@@ -313,7 +313,7 @@ sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shel
 .local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # 作ったスタートメニューの項目を消す
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # 仮想マシンの X の設定を消す（次に X を起動したときから）
 sudo python3 session/samba_setup.py --undo     # Samba の設定を元に戻す
-sudo python3 session/account_setup.py --undo   # ユーザー アカウントの補助プログラムと polkit のアクションを消す
+sudo .local/bridge/account-setup --undo   # ユーザー アカウントの補助プログラムと polkit のアクションを消す
 .local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # ReactOS のシェルの右クリックの項目を消す（Windows 7 は .local/prefix-win7）
 ```
 

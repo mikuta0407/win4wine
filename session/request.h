@@ -38,6 +38,16 @@ char *request_answer(GHashTable *request, RequestAnswer answer);
  * about; never the password. The exit code. */
 int request_serve(const char *path, RequestAnswer answer, char *(*subject)(GHashTable *request));
 
+/* The parts of request_serve: the request in the file PATH, which goes at once
+ * (NULL when it cannot be read); the log's line about it, "OP SUBJECT: the
+ * answer's words"; TEXT into the result file in one piece, through
+ * RESULT + SUFFIX (nothing without a RESULT); and the table freed, its values
+ * wiped first. */
+GHashTable *request_read(const char *path);
+void request_log(GHashTable *request, const char *subject, const char *text);
+bool request_write_result(const char *result, const char *text, const char *suffix);
+void request_free(GHashTable *request);
+
 /* TEXT as Python's repr() shows a string ("None" for NULL). */
 char *py_repr(const char *text);
 /* Python's str.isspace, for one character. */

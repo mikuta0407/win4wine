@@ -414,7 +414,7 @@ esac
         self.assertEqual(len(self.calls()), 3)
 
     def test_neigh_flush_without_helper(self):
-        """Without the root helper (session/account_setup.py) the Repair's ARP flush fails."""
+        """Without the root helper (session/account-setup.c) the Repair's ARP flush fails."""
         done = self.run_settings('neigh-flush', 'vtest', WIN4WINE_NETWORK_HELPER=str(self.dir / 'missing'))
         self.assertEqual(done.returncode, 1)
         self.assertIn('is not installed', done.stderr)

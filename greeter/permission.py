@@ -52,7 +52,7 @@ HEADING = 'Linux needs your permission to continue'
 WRONG = 'The password is not correct. Try again.'
 # The dialog's words are ours, which XP has not: in the session's language
 # (Japanese XP's session is Japanese), else in English. "User Accounts" is
-# the program that session/account.py names (Linux keeps a process name
+# the program that session/account.c names (Linux keeps a process name
 # of 15 bytes: too short for the Japanese name).
 WORDS = {
     'ja': {TITLE: '管理者の許可', HEADING: '続行するには Linux の管理者の許可が必要です',

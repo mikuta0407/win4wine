@@ -98,7 +98,7 @@
  * the adapter's lease taken again) connects the device again, which activates
  * its profile again; neigh-flush NAME (Wine's FlushIpNetTable) clears the
  * interface's ARP cache through /usr/local/libexec/win4wine-network
- * (session/network_root.py, installed by session/account_setup.py), which
+ * (session/network-root.c, installed by session/account-setup.c), which
  * pkexec runs after an administrator's password. Exit status 0 when it was done.
  *
  * Internet Time (Wine's w32time.dll, Wine patch 0237, the Windows Time
@@ -1739,7 +1739,7 @@ static bool neigh_flush(const char *name)
     if (!helper || !*helper)
         helper = "/usr/local/libexec/win4wine-network";
     if (access(helper, X_OK)) {
-        log_("neigh-flush %s: %s is not installed (session/account_setup.py)", name, helper);
+        log_("neigh-flush %s: %s is not installed (session/account-setup.c)", name, helper);
         return false;
     }
     char *err;

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""session/account_setup.py on a made-up root folder: the helper's copy and the
-polkit action, the removal of an earlier version's rule, what --check sees and
-what --undo takes back. No root.
+"""session/account-setup.c (.local/bridge/account-setup, bridge-wm/build.sh, or
+$WIN4WINE_ACCOUNT_SETUP) on a made-up root folder (--root) with made-up
+programs to install (--helpers): no root, nothing installed.
 
     tests/account_setup.py
 """
-import importlib.util
 import os
 from pathlib import Path
 import pwd
@@ -15,9 +14,13 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('account_setup', ROOT / 'session/account_setup.py')
-setup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(setup)
+SETUP = os.environ.get('WIN4WINE_ACCOUNT_SETUP', str(ROOT / '.local/bridge/account-setup'))
+HELPER = 'usr/local/libexec/win4wine-account'
+ACTION = 'usr/share/polkit-1/actions/org.win4wine.account.policy'
+OLD_RULE = 'etc/polkit-1/rules.d/50-win4wine-accounts.rules'
+NETWORK_HELPER = 'usr/local/libexec/win4wine-network'
+NETWORK_ACTION = 'usr/share/polkit-1/actions/org.win4wine.network.policy'
+USER = pwd.getpwuid(os.getuid() or 65534).pw_name
 
 
 class Accounts(unittest.TestCase):
@@ -25,95 +28,115 @@ class Accounts(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.source = self.root / 'account_root.py'
-        self.source.write_text('print("helper")\n')
-        self.network_source = self.root / 'network_root.py'
-        self.network_source.write_text('print("network")\n')
-        self.files = setup.Files(self.root / 'system', self.source, self.network_source)
+        self.helpers = self.root / 'bridge'
+        self.helpers.mkdir()
+        self.source = self.helpers / 'win4wine-account'
+        self.source.write_bytes(b'\x7fELF helper \x00\xff')
+        self.network_source = self.helpers / 'win4wine-network'
+        self.network_source.write_bytes(b'\x7fELF network \x00\xff')
+        self.system = self.root / 'system'
+
+    def path(self, name):
+        return self.system / name
+
+    def run_setup(self, *options, user=USER):
+        return subprocess.run([SETUP, '--root', str(self.system), '--helpers', str(self.helpers),
+                               *(['--user', user] if user else []), *options], capture_output=True, text=True)
+
+    def needed(self):
+        code = self.run_setup('--check').returncode
+        self.assertIn(code, (0, 1))
+        return code == 1
+
+    def apply(self):
+        """Whether it changed anything."""
+        done = self.run_setup()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return 'set up already' not in done.stdout
 
     def test_apply_and_check(self):
-        self.assertTrue(setup.needed(self.files))
-        self.assertTrue(setup.apply(self.files))
-        helper = self.files.path(setup.HELPER)
-        self.assertEqual(helper.read_text(), 'print("helper")\n')
+        self.assertTrue(self.needed())
+        self.assertTrue(self.apply())
+        helper = self.path(HELPER)
+        self.assertEqual(helper.read_bytes(), b'\x7fELF helper \x00\xff')
         self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
-        action = self.files.path(setup.ACTION).read_text()
+        action = self.path(ACTION).read_text()
+        self.assertEqual(self.path(ACTION).stat().st_mode & 0o777, 0o644)
         self.assertIn('org.win4wine.account', action)
-        # One password for the changes of a wizard (session/account.py's keeper).
+        # One password for the changes of a wizard (session/account.c's keeper).
         self.assertIn('<allow_active>auth_admin_keep</allow_active>', action)
         self.assertIn('<allow_any>no</allow_any>', action)
+        self.assertIn('<annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/win4wine-account<',
+                      action)
         # The Repair's helper: its own copy and action, after a password too.
-        network = self.files.path(setup.NETWORK_HELPER)
-        self.assertEqual(network.read_text(), 'print("network")\n')
+        network = self.path(NETWORK_HELPER)
+        self.assertEqual(network.read_bytes(), b'\x7fELF network \x00\xff')
         self.assertEqual(network.stat().st_mode & 0o777, 0o755)
-        network_action = self.files.path(setup.NETWORK_ACTION).read_text()
+        network_action = self.path(NETWORK_ACTION).read_text()
         self.assertIn('org.win4wine.network', network_action)
         self.assertIn('<allow_active>auth_admin_keep</allow_active>', network_action)
         self.assertIn('/usr/local/libexec/win4wine-network', network_action)
         # A new installation has no rule, and nothing it writes lets anyone through.
-        self.assertFalse(self.files.path(setup.OLD_RULE).exists())
-        for path in (self.root / 'system').rglob('*'):
+        self.assertFalse(self.path(OLD_RULE).exists())
+        for path in self.system.rglob('*'):
             if path.is_file():
-                self.assertNotIn('polkit.Result.YES', path.read_text(), path)
-        self.assertNotIn('polkit.Result.YES', setup.ACTION_TEXT)
-        self.assertFalse(setup.needed(self.files))
-        self.assertFalse(setup.apply(self.files))
+                self.assertNotIn(b'polkit.Result.YES', path.read_bytes(), path)
+                self.assertFalse(path.name.endswith('.new'), path)
+        self.assertFalse(self.needed())
+        self.assertFalse(self.apply())
 
     def old_installation(self):
-        setup.apply(self.files)
-        rule = self.files.path(setup.OLD_RULE)
+        self.apply()
+        rule = self.path(OLD_RULE)
         rule.parent.mkdir(parents=True)
         rule.write_text('polkit.addRule(function() { return polkit.Result.YES; });\n')
         return rule
 
     def test_the_old_rule_goes(self):
         rule = self.old_installation()
-        self.assertTrue(setup.needed(self.files))
-        self.assertTrue(setup.apply(self.files))
-        self.assertFalse(rule.exists())
-        self.assertFalse(setup.needed(self.files))
-
-    def test_as_run(self):
-        """--check says there is something to do while the rule is there."""
-        def run(*options):
-            return subprocess.run([sys.executable, str(ROOT / 'session/account_setup.py'), '--root',
-                                   str(self.files.root), '--user', pwd.getpwuid(os.getuid() or 65534).pw_name,
-                                   *options], capture_output=True, text=True)
-        run()
-        self.assertEqual(run('--check').returncode, 0)
-        rule = self.files.path(setup.OLD_RULE)
-        rule.parent.mkdir(parents=True)
-        rule.write_text('old\n')
-        self.assertEqual(run('--check').returncode, 1)
+        self.assertTrue(self.needed())
         self.assertTrue(rule.exists(), '--check changes nothing')
-        done = run()
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.apply())
         self.assertFalse(rule.exists())
-        self.assertEqual(run('--check').returncode, 0)
+        self.assertFalse(self.needed())
 
     def test_changed_helper_is_installed_again(self):
-        setup.apply(self.files)
-        self.source.write_text('print("changed")\n')
-        self.assertTrue(setup.needed(self.files))
-        self.assertTrue(setup.apply(self.files))
-        self.assertEqual(self.files.path(setup.HELPER).read_text(), 'print("changed")\n')
+        self.apply()
+        self.source.write_bytes(b'changed')
+        self.assertTrue(self.needed())
+        self.assertTrue(self.apply())
+        self.assertEqual(self.path(HELPER).read_bytes(), b'changed')
+        # An earlier version's helper, a Python script, is one that differs.
+        self.path(NETWORK_HELPER).write_text('#!/usr/bin/python3 -I\n')
+        self.assertTrue(self.needed())
+        self.assertTrue(self.apply())
+        self.assertEqual(self.path(NETWORK_HELPER).read_bytes(), b'\x7fELF network \x00\xff')
 
     def test_undo(self):
         self.old_installation()
-        setup.undo(self.files)
-        for name in (setup.HELPER, setup.ACTION, setup.OLD_RULE):
-            self.assertFalse(self.files.path(name).exists(), name)
-        self.assertTrue(setup.needed(self.files))
-        setup.undo(self.files)  # nothing there to take back: no error
+        done = self.run_setup('--undo', user=None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in (HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, OLD_RULE):
+            self.assertFalse(self.path(name).exists(), name)
+        self.assertTrue(self.needed())
+        self.assertEqual(self.run_setup('--undo', user=None).returncode, 0)  # nothing there to take back
 
     def test_user_names(self):
-        with self.assertRaises(SystemExit):
-            setup.check_user('Bad Name')
-        with self.assertRaises(SystemExit):
-            setup.check_user('no-such-user-win4wine')
-        with self.assertRaises(SystemExit):
-            setup.check_user('root')
+        for name in ('Bad Name', 'no-such-user-win4wine', 'root'):
+            done = self.run_setup(user=name)
+            self.assertEqual(done.returncode, 1, name)
+            self.assertFalse(self.system.exists(), name)
+        self.assertEqual(self.run_setup(user=None).returncode, 2)
+        self.assertEqual(self.run_setup('--check', '--undo').returncode, 2)
+
+    def test_programs_not_built(self):
+        self.source.unlink()
+        done = self.run_setup()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('bridge-wm/build.sh', done.stderr)
 
 
 if __name__ == '__main__':
+    if not os.access(SETUP, os.X_OK):
+        sys.exit(f'{SETUP} is not built (bridge-wm/build.sh)')
     unittest.main()

@@ -92,6 +92,29 @@ helper smb-connect session/smb-connect.c gio-2.0 -I"$root/session" "$root/sessio
 # (GIO again after request.c, which alone uses it here.)
 helper smb-share session/smb-share.c gio-2.0 -I"$root/session" "$root/session/request.c" \
     "$root/session/w4w.c" -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm
+# The helper of the account provider (linuxaccounts.dll), beside it in C:\xp\bin
+# too: it has the root helper change the accounts, through pkexec.
+helper account session/account.c gio-2.0 -I"$root/session" "$root/session/request.c" \
+    "$root/session/w4w.c" -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm
+# The programs that run as root, through pkexec, for XP's User Accounts and for
+# the Repair of Network Connections: only the C library, and hardened. They are
+# built here and installed by account-setup (scripts/setup.sh runs it as root).
+root_helper() {
+    local name=$1 source=$2
+    temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
+    if gcc -std=gnu11 -O2 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie \
+        -Wl,-z,relro,-z,now -o "$temporary" "$root/$source"; then
+        chmod 755 "$temporary"
+        mv -f -- "$temporary" "$root/.local/bridge/$name"
+    else
+        rm -f -- "$temporary"
+        printf '%s did not build\n' "$source" >&2
+        exit 1
+    fi
+}
+root_helper win4wine-account session/account-root.c
+root_helper win4wine-network session/network-root.c
+helper account-setup session/account-setup.c glib-2.0
 # Its shortcuts in My Network Places, written after each change.
 helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
@@ -177,10 +200,9 @@ compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxs
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
 # XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0183), and
-# its helper beside it (session/account.py), which runs the root helper through pkexec.
+# its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
-install -m 644 "$root/session/account.py" "$root/.local/bridge/account.py"
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \

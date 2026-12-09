@@ -63,7 +63,7 @@ char *request_answer(GHashTable *request, RequestAnswer answer)
     return text;
 }
 
-int request_serve(const char *path, RequestAnswer answer, char *(*subject)(GHashTable *request))
+GHashTable *request_read(const char *path)
 {
     char *data = NULL;
     gsize length = 0;
@@ -71,7 +71,7 @@ int request_serve(const char *path, RequestAnswer answer, char *(*subject)(GHash
     if (!g_file_get_contents(path, &data, &length, &error)) {
         fprintf(stderr, "%s\n", error->message);
         g_error_free(error);
-        return 1;
+        return NULL;
     }
     unlink(path);
     /* No value can hold a line break or a NUL; one that does is a name with a
@@ -85,33 +85,11 @@ int request_serve(const char *path, RequestAnswer answer, char *(*subject)(GHash
     GHashTable *request = request_parse(valid);
     memset(valid, 0, strlen(valid));
     g_free(valid);
+    return request;
+}
 
-    char *text = request_answer(request, answer);
-    char *words = join_words(text), *about = subject(request);
-    const char *op = request_get(request, "op");
-    /* At most 200 characters of the answer. */
-    char *end = words;
-    for (int i = 0; i < 200 && *end; i++)
-        end = g_utf8_next_char(end);
-    fprintf(stderr, "%s %s: %.*s\n", op ? op : "None", about, (int)(end - words), words);
-    g_free(about);
-    g_free(words);
-
-    int status = 0;
-    const char *result = request_get(request, "result");
-    if (result && *result) {
-        char *temporary = g_strconcat(result, ".new", NULL);
-        if (!g_file_set_contents(temporary, text, -1, &error)) {
-            fprintf(stderr, "%s\n", error->message);
-            g_error_free(error);
-            status = 1;
-        } else if (rename(temporary, result)) {
-            fprintf(stderr, "%s: %s\n", result, g_strerror(errno));
-            status = 1;
-        }
-        g_free(temporary);
-    }
-    g_free(text);
+void request_free(GHashTable *request)
+{
     /* The password goes with the table. */
     GHashTableIter it;
     gpointer value;
@@ -119,6 +97,50 @@ int request_serve(const char *path, RequestAnswer answer, char *(*subject)(GHash
     while (g_hash_table_iter_next(&it, NULL, &value))
         memset(value, 0, strlen(value));
     g_hash_table_destroy(request);
+}
+
+void request_log(GHashTable *request, const char *subject, const char *text)
+{
+    char *words = join_words(text), *end = words;
+    const char *op = request_get(request, "op");
+    /* At most 200 characters of the answer. */
+    for (int i = 0; i < 200 && *end; i++)
+        end = g_utf8_next_char(end);
+    fprintf(stderr, "%s %s: %.*s\n", op ? op : "None", subject, (int)(end - words), words);
+    fflush(stderr);
+    g_free(words);
+}
+
+bool request_write_result(const char *result, const char *text, const char *suffix)
+{
+    if (!result || !*result)
+        return true;
+    char *temporary = g_strconcat(result, suffix, NULL);
+    GError *error = NULL;
+    bool ok = true;
+    if (!g_file_set_contents(temporary, text, -1, &error)) {
+        fprintf(stderr, "%s\n", error->message);
+        g_error_free(error);
+        ok = false;
+    } else if (rename(temporary, result)) {
+        fprintf(stderr, "%s: %s\n", result, g_strerror(errno));
+        ok = false;
+    }
+    g_free(temporary);
+    return ok;
+}
+
+int request_serve(const char *path, RequestAnswer answer, char *(*subject)(GHashTable *request))
+{
+    GHashTable *request = request_read(path);
+    if (!request)
+        return 1;
+    char *text = request_answer(request, answer), *about = subject(request);
+    request_log(request, about, text);
+    g_free(about);
+    int status = request_write_result(request_get(request, "result"), text, ".new") ? 0 : 1;
+    g_free(text);
+    request_free(request);
     return status;
 }
 

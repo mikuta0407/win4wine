@@ -44,14 +44,15 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '36'
+VERSION = '37'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
            'linuxcols.dll', 'iso-mount', 'iso-disc.ico', 'linuxnp.dll', 'smb-connect', 'linuxshare.dll',
-           'smb-share', 'linuxaccounts.dll', 'account.py')
+           'smb-share', 'linuxaccounts.dll', 'account')
 # The Python helpers that C programs took over, taken out of C:\xp\bin.
-OLD_HELPERS = ('iso_mount.py', 'smb_connect.py', 'smb_share.py', 'posix_acl.py', 'wine_dacl.py')
+OLD_HELPERS = ('iso_mount.py', 'smb_connect.py', 'smb_share.py', 'posix_acl.py', 'wine_dacl.py',
+               'account.py')
 # What goes from .local/bridge to the system directory: our nusrmgr.cpl
 # (xp-explorer/helpers/linuxusers.c), Control Panel's User Accounts, which
 # opens XP's dialog in netplwiz.dll in place of XP's HTML panel; and our
@@ -401,7 +402,7 @@ def sharing_registry(xpx):
 
 def accounts_registry(xpx):
     """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0183):
-    linuxaccounts.dll, which the account helper of session/account.py serves."""
+    linuxaccounts.dll, which the account helper of session/account.c serves."""
     r = xpx.Reg()
     r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\linuxaccounts.dll')
     return r

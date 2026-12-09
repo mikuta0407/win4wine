@@ -22,7 +22,7 @@ every name was taken.
 Change: in processes of the XP shell the local computer's account functions call
 the DLL that AccountProvider of HKLM\Software\win4wine names
 (win4wine's xp-explorer/helpers/linuxaccounts.c, which reads the Linux users
-and changes them through session/account.py). NetUserSetInfo is new.
+and changes them through session/account.c). NetUserSetInfo is new.
 Evidence: tests/accounts.c in the XP session on the bench (the reads, and with
 WIN4WINE_ACCOUNT_TEST=1 the changes), and tests/accounts-provider.c, which calls
 the provider itself.

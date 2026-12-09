@@ -374,11 +374,6 @@ fi
 if LC_ALL=C lpoptions -p PDF -l 2>/dev/null | grep -q '^TitlePref/.*: \*0'; then
     sudo lpadmin -p PDF -o TitlePref-default=1 || true
 fi
-# XP's User Accounts changes accounts through a root copy of session/account_root.py,
-# which polkit runs after an administrator's password (session/account_setup.py).
-if [[ $shell == xp ]] && ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
-    sudo python3 "$root/session/account_setup.py" --user "$(id -un)"
-fi
 
 # The Unix locale of the session and its Wine prefix, in the shell's language:
 # for the XP shell that of its media (Japanese or English XP), for the
@@ -432,6 +427,15 @@ fi
 step 'Bridge'
 "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
 printf 'Built .local/bridge\n'
+
+# XP's User Accounts changes accounts, and Network Connections repairs a
+# connection, through root copies of .local/bridge/win4wine-account and
+# win4wine-network (session/account-root.c, session/network-root.c), which
+# polkit runs after an administrator's password. account-setup
+# (session/account-setup.c) installs them, now that they are built.
+if [[ $shell == xp ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+    sudo "$local/bridge/account-setup" --user "$(id -un)"
+fi
 
 labwc=$local/labwc-install/bin/labwc
 if [[ $wayland == yes ]]; then

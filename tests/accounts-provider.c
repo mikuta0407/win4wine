@@ -2,7 +2,7 @@
  * directly, as Wine's netapi32 calls it (patch 0183): the lists, the
  * information, the groups, the SIDs and the changes, with PASS or FAIL for each
  * check. No netapi32 patch needed; the provider is loaded from C:\xp\bin, and
- * the changes go through session/account.py and the root helper (pkexec).
+ * the changes go through session/account.c and the root helper (pkexec).
  *
  *   accounts-provider-test.exe           the reads
  *   WIN4WINE_ACCOUNT_TEST=1 ...          also creates w4wtest, changes it and

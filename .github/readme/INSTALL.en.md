@@ -85,7 +85,7 @@ machine's settings:
   user joins `sambashare`, which shares need (from the next login). Arch Linux has no `smb.conf`: sharing is off there.
 - **User accounts (XP shell)**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
   accounts, and a polkit action that runs it only after an administrator's password
-  (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `session/account_setup.py`). The accounts made are for
+  (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `.local/bridge/account-setup` of `session/account-setup.c`). The accounts made are for
   sharing and stay off the login screen.
 - **Printers**: CUPS is enabled and the user joins the printer administrators' group (`lpadmin` on Debian, `sys` on Arch
   Linux). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
@@ -311,7 +311,7 @@ sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shel
 .local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo python3 session/samba_setup.py --undo     # put Samba's settings back
-sudo python3 session/account_setup.py --undo   # remove the user accounts helper and its polkit action
+sudo .local/bridge/account-setup --undo   # remove the user accounts helper and its polkit action
 .local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
 ```
 
