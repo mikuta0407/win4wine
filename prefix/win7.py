@@ -705,6 +705,10 @@ def settings_dialogs(prefix, assets):
 # Wine patch 0272).
 NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
                   '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
+# The Network List Manager's private class, which the Network and Sharing
+# Center and the network icon ask the Network List Service for; Wine's
+# netprofm.dll serves it in the process (Wine patch 0305).
+NLM_CLASS = '{A47979D2-C419-11D9-A5B4-001185AD2B89}'
 # The network components' notify objects, which Windows 7's setup registers
 # from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
 # they are), and the Microsoft client's and server's.
@@ -719,7 +723,7 @@ NOTIFY_OBJECTS = {'{A907657F-6FDF-11D0-8EFB-00C04FD912B2}': 'tcpipcfg.dll',
 # is demand-started and has no driver: there is none to load.
 NETBT_KEY = r'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\NetBT'
 # Bump when network()'s own registrations change.
-NETWORK_VERSION = 2
+NETWORK_VERSION = 3
 
 
 def network(prefix, assets):
@@ -742,9 +746,9 @@ def network(prefix, assets):
     if marker.is_file() and marker.read_text().strip() == str(NETWORK_VERSION):
         return
     lines = ['Windows Registry Editor Version 5.00', '']
-    for clsid in NETMAN_CLASSES:
+    for clsid, dll in [(clsid, 'netman.dll') for clsid in NETMAN_CLASSES] + [(NLM_CLASS, 'netprofm.dll')]:
         lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
-                  '@="netman.dll"', '"ThreadingModel"="Both"', '"LocalServerInProcess"=""', '']
+                  f'@="{dll}"', '"ThreadingModel"="Both"', '"LocalServerInProcess"=""', '']
     for clsid, dll in NOTIFY_OBJECTS.items():
         lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
                   rf'@="{dll}"', '"ThreadingModel"="Both"', '']

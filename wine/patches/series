@@ -302,3 +302,6 @@
 0302-shell32-win7-control-rundll-fields.patch
 0303-shell32-display-html-extensions.patch
 0304-shell32-win7-open-control-panel.patch
+0305-netprofm-win7-private-list-manager.patch
+0306-netman-static-client-security.patch
+0307-control-win7-name.patch

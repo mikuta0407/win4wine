@@ -26,7 +26,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 21
+EXTRACT_VERSION = 22
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -110,16 +110,20 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
 # (the Linux interfaces, setupapi and netman), the components' strings and
 # icons and the settings, which go to NetworkManager. The Network and Sharing
 # Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
-# connections ("Change adapter settings"); without the network location
-# service, its network's state is unknown. Placed in system32 as DEVICES,
+# connections ("Change adapter settings"), with its network map and its
+# networks from Wine patch 0305's Network List Manager; the notification
+# area's network icon (pnidui.dll, netshell's component registers it) with its
+# flyout (VAN.dll, View Available Networks; it closes unless a media manager
+# such as RASMM.dll is registered). Placed in system32 as DEVICES,
 # netcfgx.dll over Wine's own.
 NETWORK = ('ncpa.cpl', 'netshell.dll', 'nlaapi.dll', 'wlanutil.dll', 'netcfgx.dll', 'tcpipcfg.dll',
-           'netcenter.dll', 'qutil.dll',
+           'netcenter.dll', 'qutil.dll', 'pnidui.dll', 'VAN.dll', 'RASMM.dll',
            # the device classes' names (their keys' ClassDesc, SysClass.dll's strings)
            'SysClass.dll')
 # Their registrations (registry-network.reg), with the network components'
 # keys from the image's SYSTEM hive (network_registry).
-NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkcenter')
+NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkcenter', 'microsoft-windows-van',
+                      'microsoft-windows-rasmm')
 # The network components' classes, their keys in the SYSTEM hive.
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
