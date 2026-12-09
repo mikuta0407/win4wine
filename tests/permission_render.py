@@ -81,9 +81,7 @@ def compare(a, b):
 
 def one(root, language):
     """One look and language: fontconfig and FreeType are set up once in a process."""
-    os.environ['LANG'] = 'ja_JP.UTF-8' if language == 'ja' else 'en_US.UTF-8'
-    os.environ.pop('LC_ALL', None)
-    os.environ.pop('LC_MESSAGES', None)
+    assert os.environ['LANG'].startswith(language), 'the language is the process\'s, from its start'
     import permission
     import welcome
     kept = ROOT / '.local/permission-render'
@@ -134,7 +132,10 @@ def main(arguments):
         sys.exit(f'{PROGRAM} is not built (bridge-wm/build.sh)')
     if arguments[0] == '--one':
         return one(Path(arguments[1]).resolve(), arguments[2])
-    codes = [subprocess.run([sys.executable, __file__, '--one', root, language]).returncode
+    # The session's language is the process's locale from its start: Pango chooses fonts by it.
+    codes = [subprocess.run([sys.executable, __file__, '--one', root, language],
+                            env={**{n: v for n, v in os.environ.items() if not n.startswith('LC_')},
+                                 'LANG': 'ja_JP.UTF-8' if language == 'ja' else 'en_US.UTF-8'}).returncode
              for root in arguments for language in ('en', 'ja')]
     return 1 if any(codes) else 0
 

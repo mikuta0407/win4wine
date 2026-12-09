@@ -14,35 +14,66 @@
 #define BANNER 1101   /* credui's bitmap of keys, 320x60 */
 
 /* Rectangles at 96 DPI, from the frame's top left corner. */
-enum { R_BANNER, R_TITLE, R_ICON, R_HEADING, R_MESSAGE, R_PROGRAM_LABEL, R_PROGRAM, R_ACTION_LABEL, R_ACTION,
-       R_USER_LABEL, R_USER, R_DROP, R_PASSWORD_LABEL, R_PASSWORD, R_ERROR, R_OK, R_CANCEL, R_COUNT };
-static const Rect RECTS[R_COUNT] = {
-    [R_BANNER] = {3, 30, 320, 60},
-    [R_TITLE] = {8, 6, 310, 19},
-    [R_ICON] = {14, 102, 32, 32},
-    [R_HEADING] = {58, 101, 254, 15},
-    [R_MESSAGE] = {58, 118, 254, 45},   /* a line of Tahoma takes 15 */
-    [R_PROGRAM_LABEL] = {14, 167, 86, 15},
-    [R_PROGRAM] = {104, 167, 208, 15},
-    [R_ACTION_LABEL] = {14, 183, 86, 15},
-    [R_ACTION] = {104, 183, 208, 30},
-    [R_USER_LABEL] = {14, 218, 86, 15},
-    [R_USER] = {104, 214, 202, 21},
-    [R_DROP] = {288, 215, 17, 19},
-    [R_PASSWORD_LABEL] = {14, 246, 86, 15},
-    [R_PASSWORD] = {104, 242, 202, 21},
-    [R_ERROR] = {14, 267, 298, 15},
-    [R_OK] = {154, 288, 75, 23},
-    [R_CANCEL] = {237, 288, 75, 23},
+static const Rect RECTS[PR_COUNT] = {
+    [PR_BANNER] = {3, 30, 320, 60},
+    [PR_TITLE] = {8, 6, 310, 19},
+    [PR_ICON] = {14, 102, 32, 32},
+    [PR_HEADING] = {58, 101, 254, 15},
+    [PR_MESSAGE] = {58, 118, 254, 45},   /* a line of Tahoma takes 15 */
+    [PR_PROGRAM_LABEL] = {14, 167, 86, 15},
+    [PR_PROGRAM] = {104, 167, 208, 15},
+    [PR_ACTION_LABEL] = {14, 183, 86, 15},
+    [PR_ACTION] = {104, 183, 208, 30},
+    [PR_USER_LABEL] = {14, 218, 86, 15},
+    [PR_USER] = {104, 214, 202, 21},
+    [PR_DROP] = {288, 215, 17, 19},
+    [PR_PASSWORD_LABEL] = {14, 246, 86, 15},
+    [PR_PASSWORD] = {104, 242, 202, 21},
+    [PR_ERROR] = {14, 267, 298, 15},
+    [PR_OK] = {154, 288, 75, 23},
+    [PR_CANCEL] = {237, 288, 75, 23},
 };
 #define HEIGHT 325
 #define CAPTION 30
 #define SIDE 3
 
+void permission_layout(int dpi, int caption, Rect rects[PR_COUNT], int *width, int *height)
+{
+    int shift = caption - CAPTION;
+    for (int i = 0; i < PR_COUNT; i++)
+        rects[i] = (Rect){dpi_px(RECTS[i].x, dpi), dpi_px(RECTS[i].y + (i != PR_TITLE ? shift : 0), dpi),
+                          dpi_px(RECTS[i].w, dpi), dpi_px(RECTS[i].h, dpi)};
+    *width = rects[PR_BANNER].w + 2 * dpi_px(SIDE, dpi);
+    *height = dpi_px(HEIGHT + shift, dpi);
+}
+
+Target permission_target(const Rect rects[PR_COUNT], int px, int py)
+{
+    static const struct {
+        int rect;
+        Target target;
+    } places[] = {{PR_OK, T_OK}, {PR_CANCEL, T_CANCEL}, {PR_USER, T_USER}};
+    for (gsize i = 0; i < G_N_ELEMENTS(places); i++) {
+        Rect r = rects[places[i].rect];
+        if (r.x <= px && px < r.x + r.w && r.y <= py && py < r.y + r.h)
+            return places[i].target;
+    }
+    return T_NONE;
+}
+
+void permission_fade(guint8 *data, int width, int height)
+{
+    for (gsize i = 0; i < (gsize)width * height; i++) {
+        guint8 *p = data + 4 * i, rgb[3] = {p[2], p[1], p[0]};
+        dim_color(rgb, rgb);
+        p[2] = rgb[0], p[1] = rgb[1], p[0] = rgb[2];
+    }
+}
+
 typedef struct {
     Dialog base;
     int dpi;
-    Rect rects[R_COUNT];
+    Rect rects[PR_COUNT];
     int width, height, side, caption;
     Luna *luna;
     Bitmap *banner;
@@ -59,18 +90,8 @@ static void size(Dialog *dialog, const Prompt *prompt, int *width, int *height)
 
 static Target target(Dialog *dialog, const Prompt *prompt, int px, int py)
 {
-    XpDialog *x = (XpDialog *)dialog;
-    static const struct {
-        int rect;
-        Target target;
-    } places[] = {{R_OK, T_OK}, {R_CANCEL, T_CANCEL}, {R_USER, T_USER}};
     (void)prompt;
-    for (gsize i = 0; i < G_N_ELEMENTS(places); i++) {
-        Rect r = x->rects[places[i].rect];
-        if (r.x <= px && px < r.x + r.w && r.y <= py && py < r.y + r.h)
-            return places[i].target;
-    }
-    return T_NONE;
+    return permission_target(((XpDialog *)dialog)->rects, px, py);
 }
 
 /* STRING in the rectangle: Tahoma, or Japanese XP's MS UI Gothic 9 points. */
@@ -123,42 +144,42 @@ static void draw(Dialog *dialog, cairo_t *cr, const Prompt *prompt)
     luna_part(luna, cr, "Window.FrameBottom", 0, (Rect){0, height - side, width, side}, dpi);
     TextBox title = {.family = "Trebuchet MS", .points = 10, .bold = TRUE, .color = {1, 1, 1}, .shadow = TRUE};
     luna_color(luna, "Window", "TextShadowColor", title.shadow_color);
-    text(x, cr, word(TITLE), r[R_TITLE], title);
-    stretch(cr, x->banner->surface, (Rect){0, 0, x->banner->width, x->banner->height}, r[R_BANNER], dpi != 96);
+    text(x, cr, word(TITLE), r[PR_TITLE], title);
+    stretch(cr, x->banner->surface, (Rect){0, 0, x->banner->width, x->banner->height}, r[PR_BANNER], dpi != 96);
 
     if (x->icon) {
         int icon = cairo_image_surface_get_width(x->icon);
-        stretch(cr, x->icon, (Rect){0, 0, icon, icon}, r[R_ICON], icon != r[R_ICON].w);
+        stretch(cr, x->icon, (Rect){0, 0, icon, icon}, r[PR_ICON], icon != r[PR_ICON].w);
     }
-    text(x, cr, word(HEADING), r[R_HEADING], (TextBox){.bold = TRUE});
-    text(x, cr, request->message, r[R_MESSAGE], (TextBox){.lines = 3});
-    text(x, cr, word("Program:"), r[R_PROGRAM_LABEL], (TextBox){0});
-    text(x, cr, word(request->program), r[R_PROGRAM], (TextBox){0});
-    text(x, cr, word("Action:"), r[R_ACTION_LABEL], (TextBox){0});
-    text(x, cr, request->action, r[R_ACTION], (TextBox){.lines = 2});
+    text(x, cr, word(HEADING), r[PR_HEADING], (TextBox){.bold = TRUE});
+    text(x, cr, request->message, r[PR_MESSAGE], (TextBox){.lines = 3});
+    text(x, cr, word("Program:"), r[PR_PROGRAM_LABEL], (TextBox){0});
+    text(x, cr, word(request->program), r[PR_PROGRAM], (TextBox){0});
+    text(x, cr, word("Action:"), r[PR_ACTION_LABEL], (TextBox){0});
+    text(x, cr, request->action, r[PR_ACTION], (TextBox){.lines = 2});
 
-    text(x, cr, word("User name:"), r[R_USER_LABEL], (TextBox){0});
-    field(x, cr, r[R_USER], "Combobox", "Combobox");
+    text(x, cr, word("User name:"), r[PR_USER_LABEL], (TextBox){0});
+    field(x, cr, r[PR_USER], "Combobox", "Combobox");
     char *name = plain(prompt_name(prompt), MAX_NAME);
-    Rect user = r[R_USER];
+    Rect user = r[PR_USER];
     text(x, cr, name, (Rect){user.x + dpi_px(5, dpi), user.y + dpi_px(3, dpi), user.w - dpi_px(26, dpi), dpi_px(15, dpi)},
          (TextBox){0});
     g_free(name);
     int state = busy ? 3 : prompt->pressed == T_USER && prompt->hover == T_USER ? 2 : prompt->hover == T_USER ? 1 : 0;
-    luna_part(luna, cr, "Combobox.DropDownButton", state, r[R_DROP], dpi);
-    luna_glyph(luna, cr, "Combobox.DropDownButton", state, r[R_DROP], dpi);
+    luna_part(luna, cr, "Combobox.DropDownButton", state, r[PR_DROP], dpi);
+    luna_glyph(luna, cr, "Combobox.DropDownButton", state, r[PR_DROP], dpi);
 
-    text(x, cr, word("Password:"), r[R_PASSWORD_LABEL], (TextBox){0});
-    field(x, cr, r[R_PASSWORD], "edit", busy ? "edit.edittext(Disabled)" : "edit");
-    password_dots(cr, prompt, r[R_PASSWORD], dpi);
+    text(x, cr, word("Password:"), r[PR_PASSWORD_LABEL], (TextBox){0});
+    field(x, cr, r[PR_PASSWORD], "edit", busy ? "edit.edittext(Disabled)" : "edit");
+    password_dots(cr, prompt, r[PR_PASSWORD], dpi);
     if (prompt->error && *prompt->error)
-        text(x, cr, prompt->error, r[R_ERROR], (TextBox){.color = {.65, 0, 0}});
+        text(x, cr, prompt->error, r[PR_ERROR], (TextBox){.color = {.65, 0, 0}});
 
     static const struct {
         int rect;
         Target target;
         const char *label;
-    } buttons[] = {{R_OK, T_OK, "OK"}, {R_CANCEL, T_CANCEL, "Cancel"}};
+    } buttons[] = {{PR_OK, T_OK, "OK"}, {PR_CANCEL, T_CANCEL, "Cancel"}};
     for (int i = 0; i < 2; i++) {
         /* button.bmp: normal, hot, pressed, disabled, the default button. */
         gboolean ok = buttons[i].target == T_OK;
@@ -176,15 +197,10 @@ static void draw(Dialog *dialog, cairo_t *cr, const Prompt *prompt)
     }
 }
 
-/* XP's fade behind "Turn off computer". */
 static void fade(Dialog *dialog, guint8 *data, int width, int height)
 {
     (void)dialog;
-    for (gsize i = 0; i < (gsize)width * height; i++) {
-        guint8 *p = data + 4 * i, rgb[3] = {p[2], p[1], p[0]};
-        dim_color(rgb, rgb);
-        p[2] = rgb[0], p[1] = rgb[1], p[0] = rgb[2];
-    }
+    permission_fade(data, width, height);
 }
 
 static const char *problem_of(Dialog *dialog)
@@ -202,13 +218,9 @@ Dialog *xp_dialog(const char *assets, int dpi, char **problem)
 
     x->base = (Dialog){size, target, draw, fade, {58 / 255.0, 110 / 255.0, 165 / 255.0}, problem_of};
     x->dpi = dpi;
-    for (int i = 0; i < R_COUNT; i++)
-        x->rects[i] = (Rect){dpi_px(RECTS[i].x, dpi), dpi_px(RECTS[i].y, dpi), dpi_px(RECTS[i].w, dpi),
-                             dpi_px(RECTS[i].h, dpi)};
+    permission_layout(dpi, CAPTION, x->rects, &x->width, &x->height);
     x->side = dpi_px(SIDE, dpi);
     x->caption = dpi_px(CAPTION, dpi);
-    x->width = x->rects[R_BANNER].w + 2 * x->side;
-    x->height = dpi_px(HEIGHT, dpi);
     x->luna = luna_open(theme, problem);
     g_free(theme);
     if (!x->luna)
@@ -223,7 +235,7 @@ Dialog *xp_dialog(const char *assets, int dpi, char **problem)
     }
     g_free(credui);
     /* 32 pixels at 96 DPI; above that the 48 if XP has it, else the 32 enlarged. */
-    if (x->rects[R_ICON].w >= 48)
+    if (x->rects[PR_ICON].w >= 48)
         x->icon = padlock(assets, SHELL32, 48);
     if (!x->icon)
         x->icon = padlock(assets, SHELL32, 32);

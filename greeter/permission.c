@@ -24,8 +24,8 @@
  * Win+L: the prompt holds the keyboard, so the WM does not see it. With
  * --lock-request it cancels and asks the session to lock (session/screen.c).
  *
- * The dialog is our own layout in the shell's look: XP's (permission-xp.c),
- * chosen by the shell's files. Everything polkit passes on may come from any
+ * The dialog is our own layout in the shell's look: XP's (permission-xp.c) or
+ * ReactOS's (permission-classic.c), chosen by the shell's files. Everything polkit passes on may come from any
  * program: it is drawn as plain text, without control and bidirectional
  * characters, and cut to what fits.
  *
@@ -49,6 +49,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
@@ -1185,6 +1186,8 @@ int main(int argc, char **argv)
     }
     signal(SIGTERM, too_early);
     signal(SIGPIPE, SIG_IGN);
+    /* The session's language, by which Pango chooses the fonts of what the dialog's own lack. */
+    setlocale(LC_CTYPE, "");
 
     /* The request: one line on stdin. */
     GString *line = g_string_new(NULL);
@@ -1209,8 +1212,8 @@ int main(int argc, char **argv)
     char *problem = NULL;
     const char *why = NULL;
     const char *shell = assets ? shell_of(assets) : "xp";
-    if (assets && strcmp(shell, "xp")) {
-        /* ReactOS's and Windows 7's looks are still the Python program's. */
+    if (assets && !strcmp(shell, "win7")) {
+        /* Windows 7's look is still the Python program's. */
         char *self = g_file_read_link("/proc/self/exe", NULL), *bridge = g_path_get_dirname(self ? self : ".");
         char *script = g_build_filename(bridge, "..", "..", "greeter", "xp-permission.py", NULL);
         int in[2];
@@ -1248,7 +1251,13 @@ int main(int argc, char **argv)
         char *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "welcome", NULL);
         Resources *resources = res_open(logonui);
         gboolean english = TRUE;
-        if (resources) {
+        if (!strcmp(shell, "reactos")) {
+            /* ReactOS's shell: its Tahoma and the LiveCD's CJK fallback. */
+            char *file = welcome_fontconfig(fonts, cache, FALSE);
+            g_setenv("FONTCONFIG_FILE", file, TRUE);
+            g_free(file);
+            dialog = classic_dialog(assets, dpi, &problem);
+        } else if (resources) {
             GArray *languages = res_languages(resources, RT_STRING);
             for (guint i = 0; i < languages->len; i++)
                 english &= g_array_index(languages, guint32, i) != 0x411;

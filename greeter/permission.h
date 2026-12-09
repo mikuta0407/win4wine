@@ -65,6 +65,18 @@ struct Dialog {
 
 /* The looks: NULL with *PROBLEM (to be freed) when the files lack something. */
 Dialog *xp_dialog(const char *assets, int dpi, char **problem);
+Dialog *classic_dialog(const char *assets, int dpi, char **problem);
+
+/* XP's layout, which ReactOS's look shares (permission-xp.c): the rectangles
+ * at DPI from the frame's top left corner. CAPTION is the frame's top down to
+ * the banner at 96 DPI: Luna's 30 pixels, or the classic frame's 3 and caption
+ * bar's 19. */
+enum { PR_BANNER, PR_TITLE, PR_ICON, PR_HEADING, PR_MESSAGE, PR_PROGRAM_LABEL, PR_PROGRAM, PR_ACTION_LABEL, PR_ACTION,
+       PR_USER_LABEL, PR_USER, PR_DROP, PR_PASSWORD_LABEL, PR_PASSWORD, PR_ERROR, PR_OK, PR_CANCEL, PR_COUNT };
+void permission_layout(int dpi, int caption, Rect rects[PR_COUNT], int *width, int *height);
+Target permission_target(const Rect rects[PR_COUNT], int x, int y);
+/* XP's fade behind "Turn off computer", of a picture of 32 bits per pixel. */
+void permission_fade(guint8 *data, int width, int height);
 
 /* TEXT as one line of at most LENGTH characters: line breaks, controls and
  * spaces become single spaces; format characters (which change the direction
