@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 293 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 296 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -415,6 +415,9 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0291 | dnsrslvr: DNS Client サービス（Dnscache。自動開始、W32Time などと同じ svchost）。動いて STOP・PARAMCHANGE を受けるだけ（名前はホストが引く。XP の TCP/IP のプロパティは、これが無いと新しいアドレスに再起動を求めた。XP SP3 で DNS Client を止めても再起動は求めないことを確かめた） | 全 prefix の Dnscache サービス |
 | 0292 | comctl32: Common Controls 6 のプロパティ シートの枠を、6 自身のマニフェストの活性化コンテキストで作る（ページは呼び出し側のコンテキストのまま）。前は呼び出し側のコンテキストで作り、コンテキスト無しで PropertySheet を呼ぶ XP の desk.cpl では枠のタブが XP の comctl32 5 のものになり、XP の themeui が 6 のタブとして扱って落ちた | すべて（Common Controls 6。コンテキストに 6 が無い呼び出し側だけで変わる） |
 | 0293 | gdi32（Uniscribe）: 足りない文字を代わりのフォントで描くとき、その文字を文字列のベースラインにそろえる（TA_TOP と TA_BOTTOM でも）。前は文字列と同じ y に描き、edit コントロール（TA_TOP）では、日本語の XP のメモ帳の既定の FixedSys の横の日本語（MS ゴシック）が上にずれた | すべて（Uniscribe が代わりのフォントで描く文字だけ） |
+| 0294 | win32u, shell32: Windows 7 のセッションのコントロール パネルの項目（日付と時刻、マウスなど）を、実機と同じく既定の位置（39px 右・25px 下ずつずれ、作業領域の 1/4 を越えると戻る）に開く。前は画面の左上に開いた | Windows 7 のシェル |
+| 0295 | ntdll, wineboot, winsta: Windows 7 のスタート メニューの「ユーザーの切り替え」。ワークステーションの版に VER_SUITE_SINGLEUSERTS、共有データに VER_SUITE_TERMINAL とコンソールのセッション 1 を持たせ（実機で測った値）、`WinStationDisconnect` で画面をロックしてログオン画面に切り替える | Windows 7 のシェル（`WinStationDisconnect` は外部シェルのセッション） |
+| 0296 | setupapi, cfgmgr32, newdev, advapi32, shell32: マウスとキーボードの「ハードウェア」タブに Linux のマウスとキーボードを、Windows 7 で測ったハードウェア ID とプロパティのデバイスとして出す（シェルの msmouse.inf・keyboard.inf・input.inf と照らす）。デバイス マネージャーのページが使う関数（クラスとデバイスのプロパティ、ハードウェア プロファイル、クラス インストールのパラメーター、`SetupDiLoadDeviceIcon` など）を持つ。前は一覧が空で、プロパティは未実装の関数で止まった | デバイスは XP・ReactOS・Windows 7 のシェル。関数はすべて |
 
 ## 並び順の考え方
 

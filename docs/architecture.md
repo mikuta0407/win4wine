@@ -289,10 +289,19 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - タイムゾーンの一覧の名前は、Wine の英語の名前を prefix の言語の名前に書き換えます（`prefix/tz-names.c`）。
   XP の画面は、今のタイムゾーンをその名前で探すためです。地図の地域（MapID）は利用者の XP の HIVESFT.INF から入れ、
   XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
-- マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も。タブのデバイスの一覧は空です）: ポインタの速さ、
+- マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も）: ポインタの速さ、
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ 0214）が設定の補助に
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
+  「ハードウェア」タブには Linux のマウスとキーボード（`/proc/bus/input/devices`）が、Windows と同じハードウェア ID の
+  デバイスとして出ます（パッチ 0296。PS/2 なら「PS/2 互換マウス」、USB なら「HID 準拠マウス」）。ドライバの名前や日付は
+  シェル自身の msmouse.inf・keyboard.inf・input.inf から読みます（prefix は `C:\windows\inf\win4wine` に置き、Wine 自身の
+  ドライバの検索には入れません）。クラスのアイコンはシェル自身の setupapi.dll のもの（XP は `C:\xp\res`、ReactOS は
+  `C:\reactos\res`、Windows 7 は `C:\w7\res`）です。ReactOS と Windows 7 のシェルでも同じです。実機との違い: デバイスは
+  無効にできず（「無効」は灰色）、「ドライバの更新」と「ロール バック」で替えられるドライバはありません。「削除」は XP と
+  ReactOS では消しても Linux のデバイスから作り直され、Windows 7 ではクラス インストーラーが断ります。「デジタル署名者」は
+  「デジタル署名されていません」、「ドライバの詳細」は「ドライバ ファイルが必要でないか…」と出て、「リソース」は出ません。
+  Windows 7 では Wine のセッションが昇格済みの扱いなので、「設定の変更」のボタンは無く、更新と削除のボタンが初めから押せます。
 - 電源オプション（XP の powercfg.cpl と batmeter.dll）: 電源設定は XP と同じくレジストリに置き（パッチ 0215。最初の電源設定は
   利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
   セッション（`session/screen.c`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`

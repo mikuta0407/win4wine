@@ -64,12 +64,15 @@ FILES = {
                      'ntshrui.dll'), 'network'),
     # XP's own settings dialogs for the Control Panel, whose changes reach the
     # Linux system through Wine patch 0213 and session/settings.c (prefix/extras.py).
-    # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab);
+    # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
+    # whose devices Wine patch 0296 matches against msmouse.inf and
+    # keyboard.inf, under input.inf's USB input device; their class icons are
+    # XP's setupapi.dll's, which the prefix keeps apart from Wine's);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
     # (and opens Volume Control, sndvol32.exe of the tray group); System
     # Properties, whose Computer Name tab is netid.dll.
-    **dict.fromkeys(('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'mmdriver.inf', 'sysdm.cpl', 'netid.dll'),
-                    'settings'),
+    **dict.fromkeys(('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'mmdriver.inf', 'sysdm.cpl', 'netid.dll',
+                     'msmouse.inf', 'keyboard.inf', 'input.inf', 'setupapi.dll'), 'settings'),
     # XP's Network Connections folder (netshell.dll and netcfgx.dll of the tray
     # group) and what netshell.dll loads that Wine does not have: the wired
     # and wireless authentication DLLs of SP3 (prefix/extras.py).
@@ -185,7 +188,9 @@ def missing_groups(output):
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
               'print': ('print/printui.dll', 'print/compstui.dll'), 'settings': ('settings/timedate.cpl', 'settings/main.cpl', 'settings/devmgr.dll',
-                           'settings/mmsys.cpl', 'settings/mmdriver.inf', 'settings/sysdm.cpl', 'settings/netid.dll'),
+                           'settings/mmsys.cpl', 'settings/mmdriver.inf', 'settings/sysdm.cpl', 'settings/netid.dll',
+                           'settings/msmouse.inf', 'settings/keyboard.inf', 'settings/input.inf',
+                           'settings/setupapi.dll'),
               'connections': tuple(f'connections/{name}' for name, group in FILES.items() if group == 'connections'),
               'fonts': tuple(f'fonts/{name}' for name in language_files(output))}
     return [group for group in ADDED_GROUPS if not has(checks[group])]

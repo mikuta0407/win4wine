@@ -293,3 +293,4 @@
 0293-gdi32-uniscribe-fallback-baseline.patch
 0294-win32u-shell32-win7-applet-position.patch
 0295-ntdll-winsta-win7-switch-user.patch
+0296-setupapi-input-devices.patch

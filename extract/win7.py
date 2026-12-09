@@ -26,7 +26,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 19
+EXTRACT_VERSION = 20
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -84,8 +84,8 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
 # the user, its elevated server for all users is left out) and Mouse and
 # Keyboard (main.cpl: their changes reach the Linux input through Wine patch
-# 0214; devmgr.dll for their Hardware tabs, Wine patches 0265 and 0266; the
-# tabs' device lists stay empty, as XP's).
+# 0214; devmgr.dll for their Hardware tabs, Wine patches 0265 and 0266, whose
+# devices Wine patch 0296 makes of the Linux mice and keyboards).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
@@ -108,7 +108,9 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
 # service, its network's state is unknown. Placed in system32 as DEVICES,
 # netcfgx.dll over Wine's own.
 NETWORK = ('ncpa.cpl', 'netshell.dll', 'nlaapi.dll', 'wlanutil.dll', 'netcfgx.dll', 'tcpipcfg.dll',
-           'netcenter.dll', 'qutil.dll')
+           'netcenter.dll', 'qutil.dll',
+           # the device classes' names (their keys' ClassDesc, SysClass.dll's strings)
+           'SysClass.dll')
 # Their registrations (registry-network.reg), with the network components'
 # keys from the image's SYSTEM hive (network_registry).
 NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkcenter')
@@ -116,6 +118,11 @@ NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkce
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
 NET_CLASS = '{4D36E972-E325-11CE-BFC1-08002BE10318}'
+# The mouse and keyboard classes, whose devices Wine patch 0296 makes of the
+# Linux ones with these INFs (in the prefix's inf\win4wine) and their
+# strings' translations.
+DEVICE_CLASSES = ('{4D36E96F-E325-11CE-BFC1-08002BE10318}', '{4D36E96B-E325-11CE-BFC1-08002BE10318}')
+DEVICE_INFS = ('msmouse', 'keyboard', 'input')
 # Where the prefix keeps Windows 7's setupapi.dll, read for the device
 # classes' icons (the class keys' IconPath) only.
 CLASS_ICONS = r'C:\w7\res\setupapi.dll'
@@ -255,6 +262,8 @@ def select(paths, lang_dir, lang):
         m = re.match(rf'windows/system32/driverstore/{re.escape(lang_dir.lower())}/([^/]*\.inf_loc)$', path)
         if m:
             wanted[paths[path]] = f'network/DriverStore/{lang_dir}/{PurePosixPath(paths[path]).name}'
+    for name in DEVICE_INFS:
+        want(f'Windows/inf/{name}.inf', f'network/inf/{name}.inf')
     for names, folder in ((DEVICES, 'devices'), (TRAY, 'tray'), (SETTINGS, 'settings'), (NETWORK, 'network')):
         for name in names:
             want(f'Windows/System32/{name}', f'{folder}/{name}')
@@ -362,6 +371,9 @@ def network_registry(path):
                     value=icons)
     hive.export(system, f'{source}\\Control\\Class\\{NET_CLASS}', f'{target}\\Control\\Class\\{NET_CLASS}',
                 lines, recurse=False, value=icons)
+    for name in DEVICE_CLASSES:
+        hive.export(system, f'{source}\\Control\\Class\\{name}', f'{target}\\Control\\Class\\{name}',
+                    lines, recurse=False, value=icons)
     return '\n'.join(lines) + '\n'
 
 
@@ -398,7 +410,8 @@ def extract(iso, output):
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
                 continue
-            if target.lower().endswith('.inf_loc') and PurePosixPath(target).stem.lower() not in components:
+            if (target.lower().endswith('.inf_loc') and PurePosixPath(target).stem.lower() not in components
+                    and PurePosixPath(target).stem.lower().removesuffix('.inf') not in DEVICE_INFS):
                 continue
             data = (files / index / source).read_bytes()
             if target.startswith('manifests/'):

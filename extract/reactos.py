@@ -59,10 +59,14 @@ FILES = {
     **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
     # TCP/IP's names for Network Connections (prefix/reactos.py network).
     'inf/nettcpip.inf': 'inf/nettcpip.inf',
+    # The Hardware tabs' mouse and keyboard devices (Wine patch 0296).
+    **{f'inf/{name}': f'inf/{name}' for name in ('msmouse.inf', 'keyboard.inf', 'input.inf')},
     # The cursors are read from user32.dll's resources (greeter/cursors.c).
     'system32/user32.dll': 'resources/user32.dll',
     # The permission prompt's banner of keys (greeter/permission.c).
     'system32/credui.dll': 'resources/credui.dll',
+    # The device classes' icons (prefix/reactos.py place_settings).
+    'system32/setupapi.dll': 'resources/setupapi.dll',
     'Web/Wallpaper/Nebula.bmp': 'wallpaper/Nebula.bmp',
     # ReactOS's visual styles, for the shell's optional themes (classic is the default).
     **{f'Resources/Themes/{name}/{name.lower()}.msstyles': f'themes/{name}/{name.lower()}.msstyles'

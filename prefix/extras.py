@@ -44,7 +44,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '37'
+VERSION = '39'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -85,6 +85,9 @@ INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
 # patch 0218 lets rename the Linux system. Wine has none of its own.
 SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'powercfg.cpl', 'batmeter.dll', 'mmsys.cpl', 'mmdriver.inf',
             'sndvol32.exe', 'sysdm.cpl', 'netid.dll')
+# The INFs of the mouse and keyboard devices that Wine patch 0296 makes of the
+# Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
+DEVICE_INFS = ('msmouse.inf', 'keyboard.inf', 'input.inf')
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
 # apartments, native in XP Explorer only. It covers every interface of Wine's
 # actxprxy and has the same class ID. Wine's lacks ITrayNotify and
@@ -206,6 +209,9 @@ def registry(xpx, language='en'):
     # Everywhere else Wine's own proxies, though XP's file is in syswow64. An
     # extraction without it leaves XP Explorer with Wine's too.
     r.add(r'HKCU\Software\Wine\DllOverrides', 'actxprxy', 'builtin')
+    # The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
+    # patch 0296; extras() places it).
+    r.add(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\xp\res\setupapi.dll')
     r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', 'actxprxy', 'native,builtin')
     for iid, name in TRAY_INTERFACES:
         r.add('HKCR\\Interface\\' + iid, None, name)
@@ -672,6 +678,14 @@ def copy_files(assets, prefix):
                 shutil.copyfile(assets / group / name, native / name)
                 break
     write_infs(windows)
+    for name in DEVICE_INFS:
+        if (assets / 'settings' / name).is_file():
+            (windows / 'inf/win4wine').mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(assets / 'settings' / name, windows / 'inf/win4wine' / name)
+    # XP's setupapi.dll, for the device classes' icons only (registry()).
+    if (assets / 'settings/setupapi.dll').is_file():
+        (windows.parent / 'xp/res').mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(assets / 'settings/setupapi.dll', windows.parent / 'xp/res/setupapi.dll')
     if (assets / 'intl/input.dll').is_file():
         for name in INTL:
             shutil.copyfile(assets / 'intl' / name, native / name)

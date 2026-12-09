@@ -704,6 +704,9 @@ def network(prefix, assets):
     system_files(prefix, assets, 'network', 'Network Connections')
     for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
         prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
+    # the mouse and keyboard devices' INFs (Wine patch 0296), out of Wine's own driver search
+    for path in sorted((assets / 'network/inf').glob('*.inf')):
+        prefix.place(path, prefix.path / 'drive_c/windows/inf/win4wine' / path.name)
     if (assets / 'res/setupapi.dll').is_file():
         prefix.place(assets / 'res/setupapi.dll', prefix.path / 'drive_c/w7/res/setupapi.dll')
     marker = prefix.path / '.w7-network-wine'

@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 9
+VERSION = 10
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 # TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
@@ -168,6 +168,15 @@ class Prefix:
                         self.place(builtin, placed)
                     continue
                 self.place(source, self.system / source.name)
+        # The INFs of the mouse and keyboard devices that Wine patch 0296
+        # makes of the Linux ones, out of Wine's own driver search.
+        for name in ('msmouse.inf', 'keyboard.inf', 'input.inf'):
+            if (Path(assets) / 'inf' / name).is_file():
+                self.place(Path(assets) / 'inf' / name, self.path / 'drive_c/windows/inf/win4wine' / name)
+        # ReactOS's setupapi.dll for the device classes' icons (their Icon,
+        # -id, registrations()): Wine's has none.
+        if (Path(assets) / 'resources/setupapi.dll').is_file():
+            self.place(Path(assets) / 'resources/setupapi.dll', self.path / 'drive_c/reactos/res/setupapi.dll')
 
     def power_schemes(self, assets):
         """Power Options' schemes as ReactOS sets them up for a new user, in
@@ -271,6 +280,8 @@ class Prefix:
 
     def registrations(self):
         """What a Wine update of the prefix rewrites or a locale change resets."""
+        # The device classes' icons (Wine patch 0296, place_settings).
+        self.reg(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\reactos\res\setupapi.dll')
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')
             self.reg(r'HKCU\Software\Wine\AppDefaults\ros-explorer.exe\DllOverrides', name, 'native')
