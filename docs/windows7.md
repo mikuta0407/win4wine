@@ -238,7 +238,7 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
   `ConsentPromptBehaviorAdmin` 1 で出したもの）で測りました。パスワードが違うときは Windows 7 と同じく、エラーの分だけ高くなって
   画面の中央に残ります。言葉は win4wine のもの（XP の画面と同じ）で、「詳細を表示する」はありません。利用者の写真は Linux の
   アカウントのもの（AccountsService）か Windows 7 の既定の `user.bmp` です。キーボードとポインタはこの画面が持ちます（XP と同じ）。
-  ロック画面（Win+L、スタートメニューの「ロック」、スリープの前）は Windows 7 の Win+L の画面です（`greeter/shell-lock.py`。
+  ロック画面（Win+L、スタートメニューの「ロック」、スリープの前）は Windows 7 の Win+L の画面です（`greeter/shell-lock.c`。
   [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。スクリーンセーバーはまだありません。
 
 ## セッション

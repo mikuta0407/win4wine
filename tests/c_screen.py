@@ -48,7 +48,7 @@ lib.screen_test_pid.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 lib.screen_agent_command.restype = ctypes.c_void_p
 lib.screen_agent_command.argtypes = [ctypes.c_char_p] * 4 + [ctypes.c_int, ctypes.c_char_p]
 lib.screen_shell_lock_command.restype = ctypes.c_void_p
-lib.screen_shell_lock_command.argtypes = [ctypes.c_char_p] * 5 + [ctypes.c_int]
+lib.screen_shell_lock_command.argtypes = [ctypes.c_char_p] * 4 + [ctypes.c_int]
 glib = ctypes.CDLL('libglib-2.0.so.0')
 glib.g_free.argtypes = [ctypes.c_void_p]
 glib.g_strfreev.argtypes = [ctypes.c_void_p]
@@ -111,9 +111,8 @@ def agent_command(agent, helper, assets, shell, dpi, lock_request):
                                                _bytes(shell), dpi, _bytes(lock_request)))
 
 
-def shell_lock_command(python, script, shell, assets, lang, dpi):
-    return _strv_list(lib.screen_shell_lock_command(_bytes(python), _bytes(script), _bytes(shell), _bytes(assets),
-                                                    _bytes(lang), dpi))
+def shell_lock_command(program, shell, assets, lang, dpi):
+    return _strv_list(lib.screen_shell_lock_command(_bytes(program), _bytes(shell), _bytes(assets), _bytes(lang), dpi))
 
 
 class Process:

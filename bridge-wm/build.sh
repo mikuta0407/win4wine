@@ -121,7 +121,7 @@ helper samba-setup session/samba-setup.c glib-2.0
 helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
 helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
-    "$root/greeter/welcome.c" "$root/greeter/res.c" -ldl -lpthread -lm
+    "$root/greeter/welcome.c" "$root/greeter/lockpam.c" "$root/greeter/res.c" -ldl -lpthread -lm
 # XP's Welcome screen while the shell starts and its log-off screen while the
 # session ends (the supervisor runs it).
 helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
@@ -137,6 +137,10 @@ helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"
 helper win7-greeter greeter/win7-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# Windows 7's and ReactOS's lock screens (the supervisor runs it when the screen locks).
+helper shell-lock greeter/shell-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/rosdialog.c" "$root/greeter/classic.c" \
+    "$root/greeter/lockpam.c" "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -ldl -lm
 # LightDM's ReactOS logon screen (greeter/install.sh --reactos installs it).
 helper reactos-greeter greeter/reactos-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \

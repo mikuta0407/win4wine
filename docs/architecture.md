@@ -430,11 +430,11 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - `session/screen.c` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
   （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面を起動します。XP のロック画面
   （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
-  （`greeter/shell-lock.py`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
-  Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.py` で
+  （`greeter/shell-lock.c`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
+  Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.c` で
   描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
   ReactOS のものは msgina の「コンピュータはロック中です」と、Ctrl+Alt+Del の後の「コンピュータをアンロックする」
-  （`greeter/rosdialog.py`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
+  （`greeter/rosdialog.c`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
 - Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
   いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と
   `loginctl lock-session` でロックします。

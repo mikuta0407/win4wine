@@ -1041,7 +1041,7 @@ static char **agent_command(void)
 
 /* The shell's lock screen, or NULL. XP's (greeter/xp-lock.c) is kept ready
  * (session/screen.c's standby); Windows 7's and ReactOS's
- * (greeter/shell-lock.py) start when the screen locks, so that they take no
+ * (greeter/shell-lock.c) start when the screen locks, so that they take no
  * memory while it is unlocked. */
 static char **lock_command(void)
 {
@@ -1049,11 +1049,16 @@ static char **lock_command(void)
         return NULL;
     char **command = NULL;
     if (S.shell->name) {
-        char *assets = shell_assets(), *script = python_script("greeter/shell-lock.py"), *lang = language();
-        command = screen_shell_lock_command(PYTHON, script, S.shell->name, assets, lang, S.dpi);
-        g_free(lang);
-        g_free(script);
-        g_free(assets);
+        char *program = bridge("shell-lock");
+        if (!is_executable(program))
+            say("shell-lock is not built (bridge-wm/build.sh): no lock screen");
+        else {
+            char *assets = shell_assets(), *lang = language();
+            command = screen_shell_lock_command(program, S.shell->name, assets, lang, S.dpi);
+            g_free(lang);
+            g_free(assets);
+        }
+        g_free(program);
         return command;
     }
     char *locker = bridge("xp-lock");
@@ -1839,7 +1844,7 @@ static void setup(const char *config_path)
      * timers, the lock screen and the permission prompt. Wine's
      * LockWorkStation asks for the lock in a file. Each shell has its own
      * lock screen: XP's greeter/xp-lock.c, Windows 7's and ReactOS's
-     * greeter/shell-lock.py. */
+     * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
     S.guarded = !S.compositor;
     S.screen_saver = json_truthy(S.config, "screen_saver", true);

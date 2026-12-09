@@ -332,8 +332,8 @@ char **screen_agent_command(const char *agent, const char *helper, const char *a
     return command;
 }
 
-char **screen_shell_lock_command(const char *python, const char *script, const char *shell, const char *assets,
-                                 const char *lang, int dpi)
+char **screen_shell_lock_command(const char *program, const char *shell, const char *assets, const char *lang,
+                                 int dpi)
 {
     GPtrArray *needed = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(needed, g_build_filename(assets, !strcmp(shell, "win7") ? "system32/authui.dll"
@@ -342,7 +342,7 @@ char **screen_shell_lock_command(const char *python, const char *script, const c
         return NULL;
     char text[16];
     snprintf(text, sizeof(text), "%d", dpi);
-    return strv_new(python, script, "--shell", shell, "--assets", assets, "--lang", lang, "--dpi", text, NULL);
+    return strv_new(program, "--shell", shell, "--assets", assets, "--lang", lang, "--dpi", text, NULL);
 }
 
 /* Helpers: children that talk in lines ------------------------------------ */

@@ -42,10 +42,10 @@ bool on_batteries(void);
  * LOCK_REQUEST: the lock screen's request file, NULL without a lock screen. */
 char **screen_agent_command(const char *agent, const char *helper, const char *assets, const char *shell, int dpi,
                             const char *lock_request);
-/* Windows 7's or ReactOS's lock screen (SCRIPT run with PYTHON), or NULL
- * when its shell's file is missing. */
-char **screen_shell_lock_command(const char *python, const char *script, const char *shell, const char *assets,
-                                 const char *lang, int dpi);
+/* Windows 7's or ReactOS's lock screen (PROGRAM, greeter/shell-lock.c), or
+ * NULL when its shell's file is missing. */
+char **screen_shell_lock_command(const char *program, const char *shell, const char *assets, const char *lang,
+                                 int dpi);
 
 /* The configuration's strings are copied. */
 Screen *screen_new(const ScreenConfig *config);

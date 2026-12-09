@@ -36,7 +36,7 @@ if [[ ${1:-} == --win7 ]]; then
     sudo install -d -m755 "$share/win7/$ui" "$share/win7/fonts"
     # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
     sudo install -Dm755 "$root/.local/bridge/win7-greeter" /usr/local/libexec/win4wine-win7-greeter
-    sudo rm -f "$share"/code/{win7-greeter,w7logon}.py
+    sudo rm -rf "$share/code"
     # The session's lock screen checks the password with this.
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets"/system32/{authui,imageres}.dll "$assets/branding/basebrd.dll" "$assets/pictures/user.bmp" \
@@ -65,7 +65,7 @@ if [[ ${1:-} == --reactos ]]; then
     sudo install -d -m755 "$share/reactos/system32" "$share/reactos/wallpaper" "$share/reactos/fonts"
     # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
     sudo install -Dm755 "$root/.local/bridge/reactos-greeter" /usr/local/libexec/win4wine-reactos-greeter
-    sudo rm -f "$share"/code/{reactos-greeter,rosdialog}.py
+    sudo rm -rf "$share/code"
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets/system32/msgina.dll" "$share/reactos/system32/"
     sudo install -m644 "$assets/wallpaper/Nebula.bmp" "$share/reactos/wallpaper/"
@@ -88,7 +88,7 @@ sudo install -d -m755 "$share/assets/system32" "$share/assets/fonts" "$share/ass
     "$share/assets/themes/Luna"
 # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
 sudo install -Dm755 "$root/.local/bridge/xp-greeter" /usr/local/libexec/win4wine-xp-greeter
-sudo rm -f "$share"/code/{xp-greeter,welcomeinput}.py
+sudo rm -rf "$share/code"
 # The session's lock screen (greeter/xp-lock.c) checks the password with this.
 sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"

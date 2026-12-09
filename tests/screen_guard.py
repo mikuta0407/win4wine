@@ -601,14 +601,14 @@ class Setting(unittest.TestCase):
             self.assertEqual(command[1:], ['--dpi', '120', '--assets', str(self.assets)], shell)
 
     def test_lock_screens(self):
-        """Windows 7's and ReactOS's lock screens (greeter/shell-lock.py), with their shell's files."""
-        script = ROOT / 'greeter/shell-lock.py'
+        """Windows 7's and ReactOS's lock screens (greeter/shell-lock.c), with their shell's files."""
+        program = '/bridge/shell-lock'
         for shell, name in (('win7', 'system32/authui.dll'), ('reactos', 'system32/msgina.dll')):
-            self.assertIsNone(screen.shell_lock_command('python3', script, shell, self.assets, 'ja', 120), shell)
+            self.assertIsNone(screen.shell_lock_command(program, shell, self.assets, 'ja', 120), shell)
             (self.assets / name).parent.mkdir(parents=True, exist_ok=True)
             (self.assets / name).write_bytes(b'')
-            command = screen.shell_lock_command('python3', script, shell, self.assets, 'ja', 120)
-            self.assertEqual(command, ['python3', str(script), '--shell', shell, '--assets', str(self.assets),
+            command = screen.shell_lock_command(program, shell, self.assets, 'ja', 120)
+            self.assertEqual(command, [program, '--shell', shell, '--assets', str(self.assets),
                                        '--lang', 'ja', '--dpi', '120'])
 
 
