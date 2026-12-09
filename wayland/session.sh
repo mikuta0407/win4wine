@@ -22,7 +22,8 @@ done
 # A copy of rc.xml, which the mouse and keyboard settings change (session/settings.c).
 rc=$ipc/rc.xml
 cp "$root/wayland/labwc/rc.xml" "$rc"
-if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1])).get("window_snap"))' "$config" 2>/dev/null; then
+supervisor=$root/.local/bridge/supervisor
+if "$supervisor" --config "$config" --value window_snap >/dev/null 2>&1; then
     sed -i -e 's|<range>0</range>|<range>1</range>|' -e 's|<topMaximize>no</topMaximize>|<topMaximize>yes</topMaximize>|' "$rc"
 fi
 export WIN4WINE_LABWC_RC=$rc
@@ -34,7 +35,7 @@ mkdir -p "$labwc_config"
 for file in "$root"/wayland/labwc/*; do
     ln -s "$file" "$labwc_config/$(basename "$file")"
 done
-prefix=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["prefix"])' "$config" 2>/dev/null || true)
+prefix=$("$supervisor" --config "$config" --value prefix 2>/dev/null || true)
 if [[ -n $prefix && -f $prefix/xp-shell.json ]]; then
     "$root/.local/bridge/keyboard" env "$prefix" > "$labwc_config/environment" || true
 fi

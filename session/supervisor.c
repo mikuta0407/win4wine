@@ -1912,14 +1912,18 @@ static void setup(const char *config_path)
 int main(int argc, char **argv)
 {
     char *volatile config_path = NULL;
+    const char *value = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--config") && i + 1 < argc)
             config_path = g_strdup(argv[++i]);
+        else if (!strcmp(argv[i], "--value") && i + 1 < argc)
+            value = argv[++i];
         else if (g_str_has_prefix(argv[i], "--config="))
             config_path = g_strdup(argv[i] + 9);
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
-            printf("usage: supervisor [--config CONFIG]\n\nSession supervisor with shell readiness checks and "
-                   "bounded recovery.\n");
+            printf("usage: supervisor [--config CONFIG] [--value KEY]\n\nSession supervisor with shell readiness "
+                   "checks and bounded recovery.\nWith --value, print KEY of CONFIG (a string, or true for a true\n"
+                   "value) and end: wayland/session.sh reads the configuration so.\n");
             return 0;
         } else {
             fprintf(stderr, "usage: supervisor [--config CONFIG]\nsupervisor: unrecognized argument %s\n", argv[i]);
@@ -1928,6 +1932,17 @@ int main(int argc, char **argv)
     }
     if (!config_path)
         config_path = path(g_get_home_dir(), ".config/win4wine/session.json", NULL);
+    if (value) {
+        Json *config = json_read_file(config_path, NULL);
+        Json *v = config && config->type == J_OBJECT ? json_get(config, value) : NULL;
+        if (v && v->type == J_STRING)
+            printf("%s\n", v->string);
+        else if (json_truthy(config, value, false))
+            printf("true\n");
+        else
+            return 1;
+        return 0;
+    }
     /* What it writes into a broken pipe (a closed log screen's stdin) only fails. */
     signal(SIGPIPE, SIG_IGN);
     if (setjmp(S.fatal))
