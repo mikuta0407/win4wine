@@ -314,7 +314,7 @@ sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shel
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # 仮想マシンの X の設定を消す（次に X を起動したときから）
 sudo python3 session/samba_setup.py --undo     # Samba の設定を元に戻す
 sudo python3 session/account_setup.py --undo   # ユーザー アカウントの補助プログラムと polkit のアクションを消す
-python3 session/shell_verbs.py .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # ReactOS のシェルの右クリックの項目を消す（Windows 7 は .local/prefix-win7）
+.local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # ReactOS のシェルの右クリックの項目を消す（Windows 7 は .local/prefix-win7）
 ```
 
 ビルドしたもの、取り出したファイル、prefix は、このチェックアウトの `.local/` を消せば消えます。

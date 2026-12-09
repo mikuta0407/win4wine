@@ -390,7 +390,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   アンマウントできませんでした）。
   LUKS で暗号化した USB メモリは `xptray.exe --unlock`（msgina の「コンピュータのロックの解除」のテンプレート）でパスワードを聞き、
   パスワードはパイプと D-Bus だけを通って UDisks2 の Unlock に渡ります。
-- .iso の「マウント」は `linux-launch.exe --mount-iso` が `session/iso_mount.py` を起動し、UDisks2 でループデバイスに
+- .iso の「マウント」は `linux-launch.exe --mount-iso` が `iso-mount`（`session/iso-mount.c`）を起動し、UDisks2 でループデバイスに
   読み取り専用でつなぎます。mountmgr.sys が CD ドライブにし、0171 で「取り出し」がアンマウントになります（ReactOS のシェルの
   「取り出し」はドライブ `\\.\E:` を開くので、0207 でその名前も mountmgr.sys のデバイスに届きます）。
 
@@ -443,7 +443,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - Linux の列: `linuxcols.dll`（XP の列ハンドラー）が NtQueryInformationByName（0168）でパーミッション、所有者、グループ、
   Linux のパスを出します。同じ DLL の「Linux の端末で開く」は `linux-launch.exe --terminal` を起動します。
-- ReactOS と Windows 7 のシェルでは、`session/shell_verbs.py` が .iso の「マウント」と「Linux の端末で開く」を登録します
+- ReactOS と Windows 7 のシェルでは、`session/shell-verbs.c` が .iso の「マウント」と「Linux の端末で開く」を登録します
   （`C:\xp\linux-apps` の `linux-launch.exe` を使います）。Windows 7 の端末は静的な動詞で、フォルダの窓の背景だけです。
   フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
@@ -455,7 +455,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | 機能 | XP | ReactOS・Windows 7 |
 |---|---|---|
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
-| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。Windows 7 の端末はフォルダの窓の背景だけ） |
+| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
 | スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面。スクリーンセーバーは ReactOS だけ） |

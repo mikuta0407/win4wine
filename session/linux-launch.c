@@ -22,8 +22,8 @@
  * files (prefix/extras.py), and opens the CD drive Wine makes of it, unless the
  * disc was mounted just now and AutoPlay takes it from there (xptray.exe starts
  * autoplay.exe for it). PATH is the
- * rest of the command line, as for --terminal. iso_mount.py beside this program
- * (session/iso_mount.py) asks UDisks2 and writes what came of it into a file;
+ * rest of the command line, as for --terminal. iso-mount beside this program
+ * (session/iso-mount.c) asks UDisks2 and writes what came of it into a file;
  * Wine's mountmgr.sys, which follows UDisks2, gives the disc a drive letter. */
 #ifndef UNICODE
 #define UNICODE
@@ -262,7 +262,7 @@ static BOOL append_argument(WCHAR *line, size_t size, const char *name)
     return TRUE;
 }
 
-/* Wait for iso_mount.py to put its result into FILE, and read it. */
+/* Wait for iso-mount to put its result into FILE, and read it. */
 static BOOL read_result(const WCHAR *file, char *text, DWORD size)
 {
     WIN32_FILE_ATTRIBUTE_DATA data;
@@ -399,16 +399,16 @@ static int mount_iso(WCHAR *path)
     name = wcsrchr(full, '\\');
     name = name ? name + 1 : full;
 
-    /* iso_mount.py lies beside this program; its result goes into a temporary file. */
+    /* iso-mount lies beside this program; its result goes into a temporary file. */
     size = GetModuleFileNameW(NULL, script, MAX_PATH);
     if (size && size < MAX_PATH - 16 && wcsrchr(script, '\\'))
     {
-        wcscpy(wcsrchr(script, '\\') + 1, L"iso_mount.py");
+        wcscpy(wcsrchr(script, '\\') + 1, L"iso-mount");
         helper = unix_name(script);
     }
     if (GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"iso", 0, answer))
         reply = unix_name(answer);
-    wcscpy(line, L"/usr/bin/env -u WINEDEBUG python3 -I");
+    wcscpy(line, L"/usr/bin/env -u WINEDEBUG");
     if (helper && reply && append_argument(line, 20000, helper) && append_argument(line, 20000, image) &&
         append_argument(line, 20000, reply))
         /* Not in the image's folder: that may be on a disc that is to be ejected. */

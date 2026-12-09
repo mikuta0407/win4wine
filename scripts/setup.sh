@@ -203,7 +203,7 @@ arch_packages() {
         # the password prompt for administrator rights (greeter/xp-permission.py),
         # which polkit's agent (session/polkit-agent.c) shows
         python-cairo gtk3 pango
-        # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.c)
+        # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c)
         udisks2 polkit
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
         # (the keyring holds their saved passwords)
@@ -273,7 +273,7 @@ else
         # the password prompt for administrator rights (greeter/xp-permission.py),
         # which polkit's agent (session/polkit-agent.c) shows
         python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
-        # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.c),
+        # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c),
         # without a password in the session
         udisks2 polkitd pkexec libpam-systemd
         # System Properties' Computer Name renames the computer (session/settings.c):

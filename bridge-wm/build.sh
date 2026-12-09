@@ -74,6 +74,10 @@ helper netdrive-watch session/netdrive-watch.c glib-2.0
 # that runs it again after a change.
 helper linux-apps session/linux-apps.c "gio-2.0 gdk-pixbuf-2.0" -I"$root/session" "$root/session/w4w.c" -lm
 helper linux-apps-watch session/linux-apps-watch.c glib-2.0
+# "Mount" on .iso files: linux-launch.exe runs it from the prefix.
+helper iso-mount session/iso-mount.c gio-2.0
+# The ReactOS and Windows 7 shells' "Open in Linux Terminal" and "Mount".
+helper shell-verbs session/shell-verbs.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The polkit agent, which runs the permission prompt (greeter/xp-permission.py).
 helper polkit-agent session/polkit-agent.c gio-unix-2.0
 # USB sticks and memory cards, mounted with UDisks2.
@@ -129,8 +133,7 @@ i686-w64-mingw32-windres -I "$root/session" "$root/session/linux-launch.rc" -O c
 compile "$root/.local/bridge/linux-launch.exe" "$root/session/linux-launch.c" "$root/.local/bridge/linux-launch.res" \
     -mwindows -luser32 -lshell32
 rm -f "$root/.local/bridge/linux-launch.res"
-# Its helper for "Mount" on disc images (--mount-iso), installed beside it.
-install -m 644 "$root/session/iso_mount.py" "$root/.local/bridge/iso_mount.py"
+# Its helper for "Mount" on disc images (--mount-iso) is iso-mount above.
 # The icon of .iso files (prefix/extras.py).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid

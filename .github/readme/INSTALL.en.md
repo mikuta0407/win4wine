@@ -312,7 +312,7 @@ sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shel
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo python3 session/samba_setup.py --undo     # put Samba's settings back
 sudo python3 session/account_setup.py --undo   # remove the user accounts helper and its polkit action
-python3 session/shell_verbs.py .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
+.local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
 ```
 
 The builds, extracted files and prefix go away with `.local/` of this checkout.

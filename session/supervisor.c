@@ -791,21 +791,19 @@ static void start_removable(void)
 }
 
 /* Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso files
- * for the ReactOS and Windows 7 shells (session/shell_verbs.py; the XP shell
+ * for the ReactOS and Windows 7 shells (session/shell-verbs.c; the XP shell
  * has them from prefix/extras.py). Nothing is done while they are
  * registered already. */
 static void start_shell_verbs(void)
 {
-    char *launch = bridge("linux-launch.exe");
-    bool have = is_file(launch);
+    char *launch = bridge("linux-launch.exe"), *verbs = bridge("shell-verbs");
+    if (!S.xp && is_file(launch) && is_executable(verbs)) {
+        char **command = strv_new(verbs, S.prefix, "--wine", S.wine, NULL);
+        spawn(command, "shell-verbs");
+        g_strfreev(command);
+    }
+    g_free(verbs);
     g_free(launch);
-    if (S.xp || !have)
-        return;
-    char *script = python_script("session/shell_verbs.py");
-    char **command = strv_new(PYTHON, script, S.prefix, "--wine", S.wine, NULL);
-    spawn(command, "shell-verbs");
-    g_strfreev(command);
-    g_free(script);
 }
 
 /* Once the shell is up: network drives (linuxnp.dll) whose computer does not
