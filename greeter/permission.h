@@ -66,6 +66,7 @@ struct Dialog {
 /* The looks: NULL with *PROBLEM (to be freed) when the files lack something. */
 Dialog *xp_dialog(const char *assets, int dpi, char **problem);
 Dialog *classic_dialog(const char *assets, int dpi, char **problem);
+Dialog *w7_dialog(const char *assets, int dpi, char **problem);
 
 /* XP's layout, which ReactOS's look shares (permission-xp.c): the rectangles
  * at DPI from the frame's top left corner. CAPTION is the frame's top down to

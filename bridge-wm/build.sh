@@ -132,6 +132,7 @@ helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x1
 # The permission prompt, which the session's polkit agent runs for each request.
 helper xp-permission greeter/permission.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/permission-xp.c" "$root/greeter/permission-classic.c" "$root/greeter/classic.c" \
+    "$root/greeter/permission-w7.c" "$root/greeter/aero.c" \
     "$root/greeter/luna.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lpthread -lm
 # The Welcome screen's drawing (greeter/welcome.c) alone, for tests/welcome_render.py.

@@ -24,8 +24,9 @@
  * Win+L: the prompt holds the keyboard, so the WM does not see it. With
  * --lock-request it cancels and asks the session to lock (session/screen.c).
  *
- * The dialog is our own layout in the shell's look: XP's (permission-xp.c) or
- * ReactOS's (permission-classic.c), chosen by the shell's files. Everything polkit passes on may come from any
+ * The dialog is our own layout in the shell's look: XP's (permission-xp.c),
+ * ReactOS's (permission-classic.c) or Windows 7's (permission-w7.c), chosen by
+ * the shell's files. Everything polkit passes on may come from any
  * program: it is drawn as plain text, without control and bidirectional
  * characters, and cut to what fits.
  *
@@ -1175,7 +1176,6 @@ int main(int argc, char **argv)
     };
     GOptionContext *context = g_option_context_new(NULL);
     GError *error = NULL;
-    char **original = g_strdupv(argv);
 
     g_option_context_set_summary(context, "Ask for an administrator's password, over the faded screen.");
     g_option_context_add_main_entries(context, entries, NULL);
@@ -1212,36 +1212,6 @@ int main(int argc, char **argv)
     char *problem = NULL;
     const char *why = NULL;
     const char *shell = assets ? shell_of(assets) : "xp";
-    if (assets && !strcmp(shell, "win7")) {
-        /* Windows 7's look is still the Python program's. */
-        char *self = g_file_read_link("/proc/self/exe", NULL), *bridge = g_path_get_dirname(self ? self : ".");
-        char *script = g_build_filename(bridge, "..", "..", "greeter", "xp-permission.py", NULL);
-        int in[2];
-        char **command = strv_new("python3", script, NULL);
-        strv_extend(&command, original + 1);
-        /* The line read goes back onto its stdin, before what follows. */
-        if (pipe(in) == 0) {
-            pid_t feeder = fork();
-            if (feeder == 0) {
-                char bytes[4096];
-                ssize_t n;
-                close(in[0]);
-                if (write(in[1], line->str, line->len) < 0)
-                    _exit(0);
-                while ((n = read(STDIN_FILENO, bytes, sizeof(bytes))) > 0)
-                    if (write(in[1], bytes, n) < 0)
-                        break;
-                _exit(0);
-            }
-            close(in[1]);
-            dup2(in[0], STDIN_FILENO);
-        }
-        signal(SIGTERM, SIG_DFL);
-        execvp(command[0], command);
-        permission_log("failed: cannot start %s", script);
-        say("failed");
-        return 0;
-    }
     if (!assets)
         why = WELCOME_CONFIG " names no files";
     Request *request = why ? NULL : request_parse(line->str, &why);
@@ -1251,12 +1221,12 @@ int main(int argc, char **argv)
         char *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "welcome", NULL);
         Resources *resources = res_open(logonui);
         gboolean english = TRUE;
-        if (!strcmp(shell, "reactos")) {
-            /* ReactOS's shell: its Tahoma and the LiveCD's CJK fallback. */
+        if (strcmp(shell, "xp")) {
+            /* ReactOS's shell: its Tahoma and the LiveCD's CJK fallback; Windows 7's: Segoe UI and Meiryo. */
             char *file = welcome_fontconfig(fonts, cache, FALSE);
             g_setenv("FONTCONFIG_FILE", file, TRUE);
             g_free(file);
-            dialog = classic_dialog(assets, dpi, &problem);
+            dialog = !strcmp(shell, "reactos") ? classic_dialog(assets, dpi, &problem) : w7_dialog(assets, dpi, &problem);
         } else if (resources) {
             GArray *languages = res_languages(resources, RT_STRING);
             for (guint i = 0; i < languages->len; i++)
