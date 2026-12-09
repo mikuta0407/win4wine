@@ -233,14 +233,14 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
-  スタートメニューのピン留め）を数秒ずつずらして起動します（Python のプログラムは、Atom では 1 つ 1〜2 秒かかります）。
+  スタートメニューのピン留め）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
 - supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が
   `.local/bridge` にビルドします）。supervisor は数 MB で、終わった子プロセスはすぐに回収します。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
   （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
   logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。いつでもすぐ出せるように待っているロック画面も
-  C です（`greeter/xp-lock.c`。ログオン画面の `greeter/welcome.py` と同じ描き方で、`tests/lock_render.py` が画素を
-  比べます）。Python のプログラムは、変化があったときに起動して終わる部分（ショートカットを書くなど）と、
-  ログオン画面、管理者のパスワードの画面に残っています。
+  C です（`greeter/xp-lock.c`。ログオン画面と同じ `greeter/welcome.c` で描きます）。ログオン画面、ロック画面、
+  管理者のパスワードの画面、カーソルのテーマを作る道具も C です（`greeter/*.c`）。セッションの中で動く Python は、
+  prefix の更新（`prefix/stage.py` などシェルごとのもの）だけです。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
   終わらせます（`session/logoff.c`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
@@ -465,7 +465,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 ## ログイン画面（`greeter/`）
 
 - `xp-greeter`（`greeter/xp-greeter.c`）は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
-  画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.py` が cairo と Pango で描きます。
+  画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
   XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。

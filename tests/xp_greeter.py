@@ -3,8 +3,8 @@
 LightDM (WIN4WINE_GREETER_FAKE, greeter/ldm.c): what the mouse and the keyboard
 do, a wrong and a right password, the session it starts, "Turn off computer",
 and the usual greeter where it cannot run. What it shows is compared with
-greeter/welcome.c's picture of that state (tests/welcome-render.c), which
-tests/welcome_render.py checks.
+greeter/welcome.c's picture of that state (tests/welcome-render.c), whose
+layout tests/greeter_layout.py checks against XP.
 
     tests/xp_greeter.py ASSETS
 

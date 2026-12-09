@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""Check greeter/welcome.py's Welcome screen against numbers measured on the reference XP.
+"""Check XP's Welcome screen (greeter/welcome.c) against numbers measured on the reference XP.
 
 python3 tests/greeter_layout.py ASSETS   (extract/extract.py's output, with logonui.exe)
 
+It draws with .local/bridge/welcome-render (tests/welcome-render.c, bridge-wm/build.sh).
 Each state is drawn the way XP showed it (accounts Administrator, builder and
 taro with XP's beach and palm tree pictures, 96 DPI) and the bounding box of
 one kind of pixel in a region is compared with the box measured on XP's
 screen (stage 9). At 120 and 144 DPI (stage 10, XP changed to the DPI from 96
 with Display Properties) the boxes may be a pixel off: DirectUI rounds some
 parts of its scaled layout differently. Only these numbers are kept, no XP pixels.
-Needs python3-gi, gir1.2-pango-1.0 and python3-gi-cairo (and GdkPixbuf).
+Needs python3-cairo to read the pictures.
 """
 import argparse
-import os
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
+import cairo
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'greeter'))
+RENDER = ROOT / '.local/bridge/welcome-render'
 
 BACKGROUND = (90, 126, 220)
 KINDS = {
@@ -89,29 +93,27 @@ GRADIENT = {0: (57, 52, 173), 1: (56, 51, 172), 100: (52, 51, 171), 320: (42, 50
             640: (28, 49, 164), 960: (14, 48, 160), 1100: (8, 48, 158)}
 
 
-def screen(welcome, assets, state, dpi=96):
-    pictures = assets.pictures
-    users = [welcome.User('Administrator', picture=pictures / 'beach.bmp'),
-             welcome.User('builder', picture=pictures / 'beach.bmp'),
-             welcome.User('taro', picture=pictures / 'palmtree.bmp')]
-    s = welcome.Screen(assets, users, dpi=dpi)
-    s.caret = False
+def render(assets, directory, state, size, dpi=96):
+    """STATE drawn as XP showed it; a function giving a pixel's (r, g, b)."""
+    pictures = Path(assets) / 'pictures'
+    s = {'users': [['Administrator', None, str(pictures / 'beach.bmp'), ''],
+                   ['builder', None, str(pictures / 'beach.bmp'), ''],
+                   ['taro', None, str(pictures / 'palmtree.bmp'), '']],
+         'caret': False, 'error': state == 'wrong'}
     if state in ('password', 'wrong', 'tooltip'):
-        s.selected = 1
-    s.error = state == 'wrong'
+        s['selected'] = 1
     if state == 'logon':
-        s.mode, s.selected, s.status = 'logon', 2, assets.string('winlogon', 1679)
+        s.update(mode='logon', selected=2, status_string=1679)
     if state == 'logoff':
-        s.mode, s.status = 'status', assets.string('winlogon', 1687)
+        s.update(mode='status', status_string=1687)
     if state in ('dialog', 'tooltip'):
-        s.dialog = True
+        s['dialog'] = True
     if state == 'tooltip':
-        s.dialog_hover, s.tooltip = 'off', ('off', 641, 296)
-    return s
-
-
-def pixels(surface):
-    data, stride = surface.get_data(), surface.get_stride()
+        s.update(dialog_hover='off', tooltip=['off', 641, 296])
+    out = Path(directory) / f'{state}-{size[0]}x{size[1]}-{dpi}.png'
+    subprocess.run([str(RENDER), str(assets), str(out), '%dx%d' % size, str(dpi), json.dumps(s)], check=True)
+    surface = cairo.ImageSurface.create_from_png(str(out))
+    data, stride = bytes(surface.get_data()), surface.get_stride()
     return lambda x, y: (data[y * stride + 4 * x + 2], data[y * stride + 4 * x + 1], data[y * stride + 4 * x])
 
 
@@ -129,15 +131,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('assets', type=Path)
     args = parser.parse_args()
-    import welcome
-    with tempfile.TemporaryDirectory(prefix='greeter-layout-') as cache:
-        welcome.use_fonts(args.assets, cache)
-        assets = welcome.Assets(args.assets)
+    with tempfile.TemporaryDirectory(prefix='greeter-layout-') as directory:
+        assets = args.assets.resolve()
         failures = 0
         renders = {}
         for state, size, what, region, kind, expected in CHECKS:
             if (state, size) not in renders:
-                renders[state, size] = pixels(screen(welcome, assets, state).render(*size))
+                renders[state, size] = render(assets, directory, state, size)
             got = bbox(renders[state, size], region, kind)
             ok = got == expected
             failures += not ok
@@ -145,7 +145,7 @@ def main():
                   + ('' if ok else f', XP {expected}'))
         for dpi, state, size, what, region, kind, expected in DPI_CHECKS:
             if (state, size, dpi) not in renders:
-                renders[state, size, dpi] = pixels(screen(welcome, assets, state, dpi).render(*size))
+                renders[state, size, dpi] = render(assets, directory, state, size, dpi)
             got = bbox(renders[state, size, dpi], region, kind)
             ok = got is not None and max(abs(a - b) for a, b in zip(got, expected)) <= 1
             failures += not ok

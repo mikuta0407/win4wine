@@ -1,6 +1,5 @@
 /* Draw one state of XP's Welcome screen (greeter/welcome.c) into a PNG file,
- * for tests/welcome_render.py, which compares it with the same state as the
- * Python version drew it.
+ * for tests/greeter_layout.py, which compares it with what XP showed.
  *
  *   welcome-render ASSETS OUT.png WIDTHxHEIGHT DPI STATE
  *
@@ -9,7 +8,7 @@
  * null), "password", "prompt", "error", "status", "power", "power_hover",
  * "dialog", "dialog_hover", "dialog_pressed", "dialog_focus" (standby, off,
  * restart, cancel or null), "tooltip" [button, x, y], "can_standby", "caret",
- * "fade"; what is left out is as a new screen has it. With "points" [[x, y]]
+ * "fade", "status_string" (winlogon's string of that number as "status"); what is left out is as a new screen has it. With "points" [[x, y]]
  * it also prints the account under each point (-1 for none), and the
  * rectangles of the password box and "Turn off computer".
  *
@@ -71,6 +70,12 @@ int main(int argc, char **argv)
     s->prompt = json_truthy(state, "prompt", TRUE);
     s->error = json_truthy(state, "error", FALSE);
     welcome_set_status(s, json_str(state, "status", ""));
+    Json *number = json_get(state, "status_string");
+    if (number && number->type == J_NUMBER) {
+        char *line = assets_string(assets, MODULE_WINLOGON, (int)number->number);
+        welcome_set_status(s, line);
+        g_free(line);
+    }
     s->power = json_truthy(state, "power", TRUE);
     s->power_hover = json_truthy(state, "power_hover", FALSE);
     s->dialog = json_truthy(state, "dialog", FALSE);

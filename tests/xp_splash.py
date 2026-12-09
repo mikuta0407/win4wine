@@ -8,7 +8,7 @@ after it, and what it leaves on the root window when the session ends.
 ASSETS is extract/extract.py's output. It runs .local/bridge/xp-splash
 (bridge-wm/build.sh), or $WIN4WINE_XP_SPLASH, and needs Xvfb, xprop, xwininfo,
 ImageMagick's import and python3-xlib. What the screen is drawn with is
-greeter/welcome.c, which tests/welcome_render.py checks.
+greeter/welcome.c, whose layout tests/greeter_layout.py checks against XP.
 """
 import os
 from pathlib import Path
