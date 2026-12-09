@@ -721,6 +721,8 @@ EOF
 fi
 
 step 'Login screen and cursors'
+# A Python logon screen of an earlier version, whichever shell's, becomes the C one.
+"$root/greeter/install.sh" --update
 if [[ $shell == win7 ]]; then
     # Windows 7's Aero cursors for the session (and the logon screen).
     theme=$(mktemp -d)

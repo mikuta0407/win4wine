@@ -12,6 +12,8 @@
 #                                Windows 7's logon screen (greeter/win7-greeter.c) from
 #                                extract/win7.py's output; SESSION defaults to windows7-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
+#   greeter/install.sh --update  replace the Python greeter an earlier version (before 0.18)
+#                                installed with the C one, with the files it has already
 # With any of them the session can also lock the screen (/etc/pam.d/win4wine-lock).
 # Restart LightDM afterwards. Without the XP files the greeter starts lightdm-gtk-greeter.
 set -euo pipefail
@@ -22,6 +24,24 @@ sudo() { if [[ $EUID -eq 0 ]]; then "$@"; else command sudo "$@"; fi; }
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
+    exit 0
+fi
+if [[ ${1:-} == --update ]]; then
+    # scripts/setup.sh runs this every time: LightDM may show a greeter of another
+    # shell than the one set up now. The C greeters read the same copied files.
+    [[ -d $share/code ]] || exit 0
+    for name in xp reactos win7; do
+        desktop=/usr/share/xgreeters/$name-greeter.desktop
+        grep -q "^Exec=$share/code/" "$desktop" 2>/dev/null || continue
+        [[ -x $root/.local/bridge/$name-greeter ]] ||
+            { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/$name-greeter" >&2; exit 1; }
+        sudo install -Dm755 "$root/.local/bridge/$name-greeter" "/usr/local/libexec/win4wine-$name-greeter"
+        sudo install -Dm644 "$root/greeter/$name-greeter.desktop" "$desktop"
+        printf 'Updated %s to the C greeter\n' "$desktop"
+    done
+    # The lock screens of all three shells check the password with it now.
+    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    sudo rm -rf "$share/code"
     exit 0
 fi
 if [[ ${1:-} == --win7 ]]; then

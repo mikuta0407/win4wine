@@ -4,7 +4,8 @@
 # instead the "ReactOS Shell" session, which reads ~/.config/win4wine/reactos-session.json
 # (with --wayland also its Wayland session). With --win7, instead the "Windows 7 Shell"
 # session, which reads ~/.config/win4wine/win7-session.json (with --wayland
-# also its Wayland session). The sessions of shells set up earlier stay.
+# also its Wayland session). The sessions of shells set up earlier stay; those
+# that ran the Python supervisor of this checkout (before 0.18) run the C one.
 # Also, per user, ~/.local/bin/win4wine-wine (session/wine.c).
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -27,12 +28,22 @@ fi
 as_root() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 wrapper=$(mktemp)
 trap 'rm -f "$wrapper"' EXIT
+# /usr/local/bin/NAME-session: the X11 session of a shell, with CONFIG, if not session.json
+x11_session() {
+    local name=$1 config=${2:-}
+    if [[ -n $config ]]; then
+        printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/%s" "$@"\n' \
+            "$root/.local/bridge/supervisor" "$config" > "$wrapper"
+    else
+        printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/supervisor" > "$wrapper"
+    fi
+    as_root install -Dm755 "$wrapper" "/usr/local/bin/$name-session"
+}
 # The XP shell's session only when that is the shell being set up: with
 # --reactos or --win7 alone there is no session.json, and the login screen
 # would list an "XP Shell" session that ends at once.
 if [[ $reactos == no && $win7 == no ]]; then
-    printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/supervisor" > "$wrapper"
-    as_root install -Dm755 "$wrapper" /usr/local/bin/xp-shell-session
+    x11_session xp-shell
     as_root install -Dm644 "$root/session/xp-shell.desktop" /usr/share/xsessions/xp-shell.desktop
     printf 'Installed Xsession. Configuration: ~/.config/win4wine/session.json\n'
 fi
@@ -42,16 +53,12 @@ printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/win4wine-wine" > "$wra
 install -Dm755 "$wrapper" "$HOME/.local/bin/win4wine-wine"
 printf 'Installed ~/.local/bin/win4wine-wine\n'
 if [[ $reactos == yes ]]; then
-    printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/reactos-session.json" "$@"\n' \
-        "$root/.local/bridge/supervisor" > "$wrapper"
-    as_root install -Dm755 "$wrapper" /usr/local/bin/reactos-shell-session
+    x11_session reactos-shell reactos-session.json
     as_root install -Dm644 "$root/session/reactos-shell.desktop" /usr/share/xsessions/reactos-shell.desktop
     printf 'Installed the ReactOS shell Xsession. Configuration: ~/.config/win4wine/reactos-session.json\n'
 fi
 if [[ $win7 == yes ]]; then
-    printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/win7-session.json" "$@"\n' \
-        "$root/.local/bridge/supervisor" > "$wrapper"
-    as_root install -Dm755 "$wrapper" /usr/local/bin/windows7-shell-session
+    x11_session windows7-shell win7-session.json
     as_root install -Dm644 "$root/session/windows7-shell.desktop" /usr/share/xsessions/windows7-shell.desktop
     printf 'Installed the Windows 7 shell Xsession. Configuration: ~/.config/win4wine/win7-session.json\n'
 fi
@@ -80,3 +87,15 @@ if [[ -n $labwc ]]; then
         printf 'Installed the Windows 7 shell Wayland session\n'
     fi
 fi
+# Sessions of the other shells, set up earlier from this checkout with the
+# Python supervisor (session/supervisor.py, gone in 0.18): the login screen
+# lists them still, and they would end at once. (The Wayland sessions run
+# wayland/session.sh, which runs the C supervisor already.)
+old=$(printf %q "$root/session/supervisor.py")
+for shell in xp-shell:: reactos-shell:reactos-session.json windows7-shell:win7-session.json; do
+    name=${shell%%:*} config=${shell#*:}
+    config=${config#:}
+    grep -qF -- "$old" "/usr/local/bin/$name-session" 2>/dev/null || continue
+    x11_session "$name" "$config"
+    printf 'Updated /usr/local/bin/%s-session to the C supervisor\n' "$name"
+done
