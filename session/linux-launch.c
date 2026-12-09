@@ -330,12 +330,19 @@ static void log_no_drive(const char *device, const char *mount_point)
  * the shell ("DDE failure"), and "explorer.exe" would be Wine's. */
 static void open_folder(const WCHAR *path)
 {
-    WCHAR argument[MAX_PATH + 8];
+    WCHAR argument[MAX_PATH + 8], program[MAX_PATH];
+    DWORD size;
 
-    /* XP's Explorer takes a quoted path as it is, with a backslash before the quote. */
-    _snwprintf(argument, MAX_PATH + 8, L"\"%ls\"", path);
+    /* The shell's folder windows: the session names its program (C:\xp\xp-explorer.exe,
+     * C:\ros\ros-explorer.exe, C:\w7\w7-explorer.exe); XP's without a session. */
+    size = GetEnvironmentVariableW(L"WIN4WINE_FOLDER_SHELL", program, MAX_PATH);
+    if (!size || size >= MAX_PATH) wcscpy(program, L"C:\\xp\\xp-explorer.exe");
+    /* Quotes only around a path with spaces (a mount point's folder, which ends
+     * in no backslash): XP's Explorer takes "E:\" as it is, ReactOS's reads the
+     * backslash as escaping the quote. */
+    _snwprintf(argument, MAX_PATH + 8, wcschr(path, ' ') ? L"\"%ls\"" : L"%ls", path);
     argument[MAX_PATH + 7] = 0;
-    ShellExecuteW(NULL, NULL, L"C:\\xp\\xp-explorer.exe", argument, NULL, SW_SHOWNORMAL);
+    ShellExecuteW(NULL, NULL, program, argument, NULL, SW_SHOWNORMAL);
 }
 
 /* Whether a drive that arrives gets XP's AutoPlay: xptray.exe is there to hear
