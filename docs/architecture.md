@@ -205,7 +205,8 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 - **Windows キーと Ctrl+Esc**: Wine の窓にフォーカスがあるときは、そのまま Wine に渡します（パッチ 0029 でスタートメニューが
   開き、Win+R などのホットキーも Wine が処理します）。Linux の窓にフォーカスがあるときは、WM が Windows キーを離すまでの
   キーを受け取って `shellkeys.tsv` に書き、proxy が `SendInput` で Wine に入れます。
-- **窓の寄せ（`window_snap` のときだけ）**: proxy が Win+←/→/↑/↓ を `RegisterHotKey` で受け取り、前面の窓（Linux の窓に
+- **窓の寄せ（`window_snap` のとき。Windows 7 のシェルでは既定）**: proxy が Win+←/→/↑/↓、Win+Shift+矢印、Win+Home を
+  `RegisterHotKey` で受け取り、前面の窓（Linux の窓に
   フォーカスがあればその枠）を作業領域の左右の半分に寄せたり、最大化・元に戻す・最小化したりします。寄せる前の位置は proxy が
   覚えていて、Win+↓ や反対側の Win+矢印で戻します。X11 のセッションでは、Wine の移動のループが送る EVENT_SYSTEM_MOVESIZESTART/END
   （パッチ 0038）でタイトルバーのドラッグを知り、ポインタが画面の左右の端・上端にあれば XP のドラッグの枠と同じ網掛けで行き先を
@@ -214,7 +215,9 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   Wayland のセッションでは、元の大きさの窓のドラッグは labwc が行うので、`wayland/session.sh` が labwc の snapping を有効にした
   `rc.xml` を IPC のディレクトリに作って使います。どの窓を寄せたかは labwc だけが覚えます。proxy は Win+矢印を `snap HWND 側` と
   `unsnap HWND` のコマンドで labwc に頼み、寄せた窓を `tiled.tsv` で知ります。ドラッグ中の行き先は labwc が `snapping.tsv` に書き、
-  proxy が X11 と同じ網掛けの枠で示します。
+  proxy が X11 と同じ網掛けの枠で示します。縦の最大化（Win+Shift+↑、上下の枠のドラッグ）、隣のモニターへの移動、
+  ほかの窓の最小化（Win+Home、タイトルバーのドラッグ中に 1 秒以内に 3 回折り返すシェイク）は proxy が `SetWindowPos` などで行い、
+  縦に伸ばした窓にも `Win4WineSnapRestore` を付けて、タイトルバーのドラッグで元の高さに戻します。
 
 ## トレイアイコン（`bridge-wm/tray.c`）
 

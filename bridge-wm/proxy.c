@@ -1910,7 +1910,13 @@ static void tray_start(void)
  * In the Wayland session labwc drags windows, snaps them at the edges and
  * keeps which are snapped: Win+arrows ask it to snap or unsnap a window
  * ("snap HWND SIDE", "unsnap HWND"), tiled.tsv says which windows are, and
- * snapping.tsv where a dragged one would go, for this outline. */
+ * snapping.tsv where a dragged one would go, for this outline.
+ * Also as Windows 7: Win+Shift+Up stretches a window to the work area's
+ * height (Win+Shift+Down or Win+Down gives its height back), as does
+ * dragging its top or bottom border to the work area's edge; Win+Shift+Left
+ * and Right move it to the next monitor; Win+Home
+ * or shaking a window by its caption minimizes all the other windows, and the
+ * same again brings them back. The Windows 7 session has it all by default. */
 #define SIZE_MOVE_ENDED     0x1000
 #define SIZE_MOVE_MOVED     0x0100
 #define SIZE_MOVE_CANCELLED 0x0200
@@ -1928,6 +1934,14 @@ static struct
     UINT_PTR timer;
 } snap_drag;
 static struct { HWND hwnd; enum snap_side side; HMONITOR monitor; BOOL known; RECT restore; int tries; UINT_PTR timer; } snap_pending;
+/* Windows stretched to the work area's height: where they were before. */
+static struct { HWND hwnd; RECT restore, rect; } stretched[MAX_SNAPPED];
+/* The windows that Win+Home or a shake minimized, and the one kept. */
+static struct { HWND kept; HWND hwnd[MAX_SNAPPED]; unsigned count; } shaken;
+/* A caption drag's turns, for a shake: the pointer going back and forth. */
+static struct { int last_x, extreme_x, direction, turns; DWORD first_turn; BOOL done; } shake_track;
+/* A top or bottom border's drag: the window's rectangle when it began. */
+static struct { HWND hwnd; RECT start; } border_drag;
 
 static BOOL snap_window(HWND hwnd)
 {
@@ -2118,7 +2132,122 @@ static HMONITOR snap_neighbour(HMONITOR monitor, int direction)
     return MonitorFromPoint(pt, MONITOR_DEFAULTTONULL);
 }
 
-static void snap_hotkey(UINT vk)
+/* The entry of a window still stretched to the work area's height. */
+static unsigned stretched_find(HWND hwnd)
+{
+    unsigned i;
+    for (i = 0; i < MAX_SNAPPED; ++i)
+    {
+        RECT rect;
+        if (stretched[i].hwnd != hwnd) continue;
+        GetWindowRect(hwnd, &rect);
+        if (IsWindow(hwnd) && !snap_zoomed(hwnd) && EqualRect(&rect, &stretched[i].rect)) return i;
+        RemovePropW(hwnd, L"Win4WineSnapRestore");
+        memset(&stretched[i], 0, sizeof(stretched[i]));
+        return MAX_SNAPPED;
+    }
+    return MAX_SNAPPED;
+}
+
+/* Windows 7's vertical maximizing: the work area's height, the same left and
+ * width; again (or Win+Down) gives the height back. Dragging the caption
+ * gives it back too (Wine 0038, "Win4WineSnapRestore"). */
+static void stretch_toggle(HWND hwnd, BOOL only_restore)
+{
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    unsigned i = stretched_find(hwnd);
+    RECT rect;
+    if (i < MAX_SNAPPED)
+    {
+        RECT restore = stretched[i].restore;
+        RemovePropW(hwnd, L"Win4WineSnapRestore");
+        memset(&stretched[i], 0, sizeof(stretched[i]));
+        GetWindowRect(hwnd, &rect);
+        SetWindowPos(hwnd, NULL, rect.left, restore.top, rect.right - rect.left, restore.bottom - restore.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        return;
+    }
+    if (only_restore || snap_zoomed(hwnd) || !(GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) return;
+    for (i = 0; i < MAX_SNAPPED && stretched[i].hwnd; ++i) ;
+    if (i == MAX_SNAPPED) return;
+    GetWindowRect(hwnd, &rect);
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
+    snap_forget(hwnd);
+    stretched[i].hwnd = hwnd;
+    stretched[i].restore = rect;
+    SetRect(&stretched[i].rect, rect.left, info.rcWork.top, rect.right, info.rcWork.bottom);
+    SetPropW(hwnd, L"Win4WineSnapRestore", (HANDLE)(UINT_PTR)MAKELONG(rect.right - rect.left, rect.bottom - rect.top));
+    SetWindowPos(hwnd, NULL, rect.left, info.rcWork.top, rect.right - rect.left, info.rcWork.bottom - info.rcWork.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+}
+
+/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
+static void move_to_monitor(HWND hwnd, int direction)
+{
+    MONITORINFO from = {.cbSize = sizeof(from)}, to = {.cbSize = sizeof(to)};
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
+    BOOL zoomed = snap_zoomed(hwnd);
+    DWORD_PTR result;
+    RECT rect;
+    if (!next) return;
+    GetMonitorInfoW(monitor, &from);
+    GetMonitorInfoW(next, &to);
+    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
+    snap_forget(hwnd);
+    GetWindowRect(hwnd, &rect);
+    OffsetRect(&rect, to.rcWork.left - from.rcWork.left, to.rcWork.top - from.rcWork.top);
+    if (rect.right > to.rcWork.right) OffsetRect(&rect, to.rcWork.right - rect.right, 0);
+    if (rect.left < to.rcWork.left) OffsetRect(&rect, to.rcWork.left - rect.left, 0);
+    if (rect.bottom > to.rcWork.bottom) OffsetRect(&rect, 0, to.rcWork.bottom - rect.bottom);
+    if (rect.top < to.rcWork.top) OffsetRect(&rect, 0, to.rcWork.top - rect.top);
+    SetWindowPos(hwnd, NULL, rect.left, rect.top, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (zoomed) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+}
+
+/* The window manager raises a window it maps again: the kept one goes back
+ * on top once the others are restored. */
+static HWND shake_raise;
+static void CALLBACK shake_raise_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    (void)hwnd; (void)msg; (void)time;
+    KillTimer(NULL, id);
+    if (IsWindow(shake_raise)) SetForegroundWindow(shake_raise);
+    shake_raise = NULL;
+}
+
+static BOOL CALLBACK shake_each(HWND hwnd, LPARAM keep)
+{
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    if (hwnd == (HWND)keep || !snap_window(hwnd) || IsIconic(hwnd) || !(style & WS_MINIMIZEBOX) ||
+        GetWindow(hwnd, GW_OWNER) || shaken.count == MAX_SNAPPED)
+        return TRUE;
+    shaken.hwnd[shaken.count++] = hwnd;
+    PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    return TRUE;
+}
+
+/* Win+Home and Aero Shake: minimize every other window; the same with the
+ * same window brings back those it minimized. */
+static void shake(HWND hwnd)
+{
+    unsigned i;
+    if (shaken.kept == hwnd && shaken.count)
+    {
+        for (i = shaken.count; i-- > 0;)
+            if (IsWindow(shaken.hwnd[i]) && IsIconic(shaken.hwnd[i]))
+                ShowWindowAsync(shaken.hwnd[i], SW_SHOWNOACTIVATE);
+        shaken.count = 0;
+        shaken.kept = NULL;
+        shake_raise = hwnd;
+        SetTimer(NULL, 0, 300, shake_raise_timer);
+        return;
+    }
+    shaken.count = 0;
+    shaken.kept = hwnd;
+    EnumWindows(shake_each, (LPARAM)hwnd);
+}
+
+static void snap_hotkey(UINT vk, UINT modifiers)
 {
     HWND hwnd = GetForegroundWindow();
     struct snapped *entry;
@@ -2130,6 +2259,14 @@ static void snap_hotkey(UINT vk)
         if (clients[i].xid && clients[i].active && !clients[i].hidden) hwnd = clients[i].hwnd;
     if (hwnd) hwnd = GetAncestor(hwnd, GA_ROOT);
     if (!snap_window(hwnd) || IsIconic(hwnd)) return;
+    if (vk == VK_HOME) { shake(hwnd); return; }
+    if (modifiers & MOD_SHIFT)
+    {
+        if (vk == VK_UP) stretch_toggle(hwnd, stretched_find(hwnd) < MAX_SNAPPED || snap_find(hwnd));
+        else if (vk == VK_DOWN) stretch_toggle(hwnd, TRUE);
+        else move_to_monitor(hwnd, vk == VK_LEFT ? -1 : 1);
+        return;
+    }
     style = GetWindowLongW(hwnd, GWL_STYLE);
     entry = snap_find(hwnd);
     monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -2150,10 +2287,12 @@ static void snap_hotkey(UINT vk)
         break;
     }
     case VK_UP:
+        if (stretched_find(hwnd) < MAX_SNAPPED) stretch_toggle(hwnd, TRUE);
         snap_to(hwnd, SNAP_TOP, monitor);
         break;
     case VK_DOWN:
         if (snap_zoomed(hwnd)) PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+        else if (stretched_find(hwnd) < MAX_SNAPPED) stretch_toggle(hwnd, TRUE);
         else if (entry) snap_unsnap(entry);
         else if (style & WS_MINIMIZEBOX) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
         break;
@@ -2253,6 +2392,57 @@ static void snap_show_preview(const RECT *box)
     }
 }
 
+/* Aero Shake: three turns of at least 24 pixels (at 96 DPI) within a second. */
+static void shake_step(HWND hwnd, int x)
+{
+    int min = MulDiv(24, GetDpiForWindow(hwnd) ? GetDpiForWindow(hwnd) : 96, 96);
+    int direction = x > shake_track.last_x ? 1 : x < shake_track.last_x ? -1 : 0;
+    DWORD now = GetTickCount();
+    if (shake_track.done || !direction) return;
+    if (direction != shake_track.direction)
+    {
+        if (shake_track.direction && abs(shake_track.last_x - shake_track.extreme_x) >= min)
+        {
+            if (!shake_track.turns || now - shake_track.first_turn > 1000)
+            {
+                shake_track.turns = 0;
+                shake_track.first_turn = now;
+            }
+            if (++shake_track.turns >= 3)
+            {
+                shake_track.done = TRUE;
+                shake(hwnd);
+            }
+        }
+        shake_track.extreme_x = shake_track.last_x;
+        shake_track.direction = direction;
+    }
+    shake_track.last_x = x;
+}
+
+/* A top or bottom border dragged to the work area's edge: the window takes
+ * the work area's height, and gives back its height from before the drag. */
+static void border_drag_end(HWND hwnd, UINT hit)
+{
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    unsigned i;
+    POINT pt;
+    RECT rect;
+    GetCursorPos(&pt);
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &info);
+    if (hit == HTTOP ? pt.y > info.rcWork.top : pt.y < info.rcWork.bottom - 1) return;
+    for (i = 0; i < MAX_SNAPPED && stretched[i].hwnd && stretched[i].hwnd != hwnd; ++i) ;
+    if (i == MAX_SNAPPED) return;
+    GetWindowRect(hwnd, &rect);
+    stretched[i].hwnd = hwnd;
+    stretched[i].restore = border_drag.start;
+    SetRect(&stretched[i].rect, rect.left, info.rcWork.top, rect.right, info.rcWork.bottom);
+    SetPropW(hwnd, L"Win4WineSnapRestore", (HANDLE)(UINT_PTR)MAKELONG(border_drag.start.right - border_drag.start.left,
+                                                                       border_drag.start.bottom - border_drag.start.top));
+    SetWindowPos(hwnd, NULL, rect.left, info.rcWork.top, rect.right - rect.left, info.rcWork.bottom - info.rcWork.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+}
+
 static void snap_drag_end(void)
 {
     if (snap_drag.timer) KillTimer(NULL, snap_drag.timer);
@@ -2278,6 +2468,7 @@ static void CALLBACK snap_drag_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD tim
         return;
     }
     GetCursorPos(&pt);
+    shake_step(snap_drag.hwnd, pt.x);
     side = snap_edge(snap_drag.hwnd, pt, &monitor);
     if (side == SNAP_NONE) snap_show_preview(NULL);
     else
@@ -2293,8 +2484,20 @@ static void snap_move_size(DWORD event, HWND hwnd)
     if (event == EVENT_SYSTEM_MOVESIZESTART)
     {
         /* A drag that already ended was a click. */
+        if (!(state & SIZE_MOVE_ENDED) && ((state & 0xff) == HTTOP || (state & 0xff) == HTBOTTOM) && snap_window(hwnd))
+        {
+            border_drag.hwnd = hwnd;
+            GetWindowRect(hwnd, &border_drag.start);
+            return;
+        }
         if ((state & SIZE_MOVE_ENDED) || (state & 0xff) != HTCAPTION || !snap_window(hwnd)) return;
         struct snapped *entry = snap_find(hwnd);
+        memset(&shake_track, 0, sizeof(shake_track));
+        {
+            POINT pt;
+            GetCursorPos(&pt);
+            shake_track.last_x = shake_track.extreme_x = pt.x;
+        }
         snap_drag_end();
         snap_drag.hwnd = hwnd;
         snap_drag.snapped = entry != NULL;
@@ -2310,6 +2513,9 @@ static void snap_move_size(DWORD event, HWND hwnd)
     {
         /* Resizing a snapped window keeps its new size. */
         if (state & SIZE_MOVE_MOVED) snap_forget(hwnd);
+        if (hwnd == border_drag.hwnd && (state & SIZE_MOVE_MOVED) && !(state & SIZE_MOVE_CANCELLED))
+            border_drag_end(hwnd, state & 0xff);
+        border_drag.hwnd = NULL;
         return;
     }
     if (hwnd != snap_drag.hwnd) return;
@@ -2387,8 +2593,14 @@ static void snap_start(void)
     cls.lpszClassName = L"Win4WineSnapPreview";
     RegisterClassW(&cls);
     for (i = 0; i < ARRAYSIZE(keys); ++i)
+    {
         if (!RegisterHotKey(NULL, (int)keys[i], MOD_WIN, keys[i]))
             fprintf(stderr, "snap: Win+%02x is taken: %lu\n", keys[i], GetLastError());
+        if (!RegisterHotKey(NULL, 0x100 + (int)keys[i], MOD_WIN | MOD_SHIFT, keys[i]))
+            fprintf(stderr, "snap: Win+Shift+%02x is taken: %lu\n", keys[i], GetLastError());
+    }
+    if (!RegisterHotKey(NULL, VK_HOME, MOD_WIN, VK_HOME))
+        fprintf(stderr, "snap: Win+Home is taken: %lu\n", GetLastError());
 }
 
 /* Out-of-context WinEvents arrive as messages for this thread. Only top-level
@@ -2622,7 +2834,7 @@ int wmain(int argc, WCHAR **argv)
             }
             if (msg.message == WM_HOTKEY && !msg.hwnd)
             {
-                snap_hotkey(HIWORD(msg.lParam));
+                snap_hotkey(HIWORD(msg.lParam), LOWORD(msg.lParam));
                 continue;
             }
             if (msg.message == WM_TIMER && !msg.hwnd && msg.wParam == layout_timer)

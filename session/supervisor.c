@@ -1687,6 +1687,12 @@ static char *resolve(const char *name, const char *value)
     return result;
 }
 
+/* session.json "window_snap", true by default in the Windows 7 session. */
+static bool window_snap(Json *config)
+{
+    return json_truthy(config, "window_snap", !strcmp(json_str(config, "shell", "xp"), "win7"));
+}
+
 static void setup(const char *config_path)
 {
     char *error = NULL;
@@ -1752,8 +1758,9 @@ static void setup(const char *config_path)
      * it; Wine leaves them as they are (Windows 7's Start button, patch 0123). */
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
-    /* Opt-in: the proxy snaps windows to half of the screen (Win+arrows, dragging to an edge). */
-    if (json_truthy(S.config, "window_snap", false))
+    /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
+     * edge): Windows 7 has it, so its session has it by default; opt-in for XP and ReactOS. */
+    if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
     Json *im = json_get(S.config, "input_method");
     if (im && im->type != J_NULL && !(im->type == J_STRING && !strcmp(im->string, "fcitx5")))
@@ -1937,7 +1944,8 @@ int main(int argc, char **argv)
         Json *v = config && config->type == J_OBJECT ? json_get(config, value) : NULL;
         if (v && v->type == J_STRING)
             printf("%s\n", v->string);
-        else if (json_truthy(config, value, false))
+        else if (!strcmp(value, "window_snap") ? config && config->type == J_OBJECT && window_snap(config)
+                                                : json_truthy(config, value, false))
             printf("true\n");
         else
             return 1;
