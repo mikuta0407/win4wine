@@ -56,8 +56,9 @@ helper() {
     shift 3
     temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
     # shellcheck disable=SC2046
+    # The libraries after the other sources too, which may be the ones that use them.
     if gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -o "$temporary" "$root/$source" \
-        $(pkg-config --cflags --libs $libs) "$@"; then
+        $(pkg-config --cflags $libs) "$@" $(pkg-config --libs $libs); then
         chmod 755 "$temporary"
         mv -f -- "$temporary" "$root/.local/bridge/$name"
     else
@@ -89,13 +90,12 @@ helper network-places session/network-places.c gio-unix-2.0
 # shares mounted with gvfs, and folders shared with Samba's usershares.
 helper smb-connect session/smb-connect.c gio-2.0 -I"$root/session" "$root/session/request.c" \
     "$root/session/w4w.c" -lm
-# (GIO again after request.c, which alone uses it here.)
 helper smb-share session/smb-share.c gio-2.0 -I"$root/session" "$root/session/request.c" \
-    "$root/session/w4w.c" -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm
+    "$root/session/w4w.c" -lm
 # The helper of the account provider (linuxaccounts.dll), beside it in C:\xp\bin
 # too: it has the root helper change the accounts, through pkexec.
 helper account session/account.c gio-2.0 -I"$root/session" "$root/session/request.c" \
-    "$root/session/w4w.c" -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm
+    "$root/session/w4w.c" -lm
 # The programs that run as root, through pkexec, for XP's User Accounts and for
 # the Repair of Network Connections: only the C library, and hardened. They are
 # built here and installed by account-setup (scripts/setup.sh runs it as root).
@@ -120,7 +120,11 @@ helper samba-setup session/samba-setup.c glib-2.0
 # Its shortcuts in My Network Places, written after each change.
 helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
-helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -lpthread -lm
+helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" -ldl -lpthread -lm
+# The Welcome screen's drawing (greeter/welcome.c) alone, for tests/welcome_render.py.
+helper welcome-render tests/welcome-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/session/w4w.c" -lm
 # The session's supervisor, with its screen savers, lock screen and permission
 # prompt (session/screen.c), the shell's DPI for Linux applications
 # (session/dpi.c), its log off (session/logoff.c), its XSETTINGS manager
