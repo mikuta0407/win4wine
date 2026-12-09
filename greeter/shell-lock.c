@@ -24,7 +24,8 @@
  * With --behind a screen saver is starting: the window waits unmapped until
  * the screen saver ends, which within --grace seconds of the start unlocks
  * without a password. Lines on stdin: yield (a screen saver starts over the
- * locked screen), saver-ended, lock (no grace period any more); on stdout:
+ * locked screen), saver-ended, lock (no grace period any more), unlock (the
+ * display manager's logon screen let the user back in); on stdout:
  * locked (it holds the keyboard and the pointer), behind. Exit status: 0
  * unlocked, 2 it cannot lock on this machine, any other: it failed.
  *
@@ -664,6 +665,9 @@ static int run(gboolean start_behind)
                     grace = 0;
                     if (!shown)
                         front();
+                } else if (!strcmp(line, "unlock")) {
+                    g_free(line);
+                    return 0;
                 }
                 g_free(line);
             }

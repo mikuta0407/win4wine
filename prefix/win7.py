@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 24
+VERSION = 25
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -327,6 +327,11 @@ class Prefix:
         # the page left out its System Protection link.
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
+        # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
+        # asks the licensing for multiple sessions (and Wine patch 0295 gives the
+        # suite mask that goes with it); Windows 7 Professional allows them.
+        self.reg(r'HKLM\Software\Wine\LicenseInformation',
+                 'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
         # Linux tray icons and the input method's mode stay in the notification
         # area (Windows 7's "always show all icons and notifications").
         self.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer', 'EnableAutoTray', 0, 'REG_DWORD')

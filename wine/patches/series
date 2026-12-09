@@ -291,3 +291,5 @@
 0291-dnsrslvr-dns-client-service.patch
 0292-comctl32-propsheet-frame-own-context.patch
 0293-gdi32-uniscribe-fallback-baseline.patch
+0294-win32u-shell32-win7-applet-position.patch
+0295-ntdll-winsta-win7-switch-user.patch
