@@ -23,6 +23,11 @@ typedef struct {
  * the daemon is not there. Until this succeeds the usual greeter can still
  * take over (ldm_fallback). */
 gboolean ldm_open(const LdmCallbacks *callbacks, void *data, char **problem);
+/* A screen that takes any user's name works without a list of users: called
+ * before ldm_open, which otherwise fails when LightDM lists none. */
+void ldm_allow_no_users(void);
+/* The user to show at first (LightDM's hint), or NULL. */
+const char *ldm_select_user_hint(void);
 /* The users LightDM lists (COUNT of them; they stay). */
 const LdmUser *ldm_users(int *count);
 void ldm_authenticate(const char *user);

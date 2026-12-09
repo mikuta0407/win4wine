@@ -5,7 +5,7 @@
 #                                (extract/extract.py's output), then make it LightDM's greeter;
 #                                SESSION is the default session (xp-shell, or xp-shell-wayland)
 #   greeter/install.sh --reactos ASSETS LANG [SESSION]
-#                                the same with ReactOS's logon screen (greeter/reactos-greeter.py)
+#                                the same with ReactOS's logon screen (greeter/reactos-greeter.c)
 #                                from extract/reactos.py's output, in LANG (ja or en); SESSION
 #                                defaults to reactos-shell
 #   greeter/install.sh --win7 ASSETS [SESSION]
@@ -57,9 +57,12 @@ if [[ ${1:-} == --reactos ]]; then
     for f in system32/msgina.dll wallpaper/Nebula.bmp fonts/tahoma.ttf fonts/tahomabd.ttf fonts/DroidSansFallback.ttf; do
         [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/reactos.py\n' "$assets/$f" >&2; exit 1; }
     done
-    sudo install -d -m755 "$share/code" "$share/reactos/system32" "$share/reactos/wallpaper" "$share/reactos/fonts"
-    sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,rosdialog}.py "$share/code/"
-    sudo install -m755 "$root/greeter/reactos-greeter.py" "$share/code/"
+    [[ -x $root/.local/bridge/reactos-greeter ]] ||
+        { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/reactos-greeter" >&2; exit 1; }
+    sudo install -d -m755 "$share/reactos/system32" "$share/reactos/wallpaper" "$share/reactos/fonts"
+    # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
+    sudo install -Dm755 "$root/.local/bridge/reactos-greeter" /usr/local/libexec/win4wine-reactos-greeter
+    sudo rm -f "$share"/code/{reactos-greeter,rosdialog}.py
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets/system32/msgina.dll" "$share/reactos/system32/"
     sudo install -m644 "$assets/wallpaper/Nebula.bmp" "$share/reactos/wallpaper/"

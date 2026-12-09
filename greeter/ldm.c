@@ -6,7 +6,8 @@
  *
  * For tests: with WIN4WINE_GREETER_FAKE=FILE no library is loaded. FILE is a
  * JSON object: "users" [{"name", "display", "image", "session", "password"}],
- * "sessions" [...], "default" (the default session), "can_suspend", and "log",
+ * "sessions" [...], "default" (the default session), "select" (the user's name
+ * that LightDM hints at), "can_suspend", and "log",
  * a file that gets a line for each session started and each power action; a
  * started session ends the program as LightDM would. */
 #define _GNU_SOURCE
@@ -29,6 +30,8 @@ static int user_count;
 static gboolean fake;
 static char **fake_passwords, **fake_sessions, *fake_default, *fake_log, *fake_user;
 static gboolean fake_can_suspend, fake_authenticating, fake_authenticated;
+static char *fake_select;
+static gboolean no_users_allowed;
 
 /* A string member of a small JSON object text, or NULL (flat objects only). */
 static char *member(const char *object, const char *key)
@@ -112,6 +115,7 @@ static gboolean fake_open(const char *file, char **problem)
     fake_sessions = (char **)g_ptr_array_free(names, FALSE);
     fake_default = member(text, "default");
     fake_log = member(text, "log");
+    fake_select = member(text, "select");
     fake_can_suspend = g_regex_match_simple("\"can_suspend\"\\s*:\\s*true", text, 0, 0);
     g_free(text);
     fake = TRUE;
@@ -147,6 +151,7 @@ static struct {
     gboolean (*get_is_authenticated)(void *);
     gboolean (*start_session_sync)(void *, const char *, GError **);
     const char *(*get_default_session_hint)(void *);
+    const char *(*get_select_user_hint)(void *);
     void *(*user_list_get_instance)(void);
     GList *(*user_list_get_users)(void *);
     const char *(*user_get_name)(void *);
@@ -213,6 +218,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
         {&l.get_is_authenticated, "lightdm_greeter_get_is_authenticated"},
         {&l.start_session_sync, "lightdm_greeter_start_session_sync"},
         {&l.get_default_session_hint, "lightdm_greeter_get_default_session_hint"},
+        {&l.get_select_user_hint, "lightdm_greeter_get_select_user_hint"},
         {&l.user_list_get_instance, "lightdm_user_list_get_instance"},
         {&l.user_list_get_users, "lightdm_user_list_get_users"},
         {&l.user_get_name, "lightdm_user_get_name"},
@@ -246,7 +252,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
     }
     user_count = found->len;
     users = (LdmUser *)g_array_free(found, FALSE);
-    if (!user_count) {
+    if (!user_count && !no_users_allowed) {
         *problem = g_strdup("LightDM lists no users");
         return FALSE;
     }
@@ -371,6 +377,17 @@ gboolean ldm_start_session(const char *session, char **problem)
     *problem = g_strdup(error ? error->message : "LightDM refused");
     g_clear_error(&error);
     return FALSE;
+}
+
+const char *ldm_select_user_hint(void)
+{
+    const char *hint = fake ? fake_select : l.get_select_user_hint(greeter);
+    return hint && *hint ? hint : NULL;
+}
+
+void ldm_allow_no_users(void)
+{
+    no_users_allowed = TRUE;
 }
 
 gboolean ldm_can_suspend(void)

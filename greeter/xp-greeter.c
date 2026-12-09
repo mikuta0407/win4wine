@@ -77,6 +77,27 @@ static double fade(void)
     return CLAMP((g_get_monotonic_time() / 1e6 - fade_start - FADE_DELAY) / FADE_TIME, 0.0, 1.0);
 }
 
+static gboolean on_x(gint fd, GIOCondition condition, gpointer unused);
+
+/* Xlib reads the events that arrive while it sends a picture into its queue,
+ * where the connection's being readable no longer tells of them: they are
+ * taken from there when the loop is idle. */
+static guint drain_source;
+
+static gboolean drain(gpointer unused)
+{
+    (void)unused;
+    drain_source = 0;
+    on_x(-1, G_IO_IN, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+static void keep_up(void)
+{
+    if (!drain_source && XEventsQueued(d, QueuedAlready))
+        drain_source = g_idle_add(drain, NULL);
+}
+
 static void draw(void)
 {
     if (!dirty)
@@ -85,6 +106,8 @@ static void draw(void)
     cairo_surface_t *surface = welcome_render(screen, width, height, fade());
     xwin_present(d, window, &frame, surface);
     cairo_surface_destroy(surface);
+    XFlush(d);
+    keep_up();
 }
 
 static gboolean blink(gpointer unused)
