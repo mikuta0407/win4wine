@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show Windows 7's Welcome screen while its shell starts, or its log-off or
 shut-down screen while the session ends: the Windows 7 counterpart of
-xp-splash.py, with its arguments and the words it reads from stdin
+xp-splash (greeter/xp-splash.c), with its arguments and the words it reads from stdin
 ('logoff', 'saving', 'shutdown').
 
 LogonUI shows these as its status (authui's UIFILE 12400, atom(Status)): the

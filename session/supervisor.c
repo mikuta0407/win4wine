@@ -901,10 +901,13 @@ static void show_welcome(const char *mode)
         return;
     hide_welcome();
     char *log = path(S.state, "welcome.log", NULL);
-    char *script = python_script(S.welcome_screen);
+    /* A program of .local/bridge, or still a script of greeter/. */
+    bool python = g_str_has_suffix(S.welcome_screen, ".py");
+    char *script = python ? python_script(S.welcome_screen) : bridge(S.welcome_screen);
     char *dpi = g_strdup_printf("%d", S.dpi);
-    char **command = strv_new(PYTHON, script, mode, "--dpi", dpi, NULL);
-    if (!strcmp(S.welcome_screen, "greeter/xp-splash.py")) {
+    char **command = python ? strv_new(PYTHON, script, mode, "--dpi", dpi, NULL)
+                            : strv_new(script, mode, "--dpi", dpi, NULL);
+    if (!strcmp(S.welcome_screen, "xp-splash")) {
         char *assets = xp_assets();
         strv_append(&command, "--assets");
         strv_append(&command, assets);
@@ -1860,7 +1863,7 @@ static void setup(const char *config_path)
         g_free(request);
     }
     S.processes = g_ptr_array_new();
-    /* XP's Welcome screen covers the shell's start and the session's end (greeter/xp-splash.py). */
+    /* XP's Welcome screen covers the shell's start and the session's end (greeter/xp-splash.c). */
     S.welcome_screen = json_truthy(S.config, "welcome_screen", true) ? S.shell->welcome : NULL;
     S.wine_envs = g_ptr_array_new();
     g_ptr_array_add(S.wine_envs, S.env);

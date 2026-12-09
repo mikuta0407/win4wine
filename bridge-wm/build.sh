@@ -122,6 +122,10 @@ helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
 helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" -ldl -lpthread -lm
+# XP's Welcome screen while the shell starts and its log-off screen while the
+# session ends (the supervisor runs it).
+helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11" -I"$root/greeter" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -lm
 # The Welcome screen's drawing (greeter/welcome.c) alone, for tests/welcome_render.py.
 helper welcome-render tests/welcome-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/session/w4w.c" -lm

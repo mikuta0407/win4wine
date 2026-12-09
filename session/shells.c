@@ -5,7 +5,7 @@
 
 const Shell SHELLS[] = {
     { "xp", "xp-shell.json", "xp-explorer", "C:\\xp\\xp-explorer.exe", { "prefix/stage.py", NULL },
-      "greeter/xp-splash.py", true, NULL, NULL, "session.json" },
+      "xp-splash", true, NULL, NULL, "session.json" },
     { "reactos", "reactos-shell.json", "ros-explorer", "C:\\ros\\ros-explorer.exe", { "prefix/reactos.py", "stage" },
       NULL, true, "reactos", "reactos", "reactos-session.json" },
     /* Experimental: Windows 7's x64 explorer (prefix/win7.py). */
