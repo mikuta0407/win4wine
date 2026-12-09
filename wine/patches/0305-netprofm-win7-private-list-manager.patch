@@ -24,9 +24,14 @@ Change: private.c implements the private manager from the Linux interfaces
 (GetAdaptersAddresses, GetIpNetTable2 for the gateway's MAC), keeps the
 profiles in the registry as Windows does, polls every 3 seconds in the
 advising thread and fires the network, signature and connectivity events
-(OnConnectivityChanged, named in the public symbols); the public
-network gains the property bag, and GetNetwork finds the private networks
-and sets *ppNetwork to NULL when it fails. Strings in netprofm.rc (ja.po).
+(OnConnectivityChanged, named in the public symbols); the connection
+points answer IClientSecurity (pnidui sets a proxy blanket on them before
+Advise), and the enumerators set the items they could not fetch to NULL
+(netcenter's network map uses the item after S_FALSE when it is not NULL:
+opening or refreshing the Sharing Center without a network crashed the
+shell). The public network gains the property bag, and GetNetwork finds
+the private networks and sets *ppNetwork to NULL when it fails. Strings in
+netprofm.rc (ja.po).
 Scope: the private class is registered only in the Windows 7 shell's
 prefix (prefix/win7.py); the public property bag and GetNetwork fix apply
 to every prefix.
@@ -36,10 +41,10 @@ to every prefix.
  dlls/netprofm/main.c             |   18 +
  dlls/netprofm/netprofm.rc        |   33 +
  dlls/netprofm/netprofm_private.h |    7 +
- dlls/netprofm/private.c          | 2267 ++++++++++++++++++++++++++++++++++++++
+ dlls/netprofm/private.c          | 2270 ++++++++++++++++++++++++++++++++++++++
  dlls/netprofm/resource.h         |   23 +
  po/ja.po                         |   12 +
- 8 files changed, 2435 insertions(+), 2 deletions(-)
+ 8 files changed, 2438 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/netprofm/Makefile.in b/dlls/netprofm/Makefile.in
 index 46af13b..b02a50a 100644
@@ -268,10 +273,10 @@ index 86da00d..5bd3e18 100644
 +HRESULT network_property(const WCHAR *, BOOL, VARIANT *);
 diff --git a/dlls/netprofm/private.c b/dlls/netprofm/private.c
 new file mode 100644
-index 0000000..bde8a70
+index 0000000..f5bd26c
 --- /dev/null
 +++ b/dlls/netprofm/private.c
-@@ -0,0 +1,2267 @@
+@@ -0,0 +1,2270 @@
 +/*
 + * win4wine: Windows 7's private Network List Manager
 + *
@@ -1256,6 +1261,8 @@ index 0000000..bde8a70
 +        i++;
 +    }
 +    if (fetched) *fetched = i;
++    /* netcenter's MiniMap uses the item after S_FALSE when it is not NULL */
++    if (i < count) memset( items + i, 0, (count - i) * sizeof(*items) );
 +    return i == count ? S_OK : S_FALSE;
 +}
 +
@@ -2024,6 +2031,7 @@ index 0000000..bde8a70
 +        IConnectionPoint_AddRef( iface );
 +        return S_OK;
 +    }
++    if (query_security( riid, obj )) return S_OK;
 +    *obj = NULL;
 +    return E_NOINTERFACE;
 +}
