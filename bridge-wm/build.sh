@@ -129,6 +129,14 @@ helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"
 # LightDM's greeter that looks like XP's Welcome screen (greeter/install.sh installs it).
 helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# Windows 7's Welcome, log-off and shut-down screens (the supervisor runs it).
+helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" -ldl -lm
+# LightDM's greeter that looks like Windows 7's logon screen (greeter/install.sh --win7 installs it).
+helper win7-greeter greeter/win7-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
 # LightDM's ReactOS logon screen (greeter/install.sh --reactos installs it).
 helper reactos-greeter greeter/reactos-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
@@ -136,7 +144,7 @@ helper reactos-greeter greeter/reactos-greeter.c "pangocairo gdk-pixbuf-2.0 gobj
 # The permission prompt, which the session's polkit agent runs for each request.
 helper xp-permission greeter/permission.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/permission-xp.c" "$root/greeter/permission-classic.c" "$root/greeter/classic.c" \
-    "$root/greeter/permission-w7.c" "$root/greeter/aero.c" \
+    "$root/greeter/permission-w7.c" "$root/greeter/aero.c" "$root/greeter/pixbuf.c" \
     "$root/greeter/luna.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lpthread -lm
 # The Welcome screen's drawing (greeter/welcome.c) alone, for tests/welcome_render.py.
@@ -145,6 +153,10 @@ helper welcome-render tests/welcome-render.c "pangocairo gdk-pixbuf-2.0" -I"$roo
 # ReactOS's logon screen's drawing (greeter/rosdialog.c) alone, for tests/reactos_greeter.py.
 helper ros-render tests/ros-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/session/w4w.c" -lm
+# Windows 7's logon screen's drawing (greeter/w7logon.c) alone, for tests/win7_greeter.py.
+helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/session/w4w.c" -lm
 # The session's supervisor, with its screen savers, lock screen and permission
 # prompt (session/screen.c), the shell's DPI for Linux applications

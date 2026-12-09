@@ -9,7 +9,7 @@
 #                                from extract/reactos.py's output, in LANG (ja or en); SESSION
 #                                defaults to reactos-shell
 #   greeter/install.sh --win7 ASSETS [SESSION]
-#                                Windows 7's logon screen (greeter/win7-greeter.py) from
+#                                Windows 7's logon screen (greeter/win7-greeter.c) from
 #                                extract/win7.py's output; SESSION defaults to windows7-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 # With any of them the session can also lock the screen (/etc/pam.d/win4wine-lock).
@@ -30,16 +30,19 @@ if [[ ${1:-} == --win7 ]]; then
     for f in system32/authui.dll "system32/$ui/authui.dll.mui" system32/imageres.dll branding/basebrd.dll pictures/user.bmp; do
         [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win7.py\n' "$assets/$f" >&2; exit 1; }
     done
+    [[ -x $root/.local/bridge/win7-greeter ]] ||
+        { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win7-greeter" >&2; exit 1; }
     sudo rm -rf "$share/win7"
-    sudo install -d -m755 "$share/code" "$share/win7/$ui" "$share/win7/fonts"
-    sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,w7logon}.py "$share/code/"
-    sudo install -m755 "$root/greeter/win7-greeter.py" "$share/code/"
-    # The session's lock screen (greeter/shell-lock.py) checks the password with this.
+    sudo install -d -m755 "$share/win7/$ui" "$share/win7/fonts"
+    # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
+    sudo install -Dm755 "$root/.local/bridge/win7-greeter" /usr/local/libexec/win4wine-win7-greeter
+    sudo rm -f "$share"/code/{win7-greeter,w7logon}.py
+    # The session's lock screen checks the password with this.
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets"/system32/{authui,imageres}.dll "$assets/branding/basebrd.dll" "$assets/pictures/user.bmp" \
         "$share/win7/"
     sudo install -m644 "$assets/system32/$ui/authui.dll.mui" "$share/win7/$ui/"
-    # The session's Welcome and log-off screens (greeter/w7-splash.py); extracted since EXTRACT_VERSION 5
+    # The session's Welcome and log-off screens (greeter/w7-splash.c); extracted since EXTRACT_VERSION 5
     for f in winlogon.exe.mui wininit.exe.mui; do
         [[ ! -f $assets/system32/$ui/$f ]] || sudo install -m644 "$assets/system32/$ui/$f" "$share/win7/$ui/"
     done

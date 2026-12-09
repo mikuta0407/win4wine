@@ -901,12 +901,10 @@ static void show_welcome(const char *mode)
         return;
     hide_welcome();
     char *log = path(S.state, "welcome.log", NULL);
-    /* A program of .local/bridge, or still a script of greeter/. */
-    bool python = g_str_has_suffix(S.welcome_screen, ".py");
-    char *script = python ? python_script(S.welcome_screen) : bridge(S.welcome_screen);
+    /* A program of .local/bridge */
+    char *script = bridge(S.welcome_screen);
     char *dpi = g_strdup_printf("%d", S.dpi);
-    char **command = python ? strv_new(PYTHON, script, mode, "--dpi", dpi, NULL)
-                            : strv_new(script, mode, "--dpi", dpi, NULL);
+    char **command = strv_new(script, mode, "--dpi", dpi, NULL);
     if (!strcmp(S.welcome_screen, "xp-splash")) {
         char *assets = xp_assets();
         strv_append(&command, "--assets");

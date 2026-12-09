@@ -10,7 +10,7 @@ const Shell SHELLS[] = {
       NULL, true, "reactos", "reactos", "reactos-session.json" },
     /* Experimental: Windows 7's x64 explorer (prefix/win7.py). */
     { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "prefix/win7.py", "stage" },
-      "greeter/w7-splash.py", true, "win7", "win7", "win7-session.json" },
+      "w7-splash", true, "win7", "win7", "win7-session.json" },
 };
 const size_t SHELL_COUNT = G_N_ELEMENTS(SHELLS);
 

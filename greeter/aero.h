@@ -23,8 +23,4 @@ void aero_part(Aero *aero, cairo_t *cr, const char *class_name, int part, int st
 /* STATE of a caption button's glyph in the middle of the rectangle. */
 void aero_glyph(Aero *aero, cairo_t *cr, const char *class_name, int part, int state, Rect rect, int dpi);
 
-/* A pixbuf's picture as a cairo surface, as Gdk paints it (premultiplied). */
-typedef struct _GdkPixbuf GdkPixbuf;
-cairo_surface_t *pixbuf_surface(GdkPixbuf *pixbuf);
-
 #endif

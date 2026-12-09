@@ -48,6 +48,13 @@ void xwin_show(Display *d, Window window, cairo_surface_t *surface)
     XFlush(d);
 }
 
+static int ignore_error(Display *d, XErrorEvent *event)
+{
+    (void)d;
+    (void)event;
+    return 0;
+}
+
 void xwin_set_root_background(Display *d, cairo_surface_t *surface)
 {
     Window root = DefaultRootWindow(d);
@@ -58,8 +65,14 @@ void xwin_set_root_background(Display *d, cairo_surface_t *surface)
     unsigned char *previous = NULL;
 
     if (XGetWindowProperty(d, root, esetroot, 0, 1, False, XA_PIXMAP, &type, &format, &count, &left, &previous) ==
-            Success && previous && type == XA_PIXMAP && format == 32 && count == 1)
+            Success && previous && type == XA_PIXMAP && format == 32 && count == 1) {
+        /* Its owner's resources, unless they are gone already (not an error then). */
+        XSync(d, False);
+        int (*handler)(Display *, XErrorEvent *) = XSetErrorHandler(ignore_error);
         XKillClient(d, *(Pixmap *)previous);
+        XSync(d, False);
+        XSetErrorHandler(handler);
+    }
     if (previous)
         XFree(previous);
     Pixmap image = xwin_pixmap(d, surface);

@@ -251,27 +251,3 @@ void aero_part(Aero *aero, cairo_t *cr, const char *class_name, int part, int st
                     (Rect){columns[c][2], rows[row][2], columns[c][3], rows[row][3]}, FALSE);
         }
 }
-
-cairo_surface_t *pixbuf_surface(GdkPixbuf *pixbuf)
-{
-    int width = gdk_pixbuf_get_width(pixbuf), height = gdk_pixbuf_get_height(pixbuf);
-    int stride = gdk_pixbuf_get_rowstride(pixbuf), channels = gdk_pixbuf_get_n_channels(pixbuf);
-    const guint8 *pixels = gdk_pixbuf_read_pixels(pixbuf);
-    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    guint8 *out = cairo_image_surface_get_data(surface);
-    int row = cairo_image_surface_get_stride(surface);
-
-    for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++) {
-            const guint8 *p = pixels + y * stride + x * channels;
-            guint8 alpha = channels == 4 ? p[3] : 255, *o = out + y * row + 4 * x;
-            /* cairo's rounding of premultiplication, as Gdk does it */
-            unsigned t;
-            t = p[2] * alpha + 0x80, o[0] = (t + (t >> 8)) >> 8;
-            t = p[1] * alpha + 0x80, o[1] = (t + (t >> 8)) >> 8;
-            t = p[0] * alpha + 0x80, o[2] = (t + (t >> 8)) >> 8;
-            o[3] = alpha;
-        }
-    cairo_surface_mark_dirty(surface);
-    return surface;
-}

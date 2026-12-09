@@ -43,6 +43,8 @@ char *ldm_session_for(const char *saved);
 gboolean ldm_start_session(const char *session, char **problem);
 gboolean ldm_can_suspend(void);
 void ldm_suspend(void);
+gboolean ldm_can_hibernate(void);
+void ldm_hibernate(void);
 void ldm_shutdown(void);
 void ldm_restart(void);
 

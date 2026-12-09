@@ -13,6 +13,7 @@
 #include "aero.h"
 #include "luna.h"
 #include "permission.h"
+#include "pixbuf.h"
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
@@ -174,44 +175,12 @@ static void fill(cairo_t *cr, const guint8 color[3], Rect rect)
     cairo_fill(cr);
 }
 
-/* Icon group NUMBER of RESOURCES at SIZE pixels (the deepest image of that
- * size, else the nearest one scaled), as a cairo surface; NULL without it. */
+/* Icon group NUMBER of RESOURCES at SIZE pixels (the nearest image, scaled
+ * when it is not of that size), as a cairo surface; NULL without it. */
 static cairo_surface_t *icon_group(Resources *resources, int number, int size)
 {
-    gsize group_size, data_size;
-    const guint8 *group = res_find(resources, RT_GROUP_ICON, number, &group_size), *best = NULL, *data;
-    if (!group || group_size < 6)
-        return NULL;
-    int count = group[4] | group[5] << 8;
-    for (int i = 0; i < count && 6 + 14 * (gsize)(i + 1) <= group_size; i++) {
-        const guint8 *e = group + 6 + 14 * i;
-        if (!best) {
-            best = e;
-            continue;
-        }
-        int distance = abs((e[0] ? e[0] : 256) - size), best_distance = abs((best[0] ? best[0] : 256) - size);
-        int bits = e[6] | e[7] << 8, best_bits = best[6] | best[7] << 8;
-        if (distance < best_distance || (distance == best_distance && bits > best_bits))
-            best = e;
-    }
-    if (!best || !(data = res_find(resources, RT_ICON, best[12] | best[13] << 8, &data_size)))
-        return NULL;
-    GByteArray *file = g_byte_array_new();
-    if (data_size < 4 || memcmp(data, "\x89PNG", 4)) {
-        /* An icon file of this one image (an image of 256 is a PNG of its own). */
-        guint8 header[22] = {0, 0, 1, 0, 1, 0};
-        guint32 length = (guint32)data_size, offset = 22;
-        memcpy(header + 6, best, 8);
-        memcpy(header + 14, &length, 4);
-        memcpy(header + 18, &offset, 4);
-        g_byte_array_append(file, header, 22);
-    }
-    g_byte_array_append(file, data, data_size);
-    GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
-    GdkPixbuf *pixbuf = NULL;
+    GdkPixbuf *pixbuf = pixbuf_icon(resources, number, size);
     cairo_surface_t *surface = NULL;
-    if (gdk_pixbuf_loader_write(loader, file->data, file->len, NULL) && gdk_pixbuf_loader_close(loader, NULL))
-        pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
     if (pixbuf) {
         if (gdk_pixbuf_get_width(pixbuf) != size) {
             GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, size, size, GDK_INTERP_HYPER);
@@ -219,9 +188,8 @@ static cairo_surface_t *icon_group(Resources *resources, int number, int size)
             g_object_unref(scaled);
         } else
             surface = pixbuf_surface(pixbuf);
+        g_object_unref(pixbuf);
     }
-    g_object_unref(loader);
-    g_byte_array_free(file, TRUE);
     return surface;
 }
 

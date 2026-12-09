@@ -181,5 +181,8 @@ int main(int argc, char **argv)
     if (logoff)
         /* Keep the last line on the screen until the display manager ends the X server. */
         xwin_set_root_background(d, surface);
+    /* The background is kept after the program (RetainPermanent): not the window. */
+    XDestroyWindow(d, window);
+    XSync(d, False);
     return 0;
 }
