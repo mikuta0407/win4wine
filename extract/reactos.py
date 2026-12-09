@@ -61,7 +61,7 @@ FILES = {
     'inf/nettcpip.inf': 'inf/nettcpip.inf',
     # The cursors are read from user32.dll's resources (greeter/cursors.py).
     'system32/user32.dll': 'resources/user32.dll',
-    # The permission prompt's banner of keys (greeter/permission.py).
+    # The permission prompt's banner of keys (greeter/permission.c).
     'system32/credui.dll': 'resources/credui.dll',
     'Web/Wallpaper/Nebula.bmp': 'wallpaper/Nebula.bmp',
     # ReactOS's visual styles, for the shell's optional themes (classic is the default).

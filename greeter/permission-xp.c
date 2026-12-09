@@ -61,6 +61,21 @@ Target permission_target(const Rect rects[PR_COUNT], int px, int py)
     return T_NONE;
 }
 
+gboolean permission_place(const Rect rects[PR_COUNT], const char *name, Rect *rect)
+{
+    static const struct {
+        const char *name;
+        int rect;
+    } places[] = {{"message", PR_MESSAGE}, {"program", PR_PROGRAM}, {"action", PR_ACTION}, {"user", PR_USER},
+                  {"password", PR_PASSWORD}, {"error", PR_ERROR}, {"ok", PR_OK}, {"cancel", PR_CANCEL}};
+    for (gsize i = 0; i < G_N_ELEMENTS(places); i++)
+        if (!strcmp(name, places[i].name)) {
+            *rect = rects[places[i].rect];
+            return TRUE;
+        }
+    return FALSE;
+}
+
 void permission_fade(guint8 *data, int width, int height)
 {
     for (gsize i = 0; i < (gsize)width * height; i++) {
@@ -203,6 +218,12 @@ static void fade(Dialog *dialog, guint8 *data, int width, int height)
     permission_fade(data, width, height);
 }
 
+static gboolean place(Dialog *dialog, const Prompt *prompt, const char *name, Rect *rect)
+{
+    (void)prompt;
+    return permission_place(((XpDialog *)dialog)->rects, name, rect);
+}
+
 static const char *problem_of(Dialog *dialog)
 {
     return luna_missing(((XpDialog *)dialog)->luna);
@@ -216,7 +237,7 @@ Dialog *xp_dialog(const char *assets, int dpi, char **problem)
     gsize size_of;
     const guint8 *data;
 
-    x->base = (Dialog){size, target, draw, fade, {58 / 255.0, 110 / 255.0, 165 / 255.0}, problem_of};
+    x->base = (Dialog){size, target, draw, fade, {58 / 255.0, 110 / 255.0, 165 / 255.0}, problem_of, place};
     x->dpi = dpi;
     permission_layout(dpi, CAPTION, x->rects, &x->width, &x->height);
     x->side = dpi_px(SIDE, dpi);

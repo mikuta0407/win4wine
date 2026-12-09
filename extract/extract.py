@@ -76,7 +76,7 @@ FILES = {
     **dict.fromkeys(('dot3api.dll', 'dot3dlg.dll', 'onex.dll', 'eappcfg.dll', 'eappprxy.dll', 'wzcsapi.dll'),
                     'connections'),
     # XP's "Enter Network Password" dialog, whose banner of keys the permission
-    # prompt draws (greeter/permission.py).
+    # prompt draws (greeter/permission.c).
     'credui.dll': 'credui',
     # XP's Printers and Faxes: its folder, queue and property windows, which
     # Wine's printui.dll does not have (prefix/extras.py).

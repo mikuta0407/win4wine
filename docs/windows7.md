@@ -230,9 +230,9 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
   実機で測ったものです。ログオン画面と同じファイルを使うので、`--greeter` で入れたときに出ます（session.json の `welcome_screen` で止められます）。
 - 管理者のパスワード: Linux が管理者のパスワードを求めるとき（polkit。設定の画面で Linux の設定を変えるときなど）、X11 の
   セッションの polkit のエージェント（`session/polkit-agent.c`）が、Windows 7 のユーザー アカウント制御の資格情報の画面の形で
-  聞きます（`greeter/w7permission.py`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、
+  聞きます（`greeter/permission-w7.c`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、
   盾の帯、プログラムと操作、polkit のメッセージ、選んだ利用者のタイル（写真と枠、名前、パスワードの欄）、「はい」「いいえ」を出します。
-  枠・ボタン・タイルの背景は aero.msstyles（`greeter/aero.py` が形式 4 を読みます）、盾・エラー・プログラムのアイコンは
+  枠・ボタン・タイルの背景は aero.msstyles（`greeter/aero.c` が形式 4 を読みます）、盾・エラー・プログラムのアイコンは
   imageres.dll、写真の枠は authui.dll、文字はメイリオか Segoe UI です。位置と大きさは実機（管理者に資格情報を求める設定、
   `ConsentPromptBehaviorAdmin` 1 で出したもの）で測りました。パスワードが違うときは Windows 7 と同じく、エラーの分だけ高くなって
   画面の中央に残ります。言葉は win4wine のもの（XP の画面と同じ）で、「詳細を表示する」はありません。利用者の写真は Linux の

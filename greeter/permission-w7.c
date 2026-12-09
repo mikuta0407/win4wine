@@ -362,6 +362,22 @@ static const char *problem_of(Dialog *dialog)
     return aero_missing(((W7Dialog *)dialog)->aero);
 }
 
+static gboolean place(Dialog *dialog, const Prompt *prompt, const char *name, Rect *rect)
+{
+    static const struct {
+        const char *name;
+        int rect;
+    } places[] = {{"message", WR_MESSAGE}, {"program", WR_VALUE0}, {"action", WR_VALUE1}, {"user", WR_TILE},
+                  {"password", WR_PASSWORD}, {"error", WR_ERROR}, {"ok", WR_OK}, {"cancel", WR_CANCEL},
+                  {"close", WR_CLOSE}};
+    for (gsize i = 0; i < G_N_ELEMENTS(places); i++)
+        if (!strcmp(name, places[i].name)) {
+            *rect = current((W7Dialog *)dialog, prompt)->rects[places[i].rect];
+            return TRUE;
+        }
+    return FALSE;
+}
+
 Dialog *w7_dialog(const char *assets, int dpi, char **problem)
 {
     W7Dialog *w = g_new0(W7Dialog, 1);
@@ -371,7 +387,7 @@ Dialog *w7_dialog(const char *assets, int dpi, char **problem)
     gsize size_of;
     const guint8 *data;
 
-    w->base = (Dialog){size, target, draw, fade, {0, 0, 0}, problem_of};
+    w->base = (Dialog){size, target, draw, fade, {0, 0, 0}, problem_of, place};
     w->assets = g_strdup(assets);
     w->dpi = dpi;
     lay_out(&w->layouts[0], dpi, FALSE);

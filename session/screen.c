@@ -307,11 +307,11 @@ char **screen_agent_command(const char *agent, const char *helper, const char *a
     g_ptr_array_add(needed, g_strdup(helper));
     char *manifest = g_build_filename(assets, "manifest.json", NULL);
     if (is_file(manifest) && shell && !strcmp(shell, "reactos")) {
-        /* ReactOS's classic look (greeter/permission.py ClassicDialog). */
+        /* ReactOS's classic look (greeter/permission-classic.c). */
         g_ptr_array_add(needed, g_build_filename(assets, "resources/credui.dll", NULL));
         g_ptr_array_add(needed, g_build_filename(assets, "fonts/tahoma.ttf", NULL));
     } else if (shell && !strcmp(shell, "win7")) {
-        /* Windows 7's User Account Control look (greeter/w7permission.py). */
+        /* Windows 7's User Account Control look (greeter/permission-w7.c). */
         g_ptr_array_add(needed, g_build_filename(assets, "themes/Aero/aero.msstyles", NULL));
         g_ptr_array_add(needed, g_build_filename(assets, "system32/imageres.dll", NULL));
         g_ptr_array_add(needed, g_build_filename(assets, "system32/authui.dll", NULL));

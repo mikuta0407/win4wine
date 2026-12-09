@@ -61,6 +61,9 @@ struct Dialog {
     double preview[3];
     /* A part that could not be drawn (NULL when all were there). */
     const char *(*problem)(Dialog *dialog);
+    /* Where the part NAME is ("message", "program", "action", "user", "password", "error", "ok", "cancel",
+     * "close"), from the dialog's corner; FALSE when the look has no such part. For the tests. */
+    gboolean (*place)(Dialog *dialog, const Prompt *prompt, const char *name, Rect *rect);
 };
 
 /* The looks: NULL with *PROBLEM (to be freed) when the files lack something. */
@@ -76,6 +79,7 @@ enum { PR_BANNER, PR_TITLE, PR_ICON, PR_HEADING, PR_MESSAGE, PR_PROGRAM_LABEL, P
        PR_USER_LABEL, PR_USER, PR_DROP, PR_PASSWORD_LABEL, PR_PASSWORD, PR_ERROR, PR_OK, PR_CANCEL, PR_COUNT };
 void permission_layout(int dpi, int caption, Rect rects[PR_COUNT], int *width, int *height);
 Target permission_target(const Rect rects[PR_COUNT], int x, int y);
+gboolean permission_place(const Rect rects[PR_COUNT], const char *name, Rect *rect);
 /* XP's fade behind "Turn off computer", of a picture of 32 bits per pixel. */
 void permission_fade(guint8 *data, int width, int height);
 

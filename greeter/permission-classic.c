@@ -152,6 +152,12 @@ static void fade(Dialog *dialog, guint8 *data, int width, int height)
     permission_fade(data, width, height);
 }
 
+static gboolean place(Dialog *dialog, const Prompt *prompt, const char *name, Rect *rect)
+{
+    (void)prompt;
+    return permission_place(((ClassicDialog *)dialog)->rects, name, rect);
+}
+
 Dialog *classic_dialog(const char *assets, int dpi, char **problem)
 {
     ClassicDialog *c = g_new0(ClassicDialog, 1);
@@ -160,7 +166,7 @@ Dialog *classic_dialog(const char *assets, int dpi, char **problem)
     gsize size_of;
     const guint8 *data = resources ? res_find(resources, RT_BITMAP, ROS_BANNER, &size_of) : NULL;
 
-    c->base = (Dialog){size, target, draw, fade, {58 / 255.0, 110 / 255.0, 165 / 255.0}, NULL};
+    c->base = (Dialog){size, target, draw, fade, {58 / 255.0, 110 / 255.0, 165 / 255.0}, NULL, place};
     c->dpi = dpi;
     permission_layout(dpi, CAPTION, c->rects, &c->width, &c->height);
     c->banner = data ? bitmap_decode(data, size_of, KEY_NONE, FALSE, FALSE) : NULL;

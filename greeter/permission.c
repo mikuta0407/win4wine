@@ -1103,6 +1103,34 @@ static void drive(void)
             g_free(text);
             g_strfreev(words);
             continue;
+        } else if (!strcmp(command, "place")) {
+            /* Where a part is, from the preview's corner too. */
+            Rect r;
+            int w, h;
+            dialog->size(dialog, &prompt, &w, &h);
+            if (dialog->place && dialog->place(dialog, &prompt, a, &r))
+                printf("{\"rect\": [%d, %d, %d, %d], \"origin\": [%d, %d]}\n", r.x, r.y, r.w, r.h,
+                       MAX(0, floor_div(1024 - w, 2)), MAX(0, floor_div(600 - h, 2)));
+            else
+                puts("null");
+            fflush(stdout);
+            g_strfreev(words);
+            continue;
+        } else if (!strcmp(command, "fade")) {
+            /* The screen behind the dialog: a row of pixels in hexadecimal, and what becomes of it. */
+            gsize length = strlen(a) / 8 * 4;
+            guint8 *data = g_malloc(length + 1);
+            for (gsize i = 0; i < length; i++)
+                data[i] = (guint8)(g_ascii_xdigit_value(a[2 * i]) << 4 | g_ascii_xdigit_value(a[2 * i + 1]));
+            dialog->fade(dialog, data, (int)(length / 4), 1);
+            putchar('"');
+            for (gsize i = 0; i < length; i++)
+                printf("%02x", data[i]);
+            puts("\"");
+            fflush(stdout);
+            g_free(data);
+            g_strfreev(words);
+            continue;
         } else if (!strcmp(command, "target")) {
             printf("%s\n", target_name(dialog->target(dialog, &prompt, atoi(a), atoi(b))));
             fflush(stdout);

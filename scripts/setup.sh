@@ -200,7 +200,7 @@ arch_packages() {
         libxcb pango cairo
         # My Network Places: mDNS (session/network-places.c; enable avahi-daemon.service)
         avahi
-        # the password prompt for administrator rights (greeter/xp-permission.py),
+        # the password prompt for administrator rights (greeter/permission.c),
         # which polkit's agent (session/polkit-agent.c) shows
         python-cairo gtk3 pango
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c)
@@ -270,7 +270,7 @@ else
         python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
         # My Network Places: mDNS (session/network-places.c)
         avahi-daemon
-        # the password prompt for administrator rights (greeter/xp-permission.py),
+        # the password prompt for administrator rights (greeter/permission.c),
         # which polkit's agent (session/polkit-agent.c) shows
         python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c),

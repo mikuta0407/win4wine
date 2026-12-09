@@ -345,7 +345,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Windows 7 のセッションでは idle-watch はこのためだけに動き、スクリーン セーバーはまだ動かしません。
 - ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
   マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
-  そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission.py` の `ClassicDialog`。ReactOS の
+  そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission-classic.c`。ReactOS の
   credui.dll の絵と Tahoma）。電源設定の初めの値は ReactOS の registry.inf から prefix の言語で入れます（ReactOS に訳の
   無い名前は英語です。`prefix/reactos.py`）。ReactOS のボリューム コントロールは「オプション」の「プロパティ」で選ぶまで
   何も出さないので、XP と同じくマスターの音量を出すようにしておきます。タスクバーの音量と電源のアイコンは ReactOS の
@@ -416,8 +416,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   `account`（`session/account.c`）が polkit（`pkexec`）で root の補助プログラム（`session/account-root.c` の `win4wine-account` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
-  ダイアログ（`greeter/xp-permission.py`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
-  ユーザー アカウント制御の見た目。`greeter/w7permission.py`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+  ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
+  ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
 
 ### プリンタ
 

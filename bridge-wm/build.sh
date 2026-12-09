@@ -79,7 +79,7 @@ helper linux-apps-watch session/linux-apps-watch.c glib-2.0
 helper iso-mount session/iso-mount.c gio-2.0
 # The ReactOS and Windows 7 shells' "Open in Linux Terminal" and "Mount".
 helper shell-verbs session/shell-verbs.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
-# The polkit agent, which runs the permission prompt (greeter/xp-permission.py).
+# The polkit agent, which runs the permission prompt (greeter/permission.c).
 helper polkit-agent session/polkit-agent.c gio-unix-2.0
 # USB sticks and memory cards, mounted with UDisks2.
 helper removable session/removable.c gio-unix-2.0
