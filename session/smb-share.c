@@ -4,7 +4,7 @@
  *                        (xp-explorer/helpers/linuxshare.c)
  *   smb-share --start    start Samba if something is shared (the session, at
  *                        logon); puts back what the folders above need
- *   smb-share --clear    take back every entry this made (for samba_setup.py
+ *   smb-share --clear    take back every entry this made (for samba-setup
  *                        --undo)
  *
  * REQUEST is a file of "key=value" lines, as smb-connect's (request.h), with
@@ -21,10 +21,10 @@
  * or "error", a Windows error code and what went wrong.
  *
  * Samba runs only while something is shared: it is started with a share and
- * stopped with the last one. session/samba_setup.py sets it up and lets the
+ * stopped with the last one. session/samba-setup.c sets it up and lets the
  * session's user do both; the user must be in the group sambashare.
  *
- * Visitors act as the account win4wine-net (samba_setup.py makes it). To reach
+ * Visitors act as the account win4wine-net (samba-setup makes it). To reach
  * a share they must pass through the folders above it, so each of those gets
  * an entry for that account in its POSIX ACL that lets it pass (execute,
  * nothing else), unless it can pass already. Entries are kept in
@@ -61,7 +61,7 @@
 #include <unistd.h>
 
 #define USERSHARES "/var/lib/samba/usershares"
-/* The account visitors act as (session/samba_setup.py makes it). */
+/* The account visitors act as (session/samba-setup.c makes it). */
 #define ACCOUNT "win4wine-net"
 /* What a visitor's entry on a folder above a share gives: passing through, nothing else. */
 #define EXECUTE 1
@@ -434,7 +434,7 @@ static bool visitor(Refusal *why)
         return true;
     struct passwd *entry = getpwnam(ACCOUNT);
     if (!entry)
-        return refuse(why, SERVER_NOT_STARTED, "There is no account %s: session/samba_setup.py makes it.", ACCOUNT);
+        return refuse(why, SERVER_NOT_STARTED, "There is no account %s: session/samba-setup.c makes it.", ACCOUNT);
     int count = 64;
     gid_t *groups = g_new(gid_t, count);
     if (getgrouplist(ACCOUNT, entry->pw_gid, groups, &count) < 0) {
@@ -572,7 +572,7 @@ static bool samba_start(Refusal *why)
 {
     char *failure = services("start", true, "smbd.service", NULL);
     if (failure) {
-        refuse(why, SERVER_NOT_STARTED, "Samba does not start (session/samba_setup.py): %s", failure);
+        refuse(why, SERVER_NOT_STARTED, "Samba does not start (session/samba-setup.c): %s", failure);
         g_free(failure);
         return false;
     }
@@ -995,7 +995,7 @@ static int start(void)
     return 0;
 }
 
-/* Takes back every entry this made (for samba_setup.py --undo). */
+/* Takes back every entry this made (for samba-setup --undo). */
 static int clear(void)
 {
     int lock = lock_runtime("win4wine-share");

@@ -3,7 +3,7 @@
  * (xp-explorer/helpers/linuxshare.c), the firewall it asks about (0181),
  * the access it reads from a security descriptor (0182) and the class it asks
  * whether guests may come in. Needs the XP session with Samba set up
- * (session/samba_setup.py):
+ * (session/samba-setup.c):
  *
  *   netshare-test.exe
  *

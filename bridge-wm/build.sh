@@ -115,6 +115,8 @@ root_helper() {
 root_helper win4wine-account session/account-root.c
 root_helper win4wine-network session/network-root.c
 helper account-setup session/account-setup.c glib-2.0
+# Samba set up for XP's folder sharing (scripts/setup.sh runs it as root).
+helper samba-setup session/samba-setup.c glib-2.0
 # Its shortcuts in My Network Places, written after each change.
 helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.

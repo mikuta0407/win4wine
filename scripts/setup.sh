@@ -340,12 +340,6 @@ fi
 if [[ $shell == xp ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"
 fi
-# Only folders shared from XP, visitors acting as this user, and the session may
-# start and stop Samba (session/samba_setup.py; "--undo" takes it back). Arch
-# Linux's samba comes without an smb.conf: sharing stays off there.
-if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
-    sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
-fi
 # Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
 # then no password (from the next logon).
 printers=lpadmin
@@ -428,6 +422,12 @@ step 'Bridge'
 "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
 printf 'Built .local/bridge\n'
 
+# Only folders shared from XP, visitors acting as an account of their own, and
+# the session may start and stop Samba (session/samba-setup.c; "--undo" takes
+# it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
+if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
+    sudo "$local/bridge/samba-setup" --user "$(id -un)"
+fi
 # XP's User Accounts changes accounts, and Network Connections repairs a
 # connection, through root copies of .local/bridge/win4wine-account and
 # win4wine-network (session/account-root.c, session/network-root.c), which
