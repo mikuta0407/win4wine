@@ -825,16 +825,16 @@ static void start_drive_watch(void)
 }
 
 /* Once the shell is up: Samba, if folders are shared (linuxshare.dll,
- * session/smb_share.py). It runs on after the session, as XP's shares do. */
+ * session/smb-share.c). It runs on after the session, as XP's shares do. */
 static void start_shares(void)
 {
     if (S.shares || !S.xp)
         return;
-    char *script = python_script("session/smb_share.py");
-    char **command = strv_new(PYTHON, script, "--start", NULL);
+    char *share = bridge("smb-share");
+    char **command = strv_new(share, "--start", NULL);
     S.shares = spawn(command, "shares");
     g_strfreev(command);
-    g_free(script);
+    g_free(share);
 }
 
 /* An event of XP's sound scheme (the XP shell only), as XP plays it. */

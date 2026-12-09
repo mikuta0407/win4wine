@@ -320,7 +320,7 @@ else
     else
         printf 'All installed\n'
     fi
-    # Samba runs only while something is shared (session/smb_share.py); Debian
+    # Samba runs only while something is shared (session/smb-share.c); Debian
     # starts it as soon as it is installed.
     if [[ " ${missing[*]} " == *' samba '* ]]; then
         sudo systemctl disable --now smbd.service nmbd.service

@@ -5,7 +5,7 @@
 
 win4wine's account provider (xp-explorer/helpers/linuxaccounts.c) runs it
 as C:\\xp\\bin\\account.py. REQUEST is a file of "key=value" lines, as
-smb_connect.py's, with result=FILE; it is deleted as soon as it is read, since
+session/smb-connect.c's, with result=FILE; it is deleted as soon as it is read, since
 it may hold a password, which never goes on a command line:
 
   op=add       name=, fullname=, password=
@@ -67,10 +67,23 @@ import sys
 import time
 from pathlib import Path
 
-# smb_connect.py is beside this file, also where "python3 -I" runs it.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import smb_connect  # noqa: E402
-from smb_connect import Refused  # noqa: E402
+
+
+class Refused(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def parse_request(text):
+    """{key: value} of a request's lines."""
+    request = {}
+    for line in text.split('\n'):
+        key, separator, value = line.partition('=')
+        if separator:
+            request[key] = value
+    return request
+
 
 HELPER = '/usr/local/libexec/win4wine-account'
 # Seconds a change may take, and account.py waits for it: up to 120 s in the
@@ -428,7 +441,7 @@ def main(path):
     with open(path, 'rb') as f:
         data = f.read()
     os.unlink(path)
-    request = smb_connect.parse_request(data.decode('utf-8', 'replace'))
+    request = parse_request(data.decode('utf-8', 'replace'))
     try:
         arguments(request)  # a bad request is answered at once, without a keeper
     except Refused as error:

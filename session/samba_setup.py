@@ -16,7 +16,7 @@ USER is who logs on to the XP shell. It changes:
   is closed to the visitors too. Only folders
   shared from XP (usershares) are then reachable, read-only unless "Allow network
   users to change my files" was ticked, and only through the folders above them
-  that session/smb_share.py lets win4wine-net pass. Files and folders whose names
+  that session/smb-share.c lets win4wine-net pass. Files and folders whose names
   start with a dot are out of visitors' reach ("veto files"): keys, passwords and
   settings are in them. Visitors cannot set extended attributes ("ea support = no"),
   so none can store an access list for Wine (user.wine.dacl); DOS attributes still
@@ -30,7 +30,7 @@ USER is who logs on to the XP shell. It changes:
 - /etc/polkit-1/rules.d/50-win4wine-samba.rules: USER, in the active local
   session, may start and stop smbd and nmbd, and nothing else.
 - smbd and nmbd no longer start at boot: the session runs them while something
-  is shared (session/smb_share.py).
+  is shared (session/smb-share.c).
 
 The user also has to be in the group sambashare, which setup.sh sees to.
 """
@@ -45,7 +45,7 @@ import sys
 import tempfile
 
 BEGIN = '# win4wine: begin (session/samba_setup.py)'
-# The account visitors act as (session/smb_share.py uses it too).
+# The account visitors act as (session/smb-share.c uses it too).
 VISITOR = 'win4wine-net'
 END = '# win4wine: end'
 OFF = '#win4wine# '
@@ -241,7 +241,7 @@ def main():
     if args.undo:
         undo(files)
         print('Samba: smb.conf restored and the polkit rule removed. The account '
-              f'{VISITOR} stays: "session/smb_share.py --clear", then "userdel {VISITOR}", remove it')
+              f'{VISITOR} stays: ".local/bridge/smb-share --clear", then "userdel {VISITOR}", remove it')
     else:
         if not args.user:
             parser.error('--user is needed')

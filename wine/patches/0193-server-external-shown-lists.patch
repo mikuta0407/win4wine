@@ -128,7 +128,7 @@ index a9bdfaa..da3d017 100644
      return unix_acl_to_sd( st, &acl, user, group );
  }
  
-+/* whether an entry of an ACL only lets a user or group pass through: smb_share.py gives the visitors such an entry on
++/* whether an entry of an ACL only lets a user or group pass through: smb-share gives the visitors such an entry on
 + * the folders above a share.  Windows lets everyone pass, so XP's lists have nothing to say about it. */
 +static int only_passes( const struct unix_acl_entry *e )
 +{

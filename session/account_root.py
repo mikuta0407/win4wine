@@ -20,7 +20,7 @@ Every command is run with a list of arguments, never through a shell, and no
 password goes on a command line or into a message.
 
 The result is on stdout: "ok", or "error", a Windows error code and what went
-wrong, one line each. The exit code is 0 either way (as smb_share.py's).
+wrong, one line each. The exit code is 0 either way (as session/smb-share.c's).
 """
 from dataclasses import dataclass
 import grp

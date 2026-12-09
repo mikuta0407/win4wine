@@ -400,17 +400,17 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   `.local/bridge/network-shortcuts --write`（`session/network-shortcuts.c`）を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
   （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
 - ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `linuxnp.dll`
-  （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
+  （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb-connect`（`session/smb-connect.c`）が gvfs で SMB の共有をマウントします
   （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
   `session/netdrive-watch.c` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
   ほかのドライブが待たされないようにします）。
 - 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `linuxshare.dll` に共有を頼み、
-  `session/smb_share.py` が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
+  `smb-share`（`session/smb-share.c`）が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
 
 ### アクセス権とユーザー アカウント
 
 - Wine は DACL を拡張属性 `user.wine.dacl` に残します（0120）。XP のセッションでは 0187〜0194 で、XP のアクセス権を Linux の
-  POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（`session/posix_acl.py` と `session/wine_dacl.py` は
+  POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（試験用に、`tests/lib/posix_acl.py` と `tests/lib/wine_dacl.py` が
   同じ形式を Python で読み書きします）。ホームフォルダはほかの人に開きません（0189）。
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
   `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、

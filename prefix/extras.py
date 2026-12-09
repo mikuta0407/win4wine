@@ -14,8 +14,8 @@ path as columns and in the task pane's Details section of folder windows, and
 (linuxcols.dll, linux-launch.exe); "Mount" on .iso files, which makes a disc
 image a CD drive (linux-launch.exe, iso-mount); network drives over SMB, with
 XP's Map Network Drive and Disconnect dialogs and a network provider of ours
-(linuxnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
-Samba (ntshrui.dll, linuxshare.dll, smb_share.py); Control Panel's User
+(linuxnp.dll, smb-connect); XP's Sharing tab, which shares folders through
+Samba (ntshrui.dll, linuxshare.dll, smb-share); Control Panel's User
 Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
 and Language Options, whose input languages the session's keyboard layout follows
 (session/keyboard.c).This applies them to a prefix made by prefix/create.py, with
@@ -44,14 +44,14 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '35'
+VERSION = '36'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
-           'linuxcols.dll', 'iso-mount', 'iso-disc.ico', 'linuxnp.dll', 'smb_connect.py', 'linuxshare.dll',
-           'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'linuxaccounts.dll', 'account.py')
+           'linuxcols.dll', 'iso-mount', 'iso-disc.ico', 'linuxnp.dll', 'smb-connect', 'linuxshare.dll',
+           'smb-share', 'linuxaccounts.dll', 'account.py')
 # The Python helpers that C programs took over, taken out of C:\xp\bin.
-OLD_HELPERS = ('iso_mount.py',)
+OLD_HELPERS = ('iso_mount.py', 'smb_connect.py', 'smb_share.py', 'posix_acl.py', 'wine_dacl.py')
 # What goes from .local/bridge to the system directory: our nusrmgr.cpl
 # (xp-explorer/helpers/linuxusers.c), Control Panel's User Accounts, which
 # opens XP's dialog in netplwiz.dll in place of XP's HTML panel; and our

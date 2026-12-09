@@ -8,12 +8,12 @@
  * It also answers XP's shell about the network: the workgroup, its computers
  * (those that session/network-shortcuts.c saw announce SMB, listed in
  * C:\xp\network-places\computers.txt), a computer's shares (listed by
- * smb_connect.py), what a \\server\share name stands for and what holds it.
+ * smb-connect), what a \\server\share name stands for and what holds it.
  * A connection to \\server alone logs on to it, for its list of shares; XP's
  * shell asks for one, and for one to a share it opens.
  *
- * A share is mounted on the Linux side by smb_connect.py beside this DLL
- * (session/smb_connect.py), which links \\SERVER\share to the mount
+ * A share is mounted on the Linux side by smb-connect beside this DLL
+ * (session/smb-connect.c), which links \\SERVER\share to the mount
  * (dosdevices/unc/SERVER/share, where Wine resolves UNC paths). The drive
  * letter is then defined through mountmgr as a network drive on that path,
  * so Wine's WNetGetConnection names the share. mpr remembers the drives that
@@ -290,7 +290,7 @@ static DWORD connect_to(const WCHAR *server, const WCHAR *share, const WCHAR *us
     }
     add_line(&request, "password", password);
     if (save) add_line(&request, "save", L"1");
-    error = run_helper(module, L"smb_connect.py", &request, reply, size);
+    error = run_helper(module, L"smb-connect", &request, reply, size);
     SecureZeroMemory(&request, sizeof(request));
     /* The end of the line that says where a share is mounted. */
     if (!error && share && reply) reply[strcspn(reply, "\n")] = 0;
@@ -404,7 +404,7 @@ DWORD APIENTRY NPCancelConnection(WCHAR *name, BOOL force)
         add_line(&request, "server", server);
         add_line(&request, "share", share);
         if (force) add_line(&request, "force", L"1");
-        error = run_helper(module, L"smb_connect.py", &request, NULL, 0);
+        error = run_helper(module, L"smb-connect", &request, NULL, 0);
         /* A letter goes when its mount already is gone, and when forced
          * whatever became of the mount. */
         if (error && !(letter && (force || error == ERROR_NOT_CONNECTED))) return error;
