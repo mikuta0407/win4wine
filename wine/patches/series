@@ -295,3 +295,4 @@
 0295-ntdll-winsta-win7-switch-user.patch
 0296-setupapi-input-devices.patch
 0297-powrprof-setting-value.patch
+0298-dtpb-unhandled-parent.patch
