@@ -1,6 +1,6 @@
 /* Ask for the lock screen when logind wants the session locked, or before sleep.
  *
- * The session supervisor runs this (session/screen.py). It prints "lock" on the
+ * The session supervisor runs this (session/screen.c). It prints "lock" on the
  * session's Lock signal (loginctl lock-session) and before the machine suspends
  * (a closed lid, Stand By). Until it reads "locked" on stdin, or three seconds
  * pass, it delays the suspend with a logind inhibitor, so that the Welcome

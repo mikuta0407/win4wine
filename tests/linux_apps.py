@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session/linux_apps.py: desktop entries to XP Start menu shortcuts.
+"""Check linux-apps (session/linux-apps.c): desktop entries to Start menu shortcuts.
 
 Without --wine, checks the parts that need no Wine on self-made desktop
 entries and a self-made icon: which entries are shown, names, folders, the
@@ -9,22 +9,34 @@ shortcut started through Wine's start.exe runs its Linux command (without the
 session's WINEDEBUG), and linux-apps-watch (session/linux-apps-watch.c) runs it
 again for an added and a removed entry, which removes only its own shortcuts
 and the folders it made, as --remove does. Build first: bridge-wm/build.sh
-(linux-launch.exe, linux-links.exe, linux-apps-watch).
+(linux-apps, linux-launch.exe, linux-links.exe, linux-apps-watch).
 """
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'session'))
-import linux_apps  # noqa: E402
+LINUX_APPS = ROOT / '.local/bridge/linux-apps'
+PROGRAMS = 'drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs'
+STATE = 'drive_c/xp/linux-apps'
+
+
+def linux_apps(*args, check=True):
+    return subprocess.run([str(LINUX_APPS), *args], capture_output=True, text=True, check=check)
+
+
+def sync(prefix, wine, *args):
+    """(written, removed) of a run; a run that changes nothing prints nothing."""
+    out = linux_apps(str(prefix), '--wine', str(wine), *args).stdout
+    numbers = [int(word) for word in out.replace(',', ' ').split() if word.isdigit()]
+    return (0, numbers[0]) if '--remove' in args else tuple(numbers) or (0, 0)
 
 
 def png(size, rgba):
@@ -81,11 +93,9 @@ def check_offline(base):
                       HOME=str(base / 'user'), XDG_CURRENT_DESKTOP='')
     os.environ.pop('LC_ALL', None)
     os.environ.pop('LC_MESSAGES', None)
-    menu = linux_apps.Menu.__new__(linux_apps.Menu)
-    menu.japanese = True
-    wanted = menu.wanted()
+    wanted = json.loads(linux_apps('--wanted').stdout)
     links = {k: v['link'] for k, v in wanted.items()}
-    terminal = 'x-terminal-emulator' if linux_apps.shutil.which('x-terminal-emulator') else 'xterm'
+    terminal = 'x-terminal-emulator' if shutil.which('x-terminal-emulator') else 'xterm'
     expected = {
         'editor.desktop': 'アクセサリ\\エディター (Linux).lnk',
         'browser.desktop': 'インターネット\\Browser (Linux).lnk',
@@ -102,20 +112,18 @@ def check_offline(base):
     assert wanted['top.desktop']['arguments'] == f'{terminal} -e true', wanted['top.desktop']
     assert wanted['launch.desktop']['arguments'] == \
         f'sh -c "echo ${{WINEDEBUG-unset}} > {marker}"', wanted['launch.desktop']
-    assert linux_apps.split_exec('a "b c" "d\\"e" f\\g') == ['a', 'b c', 'd"e', 'f\\g']
-    if linux_apps.pixbuf_module():
-        icon = base / 'test.ico'
-        assert linux_apps.make_icon('w4w-test', icon)
-        data = icon.read_bytes()
-        reserved, kind, count = struct.unpack_from('<HHH', data)
-        assert (reserved, kind, count) == (0, 1, 3), (reserved, kind, count)
-        sizes = [struct.unpack_from('<BB', data, 6 + 16 * i) for i in range(count)]
-        assert sizes == [(16, 16), (32, 32), (48, 48)], sizes
-        offset = struct.unpack_from('<I', data, 6 + 16 * 2 + 12)[0]
-        assert data[offset + 40:offset + 44] == bytes((30, 40, 200, 255)), data[offset + 40:offset + 44]
-        assert not linux_apps.make_icon('w4w-no-such-icon', base / 'none.ico')
-    else:
-        print('linux-apps: GdkPixbuf missing; icon checks skipped')
+    assert linux_apps('--split-exec', 'a "b c" "d\\"e" f\\g').stdout.splitlines() == ['a', 'b c', 'd"e', 'f\\g']
+    assert linux_apps('--split-exec', '"open', check=False).returncode == 1
+    icon = base / 'test.ico'
+    assert linux_apps('--icon', 'w4w-test', str(icon), check=False).returncode == 0
+    data = icon.read_bytes()
+    reserved, kind, count = struct.unpack_from('<HHH', data)
+    assert (reserved, kind, count) == (0, 1, 3), (reserved, kind, count)
+    sizes = [struct.unpack_from('<BB', data, 6 + 16 * i) for i in range(count)]
+    assert sizes == [(16, 16), (32, 32), (48, 48)], sizes
+    offset = struct.unpack_from('<I', data, 6 + 16 * 2 + 12)[0]
+    assert data[offset + 40:offset + 44] == bytes((30, 40, 200, 255)), data[offset + 40:offset + 44]
+    assert linux_apps('--icon', 'w4w-no-such-icon', str(base / 'none.ico'), check=False).returncode == 1
     print('linux-apps: entries, names, folders, commands and icons OK')
     return system, marker
 
@@ -180,25 +188,24 @@ def check_wine(base, wine, system, marker):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         env.pop('WINEARCH')
         (prefix / 'xp-shell.json').write_text('{}\n')
-        programs = prefix / linux_apps.PROGRAMS
+        programs = prefix / PROGRAMS
         mine = programs / 'アクセサリ' / 'mine.txt'
         os.environ.update(WINEPREFIX=str(prefix), WINEDEBUG='-all', DISPLAY=env['DISPLAY'])
-        menu = linux_apps.Menu(prefix, str(wine))
         before = set(programs.rglob('*'))
-        assert menu.sync() == (7, 0)
+        assert sync(prefix, wine) == (7, 0)
         links = sorted(str(p.relative_to(programs)) for p in programs.rglob('*.lnk'))
         assert len(links) == 7 and 'アクセサリ/エディター (Linux).lnk' in links, links
-        assert (prefix / linux_apps.STATE / 'icons/editor.desktop.ico').is_file()
+        assert (prefix / STATE / 'icons/editor.desktop.ico').is_file()
         # The applications of Linux windows for the proxy (Windows 7's jump lists and pinning)
         rows = {line.split('\t')[0]: line.split('\t')[1:] for line in
-                (prefix / linux_apps.STATE / 'relaunch.tsv').read_text(encoding='utf-8').splitlines()}
+                (prefix / STATE / 'relaunch.tsv').read_text(encoding='utf-8').splitlines()}
         launch = 'C:\\xp\\linux-apps\\linux-launch.exe'
         assert rows['editorwindow'] == ['エディター', f'{launch} true',
                                         'C:\\xp\\linux-apps\\icons\\editor.desktop.ico,0'], rows
         assert rows['editor'] == rows['editorwindow'], rows
         assert rows['browser'] == ['Browser', f'{launch} true --name=Browser', ''], rows
         assert 'hidden' not in rows and 'missing' not in rows, rows
-        assert menu.sync() == (0, 0)
+        assert sync(prefix, wine) == (0, 0)
         # A shortcut opened through the Windows shell runs its Linux command.
         subprocess.run([str(wine), 'start', 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\'
                         'アクセサリ\\Launch (Linux).lnk'], env=env, check=True, timeout=60)
@@ -207,8 +214,8 @@ def check_wine(base, wine, system, marker):
         print('linux-apps: shortcuts written once; a shortcut starts its Linux program')
         # A file of the user's own in a folder made here keeps that folder.
         mine.write_text('kept\n')
-        watcher = subprocess.Popen([str(ROOT / '.local/bridge/linux-apps-watch'), '--', sys.executable,
-                                    str(ROOT / 'session/linux_apps.py'), str(prefix), '--wine', str(wine)], env=env)
+        watcher = subprocess.Popen([str(ROOT / '.local/bridge/linux-apps-watch'), '--', str(LINUX_APPS),
+                                    str(prefix), '--wine', str(wine)], env=env)
         entry(system / 'applications', 'added.desktop', 'Name=Added\nExec=true\nCategories=Office;\n')
         wait_for((programs / 'オフィス' / 'Added (Linux).lnk').is_file, 'the added entry')
         for name in ('added.desktop', 'kde/sub.desktop', 'editor.desktop', 'launch.desktop'):
@@ -216,13 +223,13 @@ def check_wine(base, wine, system, marker):
         wait_for(lambda: not (programs / 'オフィス').exists() and not (programs / 'ゲーム').exists(),
                  'removed entries and their folders')
         assert mine.is_file() and not (programs / 'アクセサリ' / 'エディター (Linux).lnk').exists()
-        assert sorted(json.loads((prefix / linux_apps.STATE / 'state.json').read_text())['links']) == \
+        assert sorted(json.loads((prefix / STATE / 'state.json').read_text())['links']) == \
             ['browser.desktop', 'plain.desktop', 'top.desktop', 'twin.desktop']
         print('linux-apps: linux-apps-watch follows added and removed entries')
         watcher.terminate()
         watcher.wait(timeout=10)
         watcher = None
-        assert menu.sync(remove=True) == (0, 4)
+        assert sync(prefix, wine, '--remove') == (0, 4)
         left = sorted(str(p.relative_to(programs)) for p in set(programs.rglob('*')) - before)
         assert left == ['アクセサリ', 'アクセサリ/mine.txt'], left
         print('linux-apps: --remove leaves only what it did not make')

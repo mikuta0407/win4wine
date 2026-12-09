@@ -19,14 +19,14 @@ showed nothing.
 Change: in the ReactOS shell's session (WIN4WINE_SETTINGS set), enumerating
 the class (or all classes) first writes these keys for the Linux system's
 Ethernet and wireless interfaces, as the session's settings helper lists
-them ("settings.py adapters": index, name, udev model, NetworkManager
+them ("settings adapters": index, name, udev model, NetworkManager
 profile and its IPv4 settings), matched to Wine's adapters by interface
 index. A new connection is named as ReactOS's netcfgx names it (its string
 8000, "Network Connection", numbered); a device whose interface is gone is
 removed, its connection keeps its name. TCP/IP's settings are written from
 the profile; a thread then waits for changes to them (RegNotifyChangeKeyValue,
 a second of quiet after the last) and sends a changed adapter's settings to
-its profile ("settings.py ipv4-set": method, addresses, gateways, name
+its profile ("settings ipv4-set": method, addresses, gateways, name
 servers and whether DHCP's are taken too, the connection's DNS suffix, the
 metric); name servers and suffixes that were not changed stay as the
 profile has them.

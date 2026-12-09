@@ -9,7 +9,7 @@ shift
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 ipc=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/win4wine-$(id -u)-XXXXXX")
 export WIN4WINE_IPC=$ipc XDG_CURRENT_DESKTOP=XP-Shell XDG_SESSION_DESKTOP=xp-shell
-command=$(printf ' %q' python3 "$root/session/supervisor.py" "$@")
+command=$(printf ' %q' "$root/.local/bridge/supervisor" "$@")
 # Opt-in window snapping (session.json "window_snap"): labwc moves Wine's
 # windows and snaps them itself when they are dragged to an edge.
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/session.json
@@ -19,7 +19,7 @@ for argument in "$@"; do
     [[ $argument == --config=* ]] && config=${argument#--config=}
     previous=$argument
 done
-# A copy of rc.xml, which the mouse and keyboard settings change (session/settings.py).
+# A copy of rc.xml, which the mouse and keyboard settings change (session/settings.c).
 rc=$ipc/rc.xml
 cp "$root/wayland/labwc/rc.xml" "$rc"
 if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1])).get("window_snap"))' "$config" 2>/dev/null; then
@@ -28,7 +28,7 @@ fi
 export WIN4WINE_LABWC_RC=$rc
 # labwc's configuration directory, with the keyboard layout of XP's input
 # languages in its environment file; the supervisor rewrites it when they
-# change and labwc rereads it on SIGHUP (session/keyboard.py).
+# change and labwc rereads it on SIGHUP (session/keyboard.c).
 labwc_config=$ipc/labwc
 mkdir -p "$labwc_config"
 for file in "$root"/wayland/labwc/*; do
@@ -36,7 +36,7 @@ for file in "$root"/wayland/labwc/*; do
 done
 prefix=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["prefix"])' "$config" 2>/dev/null || true)
 if [[ -n $prefix && -f $prefix/xp-shell.json ]]; then
-    python3 "$root/session/keyboard.py" env "$prefix" > "$labwc_config/environment" || true
+    "$root/.local/bridge/keyboard" env "$prefix" > "$labwc_config/environment" || true
 fi
 export WIN4WINE_LABWC_ENV=$labwc_config/environment
 status=0

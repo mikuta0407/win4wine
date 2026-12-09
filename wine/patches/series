@@ -290,3 +290,4 @@
 0290-tcpip-driver.patch
 0291-dnsrslvr-dns-client-service.patch
 0292-comctl32-propsheet-frame-own-context.patch
+0293-gdi32-uniscribe-fallback-baseline.patch

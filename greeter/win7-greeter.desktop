@@ -1,5 +1,5 @@
 [Desktop Entry]
 Name=Windows 7 logon screen
 Comment=LightDM greeter drawn like Windows 7's logon screen
-Exec=/usr/local/share/win4wine/greeter/code/win7-greeter.py
+Exec=/usr/local/libexec/win4wine-win7-greeter
 Type=Application

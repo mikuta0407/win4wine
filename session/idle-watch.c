@@ -1,6 +1,6 @@
 /* Tell the session supervisor when the user has been idle.
  *
- * The XP session starts its screen savers itself (session/screen.py). This
+ * The XP session starts its screen savers itself (session/screen.c). This
  * helper follows the X server's IDLETIME counter (XSync) with alarms, so it
  * sleeps in poll() and wakes only when the idle time is reached and when the
  * user comes back: an idle machine is not woken up. Programs that call

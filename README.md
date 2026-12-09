@@ -66,7 +66,7 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
   XP のアイコン、「通知のカスタマイズ」の一覧もあります。
 - **キーボードの配列**: 最初は Linux のシステムの配列（`localectl`）です。コントロール パネルの「地域と言語のオプション」→
   「言語」→「詳細」（XP 自身のもの）で入力言語を足したり既定を変えたりすると、セッションの配列（Wayland では labwc、
-  X11 では setxkbmap）がすぐに従います。2 つ以上なら XP と同じ左 Alt+Shift で切り替わります（`session/keyboard.py`）。
+  X11 では setxkbmap）がすぐに従います。2 つ以上なら XP と同じ左 Alt+Shift で切り替わります（`session/keyboard.c`）。
 - **Linux の設定（XP のシェル）**: XP 自身の「日付と時刻」、「マウス」と「キーボード」、「電源オプション」、「サウンドとオーディオ デバイス」、
   「画面のプロパティ」の解像度と DPI、「システムのプロパティ」のコンピュータ名と説明、ネットワーク接続の
   TCP/IP のプロパティ（NetworkManager）が、Linux の設定を変えます。管理者の
@@ -169,8 +169,8 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 
 ```text
 LightDM ─ XP のようこそ画面 (greeter/)
-   └─ XP Shell セッション (session/supervisor.py)
-        ├─ Wine 11.0 + 292 本のパッチ (wine/patches/)
+   └─ XP Shell セッション (session/supervisor.c)
+        ├─ Wine 11.0 + 293 本のパッチ (wine/patches/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）

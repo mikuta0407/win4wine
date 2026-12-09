@@ -56,8 +56,9 @@ helper() {
     shift 3
     temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
     # shellcheck disable=SC2046
+    # The libraries after the other sources too, which may be the ones that use them.
     if gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -o "$temporary" "$root/$source" \
-        $(pkg-config --cflags --libs $libs) "$@"; then
+        $(pkg-config --cflags $libs) "$@" $(pkg-config --libs $libs); then
         chmod 755 "$temporary"
         mv -f -- "$temporary" "$root/.local/bridge/$name"
     else
@@ -70,16 +71,115 @@ helper() {
 helper logind-watch session/logind-watch.c gio-unix-2.0
 # XP's network drives taken off line while their server is away.
 helper netdrive-watch session/netdrive-watch.c glib-2.0
-# The Start menu's Linux applications: session/linux_apps.py again after a change.
+# The Start menu's Linux applications (session/linux-apps.c), and the watch
+# that runs it again after a change.
+helper linux-apps session/linux-apps.c "gio-2.0 gdk-pixbuf-2.0" -I"$root/session" "$root/session/w4w.c" -lm
 helper linux-apps-watch session/linux-apps-watch.c glib-2.0
-# The polkit agent, which runs the permission prompt (greeter/xp-permission.py).
+# "Mount" on .iso files: linux-launch.exe runs it from the prefix.
+helper iso-mount session/iso-mount.c gio-2.0
+# The ReactOS and Windows 7 shells' "Open in Linux Terminal" and "Mount".
+helper shell-verbs session/shell-verbs.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
+# The polkit agent, which runs the permission prompt (greeter/permission.c).
 helper polkit-agent session/polkit-agent.c gio-unix-2.0
 # USB sticks and memory cards, mounted with UDisks2.
 helper removable session/removable.c gio-unix-2.0
-# My Network Places: mDNS and SSDP, and session/network_places.py on a change.
+# My Network Places: mDNS and SSDP, and network-shortcuts on a change.
 helper network-places session/network-places.c gio-unix-2.0
-# The lock screen, XP's Welcome screen drawn as greeter/welcome.py draws it.
-helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -ldl -lpthread -lm
+# The helpers of the network provider and the share provider (linuxnp.dll,
+# linuxshare.dll), which prefix/extras.py puts beside them in C:\xp\bin: SMB
+# shares mounted with gvfs, and folders shared with Samba's usershares.
+helper smb-connect session/smb-connect.c gio-2.0 -I"$root/session" "$root/session/request.c" \
+    "$root/session/w4w.c" -lm
+helper smb-share session/smb-share.c gio-2.0 -I"$root/session" "$root/session/request.c" \
+    "$root/session/w4w.c" -lm
+# The helper of the account provider (linuxaccounts.dll), beside it in C:\xp\bin
+# too: it has the root helper change the accounts, through pkexec.
+helper account session/account.c gio-2.0 -I"$root/session" "$root/session/request.c" \
+    "$root/session/w4w.c" -lm
+# The programs that run as root, through pkexec, for XP's User Accounts and for
+# the Repair of Network Connections: only the C library, and hardened. They are
+# built here and installed by account-setup (scripts/setup.sh runs it as root).
+root_helper() {
+    local name=$1 source=$2
+    temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
+    if gcc -std=gnu11 -O2 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie \
+        -Wl,-z,relro,-z,now -o "$temporary" "$root/$source"; then
+        chmod 755 "$temporary"
+        mv -f -- "$temporary" "$root/.local/bridge/$name"
+    else
+        rm -f -- "$temporary"
+        printf '%s did not build\n' "$source" >&2
+        exit 1
+    fi
+}
+root_helper win4wine-account session/account-root.c
+root_helper win4wine-network session/network-root.c
+helper account-setup session/account-setup.c glib-2.0
+# Samba set up for XP's folder sharing (scripts/setup.sh runs it as root).
+helper samba-setup session/samba-setup.c glib-2.0
+# Its shortcuts in My Network Places, written after each change.
+helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
+# XP's lock screen, its Welcome screen (greeter/welcome.c).
+helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/welcome.c" "$root/greeter/lockpam.c" "$root/greeter/res.c" -ldl -lpthread -lm
+# XP's Welcome screen while the shell starts and its log-off screen while the
+# session ends (the supervisor runs it).
+helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -ldl -lm
+# LightDM's greeter that looks like XP's Welcome screen (greeter/install.sh installs it).
+helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# Windows 7's Welcome, log-off and shut-down screens (the supervisor runs it).
+helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" -ldl -lm
+# LightDM's greeter that looks like Windows 7's logon screen (greeter/install.sh --win7 installs it).
+helper win7-greeter greeter/win7-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# X cursor themes from the user's XP, ReactOS or Windows 7 cursors (scripts/setup.sh, greeter/install.sh).
+helper cursor-theme greeter/cursors.c "glib-2.0 cairo" -I"$root/greeter" "$root/greeter/res.c" -lm
+# Windows 7's and ReactOS's lock screens (the supervisor runs it when the screen locks).
+helper shell-lock greeter/shell-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/rosdialog.c" "$root/greeter/classic.c" \
+    "$root/greeter/lockpam.c" "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -ldl -lm
+# LightDM's ReactOS logon screen (greeter/install.sh --reactos installs it).
+helper reactos-greeter greeter/reactos-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# The permission prompt, which the session's polkit agent runs for each request.
+helper xp-permission greeter/permission.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/permission-xp.c" "$root/greeter/permission-classic.c" "$root/greeter/classic.c" \
+    "$root/greeter/permission-w7.c" "$root/greeter/aero.c" "$root/greeter/pixbuf.c" \
+    "$root/greeter/luna.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lpthread -lm
+# The Welcome screen's drawing (greeter/welcome.c) alone, for tests/greeter_layout.py and xp_greeter.py.
+helper welcome-render tests/welcome-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/session/w4w.c" -lm
+# ReactOS's logon screen's drawing (greeter/rosdialog.c) alone, for tests/reactos_greeter.py.
+helper ros-render tests/ros-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/session/w4w.c" -lm
+# Windows 7's logon screen's drawing (greeter/w7logon.c) alone, for tests/win7_greeter.py.
+helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/session/w4w.c" -lm
+# The session's supervisor, with its screen savers, lock screen and permission
+# prompt (session/screen.c), the shell's DPI for Linux applications
+# (session/dpi.c), its log off (session/logoff.c), its XSETTINGS manager
+# (session/xsettings.c) and what the session's programs in C share (session/w4w.c).
+helper supervisor session/supervisor.c "xcb glib-2.0" -I"$root/session" "$root/session/screen.c" \
+    "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/shells.c" \
+    "$root/session/w4w.c" -lm
+# The keyboard layout of XP's input languages (session/keyboard.c), for the
+# supervisor, proxy.exe, the Wayland session and prefix/extras.py.
+helper keyboard session/keyboard.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
+# What Windows' settings dialogs change on the Linux system (session/settings.c),
+# which Wine runs (WIN4WINE_SETTINGS) and the supervisor at logon.
+helper settings session/settings.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
+# win4wine-wine (session/wine.c): "wine" as the session runs it, from outside
+# the session; session/install.sh puts it into ~/.local/bin.
+helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/shells.c" "$root/session/w4w.c" -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too.
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")
@@ -105,18 +205,17 @@ compile "$root/.local/bridge/wallpaper-convert.exe" -municode "$root/prefix/wall
 # Windows 7's shell prefix (prefix/win7.py).
 compile "$root/.local/bridge/theme-fonts.exe" "$root/prefix/theme-fonts.c" -luxtheme
 compile "$root/.local/bridge/user-profile.exe" -municode "$root/prefix/user-profile.c" -lole32 -lshell32 -luuid
-# Linux applications in the XP Start menu (session/linux_apps.py).
+# Linux applications in the XP Start menu (session/linux-apps.c).
 # Its manifest asks for common controls 6: themed buttons in its message boxes.
 i686-w64-mingw32-windres -I "$root/session" "$root/session/linux-launch.rc" -O coff -o "$root/.local/bridge/linux-launch.res"
 compile "$root/.local/bridge/linux-launch.exe" "$root/session/linux-launch.c" "$root/.local/bridge/linux-launch.res" \
     -mwindows -luser32 -lshell32
 rm -f "$root/.local/bridge/linux-launch.res"
-# Its helper for "Mount" on disc images (--mount-iso), installed beside it.
-install -m 644 "$root/session/iso_mount.py" "$root/.local/bridge/iso_mount.py"
+# Its helper for "Mount" on disc images (--mount-iso) is iso-mount above.
 # The icon of .iso files (prefix/extras.py).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
-# XP's logon and log off sounds (session/supervisor.py).
+# XP's logon and log off sounds (session/supervisor.c).
 compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
@@ -137,23 +236,18 @@ compile "$root/.local/bridge/iexplore.exe" -std=gnu11 "$helpers/iexplore.c" -mwi
 compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
 # XP's network drives: a network provider that mounts SMB shares with gvfs, and
-# its helper beside it (session/smb_connect.py).
+# its helper beside it (smb-connect, below).
 compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
     -Wl,--kill-at -static-libgcc
-install -m 644 "$root/session/smb_connect.py" "$root/.local/bridge/smb_connect.py"
 # XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
-# 0180), and its helper beside it (session/smb_share.py).
+# 0180), and its helper beside it (smb-share, below).
 compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
-install -m 644 "$root/session/smb_share.py" "$root/.local/bridge/smb_share.py"
-# smb_share.py imports these two: without them the share helper fails.
-install -m 644 "$root/session/posix_acl.py" "$root/session/wine_dacl.py" "$root/.local/bridge/"
 # XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0183), and
-# its helper beside it (session/account.py), which runs the root helper through pkexec.
+# its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
-install -m 644 "$root/session/account.py" "$root/.local/bridge/account.py"
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \

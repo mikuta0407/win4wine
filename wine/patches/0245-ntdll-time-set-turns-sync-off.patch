@@ -10,7 +10,7 @@ synchronizes (the service corrects it at its next synchronization).
 Wine before (patch 0213): the session's settings helper asked timedated
 to set the time, which refused ("Automatic time synchronization is
 enabled"), and NtSetSystemTime failed.
-Change: the helper (session/settings.py time) turns NTP off before it
+Change: the helper (session/settings.c time) turns NTP off before it
 sets the time, as the user decided (a clock that NTP would set back at
 once is no use), and exits with 2; NtSetSystemTime then writes NoSync to
 the time service's Parameters\Type, which Date and Time's Internet Time

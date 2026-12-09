@@ -69,7 +69,7 @@ add_extras() {
     stop_prefix
     xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
         python3 "$1/prefix/extras.py" "$2" --wine "$3" &&
-        python3 "$1/session/linux_apps.py" "$2" --wine "$3" &&
+        "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
         python3 "$1/xp-explorer/scripts/pins.py" "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
         >> "$local/prefix.log" 2>&1 ||
         { tail -20 "$local/prefix.log" >&2; echo 'The XP Explorer additions failed; see .local/prefix.log' >&2; exit 1; }
@@ -158,7 +158,7 @@ EOF
     # session's tray bridge does not take the desktop's StatusNotifierWatcher.
     env -u WAYLAND_DISPLAY -u WIN4WINE_IPC -u XDG_SESSION_TYPE -u SESSION_MANAGER \
         DISPLAY="$display" GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb XDG_SESSION_TYPE=x11 \
-        dbus-run-session -- python3 "$root/session/supervisor.py" --config "$state/session.json" ||
+        dbus-run-session -- "$root/.local/bridge/supervisor" --config "$state/session.json" ||
         echo "The session ended with an error; see $state" >&2
     ;;
 log)

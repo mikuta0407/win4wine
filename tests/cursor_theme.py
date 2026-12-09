@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check greeter/cursors.py: the X cursor theme made from the user's XP user32.dll.
+"""Check greeter/cursors.c: the X cursor theme made from the user's XP user32.dll.
 
 python3 tests/cursor_theme.py ASSETS   (extract/extract.py's output, with resources/user32.dll)
 
@@ -12,12 +12,12 @@ is the 32 with each pixel doubled, under the same shadow.
 import argparse
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'greeter'))
-import cursors  # noqa: E402
+TOOL = ROOT / '.local/bridge/cursor-theme'
 
 WINEX11 = ('left_ptr', 'xterm', 'watch', 'cross', 'center_ptr', 'fleur', 'top_left_corner', 'top_right_corner',
            'h_double_arrow', 'v_double_arrow', 'not-allowed', 'hand2', 'left_ptr_watch', 'question_arrow')
@@ -48,7 +48,7 @@ def main():
             failures.append(what)
     with tempfile.TemporaryDirectory(prefix='cursor-theme-') as temp:
         theme = Path(temp) / 'win4wine-xp'
-        cursors.write_theme(args.assets / 'resources/user32.dll', theme)
+        subprocess.run([str(TOOL), str(args.assets / 'resources/user32.dll'), str(theme)], check=True)
         for name in WINEX11 + TOOLKITS:
             check((theme / 'cursors' / name).is_file(), f'cursor {name}')
         nominal, width, height, hot_x, hot_y, pixels = read(theme / 'cursors/left_ptr')

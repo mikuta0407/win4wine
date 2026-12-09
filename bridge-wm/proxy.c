@@ -787,7 +787,7 @@ static const WCHAR *const relaunch_properties[3] = {
 };
 
 /* The Linux application of class NAME from the Start menu's shortcuts
- * (session/linux_apps.py writes relaunch.tsv: key, name, command, icon). */
+ * (session/linux-apps.c writes relaunch.tsv: key, name, command, icon). */
 static void client_relaunch(struct client *c, const WCHAR *name)
 {
     WCHAR key[101], *fields[4], line[2048], *p;
@@ -2404,9 +2404,9 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
     else if (GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()) dirty = TRUE;
 }
 
-/* The session's keyboard layout follows XP's input languages (session/keyboard.py).
+/* The session's keyboard layout follows XP's input languages (session/keyboard.c).
  * XP's Text Services and Input Languages (input.dll) writes HKCU\Keyboard
- * Layout\Preload, Substitutes and Toggle; each change runs "python3 SCRIPT apply
+ * Layout\Preload, Substitutes and Toggle; each change runs "PROGRAM apply
  * --klids KLID,... --toggle N", which sets the session's XKB layout (labwc or
  * setxkbmap). Wine runs a Unix executable named in CreateProcess natively, as
  * linux-launch.c does. A thread of its own, as it waits for that program; a
@@ -2460,8 +2460,8 @@ static void keyboard_apply(const WCHAR *script)
     keyboard_layouts(klids, ARRAYSIZE(klids));
     if (!*klids) return;
     keyboard_toggle(hotkey, ARRAYSIZE(hotkey));
-    /* KLIDs and the hotkey are hexadecimal digits, the script a path without quotes. */
-    swprintf(line, ARRAYSIZE(line), L"/usr/bin/env -u WINEDEBUG python3 \"%ls\" apply --klids %ls --toggle %ls",
+    /* KLIDs and the hotkey are hexadecimal digits, the program a path without quotes. */
+    swprintf(line, ARRAYSIZE(line), L"/usr/bin/env -u WINEDEBUG \"%ls\" apply --klids %ls --toggle %ls",
              script, klids, hotkey);
     if (CreateProcessW(L"Z:\\usr\\bin\\env", line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL,
                        &startup, &process))
@@ -2567,7 +2567,7 @@ int wmain(int argc, WCHAR **argv)
     shell_key_events(TRUE);
     snap_compositor_events(TRUE);
     hung_start(directory);
-    /* In the session, the Unix path of session/keyboard.py comes too. */
+    /* In the session, the Unix path of the keyboard program (session/keyboard.c) comes too. */
     if (argc == 3)
     {
         HANDLE thread = CreateThread(NULL, 0, keyboard_watch, argv[2], 0, NULL);

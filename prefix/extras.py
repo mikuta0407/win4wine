@@ -12,13 +12,13 @@ Properties' Customize Notifications needs; Linux permissions, owner, group and
 path as columns and in the task pane's Details section of folder windows, and
 "Open in Linux Terminal" on folders, drives and folder windows' backgrounds
 (linuxcols.dll, linux-launch.exe); "Mount" on .iso files, which makes a disc
-image a CD drive (linux-launch.exe, iso_mount.py); network drives over SMB, with
+image a CD drive (linux-launch.exe, iso-mount); network drives over SMB, with
 XP's Map Network Drive and Disconnect dialogs and a network provider of ours
-(linuxnp.dll, smb_connect.py); XP's Sharing tab, which shares folders through
-Samba (ntshrui.dll, linuxshare.dll, smb_share.py); Control Panel's User
+(linuxnp.dll, smb-connect); XP's Sharing tab, which shares folders through
+Samba (ntshrui.dll, linuxshare.dll, smb-share); Control Panel's User
 Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
 and Language Options, whose input languages the session's keyboard layout follows
-(session/keyboard.py).This applies them to a prefix made by prefix/create.py, with
+(session/keyboard.c).This applies them to a prefix made by prefix/create.py, with
 xp-explorer/scripts/prefix.py's own code, and again when they change.
 
   extras.py PREFIX --wine WINE      apply (scripts/setup.sh runs it)
@@ -44,12 +44,15 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '33'
+VERSION = '37'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
-           'linuxcols.dll', 'iso_mount.py', 'iso-disc.ico', 'linuxnp.dll', 'smb_connect.py', 'linuxshare.dll',
-           'smb_share.py', 'posix_acl.py', 'wine_dacl.py', 'linuxaccounts.dll', 'account.py')
+           'linuxcols.dll', 'iso-mount', 'iso-disc.ico', 'linuxnp.dll', 'smb-connect', 'linuxshare.dll',
+           'smb-share', 'linuxaccounts.dll', 'account')
+# The Python helpers that C programs took over, taken out of C:\xp\bin.
+OLD_HELPERS = ('iso_mount.py', 'smb_connect.py', 'smb_share.py', 'posix_acl.py', 'wine_dacl.py',
+               'account.py')
 # What goes from .local/bridge to the system directory: our nusrmgr.cpl
 # (xp-explorer/helpers/linuxusers.c), Control Panel's User Accounts, which
 # opens XP's dialog in netplwiz.dll in place of XP's HTML panel; and our
@@ -209,7 +212,7 @@ def registry(xpx, language='en'):
         r.add('HKCR\\Interface\\' + iid + '\\ProxyStubClsid32', None, COM_PROXY)
     # startmenu.exe drives XP's own Start panel settings and pins.
     # network-links.exe writes My Network Places' shortcuts
-    # (session/network_places.py): one to \\HOST opens only if XP's shell32
+    # (session/network-shortcuts.c): one to \\HOST opens only if XP's shell32
     # made it.
     for program in ('startmenu.exe', 'network-links.exe'):
         for dll in ('shell32', 'shlwapi', 'comctl32', 'linkinfo', 'shdocvw', 'browseui'):
@@ -285,6 +288,13 @@ def registry(xpx, language='en'):
     r.add(service + '\\NetworkProvider', 'Name', 'Microsoft Windows Network')
     r.add(service + '\\NetworkProvider', 'ProviderPath', r'C:\xp\bin\linuxnp.dll')
     r.add(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder', NETWORK_PROVIDER)
+    if language == 'ja':
+        # Japanese text in a font without it (Notepad's FixedSys): Windows
+        # takes the characters from MS Gothic; Wine's Uniscribe, which edit
+        # controls draw with, from SimSun, which the prefix lacks (Wine 0293
+        # puts the text on the line's baseline). The scripts' tags: hani, kana.
+        for tag in ('696e6168', '616e616b'):
+            r.add(r'HKCU\Software\Wine\Uniscribe\Fallback', tag, 'MS Gothic')
     return r
 
 
@@ -392,7 +402,7 @@ def sharing_registry(xpx):
 
 def accounts_registry(xpx):
     """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0183):
-    linuxaccounts.dll, which the account helper of session/account.py serves."""
+    linuxaccounts.dll, which the account helper of session/account.c serves."""
     r = xpx.Reg()
     r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\linuxaccounts.dll')
     return r
@@ -564,7 +574,7 @@ def power_schemes(assets, prefix, wine):
     """Power Options' schemes as XP sets them up, from the user's HIVEDEF.INF
     (the user's part: names, monitor and standby times, the active scheme) and
     HIVESFT.INF (the machine's): Wine has none. Wine patch 0215 reads and
-    writes them where XP keeps them; the session (session/screen.py) follows
+    writes them where XP keeps them; the session (session/screen.c) follows
     the active one. A prefix that has them already keeps the user's choices."""
     import xpreg
     hivedef, hivesft = assets / 'inf/hivedef.inf', assets / 'inf/hivesft.inf'
@@ -578,6 +588,20 @@ def power_schemes(assets, prefix, wine):
     regedit(wine, prefix, user)
     # The machine's part where the 32-bit Power Options reads it.
     regedit(wine, prefix, machine)
+
+
+def notepad_defaults(assets, prefix, wine):
+    """Notepad's font as XP sets it up, from the user's HIVEDEF.INF (FixedSys,
+    9 points); Wine's own default is System. A font the user chose stays."""
+    import xpreg
+    hivedef = assets / 'inf/hivedef.inf'
+    if not hivedef.is_file():
+        return
+    match = re.search(r'^\[Software\\\\Microsoft\\\\Notepad\][^\[]*?^"lfFaceName"="([^"]*)"',
+                      (prefix / 'user.reg').read_text(errors='replace'), re.MULTILINE | re.DOTALL)
+    if match and match.group(1) != 'System':
+        return
+    regedit(wine, prefix, xpreg.hive_entries(xpreg.read_inf(hivedef), 'HKCU', (r'Software\Microsoft\Notepad',)))
 
 
 def screen_saver_mapping(wine, prefix):
@@ -603,7 +627,9 @@ def copy_files(assets, prefix):
     xp = prefix / 'drive_c/xp'
     (xp / 'bin').mkdir(parents=True, exist_ok=True)
     for helper in HELPERS:
-        shutil.copyfile(BRIDGE / helper, xp / 'bin' / helper)
+        shutil.copy(BRIDGE / helper, xp / 'bin' / helper)
+    for old in OLD_HELPERS:
+        (xp / 'bin' / old).unlink(missing_ok=True)
     if (assets / 'tray').is_dir():
         shutil.copytree(assets / 'tray', xp / 'tray', dirs_exist_ok=True)
     native = xp / 'native'
@@ -662,7 +688,7 @@ def copy_files(assets, prefix):
 # Ours have neither files nor disks: Wine chooses its system fonts by the DPI
 # itself. Display Properties keeps the DPI where XP does (HKLM's hardware
 # profile, Wine's fallback); the section drops the user's own value, which
-# Wine and session/dpi.py would read first.
+# Wine and session/dpi.c would read first.
 FONT_SIZES = (96, 120)
 CODE_PAGES = (437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 862, 863, 864, 865, 866, 869, 874, 932, 936, 949,
               950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258)
@@ -717,7 +743,8 @@ def stage(prefix, xpx=None):
         source, target = BRIDGE / helper, folder / helper
         if source.is_file() and target.parent.is_dir() and not same(source, target):
             temporary = target.with_name(f'.{helper}.new')
-            shutil.copyfile(source, temporary)
+            # With its mode: the Linux helpers are programs.
+            shutil.copy(source, temporary)
             temporary.replace(target)
     for name in INTL + COM + NETWORK + PRINT + SETTINGS + CONNECTIONS + (SHARING, SP2_STRINGS):
         source, target = prefix / 'drive_c/xp/native' / name, system / name
@@ -767,12 +794,12 @@ def apply(prefix, wine):
     screen_saver_mapping(wine, prefix)
     time_zones(assets, prefix, wine, config.get('language', 'en'))
     power_schemes(assets, prefix, wine)
+    notepad_defaults(assets, prefix, wine)
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)
     # The Linux system's layout becomes XP's input language, once.
-    subprocess.run([sys.executable, str(ROOT / 'session/keyboard.py'), 'seed', str(prefix), '--wine', wine],
-                   check=False)
+    subprocess.run([str(ROOT / '.local/bridge/keyboard'), 'seed', str(prefix), '--wine', wine], check=False)
     # With the wineserver stopped (KnownDlls), XP's files go in place.
     stop(wine, prefix)
     stage(prefix, xpx)

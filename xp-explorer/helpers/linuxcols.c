@@ -20,7 +20,7 @@
  * window or the desktop. It adds nothing where there is no Linux path, and it
  * leaves the launching to linux-launch.exe --terminal (session/linux-launch.c),
  * beside the DLL: C:\xp\bin in the XP shell's prefix, C:\xp\linux-apps in the
- * ReactOS shell's (session/shell_verbs.py), whose shell32 runs no static verb
+ * ReactOS shell's (session/shell-verbs.c), whose shell32 runs no static verb
  * on a background.
  *
  * HKCU\Software\win4wine\LinuxColumns, "Debug" = 1 reports the calls through

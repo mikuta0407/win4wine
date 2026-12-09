@@ -1,15 +1,15 @@
 #!/bin/bash
-# Make LightDM show XP's Welcome screen (greeter/xp-greeter.py).
+# Make LightDM show XP's Welcome screen (greeter/xp-greeter.c, built by bridge-wm/build.sh).
 #   greeter/install.sh ASSETS [SESSION]
 #                                copy the greeter and the XP files it reads from ASSETS
 #                                (extract/extract.py's output), then make it LightDM's greeter;
 #                                SESSION is the default session (xp-shell, or xp-shell-wayland)
 #   greeter/install.sh --reactos ASSETS LANG [SESSION]
-#                                the same with ReactOS's logon screen (greeter/reactos-greeter.py)
+#                                the same with ReactOS's logon screen (greeter/reactos-greeter.c)
 #                                from extract/reactos.py's output, in LANG (ja or en); SESSION
 #                                defaults to reactos-shell
 #   greeter/install.sh --win7 ASSETS [SESSION]
-#                                Windows 7's logon screen (greeter/win7-greeter.py) from
+#                                Windows 7's logon screen (greeter/win7-greeter.c) from
 #                                extract/win7.py's output; SESSION defaults to windows7-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 # With any of them the session can also lock the screen (/etc/pam.d/win4wine-lock).
@@ -30,16 +30,19 @@ if [[ ${1:-} == --win7 ]]; then
     for f in system32/authui.dll "system32/$ui/authui.dll.mui" system32/imageres.dll branding/basebrd.dll pictures/user.bmp; do
         [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win7.py\n' "$assets/$f" >&2; exit 1; }
     done
+    [[ -x $root/.local/bridge/win7-greeter ]] ||
+        { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win7-greeter" >&2; exit 1; }
     sudo rm -rf "$share/win7"
-    sudo install -d -m755 "$share/code" "$share/win7/$ui" "$share/win7/fonts"
-    sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,w7logon}.py "$share/code/"
-    sudo install -m755 "$root/greeter/win7-greeter.py" "$share/code/"
-    # The session's lock screen (greeter/shell-lock.py) checks the password with this.
+    sudo install -d -m755 "$share/win7/$ui" "$share/win7/fonts"
+    # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
+    sudo install -Dm755 "$root/.local/bridge/win7-greeter" /usr/local/libexec/win4wine-win7-greeter
+    sudo rm -rf "$share/code"
+    # The session's lock screen checks the password with this.
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets"/system32/{authui,imageres}.dll "$assets/branding/basebrd.dll" "$assets/pictures/user.bmp" \
         "$share/win7/"
     sudo install -m644 "$assets/system32/$ui/authui.dll.mui" "$share/win7/$ui/"
-    # The session's Welcome and log-off screens (greeter/w7-splash.py); extracted since EXTRACT_VERSION 5
+    # The session's Welcome and log-off screens (greeter/w7-splash.c); extracted since EXTRACT_VERSION 5
     for f in winlogon.exe.mui wininit.exe.mui; do
         [[ ! -f $assets/system32/$ui/$f ]] || sudo install -m644 "$assets/system32/$ui/$f" "$share/win7/$ui/"
     done
@@ -57,9 +60,12 @@ if [[ ${1:-} == --reactos ]]; then
     for f in system32/msgina.dll wallpaper/Nebula.bmp fonts/tahoma.ttf fonts/tahomabd.ttf fonts/DroidSansFallback.ttf; do
         [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/reactos.py\n' "$assets/$f" >&2; exit 1; }
     done
-    sudo install -d -m755 "$share/code" "$share/reactos/system32" "$share/reactos/wallpaper" "$share/reactos/fonts"
-    sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,rosdialog}.py "$share/code/"
-    sudo install -m755 "$root/greeter/reactos-greeter.py" "$share/code/"
+    [[ -x $root/.local/bridge/reactos-greeter ]] ||
+        { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/reactos-greeter" >&2; exit 1; }
+    sudo install -d -m755 "$share/reactos/system32" "$share/reactos/wallpaper" "$share/reactos/fonts"
+    # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
+    sudo install -Dm755 "$root/.local/bridge/reactos-greeter" /usr/local/libexec/win4wine-reactos-greeter
+    sudo rm -rf "$share/code"
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo install -m644 "$assets/system32/msgina.dll" "$share/reactos/system32/"
     sudo install -m644 "$assets/wallpaper/Nebula.bmp" "$share/reactos/wallpaper/"
@@ -76,10 +82,13 @@ for f in system32/logonui.exe system32/msgina.dll system32/winlogon.exe fonts/ms
     [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/extract.py\n' "$assets/$f" >&2; exit 1; }
 done
 # LightDM runs the greeter as its own user, which cannot read a private home or checkout.
-sudo install -d -m755 "$share/code" "$share/assets/system32" "$share/assets/fonts" "$share/assets/pictures" \
+[[ -x $root/.local/bridge/xp-greeter ]] ||
+    { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/xp-greeter" >&2; exit 1; }
+sudo install -d -m755 "$share/assets/system32" "$share/assets/fonts" "$share/assets/pictures" \
     "$share/assets/themes/Luna"
-sudo install -m644 "$root"/greeter/{welcome,welcomeinput,xpres,xdraw}.py "$share/code/"
-sudo install -m755 "$root/greeter/xp-greeter.py" "$share/code/"
+# The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
+sudo install -Dm755 "$root/.local/bridge/xp-greeter" /usr/local/libexec/win4wine-xp-greeter
+sudo rm -rf "$share/code"
 # The session's lock screen (greeter/xp-lock.c) checks the password with this.
 sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"
@@ -104,7 +113,7 @@ fi
 # XP's cursors as an X cursor theme, for the greeter, Wine and Linux applications in the session.
 if [[ -f $assets/resources/user32.dll ]]; then
     theme=$(mktemp -d)
-    python3 "$root/greeter/cursors.py" "$assets/resources/user32.dll" "$theme/win4wine-xp"
+    "$root/.local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-xp"
     sudo rm -rf /usr/share/icons/win4wine-xp
     sudo cp -r "$theme/win4wine-xp" /usr/share/icons/
     sudo chmod -R a+rX /usr/share/icons/win4wine-xp

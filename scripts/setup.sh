@@ -200,10 +200,10 @@ arch_packages() {
         libxcb pango cairo
         # My Network Places: mDNS (session/network-places.c; enable avahi-daemon.service)
         avahi
-        # the password prompt for administrator rights (greeter/xp-permission.py),
+        # the password prompt for administrator rights (greeter/permission.c),
         # which polkit's agent (session/polkit-agent.c) shows
         python-cairo gtk3 pango
-        # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.c)
+        # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c)
         udisks2 polkit
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
         # (the keyring holds their saved passwords)
@@ -270,13 +270,13 @@ else
         python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
         # My Network Places: mDNS (session/network-places.c)
         avahi-daemon
-        # the password prompt for administrator rights (greeter/xp-permission.py),
+        # the password prompt for administrator rights (greeter/permission.c),
         # which polkit's agent (session/polkit-agent.c) shows
         python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
-        # "Mount" on .iso files (session/iso_mount.py) and USB sticks (session/removable.c),
+        # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c),
         # without a password in the session
         udisks2 polkitd pkexec libpam-systemd
-        # System Properties' Computer Name renames the computer (session/settings.py):
+        # System Properties' Computer Name renames the computer (session/settings.c):
         # the new name resolves without /etc/hosts. Arch Linux's systemd has it.
         libnss-myhostname
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
@@ -320,7 +320,7 @@ else
     else
         printf 'All installed\n'
     fi
-    # Samba runs only while something is shared (session/smb_share.py); Debian
+    # Samba runs only while something is shared (session/smb-share.c); Debian
     # starts it as soon as it is installed.
     if [[ " ${missing[*]} " == *' samba '* ]]; then
         sudo systemctl disable --now smbd.service nmbd.service
@@ -339,12 +339,6 @@ fi
 # the other shells leave Samba's configuration and the accounts alone.
 if [[ $shell == xp ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"
-fi
-# Only folders shared from XP, visitors acting as this user, and the session may
-# start and stop Samba (session/samba_setup.py; "--undo" takes it back). Arch
-# Linux's samba comes without an smb.conf: sharing stays off there.
-if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo python3 "$root/session/samba_setup.py" --user "$(id -un)" --check; then
-    sudo python3 "$root/session/samba_setup.py" --user "$(id -un)"
 fi
 # Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
 # then no password (from the next logon).
@@ -373,11 +367,6 @@ fi
 # A PDF printer that an earlier setup made, with cups-pdf's default still
 if LC_ALL=C lpoptions -p PDF -l 2>/dev/null | grep -q '^TitlePref/.*: \*0'; then
     sudo lpadmin -p PDF -o TitlePref-default=1 || true
-fi
-# XP's User Accounts changes accounts through a root copy of session/account_root.py,
-# which polkit runs after an administrator's password (session/account_setup.py).
-if [[ $shell == xp ]] && ! sudo python3 "$root/session/account_setup.py" --user "$(id -un)" --check; then
-    sudo python3 "$root/session/account_setup.py" --user "$(id -un)"
 fi
 
 # The Unix locale of the session and its Wine prefix, in the shell's language:
@@ -432,6 +421,21 @@ fi
 step 'Bridge'
 "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
 printf 'Built .local/bridge\n'
+
+# Only folders shared from XP, visitors acting as an account of their own, and
+# the session may start and stop Samba (session/samba-setup.c; "--undo" takes
+# it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
+if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
+    sudo "$local/bridge/samba-setup" --user "$(id -un)"
+fi
+# XP's User Accounts changes accounts, and Network Connections repairs a
+# connection, through root copies of .local/bridge/win4wine-account and
+# win4wine-network (session/account-root.c, session/network-root.c), which
+# polkit runs after an administrator's password. account-setup
+# (session/account-setup.c) installs them, now that they are built.
+if [[ $shell == xp ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+    sudo "$local/bridge/account-setup" --user "$(id -un)"
+fi
 
 labwc=$local/labwc-install/bin/labwc
 if [[ $wayland == yes ]]; then
@@ -521,7 +525,7 @@ if [[ $shell == xp ]]; then
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
         xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
             python3 "$1/prefix/extras.py" "$2" --wine "$3" &&
-            python3 "$1/session/linux_apps.py" "$2" --wine "$3" &&
+            "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
             python3 "$1/xp-explorer/scripts/pins.py" "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
             >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
@@ -720,7 +724,7 @@ step 'Login screen and cursors'
 if [[ $shell == win7 ]]; then
     # Windows 7's Aero cursors for the session (and the logon screen).
     theme=$(mktemp -d)
-    python3 "$root/greeter/cursors.py" --win7 "$assets/cursors/user32.dll" "$assets/cursors" "$theme/win4wine-win7"
+    "$local/bridge/cursor-theme" --win7 "$assets/cursors/user32.dll" "$assets/cursors" "$theme/win4wine-win7"
     sudo rm -rf /usr/share/icons/win4wine-win7
     sudo cp -r "$theme/win4wine-win7" /usr/share/icons/
     sudo chmod -R a+rX /usr/share/icons/win4wine-win7
@@ -737,7 +741,7 @@ elif [[ $shell == reactos ]]; then
     fi
     # ReactOS's cursors for the session (and the logon screen).
     theme=$(mktemp -d)
-    python3 "$root/greeter/cursors.py" "$assets/resources/user32.dll" "$theme/win4wine-reactos" --reactos
+    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-reactos" --reactos
     sudo rm -rf /usr/share/icons/win4wine-reactos
     sudo cp -r "$theme/win4wine-reactos" /usr/share/icons/
     sudo chmod -R a+rX /usr/share/icons/win4wine-reactos
@@ -758,7 +762,7 @@ EOF
 else
     # XP's cursors for the session only; LightDM, if any, keeps its own greeter.
     theme=$(mktemp -d)
-    python3 "$root/greeter/cursors.py" "$assets/resources/user32.dll" "$theme/win4wine-xp"
+    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-xp"
     sudo rm -rf /usr/share/icons/win4wine-xp
     sudo cp -r "$theme/win4wine-xp" /usr/share/icons/
     sudo chmod -R a+rX /usr/share/icons/win4wine-xp

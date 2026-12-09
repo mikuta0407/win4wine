@@ -1,7 +1,7 @@
 /* A network connection's Properties, as XP's Network Connections folder shows
  * them: XP's own pages from the user's XP files (C:\xp\tray, extracted from
  * their ISO), filled from and saved to the connection's NetworkManager
- * profile through the session's settings helper (session/settings.py
+ * profile through the session's settings helper (session/settings.c
  * ipv4-get and ipv4-set, WIN4WINE_SETTINGS).
  *
  *   netshell.dll 16004  the connection's General page: its adapter, the

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Check My Network Places without Wine, Avahi or a network: what is made of
 announcements, hostile ones included, and which files are touched.
-session/network_places.py's functions directly; session/network-places.c
-(.local/bridge/network-places, bridge-wm/build.sh, or $WIN4WINE_NETWORK_PLACES)
-with its check options, a local HTTP server, and a stand-in for Avahi on a
-private bus (needs dbus-daemon and python3-gi).
+session/network-shortcuts.c (.local/bridge/network-shortcuts, or
+$WIN4WINE_NETWORK_SHORTCUTS) through its --check calls, with a stand-in for
+Wine; session/network-places.c (.local/bridge/network-places, bridge-wm/build.sh,
+or $WIN4WINE_NETWORK_PLACES) with its check options, a local HTTP server, and a
+stand-in for Avahi on a private bus (needs dbus-daemon and python3-gi).
 
   tests/network_places.py
 """
+import pwd
 import http.server
 import json
 import os
@@ -18,11 +20,73 @@ import sys
 import tempfile
 import threading
 import time
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'session'))
-import network_places as np  # noqa: E402
+SHORTCUTS = os.environ.get('WIN4WINE_NETWORK_SHORTCUTS', str(ROOT / '.local/bridge/network-shortcuts'))
+
+
+class Shortcuts:
+    """network-shortcuts' functions, called through its --check."""
+    BROWSER = 'C:\\xp\\bin\\iexplore.exe'
+    KINDS = ('web', 'printer', 'ssh', 'computer')
+    MAX_COMPUTERS = 200
+    language = 'en'
+    process = None
+
+    def call(self, f, *args, env=None):
+        if env is not None:   # a run of its own (one that may be killed)
+            result = subprocess.run([SHORTCUTS, '--check'], input=json.dumps({'f': f, 'a': list(args)}) + '\n',
+                                    capture_output=True, text=True, env=env)
+            return json.loads(result.stdout) if result.stdout.strip() else None
+        if not self.process:
+            self.process = subprocess.Popen([SHORTCUTS, '--check'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            text=True, encoding='utf-8', errors='surrogateescape')
+        self.process.stdin.write(json.dumps({'f': f, 'a': list(args), 'lang': self.language}) + '\n')
+        self.process.stdin.flush()
+        return json.loads(self.process.stdout.readline())
+
+    def clean(self, text):
+        return self.call('clean', text)
+
+    def unreachable(self, name):
+        return self.call('unreachable', name)
+
+    def address(self, text):
+        return self.call('address', text)
+
+    def make_url(self, scheme, ip, port, path):
+        return self.call('make_url', scheme, ip, port, path)
+
+    def rebase_url(self, value, ip, base=None):
+        return self.call('rebase_url', value, ip, base)
+
+    def mdns_service(self, kind_of, name, host, ip, port, txt):
+        return self.call('mdns_service', kind_of, name, host, ip, port,
+                         [t.decode('utf-8', 'replace') if isinstance(t, bytes) else t for t in txt])
+
+    def upnp_service(self, description, location, ip):
+        return self.call('upnp_service', description, location, ip)
+
+    def service(self, line):
+        return self.call('service', line)
+
+    def shortcuts(self, services, terminal, show=KINDS, limit=30):
+        return self.call('shortcuts', services, terminal, list(show), limit)
+
+    def device_entries(self, services, terminal):
+        return self.call('device_entries', services, terminal)
+
+    def computers(self, services):
+        return [tuple(c) for c in self.call('computers', services)]
+
+    def options(self, text):
+        result = self.call('options', text)
+        if 'error' in result:
+            raise SystemExit(result['error'])
+        return tuple(result['show']), result['limit']
+
+
+np = Shortcuts()
 
 WATCH = os.environ.get('WIN4WINE_NETWORK_PLACES', str(ROOT / '.local/bridge/network-places'))
 
@@ -206,73 +270,115 @@ def check_computers():
     assert len(np.computers(many)) == np.MAX_COMPUTERS
 
 
+# linux-links.exe's stand-in, run as "wine WRITER": writes each line's file
+# unless it is in FAIL, and answers as linux-links.exe does; with KILL, it kills
+# network-shortcuts as a timeout would end it, after it listed the files.
+FAKE_WINE = r"""#!/usr/bin/env python3
+import os, signal, sys
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+if os.path.exists(os.path.join(here, 'KILL')):
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(1)
+fail = open(os.path.join(here, 'FAIL')).read().split('\n') if os.path.exists(os.path.join(here, 'FAIL')) else []
+lines = sys.stdin.read().splitlines()
+with open(os.path.join(here, 'runs'), 'a') as runs:
+    runs.write(str(len(lines)) + ' ' + os.environ['WINEPREFIX'] + ' ' + os.path.basename(sys.argv[1]) + ' ' +
+               os.environ['WINEDLLOVERRIDES'] + '\n')
+links = os.environ['LINKS']
+for line in lines:
+    fields = line.split('\t')
+    assert len(fields) == 6, fields
+    name = fields[0].rsplit('\\', 1)[1]
+    if name not in fail:
+        open(os.path.join(links, name), 'w').write(line)
+    print(('fail 0x1 ' if name in fail else 'ok ') + fields[0])
+sys.exit(1 if fail else 0)
+"""
+
+
 def check_folder(base):
     prefix = base / 'prefix'
     (prefix / 'drive_c').mkdir(parents=True)
-    folder = np.Folder(prefix, 'wine', user='me')
-    folder.links.mkdir(parents=True)
-    mine = folder.links / 'web page on NAS.lnk'
+    links = prefix / 'drive_c/users' / pwd.getpwuid(os.getuid()).pw_name / 'AppData/Roaming/Microsoft/Windows/Network Shortcuts'
+    state_dir = prefix / 'drive_c/xp/network-places'
+    state_file, computers_file = state_dir / 'state.json', state_dir / 'computers.txt'
+    links.mkdir(parents=True)
+    mine = links / 'web page on NAS.lnk'
     mine.write_text('the user\'s own\n')
-    runs, fail = [], set()
+    tools = base / 'tools'
+    (tools / 'bridge').mkdir(parents=True)
+    (tools / 'bridge/linux-launch.exe').write_bytes(b'launch')
+    (tools / 'bridge/linux-links.exe').write_bytes(b'links')
+    wine = tools / 'wine'
+    wine.write_text(FAKE_WINE)
+    wine.chmod(0o755)
+    env = dict(os.environ, WIN4WINE_BRIDGE=str(tools / 'bridge'), LINKS=str(links))
+    env.pop('WINEDLLOVERRIDES', None)
 
-    def wine(command, input, **_):
-        """linux-links.exe's stand-in."""
-        out = []
-        runs.append(input.splitlines())
-        for line in runs[-1]:
-            fields = line.split('\t')
-            assert len(fields) == 6, fields
-            name = fields[0].rsplit('\\', 1)[1]
-            if name not in fail:
-                (folder.links / name).write_text(line)
-            out.append(('fail 0x1 ' if name in fail else 'ok ') + fields[0])
-        return subprocess.CompletedProcess(command, bool(fail), '\n'.join(out) + '\n', '')
+    def folder(*args):
+        return np.call('folder', args[0], str(prefix), str(wine), *args[1:], env=env)
+
+    def sync(entries):
+        return tuple(folder('sync', entries))
+
+    def runs():
+        path = tools / 'runs'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def load():
+        return json.loads(state_file.read_text())['links']
 
     def entry(name, url):
-        return dict(name=name, kind='web', icon=13, target=np.BROWSER, arguments=url, description='d \tx')
+        return dict(name=name, kind='web', icon=13, target=np.BROWSER, arguments=url, description='d \tx')
 
     one, two = entry('Web page on nas', 'http://10.0.0.1/'), entry('Two', 'http://10.0.0.2/')
-    folder.write_computers([('laptop', "Visitor's laptop"), ('media', '')])
-    assert folder.computers_file.read_text() == "laptop\tVisitor's laptop\nmedia\t\n"
-    with mock.patch.object(np.subprocess, 'run', wine), mock.patch.object(folder, 'install_programs'):
-        assert folder.sync([one, two]) == (2, 0)
-        assert sorted(folder.load()) == ['Two.lnk', 'Web page on nas (2).lnk']
-        assert mine.read_text() == 'the user\'s own\n'
-        assert folder.sync([one, two]) == (0, 0) and len(runs) == 1
-        two = entry('Two', 'http://10.0.0.3/')
-        assert folder.sync([two]) == (1, 1) and len(runs[-1]) == 1
-        assert not (folder.links / 'Web page on nas (2).lnk').exists() and mine.exists()
-        # A failed write is tried again with the next change.
-        fail.add('Three.lnk')
-        three = entry('Three', 'http://10.0.0.4/')
-        assert folder.sync([two, three]) == (0, 0)
-        fail.clear()
-        assert folder.sync([two, three]) == (1, 0)
-        (folder.links / 'Two.lnk').unlink()
-        assert folder.sync([two, three]) == (1, 0)
+    folder('write_computers', [['laptop', "Visitor's laptop"], ['media', '']])
+    assert computers_file.read_text() == "laptop\tVisitor's laptop\nmedia\t\n"
+    assert sync([one, two]) == (2, 0)
+    assert list(load()) == ['Web page on nas (2).lnk', 'Two.lnk'], load()
+    assert runs() == [f'2 {prefix} network-links.exe winemenubuilder.exe=d'], runs()
+    assert (state_dir / 'network-links.exe').read_bytes() == b'links'
+    assert (state_dir / 'linux-launch.exe').read_bytes() == b'launch'
+    line = (links / 'Two.lnk').read_text()
+    assert line == ('C:\\users\\' + pwd.getpwuid(os.getuid()).pw_name + '\\AppData\\Roaming\\Microsoft\\Windows\\Network Shortcuts'
+                    '\\Two.lnk\tC:\\xp\\bin\\iexplore.exe\thttp://10.0.0.2/\t\t'
+                    'C:\\windows\\system32\\shell32.dll|13\td x'), line
+    assert mine.read_text() == 'the user\'s own\n'
+    assert sync([one, two]) == (0, 0) and len(runs()) == 1
+    two = entry('Two', 'http://10.0.0.3/')
+    assert sync([two]) == (1, 1) and runs()[-1].startswith('1 ')
+    assert not (links / 'Web page on nas (2).lnk').exists() and mine.exists()
+    # A failed write is tried again with the next change.
+    (tools / 'FAIL').write_text('Three.lnk')
+    three = entry('Three', 'http://10.0.0.4/')
+    assert sync([two, three]) == (0, 0)
+    assert load() == {'Two.lnk': load()['Two.lnk'], 'Three.lnk': ''}, load()
+    (tools / 'FAIL').unlink()
+    assert sync([two, three]) == (1, 0)
+    (links / 'Two.lnk').unlink()
+    assert sync([two, three]) == (1, 0)
     # An interrupted write: the file is listed already, and the next start removes it.
-    with mock.patch.object(np.subprocess, 'run', side_effect=subprocess.TimeoutExpired('wine', 1)), \
-            mock.patch.object(folder, 'install_programs'):
-        try:
-            folder.sync([two, three, entry('Four', 'http://10.0.0.5/')])
-        except subprocess.TimeoutExpired:
-            pass
-    (folder.links / 'Four.lnk').write_text('half\n')
+    (tools / 'KILL').write_text('')
+    assert folder('sync', [two, three, entry('Four', 'http://10.0.0.5/')]) is None
+    (tools / 'KILL').unlink()
+    assert load()['Four.lnk'] == '', load()
+    (links / 'Four.lnk').write_text('half\n')
     # A list that names a file elsewhere is not followed.
-    state = json.loads(folder.state_file.read_text())
+    state = json.loads(state_file.read_text())
     state['links']['../outside.lnk'] = ''
-    folder.state_file.write_text(json.dumps(state))
-    outside = folder.links.parent / 'outside.lnk'
+    state_file.write_text(json.dumps(state))
+    outside = links.parent / 'outside.lnk'
     outside.write_text('kept\n')
-    assert folder.remove_all() == 3
-    assert not folder.computers_file.exists()
-    assert sorted(p.name for p in folder.links.iterdir()) == ['web page on NAS.lnk'] and outside.exists()
+    assert folder('remove_all') == 3
+    assert not computers_file.exists()
+    assert sorted(p.name for p in links.iterdir()) == ['web page on NAS.lnk'] and outside.exists()
+    assert state_file.read_text() == '{\n "links": {}\n}\n', state_file.read_text()
 
 
 def check_options():
-    assert np.options(None) == (np.KINDS, 30, 60)
-    assert np.options('{"show": ["web"], "limit": 5, "grace": 1.5}') == (('web',), 5, 1.5)
-    for bad in ('[]', '{"shows": []}', '{"show": ["x"]}', '{"limit": -1}', '{"grace": "1"}'):
+    assert np.options(None) == (np.KINDS, 30)
+    assert np.options('{"show": ["web"], "limit": 5, "grace": 1.5}') == (('web',), 5)
+    for bad in ('[]', 'null', '{"shows": []}', '{"show": ["x"]}', '{"limit": -1}', '{"limit": 1.5}', '{"grace": "1"}'):
         try:
             np.options(bad)
         except SystemExit:
@@ -372,7 +478,7 @@ AVAHI_XML = """<node>
 <interface name="org.freedesktop.Avahi.ServiceBrowser"><method name="Start"/></interface>
 </node>"""
 
-# network_places.py's stand-in: notes each run as N.MODE with what it got on stdin.
+# network-shortcuts' stand-in: notes each run as N.MODE with what it got on stdin.
 WRITER = r"""
 import os, sys
 directory = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -475,6 +581,8 @@ def check_watch(base):
 
 
 def main():
+    if not os.access(SHORTCUTS, os.X_OK):
+        sys.exit(f'{SHORTCUTS} is not built (bridge-wm/build.sh)')
     for check in (check_names, check_urls, check_mdns, check_entries, check_computers, check_options,
                   check_service):
         check()

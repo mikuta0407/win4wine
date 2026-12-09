@@ -78,14 +78,14 @@ For USB sticks, network drives and sharing, user accounts and printers (features
 machine's settings:
 
 - **Samba (XP shell)**: when the package is installed, `smbd` and `nmbd` are stopped and kept from starting at boot (the session runs
-  them while something is shared). `session/samba_setup.py` turns off `[homes]`, `[printers]` and `[print$]` in
+  them while something is shared). `.local/bridge/samba-setup` (`session/samba-setup.c`) turns off `[homes]`, `[printers]` and `[print$]` in
   `/etc/samba/smb.conf` and lets visitors in as `win4wine-net`, a system account without a login that it makes when missing
   (the file as it was is kept as `smb.conf.win4wine-orig`), and a
   polkit rule (`/etc/polkit-1/rules.d/50-win4wine-samba.rules`) lets this user start and stop `smbd` and `nmbd`. The
   user joins `sambashare`, which shares need (from the next login). Arch Linux has no `smb.conf`: sharing is off there.
 - **User accounts (XP shell)**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
   accounts, and a polkit action that runs it only after an administrator's password
-  (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `session/account_setup.py`). The accounts made are for
+  (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `.local/bridge/account-setup` of `session/account-setup.c`). The accounts made are for
   sharing and stay off the login screen.
 - **Printers**: CUPS is enabled and the user joins the printer administrators' group (`lpadmin` on Debian, `sys` on Arch
   Linux). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
@@ -308,11 +308,11 @@ sudo rm /usr/share/wayland-sessions/xp-shell-wayland.desktop /usr/local/bin/xp-s
 sudo rm /usr/share/xsessions/reactos-shell.desktop /usr/local/bin/reactos-shell-session   # and the ReactOS shell's
 sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin/reactos-shell-wayland-session
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # and the Windows 7 shell's
-python3 session/linux_apps.py .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
+.local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
-sudo python3 session/samba_setup.py --undo     # put Samba's settings back
-sudo python3 session/account_setup.py --undo   # remove the user accounts helper and its polkit action
-python3 session/shell_verbs.py .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
+sudo .local/bridge/samba-setup --undo     # put Samba's settings back
+sudo .local/bridge/account-setup --undo   # remove the user accounts helper and its polkit action
+.local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
 ```
 
 The builds, extracted files and prefix go away with `.local/` of this checkout.

@@ -63,7 +63,7 @@ FILES = {
     **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
                      'ntshrui.dll'), 'network'),
     # XP's own settings dialogs for the Control Panel, whose changes reach the
-    # Linux system through Wine patch 0213 and session/settings.py (prefix/extras.py).
+    # Linux system through Wine patch 0213 and session/settings.c (prefix/extras.py).
     # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
     # (and opens Volume Control, sndvol32.exe of the tray group); System
@@ -76,7 +76,7 @@ FILES = {
     **dict.fromkeys(('dot3api.dll', 'dot3dlg.dll', 'onex.dll', 'eappcfg.dll', 'eappprxy.dll', 'wzcsapi.dll'),
                     'connections'),
     # XP's "Enter Network Password" dialog, whose banner of keys the permission
-    # prompt draws (greeter/permission.py).
+    # prompt draws (greeter/permission.c).
     'credui.dll': 'credui',
     # XP's Printers and Faxes: its folder, queue and property windows, which
     # Wine's printui.dll does not have (prefix/extras.py).
@@ -96,7 +96,7 @@ FILES = {
     'luna.msstyles': 'themes/Luna', 'luna.theme': 'themes',
     # XP's default wallpaper and its 23 default user account pictures (48x48).
     'bliss.jpg': 'web/wallpaper',
-    # Only the cursors are read from user32.dll (greeter/cursors.py); it is kept out of
+    # Only the cursors are read from user32.dll (greeter/cursors.c); it is kept out of
     # system32, whose DLLs prefix/create.py copies into the prefix.
     'user32.dll': 'resources',
     **dict.fromkeys(('airplane.bmp', 'astro.bmp', 'beach.bmp', 'butterfl.bmp', 'car.bmp', 'cat.bmp',
@@ -114,7 +114,10 @@ FILES = {
 # console's raster Terminal fonts, which Wine does not have.
 WESTERN_FONTS = dict.fromkeys(('framd.ttf', 'framdit.ttf', 'arialbd.ttf', 'arialbi.ttf', 'ariali.ttf',
                                'micross.ttf', 'vgaoem.fon'), 'fonts')
-LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}}
+# Japanese XP's MS Mincho (MS 明朝), which Japanese programs and documents ask
+# for; without it Wine gave them a font without Japanese.
+JAPANESE_FONTS = {'msmincho.ttc': 'fonts'}
+LANGUAGE_FILES = {'en': WESTERN_FONTS, 'de': {**WESTERN_FONTS, 'vga850.fon': 'fonts'}, 'ja': JAPANESE_FONTS}
 
 # The service pack's cabinet, which holds the files that SP3 added and the
 # medium has nowhere else (wzcsapi.dll).
@@ -123,7 +126,7 @@ SERVICE_PACK_CAB = 'sp3.cab'
 RENAMED = {'classic.the': 'Windows Classic.theme'}
 # Groups a later version added; setup.sh adds them to an earlier extraction (--only).
 ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes',
-                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections')
+                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections', 'fonts')
 
 
 def setup_sources(paths):
@@ -183,8 +186,17 @@ def missing_groups(output):
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
               'print': ('print/printui.dll', 'print/compstui.dll'), 'settings': ('settings/timedate.cpl', 'settings/main.cpl', 'settings/devmgr.dll',
                            'settings/mmsys.cpl', 'settings/mmdriver.inf', 'settings/sysdm.cpl', 'settings/netid.dll'),
-              'connections': tuple(f'connections/{name}' for name, group in FILES.items() if group == 'connections')}
+              'connections': tuple(f'connections/{name}' for name, group in FILES.items() if group == 'connections'),
+              'fonts': tuple(f'fonts/{name}' for name in language_files(output))}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
+
+
+def language_files(output):
+    """The files of the extraction's language (LANGUAGE_FILES), or none when it is not known."""
+    try:
+        return LANGUAGE_FILES.get(media_language(output), {})
+    except (OSError, ValueError, SystemExit):
+        return {}
 
 
 def run(*args):
@@ -267,6 +279,8 @@ def extract(source, output, only=None):
                 group_files['duser.dll'] = 'system32'
             if 'media' in groups:
                 group_files.update(dict.fromkeys(sounds, 'media'))
+            if 'fonts' in groups:
+                group_files.update(language_files(output))
             copy(group_files)
             listed = output / 'manifest.json'
             old = json.loads(listed.read_text()) if listed.is_file() else []

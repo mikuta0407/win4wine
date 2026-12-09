@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""session/wine_dacl.py: the stored access list (user.wine.dacl) built and read back, and broken lists
+"""tests/lib/wine_dacl.py: the stored access list (user.wine.dacl) built and read back, and broken lists
 refused. Bytes only, plus the attribute on a temporary file where the file system allows it. No Wine.
 
     tests/wine_dacl.py
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('wine_dacl', ROOT / 'session/wine_dacl.py')
+spec = importlib.util.spec_from_file_location('wine_dacl', ROOT / 'tests/lib/wine_dacl.py')
 dacl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dacl)
 

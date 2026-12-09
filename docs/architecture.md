@@ -6,7 +6,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 
 ```text
 ディスプレイマネージャ（LightDM）
- └─ session/supervisor.py ……………… セッションの起動と見張り
+ └─ session/supervisor.c ……………… セッションの起動と見張り
       ├─ bridge-wm/wm.c ……………… X11 のウィンドウマネージャー（WM）
       ├─ bridge-wm/tray.c ……………… Linux のトレイアイコンの仲介
       ├─ fcitx5 …………………………… 日本語入力
@@ -36,7 +36,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
   動かします（[reactos.md](reactos.md)、[windows7.md](windows7.md)）。session.json の `shell` で選び、supervisor はその prefix の
   `stage`（`prefix/reactos.py`、`prefix/win7.py`）を使います。Windows 7 のシェルでは `WIN4WINE_SHELL=win7` も設定し、proxy は
   Linux の窓に `WM_CLASS` ごとの AppUserModelID を付けます（Windows 7 のタスクバーはこれでボタンをまとめます）。スタートメニューに
-  あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux_apps.py` の `relaunch.tsv`）。
+  あるアプリなら、ジャンプリストの題とアイコン、固定したボタンのコマンドも付けます（`linux-apps.c` の `relaunch.tsv`）。
   Wayland のセッションでは labwc が WM の代わりに `classes.tsv`（窓ごとの app_id か `WM_CLASS`）を書きます。
 
 ## WM（`bridge-wm/wm.c`）
@@ -229,20 +229,20 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Composite で画像を読みます。クリックは XTest で本物の押下を入れます。
 - proxy は `Shell_NotifyIconW` で XP の通知領域にアイコンを出します。XP の Explorer が読める形式で届くのは、パッチ 0034 によります。
 
-## セッション（`session/supervisor.py`）
+## セッション（`session/supervisor.c`）
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`prefix/stage.py`）→ proxy → XP のシェル。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
-  スタートメニューのピン留め）を数秒ずつずらして起動します（Python のプログラムは、Atom では 1 つ 1〜2 秒かかります）。
-- セッションの間ずっと動いている見張りは C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が `.local/bridge` に
-  ビルドします）。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
+  スタートメニューのピン留め）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
+- supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が
+  `.local/bridge` にビルドします）。supervisor は数 MB で、終わった子プロセスはすぐに回収します。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
   （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
   logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。いつでもすぐ出せるように待っているロック画面も
-  C です（`greeter/xp-lock.c`。ログオン画面の `greeter/welcome.py` と同じ描き方で、`tests/lock_render.py` が画素を
-  比べます）。Python のプログラムは、変化があったときに起動して終わる部分（ショートカットを書くなど）と、
-  ログオン画面、管理者のパスワードの画面に残っています。
+  C です（`greeter/xp-lock.c`。ログオン画面と同じ `greeter/welcome.c` で描きます）。ログオン画面、ロック画面、
+  管理者のパスワードの画面、カーソルのテーマを作る道具も C です（`greeter/*.c`）。セッションの中で動く Python は、
+  prefix の更新（`prefix/stage.py` などシェルごとのもの）だけです。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
-  終わらせます（`session/logoff.py`。セッション自身の supervisor のときだけ）。
+  終わらせます（`session/logoff.c`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
 - タスクバーが出たら起動できたとみなします。XP のシェルや proxy が落ちたら、Wine を止めてやり直します。
   120 秒に 3 回失敗すると、XP の DLL を使わない別の prefix で、Wine 標準の explorer と xterm を起動します（復旧用）。
@@ -252,7 +252,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 環境: Wine と Linux のアプリの `PATH` の先頭にセッションの Wine を置きます。日本語入力の変数（`XMODIFIERS` など）、
   字体の設定（`linux_font` の fontconfig）、DPI の設定（下の「DPI」）、カーソルのテーマも入れます。
   Wine のプログラムの変数（prefix、`WIN4WINE_EXTERNAL_SHELL` などの opt-in、`WINEDLLOVERRIDES`、ロケール）は
-  `session/wineenv.py` が組み立てます。`win4wine-wine`（`session/wine.py`、`~/.local/bin` に入れます）も同じものを使い、
+  `session/shells.c` が組み立て、supervisor と `win4wine-wine`（`session/wine.c`、`~/.local/bin` に入れます）が使います。
+  `win4wine-wine` は、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
   見た目になります）。セッションの中ではそのまま `wine` を起動します。
   `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
@@ -263,24 +264,24 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   セッションのすべての Windows のプログラムが受け継ぎます）。調べるときは `session.json` の `"debug"` で Wine のチャンネルを
   選びます（例: `"+timestamp,+seh,+loaddll"`）。
 
-## Linux のアプリのスタートメニュー（`session/linux_apps.py`）
+## Linux のアプリのスタートメニュー（`session/linux-apps.c`）
 
 - XDG の `applications` の desktop entry を読み、表示するアプリごとに、prefix の共通の Programs にショートカットを置きます。
   名前には ` (Linux)` を付け、分類（Categories）から XP のフォルダ（アクセサリ、インターネットなど）に入れます。
 - ショートカットの先は `linux-launch.exe`（`session/linux-launch.c`）で、`/usr/bin/env` 経由で Linux のプログラムを起動します。
   アイコンはアイコンテーマから .ico を作ります。
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
-  `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux_apps.py` を起動し直します。
+  `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux-apps.c` を起動し直します。
 
-## Windows の設定画面で Linux を設定する（`session/settings.py`）
+## Windows の設定画面で Linux を設定する（`session/settings.c`）
 
 - シェルの設定は、できるだけ Windows 自身の設定画面で行います。XP のシェルでは、利用者の XP のメディアから
   取り出した本物のコントロール パネルの項目を使い（`extract/extract.py` の `settings`、`prefix/extras.py`）、
   その変更を Wine が Linux に渡します。Windows の API で受けるので、ReactOS と Windows 7 のシェルの設定画面にも効きます。
 - 日付と時刻（XP の timedate.cpl）: 時刻（`SetLocalTime` など）とタイムゾーン（`SetTimeZoneInformation`、
-  `SetDynamicTimeZoneInformation`）の変更を、Wine（パッチ 0213）が `WIN4WINE_SETTINGS` の `session/settings.py` に渡し、
+  `SetDynamicTimeZoneInformation`）の変更を、Wine（パッチ 0213）が `WIN4WINE_SETTINGS` の `session/settings.c` に渡し、
   systemd-timedated が変えます。管理者のパスワードは polkit がセッションのエージェント（XP の見た目の画面）で聞きます。
-  Windows のタイムゾーンの名前から Linux の名前へは、Unicode CLDR の表（`session/windows_zones.py`）で変えます。
+  Windows のタイムゾーンの名前から Linux の名前へは、Unicode CLDR の表（`session/windows-zones.h`）で変えます。
   動いている Windows のプログラムも、`/etc/localtime` の変化に気づいて新しいタイムゾーンで時刻を出します。
 - タイムゾーンの一覧の名前は、Wine の英語の名前を prefix の言語の名前に書き換えます（`prefix/tz-names.c`）。
   XP の画面は、今のタイムゾーンをその名前で探すためです。地図の地域（MapID）は利用者の XP の HIVESFT.INF から入れ、
@@ -291,7 +292,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
 - 電源オプション（XP の powercfg.cpl と batmeter.dll）: 電源設定は XP と同じくレジストリに置き（パッチ 0215。最初の電源設定は
   利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
-  セッション（`session/screen.py`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
+  セッション（`session/screen.c`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
   （休止状態は `hibernate`）で、logind がその前に画面をロックさせます。電池で動いているときは「バッテリ使用」の値を使います
   （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
   スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
@@ -323,28 +324,28 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   （`prefix/extras.py`。フォントのファイルはコピーしません。Wine は DPI から自分でシステムのフォントを選びます）を置き、
   利用者ごとの値（HKCU）を消して HKLM の値が使われるようにします。`prefix/display.py --dpi` は両方に書きます。
 - システムのプロパティ（XP の sysdm.cpl と、「コンピュータ名」タブの netid.dll。Windows 7 の同じタブも、windows7.md）: 「変更」で決めたコンピュータ名は、Wine（パッチ 0218）の `SetComputerNameExW` が設定の補助に渡し、systemd-hostnamed が Linux のホスト名にします（管理者のパスワードは polkit が聞きます）。XP と同じく、新しい名前は再起動（ログオフし直す）までタブに「変更は再起動後に有効」と出ます。Linux が受け付けない名前（`_` など）は「コンピューター名が正しくありません」になります。新しい名前を引けるよう、`scripts/setup.sh` は libnss-myhostname を入れます（無いと sudo が「unable to resolve host」と言います）。「コンピュータの説明」は Linux の pretty host name（`/etc/machine-info`）です。ワークグループは XP と同じく WORKGROUP から始まり、変えると prefix のレジストリに残ります。タブと「変更」が XP と同じく使えるよう、Wine は Workstation サービスを動かし、TCP/IP をアダプタに結び付けた形にします。
-- XP のネットワーク接続（XP の netshell.dll と netcfgx.dll。SP3 の 802.1X と無線の DLL も）: XP の本物の「ネットワーク接続」フォルダを開きます。接続の一覧は、セッションで Wine の setupapi（パッチ 0261/0274/0282）が Linux の Ethernet と無線のインターフェイスから作るネットワーク アダプタのデバイスで、名前は XP と同じ「ローカル エリア接続」に番号です。接続を数えて状態を答えるのは、XP では「Network Connections」サービスにある Wine の netman.dll で、prefix はそのクラスをプロセスの中に登録します（パッチ 0272/0273/0283）。netman は XP のサービスと同じ知らせ（XP で測った順番）をフォルダと通知領域に送るので、ケーブルの抜き差し、アドレスの変化、名前の変更、「無効にする」「有効にする」がその場で映ります。「無効にする」「有効にする」は Linux のインターフェイスをNetworkManager で切断・接続します（設定の補助の `settings.py device`）。「状態」の画面は継続時間、速度、送受信のバイト数をndis.sys から読みます（パッチ 0284/0285）。「プロパティ」は XP のコンポーネント（`prefix/xp_network.py` が XP のネットワークの INF から作ります）と XP の「インターネット プロトコル (TCP/IP) のプロパティ」で、TCP/IP の設定は Windows と同じく`Tcpip\Parameters\Interfaces\{GUID}` から NetworkManager のプロファイルに渡ります（IP アドレスの自動取得か手動のアドレス・サブネット マスク・デフォルト ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。XP の TCP/IP は、TCP/IP のドライバ（Tcpip サービス）が動いていないときや DNS Client サービス（Dnscache）が無いときは、新しいアドレスを「再起動する必要があります」で済ませるので、Wine は何もしない TCP/IP のドライバ（パッチ 0290）と DNS Client サービス（パッチ 0291）を、今ある winedevice と svchost の中で動かし、DHCP への知らせに成功を返します（パッチ 0289）。管理者のパスワードは、システムの決まりのとおり polkit が聞きます。「接続時に通知領域にインジケータを表示する」と「接続が限られているか利用不可能な場合に通知する」は接続のキーに残り、通知領域の接続のアイコンと「状態」の画面は XP の explorer が読む netshell.dll のもの（`ShellServiceObjectDelayLoad`）です。ファイルは `extract/extract.py` の tray と connections のまとまり（wzcsapi.dll は SP3.CAB の中）、登録は `prefix/extras.py` です。「修復」は XP と同じ順で、DHCP のリースの取り直し（NetworkManager でデバイスを接続し直す。パッチ 0288）、ARP キャッシュの消去（root の補助 `session/network_root.py` を polkit が管理者のパスワードの後に動かします。`session/account_setup.py` が入れます。パッチ 0287）、NetBT の消去（Wine は NetBIOS の名前を持たないので、することはありません。パッチ 0286）をします。「新しい接続を作成する」（ダイヤルアップ、VPN、PPPoE のリモート アクセスの接続）はLinux につながるものが無いので、XP 自身のポリシー（`NC_NewConnectionWizard`）で出しません。通知領域の補助の「ネットワーク接続を開く」とスタート メニューもこのフォルダを開きます（ファイルが無い古い取り出しでは、前のとおり補助の窓と `xp-explorer/helpers/netprops.c` のプロパティを出します）。
+- XP のネットワーク接続（XP の netshell.dll と netcfgx.dll。SP3 の 802.1X と無線の DLL も）: XP の本物の「ネットワーク接続」フォルダを開きます。接続の一覧は、セッションで Wine の setupapi（パッチ 0261/0274/0282）が Linux の Ethernet と無線のインターフェイスから作るネットワーク アダプタのデバイスで、名前は XP と同じ「ローカル エリア接続」に番号です。接続を数えて状態を答えるのは、XP では「Network Connections」サービスにある Wine の netman.dll で、prefix はそのクラスをプロセスの中に登録します（パッチ 0272/0273/0283）。netman は XP のサービスと同じ知らせ（XP で測った順番）をフォルダと通知領域に送るので、ケーブルの抜き差し、アドレスの変化、名前の変更、「無効にする」「有効にする」がその場で映ります。「無効にする」「有効にする」は Linux のインターフェイスをNetworkManager で切断・接続します（設定の補助の `settings device`）。「状態」の画面は継続時間、速度、送受信のバイト数をndis.sys から読みます（パッチ 0284/0285）。「プロパティ」は XP のコンポーネント（`prefix/xp_network.py` が XP のネットワークの INF から作ります）と XP の「インターネット プロトコル (TCP/IP) のプロパティ」で、TCP/IP の設定は Windows と同じく`Tcpip\Parameters\Interfaces\{GUID}` から NetworkManager のプロファイルに渡ります（IP アドレスの自動取得か手動のアドレス・サブネット マスク・デフォルト ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。XP の TCP/IP は、TCP/IP のドライバ（Tcpip サービス）が動いていないときや DNS Client サービス（Dnscache）が無いときは、新しいアドレスを「再起動する必要があります」で済ませるので、Wine は何もしない TCP/IP のドライバ（パッチ 0290）と DNS Client サービス（パッチ 0291）を、今ある winedevice と svchost の中で動かし、DHCP への知らせに成功を返します（パッチ 0289）。管理者のパスワードは、システムの決まりのとおり polkit が聞きます。「接続時に通知領域にインジケータを表示する」と「接続が限られているか利用不可能な場合に通知する」は接続のキーに残り、通知領域の接続のアイコンと「状態」の画面は XP の explorer が読む netshell.dll のもの（`ShellServiceObjectDelayLoad`）です。ファイルは `extract/extract.py` の tray と connections のまとまり（wzcsapi.dll は SP3.CAB の中）、登録は `prefix/extras.py` です。「修復」は XP と同じ順で、DHCP のリースの取り直し（NetworkManager でデバイスを接続し直す。パッチ 0288）、ARP キャッシュの消去（root の補助 `win4wine-network`（`session/network-root.c`）を polkit が管理者のパスワードの後に動かします。`account-setup`（`session/account-setup.c`）が入れます。パッチ 0287）、NetBT の消去（Wine は NetBIOS の名前を持たないので、することはありません。パッチ 0286）をします。「新しい接続を作成する」（ダイヤルアップ、VPN、PPPoE のリモート アクセスの接続）はLinux につながるものが無いので、XP 自身のポリシー（`NC_NewConnectionWizard`）で出しません。通知領域の補助の「ネットワーク接続を開く」とスタート メニューもこのフォルダを開きます（ファイルが無い古い取り出しでは、前のとおり補助の窓と `xp-explorer/helpers/netprops.c` のプロパティを出します）。
 - 日付と時刻の「インターネット時刻」（XP、ReactOS、Windows 7）: Wine（パッチ 0237）の Windows Time サービス（W32Time。
-  w32time.dll）が Linux の NTP クライアントの代わりをします。ログオンのたびに、設定の補助（`settings.py ntp-status`）で
+  w32time.dll）が Linux の NTP クライアントの代わりをします。ログオンのたびに、設定の補助（`settings ntp-status`）で
   systemd-timedated が同期しているか、systemd-timesyncd のサーバー、前回の同期と同期の間隔を読み、レジストリ（`W32Time\Parameters`
   の `Type` と `NtpServer`、`DateTime\Servers` で選ばれているサーバー）に写すので、タブには Linux のサーバーと前回・次回の
-  同期が出ます。「自動的に同期する」のオン・オフは Linux の NTP のオン・オフになり（`settings.py ntp`。管理者のパスワードは
-  polkit が聞きます）、「今すぐ更新」は systemd-timesyncd を再起動して同期させます（`settings.py ntp-sync`）。XP と
+  同期が出ます。「自動的に同期する」のオン・オフは Linux の NTP のオン・オフになり（`settings ntp`。管理者のパスワードは
+  polkit が聞きます）、「今すぐ更新」は systemd-timesyncd を再起動して同期させます（`settings ntp-sync`）。XP と
   Windows 7 の画面はサービスに知らせ（設定の変更、オフでサービスを止め、オンで始める）、ReactOS の画面はレジストリに書くだけなので、
   サービスはレジストリも見張ります。その間に Linux 側で変えたときは、次の起動で Linux の設定が勝ちます。別のサーバーを選んでも
   Linux には渡さず、Linux のサーバーに戻ります（systemd-timesyncd のサーバーは設定ファイルにしかありません）。
   同期がオンのまま「日付と時刻の変更」で時刻を変えると、Linux（systemd-timedated）は同期が時刻を戻してしまうので断ります。
-  そこで設定の補助（`settings.py time`）は先に Linux の同期を切ってから時刻を設定し（時刻が設定できなかったときは同期を戻します）、
+  そこで設定の補助（`settings time`）は先に Linux の同期を切ってから時刻を設定し（時刻が設定できなかったときは同期を戻します）、
   Wine（パッチ 0245）がサービスの `Type` を NoSync にするので、「インターネット時刻」は次に開いたときから同期がオフと出ます。
   polkit は同期のオフと時刻の設定で 2 回パスワードを聞きます（別の操作のため）。
 - 電源オプション（Windows 7 の powercfg.cpl の詳細設定）: 電源プランは Windows 7 と同じくレジストリの `Control\Power` に
-  あり（パッチ 0246）、`session/screen.py` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
+  あり（パッチ 0246）、`session/screen.c` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
   「ディスプレイの電源を切る」を DPMS に、「スリープ」（無ければ「休止状態」）を logind のスリープ・休止状態にします
   （電源と電池のどちらの値かは XP と同じく今の電源で決めます）。prefix の system.reg を見張るので、変えると 30 秒ほどで効きます。
   Windows 7 のセッションでは idle-watch はこのためだけに動き、スクリーン セーバーはまだ動かしません。
 - ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
   マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
-  そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission.py` の `ClassicDialog`。ReactOS の
+  そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission-classic.c`。ReactOS の
   credui.dll の絵と Tahoma）。電源設定の初めの値は ReactOS の registry.inf から prefix の言語で入れます（ReactOS に訳の
   無い名前は英語です。`prefix/reactos.py`）。ReactOS のボリューム コントロールは「オプション」の「プロパティ」で選ぶまで
   何も出さないので、XP と同じくマスターの音量を出すようにしておきます。タスクバーの音量と電源のアイコンは ReactOS の
@@ -356,11 +357,11 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - ReactOS のシェルのネットワーク接続（ReactOS の netshell.dll、netcfgx.dll、ncpa.cpl）: Wine にはネットワーク アダプタの
   デバイスが無いので、ReactOS のセッションでは Wine の setupapi（パッチ 0261）が、アダプタのクラスを数えるときに、Linux の
   Ethernet と無線のインターフェイスのデバイスと接続のキーを、Windows のクラス インストーラと同じ形でレジストリに書きます
-  （設定の補助の `settings.py adapters` が、インターフェイスの番号、名前、udev の型名、NetworkManager のプロファイルと
+  （設定の補助の `settings adapters` が、インターフェイスの番号、名前、udev の型名、NetworkManager のプロファイルと
   その IPv4 の設定を出します）。接続の名前は ReactOS と同じ「Network Connection」に番号です。状態の画面（速度と
   送受信のバイト数）も ReactOS のものです。TCP/IP の設定は Windows と同じく
   `Tcpip\Parameters\Interfaces\{GUID}` に置き、ReactOS の「インターネット プロトコル (TCP/IP) のプロパティ」が書き換えると、
-  Wine がそれを見て（1 秒待ってから）そのプロファイルに `settings.py ipv4-set` で渡します（自動取得か手動のアドレス・マスク・
+  Wine がそれを見て（1 秒待ってから）そのプロファイルに `settings ipv4-set` で渡します（自動取得か手動のアドレス・マスク・
   ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。自動取得かどうかは GetAdaptersInfo がこの設定から
   答えます（パッチ 0260）。prefix（`prefix/reactos.py`）は、ReactOS の explorer に ReactOS の netcfgx.dll を使わせ、
   TCP/IP の画面のクラスと TCP/IP の項目（名前は nettcpip.inf から）、ReactOS の導入が書く `SearchList`（無いと ReactOS の
@@ -389,34 +390,34 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   アンマウントできませんでした）。
   LUKS で暗号化した USB メモリは `xptray.exe --unlock`（msgina の「コンピュータのロックの解除」のテンプレート）でパスワードを聞き、
   パスワードはパイプと D-Bus だけを通って UDisks2 の Unlock に渡ります。
-- .iso の「マウント」は `linux-launch.exe --mount-iso` が `session/iso_mount.py` を起動し、UDisks2 でループデバイスに
+- .iso の「マウント」は `linux-launch.exe --mount-iso` が `iso-mount`（`session/iso-mount.c`）を起動し、UDisks2 でループデバイスに
   読み取り専用でつなぎます。mountmgr.sys が CD ドライブにし、0171 で「取り出し」がアンマウントになります（ReactOS のシェルの
   「取り出し」はドライブ `\\.\E:` を開くので、0207 でその名前も mountmgr.sys のデバイスに届きます）。
 
 ### ネットワーク
 
 - マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
-  `session/network_places.py --write` を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
+  `.local/bridge/network-shortcuts --write`（`session/network-shortcuts.c`）を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
   （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
 - ネットワーク ドライブ: Wine の mpr.dll（0175〜0179）が、ネットワーク プロバイダー `linuxnp.dll`
-  （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb_connect.py` が gvfs で SMB の共有をマウントします
+  （`xp-explorer/helpers/linuxnp.c`）に接続を渡し、`smb-connect`（`session/smb-connect.c`）が gvfs で SMB の共有をマウントします
   （`dosdevices/unc` へのリンク）。パスワードは利用者の実行時ディレクトリのファイルで受け渡し、読んだらすぐ消します。
   `session/netdrive-watch.c` は、相手のコンピュータが応答しない間、そのドライブのリンクを外します（0178 と合わせて、
   ほかのドライブが待たされないようにします）。
 - 共有: XP の「共有」タブ（ntshrui.dll）は netapi32（0180〜0182）を通して `linuxshare.dll` に共有を頼み、
-  `session/smb_share.py` が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
+  `smb-share`（`session/smb-share.c`）が Samba の usershare を作ります。Samba は共有があるときだけ動かします。
 
 ### アクセス権とユーザー アカウント
 
 - Wine は DACL を拡張属性 `user.wine.dacl` に残します（0120）。XP のセッションでは 0187〜0194 で、XP のアクセス権を Linux の
-  POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（`session/posix_acl.py` と `session/wine_dacl.py` は
+  POSIX ACL とモードに反映し、Linux の権限から XP の DACL を作ります（試験用に、`tests/lib/posix_acl.py` と `tests/lib/wine_dacl.py` が
   同じ形式を Python で読み書きします）。ホームフォルダはほかの人に開きません（0189）。
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
-  `session/account.py` が polkit（`pkexec`）で root の補助プログラム（`session/account_root.py` のコピー）を動かして、
+  `account`（`session/account.c`）が polkit（`pkexec`）で root の補助プログラム（`session/account-root.c` の `win4wine-account` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
-  ダイアログ（`greeter/xp-permission.py`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
-  ユーザー アカウント制御の見た目。`greeter/w7permission.py`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+  ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
+  ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
 
 ### プリンタ
 
@@ -426,14 +427,14 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### スクリーンセーバーとロック画面（X11）
 
-- `session/screen.py` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
+- `session/screen.c` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
   （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面を起動します。XP のロック画面
   （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
-  （`greeter/shell-lock.py`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
-  Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.py` で
+  （`greeter/shell-lock.c`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
+  Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.c` で
   描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
   ReactOS のものは msgina の「コンピュータはロック中です」と、Ctrl+Alt+Del の後の「コンピュータをアンロックする」
-  （`greeter/rosdialog.py`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
+  （`greeter/rosdialog.c`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
 - Win+L と `LockWorkStation`（0167）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
   いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と
   `loginctl lock-session` でロックします。
@@ -442,19 +443,19 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - Linux の列: `linuxcols.dll`（XP の列ハンドラー）が NtQueryInformationByName（0168）でパーミッション、所有者、グループ、
   Linux のパスを出します。同じ DLL の「Linux の端末で開く」は `linux-launch.exe --terminal` を起動します。
-- ReactOS と Windows 7 のシェルでは、`session/shell_verbs.py` が .iso の「マウント」と「Linux の端末で開く」を登録します
+- ReactOS と Windows 7 のシェルでは、`session/shell-verbs.c` が .iso の「マウント」と「Linux の端末で開く」を登録します
   （`C:\xp\linux-apps` の `linux-launch.exe` を使います）。Windows 7 の端末は静的な動詞で、フォルダの窓の背景だけです。
   フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
   背景に出します。
-- キーボードの配列: XP のセッションでは、proxy のスレッドが XP の入力言語のレジストリのキーを見て `session/keyboard.py` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
+- キーボードの配列: XP のセッションでは、proxy のスレッドが XP の入力言語のレジストリのキーを見て `session/keyboard.c` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
 
 ### シェルごとの対応
 
 | 機能 | XP | ReactOS・Windows 7 |
 |---|---|---|
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
-| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell_verbs.py`。Windows 7 の端末はフォルダの窓の背景だけ） |
+| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
 | スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面。スクリーンセーバーは ReactOS だけ） |
@@ -463,13 +464,13 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ## ログイン画面（`greeter/`）
 
-- `greeter/xp-greeter.py` は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
-  画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.py` が cairo と Pango で描きます。
+- `xp-greeter`（`greeter/xp-greeter.c`）は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
+  画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
-- ログオン中とログオフ中の XP の画面は、セッションの中で `greeter/xp-splash.py` が出します。シェルが起動するまでは、
+- ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
   XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
-- XP のカーソルは `greeter/cursors.py` が利用者の user32.dll から X のカーソルテーマ（`win4wine-xp`）として作ります。
-  セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.py`。`Gtk/CursorThemeName`）でも
+- XP のカーソルは `greeter/cursors.c`（`.local/bridge/cursor-theme`）が利用者の user32.dll から X のカーソルテーマ（`win4wine-xp`）として作ります。
+  セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.c`。`Gtk/CursorThemeName`）でも
   渡します。GTK は利用者の `~/.config/gtk-3.0/settings.ini` のカーソルテーマ（KDE Plasma などが書きます）を `XCURSOR_THEME` より
   優先しますが、XSETTINGS はそれより優先します。ほかの XSETTINGS のマネージャがあればそれに任せます。ReactOS と Windows 7 のシェルも同じです。
 
@@ -477,7 +478,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - DPI は XP と同じく prefix の `HKCU\Control Panel\Desktop\LogPixels` で決めます（`prefix/display.py --dpi`）。
 - XP のシェルと Wine のアプリは、その DPI で自分で描きます（パッチ 0061 で system DPI aware にします）。
-- supervisor は同じ値を Linux のアプリに渡します（`session/dpi.py`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
+- supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
   192 以上では GTK の `GDK_SCALE` も設定します。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
@@ -487,7 +488,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   `FontSmoothing` と `FontSmoothingType`（1 か 2）で決めます（`prefix/display.py --font-smoothing`）。既定は XP と同じく「標準」です。
 - ClearType では、XP のシェルと Wine のアプリの文字をパッチ 0062 が XP と同じ方式で描きます。
   MS UI Gothic などの埋め込みビットマップのある大きさ（22 ピクセルまで）は、XP と同じく ClearType になりません。
-- supervisor は Linux のアプリにも RGB のサブピクセルで描くように伝えます（`session/dpi.py`。`Xft.rgba`、fontconfig の `rgba`）。
+- supervisor は Linux のアプリにも RGB のサブピクセルで描くように伝えます（`session/dpi.c`。`Xft.rgba`、fontconfig の `rgba`）。
   Wayland のアプリ（GTK など）は自分の設定（GNOME の `font-rgba-order` など）に従います。
 - 設定を変えると、その後に起動したプログラムから効きます。「標準」にしたときも、ClearType でログオンしたセッションの fontconfig
   （サブピクセルの並び）より prefix の設定を優先します（パッチ 0263）。動いているシェルと Linux のアプリは次のログオンからです。

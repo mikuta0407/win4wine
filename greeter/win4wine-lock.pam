@@ -1,4 +1,4 @@
-# The sessions' lock screens (greeter/xp-lock.c, greeter/shell-lock.py): the password of the
+# The sessions' lock screens (greeter/xp-lock.c, greeter/shell-lock.c): the password of the
 # logged-in user, checked as at login.
 @include common-auth
 @include common-account

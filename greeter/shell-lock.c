@@ -1,0 +1,774 @@
+/* Lock the Windows 7 or the ReactOS session behind that shell's own locked screen.
+ *
+ *   shell-lock --shell win7|reactos --assets DIR [--lang ja|en] [--grace SECONDS] [--behind]
+ *   shell-lock --shell win7|reactos --assets DIR --render OUT.png [--size WxH] [--state STATE]
+ *
+ * The session supervisor runs it (session/screen.c) as it runs XP's
+ * greeter/xp-lock.c, with the same lines on stdin and stdout, when the screen
+ * is to be locked; it is not kept waiting (no --standby), so nothing of it
+ * stays in memory while the screen is unlocked. Its window covers the screen,
+ * the WM keeps it on top (_WIN4WINE_LOCK), and it holds the keyboard and the
+ * pointer.
+ *
+ *   Windows 7 (greeter/w7logon.c, from extract/win7.py's files): the user's
+ *   tile with "Locked", the password field and Switch User, as Win+L shows
+ *   them. Switch User shows the display manager's logon screen beside the
+ *   session (dm-tool switch-to-greeter), and this one stays locked.
+ *   ReactOS (greeter/rosdialog.c, from extract/reactos.py's files): msgina's
+ *   "Computer Locked", then after Ctrl+Alt+Delete "Unlock Computer" with the
+ *   user's name and the password.
+ *
+ * PAM checks the password (/etc/pam.d/win4wine-lock, greeter/install.sh), for
+ * the session's user only; no Microsoft and no ReactOS code sees it.
+ *
+ * With --behind a screen saver is starting: the window waits unmapped until
+ * the screen saver ends, which within --grace seconds of the start unlocks
+ * without a password. Lines on stdin: yield (a screen saver starts over the
+ * locked screen), saver-ended, lock (no grace period any more); on stdout:
+ * locked (it holds the keyboard and the pointer), behind. Exit status: 0
+ * unlocked, 2 it cannot lock on this machine, any other: it failed.
+ *
+ * --render draws one STATE (locked, unlock, wrong) into a PNG file, without X.
+ *
+ * bridge-wm/build.sh builds it into .local/bridge/shell-lock. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <glib.h>
+#include <locale.h>
+#include <math.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+
+#include "lockpam.h"
+#include "rosdialog.h"
+#include "w7logon.h"
+#include "xwin.h"
+
+#define NAME "win4wine-lock"
+#define CARET_BLINK 0.53   /* s, Windows' default */
+#define GRAB_RETRY 0.1     /* s between tries to grab */
+#define LONGEST 127        /* characters of a password */
+
+static void log_line(const char *format, ...) G_GNUC_PRINTF(1, 2);
+static void log_line(const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    fputs("shell-lock: ", stderr);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+
+static void report(const char *line)
+{
+    char *text = g_strdup_printf("%s\n", line);
+    if (write(STDOUT_FILENO, text, strlen(text)) < 0) {
+        /* The session is gone. */
+    }
+    g_free(text);
+}
+
+static double monotonic(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static gboolean printable(gunichar c)
+{
+    GUnicodeType type = g_unichar_type(c);
+    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
+                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
+                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
+                         type == G_UNICODE_SPACE_SEPARATOR);
+}
+
+/* A key typed into a field of at most LONGEST characters. */
+static void edit(GString *value, const char *name, gunichar character, gboolean ctrl, gboolean alt)
+{
+    if (!strcmp(name, "BackSpace")) {
+        if (value->len)
+            g_string_truncate(value, g_utf8_find_prev_char(value->str, value->str + value->len) - value->str);
+    } else if (character && printable(character) && !ctrl && !alt && g_utf8_strlen(value->str, -1) < LONGEST)
+        g_string_append_unichar(value, character);
+}
+
+static gboolean is(const char *name, const char *a, const char *b)
+{
+    return !strcmp(name, a) || (b && !strcmp(name, b));
+}
+
+/* What a key or a click asks for */
+typedef enum { NOTHING, CHECK, WRONG, SWITCH } Action;
+
+/* ---- the shells' screens ----------------------------------------------------------------- */
+
+typedef struct Shell Shell;
+struct Shell {
+    gboolean (*caret_shown)(void);
+    void (*set_caret)(gboolean on);
+    gboolean (*caret)(void);
+    cairo_surface_t *(*render)(int width, int height);
+    void (*checking)(gboolean busy);
+    void (*wrong)(void);
+    void (*reset)(void);
+    void (*press)(int width, int height, int x, int y);
+    Action (*release)(int width, int height, int x, int y);
+    gboolean (*motion)(int width, int height, int x, int y);   /* whether the screen changed */
+    Action (*key)(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift);
+    const char *(*secret)(void);
+};
+
+static const char *user;
+
+/* The user's picture, as Linux keeps it (AccountsService, ~/.face), or NULL. */
+static char *user_picture(void)
+{
+    char *paths[] = {g_build_filename("/var/lib/AccountsService/icons", user, NULL),
+                     g_build_filename(g_get_home_dir(), ".face", NULL)};
+    char *found = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (!found && g_file_test(paths[i], G_FILE_TEST_IS_REGULAR))
+            found = g_strdup(paths[i]);
+        g_free(paths[i]);
+    }
+    return found;
+}
+
+/* Windows 7's locked computer (greeter/w7logon.c). */
+static W7Screen *w7;
+
+static gboolean w7_caret_shown(void)
+{
+    return !strcmp(w7->focus, "password") && !w7->message && !w7->busy;
+}
+
+static void w7_set_caret(gboolean on)
+{
+    w7->caret = on;
+}
+
+static gboolean w7_caret(void)
+{
+    return w7->caret;
+}
+
+static cairo_surface_t *w7_draw(int width, int height)
+{
+    return w7_render(w7, width, height);
+}
+
+static void w7_checking(gboolean busy)
+{
+    w7->busy = busy;
+}
+
+static void w7_wrong(void)
+{
+    char *text = w7_string(w7->assets, W7_IDS_WRONG);
+    w7_set_message(w7, text);
+    g_free(text);
+    g_string_truncate(w7->password, 0);
+    w7_set(w7->focus, "ok");
+}
+
+static void w7_reset(void)
+{
+    g_string_truncate(w7->password, 0);
+    w7_set_message(w7, NULL);
+    w7_set(w7->focus, "password");
+    w7->busy = FALSE;
+    w7_set(w7->hover, "");
+    w7_set(w7->pressed, "");
+}
+
+static void w7_press(int width, int height, int x, int y)
+{
+    char target[16];
+    w7_hit(w7, width, height, x, y, target);
+    if (*target) {
+        w7_set(w7->focus, strcmp(target, "tile") ? target : "password");
+        if (strcmp(target, "password"))
+            w7_set(w7->pressed, target);
+    }
+}
+
+static Action w7_activate(const char *target)
+{
+    if (!strcmp(target, "submit"))
+        return CHECK;
+    if (!strcmp(target, "ok")) {
+        w7_set_message(w7, NULL);
+        w7_set(w7->focus, "password");
+    } else if (!strcmp(target, "switch")) {
+        g_string_truncate(w7->password, 0);
+        return SWITCH;
+    }
+    /* accessibility: Windows 7 opens its Ease of Access options; there are none here */
+    return NOTHING;
+}
+
+static Action w7_release(int width, int height, int x, int y)
+{
+    char pressed[16], target[16];
+    w7_set(pressed, w7->pressed);
+    w7_set(w7->pressed, "");
+    w7_hit(w7, width, height, x, y, target);
+    return *pressed && !strcmp(target, pressed) ? w7_activate(pressed) : NOTHING;
+}
+
+static gboolean w7_motion(int width, int height, int x, int y)
+{
+    char hover[16];
+    w7_hit(w7, width, height, x, y, hover);
+    gboolean changed = strcmp(hover, w7->hover) != 0;
+    w7_set(w7->hover, hover);
+    return changed;
+}
+
+static Action w7_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
+{
+    static const char *order[] = {"password", "submit", "switch", "accessibility"};
+    if (w7->message) {
+        if (is(name, "Return", "KP_Enter") || is(name, "space", "Escape"))
+            return w7_activate("ok");
+        return NOTHING;
+    }
+    if (is(name, "Tab", "ISO_Left_Tab")) {
+        int step = !strcmp(name, "ISO_Left_Tab") || shift ? -1 : 1, current = 0;
+        for (int i = 0; i < 4; i++)
+            if (!strcmp(order[i], w7->focus))
+                current = i;
+        w7_set(w7->focus, order[((current + step) % 4 + 4) % 4]);
+    } else if (alt && is(name, "w", "W"))
+        return w7_activate("switch");
+    else if (is(name, "Return", "KP_Enter")) {
+        char focus[16];
+        w7_set(focus, w7->focus);
+        return w7_activate(is(focus, "password", "submit") ? "submit" : focus);
+    } else if (!strcmp(name, "space") && strcmp(w7->focus, "password")) {
+        char focus[16];
+        w7_set(focus, w7->focus);
+        return w7_activate(focus);
+    } else if (!strcmp(name, "Escape"))
+        g_string_truncate(w7->password, 0);
+    else if (!strcmp(w7->focus, "password")) {
+        edit(w7->password, name, character, ctrl, alt);
+        w7->caret = TRUE;
+    }
+    return NOTHING;
+}
+
+static const char *w7_secret(void)
+{
+    return w7->password->str;
+}
+
+static const Shell WINDOWS7 = {w7_caret_shown, w7_set_caret, w7_caret, w7_draw, w7_checking, w7_wrong,
+                               w7_reset, w7_press, w7_release, w7_motion, w7_key, w7_secret};
+
+/* ReactOS's "Computer Locked" and "Unlock Computer" (greeter/rosdialog.c). */
+static RosScreen *ros;
+
+static gboolean ros_caret_shown(void)
+{
+    return ros->page == ROS_UNLOCK && !ros->message &&
+           (ros->focus == ROS_IDC_UNLOCK_USERNAME || ros->focus == ROS_IDC_UNLOCK_PASSWORD);
+}
+
+static void ros_set_caret(gboolean on)
+{
+    ros->caret = on;
+}
+
+static gboolean ros_caret(void)
+{
+    return ros->caret;
+}
+
+static cairo_surface_t *ros_draw(int width, int height)
+{
+    return ros_render(ros, width, height);
+}
+
+static void ros_checking(gboolean busy)
+{
+    (void)busy;
+}
+
+static void ros_wrong(void)
+{
+    char *title = ros_string(ros->assets, ROS_IDS_COMPUTERLOCKED);
+    char *text = ros_string(ros->assets, ROS_IDS_LOCKEDWRONGPASSWORD);
+    ros_set_message(ros, title, text);
+    g_free(title);
+    g_free(text);
+    g_string_truncate(ros->password, 0);
+    ros->focus = ROS_IDC_UNLOCK_PASSWORD;
+}
+
+static void ros_reset(void)
+{
+    ros->page = ROS_LOCKED;
+    g_string_truncate(ros->password, 0);
+    ros_set_message(ros, NULL, NULL);
+    ros->pressed = 0;
+    g_string_assign(ros->user, user);
+}
+
+static void ros_press(int width, int height, int x, int y)
+{
+    if (ros->page != ROS_UNLOCK || ros->message)
+        return;
+    guint32 target = ros_hit(ros, width, height, x, y);
+    if (target) {
+        ros->focus = target;
+        if (target != ROS_IDC_UNLOCK_USERNAME && target != ROS_IDC_UNLOCK_PASSWORD)
+            ros->pressed = target;
+    }
+}
+
+static Action ros_activate(guint32 id)
+{
+    if (id == ROS_IDOK)
+        /* Only the session's user (Windows also lets an administrator log the user off). */
+        return !strcmp(ros->user->str, user) ? CHECK : WRONG;
+    if (id == ROS_IDCANCEL)
+        ros_reset();
+    return NOTHING;
+}
+
+static Action ros_release(int width, int height, int x, int y)
+{
+    guint32 pressed = ros->pressed;
+    ros->pressed = 0;
+    return pressed && ros_hit(ros, width, height, x, y) == pressed ? ros_activate(pressed) : NOTHING;
+}
+
+static gboolean ros_motion(int width, int height, int x, int y)
+{
+    (void)width, (void)height, (void)x, (void)y;
+    return FALSE;
+}
+
+static Action ros_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
+{
+    if (ros->message) {
+        if (is(name, "Return", "KP_Enter") || is(name, "space", "Escape"))
+            ros_set_message(ros, NULL, NULL);
+        return NOTHING;
+    }
+    if (ros->page == ROS_LOCKED) {
+        if (ctrl && alt && is(name, "Delete", "KP_Delete")) {
+            ros->page = ROS_UNLOCK;
+            g_string_assign(ros->user, user);
+            g_string_truncate(ros->password, 0);
+            ros->focus = ROS_IDC_UNLOCK_PASSWORD;
+        }
+        return NOTHING;
+    }
+    guint32 order[16];
+    int count = ros_tab_order(ros, order, 16);
+    if (is(name, "Tab", "ISO_Left_Tab") && count) {
+        int step = !strcmp(name, "ISO_Left_Tab") || shift ? -1 : 1, current = 0;
+        for (int i = 0; i < count; i++)
+            if (order[i] == ros->focus)
+                current = i;
+        ros->focus = order[((current + step) % count + count) % count];
+    } else if (is(name, "Return", "KP_Enter"))
+        return ros_activate(ros->focus == ROS_IDCANCEL ? ROS_IDCANCEL : ROS_IDOK);
+    else if (!strcmp(name, "Escape"))
+        return ros_activate(ROS_IDCANCEL);
+    else if (!strcmp(name, "space") && (ros->focus == ROS_IDOK || ros->focus == ROS_IDCANCEL))
+        return ros_activate(ros->focus);
+    else if (ros->focus == ROS_IDC_UNLOCK_USERNAME || ros->focus == ROS_IDC_UNLOCK_PASSWORD) {
+        edit(ros->focus == ROS_IDC_UNLOCK_USERNAME ? ros->user : ros->password, name, character, ctrl, alt);
+        ros->caret = TRUE;
+    }
+    return NOTHING;
+}
+
+static const char *ros_secret(void)
+{
+    return ros->password->str;
+}
+
+static const Shell REACTOS = {ros_caret_shown, ros_set_caret, ros_caret, ros_draw, ros_checking, ros_wrong,
+                              ros_reset, ros_press, ros_release, ros_motion, ros_key, ros_secret};
+
+/* msgina's IDS_LOCKMSG with the computer's and the user's names for its two %s. */
+static char *lock_message(const char *format, const char *domain)
+{
+    GString *out = g_string_new(NULL);
+    const char *names[2] = {domain, user};
+    int used = 0;
+    for (const char *p = format; *p; p++)
+        if (p[0] == '%' && p[1] == 's' && used < 2) {
+            g_string_append(out, names[used++]);
+            p++;
+        } else
+            g_string_append_c(out, *p);
+    return g_string_free(out, FALSE);
+}
+
+/* The shell's screen, with fontconfig pointed at its fonts; NULL with *PROBLEM. */
+static const Shell *load(const char *name, const char *assets, const char *lang, char **problem)
+{
+    const char *xdg = g_getenv("XDG_CACHE_HOME");
+    char *cache = xdg && *xdg ? g_build_filename(xdg, "win4wine/lock", NULL)
+                              : g_build_filename(g_get_home_dir(), ".cache/win4wine/lock", NULL);
+    const Shell *shell = NULL;
+    if (!strcmp(name, "win7")) {
+        W7Assets *a = w7_assets_open(assets, cache, problem);
+        if (a) {
+            char *picture = user_picture();
+            w7 = w7_screen_new(a, user, picture, NULL, 0);
+            w7->locked = TRUE;
+            g_free(picture);
+            shell = &WINDOWS7;
+        }
+    } else {
+        RosAssets *a = ros_assets_open(assets, lang, cache, problem);
+        if (a) {
+            char host[256] = "";
+            gethostname(host, sizeof(host) - 1);
+            char *dot = strchr(host, '.');
+            if (dot)
+                *dot = 0;
+            char *domain = g_utf8_strup(host, -1);
+            ros = ros_screen_new(a, user, domain);
+            ros->page = ROS_LOCKED;
+            char *format = ros_string(a, ROS_IDS_LOCKMSG);
+            ros->lock_message = lock_message(format, domain);
+            g_free(format);
+            g_free(domain);
+            shell = &REACTOS;
+        }
+    }
+    g_free(cache);
+    return shell;
+}
+
+/* ---- the window ---------------------------------------------------------------------------- */
+
+static const Shell *shell;
+static Display *d;
+static Window root, window;
+static Pixmap pixmap;
+static int width, height;
+static gboolean shown, grabbed, reported;
+static double started, grace, caret_at;
+
+static void draw(void)
+{
+    cairo_surface_t *surface = shell->render(width, height);
+    xwin_put_rows(d, pixmap, surface, 0, height);
+    cairo_surface_destroy(surface);
+    XSetWindowBackgroundPixmap(d, window, pixmap);
+    XClearWindow(d, window);
+    XFlush(d);
+}
+
+static void grab(void)
+{
+    int keyboard = XGrabKeyboard(d, window, True, GrabModeAsync, GrabModeAsync, CurrentTime);
+    int pointer = XGrabPointer(d, window, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                               GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    /* Another program may hold one, such as an open menu: it lets go when it
+     * notices that it lost the focus. */
+    XSetInputFocus(d, window, RevertToPointerRoot, CurrentTime);
+    XFlush(d);
+    grabbed = keyboard == GrabSuccess && pointer == GrabSuccess;
+    if (grabbed && !reported) {
+        reported = TRUE;
+        report("locked");
+    }
+}
+
+static void ungrab(void)
+{
+    XUngrabKeyboard(d, CurrentTime);
+    XUngrabPointer(d, CurrentTime);
+    grabbed = FALSE;
+}
+
+static void front(void)
+{
+    shell->reset();
+    draw();
+    XMapWindow(d, window);
+    XRaiseWindow(d, window);
+    shown = TRUE;
+    grab();
+}
+
+static void behind(void)
+{
+    ungrab();
+    XUnmapWindow(d, window);
+    XFlush(d);
+    shown = FALSE;
+    report("behind");
+}
+
+/* The display manager's logon screen beside this session (LightDM). */
+static void switch_user(void)
+{
+    char *tool = g_find_program_in_path("dm-tool");
+    if (!tool) {
+        log_line("no dm-tool: Switch User does nothing");
+        return;
+    }
+    char *argv[] = {tool, "switch-to-greeter", NULL};
+    GError *error = NULL;
+    if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL,
+                       NULL, &error)) {
+        log_line("cannot run dm-tool: %s", error->message);
+        g_error_free(error);
+    }
+    g_free(tool);
+}
+
+/* What a key or a click asked for; TRUE when the screen is unlocked. */
+static gboolean act(Action action)
+{
+    if (action == CHECK) {
+        shell->checking(TRUE);
+        draw();
+        char *secret = g_strdup(shell->secret());
+        gboolean right = pam_check(user, secret);
+        memset(secret, 0, strlen(secret));
+        g_free(secret);
+        if (right)
+            return TRUE;
+        shell->checking(FALSE);
+        shell->wrong();
+    } else if (action == WRONG)
+        shell->wrong();
+    else if (action == SWITCH)
+        switch_user();
+    draw();
+    return FALSE;
+}
+
+static int signal_pipe[2];
+
+static void on_signal(int number)
+{
+    (void)number;
+    char byte = 1;
+    if (write(signal_pipe[1], &byte, 1) < 0) {
+        /* already woken */
+    }
+}
+
+static int ignore_errors(Display *display, XErrorEvent *event)
+{
+    (void)display;
+    (void)event;
+    return 0;
+}
+
+static int run(gboolean start_behind)
+{
+    int input = STDIN_FILENO;
+    gboolean saver_ended = FALSE;
+    GString *buffered = g_string_new(NULL);
+
+    if (start_behind)
+        report("behind");
+    else
+        front();
+    for (;;) {
+        while (XPending(d)) {
+            XEvent e;
+            XNextEvent(d, &e);
+            if (!shown)
+                continue;
+            Action action = NOTHING;
+            if (e.type == KeyPress) {
+                unsigned int character, state = e.xkey.state;
+                const char *name = xwin_key(d, &e.xkey, &character);
+                action = shell->key(name, character, (state & ControlMask) != 0, (state & Mod1Mask) != 0,
+                                    (state & ShiftMask) != 0);
+                draw();
+            } else if ((e.type == ButtonPress || e.type == ButtonRelease) && e.xbutton.button == 1) {
+                if (e.type == ButtonPress)
+                    shell->press(width, height, e.xbutton.x_root, e.xbutton.y_root);
+                else
+                    action = shell->release(width, height, e.xbutton.x_root, e.xbutton.y_root);
+                draw();
+            } else if (e.type == MotionNotify) {
+                if (shell->motion(width, height, e.xmotion.x_root, e.xmotion.y_root))
+                    draw();
+            } else if (e.type == VisibilityNotify && e.xvisibility.state != VisibilityUnobscured) {
+                XRaiseWindow(d, window);
+                XFlush(d);
+            }
+            if (action != NOTHING && act(action))
+                return 0;
+        }
+        double now = monotonic();
+        if (shown && now >= caret_at) {
+            caret_at = now + CARET_BLINK;
+            if (shell->caret_shown()) {
+                shell->set_caret(!shell->caret());
+                draw();
+            }
+        }
+        double wait = MAX(0.0, caret_at - now);
+        if (shown && !grabbed)
+            wait = MIN(wait, GRAB_RETRY);
+        struct pollfd fds[3] = {{ConnectionNumber(d), POLLIN, 0}, {signal_pipe[0], POLLIN, 0}, {input, POLLIN, 0}};
+        int ready = poll(fds, input >= 0 ? 3 : 2, (int)ceil(wait * 1000));
+        if (ready < 0 && errno != EINTR)
+            return 1;
+        if (ready > 0 && (fds[0].revents & (POLLERR | POLLHUP)))
+            return 1;   /* the X server is gone */
+        if (ready > 0 && (fds[1].revents & POLLIN))
+            /* The session ends (or the lock is to be started again: screen.c
+             * starts another for a lock screen that ends while locked). */
+            return 1;
+        if (shown && !grabbed)
+            grab();
+        if (ready > 0 && input >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
+            char data[4096];
+            ssize_t n = read(input, data, sizeof(data));
+            if (n <= 0)
+                /* The supervisor is gone; the screen stays locked until it is unlocked. */
+                input = -1;
+            else
+                g_string_append_len(buffered, data, n);
+            char *newline;
+            while ((newline = memchr(buffered->str, '\n', buffered->len))) {
+                char *line = g_strstrip(g_strndup(buffered->str, newline - buffered->str));
+                g_string_erase(buffered, 0, newline - buffered->str + 1);
+                if (!strcmp(line, "yield") && shown)
+                    behind();
+                else if (!strcmp(line, "saver-ended") && !shown)
+                    saver_ended = TRUE;
+                else if (!strcmp(line, "lock")) {
+                    grace = 0;
+                    if (!shown)
+                        front();
+                }
+                g_free(line);
+            }
+            if (saver_ended) {
+                saver_ended = FALSE;
+                if (monotonic() - started < grace)
+                    return 0;
+                front();
+            }
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    char *shell_name = NULL, *assets = NULL, *lang = NULL, *render_file = NULL, *size = NULL, *state = NULL,
+         *user_option = NULL, *problem = NULL;
+    int dpi = 96;
+    gboolean start_behind = FALSE;
+    GOptionEntry entries[] = {
+        {"shell", 0, 0, G_OPTION_ARG_STRING, &shell_name, "win7 or reactos", "SHELL"},
+        {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets, "the shell's extracted files", "DIR"},
+        {"lang", 0, 0, G_OPTION_ARG_STRING, &lang, "ReactOS's dialogs' language (ja or en)", "LANG"},
+        {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "not used: the screens are drawn at 96 DPI", "N"},
+        {"grace", 0, 0, G_OPTION_ARG_DOUBLE, &grace, "seconds in which the screen saver's end unlocks", "SECONDS"},
+        {"behind", 0, 0, G_OPTION_ARG_NONE, &start_behind, "a screen saver is starting", NULL},
+        {"render", 0, 0, G_OPTION_ARG_FILENAME, &render_file, "draw STATE into a PNG file", "OUT.png"},
+        {"size", 0, 0, G_OPTION_ARG_STRING, &size, "the size to draw (1024x768)", "WxH"},
+        {"state", 0, 0, G_OPTION_ARG_STRING, &state, "locked, unlock or wrong", "STATE"},
+        {"user", 0, 0, G_OPTION_ARG_FILENAME, &user_option, "the user's name", "NAME"},
+        {NULL, 0, 0, 0, NULL, NULL, NULL},
+    };
+    /* Pango's fallback fonts follow the language, as in the Python version */
+    setlocale(LC_CTYPE, "");
+    GOptionContext *context = g_option_context_new(NULL);
+    GError *error = NULL;
+    g_option_context_set_summary(context, "Lock the Windows 7 or the ReactOS session behind that shell's own "
+                                          "locked screen.");
+    g_option_context_add_main_entries(context, entries, NULL);
+    if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || !shell_name || !assets ||
+        (strcmp(shell_name, "win7") && strcmp(shell_name, "reactos")) ||
+        (state && strcmp(state, "locked") && strcmp(state, "unlock") && strcmp(state, "wrong"))) {
+        fprintf(stderr, "%s\nusage: shell-lock --shell win7|reactos --assets DIR [--lang ja|en] [--grace SECONDS] "
+                        "[--behind]\n", error ? error->message : "");
+        return 2;
+    }
+    struct passwd *entry = getpwuid(getuid());
+    user = user_option ? user_option : entry ? entry->pw_name : "?";
+
+    shell = load(shell_name, assets, lang ? lang : "en", &problem);
+    if (!shell) {
+        log_line("cannot draw the lock screen: %s", problem ? problem : "?");
+        return 2;
+    }
+    if (render_file) {
+        int w = 1024, h = 768;
+        if (size && sscanf(size, "%dx%d", &w, &h) != 2)
+            return 2;
+        if (state && strcmp(state, "locked"))
+            shell->key("Delete", 0, TRUE, TRUE, FALSE);
+        if (state && !strcmp(state, "wrong"))
+            shell->wrong();
+        cairo_surface_t *surface = shell->render(w, h);
+        return cairo_surface_write_to_png(surface, render_file) == CAIRO_STATUS_SUCCESS ? 0 : 1;
+    }
+    char *pam_file = g_build_filename("/etc/pam.d", LOCK_SERVICE, NULL);
+    if (!g_file_test(pam_file, G_FILE_TEST_IS_REGULAR)) {
+        log_line("%s is missing (greeter/install.sh): no lock screen", pam_file);
+        return 2;
+    }
+
+    /* Signals end the loop through this pipe, so that the grabs are let go of. */
+    if (pipe2(signal_pipe, O_CLOEXEC | O_NONBLOCK))
+        return 1;
+    struct sigaction action = {.sa_handler = on_signal};
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    if (!(d = XOpenDisplay(NULL))) {
+        log_line("cannot open the display");
+        return 1;
+    }
+    XSetErrorHandler(ignore_errors);
+    int screen = DefaultScreen(d), depth = DefaultDepth(d, screen);
+    root = RootWindow(d, screen);
+    width = DisplayWidth(d, screen), height = DisplayHeight(d, screen);
+    XSetWindowAttributes attributes = {
+        .override_redirect = True, .background_pixel = 0,
+        .event_mask = KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | VisibilityChangeMask};
+    window = XCreateWindow(d, root, 0, 0, width, height, 0, depth, InputOutput, CopyFromParent,
+                           CWOverrideRedirect | CWBackPixel | CWEventMask, &attributes);
+    XStoreName(d, window, NAME);
+    XClassHint class_hint = {NAME, "Win4wineLock"};
+    XSetClassHint(d, window, &class_hint);
+    long one = 1;
+    XChangeProperty(d, window, XInternAtom(d, "_WIN4WINE_LOCK", False), XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&one, 1);
+    pixmap = XCreatePixmap(d, root, width, height, depth);
+    started = monotonic();
+    caret_at = started + CARET_BLINK;
+
+    int status = run(start_behind);
+    ungrab();
+    XDestroyWindow(d, window);
+    XSync(d, False);
+    return status;
+}

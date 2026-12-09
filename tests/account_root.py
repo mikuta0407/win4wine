@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""session/account_root.py with a made-up machine and fake commands: no root,
-no real accounts.
+"""session/account-root.c (.local/bridge/win4wine-account, bridge-wm/build.sh,
+or $WIN4WINE_ACCOUNT_ROOT) with a made-up machine and fake commands
+(WIN4WINE_ACCOUNT_TEST, which it takes only from a user who is not root): no
+root, no real accounts.
 
     tests/account_root.py
 """
-import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('account_root', ROOT / 'session/account_root.py')
-helper = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(helper)
+HELPER = os.environ.get('WIN4WINE_ACCOUNT_ROOT', str(ROOT / '.local/bridge/win4wine-account'))
+
+# Windows' error codes, and netapi32's.
+ACCESS_DENIED, NOT_SUPPORTED, UNEXP_NET_ERR, INVALID_PARAMETER, BUSY = 5, 50, 59, 87, 170
+MEMBER_NOT_IN_ALIAS, MEMBER_IN_ALIAS, BAD_USERNAME, USER_NOT_FOUND = 1377, 1378, 2202, 2221
+USER_EXISTS, PASSWORD_TOO_SHORT, LAST_ADMIN = 2224, 2245, 2452
 
 # A machine: the passwd and group entries, and what each command does to them.
 PASSWD = [
@@ -25,91 +32,143 @@ PASSWD = [
     ('sharer', 1004, 1004, 'Sharer', '/usr/sbin/nologin'),
 ]
 GROUPS = {'sudo': (27, ['tester']), 'users': (100, ['visitor']), 'audio': (29, [])}
+COMMANDS = ('usr/sbin/useradd', 'usr/sbin/userdel', 'usr/sbin/usermod', 'usr/sbin/chpasswd', 'usr/bin/gpasswd',
+            'usr/bin/smbpasswd', 'usr/bin/pdbedit')
+
+# Every command of the machine: it notes its call in "calls" and changes the
+# machine's "passwd", "group" and "smb.json", or fails as "fail.json" says.
+COMMAND = r"""import json, os, sys
+from pathlib import Path
+here = Path(sys.argv[0]).resolve().parents[2]
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+assert dict(os.environ) == {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, os.environ
+with open(here / 'calls', 'a') as log:
+    log.write(json.dumps([sys.argv[0].removeprefix(str(here)), *args, sys.stdin.read()]) + '\n')
+fail = json.loads((here / 'fail.json').read_text())
+if name in fail:
+    print(fail[name][1], file=sys.stderr)
+    sys.exit(fail[name][0])
+passwd = [line.split(':') for line in (here / 'passwd').read_text().splitlines()]
+groups = [line.split(':') for line in (here / 'group').read_text().splitlines()]
+smb = json.loads((here / 'smb.json').read_text())
 
 
-class Entry:
-    def __init__(self, name, uid, gid, gecos, shell):
-        self.pw_name, self.pw_uid, self.pw_gid, self.pw_gecos, self.pw_shell = name, uid, gid, gecos, shell
+def members(group):
+    row = next(row for row in groups if row[0] == group)
+    return row, [member for member in row[3].split(',') if member]
 
 
-class Group:
-    def __init__(self, name, gid, members):
-        self.gr_name, self.gr_gid, self.gr_mem = name, gid, members
+if name == 'useradd':
+    passwd.append([args[-1], 'x', '1003', '1003', args[args.index('-c') + 1], '/home/' + args[-1],
+                   args[args.index('-s') + 1]])
+    row, names = members('users')
+    row[3] = ','.join(names + [args[-1]])
+elif name == 'userdel':
+    passwd = [row for row in passwd if row[0] != args[-1]]
+    for row in groups:
+        row[3] = ','.join(member for member in row[3].split(',') if member and member != args[-1])
+elif name == 'usermod':
+    for row in passwd:
+        if row[0] == args[-1]:
+            row[4] = args[1]
+elif name == 'gpasswd':
+    option, user, group = args
+    row, names = members(group)
+    if option == '-a':
+        names.append(user)
+    else:
+        names.remove(user)
+    row[3] = ','.join(names)
+elif name == 'smbpasswd':
+    smb['accounts'] = sorted(set(smb['accounts']) | {args[-1]})
+elif name == 'pdbedit':
+    if args[0] == '-r':
+        smb['names'][args[2]] = args[3].removeprefix('--fullname=')
+    else:
+        smb['accounts'] = [account for account in smb['accounts'] if account != args[-1]]
+(here / 'passwd').write_text(''.join(':'.join(row) + '\n' for row in passwd))
+(here / 'group').write_text(''.join(':'.join(row) + '\n' for row in groups))
+(here / 'smb.json').write_text(json.dumps(smb))
+"""
+
+
+class FailTable(dict):
+    """The commands that fail: the command's name -> (exit code, message)."""
+
+    def __init__(self, directory):
+        super().__init__()
+        self.file = directory / 'fail.json'
+        self.file.write_text('{}')
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.file.write_text(json.dumps(self))
 
 
 class Machine:
-    """The passwd and group files, and the commands that change them."""
+    """The passwd and group files in a folder, and the commands that change them."""
 
-    def __init__(self):
-        self.passwd = [Entry(*row) for row in PASSWD]
-        self.groups = {name: Group(name, gid, list(members)) for name, (gid, members) in GROUPS.items()}
-        self.calls = []        # (argv, stdin)
-        self.fail = {}         # argv[0] (its basename) -> (exit code, message)
-        self.smb = set()       # Samba's accounts
-        self.smb_names = {}    # their full names, as pdbedit was told them
+    def __init__(self, directory):
+        self.dir = directory
+        (self.dir / 'passwd').write_text(''.join(f'{name}:x:{uid}:{gid}:{gecos}:/home/{name}:{shell}\n'
+                                                 for name, uid, gid, gecos, shell in PASSWD))
+        (self.dir / 'group').write_text(''.join(f'{name}:x:{gid}:{",".join(members)}\n'
+                                                for name, (gid, members) in GROUPS.items()))
+        (self.dir / 'smb.json').write_text('{"accounts": [], "names": {}}')
+        self.fail = FailTable(self.dir)
+        for command in COMMANDS:
+            path = self.dir / command
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#!{sys.executable}\n' + COMMAND)
+            path.chmod(0o755)
 
-    def passwd_entries(self):
-        return list(self.passwd)
+    @property
+    def calls(self):
+        """[(argv, stdin)]"""
+        path = self.dir / 'calls'
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [(row[:-1], row[-1]) for row in rows]
 
-    def group_entries(self):
-        return list(self.groups.values())
+    @property
+    def smb(self):
+        return set(json.loads((self.dir / 'smb.json').read_text())['accounts'])
 
-    def run(self, argv, stdin=None):
-        self.calls.append((list(argv), stdin))
-        name = argv[0].rsplit('/', 1)[-1]
-        if name in self.fail:
-            code, message = self.fail[name]
-            return subprocess.CompletedProcess(argv, code, '', message)
-        args = argv[1:]
-        if name == 'useradd':
-            user = args[-1]
-            shell = args[args.index('-s') + 1]
-            self.passwd.append(Entry(user, 1003, 1003, args[args.index('-c') + 1], shell))
-            self.groups['users'].gr_mem.append(user)
-        elif name == 'userdel':
-            self.passwd = [entry for entry in self.passwd if entry.pw_name != args[-1]]
-            for group in self.groups.values():
-                group.gr_mem = [member for member in group.gr_mem if member != args[-1]]
-        elif name == 'usermod':
-            for entry in self.passwd:
-                if entry.pw_name == args[-1]:
-                    entry.pw_gecos = args[1]
-        elif name == 'gpasswd':
-            option, user, group = args
-            members = self.groups[group].gr_mem
-            if option == '-a':
-                members.append(user)
-            else:
-                members.remove(user)
-        elif name == 'smbpasswd':
-            self.smb.add(argv[-1])
-        elif name == 'pdbedit':
-            if args[0] == '-r':
-                self.smb_names[args[2]] = args[3].removeprefix('--fullname=')
-            else:
-                self.smb.discard(argv[-1])
-        return subprocess.CompletedProcess(argv, 0, '', '')
+    @property
+    def smb_names(self):
+        return json.loads((self.dir / 'smb.json').read_text())['names']
 
-    def sudo_members(self):
-        return list(self.groups['sudo'].gr_mem)
+    def passwd(self):
+        return [line.split(':') for line in (self.dir / 'passwd').read_text().splitlines()]
+
+    def members(self, group):
+        row = next(line.split(':') for line in (self.dir / 'group').read_text().splitlines()
+                   if line.startswith(group + ':'))
+        return [member for member in row[3].split(',') if member]
+
+    def join(self, group, user):
+        lines = (self.dir / 'group').read_text().splitlines()
+        lines = [line + (',' if not line.endswith(':') else '') + user if line.startswith(group + ':') else line
+                 for line in lines]
+        (self.dir / 'group').write_text('\n'.join(lines) + '\n')
 
 
 class Accounts(unittest.TestCase):
     def setUp(self):
-        self.machine = Machine()
-        self.system = helper.System(self.machine.run, self.machine.passwd_entries, self.machine.group_entries)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.machine = Machine(Path(temporary.name).resolve())
+
+    def run_helper(self, argv, stdin='', uid=1000):
+        return subprocess.run([HELPER, *argv], input=stdin, capture_output=True, text=True,
+                              env={'WIN4WINE_ACCOUNT_TEST': str(self.machine.dir), 'PKEXEC_UID': str(uid)})
 
     def answer(self, argv, stdin='', uid=1000):
-        return helper.answer(self.system, uid, argv, stdin).split('\n')
+        done = self.run_helper(argv, stdin, uid)
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        return done.stdout.split('\n')
 
     def names(self):
-        return [entry.pw_name for entry in self.machine.passwd]
-
-    def test_accounts(self):
-        # Users with a login shell, and those for sharing only (nologin's); not
-        # the system's, and not those locked with /bin/false.
-        self.assertEqual([account.name for account in self.system.accounts()], ['tester', 'visitor', 'sharer'])
-        self.assertEqual([account.logs_on for account in self.system.accounts()], [True, True, False])
+        return [row[0] for row in self.machine.passwd()]
 
     def test_add(self):
         self.assertEqual(self.answer(['add', 'anna', 'Anna Lee'], 'pw1\n'), ['ok', ''])
@@ -118,25 +177,25 @@ class Accounts(unittest.TestCase):
                       [tuple(argv) for argv, _ in self.machine.calls])
         self.assertIn('anna', self.machine.smb)
         # For sharing only, and still an account: it can be changed.
-        self.assertFalse(self.system.account('anna').logs_on)
+        self.assertEqual(next(row for row in self.machine.passwd() if row[0] == 'anna')[6], '/usr/sbin/nologin')
         self.assertEqual(self.answer(['fullname', 'anna', 'Anna']), ['ok', ''])
 
     def test_add_refusals(self):
-        self.assertEqual(self.answer(['add', 'Bad Name', 'x'], 'pw\n')[:2], ['error', str(helper.BAD_USERNAME)])
-        self.assertEqual(self.answer(['add', 'anna', 'a:b'], 'pw\n')[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['add', 'anna', 'a,b'], 'pw\n')[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['add', 'anna', 'x' * 257], 'pw\n')[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['add', 'anna', 'x'], '\n')[:2], ['error', str(helper.PASSWORD_TOO_SHORT)])
-        self.assertEqual(self.answer(['add', 'anna', 'x'], 'a\rb\n')[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\nmore\n')[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['add', 'tester', 'x'], 'pw\n')[:2], ['error', str(helper.USER_EXISTS)])
-        self.assertEqual(self.answer(['add', 'daemon', 'x'], 'pw\n')[:2], ['error', str(helper.USER_EXISTS)])
+        self.assertEqual(self.answer(['add', 'Bad Name', 'x'], 'pw\n')[:2], ['error', str(BAD_USERNAME)])
+        self.assertEqual(self.answer(['add', 'anna', 'a:b'], 'pw\n')[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['add', 'anna', 'a,b'], 'pw\n')[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['add', 'anna', 'x' * 257], 'pw\n')[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['add', 'anna', 'x'], '\n')[:2], ['error', str(PASSWORD_TOO_SHORT)])
+        self.assertEqual(self.answer(['add', 'anna', 'x'], 'a\rb\n')[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\nmore\n')[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['add', 'tester', 'x'], 'pw\n')[:2], ['error', str(USER_EXISTS)])
+        self.assertEqual(self.answer(['add', 'daemon', 'x'], 'pw\n')[:2], ['error', str(USER_EXISTS)])
         self.assertEqual(self.machine.calls, [])
 
     def test_half_made_add_is_undone(self):
         self.machine.fail['smbpasswd'] = (1, 'smbpasswd: broken')
         reply = self.answer(['add', 'anna', 'Anna'], 'pw1\n')
-        self.assertEqual(reply[:2], ['error', str(helper.UNEXP_NET_ERR)])
+        self.assertEqual(reply[:2], ['error', str(UNEXP_NET_ERR)])
         self.assertNotIn('anna', self.names())
         self.assertEqual(self.machine.calls[-1][0], ['/usr/sbin/userdel', '-r', 'anna'])
 
@@ -145,13 +204,15 @@ class Accounts(unittest.TestCase):
         self.answer(['password', 'anna'], 'Other one\n')
         for argv, stdin in self.machine.calls:
             self.assertFalse(any('Secret pw 1' in word or 'Other one' in word for word in argv), argv)
+        self.assertEqual([stdin for argv, stdin in self.machine.calls if argv[0].endswith('chpasswd')],
+                         ['anna:Secret pw 1\n', 'anna:Other one\n'])
         sent = [stdin for _, stdin in self.machine.calls if stdin]
         self.assertTrue(any('Secret pw 1' in stdin for stdin in sent))
         self.assertTrue(any('Other one' in stdin for stdin in sent))
 
     def test_caller_must_be_in_sudo(self):
-        self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\n', uid=1001)[:2], ['error', str(helper.ACCESS_DENIED)])
-        self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\n', uid=0)[:2], ['error', str(helper.ACCESS_DENIED)])
+        self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\n', uid=1001)[:2], ['error', str(ACCESS_DENIED)])
+        self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\n', uid=0)[:2], ['error', str(ACCESS_DENIED)])
         self.assertEqual(self.machine.calls, [])
 
     def test_delete(self):
@@ -159,86 +220,114 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.answer(['delete', 'anna']), ['ok', ''])
         self.assertNotIn('anna', self.names())
         self.assertNotIn('anna', self.machine.smb)
-        self.assertEqual(self.answer(['delete', 'anna'])[:2], ['error', str(helper.USER_NOT_FOUND)])
-        self.assertEqual(self.answer(['delete', 'daemon'])[:2], ['error', str(helper.USER_NOT_FOUND)])
+        self.assertEqual(self.answer(['delete', 'anna'])[:2], ['error', str(USER_NOT_FOUND)])
+        self.assertEqual(self.answer(['delete', 'daemon'])[:2], ['error', str(USER_NOT_FOUND)])
 
     def test_delete_refusals(self):
         # The account in use is never deleted, even by its own administrator.
-        self.assertEqual(self.answer(['delete', 'tester'])[:2], ['error', str(helper.ACCESS_DENIED)])
-        self.machine.groups['sudo'].gr_mem.append('visitor')
+        self.assertEqual(self.answer(['delete', 'tester'])[:2], ['error', str(ACCESS_DENIED)])
+        self.machine.join('sudo', 'visitor')
         self.assertEqual(self.answer(['delete', 'tester'], uid=1001), ['ok', ''])
         self.assertNotIn('tester', self.names())
 
     def test_delete_busy(self):
         self.answer(['add', 'anna', 'Anna'], 'pw\n')
         self.machine.fail['userdel'] = (8, 'userdel: user anna is currently used by process 42')
-        self.assertEqual(self.answer(['delete', 'anna'])[:2], ['error', str(helper.BUSY)])
+        self.assertEqual(self.answer(['delete', 'anna'])[:2], ['error', str(BUSY)])
         self.assertIn('anna', self.machine.smb, 'the Samba entry stays with a busy account')
 
     def test_password(self):
         self.answer(['add', 'anna', 'Anna'], 'pw\n')
         self.assertEqual(self.answer(['password', 'anna'], 'new pw\n'), ['ok', ''])
-        self.assertEqual(self.answer(['password', 'nobody'], 'x\n')[:2], ['error', str(helper.USER_NOT_FOUND)])
-        self.assertEqual(self.answer(['password', 'anna'], '\n')[:2], ['error', str(helper.PASSWORD_TOO_SHORT)])
+        self.assertEqual(self.answer(['password', 'nobody'], 'x\n')[:2], ['error', str(USER_NOT_FOUND)])
+        self.assertEqual(self.answer(['password', 'anna'], '\n')[:2], ['error', str(PASSWORD_TOO_SHORT)])
 
     def test_fullname(self):
         self.assertEqual(self.answer(['fullname', 'visitor', 'Visitor Two']), ['ok', ''])
-        entry = next(e for e in self.machine.passwd if e.pw_name == 'visitor')
-        self.assertEqual(entry.pw_gecos, 'Visitor Two')
+        entry = next(row for row in self.machine.passwd() if row[0] == 'visitor')
+        self.assertEqual(entry[4], 'Visitor Two')
         # Samba's copy follows.
         self.assertEqual(self.machine.smb_names, {'visitor': 'Visitor Two'})
         # An account Samba does not know is renamed all the same.
         self.machine.fail['pdbedit'] = (255, 'Username not found!')
         self.assertEqual(self.answer(['fullname', 'visitor', '-x']), ['ok', ''])
-        self.assertEqual(self.answer(['fullname', 'visitor', 'a:b'])[:2], ['error', str(helper.INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['fullname', 'visitor', 'a:b'])[:2], ['error', str(INVALID_PARAMETER)])
 
     def test_group_add_and_remove(self):
         self.assertEqual(self.answer(['group', 'add', 'sudo', 'visitor']), ['ok', ''])
-        self.assertIn('visitor', self.machine.sudo_members())
-        self.assertEqual(self.answer(['group', 'add', 'sudo', 'visitor'])[:2], ['error', str(helper.MEMBER_IN_ALIAS)])
+        self.assertIn('visitor', self.machine.members('sudo'))
+        self.assertEqual(self.answer(['group', 'add', 'sudo', 'visitor'])[:2], ['error', str(MEMBER_IN_ALIAS)])
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'visitor']), ['ok', ''])
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'visitor'])[:2],
-                         ['error', str(helper.MEMBER_NOT_IN_ALIAS)])
+                         ['error', str(MEMBER_NOT_IN_ALIAS)])
 
     def test_last_admin(self):
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'tester'], uid=1000)[:2],
-                         ['error', str(helper.LAST_ADMIN)])
+                         ['error', str(LAST_ADMIN)])
         # audio is not a group win4wine manages.
         self.assertEqual(self.answer(['group', 'remove', 'audio', 'tester'])[:2],
-                         ['error', str(helper.INVALID_PARAMETER)])
+                         ['error', str(INVALID_PARAMETER)])
 
     def test_last_admin_who_can_log_on(self):
         # An administrator for sharing only cannot log on, so does not count.
         self.assertEqual(self.answer(['group', 'add', 'sudo', 'sharer']), ['ok', ''])
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'tester'])[:2],
-                         ['error', str(helper.LAST_ADMIN)])
+                         ['error', str(LAST_ADMIN)])
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'sharer']), ['ok', ''])
         self.answer(['group', 'add', 'sudo', 'sharer'])
         self.assertEqual(self.answer(['delete', 'sharer']), ['ok', ''])
 
     def test_group_names(self):
-        self.assertEqual(self.answer(['group', 'add', 'root', 'visitor'])[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['group', 'add', 'sudo', 'nobody'])[:2], ['error', str(helper.USER_NOT_FOUND)])
+        self.assertEqual(self.answer(['group', 'add', 'root', 'visitor'])[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['group', 'add', 'sudo', 'nobody'])[:2], ['error', str(USER_NOT_FOUND)])
 
     def test_arguments(self):
-        self.assertEqual(self.answer(['add'])[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['nothing', 'x'])[:2], ['error', str(helper.INVALID_PARAMETER)])
-        self.assertEqual(self.answer([])[:2], ['error', str(helper.INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['add'])[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer(['nothing', 'x'])[:2], ['error', str(INVALID_PARAMETER)])
+        self.assertEqual(self.answer([])[:2], ['error', str(INVALID_PARAMETER)])
 
     def test_missing_command(self):
-        def missing(argv, stdin=None):
-            raise FileNotFoundError(argv[0])
-        self.system.run = missing
-        self.assertEqual(self.answer(['delete', 'visitor'])[:2], ['error', str(helper.NOT_SUPPORTED)])
+        (self.machine.dir / 'usr/sbin/userdel').unlink()
+        reply = self.answer(['delete', 'visitor'])
+        self.assertEqual(reply[:3], ['error', str(NOT_SUPPORTED), '/usr/sbin/userdel is not installed'])
 
+    def test_without_samba(self):
+        # No pdbedit: the account goes all the same, and its name changes.
+        (self.machine.dir / 'usr/bin/pdbedit').unlink()
+        self.assertEqual(self.answer(['fullname', 'visitor', 'V']), ['ok', ''])
+        self.assertEqual(self.answer(['delete', 'visitor']), ['ok', ''])
+        self.assertNotIn('visitor', self.names())
 
-class Names(unittest.TestCase):
-    def test_check_name(self):
-        self.assertEqual(helper.check_name('visitor'), 'visitor')
-        for name in ('Visitor', 'a b', '1abc', 'x' * 33, '', None):
-            with self.assertRaises(helper.Refused, msg=repr(name)):
-                helper.check_name(name)
+    def test_accounts(self):
+        # Users with a login shell, and those for sharing only (nologin's) are
+        # accounts; not the system's, and not those locked with /bin/false.
+        for name, code in (('tester', None), ('visitor', None), ('sharer', None), ('daemon', USER_NOT_FOUND),
+                           ('locked', USER_NOT_FOUND), ('root', USER_NOT_FOUND)):
+            reply = self.answer(['fullname', name, 'New Name'])
+            self.assertEqual(reply[:2], ['ok', ''] if code is None else ['error', str(code)], name)
+
+    def test_names(self):
+        for name in ('Visitor', 'a b', '1abc', 'x' * 33, ''):
+            self.assertEqual(self.answer(['delete', name])[:2], ['error', str(BAD_USERNAME)], name)
+
+    def test_what_a_command_says(self):
+        self.machine.fail['gpasswd'] = (3, 'gpasswd:  group   is\n locked')
+        self.assertEqual(self.answer(['group', 'add', 'sudo', 'visitor']),
+                         ['error', str(UNEXP_NET_ERR), 'gpasswd: group is locked', ''])
+
+    def test_runs_only_as_installed(self):
+        # Without the test's folder: not root, so nothing at all.
+        done = subprocess.run([HELPER, 'delete', 'visitor'], capture_output=True, text=True, env={'PKEXEC_UID': '1000'})
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertIn('runs as root', done.stderr)
+        # With it, but without a caller.
+        done = subprocess.run([HELPER, 'delete', 'visitor'], capture_output=True, text=True,
+                              env={'WIN4WINE_ACCOUNT_TEST': str(self.machine.dir)})
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertEqual(self.machine.calls, [])
 
 
 if __name__ == '__main__':
+    if not os.access(HELPER, os.X_OK):
+        sys.exit(f'{HELPER} is not built (bridge-wm/build.sh)')
     unittest.main()

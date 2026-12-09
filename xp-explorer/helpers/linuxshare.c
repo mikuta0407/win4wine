@@ -8,12 +8,12 @@
  * A share is a Samba usershare, a file in /var/lib/samba/usershares that
  * Samba reads as it changes. Lists are read from those files here, since XP
  * asks for them again and again (its hand on a shared folder's icon). Shares
- * are made and removed by smb_share.py beside this DLL (session/smb_share.py),
+ * are made and removed by smb-share beside this DLL (session/smb-share.c),
  * which runs "net usershare" and starts and stops Samba.
  *
  * "Allow network users to change my files" is Everyone's access in the
  * share's security descriptor: full control with it, reading without. Visitors,
- * guests or with an account, act as win4wine-net (session/samba_setup.py).
+ * guests or with an account, act as win4wine-net (session/samba-setup.c).
  *
  * A usershare names a Linux folder; the Windows path it was shared by is kept
  * in HKLM\Software\win4wine\Shares, since several can lead to one folder, and
@@ -372,7 +372,7 @@ static NET_API_STATUS save_share(const struct share *share)
     add_line(&request, "comment", comment);
     if (share->writable) add_line(&request, "writable", L"1");
     reply[0] = 0;
-    if ((ret = run_helper(module, L"smb_share.py", &request, reply, sizeof(reply)))) return ret;
+    if ((ret = run_helper(module, L"smb-share", &request, reply, sizeof(reply)))) return ret;
     reply[strcspn(reply, "\n")] = 0;
     if (MultiByteToWideChar(CP_UTF8, 0, reply, -1, unix_path, MAX_PATH))
         keep_path(share->name, share->path, unix_path);
@@ -460,7 +460,7 @@ NET_API_STATUS WINAPI ShareProviderDel(const WCHAR *name, DWORD reserved)
     if ((ret = find_share(name, &share))) return ret;
     request.length = sprintf(request.text, "op=delete\n");
     add_line(&request, "name", share.name);
-    if ((ret = run_helper(module, L"smb_share.py", &request, NULL, 0))) return ret;
+    if ((ret = run_helper(module, L"smb-share", &request, NULL, 0))) return ret;
     forget_path(share.name);
     return NERR_Success;
 }
@@ -644,7 +644,7 @@ static HRESULT WINAPI machine_InitiateInteractiveLogon(machine *self, BSTR user,
     return E_NOTIMPL;
 }
 
-/* Guests come and go with the shares (session/smb_share.py): nothing to do. */
+/* Guests come and go with the shares (session/smb-share.c): nothing to do. */
 static HRESULT WINAPI machine_guest(machine *self, int kind)
 {
     (void)self; (void)kind;

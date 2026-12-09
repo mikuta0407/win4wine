@@ -41,7 +41,7 @@ index 0bef83ce..41b23728 100644
   */
 +/* win4wine: the mouse and keyboard settings that the Linux system applies too
 + * (Mouse and Keyboard Properties), passed to the session's settings helper
-+ * (WIN4WINE_SETTINGS, session/settings.py), which sets the X server's or the
++ * (WIN4WINE_SETTINGS, session/settings.c), which sets the X server's or the
 + * compositor's input. It gets them all, whichever changed. */
 +static void linux_input_settings( UINT action )
 +{

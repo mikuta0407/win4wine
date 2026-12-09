@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""session/posix_acl.py on temporary folders: the mask, named users, default ACLs and can_pass. No Wine,
+"""tests/lib/posix_acl.py on temporary folders: the mask, named users, default ACLs and can_pass. No Wine,
 no root. Skipped where the file system has no POSIX ACLs.
 
     tests/posix_acl.py
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('posix_acl', ROOT / 'session/posix_acl.py')
+spec = importlib.util.spec_from_file_location('posix_acl', ROOT / 'tests/lib/posix_acl.py')
 acl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(acl)
 

@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""session/iso_mount.py with a stand-in for udisksctl and made-up /sys and
-/proc/self/mounts. No Wine, no UDisks2, no loop devices.
+"""iso-mount (session/iso-mount.c) with a stand-in for udisksctl and made-up
+/sys/block and /proc/self/mounts. No Wine, no UDisks2, no loop devices. Build
+first: bridge-wm/build.sh.
 
     tests/iso_mount.py
 """
-import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('iso_mount_helper', ROOT / 'session/iso_mount.py')
-helper = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(helper)
+ISO_MOUNT = ROOT / '.local/bridge/iso-mount'
 
 # udisksctl: notes its arguments and answers as the file COMMAND.ctl says
 # ("STATUS" on the first line, then the text), else with success. A mount adds
@@ -55,18 +54,16 @@ class Mount(unittest.TestCase):
         self.addCleanup(os.environ.__setitem__, 'PATH', old_path)
         if old_runtime is not None:
             self.addCleanup(os.environ.__setitem__, 'XDG_RUNTIME_DIR', old_runtime)
-        real_loop, real_mounted = helper.loop_device, helper.mounted
-        self.addCleanup(setattr, helper, 'loop_device', real_loop)
-        self.addCleanup(setattr, helper, 'mounted', real_mounted)
-        helper.loop_device = lambda image: real_loop(image, str(self.root / 'sys'))
-        helper.mounted = lambda device: real_mounted(device, str(self.root / 'mounts'))
+        self.env = dict(os.environ, WIN4WINE_SYS_BLOCK=str(self.root / 'sys'), WIN4WINE_MOUNTS=str(self.root / 'mounts'))
 
     def calls(self):
         path = self.root / 'calls'
         return [line.split()[0] for line in path.read_text().splitlines()] if path.exists() else []
 
     def result(self, image=None):
-        helper.main(str(image or self.image), str(self.root / 'result'))
+        self.env['PATH'] = os.environ['PATH']
+        subprocess.run([str(ISO_MOUNT), str(image or self.image), str(self.root / 'result')], env=self.env,
+                       check=True, stderr=subprocess.DEVNULL)
         return (self.root / 'result').read_text().split('\n')
 
     def answer(self, command, status, text):

@@ -38,8 +38,8 @@ def load(name, relative):
     return module
 
 
-acl = load('posix_acl', 'session/posix_acl.py')
-wdacl = load('wine_dacl', 'session/wine_dacl.py')
+acl = load('posix_acl', 'tests/lib/posix_acl.py')
+wdacl = load('wine_dacl', 'tests/lib/wine_dacl.py')
 
 SID_USER = 'S-1-5-21-0-0-0-1000'
 SID_ALIAS = {'SY': 'S-1-5-18', 'WD': 'S-1-1-0', 'BA': 'S-1-5-32-544', 'BU': 'S-1-5-32-545',

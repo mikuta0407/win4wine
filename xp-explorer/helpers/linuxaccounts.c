@@ -8,7 +8,7 @@
  * and advapi32 asks it for names of accounts (patch 0185).
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
- * or nologin's, as new ones have: for sharing only (session/account_root.py's
+ * or nologin's, as new ones have: for sharing only (session/account-root.c's
  * rule). Its SID is S-1-5-21-0-0-0-UID, Wine's
  * computer SID with the uid; the session's user is always -1000, as Wine's
  * token says, and a Linux user with uid 1000 who is not the session's is left
@@ -17,8 +17,8 @@
  * Guests and Backup Operators have no Linux group, and refuse changes.
  *
  * Reading parses /etc/passwd and /etc/group (Z:) on each call, as they are
- * small. Changes are made by session/account.py beside this DLL, which runs
- * session/account_root.py through pkexec (session/account_setup.py), so that
+ * small. Changes are made by "account" beside this DLL (session/account.c), which runs
+ * session/account-root.c through pkexec (session/account-setup.c), so that
  * no password goes on a command line. pkexec may first ask for an
  * administrator's password (the session's permission prompt), so a change gets
  * longer than other helpers.
@@ -103,14 +103,14 @@ struct rid_sid
 
 static HINSTANCE module;
 
-/* More than account.py's own limit (TIMEOUT): the time the prompt may wait for
+/* More than the helper's own limit (TIMEOUT): the time the prompt may wait for
  * its turn and for the password. The window that waits does not answer, which
  * the faded screen behind the prompt hides. */
 #define ACCOUNT_MS 420000
 
 static DWORD run_account(struct request *request)
 {
-    return run_helper_for(module, L"account.py", request, NULL, 0, ACCOUNT_MS);
+    return run_helper_for(module, L"account", request, NULL, 0, ACCOUNT_MS);
 }
 
 /* ---- Reading the files -------------------------------------------------- */
@@ -825,7 +825,7 @@ done:
     return ret;
 }
 
-/* Changes the members of a group: each member goes to session/account.py.
+/* Changes the members of a group: each member goes to session/account.c.
  * Power Users and Users are both Linux's "users", so a member who is there
  * already is no failure for them. */
 static NET_API_STATUS change_members(const WCHAR *name, DWORD level, BYTE *buffer, DWORD count, const WCHAR *action)

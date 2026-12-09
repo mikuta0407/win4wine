@@ -146,6 +146,11 @@ def stage_media(prefix, wine=None):
         if source.is_file() and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+    # Fonts that a later extraction added (MS Mincho in Japanese XP's).
+    fonts = prefix / 'drive_c/windows/Fonts'
+    for source in sorted((assets / 'fonts').glob('*')) if fonts.is_dir() else ():
+        if not (fonts / source.name).exists():
+            shutil.copyfile(source, fonts / source.name)
     # XP's system icons (IDI_APPLICATION and the message box icons) are read
     # from XP's user32.dll as data (Wine 0141), under a name that is not taken
     # for the loaded user32.

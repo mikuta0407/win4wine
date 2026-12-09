@@ -1,11 +1,11 @@
-/* Asking a Linux helper script beside the calling DLL, as win4wine's network
+/* Asking a Linux helper beside the calling DLL, as win4wine's network
  * provider (linuxnp.c) and share provider (linuxshare.c) do.
  *
  * Wine gives a Linux program neither its standard input nor its exit status:
  * the request, which may hold a password, goes into a file in the user's
  * runtime directory (/run/user/UID, which only they can enter), which the
  * helper deletes as soon as it has read it, and the answer comes back in
- * another (session/smb_connect.py's serve()).
+ * another (session/request.c's request_serve()).
  *
  * Only kernel32 and the C runtime. */
 #include <stdio.h>
@@ -69,7 +69,7 @@ static void add_line(struct request *request, const char *key, const WCHAR *valu
     SecureZeroMemory(utf8, sizeof(utf8));
 }
 
-/* Runs the script NAME beside OWNER's file with REQUEST, and waits MS for it.
+/* Runs the helper NAME beside OWNER's file with REQUEST, and waits MS for it.
  * Returns 0 with what its answer says after "ok", lines of UTF-8, in REPLY, or
  * a Windows error. */
 static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *request, char *reply, size_t reply_size,
@@ -105,7 +105,7 @@ static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *re
                                 "result=%s\n", unix_answer);
     if (request->overflow || request->length >= sizeof(request->text)) return ERROR_INVALID_PARAMETER;
     if (!(helper = unix_name(script))) return ERROR_NO_NETWORK;
-    length = _snwprintf(line, ARRAYSIZE(line), L"/usr/bin/env -u WINEDEBUG python3 -I \"");
+    length = _snwprintf(line, ARRAYSIZE(line), L"/usr/bin/env -u WINEDEBUG \"");
     if (!MultiByteToWideChar(CP_UNIXCP, 0, helper, -1, line + length, ARRAYSIZE(line) - length - 160))
     {
         HeapFree(GetProcessHeap(), 0, helper);

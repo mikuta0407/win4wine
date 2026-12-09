@@ -211,10 +211,11 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
 
 ## カーソルとログオン画面
 
-- カーソル: `greeter/cursors.py --win7` が、Windows 7 の Aero の配色（shell-cursors の部品のマニフェストにある既定の割り当て）の
+- カーソル: `greeter/cursors.c`（`.local/bridge/cursor-theme --win7`）が、Windows 7 の Aero の配色（shell-cursors の部品のマニフェストにある既定の割り当て）の
   `.cur`・`.ani` を X のカーソルのテーマ `win4wine-win7` にします。画像の影は Windows 7 のファイルに入っているものです。待ち（`aero_busy.ani`）と
   バックグラウンドで作業中（`aero_working.ani`）は動くカーソルです。Wine のアプリも Linux のアプリも、このテーマのカーソルを使います。
-- ログオン画面: `greeter/win7-greeter.py`（LightDM の greeter）が、Windows 7 の LogonUI の画面を描きます（`greeter/w7logon.py`）。
+- ログオン画面: `greeter/win7-greeter.c`（LightDM の greeter。`bridge-wm/build.sh` が作り、`greeter/install.sh --win7` が
+  `/usr/local/libexec/win4wine-win7-greeter` に入れます）が、Windows 7 の LogonUI の画面を描きます（`greeter/w7logon.c`）。
   背景（imageres.dll。画面の縦横比に近いもの）、利用者の写真とその枠、パスワードの欄と矢印のボタン、下のボタンと文字（authui.dll と
   その MUI、メイリオ）、エディションの名前（basebrd.dll）は、メディアのファイルのものです。大きさや位置は authui のレイアウトの
   ファイル（UIFILE）と、Windows 7 SP1 の実機（1024x768 と 1280x800）で測ったものです。パスワードが違うときのメッセージ、
@@ -225,19 +226,19 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
   「ユーザーの切り替え」・Esc・Alt+W で一覧に戻ります。枠の絵（authui.dll）、間隔、位置、ボタンの大きさは実機
   （1280x800、2 人と 4 人、長い名前）で測りました。画面に 1 行で入らない人数のときの折り返しは測っていません。
 - ログオン後と終わるとき: シェルが動き出すまで「ようこそ」、ログオフ中は「ログオフしています...」、終了と再起動では
-  「シャットダウンしています...」を、ログオン画面の背景に回る印と一緒に出します（`greeter/w7-splash.py`）。文字は
+  「シャットダウンしています...」を、ログオン画面の背景に回る印と一緒に出します（`greeter/w7-splash.c`）。文字は
   winlogon.exe と wininit.exe の MUI、回る印は imageres.dll の BITMAP 5000〜5004（18 コマ）、並び方は authui のレイアウト（状態の表示）と
   実機で測ったものです。ログオン画面と同じファイルを使うので、`--greeter` で入れたときに出ます（session.json の `welcome_screen` で止められます）。
 - 管理者のパスワード: Linux が管理者のパスワードを求めるとき（polkit。設定の画面で Linux の設定を変えるときなど）、X11 の
   セッションの polkit のエージェント（`session/polkit-agent.c`）が、Windows 7 のユーザー アカウント制御の資格情報の画面の形で
-  聞きます（`greeter/w7permission.py`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、
+  聞きます（`greeter/permission-w7.c`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、
   盾の帯、プログラムと操作、polkit のメッセージ、選んだ利用者のタイル（写真と枠、名前、パスワードの欄）、「はい」「いいえ」を出します。
-  枠・ボタン・タイルの背景は aero.msstyles（`greeter/aero.py` が形式 4 を読みます）、盾・エラー・プログラムのアイコンは
+  枠・ボタン・タイルの背景は aero.msstyles（`greeter/aero.c` が形式 4 を読みます）、盾・エラー・プログラムのアイコンは
   imageres.dll、写真の枠は authui.dll、文字はメイリオか Segoe UI です。位置と大きさは実機（管理者に資格情報を求める設定、
   `ConsentPromptBehaviorAdmin` 1 で出したもの）で測りました。パスワードが違うときは Windows 7 と同じく、エラーの分だけ高くなって
   画面の中央に残ります。言葉は win4wine のもの（XP の画面と同じ）で、「詳細を表示する」はありません。利用者の写真は Linux の
   アカウントのもの（AccountsService）か Windows 7 の既定の `user.bmp` です。キーボードとポインタはこの画面が持ちます（XP と同じ）。
-  ロック画面（Win+L、スタートメニューの「ロック」、スリープの前）は Windows 7 の Win+L の画面です（`greeter/shell-lock.py`。
+  ロック画面（Win+L、スタートメニューの「ロック」、スリープの前）は Windows 7 の Win+L の画面です（`greeter/shell-lock.c`。
   [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。スクリーンセーバーはまだありません。
 
 ## セッション
@@ -248,7 +249,7 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - `WIN4WINE_SHELL=win7` を設定します。Windows 7 のためだけの Wine のパッチ（0120、0121、0123〜0125 の一部）は、これがあるときだけ効きます。
 - Linux の窓は、アプリ（X11 の `WM_CLASS`、Wayland の app_id）ごとにタスクバーのボタンにまとまります（proxy が窓に
   AppUserModelID を付けます）。スタートメニューにあるアプリなら、ジャンプリストの題とアイコンはそのアプリのもので、
-  「タスク バーにこのプログラムを表示する」で固定でき、固定したボタンから起動できます（`session/linux_apps.py` が
+  「タスク バーにこのプログラムを表示する」で固定でき、固定したボタンから起動できます（`session/linux-apps.c` が
   `C:\xp\linux-apps\relaunch.tsv` に名前・コマンド・アイコンを書き、proxy が Windows 7 の shell32 と同じ窓のプロパティ
   （AppUserModel の RelaunchCommand、RelaunchIconResource、RelaunchDisplayNameResource）に付けます。以前は題が "proxy" でした）。
 - Linux のトレイアイコン（StatusNotifierItem と XEmbed）は、Windows 7 の通知領域に出ます（Wine の 0124）。

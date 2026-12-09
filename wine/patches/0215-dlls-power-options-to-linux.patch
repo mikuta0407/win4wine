@@ -404,7 +404,7 @@ index c1b71b56..ae8642ca 100644
 +   char *argv[] = { helper, sleep, Hibernate ? hibernate : suspend, NULL };
 +
 +   /* win4wine: the system goes to standby or hibernates (XP's Turn Off
-+    * Computer, its shell asks here): session/settings.py asks logind, which
++    * Computer, its shell asks here): session/settings.c asks logind, which
 +    * locks the screen first. */
 +   if (GetEnvironmentVariableA("WIN4WINE_SETTINGS", helper, sizeof(helper)) && helper[0])
 +   {

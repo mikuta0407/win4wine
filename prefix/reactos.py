@@ -174,7 +174,7 @@ class Prefix:
         the prefix's language (registry.inf, extract/reactos.py): Wine has
         none, and ReactOS's Power Options cannot open without them. Wine patch
         0215 reads and writes them where ReactOS keeps them (as XP); the
-        session (session/screen.py) follows the active one. A prefix that has
+        session (session/screen.c) follows the active one. A prefix that has
         them already keeps the user's choices."""
         inf = Path(assets) / 'inf/registry.inf'
         if not inf.is_file():

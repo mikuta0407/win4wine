@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session/xsettings.py, the session's XSETTINGS manager (cursor theme).
+"""Check session/xsettings.c, the session's XSETTINGS manager (cursor theme).
 
 xvfb-run -a python3 tests/xsettings.py
 
@@ -18,9 +18,39 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'session'))
-import xsettings  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tests'))
+from c_build import build  # noqa: E402
+import ctypes  # noqa: E402
 from Xlib import X, display  # noqa: E402
+
+lib = build(['xsettings.c'], ('glib-2.0', 'xcb'))
+if isinstance(lib, str):
+    raise unittest.SkipTest(f'session/xsettings.c needs {lib} to build')
+xcb = ctypes.CDLL('libxcb.so.1')
+xcb.xcb_connect.restype = ctypes.c_void_p
+xcb.xcb_connect.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
+lib.xsettings_serve.restype = ctypes.c_uint32
+lib.xsettings_serve.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+
+
+class xsettings:
+    """session/xsettings.c with a connection of its own (it lasts as long as the test)."""
+    connections = []
+
+    @classmethod
+    def serve(cls, settings):
+        screen = ctypes.c_int()
+        connection = xcb.xcb_connect(None, ctypes.byref(screen))
+        cls.connections.append(connection)
+        return lib.xsettings_serve(connection, screen.value, settings['Gtk/CursorThemeName'].encode(),
+                                   settings.get('Gtk/CursorThemeSize', -1)) or None
+
+    @classmethod
+    def close(cls):
+        for connection in cls.connections:
+            xcb.xcb_disconnect(connection)
+        cls.connections.clear()
 
 
 def decode(data):
@@ -46,26 +76,27 @@ class XSettings(unittest.TestCase):
     def setUp(self):
         self.d = display.Display()
         self.addCleanup(self.d.close)
+        self.addCleanup(xsettings.close)
 
     def test_settings(self):
         wanted = {'Gtk/CursorThemeName': 'win4wine-xp', 'Gtk/CursorThemeSize': 32}
-        window = xsettings.serve(self.d, wanted)
+        window = xsettings.serve(wanted)
         self.assertIsNotNone(window)
         other = display.Display()
         self.addCleanup(other.close)
         owner = other.get_selection_owner(other.intern_atom(f'_XSETTINGS_S{other.get_default_screen()}'))
-        self.assertEqual(owner.id, window.id)
+        self.assertEqual(owner.id, window)
         prop = owner.get_full_property(other.intern_atom('_XSETTINGS_SETTINGS'), X.AnyPropertyType)
         self.assertEqual(decode(bytes(prop.value)), wanted)
         # Another manager (the user's own) keeps the selection.
-        self.assertIsNone(xsettings.serve(other, {'Gtk/CursorThemeName': 'other'}))
+        self.assertIsNone(xsettings.serve({'Gtk/CursorThemeName': 'other'}))
 
     def test_gtk(self):
         probe = ('import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk; '
                  'print(Gtk.Settings.get_default().props.gtk_cursor_theme_name)')
         if subprocess.run([sys.executable, '-c', probe], capture_output=True).returncode:
             self.skipTest('no GTK 3 bindings')
-        xsettings.serve(self.d, {'Gtk/CursorThemeName': 'win4wine-xp'})
+        xsettings.serve({'Gtk/CursorThemeName': 'win4wine-xp'})
         with tempfile.TemporaryDirectory() as config:
             (Path(config) / 'gtk-3.0').mkdir()
             (Path(config) / 'gtk-3.0/settings.ini').write_text('[Settings]\ngtk-cursor-theme-name=breeze_cursors\n')

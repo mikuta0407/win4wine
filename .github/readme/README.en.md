@@ -101,7 +101,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
 - **Keyboard layout**: the Linux system's (`localectl`) at first. Add input languages or change the default in
   Control Panel, Regional and Language Options, Languages, Details (XP's own), and the session's layout (labwc on
   Wayland, setxkbmap on X11) follows at once; with two or more, Left Alt+Shift switches them as on XP
-  (`session/keyboard.py`).
+  (`session/keyboard.c`).
 - **Linux settings (XP shell)**: XP's own Date and Time, Mouse and Keyboard, Power Options, Sounds and Audio Devices,
   Display Properties' resolution and DPI, System Properties' computer name and description, and a network
   connection's TCP/IP Properties (NetworkManager) change the Linux system's settings, asking for an administrator's password in XP's look (polkit). What is not linked yet is in
@@ -171,7 +171,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
 
 ```text
 LightDM ─ XP Welcome greeter (greeter/)
-   └─ XP Shell session (session/supervisor.py)
+   └─ XP Shell session (session/supervisor.c)
         ├─ Wine 11.0 + 218 patches (wine/patches/)
         │    └─ XP's explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's or Windows 7's in their sessions)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)

@@ -6,7 +6,7 @@
  * shortcut's working directory becomes the program's. Public Win32 APIs only.
  *
  * linux-launch.exe --unreachable NAME starts nothing: it says, as XP does, that
- * the computer NAME is not accessible (session/network_places.py's shortcuts of
+ * the computer NAME is not accessible (session/network-shortcuts.c's shortcuts of
  * computers with nothing to open).
  *
  * linux-launch.exe --terminal PATH opens a Linux terminal in the folder PATH,
@@ -22,8 +22,8 @@
  * files (prefix/extras.py), and opens the CD drive Wine makes of it, unless the
  * disc was mounted just now and AutoPlay takes it from there (xptray.exe starts
  * autoplay.exe for it). PATH is the
- * rest of the command line, as for --terminal. iso_mount.py beside this program
- * (session/iso_mount.py) asks UDisks2 and writes what came of it into a file;
+ * rest of the command line, as for --terminal. iso-mount beside this program
+ * (session/iso-mount.c) asks UDisks2 and writes what came of it into a file;
  * Wine's mountmgr.sys, which follows UDisks2, gives the disc a drive letter. */
 #ifndef UNICODE
 #define UNICODE
@@ -182,7 +182,7 @@ static int terminal(WCHAR *path)
 {
     /* The session's debug channels and font configuration are not for the
      * user's shell. Its Wine variables stay, so that "wine" there starts
-     * programs as the shell does (session/wine.py). */
+     * programs as the shell does (session/wine.c). */
     static const WCHAR clean[] = L"/usr/bin/env -u WINEDEBUG -u FONTCONFIG_FILE ";
     WCHAR folder[MAX_PATH], line[96];
     DWORD size, attributes;
@@ -262,7 +262,7 @@ static BOOL append_argument(WCHAR *line, size_t size, const char *name)
     return TRUE;
 }
 
-/* Wait for iso_mount.py to put its result into FILE, and read it. */
+/* Wait for iso-mount to put its result into FILE, and read it. */
 static BOOL read_result(const WCHAR *file, char *text, DWORD size)
 {
     WIN32_FILE_ATTRIBUTE_DATA data;
@@ -330,12 +330,19 @@ static void log_no_drive(const char *device, const char *mount_point)
  * the shell ("DDE failure"), and "explorer.exe" would be Wine's. */
 static void open_folder(const WCHAR *path)
 {
-    WCHAR argument[MAX_PATH + 8];
+    WCHAR argument[MAX_PATH + 8], program[MAX_PATH];
+    DWORD size;
 
-    /* XP's Explorer takes a quoted path as it is, with a backslash before the quote. */
-    _snwprintf(argument, MAX_PATH + 8, L"\"%ls\"", path);
+    /* The shell's folder windows: the session names its program (C:\xp\xp-explorer.exe,
+     * C:\ros\ros-explorer.exe, C:\w7\w7-explorer.exe); XP's without a session. */
+    size = GetEnvironmentVariableW(L"WIN4WINE_FOLDER_SHELL", program, MAX_PATH);
+    if (!size || size >= MAX_PATH) wcscpy(program, L"C:\\xp\\xp-explorer.exe");
+    /* Quotes only around a path with spaces (a mount point's folder, which ends
+     * in no backslash): XP's Explorer takes "E:\" as it is, ReactOS's reads the
+     * backslash as escaping the quote. */
+    _snwprintf(argument, MAX_PATH + 8, wcschr(path, ' ') ? L"\"%ls\"" : L"%ls", path);
     argument[MAX_PATH + 7] = 0;
-    ShellExecuteW(NULL, NULL, L"C:\\xp\\xp-explorer.exe", argument, NULL, SW_SHOWNORMAL);
+    ShellExecuteW(NULL, NULL, program, argument, NULL, SW_SHOWNORMAL);
 }
 
 /* Whether a drive that arrives gets XP's AutoPlay: xptray.exe is there to hear
@@ -399,16 +406,16 @@ static int mount_iso(WCHAR *path)
     name = wcsrchr(full, '\\');
     name = name ? name + 1 : full;
 
-    /* iso_mount.py lies beside this program; its result goes into a temporary file. */
+    /* iso-mount lies beside this program; its result goes into a temporary file. */
     size = GetModuleFileNameW(NULL, script, MAX_PATH);
     if (size && size < MAX_PATH - 16 && wcsrchr(script, '\\'))
     {
-        wcscpy(wcsrchr(script, '\\') + 1, L"iso_mount.py");
+        wcscpy(wcsrchr(script, '\\') + 1, L"iso-mount");
         helper = unix_name(script);
     }
     if (GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"iso", 0, answer))
         reply = unix_name(answer);
-    wcscpy(line, L"/usr/bin/env -u WINEDEBUG python3 -I");
+    wcscpy(line, L"/usr/bin/env -u WINEDEBUG");
     if (helper && reply && append_argument(line, 20000, helper) && append_argument(line, 20000, image) &&
         append_argument(line, 20000, reply))
         /* Not in the image's folder: that may be on a disc that is to be ejected. */

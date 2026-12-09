@@ -2216,7 +2216,7 @@ static void switch_event(uint8_t type, xcb_keycode_t detail, uint16_t state)
 }
 
 /* Win+L, which XP's Explorer leaves to Windows itself: ask the session to
- * lock the screen (session/screen.py). */
+ * lock the screen (session/screen.c). */
 static int is_lock_key(xcb_keycode_t detail, uint16_t state)
 {
     return detail == l_code && l_code &&

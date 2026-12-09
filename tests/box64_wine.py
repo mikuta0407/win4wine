@@ -2,7 +2,10 @@
 """Check scripts/box64-wine.sh with a stand-in Wine and Box64: the session's
 and the prefix tools' lookups (wineserver beside wine, Wine's lib/ and share/
 beside its bin/) find the wrappers, and the wrappers run Wine's programs
-through box64 with WINELOADER, WINESERVER and BOX64_LD_LIBRARY_PATH."""
+through box64 with WINELOADER, WINESERVER and BOX64_LD_LIBRARY_PATH; and
+win4wine-wine (session/wine.c, .local/bridge/win4wine-wine) runs the wrapper
+with its bin/ first in PATH."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,8 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/box64-wine.sh'
-sys.path.insert(0, str(ROOT / 'session'))
-from wineenv import environment, SHELLS
+WINE = ROOT / '.local/bridge/win4wine-wine'
 
 
 def executable(path, text):
@@ -30,7 +32,8 @@ class Box64WineTests(unittest.TestCase):
         for name in ('wine', 'wineserver'):
             # Wine's x86-64 programs, which the stand-in box64 runs as scripts.
             executable(self.install / 'bin' / name,
-                       f'#!/bin/sh\necho "{name} $BOX64_RAN|$WINELOADER|$WINESERVER|$BOX64_LD_LIBRARY_PATH|$*"\n')
+                       f'#!/bin/sh\necho "{name} $BOX64_RAN|$WINELOADER|$WINESERVER|$BOX64_LD_LIBRARY_PATH|$*"\n'
+                       'echo "PATH=$PATH" >&2\n')
         for arch in ('i386-windows', 'x86_64-windows'):
             dll = self.install / 'lib/wine' / arch / 'win4wine-controls.dll'
             dll.parent.mkdir(parents=True)
@@ -68,12 +71,23 @@ class Box64WineTests(unittest.TestCase):
                                            f'{self.libs}:/extra|a b c')
 
     def test_session_environment(self):
+        if not os.access(WINE, os.X_OK):
+            self.skipTest(f'{WINE} is not built (bridge-wm/build.sh)')
         self.run_script(self.install, self.out, '--box64', self.box64)
         prefix = Path(self.temp.name) / 'prefix'
         prefix.mkdir()
-        env = environment({'PATH': '/usr/bin'}, {'wine': str(self.out / 'bin/wine'), 'prefix': str(prefix)},
-                          SHELLS['xp'])
-        self.assertEqual(env['PATH'].split(os.pathsep)[0], str(self.out / 'bin'))
+        (prefix / 'xp-shell.json').write_text('{}')
+        config = Path(self.temp.name) / 'config'
+        (config / 'win4wine').mkdir(parents=True)
+        (config / 'win4wine/session.json').write_text(json.dumps({'wine': str(self.out / 'bin/wine'),
+                                                                  'prefix': str(prefix)}))
+        env = {k: v for k, v in os.environ.items() if k not in ('WINEPREFIX', 'WIN4WINE_EXTERNAL_SHELL')}
+        done = subprocess.run([str(WINE), 'a', 'b'], capture_output=True, text=True, check=True,
+                              env=dict(env, PATH='/usr/bin:/bin', XDG_CONFIG_HOME=str(config)))
+        self.assertTrue(done.stdout.startswith('wine yes|'), done.stdout)
+        self.assertTrue(done.stdout.strip().endswith('|a b'), done.stdout)
+        path = next(line for line in done.stderr.splitlines() if line.startswith('PATH='))
+        self.assertEqual(path[len('PATH='):].split(os.pathsep)[0], str(self.out / 'bin'))
 
     def test_refusals(self):
         self.out.mkdir()

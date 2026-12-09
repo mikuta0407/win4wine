@@ -210,7 +210,7 @@ def select(paths, lang_dir, lang):
         return paths[found[-1]] if found else system
 
     want('Windows/explorer.exe', 'shell/explorer.exe')
-    # Only their strings: the Welcome, log-off and shut-down lines (greeter/w7-splash.py)
+    # Only their strings: the Welcome, log-off and shut-down lines (greeter/w7-splash.c)
     for name in ('winlogon.exe', 'wininit.exe'):
         want(f'Windows/System32/{lang_dir}/{name}.mui', f'system32/{lang_dir}/{name}.mui', required=False)
     want(f'Windows/{lang_dir}/explorer.exe.mui', f'shell/{lang_dir}/explorer.exe.mui')
@@ -265,13 +265,13 @@ def select(paths, lang_dir, lang):
     for name in SYSWOW64:
         want(f'Windows/SysWOW64/{name}', f'syswow64/{name}')
         want(f'Windows/SysWOW64/{lang_dir}/{name}.mui', f'syswow64/{lang_dir}/{name}.mui', required=False)
-    # The edition's name on the logon screen (greeter/w7logon.py), and with its
+    # The edition's name on the logon screen (greeter/w7logon.c), and with its
     # strings and the logo (shellbrd.dll) on the System page (prefix/win7.py)
     want('Windows/Branding/Basebrd/basebrd.dll', 'branding/basebrd.dll')
     want(f'Windows/Branding/Basebrd/{lang_dir}/basebrd.dll.mui', f'branding/{lang_dir}/basebrd.dll.mui',
          required=False)
     want('Windows/Branding/ShellBrd/shellbrd.dll', 'branding/shellbrd.dll', required=False)
-    # Read for its I-beam and crosshair cursors only (greeter/cursors.py --win7)
+    # Read for its I-beam and crosshair cursors only (greeter/cursors.c --win7)
     want('Windows/System32/user32.dll', 'cursors/user32.dll')
     # Read for the text file's type names only ("Text Document", prefix/win7.py)
     want(f'Windows/System32/{lang_dir}/notepad.exe.mui', f'res/{lang_dir}/notepad.exe.mui', required=False)

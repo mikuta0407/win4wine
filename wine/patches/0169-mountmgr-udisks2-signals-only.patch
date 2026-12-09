@@ -2,7 +2,7 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] mountmgr: ask for UDisks2's own property changes only
 
 Purpose: other programs' D-Bus signals no longer cost CPU time while UDisks2
-runs (it is what mounts disc images for the XP shell, session/iso_mount.py).
+runs (it is what mounts disc images for the shells, session/iso-mount.c).
 Windows behavior: not applicable.
 Wine before: the match rule for PropertiesChanged had no sender, so every
 property change of any service on the system bus reached mountmgr.sys, and

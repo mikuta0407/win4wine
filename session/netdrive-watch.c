@@ -2,14 +2,14 @@
  *
  *   netdrive-watch PREFIX
  *
- * The session runs it. A share that smb_connect.py mounted with gvfs is a link in
+ * The session runs it. A share that smb-connect mounted with gvfs is a link in
  * PREFIX/dosdevices/unc/SERVER/SHARE. When its server stops answering (it is
  * switched off or out of the Wi-Fi's reach), every access to the mount blocks for
  * 20 seconds before it fails, several times for what a program asks about a drive:
  * My Computer would hang for minutes. So the link is taken away, and the drive
  * fails at once, as a disconnected one does; when the server answers again, the
  * link is put back. gvfs's mount stays and reconnects by itself; where gvfs gave
- * it up, smb_connect.py (installed beside this program) mounts it again with
+ * it up, smb-connect (installed beside this program) mounts it again with
  * what the keyring has.
  *
  * Only a server that has answered since the watch began is taken for gone, and
@@ -19,7 +19,7 @@
  * For tests: --steps takes a step for each line on stdin and prints "stepped",
  * --hosts FILE looks names up in FILE's lines "NAME ADDRESS" instead of the
  * resolver, --ports A,B replaces 445 and 139, and --connect SCRIPT replaces
- * smb_connect.py.
+ * smb-connect.
  *
  * bridge-wm/build.sh builds it into .local/bridge/netdrive-watch.
  */
@@ -41,7 +41,7 @@
 
 #define INTERVAL 5
 #define CONNECT_MS 3000
-#define MOUNT_SECONDS 90 /* smb_connect.py itself gives gvfs 60 */
+#define MOUNT_SECONDS 90 /* smb-connect itself gives gvfs 60 */
 
 typedef struct {
     struct sockaddr_storage address;
@@ -118,7 +118,7 @@ static GArray *lookup(const char *host)
     return found;
 }
 
-/* The name to connect to SERVER by, as smb_connect.resolve() takes it: itself,
+/* The name to connect to SERVER by, as session/smb-connect.c's resolve() takes it: itself,
  * or its mDNS name SERVER.local where only that is found. */
 static char *resolve(const char *server)
 {
@@ -219,7 +219,7 @@ static guint letters(const char *server, const char *share)
     return found;
 }
 
-/* One at a time: smb_connect.py's connections and this watch must not race on a link. */
+/* One at a time: smb-connect's connections and this watch must not race on a link. */
 static int take_lock(void)
 {
     const char *runtime = g_getenv("XDG_RUNTIME_DIR");
@@ -277,7 +277,7 @@ static void take_away(const char *server, const char *share, const char *target)
     fflush(stdout);
 }
 
-/* "user" or "domain" from a gvfs mount's folder name, as smb_connect.link_login() reads it. */
+/* "user" or "domain" from a gvfs mount's folder name, as session/smb-connect.c's link_login() reads it. */
 static char *link_login(const char *target, const char *key)
 {
     const char *at = strstr(target, "smb-share:"), *end;
@@ -302,7 +302,7 @@ static char *link_login(const char *target, const char *key)
     return value ? value : g_strdup("");
 }
 
-/* gvfs gave the mount up: mount it again with smb_connect.py, with what the keyring has. */
+/* gvfs gave the mount up: mount it again with smb-connect, with what the keyring has. */
 static gboolean mount_again(const char *server, const char *share, const char *target)
 {
     const char *runtime = g_getenv("XDG_RUNTIME_DIR");
@@ -312,7 +312,7 @@ static gboolean mount_again(const char *server, const char *share, const char *t
     char *user = link_login(target, "user"), *domain = link_login(target, "domain");
     char *text = g_strdup_printf("op=mount\nresult=%s\nserver=%s\nshare=%s\nuser=%s\ndomain=%s\n", result, server,
                                  share, user, domain);
-    char *reply = NULL, *argv[] = {"python3", connect_script, request, NULL};
+    char *reply = NULL, *argv[] = {connect_script, request, NULL};
     GError *error = NULL;
     gboolean ok = FALSE;
     char **environment = g_environ_setenv(g_get_environ(), "WINEPREFIX", prefix, TRUE);
@@ -480,7 +480,7 @@ int main(int argc, char **argv)
     }
     if (!connect_script) {
         here = g_file_read_link("/proc/self/exe", NULL);
-        connect_script = g_build_filename(here ? g_path_get_dirname(here) : ".", "smb_connect.py", NULL);
+        connect_script = g_build_filename(here ? g_path_get_dirname(here) : ".", "smb-connect", NULL);
         g_free(here);
     }
     known = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_array_unref);

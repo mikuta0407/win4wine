@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""session/dpi.py: the prefix's LogPixels and font smoothing, and the settings Linux applications get from them.
+"""session/dpi.c: the prefix's LogPixels and font smoothing, and the settings Linux applications get from them.
 
 With DISPLAY set (Xvfb is enough), also checks that Xft.dpi, and with
 ClearType Xft.rgba, land in the root window's resources next to the ones
@@ -9,8 +9,58 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'session'))
-import dpi
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from c_build import build  # noqa: E402
+import ctypes  # noqa: E402
+
+lib = build(['dpi.c'], ('glib-2.0', 'xcb'))
+if isinstance(lib, str):
+    raise unittest.SkipTest(f'session/dpi.c needs {lib} to build')
+lib.dpi_prefix.argtypes = [ctypes.c_char_p]
+lib.dpi_prefix_cleartype.argtypes = [ctypes.c_char_p]
+lib.dpi_prefix_cleartype.restype = ctypes.c_bool
+lib.dpi_environment.restype = ctypes.POINTER(ctypes.c_char_p)
+lib.dpi_environment.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_bool]
+lib.dpi_set_xft.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_bool]
+
+
+class dpi:
+    """session/dpi.c with the names of the Python module it replaced."""
+
+    @staticmethod
+    def prefix_dpi(prefix):
+        return lib.dpi_prefix(os.fsencode(prefix))
+
+    @staticmethod
+    def prefix_cleartype(prefix):
+        return lib.dpi_prefix_cleartype(os.fsencode(prefix))
+
+    @staticmethod
+    def cursor_size(value):
+        return lib.dpi_cursor_size(value)
+
+    @staticmethod
+    def environment(value, wayland=False):
+        env = lib.dpi_environment(None, value, wayland)
+        result, i = {}, 0
+        while env[i] is not None:
+            name, _, text = env[i].decode().partition('=')
+            result[name] = text
+            i += 1
+        return result
+
+    @staticmethod
+    def set_xft(d, value, cleartype=False):
+        xcb = ctypes.CDLL('libxcb.so.1')
+        xcb.xcb_connect.restype = ctypes.c_void_p
+        xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
+        d.sync()  # what the test set first, on its own connection
+        connection = xcb.xcb_connect(None, None)
+        lib.dpi_set_xft(connection, d.screen().root.id, value, cleartype)
+        xcb.xcb_get_input_focus_reply.restype = ctypes.c_void_p
+        ctypes.CDLL(None).free(ctypes.c_void_p(xcb.xcb_get_input_focus_reply(
+            connection, xcb.xcb_get_input_focus(connection), None)))  # done before the test reads
+        xcb.xcb_disconnect(connection)
 
 USER = '''WINE REGISTRY Version 2
 ;; All keys relative to \\\\User\\\\S-1-5-21-0-0-0-1000

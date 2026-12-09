@@ -38,7 +38,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 | `wayland/patches/labwc/0001` | `xwayland-scale.c`（Xwayland を出力の画素で動かす）と `win4wine.c`（bridge-wm の役） |
 | `wayland/labwc/` | labwc の設定（Alt+F4 だけのキー、空のメニュー、XP の Luna に近い色の枠） |
 | `wayland/session.sh` | IPC の場所（`WIN4WINE_IPC`）を決めて labwc を起動し、その中で supervisor を動かします。supervisor が終わるとセッションも終わります |
-| `session/supervisor.py` | labwc の中では bridge-wm を起動せず、`wlr-randr` で出力を設定し、主モニターの名前を IPC の `primary` に書きます。Wine には `WIN4WINE_COMPOSITED` を渡します（下の「Windows 7 のシェル」） |
+| `session/supervisor.c` | labwc の中では bridge-wm を起動せず、`wlr-randr` で出力を設定し、主モニターの名前を IPC の `primary` に書きます。Wine には `WIN4WINE_COMPOSITED` を渡します（下の「Windows 7 のシェル」） |
 | Wine 0033, 0088 | Xwayland ではルートの窓から画面を読めないので、XP の影は透明度つきの黒い窓で描き（0033）、ログオフの灰色の画面は各窓の中身から作ります（0088） |
 
 ## Xwayland を出力の画素で動かす（`xwayland-scale.c`）

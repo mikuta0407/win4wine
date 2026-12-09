@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""session/account.py with a fake pkexec on a made-up PATH: no root, no polkit,
-no accounts changed. The fake records its arguments and stdin, and answers as
-the helper does, or as pkexec does when it refuses. The keeper, which lets a
+"""session/account.c (.local/bridge/account, bridge-wm/build.sh, or
+$WIN4WINE_ACCOUNT) with a fake pkexec on a made-up PATH: no root, no polkit, no
+accounts changed. The fake records its arguments and stdin, and answers as the
+helper does, or as pkexec does when it refuses. The keeper, which lets a
 wizard's changes share one permission, runs as real processes: the fake writes
 down its parent, which is what polkit would give the permission to. The check
 of another user's request needs root, and is skipped without it.
 
     tests/account.py
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,10 +22,12 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'session'))
-spec = importlib.util.spec_from_file_location('account_helper', ROOT / 'session/account.py')
-account = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(account)
+ACCOUNT = os.environ.get('WIN4WINE_ACCOUNT', str(ROOT / '.local/bridge/account'))
+HELPER = '/usr/local/libexec/win4wine-account'
+SOCKET = 'win4wine-account.sock'
+# Windows' error codes.
+ACCESS_DENIED, NOT_SUPPORTED, UNEXP_NET_ERR, INVALID_PARAMETER = 5, 50, 59, 87
+BAD_USERNAME, PASSWORD_TOO_SHORT = 2202, 2245
 
 FAKE = '''#!/bin/sh
 # A stand-in for pkexec: records its arguments and stdin, then answers as told.
@@ -52,14 +54,22 @@ class Pkexec(unittest.TestCase):
         fake.write_text(FAKE)
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         self.record = self.dir / 'record'
-        saved = dict(os.environ)
-        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        os.environ['PATH'] = f'{fake.parent}:{os.environ.get("PATH", "")}'
-        os.environ['RECORD'] = str(self.record)
+        # A runtime directory that others may enter: no keeper, each change asks for itself.
+        (self.dir / 'run').mkdir()
+        (self.dir / 'run').chmod(0o755)
+        self.env = dict(os.environ, PATH=f'{fake.parent}:{os.environ.get("PATH", "")}', RECORD=str(self.record),
+                        XDG_RUNTIME_DIR=str(self.dir / 'run'))
+        self.log = ''
 
     def run_request(self, request, mode=''):
-        os.environ['FAKE_MODE'] = mode
-        return account.answer(request).split('\n')
+        file, result = self.dir / 'request', self.dir / 'result'
+        file.write_text(''.join(f'{key}={value}\n' for key, value in request.items()) + f'result={result}\n')
+        done = subprocess.run([ACCOUNT, str(file)], env=dict(self.env, FAKE_MODE=mode), capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(file.exists())
+        self.log = done.stderr
+        return result.read_text().split('\n')
 
     def argv(self):
         return self.record.with_name('record.argv').read_text().split('\n')[:-1]
@@ -70,10 +80,10 @@ class Pkexec(unittest.TestCase):
     def test_each_operation(self):
         self.assertEqual(self.run_request({'op': 'add', 'name': 'anna', 'fullname': 'Anna Lee',
                                            'password': 'pw one'}), ['ok', ''])
-        self.assertEqual(self.argv(), ['--disable-internal-agent', account.HELPER, 'add', 'anna', 'Anna Lee'])
+        self.assertEqual(self.argv(), ['--disable-internal-agent', HELPER, 'add', 'anna', 'Anna Lee'])
         self.assertEqual(self.stdin(), 'pw one')
         self.run_request({'op': 'delete', 'name': 'anna'})
-        self.assertEqual(self.argv(), ['--disable-internal-agent', account.HELPER, 'delete', 'anna'])
+        self.assertEqual(self.argv(), ['--disable-internal-agent', HELPER, 'delete', 'anna'])
         self.assertEqual(self.stdin(), '')
         self.run_request({'op': 'password', 'name': 'anna', 'password': 'x y'})
         self.assertEqual(self.argv()[-2:], ['password', 'anna'])
@@ -108,14 +118,13 @@ class Pkexec(unittest.TestCase):
                         {'op': 'fullname', 'name': 'anna', 'fullname': 'a:b'},
                         {'op': 'add', 'name': 'anna', 'fullname': 'a,b', 'password': 'p'},
                         {'op': 'add', 'name': 'anna', 'fullname': 'x', 'password': ''},
-                        {'op': 'password', 'name': 'anna', 'password': 'a\nb'},
+                        {'op': 'password', 'name': 'anna', 'password': 'a\rb'},
                         {'op': 'group', 'action': 'add', 'group': 'root', 'name': 'anna'},
                         {'op': 'group', 'action': 'upgrade', 'group': 'sudo', 'name': 'anna'},
                         {'op': 'rename', 'name': 'anna'}):
             reply = self.run_request(request)
             self.assertEqual(reply[0], 'error', request)
-            self.assertIn(reply[1], {str(account.BAD_USERNAME), str(account.INVALID_PARAMETER),
-                                     str(account.PASSWORD_TOO_SHORT)}, request)
+            self.assertIn(reply[1], {str(BAD_USERNAME), str(INVALID_PARAMETER), str(PASSWORD_TOO_SHORT)}, request)
         self.assertFalse(self.record.with_name('record.argv').exists())
 
     def test_prompt_cancelled(self):
@@ -124,30 +133,31 @@ class Pkexec(unittest.TestCase):
 
     def test_helper_missing(self):
         # pkexec says 127 for a missing helper, and for a refusal: the helper's file tells them apart.
-        saved, account.HELPER = account.HELPER, str(self.dir / 'no-such-helper')
-        self.addCleanup(setattr, account, 'HELPER', saved)
+        self.env['WIN4WINE_ACCOUNT_HELPER'] = str(self.dir / 'no-such-helper')
         self.assertEqual(self.run_request({'op': 'delete', 'name': 'anna'}, 'missing')[:2],
-                         ['error', str(account.NOT_SUPPORTED)])
+                         ['error', str(NOT_SUPPORTED)])
 
     def test_refused_as_127(self):
-        saved, account.HELPER = account.HELPER, str(self.dir / 'helper')
-        self.addCleanup(setattr, account, 'HELPER', saved)
+        self.env['WIN4WINE_ACCOUNT_HELPER'] = str(self.dir / 'helper')
         (self.dir / 'helper').write_text('')
         self.assertEqual(self.run_request({'op': 'delete', 'name': 'anna'}, 'missing')[:2],
-                         ['error', str(account.ACCESS_DENIED)])
+                         ['error', str(ACCESS_DENIED)])
 
     def test_no_pkexec(self):
-        os.environ['PATH'] = str(self.dir / 'nothing')
-        self.assertEqual(account.answer({'op': 'delete', 'name': 'anna'}).split('\n')[:2],
-                         ['error', str(account.NOT_SUPPORTED)])
+        self.env['PATH'] = str(self.dir / 'nothing')
+        self.assertEqual(self.run_request({'op': 'delete', 'name': 'anna'})[:2], ['error', str(NOT_SUPPORTED)])
 
     def test_helper_refusal_passes_on(self):
         self.assertEqual(self.run_request({'op': 'delete', 'name': 'nobody'}, 'error'),
                          ['error', '2221', 'There is no account nobody', ''])
 
+    def test_the_log_names_the_account(self):
+        self.run_request({'op': 'add', 'name': 'Anna', 'fullname': 'A', 'password': 'Secret 1 !'})
+        self.assertEqual(self.log, "add 'Anna': ok\n")
+
     def test_garbage_answer(self):
         self.assertEqual(self.run_request({'op': 'delete', 'name': 'anna'}, 'garbage')[:2],
-                         ['error', str(account.UNEXP_NET_ERR)])
+                         ['error', str(UNEXP_NET_ERR)])
 
 
 # A stand-in for pkexec under the keeper: it notes its parent and its arguments
@@ -170,18 +180,6 @@ case "$name" in
 esac
 '''
 
-# account.py as the provider runs it, with the test's helper path and times.
-DRIVER = '''import os, sys
-sys.path.insert(0, sys.argv[1])
-import account
-account.HELPER = os.environ['TEST_HELPER']
-for name in ('KEEP_IDLE', 'KEEP_MOST', 'TIMEOUT'):
-    if 'TEST_' + name in os.environ:
-        setattr(account, name, float(os.environ['TEST_' + name]))
-account.main(sys.argv[2])
-'''
-
-
 class Keeper(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -191,25 +189,24 @@ class Keeper(unittest.TestCase):
         (self.dir / 'bin').mkdir()
         (self.dir / 'bin/pkexec').write_text(KEPT)
         (self.dir / 'bin/pkexec').chmod(0o755)
-        (self.dir / 'driver.py').write_text(DRIVER)
         (self.dir / 'helper').write_text('')
         self.runtime = self.dir / 'run'
         self.runtime.mkdir(mode=0o700)
         self.environment = dict(os.environ, PATH=f'{self.dir / "bin"}:{os.environ["PATH"]}',
                                 XDG_RUNTIME_DIR=str(self.runtime), RECORD=str(self.dir / 'record'),
-                                TEST_HELPER=str(self.dir / 'helper'), TEST_KEEP_IDLE='2')
+                                WIN4WINE_ACCOUNT_HELPER=str(self.dir / 'helper'), WIN4WINE_ACCOUNT_KEEP_IDLE='2')
         self.requests = 0
 
     def end_keepers(self):
         for path in Path('/proc').glob('[0-9]*/cmdline'):
             try:
-                if str(self.dir).encode() + b'/driver.py' in path.read_bytes():
+                if ACCOUNT.encode() + b'\0' + str(self.dir).encode() in path.read_bytes():
                     os.kill(int(path.parent.name), signal.SIGKILL)
             except OSError:
                 pass
 
     def start(self, name, op='delete', **options):
-        """account.py for a request, running; options become the request's lines
+        """The program for a request, running; options become the request's lines
         (capitals: the test's times)."""
         self.requests += 1
         request = self.dir / f'request{self.requests}'
@@ -218,10 +215,10 @@ class Keeper(unittest.TestCase):
         if op == 'group':
             lines.update(action='remove', group='users')
         request.write_text(''.join(f'{k}={v}\n' for k, v in lines.items()) + f'result={result}\n')
-        environment = dict(self.environment, **{f'TEST_{k}': str(v) for k, v in options.items() if k.isupper()})
+        environment = dict(self.environment,
+                           **{f'WIN4WINE_ACCOUNT_{k}': str(v) for k, v in options.items() if k.isupper()})
         with open(self.dir / 'log', 'ab') as log:
-            process = subprocess.Popen([sys.executable, '-I', str(self.dir / 'driver.py'), str(ROOT / 'session'),
-                                        str(request)], env=environment, stdin=subprocess.DEVNULL,
+            process = subprocess.Popen([ACCOUNT, str(request)], env=environment, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=log)
         process.request, process.result = request, result
         return process
@@ -294,7 +291,7 @@ class Keeper(unittest.TestCase):
         self.ask('anna', KEEP_IDLE=0.6)
         self.ask('ben')
         time.sleep(1.2)
-        self.assertFalse((self.runtime / account.SOCKET).exists())
+        self.assertFalse((self.runtime / SOCKET).exists())
         self.ask('cleo')
         first, second, third = self.parents()
         self.assertEqual(first, second)
@@ -364,7 +361,7 @@ class Keeper(unittest.TestCase):
     def send(self, request):
         """A request put on the keeper's socket, as any program of the user could."""
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        connection.connect(str(self.runtime / account.SOCKET))
+        connection.connect(str(self.runtime / SOCKET))
         connection.sendall(json.dumps(request).encode() + b'\n')
         return connection
 
@@ -382,22 +379,22 @@ class Keeper(unittest.TestCase):
         self.ask('anna', KEEP_IDLE=30)
         for request in (['not a request'], {'op': 'delete', 'name': 5}):
             self.assertEqual(heard(request), b'', request)
-        # Checked as account.py's own: refused without pkexec, and the keeper ends.
+        # Checked as its own: refused without pkexec, and the keeper ends.
         result = self.dir / 'bad-result'
         self.assertEqual(heard({'op': 'group', 'action': 'add', 'group': 'root', 'name': 'anna',
                                 'result': str(result)}), b'taken\ndone\n')
         self.assertEqual(result.read_text().split('\n')[:2], ['error', '87'])
-        self.wait_for(lambda: not (self.runtime / account.SOCKET).exists())
+        self.wait_for(lambda: not (self.runtime / SOCKET).exists())
         self.assertEqual([name for _, name in self.runs()], ['anna'])
 
     @unittest.skipUnless(os.geteuid() == 0, "another user's request: needs root")
     def test_refuses_another_user(self):
         self.ask('anna')
-        for path, mode in ((self.dir, 0o755), (self.runtime, 0o755), (self.runtime / account.SOCKET, 0o666)):
+        for path, mode in ((self.dir, 0o755), (self.runtime, 0o755), (self.runtime / SOCKET, 0o666)):
             path.chmod(mode)
         code = ('import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); '
                 's.sendall(b\'{"op": "delete", "name": "ben"}\\n\'); s.settimeout(5); print(s.recv(64))')
-        other = subprocess.run([sys.executable, '-I', '-c', code, str(self.runtime / account.SOCKET)],
+        other = subprocess.run([sys.executable, '-I', '-c', code, str(self.runtime / SOCKET)],
                                user=65534, group=65534, extra_groups=[], capture_output=True, text=True, timeout=20)
         self.assertNotIn('taken', other.stdout, other.stderr)
         self.assertIn('refused a request of uid 65534', self.log())
@@ -406,7 +403,7 @@ class Keeper(unittest.TestCase):
     def test_socket_and_secrets(self):
         process = self.start('slow', 'add', fullname='A', password='Find me 42')
         self.wait_for(self.runs)
-        status = (self.runtime / account.SOCKET).stat()
+        status = (self.runtime / SOCKET).stat()
         self.assertEqual(stat.S_IMODE(status.st_mode), 0o600)
         self.assertEqual(self.end(process), ['ok', ''])
         self.assertIn("add 'slow': ok", self.log())
@@ -422,10 +419,12 @@ class Keeper(unittest.TestCase):
         self.runtime.chmod(0o755)
         process = self.start('anna')
         self.assertEqual(self.end(process), ['ok', ''])
-        self.assertEqual(self.parents(), [process.pid], 'account.py asks by itself')
+        self.assertEqual(self.parents(), [process.pid], 'it asks by itself')
         self.assertEqual(self.names(), ['User Accounts'])
         self.assertEqual(list(self.runtime.iterdir()), [])
 
 
 if __name__ == '__main__':
+    if not os.access(ACCOUNT, os.X_OK):
+        sys.exit(f'{ACCOUNT} is not built (bridge-wm/build.sh)')
     unittest.main()
