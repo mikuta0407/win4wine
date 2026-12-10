@@ -1,0 +1,179 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] tcpip.sys: A TCP/IP driver for the Tcpip service
+
+Purpose: Windows XP's TCP/IP properties apply a new address without
+asking for a restart.
+Windows behavior: TCP/IP is the Tcpip kernel driver service, running.
+XP's TCP/IP notify object (netcfgx.dll) looks at it (OpenService,
+QueryServiceStatus) when it applies a new address. Measured in a win4wine
+session with relay traces: with no Tcpip service, or a stopped one, XP
+asks to restart the computer after an address change; with it running
+(and the DNS Client service there, next patch) it applies the address.
+A DNS-only change does not look at it.
+Wine before: there was no Tcpip service (only Tcpip\Parameters).
+Change: tcpip.sys, a driver that does nothing (the host's network stack
+carries Wine's TCP/IP), installed as the Tcpip service by wine.inf:
+kernel driver, automatic start, in the "System Bus Extender" group so
+that it runs in the winedevice process of NDIS and nsiproxy (no new
+process).
+---
+ configure                  |  2 ++
+ configure.ac               |  1 +
+ dlls/tcpip.sys/Makefile.in |  6 ++++++
+ dlls/tcpip.sys/main.c      | 51 ++++++++++++++++++++++++++++++++++++++++++++++
+ loader/wine.inf.in         | 13 ++++++++++++
+ 5 files changed, 73 insertions(+)
+
+diff --git a/configure b/configure
+index 22fe109..39d14ba 100755
+--- a/configure
++++ b/configure
+@@ -1458,6 +1458,7 @@ enable_t2embed
+ enable_tapi32
+ enable_taskschd
+ enable_tbs
++enable_tcpip_sys
+ enable_tdh
+ enable_tdi_sys
+ enable_threadpoolwinrt
+@@ -23070,6 +23071,7 @@ wine_fn_config_makefile dlls/tapi32/tests enable_tests
+ wine_fn_config_makefile dlls/taskschd enable_taskschd
+ wine_fn_config_makefile dlls/taskschd/tests enable_tests
+ wine_fn_config_makefile dlls/tbs enable_tbs
++wine_fn_config_makefile dlls/tcpip.sys enable_tcpip_sys
+ wine_fn_config_makefile dlls/tdh enable_tdh
+ wine_fn_config_makefile dlls/tdh/tests enable_tests
+ wine_fn_config_makefile dlls/tdi.sys enable_tdi_sys
+diff --git a/configure.ac b/configure.ac
+index 1803084..0093b09 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -3206,6 +3206,7 @@ WINE_CONFIG_MAKEFILE(dlls/tapi32/tests)
+ WINE_CONFIG_MAKEFILE(dlls/taskschd)
+ WINE_CONFIG_MAKEFILE(dlls/taskschd/tests)
+ WINE_CONFIG_MAKEFILE(dlls/tbs)
++WINE_CONFIG_MAKEFILE(dlls/tcpip.sys)
+ WINE_CONFIG_MAKEFILE(dlls/tdh)
+ WINE_CONFIG_MAKEFILE(dlls/tdh/tests)
+ WINE_CONFIG_MAKEFILE(dlls/tdi.sys)
+diff --git a/dlls/tcpip.sys/Makefile.in b/dlls/tcpip.sys/Makefile.in
+new file mode 100644
+index 0000000..a810c50
+--- /dev/null
++++ b/dlls/tcpip.sys/Makefile.in
+@@ -0,0 +1,6 @@
++MODULE        = tcpip.sys
++IMPORTS       = ntoskrnl
++EXTRADLLFLAGS = -Wl,--subsystem,native
++
++SOURCES = \
++	main.c
+diff --git a/dlls/tcpip.sys/main.c b/dlls/tcpip.sys/main.c
+new file mode 100644
+index 0000000..5443911
+--- /dev/null
++++ b/dlls/tcpip.sys/main.c
+@@ -0,0 +1,51 @@
++/*
++ * TCP/IP driver
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "ddk/wdm.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(tcpip);
++
++/* The host's network stack carries Wine's TCP/IP: there is nothing for
++ * this driver to do. It runs as the Tcpip service, as Windows' does, for
++ * the programs that look at whether TCP/IP is loaded: Windows XP's TCP/IP
++ * settings (netcfgx.dll) ask for a restart to apply a new address when
++ * it is not. */
++
++static void WINAPI driver_unload( DRIVER_OBJECT *driver )
++{
++    TRACE( "(%p)\n", driver );
++}
++
++NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
++{
++    TRACE( "(%p, %s)\n", driver, debugstr_w(path->Buffer) );
++
++    driver->DriverUnload = driver_unload;
++    return STATUS_SUCCESS;
++}
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 05f5bd0..411fbad 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -155,6 +155,7 @@ AddService=Winmgmt,0,WinmgmtService
+ AddService=wuauserv,0,wuauService
+ AddService=NDIS,0x800,NDISService
+ AddService=nsiproxy,0x800,NsiProxyService
++AddService=Tcpip,0x800,TcpipService
+ 
+ [DefaultInstall.ntx86.Services]
+ AddService=BITS,0,BITSService
+@@ -178,6 +179,7 @@ AddService=Winmgmt,0,WinmgmtService
+ AddService=wuauserv,0,wuauService
+ AddService=NDIS,0x800,NDISService
+ AddService=nsiproxy,0x800,NsiProxyService
++AddService=Tcpip,0x800,TcpipService
+ 
+ [DefaultInstall.ntamd64.Services]
+ AddService=BITS,0,BITSService
+@@ -201,6 +203,7 @@ AddService=Winmgmt,0,WinmgmtService
+ AddService=wuauserv,0,wuauService
+ AddService=NDIS,0x800,NDISService
+ AddService=nsiproxy,0x800,NsiProxyService
++AddService=Tcpip,0x800,TcpipService
+ 
+ [DefaultInstall.ntarm64.Services]
+ AddService=BITS,0,BITSService
+@@ -224,6 +227,7 @@ AddService=Winmgmt,0,WinmgmtService
+ AddService=wuauserv,0,wuauService
+ AddService=NDIS,0x800,NDISService
+ AddService=nsiproxy,0x800,NsiProxyService
++AddService=Tcpip,0x800,TcpipService
+ 
+ [Strings]
+ MciExtStr="Software\Microsoft\Windows NT\CurrentVersion\MCI Extensions"
+@@ -958,6 +962,15 @@ LoadOrderGroup="System Bus Extender"
+ [NDISServiceKeys]
+ HKR,,"Tag",0x10001,2
+ 
++[TcpipService]
++Description="TCP/IP Protocol Driver"
++DisplayName="TCP/IP Protocol Driver"
++ServiceBinary="%12%\tcpip.sys"
++ServiceType=1
++StartType=2
++ErrorControl=1
++LoadOrderGroup="System Bus Extender"
++
+ [NsiProxyService]
+ AddReg=NsiProxyServiceKeys
+ Description="NSI proxy service"

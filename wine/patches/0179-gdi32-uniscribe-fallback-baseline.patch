@@ -1,0 +1,48 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdi32: Uniscribe draws a fallback font's text on the string's baseline
+
+Purpose: Japanese text in Notepad's default font on Japanese Windows XP
+(FixedSys, which has no Japanese characters) stands on the line with the
+rest of the text.
+Windows behavior: characters that the font lacks come from another font,
+on the same baseline as the text around them, whatever the text alignment.
+Wine before: ScriptStringOut drew a run in the fallback font at the same
+y as the string; with TA_TOP, as edit controls draw, a fallback font with a
+smaller ascent (MS Gothic beside FixedSys) put its characters higher than
+the rest of the line.
+Change: for a run in a fallback font, ScriptStringOut moves the run by the
+difference of the two fonts' ascents (TA_TOP) or descents (TA_BOTTOM), so
+that both stand on one baseline; TA_BASELINE stays as it was.
+Scope: all sessions; text that Uniscribe draws with a fallback font only.
+---
+ dlls/gdi32/uniscribe/usp10.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/dlls/gdi32/uniscribe/usp10.c b/dlls/gdi32/uniscribe/usp10.c
+index e6152f1..319b859 100644
+--- a/dlls/gdi32/uniscribe/usp10.c
++++ b/dlls/gdi32/uniscribe/usp10.c
+@@ -2153,7 +2153,23 @@ static HRESULT SS_ItemOut( SCRIPT_STRING_ANALYSIS ssa,
+         }
+     }
+     if (analysis->glyphs[iItem].fallbackFont)
++    {
++        /* win4wine: the fallback font's text stands on the string's baseline,
++         * as Windows draws it, also where the text is aligned by its top or
++         * its bottom (an edit control's FixedSys with Japanese, for one). */
++        TEXTMETRICW base, fallback;
++        UINT align = GetTextAlign(analysis->hdc) & (TA_TOP | TA_BOTTOM | TA_BASELINE);
++        BOOL metrics = align != TA_BASELINE && GetTextMetricsW(analysis->hdc, &base);
++
+         oldFont = SelectObject(analysis->hdc, analysis->glyphs[iItem].fallbackFont);
++        if (metrics && GetTextMetricsW(analysis->hdc, &fallback))
++        {
++            if (align == TA_TOP)
++                iY += base.tmAscent - fallback.tmAscent;
++            else
++                iY -= base.tmDescent - fallback.tmDescent;
++        }
++    }
+ 
+     if (cStart >= 0 && analysis->pItem[iItem+1].iCharPos > cStart && analysis->pItem[iItem].iCharPos <= cStart)
+         runStart = cStart - analysis->pItem[iItem].iCharPos;

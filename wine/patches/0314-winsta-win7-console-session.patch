@@ -1,5 +1,4 @@
-From: Claude <noreply@anthropic.com>
-Subject: [PATCH] winsta: The console session for Windows 7's User Accounts
+winsta: The console session for Windows 7's User Accounts
 
 Purpose: Windows 7's User Accounts refused to delete an account, saying
 that it is logged on.
@@ -30,7 +29,7 @@ index 7403a31..4ba9dce 100644
  EXTRADLLFLAGS = -Wb,--prefer-native
  
 diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
-index ccf5b28..25fcd0d 100644
+index 0b15ed8..880fec9 100644
 --- a/dlls/winsta/main.c
 +++ b/dlls/winsta/main.c
 @@ -36,9 +36,65 @@ BOOLEAN WINAPI WinStationQueryInformationA( HANDLE server, ULONG logon_id, WINST

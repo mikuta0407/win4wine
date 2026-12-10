@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Send PSN_LASTCHANCEAPPLY to the pages after OK and Apply
+
+Purpose: Windows 7's Power Options saves a change on OK and Apply: it
+wrote nothing before.
+Windows behavior: after OK or Apply has sent PSN_KILLACTIVE and
+PSN_APPLY, the property sheet sends PSN_LASTCHANCEAPPLY (PSN_FIRST-11)
+to its pages. Windows 7's powercfg.cpl writes its changes on it
+(PowerWriteACValueIndex, PowerSetActiveScheme), not on PSN_APPLY: seen
+with a message hook and an import table probe on Windows 7.
+Wine before: the notification was never sent.
+Change: send it to every page after OK and Apply have been handled, with
+lParam TRUE for OK.
+Scope: every shell (Wine's comctl32 6).
+---
+ dlls/comctl32/propsheet.c | 29 +++++++++++++++++++++++++++++
+ include/prsht.h           |  1 +
+ 2 files changed, 30 insertions(+)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index de369f6..aee3dbe 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -3308,6 +3308,32 @@ BOOL WINAPI DestroyPropertySheetPage(HPROPSHEETPAGE hpsp)
+     return TRUE;
+ }
+ 
++#if __WINE_COMCTL32_VERSION == 6
++/******************************************************************************
++ *            PROPSHEET_LastChanceApply
++ *
++ * Windows sends PSN_LASTCHANCEAPPLY to every page once OK or Apply has been
++ * handled. Some pages, such as Windows 7's power options, save then.
++ */
++static void PROPSHEET_LastChanceApply(HWND hwndDlg, BOOL ok)
++{
++    PropSheetInfo *psInfo = GetPropW(hwndDlg, PropSheetInfoStr);
++    PSHNOTIFY psn;
++    int i;
++
++    if (!psInfo) return;
++
++    psn.hdr.hwndFrom = hwndDlg;
++    psn.hdr.idFrom = 0;
++    psn.hdr.code = PSN_LASTCHANCEAPPLY;
++    psn.lParam = ok;
++
++    for (i = 0; i < psInfo->nPages; i++)
++        if (psInfo->proppage[i].hwndPage)
++            SendMessageW(psInfo->proppage[i].hwndPage, WM_NOTIFY, 0, (LPARAM)&psn);
++}
++#endif
++
+ /******************************************************************************
+  *            PROPSHEET_DoCommand
+  */
+@@ -3342,6 +3368,9 @@ static BOOL PROPSHEET_DoCommand(HWND hwnd, WORD wID)
+ 	    else
+ 		EnableWindow(hwndApplyBtn, FALSE);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++	    PROPSHEET_LastChanceApply(hwnd, wID == IDOK);
++#endif
+ 	    break;
+ 	}
+ 
+diff --git a/include/prsht.h b/include/prsht.h
+index d3009ef..ef54170 100644
+--- a/include/prsht.h
++++ b/include/prsht.h
+@@ -431,6 +431,7 @@ typedef struct _PSHNOTIFY
+ #define PSN_WIZFINISH           (PSN_FIRST-8)
+ #define PSN_QUERYCANCEL         (PSN_FIRST-9)
+ #define PSN_GETOBJECT           (PSN_FIRST-10)
++#define PSN_LASTCHANCEAPPLY     (PSN_FIRST-11)
+ #define PSN_TRANSLATEACCELERATOR (PSN_FIRST-12)
+ #define PSN_QUERYINITIALFOCUS   (PSN_FIRST-13)
+ 

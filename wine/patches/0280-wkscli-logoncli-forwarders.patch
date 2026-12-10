@@ -1,0 +1,205 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wkscli, logoncli: Add the Windows 7 network client DLLs as forwarders to netapi32
+
+Purpose: Windows 7's Date and Time and System Properties load their
+network functions.
+Windows behavior: Windows 7 split netapi32 into wkscli.dll (the
+workstation functions: NetGetJoinInformation, NetWksta*), logoncli.dll
+(DsGetDcName and the other domain controller functions) and others;
+timedate.cpl delay-loads wkscli and logoncli.
+Wine before: there were no such DLLs, and the applets' delay-loaded
+calls failed.
+Change: two new DLLs whose exports forward to netapi32 (as Wine's samcli
+and srvcli do).
+Scope: every prefix (a prefix gets them with its next update).
+---
+ configure                   |  4 +++
+ configure.ac                |  2 ++
+ dlls/logoncli/Makefile.in   |  3 ++
+ dlls/logoncli/logoncli.spec | 73 +++++++++++++++++++++++++++++++++++++++++++++
+ dlls/wkscli/Makefile.in     |  3 ++
+ dlls/wkscli/wkscli.spec     | 23 ++++++++++++++
+ 6 files changed, 108 insertions(+)
+
+diff --git a/configure b/configure
+index 79969a5..af0ee61 100755
+--- a/configure
++++ b/configure
+@@ -914,6 +914,7 @@ PATH_SEPARATOR
+ SHELL'
+ ac_subst_files=''
+ ac_user_opts='
++enable_logoncli
+ enable_option_checking
+ enable_archs
+ enable_win16
+@@ -1576,6 +1577,7 @@ enable_wintab32
+ enable_wintrust
+ enable_wintypes
+ enable_winusb
++enable_wkscli
+ enable_wlanapi
+ enable_wlanui
+ enable_wldap32
+@@ -22707,6 +22709,7 @@ wine_fn_config_makefile dlls/localspl enable_localspl
+ wine_fn_config_makefile dlls/localspl/tests enable_tests
+ wine_fn_config_makefile dlls/localui enable_localui
+ wine_fn_config_makefile dlls/localui/tests enable_tests
++wine_fn_config_makefile dlls/logoncli enable_logoncli
+ wine_fn_config_makefile dlls/lz32 enable_lz32
+ wine_fn_config_makefile dlls/lz32/tests enable_tests
+ wine_fn_config_makefile dlls/lzexpand.dll16 enable_win16
+@@ -23275,6 +23278,7 @@ wine_fn_config_makefile dlls/wintrust/tests enable_tests
+ wine_fn_config_makefile dlls/wintypes enable_wintypes
+ wine_fn_config_makefile dlls/wintypes/tests enable_tests
+ wine_fn_config_makefile dlls/winusb enable_winusb
++wine_fn_config_makefile dlls/wkscli enable_wkscli
+ wine_fn_config_makefile dlls/wlanapi enable_wlanapi
+ wine_fn_config_makefile dlls/wlanapi/tests enable_tests
+ wine_fn_config_makefile dlls/wlanui enable_wlanui
+diff --git a/configure.ac b/configure.ac
+index 6890917..f073f94 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2841,6 +2841,7 @@ WINE_CONFIG_MAKEFILE(dlls/localspl)
+ WINE_CONFIG_MAKEFILE(dlls/localspl/tests)
+ WINE_CONFIG_MAKEFILE(dlls/localui)
+ WINE_CONFIG_MAKEFILE(dlls/localui/tests)
++WINE_CONFIG_MAKEFILE(dlls/logoncli)
+ WINE_CONFIG_MAKEFILE(dlls/lz32)
+ WINE_CONFIG_MAKEFILE(dlls/lz32/tests)
+ WINE_CONFIG_MAKEFILE(dlls/lzexpand.dll16)
+@@ -3409,6 +3410,7 @@ WINE_CONFIG_MAKEFILE(dlls/wintrust/tests)
+ WINE_CONFIG_MAKEFILE(dlls/wintypes)
+ WINE_CONFIG_MAKEFILE(dlls/wintypes/tests)
+ WINE_CONFIG_MAKEFILE(dlls/winusb)
++WINE_CONFIG_MAKEFILE(dlls/wkscli)
+ WINE_CONFIG_MAKEFILE(dlls/wlanapi)
+ WINE_CONFIG_MAKEFILE(dlls/wlanapi/tests)
+ WINE_CONFIG_MAKEFILE(dlls/wlanui)
+diff --git a/dlls/logoncli/Makefile.in b/dlls/logoncli/Makefile.in
+new file mode 100644
+index 0000000..9690ad1
+--- /dev/null
++++ b/dlls/logoncli/Makefile.in
+@@ -0,0 +1,3 @@
++MODULE    = logoncli.dll
++
++EXTRADLLFLAGS = -Wb,--prefer-native
+diff --git a/dlls/logoncli/logoncli.spec b/dlls/logoncli/logoncli.spec
+new file mode 100644
+index 0000000..0ad88b8
+--- /dev/null
++++ b/dlls/logoncli/logoncli.spec
+@@ -0,0 +1,73 @@
++@ stub DsAddressToSiteNamesA
++@ stub DsAddressToSiteNamesExA
++@ stub DsAddressToSiteNamesExW
++@ stub DsAddressToSiteNamesW
++@ stub DsDeregisterDnsHostRecordsA
++@ stub DsDeregisterDnsHostRecordsW
++@ stdcall DsEnumerateDomainTrustsA(str long ptr ptr) netapi32.DsEnumerateDomainTrustsA
++@ stdcall DsEnumerateDomainTrustsW(wstr long ptr ptr) netapi32.DsEnumerateDomainTrustsW
++@ stub DsGetDcCloseW
++@ stdcall DsGetDcNameA(str str ptr str long ptr) netapi32.DsGetDcNameA
++@ stdcall DsGetDcNameW(wstr wstr ptr wstr long ptr) netapi32.DsGetDcNameW
++@ stub DsGetDcNameWithAccountA
++@ stub DsGetDcNameWithAccountW
++@ stub DsGetDcNextA
++@ stub DsGetDcNextW
++@ stdcall DsGetDcOpenA(str long str ptr str long ptr) netapi32.DsGetDcOpenA
++@ stdcall DsGetDcOpenW(wstr long wstr ptr wstr long ptr) netapi32.DsGetDcOpenW
++@ stub DsGetDcSiteCoverageA
++@ stub DsGetDcSiteCoverageW
++@ stub DsGetForestTrustInformationW
++@ stdcall DsGetSiteNameA(str ptr) netapi32.DsGetSiteNameA
++@ stdcall DsGetSiteNameW(wstr ptr) netapi32.DsGetSiteNameW
++@ stub DsMergeForestTrustInformationW
++@ stub DsValidateSubnetNameA
++@ stub DsValidateSubnetNameW
++@ stub I_DsUpdateReadOnlyServerDnsRecords
++@ stub I_NetAccountDeltas
++@ stub I_NetAccountSync
++@ stub I_NetChainSetClientAttributes
++@ stub I_NetChainSetClientAttributes2
++@ stub I_NetDatabaseDeltas
++@ stub I_NetDatabaseRedo
++@ stub I_NetDatabaseSync
++@ stub I_NetDatabaseSync2
++@ stub I_NetGetDCList
++@ stub I_NetGetForestTrustInformation
++@ stub I_NetLogonControl
++@ stub I_NetLogonControl2
++@ stub I_NetLogonGetCapabilities
++@ stub I_NetLogonGetDomainInfo
++@ stub I_NetLogonSamLogoff
++@ stub I_NetLogonSamLogon
++@ stub I_NetLogonSamLogonEx
++@ stub I_NetLogonSamLogonWithFlags
++@ stub I_NetLogonSendToSam
++@ stub I_NetLogonUasLogoff
++@ stub I_NetLogonUasLogon
++@ stub I_NetServerAuthenticate
++@ stub I_NetServerAuthenticate2
++@ stub I_NetServerAuthenticate3
++@ stub I_NetServerGetTrustInfo
++@ stub I_NetServerPasswordGet
++@ stub I_NetServerPasswordSet
++@ stub I_NetServerPasswordSet2
++@ stub I_NetServerReqChallenge
++@ stub I_NetServerTrustPasswordsGet
++@ stub I_NetlogonComputeClientDigest
++@ stub I_NetlogonComputeServerDigest
++@ stub I_NetlogonGetTrustRid
++@ stub I_RpcExtInitializeExtensionPoint
++@ stub NetAddServiceAccount
++@ stub NetEnumerateServiceAccounts
++@ stub NetEnumerateTrustedDomains
++@ stdcall NetGetAnyDCName(wstr wstr ptr) netapi32.NetGetAnyDCName
++@ stdcall NetGetDCName(wstr wstr ptr) netapi32.NetGetDCName
++@ stub NetIsServiceAccount
++@ stub NetLogonGetTimeServiceParentDomain
++@ stub NetLogonSetServiceBits
++@ stub NetQueryServiceAccount
++@ stub NetRemoveServiceAccount
++@ stub NlBindingAddServerToCache
++@ stub NlBindingRemoveServerFromCache
++@ stub NlBindingSetAuthInfo
+diff --git a/dlls/wkscli/Makefile.in b/dlls/wkscli/Makefile.in
+new file mode 100644
+index 0000000..6cb202a
+--- /dev/null
++++ b/dlls/wkscli/Makefile.in
+@@ -0,0 +1,3 @@
++MODULE    = wkscli.dll
++
++EXTRADLLFLAGS = -Wb,--prefer-native
+diff --git a/dlls/wkscli/wkscli.spec b/dlls/wkscli/wkscli.spec
+new file mode 100644
+index 0000000..9ac7cfd
+--- /dev/null
++++ b/dlls/wkscli/wkscli.spec
+@@ -0,0 +1,23 @@
++@ stub NetAddAlternateComputerName
++@ stub NetEnumerateComputerNames
++@ stdcall NetGetJoinInformation(wstr ptr ptr) netapi32.NetGetJoinInformation
++@ stub NetGetJoinableOUs
++@ stdcall NetJoinDomain(wstr wstr wstr wstr wstr long) netapi32.NetJoinDomain
++@ stub NetRemoveAlternateComputerName
++@ stdcall NetRenameMachineInDomain(wstr wstr wstr wstr long) netapi32.NetRenameMachineInDomain
++@ stub NetSetPrimaryComputerName
++@ stdcall NetUnjoinDomain(wstr wstr wstr long) netapi32.NetUnjoinDomain
++@ stdcall NetUseAdd(wstr long ptr ptr) netapi32.NetUseAdd
++@ stdcall NetUseDel(wstr wstr long) netapi32.NetUseDel
++@ stdcall NetUseEnum(wstr long ptr long ptr ptr ptr) netapi32.NetUseEnum
++@ stdcall NetUseGetInfo(ptr ptr long ptr) netapi32.NetUseGetInfo
++@ stdcall NetValidateName(wstr wstr wstr wstr long) netapi32.NetValidateName
++@ stdcall NetWkstaGetInfo(wstr long ptr) netapi32.NetWkstaGetInfo
++@ stub NetWkstaSetInfo
++@ stub NetWkstaStatisticsGet
++@ stub NetWkstaTransportAdd
++@ stub NetWkstaTransportDel
++@ stub NetWkstaTransportEnum
++@ stdcall NetWkstaUserEnum(wstr long ptr long ptr ptr ptr) netapi32.NetWkstaUserEnum
++@ stdcall NetWkstaUserGetInfo(wstr long ptr) netapi32.NetWkstaUserGetInfo
++@ stub NetWkstaUserSetInfo

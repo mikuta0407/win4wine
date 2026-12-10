@@ -34,7 +34,7 @@ behaves as before.
  2 files changed, 42 insertions(+), 9 deletions(-)
 
 diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
-index d7cfed8..2440dfe 100644
+index 7fda210..9570fae 100644
 --- a/dlls/winex11.drv/x11drv.h
 +++ b/dlls/winex11.drv/x11drv.h
 @@ -665,6 +665,8 @@ struct x11drv_win_data

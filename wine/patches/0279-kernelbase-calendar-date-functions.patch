@@ -1,0 +1,1774 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Add Windows 7's calendar functions and its Japanese formats and eras
+
+Purpose: Windows 7's Date and Time (timedate.cpl) opens, and its clock
+flyout (Date and Time's, in explorer) shows its month calendar, in its
+month, year and decade views, as on Windows 7.
+Windows behavior: kernel32 exports ConvertSystemTimeToCalDateTime,
+ConvertCalDateTimeToSystemTime, UpdateCalendarDayOfWeek,
+GetCalendarDateFormat, GetCalendarDateFormatEx and
+IsTimeZoneRedirectionEnabled (Windows 7, measured with a probe): on
+success they return TRUE with the last error 0; invalid dates and times,
+unknown calendars and dates before their era's start fail with
+ERROR_INVALID_PARAMETER, a short buffer with ERROR_INSUFFICIENT_BUFFER,
+wrong flags with ERROR_INVALID_FLAGS; an era that the calendar does not
+have is ERROR_NOT_OWNER. The year of an era calendar is the era's year
+whatever the picture's y count; DATE_LTRREADING and DATE_RTLREADING put
+a mark before each field.
+For the month calendar: Windows 7's comctl32 imports the Vista calendar
+functions (GetCalendarSupportedDateRange, AdjustCalendarDate,
+ConvertNLSDayOfWeekToWin32DayOfWeek, GetCalendarDaysInMonth,
+GetCalendarDifferenceInDays, GetCalendarMonthsInYear,
+GetCalendarWeekNumber, IsValidCalDateTime; StructuredQuery also
+IsCalendarLeapYear). Measured on Windows 7 SP1 with probes:
+- the supported ranges of calendars 1 to 12 and 23; the results and
+  last errors of the other functions (87 for a wrong field, 288 for a
+  date or era outside the calendar); the argument orders that are not
+  documented: GetCalendarDaysInMonth takes the month before the year,
+  GetCalendarWeekNumber Windows' first day of the week (0 for Sunday)
+  and LOCALE_IFIRSTWEEKOFYEAR's rule before the week;
+- UpdateCalendarDayOfWeek and GetCalendarDateFormatEx take years 1 to
+  9999; "yyyy" gives at least two digits; DATE_LTRREADING puts a mark
+  before each pattern and each quoted text; Meiji starts on 1868-09-08;
+- ja-JP: the long date "yyyy'年'M'月'd'日'" (no day of the week), the
+  short date "yyyy/MM/dd", the year-month and month-day formats with
+  quoted literals, the abbreviated month names "1" to "12" (the month
+  calendar formats "MMM'月'"), the Japanese calendar's abbreviated era
+  names the first letters of the names (平, 昭...);
+- EnumCalendarInfo enumerates each era of the Japanese calendar, newest
+  first, for CAL_SERASTRING, CAL_SABBREVERASTRING and
+  CAL_IYEAROFFSETRANGE, and no CAL_IYEAROFFSETRANGE for the Gregorian
+  calendar; the month calendar shows eras in its headers when it does;
+- GetDateFormat's "gg" gives the era once.
+Wine before: none of the Date and Time functions existed, and timedate.cpl
+did not load; the month calendar's were stubs: creating the month calendar
+failed and the flyout had no calendar. GetCalendarDateFormatEx and
+UpdateCalendarDayOfWeek failed before 1601. Wine's ja-JP formats (from
+CLDR) have the day of the week in the long date and "1月" as
+abbreviated month names ("12月月" in the year view);
+EnumCalendarInfo enumerated one era and an offset of 0 for the
+Gregorian calendar, so the headers showed "西暦 2026年"; "gg" gave the
+era twice.
+Change: kernelbase implements them on Wine's calendar data (the
+Gregorian calendars, Japanese, Taiwan, Korean and Thai); kernel32
+forwards them. CALDATETIME and the prototypes in winnls.h. Tests.
+For the month calendar: the functions, with Windows 7's ranges and
+errors, counting days in the proleptic Gregorian calendar; years from 1 in
+UpdateCalendarDayOfWeek and GetCalendarDateFormatEx; ja-JP's formats,
+abbreviated months and eras as Windows returns them. A user's own
+format still wins; a value equal to CLDR's, which Wine wrote to the
+registry for the locale, counts as none, so existing prefixes take
+Windows' formats too. Conformance tests from the measured values.
+Scope: every prefix; the formats only for ja-JP. Windows 7 does not know
+Reiwa; Wine keeps it.
+---
+ dlls/kernel32/kernel32.spec     |  30 +-
+ dlls/kernel32/tests/locale.c    | 361 +++++++++++++++
+ dlls/kernelbase/kernelbase.spec |  16 +-
+ dlls/kernelbase/locale.c        | 960 ++++++++++++++++++++++++++++++++++++++--
+ include/winnls.h                |  28 ++
+ 5 files changed, 1340 insertions(+), 55 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 503950f..a23e24f 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -149,7 +149,7 @@
+ # @ stub AddSecureMemoryCacheCallback
+ @ stdcall AddVectoredContinueHandler(long ptr) NTDLL.RtlAddVectoredContinueHandler
+ @ stdcall AddVectoredExceptionHandler(long ptr) NTDLL.RtlAddVectoredExceptionHandler
+-# @ stub AdjustCalendarDate
++@ stdcall -import AdjustCalendarDate(ptr long long)
+ @ stdcall -import AllocConsole()
+ @ stub -i386 AllocLSCallback
+ @ stdcall -i386 -private AllocSLCallback(ptr ptr) krnl386.exe16.AllocSLCallback
+@@ -249,11 +249,11 @@
+ @ stub ConsoleMenuControl
+ @ stub ConsoleSubst
+ @ stdcall -import ContinueDebugEvent(long long long)
+-# @ stub ConvertCalDateTimeToSystemTime
++@ stdcall -import ConvertCalDateTimeToSystemTime(ptr ptr)
+ @ stdcall -import ConvertDefaultLocale (long)
+ @ stdcall -import ConvertFiberToThread()
+-# @ stub ConvertNLSDayOfWeekToWin32DayOfWeek
+-# @ stub ConvertSystemTimeToCalDateTime
++@ stdcall -import ConvertNLSDayOfWeekToWin32DayOfWeek(long)
++@ stdcall -import ConvertSystemTimeToCalDateTime(ptr long ptr)
+ @ stdcall -import ConvertThreadToFiber(ptr)
+ @ stdcall -import ConvertThreadToFiberEx(ptr long)
+ @ stdcall ConvertToGlobalHandle(long)
+@@ -561,16 +561,16 @@
+ @ stdcall -import GetCPInfo(long ptr)
+ @ stdcall GetCPInfoExA(long long ptr)
+ @ stdcall -import GetCPInfoExW(long long ptr)
+-# @ stub GetCalendarDateFormat
+-# @ stub GetCalendarDateFormatEx
+-# @ stub GetCalendarDaysInMonth
+-# @ stub GetCalendarDifferenceInDays
++@ stdcall -import GetCalendarDateFormat(long long ptr wstr ptr long)
++@ stdcall -import GetCalendarDateFormatEx(wstr long ptr wstr ptr long)
++@ stdcall -import GetCalendarDaysInMonth(long long long long)
++@ stdcall -import GetCalendarDifferenceInDays(ptr ptr ptr)
+ @ stdcall GetCalendarInfoA(long long long ptr long ptr)
+ @ stdcall -import GetCalendarInfoW(long long long ptr long ptr)
+ @ stdcall -import GetCalendarInfoEx(wstr long ptr long ptr long ptr)
+-# @ stub GetCalendarMonthsInYear
+-# @ stub GetCalendarSupportedDateRange
+-# @ stub GetCalendarWeekNumber
++@ stdcall -import GetCalendarMonthsInYear(long long long)
++@ stdcall -import GetCalendarSupportedDateRange(long ptr ptr)
++@ stdcall -import GetCalendarWeekNumber(ptr long long ptr)
+ # @ stub GetComPlusPackageInstallStatus
+ @ stdcall -import GetCommConfig(long ptr ptr)
+ @ stdcall -import GetCommMask(long ptr)
+@@ -1004,7 +1004,7 @@
+ @ stdcall IsBadWritePtr(ptr long)
+ # @ stub IsCalendarLeapDay
+ # @ stub IsCalendarLeapMonth
+-# @ stub IsCalendarLeapYear
++@ stdcall -import IsCalendarLeapYear(long long long)
+ @ stdcall -import IsDBCSLeadByte(long)
+ @ stdcall -import IsDBCSLeadByteEx(long long)
+ @ stdcall -import IsDebuggerPresent()
+@@ -1017,8 +1017,8 @@
+ @ stdcall IsSystemResumeAutomatic()
+ @ stdcall -import IsThreadAFiber()
+ @ stdcall IsThreadpoolTimerSet(ptr) NTDLL.TpIsTimerSet
+-# @ stub IsTimeZoneRedirectionEnabled
+-# @ stub IsValidCalDateTime
++@ stdcall -import IsTimeZoneRedirectionEnabled()
++@ stdcall -import IsValidCalDateTime(ptr long)
+ @ stdcall -import IsValidCodePage(long)
+ @ stdcall -import IsValidLanguageGroup(long long)
+ @ stdcall -import IsValidLocale(long long)
+@@ -1589,7 +1589,7 @@
+ # @ stub UnregisterConsoleIME
+ @ stdcall UnregisterWait(long)
+ @ stdcall -import UnregisterWaitEx(long long)
+-# @ stub UpdateCalendarDayOfWeek
++@ stdcall -import UpdateCalendarDayOfWeek(ptr)
+ @ stdcall -import UpdateProcThreadAttribute(ptr long long ptr long ptr ptr)
+ @ stdcall UpdateResourceA(long str str long ptr long)
+ @ stdcall UpdateResourceW(long wstr wstr long ptr long)
+diff --git a/dlls/kernel32/tests/locale.c b/dlls/kernel32/tests/locale.c
+index b0354b5..4b07c26 100644
+--- a/dlls/kernel32/tests/locale.c
++++ b/dlls/kernel32/tests/locale.c
+@@ -8691,6 +8691,363 @@ static void test_EnumDateFormatsExEx(void)
+        "EnumDateFormatsExEx failed, error %#lx.\n", error);
+ }
+ 
++static void test_calendar_functions(void)
++{
++    DWORD (WINAPI *pConvertNLSDayOfWeekToWin32DayOfWeek)(DWORD);
++    int (WINAPI *pGetCalendarDaysInMonth)(CALID, UINT, UINT, UINT);
++    int (WINAPI *pGetCalendarMonthsInYear)(CALID, UINT, UINT);
++    BOOL (WINAPI *pIsCalendarLeapYear)(CALID, UINT, UINT);
++    BOOL (WINAPI *pIsValidCalDateTime)(const CALDATETIME *, DWORD);
++    BOOL (WINAPI *pGetCalendarDifferenceInDays)(const CALDATETIME *, const CALDATETIME *, int *);
++    BOOL (WINAPI *pGetCalendarWeekNumber)(const CALDATETIME *, int, int, int *);
++    BOOL (WINAPI *pAdjustCalendarDate)(CALDATETIME *, int, int);
++    HMODULE mod = GetModuleHandleA( "kernel32" );
++    CALDATETIME a = { CAL_GREGORIAN, 1, 2026, 12, 7, 1 }, b = { CAL_GREGORIAN, 1, 2026, 12, 25, 5 }, c;
++    CALDATETIME showa = { CAL_JAPAN, 3, 64, 1, 7, 6 };
++    int n;
++    BOOL ret;
++
++    pConvertNLSDayOfWeekToWin32DayOfWeek = (void *)GetProcAddress( mod, "ConvertNLSDayOfWeekToWin32DayOfWeek" );
++    pGetCalendarDaysInMonth = (void *)GetProcAddress( mod, "GetCalendarDaysInMonth" );
++    pGetCalendarMonthsInYear = (void *)GetProcAddress( mod, "GetCalendarMonthsInYear" );
++    pIsCalendarLeapYear = (void *)GetProcAddress( mod, "IsCalendarLeapYear" );
++    pIsValidCalDateTime = (void *)GetProcAddress( mod, "IsValidCalDateTime" );
++    pGetCalendarDifferenceInDays = (void *)GetProcAddress( mod, "GetCalendarDifferenceInDays" );
++    pGetCalendarWeekNumber = (void *)GetProcAddress( mod, "GetCalendarWeekNumber" );
++    pAdjustCalendarDate = (void *)GetProcAddress( mod, "AdjustCalendarDate" );
++    if (!pConvertNLSDayOfWeekToWin32DayOfWeek || !pAdjustCalendarDate)
++    {
++        win_skip( "calendar functions not available\n" );
++        return;
++    }
++
++    ok( pConvertNLSDayOfWeekToWin32DayOfWeek( 0 ) == 1, "got %lu\n", pConvertNLSDayOfWeekToWin32DayOfWeek( 0 ) );
++    ok( pConvertNLSDayOfWeekToWin32DayOfWeek( 6 ) == 0, "got %lu\n", pConvertNLSDayOfWeekToWin32DayOfWeek( 6 ) );
++    SetLastError( 0xdeadbeef );
++    ok( pConvertNLSDayOfWeekToWin32DayOfWeek( 7 ) == ~0u && GetLastError() == ERROR_INVALID_PARAMETER, "got %lu\n", GetLastError() );
++
++    /* the month before the year */
++    ok( pGetCalendarDaysInMonth( CAL_GREGORIAN, 2, 2024, 1 ) == 29, "wrong days\n" );
++    ok( pGetCalendarDaysInMonth( CAL_GREGORIAN, 2, 2023, 1 ) == 28, "wrong days\n" );
++    ok( pGetCalendarDaysInMonth( CAL_JAPAN, 2, 12, 4 ) == 29, "wrong days\n" );
++    ok( pGetCalendarDaysInMonth( CAL_JAPAN, 9, 1, 1 ) == 30, "wrong days\n" );
++    SetLastError( 0xdeadbeef );
++    ok( !pGetCalendarDaysInMonth( CAL_GREGORIAN, 13, 2026, 1 ) && GetLastError() == ERROR_INVALID_PARAMETER, "got %lu\n", GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ok( !pGetCalendarDaysInMonth( CAL_GREGORIAN, 1, 10000, 1 ) && GetLastError() == ERROR_NOT_OWNER, "got %lu\n", GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ok( !pGetCalendarDaysInMonth( CAL_JAPAN, 8, 1, 1 ) && GetLastError() == ERROR_NOT_OWNER, "got %lu\n", GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ok( !pGetCalendarDaysInMonth( CAL_GREGORIAN, 2, 2024, 0 ) && GetLastError() == ERROR_INVALID_PARAMETER, "got %lu\n", GetLastError() );
++
++    ok( pGetCalendarMonthsInYear( CAL_GREGORIAN, 2026, 1 ) == 12, "wrong months\n" );
++    SetLastError( 0xdeadbeef );
++    ok( !pGetCalendarMonthsInYear( CAL_GREGORIAN, 0, 1 ) && GetLastError() == ERROR_NOT_OWNER, "got %lu\n", GetLastError() );
++    ok( pIsCalendarLeapYear( CAL_GREGORIAN, 2000, 1 ) && !pIsCalendarLeapYear( CAL_GREGORIAN, 1900, 1 ), "wrong leap years\n" );
++    ok( pIsCalendarLeapYear( CAL_JAPAN, 12, 4 ), "Heisei 12 is a leap year\n" );
++
++    SetLastError( 0xdeadbeef );
++    ok( !pIsValidCalDateTime( &a, 0 ) && GetLastError() == ERROR_INVALID_PARAMETER, "got %lu\n", GetLastError() );
++    ok( pIsValidCalDateTime( &a, 1 ), "not valid %lu\n", GetLastError() );
++    c = a; c.DayOfWeek = 3;
++    SetLastError( 0xdeadbeef );
++    ok( !pIsValidCalDateTime( &c, 1 ) && GetLastError() == ERROR_INVALID_PARAMETER, "got %lu\n", GetLastError() );
++    c = a; c.Year = 0;
++    SetLastError( 0xdeadbeef );
++    ok( !pIsValidCalDateTime( &c, 1 ) && GetLastError() == ERROR_NOT_OWNER, "got %lu\n", GetLastError() );
++    ok( pIsValidCalDateTime( &showa, 1 ), "not valid %lu\n", GetLastError() );
++
++    n = 0;
++    ret = pGetCalendarDifferenceInDays( &a, &b, &n );
++    ok( ret && n == 18, "got %d %d\n", ret, n );
++    ret = pGetCalendarDifferenceInDays( &b, &a, &n );
++    ok( ret && n == -18, "got %d %d\n", ret, n );
++
++    /* Windows' first day of the week (Sunday 0), then the first week's rule */
++    ret = pGetCalendarWeekNumber( &a, 0, 0, &n );
++    ok( ret && n == 50, "got %d %d\n", ret, n );
++    ret = pGetCalendarWeekNumber( &a, 0, 2, &n );
++    ok( ret && n == 49, "got %d %d\n", ret, n );
++    ret = pGetCalendarWeekNumber( &a, 1, 2, &n );
++    ok( ret && n == 50, "got %d %d\n", ret, n );
++    c = a; c.Month = 1; c.Day = 1; c.DayOfWeek = 4;
++    ret = pGetCalendarWeekNumber( &c, 0, 2, &n );
++    ok( ret && n == 53, "got %d %d\n", ret, n );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarWeekNumber( &a, 7, 0, &n );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d %lu\n", ret, GetLastError() );
++
++    c = a; c.Month = 1; c.Day = 31; c.DayOfWeek = 6;
++    ret = pAdjustCalendarDate( &c, 2, 1 );
++    ok( ret && c.Month == 2 && c.Day == 28 && c.DayOfWeek == 6, "got %d %lu-%lu w%lu\n", ret, c.Month, c.Day, c.DayOfWeek );
++    c = showa;
++    ret = pAdjustCalendarDate( &c, 4, 1 );
++    ok( ret && c.Era == 4 && c.Year == 1 && c.Month == 1 && c.Day == 8, "got %d %lu %lu-%lu-%lu\n", ret, c.Era, c.Year, c.Month, c.Day );
++    c = a; c.Year = 9999; c.Month = 12; c.Day = 31; c.DayOfWeek = 5;
++    SetLastError( 0xdeadbeef );
++    ret = pAdjustCalendarDate( &c, 4, 1 );
++    ok( !ret && GetLastError() == ERROR_NOT_OWNER && c.Day == 31, "got %d %lu\n", ret, GetLastError() );
++    c = a;
++    SetLastError( 0xdeadbeef );
++    ret = pAdjustCalendarDate( &c, 5, 1 );
++    ok( !ret && !GetLastError() && c.Hour == 0, "got %d %lu\n", ret, GetLastError() );
++}
++
++static BOOL CALLBACK count_calendar_info( WCHAR *str, CALID id, WCHAR *reserved, LPARAM lparam )
++{
++    WCHAR *last = (WCHAR *)lparam;
++    lstrcpynW( last + 1, str, 63 );
++    last[0]++;
++    return TRUE;
++}
++
++/* Japanese's formats and eras, and the dates before 1601, as Windows 7 answers */
++static void test_japanese_calendar_formats(void)
++{
++    BOOL (WINAPI *pGetCalendarDateFormatEx)(const WCHAR *, DWORD, const CALDATETIME *, const WCHAR *, WCHAR *, int);
++    BOOL (WINAPI *pUpdateCalendarDayOfWeek)(CALDATETIME *);
++    HMODULE mod = GetModuleHandleA( "kernel32" );
++    CALDATETIME first = { CAL_GREGORIAN, 1, 1, 1, 1, 0 }, meiji = { CAL_JAPAN, 1, 1, 9, 8, 0 };
++    SYSTEMTIME st = { 2026, 12, 1, 7 };
++    WCHAR buf[64], last[64];
++    BOOL ret;
++
++    pGetCalendarDateFormatEx = (void *)GetProcAddress( mod, "GetCalendarDateFormatEx" );
++    pUpdateCalendarDayOfWeek = (void *)GetProcAddress( mod, "UpdateCalendarDayOfWeek" );
++    if (!pGetCalendarDateFormatEx || !pUpdateCalendarDayOfWeek || !IsValidLocaleName( L"ja-JP" ))
++    {
++        win_skip( "not available\n" );
++        return;
++    }
++
++    GetLocaleInfoEx( L"ja-JP", LOCALE_SLONGDATE | LOCALE_NOUSEROVERRIDE, buf, ARRAY_SIZE(buf) );
++    ok( !wcscmp( buf, L"yyyy'\x5e74'M'\x6708'd'\x65e5'" ), "got %s\n", debugstr_w(buf) );
++    GetLocaleInfoEx( L"ja-JP", LOCALE_SSHORTDATE | LOCALE_NOUSEROVERRIDE, buf, ARRAY_SIZE(buf) );
++    ok( !wcscmp( buf, L"yyyy/MM/dd" ), "got %s\n", debugstr_w(buf) );
++    GetLocaleInfoEx( L"ja-JP", LOCALE_SABBREVMONTHNAME12 | LOCALE_NOUSEROVERRIDE, buf, ARRAY_SIZE(buf) );
++    ok( !wcscmp( buf, L"12" ), "got %s\n", debugstr_w(buf) );
++    GetDateFormatEx( L"ja-JP", LOCALE_NOUSEROVERRIDE | DATE_LONGDATE, &st, NULL, buf, ARRAY_SIZE(buf), NULL );
++    ok( !wcscmp( buf, L"2026\x5e74" L"12\x6708" L"7\x65e5" ), "got %s\n", debugstr_w(buf) );
++    /* an era is one pattern */
++    GetDateFormatEx( L"ja-JP", 0, &st, L"gg yyyy", buf, ARRAY_SIZE(buf), NULL );
++    ok( !wcscmp( buf, L"\x897f\x66a6 2026" ), "got %s\n", debugstr_w(buf) );
++
++    /* years from 1, at least two digits; the marks before quoted text too */
++    ret = pUpdateCalendarDayOfWeek( &first );
++    ok( ret && first.DayOfWeek == 1, "got %d %lu\n", ret, first.DayOfWeek );
++    ret = pGetCalendarDateFormatEx( L"ja-JP", DATE_LTRREADING, &first, L"gg yyyy'\x5e74'", buf, ARRAY_SIZE(buf) );
++    ok( ret && !wcscmp( buf, L"\x200e\x897f\x66a6 \x200e" L"01\x200e\x5e74" ), "got %d %s\n", ret, debugstr_w(buf) );
++    /* Meiji starts on 1868-09-08 */
++    ret = pUpdateCalendarDayOfWeek( &meiji );
++    ok( ret && meiji.DayOfWeek == 2, "got %d %lu %lu\n", ret, meiji.DayOfWeek, GetLastError() );
++
++    /* the Gregorian calendar has no eras to enumerate; the Japanese one each, newest first */
++    memset( last, 0, sizeof(last) );
++    EnumCalendarInfoExEx( count_calendar_info, L"ja-JP", CAL_GREGORIAN, NULL, CAL_IYEAROFFSETRANGE, (LPARAM)last );
++    ok( !last[0], "got %u\n", last[0] );
++    memset( last, 0, sizeof(last) );
++    EnumCalendarInfoExEx( count_calendar_info, L"ja-JP", CAL_JAPAN, NULL, CAL_SERASTRING, (LPARAM)last );
++    ok( last[0] >= 4 && !wcscmp( last + 1, L"\x660e\x6cbb" ), "got %u %s\n", last[0], debugstr_w(last + 1) );
++    memset( last, 0, sizeof(last) );
++    EnumCalendarInfoExEx( count_calendar_info, L"ja-JP", CAL_JAPAN, NULL, CAL_IYEAROFFSETRANGE, (LPARAM)last );
++    ok( last[0] >= 4 && !wcscmp( last + 1, L"1868" ), "got %u %s\n", last[0], debugstr_w(last + 1) );
++    memset( last, 0, sizeof(last) );
++    EnumCalendarInfoExEx( count_calendar_info, L"ja-JP", CAL_JAPAN, NULL, CAL_SABBREVERASTRING, (LPARAM)last );
++    ok( last[0] >= 4 && !wcscmp( last + 1, L"\x660e" ), "got %u %s\n", last[0], debugstr_w(last + 1) );
++}
++
++static void test_calendar_range(void)
++{
++    BOOL (WINAPI *pGetCalendarSupportedDateRange)(CALID, CALDATETIME *, CALDATETIME *);
++    CALDATETIME min, max;
++    BOOL ret;
++
++    pGetCalendarSupportedDateRange = (void *)GetProcAddress( GetModuleHandleA( "kernel32" ),
++                                                             "GetCalendarSupportedDateRange" );
++    if (!pGetCalendarSupportedDateRange)
++    {
++        win_skip( "GetCalendarSupportedDateRange not available\n" );
++        return;
++    }
++    ret = pGetCalendarSupportedDateRange( CAL_GREGORIAN, &min, &max );
++    ok( ret, "failed %lu\n", GetLastError() );
++    ok( min.CalId == CAL_GREGORIAN && min.Era == 1 && min.Year == 1 && min.Month == 1 && min.Day == 1 &&
++        min.DayOfWeek == 1 && !min.Hour && !min.Minute && !min.Second && !min.Tick,
++        "min %lu %lu %lu-%lu-%lu %lu\n", min.CalId, min.Era, min.Year, min.Month, min.Day, min.DayOfWeek );
++    ok( max.Year == 9999 && max.Month == 12 && max.Day == 31 && max.DayOfWeek == 5 && max.Hour == 23 &&
++        max.Minute == 59 && max.Second == 59 && max.Tick == 9999999,
++        "max %lu-%lu-%lu %lu %lu:%lu:%lu %lu\n", max.Year, max.Month, max.Day, max.DayOfWeek, max.Hour,
++        max.Minute, max.Second, max.Tick );
++    ret = pGetCalendarSupportedDateRange( CAL_JAPAN, &min, &max );
++    ok( ret, "failed %lu\n", GetLastError() );
++    ok( min.Era == 1 && min.Year == 1 && min.Month == 9 && min.Day == 8 && min.DayOfWeek == 2,
++        "min %lu %lu-%lu-%lu %lu\n", min.Era, min.Year, min.Month, min.Day, min.DayOfWeek );
++    ok( max.Era >= 4 && max.Month == 12 && max.Day == 31, "max %lu %lu-%lu-%lu\n", max.Era, max.Year, max.Month, max.Day );
++    ret = pGetCalendarSupportedDateRange( CAL_HEBREW, &min, &max );
++    ok( ret, "failed %lu\n", GetLastError() );
++    ok( min.Year == 5343 && min.Month == 4 && min.Day == 7 && max.Year == 5999 && max.Month == 13 && max.Day == 29,
++        "%lu-%lu-%lu to %lu-%lu-%lu\n", min.Year, min.Month, min.Day, max.Year, max.Month, max.Day );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarSupportedDateRange( 13, &min, &max );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d %lu\n", ret, GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarSupportedDateRange( CAL_GREGORIAN, NULL, &max );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d %lu\n", ret, GetLastError() );
++}
++
++static void test_caldatetime(void)
++{
++    BOOL (WINAPI *pConvertSystemTimeToCalDateTime)(const SYSTEMTIME *, CALID, CALDATETIME *);
++    BOOL (WINAPI *pConvertCalDateTimeToSystemTime)(const CALDATETIME *, SYSTEMTIME *);
++    BOOL (WINAPI *pUpdateCalendarDayOfWeek)(CALDATETIME *);
++    BOOL (WINAPI *pGetCalendarDateFormat)(LCID, DWORD, const CALDATETIME *, const WCHAR *, WCHAR *, int);
++    BOOL (WINAPI *pGetCalendarDateFormatEx)(const WCHAR *, DWORD, const CALDATETIME *, const WCHAR *, WCHAR *, int);
++    HMODULE mod = GetModuleHandleA( "kernel32" );
++    SYSTEMTIME st = { 2026, 12, 1, 7, 10, 20, 30, 500 }, back;
++    CALDATETIME cdt;
++    WCHAR buf[64], small[4];
++    BOOL ret;
++
++    pConvertSystemTimeToCalDateTime = (void *)GetProcAddress( mod, "ConvertSystemTimeToCalDateTime" );
++    pConvertCalDateTimeToSystemTime = (void *)GetProcAddress( mod, "ConvertCalDateTimeToSystemTime" );
++    pUpdateCalendarDayOfWeek = (void *)GetProcAddress( mod, "UpdateCalendarDayOfWeek" );
++    pGetCalendarDateFormat = (void *)GetProcAddress( mod, "GetCalendarDateFormat" );
++    pGetCalendarDateFormatEx = (void *)GetProcAddress( mod, "GetCalendarDateFormatEx" );
++    if (!pConvertSystemTimeToCalDateTime || !pGetCalendarDateFormatEx)
++    {
++        win_skip( "CALDATETIME functions not available\n" );
++        return;
++    }
++
++    SetLastError( 0xdeadbeef );
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    ok( ret, "failed\n" );
++    ok( GetLastError() == ERROR_SUCCESS, "got error %lu\n", GetLastError() );
++    ok( cdt.CalId == CAL_GREGORIAN && cdt.Era == 1 && cdt.Year == 2026 && cdt.Month == 12 && cdt.Day == 7 &&
++        cdt.DayOfWeek == 1 && cdt.Hour == 10 && cdt.Minute == 20 && cdt.Second == 30 && cdt.Tick == 5000000,
++        "got %lu %u %u/%u/%u %u %u:%u:%u %lu\n", cdt.CalId, cdt.Era, cdt.Year, cdt.Month, cdt.Day, cdt.DayOfWeek,
++        cdt.Hour, cdt.Minute, cdt.Second, cdt.Tick );
++
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_TAIWAN, &cdt );
++    ok( ret && cdt.Era == 1 && cdt.Year == 115, "got %d era %u year %u\n", ret, cdt.Era, cdt.Year );
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_THAI, &cdt );
++    ok( ret && cdt.Era == 1 && cdt.Year == 2569, "got %d era %u year %u\n", ret, cdt.Era, cdt.Year );
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_KOREA, &cdt );
++    ok( ret && cdt.Era == 1 && cdt.Year == 4359, "got %d era %u year %u\n", ret, cdt.Era, cdt.Year );
++
++    SetLastError( 0xdeadbeef );
++    ret = pConvertSystemTimeToCalDateTime( &st, 99, &cdt );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++    st.wDayOfWeek = 2;  /* not the date's */
++    SetLastError( 0xdeadbeef );
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++    st.wDayOfWeek = 1;
++    st.wMilliseconds = 1000;
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    ok( !ret, "succeeded\n" );
++    st.wMilliseconds = 500;
++
++    /* the era of a date before its start: Heisei began on 1989-01-08 */
++    st.wYear = 1989; st.wMonth = 1; st.wDay = 8; st.wDayOfWeek = 0;
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_JAPAN, &cdt );
++    ok( ret && cdt.Year == 1, "got %d year %u\n", ret, cdt.Year );
++    cdt.Day = 7;  /* Heisei 1-01-07 is before the era */
++    SetLastError( 0xdeadbeef );
++    ret = pConvertCalDateTimeToSystemTime( &cdt, &back );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++    st.wDay = 7; st.wDayOfWeek = 6;  /* Showa 64 */
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_JAPAN, &cdt );
++    ok( ret && cdt.Year == 64, "got %d year %u\n", ret, cdt.Year );
++    st.wYear = 1600; st.wMonth = 12; st.wDay = 31; st.wDayOfWeek = 0;
++    ret = pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    ok( !ret, "succeeded\n" );
++    st.wYear = 2026; st.wMonth = 12; st.wDay = 7; st.wDayOfWeek = 1;
++
++    pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    memset( &back, 0xcc, sizeof(back) );
++    SetLastError( 0xdeadbeef );
++    ret = pConvertCalDateTimeToSystemTime( &cdt, &back );
++    ok( ret, "failed\n" );
++    ok( GetLastError() == ERROR_SUCCESS, "got error %lu\n", GetLastError() );
++    ok( !memcmp( &back, &st, sizeof(st) ), "got %u-%u-%u %u %u:%u:%u.%u\n", back.wYear, back.wMonth, back.wDay,
++        back.wDayOfWeek, back.wHour, back.wMinute, back.wSecond, back.wMilliseconds );
++    cdt.Hour = 25;
++    SetLastError( 0xdeadbeef );
++    ret = pConvertCalDateTimeToSystemTime( &cdt, &back );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++    cdt.Hour = 10;
++    cdt.Tick = 10000000;
++    ret = pConvertCalDateTimeToSystemTime( &cdt, &back );
++    ok( !ret, "succeeded\n" );
++    cdt.Tick = 0;
++    cdt.Era = 2;
++    ret = pConvertCalDateTimeToSystemTime( &cdt, &back );
++    ok( !ret, "succeeded\n" );
++
++    pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    cdt.Day = 25;
++    SetLastError( 0xdeadbeef );
++    ret = pUpdateCalendarDayOfWeek( &cdt );
++    ok( ret && cdt.DayOfWeek == 5, "got %d day of week %u\n", ret, cdt.DayOfWeek );
++    ok( GetLastError() == ERROR_SUCCESS, "got error %lu\n", GetLastError() );
++    cdt.Month = 13;
++    SetLastError( 0xdeadbeef );
++    ret = pUpdateCalendarDayOfWeek( &cdt );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++    ok( cdt.DayOfWeek == 5, "got day of week %u\n", cdt.DayOfWeek );
++    pConvertSystemTimeToCalDateTime( &st, CAL_JAPAN, &cdt );
++    cdt.Era = 7;  /* not an era of the calendar */
++    SetLastError( 0xdeadbeef );
++    ret = pUpdateCalendarDayOfWeek( &cdt );
++    ok( !ret && GetLastError() == ERROR_NOT_OWNER, "got %d error %lu\n", ret, GetLastError() );
++
++    /* pictures */
++    st.wYear = 2005; st.wMonth = 3; st.wDay = 3; st.wDayOfWeek = 4;
++    pConvertSystemTimeToCalDateTime( &st, CAL_GREGORIAN, &cdt );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormat( MAKELCID( MAKELANGID( LANG_ENGLISH, SUBLANG_ENGLISH_US ), SORT_DEFAULT ), 0, &cdt,
++                                  L"y yy yyy M MM d dd 'q''t' H:mm", buf, ARRAY_SIZE(buf) );
++    ok( ret, "failed\n" );
++    ok( GetLastError() == ERROR_SUCCESS, "got error %lu\n", GetLastError() );
++    ok( !wcscmp( buf, L"5 05 2005 3 03 3 03 q't H:mm" ), "got %s\n", wine_dbgstr_w(buf) );
++    ret = pGetCalendarDateFormatEx( L"en-US", 0, &cdt, L"MMMM dddd", buf, ARRAY_SIZE(buf) );
++    ok( ret && !wcscmp( buf, L"March Thursday" ), "got %d %s\n", ret, wine_dbgstr_w(buf) );
++    ret = pGetCalendarDateFormatEx( L"en-US", DATE_LTRREADING, &cdt, L"M/d", buf, ARRAY_SIZE(buf) );
++    ok( ret && !wcscmp( buf, L"\x200e" L"3/\x200e" L"3" ), "got %d %s\n", ret, wine_dbgstr_w(buf) );
++
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", 0, &cdt, L"yyyy/MM/dd", small, ARRAY_SIZE(small) );
++    ok( !ret && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "got %d error %lu\n", ret, GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", 0, &cdt, L"yyyy/MM/dd", buf, 11 );
++    ok( ret, "failed, error %lu\n", GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", 0, &cdt, L"yyyy/MM/dd", buf, 10 );
++    ok( !ret && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "got %d error %lu\n", ret, GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", DATE_SHORTDATE, &cdt, L"yyyy", buf, ARRAY_SIZE(buf) );
++    ok( !ret && GetLastError() == ERROR_INVALID_FLAGS, "got %d error %lu\n", ret, GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", DATE_YEARMONTH | DATE_LONGDATE, &cdt, NULL, buf, ARRAY_SIZE(buf) );
++    ok( !ret && GetLastError() == ERROR_INVALID_FLAGS, "got %d error %lu\n", ret, GetLastError() );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", 0, NULL, L"yyyy", buf, ARRAY_SIZE(buf) );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++
++    /* a calendar that the locale does not have */
++    pConvertSystemTimeToCalDateTime( &st, CAL_JAPAN, &cdt );
++    SetLastError( 0xdeadbeef );
++    ret = pGetCalendarDateFormatEx( L"en-US", 0, &cdt, L"yyyy", buf, ARRAY_SIZE(buf) );
++    ok( !ret && GetLastError() == ERROR_INVALID_PARAMETER, "got %d error %lu\n", ret, GetLastError() );
++    /* the year of an era calendar is the era's whatever the picture */
++    ret = pGetCalendarDateFormatEx( L"ja-JP", 0, &cdt, L"y yy yyyy", buf, ARRAY_SIZE(buf) );
++    ok( ret && !wcscmp( buf, L"17 17 17" ), "got %d %s\n", ret, wine_dbgstr_w(buf) );
++    pConvertSystemTimeToCalDateTime( &st, CAL_THAI, &cdt );
++    ret = pGetCalendarDateFormatEx( L"th-TH", 0, &cdt, L"y yy yyyy", buf, ARRAY_SIZE(buf) );
++    ok( ret && !wcscmp( buf, L"48 48 2548" ), "got %d %s\n", ret, wine_dbgstr_w(buf) );
++}
++
+ START_TEST(locale)
+ {
+   char **argv;
+@@ -8718,6 +9075,10 @@ START_TEST(locale)
+   test_GetDateFormatA();
+   test_GetDateFormatEx();
+   test_GetDateFormatW();
++  test_caldatetime();
++  test_calendar_range();
++  test_calendar_functions();
++  test_japanese_calendar_formats();
+   test_GetCurrencyFormatA(); /* Also tests the W version */
+   test_GetNumberFormatA();   /* Also tests the W version */
+   test_GetNumberFormatEx();
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 404af0e..914c2f9 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -29,6 +29,7 @@
+ # @ stub AddScopedPolicyIDAce
+ @ stdcall AddVectoredContinueHandler(long ptr) ntdll.RtlAddVectoredContinueHandler
+ @ stdcall AddVectoredExceptionHandler(long ptr) ntdll.RtlAddVectoredExceptionHandler
++@ stdcall AdjustCalendarDate(ptr long long)
+ @ stdcall AdjustTokenGroups(long long ptr long ptr ptr)
+ @ stdcall AdjustTokenPrivileges(long long ptr long ptr ptr)
+ @ stdcall AllocConsole()
+@@ -163,9 +164,12 @@
+ @ stdcall ConnectNamedPipe(long ptr)
+ @ stdcall ContinueDebugEvent(long long long)
+ @ stdcall ConvertAuxiliaryCounterToPerformanceCounter(int64 ptr ptr)
++@ stdcall ConvertCalDateTimeToSystemTime(ptr ptr)
+ @ stdcall ConvertDefaultLocale(long)
+ @ stdcall ConvertFiberToThread()
++@ stdcall ConvertNLSDayOfWeekToWin32DayOfWeek(long)
+ @ stdcall ConvertPerformanceCounterToAuxiliaryCounter(int64 ptr ptr)
++@ stdcall ConvertSystemTimeToCalDateTime(ptr long ptr)
+ @ stdcall ConvertThreadToFiber(ptr)
+ @ stdcall ConvertThreadToFiberEx(ptr long)
+ @ stdcall ConvertToAutoInheritPrivateObjectSecurity(ptr ptr ptr ptr long ptr)
+@@ -429,6 +433,12 @@
+ # @ stub GetApplicationUserModelIdFromToken
+ # @ stub GetAppliedGPOListInternalA
+ # @ stub GetAppliedGPOListInternalW
++@ stdcall GetCalendarDateFormat(long long ptr wstr ptr long)
++@ stdcall GetCalendarDateFormatEx(wstr long ptr wstr ptr long)
++@ stdcall GetCalendarDaysInMonth(long long long long)
++@ stdcall GetCalendarDifferenceInDays(ptr ptr ptr)
++@ stdcall GetCalendarMonthsInYear(long long long)
++@ stdcall GetCalendarWeekNumber(ptr long long ptr)
+ @ stub GetCPFileNameFromRegistry
+ @ stub GetCPHashNode
+ @ stdcall GetCPInfo(long ptr)
+@@ -437,6 +447,7 @@
+ @ stub GetCalendar
+ @ stdcall GetCalendarInfoEx(wstr long ptr long ptr long ptr)
+ @ stdcall GetCalendarInfoW(long long long ptr long ptr)
++@ stdcall GetCalendarSupportedDateRange(long ptr ptr)
+ @ stdcall GetCommConfig(long ptr ptr)
+ @ stdcall GetCommMask(long ptr)
+ @ stdcall GetCommModemStatus(long ptr)
+@@ -880,6 +891,7 @@
+ # @ stub InvalidateAppModelVersionCache
+ @ stub InvalidateTzSpecificCache
+ @ stdcall IsApiSetImplemented(str)
++@ stdcall IsCalendarLeapYear(long long long)
+ @ stdcall IsCharAlphaA(long)
+ @ stdcall IsCharAlphaNumericA(long)
+ @ stdcall IsCharAlphaNumericW(long)
+@@ -913,9 +925,10 @@
+ # @ stub IsSyncForegroundPolicyRefresh
+ @ stdcall IsThreadAFiber()
+ @ stdcall IsThreadpoolTimerSet(ptr) ntdll.TpIsTimerSet
+-# @ stub IsTimeZoneRedirectionEnabled
++@ stdcall IsTimeZoneRedirectionEnabled()
+ @ stdcall IsTokenRestricted(long)
+ @ stdcall IsValidAcl(ptr)
++@ stdcall IsValidCalDateTime(ptr long)
+ @ stdcall IsValidCodePage(long)
+ @ stdcall IsValidLanguageGroup(long long)
+ @ stdcall IsValidLocale(long long)
+@@ -1676,6 +1689,7 @@
+ @ stdcall UnregisterWaitEx(long long)
+ # @ stub UnsubscribeEdpEnabledStateChange
+ # @ stub UnsubscribeStateChangeNotification
++@ stdcall UpdateCalendarDayOfWeek(ptr)
+ # @ stub UpdatePackageStatus
+ # @ stub UpdatePackageStatusForUser
+ @ stdcall UpdateProcThreadAttribute(ptr long long ptr long ptr ptr)
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index a4678be..142c2f5 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -1109,6 +1109,55 @@ static const WCHAR *get_locale_sortname( LCID lcid )
+ }
+ 
+ 
++/* win4wine: the default date formats of Japanese (Japan) as Windows XP and 7
++ * return them (measured with a probe on Windows 7): no day of the week in
++ * the long date, two-digit months and days in the short date, the literals
++ * quoted (where GetCalendarDateFormatEx puts its marks). CLDR's, which Wine's
++ * locale data comes from, differ. */
++static const WCHAR *japanese_date_format( const NLS_LOCALE_DATA *locale, LCTYPE type )
++{
++    if (!locale->inotneutral || locale->ilanguage != MAKELANGID( LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN ))
++        return NULL;
++    switch (type)
++    {
++    case LOCALE_SLONGDATE: return L"yyyy'\x5e74'M'\x6708'd'\x65e5'";
++    case LOCALE_SSHORTDATE: return L"yyyy/MM/dd";
++    case LOCALE_SYEARMONTH: return L"yyyy'\x5e74'M'\x6708'";
++    case LOCALE_SMONTHDAY: return L"M'\x6708'd'\x65e5'";
++    }
++    return NULL;
++}
++
++/* Japanese's abbreviated month names, in Windows XP and 7 the month's number */
++static int japanese_abbrev_month( const NLS_LOCALE_DATA *locale, UINT index, LCTYPE type, WCHAR *buffer, int len )
++{
++    WCHAR name[4];
++
++    if (index >= 12 || !japanese_date_format( locale, LOCALE_SLONGDATE )) return -1;
++    swprintf( name, ARRAY_SIZE(name), L"%u", index + 1 );
++    return locale_return_data( name, wcslen( name ) + 1, type, buffer, len );
++}
++
++/* Japanese's long or short date (BASE), unless the user chose another than
++ * CLDR's, which Wine wrote to the registry for the locale */
++static int japanese_date_info( const NLS_LOCALE_DATA *locale, LCTYPE base, LCTYPE type,
++                               struct registry_entry *entry, DWORD strarray, WCHAR *buffer, int len )
++{
++    const WCHAR *fmt = japanese_date_format( locale, base ), *cldr;
++    const DWORD *array = (const DWORD *)(locale_strings + strarray + 1);
++    WCHAR tmp[80];
++    int ret;
++
++    if (!fmt) return -1;
++    if ((ret = locale_return_reg_string( entry, type, tmp, ARRAY_SIZE(tmp) )) != -1)
++    {
++        cldr = locale_strings + array[0] + 1;
++        if (!ret || wcslen( tmp ) != locale_strings[array[0]] || wcsncmp( tmp, cldr, wcslen( tmp ) ))
++            return locale_return_reg_string( entry, type, buffer, len );
++    }
++    return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
++}
++
+ /* get locale information from the locale.nls file */
+ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE type,
+                             WCHAR *buffer, int len )
+@@ -1117,7 +1166,7 @@ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE typ
+     static const BYTE ipossignposn[]    = { 3, 3, 4, 2, 1, 1, 3, 4, 1, 3, 4, 2, 4, 3, 3, 1 };
+     static const BYTE inegsignposn[]    = { 0, 3, 4, 2, 0, 1, 3, 4, 1, 3, 4, 2, 4, 3, 0, 0 };
+     static const BYTE inegsymprecedes[] = { 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, };
+-    const WCHAR *sort;
++    const WCHAR *sort, *fmt;
+     WCHAR *str, *end, tmp[80];
+     UINT val;
+     int ret;
+@@ -1249,10 +1298,14 @@ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE typ
+         return locale_return_data( str, end - str, type, buffer, len );
+ 
+     case LOCALE_SSHORTDATE:
++        if ((ret = japanese_date_info( locale, LOCALE_SSHORTDATE, type, &entry_sshortdate,
++                                       locale->sshortdate, buffer, len )) != -1) return ret;
+         if ((ret = locale_return_reg_string( &entry_sshortdate, type, buffer, len )) != -1) return ret;
+         return locale_return_strarray( locale->sshortdate, 0, type, buffer, len );
+ 
+     case LOCALE_SLONGDATE:
++        if ((ret = japanese_date_info( locale, LOCALE_SLONGDATE, type, &entry_slongdate,
++                                       locale->slongdate, buffer, len )) != -1) return ret;
+         if ((ret = locale_return_reg_string( &entry_slongdate, type, buffer, len )) != -1) return ret;
+         return locale_return_strarray( locale->slongdate, 0, type, buffer, len );
+ 
+@@ -1364,6 +1417,8 @@ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE typ
+     case LOCALE_SABBREVMONTHNAME10:
+     case LOCALE_SABBREVMONTHNAME11:
+     case LOCALE_SABBREVMONTHNAME12:
++        if ((ret = japanese_abbrev_month( locale, LOWORD(type) - LOCALE_SABBREVMONTHNAME1, type, buffer, len )) != -1)
++            return ret;
+         return locale_return_strarray( ((type & LOCALE_RETURN_GENITIVE_NAMES) && locale->sabbrevgenitivemonth) ?
+                                        locale->sabbrevgenitivemonth : locale->sabbrevmonthname,
+                                        type - LOCALE_SABBREVMONTHNAME1, type, buffer, len );
+@@ -1502,6 +1557,8 @@ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE typ
+         return locale_return_data( spermille, ARRAY_SIZE(spermille), type, buffer, len );
+ 
+     case LOCALE_SMONTHDAY:
++        if ((fmt = japanese_date_format( locale, LOCALE_SMONTHDAY )))
++            return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         return locale_return_strarray( locale->smonthday, 0, type, buffer, len );
+ 
+     case LOCALE_SSHORTTIME:
+@@ -1552,6 +1609,8 @@ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE typ
+         return locale_return_number( *str == 't', type, buffer, len );
+ 
+     case LOCALE_SYEARMONTH:
++        if ((ret = japanese_date_info( locale, LOCALE_SYEARMONTH, type, &entry_syearmonth,
++                                       locale->syearmonth, buffer, len )) != -1) return ret;
+         if ((ret = locale_return_reg_string( &entry_syearmonth, type, buffer, len )) != -1) return ret;
+         return locale_return_strarray( locale->syearmonth, 0, type, buffer, len );
+ 
+@@ -1614,12 +1673,56 @@ static int get_locale_info( const NLS_LOCALE_DATA *locale, LCID lcid, LCTYPE typ
+ }
+ 
+ 
++/* win4wine: the era INDEX (0 = newest) of a calendar of eras, for the era
++ * types; EnumCalendarInfo enumerates all of them, as Windows does. The
++ * Japanese calendar's abbreviated era names are the first letters of the
++ * names in Windows (XP, 7), CLDR's (Wine's data) Latin letters. */
++static int get_calendar_era_info( const NLS_LOCALE_DATA *locale, const struct calendar *cal, CALID id,
++                                  CALTYPE type, UINT index, WCHAR *buffer, int len, DWORD *value )
++{
++    const DWORD *array = (const DWORD *)(locale_strings + cal->iyearoffsetrange + 1);
++    const short *info = (const short *)locale_strings + array[index];
++    WCHAR name[80];
++    int ret;
++
++    switch (LOWORD(type))
++    {
++    case CAL_IYEAROFFSETRANGE:
++        return cal_return_number( (info[5] < 0) ? -info[5] : info[5] + 1,  /* year zero */
++                                  type, buffer, len, value );
++    case CAL_SERASTRING:
++        return locale_return_strarray( cal->serastring, info[1] - 1, type, buffer, len );
++    case CAL_SABBREVERASTRING:
++        if (id == CAL_JAPAN && japanese_date_format( locale, LOCALE_SLONGDATE ) &&
++            (ret = locale_return_strarray( cal->serastring, info[1] - 1, 0, name, ARRAY_SIZE(name) )) > 1)
++        {
++            name[1] = 0;
++            return locale_return_data( name, 2, type, buffer, len );
++        }
++        return locale_return_strarray( cal->sabbreverastring, info[1] - 1, type, buffer, len );
++    }
++    return 0;
++}
++
++/* how many eras EnumCalendarInfo enumerates for TYPE */
++static UINT calendar_enum_eras( const NLS_LOCALE_DATA *locale, CALID id, CALTYPE type )
++{
++    const struct calendar *cal;
++
++    if (type != CAL_IYEAROFFSETRANGE && type != CAL_SERASTRING && type != CAL_SABBREVERASTRING) return 1;
++    if (!(cal = get_calendar_data( locale, id )) || !cal->iyearoffsetrange)
++        return type == CAL_IYEAROFFSETRANGE ? 0 : 1;  /* no range without eras */
++    return locale_strings[cal->iyearoffsetrange];
++}
++
+ /* get calendar information from the locale.nls file */
+ static int get_calendar_info( const NLS_LOCALE_DATA *locale, CALID id, CALTYPE type,
+                               WCHAR *buffer, int len, DWORD *value )
+ {
+     unsigned int i, val = 0;
+     const struct calendar *cal;
++    const WCHAR *fmt;
++    int ret;
+ 
+     if (type & CAL_RETURN_NUMBER)
+     {
+@@ -1644,29 +1747,23 @@ static int get_calendar_info( const NLS_LOCALE_DATA *locale, CALID id, CALTYPE t
+         return locale_return_strarray( locale->calnames, id - 1, type, buffer, len );
+ 
+     case CAL_IYEAROFFSETRANGE:
+-        if (cal->iyearoffsetrange)
+-        {
+-            const DWORD *array = (const DWORD *)(locale_strings + cal->iyearoffsetrange + 1);
+-            const short *info = (const short *)locale_strings + array[0];
+-            val = (info[5] < 0) ? -info[5] : info[5] + 1;  /* year zero */
+-        }
++        if (cal->iyearoffsetrange) return get_calendar_era_info( locale, cal, id, type, 0, buffer, len, value );
+         return cal_return_number( val, type, buffer, len, value );
+ 
+     case CAL_SERASTRING:
+         if (id == CAL_GREGORIAN) return locale_return_string( locale->serastring, type, buffer, len );
+-        if (cal->iyearoffsetrange)
+-        {
+-            const DWORD *array = (const DWORD *)(locale_strings + cal->iyearoffsetrange + 1);
+-            const short *info = (const short *)locale_strings + array[0];
+-            val = info[1] - 1;
+-        }
++        if (cal->iyearoffsetrange) return get_calendar_era_info( locale, cal, id, type, 0, buffer, len, value );
+         return locale_return_strarray( cal->serastring, val, type, buffer, len );
+ 
+     case CAL_SSHORTDATE:
++        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SSHORTDATE )))
++            return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->sshortdate : cal->sshortdate;
+         return locale_return_strarray( val, 0, type, buffer, len );
+ 
+     case CAL_SLONGDATE:
++        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SLONGDATE )))
++            return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->slongdate : cal->slongdate;
+         return locale_return_strarray( val, 0, type, buffer, len );
+ 
+@@ -1720,12 +1817,16 @@ static int get_calendar_info( const NLS_LOCALE_DATA *locale, CALID id, CALTYPE t
+     case CAL_SABBREVMONTHNAME11:
+     case CAL_SABBREVMONTHNAME12:
+     case CAL_SABBREVMONTHNAME13:
++        if ((ret = japanese_abbrev_month( locale, LOWORD(type) - CAL_SABBREVMONTHNAME1, type, buffer, len )) != -1)
++            return ret;
+         if (id != CAL_GREGORIAN) val = cal->sabbrevmonthname;
+         else if ((type & CAL_RETURN_GENITIVE_NAMES) && locale->sabbrevgenitivemonth) val = locale->sabbrevgenitivemonth;
+         else val = locale->sabbrevmonthname;
+         return locale_return_strarray( val, LOWORD(type) - CAL_SABBREVMONTHNAME1, type, buffer, len );
+ 
+     case CAL_SYEARMONTH:
++        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SYEARMONTH )))
++            return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->syearmonth : cal->syearmonth;
+         return locale_return_strarray( val, 0, type, buffer, len );
+ 
+@@ -1743,17 +1844,14 @@ static int get_calendar_info( const NLS_LOCALE_DATA *locale, CALID id, CALTYPE t
+         return locale_return_strarray( val, (LOWORD(type) - CAL_SSHORTESTDAYNAME1 + 1) % 7, type, buffer, len );
+ 
+     case CAL_SMONTHDAY:
++        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SMONTHDAY )))
++            return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->smonthday : cal->smonthday;
+         return locale_return_strarray( val, 0, type, buffer, len );
+ 
+     case CAL_SABBREVERASTRING:
+         if (id == CAL_GREGORIAN) return locale_return_string( locale->sabbreverastring, type, buffer, len );
+-        if (cal->iyearoffsetrange)
+-        {
+-            const DWORD *array = (const DWORD *)(locale_strings + cal->iyearoffsetrange + 1);
+-            const short *info = (const short *)locale_strings + array[0];
+-            val = info[1] - 1;
+-        }
++        if (cal->iyearoffsetrange) return get_calendar_era_info( locale, cal, id, type, 0, buffer, len, value );
+         return locale_return_strarray( cal->sabbreverastring, val, type, buffer, len );
+ 
+     case CAL_SRELATIVELONGDATE:
+@@ -4338,9 +4436,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH Internal_EnumCalendarInfo( CALINFO_ENUMPROCW proc,
+                                                          BOOL exex, LPARAM lparam )
+ {
+     const USHORT *calendars;
++    const struct calendar *data;
+     USHORT cal = id;
+-    WCHAR buffer[256];
+-    INT ret, i, count = 1;
++    WCHAR buffer[256], bufW[256];
++    INT ret = TRUE, i, count = 1;
++    UINT era, eras;
++    BOOL by_era;
+ 
+     if (!proc || !locale)
+     {
+@@ -4366,28 +4467,27 @@ BOOL WINAPI DECLSPEC_HOTPATCH Internal_EnumCalendarInfo( CALINFO_ENUMPROCW proc,
+ 
+     type &= ~CAL_RETURN_NUMBER;
+ 
+-    for (i = 0; i < count; i++)
++    for (i = 0; i < count && ret; i++)
+     {
+         id = calendars[i];
+-        if (unicode)
+-        {
+-            ret = get_calendar_info( locale, id, type, buffer, ARRAY_SIZE(buffer), NULL );
+-        }
+-        else
+-        {
+-            WCHAR bufW[256];
+-            ret = get_calendar_info( locale, id, type, bufW, ARRAY_SIZE(bufW), NULL );
+-            if (ret) WideCharToMultiByte( get_locale_codepage( locale, type ), 0,
+-                                          bufW, -1, (char *)buffer, sizeof(buffer), NULL, NULL );
+-        }
+-
+-        if (ret)
+-        {
++        /* each era of a calendar of eras for the era types, newest first */
++        data = get_calendar_data( locale, id );
++        eras = calendar_enum_eras( locale, id, LOWORD(type) );
++        by_era = data && data->iyearoffsetrange &&
++                 (LOWORD(type) == CAL_IYEAROFFSETRANGE || LOWORD(type) == CAL_SERASTRING ||
++                  LOWORD(type) == CAL_SABBREVERASTRING);
++        for (era = 0; era < eras && ret; era++)
++        {
++            if (by_era) ret = get_calendar_era_info( locale, data, id, type, era, bufW, ARRAY_SIZE(bufW), NULL );
++            else ret = get_calendar_info( locale, id, type, bufW, ARRAY_SIZE(bufW), NULL );
++            if (!ret) break;
++            if (unicode) memcpy( buffer, bufW, sizeof(buffer) );
++            else WideCharToMultiByte( get_locale_codepage( locale, type ), 0,
++                                      bufW, -1, (char *)buffer, sizeof(buffer), NULL, NULL );
+             if (exex) ret = ((CALINFO_ENUMPROCEXEX)proc)( buffer, id, NULL, lparam );
+             else if (ex) ret = ((CALINFO_ENUMPROCEXW)proc)( buffer, id );
+             else ret = proc( buffer );
+         }
+-        if (!ret) break;
+     }
+     return TRUE;
+ }
+@@ -8095,7 +8195,7 @@ static int get_date_format( const NLS_LOCALE_DATA *locale, DWORD flags, const SY
+ 
+     for (p = output; *format; format += count)
+     {
+-        count = get_pattern_len( format, L"yMd" );
++        count = get_pattern_len( format, L"yMdg" );
+ 
+         switch (*format)
+         {
+@@ -8121,7 +8221,7 @@ static int get_date_format( const NLS_LOCALE_DATA *locale, DWORD flags, const SY
+             val = (count == 3 ? LOCALE_SABBREVMONTHNAME1 : LOCALE_SMONTHNAME1) + time.wMonth - 1;
+             if (!genitive)
+             {
+-                for (i = count; format[i]; i += get_pattern_len( format + i, L"yMd" ))
++                for (i = count; format[i]; i += get_pattern_len( format + i, L"yMdg" ))
+                 {
+                     if (format[i] != 'd') continue;
+                     if (format[i + 1] != 'd' || format[i + 2] != 'd')
+@@ -8169,6 +8269,788 @@ static int get_date_format( const NLS_LOCALE_DATA *locale, DWORD flags, const SY
+ }
+ 
+ 
++/* win4wine: the CALDATETIME functions (Vista; documented as deprecated), which
++ * Windows 7's Date and Time (timedate.cpl) uses. Measured on Windows 7 with
++ * a probe: the Gregorian calendars and the calendars of eras (Japanese,
++ * Taiwan, Korean, Thai) take years 1601 to 9999 of the Gregorian calendar; a
++ * date before its era's start is invalid, one after its end is not; Tick is
++ * in 100 ns units. Other calendars (Hijri, Hebrew...) are not supported. */
++static BOOL is_gregorian_calendar( CALID id )
++{
++    return id == CAL_GREGORIAN || id == CAL_GREGORIAN_US || id == CAL_GREGORIAN_ME_FRENCH ||
++           id == CAL_GREGORIAN_ARABIC || id == CAL_GREGORIAN_XLIT_ENGLISH || id == CAL_GREGORIAN_XLIT_FRENCH;
++}
++
++/* era INDEX (0 = newest) of an era calendar: index, start year, month, day, year offset */
++static const short *get_calendar_era( CALID id, UINT index )
++{
++    const struct calendar *cal;
++    const DWORD *array;
++
++    if (is_gregorian_calendar( id ) || !(cal = get_calendar_data( user_locale, id )) || !cal->iyearoffsetrange)
++        return NULL;
++    if (index >= locale_strings[cal->iyearoffsetrange]) return NULL;
++    array = (const DWORD *)(locale_strings + cal->iyearoffsetrange + 1);
++    return (const short *)locale_strings + array[index] + 1;
++}
++
++static BOOL era_started( const short *era, UINT year, UINT month, UINT day )
++{
++    if (era[4] < 0) return TRUE;  /* a single era from the start of time */
++    /* Windows (7) starts Meiji, the Japanese calendar's first era, on
++     * 1868-09-08; CLDR, Wine's data, on 10-23 */
++    if (era[0] == 1 && era[1] == 1868 && year == 1868)
++        return month > 9 || (month == 9 && day >= 8);
++    if (year != era[1]) return year > era[1];
++    if (month != era[2]) return month > era[2];
++    return day >= era[3];
++}
++
++static BOOL valid_systemtime( const SYSTEMTIME *st, SYSTEMTIME *checked )
++{
++    FILETIME ft;
++    SYSTEMTIME tmp = *st;
++
++    if (st->wYear < 1601 || st->wYear > 9999 || st->wMonth < 1 || st->wMonth > 12 || !st->wDay ||
++        st->wHour > 23 || st->wMinute > 59 || st->wSecond > 59 || st->wMilliseconds > 999) return FALSE;
++    tmp.wDayOfWeek = 0;
++    if (!SystemTimeToFileTime( &tmp, &ft ) || !FileTimeToSystemTime( &ft, &tmp )) return FALSE;
++    if (tmp.wDay != st->wDay || tmp.wMonth != st->wMonth) return FALSE;
++    *checked = tmp;
++    return TRUE;
++}
++
++/* the Gregorian date of CDT; ERROR_NOT_OWNER for an era the calendar does not have */
++static DWORD caldatetime_to_systemtime( const CALDATETIME *cdt, SYSTEMTIME *st )
++{
++    SYSTEMTIME tmp;
++    const short *era = NULL;
++    UINT i, year;
++
++    if (is_gregorian_calendar( cdt->CalId ))
++    {
++        if (cdt->Era != 1) return ERROR_INVALID_PARAMETER;
++        year = cdt->Year;
++    }
++    else
++    {
++        for (i = 0; (era = get_calendar_era( cdt->CalId, i )); i++) if (era[0] == cdt->Era) break;
++        if (!get_calendar_era( cdt->CalId, 0 )) return ERROR_INVALID_PARAMETER;
++        if (!era) return ERROR_NOT_OWNER;
++        if (!cdt->Year) return ERROR_INVALID_PARAMETER;
++        year = cdt->Year + era[4];
++    }
++    if (cdt->Tick >= 10000000 || year > 0xffff) return ERROR_INVALID_PARAMETER;
++    tmp.wYear = year;
++    tmp.wMonth = cdt->Month;
++    tmp.wDay = cdt->Day;
++    tmp.wHour = cdt->Hour;
++    tmp.wMinute = cdt->Minute;
++    tmp.wSecond = cdt->Second;
++    tmp.wMilliseconds = cdt->Tick / 10000;
++    if (cdt->Month > 12 || cdt->Day > 31 || cdt->Hour > 23 || cdt->Minute > 59 || cdt->Second > 59 ||
++        !valid_systemtime( &tmp, st )) return ERROR_INVALID_PARAMETER;
++    if (era && !era_started( era, year, cdt->Month, cdt->Day )) return ERROR_INVALID_PARAMETER;
++    return 0;
++}
++
++
++/***********************************************************************
++ *	ConvertSystemTimeToCalDateTime  (kernelbase.@)
++ */
++BOOL WINAPI ConvertSystemTimeToCalDateTime( const SYSTEMTIME *systime, CALID id, CALDATETIME *cdt )
++{
++    SYSTEMTIME st;
++    const short *era = NULL;
++    UINT i;
++
++    TRACE( "%p %lu %p\n", systime, id, cdt );
++
++    if (!systime || !cdt || (!is_gregorian_calendar( id ) && !get_calendar_era( id, 0 )))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    cdt->CalId = id;  /* as Windows 7, also for an invalid date */
++    if (!valid_systemtime( systime, &st ) || st.wDayOfWeek != systime->wDayOfWeek)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    if (!is_gregorian_calendar( id ))
++    {
++        for (i = 0; (era = get_calendar_era( id, i )); i++)
++            if (era_started( era, st.wYear, st.wMonth, st.wDay )) break;
++        if (!era)
++        {
++            SetLastError( ERROR_INVALID_PARAMETER );
++            return FALSE;
++        }
++    }
++    cdt->CalId = id;
++    cdt->Era = era ? era[0] : 1;
++    cdt->Year = era ? st.wYear - era[4] : st.wYear;
++    cdt->Month = st.wMonth;
++    cdt->Day = st.wDay;
++    cdt->DayOfWeek = st.wDayOfWeek;
++    cdt->Hour = st.wHour;
++    cdt->Minute = st.wMinute;
++    cdt->Second = st.wSecond;
++    cdt->Tick = st.wMilliseconds * 10000;
++    SetLastError( ERROR_SUCCESS );  /* as Windows 7, as the other CALDATETIME functions */
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	ConvertCalDateTimeToSystemTime  (kernelbase.@)
++ */
++BOOL WINAPI ConvertCalDateTimeToSystemTime( const CALDATETIME *cdt, SYSTEMTIME *systime )
++{
++    TRACE( "%p %p\n", cdt, systime );
++
++    if (!cdt || !systime || caldatetime_to_systemtime( cdt, systime ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	GetCalendarSupportedDateRange  (kernelbase.@)
++ *
++ * As Windows 7 answers (measured with a probe): the first and the last day
++ * of the calendar, from midnight to 23:59:59.9999999, with the day of the
++ * week; the Japanese calendar ends in the latest era.
++ */
++BOOL WINAPI GetCalendarSupportedDateRange( CALID id, CALDATETIME *min, CALDATETIME *max )
++{
++    static const struct { CALID id; UINT era, year, month, day, dow, last_year, last_month, last_day, last_dow; } ranges[] =
++    {
++        { CAL_GREGORIAN,             1, 1, 1, 1, 1, 9999, 12, 31, 5 },
++        { CAL_GREGORIAN_US,          1, 1, 1, 1, 1, 9999, 12, 31, 5 },
++        { CAL_JAPAN,                 1, 1, 9, 8, 2, 9999, 12, 31, 5 },
++        { CAL_TAIWAN,                1, 1, 1, 1, 1, 8088, 12, 31, 5 },
++        { CAL_KOREA,                 1, 2334, 1, 1, 1, 12332, 12, 31, 5 },
++        { CAL_HIJRI,                 1, 1, 1, 1, 4, 9666, 4, 3, 5 },
++        { CAL_THAI,                  1, 544, 1, 1, 1, 10542, 12, 31, 5 },
++        { CAL_HEBREW,                1, 5343, 4, 7, 6, 5999, 13, 29, 0 },
++        { CAL_GREGORIAN_ME_FRENCH,   1, 1, 1, 1, 1, 9999, 12, 31, 5 },
++        { CAL_GREGORIAN_ARABIC,      1, 1, 1, 1, 1, 9999, 12, 31, 5 },
++        { CAL_GREGORIAN_XLIT_ENGLISH, 1, 1, 1, 1, 1, 9999, 12, 31, 5 },
++        { CAL_GREGORIAN_XLIT_FRENCH, 1, 1, 1, 1, 1, 9999, 12, 31, 5 },
++        { CAL_UMALQURA,              1, 1318, 1, 1, 1, 1450, 12, 29, 0 },
++    };
++    const short *era;
++    UINT i;
++
++    TRACE( "%lu %p %p\n", id, min, max );
++
++    for (i = 0; i < ARRAY_SIZE(ranges); i++) if (ranges[i].id == id) break;
++    if (i == ARRAY_SIZE(ranges) || !min || !max)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    memset( min, 0, sizeof(*min) );
++    min->CalId = id;
++    min->Era = ranges[i].era;
++    min->Year = ranges[i].year;
++    min->Month = ranges[i].month;
++    min->Day = ranges[i].day;
++    min->DayOfWeek = ranges[i].dow;
++    *max = *min;
++    max->Year = ranges[i].last_year;
++    max->Month = ranges[i].last_month;
++    max->Day = ranges[i].last_day;
++    max->DayOfWeek = ranges[i].last_dow;
++    max->Hour = 23;
++    max->Minute = 59;
++    max->Second = 59;
++    max->Tick = 9999999;
++    if (id == CAL_JAPAN)
++    {
++        if ((era = get_calendar_era( id, 0 )))
++        {
++            max->Era = era[0];
++            max->Year = 9999 - era[4];
++        }
++        SetLastError( ERROR_SUCCESS );  /* as Windows 7, for this calendar only */
++    }
++    return TRUE;
++}
++
++
++/* win4wine: the other CALDATETIME functions that Windows 7's comctl32 (its
++ * month calendar, which Date and Time's clock flyout shows) and
++ * StructuredQuery import, as Windows 7 answers them (measured with a probe,
++ * which also found the argument orders: GetCalendarDaysInMonth takes the
++ * month before the year, GetCalendarWeekNumber Windows' first day of the
++ * week, 0 for Sunday, and LOCALE_IFIRSTWEEKOFYEAR's rule before the week).
++ * Dates are counted in days of the proleptic Gregorian calendar, years 1 to
++ * 9999; a day 0 is the day before the first. Errors: ERROR_INVALID_PARAMETER
++ * for a wrong field, ERROR_NOT_OWNER (288, as Windows 7) for a date outside the
++ * calendar, also for an era the calendar does not have. */
++static LONGLONG civil_days( LONGLONG year, LONGLONG month, LONGLONG day )
++{
++    LONGLONG era, yoe, doy, doe;
++
++    year -= month <= 2;
++    era = (year >= 0 ? year : year - 399) / 400;
++    yoe = year - era * 400;
++    doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
++    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    return era * 146097 + doe;  /* days since 0000-03-01 */
++}
++
++static void civil_date( LONGLONG days, int *year, UINT *month, UINT *day )
++{
++    LONGLONG era = (days >= 0 ? days : days - 146096) / 146097;
++    LONGLONG doe = days - era * 146097;
++    LONGLONG yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
++    LONGLONG doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++    LONGLONG mp = (5 * doy + 2) / 153;
++
++    *day = doy - (153 * mp + 2) / 5 + 1;
++    *month = mp < 10 ? mp + 3 : mp - 9;
++    *year = yoe + era * 400 + (*month <= 2);
++}
++
++static UINT civil_weekday( LONGLONG days )  /* 0 for Sunday; 0000-03-01 was a Wednesday */
++{
++    return ((days + 3) % 7 + 7) % 7;
++}
++
++static BOOL civil_leap( LONGLONG year )
++{
++    return !(year % 4) && ((year % 100) || !(year % 400));
++}
++
++static UINT civil_month_days( LONGLONG year, UINT month )
++{
++    static const UINT days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
++    return month == 2 && civil_leap( year ) ? 29 : days[month - 1];
++}
++
++static BOOL is_era_calendar( CALID id )
++{
++    return !is_gregorian_calendar( id ) && get_calendar_era( id, 0 );
++}
++
++/* the first and the last day of a calendar */
++static void calendar_days( CALID id, LONGLONG *first, LONGLONG *last )
++{
++    if (id == CAL_JAPAN) *first = civil_days( 1868, 9, 8 );
++    else if (id == CAL_TAIWAN) *first = civil_days( 1912, 1, 1 );
++    else *first = civil_days( 1, 1, 1 );
++    *last = civil_days( 9999, 12, 31 );
++}
++
++/* the Gregorian year of YEAR of ERA */
++static DWORD calendar_year( CALID id, UINT era_id, UINT year, LONGLONG *gregorian )
++{
++    const short *era;
++    UINT i;
++
++    if (is_gregorian_calendar( id ))
++    {
++        if (era_id != 1) return ERROR_INVALID_PARAMETER;
++        *gregorian = year;
++        return 0;
++    }
++    if (!is_era_calendar( id )) return ERROR_INVALID_PARAMETER;
++    for (i = 0; (era = get_calendar_era( id, i )); i++) if (era[0] == era_id) break;
++    if (!era || !year) return ERROR_NOT_OWNER;
++    *gregorian = (LONGLONG)year + era[4];
++    return 0;
++}
++
++/* whether the days FIRST to LAST overlap the calendar's */
++static BOOL calendar_has_days( CALID id, LONGLONG first, LONGLONG last )
++{
++    LONGLONG start, end;
++
++    calendar_days( id, &start, &end );
++    return last >= start && first <= end;
++}
++
++/* the day of a valid CDT */
++static DWORD caldatetime_day( const CALDATETIME *cdt, LONGLONG *day )
++{
++    LONGLONG year, start, end;
++    DWORD err, wrong;
++
++    if (!cdt) return ERROR_INVALID_PARAMETER;
++    if ((err = calendar_year( cdt->CalId, cdt->Era, cdt->Year, &year ))) return err;
++    /* the Japanese calendar's wrong dates are out of its range */
++    wrong = cdt->CalId == CAL_JAPAN ? ERROR_NOT_OWNER : ERROR_INVALID_PARAMETER;
++    if (cdt->Month < 1 || cdt->Month > 12) return wrong;
++    if (year < 1 || year > 9999) return ERROR_NOT_OWNER;
++    if (cdt->Day > civil_month_days( year, cdt->Month )) return wrong;
++    if (cdt->Hour > 23 || cdt->Minute > 59 || cdt->Second > 59 || cdt->Tick >= 10000000)
++        return ERROR_INVALID_PARAMETER;
++    *day = civil_days( year, cdt->Month, cdt->Day );
++    calendar_days( cdt->CalId, &start, &end );
++    if (*day < start || *day > end) return ERROR_NOT_OWNER;
++    if (cdt->DayOfWeek != civil_weekday( *day )) return wrong;
++    return 0;
++}
++
++/* DAY in CDT's calendar, its time kept */
++static DWORD caldatetime_set_day( CALDATETIME *cdt, LONGLONG day )
++{
++    const short *era = NULL;
++    LONGLONG start, end;
++    UINT i, month, mday;
++    int year;
++
++    calendar_days( cdt->CalId, &start, &end );
++    if (day < start || day > end) return ERROR_NOT_OWNER;
++    civil_date( day, &year, &month, &mday );
++    if (is_era_calendar( cdt->CalId ))
++    {
++        for (i = 0; (era = get_calendar_era( cdt->CalId, i )); i++)
++            if (era_started( era, year, month, mday )) break;
++        if (!era) return ERROR_NOT_OWNER;
++    }
++    cdt->Era = era ? era[0] : 1;
++    cdt->Year = era ? year - era[4] : year;
++    cdt->Month = month;
++    cdt->Day = mday;
++    cdt->DayOfWeek = civil_weekday( day );
++    return 0;
++}
++
++static BOOL calendar_error( DWORD err )
++{
++    SetLastError( err );
++    return FALSE;
++}
++
++
++/***********************************************************************
++ *	ConvertNLSDayOfWeekToWin32DayOfWeek  (kernelbase.@)
++ */
++DWORD WINAPI ConvertNLSDayOfWeekToWin32DayOfWeek( DWORD day )
++{
++    if (day < 7) return (day + 1) % 7;  /* LOCALE_IFIRSTDAYOFWEEK's 0 is Monday */
++    SetLastError( ERROR_INVALID_PARAMETER );
++    return ~0u;
++}
++
++
++/***********************************************************************
++ *	GetCalendarDaysInMonth  (kernelbase.@)
++ */
++int WINAPI GetCalendarDaysInMonth( CALID id, UINT month, UINT year, UINT era )
++{
++    LONGLONG gregorian;
++    DWORD err;
++
++    TRACE( "%lu %u %u %u\n", id, month, year, era );
++
++    if ((err = calendar_year( id, era, year, &gregorian ))) return calendar_error( err );
++    if (id == CAL_JAPAN && (month < 1 || month > 12)) return calendar_error( ERROR_NOT_OWNER );
++    if (gregorian < 1 || gregorian > 9999 ||
++        !calendar_has_days( id, civil_days( gregorian, 1, 1 ), civil_days( gregorian, 12, 31 ) ))
++        return calendar_error( ERROR_NOT_OWNER );
++    if (month < 1 || month > 12) return calendar_error( ERROR_INVALID_PARAMETER );
++    if (!calendar_has_days( id, civil_days( gregorian, month, 1 ),
++                            civil_days( gregorian, month, civil_month_days( gregorian, month ) ) ))
++        return calendar_error( ERROR_NOT_OWNER );
++    if (is_era_calendar( id )) SetLastError( ERROR_SUCCESS );  /* as Windows 7 */
++    return civil_month_days( gregorian, month );
++}
++
++
++/***********************************************************************
++ *	GetCalendarMonthsInYear  (kernelbase.@)
++ */
++int WINAPI GetCalendarMonthsInYear( CALID id, UINT year, UINT era )
++{
++    LONGLONG gregorian;
++    DWORD err;
++
++    TRACE( "%lu %u %u\n", id, year, era );
++
++    if ((err = calendar_year( id, era, year, &gregorian ))) return calendar_error( err );
++    if (gregorian < 1 || gregorian > 9999 ||
++        !calendar_has_days( id, civil_days( gregorian, 1, 1 ), civil_days( gregorian, 12, 31 ) ))
++        return calendar_error( ERROR_NOT_OWNER );
++    if (is_era_calendar( id )) SetLastError( ERROR_SUCCESS );
++    return 12;
++}
++
++
++/***********************************************************************
++ *	IsCalendarLeapYear  (kernelbase.@)
++ */
++BOOL WINAPI IsCalendarLeapYear( CALID id, UINT year, UINT era )
++{
++    LONGLONG gregorian;
++    DWORD err;
++
++    TRACE( "%lu %u %u\n", id, year, era );
++
++    if ((err = calendar_year( id, era, year, &gregorian ))) return calendar_error( err );
++    if (gregorian < 1 || gregorian > 9999 ||
++        !calendar_has_days( id, civil_days( gregorian, 1, 1 ), civil_days( gregorian, 12, 31 ) ))
++        return calendar_error( ERROR_NOT_OWNER );
++    SetLastError( ERROR_SUCCESS );
++    return civil_leap( gregorian );
++}
++
++
++/***********************************************************************
++ *	IsValidCalDateTime  (kernelbase.@)
++ */
++BOOL WINAPI IsValidCalDateTime( const CALDATETIME *cdt, DWORD flags )
++{
++    LONGLONG day;
++    DWORD err;
++
++    TRACE( "%p %#lx\n", cdt, flags );
++
++    if (!flags) return calendar_error( ERROR_INVALID_PARAMETER );
++    if ((err = caldatetime_day( cdt, &day ))) return calendar_error( err );
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	GetCalendarDifferenceInDays  (kernelbase.@)
++ */
++BOOL WINAPI GetCalendarDifferenceInDays( const CALDATETIME *first, const CALDATETIME *second, int *result )
++{
++    LONGLONG day1, day2;
++
++    TRACE( "%p %p %p\n", first, second, result );
++
++    if (!result || caldatetime_day( first, &day1 ) || caldatetime_day( second, &day2 ) ||
++        first->CalId != second->CalId)
++        return calendar_error( ERROR_INVALID_PARAMETER );
++    *result = day2 - day1;
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	GetCalendarWeekNumber  (kernelbase.@)
++ *
++ * FIRST_DAY: 0 for Sunday; FIRST_WEEK: the week of January 1st (0), the
++ * first full week (1), the first week of four days or more (2). A day before
++ * the first week is in the last week of the year before.
++ */
++BOOL WINAPI GetCalendarWeekNumber( const CALDATETIME *cdt, int first_day, int first_week, int *result )
++{
++    LONGLONG day, jan1, start;
++    int year;
++    UINT month, mday;
++    DWORD err;
++
++    TRACE( "%p %d %d %p\n", cdt, first_day, first_week, result );
++
++    if (!result || first_day < 0 || first_day > 6 || first_week < 0 || first_week > 2)
++        return calendar_error( ERROR_INVALID_PARAMETER );
++    if ((err = caldatetime_day( cdt, &day ))) return calendar_error( err );
++    civil_date( day, &year, &month, &mday );
++    for (;;)
++    {
++        /* Windows 7 counts the year before year 1 as a common year */
++        jan1 = year >= 1 ? civil_days( year, 1, 1 ) : civil_days( 1, 1, 1 ) - 365;
++        start = jan1 - (civil_weekday( jan1 ) - first_day + 7) % 7;
++        if ((first_week == 1 && start != jan1) || (first_week == 2 && jan1 - start > 3)) start += 7;
++        if (day >= start) break;
++        year--;
++    }
++    *result = (day - start) / 7 + 1;
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	AdjustCalendarDate  (kernelbase.@)
++ *
++ * Years, months (the day kept within the month), weeks and days; Windows 7
++ * fails for the era and the time units without an error.
++ */
++BOOL WINAPI AdjustCalendarDate( CALDATETIME *cdt, int unit, int amount )
++{
++    CALDATETIME tmp;
++    LONGLONG day, year, months;
++    UINT mday;
++    DWORD err;
++
++    TRACE( "%p %d %d\n", cdt, unit, amount );
++
++    if ((err = caldatetime_day( cdt, &day ))) return calendar_error( err );
++    tmp = *cdt;
++    calendar_year( cdt->CalId, cdt->Era, cdt->Year, &year );
++    switch (unit)
++    {
++    case 1: /* YearUnit */
++    case 2: /* MonthUnit */
++        months = year * 12 + cdt->Month - 1 + (LONGLONG)amount * (unit == 1 ? 12 : 1);
++        year = months >= 0 ? months / 12 : (months - 11) / 12;
++        if (year < 1 || year > 9999) return calendar_error( ERROR_NOT_OWNER );
++        months -= year * 12;
++        mday = min( cdt->Day, civil_month_days( year, months + 1 ) );
++        day = civil_days( year, months + 1, mday );
++        break;
++    case 3: /* WeekUnit */
++        day += (LONGLONG)amount * 7;
++        break;
++    case 4: /* DayUnit */
++        day += amount;
++        break;
++    default:
++        return calendar_error( ERROR_SUCCESS );
++    }
++    if ((err = caldatetime_set_day( &tmp, day ))) return calendar_error( err );
++    *cdt = tmp;
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/* the day of the week of CDT, years 1 to 9999 (UpdateCalendarDayOfWeek and
++ * GetCalendarDateFormatEx take them, unlike the SYSTEMTIME functions); the
++ * errors of caldatetime_to_systemtime() */
++static DWORD caldatetime_weekday( const CALDATETIME *cdt, UINT *weekday )
++{
++    const short *era = NULL;
++    LONGLONG year;
++    UINT i;
++
++    if (is_gregorian_calendar( cdt->CalId ))
++    {
++        if (cdt->Era != 1) return ERROR_INVALID_PARAMETER;
++        year = cdt->Year;
++    }
++    else
++    {
++        for (i = 0; (era = get_calendar_era( cdt->CalId, i )); i++) if (era[0] == cdt->Era) break;
++        if (!get_calendar_era( cdt->CalId, 0 )) return ERROR_INVALID_PARAMETER;
++        if (!era) return ERROR_NOT_OWNER;
++        if (!cdt->Year) return ERROR_INVALID_PARAMETER;
++        year = (LONGLONG)cdt->Year + era[4];
++    }
++    if (year < 1 || year > 9999 || cdt->Month < 1 || cdt->Month > 12 || !cdt->Day ||
++        cdt->Day > civil_month_days( year, cdt->Month ) || cdt->Hour > 23 || cdt->Minute > 59 ||
++        cdt->Second > 59 || cdt->Tick >= 10000000)
++        return ERROR_INVALID_PARAMETER;
++    if (era && !era_started( era, year, cdt->Month, cdt->Day )) return ERROR_INVALID_PARAMETER;
++    *weekday = civil_weekday( civil_days( year, cdt->Month, cdt->Day ) );
++    return 0;
++}
++
++
++/***********************************************************************
++ *	UpdateCalendarDayOfWeek  (kernelbase.@)
++ */
++BOOL WINAPI UpdateCalendarDayOfWeek( CALDATETIME *cdt )
++{
++    UINT weekday;
++    DWORD error;
++
++    TRACE( "%p\n", cdt );
++
++    if (!cdt) error = ERROR_INVALID_PARAMETER;
++    else error = caldatetime_weekday( cdt, &weekday );
++    if (error)
++    {
++        SetLastError( error );
++        return FALSE;
++    }
++    cdt->DayOfWeek = weekday;
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	IsTimeZoneRedirectionEnabled  (kernelbase.@)
++ *
++ * Whether a Remote Desktop session takes the client's time zone: never
++ * (Windows 7 answers FALSE and keeps the last error).
++ */
++BOOL WINAPI IsTimeZoneRedirectionEnabled(void)
++{
++    return FALSE;
++}
++
++
++static BOOL calendar_in_locale( const NLS_LOCALE_DATA *locale, CALID id )
++{
++    const USHORT *ids = locale_strings + locale->scalendartype;
++    UINT i;
++
++    if (id == CAL_GREGORIAN) return TRUE;
++    for (i = 0; i < ids[0]; i++) if (ids[1 + i] == id) return TRUE;
++    return FALSE;
++}
++
++static BOOL get_cal_date_format( const NLS_LOCALE_DATA *locale, DWORD flags, const CALDATETIME *cdt,
++                                 const WCHAR *format, WCHAR *buffer, int len )
++{
++    static const DWORD date_flags = DATE_SHORTDATE | DATE_LONGDATE | DATE_YEARMONTH;
++    DWORD override = flags & LOCALE_NOUSEROVERRIDE;
++    WCHAR *p, fmt[80], output[256], mark = 0;
++    BOOL gregorian, eras;
++    UINT weekday;
++    int count, i, val, year;
++
++    if (!cdt || !calendar_in_locale( locale, cdt->CalId ) ||
++        (!is_gregorian_calendar( cdt->CalId ) && !get_calendar_era( cdt->CalId, 0 )))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    if ((flags & ~(date_flags | DATE_LTRREADING | DATE_RTLREADING | LOCALE_NOUSEROVERRIDE)) ||
++        ((flags & date_flags) & ((flags & date_flags) - 1)) ||
++        ((flags & DATE_LTRREADING) && (flags & DATE_RTLREADING)) || (format && (flags & date_flags)))
++    {
++        SetLastError( ERROR_INVALID_FLAGS );
++        return FALSE;
++    }
++    if (caldatetime_weekday( cdt, &weekday ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    gregorian = cdt->CalId == CAL_GREGORIAN;
++    /* calendars of several eras (Japanese) count years within the era */
++    eras = get_calendar_era( cdt->CalId, 1 ) != NULL;
++    year = cdt->Year;
++    if (flags & DATE_LTRREADING) mark = 0x200e;
++    if (flags & DATE_RTLREADING) mark = 0x200f;
++
++    if (!format)
++    {
++        CALTYPE type = (flags & DATE_LONGDATE) ? CAL_SLONGDATE : (flags & DATE_YEARMONTH) ? CAL_SYEARMONTH : CAL_SSHORTDATE;
++        LCTYPE lctype = (flags & DATE_LONGDATE) ? LOCALE_SLONGDATE : (flags & DATE_YEARMONTH) ? LOCALE_SYEARMONTH : LOCALE_SSHORTDATE;
++        if (gregorian) get_locale_info( locale, 0, lctype | override, fmt, ARRAY_SIZE(fmt) );
++        else if (!get_calendar_info( locale, cdt->CalId, type, fmt, ARRAY_SIZE(fmt), NULL )) return FALSE;
++        format = fmt;
++    }
++
++    for (p = output; *format && p < output + ARRAY_SIZE(output) - 64; format += count)
++    {
++        count = get_pattern_len( format, L"yMdg" );
++        /* as Windows 7: before each pattern and each quoted text */
++        if (mark && (wcschr( L"yMdg", *format ) || *format == '\'')) *p++ = mark;
++
++        switch (*format)
++        {
++        case '\'':
++            for (i = 1; i < count; i++)
++            {
++                if (format[i] == '\'') i++;
++                if (i < count) *p++ = format[i];
++            }
++            break;
++
++        case 'y':
++            /* four letters are at least two digits ("01" for year 1), as Windows 7 */
++            if (count > 2) p += swprintf( p, 8, L"%02u", year );
++            else if (eras) p += swprintf( p, 8, L"%u", year );
++            else p += swprintf( p, 8, count == 1 ? L"%u" : L"%02u", year % 100 );
++            break;
++
++        case 'M':
++            if (count <= 2)
++                p += swprintf( p, 8, count == 1 ? L"%u" : L"%02u", cdt->Month );
++            else if (gregorian)
++                p += get_locale_info( locale, 0, ((count == 3 ? LOCALE_SABBREVMONTHNAME1 : LOCALE_SMONTHNAME1)
++                                                  + cdt->Month - 1) | override, p, 64 ) - 1;
++            else
++                p += get_calendar_info( locale, cdt->CalId, (count == 3 ? CAL_SABBREVMONTHNAME1 : CAL_SMONTHNAME1)
++                                        + cdt->Month - 1, p, 64, NULL ) - 1;
++            break;
++
++        case 'd':
++            if (count <= 2)
++                p += swprintf( p, 8, count == 1 ? L"%u" : L"%02u", cdt->Day );
++            else if (gregorian)
++                p += get_locale_info( locale, 0, ((count == 3 ? LOCALE_SABBREVDAYNAME1 : LOCALE_SDAYNAME1)
++                                                  + (weekday + 6) % 7) | override, p, 64 ) - 1;
++            else
++                p += get_calendar_info( locale, cdt->CalId, (count == 3 ? CAL_SABBREVDAYNAME1 : CAL_SDAYNAME1)
++                                        + (weekday + 6) % 7, p, 64, NULL ) - 1;
++            break;
++
++        case 'g':
++            if (gregorian || is_gregorian_calendar( cdt->CalId ))
++                val = locale_return_string( locale->serastring, override, p, 64 );
++            else
++                val = locale_return_strarray( get_calendar_data( locale, cdt->CalId )->serastring,
++                                              cdt->Era - 1, 0, p, 64 );
++            if (val) p += val - 1;
++            break;
++
++        default:
++            *p++ = *format;
++            break;
++        }
++    }
++    *p++ = 0;
++
++    if (len < p - output)
++    {
++        SetLastError( ERROR_INSUFFICIENT_BUFFER );
++        return FALSE;
++    }
++    memcpy( buffer, output, (p - output) * sizeof(WCHAR) );
++    SetLastError( ERROR_SUCCESS );
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *	GetCalendarDateFormat  (kernelbase.@)
++ */
++BOOL WINAPI GetCalendarDateFormat( LCID lcid, DWORD flags, const CALDATETIME *cdt, const WCHAR *format,
++                                   WCHAR *buffer, int len )
++{
++    const NLS_LOCALE_DATA *locale = NlsValidateLocale( &lcid, 0 );
++
++    TRACE( "%04lx %lx %p %s %p %d\n", lcid, flags, cdt, debugstr_w(format), buffer, len );
++
++    if (len < 0 || (len && !buffer) || !locale)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    return get_cal_date_format( locale, flags, cdt, format, buffer, len );
++}
++
++
++/***********************************************************************
++ *	GetCalendarDateFormatEx  (kernelbase.@)
++ */
++BOOL WINAPI GetCalendarDateFormatEx( const WCHAR *name, DWORD flags, const CALDATETIME *cdt, const WCHAR *format,
++                                     WCHAR *buffer, int len )
++{
++    LCID lcid;
++    const NLS_LOCALE_DATA *locale = get_locale_by_name( name, &lcid );
++
++    TRACE( "%s %lx %p %s %p %d\n", debugstr_w(name), flags, cdt, debugstr_w(format), buffer, len );
++
++    if (len < 0 || (len && !buffer) || !locale)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    return get_cal_date_format( locale, flags, cdt, format, buffer, len );
++}
++
++
+ static int get_time_format( const NLS_LOCALE_DATA *locale, DWORD flags, const SYSTEMTIME *systime,
+                             const WCHAR *format, WCHAR *buffer, int len )
+ {
+diff --git a/include/winnls.h b/include/winnls.h
+index 185a02a..1301ede 100644
+--- a/include/winnls.h
++++ b/include/winnls.h
+@@ -655,6 +655,20 @@ typedef enum _NORM_FORM {
+ } NORM_FORM;
+ 
+ typedef DWORD CALID;
++
++typedef struct _caldatetime
++{
++    CALID CalId;
++    UINT  Era;
++    UINT  Year;
++    UINT  Month;
++    UINT  Day;
++    UINT  DayOfWeek;
++    UINT  Hour;
++    UINT  Minute;
++    UINT  Second;
++    ULONG Tick;
++} CALDATETIME, *LPCALDATETIME;
+ typedef DWORD CALTYPE;
+ typedef LONG  GEOID;
+ typedef DWORD GEOCLASS;
+@@ -863,7 +877,18 @@ WINBASEAPI INT         WINAPI CompareStringW(LCID,DWORD,LPCWSTR,INT,LPCWSTR,INT)
+ #define                       CompareString WINELIB_NAME_AW(CompareString)
+ WINBASEAPI INT         WINAPI CompareStringEx(LPCWSTR,DWORD,LPCWSTR,INT,LPCWSTR,INT,LPNLSVERSIONINFO,LPVOID,LPARAM);
+ WINBASEAPI INT         WINAPI CompareStringOrdinal(const WCHAR *,INT,const WCHAR *,INT,BOOL);
++WINBASEAPI BOOL        WINAPI ConvertCalDateTimeToSystemTime(const CALDATETIME*,SYSTEMTIME*);
+ WINBASEAPI LCID        WINAPI ConvertDefaultLocale(LCID);
++WINBASEAPI BOOL        WINAPI ConvertSystemTimeToCalDateTime(const SYSTEMTIME*,CALID,CALDATETIME*);
++WINBASEAPI BOOL        WINAPI GetCalendarSupportedDateRange(CALID,CALDATETIME*,CALDATETIME*);
++WINBASEAPI BOOL        WINAPI AdjustCalendarDate(CALDATETIME*,int,int);
++WINBASEAPI DWORD       WINAPI ConvertNLSDayOfWeekToWin32DayOfWeek(DWORD);
++WINBASEAPI int         WINAPI GetCalendarDaysInMonth(CALID,UINT,UINT,UINT);
++WINBASEAPI BOOL        WINAPI GetCalendarDifferenceInDays(const CALDATETIME*,const CALDATETIME*,int*);
++WINBASEAPI int         WINAPI GetCalendarMonthsInYear(CALID,UINT,UINT);
++WINBASEAPI BOOL        WINAPI GetCalendarWeekNumber(const CALDATETIME*,int,int,int*);
++WINBASEAPI BOOL        WINAPI IsCalendarLeapYear(CALID,UINT,UINT);
++WINBASEAPI BOOL        WINAPI IsValidCalDateTime(const CALDATETIME*,DWORD);
+ WINBASEAPI BOOL        WINAPI EnumCalendarInfoA(CALINFO_ENUMPROCA,LCID,CALID,CALTYPE);
+ WINBASEAPI BOOL        WINAPI EnumCalendarInfoW(CALINFO_ENUMPROCW,LCID,CALID,CALTYPE);
+ #define                       EnumCalendarInfo WINELIB_NAME_AW(EnumCalendarInfo)
+@@ -909,6 +934,8 @@ WINBASEAPI BOOL        WINAPI GetCPInfoExW(UINT,DWORD,LPCPINFOEXW);
+ #define                       GetCPInfoEx WINELIB_NAME_AW(GetCPInfoEx)
+ WINBASEAPI INT         WINAPI GetCalendarInfoA(LCID,DWORD,DWORD,LPSTR,INT,LPDWORD);
+ WINBASEAPI INT         WINAPI GetCalendarInfoEx(const WCHAR*,CALID,const WCHAR*,CALTYPE,WCHAR*,INT,DWORD*);
++WINBASEAPI BOOL        WINAPI GetCalendarDateFormat(LCID,DWORD,const CALDATETIME*,const WCHAR*,WCHAR*,INT);
++WINBASEAPI BOOL        WINAPI GetCalendarDateFormatEx(const WCHAR*,DWORD,const CALDATETIME*,const WCHAR*,WCHAR*,INT);
+ WINBASEAPI INT         WINAPI GetCalendarInfoW(LCID,DWORD,DWORD,LPWSTR,INT,LPDWORD);
+ #define                       GetCalendarInfo WINELIB_NAME_AW(GetCalendarInfo)
+ WINBASEAPI INT         WINAPI GetCurrencyFormatA(LCID,DWORD,LPCSTR,const CURRENCYFMTA*,LPSTR,INT);
+@@ -992,6 +1019,7 @@ WINBASEAPI BOOL        WINAPI SetThreadLocale(LCID);
+ WINBASEAPI BOOL        WINAPI SetThreadPreferredUILanguages(DWORD,PCZZWSTR,PULONG);
+ WINBASEAPI LANGID      WINAPI SetThreadUILanguage(LANGID);
+ WINBASEAPI BOOL        WINAPI SetUserGeoID(GEOID);
++WINBASEAPI BOOL        WINAPI UpdateCalendarDayOfWeek(CALDATETIME*);
+ WINBASEAPI BOOL        WINAPI SetUserGeoName(PWSTR);
+ WINBASEAPI INT         WINAPI WideCharToMultiByte(UINT,DWORD,LPCWSTR,INT,LPSTR,INT,LPCSTR,LPBOOL);
+ WINBASEAPI INT         WINAPI FindNLSStringEx(const WCHAR *,DWORD,const WCHAR *,INT,const WCHAR *,INT,INT *,NLSVERSIONINFO *,void *,LPARAM);

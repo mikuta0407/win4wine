@@ -175,7 +175,7 @@ class Prefix:
                 self.place(source, system / source.parent.name / source.name)
         # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
         # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
-        # Windows 7's shell32 has in it (Wine 0259), as the Control Panel's Folder
+        # Windows 7's shell32 has in it (Wine 0296), as the Control Panel's Folder
         # Options and Taskbar and Start Menu.
         rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
         if rundll32.is_file():
@@ -328,7 +328,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0295 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0308 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -765,8 +765,8 @@ def settings_dialogs(prefix, assets):
 
 
 # User Accounts over the Linux users: the account provider that Wine's
-# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0183 and
-# 0308 to 0315), 64-bit for Windows 7's shell, with its
+# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0183,
+# 0214 and 0309 to 0315), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
@@ -806,15 +806,15 @@ def accounts(prefix):
 
 
 # Network Connections' classes that Wine's netman.dll serves in the process
-# (Wine patch 0273): the connection managers and a LAN connection, which
+# (Wine patch 0256): the connection managers and a LAN connection, which
 # Windows 7 serves from its Network Connections service. Combase creates
 # them in the process for a local server's request (LocalServerInProcess,
-# Wine patch 0272).
+# Wine patch 0255).
 NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
                   '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
 # The Network List Manager's private class, which the Network and Sharing
 # Center and the network icon ask the Network List Service for; Wine's
-# netprofm.dll serves it in the process (Wine patch 0305).
+# netprofm.dll serves it in the process (Wine patch 0272).
 NLM_CLASS = '{A47979D2-C419-11D9-A5B4-001185AD2B89}'
 # The network components' notify objects, which Windows 7's setup registers
 # from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
@@ -844,7 +844,7 @@ def network(prefix, assets):
     system_files(prefix, assets, 'network', 'Network Connections')
     for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
         prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
-    # the mouse and keyboard devices' INFs (Wine patch 0296), out of Wine's own driver search
+    # the mouse and keyboard devices' INFs (Wine patch 0301), out of Wine's own driver search
     for path in sorted((assets / 'network/inf').glob('*.inf')):
         prefix.place(path, prefix.path / 'drive_c/windows/inf/win4wine' / path.name)
     if (assets / 'res/setupapi.dll').is_file():
@@ -1039,7 +1039,7 @@ def input_languages(prefix, assets):
     """The Linux system's keyboard layouts as the user's input languages
     (Preload), once per prefix, as XP's setup does (prefix/extras.py): Text
     Services and Input Languages shows them, and the session's keyboard layout
-    follows its changes (session/keyboard.c, Wine patch 0321)."""
+    follows its changes (session/keyboard.c, Wine patch 0043)."""
     program = ROOT / '.local/bridge/keyboard'
     if not (assets / 'settings/input.dll').is_file() or not program.is_file() or \
             'KeyboardLayout' in registry_values(prefix.path / 'user.reg', r'Software\\Win4Wine\\Profile'):

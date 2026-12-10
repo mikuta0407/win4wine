@@ -1,0 +1,220 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] audiosrv: The Windows Audio service runs
+
+Purpose: Windows 7's notification area shows the volume icon without
+a red cross.
+Windows behavior: the Windows Audio service (AudioSrv) runs in a
+svchost group. The volume icon (SndVolSSO.dll) watches it with
+OpenService, QueryServiceStatus and NotifyServiceStatusChange and shows
+the volume crossed out while it does not run.
+Wine before: there was no AudioSrv service.
+Change: a new audiosrv.dll whose ServiceMain reports the service as
+running until it is stopped (Wine's audio runs in each process), and
+wine.inf installs it as an automatic service in the
+LocalServiceNetworkRestricted svchost group.
+Scope: every prefix (wine.inf).
+---
+ configure                   |  2 ++
+ configure.ac                |  1 +
+ dlls/audiosrv/Makefile.in   |  7 ++++
+ dlls/audiosrv/audiosrv.spec |  1 +
+ dlls/audiosrv/main.c        | 80 +++++++++++++++++++++++++++++++++++++++++++++
+ loader/wine.inf.in          | 19 +++++++++++
+ 6 files changed, 110 insertions(+)
+
+diff --git a/configure b/configure
+index df9ece5..380ee34 100755
+--- a/configure
++++ b/configure
+@@ -996,6 +996,7 @@ enable_atl80
+ enable_atl90
+ enable_atlthunk
+ enable_atmlib
++enable_audiosrv
+ enable_authz
+ enable_avicap32
+ enable_avifil32
+@@ -22340,6 +22341,7 @@ wine_fn_config_makefile dlls/atl90 enable_atl90
+ wine_fn_config_makefile dlls/atlthunk enable_atlthunk
+ wine_fn_config_makefile dlls/atlthunk/tests enable_tests
+ wine_fn_config_makefile dlls/atmlib enable_atmlib
++wine_fn_config_makefile dlls/audiosrv enable_audiosrv
+ wine_fn_config_makefile dlls/authz enable_authz
+ wine_fn_config_makefile dlls/avicap32 enable_avicap32
+ wine_fn_config_makefile dlls/avifil32 enable_avifil32
+diff --git a/configure.ac b/configure.ac
+index e69092e..f8dab3e 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2479,6 +2479,7 @@ WINE_CONFIG_MAKEFILE(dlls/atl90)
+ WINE_CONFIG_MAKEFILE(dlls/atlthunk)
+ WINE_CONFIG_MAKEFILE(dlls/atlthunk/tests)
+ WINE_CONFIG_MAKEFILE(dlls/atmlib)
++WINE_CONFIG_MAKEFILE(dlls/audiosrv)
+ WINE_CONFIG_MAKEFILE(dlls/authz)
+ WINE_CONFIG_MAKEFILE(dlls/avicap32)
+ WINE_CONFIG_MAKEFILE(dlls/avifil32)
+diff --git a/dlls/audiosrv/Makefile.in b/dlls/audiosrv/Makefile.in
+new file mode 100644
+index 0000000..6ac4e86
+--- /dev/null
++++ b/dlls/audiosrv/Makefile.in
+@@ -0,0 +1,7 @@
++MODULE    = audiosrv.dll
++IMPORTS   = advapi32
++
++EXTRADLLFLAGS = -Wb,--prefer-native
++
++SOURCES = \
++	main.c
+diff --git a/dlls/audiosrv/audiosrv.spec b/dlls/audiosrv/audiosrv.spec
+new file mode 100644
+index 0000000..daa8857
+--- /dev/null
++++ b/dlls/audiosrv/audiosrv.spec
+@@ -0,0 +1 @@
++@ stdcall -private ServiceMain(long ptr)
+diff --git a/dlls/audiosrv/main.c b/dlls/audiosrv/main.c
+new file mode 100644
+index 0000000..a6f78a8
+--- /dev/null
++++ b/dlls/audiosrv/main.c
+@@ -0,0 +1,80 @@
++/*
++ * Windows Audio service
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows' audio service (AudioSrv) runs the audio engine. In Wine,
++ * mmdevapi and the audio drivers do that inside each process, so the
++ * service only says that audio is available: programs such as Windows 7's
++ * notification area volume ask whether it runs. */
++
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include "winsvc.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(audiosrv);
++
++static SERVICE_STATUS_HANDLE service_handle;
++static HANDLE stop_event;
++
++static void set_state( DWORD state, DWORD controls )
++{
++    SERVICE_STATUS status = { 0 };
++
++    status.dwServiceType      = SERVICE_WIN32_SHARE_PROCESS;
++    status.dwCurrentState     = state;
++    status.dwControlsAccepted = controls;
++    SetServiceStatus( service_handle, &status );
++}
++
++static DWORD WINAPI service_handler( DWORD ctrl, DWORD event_type, void *event_data, void *context )
++{
++    switch (ctrl)
++    {
++    case SERVICE_CONTROL_STOP:
++    case SERVICE_CONTROL_SHUTDOWN:
++        TRACE( "shutting down\n" );
++        set_state( SERVICE_STOP_PENDING, 0 );
++        SetEvent( stop_event );
++        return NO_ERROR;
++    case SERVICE_CONTROL_INTERROGATE:
++        set_state( SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN );
++        return NO_ERROR;
++    default:
++        return ERROR_CALL_NOT_IMPLEMENTED;
++    }
++}
++
++/***********************************************************************
++ *		ServiceMain (audiosrv.@)
++ */
++void WINAPI ServiceMain( DWORD argc, WCHAR **argv )
++{
++    TRACE( "starting service\n" );
++
++    stop_event = CreateEventW( NULL, TRUE, FALSE, NULL );
++    if (!(service_handle = RegisterServiceCtrlHandlerExW( L"AudioSrv", service_handler, NULL )))
++        return;
++
++    set_state( SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN );
++    WaitForSingleObject( stop_event, INFINITE );
++    set_state( SERVICE_STOPPED, 0 );
++    CloseHandle( stop_event );
++    TRACE( "service stopped\n" );
++}
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 7699b90..bcc9787 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -147,6 +147,7 @@ AddService=PlugPlay,0x800,PlugPlayService
+ AddService=FontCache3.0.0.0,0,WPFFontCacheService
+ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
++AddService=AudioSrv,0,AudioSrvService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -168,6 +169,7 @@ AddService=PlugPlay,0x800,PlugPlayService
+ AddService=FontCache3.0.0.0,0,WPFFontCacheService
+ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
++AddService=AudioSrv,0,AudioSrvService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -189,6 +191,7 @@ AddService=PlugPlay,0x800,PlugPlayService
+ AddService=FontCache3.0.0.0,0,WPFFontCacheService
+ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
++AddService=AudioSrv,0,AudioSrvService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -210,6 +213,7 @@ AddService=PlugPlay,0x800,PlugPlayService
+ AddService=FontCache3.0.0.0,0,WPFFontCacheService
+ AddService=LanmanServer,0,LanmanServerService
+ AddService=LanmanWorkstation,0x800,LanmanWorkstationService
++AddService=AudioSrv,0,AudioSrvService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -1084,6 +1088,21 @@ ErrorControl=1
+ HKR,Parameters,"ServiceDll",,"%11%\srvsvc.dll"
+ HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"LanmanWorkstation"
+ 
++; win4wine: Windows Audio. Windows 7's notification area shows its volume
++; crossed out while the service does not run. In EventLog's group too.
++[AudioSrvService]
++AddReg=AudioSrvServiceKeys
++Description="Manages audio for Windows-based programs."
++DisplayName="Windows Audio"
++ServiceBinary="%11%\svchost.exe -k LocalServiceNetworkRestricted"
++ServiceType=32
++StartType=2
++ErrorControl=1
++
++[AudioSrvServiceKeys]
++HKR,Parameters,"ServiceDll",,"%11%\audiosrv.dll"
++HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"AudioSrv"
++
+ [FontCacheService]
+ AddReg=FontCacheServiceKeys
+ Description="Windows Font Cache Service"

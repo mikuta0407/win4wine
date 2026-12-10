@@ -17,10 +17,10 @@ Old patches: 0069.
  1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
-index 87c594c..aa166bf 100644
+index df65140..17d44dc 100644
 --- a/dlls/comctl32_v6/button.c
 +++ b/dlls/comctl32_v6/button.c
-@@ -2955,6 +2955,11 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -2964,6 +2964,11 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
          label_rect.right -= box_size.cx + text_offset;
      else
          label_rect.left += box_size.cx + text_offset;
@@ -32,7 +32,7 @@ index 87c594c..aa166bf 100644
  
      old_label_rect = label_rect;
      dtFlags = BUTTON_CalcLayoutRects(infoPtr, hDC, &label_rect, &image_rect, &text_rect);
-@@ -3057,10 +3062,12 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -3066,10 +3071,12 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
  
      bgRect = clientRect;
      GetTextMetricsW(hDC, &textMetric);

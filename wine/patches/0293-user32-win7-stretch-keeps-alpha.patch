@@ -1,0 +1,35 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Resize 32-bit bitmaps without halftoning in the Windows 7 session, keeping the alpha channel
+
+Purpose: Windows 7's Control Panel window (shell32's DirectUI) showed an
+empty page: its pictures had lost their alpha channel.
+Windows behavior: LoadImage resizing a 32-bit bitmap (LR_CREATEDIBSECTION
+with a size) repeats its pixels and keeps the alpha channel: measured on
+Windows 7 with a probe that loads a 32-bit bitmap resource at another size
+and counts the alpha values of the result.
+Wine before: BITMAP_Load stretched it with HALFTONE, which clears the
+alpha channel; DirectUI then draws the pictures fully transparent.
+Change: in the Windows 7 session, a 32-bit bitmap is stretched with
+COLORONCOLOR.
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7).
+---
+ dlls/user32/cursoricon.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index 6ffa92d..f60c8ee 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2168,7 +2168,11 @@ static HBITMAP BITMAP_Load( HINSTANCE instance, LPCWSTR name,
+     }
+ 
+     orig_bm = SelectObject(screen_mem_dc, hbitmap);
+-    if (info->bmiHeader.biBitCount > 1)
++    /* Windows 7 resizes a 32-bit bitmap by repeating its pixels and keeps the alpha channel,
++     * which DirectUI needs (HALFTONE clears the alpha). */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && bm_type && info->bmiHeader.biBitCount == 32)
++        SetStretchBltMode(screen_mem_dc, COLORONCOLOR);
++    else if (info->bmiHeader.biBitCount > 1)
+         SetStretchBltMode(screen_mem_dc, HALFTONE);
+     StretchDIBits(screen_mem_dc, 0, 0, new_width, new_height, 0, 0, width, height, bits, fix_info, DIB_RGB_COLORS, SRCCOPY);
+     SelectObject(screen_mem_dc, orig_bm);

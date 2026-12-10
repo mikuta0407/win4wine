@@ -18,10 +18,10 @@ Scope: callers that pass these flags.
  1 file changed, 65 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index e87bfcf..30d39ba 100644
+index bc23c73..717cc80 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -2080,6 +2080,65 @@ static void draw_continuous_shadow(HDC hdc, LPCWSTR text, int count, DWORD flags
+@@ -2078,6 +2078,65 @@ static void draw_continuous_shadow(HDC hdc, LPCWSTR text, int count, DWORD flags
      if (shadow_dc) DeleteDC(shadow_dc);
  }
  
@@ -87,7 +87,7 @@ index e87bfcf..30d39ba 100644
  /***********************************************************************
   *      DrawThemeTextEx                                     (UXTHEME.@)
   */
-@@ -2102,7 +2161,7 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
+@@ -2100,7 +2159,7 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
          return E_HANDLE;
  
      if(options) {
@@ -96,7 +96,7 @@ index e87bfcf..30d39ba 100644
              FIXME("unsupported flags 0x%08lx\n", options->dwFlags);
          if(options->dwFlags & DTT_FONTPROP)
              fontProp = options->iFontPropId;
-@@ -2129,7 +2188,7 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
+@@ -2127,7 +2186,7 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
      oldBkMode = SetBkMode(hdc, TRANSPARENT);
      if (win4wine_external_shell() &&
          !(flags & (DT_CALCRECT | DT_MODIFYSTRING)) &&
@@ -105,7 +105,7 @@ index e87bfcf..30d39ba 100644
      {
          int shadow_type;
          POINT offset;
-@@ -2152,7 +2211,10 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
+@@ -2150,7 +2209,10 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
                   SUCCEEDED(GetThemeColor(hTheme, iPartId, iStateId, TMT_TEXTSHADOWCOLOR, &shadow_color)))
              draw_continuous_shadow(hdc, pszText, iCharCount, flags, rect, offset, shadow_color);
      }

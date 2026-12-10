@@ -158,7 +158,7 @@ class Prefix:
         if settings.is_dir():
             for source in settings.iterdir():
                 # Assets extracted earlier have ReactOS's w32time.dll, which
-                # sets the clock itself: Wine's (patch 0237) leaves that to
+                # sets the clock itself: Wine's (patch 0243) leaves that to
                 # the Linux system, and takes the place of ReactOS's in a
                 # prefix that had it.
                 if source.name.lower() == 'w32time.dll':
@@ -168,7 +168,7 @@ class Prefix:
                         self.place(builtin, placed)
                     continue
                 self.place(source, self.system / source.name)
-        # The INFs of the mouse and keyboard devices that Wine patch 0296
+        # The INFs of the mouse and keyboard devices that Wine patch 0301
         # makes of the Linux ones, out of Wine's own driver search.
         for name in ('msmouse.inf', 'keyboard.inf', 'input.inf'):
             if (Path(assets) / 'inf' / name).is_file():
@@ -182,7 +182,7 @@ class Prefix:
         """Power Options' schemes as ReactOS sets them up for a new user, in
         the prefix's language (registry.inf, extract/reactos.py): Wine has
         none, and ReactOS's Power Options cannot open without them. Wine patch
-        0215 reads and writes them where ReactOS keeps them (as XP); the
+        0237 reads and writes them where ReactOS keeps them (as XP); the
         session (session/screen.c) follows the active one. A prefix that has
         them already keeps the user's choices."""
         inf = Path(assets) / 'inf/registry.inf'
@@ -222,7 +222,7 @@ class Prefix:
         its INetCfg in ReactOS's explorer, whose folders show the connections
         (Wine has a netcfgx.dll of its own), the class of TCP/IP's property
         pages and TCP/IP itself (nettcpip.inf), in the prefix's language.
-        Wine patch 0261 makes the adapters of the Linux interfaces, and sends
+        Wine patch 0251 makes the adapters of the Linux interfaces, and sends
         the TCP/IP settings that the pages change to NetworkManager."""
         settings, inf = Path(assets) / 'settings', Path(assets) / 'inf/nettcpip.inf'
         if not (settings / 'netshell.dll').is_file() or not inf.is_file():
@@ -280,7 +280,7 @@ class Prefix:
 
     def registrations(self):
         """What a Wine update of the prefix rewrites or a locale change resets."""
-        # The device classes' icons (Wine patch 0296, place_settings).
+        # The device classes' icons (Wine patch 0301, place_settings).
         self.reg(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\reactos\res\setupapi.dll')
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')

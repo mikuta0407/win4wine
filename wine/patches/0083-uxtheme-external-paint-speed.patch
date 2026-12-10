@@ -118,10 +118,10 @@ index 6b7bb39..9095c57 100644
          result = NC_HandleSysCommand( hwnd, wParam, lParam );
          break;
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index 1645c5c..932d8c9 100644
+index df5595e..7be01a1 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -405,6 +405,14 @@ static int xp_stretch_source(int d, int src, int dst)
+@@ -403,6 +403,14 @@ static int xp_stretch_source(int d, int src, int dst)
      return (int)(((2LL * d + 1) * src + 2LL * dst - 1) / (2LL * dst)) - 1;
  }
  
@@ -136,7 +136,7 @@ index 1645c5c..932d8c9 100644
  static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
                         int src_width, int src_height, INT transparent, COLORREF transcolor)
  {
-@@ -416,8 +424,10 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
+@@ -414,8 +422,10 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
      int *columns = NULL, i, j;
      BOOL ret = FALSE;
  
@@ -149,7 +149,7 @@ index 1645c5c..932d8c9 100644
      info.bmiHeader.biPlanes = 1;
      info.bmiHeader.biBitCount = 32;
      info.bmiHeader.biWidth = src_width;
-@@ -438,7 +448,19 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
+@@ -436,7 +446,19 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
          const DWORD *line = source_bits + xp_stretch_source(j, src_height, height) * src_width;
          for (i = 0; i < width; i++) row_bits[j * width + i] = line[columns[i]];
      }

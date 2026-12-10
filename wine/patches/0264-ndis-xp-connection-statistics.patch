@@ -1,0 +1,244 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ndis.sys: IOCTL_NDIS_RESERVED7 for Windows XP's connection
+
+Purpose: Windows XP's connection Status window (netshell.dll) showed no
+duration, speed or bytes.
+Windows behavior (measured on XP SP3): IOCTL_NDIS_RESERVED7 (0x17003e)
+takes a list of OIDs and returns packed {OID, size, value} entries; OIDs
+with the 0x80000000 flag are left out when the driver lacks them; OID
+0x00ffffff is the seconds connected; the link speed is in units of
+100 bit/s.
+Wine before: only IOCTL_NDIS_QUERY_GLOBAL_STATS, with the interface's state
+as it was when the driver loaded.
+Change: IOCTL_NDIS_RESERVED7 with the counters, link speed, media state and
+connected time, and both ioctls read the interface's current row. The row
+comes from nsiproxy.sys, whose requests the same process serves, so the
+request is pending and answered from a thread.
+Scope: ndis.sys.
+---
+ dlls/ndis.sys/main.c | 182 ++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 179 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ndis.sys/main.c b/dlls/ndis.sys/main.c
+index bdfe7aa..7ce1b84 100644
+--- a/dlls/ndis.sys/main.c
++++ b/dlls/ndis.sys/main.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdlib.h>
+ 
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+@@ -38,6 +39,77 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ndis);
+ 
++#define OID_GEN_PHYSICAL_MEDIUM      0x00010202
++#define OID_GEN_XMIT_OK              0x00020101
++#define OID_GEN_RCV_OK               0x00020102
++#define OID_GEN_XMIT_ERROR           0x00020103
++#define OID_GEN_RCV_ERROR            0x00020104
++#define OID_GEN_DIRECTED_BYTES_XMIT  0x00020201
++#define OID_GEN_DIRECTED_BYTES_RCV   0x00020207
++#define OID_GEN_DIRECTED_FRAMES_RCV  0x00020208
++#define OID_GEN_INIT_TIME_MS         0x00020213
++#define OID_GEN_RESET_COUNTS         0x00020214
++#define OID_GEN_MEDIA_SENSE_COUNTS   0x00020215
++/* IOCTL_NDIS_RESERVED7's own item: the seconds since the medium connected */
++#define OID_CONNECT_DURATION         0x00ffffff
++/* in IOCTL_NDIS_RESERVED7's list: leave the OID out when there is no value */
++#define OID_OPTIONAL                 0x80000000
++
++static ULONGLONG start_time;
++
++/* One value of IOCTL_NDIS_RESERVED7: its size, or 0 when there is none. */
++static ULONG selected_value( DWORD oid, const MIB_IF_ROW2 *row, ULONGLONG *value )
++{
++    switch (oid)
++    {
++    case OID_GEN_LINK_SPEED:
++        *value = row->TransmitLinkSpeed == ~(ULONG64)0 ? 0 : row->TransmitLinkSpeed / 100;
++        return 4;
++    case OID_GEN_MEDIA_IN_USE:
++        *value = NdisMedium802_3;
++        return 4;
++    case OID_GEN_MEDIA_CONNECT_STATUS:
++        *value = row->MediaConnectState == MediaConnectStateConnected ? 0 /* NdisMediaStateConnected */
++                                                                       : 1 /* NdisMediaStateDisconnected */;
++        return 4;
++    case OID_GEN_PHYSICAL_MEDIUM:
++        *value = row->PhysicalMediumType == NdisPhysicalMediumWirelessLan ? NdisPhysicalMediumWirelessLan
++                                                                           : NdisPhysicalMediumUnspecified;
++        return 4;
++    case OID_GEN_XMIT_OK:
++        *value = row->OutUcastPkts + row->OutNUcastPkts;
++        return 8;
++    case OID_GEN_RCV_OK:
++        *value = row->InUcastPkts + row->InNUcastPkts;
++        return 8;
++    case OID_GEN_XMIT_ERROR:
++        *value = row->OutErrors;
++        return 8;
++    case OID_GEN_RCV_ERROR:
++        *value = row->InErrors;
++        return 8;
++    case OID_GEN_DIRECTED_BYTES_XMIT:
++        *value = row->OutOctets;
++        return 8;
++    case OID_GEN_DIRECTED_BYTES_RCV:
++        *value = row->InOctets;
++        return 8;
++    case OID_GEN_DIRECTED_FRAMES_RCV:
++        *value = row->InUcastPkts;
++        return 8;
++    case OID_GEN_INIT_TIME_MS:
++    case OID_GEN_RESET_COUNTS:
++    case OID_GEN_MEDIA_SENSE_COUNTS:
++        *value = 0;
++        return 4;
++    case OID_CONNECT_DURATION:
++        if (row->MediaConnectState != MediaConnectStateConnected) return 0;
++        *value = (GetTickCount64() - start_time) / 1000;
++        return 4;
++    }
++    return 0;
++}
++
+ static void query_global_stats(IRP *irp, const MIB_IF_ROW2 *netdev)
+ {
+     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+@@ -87,10 +159,111 @@ static void query_global_stats(IRP *irp, const MIB_IF_ROW2 *netdev)
+ 
+     }
+     default:
+-        FIXME( "Unsupported OID %lx\n", oid );
+-        irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
++    {
++        ULONGLONG value = 0;
++        ULONG size = selected_value( oid, netdev, &value );
++
++        if (!size)
++        {
++            FIXME( "Unsupported OID %lx\n", oid );
++            irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
++            break;
++        }
++        /* a counter fits a 32-bit buffer too */
++        if (size == 8 && len >= 4 && len < 8) size = 4;
++        if (len < size)
++        {
++            irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
++            break;
++        }
++        memcpy( response, &value, size );
++        irp->IoStatus.Information = size;
++        irp->IoStatus.Status = STATUS_SUCCESS;
+         break;
+     }
++    }
++}
++
++/* IOCTL_NDIS_RESERVED7: Windows XP's connection status asks for several OIDs
++ * at once, a list of OIDs, and gets each value as the OID, its size and the
++ * value, one after another. An OID with OID_OPTIONAL is left out when there
++ * is no value; another one fails the request. (Measured on Windows XP.) */
++static void query_selected_stats( IRP *irp, const MIB_IF_ROW2 *netdev )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    const DWORD *oids = irp->AssociatedIrp.SystemBuffer;
++    ULONG count = irpsp->Parameters.DeviceIoControl.InputBufferLength / sizeof(DWORD);
++    ULONG len = irpsp->Parameters.DeviceIoControl.OutputBufferLength, pos = 0, i;
++    BYTE *response = irp->MdlAddress ? MmGetSystemAddressForMdlSafe( irp->MdlAddress, NormalPagePriority ) : NULL;
++    const MIB_IF_ROW2 row = *netdev;
++
++    irp->IoStatus.Status = STATUS_SUCCESS;
++    for (i = 0; i < count; i++)
++    {
++        ULONGLONG value = 0;
++        ULONG size = selected_value( oids[i] & ~OID_OPTIONAL, &row, &value );
++
++        TRACE( "oid %#lx size %lu value %#I64x\n", oids[i], size, value );
++        if (!size)
++        {
++            if (oids[i] & OID_OPTIONAL) continue;
++            irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
++            break;
++        }
++        if (!response || len - pos < 2 * sizeof(DWORD) + size)
++        {
++            irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
++            break;
++        }
++        memcpy( response + pos, &oids[i], sizeof(DWORD) );
++        memcpy( response + pos + sizeof(DWORD), &size, sizeof(DWORD) );
++        memcpy( response + pos + 2 * sizeof(DWORD), &value, size );
++        pos += 2 * sizeof(DWORD) + size;
++    }
++    irp->IoStatus.Information = irp->IoStatus.Status ? 0 : pos;
++}
++
++struct stats_request
++{
++    IRP *irp;
++    MIB_IF_ROW2 netdev;
++};
++
++/* The interface's state and counters come from nsiproxy.sys, whose requests
++ * this process serves too: they are read on another thread. */
++static DWORD WINAPI stats_thread( void *arg )
++{
++    struct stats_request *request = arg;
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( request->irp );
++    MIB_IF_ROW2 row = { .InterfaceLuid = request->netdev.InterfaceLuid };
++
++    if (!GetIfEntry2( &row )) request->netdev = row;
++    if (irpsp->Parameters.DeviceIoControl.IoControlCode == IOCTL_NDIS_QUERY_GLOBAL_STATS)
++        query_global_stats( request->irp, &request->netdev );
++    else
++        query_selected_stats( request->irp, &request->netdev );
++    IoCompleteRequest( request->irp, IO_NO_INCREMENT );
++    free( request );
++    return 0;
++}
++
++static NTSTATUS start_stats( IRP *irp, const MIB_IF_ROW2 *netdev )
++{
++    struct stats_request *request;
++    HANDLE thread;
++
++    if (!(request = malloc( sizeof(*request) ))) return STATUS_NO_MEMORY;
++    request->irp = irp;
++    request->netdev = *netdev;
++    if (!(thread = CreateThread( NULL, 0, stats_thread, request, CREATE_SUSPENDED, NULL )))
++    {
++        free( request );
++        return STATUS_NO_MEMORY;
++    }
++    IoMarkIrpPending( irp );
++    ResumeThread( thread );
++    CloseHandle( thread );
++    return STATUS_PENDING;
+ }
+ 
+ static NTSTATUS WINAPI ndis_ioctl(DEVICE_OBJECT *device, IRP *irp)
+@@ -107,7 +280,9 @@ static NTSTATUS WINAPI ndis_ioctl(DEVICE_OBJECT *device, IRP *irp)
+     switch (irpsp->Parameters.DeviceIoControl.IoControlCode)
+     {
+     case IOCTL_NDIS_QUERY_GLOBAL_STATS:
+-        query_global_stats(irp, netdev);
++    case IOCTL_NDIS_RESERVED7:
++        if ((status = start_stats( irp, netdev )) == STATUS_PENDING) return status;
++        irp->IoStatus.Status = status;
+         break;
+     default:
+         FIXME( "ioctl %lx not supported\n", irpsp->Parameters.DeviceIoControl.IoControlCode );
+@@ -191,6 +366,7 @@ NTSTATUS WINAPI DriverEntry(DRIVER_OBJECT *driver, UNICODE_STRING *path)
+     TRACE("(%p, %s)\n", driver, debugstr_w(path->Buffer));
+ 
+     driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = ndis_ioctl;
++    start_time = GetTickCount64();
+ 
+     create_network_devices( driver );
+ 

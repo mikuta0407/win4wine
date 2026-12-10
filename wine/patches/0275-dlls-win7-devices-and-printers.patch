@@ -1,0 +1,1810 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dlls: Windows 7's Devices and Printers
+
+Purpose: the Windows 7 shell's Devices and Printers (DeviceCenter.dll, with
+Windows 7's Function Discovery, its device display object provider and
+printers folder that prefix/win7.py adds) lists the computer, its devices
+and the printers, as on Windows 7.
+Windows behavior: read on the Windows 7 reference machine with probes: the
+device tree's root HTREE\ROOT\0 has no class and the computer's container
+{00000000-0000-0000-FFFF-FFFFFFFFFFFF}, which every device without a
+container of its own has too; print queues have no device nodes. Devices
+and Printers shows the computer, its devices and Printers and Faxes.
+Wine before: the window stayed empty and kept loading, then crashed the
+shell. Traced step by step (relay, +ole, +seh): the provider process
+stopped at CreateBoundaryDescriptorW (a stub), then at
+CM_Locate_DevNode(NULL) (unsupported); its devices had no tree (CM_Get_Child
+and CM_Get_Sibling stubs), no root properties, no class keys
+(CM_Open_Class_Key_ExW) and none of CM_Get_Class_Property_ExW,
+CM_Get_DevNode_Property_Keys_Ex and CM_Get_Device_Interface_Property_ExW.
+Function Discovery dropped the provider when CoSetProxyBlanket failed
+(E_NOTIMPL), and crashed the shell in WinSqmAddToStreamEx, CoCancelCall and
+CoDisconnectContext (stubs). The provider's arrays came with no items: its
+proxies size them with correlation expressions (FC_EXPR), unknown to
+rpcrt4. The print queue cache crashed reading the PRINTER_NOTIFY_INFO that
+FindNextPrinterChangeNotification left NULL, and found no printers in
+it.
+Change:
+- kernelbase: boundary descriptors and private namespaces (a directory named
+  by the alias in BaseNamedObjects, so "alias\name" resolves in it).
+- setupapi, cfgmgr32: the root device node, every present device its child;
+  the root's properties; devices without a container in the computer's;
+  device node status; class keys and class properties; the property keys
+  of a device node and of an interface; CM_Get_Parent_Ex,
+  CM_Get_Device_ID_ExA/W and CM_Get_Device_ID_Size_Ex.
+- combase, ole32: CoSetProxyBlanket accepts the blanket (calls between
+  the machine's processes are not authenticated); CoDisconnectContext
+  disconnects the apartment's exported objects; CoCancelCall answers that
+  cancellation is not enabled.
+- ntdll: WinSqmAddToStreamEx drops the data, as WinSqmAddToStream.
+- rpcrt4: correlation expressions (constants, variables, unary and binary
+  operators, casts and indirection).
+- winspool: FindNextPrinterChangeNotification gives a PRINTER_NOTIFY_INFO:
+  "discarded" for a change, and for a refresh the printer fields that
+  FindFirstPrinterChangeNotification asked for (from PRINTER_INFO_2). A
+  print server handle gives the server's data (Architecture, MajorVersion,
+  OSVersion and others), which Windows 7's printer properties ask for.
+Evidence: Windows 7 session in the test VM: Devices and Printers shows the
+computer (FRESH-TEST), the mouse and the keyboard, and the PDF printer as
+the default under Printers and Faxes, with its status in the details
+pane and Windows 7's context menu; its print queue and properties open
+and print a test page; the classic Printers folder lists it. Wine's
+conformance tests of setupapi (devinst), cfgmgr32, kernel32 (sync), combase
+(roapi), ole32 (compobj, marshal), rpcrt4 (ndr_marshall, server), winspool
+(info) and ntdll (info) give the same results before and after.
+Scope: Wine's PnP and COM for every program; the new paths run when a
+program asks for them (the root device node, class properties, private
+namespaces, refresh of printer notifications).
+---
+ dlls/cfgmgr32/cfgmgr32.spec     |  19 +-
+ dlls/cfgmgr32/main.c            |  52 +++++
+ dlls/combase/combase.c          |  37 ++++
+ dlls/combase/combase.spec       |   4 +-
+ dlls/combase/marshal.c          |   6 +-
+ dlls/kernel32/kernel32.spec     |  10 +-
+ dlls/kernelbase/kernelbase.spec |  10 +-
+ dlls/kernelbase/security.c      |   9 -
+ dlls/kernelbase/sync.c          | 112 +++++++++++
+ dlls/ntdll/misc.c               |   6 +
+ dlls/ntdll/ntdll.spec           |   2 +-
+ dlls/ole32/ole32.spec           |   2 +
+ dlls/rpcrt4/ndr_marshall.c      | 156 +++++++++++++++
+ dlls/setupapi/devinst.c         | 431 +++++++++++++++++++++++++++++++++++++++-
+ dlls/setupapi/setupapi.spec     |  16 +-
+ dlls/setupapi/stubs.c           |  81 --------
+ dlls/winspool.drv/info.c        | 264 +++++++++++++++++++++++-
+ include/ndrtypes.h              |   1 +
+ include/objbase.h               |   2 +
+ include/winspool.h              |   2 +
+ 20 files changed, 1093 insertions(+), 129 deletions(-)
+
+diff --git a/dlls/cfgmgr32/cfgmgr32.spec b/dlls/cfgmgr32/cfgmgr32.spec
+index 6a36446..f698c8d 100644
+--- a/dlls/cfgmgr32/cfgmgr32.spec
++++ b/dlls/cfgmgr32/cfgmgr32.spec
+@@ -49,6 +49,8 @@
+ @ stub CM_Get_Class_Key_NameW
+ @ stub CM_Get_Class_Key_Name_ExA
+ @ stub CM_Get_Class_Key_Name_ExW
++@ stdcall CM_Get_Class_PropertyW(ptr ptr ptr ptr ptr long) setupapi.CM_Get_Class_PropertyW
++@ stdcall CM_Get_Class_Property_ExW(ptr ptr ptr ptr ptr long ptr) setupapi.CM_Get_Class_Property_ExW
+ @ stub CM_Get_Class_NameA
+ @ stub CM_Get_Class_NameW
+ @ stub CM_Get_Class_Name_ExA
+@@ -57,6 +59,8 @@
+ @ stdcall CM_Get_Class_Registry_PropertyW(ptr long ptr ptr long long ptr) setupapi.CM_Get_Class_Registry_PropertyW
+ @ stub CM_Get_Depth
+ @ stub CM_Get_Depth_Ex
++@ stdcall CM_Get_DevNode_Property_Keys(long ptr ptr long) setupapi.CM_Get_DevNode_Property_Keys
++@ stdcall CM_Get_DevNode_Property_Keys_Ex(long ptr ptr long ptr) setupapi.CM_Get_DevNode_Property_Keys_Ex
+ @ stdcall CM_Get_DevNode_PropertyW(long ptr ptr ptr ptr long) setupapi.CM_Get_DevNode_PropertyW
+ @ stdcall CM_Get_DevNode_Property_ExW(long ptr ptr ptr ptr long ptr) setupapi.CM_Get_DevNode_Property_ExW
+ @ stdcall CM_Get_DevNode_Registry_PropertyA(long long ptr ptr ptr long) setupapi.CM_Get_DevNode_Registry_PropertyA
+@@ -78,7 +82,7 @@
+ @ stdcall CM_Get_Device_ID_List_Size_ExA(ptr str long ptr) setupapi.CM_Get_Device_ID_List_Size_ExA
+ @ stdcall CM_Get_Device_ID_List_Size_ExW(ptr wstr long ptr) setupapi.CM_Get_Device_ID_List_Size_ExW
+ @ stdcall CM_Get_Device_ID_Size(ptr ptr long) setupapi.CM_Get_Device_ID_Size
+-@ stub CM_Get_Device_ID_Size_Ex
++@ stdcall CM_Get_Device_ID_Size_Ex(ptr long long ptr) setupapi.CM_Get_Device_ID_Size_Ex
+ @ stdcall CM_Get_Device_Interface_AliasA(str ptr ptr ptr long) setupapi.CM_Get_Device_Interface_AliasA
+ @ stdcall CM_Get_Device_Interface_AliasW(wstr ptr ptr ptr long) setupapi.CM_Get_Device_Interface_AliasW
+ @ stub CM_Get_Device_Interface_Alias_ExA
+@@ -92,6 +96,9 @@
+ @ stdcall CM_Get_Device_Interface_List_Size_ExA(ptr ptr str long ptr) setupapi.CM_Get_Device_Interface_List_Size_ExA
+ @ stdcall CM_Get_Device_Interface_List_Size_ExW(ptr ptr wstr long ptr) setupapi.CM_Get_Device_Interface_List_Size_ExW
+ @ stdcall CM_Get_Device_Interface_PropertyW(wstr ptr ptr ptr ptr long)
++@ stdcall CM_Get_Device_Interface_Property_ExW(wstr ptr ptr ptr ptr long ptr)
++@ stdcall CM_Get_Device_Interface_Property_KeysW(wstr ptr ptr long)
++@ stdcall CM_Get_Device_Interface_Property_Keys_ExW(wstr ptr ptr long ptr)
+ @ stub CM_Get_First_Log_Conf
+ @ stub CM_Get_First_Log_Conf_Ex
+ @ stub CM_Get_Global_State
+@@ -111,7 +118,7 @@
+ @ stub CM_Get_Next_Res_Des
+ @ stub CM_Get_Next_Res_Des_Ex
+ @ stdcall CM_Get_Parent(ptr long long) setupapi.CM_Get_Parent
+-@ stub CM_Get_Parent_Ex
++@ stdcall CM_Get_Parent_Ex(ptr long long ptr) setupapi.CM_Get_Parent_Ex
+ @ stub CM_Get_Res_Des_Data
+ @ stub CM_Get_Res_Des_Data_Ex
+ @ stub CM_Get_Res_Des_Data_Size
+@@ -134,10 +141,10 @@
+ @ stub CM_Move_DevNode
+ @ stub CM_Move_DevNode_Ex
+ @ stub CM_Next_Range
+-@ stub CM_Open_Class_KeyA
+-@ stub CM_Open_Class_KeyW
+-@ stub CM_Open_Class_Key_ExA
+-@ stub CM_Open_Class_Key_ExW
++@ stdcall CM_Open_Class_KeyA(ptr str long long ptr long) setupapi.CM_Open_Class_KeyA
++@ stdcall CM_Open_Class_KeyW(ptr wstr long long ptr long) setupapi.CM_Open_Class_KeyW
++@ stdcall CM_Open_Class_Key_ExA(ptr str long long ptr long ptr) setupapi.CM_Open_Class_Key_ExA
++@ stdcall CM_Open_Class_Key_ExW(ptr wstr long long ptr long ptr) setupapi.CM_Open_Class_Key_ExW
+ @ stdcall CM_Open_DevNode_Key(long long long long ptr long) setupapi.CM_Open_DevNode_Key
+ @ stub CM_Open_DevNode_Key_Ex
+ @ stub CM_Query_Arbitrator_Free_Data
+diff --git a/dlls/cfgmgr32/main.c b/dlls/cfgmgr32/main.c
+index 8ae08e7..c9ee8d8 100644
+--- a/dlls/cfgmgr32/main.c
++++ b/dlls/cfgmgr32/main.c
+@@ -300,6 +300,58 @@ CONFIGRET WINAPI CM_Get_Device_Interface_PropertyW( LPCWSTR device_interface, co
+     }
+ }
+ 
++/***********************************************************************
++ *           CM_Get_Device_Interface_Property_ExW (cfgmgr32.@)
++ */
++CONFIGRET WINAPI CM_Get_Device_Interface_Property_ExW( LPCWSTR device_interface, const DEVPROPKEY *property_key,
++                                                       DEVPROPTYPE *property_type, BYTE *property_buffer,
++                                                       ULONG *property_buffer_size, ULONG flags, HMACHINE machine )
++{
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    return CM_Get_Device_Interface_PropertyW( device_interface, property_key, property_type, property_buffer,
++                                              property_buffer_size, flags );
++}
++
++/***********************************************************************
++ *           CM_Get_Device_Interface_Property_Keys_ExW (cfgmgr32.@)
++ */
++CONFIGRET WINAPI CM_Get_Device_Interface_Property_Keys_ExW( LPCWSTR device_interface, DEVPROPKEY *keys,
++                                                            ULONG *count, ULONG flags, HMACHINE machine )
++{
++    SP_DEVICE_INTERFACE_DATA iface = {sizeof(iface)};
++    DWORD needed = 0, err;
++    HDEVINFO set;
++
++    TRACE( "%s %p %p %#lx %p.\n", debugstr_w(device_interface), keys, count, flags, machine );
++
++    if (!device_interface || !count) return CR_INVALID_POINTER;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    if (flags) return CR_INVALID_FLAG;
++
++    set = SetupDiCreateDeviceInfoListExW( NULL, NULL, NULL, NULL );
++    if (set == INVALID_HANDLE_VALUE) return CR_OUT_OF_MEMORY;
++    if (!SetupDiOpenDeviceInterfaceW( set, device_interface, 0, &iface ))
++    {
++        SetupDiDestroyDeviceInfoList( set );
++        return CR_NO_SUCH_DEVICE_INTERFACE;
++    }
++    err = SetupDiGetDeviceInterfacePropertyKeys( set, &iface, keys, keys ? *count : 0, &needed, 0 )
++          ? 0 : GetLastError();
++    SetupDiDestroyDeviceInfoList( set );
++    *count = needed;
++    if (!err) return CR_SUCCESS;
++    return err == ERROR_INSUFFICIENT_BUFFER ? CR_BUFFER_SMALL : CR_FAILURE;
++}
++
++/***********************************************************************
++ *           CM_Get_Device_Interface_Property_KeysW (cfgmgr32.@)
++ */
++CONFIGRET WINAPI CM_Get_Device_Interface_Property_KeysW( LPCWSTR device_interface, DEVPROPKEY *keys, ULONG *count,
++                                                         ULONG flags )
++{
++    return CM_Get_Device_Interface_Property_Keys_ExW( device_interface, keys, count, flags, NULL );
++}
++
+ static BOOL dev_properties_append( DEVPROPERTY **properties, ULONG *props_len, const DEVPROPKEY *key, DEVPROPTYPE type,
+                                    ULONG buf_size, void *buf )
+ {
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 5dfaeb0..e957f31 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -3242,6 +3242,31 @@ ULONG WINAPI CoReleaseServerProcess(void)
+     return refs;
+ }
+ 
++/******************************************************************************
++ *            CoDisconnectContext        (combase.@)
++ *
++ * Disconnects the clients of every object that the current apartment
++ * exports. Wine has no contexts beside the apartments.
++ */
++HRESULT WINAPI CoDisconnectContext(DWORD timeout)
++{
++    struct stub_manager *manager;
++    struct apartment *apt;
++
++    TRACE("%lu\n", timeout);
++
++    if (!(apt = apartment_get_current_or_mta()))
++        return CO_E_NOTINITIALIZED;
++
++    EnterCriticalSection(&apt->cs);
++    LIST_FOR_EACH_ENTRY(manager, &apt->stubmgrs, struct stub_manager, entry)
++        stub_manager_disconnect(manager);
++    LeaveCriticalSection(&apt->cs);
++
++    apartment_release(apt);
++    return S_OK;
++}
++
+ /******************************************************************************
+  *            CoDisconnectObject    (combase.@)
+  */
+@@ -3336,6 +3361,18 @@ HRESULT WINAPI CoRegisterChannelHook(REFGUID guidExtension, IChannelHook *channe
+     return rpc_register_channel_hook(guidExtension, channel_hook);
+ }
+ 
++/***********************************************************************
++ *           CoCancelCall    (combase.@)
++ *
++ * Wine's calls cannot be cancelled: the caller's call goes on as if the
++ * thread had not enabled cancellation.
++ */
++HRESULT WINAPI CoCancelCall(DWORD tid, ULONG timeout)
++{
++    FIXME("%#lx, %lu: calls cannot be cancelled\n", tid, timeout);
++    return CO_E_CANCEL_DISABLED;
++}
++
+ /***********************************************************************
+  *           CoDisableCallCancellation    (combase.@)
+  */
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index 9018b01..85c4e1d 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -75,7 +75,7 @@
+ @ stub ClearCleanupFlag
+ @ stdcall CoAddRefServerProcess()
+ @ stub CoAllowUnmarshalerCLSID
+-@ stub CoCancelCall
++@ stdcall CoCancelCall(long long)
+ @ stdcall CoCopyProxy(ptr ptr)
+ @ stdcall CoCreateErrorInfo(ptr) CreateErrorInfo
+ @ stdcall CoCreateFreeThreadedMarshaler(ptr ptr)
+@@ -88,7 +88,7 @@
+ @ stdcall CoDecodeProxy(long int64 ptr)
+ @ stdcall CoDecrementMTAUsage(ptr)
+ @ stdcall CoDisableCallCancellation(ptr)
+-@ stub CoDisconnectContext
++@ stdcall CoDisconnectContext(long)
+ @ stdcall CoDisconnectObject(ptr long)
+ @ stdcall CoEnableCallCancellation(ptr)
+ @ stdcall CoFileTimeNow(ptr)
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index c5c63c2..5a70381 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -1422,10 +1422,12 @@ static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
+                                              void *pAuthInfo,
+                                              DWORD Capabilities)
+ {
+-    FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: stub\n", pProxy, AuthnSvc, AuthzSvc,
++    FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: semi-stub\n", pProxy, AuthnSvc, AuthzSvc,
+           pServerPrincName == COLE_DEFAULT_PRINCIPAL ? "<default principal>" : debugstr_w(pServerPrincName),
+           AuthnLevel, ImpLevel, pAuthInfo, Capabilities);
+-    return E_NOTIMPL;
++    /* Calls between processes of the machine are never authenticated:
++     * accept the blanket, as Function Discovery requires of its providers' proxies. */
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI ProxyCliSec_CopyProxy(IClientSecurity *iface,
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 5aef9ff..503950f 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -145,7 +145,7 @@
+ # @ stub AddLocalAlternateComputerNameA
+ # @ stub AddLocalAlternateComputerNameW
+ @ stdcall -import AddRefActCtx(ptr)
+-# @ stub AddSIDToBoundaryDescriptor
++@ stdcall -import AddSIDToBoundaryDescriptor(ptr ptr)
+ # @ stub AddSecureMemoryCacheCallback
+ @ stdcall AddVectoredContinueHandler(long ptr) NTDLL.RtlAddVectoredContinueHandler
+ @ stdcall AddVectoredExceptionHandler(long ptr) NTDLL.RtlAddVectoredExceptionHandler
+@@ -225,7 +225,7 @@
+ @ stdcall -import ClearCommError(long ptr ptr)
+ @ stdcall CloseConsoleHandle(long)
+ @ stdcall -import CloseHandle(long)
+-# @ stub ClosePrivateNamespace
++@ stdcall -import ClosePrivateNamespace(long long)
+ @ stdcall CloseProfileUserMapping()
+ @ stdcall -import ClosePseudoConsole(ptr)
+ @ stub CloseSystemHandle
+@@ -314,7 +314,7 @@
+ # @ stub CreateNlsSecurityDescriptor
+ @ stdcall -import CreatePipe(ptr ptr ptr long)
+ # @ stub CreatePrivateNamespaceA
+-# @ stub CreatePrivateNamespaceW
++@ stdcall -import CreatePrivateNamespaceW(ptr ptr wstr)
+ @ stdcall -import CreateProcessA(str str ptr ptr long long ptr str ptr ptr)
+ @ stdcall -import CreateProcessAsUserA(long str str ptr ptr long long ptr str ptr ptr)
+ @ stdcall -import CreateProcessAsUserW(long wstr wstr ptr ptr long long ptr wstr ptr ptr)
+@@ -365,7 +365,7 @@
+ @ stdcall -import DefineDosDeviceW(long wstr wstr)
+ @ stdcall -import DelayLoadFailureHook(str str)
+ @ stdcall DeleteAtom(long)
+-# @ stub DeleteBoundaryDescriptor
++@ stdcall -import DeleteBoundaryDescriptor(long)
+ @ stdcall DeleteCriticalSection(ptr) NTDLL.RtlDeleteCriticalSection
+ @ stdcall -import DeleteFiber(ptr)
+ @ stdcall -import DeleteFileA(str)
+@@ -1157,7 +1157,7 @@
+ @ stdcall OpenMutexA(long long str)
+ @ stdcall -import OpenMutexW(long long wstr)
+ # @ stub OpenPrivateNamespaceA
+-# @ stub OpenPrivateNamespaceW
++@ stdcall -import OpenPrivateNamespaceW(ptr wstr)
+ @ stdcall -import OpenProcess(long long long)
+ @ stdcall -import OpenProcessToken(long long ptr)
+ @ stdcall OpenProfileUserMapping()
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 8b48cd2..404af0e 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -25,7 +25,7 @@
+ @ stdcall AddMandatoryAce(ptr long long long ptr)
+ @ stdcall AddRefActCtx(ptr)
+ # @ stub AddResourceAttributeAce
+-# @ stub AddSIDToBoundaryDescriptor
++@ stdcall AddSIDToBoundaryDescriptor(ptr ptr)
+ # @ stub AddScopedPolicyIDAce
+ @ stdcall AddVectoredContinueHandler(long ptr) ntdll.RtlAddVectoredContinueHandler
+ @ stdcall AddVectoredExceptionHandler(long ptr) ntdll.RtlAddVectoredExceptionHandler
+@@ -139,7 +139,7 @@
+ # @ stub CloseGlobalizationUserSettingsKey
+ @ stdcall CloseHandle(long)
+ # @ stub ClosePackageInfo
+-# @ stub ClosePrivateNamespace
++@ stdcall ClosePrivateNamespace(long long)
+ @ stdcall ClosePseudoConsole(ptr)
+ # @ stub CloseState
+ # @ stub CloseStateAtom
+@@ -207,7 +207,7 @@
+ @ stdcall CreateMutexW(ptr long wstr)
+ @ stdcall CreateNamedPipeW(wstr long long long long long long ptr)
+ @ stdcall CreatePipe(ptr ptr ptr long)
+-# @ stub CreatePrivateNamespaceW
++@ stdcall CreatePrivateNamespaceW(ptr ptr wstr)
+ @ stdcall CreatePrivateObjectSecurity(ptr ptr ptr long long ptr)
+ @ stdcall CreatePrivateObjectSecurityEx(ptr ptr ptr ptr long long long ptr)
+ @ stdcall CreatePrivateObjectSecurityWithMultipleInheritance(ptr ptr ptr ptr long long long long ptr)
+@@ -255,7 +255,7 @@
+ @ stdcall DelayLoadFailureHook(str str)
+ # @ stub DelayLoadFailureHookLookup
+ @ stdcall DeleteAce(ptr long)
+-# @ stub DeleteBoundaryDescriptor
++@ stdcall DeleteBoundaryDescriptor(long)
+ @ stdcall DeleteCriticalSection(ptr) ntdll.RtlDeleteCriticalSection
+ @ stdcall DeleteFiber(ptr)
+ @ stdcall DeleteFileA(str)
+@@ -1032,7 +1032,7 @@
+ @ stdcall OpenMutexW(long long wstr)
+ # @ stub OpenPackageInfoByFullName
+ # @ stub OpenPackageInfoByFullNameForUser
+-# @ stub OpenPrivateNamespaceW
++@ stdcall OpenPrivateNamespaceW(ptr wstr)
+ @ stdcall OpenProcess(long long long)
+ @ stdcall OpenProcessToken(long long ptr)
+ @ stub OpenRegKey
+diff --git a/dlls/kernelbase/security.c b/dlls/kernelbase/security.c
+index d2d3eff..1f9dcfb 100644
+--- a/dlls/kernelbase/security.c
++++ b/dlls/kernelbase/security.c
+@@ -913,15 +913,6 @@ BOOL WINAPI ConvertToAutoInheritPrivateObjectSecurity( PSECURITY_DESCRIPTOR pare
+     return set_ntstatus( RtlConvertToAutoInheritSecurityObject( parent, current, descr, type, is_dir, mapping ));
+ }
+ 
+-/******************************************************************************
+- * CreateBoundaryDescriptorW    (kernelbase.@)
+- */
+-HANDLE WINAPI CreateBoundaryDescriptorW( LPCWSTR name, ULONG flags )
+-{
+-    FIXME("%s %lu - stub\n", debugstr_w(name), flags);
+-    return NULL;
+-}
+-
+ /******************************************************************************
+  * CreatePrivateObjectSecurity    (kernelbase.@)
+  */
+diff --git a/dlls/kernelbase/sync.c b/dlls/kernelbase/sync.c
+index 3948f7e..ad99066 100644
+--- a/dlls/kernelbase/sync.c
++++ b/dlls/kernelbase/sync.c
+@@ -121,6 +121,118 @@ static BOOL get_open_object_attributes( OBJECT_ATTRIBUTES *attr, UNICODE_STRING
+ }
+ 
+ 
++/***********************************************************************
++ * Private namespaces
++ *
++ * A boundary descriptor keeps its name only: Wine has no isolation for the
++ * SIDs to add. A private namespace is the directory ALIAS in the session's
++ * BaseNamedObjects, so that "ALIAS\name" of a named object is found in it,
++ * as Windows resolves it for the process that holds the namespace. Processes
++ * that share a namespace share its alias too: the same program on both sides.
++ */
++
++/***********************************************************************
++ *           CreateBoundaryDescriptorW    (kernelbase.@)
++ */
++HANDLE WINAPI CreateBoundaryDescriptorW( LPCWSTR name, ULONG flags )
++{
++    WCHAR *boundary;
++
++    TRACE( "%s %#lx\n", debugstr_w(name), flags );
++    if (!name)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return NULL;
++    }
++    if (!(boundary = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( name ) + 1) * sizeof(WCHAR) )))
++    {
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        return NULL;
++    }
++    lstrcpyW( boundary, name );
++    return boundary;
++}
++
++
++/***********************************************************************
++ *           AddSIDToBoundaryDescriptor    (kernelbase.@)
++ */
++BOOL WINAPI AddSIDToBoundaryDescriptor( HANDLE *boundary, PSID sid )
++{
++    TRACE( "%p %p\n", boundary, sid );
++    if (!boundary || !*boundary || !sid || !RtlValidSid( sid ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *           DeleteBoundaryDescriptor    (kernelbase.@)
++ */
++void WINAPI DeleteBoundaryDescriptor( HANDLE boundary )
++{
++    TRACE( "%p\n", boundary );
++    HeapFree( GetProcessHeap(), 0, boundary );
++}
++
++
++static HANDLE private_namespace( SECURITY_ATTRIBUTES *sa, void *boundary, const WCHAR *alias, BOOL create )
++{
++    OBJECT_ATTRIBUTES attr;
++    UNICODE_STRING nameW;
++    HANDLE dir, ret = NULL;
++    NTSTATUS status;
++
++    if (!boundary || !alias || !*alias)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return NULL;
++    }
++    RtlInitUnicodeString( &nameW, alias );
++    BaseGetNamedObjectDirectory( &dir );
++    InitializeObjectAttributes( &attr, &nameW, (sa && sa->bInheritHandle) ? OBJ_INHERIT : 0, dir,
++                                sa ? sa->lpSecurityDescriptor : NULL );
++    if (create) status = NtCreateDirectoryObject( &ret, DIRECTORY_ALL_ACCESS, &attr );
++    else status = NtOpenDirectoryObject( &ret, DIRECTORY_ALL_ACCESS, &attr );
++    /* An existing one is opened with OpenPrivateNamespace (ERROR_ALREADY_EXISTS). */
++    if (!set_ntstatus( status )) return NULL;
++    return ret;
++}
++
++
++/***********************************************************************
++ *           CreatePrivateNamespaceW    (kernelbase.@)
++ */
++HANDLE WINAPI CreatePrivateNamespaceW( SECURITY_ATTRIBUTES *sa, void *boundary, const WCHAR *alias )
++{
++    TRACE( "%p %p %s\n", sa, boundary, debugstr_w(alias) );
++    return private_namespace( sa, boundary, alias, TRUE );
++}
++
++
++/***********************************************************************
++ *           OpenPrivateNamespaceW    (kernelbase.@)
++ */
++HANDLE WINAPI OpenPrivateNamespaceW( void *boundary, const WCHAR *alias )
++{
++    TRACE( "%p %s\n", boundary, debugstr_w(alias) );
++    return private_namespace( NULL, boundary, alias, FALSE );
++}
++
++
++/***********************************************************************
++ *           ClosePrivateNamespace    (kernelbase.@)
++ */
++BOOLEAN WINAPI ClosePrivateNamespace( HANDLE handle, ULONG flags )
++{
++    TRACE( "%p %#lx\n", handle, flags );
++    return set_ntstatus( NtClose( handle ));
++}
++
++
+ /***********************************************************************
+  * Time functions
+  ***********************************************************************/
+diff --git a/dlls/ntdll/misc.c b/dlls/ntdll/misc.c
+index 976cfc0..b32ce22 100644
+--- a/dlls/ntdll/misc.c
++++ b/dlls/ntdll/misc.c
+@@ -253,6 +253,12 @@ void WINAPI WinSqmAddToStream(HANDLE session, DWORD datapoint, DWORD count, void
+     TRACE("(%p, %lu, %lu, %p)\n", session, datapoint, count, values);
+ }
+ 
++/* Function Discovery reports usage data; the data is dropped. */
++void WINAPI WinSqmAddToStreamEx(HANDLE session, DWORD datapoint, DWORD count, void *values, DWORD version)
++{
++    TRACE("(%p, %lu, %lu, %p, %lu)\n", session, datapoint, count, values, version);
++}
++
+ BOOL WINAPI WinSqmEventEnabled(DWORD event, void *unknown)
+ {
+     TRACE("(%lu, %p)\n", event, unknown);
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 518683c..5aa6754 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1200,7 +1200,7 @@
+ @ stdcall TpWaitForWork(ptr long)
+ @ stdcall -ret64 VerSetConditionMask(int64 long long)
+ @ stdcall WinSqmAddToStream(ptr long long ptr)
+-@ stub WinSqmAddToStreamEx
++@ stdcall WinSqmAddToStreamEx(ptr long long ptr long)
+ @ stdcall WinSqmEndSession(long)
+ @ stdcall WinSqmEventEnabled(long ptr)
+ @ stdcall WinSqmIncrementDWORD(long long long)
+diff --git a/dlls/ole32/ole32.spec b/dlls/ole32/ole32.spec
+index 1359493..4ff55cc 100644
+--- a/dlls/ole32/ole32.spec
++++ b/dlls/ole32/ole32.spec
+@@ -16,7 +16,9 @@
+ @ stdcall CoCreateInstanceEx(ptr ptr long ptr long ptr) combase.CoCreateInstanceEx
+ @ stdcall CoCreateInstanceFromApp(ptr ptr long ptr long ptr) combase.CoCreateInstanceFromApp
+ @ stdcall CoDecrementMTAUsage(ptr) combase.CoDecrementMTAUsage
++@ stdcall CoCancelCall(long long) combase.CoCancelCall
+ @ stdcall CoDisableCallCancellation(ptr) combase.CoDisableCallCancellation
++@ stdcall CoDisconnectContext(long) combase.CoDisconnectContext
+ @ stdcall CoDisconnectObject(ptr long) combase.CoDisconnectObject
+ @ stdcall CoDosDateTimeToFileTime(long long ptr) kernel32.DosDateTimeToFileTime
+ @ stdcall CoEnableCallCancellation(ptr) combase.CoEnableCallCancellation
+diff --git a/dlls/rpcrt4/ndr_marshall.c b/dlls/rpcrt4/ndr_marshall.c
+index 7b49e0e..ff9333d 100644
+--- a/dlls/rpcrt4/ndr_marshall.c
++++ b/dlls/rpcrt4/ndr_marshall.c
+@@ -552,6 +552,156 @@ static inline void SizeVariance(MIDL_STUB_MESSAGE *pStubMsg)
+     pStubMsg->BufferLength += 8;
+ }
+ 
++/* Correlation expressions (FC_EXPR): the descriptor's offset is an index into
++ * the stub descriptor's pExprInfo. An expression is a prefix list of tokens:
++ * FC_EXPR_CONST32 and FC_EXPR_CONST64 (a constant), FC_EXPR_VAR (a value at an
++ * offset from the same base as the descriptor's), FC_EXPR_OPER (an operator,
++ * with its cast type, followed by its operands) and FC_EXPR_NOOP (padding). */
++enum
++{
++    EXPR_CONST32 = 1, EXPR_CONST64, EXPR_VAR, EXPR_OPER, EXPR_NOOP, EXPR_END
++};
++
++enum
++{
++    EXPR_OP_UNARY_PLUS = 1, EXPR_OP_UNARY_MINUS, EXPR_OP_UNARY_NOT, EXPR_OP_UNARY_COMPLEMENT,
++    EXPR_OP_UNARY_INDIRECTION, EXPR_OP_UNARY_CAST, EXPR_OP_UNARY_AND, EXPR_OP_UNARY_SIZEOF,
++    EXPR_OP_UNARY_ALIGNOF, EXPR_OP_PRE_INCR, EXPR_OP_PRE_DECR, EXPR_OP_POST_INCR, EXPR_OP_POST_DECR,
++    EXPR_OP_PLUS, EXPR_OP_MINUS, EXPR_OP_STAR, EXPR_OP_SLASH, EXPR_OP_MOD, EXPR_OP_LEFT_SHIFT,
++    EXPR_OP_RIGHT_SHIFT, EXPR_OP_LESS, EXPR_OP_LESS_EQUAL, EXPR_OP_GREATER_EQUAL, EXPR_OP_GREATER,
++    EXPR_OP_EQUAL, EXPR_OP_NOT_EQUAL, EXPR_OP_AND, EXPR_OP_OR, EXPR_OP_XOR, EXPR_OP_LOGICAL_AND,
++    EXPR_OP_LOGICAL_OR
++};
++
++static LONG_PTR expr_value_of_type(const unsigned char *ptr, unsigned char type)
++{
++    switch (type)
++    {
++    case FC_CHAR:
++    case FC_SMALL: return *(const signed char *)ptr;
++    case FC_BYTE:
++    case FC_USMALL: return *ptr;
++    case FC_WCHAR:
++    case FC_USHORT: return *(const USHORT *)ptr;
++    case FC_SHORT: return *(const SHORT *)ptr;
++    case FC_LONG:
++    case FC_ENUM32: return *(const LONG *)ptr;
++    case FC_ULONG: return *(const ULONG *)ptr;
++    case FC_HYPER: return *(const LONGLONG *)ptr;
++    case FC_INT3264: return *(const INT_PTR *)ptr;
++    case FC_UINT3264: return *(const UINT_PTR *)ptr;
++    case FC_RP:
++    case FC_UP:
++    case FC_OP:
++    case FC_FP:
++    case FC_POINTER: return (LONG_PTR)*(void * const *)ptr;
++    }
++    FIXME("unknown expression variable type %#x\n", type);
++    return 0;
++}
++
++static LONG_PTR expr_cast(LONG_PTR value, unsigned char type)
++{
++    switch (type)
++    {
++    case FC_CHAR:
++    case FC_SMALL: return (signed char)value;
++    case FC_BYTE:
++    case FC_USMALL: return (unsigned char)value;
++    case FC_WCHAR:
++    case FC_USHORT: return (USHORT)value;
++    case FC_SHORT: return (SHORT)value;
++    case FC_LONG:
++    case FC_ENUM32: return (LONG)value;
++    case FC_ULONG: return (ULONG)value;
++    }
++    return value;
++}
++
++static LONG_PTR eval_expr(const unsigned char **expr, unsigned char *base, BOOL *ok)
++{
++    const unsigned char *p = *expr;
++    LONG_PTR a, b;
++
++    while (*p == EXPR_NOOP) p += p[1] ? p[1] : 4;
++    switch (*p)
++    {
++    case EXPR_CONST32:
++        *expr = p + 8;
++        return *(const LONG *)(p + 4);
++    case EXPR_CONST64:
++        *expr = p + 12;
++        return *(const LONGLONG *)(p + 4);
++    case EXPR_VAR:
++        *expr = p + 4;
++        return expr_value_of_type(base + *(const SHORT *)(p + 2), p[1]);
++    case EXPR_OPER:
++        break;
++    default:
++        FIXME("unknown expression token %#x\n", *p);
++        *ok = FALSE;
++        return 0;
++    }
++
++    *expr = p + 4;
++    a = eval_expr(expr, base, ok);
++    switch (p[1])
++    {
++    case EXPR_OP_UNARY_PLUS: return a;
++    case EXPR_OP_UNARY_MINUS: return -a;
++    case EXPR_OP_UNARY_NOT: return !a;
++    case EXPR_OP_UNARY_COMPLEMENT: return ~a;
++    case EXPR_OP_UNARY_INDIRECTION: return a ? expr_value_of_type((const unsigned char *)a, p[2]) : 0;
++    case EXPR_OP_UNARY_CAST: return expr_cast(a, p[2]);
++    }
++    if (p[1] < EXPR_OP_PLUS || p[1] > EXPR_OP_LOGICAL_OR)
++    {
++        FIXME("unknown expression operator %#x\n", p[1]);
++        *ok = FALSE;
++        return 0;
++    }
++    b = eval_expr(expr, base, ok);
++    switch (p[1])
++    {
++    case EXPR_OP_PLUS: return a + b;
++    case EXPR_OP_MINUS: return a - b;
++    case EXPR_OP_STAR: return a * b;
++    case EXPR_OP_SLASH: return b ? a / b : 0;
++    case EXPR_OP_MOD: return b ? a % b : 0;
++    case EXPR_OP_LEFT_SHIFT: return a << b;
++    case EXPR_OP_RIGHT_SHIFT: return a >> b;
++    case EXPR_OP_LESS: return a < b;
++    case EXPR_OP_LESS_EQUAL: return a <= b;
++    case EXPR_OP_GREATER_EQUAL: return a >= b;
++    case EXPR_OP_GREATER: return a > b;
++    case EXPR_OP_EQUAL: return a == b;
++    case EXPR_OP_NOT_EQUAL: return a != b;
++    case EXPR_OP_AND: return a & b;
++    case EXPR_OP_OR: return a | b;
++    case EXPR_OP_XOR: return a ^ b;
++    case EXPR_OP_LOGICAL_AND: return a && b;
++    default: return a || b;
++    }
++}
++
++static ULONG_PTR eval_correlation_expr(MIDL_STUB_MESSAGE *msg, unsigned char *base, unsigned short index)
++{
++    const NDR_EXPR_DESC *desc = msg->StubDesc->pExprInfo;
++    const unsigned char *expr;
++    BOOL ok = TRUE;
++    LONG_PTR value;
++
++    if (!desc || !base)
++    {
++        FIXME("no expression %u (descriptions %p, base %p)\n", index, desc, base);
++        return 0;
++    }
++    expr = desc->pFormatExpr + desc->pOffset[index];
++    value = eval_expr(&expr, base, &ok);
++    TRACE("expression %u: %Id%s\n", index, value, ok ? "" : " (not understood)");
++    return ok ? value : 0;
++}
++
+ PFORMAT_STRING ComputeConformanceOrVariance(
+     MIDL_STUB_MESSAGE *pStubMsg, unsigned char *pMemory,
+     PFORMAT_STRING pFormat, ULONG_PTR def, ULONG_PTR *pCount)
+@@ -606,6 +756,12 @@ PFORMAT_STRING ComputeConformanceOrVariance(
+     goto finish_conf;
+   }
+ 
++  if (pFormat[1] == FC_EXPR)
++  {
++    *pCount = eval_correlation_expr(pStubMsg, ptr, (unsigned short)ofs);
++    goto finish_conf;
++  }
++
+   switch (pFormat[1]) {
+   case FC_DEREFERENCE:
+     ptr = *(LPVOID*)((char *)ptr + ofs);
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+index a5aae1e..d062646 100644
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -245,6 +245,9 @@ static inline void copy_device_iface_data(SP_DEVICE_INTERFACE_DATA *data,
+ 
+ static WCHAR **devinst_table;
+ static unsigned int devinst_table_size;
++/* The root of the device tree. Wine keeps no parents of its devices: every
++ * present device is a child of the root. */
++static const WCHAR root_device_id[] = L"HTREE\\ROOT\\0";
+ 
+ static DEVINST get_devinst_for_device_id(const WCHAR *id)
+ {
+@@ -4588,6 +4591,30 @@ CONFIGRET WINAPI CM_Get_Device_ID_Size(ULONG *len, DEVINST devnode, ULONG flags)
+     return CR_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *              CM_Get_Device_ID_ExA  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Device_ID_ExA(DEVINST devnode, char *buffer, ULONG len, ULONG flags, HMACHINE machine)
++{
++    return CM_Get_Device_IDA(devnode, buffer, len, flags);
++}
++
++/***********************************************************************
++ *              CM_Get_Device_ID_ExW  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Device_ID_ExW(DEVINST devnode, WCHAR *buffer, ULONG len, ULONG flags, HMACHINE machine)
++{
++    return CM_Get_Device_IDW(devnode, buffer, len, flags);
++}
++
++/***********************************************************************
++ *              CM_Get_Device_ID_Size_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Device_ID_Size_Ex(ULONG *len, DEVINST devnode, ULONG flags, HMACHINE machine)
++{
++    return CM_Get_Device_ID_Size(len, devnode, flags);
++}
++
+ /***********************************************************************
+  *      CM_Locate_DevNodeA (SETUPAPI.@)
+  */
+@@ -4620,10 +4647,7 @@ CONFIGRET WINAPI CM_Locate_DevNode_ExA(DEVINST *devinst, DEVINSTID_A device_id,
+     TRACE("%p %s %#lx %p.\n", devinst, debugstr_a(device_id), flags, machine);
+ 
+     if (!device_id)
+-    {
+-        FIXME("NULL device_id unsupported.\n");
+-        return CR_CALL_NOT_IMPLEMENTED;
+-    }
++        return CM_Locate_DevNode_ExW(devinst, NULL, flags, machine);
+ 
+     slen = strlen(device_id) + 1;
+     if (!(device_idw = malloc(slen * sizeof(*device_idw))))
+@@ -4654,10 +4678,10 @@ CONFIGRET WINAPI CM_Locate_DevNode_ExW(DEVINST *devinst, DEVINSTID_W device_id,
+     if (flags)
+         FIXME("flags %#lx are not supported.\n", flags);
+ 
+-    if (!device_id)
++    if (!device_id || !*device_id || !wcsicmp(device_id, root_device_id))
+     {
+-        FIXME("NULL device_id unsupported.\n");
+-        return CR_CALL_NOT_IMPLEMENTED;
++        *devinst = alloc_devinst_for_device_id(root_device_id);
++        return CR_SUCCESS;
+     }
+ 
+     if ((ret = get_devinst_for_device_id(device_id)) < devinst_table_size && devinst_table[ret])
+@@ -4746,6 +4770,105 @@ static CONFIGRET get_device_id_list(const WCHAR *filter, WCHAR *buffer, ULONG *l
+     return CR_SUCCESS;
+ }
+ 
++static BOOL is_root_devinst(DEVINST devnode)
++{
++    return devnode < devinst_table_size && devinst_table[devnode] && !wcsicmp(devinst_table[devnode], root_device_id);
++}
++
++/* The device after AFTER (the first one for NULL) among the present devices. */
++static CONFIGRET next_present_device(const WCHAR *after, DEVINST *devinst)
++{
++    CONFIGRET ret;
++    WCHAR *list, *p;
++    ULONG len;
++
++    *devinst = 0;
++    if ((ret = get_device_id_list(NULL, NULL, &len, CM_GETIDLIST_FILTER_PRESENT))) return ret;
++    if (!(list = malloc(len * sizeof(*list)))) return CR_OUT_OF_MEMORY;
++    if ((ret = get_device_id_list(NULL, list, &len, CM_GETIDLIST_FILTER_PRESENT)))
++    {
++        free(list);
++        return ret;
++    }
++    for (p = list; *p; p += wcslen(p) + 1)
++    {
++        if (!wcsicmp(p, root_device_id)) continue;
++        if (!after) break;
++        if (!wcsicmp(p, after)) after = NULL;
++    }
++    ret = *p && !after ? CR_SUCCESS : CR_NO_SUCH_DEVNODE;
++    if (!ret) *devinst = alloc_devinst_for_device_id(p);
++    free(list);
++    return ret;
++}
++
++/***********************************************************************
++ *             CM_Get_Child_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Child_Ex(DEVINST *child, DEVINST devnode, ULONG flags, HMACHINE machine)
++{
++    TRACE("%p %lu %#lx %p\n", child, devnode, flags, machine);
++
++    if (!child) return CR_INVALID_POINTER;
++    *child = 0;
++    if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
++    if (!is_root_devinst(devnode)) return CR_NO_SUCH_DEVNODE;
++    return next_present_device(NULL, child);
++}
++
++/***********************************************************************
++ *             CM_Get_Child  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Child(DEVINST *child, DEVINST devnode, ULONG flags)
++{
++    return CM_Get_Child_Ex(child, devnode, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Get_Sibling_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Sibling_Ex(DEVINST *sibling, DEVINST devnode, ULONG flags, HMACHINE machine)
++{
++    TRACE("%p %lu %#lx %p\n", sibling, devnode, flags, machine);
++
++    if (!sibling) return CR_INVALID_POINTER;
++    *sibling = 0;
++    if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
++    if (is_root_devinst(devnode)) return CR_NO_SUCH_DEVNODE;
++    return next_present_device(devinst_table[devnode], sibling);
++}
++
++/***********************************************************************
++ *             CM_Get_Sibling  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Sibling(DEVINST *sibling, DEVINST devnode, ULONG flags)
++{
++    return CM_Get_Sibling_Ex(sibling, devnode, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Get_Parent_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Parent_Ex(DEVINST *parent, DEVINST devnode, ULONG flags, HMACHINE machine)
++{
++    TRACE("%p %lu %#lx %p\n", parent, devnode, flags, machine);
++
++    if (!parent) return CR_INVALID_POINTER;
++    *parent = 0;
++    if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
++    if (is_root_devinst(devnode)) return CR_NO_SUCH_DEVNODE;
++    *parent = alloc_devinst_for_device_id(root_device_id);
++    return CR_SUCCESS;
++}
++
++/***********************************************************************
++ *             CM_Get_Parent  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Parent(DEVINST *parent, DEVINST devnode, ULONG flags)
++{
++    return CM_Get_Parent_Ex(parent, devnode, flags, NULL);
++}
++
+ /***********************************************************************
+  *             CM_Get_Device_ID_List_ExW  (SETUPAPI.@)
+  */
+@@ -5340,8 +5463,21 @@ static DWORD get_device_property( struct device *device, HDEVINFO devinfo, PSP_D
+             *req_size = size;
+     }
+     else if (IsEqualDevPropKey( *prop_key, DEVPKEY_Device_ContainerId ))
++    {
++        /* A device without a container of its own is part of the computer's. */
++        static const GUID computer_container = {0, 0, 0, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
++
+         ret = get_device_property( device, devinfo, device_data, &DEVPKEY_Device_BaseContainerId, prop_type, buf,
+                                     buf_size, req_size, flags );
++        if (ret == ERROR_NOT_FOUND)
++        {
++            ret = ERROR_SUCCESS;
++            *prop_type = DEVPROP_TYPE_GUID;
++            if (req_size) *req_size = sizeof(GUID);
++            if (buf_size >= sizeof(GUID)) memcpy( buf, &computer_container, sizeof(GUID) );
++            else ret = ERROR_INSUFFICIENT_BUFFER;
++        }
++    }
+     else
+         ret = get_device_reg_property( device->key, prop_key, prop_type, buf, buf_size, req_size, flags );
+     return ret;
+@@ -5370,6 +5506,125 @@ BOOL WINAPI SetupDiGetDevicePropertyW(HDEVINFO devinfo, PSP_DEVINFO_DATA device_
+     return !ls;
+ }
+ 
++/***********************************************************************
++ *      CM_Get_DevNode_Status_Ex (SETUPAPI.@)
++ *
++ * Every device that Wine knows is started by its driver.
++ */
++CONFIGRET WINAPI CM_Get_DevNode_Status_Ex(ULONG *status, ULONG *problem, DEVINST devnode, ULONG flags,
++                                          HMACHINE machine)
++{
++    TRACE("%p %p %lu %#lx %p\n", status, problem, devnode, flags, machine);
++
++    if (!status || !problem) return CR_INVALID_POINTER;
++    *status = *problem = 0;
++    if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
++    *status = DN_DRIVER_LOADED | DN_STARTED | DN_NT_ENUMERATOR | DN_NT_DRIVER;
++    if (is_root_devinst(devnode)) *status |= DN_ROOT_ENUMERATED;
++    else *status |= DN_DISABLEABLE;
++    return CR_SUCCESS;
++}
++
++/***********************************************************************
++ *      CM_Open_Class_Key_ExW (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Open_Class_Key_ExW(GUID *class, const WCHAR *name, REGSAM access, REGDISPOSITION disposition,
++                                       HKEY *key, ULONG flags, HMACHINE machine)
++{
++    WCHAR path[128];
++    LSTATUS ret;
++
++    TRACE("%s %s %#lx %lu %p %#lx %p\n", debugstr_guid(class), debugstr_w(name), access, disposition, key, flags,
++          machine);
++
++    if (!key) return CR_INVALID_POINTER;
++    *key = NULL;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    /* CM_OPEN_CLASS_KEY_INTERFACE (1): the device interface classes. */
++    wcscpy(path, flags & 1 ? L"System\\CurrentControlSet\\Control\\DeviceClasses"
++                           : L"System\\CurrentControlSet\\Control\\Class");
++    if (class)
++    {
++        wcscat(path, L"\\");
++        SETUPDI_GuidToString(class, path + wcslen(path));
++    }
++    if (disposition == RegDisposition_OpenExisting)
++        ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, access, key);
++    else
++        ret = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, access, NULL, key, NULL);
++    return ret ? CR_NO_SUCH_REGISTRY_KEY : CR_SUCCESS;
++}
++
++/***********************************************************************
++ *      CM_Open_Class_KeyW (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Open_Class_KeyW(GUID *class, const WCHAR *name, REGSAM access, REGDISPOSITION disposition,
++                                    HKEY *key, ULONG flags)
++{
++    return CM_Open_Class_Key_ExW(class, name, access, disposition, key, flags, NULL);
++}
++
++/***********************************************************************
++ *      CM_Open_Class_Key_ExA (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Open_Class_Key_ExA(GUID *class, const char *name, REGSAM access, REGDISPOSITION disposition,
++                                       HKEY *key, ULONG flags, HMACHINE machine)
++{
++    return CM_Open_Class_Key_ExW(class, NULL, access, disposition, key, flags, machine);
++}
++
++/***********************************************************************
++ *      CM_Open_Class_KeyA (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Open_Class_KeyA(GUID *class, const char *name, REGSAM access, REGDISPOSITION disposition,
++                                    HKEY *key, ULONG flags)
++{
++    return CM_Open_Class_Key_ExW(class, NULL, access, disposition, key, flags, NULL);
++}
++
++/* The root's properties, as Windows 7 has them: no class, and the container
++ * of the computer itself. */
++static CONFIGRET root_property(const DEVPROPKEY *key, DEVPROPTYPE *type, BYTE *buf, ULONG *size)
++{
++    static const GUID computer_container = {0, 0, 0, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
++    static const WCHAR enumerator[] = L"HTREE";
++    DEVPROPTYPE value_type;
++    const void *value;
++    ULONG len;
++
++    if (!key || !type) return CR_INVALID_POINTER;
++    if (IsEqualDevPropKey(*key, DEVPKEY_Device_ContainerId))
++    {
++        value = &computer_container;
++        len = sizeof(computer_container);
++        value_type = DEVPROP_TYPE_GUID;
++    }
++    else if (IsEqualDevPropKey(*key, DEVPKEY_Device_InstanceId))
++    {
++        value = root_device_id;
++        len = sizeof(root_device_id);
++        value_type = DEVPROP_TYPE_STRING;
++    }
++    else if (IsEqualDevPropKey(*key, DEVPKEY_Device_EnumeratorName))
++    {
++        value = enumerator;
++        len = sizeof(enumerator);
++        value_type = DEVPROP_TYPE_STRING;
++    }
++    else
++        return CR_NO_SUCH_VALUE;
++
++    *type = value_type;
++    if (!buf || *size < len)
++    {
++        *size = len;
++        return CR_BUFFER_SMALL;
++    }
++    memcpy(buf, value, len);
++    *size = len;
++    return CR_SUCCESS;
++}
++
+ /***********************************************************************
+  *              CM_Get_DevNode_Property_ExW (SETUPAPI.@)
+  */
+@@ -5381,8 +5636,8 @@ CONFIGRET WINAPI CM_Get_DevNode_Property_ExW(DEVINST devnode, const DEVPROPKEY *
+     struct device *device;
+     LSTATUS ls;
+ 
+-    TRACE("%lu, %p, %p, %p, %p, %#lx, %p\n", devnode, prop_key, prop_type, prop_buff, prop_buff_size,
+-          flags, machine);
++    TRACE("%lu, %s %lu, %p, %p, %p, %#lx, %p\n", devnode, prop_key ? debugstr_guid(&prop_key->fmtid) : "(null)",
++          prop_key ? prop_key->pid : 0, prop_type, prop_buff, prop_buff_size, flags, machine);
+ 
+     if (machine)
+         return CR_MACHINE_UNAVAILABLE;
+@@ -5390,6 +5645,9 @@ CONFIGRET WINAPI CM_Get_DevNode_Property_ExW(DEVINST devnode, const DEVPROPKEY *
+     if (!prop_buff_size)
+         return CR_INVALID_POINTER;
+ 
++    if (is_root_devinst(devnode))
++        return root_property(prop_key, prop_type, prop_buff, prop_buff_size);
++
+     if (!(device = get_devnode_device(devnode, &set, &data)))
+         return CR_NO_SUCH_DEVINST;
+ 
+@@ -5423,6 +5681,161 @@ CONFIGRET WINAPI CM_Get_DevNode_PropertyW(DEVINST dev, const DEVPROPKEY *key, DE
+     return CM_Get_DevNode_Property_ExW(dev, key, type, buf, len, flags, NULL);
+ }
+ 
++static HKEY open_class_key(const GUID *class, ULONG flags)
++{
++    HKEY key;
++
++    /* CM_CLASS_PROPERTY_INTERFACE (1): a device interface class */
++    if (CM_Open_Class_Key_ExW((GUID *)class, NULL, KEY_READ, RegDisposition_OpenExisting, &key, flags & 1, NULL))
++        return NULL;
++    return key;
++}
++
++static DWORD class_string_value(HKEY key, const WCHAR *name, DEVPROPTYPE type, DEVPROPTYPE *prop_type, BYTE *buf,
++                                ULONG buf_size, ULONG *req_size)
++{
++    DWORD size = buf_size, reg_type;
++    LSTATUS ret;
++
++    ret = RegQueryValueExW(key, name, NULL, &reg_type, buf, &size);
++    if (ret == ERROR_FILE_NOT_FOUND) return ERROR_NOT_FOUND;
++    if (ret && ret != ERROR_MORE_DATA) return ret;
++    *prop_type = type;
++    *req_size = size;
++    return ret == ERROR_MORE_DATA || (!buf && size) ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *              CM_Get_Class_Property_ExW (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Class_Property_ExW(const GUID *class, const DEVPROPKEY *prop_key, DEVPROPTYPE *prop_type,
++                                           BYTE *buf, ULONG *buf_size, ULONG flags, HMACHINE machine)
++{
++    static const struct { const DEVPROPKEY *key; const WCHAR *name; DEVPROPTYPE type; } values[] =
++    {
++        { &DEVPKEY_DeviceClass_Name, L"", DEVPROP_TYPE_STRING },
++        { &DEVPKEY_DeviceClass_ClassName, L"Class", DEVPROP_TYPE_STRING },
++        { &DEVPKEY_DeviceClass_Icon, L"Icon", DEVPROP_TYPE_STRING },
++        { &DEVPKEY_DeviceClass_IconPath, L"IconPath", DEVPROP_TYPE_STRING_LIST },
++        { &DEVPKEY_DeviceClass_ClassInstaller, L"Installer32", DEVPROP_TYPE_STRING },
++        { &DEVPKEY_DeviceClass_PropPageProvider, L"EnumPropPages32", DEVPROP_TYPE_STRING },
++    };
++    static const struct { const DEVPROPKEY *key; const WCHAR *name; } flags_values[] =
++    {
++        { &DEVPKEY_DeviceClass_NoInstallClass, L"NoInstallClass" },
++        { &DEVPKEY_DeviceClass_NoDisplayClass, L"NoDisplayClass" },
++        { &DEVPKEY_DeviceClass_SilentInstall, L"SilentInstall" },
++        { &DEVPKEY_DeviceClass_NoUseClass, L"NoUseClass" },
++    };
++    BOOL mapped = FALSE;
++    ULONG needed = 0;
++    unsigned int i;
++    DWORD ret = 0;
++    HKEY key;
++
++    TRACE("%s %s %lu %p %p %p %#lx %p\n", debugstr_guid(class), prop_key ? debugstr_guid(&prop_key->fmtid) : "(null)",
++          prop_key ? prop_key->pid : 0, prop_type, buf, buf_size, flags, machine);
++
++    if (!class || !prop_key || !prop_type || !buf_size) return CR_INVALID_POINTER;
++    if (*buf_size && !buf) return CR_INVALID_POINTER;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    if (!(key = open_class_key(class, flags))) return CR_NO_SUCH_REGISTRY_KEY;
++
++    for (i = 0; i < ARRAY_SIZE(values); i++)
++        if (IsEqualDevPropKey(*prop_key, *values[i].key))
++        {
++            mapped = TRUE;
++            ret = class_string_value(key, values[i].name, values[i].type, prop_type, buf, *buf_size, &needed);
++        }
++    for (i = 0; i < ARRAY_SIZE(flags_values); i++)
++        if (IsEqualDevPropKey(*prop_key, *flags_values[i].key))
++        {
++            mapped = TRUE;
++            ret = RegQueryValueExW(key, flags_values[i].name, NULL, NULL, NULL, NULL) ? ERROR_NOT_FOUND : 0;
++            if (!ret)
++            {
++                *prop_type = DEVPROP_TYPE_BOOLEAN;
++                needed = sizeof(DEVPROP_BOOLEAN);
++                if (*buf_size < needed) ret = ERROR_INSUFFICIENT_BUFFER;
++                else *(DEVPROP_BOOLEAN *)buf = DEVPROP_TRUE;
++            }
++        }
++    if (!mapped)
++        ret = get_device_reg_property(key, prop_key, prop_type, buf, *buf_size, &needed, 0);
++    RegCloseKey(key);
++
++    switch (ret)
++    {
++    case ERROR_SUCCESS:
++        *buf_size = needed;
++        return CR_SUCCESS;
++    case ERROR_INSUFFICIENT_BUFFER:
++        *buf_size = needed;
++        return CR_BUFFER_SMALL;
++    case ERROR_NOT_FOUND:
++        return CR_NO_SUCH_VALUE;
++    }
++    return CR_FAILURE;
++}
++
++/***********************************************************************
++ *              CM_Get_Class_PropertyW (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Class_PropertyW(const GUID *class, const DEVPROPKEY *prop_key, DEVPROPTYPE *prop_type,
++                                        BYTE *buf, ULONG *buf_size, ULONG flags)
++{
++    return CM_Get_Class_Property_ExW(class, prop_key, prop_type, buf, buf_size, flags, NULL);
++}
++
++/***********************************************************************
++ *              CM_Get_DevNode_Property_Keys_Ex (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_DevNode_Property_Keys_Ex(DEVINST devnode, DEVPROPKEY *keys, ULONG *count, ULONG flags,
++                                                 HMACHINE machine)
++{
++    SP_DEVINFO_DATA data = { sizeof(data) };
++    DWORD needed = 0;
++    HDEVINFO set;
++    CONFIGRET ret;
++
++    TRACE("%lu %p %p %#lx %p\n", devnode, keys, count, flags, machine);
++
++    if (!count) return CR_INVALID_POINTER;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    if (is_root_devinst(devnode))
++    {
++        static const DEVPROPKEY *root_keys[] = { &DEVPKEY_Device_EnumeratorName, &DEVPKEY_Device_InstanceId,
++                                                 &DEVPKEY_Device_ContainerId };
++        unsigned int i;
++
++        if (!keys || *count < ARRAY_SIZE(root_keys))
++        {
++            *count = ARRAY_SIZE(root_keys);
++            return CR_BUFFER_SMALL;
++        }
++        for (i = 0; i < ARRAY_SIZE(root_keys); i++) keys[i] = *root_keys[i];
++        *count = ARRAY_SIZE(root_keys);
++        return CR_SUCCESS;
++    }
++    if (!get_devnode_device(devnode, &set, &data))
++        return CR_NO_SUCH_DEVINST;
++    if (SetupDiGetDevicePropertyKeys(set, &data, keys, keys ? *count : 0, &needed, 0))
++        ret = CR_SUCCESS;
++    else
++        ret = GetLastError() == ERROR_INSUFFICIENT_BUFFER ? CR_BUFFER_SMALL : CR_FAILURE;
++    SetupDiDestroyDeviceInfoList(set);
++    *count = needed;
++    return ret;
++}
++
++/***********************************************************************
++ *              CM_Get_DevNode_Property_Keys (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_DevNode_Property_Keys(DEVINST devnode, DEVPROPKEY *keys, ULONG *count, ULONG flags)
++{
++    return CM_Get_DevNode_Property_Keys_Ex(devnode, keys, count, flags, NULL);
++}
++
+ /***********************************************************************
+  *              SetupDiInstallDeviceInterfaces (SETUPAPI.@)
+  */
+diff --git a/dlls/setupapi/setupapi.spec b/dlls/setupapi/setupapi.spec
+index 0d470a8..9042458 100644
+--- a/dlls/setupapi/setupapi.spec
++++ b/dlls/setupapi/setupapi.spec
+@@ -59,6 +59,8 @@
+ @ stub CM_Get_Class_Key_NameW
+ @ stub CM_Get_Class_Key_Name_ExA
+ @ stub CM_Get_Class_Key_Name_ExW
++@ stdcall CM_Get_Class_PropertyW(ptr ptr ptr ptr ptr long)
++@ stdcall CM_Get_Class_Property_ExW(ptr ptr ptr ptr ptr long ptr)
+ @ stub CM_Get_Class_NameA
+ @ stub CM_Get_Class_NameW
+ @ stub CM_Get_Class_Name_ExA
+@@ -67,6 +69,8 @@
+ @ stdcall CM_Get_Class_Registry_PropertyW(ptr long ptr ptr long long ptr)
+ @ stub CM_Get_Depth
+ @ stub CM_Get_Depth_Ex
++@ stdcall CM_Get_DevNode_Property_Keys(long ptr ptr long)
++@ stdcall CM_Get_DevNode_Property_Keys_Ex(long ptr ptr long ptr)
+ @ stdcall CM_Get_DevNode_PropertyW(long ptr ptr ptr ptr long)
+ @ stdcall CM_Get_DevNode_Property_ExW(long ptr ptr ptr ptr long ptr)
+ @ stdcall CM_Get_DevNode_Registry_PropertyA(long long ptr ptr ptr long)
+@@ -88,7 +92,7 @@
+ @ stdcall CM_Get_Device_ID_List_Size_ExA(ptr str long ptr)
+ @ stdcall CM_Get_Device_ID_List_Size_ExW(ptr wstr long ptr)
+ @ stdcall CM_Get_Device_ID_Size(ptr ptr long)
+-@ stub CM_Get_Device_ID_Size_Ex
++@ stdcall CM_Get_Device_ID_Size_Ex(ptr long long ptr)
+ @ stdcall CM_Get_Device_Interface_AliasA(str ptr ptr ptr long)
+ @ stdcall CM_Get_Device_Interface_AliasW(wstr ptr ptr ptr long)
+ @ stub CM_Get_Device_Interface_Alias_ExA
+@@ -120,7 +124,7 @@
+ @ stub CM_Get_Next_Res_Des
+ @ stub CM_Get_Next_Res_Des_Ex
+ @ stdcall CM_Get_Parent(ptr long long)
+-@ stub CM_Get_Parent_Ex
++@ stdcall CM_Get_Parent_Ex(ptr long long ptr)
+ @ stub CM_Get_Res_Des_Data
+ @ stub CM_Get_Res_Des_Data_Ex
+ @ stub CM_Get_Res_Des_Data_Size
+@@ -142,10 +146,10 @@
+ @ stub CM_Move_DevNode
+ @ stub CM_Move_DevNode_Ex
+ @ stub CM_Next_Range
+-@ stub CM_Open_Class_KeyA
+-@ stub CM_Open_Class_KeyW
+-@ stub CM_Open_Class_Key_ExA
+-@ stub CM_Open_Class_Key_ExW
++@ stdcall CM_Open_Class_KeyA(ptr str long long ptr long)
++@ stdcall CM_Open_Class_KeyW(ptr wstr long long ptr long)
++@ stdcall CM_Open_Class_Key_ExA(ptr str long long ptr long ptr)
++@ stdcall CM_Open_Class_Key_ExW(ptr wstr long long ptr long ptr)
+ @ stdcall CM_Open_DevNode_Key(long long long long ptr long)
+ @ stub CM_Open_DevNode_Key_Ex
+ @ stub CM_Query_And_Remove_SubTreeA
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+index fc72cef..613c011 100644
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -94,57 +94,6 @@ CONFIGRET WINAPI CM_Open_DevNode_Key(
+     return CR_SUCCESS;
+ }
+ 
+-/***********************************************************************
+- *             CM_Get_Child  (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Get_Child(
+-    PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags)
+-{
+-    FIXME("%p 0x%08lx 0x%08lx: stub\n", pdnDevInst, dnDevInst, ulFlags);
+-    return CR_SUCCESS;
+-}
+-
+-/***********************************************************************
+- *             CM_Get_Child_Ex  (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Get_Child_Ex(
+-    PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags, HMACHINE hMachine)
+-{
+-    FIXME("%p 0x%08lx 0x%08lx %p: stub\n", pdnDevInst, dnDevInst, ulFlags, hMachine);
+-    return CR_SUCCESS;
+-}
+-
+-/***********************************************************************
+- *             CM_Get_Device_ID_ExA  (SETUPAPI.@)
+- */
+-DWORD WINAPI CM_Get_Device_ID_ExA(
+-    DEVINST dnDevInst, PCHAR Buffer, ULONG BufferLen, ULONG ulFlags, HMACHINE hMachine)
+-{
+-    FIXME("0x%08lx %p 0x%08lx 0x%08lx %p: stub\n", dnDevInst, Buffer, BufferLen, ulFlags, hMachine);
+-    return CR_SUCCESS;
+-}
+-
+-/***********************************************************************
+- *             CM_Get_Device_ID_ExW  (SETUPAPI.@)
+- */
+-DWORD WINAPI CM_Get_Device_ID_ExW(
+-    DEVINST dnDevInst, PWCHAR Buffer, ULONG BufferLen, ULONG ulFlags, HMACHINE hMachine)
+-{
+-    FIXME("0x%08lx %p 0x%08lx 0x%08lx %p: stub\n", dnDevInst, Buffer, BufferLen, ulFlags, hMachine);
+-    return CR_SUCCESS;
+-}
+-
+-/***********************************************************************
+- *              CM_Get_Parent (SETUPAPI.@)
+- */
+-DWORD WINAPI CM_Get_Parent(PDEVINST pdnDevInst, DEVINST dnDevInst, ULONG ulFlags)
+-{
+-    FIXME("%p 0x%08lx 0x%08lx stub\n", pdnDevInst, dnDevInst, ulFlags);
+-    if(pdnDevInst)
+-        *pdnDevInst = 0;
+-    return CR_NO_SUCH_DEVNODE;
+-}
+-
+ /***********************************************************************
+  *		SetupInitializeFileLogW(SETUPAPI.@)
+  */
+@@ -456,16 +405,6 @@ CONFIGRET WINAPI CM_Get_DevNode_Status(ULONG *status, ULONG *problem, DEVINST de
+     return CM_Get_DevNode_Status_Ex(status, problem, dev, flags, NULL);
+ }
+ 
+-/***********************************************************************
+- *      CM_Get_DevNode_Status_Ex (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Get_DevNode_Status_Ex(ULONG *status, ULONG *problem, DEVINST dev,
+-                                          ULONG flags, HMACHINE machine)
+-{
+-    FIXME("%p %p 0x%08lx 0x%08lx %p: stub\n", status, problem, dev, flags, machine);
+-    return CR_SUCCESS;
+-}
+-
+ /***********************************************************************
+  *      CM_Enumerate_Classes (SETUPAPI.@)
+  */
+@@ -495,26 +434,6 @@ CONFIGRET WINAPI CM_Get_Class_Registry_PropertyW(LPGUID class, ULONG prop, PULON
+     return CR_FAILURE;
+ }
+ 
+-/***********************************************************************
+- *             CM_Get_Sibling  (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Get_Sibling(
+-    PDEVINST pdnDevInst, DEVINST DevInst, ULONG ulFlags)
+-{
+-    FIXME("%p 0x%08lx 0x%08lx: stub\n", pdnDevInst, DevInst, ulFlags);
+-    return CR_FAILURE;
+-}
+-
+-/***********************************************************************
+- *             CM_Get_Sibling_Ex  (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Get_Sibling_Ex(
+-    PDEVINST pdnDevInst, DEVINST DevInst, ULONG ulFlags, HMACHINE hMachine)
+-{
+-    FIXME("%p 0x%08lx 0x%08lx %p: stub\n", pdnDevInst, DevInst, ulFlags, hMachine);
+-    return CR_FAILURE;
+-}
+-
+ CONFIGRET WINAPI CM_Reenumerate_DevNode(DEVINST dnDevInst, ULONG ulFlags)
+ {
+     FIXME("0x%08lx 0x%08lx: stub\n", dnDevInst, ulFlags);
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index 1c344d9..e5cfc54 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -6208,6 +6208,58 @@ DWORD WINAPI GetPrinterDataExA(HANDLE hPrinter, LPCSTR pKeyName,
+     return ret;
+ }
+ 
++/* The print server's own data (SPLREG_*), as a server handle gives them on Windows. */
++static DWORD server_data( const WCHAR *name, DWORD *type, BYTE *data, DWORD size, DWORD *needed )
++{
++    WCHAR string[MAX_PATH];
++    OSVERSIONINFOEXW version;
++    const void *value = string;
++    DWORD number, value_type = REG_SZ, len, dns = ARRAY_SIZE(string);
++
++    if (!name) return ERROR_FILE_NOT_FOUND;
++    if (!wcsicmp( name, SPLREG_ARCHITECTUREW ))
++#ifdef _WIN64
++        wcscpy( string, L"Windows x64" );
++#else
++        wcscpy( string, L"Windows NT x86" );
++#endif
++    else if (!wcsicmp( name, SPLREG_DEFAULT_SPOOL_DIRECTORYW ))
++    {
++        GetSystemDirectoryW( string, MAX_PATH - 20 );
++        wcscat( string, L"\\spool\\PRINTERS" );
++    }
++    else if (!wcsicmp( name, SPLREG_DNS_MACHINE_NAMEW ))
++    {
++        if (!GetComputerNameExW( ComputerNameDnsFullyQualified, string, &dns )) string[0] = 0;
++    }
++    else if (!wcsicmp( name, SPLREG_MAJOR_VERSIONW ) || !wcsicmp( name, SPLREG_MINOR_VERSIONW ) ||
++             !wcsicmp( name, SPLREG_DS_PRESENTW ))
++    {
++        number = !wcsicmp( name, SPLREG_MAJOR_VERSIONW ) ? 3 : 0;
++        value = &number;
++        value_type = REG_DWORD;
++    }
++    else if (!wcsicmp( name, SPLREG_OS_VERSIONW ) || !wcsicmp( name, SPLREG_OS_VERSIONEXW ))
++    {
++        memset( &version, 0, sizeof(version) );
++        version.dwOSVersionInfoSize = !wcsicmp( name, SPLREG_OS_VERSIONW ) ? sizeof(OSVERSIONINFOW)
++                                                                          : sizeof(OSVERSIONINFOEXW);
++        GetVersionExW( (OSVERSIONINFOW *)&version );
++        value = &version;
++        value_type = REG_BINARY;
++    }
++    else return ERROR_FILE_NOT_FOUND;
++
++    if (value_type == REG_SZ) len = (wcslen( string ) + 1) * sizeof(WCHAR);
++    else if (value_type == REG_DWORD) len = sizeof(DWORD);
++    else len = version.dwOSVersionInfoSize;
++    if (type) *type = value_type;
++    *needed = len;
++    if (!data || size < len) return ERROR_MORE_DATA;
++    memcpy( data, value, len );
++    return ERROR_SUCCESS;
++}
++
+ /******************************************************************************
+  *		GetPrinterDataExW   (WINSPOOL.@)
+  */
+@@ -6230,6 +6282,13 @@ DWORD WINAPI GetPrinterDataExW(HANDLE hPrinter, LPCWSTR pKeyName,
+ 
+     TRACE("printer->name: %s\n", debugstr_w(printer->name));
+ 
++    if (!printer->name && (ret = server_data( pValueName, pType, pData, nSize, pcbNeeded )) != ERROR_FILE_NOT_FOUND)
++    {
++        RegCloseKey( printers_key );
++        TRACE("server data --> %ld\n", ret);
++        return ret;
++    }
++
+     if (printer->name)
+     {
+         ret = RegOpenKeyW( printers_key, printer->name, &hkeyPrinter);
+@@ -7813,6 +7872,8 @@ struct change_notification
+     DWORD filter;
+     DWORD changed;
+     WCHAR *name;    /* the printer's, NULL for the print server */
++    WORD *fields;   /* the printer fields the options of FindFirstPrinterChangeNotification asked for */
++    DWORD nfields;
+ };
+ 
+ struct change_worker
+@@ -8021,6 +8082,7 @@ BOOL WINAPI FindClosePrinterChangeNotification( HANDLE hChange )
+         return FALSE;
+     }
+     CloseHandle( notification->event );
++    free( notification->fields );
+     free( notification->name );
+     free( notification );
+     return TRUE;
+@@ -8062,6 +8124,24 @@ HANDLE WINAPI FindFirstPrinterChangeNotification( HANDLE hPrinter,
+         return INVALID_HANDLE_VALUE;
+     }
+     notification->filter = fdwFlags;
++    if (pPrinterNotifyOptions)
++    {
++        PRINTER_NOTIFY_OPTIONS *options = pPrinterNotifyOptions;
++        DWORD i, count = 0;
++
++        for (i = 0; i < options->Count; i++)
++            if (options->pTypes[i].Type == PRINTER_NOTIFY_TYPE) count += options->pTypes[i].Count;
++        if (count && (notification->fields = malloc( count * sizeof(WORD) )))
++        {
++            for (i = 0; i < options->Count; i++)
++            {
++                if (options->pTypes[i].Type != PRINTER_NOTIFY_TYPE) continue;
++                memcpy( notification->fields + notification->nfields, options->pTypes[i].pFields,
++                        options->pTypes[i].Count * sizeof(WORD) );
++                notification->nfields += options->pTypes[i].Count;
++            }
++        }
++    }
+ 
+     if ((notification->event = CreateEventW( NULL, TRUE, FALSE, NULL )))
+     {
+@@ -8085,6 +8165,155 @@ HANDLE WINAPI FindFirstPrinterChangeNotification( HANDLE hPrinter,
+     return event;
+ }
+ 
++/* The value of a printer notification field from PRINTER_INFO_2: a string
++ * (STR), a DEVMODE (DEVMODE) or a number. */
++static const WCHAR *printer_field_string( const PRINTER_INFO_2W *pi, WORD field, const BYTE **data, DWORD *size )
++{
++    static const WCHAR empty[] = L"";
++    const WCHAR *str = NULL;
++
++    *data = NULL;
++    *size = 0;
++    switch (field)
++    {
++    case PRINTER_NOTIFY_FIELD_SERVER_NAME: str = pi->pServerName; break;
++    case PRINTER_NOTIFY_FIELD_PRINTER_NAME:
++    case PRINTER_NOTIFY_FIELD_FRIENDLY_NAME: str = pi->pPrinterName; break;
++    case PRINTER_NOTIFY_FIELD_SHARE_NAME: str = pi->pShareName; break;
++    case PRINTER_NOTIFY_FIELD_PORT_NAME: str = pi->pPortName; break;
++    case PRINTER_NOTIFY_FIELD_DRIVER_NAME: str = pi->pDriverName; break;
++    case PRINTER_NOTIFY_FIELD_COMMENT: str = pi->pComment; break;
++    case PRINTER_NOTIFY_FIELD_LOCATION: str = pi->pLocation; break;
++    case PRINTER_NOTIFY_FIELD_SEPFILE: str = pi->pSepFile; break;
++    case PRINTER_NOTIFY_FIELD_PRINT_PROCESSOR: str = pi->pPrintProcessor; break;
++    case PRINTER_NOTIFY_FIELD_PARAMETERS: str = pi->pParameters; break;
++    case PRINTER_NOTIFY_FIELD_DATATYPE: str = pi->pDatatype; break;
++    case PRINTER_NOTIFY_FIELD_STATUS_STRING:
++    case PRINTER_NOTIFY_FIELD_OBJECT_GUID: str = empty; break;
++    case PRINTER_NOTIFY_FIELD_DEVMODE:
++        if (pi->pDevMode)
++        {
++            *data = (const BYTE *)pi->pDevMode;
++            *size = pi->pDevMode->dmSize + pi->pDevMode->dmDriverExtra;
++        }
++        return NULL;
++    case PRINTER_NOTIFY_FIELD_SECURITY_DESCRIPTOR:
++        return NULL;
++    default:
++        return NULL;
++    }
++    if (!str) str = empty;
++    *data = (const BYTE *)str;
++    *size = (wcslen( str ) + 1) * sizeof(WCHAR);
++    return str;
++}
++
++static DWORD printer_field_number( const PRINTER_INFO_2W *pi, WORD field )
++{
++    switch (field)
++    {
++    case PRINTER_NOTIFY_FIELD_ATTRIBUTES: return pi->Attributes;
++    case PRINTER_NOTIFY_FIELD_PRIORITY: return pi->Priority;
++    case PRINTER_NOTIFY_FIELD_DEFAULT_PRIORITY: return pi->DefaultPriority;
++    case PRINTER_NOTIFY_FIELD_START_TIME: return pi->StartTime;
++    case PRINTER_NOTIFY_FIELD_UNTIL_TIME: return pi->UntilTime;
++    case PRINTER_NOTIFY_FIELD_STATUS: return pi->Status;
++    case PRINTER_NOTIFY_FIELD_CJOBS: return pi->cJobs;
++    case PRINTER_NOTIFY_FIELD_AVERAGE_PPM: return pi->AveragePPM;
++    }
++    return 0;
++}
++
++static BOOL printer_field_is_data( WORD field )
++{
++    return field <= PRINTER_NOTIFY_FIELD_SECURITY_DESCRIPTOR || field == PRINTER_NOTIFY_FIELD_STATUS_STRING ||
++           field == PRINTER_NOTIFY_FIELD_OBJECT_GUID || field == PRINTER_NOTIFY_FIELD_FRIENDLY_NAME;
++}
++
++/* The answer to a refresh: the fields that FindFirstPrinterChangeNotification
++ * asked for, of the printer or of every printer of the print server, in one
++ * block that FreePrinterNotifyInfo frees. */
++static PRINTER_NOTIFY_INFO *printer_notify_refresh( const struct change_notification *notification )
++{
++    PRINTER_INFO_2W *printers = NULL, *pi;
++    PRINTER_NOTIFY_INFO *info;
++    DWORD needed = 0, count = 0, i, j, items;
++    SIZE_T size;
++    BYTE *extra;
++
++    if (notification->nfields)
++    {
++        if (notification->name)
++        {
++            HANDLE printer;
++
++            if (OpenPrinterW( notification->name, &printer, NULL ))
++            {
++                GetPrinterW( printer, 2, NULL, 0, &needed );
++                if (needed && (printers = malloc( needed )) && GetPrinterW( printer, 2, (BYTE *)printers, needed, &needed ))
++                    count = 1;
++                ClosePrinter( printer );
++            }
++        }
++        else
++        {
++            EnumPrintersW( PRINTER_ENUM_LOCAL, NULL, 2, NULL, 0, &needed, &count );
++            count = 0;
++            if (needed && (printers = malloc( needed )) &&
++                !EnumPrintersW( PRINTER_ENUM_LOCAL, NULL, 2, (BYTE *)printers, needed, &needed, &count ))
++                count = 0;
++        }
++    }
++
++    items = count * notification->nfields;
++    size = FIELD_OFFSET( PRINTER_NOTIFY_INFO, aData[items] );
++    for (i = 0; i < count; i++)
++        for (j = 0; j < notification->nfields; j++)
++        {
++            const BYTE *data;
++            DWORD len;
++
++            printer_field_string( &printers[i], notification->fields[j], &data, &len );
++            size += (len + 7) & ~7;
++        }
++
++    if (!(info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size )))
++    {
++        free( printers );
++        return NULL;
++    }
++    info->Version = 2;
++    info->Count = items;
++    extra = (BYTE *)&info->aData[items];
++    for (i = 0, pi = printers; i < count; i++, pi++)
++        for (j = 0; j < notification->nfields; j++)
++        {
++            PRINTER_NOTIFY_INFO_DATA *item = &info->aData[i * notification->nfields + j];
++            WORD field = notification->fields[j];
++            const BYTE *data;
++            DWORD len;
++
++            item->Type = PRINTER_NOTIFY_TYPE;
++            item->Field = field;
++            item->Id = i;
++            if (printer_field_is_data( field ))
++            {
++                printer_field_string( pi, field, &data, &len );
++                item->NotifyData.Data.cbBuf = len;
++                if (len)
++                {
++                    memcpy( extra, data, len );
++                    item->NotifyData.Data.pBuf = extra;
++                    extra += (len + 7) & ~7;
++                }
++            }
++            else item->NotifyData.adwData[0] = printer_field_number( pi, field );
++        }
++    free( printers );
++    TRACE( "%lu printers, %lu fields\n", count, notification->nfields );
++    return info;
++}
++
+ /*****************************************************************************
+  *          FindNextPrinterChangeNotification [WINSPOOL.@]
+  *
+@@ -8094,18 +8323,46 @@ BOOL WINAPI FindNextPrinterChangeNotification( HANDLE hChange, PDWORD pdwChange,
+ {
+     struct change_notification *notification;
+ 
++    PRINTER_NOTIFY_OPTIONS *options = pPrinterNotifyOptions;
++    BOOL refresh = options && (options->Flags & PRINTER_NOTIFY_OPTIONS_REFRESH);
++    struct change_notification copy = { 0 };
++    PRINTER_NOTIFY_INFO *info = NULL;
++
+     TRACE("(%p %p %p %p)\n", hChange, pdwChange, pPrinterNotifyOptions, ppPrinterNotifyInfo);
+ 
+     EnterCriticalSection( &change_cs );
+     if ((notification = find_change_notification( hChange )))
+     {
++        /* The changes carry no data: the caller is told that it was discarded
++         * and asks for a refresh, which gives the printers' current state. */
++        if (ppPrinterNotifyInfo && refresh)
++        {
++            /* copied: the printers are read outside the lock */
++            copy.name = notification->name ? wcsdup( notification->name ) : NULL;
++            if ((copy.fields = malloc( notification->nfields * sizeof(WORD) + 1 )))
++            {
++                memcpy( copy.fields, notification->fields, notification->nfields * sizeof(WORD) );
++                copy.nfields = notification->nfields;
++            }
++        }
+         if (pdwChange) *pdwChange = notification->changed;
+-        if (ppPrinterNotifyInfo) *ppPrinterNotifyInfo = NULL;
+         notification->changed = 0;
+         ResetEvent( notification->event );
+     }
+     LeaveCriticalSection( &change_cs );
+ 
++    if (notification && ppPrinterNotifyInfo)
++    {
++        if (refresh) info = printer_notify_refresh( &copy );
++        else if ((info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*info) )))
++        {
++            info->Version = 2;
++            info->Flags = PRINTER_NOTIFY_INFO_DISCARDED;
++        }
++        *ppPrinterNotifyInfo = info;
++    }
++    free( copy.fields );
++    free( copy.name );
+     if (!notification) SetLastError( ERROR_INVALID_HANDLE );
+     return notification != NULL;
+ }
+@@ -8116,8 +8373,9 @@ BOOL WINAPI FindNextPrinterChangeNotification( HANDLE hChange, PDWORD pdwChange,
+  */
+ BOOL WINAPI FreePrinterNotifyInfo( PPRINTER_NOTIFY_INFO pPrinterNotifyInfo )
+ {
+-    /* FindNextPrinterChangeNotification gives none */
+-    if (pPrinterNotifyInfo) FIXME("Stub: %p\n", pPrinterNotifyInfo);
++    /* FindNextPrinterChangeNotification allocates it in one block */
++    TRACE("(%p)\n", pPrinterNotifyInfo);
++    HeapFree( GetProcessHeap(), 0, pPrinterNotifyInfo );
+     return TRUE;
+ }
+ 
+diff --git a/include/ndrtypes.h b/include/ndrtypes.h
+index 938dc65..a704eab 100644
+--- a/include/ndrtypes.h
++++ b/include/ndrtypes.h
+@@ -252,6 +252,7 @@ typedef enum
+ 
+     FC_END, /* 0x5b */
+     FC_PAD, /* 0x5c */
++    FC_EXPR, /* 0x5d */
+ 
+     FC_HARD_STRUCT = 0xb1,
+ 
+diff --git a/include/objbase.h b/include/objbase.h
+index 7f7763e..116e78a 100644
+--- a/include/objbase.h
++++ b/include/objbase.h
+@@ -367,11 +367,13 @@ WINOLE32API HRESULT WINAPI CoMarshalHresult(LPSTREAM pstm, HRESULT hresult);
+ WINOLE32API HRESULT WINAPI CoMarshalInterface(LPSTREAM pStm, REFIID riid, LPUNKNOWN pUnk, DWORD dwDestContext, LPVOID pvDestContext, DWORD mshlflags);
+ WINOLE32API HRESULT WINAPI CoMarshalInterThreadInterfaceInStream(REFIID riid, LPUNKNOWN pUnk, LPSTREAM* ppStm);
+ WINOLE32API HRESULT WINAPI CoReleaseMarshalData(LPSTREAM pStm);
++WINOLE32API HRESULT WINAPI CoDisconnectContext(DWORD timeout);
+ WINOLE32API HRESULT WINAPI CoDisconnectObject(LPUNKNOWN lpUnk, DWORD reserved);
+ WINOLE32API HRESULT WINAPI CoUnmarshalHresult(LPSTREAM pstm, HRESULT* phresult);
+ WINOLE32API HRESULT WINAPI CoUnmarshalInterface(LPSTREAM pStm, REFIID riid, LPVOID* ppv);
+ WINOLE32API HRESULT WINAPI CoLockObjectExternal(LPUNKNOWN pUnk, BOOL fLock, BOOL fLastUnlockReleases);
+ WINOLE32API BOOL WINAPI CoIsHandlerConnected(LPUNKNOWN pUnk);
++WINOLE32API HRESULT WINAPI CoCancelCall(DWORD tid, ULONG timeout);
+ WINOLE32API HRESULT WINAPI CoDisableCallCancellation(void *reserved);
+ WINOLE32API HRESULT WINAPI CoEnableCallCancellation(void *reserved);
+ 
+diff --git a/include/winspool.h b/include/winspool.h
+index ef39104..f1eb865 100644
+--- a/include/winspool.h
++++ b/include/winspool.h
+@@ -190,6 +190,8 @@ extern "C" {
+ #define PRINTER_NOTIFY_FIELD_PAGES_PRINTED   0x17
+ #define PRINTER_NOTIFY_FIELD_TOTAL_BYTES     0x18
+ #define PRINTER_NOTIFY_FIELD_BYTES_PRINTED   0x19
++#define PRINTER_NOTIFY_FIELD_OBJECT_GUID     0x1a
++#define PRINTER_NOTIFY_FIELD_FRIENDLY_NAME   0x1b
+ 
+ #define JOB_NOTIFY_FIELD_PRINTER_NAME    0x00
+ #define JOB_NOTIFY_FIELD_MACHINE_NAME    0x01

@@ -853,7 +853,7 @@ static Proc *play_sound(const char *event)
 }
 
 /* The session's keyboard layout from XP's or Windows 7's input languages
- * (Wine patches 0043 and 0321), or the Linux system's while the prefix has none. */
+ * (Wine patch 0043), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
     if (!S.xp && !S.win7)

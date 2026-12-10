@@ -1,5 +1,4 @@
-From: Claude <noreply@anthropic.com>
-Subject: [PATCH] userenv: DeleteProfileW succeeds in the Windows 7 shell, leaving the home
+userenv: DeleteProfileW succeeds in the Windows 7 shell, leaving the home
 
 Purpose: Windows 7's User Accounts did not delete an account.
 Windows behavior: before NetUserDel, User Accounts deletes the account's

@@ -1,0 +1,68 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] control: Control Panel and Printers in the XP and ReactOS shells
+
+Purpose: "control" and "control printers" typed into the Run box open the
+shell's Control Panel and its Printers and Faxes folder, as on XP.
+XP behavior: both open folder windows of XP's Explorer: Control Panel
+(My Computer\Control Panel) and Printers and Faxes, in it.
+Wine before: "control" opened Wine's own Control Panel window, and
+"control printers" ran main.cpl's applet 2, which Wine's main.cpl does not
+have: nothing opened.
+Change: in the XP and ReactOS shells' sessions, both run explorer.exe with
+the folder's shell path (::{20D04FE0-...}\::{21EC2020-...}, and
+\::{2227A280-...} for Printers). explorer.exe hands it to the shell's own
+explorer (0090; the session sets WIN4WINE_FOLDER_SHELL for XP too now).
+Windows 7's "control printers" is Devices and Printers: unchanged.
+Evidence: the Run box of the XP session in the test VM opens XP's Control
+Panel (category view) and Printers and Faxes.
+Scope: opt-in (WIN4WINE_EXTERNAL_SHELL), the XP and ReactOS shells, these
+two commands.
+---
+ programs/control/control.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/programs/control/control.c b/programs/control/control.c
+index 38a08d3..81e6a9e 100644
+--- a/programs/control/control.c
++++ b/programs/control/control.c
+@@ -58,12 +58,29 @@ static void launch_user_accounts(void)
+     ExitProcess(0);
+ }
+ 
++/* In the XP and ReactOS shells' sessions, "control" alone and "control
++ * printers" open Control Panel and its Printers folder (Printers and Faxes)
++ * in the shell, as on XP: explorer.exe hands folders to the shell's own
++ * explorer (WIN4WINE_FOLDER_SHELL). */
++static BOOL shell_folders(void)
++{
++    return win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS;
++}
++
++static void launch_folder(const WCHAR *folder)
++{
++    ExitProcess((INT_PTR)ShellExecuteW(NULL, NULL, L"explorer.exe", folder, NULL, SW_SHOWNORMAL) > 32 ? 0 : 1);
++}
++
++#define CONTROL_PANEL L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
++
+ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nCmdShow)
+ {
+     InitCommonControls();
+ 
+     /* no parameters - pop up whole "Control Panel" by default */
+     if (!*lpszCmdLine) {
++        if (shell_folders()) launch_folder(CONTROL_PANEL);
+         launch(lpszCmdLine);
+     }
+ 
+@@ -86,7 +103,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+     if (!lstrcmpiW(lpszCmdLine, L"PORTS"))
+         launch(L"sysdm.cpl,,1");
+     if (!lstrcmpiW(lpszCmdLine, L"PRINTERS"))
++    {
++        if (shell_folders()) launch_folder(CONTROL_PANEL L"\\::{2227A280-3AEA-1069-A2DE-08002B30309D}");
+         launch(L"main.cpl @2");
++    }
+ 
+     /* try to launch if a .cpl file is given directly */
+     launch(lpszCmdLine);

@@ -20,7 +20,7 @@
  * holds the mouse, so that no click reaches the WM: such a loop is watched
  * from its start (WinEvents). Nothing is polled while all programs answer.
  *
- * Wine's user32 (0164) posts to the window Win4WineHungWindows: WM_APP for
+ * Wine's user32 (0190) posts to the window Win4WineHungWindows: WM_APP for
  * EndTask ("Close" on a hung window's taskbar button, "End Task" in Task
  * Manager), WM_APP + 1 for a window that SwitchToThisWindow (the taskbar) got
  * no answer from.

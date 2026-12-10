@@ -7,18 +7,21 @@ them.
 Windows behavior: since Vista a DLL or executable that has an RT_MUI
 resource ("MUI") is language neutral: the resources of each language (its
 strings, menus and dialogs) are in <dir>\<language>\<file name>.mui. The
-loader finds a resource that the module lacks in the MUI file of the
-user's UI language, falling back to English (United States); this also
-holds for a module loaded as a data file. LoadResource then returns the
+loader finds a resource in the MUI file of the user's UI language first,
+falling back to English (United States) and then to the module itself
+(Windows 7's input.dll keeps English copies of its dialogs, which the MUI
+file's translations replace); this also holds for a module loaded as a
+data file. LoadResource then returns the
 MUI file's data.
 Wine before: Wine read no MUI files, so Windows 7's explorer.exe and
 shell32.dll had no strings and the shell ended at once, unless their
 resources were written into copies of them.
-Change: when LdrFindResource_U or LdrFindResourceDirectory_U do not find
-a resource in a language neutral module, the module's MUI file (found
+Change: when LdrFindResource_U or LdrFindResourceDirectory_U look for a
+resource of a language neutral module (by name or language; a whole type
+only when the module lacks it), the module's MUI file (found
 from its mapped file name, without WoW64 file system redirection: a
 32-bit process that maps a 64-bit system32 DLL through sysnative finds the
-MUI file beside it) is mapped read-only as a data file, once per module, and the resource is looked up there; LdrAccessResource returns
+MUI file beside it) is mapped read-only as a data file, once per module, and the resource is looked up there first; LdrAccessResource returns
 data of the MUI file for entries found in it. Modules without an RT_MUI
 resource, among them Wine's own, are unchanged. The module's file name is
 kept with the MUI file: a module unloaded and another loaded at its base
@@ -26,6 +29,10 @@ gets its own lookup (Devices and Printers came up without its strings,
 as "Device Center", in about a third of the sessions: DeviceCenter.dll
 had been loaded where LINKINFO.dll or wininet.dll had been, whose entry
 said "no MUI file").
+Manifests are left out: they are never in MUI files, and they are looked
+up while the process starts, before the MUI file can be opened (opening
+it then faulted inside the lookup and left its lock held, which hung the
+next lookup in another thread).
 Evidence: Windows 7 SP1 x64 explorer.exe, shell32.dll, explorerframe.dll
 and the other shell DLLs with system32\ja-JP\*.mui: the Start menu, the
 taskbar and the folder windows show their Japanese strings, as with the
@@ -33,16 +40,17 @@ merged copies before. A 32-bit program that loads sysnative\shell32.dll as
 a data file gets string 4162 ("デスクトップ") from system32\ja-JP.
 Devices and Printers in 5 sessions in a row, two of them with
 DeviceCenter.dll at a reused base: its Japanese title and layout each time.
+Windows 7's Text Services and Input Languages in Japanese.
 Scope: language neutral modules with a MUI file beside them.
 ---
- dlls/ntdll/resource.c | 220 +++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 218 insertions(+), 2 deletions(-)
+ dlls/ntdll/resource.c | 230 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 228 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
-index 3de932e2..da9603d9 100644
+index 3de932e..6952dfe 100644
 --- a/dlls/ntdll/resource.c
 +++ b/dlls/ntdll/resource.c
-@@ -251,6 +251,220 @@ done:
+@@ -251,6 +251,230 @@ done:
  }
  
  
@@ -244,12 +252,22 @@ index 3de932e2..da9603d9 100644
 +    return handle;
 +}
 +
++/* A resource of a language-neutral module comes from its MUI file first, as
++ * on Windows: some files (Windows 7's input.dll) also keep their resources in
++ * English, which the MUI file's translation replaces. Manifests are never in
++ * MUI files; they are looked up while the process starts, before the MUI file
++ * can be opened. */
 +static NTSTATUS find_entry_mui( HMODULE hmod, const LDR_RESOURCE_INFO *info,
 +                                ULONG level, const void **ret, int want_dir )
 +{
-+    NTSTATUS status = find_entry( hmod, info, level, ret, want_dir );
++    NTSTATUS status;
 +    HMODULE mui;
 +
++    if (level >= 2 && info->Type != 24 /* RT_MANIFEST */ && is_language_neutral( hmod ) &&
++        (mui = find_mui_file( hmod )) &&
++        !find_entry( mui, info, level, ret, want_dir ))
++        return STATUS_SUCCESS;
++    status = find_entry( hmod, info, level, ret, want_dir );
 +    if ((status == STATUS_RESOURCE_TYPE_NOT_FOUND || status == STATUS_RESOURCE_NAME_NOT_FOUND ||
 +         status == STATUS_RESOURCE_LANG_NOT_FOUND) && (mui = find_mui_file( hmod )))
 +    {
@@ -263,7 +281,7 @@ index 3de932e2..da9603d9 100644
  /**********************************************************************
   *	LdrFindResourceDirectory_U  (NTDLL.@)
   */
-@@ -267,7 +481,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, cons
+@@ -267,7 +491,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, cons
                       level > 1 ? debugstr_w((LPCWSTR)info->Name) : "",
                       level > 2 ? info->Language : 0, level );
  
@@ -272,7 +290,7 @@ index 3de932e2..da9603d9 100644
          if (status == STATUS_SUCCESS) *dir = res;
      }
      __EXCEPT_PAGE_FAULT
-@@ -295,7 +509,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RES
+@@ -295,7 +519,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResource_U( HMODULE hmod, const LDR_RES
                       level > 1 ? debugstr_w((LPCWSTR)info->Name) : "",
                       level > 2 ? info->Language : 0, level );
  
@@ -281,7 +299,7 @@ index 3de932e2..da9603d9 100644
          if (status == STATUS_SUCCESS) *entry = res;
      }
      __EXCEPT_PAGE_FAULT
-@@ -317,7 +531,9 @@ static inline NTSTATUS access_resource( HMODULE hmod, const IMAGE_RESOURCE_DATA_
+@@ -317,7 +541,9 @@ static inline NTSTATUS access_resource( HMODULE hmod, const IMAGE_RESOURCE_DATA_
  #endif
  {
      NTSTATUS status;

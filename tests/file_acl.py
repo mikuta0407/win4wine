@@ -7,7 +7,7 @@ with the XP session running and WINE and WINEPREFIX set:
 
 PROBE is the built file-acl-test.exe. Prints PASS or FAIL per case, and exits with the number of failures.
 --task N runs only the cases of the steps up to N, the steps in which LunaticOS made the change (each case names
-its step). The descriptions of Wine patches 0190 to 0194 say which cases pass.
+its step). The descriptions of Wine patches 0221 to 0225 say which cases pass.
 
 The home folder must be 0700 (exit 2 otherwise). Everything is made under ~/acl-test, where a case's objects
 are in ROOT/p755/CASE (or ROOT/p700/CASE), and ROOT is removed at the end after giving the user write access.

@@ -20,10 +20,10 @@ Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL).
  2 files changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index ce3be62..770c6c3 100644
+index 5aa00b3..c27b62f 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -937,8 +937,9 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
+@@ -935,8 +935,9 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
          }
          case TS_MIN:
              /* Windows 7 (a version 4 style): the content margins, at least 1

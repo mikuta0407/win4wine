@@ -1,5 +1,4 @@
-From: Claude <noreply@anthropic.com>
-Subject: [PATCH] samlib: Accounts from the account provider for Windows 7's User Accounts
+samlib: Accounts from the account provider for Windows 7's User Accounts
 
 Purpose: Windows 7's User Accounts could not change a password (with its
 hint), an account's picture or tell whether an account has a password:

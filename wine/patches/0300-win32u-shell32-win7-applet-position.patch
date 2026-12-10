@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, shell32: Windows 7's control panel applets open at the next default position
+
+Purpose: in the Windows 7 session, every control panel applet's dialog
+(Date and Time, Mouse, Keyboard, ...) opened at the screen's top left
+corner; on Windows 7 they open a little way in, each one further down.
+Windows behavior: Control_RunDLL's hidden "RunDLL" owner window is created
+at the default position, and the applet's dialog opens at its position
+(measured on Windows 7 SP1, 96 DPI, 1280x770 work area: three applets
+opened one after another at (117,75), (156,100) and (195,125), their
+owners at the same places). Default-positioned overlapped windows cascade
+39px right and 25px down; past a quarter of the work area the sequence
+starts again at 0, which takes the first slot's position, so it comes
+twice: (273,175), (39,25), (39,25), (78,50). CW_USEDEFAULT sizes are 960x557,
+three quarters of the work area and 20px shorter.
+Wine before: the owner window (patch 0286) was created at (0,0), and the
+external shells' cascade (patch 0044) used XP's steps and size.
+Change: the owner window takes the default position; in the Windows 7
+session the cascade uses Windows 7's steps, restart and default height.
+Scope: the cascade change applies to the Windows 7 shell only; the owner
+window is created only in the Windows 7 session (patch 0286).
+---
+ dlls/shell32/control.c |  5 ++++-
+ dlls/win32u/window.c   | 20 ++++++++++++++------
+ 2 files changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index e463189..ce08113 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -751,8 +751,11 @@ static HWND win7_stub_window(const struct applet_info *info)
+     wc.hCursor = LoadCursorW(NULL, (LPWSTR)IDC_ARROW);
+     wc.lpszClassName = class_name;
+     RegisterClassExW(&wc);
++    /* At the next default position, which the applet's dialog takes (Windows 7:
++     * three applets opened one after another at (117,75), (156,100), (195,125),
++     * the dialogs too). */
+     stub = CreateWindowExW(0, class_name, info->name, WS_OVERLAPPED | WS_CAPTION | WS_CLIPSIBLINGS,
+-                           0, 0, 0, 0, NULL, NULL, shell32_hInstance, NULL);
++                           CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, NULL, NULL, shell32_hInstance, NULL);
+     if (small_icon && (dialog = CreateWindowExW(0, (LPCWSTR)WC_DIALOG, NULL, WS_POPUP, 0, 0, 0, 0,
+                                            NULL, NULL, shell32_hInstance, NULL)))
+     {
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index fe0d655..2849fed 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -6045,18 +6045,24 @@ static BOOL is_default_coord( int x )
+  * XP at 96 DPI: Luna and classic both step 22px right; down by
+  * SM_CYSIZE + SM_CYFRAME (29px Luna, 22px classic); the next slot wraps to
+  * the first one once it passes a quarter of the work area. The slot is shared
+- * through the desktop window, as XP keeps one sequence per desktop. */
++ * through the desktop window, as XP keeps one sequence per desktop.
++ * Windows 7 (Basic, 96 DPI, 1280x770 work area) steps 39px right and 25px
++ * down; past a quarter of the work area its sequence starts again at 0, which
++ * takes the first slot's position, so that position comes twice: (273,175),
++ * (39,25), (39,25), (78,50). */
+ static void external_cascade_position( const RECT *work, int *x, int *y )
+ {
+     static const WCHAR prop[] = {'_','_','w','i','n','4','w','i','n','e','_','c','a','s','c','a','d','e',0};
+     HWND desktop = get_desktop_window();
+-    int step_x = muldiv( 22, get_system_dpi(), 96 );
+-    int step_y = get_system_metrics( SM_CYSIZE ) + get_system_metrics( SM_CYFRAME );
++    BOOL win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
++    int step_x = muldiv( win7 ? 39 : 22, get_system_dpi(), 96 );
++    int step_y = win7 ? muldiv( 25, get_system_dpi(), 96 ) : get_system_metrics( SM_CYSIZE ) + get_system_metrics( SM_CYFRAME );
+     int slot = HandleToUlong( NtUserGetProp( desktop, prop )) + 1;
+ 
+     if (slot * step_x > (work->right - work->left) / 4 || slot * step_y > (work->bottom - work->top) / 4)
+-        slot = 1;
++        slot = win7 ? 0 : 1;
+     NtUserSetProp( desktop, prop, ULongToHandle( slot ));
++    if (!slot) slot = 1;
+     *x = work->left + slot * step_x;
+     *y = work->top + slot * step_y;
+ }
+@@ -6105,9 +6111,11 @@ static void fix_cs_coordinates( CREATESTRUCTW *cs, INT *sw )
+             else if (win4wine_external_shell())
+             {
+                 /* XP: three quarters of the work area, independent of the
+-                 * cascade slot, and 23px (96 DPI) shorter in both themes. */
++                 * cascade slot, and 23px (96 DPI) shorter in both themes;
++                 * Windows 7 Basic 20px shorter (960x557 of 1280x770). */
+                 cs->cx = (mon_info.rcWork.right - mon_info.rcWork.left) * 3 / 4;
+-                cs->cy = (mon_info.rcWork.bottom - mon_info.rcWork.top) * 3 / 4 - muldiv( 23, get_system_dpi(), 96 );
++                cs->cy = (mon_info.rcWork.bottom - mon_info.rcWork.top) * 3 / 4 -
++                         muldiv( win4wine_shell() == WIN4WINE_SHELL_WIN7 ? 20 : 23, get_system_dpi(), 96 );
+             }
+             else
+             {

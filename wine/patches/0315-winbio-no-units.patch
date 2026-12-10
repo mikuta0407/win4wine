@@ -1,5 +1,4 @@
-From: Claude <noreply@anthropic.com>
-Subject: [PATCH] winbio: A computer without biometric units
+winbio: A computer without biometric units
 
 Purpose: deleting an account in Windows 7's User Accounts ended the shell
 (an unimplemented winbio function).

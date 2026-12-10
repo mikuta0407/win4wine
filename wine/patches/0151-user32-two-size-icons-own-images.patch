@@ -19,7 +19,7 @@ Scope: all programs; only calls with two sizes change.
  1 file changed, 16 insertions(+), 12 deletions(-)
 
 diff --git a/dlls/user32/exticon.c b/dlls/user32/exticon.c
-index b2254efb..d0bfced5 100644
+index b2254ef..d0bfced 100644
 --- a/dlls/user32/exticon.c
 +++ b/dlls/user32/exticon.c
 @@ -360,6 +360,7 @@ static UINT ICO_ExtractIconExW(

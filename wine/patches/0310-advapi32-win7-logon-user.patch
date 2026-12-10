@@ -1,0 +1,99 @@
+advapi32: LogonUserW checks a local password with the account provider in the Windows 7 shell
+
+Purpose: Windows 7's User Accounts showed every account as without a
+password, and offered "Create a password" for one that has one.
+Windows behavior: User Accounts tells whether an account has a password
+by trying a blank one (LogonUserW fails with ERROR_LOGON_FAILURE for a
+password, ERROR_ACCOUNT_RESTRICTION for a blank one that local logons may
+not use).
+Wine before: LogonUserW was a stub that always succeeded.
+Change: in the Windows 7 shell, a local account's password (no domain,
+".", or the computer's name) is checked with the account provider's
+AccountProviderLogonUser (session/account.c checks it with PAM, for the
+session's user); its error is returned, and on success the token is the
+process's own, as the stub's was. get_account_provider_proc is shared from
+security.c.
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7), with
+an account provider.
+---
+ dlls/advapi32/advapi.c        | 25 +++++++++++++++++++++++++
+ dlls/advapi32/advapi32_misc.h |  3 +++
+ dlls/advapi32/security.c      |  3 +--
+ 3 files changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+index 2284e92..936df01 100644
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -34,6 +34,7 @@
+ #include "perflib.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ #include "advapi32_misc.h"
+ 
+@@ -261,6 +262,30 @@ done:
+ BOOL WINAPI LogonUserW( LPCWSTR lpszUsername, LPCWSTR lpszDomain, LPCWSTR lpszPassword,
+                         DWORD dwLogonType, DWORD dwLogonProvider, PHANDLE phToken )
+ {
++    DWORD (WINAPI *logon)( const WCHAR *, const WCHAR * );
++    WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
++    DWORD size = ARRAY_SIZE(computer), err;
++
++    /* win4wine: in the Windows 7 shell, with an account provider
++     * (linuxaccounts.dll), a local account's password is checked with it:
++     * Windows 7's User Accounts tells by a blank password's refusal whether an
++     * account has one. The token is the process's own, as the stub's always
++     * was a stand-in. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && (!lpszDomain || !wcscmp( lpszDomain, L"." ) ||
++         (GetComputerNameW( computer, &size ) && !wcsicmp( lpszDomain, computer ))) &&
++        (logon = get_account_provider_proc( "AccountProviderLogonUser" )))
++    {
++        TRACE("%s %s %lu %lu\n", debugstr_w(lpszUsername), debugstr_w(lpszDomain), dwLogonType, dwLogonProvider);
++        if ((err = logon( lpszUsername, lpszPassword )))
++        {
++            SetLastError( err );
++            return FALSE;
++        }
++        if (!OpenProcessToken( GetCurrentProcess(), TOKEN_ALL_ACCESS, phToken )) return FALSE;
++        SetLastError( ERROR_SUCCESS );
++        return TRUE;
++    }
++
+     FIXME("%s %s %p 0x%08lx 0x%08lx %p - stub\n", debugstr_w(lpszUsername),
+           debugstr_w(lpszDomain), lpszPassword, dwLogonType, dwLogonProvider, phToken);
+ 
+diff --git a/dlls/advapi32/advapi32_misc.h b/dlls/advapi32/advapi32_misc.h
+index 0da4a27..91164db 100644
+--- a/dlls/advapi32/advapi32_misc.h
++++ b/dlls/advapi32/advapi32_misc.h
+@@ -45,4 +45,7 @@ static inline WCHAR *strdupAW( const char *src )
+     return dst;
+ }
+ 
++/* win4wine: a function of the account provider (security.c), or NULL. */
++void *get_account_provider_proc( const char *name );
++
+ #endif /* __WINE_ADVAPI32MISC_H */
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index 6c900b2..2dedc50 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -46,7 +46,6 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(advapi);
+ 
+-static void *get_account_provider_proc( const char *name );
+ 
+ static DWORD trustee_to_sid(DWORD nDestinationSidLength, PSID pDestinationSid, PTRUSTEEW pTrustee);
+ 
+@@ -1181,7 +1180,7 @@ LookupAccountNameA(
+  * 0214). Only asked for the accounts that nothing else names: in the XP
+  * shell's processes, the DLL that AccountProvider of HKLM\Software\win4wine
+  * names. */
+-static void *get_account_provider_proc( const char *name )
++void *get_account_provider_proc( const char *name )
+ {
+     static HMODULE provider;
+     WCHAR path[MAX_PATH];
