@@ -89,10 +89,10 @@ index 8e99a2c..a165d3f 100644
  }
  
 diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
-index 4448a30..638f7d6 100644
+index 84cb9cf..8821220 100644
 --- a/dlls/win32u/input.c
 +++ b/dlls/win32u/input.c
-@@ -1697,7 +1697,9 @@ static WORD get_key_state(void)
+@@ -1717,7 +1717,9 @@ static WORD get_key_state(void)
  {
      WORD ret = 0;
  
@@ -104,10 +104,10 @@ index 4448a30..638f7d6 100644
          if (NtUserGetAsyncKeyState(VK_RBUTTON) & 0x80) ret |= MK_LBUTTON;
          if (NtUserGetAsyncKeyState(VK_LBUTTON) & 0x80) ret |= MK_RBUTTON;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 2abdb6e..14e07d8 100644
+index df88d99..5525a1c 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -6680,7 +6680,9 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6683,7 +6683,9 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
          ret = get_entry( &entry_MOUSESPEED, val, ptr );
          break;
      case SPI_SETMOUSESPEED:

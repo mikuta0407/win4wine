@@ -26,7 +26,7 @@ Scope: only with WIN4WINE_EXTERNAL_SHELL.
  1 file changed, 39 insertions(+)
 
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 18cc1a9..182cfb3 100644
+index 3fab1a2..a1f20c7 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -5960,6 +5960,10 @@ void sysparams_init(void)
@@ -40,7 +40,7 @@ index 18cc1a9..182cfb3 100644
  }
  
  static BOOL update_desktop_wallpaper(void)
-@@ -6902,6 +6906,35 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6905,6 +6909,35 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
  #undef WINE_SPI_WARN
  }
  
@@ -76,7 +76,7 @@ index 18cc1a9..182cfb3 100644
  int get_system_metrics( int index )
  {
      NONCLIENTMETRICSW ncm;
-@@ -6910,6 +6943,9 @@ int get_system_metrics( int index )
+@@ -6913,6 +6946,9 @@ int get_system_metrics( int index )
      RECT rect;
      UINT ret;
      HDC hdc;
@@ -86,7 +86,7 @@ index 18cc1a9..182cfb3 100644
  
      /* some metrics are dynamic */
      switch (index)
-@@ -7154,6 +7190,9 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
+@@ -7157,6 +7193,9 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
      ICONMETRICSW im;
      UINT ret;
      HDC hdc;

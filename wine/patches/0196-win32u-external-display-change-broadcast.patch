@@ -21,10 +21,10 @@ Scope: the external shells only (WIN4WINE_EXTERNAL_SHELL).
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 32eff79..2abdb6e 100644
+index 85de0ac..df88d99 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -7564,7 +7564,10 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+@@ -7567,7 +7567,10 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
          return HandleToUlong( get_taskman_window() );
  
      case NtUserCallNoParam_DisplayModeChanged:

@@ -105,7 +105,7 @@ index 5199124..f905159 100644
  }
  
 diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
-index 638f7d6..334e32c 100644
+index 8821220..d6d4951 100644
 --- a/dlls/win32u/input.c
 +++ b/dlls/win32u/input.c
 @@ -961,6 +961,25 @@ static BOOL preload_session(void)
@@ -135,7 +135,7 @@ index 638f7d6..334e32c 100644
   *           get_preload_layouts
   *
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 25c999d..4951b3b 100644
+index 39560f2..7d26737 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -95,6 +95,7 @@ extern HWND get_capture(void);
@@ -143,9 +143,9 @@ index 25c999d..4951b3b 100644
  extern DWORD get_input_state(void);
  extern DWORD get_last_input_time(void);
 +extern BOOL last_input_keyboard(void);
+ extern BOOL set_default_input_lang( HKL layout );
  extern BOOL get_async_keyboard_state( BYTE state[256] );
  extern BOOL set_capture_window( HWND hwnd, UINT gui_flags, HWND *prev_ret );
- extern BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL force );
 diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
 index 91ac8e9..50bc685 100644
 --- a/include/wine/server_protocol.h

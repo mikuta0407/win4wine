@@ -247,7 +247,7 @@ index e7fea6b..914cb80 100644
      buttons[0].left = buttons[0].right - width;
      buttons[0].bottom = caption->bottom - padding;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 182cfb3..dc54436 100644
+index a1f20c7..2aa77ce 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -6246,7 +6246,16 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
@@ -268,7 +268,7 @@ index 182cfb3..dc54436 100644
                    set_entry( &entry_SCROLLWIDTH, nm->iScrollWidth, NULL, winini ) &&
                    set_entry( &entry_SCROLLHEIGHT, nm->iScrollHeight, NULL, winini ) &&
                    set_entry( &entry_CAPTIONWIDTH, nm->iCaptionWidth, NULL, winini ) &&
-@@ -7023,13 +7032,15 @@ int get_system_metrics( int index )
+@@ -7026,13 +7035,15 @@ int get_system_metrics( int index )
          NtUserSystemParametersInfo( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0 );
          return ncm.iCaptionHeight;
      case SM_CXFRAME:
@@ -289,7 +289,7 @@ index 182cfb3..dc54436 100644
      case SM_CXMINTRACK:
          return get_system_metrics( SM_CXMIN );
      case SM_CYMINTRACK:
-@@ -7232,13 +7243,14 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
+@@ -7235,13 +7246,14 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
          NtUserSystemParametersInfoForDpi( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0, dpi );
          return ncm.iCaptionHeight;
      case SM_CXFRAME:

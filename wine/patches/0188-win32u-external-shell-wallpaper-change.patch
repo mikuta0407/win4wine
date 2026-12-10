@@ -49,7 +49,7 @@ index b87c436..863042a 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index dc54436..32eff79 100644
+index 2aa77ce..85de0ac 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -5973,6 +5973,29 @@ static BOOL update_desktop_wallpaper(void)
@@ -96,10 +96,10 @@ index dc54436..32eff79 100644
      case SPI_GETKEYBOARDDELAY:
          ret = get_entry( &entry_KEYBOARDDELAY, val, ptr );
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index edcb470..5d406bc 100644
+index 7e50acf..991f69f 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
-@@ -156,6 +156,7 @@ extern HBRUSH get_55aa_brush(void);
+@@ -157,6 +157,7 @@ extern HBRUSH get_55aa_brush(void);
  extern DWORD get_dialog_base_units(void);
  extern LONG get_char_dimensions( HDC hdc, TEXTMETRICW *metric, int *height );
  extern HBITMAP get_display_bitmap(void);

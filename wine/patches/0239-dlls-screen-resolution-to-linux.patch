@@ -90,7 +90,7 @@ index a165d3f..2943293 100644
  
  
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 14e07d8..3c1afe9 100644
+index 5525a1c..3259321 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -297,6 +297,7 @@ union sysparam_all_entry

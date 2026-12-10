@@ -144,10 +144,10 @@ index 38fe9dd..9d34962 100644
  
  W32KAPI void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index f68c0ce..99474bc 100644
+index 11bf91a..15ff7b2 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
-@@ -267,6 +267,8 @@ extern HWND get_hwnd_message_parent(void);
+@@ -268,6 +268,8 @@ extern HWND get_hwnd_message_parent(void);
  extern UINT get_window_dpi_awareness_context( HWND hwnd );
  extern MINMAXINFO get_min_max_info( HWND hwnd );
  extern HWND get_window_relative( HWND hwnd, UINT rel );

@@ -141,7 +141,7 @@ index 9d34962..23cae11 100644
  
      /* align bounds / dirty rect to help with 1bpp shape bitmap updates */
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 99474bc..edcb470 100644
+index 15ff7b2..7e50acf 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -49,6 +49,7 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s

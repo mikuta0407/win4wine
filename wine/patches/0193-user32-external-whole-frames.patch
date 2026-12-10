@@ -184,7 +184,7 @@ index 23cae11..02bf2e3 100644
      window_surface_lock( surface );
  
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 5d406bc..25c999d 100644
+index 991f69f..39560f2 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -50,6 +50,7 @@ extern struct window_surface *get_driver_window_surface( struct window_surface *

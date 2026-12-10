@@ -22,10 +22,10 @@ Scope: external shells (WIN4WINE_EXTERNAL_SHELL).
  1 file changed, 5 insertions(+)
 
 diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
-index 79fc7db..4448a30 100644
+index 6587692..84cb9cf 100644
 --- a/dlls/win32u/input.c
 +++ b/dlls/win32u/input.c
-@@ -2751,6 +2751,11 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
+@@ -2771,6 +2771,11 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
  
      if (hwnd == NtUserGetDesktopWindow()) return FALSE;
      if (hwnd != NtUserGetForegroundWindow()) return FALSE;

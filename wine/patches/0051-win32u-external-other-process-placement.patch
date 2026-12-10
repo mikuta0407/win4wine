@@ -83,10 +83,10 @@ index 00cceac..d34c965 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 39d9c00..01bf0c2 100644
+index 9c2b2b4..31fe40e 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
-@@ -297,6 +297,9 @@ extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
+@@ -298,6 +298,9 @@ extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
  extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
  extern void update_window_state( HWND hwnd );
  extern void refit_maximized_window( HWND hwnd );
