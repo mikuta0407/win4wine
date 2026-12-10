@@ -698,6 +698,47 @@ def settings_dialogs(prefix, assets):
             prefix.stop()
 
 
+# User Accounts over the Linux users: the account provider that Wine's
+# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0183 and
+# 0308 to 0315), 64-bit for Windows 7's shell, with its
+# helper beside it, which has the root helper change the accounts through
+# pkexec (session/account.c, session/account-root.c).
+ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
+ACCOUNT_PROVIDER = r'C:\w7\bin\linuxaccounts.dll'
+# User Account Control's settings as a new Windows 7 has them ("notify me only
+# when programs try to make changes"), which its setup writes: without them
+# User Account Control Settings shows "Always notify". Nothing asks for them
+# in the session; the Linux side asks for an administrator's password.
+UAC_DEFAULTS = {'ConsentPromptBehaviorAdmin': 5, 'ConsentPromptBehaviorUser': 3, 'PromptOnSecureDesktop': 1}
+UAC_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
+
+
+def accounts(prefix):
+    """The account provider and its helper as bridge-wm/build.sh last built them,
+    in C:\\w7\\bin, and User Account Control's default settings."""
+    folder = prefix.path / 'drive_c/w7/bin'
+    missing = [source for source, _ in ACCOUNT_HELPERS if not (ROOT / '.local/bridge' / source).is_file()]
+    if missing:
+        print(f'User Accounts left with Wine\'s accounts: missing {", ".join(missing)} (run bridge-wm/build.sh)',
+              flush=True)
+        return
+    for source, name in ACCOUNT_HELPERS:
+        prefix.place(ROOT / '.local/bridge' / source, folder / name)
+    # The helper is a Linux program.
+    (folder / 'account').chmod(0o755)
+    provider = registry_values(prefix.path / 'system.reg', r'Software\\win4wine').get('AccountProvider')
+    policies = registry_values(prefix.path / 'system.reg', UAC_KEY)
+    unset = [name for name in UAC_DEFAULTS if name not in policies]
+    if provider == '"' + ACCOUNT_PROVIDER.replace('\\', '\\\\') + '"' and not unset:
+        return
+    try:
+        prefix.reg(r'HKLM\Software\win4wine', 'AccountProvider', ACCOUNT_PROVIDER)
+        for name in unset:
+            prefix.reg('HKLM\\' + UAC_KEY.replace('\\\\', '\\'), name, UAC_DEFAULTS[name], 'REG_DWORD')
+    finally:
+        prefix.stop()
+
+
 # Network Connections' classes that Wine's netman.dll serves in the process
 # (Wine patch 0273): the connection managers and a LAN connection, which
 # Windows 7 serves from its Network Connections service. Combase creates
@@ -977,6 +1018,7 @@ def stage(dest, wine=None):
                 mark_folders(prefix, pwd.getpwuid(os.getuid()).pw_name)
             finally:
                 prefix.stop()
+    accounts(prefix)
     if wine_current and applied == [str(VERSION), current] and fonts_current(dest, prefix.lang):
         # Nothing changed, but a first wineboot or an update may have replaced files.
         prefix.place_files()

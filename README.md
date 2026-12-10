@@ -54,7 +54,8 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
   共有フォルダをドライブにでき（gvfs）、ワークグループのコンピュータもたどれます。フォルダの「共有」タブから Samba で
   フォルダを共有できます（XP のシェル）。
 - **ユーザー アカウントとアクセス権（XP のシェル）**: XP の「ユーザー アカウント」で、共有用の Linux のアカウントを作ったり
-  変えたりできます。管理者の権限が要るときは XP 風のパスワードの画面が出ます（polkit）。XP のアクセス権は Linux の
+  変えたりできます（Windows 7 のシェルでは Windows 7 の「ユーザー アカウント」で）。管理者の権限が要るときは XP 風（Windows 7 では
+  Windows 7 風）のパスワードの画面が出ます（polkit）。XP のアクセス権は Linux の
   POSIX ACL と連動し、「このフォルダをプライベートにする」は Linux のプログラムにも効きます（[INSTALL.md](INSTALL.md) の注意も）。
 - **プリンタ**: CUPS のプリンタが「プリンタと FAX」に並び、プロパティ、印刷キュー、一時停止、通常使うプリンタ、削除が
   CUPS に伝わります。PDF を作るプリンタも用意します。プリンタの追加は Linux の「プリンタの設定」で行います。
@@ -170,7 +171,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```text
 LightDM ─ XP のようこそ画面 (greeter/)
    └─ XP Shell セッション (session/supervisor.c)
-        ├─ Wine 11.0 + 307 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 315 本のパッチ (wine/patches/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）

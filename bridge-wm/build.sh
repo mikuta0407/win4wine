@@ -94,8 +94,8 @@ helper smb-share session/smb-share.c gio-2.0 -I"$root/session" "$root/session/re
     "$root/session/w4w.c" -lm
 # The helper of the account provider (linuxaccounts.dll), beside it in C:\xp\bin
 # too: it has the root helper change the accounts, through pkexec.
-helper account session/account.c gio-2.0 -I"$root/session" "$root/session/request.c" \
-    "$root/session/w4w.c" -lm
+helper account session/account.c gio-2.0 -I"$root/session" -I"$root/greeter" "$root/session/request.c" \
+    "$root/session/w4w.c" "$root/greeter/lockpam.c" -ldl -lm
 # The programs that run as root, through pkexec, for XP's User Accounts and for
 # the Repair of Network Connections: only the C library, and hardened. They are
 # built here and installed by account-setup (scripts/setup.sh runs it as root).
@@ -248,6 +248,13 @@ compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxs
 # its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
+# The same for Windows 7's 64-bit User Accounts (prefix/win7.py puts it in
+# C:\w7\bin as linuxaccounts.dll): its exports are undecorated.
+def64=$(mktemp --suffix=.def "$root/.local/bridge/linuxaccounts64.XXXXXX")
+sed 's/@[0-9]*$//' "$helpers/linuxaccounts.def" > "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/linuxaccounts64.dll" -std=gnu11 -shared \
+    "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32 || { rm -f -- "$def64"; exit 1; }
+rm -f -- "$def64"
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \

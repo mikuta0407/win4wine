@@ -1,0 +1,149 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winsta: The console session for Windows 7's User Accounts
+
+Purpose: Windows 7's User Accounts refused to delete an account, saying
+that it is logged on.
+Windows behavior: before deleting an account, User Accounts enumerates the
+sessions (WinStationEnumerateW) and asks each one's user
+(WinStationQueryInformationW, WinStationInformation; layout as in phnt's
+winsta.h), and frees the list with WinStationFreeMemory.
+Wine before: WinStationEnumerateW failed, WinStationQueryInformationW knew
+no WinStationInformation, and WinStationFreeMemory was a stub.
+Change: in the Windows 7 shell, one active "Console" session, whose user is
+the session's; WinStationFreeMemory frees.
+Scope: the session: Windows 7 shell only (win4wine_shell() ==
+WIN4WINE_SHELL_WIN7); WinStationFreeMemory: every program.
+---
+ dlls/winsta/Makefile.in |  1 +
+ dlls/winsta/main.c      | 80 +++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/winsta/winsta.spec |  2 +-
+ 3 files changed, 82 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winsta/Makefile.in b/dlls/winsta/Makefile.in
+index 7403a31..4ba9dce 100644
+--- a/dlls/winsta/Makefile.in
++++ b/dlls/winsta/Makefile.in
+@@ -1,4 +1,5 @@
+ MODULE    = winsta.dll
++IMPORTS   = advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
+index ccf5b28..25fcd0d 100644
+--- a/dlls/winsta/main.c
++++ b/dlls/winsta/main.c
+@@ -36,9 +36,65 @@ BOOLEAN WINAPI WinStationQueryInformationA( HANDLE server, ULONG logon_id, WINST
+     return FALSE;
+ }
+ 
++/* WINSTATIONINFORMATIONW, as System Informer's phnt (winsta.h) has it: Microsoft
++ * documents its size and where LogonId is (winternl.h). */
++typedef struct
++{
++    WINSTATIONSTATECLASS ConnectState;
++    WINSTATIONNAME WinStationName;
++    ULONG LogonId;
++    LARGE_INTEGER ConnectTime, DisconnectTime, LastInputTime, LogonTime;
++    BYTE Status[1012];  /* PROTOCOLSTATUS */
++    WCHAR Domain[18];
++    WCHAR UserName[21];
++    LARGE_INTEGER CurrentTime;
++} station_information;
++C_ASSERT( sizeof(station_information) == sizeof(WINSTATIONINFORMATIONW) );
++C_ASSERT( offsetof(station_information, LogonId) == offsetof(WINSTATIONINFORMATIONW, LogonId) );
++
++/* win4wine: in Windows 7's shell, the session of the Linux user's, at the
++ * console: its User Accounts asks whether an account it deletes is logged on. */
++static BOOL own_session( void )
++{
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7;
++}
++
+ BOOLEAN WINAPI WinStationQueryInformationW( HANDLE server, ULONG logon_id, WINSTATIONINFOCLASS class,
+                                             void *info, ULONG len, ULONG *ret_len )
+ {
++    DWORD session = 0, size;
++
++    if (own_session() && class == WinStationInformation)
++    {
++        station_information *station = info;
++        FILETIME now;
++
++        TRACE( "%p %lu WinStationInformation\n", server, logon_id );
++        ProcessIdToSessionId( GetCurrentProcessId(), &session );
++        if (logon_id != session && logon_id != LOGONID_CURRENT)
++        {
++            SetLastError( ERROR_CTX_WINSTATION_NOT_FOUND );
++            return FALSE;
++        }
++        if (!info || len < sizeof(*station))
++        {
++            SetLastError( ERROR_INSUFFICIENT_BUFFER );
++            return FALSE;
++        }
++        memset( station, 0, sizeof(*station) );
++        station->ConnectState = State_Active;
++        lstrcpyW( station->WinStationName, L"Console" );
++        station->LogonId = session;
++        size = ARRAY_SIZE(station->Domain);
++        GetComputerNameW( station->Domain, &size );
++        size = ARRAY_SIZE(station->UserName);
++        GetUserNameW( station->UserName, &size );
++        GetSystemTimeAsFileTime( &now );
++        station->CurrentTime.u.LowPart = now.dwLowDateTime;
++        station->CurrentTime.u.HighPart = now.dwHighDateTime;
++        if (ret_len) *ret_len = sizeof(*station);
++        return TRUE;
++    }
+     FIXME( "%p %lu %u %p %lu %p\n", server, logon_id, class, info, len, ret_len );
+     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+     return FALSE;
+@@ -86,6 +142,23 @@ BOOL WINAPI WinStationVirtualOpen( PVOID a, PVOID b, PVOID c )
+ 
+ BOOLEAN WINAPI WinStationEnumerateW( HANDLE server, PSESSIONIDW *sessionids, ULONG *count )
+ {
++    if (own_session() && sessionids && count)
++    {
++        SESSIONIDW *id = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*id) );
++
++        TRACE( "%p: the console\n", server );
++        if (!id)
++        {
++            SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++            return FALSE;
++        }
++        ProcessIdToSessionId( GetCurrentProcessId(), &id->SessionId );
++        lstrcpyW( id->WinStationName, L"Console" );
++        id->State = State_Active;
++        *sessionids = id;
++        *count = 1;
++        return TRUE;
++    }
+     FIXME( "%p %p %p\n", server, sessionids, count );
+     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+     return FALSE;
+@@ -134,3 +207,10 @@ BOOLEAN WINAPI WinStationDisconnect( HANDLE server, ULONG logon_id, BOOLEAN wait
+     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+     return FALSE;
+ }
++
++BOOLEAN WINAPI WinStationFreeMemory( void *memory )
++{
++    TRACE( "%p\n", memory );
++    HeapFree( GetProcessHeap(), 0, memory );
++    return TRUE;
++}
+diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
+index 04d18ca..72fdc94 100644
+--- a/dlls/winsta/winsta.spec
++++ b/dlls/winsta/winsta.spec
+@@ -33,7 +33,7 @@
+ @ stub WinStationEnumerate_IndexedA
+ @ stub WinStationEnumerate_IndexedW
+ @ stub WinStationFreeGAPMemory
+-@ stub WinStationFreeMemory
++@ stdcall WinStationFreeMemory(ptr)
+ @ stub WinStationGenerateLicense
+ @ stdcall WinStationGetAllProcesses(ptr long ptr ptr)
+ @ stub WinStationGetLanAdapterNameA

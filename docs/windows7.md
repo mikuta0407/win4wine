@@ -30,7 +30,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `imageres`、`sud`、`DeviceCenter` | 文字列とアイコンだけを読む DLL（override なし） |
 | `fundisc`、`fdProxy`、`fdPnp`、`fdprint`、`DeviceDisplayObjectProvider.exe`、`DDOIProxy`、`DDORes`、`DeviceDisplayStatusManager`、`DeviceMetadataParsers`、`dmrc`、`PNPXAssoc`、`PNPXAssocPrx`、`devobj`、`devrtl`、`StructuredQuery`、`prncache`、`prnfldr` | 「デバイスとプリンター」（`DeviceCenter.dll`）が使う Function Discovery、デバイス表示オブジェクトのプロバイダー、プリンター フォルダーなど。Wine に同じ名前の DLL が無いので `system32` に置きます（`.local/assets-win7/devices`）。登録は別の `registry-devices.reg` に入れます |
 | `stobject`、`batmeter`、`mmres`、`SndVol.exe` | 通知領域のシステム アイコン（音量と電源。`batmeter` は電池の表示）、音声の装置のアイコン（Wine の 0224 が装置のプロパティにします）、音量アイコンが開く音量のフライアウトと音量ミキサー。`devices` と同じく `system32` に置きます（`.local/assets-win7/tray`）。登録（システム トレイのオブジェクトと、電源アイコンと電源オプションが読む電源の設定とプラン）は別の `registry-tray.reg` に入れます |
-| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe`、`main.cpl`、`devmgr.dll`、`themecpl.dll`、`themeui.dll`、`desk.cpl` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）と「マウス」「キーボード」（main.cpl。ハードウェアのタブは devmgr.dll）と「個人設定」（themecpl.dll）と「ウィンドウの色とデザイン」（themeui.dll と desk.cpl。desk.cpl は Wine のものの代わりに native）。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
+| `timedate.cpl`、`mmsys.cpl`、`powercfg.cpl`、`powercpl.dll`、`sysdm.cpl`、`netid.dll`、`SystemPropertiesComputerName.exe`、`SystemPropertiesAdvanced.exe`、`SystemPropertiesRemote.exe`、`SystemPropertiesProtection.exe`、`Display.dll`、`shgina.dll`、`systemcpl.dll`、`cttune.exe`、`main.cpl`、`devmgr.dll`、`themecpl.dll`、`themeui.dll`、`desk.cpl`、`usercpl.dll`、`shpafact.dll`、`UserAccountControlSettings.exe`、`UserAccountControlSettings.dll` | 「日付と時刻」（時計のフライアウトの「日付と時刻の設定の変更」から）と「サウンド」（音量アイコンの「再生デバイス」「録音デバイス」から）と電源オプションの詳細設定（powercpl.dll はその変更を書く電源プランのオブジェクト。powrprof.dll の MUI も名前と単位のために置きます）とシステムのプロパティ（「コンピューター名」「ハードウェア」「詳細設定」のタブ）とコントロール パネルの「ディスプレイ」（文字の大きさと画面の解像度のページ。shgina.dll は Display.dll が開くときに作るオブジェクト）と「システム」（systemcpl.dll。「コンピューター」の「プロパティ」）と「ClearType テキスト チューナー」（cttune.exe。「ディスプレイ」の「ClearType テキストの調整」。全ユーザーに当てる昇格用のサーバーは入れません）と「マウス」「キーボード」（main.cpl。ハードウェアのタブは devmgr.dll）と「個人設定」（themecpl.dll）と「ウィンドウの色とデザイン」（themeui.dll と desk.cpl。desk.cpl は Wine のものの代わりに native）と「ユーザー アカウント」（usercpl.dll。shpafact.dll は管理者のページが使う昇格のファクトリ）と「ユーザー アカウント制御の設定」。日付と時刻・タイム ゾーンは Wine の 0213 が、「インターネット時刻」は Wine の w32time（0237）が Linux の設定にします。`devices` と同じく `system32` に置きます（`.local/assets-win7/settings`）。登録（時計のフライアウトのクラスなど）は別の `registry-settings.reg` に入れます |
 | `ncpa.cpl`、`netshell.dll`、`nlaapi.dll`、`wlanutil.dll`、`netcfgx.dll`、`tcpipcfg.dll`、`netcenter.dll`、`qutil.dll`、`pnidui.dll`、`VAN.dll`、`RASMM.dll`、`DriverStore\ja-JP\*.inf_loc`、`setupapi.dll`（データ） | 「ネットワーク接続」（netshell.dll のフォルダー）と接続のプロパティ（netcfgx.dll。ネットワークのコンポーネントとバインド）と「インターネット プロトコル バージョン 4 (TCP/IPv4) のプロパティ」（tcpipcfg.dll）と「ネットワークと共有センター」（netcenter.dll。qutil.dll を import します）と通知領域のネットワークのアイコン（pnidui.dll）とそのフライアウト（VAN.dll。メディア マネージャーが 1 つも無いと閉じるので、ダイヤルアップと VPN の RASMM.dll も置きます）。`devices` と同じく `system32` に置き（`.local/assets-win7/network`。netcfgx.dll は Wine の fake の上に置き、native で読みます）、登録は `registry-network.reg` に入れます。`inf_loc` はコンポーネントの名前の訳（Wine の setupapi が Windows 7 と同じく `system32\DriverStore\<言語>` から読みます）で、イメージのレジストリが持つコンポーネントの INF のものだけを取ります。setupapi.dll はデバイスのクラスのアイコンだけを読み、`C:\w7\res\setupapi.dll` に置きます |
 | `Cursors\aero_*.cur`、`aero_*.ani`、`user32.dll` | Windows 7 の Aero のカーソル（X のカーソルのテーマ `win4wine-win7` にします。I ビームと十字は user32.dll のもの） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
@@ -157,6 +157,21 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Wine に無いビデオ ドライバーのサービスの登録（`Control\Video\{GUID}\Video` の `Service`）も要ります。「ディスプレイ」には
   モニターの EDID の名前（VM なら「QEMU Monitor」）と推奨の解像度が出ます（ログオンの X サーバーのリセットの後、出力の EDID は
   プローブまで無いので、セッションが Wine の前に出力をプローブします。前はログオン直後に「Display1」でした）。
+- ユーザー アカウント: 上の表の `usercpl.dll` と `shpafact.dll` を置き、`registry-settings.reg` に入れます。XP と同じく
+  Linux のアカウントを扱います: `win7.py stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
+  `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
+  `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
+  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0308）、パスワードの有無（0309）、自分と他の人のパスワードの変更と
+  ヒント、名前、画像（shacct.dll の SAM、0312。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
+  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0313〜0315。ホームは残ります）が
+  Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
+  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0310）で開きます。**既知の制限**: パスワードの
+  削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
+  オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
+  開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
+  「ファイル暗号化証明書の管理」（rekeywiz.exe。EFS は Linux に無い）、「ユーザー プロファイルの詳細プロパティの構成」は開きません。
+  「ユーザー アカウント制御設定の変更」は Windows 7 の画面を開き（`win7.py stage` が新しい Windows 7 と同じ既定の値を入れます）、
+  値を書きますが、セッションでそれを読むものはありません。
 - コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`
   を起動し、Wine の shell32 にはその入口が無いので、Wine の 0259 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
   複製。WINE_PROGRAMS でないので Windows 7 の shell32 を使います）で動かし直します。Windows 7 と同じダイアログが開きます。「既定の

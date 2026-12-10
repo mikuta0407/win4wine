@@ -426,7 +426,9 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   同じ形式を Python で読み書きします）。ホームフォルダはほかの人に開きません（0189）。
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0183〜0186）を通して `linuxaccounts.dll` にアカウントを頼み、
   `account`（`session/account.c`）が polkit（`pkexec`）で root の補助プログラム（`session/account-root.c` の `win4wine-account` のコピー）を動かして、
-  Linux と Samba のアカウントを変えます。
+  Linux と Samba のアカウントを変えます。Windows 7 の「ユーザー アカウント」（usercpl.dll）も同じプロバイダーの 64bit 版
+  （`C:\w7\bin`）を使い、Wine の 0308〜0315（一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
+  （windows7.md）。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
@@ -473,7 +475,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
 | .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
-| ネットワーク ドライブ、マイ ネットワーク、共有、ユーザー アカウント、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
+| ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
+| ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |
 | スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面。スクリーンセーバーは ReactOS だけ） |
 | 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
 | Linux の列、ファイルの種類の XP のアイコン | ○ | × |

@@ -180,12 +180,18 @@ class Accounts(unittest.TestCase):
         self.assertEqual(next(row for row in self.machine.passwd() if row[0] == 'anna')[6], '/usr/sbin/nologin')
         self.assertEqual(self.answer(['fullname', 'anna', 'Anna']), ['ok', ''])
 
+    def test_add_without_password(self):
+        # Windows 7's User Accounts makes an account without one: it stays locked.
+        self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n'), ['ok', ''])
+        self.assertIn('anna', self.names())
+        self.assertEqual([argv[0] for argv, _ in self.machine.calls], ['/usr/sbin/useradd'])
+        self.assertNotIn('anna', self.machine.smb)
+
     def test_add_refusals(self):
         self.assertEqual(self.answer(['add', 'Bad Name', 'x'], 'pw\n')[:2], ['error', str(BAD_USERNAME)])
         self.assertEqual(self.answer(['add', 'anna', 'a:b'], 'pw\n')[:2], ['error', str(INVALID_PARAMETER)])
         self.assertEqual(self.answer(['add', 'anna', 'a,b'], 'pw\n')[:2], ['error', str(INVALID_PARAMETER)])
         self.assertEqual(self.answer(['add', 'anna', 'x' * 257], 'pw\n')[:2], ['error', str(INVALID_PARAMETER)])
-        self.assertEqual(self.answer(['add', 'anna', 'x'], '\n')[:2], ['error', str(PASSWORD_TOO_SHORT)])
         self.assertEqual(self.answer(['add', 'anna', 'x'], 'a\rb\n')[:2], ['error', str(INVALID_PARAMETER)])
         self.assertEqual(self.answer(['add', 'anna', 'x'], 'pw\nmore\n')[:2], ['error', str(INVALID_PARAMETER)])
         self.assertEqual(self.answer(['add', 'tester', 'x'], 'pw\n')[:2], ['error', str(USER_EXISTS)])

@@ -79,7 +79,7 @@ USB メモリ、ネットワーク ドライブと共有、ユーザー アカ�
   無効にし、共有を見に来た人を、ログインできないシステム アカウント `win4wine-net` として扱う設定を足します（アカウントが無ければ作ります。元のファイルは `smb.conf.win4wine-orig` に残ります）。この利用者が
   `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）も置きます。
   共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
-- **ユーザー アカウント（XP のシェル）**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
+- **ユーザー アカウント（XP と Windows 7 のシェル）**: XP と Windows 7 の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
   （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account-setup.c` の `.local/bridge/account-setup`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。

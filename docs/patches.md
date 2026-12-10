@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 307 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 315 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -429,6 +429,14 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0305 | netprofm: Windows 7 の非公開の Network List Manager（{A47979D2-...}、`_INetworkListManager`。クラス・インターフェイス・メソッド名は Microsoft の公開シンボルから、値は Windows 7 で測った）をプロセス内で持つ。Linux のインターフェイスからネットワークを作り（ゲートウェイの MAC と DNS サフィックスで識別、「ネットワーク」「識別されていないネットワーク」）、Windows と同じく NetworkList のプロファイルに残し、3 秒ごとに見てイベントを送る。アイコン（pnidui.dll のベンチなど）とプロパティ バッグも同じ形。公開のネットワークにもプロパティ バッグを付け、`GetNetwork` は失敗時に NULL を返す。ネットワークと共有センターの地図とネットワーク、通知領域のネットワーク アイコンが出る | クラスの登録は Windows 7 のシェルのみ（公開側の修正は全シェル） |
 | 0306 | netman: 接続ポイント コンテナ・接続ポイント・列挙子にも `IClientSecurity` を付ける（プロセス内なので何も変えない）。ネットワークのフライアウト（VAN.dll）の RasMM.dll がこれで止まっていた | Windows 7 のシェル（クラスの登録は Windows 7 のみ） |
 | 0307 | control: Windows 7 のシェルでは `control /name 名前 [/page ページ]` を Open Control Panel オブジェクト（0304）で開く（Windows の記載どおり）。フライアウトの「ネットワークと共有センターを開く」が使う | Windows 7 のシェル |
+| 0308 | netapi32: Windows 7 のシェルでは、`NetQueryDisplayInformation` のレベル 1（名前順）をアカウント プロバイダー（0183）から返し、`NetUserChangePassword` は古いパスワードをプロバイダーの `AccountProviderLogonUser`（セッションの利用者の PAM）で確かめてレベル 1003 で新しいものにする。`NetUserModalsGet` のレベル 0 は Windows の既定（最小の長さ 0、最長 42 日、履歴なし）を返す。Windows 7 の「ユーザー アカウント」の「別のアカウントの管理」とパスワードの変更が使う | 一覧とパスワードの変更は Windows 7 のシェル（プロバイダーがあるとき）、レベル 0 はすべてのプログラム |
+| 0309 | advapi32: Windows 7 のシェルでは、ローカルのアカウントの `LogonUserW` をアカウント プロバイダーで確かめる（空のパスワードは `ERROR_ACCOUNT_RESTRICTION`、違えば `ERROR_LOGON_FAILURE`）。「ユーザー アカウント」は空のパスワードを試して、パスワードがあるかを見る。前はスタブで常に成功し、どのアカウントもパスワードなしと出た | Windows 7 のシェル（プロバイダーがあるとき） |
+| 0310 | ole32: Windows 7 のシェルでは、昇格のモニカー「Elevation:Administrator!new:{CLSID}」（CoCreateInstanceAsAdmin、記載あり）でクラスをプロセス内に作る。シェル以外のプロセスは、マニフェストで昇格を求めたプログラムと同じくローダーの方法でトークンを昇格したものにする（「ユーザー アカウント制御の設定」がそれを確かめる）。管理者のパスワードは Linux 側（polkit）が聞く。前は MK_E_SYNTAX で、盾の付いたリンクが何もしなかった | Windows 7 のシェル |
+| 0311 | oleaut32: タイプ ライブラリの REG_EXPAND_SZ のパス（「%SystemRoot%\system32\shgina.dll」）を Windows と同じく展開する。前は展開せず読めなかった（エラー 3） | すべてのプログラム |
+| 0312 | samlib: Windows 7 のシェルでプロバイダーがあるとき、shacct.dll が使う SAM（接続、ドメイン、名前と RID の対応、クラス 21・28・29 の問い合わせとクラス 28 の設定。構造体は phnt の ntsam.h）を、LookupAccountName/Sid と NetUserGetInfo の上に持つ。パスワードのヒントと画像は `HKLM\Software\win4wine\SAM\<RID>` に置く。使わない関数は中止せず STATUS_NOT_IMPLEMENTED | Windows 7 のシェル（プロバイダーがあるとき） |
+| 0313 | userenv: Windows 7 のシェルでは `DeleteProfileW` を成功にする（ホームは消さない。アカウントの削除もホームを残す）。「ユーザー アカウント」はアカウントの前にプロファイルを消し、失敗するとそこで止まっていた | Windows 7 のシェル |
+| 0314 | winsta: Windows 7 のシェルでは、セッションの利用者の「Console」のセッション 1 つを `WinStationEnumerateW` と `WinStationQueryInformationW`（WinStationInformation。構造体は phnt の winsta.h）で返す。`WinStationFreeMemory` を実装。「ユーザー アカウント」がアカウントの削除の前にログオン中かを見る | セッションは Windows 7 のシェル、FreeMemory はすべてのプログラム |
+| 0315 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 
 ## 並び順の考え方
 

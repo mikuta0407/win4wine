@@ -1,4 +1,4 @@
-/* Let XP's User Accounts change this computer's accounts, and XP's Network
+/* Let XP's and Windows 7's User Accounts change this computer's accounts, and XP's Network
  * Connections' Repair clear an interface's neighbour cache. Run as root.
  *
  *   sudo account-setup --user USER           apply it (scripts/setup.sh runs it)
@@ -73,13 +73,13 @@
     "</policyconfig>\n"
 
 static const char ACTION_TEXT[] =
-    POLICY("org.win4wine.account", "Change user accounts from XP's User Accounts",
-           "XP の [ユーザー アカウント] からユーザー アカウントを変更します",
+    POLICY("org.win4wine.account", "Change user accounts from User Accounts",
+           "[ユーザー アカウント] からユーザー アカウントを変更します",
            "Authentication is required to change user accounts", "ユーザー アカウントを変更するには認証が必要です",
            "/usr/local/libexec/win4wine-account");
 static const char NETWORK_ACTION_TEXT[] =
-    POLICY("org.win4wine.network", "Repair a network connection from XP's Network Connections",
-           "XP の [ネットワーク接続] からネットワーク接続を修復します",
+    POLICY("org.win4wine.network", "Repair a network connection from Network Connections",
+           "[ネットワーク接続] からネットワーク接続を修復します",
            "Authentication is required to repair a network connection", "ネットワーク接続を修復するには認証が必要です",
            "/usr/local/libexec/win4wine-network");
 
@@ -232,7 +232,7 @@ int main(int argc, char **argv)
         { NULL, 0, 0, 0, NULL, NULL, NULL },
     };
     GOptionContext *context = g_option_context_new(NULL);
-    g_option_context_set_summary(context, "Let XP's User Accounts change this computer's accounts, and XP's Network\n"
+    g_option_context_set_summary(context, "Let XP's and Windows 7's User Accounts change this computer's accounts, and XP's Network\n"
                                           "Connections' Repair clear an interface's neighbour cache. Run as root.");
     g_option_context_add_main_entries(context, entries, NULL);
     GError *error = NULL;
@@ -270,7 +270,7 @@ int main(int argc, char **argv)
         return 0;
     }
     /* polkit reads its rules and actions again on its own: nothing to restart. */
-    puts("Accounts: XP's User Accounts changes accounts, and Network Connections repairs a connection, "
+    puts("Accounts: User Accounts changes accounts, and Network Connections repairs a connection, "
          "after an administrator's password");
     return 0;
 }

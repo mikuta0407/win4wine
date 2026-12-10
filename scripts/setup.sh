@@ -428,12 +428,12 @@ printf 'Built .local/bridge\n'
 if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/samba-setup" --user "$(id -un)"
 fi
-# XP's User Accounts changes accounts, and Network Connections repairs a
-# connection, through root copies of .local/bridge/win4wine-account and
-# win4wine-network (session/account-root.c, session/network-root.c), which
+# XP's and Windows 7's User Accounts change accounts, and Network Connections
+# repairs a connection, through root copies of .local/bridge/win4wine-account
+# and win4wine-network (session/account-root.c, session/network-root.c), which
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
-if [[ $shell == xp ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+if [[ $shell == xp || $shell == win7 ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/account-setup" --user "$(id -un)"
 fi
 

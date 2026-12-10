@@ -46,8 +46,21 @@ static int converse(int count, const struct pam_message **messages, struct pam_r
     return 0;
 }
 
-/* Whether PASSWORD is the user's. A wrong one takes about two seconds (pam_unix's delay). */
+/* PAM_FAIL_DELAY's function: no delay. */
+static void no_delay(int status, unsigned int microseconds, void *data)
+{
+    (void)status;
+    (void)microseconds;
+    (void)data;
+}
+
 gboolean pam_check(const char *user, const char *password)
+{
+    return pam_check_delay(user, password, TRUE);
+}
+
+/* Whether PASSWORD is the user's. A wrong one takes about two seconds (pam_unix's delay) with DELAY. */
+gboolean pam_check_delay(const char *user, const char *password, gboolean delay)
 {
     static void *library;
     int (*start)(const char *, const char *, const struct pam_conv *, void **);
@@ -69,6 +82,11 @@ gboolean pam_check(const char *user, const char *password)
         return FALSE;
     if (start(LOCK_SERVICE, user, &conversation, &handle) != 0)
         return FALSE;
+    if (!delay) {
+        int (*set_item)(void *, int, const void *) = dlsym(library, "pam_set_item");
+        if (set_item)
+            set_item(handle, 10 /* PAM_FAIL_DELAY */, (const void *)no_delay);
+    }
     status = authenticate(handle, 0);
     if (status == 0) {
         status = account(handle, 0);

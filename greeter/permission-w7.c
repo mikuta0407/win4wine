@@ -119,10 +119,14 @@ static void size(Dialog *dialog, const Prompt *prompt, int *width, int *height)
     *height = l->height;
 }
 
-/* What is at X, Y: Yes, No, the close button or the tile (the user). */
+/* What is at X, Y: Yes, No, the close button or the tile (the user). The
+ * password box is no part of the tile: a click there only types in it. */
 static Target target(Dialog *dialog, const Prompt *prompt, int x, int y)
 {
     const Layout *l = current((W7Dialog *)dialog, prompt);
+    Rect box = l->rects[WR_PASSWORD];
+    if (box.x <= x && x < box.x + box.w && box.y <= y && y < box.y + box.h)
+        return T_NONE;
     static const struct {
         int rect;
         Target target;

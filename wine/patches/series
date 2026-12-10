@@ -305,3 +305,11 @@
 0305-netprofm-win7-private-list-manager.patch
 0306-netman-static-client-security.patch
 0307-control-win7-name.patch
+0308-netapi32-win7-user-accounts.patch
+0309-advapi32-win7-logon-user.patch
+0310-ole32-win7-elevation-moniker.patch
+0311-oleaut32-expand-typelib-path.patch
+0312-samlib-win7-account-provider.patch
+0313-userenv-win7-delete-profile.patch
+0314-winsta-win7-console-session.patch
+0315-winbio-no-units.patch

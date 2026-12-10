@@ -1,0 +1,689 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] samlib: Accounts from the account provider for Windows 7's User Accounts
+
+Purpose: Windows 7's User Accounts could not change a password (with its
+hint), an account's picture or tell whether an account has a password:
+shacct.dll does these through the SAM.
+Windows behavior: shacct.dll connects to the SAM (SamConnect,
+SamOpenDomain on the account domain, SamLookupNamesInDomain or
+SamLookupIdsInDomain, SamOpenUser), queries UserAllInformation (21),
+UserExtendedInformation (28: picture, password hint) and
+UserLogonUIInformation (29: whether the password is blank), and sets class
+28. Layouts as in phnt's ntsam.h.
+Wine before: samlib's functions were stubs that failed or aborted.
+Change: with an account provider in the Windows 7 shell, the SAM's handles
+name accounts that LookupAccountName/Sid and NetUserGetInfo answer from the
+provider; class 21 comes from level 2, class 29 from LogonUserW with a blank
+password, and class 28 is kept in HKLM\Software\win4wine\SAM\<RID> (the
+provider deletes it with the account). What shacct.dll imports but does
+not need here returns STATUS_NOT_IMPLEMENTED instead of aborting.
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7), with
+an account provider; otherwise SamConnect is refused as before.
+---
+ dlls/samlib/Makefile.in |   1 +
+ dlls/samlib/main.c      | 526 +++++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/samlib/samlib.spec |  44 ++--
+ 3 files changed, 549 insertions(+), 22 deletions(-)
+
+diff --git a/dlls/samlib/Makefile.in b/dlls/samlib/Makefile.in
+index 585f7f2..bac2588 100644
+--- a/dlls/samlib/Makefile.in
++++ b/dlls/samlib/Makefile.in
+@@ -1,4 +1,5 @@
+ MODULE    = samlib.dll
++IMPORTS   = advapi32 netapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+diff --git a/dlls/samlib/main.c b/dlls/samlib/main.c
+index baf0392..866b21b 100644
+--- a/dlls/samlib/main.c
++++ b/dlls/samlib/main.c
+@@ -26,27 +26,550 @@
+ #include "windef.h"
+ #include "winbase.h"
+ #include "winternl.h"
++#include "winreg.h"
++#include "lmcons.h"
++#include "lmaccess.h"
++#include "lmapibuf.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(samlib);
+ 
++/* win4wine: in Windows 7's shell, with an account provider (linuxaccounts.dll,
++ * which netapi32 and advapi32 use), a SAM of this computer's accounts for
++ * Windows 7's own components: shacct.dll (User Accounts) opens the accounts
++ * there to keep a password's hint. It knows the accounts by advapi32's
++ * names; it keeps nothing but what it is given to keep (see
++ * SamSetInformationUser). Elsewhere there is no SAM, as before. */
++enum sam_kind { SAM_SERVER = 1, SAM_DOMAIN, SAM_USER };
++
++struct sam_object
++{
++    DWORD magic;
++    enum sam_kind kind;
++    ULONG rid;
++};
++#define SAM_MAGIC 0x4d415357  /* "WSAM" */
++
++static BOOL sam_available(void)
++{
++    static const WCHAR win7[] = L"win7";
++    WCHAR shell[8], provider[MAX_PATH];
++    DWORD size = sizeof(provider);
++
++    if (GetEnvironmentVariableW( L"WIN4WINE_SHELL", shell, ARRAY_SIZE(shell) ) != wcslen( win7 ) ||
++        wcscmp( shell, win7 )) return FALSE;
++    return !RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"AccountProvider", RRF_RT_REG_SZ, NULL,
++                          provider, &size );
++}
++
++static NTSTATUS new_object( enum sam_kind kind, ULONG rid, HANDLE *handle )
++{
++    struct sam_object *object;
++
++    if (!handle) return STATUS_INVALID_PARAMETER;
++    if (!(object = HeapAlloc( GetProcessHeap(), 0, sizeof(*object) ))) return STATUS_NO_MEMORY;
++    object->magic = SAM_MAGIC;
++    object->kind = kind;
++    object->rid = rid;
++    *handle = object;
++    return STATUS_SUCCESS;
++}
++
++static struct sam_object *get_object( HANDLE handle, enum sam_kind kind )
++{
++    struct sam_object *object = handle;
++    if (!object || object->magic != SAM_MAGIC || object->kind != kind) return NULL;
++    return object;
++}
++
++/* The computer's account domain's SID (S-1-5-21-0-0-0 in Wine). */
++static BOOL domain_sid( SID *sid, DWORD size )
++{
++    WCHAR name[MAX_COMPUTERNAME_LENGTH + 2], domain[MAX_COMPUTERNAME_LENGTH + 1];
++    DWORD name_size = ARRAY_SIZE(domain), sid_size = size, domain_size = ARRAY_SIZE(domain);
++    SID_NAME_USE use;
++
++    if (!GetComputerNameW( domain, &name_size )) return FALSE;
++    lstrcpyW( name, domain );
++    return LookupAccountNameW( NULL, name, sid, &sid_size, domain, &domain_size, &use ) && use == SidTypeDomain;
++}
++
+ /***********************************************************************
+  *           SamConnect   (SAMLIB.@)
+  */
+ NTSTATUS WINAPI SamConnect( UNICODE_STRING *server, HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr )
+ {
++    if (sam_available())
++    {
++        TRACE( "%#lx\n", access );
++        return new_object( SAM_SERVER, 0, handle );
++    }
+     FIXME( "%s %p %#lx %p: no SAM\n", server ? debugstr_wn(server->Buffer, server->Length / sizeof(WCHAR)) : "(null)", handle, access, attr );
+     if (handle) *handle = NULL;
+     return STATUS_ACCESS_DENIED;
+ }
+ 
++/***********************************************************************
++ *           SamOpenDomain   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamOpenDomain( HANDLE server, ACCESS_MASK access, PSID sid, HANDLE *handle )
++{
++    BYTE buffer[SECURITY_MAX_SID_SIZE];
++
++    TRACE( "%p %#lx %p\n", server, access, sid );
++    if (!get_object( server, SAM_SERVER )) return STATUS_INVALID_HANDLE;
++    if (!sid || !domain_sid( (SID *)buffer, sizeof(buffer) ) || !EqualSid( sid, buffer ))
++        return STATUS_NO_SUCH_DOMAIN;
++    return new_object( SAM_DOMAIN, 0, handle );
++}
++
++/***********************************************************************
++ *           SamLookupNamesInDomain   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamLookupNamesInDomain( HANDLE handle, ULONG count, UNICODE_STRING *names, ULONG **rids,
++                                        SID_NAME_USE **uses )
++{
++    ULONG i, found = 0;
++
++    TRACE( "%p %lu\n", handle, count );
++    if (!get_object( handle, SAM_DOMAIN )) return STATUS_INVALID_HANDLE;
++    if (!names || !rids || !uses || !count) return STATUS_INVALID_PARAMETER;
++    *rids = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(**rids) );
++    *uses = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(**uses) );
++    if (!*rids || !*uses)
++    {
++        HeapFree( GetProcessHeap(), 0, *rids );
++        HeapFree( GetProcessHeap(), 0, *uses );
++        *rids = NULL;
++        *uses = NULL;
++        return STATUS_NO_MEMORY;
++    }
++    for (i = 0; i < count; i++)
++    {
++        WCHAR name[257], domain[MAX_COMPUTERNAME_LENGTH + 1];
++        BYTE sid[SECURITY_MAX_SID_SIZE];
++        DWORD sid_size = sizeof(sid), domain_size = ARRAY_SIZE(domain), len = names[i].Length / sizeof(WCHAR);
++        SID_NAME_USE use;
++
++        (*uses)[i] = SidTypeUnknown;
++        if (len >= ARRAY_SIZE(name)) continue;
++        memcpy( name, names[i].Buffer, len * sizeof(WCHAR) );
++        name[len] = 0;
++        TRACE( "%s\n", debugstr_w(name) );
++        if (!LookupAccountNameW( NULL, name, sid, &sid_size, domain, &domain_size, &use ) || use != SidTypeUser)
++            continue;
++        (*rids)[i] = *GetSidSubAuthority( sid, *GetSidSubAuthorityCount( sid ) - 1 );
++        (*uses)[i] = use;
++        found++;
++    }
++    return found == count ? STATUS_SUCCESS : found ? STATUS_SOME_NOT_MAPPED : STATUS_NONE_MAPPED;
++}
++
++/***********************************************************************
++ *           SamOpenUser   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamOpenUser( HANDLE domain, ACCESS_MASK access, ULONG rid, HANDLE *handle )
++{
++    TRACE( "%p %#lx %lu\n", domain, access, rid );
++    if (!get_object( domain, SAM_DOMAIN )) return STATUS_INVALID_HANDLE;
++    return new_object( SAM_USER, rid, handle );
++}
++
++/***********************************************************************
++ *           SamRidToSid   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamRidToSid( HANDLE handle, ULONG rid, PSID *sid )
++{
++    BYTE buffer[SECURITY_MAX_SID_SIZE];
++    SID *domain = (SID *)buffer, *out;
++
++    TRACE( "%p %lu\n", handle, rid );
++    if (!get_object( handle, SAM_DOMAIN ) && !get_object( handle, SAM_USER )) return STATUS_INVALID_HANDLE;
++    if (!sid || !domain_sid( domain, sizeof(buffer) )) return STATUS_INVALID_PARAMETER;
++    if (!(out = HeapAlloc( GetProcessHeap(), 0, GetSidLengthRequired( domain->SubAuthorityCount + 1 ) )))
++        return STATUS_NO_MEMORY;
++    InitializeSid( out, &domain->IdentifierAuthority, domain->SubAuthorityCount + 1 );
++    memcpy( out->SubAuthority, domain->SubAuthority, domain->SubAuthorityCount * sizeof(DWORD) );
++    out->SubAuthority[domain->SubAuthorityCount] = rid;
++    *sid = out;
++    return STATUS_SUCCESS;
++}
++
++/* USER_ALL_INFORMATION, as [MS-SAMR] 2.2.6.6 has it (SAMPR_USER_ALL_INFORMATION) */
++typedef struct
++{
++    LARGE_INTEGER LastLogon, LastLogoff, PasswordLastSet, AccountExpires, PasswordCanChange, PasswordMustChange;
++    UNICODE_STRING UserName, FullName, HomeDirectory, HomeDirectoryDrive, ScriptPath, ProfilePath, AdminComment,
++                   WorkStations, UserComment, Parameters, LmPassword, NtPassword, PrivateData;
++    struct { ULONG Length; UCHAR *SecurityDescriptor; } SecurityDescriptor;
++    ULONG UserId, PrimaryGroupId, UserAccountControl, WhichFields;
++    struct { USHORT UnitsPerWeek; UCHAR *LogonHours; } LogonHours;
++    USHORT BadPasswordCount, LogonCount, CountryCode, CodePage;
++    BOOLEAN LmPasswordPresent, NtPasswordPresent, PasswordExpired, PrivateDataSensitive;
++} USER_ALL_INFORMATION;
++
++#define UserAllInformation 21
++#define USER_ALL_USERNAME 0x00000001
++#define USER_ALL_FULLNAME 0x00000002
++#define USER_ALL_USERID 0x00000004
++#define USER_ALL_PRIMARYGROUPID 0x00000008
++#define USER_ALL_ADMINCOMMENT 0x00000010
++#define USER_ALL_USERCOMMENT 0x00000020
++#define USER_ALL_ACCOUNTEXPIRES 0x00020000
++#define USER_ALL_USERACCOUNTCONTROL 0x00100000
++#define USER_ALL_LOGONHOURS 0x00002000
++#define USER_ACCOUNT_DISABLED 0x00000001
++#define USER_PASSWORD_NOT_REQUIRED 0x00000004
++#define USER_NORMAL_ACCOUNT 0x00000010
++#define USER_DONT_EXPIRE_PASSWORD 0x00000200
++
++/* The name of the account RID, from advapi32 (the provider's). */
++static BOOL user_name( ULONG rid, WCHAR *name, DWORD size )
++{
++    BYTE domain_buffer[SECURITY_MAX_SID_SIZE], sid_buffer[SECURITY_MAX_SID_SIZE];
++    SID *domain = (SID *)domain_buffer, *sid = (SID *)sid_buffer;
++    WCHAR domain_name[MAX_COMPUTERNAME_LENGTH + 1];
++    DWORD domain_size = ARRAY_SIZE(domain_name);
++    SID_NAME_USE use;
++
++    if (!domain_sid( domain, sizeof(domain_buffer) )) return FALSE;
++    InitializeSid( sid, &domain->IdentifierAuthority, domain->SubAuthorityCount + 1 );
++    memcpy( sid->SubAuthority, domain->SubAuthority, domain->SubAuthorityCount * sizeof(DWORD) );
++    sid->SubAuthority[domain->SubAuthorityCount] = rid;
++    return LookupAccountSidW( NULL, sid, name, &size, domain_name, &domain_size, &use ) && use == SidTypeUser;
++}
++
++static void put_string( UNICODE_STRING *string, WCHAR **end, const WCHAR *text )
++{
++    size_t len = text ? wcslen( text ) : 0;
++    memcpy( *end, text ? text : L"", (len + 1) * sizeof(WCHAR) );
++    string->Buffer = *end;
++    string->Length = len * sizeof(WCHAR);
++    string->MaximumLength = string->Length + sizeof(WCHAR);
++    *end += len + 1;
++}
++
++/* An account's USER_ALL_INFORMATION, from netapi32 (the provider's). */
++static NTSTATUS query_all( ULONG rid, void **buffer )
++{
++    WCHAR name[257];
++    USER_INFO_2 *info;
++    USER_ALL_INFORMATION *all;
++    WCHAR *end;
++    size_t size;
++
++    if (!user_name( rid, name, ARRAY_SIZE(name) )) return STATUS_NO_SUCH_USER;
++    if (NetUserGetInfo( NULL, name, 2, (BYTE **)&info )) return STATUS_NO_SUCH_USER;
++    size = sizeof(*all) + 22 +
++           (wcslen( info->usri2_name ) + wcslen( info->usri2_full_name ? info->usri2_full_name : L"" ) +
++            wcslen( info->usri2_comment ? info->usri2_comment : L"" ) +
++            wcslen( info->usri2_usr_comment ? info->usri2_usr_comment : L"" ) + 4) * sizeof(WCHAR);
++    if (!(all = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size )))
++    {
++        NetApiBufferFree( info );
++        return STATUS_NO_MEMORY;
++    }
++    all->LogonHours.UnitsPerWeek = 168;
++    all->LogonHours.LogonHours = (UCHAR *)(all + 1);
++    memset( all->LogonHours.LogonHours, 0xff, 21 );
++    end = (WCHAR *)((UCHAR *)(all + 1) + 22);  /* the strings after the hours, aligned */
++    put_string( &all->UserName, &end, info->usri2_name );
++    put_string( &all->FullName, &end, info->usri2_full_name );
++    put_string( &all->AdminComment, &end, info->usri2_comment );
++    put_string( &all->UserComment, &end, info->usri2_usr_comment );
++    all->AccountExpires.QuadPart = all->PasswordMustChange.QuadPart = 0x7fffffffffffffff;
++    all->UserId = rid;
++    all->PrimaryGroupId = 513;  /* DOMAIN_GROUP_RID_USERS */
++    all->UserAccountControl = USER_NORMAL_ACCOUNT;
++    if (info->usri2_flags & UF_ACCOUNTDISABLE) all->UserAccountControl |= USER_ACCOUNT_DISABLED;
++    if (info->usri2_flags & UF_PASSWD_NOTREQD) all->UserAccountControl |= USER_PASSWORD_NOT_REQUIRED;
++    if (info->usri2_flags & UF_DONT_EXPIRE_PASSWD) all->UserAccountControl |= USER_DONT_EXPIRE_PASSWORD;
++    all->WhichFields = USER_ALL_USERNAME | USER_ALL_FULLNAME | USER_ALL_USERID | USER_ALL_PRIMARYGROUPID |
++                       USER_ALL_ADMINCOMMENT | USER_ALL_USERCOMMENT | USER_ALL_ACCOUNTEXPIRES |
++                       USER_ALL_USERACCOUNTCONTROL | USER_ALL_LOGONHOURS;
++    all->NtPasswordPresent = TRUE;
++    NetApiBufferFree( info );
++    *buffer = all;
++    return STATUS_SUCCESS;
++}
++
++/* USER_EXTENDED_INFORMATION and USER_LOGON_UI_INFORMATION, which [MS-SAMR]
++ * leaves out, as System Informer's phnt (ntsam.h) has them. Windows keeps the
++ * extended fields in the SAM; Linux has none of them, so they are kept in the
++ * prefix, under HKLM\Software\win4wine\SAM\<RID>. */
++typedef struct
++{
++    ULONG Size;
++    UCHAR *Data;
++} SAM_BYTE_ARRAY_32K;
++
++typedef struct
++{
++    ULONG ExtendedWhichFields;
++    SAM_BYTE_ARRAY_32K UserTile;
++    UNICODE_STRING PasswordHint;
++    BOOLEAN DontShowInLogonUI;
++    SAM_BYTE_ARRAY_32K ShellAdminObjectProperties;
++} USER_EXTENDED_INFORMATION;
++
++typedef struct
++{
++    BOOLEAN PasswordIsBlank;
++    BOOLEAN AccountIsDisabled;
++} USER_LOGON_UI_INFORMATION;
++
++#define UserExtendedInformation 28
++#define UserLogonUIInformation 29
++#define USER_EXTENDED_FIELD_USER_TILE 0x00001000
++#define USER_EXTENDED_FIELD_PASSWORD_HINT 0x00002000
++#define USER_EXTENDED_FIELD_DONT_SHOW_IN_LOGON_UI 0x00004000
++#define USER_EXTENDED_FIELD_SHELL_ADMIN_OBJECT_PROPERTIES 0x00008000
++#define EXTENDED_FIELDS (USER_EXTENDED_FIELD_USER_TILE | USER_EXTENDED_FIELD_PASSWORD_HINT | \
++                         USER_EXTENDED_FIELD_DONT_SHOW_IN_LOGON_UI | USER_EXTENDED_FIELD_SHELL_ADMIN_OBJECT_PROPERTIES)
++#define BYTE_ARRAY_MAX 32768
++
++static HKEY open_account_key( ULONG rid, BOOL create )
++{
++    WCHAR path[64];
++    HKEY key;
++
++    swprintf( path, ARRAY_SIZE(path), L"Software\\win4wine\\SAM\\%lu", rid );
++    if (create ? RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )
++               : RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key )) return NULL;
++    return key;
++}
++
++/* The size of value NAME (0 if none), or its bytes to DATA. */
++static DWORD read_value( HKEY key, const WCHAR *name, void *data, DWORD size )
++{
++    if (!key || RegQueryValueExW( key, name, NULL, NULL, data, &size )) return 0;
++    return size;
++}
++
++static NTSTATUS query_extended( ULONG rid, void **buffer )
++{
++    HKEY key = open_account_key( rid, FALSE );
++    DWORD tile = read_value( key, L"UserTile", NULL, 0 ), hint = read_value( key, L"PasswordHint", NULL, 0 );
++    DWORD shell = read_value( key, L"ShellAdminObjectProperties", NULL, 0 ), hidden = 0;
++    USER_EXTENDED_INFORMATION *info;
++    UCHAR *end;
++
++    if (tile > BYTE_ARRAY_MAX) tile = 0;
++    if (shell > BYTE_ARRAY_MAX) shell = 0;
++    hint &= ~1;
++    if (!(info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*info) + hint + sizeof(WCHAR) + tile + shell )))
++    {
++        if (key) RegCloseKey( key );
++        return STATUS_NO_MEMORY;
++    }
++    info->ExtendedWhichFields = EXTENDED_FIELDS;
++    end = (UCHAR *)(info + 1);
++    info->PasswordHint.Buffer = (WCHAR *)end;
++    hint = read_value( key, L"PasswordHint", end, hint ) & ~1;
++    if (hint && !((WCHAR *)end)[hint / sizeof(WCHAR) - 1]) hint -= sizeof(WCHAR);
++    info->PasswordHint.Length = hint;
++    info->PasswordHint.MaximumLength = hint + sizeof(WCHAR);
++    end += hint + sizeof(WCHAR);
++    if (tile)
++    {
++        info->UserTile.Data = end;
++        info->UserTile.Size = read_value( key, L"UserTile", end, tile );
++        end += tile;
++    }
++    if (shell)
++    {
++        info->ShellAdminObjectProperties.Data = end;
++        info->ShellAdminObjectProperties.Size = read_value( key, L"ShellAdminObjectProperties", end, shell );
++    }
++    read_value( key, L"DontShowInLogonUI", &hidden, sizeof(hidden) );
++    info->DontShowInLogonUI = !!hidden;
++    if (key) RegCloseKey( key );
++    *buffer = info;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS set_extended( ULONG rid, const USER_EXTENDED_INFORMATION *info )
++{
++    ULONG fields = info->ExtendedWhichFields;
++    HKEY key;
++    LONG ret = 0;
++
++    TRACE( "rid %lu fields %#lx\n", rid, fields );
++    if (fields & ~EXTENDED_FIELDS)
++    {
++        FIXME( "fields %#lx: not supported\n", fields & ~EXTENDED_FIELDS );
++        return STATUS_INVALID_PARAMETER;
++    }
++    if (!fields) return STATUS_SUCCESS;
++    if (!(key = open_account_key( rid, TRUE ))) return STATUS_ACCESS_DENIED;
++    if (fields & USER_EXTENDED_FIELD_PASSWORD_HINT)
++    {
++        WCHAR *hint = HeapAlloc( GetProcessHeap(), 0, info->PasswordHint.Length + sizeof(WCHAR) );
++        if (!hint) ret = ERROR_NOT_ENOUGH_MEMORY;
++        else
++        {
++            memcpy( hint, info->PasswordHint.Buffer, info->PasswordHint.Length );
++            hint[info->PasswordHint.Length / sizeof(WCHAR)] = 0;
++            ret = RegSetValueExW( key, L"PasswordHint", 0, REG_SZ, (BYTE *)hint, info->PasswordHint.Length + sizeof(WCHAR) );
++            HeapFree( GetProcessHeap(), 0, hint );
++        }
++    }
++    if (!ret && (fields & USER_EXTENDED_FIELD_USER_TILE))
++        ret = info->UserTile.Size > BYTE_ARRAY_MAX ? ERROR_INVALID_PARAMETER
++            : RegSetValueExW( key, L"UserTile", 0, REG_BINARY, info->UserTile.Data, info->UserTile.Size );
++    if (!ret && (fields & USER_EXTENDED_FIELD_SHELL_ADMIN_OBJECT_PROPERTIES))
++        ret = info->ShellAdminObjectProperties.Size > BYTE_ARRAY_MAX ? ERROR_INVALID_PARAMETER
++            : RegSetValueExW( key, L"ShellAdminObjectProperties", 0, REG_BINARY, info->ShellAdminObjectProperties.Data,
++                              info->ShellAdminObjectProperties.Size );
++    if (!ret && (fields & USER_EXTENDED_FIELD_DONT_SHOW_IN_LOGON_UI))
++    {
++        DWORD hidden = info->DontShowInLogonUI;
++        ret = RegSetValueExW( key, L"DontShowInLogonUI", 0, REG_DWORD, (BYTE *)&hidden, sizeof(hidden) );
++    }
++    RegCloseKey( key );
++    return ret == ERROR_INVALID_PARAMETER ? STATUS_INVALID_PARAMETER : ret ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
++}
++
++/* Whether the password is blank, as LogonUser (the provider's) tells. */
++static NTSTATUS query_logon_ui( ULONG rid, void **buffer )
++{
++    USER_LOGON_UI_INFORMATION *info;
++    WCHAR name[257];
++    HANDLE token;
++
++    if (!user_name( rid, name, ARRAY_SIZE(name) )) return STATUS_NO_SUCH_USER;
++    if (!(info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*info) ))) return STATUS_NO_MEMORY;
++    if (LogonUserW( name, NULL, L"", 2 /* LOGON32_LOGON_INTERACTIVE */, 0 /* LOGON32_PROVIDER_DEFAULT */, &token ))
++    {
++        info->PasswordIsBlank = TRUE;
++        CloseHandle( token );
++    }
++    else info->PasswordIsBlank = GetLastError() == ERROR_ACCOUNT_RESTRICTION;
++    *buffer = info;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           SamQueryInformationUser   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamQueryInformationUser( HANDLE handle, ULONG class, void **buffer )
++{
++    struct sam_object *user = get_object( handle, SAM_USER );
++
++    if (!user) return STATUS_INVALID_HANDLE;
++    if (!buffer) return STATUS_INVALID_PARAMETER;
++    *buffer = NULL;
++    TRACE( "%p (rid %lu) class %lu\n", handle, user->rid, class );
++    if (class == UserAllInformation) return query_all( user->rid, buffer );
++    if (class == UserExtendedInformation) return query_extended( user->rid, buffer );
++    if (class == UserLogonUIInformation) return query_logon_ui( user->rid, buffer );
++    FIXME( "class %lu: not supported\n", class );
++    return STATUS_INVALID_INFO_CLASS;
++}
++
++/***********************************************************************
++ *           SamSetInformationUser   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamSetInformationUser( HANDLE handle, ULONG class, void *buffer )
++{
++    struct sam_object *user = get_object( handle, SAM_USER );
++
++    if (!user) return STATUS_INVALID_HANDLE;
++    if (!buffer) return STATUS_INVALID_PARAMETER;
++    TRACE( "%p (rid %lu) class %lu\n", handle, user->rid, class );
++    if (class == UserExtendedInformation) return set_extended( user->rid, buffer );
++    FIXME( "class %lu: not supported\n", class );
++    return STATUS_INVALID_INFO_CLASS;
++}
++
++/***********************************************************************
++ *           SamLookupIdsInDomain   (SAMLIB.@)
++ */
++NTSTATUS WINAPI SamLookupIdsInDomain( HANDLE handle, ULONG count, ULONG *rids, UNICODE_STRING **names,
++                                      SID_NAME_USE **uses )
++{
++    BYTE buffer[SECURITY_MAX_SID_SIZE];
++    SID *domain = (SID *)buffer;
++    ULONG i, found = 0;
++
++    TRACE( "%p %lu\n", handle, count );
++    if (!get_object( handle, SAM_DOMAIN )) return STATUS_INVALID_HANDLE;
++    if (!rids || !names || !count) return STATUS_INVALID_PARAMETER;
++    if (!domain_sid( domain, sizeof(buffer) )) return STATUS_INTERNAL_ERROR;
++    /* the strings after the UNICODE_STRINGs, in one block for SamFreeMemory */
++    if (!(*names = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, count * (sizeof(**names) + 257 * sizeof(WCHAR)) )))
++        return STATUS_NO_MEMORY;
++    if (uses && !(*uses = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(**uses) )))
++    {
++        HeapFree( GetProcessHeap(), 0, *names );
++        *names = NULL;
++        return STATUS_NO_MEMORY;
++    }
++    for (i = 0; i < count; i++)
++    {
++        BYTE sid_buffer[SECURITY_MAX_SID_SIZE];
++        SID *sid = (SID *)sid_buffer;
++        WCHAR *name = (WCHAR *)(*names + count) + i * 257, domain_name[MAX_COMPUTERNAME_LENGTH + 1];
++        DWORD name_size = 257, domain_size = ARRAY_SIZE(domain_name);
++        SID_NAME_USE use;
++
++        if (uses) (*uses)[i] = SidTypeUnknown;
++        InitializeSid( sid, &domain->IdentifierAuthority, domain->SubAuthorityCount + 1 );
++        memcpy( sid->SubAuthority, domain->SubAuthority, domain->SubAuthorityCount * sizeof(DWORD) );
++        sid->SubAuthority[domain->SubAuthorityCount] = rids[i];
++        if (!LookupAccountSidW( NULL, sid, name, &name_size, domain_name, &domain_size, &use )) continue;
++        TRACE( "%lu: %s\n", rids[i], debugstr_w(name) );
++        (*names)[i].Buffer = name;
++        (*names)[i].Length = lstrlenW( name ) * sizeof(WCHAR);
++        (*names)[i].MaximumLength = (*names)[i].Length + sizeof(WCHAR);
++        if (uses) (*uses)[i] = use;
++        found++;
++    }
++    return found == count ? STATUS_SUCCESS : found ? STATUS_SOME_NOT_MAPPED : STATUS_NONE_MAPPED;
++}
++
++/* What else Windows 7's shacct.dll may ask, which this SAM has not: refused,
++ * rather than ending the process as a stub does. */
++#define NOT_HERE(name, params, ...) \
++    NTSTATUS WINAPI name params \
++    { \
++        FIXME( "not supported\n" ); \
++        __VA_ARGS__; \
++        return STATUS_NOT_IMPLEMENTED; \
++    }
++
++NOT_HERE( SamDeleteAlias, (HANDLE alias) )
++NOT_HERE( SamDeleteUser, (HANDLE user) )
++NOT_HERE( SamSetInformationAlias, (HANDLE alias, ULONG class, void *buffer) )
++NOT_HERE( SamCreateAliasInDomain, (HANDLE domain, UNICODE_STRING *name, ACCESS_MASK access, HANDLE *alias, ULONG *rid),
++          if (alias) *alias = NULL )
++NOT_HERE( SamCreateUserInDomain, (HANDLE domain, UNICODE_STRING *name, ACCESS_MASK access, HANDLE *user, ULONG *rid),
++          if (user) *user = NULL )
++NOT_HERE( SamAddMemberToAlias, (HANDLE alias, PSID member) )
++NOT_HERE( SamRemoveMemberFromAlias, (HANDLE alias, PSID member) )
++NOT_HERE( SamGetMembersInAlias, (HANDLE alias, PSID **members, ULONG *count), if (count) *count = 0 )
++NOT_HERE( SamQueryInformationAlias, (HANDLE alias, ULONG class, void **buffer), if (buffer) *buffer = NULL )
++NOT_HERE( SamOpenAlias, (HANDLE domain, ACCESS_MASK access, ULONG rid, HANDLE *alias), if (alias) *alias = NULL )
++NOT_HERE( SamEnumerateAliasesInDomain, (HANDLE domain, ULONG *context, void **buffer, ULONG preferred, ULONG *count),
++          if (count) *count = 0 )
++NOT_HERE( SamEnumerateUsersInDomain, (HANDLE domain, ULONG *context, ULONG control, void **buffer, ULONG preferred,
++                                      ULONG *count), if (count) *count = 0 )
++NOT_HERE( SamRegisterObjectChangeNotification, (ULONG type, HANDLE event) )
++NOT_HERE( SamUnregisterObjectChangeNotification, (ULONG type, HANDLE event) )
++
+ /***********************************************************************
+  *           SamCloseHandle   (SAMLIB.@)
+  */
+ NTSTATUS WINAPI SamCloseHandle( HANDLE handle )
+ {
++    struct sam_object *object = handle;
++
+     TRACE( "%p\n", handle );
+-    return handle ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
++    if (!handle) return STATUS_SUCCESS;
++    if (object->magic != SAM_MAGIC) return STATUS_INVALID_HANDLE;
++    object->magic = 0;
++    HeapFree( GetProcessHeap(), 0, object );
++    return STATUS_SUCCESS;
+ }
+ 
+ /***********************************************************************
+@@ -55,5 +578,6 @@ NTSTATUS WINAPI SamCloseHandle( HANDLE handle )
+ NTSTATUS WINAPI SamFreeMemory( void *buffer )
+ {
+     TRACE( "%p\n", buffer );
++    HeapFree( GetProcessHeap(), 0, buffer );
+     return STATUS_SUCCESS;
+ }
+diff --git a/dlls/samlib/samlib.spec b/dlls/samlib/samlib.spec
+index c24bf20..b2ca589 100644
+--- a/dlls/samlib/samlib.spec
++++ b/dlls/samlib/samlib.spec
+@@ -1,61 +1,63 @@
+-@ stub SamAddMemberToAlias
++@ stdcall SamAddMemberToAlias(ptr ptr)
+ @ stub SamAddMemberToGroup
+ @ stub SamAddMultipleMembersToAlias
++@ stub SamChangePasswordUser
+ @ stub SamChangePasswordUser2
+ @ stub SamChangePasswordUser3
+-@ stub SamChangePasswordUser
+ @ stdcall SamCloseHandle(ptr)
+ @ stdcall SamConnect(ptr ptr long ptr)
+ @ stub SamConnectWithCreds
+-@ stub SamCreateAliasInDomain
++@ stdcall SamCreateAliasInDomain(ptr ptr long ptr ptr)
+ @ stub SamCreateGroupInDomain
+ @ stub SamCreateUser2InDomain
+-@ stub SamCreateUserInDomain
+-@ stub SamDeleteAlias
++@ stdcall SamCreateUserInDomain(ptr ptr long ptr ptr)
++@ stdcall SamDeleteAlias(ptr)
+ @ stub SamDeleteGroup
+-@ stub SamDeleteUser
+-@ stub SamEnumerateAliasesInDomain
++@ stdcall SamDeleteUser(ptr)
++@ stdcall SamEnumerateAliasesInDomain(ptr ptr ptr long ptr)
+ @ stub SamEnumerateDomainsInSamServer
+ @ stub SamEnumerateGroupsInDomain
+-@ stub SamEnumerateUsersInDomain
++@ stdcall SamEnumerateUsersInDomain(ptr ptr long ptr long ptr)
+ @ stdcall SamFreeMemory(ptr)
+ @ stub SamGetAliasMembership
+ @ stub SamGetCompatibilityMode
+ @ stub SamGetDisplayEnumerationIndex
+ @ stub SamGetGroupsForUser
+-@ stub SamGetMembersInAlias
++@ stdcall SamGetMembersInAlias(ptr ptr ptr)
+ @ stub SamGetMembersInGroup
+ @ stub SamLookupDomainInSamServer
+-@ stub SamLookupIdsInDomain
+-@ stub SamLookupNamesInDomain
+-@ stub SamOpenAlias
+-@ stub SamOpenDomain
++@ stdcall SamLookupIdsInDomain(ptr long ptr ptr ptr)
++@ stdcall SamLookupNamesInDomain(ptr long ptr ptr ptr)
++@ stdcall SamOpenAlias(ptr long long ptr)
++@ stdcall SamOpenDomain(ptr long ptr ptr)
+ @ stub SamOpenGroup
+-@ stub SamOpenUser
++@ stdcall SamOpenUser(ptr long long ptr)
+ @ stub SamQueryDisplayInformation
+-@ stub SamQueryInformationAlias
++@ stdcall SamQueryInformationAlias(ptr long ptr)
+ @ stub SamQueryInformationDomain
+ @ stub SamQueryInformationGroup
+-@ stub SamQueryInformationUser
++@ stdcall SamQueryInformationUser(ptr long ptr)
+ @ stub SamQuerySecurityObject
+-@ stub SamRemoveMemberFromAlias
++@ stdcall SamRegisterObjectChangeNotification(long ptr)
++@ stdcall SamRemoveMemberFromAlias(ptr ptr)
+ @ stub SamRemoveMemberFromForeignDomain
+ @ stub SamRemoveMemberFromGroup
+ @ stub SamRemoveMultipleMembersFromAlias
+-@ stub SamRidToSid
+-@ stub SamSetInformationAlias
++@ stdcall SamRidToSid(ptr long ptr)
++@ stdcall SamSetInformationAlias(ptr long ptr)
+ @ stub SamSetInformationDomain
+ @ stub SamSetInformationGroup
+-@ stub SamSetInformationUser
++@ stdcall SamSetInformationUser(ptr long ptr)
+ @ stub SamSetMemberAttributesOfGroup
+ @ stub SamSetSecurityObject
+ @ stub SamShutdownSamServer
+ @ stub SamTestPrivateFunctionsDomain
+ @ stub SamTestPrivateFunctionsUser
++@ stdcall SamUnregisterObjectChangeNotification(long ptr)
+ @ stub SamiChangeKeys
++@ stub SamiChangePasswordUser
+ @ stub SamiChangePasswordUser2
+ @ stub SamiChangePasswordUser3
+-@ stub SamiChangePasswordUser
+ @ stub SamiEncryptPasswords
+ @ stub SamiGetBootKeyInformation
+ @ stub SamiLmChangePasswordUser

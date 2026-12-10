@@ -1,0 +1,108 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ole32: The elevation moniker in the Windows 7 shell
+
+Purpose: Windows 7's User Accounts' administrator links (change the
+account type, manage another account) and "Change User Account Control
+settings" did nothing.
+Windows behavior: they create their objects with CoGetObject
+"Elevation:Administrator!new:{CLSID}" (CoCreateInstanceAsAdmin,
+documented: "The COM Elevation Moniker"): after the consent prompt, the
+object runs in an elevated process. User Account Control Settings checks
+that its process is elevated (TokenElevationType).
+Wine before: MkParseDisplayName knows no "Elevation:" moniker, and
+CoGetObject failed with MK_E_SYNTAX.
+Change: in the Windows 7 shell, "Elevation:Administrator!new:" and
+"Elevation:Highest!new:" create the class in the process; a process other
+than the shell's gets its token's elevated twin first, as the loader gives
+it to a program that asks for it (the shell's own would pass it on to what
+it starts). The Linux side asks for an administrator's password where a
+change needs one (polkit).
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7).
+---
+ dlls/ole32/compobj.c | 59 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+diff --git a/dlls/ole32/compobj.c b/dlls/ole32/compobj.c
+index b6348e4..deb7db2 100644
+--- a/dlls/ole32/compobj.c
++++ b/dlls/ole32/compobj.c
+@@ -60,6 +60,8 @@
+ #include "moniker.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
++#include "ddk/ntddk.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ole);
+ 
+@@ -727,6 +729,60 @@ HRESULT WINAPI CoAllowSetForegroundWindow(IUnknown *pUnk, void *pvReserved)
+  * SEE ALSO
+  *  MkParseDisplayName.
+  */
++/* The process gets its token's elevated twin, as the loader gives it to a
++ * program whose manifest asks for an administrator (ntdll's elevate_token).
++ * Not the shell's process: what it starts would inherit it. */
++static void elevate_process(void)
++{
++    PROCESS_ACCESS_TOKEN token;
++    TOKEN_ELEVATION_TYPE type;
++    TOKEN_LINKED_TOKEN linked;
++    DWORD shell_process = 0;
++    HWND shell = GetShellWindow();
++
++    if (shell) GetWindowThreadProcessId( shell, &shell_process );
++    if (shell_process == GetCurrentProcessId()) return;
++    if (NtQueryInformationToken( GetCurrentProcessToken(), TokenElevationType, &type, sizeof(type), NULL )
++            || type != TokenElevationTypeLimited)
++        return;
++    if (NtQueryInformationToken( GetCurrentProcessToken(), TokenLinkedToken, &linked, sizeof(linked), NULL ))
++        return;
++    if (!NtDuplicateToken( linked.LinkedToken, 0, NULL, FALSE, TokenPrimary, &token.Token ))
++    {
++        TRACE("elevating the process\n");
++        token.Thread = NULL;
++        NtSetInformationProcess( GetCurrentProcess(), ProcessAccessToken, &token, sizeof(token) );
++        NtClose( token.Token );
++    }
++    NtClose( linked.LinkedToken );
++}
++
++/* win4wine: the elevation moniker, "Elevation:Administrator!new:{CLSID}" or
++ * "Elevation:Highest!new:{CLSID}" (CoCreateInstanceAsAdmin), in the Windows 7
++ * shell's processes: the Linux side asks for the administrator's password
++ * where a change needs it (polkit), so the object is made in the process, as
++ * a plain new: would make it, with the process elevated as Wine elevates a
++ * program that asks for it (User Account Control Settings checks that it is).
++ * Windows 7's User Accounts opens its administrator pages that way. */
++static HRESULT get_elevated_object(LPCWSTR name, REFIID riid, void **ppv)
++{
++    static const WCHAR *const levels[] = { L"Elevation:Administrator!new:", L"Elevation:Highest!new:" };
++    CLSID clsid;
++    unsigned int i;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return MK_E_SYNTAX;
++    for (i = 0; i < ARRAY_SIZE(levels); i++)
++    {
++        size_t len = wcslen(levels[i]);
++        if (wcsnicmp(name, levels[i], len)) continue;
++        if (FAILED(CLSIDFromString(name + len, &clsid))) return MK_E_SYNTAX;
++        TRACE("elevated %s\n", debugstr_guid(&clsid));
++        elevate_process();
++        return CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, riid, ppv);
++    }
++    return MK_E_SYNTAX;
++}
++
+ HRESULT WINAPI CoGetObject(LPCWSTR pszName, BIND_OPTS *pBindOptions,
+     REFIID riid, void **ppv)
+ {
+@@ -735,6 +791,9 @@ HRESULT WINAPI CoGetObject(LPCWSTR pszName, BIND_OPTS *pBindOptions,
+ 
+     *ppv = NULL;
+ 
++    if (pszName && (hr = get_elevated_object(pszName, riid, ppv)) != MK_E_SYNTAX)
++        return hr;
++
+     hr = CreateBindCtx(0, &pbc);
+     if (SUCCEEDED(hr))
+     {

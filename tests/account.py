@@ -112,12 +112,18 @@ class Pkexec(unittest.TestCase):
         self.assertNotIn('Secret 1 !', self.argv())
         self.assertEqual(self.stdin(), 'Secret 1 !')
 
+    def test_verify_other_user(self):
+        # LogonUser's check (op=verify) runs no pkexec; another user's password is never right.
+        reply = self.run_request({'op': 'verify', 'name': 'someone-else', 'password': 'x'})
+        self.assertEqual(reply[:2], ['error', '1326'])
+        self.assertFalse(self.record.with_name('record.argv').exists())
+
     def test_names_refused_before_pkexec(self):
         for request in ({'op': 'add', 'name': 'Bad Name', 'fullname': 'x', 'password': 'p'},
                         {'op': 'delete', 'name': ''},
                         {'op': 'fullname', 'name': 'anna', 'fullname': 'a:b'},
                         {'op': 'add', 'name': 'anna', 'fullname': 'a,b', 'password': 'p'},
-                        {'op': 'add', 'name': 'anna', 'fullname': 'x', 'password': ''},
+                        {'op': 'password', 'name': 'anna', 'password': ''},
                         {'op': 'password', 'name': 'anna', 'password': 'a\rb'},
                         {'op': 'group', 'action': 'add', 'group': 'root', 'name': 'anna'},
                         {'op': 'group', 'action': 'upgrade', 'group': 'sudo', 'name': 'anna'},

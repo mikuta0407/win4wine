@@ -26,7 +26,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 22
+EXTRACT_VERSION = 23
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -88,12 +88,17 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # devices Wine patch 0296 makes of the Linux mice and keyboards) and
 # Personalization (themecpl.dll, Display's "Change color scheme") with its
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
-# patches 0299 to 0304 give what they need; its changes are not applied yet).
-# Placed in system32 as DEVICES.
+# patches 0299 to 0304 give what they need; its changes are not applied yet)
+# and User Accounts (usercpl.dll, over the Linux users through the account
+# provider, prefix/win7.py, and Wine patches 0308 to 0315; shpafact.dll, the
+# elevation factory its administrator pages ask for) with User Account
+# Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
+# session asks for them). Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
             'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
-            'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl')
+            'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl',
+            'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
@@ -102,7 +107,10 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
                        'microsoft-windows-powercpl', 'microsoft-windows-powercfg',
                        # Personalization, its Window Color and Appearance and desk.cpl
                        'microsoft-windows-themecpl', 'microsoft-windows-themeui', 'microsoft-windows-desk',
-                       'microsoft-windows-personalization')
+                       'microsoft-windows-personalization',
+                       # User Accounts, its elevation factory and User Account Control Settings
+                       'microsoft-windows-usercpl', 'microsoft-windows-shpafact',
+                       'microsoft-windows-u..ountcontrolsettings')
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP

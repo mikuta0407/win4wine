@@ -1,6 +1,9 @@
-/* Change this computer's accounts for XP's User Accounts. Runs as root, through pkexec.
+/* Change this computer's accounts for XP's and Windows 7's User Accounts. Runs as root,
+ * through pkexec.
  *
- *   win4wine-account add NAME FULLNAME       the password on stdin, one line
+ *   win4wine-account add NAME FULLNAME       the password on stdin, one line; an empty
+ *                                            one leaves the account locked (Windows 7's
+ *                                            User Accounts makes it without one)
  *   win4wine-account delete NAME
  *   win4wine-account password NAME           the password on stdin, one line
  *   win4wine-account fullname NAME FULLNAME
@@ -491,13 +494,17 @@ static bool set_password(const char *name, const char *password)
 
 static bool add(const char *name, const char *fullname, const char *password)
 {
-    if (!check_name(name) || !check_fullname(fullname) || !check_password(password))
+    if (!check_name(name) || !check_fullname(fullname) || (*password && !check_password(password)))
         return false;
+    if (strpbrk(password, "\n\r"))
+        return refuse(INVALID_PARAMETER, "The password has a line break");
     if (passwd_of(name))
         return refuse(USER_EXISTS, "The user %s already exists", name);
     if (!command(NULL, USERADD, "-m", "-s", SHARING_SHELL, "-G", "users", "-c", fullname, name, NULL))
         return false;
-    if (!set_password(name, password)) {
+    /* Without a password useradd leaves it locked ("!"): nobody opens it
+     * until one is made for it. */
+    if (*password && !set_password(name, password)) {
         /* Nothing is left half made: the account goes with its folder again. */
         char *undo[] = { USERDEL, "-r", (char *)name, NULL };
         attempt(undo);
