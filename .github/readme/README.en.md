@@ -102,10 +102,11 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
   Control Panel, Regional and Language Options, Languages, Details (XP's own), and the session's layout (labwc on
   Wayland, setxkbmap on X11) follows at once; with two or more, Left Alt+Shift switches them as on XP
   (`session/keyboard.c`).
-- **Linux settings (XP shell)**: XP's own Date and Time, Mouse and Keyboard, Power Options, Sounds and Audio Devices,
-  Display Properties' resolution and DPI, System Properties' computer name and description, and a network
-  connection's TCP/IP Properties (NetworkManager) change the Linux system's settings, asking for an administrator's password in XP's look (polkit). What is not linked yet is in
-  [architecture.md](../../docs/architecture.md).
+- **Linux settings from Windows' own dialogs (all three shells)**: the XP, ReactOS and Windows 7 shells' own Date and Time
+  (with Internet Time), Display resolution and DPI, Sound, Mouse and Keyboard, Power Options, System Properties' computer
+  name and a network connection's TCP/IP Properties (NetworkManager) change the Linux system's settings. XP's and Windows 7's
+  User Accounts show the Linux accounts. An administrator's password is asked for in the shell's own look (polkit). What is
+  not linked yet is in [architecture.md](../../docs/architecture.md).
 - **Japanese input**: fcitx5 + Mozc, toggled with Ctrl+Space (or Zenkaku/Hankaku), in GTK, Qt and Wine applications.
 - **Japanese or English XP**: either ISO works (German XP media is recognized too). The language is detected from the ISO, and the fonts (Tahoma and others on
   English XP), the locale and the Welcome screen follow that XP (no Japanese input is set up for English XP).
@@ -153,6 +154,16 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
     <td align="center" colspan="2">
       <img src="../../docs/images/screenshot-win7-logon.png" alt="Choosing a user on the Windows 7 logon screen" width="400" /><br />
       The Windows 7 logon screen (<code>--greeter</code>)
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="../../docs/images/screenshot-settings-xp-en.png" alt="XP's Date and Time and Display Properties beside a Linux terminal showing the same values" width="400" /><br />
+      XP's settings dialogs change the Linux clock and resolution
+    </td>
+    <td align="center" width="50%">
+      <img src="../../docs/images/screenshot-settings-win7-en.png" alt="Windows 7's Control Panel, Network and Sharing Center and User Accounts" width="400" /><br />
+      Windows 7's Control Panel (the network and the Linux accounts)
     </td>
   </tr>
 </table>

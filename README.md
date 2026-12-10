@@ -70,10 +70,11 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
   自身のもの）で入力言語を足したり既定を変えたりすると、セッションの配列（Wayland では labwc、X11 では setxkbmap）が
   すぐに従います。2 つ以上なら Windows と同じ左 Alt+Shift で切り替わります（`session/keyboard.c`）。日本語の入力（Mozc）は
   配列にかかわらずそのまま使えます。
-- **Linux の設定（XP のシェル）**: XP 自身の「日付と時刻」、「マウス」と「キーボード」、「電源オプション」、「サウンドとオーディオ デバイス」、
-  「画面のプロパティ」の解像度と DPI、「システムのプロパティ」のコンピュータ名と説明、ネットワーク接続の
-  TCP/IP のプロパティ（NetworkManager）が、Linux の設定を変えます。管理者の
-  パスワードは XP 風の画面で聞きます（polkit）。つないでいないものは [architecture.md](docs/architecture.md) に書いてあります。
+- **Windows の設定画面で Linux を設定（3 つのシェル）**: XP、ReactOS、Windows 7 それぞれ自身の「日付と時刻」（インターネット時刻を含む）、
+  「画面」の解像度と DPI、「サウンド」、「マウス」と「キーボード」、「電源オプション」、「システムのプロパティ」のコンピューター名、
+  ネットワーク接続の TCP/IP（NetworkManager）が、Linux の設定を変えます。XP と Windows 7 の「ユーザー アカウント」は Linux の
+  アカウントを出します。管理者のパスワードは、シェルの見た目の画面で聞きます（polkit）。つないでいないものは
+  [architecture.md](docs/architecture.md) に書いてあります。
 - **日本語入力**: fcitx5 + Mozc です。Ctrl+Space（または全角/半角）で切り替えます。GTK、Qt、Wine のアプリで使えます。
 - **日本語版と英語版の XP**: どちらの ISO でも動きます（ドイツ語版の ISO も認識します）。言語は ISO から自動で判断し、字体（英語版は Tahoma など）、
   ロケール、ようこそ画面をその XP に合わせます（英語版では日本語入力は設定しません）。
@@ -122,6 +123,16 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
     <td align="center" colspan="2">
       <img src="docs/images/screenshot-win7-logon.png" alt="Windows 7 のログオン画面で利用者を選ぶところ" width="400" /><br />
       Windows 7 のログオン画面（<code>--greeter</code>）
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-settings-xp.png" alt="XP の日付と時刻と画面のプロパティ、同じ値を示す Linux の端末" width="400" /><br />
+      XP の設定画面が Linux の時刻と解像度を変える
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-settings-win7.png" alt="Windows 7 のコントロール パネル、ネットワークと共有センター、ユーザー アカウント" width="400" /><br />
+      Windows 7 のコントロール パネル（ネットワークと Linux のアカウント）
     </td>
   </tr>
 </table>
