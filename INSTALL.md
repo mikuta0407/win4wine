@@ -39,7 +39,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO |
 | `--greeter` | ログイン画面を XP のようこそ画面にします（LightDM をディスプレイマネージャにします） |
 | `--no-greeter` | 今のログイン画面のままにします（既定）。XP のカーソルだけ入れます |
-| `--theme luna\|classic` | 見た目です。`luna`（既定。XP の「Windows XP」のテーマ、XP 形式のスタートメニュー、壁紙 Bliss）か `classic`（XP の「Windows クラシック」のテーマ、クラシック形式のスタートメニュー、壁紙なし）。ReactOS のシェルでは `classic`（既定）、`lautus`、`lunar`、`mizu` |
+| `--theme luna\|classic` | 見た目です。`luna`（既定。XP の「Windows XP」のテーマ、XP 形式のスタートメニュー、壁紙 Bliss）か `classic`（XP の「Windows クラシック」のテーマ、クラシック形式のスタートメニュー、壁紙なし）。ReactOS のシェルでは `classic`（既定）、`lautus`、`lunar`、`mizu`。Windows 7 のシェルでは `basic`（既定。Windows 7 ベーシック）か `classic`（Windows 7 の「Windows クラシック」） |
 | `--dpi N` | 画面の DPI（XP の「DPI 設定」）です。96（通常）、120（大きいサイズ）、または 19〜480 の任意の値。XP のシェル、セッションの Linux のアプリ、ようこそ画面に効きます |
 | `--wayland` | Wayland のセッション「XP Shell (Wine, Wayland)」も入れます（labwc と wlroots をビルドします）。モニターごとの倍率、125%・150% などの倍率が使え、Wayland のアプリにも XP の枠が付きます。`--greeter` と一緒なら、ようこそ画面の既定のセッションになります。**X11 のセッション以上に実験的です**（確かめた範囲が狭く、既知の制限があります。[docs/wayland.md](docs/wayland.md)） |
 | `--wine-install DIR` | 別の Debian 13 マシンでビルドした Wine（その `.local/wine-install` を写したもの）を使い、ここではビルドしません |
@@ -146,7 +146,8 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 - Windows 7 の Aero のカーソルを入れます。`--greeter` を付けると、ログイン画面も Windows 7 のログオン画面になります。
 - `--wayland` を付けると、Wayland のセッション「Windows 7 Shell (Wine, Wayland)」も入れます（X11 のセッション以上に実験的です。
   [docs/wayland.md](docs/wayland.md)）。
-- `--theme` はまだ使えません。`--dpi` は使えます。
+- `--theme classic` で、Windows 7 の「Windows クラシック」のテーマにします（既定は `basic`）。入れた後でも、`--theme` を付けて
+  実行し直すか `python3 prefix/win7.py theme .local/prefix-win7 basic|classic` で切り替えられます。`--dpi` も使えます。
 - 確かめたのは日本語版の Windows 7 Professional SP1 です。英語版は、日本語版のメディアの文字（MUI）を英語の言語パック（KB2483139）のものに入れ替えて確かめました（英語版のメディアそのものはまだ試していません）。言語はメディアから判断し、英語版では英語のロケール（`en_US.UTF-8`）で入れます。詳しくは [docs/windows7.md](docs/windows7.md) にあります。
 
 ## ARM64 のマシン（Box64、実験的）

@@ -1,7 +1,7 @@
 # Windows 7 のシェル（実験的）
 
 Windows 7 SP1（x64）の `explorer.exe` とその周りの DLL を、XP のシェルの代わりに動かすセッションです。見た目は
-「Windows 7 ベーシック」（Aero のテーマを、デスクトップの合成なしで描いたもの）です。半透明のガラスなどの Aero の効果はまだありません。
+「Windows 7 ベーシック」（Aero のテーマを、デスクトップの合成なしで描いたもの）か、「Windows クラシック」です。半透明のガラスなどの Aero の効果はまだありません。
 XP のシェルと同じ Wine、同じ bridge（ウィンドウマネージャー、代理ウィンドウ、トレイ）、同じ supervisor で動きます。
 
 ```sh
@@ -271,6 +271,25 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
 `WINEDLLOVERRIDES="$WINEDLLOVERRIDES;explorerframe,shell32,shlwapi,propsys,shdocvw,dui70,duser,profapi,thumbcache,linkinfo,comctl32=b" wine app.exe`
 のように起動します（セッションが入れている値に足します）。
 
+## テーマ（ベーシックとクラシック）
+
+既定は Windows 7 ベーシックです。`scripts/setup.sh --shell win7 --theme classic`（入れた後なら
+`python3 prefix/win7.py theme .local/prefix-win7 classic`。戻すときは `basic`）で、Windows 7 の「Windows クラシック」にします。
+セッションの中で実行すると、すぐに変わります（太字の描き方だけは次のログオンからです）。
+
+- クラシックは、ビジュアル スタイルなしで、実機の Windows 7 の値に合わせます（`prefix/theme-settings.c` の `win7-classic`）。
+  枠 1（パディングなし）、スクロールバー 16、キャプションとメニュー 18、小さいキャプション 12x15、字体は classic.theme のもの
+  （themeui.dll の文字列 2037〜2042。日本語は MS UI Gothic 9 pt、英語は Tahoma 8 pt。キャプションは太字）、壁紙なし（背景 58 110 165）、
+  リンクの色（HotTrackingColor）0 0 128。ほかの色は Wine のクラシック（Windows スタンダード）で、Windows 7 と同じです。
+- フォルダの窓の DirectUI は、クラシックでは `System32\shellstyle.dll`（Aero の `Themes\Aero\Shell\NormalColor` のものとは別の、
+  クラシック用のもの）を使います。無いと窓が空のままなので、取り出し（`EXTRACT_VERSION` 27）と prefix が置きます。
+- スタートボタンは、実機と同じく explorer が層状の Button から WM_PRINTCLIENT で絵をもらい、アルファなしの
+  UpdateLayeredWindowIndirect で出します（Wine のパッチ 0317）。フォーカスの点線は DC の文字と背景の色で XOR します（0318）。
+- MS UI Gothic の太字（キャプション、スタートボタン）は、Windows と同じく埋め込みのビットマップを 1 px 太らせて描きます。
+  そのため、クラシックでは Wine の `AntialiasFakeBoldOrItalic` を `N` にします（ベーシックに戻すと消します）。
+- スタートメニューの「すべてのプログラム」とシャットダウンの矢印は Marlett の `8`・`9`・`w` です。Wine の Marlett では
+  ×印だったので、三角を足しました（0319）。
+
 ## カーソルとログオン画面
 
 - カーソル: `greeter/cursors.c`（`.local/bridge/cursor-theme --win7`）が、Windows 7 の Aero の配色（shell-cursors の部品のマニフェストにある既定の割り当て）の
@@ -393,6 +412,8 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
 ## 制限
 
 - Aero の効果（ガラス、ライブ サムネイル、Aero Peek）はありません。デスクトップの合成（DWM）が無いためです。
+- クラシックのスタートメニューの矢印（Marlett）は、実機より小さく描かれます。Windows の Marlett はヒンティングで 10〜17 px でも
+  4x7 の三角にしますが、Wine の Marlett にはヒンティングが無いためです。
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。

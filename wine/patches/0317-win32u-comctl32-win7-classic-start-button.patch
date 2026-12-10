@@ -1,0 +1,132 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, comctl32: Windows 7's Classic Start button
+
+Purpose: show the taskbar's Start button in Windows 7's Windows Classic
+theme as on Windows 7.
+Windows behavior: with no visual style, explorer.exe makes the Start
+button a layered top-level Button and gets its image by sending it
+WM_PRINTCLIENT into a 32 bpp DIB, which it shows with
+UpdateLayeredWindowIndirect without per-pixel alpha (GDI leaves the alpha
+bytes 0). The classic push button draws its text a pixel higher than
+centred, and its focus rectangle 3 pixels inside the button, from the
+text's left edge (the Windows logo outside it). Seen on the reference
+Windows 7 SP1 machine (wintree.exe, relay traces of the shell, pixel
+comparisons of the taskbar).
+Wine before: the layered Start button answered WM_PRINTCLIENT with
+nothing (patch 0123 skips its painting), so the button was missing; with
+an image, the tray's layered path treated the 0 alpha bytes as
+transparent and the button was black. The focus rectangle went around the
+whole button and the text sat a pixel lower.
+Change: a layered Start button paints for WM_PRINTCLIENT (WM_PAINT is
+still skipped). A tray window updated without per-pixel alpha is made
+opaque before it is blended with the taskbar. In the Windows 7 shell's
+session, the classic Start button's text moves up a pixel and its focus
+rectangle is inset by 3 from the text's left edge.
+Evidence: the taskbar's Start button area is pixel-identical to the
+reference machine's with large icons, except 3 pixels of the bold
+synthetic glyph 「タ」.
+Scope: the Windows 7 shell's session (the classic Start button); the
+opaque layered image applies to tray windows updated without per-pixel
+alpha.
+---
+ dlls/win32u/window.c      |   20 ++++++++++++++++++++
+ dlls/comctl32_v6/button.c |   20 ++++++++++++++++----
+ 2 files changed, 36 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 2849fed634541670f36c74d22fd4cc7114b40e75..5d609c0ab8f211178c667121c789aa256140fd7c 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2795,6 +2795,24 @@ done:
+     return bits;
+ }
+ 
++/* an image without per-pixel alpha (Windows 7's Classic Start button, drawn with
++ * GDI): shown opaque, whatever GDI left in its alpha bytes */
++static void make_tray_image_opaque( struct window_surface *surface, const RECT *rect )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    DWORD *color, *row;
++    int x, y;
++
++    if (!(color = window_surface_get_color( surface, info ))) return;
++    if (info->bmiHeader.biBitCount != 32) return;
++    for (y = rect->top; y < rect->bottom; y++)
++    {
++        row = color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * info->bmiHeader.biWidth;
++        for (x = rect->left; x < rect->right; x++) row[x] |= 0xff000000;
++    }
++}
++
+ /* blend the partly transparent pixels of a premultiplied surface with the background;
+  * window is the window's screen position */
+ static void blend_tray_background( struct window_surface *surface, const RECT *rect, const RECT *window,
+@@ -3069,6 +3087,8 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+         NtGdiDeleteObjectApp( hdc );
+         if (ret && tray)
+         {
++            if (!(flags & ULW_ALPHA) || !blend || !(blend->AlphaFormat & AC_SRC_ALPHA))
++                make_tray_image_opaque( surface, &rect );
+             overlay_bits = copy_surface_rect( surface, &rect );
+             blend_tray_background( surface, &rect, &new_rects.window, background_offset, background_size,
+                                    background );
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index ff0fc9f71e92a27ecf2397872b3f4471322a1aa1..f53db2df0181f1023e060629fe0302723ac4f70b 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -609,7 +609,9 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
+         PAINTSTRUCT ps;
+         HDC hdc;
+ 
+-        if (layered_start_button( infoPtr ))
++        /* WM_PRINTCLIENT draws into the caller's DC: Windows 7's Classic Start
++         * button is the image explorer prints from it */
++        if (layered_start_button( infoPtr ) && uMsg == WM_PAINT)
+         {
+             if (!wParam)
+             {
+@@ -1994,7 +1996,7 @@ static void BUTTON_DrawThemedLabel(const BUTTON_INFO *info, HDC hdc, UINT text_f
+  */
+ static void PB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
+ {
+-    RECT     rc, labelRect, imageRect, textRect;
++    RECT     rc, labelRect, imageRect, textRect, focusRect;
+     UINT     dtFlags = (UINT)-1, uState;
+     HPEN     hOldPen, hpen;
+     HBRUSH   hOldBrush;
+@@ -2005,7 +2007,7 @@ static void PB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
+     NMCUSTOMDRAW nmcd;
+     LONG state = infoPtr->state;
+     LONG style = GetWindowLongW( infoPtr->hwnd, GWL_STYLE );
+-    BOOL pushedState = (state & BST_PUSHED);
++    BOOL pushedState = (state & BST_PUSHED), win7_focus = FALSE;
+     HWND parent;
+     HRGN hrgn;
+ 
+@@ -2080,6 +2082,16 @@ static void PB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
+         if (dtFlags != (UINT)-1L)
+         {
+             if (pushedState) OffsetRect(&labelRect, 1, 1);
++            /* Windows 7's Classic Start button: the text a pixel higher than
++             * centred, the focus rectangle around the text only */
++            if (infoPtr->start_button && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            {
++                OffsetRect(&textRect, 0, -1);
++                win7_focus = TRUE;
++                focusRect = rc;
++                InflateRect(&focusRect, -3, -3);
++                focusRect.left = textRect.left;
++            }
+ 
+             oldTxtColor = SetTextColor( hDC, GetSysColor(COLOR_BTNTEXT) );
+ 
+@@ -2099,7 +2111,7 @@ static void PB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action )
+     if (action == ODA_FOCUS || (state & BST_FOCUS))
+     {
+         InflateRect( &rc, -2, -2 );
+-        DrawFocusRect( hDC, &rc );
++        DrawFocusRect( hDC, win7_focus ? &focusRect : &rc );
+     }
+ 
+  cleanup:

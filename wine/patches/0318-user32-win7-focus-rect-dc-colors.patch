@@ -1,0 +1,73 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Windows 7's focus rectangles XOR the DC's colours
+
+Purpose: the dots of the Classic Start button's focus rectangle are black
+on Windows 7, not the inverted button face.
+Windows behavior: DrawFocusRect XORs a checkerboard aligned to the DC's
+brush origin, the DC's text colour on the pixels of (0, 0)'s colour and
+its background colour on the others. On white with text green and
+background red, (19, 3) becomes magenta and (20, 3) cyan (focuscol.exe on
+the reference Windows 7 SP1 machine). Explorer's WM_CTLCOLORBTN answer
+leaves the button face as the DC's background colour, so the dots on the
+face become black.
+Wine before: the Windows 7 shell's focus pattern forced black text and a
+white background, inverting the pixels (43, 47, 55 dots on the face).
+Change: the Windows 7 branch of DrawFocusRect keeps the DC's colours.
+Evidence: focuscol.exe gives the reference machine's values; the Classic
+Start button's focus dots match.
+Scope: the Windows 7 shell's session (the XP session keeps its own
+pattern).
+---
+ dlls/user32/uitools.c |   18 +++++-------------
+ 1 file changed, 5 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+index 24360427ee7dfb9a81dfd13fcec870a8a7ebdd05..6d20be7e6a039952f2f57442f02a55fbb79b15a1 100644
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -1502,8 +1502,11 @@ INT WINAPI FrameRect( HDC hdc, const RECT *rect, HBRUSH hbrush )
+ 
+ /* The focus rectangle of the Windows 7 and XP shell sessions: a checkerboard
+  * XORed onto the edges, where Wine's dotted pen starts at the rectangle's
+- * corner. Windows 7 inverts the pixels with a gray one aligned to the DC's
+- * brush origin, its pixel (0, 0) left alone (measured on SP1). XP draws it
++ * corner. Windows 7 XORs the pixels with a gray one aligned to the DC's
++ * brush origin, the DC's text colour on the pixels of (0, 0)'s colour and
++ * its background colour on the others (measured on SP1: black and white
++ * leave (0, 0) alone and invert its neighbours; the Classic Start button's
++ * dots are black, its DC's background being the button face). XP draws it
+  * in the DC's text colour and, on every other pixel, its background colour
+  * (a themed button's dots on its face, and the orange and black dots of a
+  * selected tree view label, on the reference XP machine), the pixel after
+@@ -1514,7 +1517,6 @@ static void draw_focus_pattern( HDC hdc, const RECT *rc, BOOL xp )
+     UINT width = 1, height = 1;
+     HBITMAP bitmap;
+     HBRUSH brush, old_brush;
+-    COLORREF old_text = 0, old_bk = 0;
+     POINT origin = { rc->left, rc->top };
+     int cx = rc->right - rc->left, cy = rc->bottom - rc->top;
+ 
+@@ -1529,11 +1531,6 @@ static void draw_focus_pattern( HDC hdc, const RECT *rc, BOOL xp )
+         LPtoDP( hdc, &origin, 1 );
+         SetBrushOrgEx( hdc, origin.x & 7, origin.y & 7, &origin );
+     }
+-    else
+-    {
+-        old_text = SetTextColor( hdc, RGB(0, 0, 0) );
+-        old_bk = SetBkColor( hdc, RGB(255, 255, 255) );
+-    }
+     old_brush = SelectObject( hdc, brush );
+     PatBlt( hdc, rc->left, rc->top, cx, min( height, cy ), PATINVERT );
+     if (cy > height)
+@@ -1547,11 +1544,6 @@ static void draw_focus_pattern( HDC hdc, const RECT *rc, BOOL xp )
+     }
+     SelectObject( hdc, old_brush );
+     if (xp) SetBrushOrgEx( hdc, origin.x, origin.y, NULL );
+-    else
+-    {
+-        SetBkColor( hdc, old_bk );
+-        SetTextColor( hdc, old_text );
+-    }
+     DeleteObject( brush );
+ }
+ 

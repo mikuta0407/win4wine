@@ -314,3 +314,6 @@
 0314-winsta-win7-console-session.patch
 0315-winbio-no-units.patch
 0316-vaultcli-no-service.patch
+0317-win32u-comctl32-win7-classic-start-button.patch
+0318-user32-win7-focus-rect-dc-colors.patch
+0319-fonts-marlett-arrows.patch

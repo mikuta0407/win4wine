@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 26
+EXTRACT_VERSION = 27
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -35,12 +35,14 @@ LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 SYSTEM32 = ('explorerframe.dll', 'shell32.dll', 'shlwapi.dll', 'propsys.dll', 'shdocvw.dll',
             'dui70.dll', 'duser.dll', 'profapi.dll', 'sndvolsso.dll', 'winbrand.dll', 'shacct.dll',
             'thumbcache.dll', 'authui.dll', 'linkinfo.dll', 'actxprxy.dll',
-            'imageres.dll', 'sud.dll', 'DeviceCenter.dll', 'printui.dll', 'compstui.dll')
+            'imageres.dll', 'sud.dll', 'DeviceCenter.dll', 'printui.dll', 'compstui.dll',
+            # The shell's views in Windows Classic (Aero's shellstyle.dll is in its theme)
+            'shellstyle.dll')
 # Their 32-bit copies (SysWOW64): every program of the session uses Windows 7's
 # shell DLLs for its file dialogs (prefix/win7.py).
 SYSWOW64 = ('explorerframe.dll', 'shell32.dll', 'shlwapi.dll', 'propsys.dll', 'shdocvw.dll', 'dui70.dll',
             'duser.dll', 'profapi.dll', 'sndvolsso.dll', 'winbrand.dll', 'shacct.dll', 'thumbcache.dll',
-            'authui.dll', 'linkinfo.dll', 'actxprxy.dll', 'imageres.dll')
+            'authui.dll', 'linkinfo.dll', 'actxprxy.dll', 'imageres.dll', 'shellstyle.dll')
 # Devices and Printers (DeviceCenter.dll): Function Discovery and its providers
 # of devices (PnP) and printers, the provider process of the device display
 # objects with the device metadata it reads, Windows Search's query parser for

@@ -1,0 +1,114 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] fonts: Marlett's small arrows '8', '9' and 'w'
+
+Purpose: the Windows 7 Start menu's arrows ("All Programs", the shut
+down button's menu) were crosses.
+Windows behavior: Marlett's '8', '9' and 'w' are small arrows pointing
+right, down and left: at 16 pixels a 4x7, 5x3 and 4x7 triangle
+(marlett.exe on the reference Windows 7 SP1 machine).
+Wine before: Wine's Marlett had a placeholder cross for these characters.
+Change: three new triangles of the measured sizes at 16 pixels, drawn
+anew for Wine's font.
+Evidence: marlett.exe gives the reference machine's 16 pixel glyphs.
+Windows's own Marlett is hinted and keeps 4x7 arrows from 10 to 17
+pixels; Wine's has no hinting and draws them smaller there.
+Scope: every program using Marlett.
+---
+ fonts/marlett.sfd |   42 ++++++++++++------------------------------
+ fonts/marlett.ttf |  Bin
+ 2 files changed, 12 insertions(+), 30 deletions(-)
+
+diff --git a/fonts/marlett.sfd b/fonts/marlett.sfd
+index eba4731bcd0cd21d81827c254f87507d83c2736a..c6ff22b32bd3b551265ab84084499c3251d5e110 100644
+--- a/fonts/marlett.sfd
++++ b/fonts/marlett.sfd
+@@ -221,16 +221,10 @@ Flags: W
+ LayerCount: 2
+ Fore
+ SplineSet
+-1452 1272 m 25,0,-1
+- 306 420 l 25,1,-1
+- 408 288 l 25,2,-1
+- 1542 1152 l 25,3,-1
+- 1452 1272 l 25,0,-1
+-564 1296 m 25,4,-1
+- 1506 342 l 25,5,-1
+- 1410 216 l 25,6,-1
+- 444 1224 l 25,7,-1
+- 564 1296 l 25,4,-1
++842 1540 m 25,0,-1
++ 842 644 l 25,1,-1
++ 1290 1092 l 25,2,-1
++ 842 1540 l 25,0,-1
+ EndSplineSet
+ EndChar
+ 
+@@ -241,16 +235,10 @@ Flags: W
+ LayerCount: 2
+ Fore
+ SplineSet
+-1452 1272 m 29,0,-1
+- 306 420 l 29,1,-1
+- 408 288 l 29,2,-1
+- 1542 1152 l 29,3,-1
+- 1452 1272 l 29,0,-1
+-564 1296 m 29,4,-1
+- 1506 342 l 29,5,-1
+- 1410 216 l 29,6,-1
+- 444 1224 l 29,7,-1
+- 564 1296 l 29,4,-1
++714 1348 m 29,0,-1
++ 1354 1348 l 29,1,-1
++ 1034 1028 l 29,2,-1
++ 714 1348 l 29,0,-1
+ EndSplineSet
+ EndChar
+ 
+@@ -759,16 +747,10 @@ Flags: W
+ LayerCount: 2
+ Fore
+ SplineSet
+-1452 1272 m 29,0,-1
+- 306 420 l 29,1,-1
+- 408 288 l 29,2,-1
+- 1542 1152 l 29,3,-1
+- 1452 1272 l 29,0,-1
+-564 1296 m 29,4,-1
+- 1506 342 l 29,5,-1
+- 1410 216 l 29,6,-1
+- 444 1224 l 29,7,-1
+- 564 1296 l 29,4,-1
++1354 1540 m 29,0,-1
++ 1354 644 l 29,1,-1
++ 906 1092 l 29,2,-1
++ 1354 1540 l 29,0,-1
+ EndSplineSet
+ EndChar
+ 
+diff --git a/fonts/marlett.ttf b/fonts/marlett.ttf
+index b3122c56cee90479cd93e1846d76346b5e6bbaa3..203e42e42bea3bac7a643967925123cddd08b098 100644
+GIT binary patch
+delta 578
+zcmZutO=uHA6n@{Eoy~5xkQDq)i^L`sF~y>>g-W1Ng2ja@o~#zN(W*JL)Srk^g2o^S
+z0l{`Iy_rK45f8=qa}f**g29t$vEWU?gSVnkp;?`6K`%1Qd-MG~9`h~r&i39}kK*)(
+z!Qng+S!XA%oIx$wMkK04for+b+3{xi(Sp`K>)W5xM3^mu2x~Ns=O*)oEk7bTjpsBT
+znV342jUMY7oUX+NqD0QZxv7i!f#$B~MC+Ed;SxbtN+$ak-#$DMO8q3;@(C(-&z1cC
+zEnQ5^;JqPSZmN0ou&C4xK8WE2`6o>WXq+lEOZVvsy`p*gN{a}f6AA2wi=)V41~2fP
+zBfOsrT;tdLg<GOaq=YL*#060jcg0Ip6^GR?v8~>1^x!)5vYRq!8pQe^?HZzC8p|a#
+zG~}jXNLOZ7w9OiF$!o}r=WFn=B+K$KNg|uu;S(87w;p&O#9r?ir*XCQ2ALHnmu1;Z
+z{m<#V`)5@lGpcr&o9c(mlTc3s$0gG}+*T3mh+ynf1#47&w9W%+$d0Q?d!v5cvio$+
+z%6KO*hB32hRw<-+CV`|@`eHzAEmX_i9%k&MPo^ouBq*RQ{*=lFhgRn!5EUJS`!@*b
+ddg;|5)bC)2Hg!00wa4+7jyhZGH=N6De*mUpj)DLH
+
+delta 575
+zcmZuuO-NKx6h7a*^M39dtFaRE5%hH4gD4qcrWYCmnV7VZqD>kD(<8GfETc3mTnw{l
+z<wCm<ArS@zE{6tm(WXVXXcb{)gG6mwM=&uh96BSoN-p=FbH498_ngCd+EeeDZ^!1s
+zq0__bL}Xu|craeAU5tq25|Q=2a4j0k-}sSYZj<lH0s{$Q$B1x{W4~}~Y9`3F)j2M6
+zJTftPHR^JGcj0BSuSgXCdS~+9RNwm(t3>TN7EBZPrA+2>Z}2?7FI%Iy-2`YhC>M9^
+zV|<JujkNxZZh>?qCeCBHo0?~UF3>p5(IPF=3caHZ`i&NJp%>>cf&ymn2xU}-BTk8%
+zVo|J#pVE|`9FkY$Z8<BS$g=z(f9WN838eqX<CP<^6cSv8HcZn<kR*#p>B#YS1A{CY
+zs2e5YH5n`utqKebivF$T#=0D6tcZR*+*-q6a}=gT$taoG9j$(Abm%XJr)!2+Ibe=~
+zTexrKxuBp|nA25jG|oQG!ZSaat}a@h&e<WW=Iy&sS}OlAF9y6Ro6KX|y>db)TG5$7
+zsPq{XvMh1}{Y>rMqmT&|!lXj7P3cvY+TZ;Azd-}-Iz!uOyN>MZ7fuJ$ZycW+`R2In
+M|8<U5lJV)5f6}vllK=n!
+
