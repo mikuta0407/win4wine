@@ -1,0 +1,190 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] vaultcli: A Credential Vault client without the vault service
+
+Purpose: opening Credential Manager in Windows 7's Control Panel ended the
+shell.
+Windows behavior: vaultcli.dll asks the Credential Vault service
+(vaultsvc) for the vaults and their items; Credential Manager (Vault.dll)
+shows "the credential vault or item was not found" when it gets none.
+Wine before: there was no vaultcli.dll; Windows 7's own needs the service
+and crashed without it.
+Change: a vaultcli.dll whose vaults are not found (ERROR_NOT_FOUND): the
+enumerations give none, VaultOpenVault and VaultGetInformation fail,
+VaultCloseVault and VaultFree succeed. The other functions are stubs.
+Signatures as public tools declare them.
+Scope: every program (no vaults, as without the service).
+---
+ configure                   |  2 ++
+ configure.ac                |  1 +
+ dlls/vaultcli/Makefile.in   |  5 +++
+ dlls/vaultcli/main.c        | 85 +++++++++++++++++++++++++++++++++++++++++++++
+ dlls/vaultcli/vaultcli.spec | 27 ++++++++++++++
+ 5 files changed, 120 insertions(+)
+
+diff --git a/configure b/configure
+index 917aa60..bd1a067 100755
+--- a/configure
++++ b/configure
+@@ -1484,6 +1484,7 @@ enable_userenv
+ enable_usp10
+ enable_utildll
+ enable_uxtheme
++enable_vaultcli
+ enable_vbscript
+ enable_vccorlib140
+ enable_vcomp
+@@ -23117,6 +23118,7 @@ wine_fn_config_makefile dlls/usp10/tests enable_tests
+ wine_fn_config_makefile dlls/utildll enable_utildll
+ wine_fn_config_makefile dlls/uxtheme enable_uxtheme
+ wine_fn_config_makefile dlls/uxtheme/tests enable_tests
++wine_fn_config_makefile dlls/vaultcli enable_vaultcli
+ wine_fn_config_makefile dlls/vbscript enable_vbscript
+ wine_fn_config_makefile dlls/vbscript/tests enable_tests
+ wine_fn_config_makefile dlls/vccorlib140 enable_vccorlib140
+diff --git a/configure.ac b/configure.ac
+index 8d289cf..6f7e9f6 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -3248,6 +3248,7 @@ WINE_CONFIG_MAKEFILE(dlls/usp10/tests)
+ WINE_CONFIG_MAKEFILE(dlls/utildll)
+ WINE_CONFIG_MAKEFILE(dlls/uxtheme)
+ WINE_CONFIG_MAKEFILE(dlls/uxtheme/tests)
++WINE_CONFIG_MAKEFILE(dlls/vaultcli)
+ WINE_CONFIG_MAKEFILE(dlls/vbscript)
+ WINE_CONFIG_MAKEFILE(dlls/vbscript/tests)
+ WINE_CONFIG_MAKEFILE(dlls/vccorlib140)
+diff --git a/dlls/vaultcli/Makefile.in b/dlls/vaultcli/Makefile.in
+new file mode 100644
+index 0000000..01c74e7
+--- /dev/null
++++ b/dlls/vaultcli/Makefile.in
+@@ -0,0 +1,5 @@
++MODULE    = vaultcli.dll
++IMPORTLIB = vaultcli
++
++SOURCES = \
++	main.c
+diff --git a/dlls/vaultcli/main.c b/dlls/vaultcli/main.c
+new file mode 100644
+index 0000000..57469eb
+--- /dev/null
++++ b/dlls/vaultcli/main.c
+@@ -0,0 +1,85 @@
++/*
++ * Credential Vault client
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winerror.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(vaultcli);
++
++/* Windows' vaultcli asks the Credential Vault service (vaultsvc) for
++ * everything. Wine has no such service, so there are no vaults: Windows 7's
++ * Credential Manager then shows its "not found" message and an empty page,
++ * as it does when it cannot reach the service, instead of crashing in the
++ * native client. */
++#define NO_VAULT HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
++
++HRESULT WINAPI VaultEnumerateVaults( DWORD flags, DWORD *count, GUID **vaults )
++{
++    FIXME( "%#lx %p %p: no vault service\n", flags, count, vaults );
++    if (count) *count = 0;
++    if (vaults) *vaults = NULL;
++    return NO_VAULT;
++}
++
++HRESULT WINAPI VaultOpenVault( GUID *vault, DWORD flags, HANDLE *handle )
++{
++    FIXME( "%s %#lx %p: no vault service\n", debugstr_guid(vault), flags, handle );
++    if (handle) *handle = NULL;
++    return NO_VAULT;
++}
++
++HRESULT WINAPI VaultCloseVault( HANDLE *handle )
++{
++    TRACE( "%p\n", handle );
++    return S_OK;
++}
++
++HRESULT WINAPI VaultFree( void *memory )
++{
++    TRACE( "%p\n", memory );
++    HeapFree( GetProcessHeap(), 0, memory );
++    return S_OK;
++}
++
++HRESULT WINAPI VaultGetInformation( HANDLE vault, DWORD flags, void *info )
++{
++    FIXME( "%p %#lx %p: no vault service\n", vault, flags, info );
++    return NO_VAULT;
++}
++
++HRESULT WINAPI VaultEnumerateItems( HANDLE vault, DWORD flags, DWORD *count, void **items )
++{
++    FIXME( "%p %#lx %p %p: no vault service\n", vault, flags, count, items );
++    if (count) *count = 0;
++    if (items) *items = NULL;
++    return NO_VAULT;
++}
++
++HRESULT WINAPI VaultEnumerateItemTypes( HANDLE vault, DWORD flags, DWORD *count, void **types )
++{
++    FIXME( "%p %#lx %p %p: no vault service\n", vault, flags, count, types );
++    if (count) *count = 0;
++    if (types) *types = NULL;
++    return NO_VAULT;
++}
+diff --git a/dlls/vaultcli/vaultcli.spec b/dlls/vaultcli/vaultcli.spec
+new file mode 100644
+index 0000000..de5a060
+--- /dev/null
++++ b/dlls/vaultcli/vaultcli.spec
+@@ -0,0 +1,27 @@
++@ stub VaultAddItem
++@ stdcall VaultCloseVault(ptr)
++@ stub VaultConfirmVaultAccess
++@ stub VaultCopyItem
++@ stub VaultCopyVault
++@ stub VaultCreateItemType
++@ stub VaultCreateVault
++@ stub VaultDeleteItemType
++@ stub VaultDeleteVault
++@ stdcall VaultEnumerateItemTypes(ptr long ptr ptr)
++@ stdcall VaultEnumerateItems(ptr long ptr ptr)
++@ stdcall VaultEnumerateVaults(long ptr ptr)
++@ stub VaultFindItems
++@ stdcall VaultFree(ptr)
++@ stdcall VaultGetInformation(ptr long ptr)
++@ stub VaultGetItem
++@ stub VaultGetItemType
++@ stub VaultLoadVaults
++@ stub VaultLockVault
++@ stub VaultMoveItem
++@ stdcall VaultOpenVault(ptr long ptr)
++@ stub VaultRegisterNotification
++@ stub VaultRemoveItem
++@ stub VaultSetInformation
++@ stub VaultUnRegisterNotification
++@ stub VaultUnloadVaults
++@ stub VaultUnlockVault

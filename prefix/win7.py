@@ -669,10 +669,14 @@ DEFAULT_PLANS = ('381b4222-f694-41f0-9685-ff5bb260df2e', '8c5e7fda-e8bf-4a96-9a8
 FLYOUT_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\SysTray\\BattMeter\\Flyout'
 
 
+# Windows CardSpace's Control Panel item (infocardcpl.cpl)
+CARDSPACE_KEY = r'HKCR\CLSID\{78CB147A-98EA-4AA6-B0DF-C8681F69341C}'
+
 def settings_dialogs(prefix, assets):
     """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
     Mouse and Keyboard, Power Options, System Properties, and the Display, System
-    and Power Options pages in the Control Panel window, Personalization)."""
+    and Power Options pages in the Control Panel window, Personalization, the
+    User Accounts and Family Safety category)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
     # Power Options' page lists as favourites the active plan and those that
     # the battery meter's flyout key maps a default plan to (each default
@@ -688,6 +692,27 @@ def settings_dialogs(prefix, assets):
             prefix.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native')
             for name in ('Personalization-Enabled', 'ChangeDesktopBackground-Enabled'):
                 prefix.reg(r'HKLM\Software\Wine\LicenseInformation', name, 1, 'REG_DWORD')
+        finally:
+            prefix.stop()
+    # Parental Controls: wpccpl.dll shows it in the Control Panel only with
+    # the edition's licence for it (Windows 7 Professional has it). Windows
+    # CardSpace: .NET's setup, not the component, gives its Control Panel
+    # item a name, icon and category (User Accounts and Family Safety).
+    # Set once.
+    if (assets / 'settings/wpccpl.dll').is_file() and 'parentalcontrols-EnableFeature' not in \
+            registry_values(prefix.path / 'system.reg', r'Software\\Wine\\LicenseInformation'):
+        try:
+            prefix.reg(r'HKLM\Software\Wine\LicenseInformation', 'parentalcontrols-EnableFeature', 1, 'REG_DWORD')
+            if (assets / 'settings/icardres.dll').is_file():
+                card = CARDSPACE_KEY
+                resources = r'%SystemRoot%\System32\icardres.dll'
+                prefix.reg(card, None, 'CardSpace')
+                prefix.reg(card, 'LocalizedString', '@' + resources + ',-4097', 'REG_EXPAND_SZ')
+                prefix.reg(card, 'InfoTip', '@' + resources + ',-4098', 'REG_EXPAND_SZ')
+                prefix.reg(card, 'System.ApplicationName', 'Microsoft.CardSpace')
+                prefix.reg(card, 'System.ControlPanel.Category', 9, 'REG_DWORD')
+                prefix.reg(card, 'System.Software.TasksFileUrl', 'Internal')
+                prefix.reg(card + r'\DefaultIcon', None, resources + ',-4096', 'REG_EXPAND_SZ')
         finally:
             prefix.stop()
     if (assets / 'settings/powercpl.dll').is_file() and not registry_values(prefix.path / 'system.reg', FLYOUT_KEY):

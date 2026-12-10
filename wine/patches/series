@@ -313,3 +313,5 @@
 0313-userenv-win7-delete-profile.patch
 0314-winsta-win7-console-session.patch
 0315-winbio-no-units.patch
+0316-user32-mui-icons.patch
+0317-vaultcli-no-service.patch

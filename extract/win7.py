@@ -26,7 +26,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 23
+EXTRACT_VERSION = 24
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -93,12 +93,19 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # provider, prefix/win7.py, and Wine patches 0308 to 0315; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
-# session asks for them). Placed in system32 as DEVICES.
+# session asks for them). The rest of the User Accounts and Family Safety
+# category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
+# the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
+# icardres.dll for its name and icon; its service is not there, and it says
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0317's
+# vaultcli.dll has no vaults, as without the vault service). Placed in
+# system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
             'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
             'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl',
-            'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll')
+            'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll',
+            'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
@@ -110,7 +117,10 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
                        'microsoft-windows-personalization',
                        # User Accounts, its elevation factory and User Account Control Settings
                        'microsoft-windows-usercpl', 'microsoft-windows-shpafact',
-                       'microsoft-windows-u..ountcontrolsettings')
+                       'microsoft-windows-u..ountcontrolsettings',
+                       # Parental Controls, Windows CardSpace and Credential Manager
+                       'microsoft-windows-parentalcontrolspanel', 'microsoft-windows-p..talcontrolssettings',
+                       'wcf-infocardcpl_cpl', 'microsoft-windows-security-vault-cpl')
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
