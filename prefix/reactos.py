@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 10
+VERSION = 11
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 # TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
@@ -273,6 +273,12 @@ class Prefix:
         # program (a replaced one gave them Wine's version 5, without buttons
         # or edit controls).
         self.place(native / 'sxs/comctl32.dll', self.path / 'drive_c/ros/comctl32.dll')
+        # Wine's 32-bit rundll32 under a name that gets ReactOS's shell DLLs:
+        # rundll32.exe runs shell32's entry points that only ReactOS's shell32
+        # has in it (Wine 0296), as the Control Panel's Folder Options.
+        rundll32 = self.wine.parent.parent / 'lib/wine/i386-windows/rundll32.exe'
+        if rundll32.is_file():
+            self.place(rundll32, self.path / 'drive_c/ros/ros-rundll32.exe')
         wine_controls = self.wine.parent.parent / 'lib/wine/i386-windows/comctl32_v6.dll'
         assembly = self.path / f'drive_c/windows/winsxs/{SXS}/comctl32.dll'
         if wine_controls.is_file() and assembly.is_file():
@@ -285,6 +291,8 @@ class Prefix:
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')
             self.reg(r'HKCU\Software\Wine\AppDefaults\ros-explorer.exe\DllOverrides', name, 'native')
+            if name != 'comctl32':
+                self.reg(r'HKCU\Software\Wine\AppDefaults\ros-rundll32.exe\DllOverrides', name, 'native')
         # ReactOS's Display Properties over Wine's applet of the name, wherever
         # it is loaded (the Control Panel's folder, control.exe, rundll32).
         self.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native,builtin')

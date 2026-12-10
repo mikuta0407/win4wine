@@ -293,7 +293,7 @@
 0293-user32-win7-stretch-keeps-alpha.patch
 0294-slc-genuine-local.patch
 0295-control-win7-system-page.patch
-0296-rundll32-win7-shell32-entry-points.patch
+0296-rundll32-shell32-entry-points.patch
 0297-shell32-win7-applet-name.patch
 0298-setupapi-bidi-localized.patch
 0299-comctl32-win7-listview-double-buffer.patch
