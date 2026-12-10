@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 11
+VERSION = 12
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 # TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
@@ -215,6 +215,27 @@ class Prefix:
                 # The machine's part where the 32-bit Power Options reads it.
                 path.write_text(reg, encoding='utf-16')
                 self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(path).replace('/', '\\'))
+
+    def folder_options(self, assets):
+        """The View tab of Folder Options lists its Advanced settings from
+        HKLM\\...\\Explorer\\Advanced\\Folder, which ReactOS's setup writes
+        (registry.inf, extract/reactos.py) and Wine does not: copy that tree,
+        in the 32-bit view that ReactOS's shell32 reads. The settings
+        themselves stay where the user's choices are."""
+        inf = Path(assets) / 'inf/registry.inf'
+        if not inf.is_file():
+            return
+        sys.path.insert(0, str(ROOT / 'xp-explorer/scripts'))
+        import xpreg
+        key = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Folder'
+        texts = [part.decode('utf-16-le', 'replace') for part in inf.read_bytes().split(b'\xff\xfe')[1:]]
+        text = next((t for t in texts if f'HKLM,"{key}' in t), None)
+        if text is None:
+            return
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'folder.reg'
+            path.write_text(xpreg.hive_entries(text, 'HKLM', (key,)), encoding='utf-16')
+            self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(path).replace('/', '\\'))
 
     def network(self, assets):
         """ReactOS's Network Connections (netshell.dll, netcfgx.dll and
@@ -499,6 +520,7 @@ def create(assets, dest, home, wine, lang, theme='classic'):
         prefix.place_settings(assets)
         prefix.registrations()
         prefix.power_schemes(assets)
+        prefix.folder_options(assets)
         prefix.network(assets)
         prefix.volume_lines()
         prefix.appearance(theme)
@@ -569,6 +591,7 @@ def stage(dest, wine=None):
         prefix.place_settings(config['assets'])
         prefix.registrations()
         prefix.power_schemes(config['assets'])
+        prefix.folder_options(config['assets'])
         prefix.network(config['assets'])
         prefix.volume_lines()
         current = timestamp.read_text().strip() if timestamp.is_file() else ''
