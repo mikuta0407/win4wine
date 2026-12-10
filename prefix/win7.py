@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 24
+VERSION = 25
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -175,7 +175,7 @@ class Prefix:
                 self.place(source, system / source.parent.name / source.name)
         # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
         # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
-        # Windows 7's shell32 has in it (Wine 0259), as the Control Panel's Folder
+        # Windows 7's shell32 has in it (Wine 0296), as the Control Panel's Folder
         # Options and Taskbar and Start Menu.
         rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
         if rundll32.is_file():
@@ -327,6 +327,11 @@ class Prefix:
         # the page left out its System Protection link.
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
+        # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
+        # asks the licensing for multiple sessions (and Wine patch 0308 gives the
+        # suite mask that goes with it); Windows 7 Professional allows them.
+        self.reg(r'HKLM\Software\Wine\LicenseInformation',
+                 'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
         # Linux tray icons and the input method's mode stay in the notification
         # area (Windows 7's "always show all icons and notifications").
         self.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer', 'EnableAutoTray', 0, 'REG_DWORD')
@@ -657,20 +662,160 @@ def tray(prefix, assets):
                 prefix.stop()
 
 
+# Windows 7's default power plans (Balanced, High performance, Power saver)
+# and the battery meter's flyout key (settings_dialogs).
+DEFAULT_PLANS = ('381b4222-f694-41f0-9685-ff5bb260df2e', '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
+                 'a1841308-3541-4fab-bc81-f71556f20b4a')
+FLYOUT_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\SysTray\\BattMeter\\Flyout'
+
+
+# The fonts the registry lists (Windows' "Fonts" key, as a .reg section names it)
+FONTS_KEY = r'Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'
+
+# Internet Options' Control Panel item (Wine's inetcpl.cpl)
+INTERNET_OPTIONS_KEY = r'HKCR\CLSID\{A3DD4F92-658A-410F-84FD-6FBBBEF2FFFE}'
+
+# Windows CardSpace's Control Panel item (infocardcpl.cpl)
+CARDSPACE_KEY = r'HKCR\CLSID\{78CB147A-98EA-4AA6-B0DF-C8681F69341C}'
+
 def settings_dialogs(prefix, assets):
     """Windows 7's settings dialogs that work in the session (Date and Time, Sound,
     Mouse and Keyboard, Power Options, System Properties, and the Display, System
-    and Power Options pages in the Control Panel window)."""
+    and Power Options pages in the Control Panel window, Personalization, the
+    User Accounts and Family Safety category)."""
     system_files(prefix, assets, 'settings', 'the settings dialogs')
+    # Power Options' page lists as favourites the active plan and those that
+    # the battery meter's flyout key maps a default plan to (each default
+    # plan's GUID to itself on a new Windows 7; the page rewrites it when a
+    # plan is chosen). Set once, as Windows 7 has it.
+    # Personalization and Window Color and Appearance: Windows 7's desk.cpl
+    # over Wine's, and the edition's licence for them (themecpl.dll asks for
+    # Personalization-Enabled, and without it says that the edition has no
+    # Personalization). Set once.
+    if (assets / 'settings/desk.cpl').is_file() and \
+            registry_values(prefix.path / 'user.reg', r'Software\\Wine\\DllOverrides').get('desk.cpl') != '"native"':
+        try:
+            prefix.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native')
+            for name in ('Personalization-Enabled', 'ChangeDesktopBackground-Enabled'):
+                prefix.reg(r'HKLM\Software\Wine\LicenseInformation', name, 1, 'REG_DWORD')
+        finally:
+            prefix.stop()
+    # Parental Controls: wpccpl.dll shows it in the Control Panel only with
+    # the edition's licence for it (Windows 7 Professional has it). Windows
+    # CardSpace: .NET's setup, not the component, gives its Control Panel
+    # item a name, icon and category (User Accounts and Family Safety).
+    # Set once.
+    if (assets / 'settings/wpccpl.dll').is_file() and 'parentalcontrols-EnableFeature' not in \
+            registry_values(prefix.path / 'system.reg', r'Software\\Wine\\LicenseInformation'):
+        try:
+            prefix.reg(r'HKLM\Software\Wine\LicenseInformation', 'parentalcontrols-EnableFeature', 1, 'REG_DWORD')
+            if (assets / 'settings/icardres.dll').is_file():
+                card = CARDSPACE_KEY
+                resources = r'%SystemRoot%\System32\icardres.dll'
+                prefix.reg(card, None, 'CardSpace')
+                prefix.reg(card, 'LocalizedString', '@' + resources + ',-4097', 'REG_EXPAND_SZ')
+                prefix.reg(card, 'InfoTip', '@' + resources + ',-4098', 'REG_EXPAND_SZ')
+                prefix.reg(card, 'System.ApplicationName', 'Microsoft.CardSpace')
+                prefix.reg(card, 'System.ControlPanel.Category', 9, 'REG_DWORD')
+                prefix.reg(card, 'System.Software.TasksFileUrl', 'Internal')
+                prefix.reg(card + r'\DefaultIcon', None, resources + ',-4096', 'REG_EXPAND_SZ')
+        finally:
+            prefix.stop()
+    # Region and Language: the edition's number of display languages (Wine's
+    # default is Ultimate's); intl.cpl offers to install others only where
+    # more than one is allowed.
+    edition = json.loads((assets / 'media.json').read_text()).get('edition') \
+        if (assets / 'media.json').is_file() else None
+    allowed = 1000 if edition in ('Ultimate', 'Enterprise') else 1
+    if (assets / 'settings/intl.cpl').is_file() and registry_values(
+            prefix.path / 'system.reg', r'Software\\Wine\\LicenseInformation').get(
+            'Kernel-MUI-Number-Allowed') != f'dword:{allowed:08x}':
+        try:
+            prefix.reg(r'HKLM\Software\Wine\LicenseInformation', 'Kernel-MUI-Number-Allowed', allowed, 'REG_DWORD')
+        finally:
+            prefix.stop()
+    # Internet Options: Wine's inetcpl.cpl, with Windows 7's name, description
+    # and icon in the Control Panel (Network and Internet). Set once.
+    inetcpl = prefix.path / 'drive_c/w7/res/inetcpl.cpl'
+    if (assets / 'res/inetcpl.cpl').is_file() and not inetcpl.is_file():
+        lang_dir = json.loads((assets / 'media.json').read_text()).get('ui_language', 'en-US')
+        prefix.place(assets / 'res/inetcpl.cpl', inetcpl)
+        if (assets / f'res/{lang_dir}/inetcpl.cpl.mui').is_file():
+            prefix.place(assets / f'res/{lang_dir}/inetcpl.cpl.mui', inetcpl.parent / lang_dir / 'inetcpl.cpl.mui')
+        try:
+            key, strings = INTERNET_OPTIONS_KEY, r'@C:\w7\res\inetcpl.cpl'
+            prefix.reg(key, None, 'Internet Options')
+            prefix.reg(key, 'LocalizedString', strings + ',-4312', 'REG_EXPAND_SZ')
+            prefix.reg(key, 'InfoTip', strings + ',-4313', 'REG_EXPAND_SZ')
+            prefix.reg(key, 'System.ApplicationName', 'Microsoft.InternetOptions')
+            prefix.reg(key, 'System.ControlPanel.Category', 3, 'REG_DWORD')
+            prefix.reg(key, 'System.Software.TasksFileUrl', 'Internal')
+            prefix.reg(key + r'\DefaultIcon', None, r'C:\w7\res\inetcpl.cpl,-4487', 'REG_EXPAND_SZ')
+            prefix.reg(key + r'\Shell\Open\Command', None, r'%SystemRoot%\System32\rundll32.exe '
+                       r'%SystemRoot%\System32\shell32.dll,Control_RunDLL %SystemRoot%\System32\inetcpl.cpl',
+                       'REG_EXPAND_SZ')
+        finally:
+            prefix.stop()
+    if (assets / 'settings/powercpl.dll').is_file() and not registry_values(prefix.path / 'system.reg', FLYOUT_KEY):
+        try:
+            for plan in DEFAULT_PLANS:
+                prefix.reg('HKLM\\' + FLYOUT_KEY.replace('\\\\', '\\'), plan, plan)
+        finally:
+            prefix.stop()
+
+
+# User Accounts over the Linux users: the account provider that Wine's
+# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0183,
+# 0214 and 0309 to 0315), 64-bit for Windows 7's shell, with its
+# helper beside it, which has the root helper change the accounts through
+# pkexec (session/account.c, session/account-root.c).
+ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
+ACCOUNT_PROVIDER = r'C:\w7\bin\linuxaccounts.dll'
+# User Account Control's settings as a new Windows 7 has them ("notify me only
+# when programs try to make changes"), which its setup writes: without them
+# User Account Control Settings shows "Always notify". Nothing asks for them
+# in the session; the Linux side asks for an administrator's password.
+UAC_DEFAULTS = {'ConsentPromptBehaviorAdmin': 5, 'ConsentPromptBehaviorUser': 3, 'PromptOnSecureDesktop': 1}
+UAC_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
+
+
+def accounts(prefix):
+    """The account provider and its helper as bridge-wm/build.sh last built them,
+    in C:\\w7\\bin, and User Account Control's default settings."""
+    folder = prefix.path / 'drive_c/w7/bin'
+    missing = [source for source, _ in ACCOUNT_HELPERS if not (ROOT / '.local/bridge' / source).is_file()]
+    if missing:
+        print(f'User Accounts left with Wine\'s accounts: missing {", ".join(missing)} (run bridge-wm/build.sh)',
+              flush=True)
+        return
+    for source, name in ACCOUNT_HELPERS:
+        prefix.place(ROOT / '.local/bridge' / source, folder / name)
+    # The helper is a Linux program.
+    (folder / 'account').chmod(0o755)
+    provider = registry_values(prefix.path / 'system.reg', r'Software\\win4wine').get('AccountProvider')
+    policies = registry_values(prefix.path / 'system.reg', UAC_KEY)
+    unset = [name for name in UAC_DEFAULTS if name not in policies]
+    if provider == '"' + ACCOUNT_PROVIDER.replace('\\', '\\\\') + '"' and not unset:
+        return
+    try:
+        prefix.reg(r'HKLM\Software\win4wine', 'AccountProvider', ACCOUNT_PROVIDER)
+        for name in unset:
+            prefix.reg('HKLM\\' + UAC_KEY.replace('\\\\', '\\'), name, UAC_DEFAULTS[name], 'REG_DWORD')
+    finally:
+        prefix.stop()
 
 
 # Network Connections' classes that Wine's netman.dll serves in the process
-# (Wine patch 0273): the connection managers and a LAN connection, which
+# (Wine patch 0256): the connection managers and a LAN connection, which
 # Windows 7 serves from its Network Connections service. Combase creates
 # them in the process for a local server's request (LocalServerInProcess,
-# Wine patch 0272).
+# Wine patch 0255).
 NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
                   '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
+# The Network List Manager's private class, which the Network and Sharing
+# Center and the network icon ask the Network List Service for; Wine's
+# netprofm.dll serves it in the process (Wine patch 0272).
+NLM_CLASS = '{A47979D2-C419-11D9-A5B4-001185AD2B89}'
 # The network components' notify objects, which Windows 7's setup registers
 # from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
 # they are), and the Microsoft client's and server's.
@@ -685,7 +830,7 @@ NOTIFY_OBJECTS = {'{A907657F-6FDF-11D0-8EFB-00C04FD912B2}': 'tcpipcfg.dll',
 # is demand-started and has no driver: there is none to load.
 NETBT_KEY = r'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\NetBT'
 # Bump when network()'s own registrations change.
-NETWORK_VERSION = 2
+NETWORK_VERSION = 3
 
 
 def network(prefix, assets):
@@ -699,15 +844,18 @@ def network(prefix, assets):
     system_files(prefix, assets, 'network', 'Network Connections')
     for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
         prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
+    # the mouse and keyboard devices' INFs (Wine patch 0301), out of Wine's own driver search
+    for path in sorted((assets / 'network/inf').glob('*.inf')):
+        prefix.place(path, prefix.path / 'drive_c/windows/inf/win4wine' / path.name)
     if (assets / 'res/setupapi.dll').is_file():
         prefix.place(assets / 'res/setupapi.dll', prefix.path / 'drive_c/w7/res/setupapi.dll')
     marker = prefix.path / '.w7-network-wine'
     if marker.is_file() and marker.read_text().strip() == str(NETWORK_VERSION):
         return
     lines = ['Windows Registry Editor Version 5.00', '']
-    for clsid in NETMAN_CLASSES:
+    for clsid, dll in [(clsid, 'netman.dll') for clsid in NETMAN_CLASSES] + [(NLM_CLASS, 'netprofm.dll')]:
         lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
-                  '@="netman.dll"', '"ThreadingModel"="Both"', '"LocalServerInProcess"=""', '']
+                  f'@="{dll}"', '"ThreadingModel"="Both"', '"LocalServerInProcess"=""', '']
     for clsid, dll in NOTIFY_OBJECTS.items():
         lines += [rf'[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{clsid}\InprocServer32]',
                   rf'@="{dll}"', '"ThreadingModel"="Both"', '']
@@ -887,6 +1035,41 @@ def copy_fonts(dest, assets):
             shutil.copyfile(font, fonts / font.name)
 
 
+def input_languages(prefix, assets):
+    """The Linux system's keyboard layouts as the user's input languages
+    (Preload), once per prefix, as XP's setup does (prefix/extras.py): Text
+    Services and Input Languages shows them, and the session's keyboard layout
+    follows its changes (session/keyboard.c, Wine patch 0043)."""
+    program = ROOT / '.local/bridge/keyboard'
+    if not (assets / 'settings/input.dll').is_file() or not program.is_file() or \
+            'KeyboardLayout' in registry_values(prefix.path / 'user.reg', r'Software\\Win4Wine\\Profile'):
+        return
+    try:
+        subprocess.run([str(program), 'seed', str(prefix.path), '--wine', str(prefix.wine)], check=False)
+    finally:
+        prefix.stop()
+
+
+def register_fonts(prefix, assets):
+    """Windows 7's fonts in the prefix (copy_fonts) under their names in the
+    registry's Fonts key, as Windows lists them (fonts.json): Windows 7's Fonts
+    folder shows the fonts of that key. Wine finds the files without them."""
+    names = assets / 'fonts.json'
+    if not names.is_file():
+        return
+    fonts = prefix.path / 'drive_c/windows/Fonts'
+    registered = registry_values(prefix.path / 'system.reg', FONTS_KEY)
+    missing = {file: name for file, name in json.loads(names.read_text(encoding='utf-8')).items()
+               if (fonts / file).is_file() and name not in registered}
+    if not missing:
+        return
+    try:
+        for file, name in missing.items():
+            prefix.reg('HKLM\\' + FONTS_KEY.replace('\\\\', '\\'), name, file)
+    finally:
+        prefix.stop()
+
+
 def fonts_current(dest, lang):
     """Whether Japanese text still falls back to Meiryo.
 
@@ -920,6 +1103,8 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
+        register_fonts(prefix, Path(config['assets']))
+        input_languages(prefix, Path(config['assets']))
         network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
@@ -936,6 +1121,7 @@ def stage(dest, wine=None):
                 mark_folders(prefix, pwd.getpwuid(os.getuid()).pw_name)
             finally:
                 prefix.stop()
+    accounts(prefix)
     if wine_current and applied == [str(VERSION), current] and fonts_current(dest, prefix.lang):
         # Nothing changed, but a first wineboot or an update may have replaced files.
         prefix.place_files()

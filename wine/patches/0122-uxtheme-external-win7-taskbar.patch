@@ -208,7 +208,7 @@ index 5646972..f9d4468 100644
          !GetClassNameW(hwnd, name, ARRAY_SIZE(name)) || lstrcmpW(name, L"TrayClockWClass") ||
          !GetClassNameW(parent, name, ARRAY_SIZE(name)) || lstrcmpW(name, L"TrayNotifyWnd") ||
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index 23a80ac..ce3be62 100644
+index aa4bac8..5aa00b3 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
 @@ -108,7 +108,9 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli

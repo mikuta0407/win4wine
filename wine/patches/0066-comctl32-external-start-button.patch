@@ -27,7 +27,7 @@ machine's.
 Scope: only with WIN4WINE_EXTERNAL_SHELL and the Start button class.
 Old patches: 0013, 0033, 0037, 0044.
 ---
- dlls/comctl32_v6/button.c         | 140 ++++++++++++++++++++++++++++++---
+ dlls/comctl32_v6/button.c         | 140 ++++++++++++++++++++++++++++++++++----
  dlls/comctl32_v6/comctl32_v6.spec |   1 +
  dlls/user32/win.c                 |  18 +++++
  3 files changed, 146 insertions(+), 13 deletions(-)

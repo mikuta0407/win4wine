@@ -1,0 +1,37 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: in the XP session a file name with a stream is refused,
+ not made a Linux file of that name
+
+Purpose: no "Thumbs.db:encryptable" in the user's Linux folders.
+XP behavior: "name:stream" opens the named stream of the file on NTFS; on a
+file system without streams (FAT) the name is invalid. XP's shell32 writes the
+thumbnails of a folder's pictures into Thumbs.db and marks it with an empty
+stream, Thumbs.db:encryptable; where that fails it goes on without it.
+Wine before: ':' is a valid character of a name's component, so the stream's
+name became a Linux file: an empty "Thumbs.db:encryptable" beside Thumbs.db in
+each folder whose thumbnails XP showed (in the filmstrip or thumbnails view).
+Change: in the XP session, lookup_unix_name refuses a component with ':' with
+STATUS_OBJECT_NAME_INVALID, as FAT does. The drive's colon is not part of a
+component. Unix names (\??\unix\...) are not checked, as before.
+Evidence: Japanese XP session, a folder with two pictures in the filmstrip view:
+before, Thumbs.db and Thumbs.db:encryptable; after, Thumbs.db only, and the
+thumbnails show as before.
+Scope: only the XP shell session (win4wine_shell() == XP).
+---
+ dlls/ntdll/unix/file.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 5374250..beaad84 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -3616,6 +3616,9 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
+             if (!*ptr) return STATUS_OBJECT_NAME_INVALID;
+             if (is_unix) continue;
+             if (*ptr < 32 || wcschr( invalid_charsW, *ptr )) return STATUS_OBJECT_NAME_INVALID;
++            /* In the XP session a name with a stream ("Thumbs.db:encryptable") is refused, as on a file
++             * system without streams (FAT), instead of becoming a Linux file of that name. */
++            if (*ptr == ':' && win4wine_shell() == WIN4WINE_SHELL_XP) return STATUS_OBJECT_NAME_INVALID;
+         }
+     }
+ 

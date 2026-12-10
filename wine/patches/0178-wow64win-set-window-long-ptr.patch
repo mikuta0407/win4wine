@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wow64win: A 32-bit SetWindowLongPtr writes 4 bytes of a
+
+Purpose: Windows XP's Network Connections' dialogs (32-bit) lost their
+DWLP_USER: setting a dialog's procedure cleared it.
+Windows behavior: in a 32-bit process SetWindowLongPtr is SetWindowLong; a
+window's extra bytes at an offset take 4 bytes.
+Wine before: wow64's NtUserSetWindowLongPtr wrote 8 bytes, so a dialog's
+DWLP_DLGPROC (offset 4) overwrote DWLP_USER (offset 8).
+Change: offsets other than GWLP_HINSTANCE and GWLP_WNDPROC go through
+NtUserSetWindowLong, as wow64's NtUserSetWindowLong already does.
+Scope: 32-bit processes under WoW64.
+---
+ dlls/wow64win/user.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/wow64win/user.c b/dlls/wow64win/user.c
+index 91f199f..90209e1 100644
+--- a/dlls/wow64win/user.c
++++ b/dlls/wow64win/user.c
+@@ -4670,7 +4670,16 @@ NTSTATUS WINAPI wow64_NtUserSetWindowLongPtr( UINT *args )
+     LONG_PTR newval = get_ulong( &args );
+     BOOL ansi = get_ulong( &args );
+ 
+-    return NtUserSetWindowLongPtr( hwnd, offset, newval, ansi );
++    /* a 32-bit pointer is 4 bytes of the window's extra bytes: written as 8,
++     * a dialog's procedure (DWLP_DLGPROC, 4) clears its DWLP_USER (8) */
++    switch (offset)
++    {
++    case GWLP_HINSTANCE:
++    case GWLP_WNDPROC:
++        return NtUserSetWindowLongPtr( hwnd, offset, (ULONG)newval, ansi );
++    }
++
++    return NtUserSetWindowLong( hwnd, offset, newval, ansi );
+ }
+ 
+ NTSTATUS WINAPI wow64_NtUserSetWindowPlacement( UINT *args )

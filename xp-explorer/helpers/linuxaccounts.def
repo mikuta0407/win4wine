@@ -13,3 +13,4 @@ EXPORTS
     AccountProviderLocalGroupDelMembers@16
     AccountProviderLookupSid@24
     AccountProviderLookupName@24
+    AccountProviderLogonUser@8

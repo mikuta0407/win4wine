@@ -146,10 +146,10 @@ index 80404b8..b5e3814 100644
  {
      int min = 0, max = ARRAY_SIZE(classes) - 1;
 diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
-index f4feec0..87c594c 100644
+index f570783..df65140 100644
 --- a/dlls/comctl32_v6/button.c
 +++ b/dlls/comctl32_v6/button.c
-@@ -3317,7 +3317,7 @@ static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -3326,7 +3326,7 @@ static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
      }
  }
  
@@ -158,7 +158,7 @@ index f4feec0..87c594c 100644
  {
      WNDCLASSW wndClass;
  
-@@ -3334,13 +3334,13 @@ static void register_button_class(const WCHAR *name)
+@@ -3343,13 +3343,13 @@ static void register_button_class(const WCHAR *name)
  
  void BUTTON_Register(void)
  {

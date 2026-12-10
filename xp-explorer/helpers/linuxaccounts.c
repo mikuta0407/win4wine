@@ -4,8 +4,8 @@
  * computer's accounts with netapi32's NetUser*, NetLocalGroup* and
  * NetUserGetLocalGroups, and names their SIDs with advapi32's LookupAccount*.
  * Wine's netapi32 passes those calls for the local computer to this DLL
- * (patch 0183), named by the value AccountProvider of HKLM\Software\win4wine,
- * and advapi32 asks it for names of accounts (patch 0185).
+ * (patch 0214), named by the value AccountProvider of HKLM\Software\win4wine,
+ * and advapi32 asks it for names of accounts (patch 0215).
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
  * or nologin's, as new ones have: for sharing only (session/account-root.c's
@@ -14,6 +14,10 @@
  * token says, and a Linux user with uid 1000 who is not the session's is left
  * out. Administrators are the members of sudo, and Power Users the other
  * members of users; Users lists nobody (XP's "Standard user" is Power Users).
+ * In Windows 7's shell (WIN4WINE_SHELL=win7) every account is in Users, as on
+ * Windows, and Power Users lists nobody: its "Standard user" is anyone not in
+ * sudo, and adding to or removing from Users or Power Users changes nothing
+ * (its User Accounts adds to Users, then removes from Power Users).
  * Guests and Backup Operators have no Linux group, and refuse changes.
  *
  * Reading parses /etc/passwd and /etc/group (Z:) on each call, as they are
@@ -92,6 +96,14 @@ static const struct group_info groups[] =
 #define GROUP_ADMINISTRATORS 0
 #define GROUP_POWER_USERS 1
 #define GROUP_USERS 2
+
+/* Whether this is Windows 7's shell (see the top). */
+static BOOL win7(void)
+{
+    WCHAR shell[8];
+    DWORD size = GetEnvironmentVariableW(L"WIN4WINE_SHELL", shell, (DWORD)(sizeof(shell) / sizeof(shell[0])));
+    return size && size < (DWORD)(sizeof(shell) / sizeof(shell[0])) && !wcscmp(shell, L"win7");
+}
 
 /* The Windows form of an SID S-1-5-21-0-0-0-RID. */
 struct rid_sid
@@ -384,6 +396,7 @@ static size_t user_size(DWORD level)
     case 11: return sizeof(USER_INFO_11);
     case 20: return sizeof(USER_INFO_20);
     case 23: return sizeof(USER_INFO_23);
+    case 1008: return sizeof(USER_INFO_1008);
     default: return 0;
     }
 }
@@ -403,6 +416,9 @@ static void fill_user(DWORD level, const struct account *account, void *slot, BY
     {
     case 0:
         ((USER_INFO_0 *)slot)->usri0_name = put(end, account->name);
+        return;
+    case 1008:
+        ((USER_INFO_1008 *)slot)->usri1008_flags = user_flags();
         return;
     case 10:
     {
@@ -583,12 +599,19 @@ NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
     struct account account;
     struct request request = {0};
     NET_API_STATUS ret;
+    WCHAR path[64];
 
     if (!name) return ERROR_INVALID_PARAMETER;
     if ((ret = find_account(name, &account))) return ret;
     request.length = sprintf(request.text, "op=delete\n");
     add_line(&request, "name", account.name);
-    return run_account(&request);
+    if ((ret = run_account(&request))) return ret;
+    /* What Wine's samlib keeps of it (a picture, a password's hint) goes too,
+     * so that another account with its uid does not find it. */
+    swprintf(path, (sizeof(path) / sizeof(path[0])), L"Software\\win4wine\\SAM\\%lu", rid_of(&account));
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, path);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, path);
+    return NERR_Success;
 }
 
 /* The changes SetInfo makes: the password, and the full name. An empty
@@ -603,10 +626,18 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
     if (parm_err) *parm_err = 0;
     if (!buffer || !name) return ERROR_INVALID_PARAMETER;
     if (level == 0) return ERROR_NOT_SUPPORTED;  /* a rename */
-    if (level != 1003 && level != 1011 && (level < 1 || level > 4)) return ERROR_INVALID_LEVEL;
+    if (level != 1003 && level != 1008 && level != 1011 && (level < 1 || level > 4)) return ERROR_INVALID_LEVEL;
     if ((ret = find_account(name, &account))) return ret;
     switch (level)
     {
+    case 1008:
+        /* Windows 7's User Accounts sets the flags after a password: the bits
+         * that Linux has no such thing for are no change; others (a disabled
+         * account, say) are not supported. */
+        if ((((USER_INFO_1008 *)buffer)->usri1008_flags ^ user_flags()) &
+            ~(UF_SCRIPT | UF_PASSWD_NOTREQD | UF_PASSWD_CANT_CHANGE | UF_DONT_EXPIRE_PASSWD))
+            return ERROR_NOT_SUPPORTED;
+        return NERR_Success;
     case 1003:
         password = ((USER_INFO_1003 *)buffer)->usri1003_password;
         if (!password) return ERROR_INVALID_PARAMETER;
@@ -642,12 +673,29 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
     return NERR_Success;
 }
 
-/* The groups of an account: Administrators or Power Users. */
+/* LogonUser's check of a password (Wine's advapi32): 0 for the session's
+ * user's own password; else ERROR_LOGON_FAILURE, or ERROR_ACCOUNT_RESTRICTION
+ * for a blank password that the account has (as Windows refuses it outside the
+ * console), which is how Windows 7's User Accounts asks whether an account has
+ * a password. The helper ("account", op=verify) checks it with PAM. */
+DWORD WINAPI AccountProviderLogonUser(const WCHAR *name, const WCHAR *password)
+{
+    struct request request = {0};
+
+    if (!name || !name[0]) return ERROR_INVALID_PARAMETER;
+    request.length = sprintf(request.text, "op=verify\n");
+    add_line(&request, "name", name);
+    add_line(&request, "password", password ? password : L"");
+    return run_helper_for(module, L"account", &request, NULL, 0, HELPER_MS);
+}
+
+/* The groups of an account: Administrators or Power Users; in Windows 7's
+ * shell Administrators and Users, or Users. */
 NET_API_STATUS WINAPI AccountProviderUserGetLocalGroups(const WCHAR *name, DWORD level, DWORD flags, BYTE **buffer,
                                                         DWORD preferred, DWORD *entries, DWORD *total)
 {
     struct account account;
-    const WCHAR *names[1];
+    const WCHAR *names[2];
     DWORD count = 0, i;
     NET_API_STATUS ret;
     BYTE *end;
@@ -658,7 +706,8 @@ NET_API_STATUS WINAPI AccountProviderUserGetLocalGroups(const WCHAR *name, DWORD
     if (level != 0) return ERROR_INVALID_LEVEL;
     if ((ret = find_account(name, &account))) return ret;
     if (account.admin) names[count++] = groups[GROUP_ADMINISTRATORS].name;
-    else if (account.standard) names[count++] = groups[GROUP_POWER_USERS].name;
+    if (win7()) names[count++] = groups[GROUP_USERS].name;
+    else if (!account.admin && account.standard) names[count++] = groups[GROUP_POWER_USERS].name;
     if ((ret = NetApiBufferAllocate(count * (sizeof(LOCALGROUP_USERS_INFO_0) + EXTRA_BYTES) + 1, (void **)buffer)))
         return ret;
     memset(*buffer, 0, count * sizeof(LOCALGROUP_USERS_INFO_0));
@@ -697,8 +746,9 @@ static BOOL in_group(const struct account *account, DWORD i)
     switch (i)
     {
     case GROUP_ADMINISTRATORS: return account->admin;
-    case GROUP_POWER_USERS: return account->standard;
-    default: return FALSE;  /* Users lists nobody (see above) */
+    case GROUP_POWER_USERS: return !win7() && account->standard;
+    case GROUP_USERS: return win7();
+    default: return FALSE;  /* Users lists nobody but in Windows 7's shell (see the top) */
     }
 }
 
@@ -840,7 +890,10 @@ static NET_API_STATUS change_members(const WCHAR *name, DWORD level, BYTE *buffe
     if (level != 0 && level != 3) return ERROR_INVALID_LEVEL;
     if (group < 0) return NERR_GroupNotFound;
     linux_group = groups[group].linux_group;
-    if (!linux_group) return ERROR_ACCESS_DENIED;
+    /* Nobody is in a group without a Linux group: taking an account out of it
+     * is no change (Windows 7's User Accounts does so before a deletion). */
+    if (!linux_group) return wcscmp(action, L"remove") ? ERROR_ACCESS_DENIED : NERR_Success;
+    if (win7() && (group == GROUP_USERS || group == GROUP_POWER_USERS)) return NERR_Success;
     if ((ret = accounts_of(&accounts, &total))) return ret;
     for (i = 0; i < count && !ret; i++)
     {
@@ -864,6 +917,8 @@ static NET_API_STATUS change_members(const WCHAR *name, DWORD level, BYTE *buffe
             ret = NERR_UserNotFound;
             break;
         }
+        /* Taking out an account that is not in the group asks for no password. */
+        if (!wcscmp(action, L"remove") && !in_group(account, group)) continue;
         request.length = sprintf(request.text, "op=group\n");
         add_line(&request, "action", action);
         add_line(&request, "group", linux_group);

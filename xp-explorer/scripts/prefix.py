@@ -479,7 +479,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
     # script, which only its DllRegisterServer applies, as XP's setup ran it.
     if shimgvw.is_file():
         # It writes a printto command only where there is none, and Wine before
-        # patch 0161 stored half of it: those go first.
+        # patch 0158 stored half of it: those go first.
         with tempfile.TemporaryDirectory() as temp:
             reg = Path(temp) / 'image-printto.reg'
             reg.write_text('Windows Registry Editor Version 5.00\r\n\r\n' +

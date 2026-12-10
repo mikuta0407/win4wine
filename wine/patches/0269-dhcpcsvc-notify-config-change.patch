@@ -1,0 +1,81 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dhcpcsvc: DhcpNotifyConfigChange, DhcpNotifyConfigChangeEx
+
+Purpose: Windows XP's TCP/IP properties apply a new address without
+asking for a restart.
+Windows behavior: when TCP/IP runs, XP's TCP/IP notify object
+(netcfgx.dll) tells DHCP of an adapter's changed addresses as it applies
+them (DhcpNotifyConfigChange, measured with relay traces: a call with no
+address, then one with the new address and mask) and of its alternate
+configuration (DhcpFallbackRefreshParams); the functions are loaded with
+GetProcAddress.
+Wine before: the three were stubs; the call aborted and XP asked for a
+restart (measured: "unimplemented function
+dhcpcsvc.dll.DhcpNotifyConfigChange", then the restart prompt).
+Change: they return ERROR_SUCCESS. The adapters' settings go to
+NetworkManager (setupapi's netadapters.c), which takes the addresses
+itself.
+---
+ dlls/dhcpcsvc/dhcpcsvc.c    | 25 +++++++++++++++++++++++++
+ dlls/dhcpcsvc/dhcpcsvc.spec |  6 +++---
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/dhcpcsvc/dhcpcsvc.c b/dlls/dhcpcsvc/dhcpcsvc.c
+index 1555a66..afd3e58 100644
+--- a/dlls/dhcpcsvc/dhcpcsvc.c
++++ b/dlls/dhcpcsvc/dhcpcsvc.c
+@@ -202,6 +202,31 @@ DWORD WINAPI DhcpStaticRefreshParams( WCHAR *adapter )
+     return ERROR_SUCCESS;
+ }
+ 
++/* win4wine: Windows XP's TCP/IP properties (netcfgx.dll) tell DHCP of an
++ * adapter's changed addresses, and of its alternate configuration, when they
++ * are applied. The adapters' settings go to NetworkManager (setupapi's
++ * netadapters.c), which takes the addresses again itself: there is nothing
++ * more to do. */
++DWORD WINAPI DhcpNotifyConfigChangeEx( WCHAR *server, WCHAR *adapter, BOOL new_address, DWORD index,
++                                       DWORD address, DWORD mask, int action, DWORD flags )
++{
++    TRACE( "(%s, %s, %d, %lu, %#lx, %#lx, %d, %#lx)\n", debugstr_w(server), debugstr_w(adapter), new_address,
++           index, address, mask, action, flags );
++    return ERROR_SUCCESS;
++}
++
++DWORD WINAPI DhcpNotifyConfigChange( WCHAR *server, WCHAR *adapter, BOOL new_address, DWORD index,
++                                     DWORD address, DWORD mask, int action )
++{
++    return DhcpNotifyConfigChangeEx( server, adapter, new_address, index, address, mask, action, 0 );
++}
++
++DWORD WINAPI DhcpFallbackRefreshParams( WCHAR *adapter )
++{
++    TRACE( "(%s)\n", debugstr_w(adapter) );
++    return ERROR_SUCCESS;
++}
++
+ /* win4wine: Windows 7's TCP/IP configuration (tcpipcfg.dll) tells DHCP of an
+  * adapter's changed settings; the adapters' settings go to NetworkManager
+  * (setupapi's netadapters.c), which takes the addresses again itself. */
+diff --git a/dlls/dhcpcsvc/dhcpcsvc.spec b/dlls/dhcpcsvc/dhcpcsvc.spec
+index a0f6e1c..dd89fec 100644
+--- a/dlls/dhcpcsvc/dhcpcsvc.spec
++++ b/dlls/dhcpcsvc/dhcpcsvc.spec
+@@ -7,15 +7,15 @@
+ @ stub DhcpDeRegisterParamChange
+ @ stub DhcpDelPersistentRequestParams
+ @ stub DhcpEnumClasses
+-@ stub DhcpFallbackRefreshParams
++@ stdcall DhcpFallbackRefreshParams(wstr)
+ @ stub DhcpFreeMem
+ @ stub DhcpGetDhcpServicedConnctions
+ @ stub DhcpGetNotificationStatus
+ @ stdcall DhcpHandlePnPEvent(long long wstr ptr ptr)
+ @ stub DhcpLeaseIpAddress
+ @ stub DhcpLeaseIpAddressEx
+-@ stub DhcpNotifyConfigChange
+-@ stub DhcpNotifyConfigChangeEx
++@ stdcall DhcpNotifyConfigChange(wstr wstr long long long long long)
++@ stdcall DhcpNotifyConfigChangeEx(wstr wstr long long long long long long)
+ @ stub DhcpNotifyMediaReconnected
+ @ stub DhcpOpenGlobalEvent
+ @ stub DhcpPersistentRequestParams

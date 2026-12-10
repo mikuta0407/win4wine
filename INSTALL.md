@@ -79,7 +79,7 @@ USB メモリ、ネットワーク ドライブと共有、ユーザー アカ�
   無効にし、共有を見に来た人を、ログインできないシステム アカウント `win4wine-net` として扱う設定を足します（アカウントが無ければ作ります。元のファイルは `smb.conf.win4wine-orig` に残ります）。この利用者が
   `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）も置きます。
   共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
-- **ユーザー アカウント（XP のシェル）**: XP の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
+- **ユーザー アカウント（XP と Windows 7 のシェル）**: XP と Windows 7 の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
   （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account-setup.c` の `.local/bridge/account-setup`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。
@@ -230,7 +230,7 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 | `permission_prompt` | `true` | Linux が管理者のパスワードを求めたとき（XP の「ユーザー アカウント」、`pkexec`、`systemctl` など polkit を使うもの）、デスクトップを灰色にして XP の見た目のダイアログで聞きます（XP のシェル、X11。`polkitd` が要ります）。`false` では聞かずに断るので、「ユーザー アカウント」では何も変えられません |
 | `huge_pages` | `true` | `false` で、セッションのプロセスに透過的 huge pages を使わせません。メモリーが少し減ります（LunaticOS の EeePC で 10 MB ほど）。X サーバーは対象外です |
 | `dpms` | `0` | 操作が無いまま、モニターの電源を切るまでの秒数（X サーバーの省電力）。`0` で切りません。prefix に電源設定が無いときだけ使います（ふだんは XP の「電源オプション」がモニターの時間とスタンバイを決めます） |
-| `window_snap` | `false` | `true` で窓を画面の半分に寄せられます（Windows 7 の Aero Snap 風。XP には無い機能です）。Win+←/→ で左右の半分、Win+↑ で最大化、Win+↓ で元に戻す・最小化。タイトルバーを画面の左右の端へドラッグすると半分に、上端へドラッグすると最大化します。最大化した窓は、タイトルバーをドラッグすると元の大きさに戻ります。次にログインしたときから効きます |
+| `window_snap` | `false`（Windows 7 のシェルは `true`） | `true` で窓を画面の半分に寄せられます（Windows 7 の Aero Snap。XP には無い機能です）。Win+←/→ で左右の半分、Win+↑ で最大化、Win+↓ で元に戻す・最小化、Win+Shift+↑ で縦の最大化、Win+Shift+←/→ で隣のモニターへ、Win+Home とシェイクでほかの窓の最小化。タイトルバーを画面の左右の端へドラッグすると半分に、上端へドラッグすると最大化します。最大化した窓は、タイトルバーをドラッグすると元の大きさに戻ります。次にログインしたときから効きます |
 
 ## 見た目と文字の大きさを変える
 

@@ -1,0 +1,39 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: the XP desktop does not clip the cursor
+
+Purpose: the desktop keeps taking clicks after its context menu.
+XP behavior: the desktop never clips the cursor.
+Wine before: clip_fullscreen_window() takes any foreground window that covers
+the screen for a full-screen program, XP's desktop (the shell window) among
+them, so at login winex11 mapped its invisible clipping window over the desktop
+and grabbed the pointer. A context menu's SetCapture replaced that grab with
+its own and then released it. The clipping window stayed mapped with no grab,
+and every click on the desktop was lost until another window became the
+foreground.
+Change: no window of the shell window's thread is clipped as a full-screen
+window: Progman, and the WorkerW that XP raises the desktop in for Win+D.
+Evidence: bench, 1024x600: before, a mapped 1024x600 InputOnly window above the
+desktop from login, and after right-click and Escape a click on the empty
+desktop left the icon selected; the X window tree shows the window and
+the grab. After: neither mapped at login, after menus, Properties or Win+D.
+Scope: external shells (WIN4WINE_EXTERNAL_SHELL).
+---
+ dlls/win32u/input.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 6587692..84cb9cf 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2771,6 +2771,11 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
+ 
+     if (hwnd == NtUserGetDesktopWindow()) return FALSE;
+     if (hwnd != NtUserGetForegroundWindow()) return FALSE;
++    /* win4wine: the shell's desktop covers the screen but is no full-screen program: a menu
++     * would take over its grab and leave the clipping window mapped, swallowing every click.
++     * All of that thread's windows: XP's Win+D raises the desktop in a WorkerW of its own */
++    if (win4wine_external_shell() &&
++        NtUserGetWindowThread( hwnd, NULL ) == NtUserGetWindowThread( get_shell_window(), NULL )) return FALSE;
+ 
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if (!(style & WS_VISIBLE)) return FALSE;

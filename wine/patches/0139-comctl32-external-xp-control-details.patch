@@ -351,10 +351,10 @@ index 0dddad2..3ffb8e0 100644
              if (infoPtr->dwStyle & TBS_NOTICKS)
                  channel->top += 1;
 diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
-index 1a151c5..0c3c2f5 100644
+index a079334..bd9a91f 100644
 --- a/dlls/comctl32_v6/button.c
 +++ b/dlls/comctl32_v6/button.c
-@@ -3032,8 +3032,9 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -3041,8 +3041,9 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
          label_rect.left += box_size.cx + text_offset;
      /* XP starts the label at the offset itself; the label's one pixel text
       * margin below would put it a pixel further right. Measured in the XP
@@ -366,7 +366,7 @@ index 1a151c5..0c3c2f5 100644
          label_rect.left--;
  
      old_label_rect = label_rect;
-@@ -3099,7 +3100,7 @@ cleanup:
+@@ -3108,7 +3109,7 @@ cleanup:
  
  static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
  {
@@ -375,7 +375,7 @@ index 1a151c5..0c3c2f5 100644
      HRGN region, textRegion = NULL;
      LOGFONTW lf;
      HFONT font, hPrevFont = NULL;
-@@ -3138,16 +3139,21 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -3147,16 +3148,21 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
      bgRect = clientRect;
      GetTextMetricsW(hDC, &textMetric);
      /* XP draws the frame's top line a pixel lower and starts the caption a
@@ -402,7 +402,7 @@ index 1a151c5..0c3c2f5 100644
          ExtSelectClipRgn(hDC, textRegion, RGN_DIFF);
      }
  
-@@ -3173,7 +3179,7 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -3182,7 +3188,7 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
              SelectClipRgn(hDC, textRegion);
              DeleteObject(textRegion);
          }

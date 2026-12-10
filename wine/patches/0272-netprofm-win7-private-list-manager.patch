@@ -1,0 +1,2601 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netprofm: Windows 7's private Network List Manager in the process
+
+Purpose: Windows 7's Network and Sharing Center showed no network map and
+no active network, and the notification area had no network icon: both ask
+the Network List Service for its private Network List Manager.
+Windows behavior: measured on Windows 7 SP1 with a probe and Microsoft's
+public symbols (netprofm.pdb, netcenter.pdb, pnidui.pdb give the class,
+the interfaces and their method names): class {A47979D2-C419-11D9-A5B4-
+001185AD2B89} serves _INetworkListManager {D0074FFD-...} with enumerators
+of networks, network interfaces and network signatures, IConnectionPoint-
+Container with four event interfaces, and networks with name, description,
+id, icon (GetIcon: a 52-byte header, the 32-bpp colour bits as in the icon
+resource and the mask; pnidui.dll's bench, house and office icons for the
+categories), category, state, times and an IPropertyBag (NA_NetworkClass,
+NA_InternetConnectivityV4/V6, NA_AllowMerge, the read-only/policy flags).
+A network is identified by its gateway's MAC address and DNS suffix and
+kept in NetworkList\Signatures\Unmanaged and NetworkList\Profiles, named
+"Network", "Network 2", ...; one without a gateway is "Unidentified
+network". The public network has the same property bag.
+Wine before: no private class; the public GetNetwork left the out pointer
+unset for an unknown id.
+Change: private.c implements the private manager from the Linux interfaces
+(GetAdaptersAddresses, GetIpNetTable2 for the gateway's MAC), keeps the
+profiles in the registry as Windows does, polls every 3 seconds in the
+advising thread and fires the network, signature and connectivity events
+(OnConnectivityChanged, named in the public symbols); the connection
+points answer IClientSecurity (pnidui sets a proxy blanket on them before
+Advise), and the enumerators set the items they could not fetch to NULL
+(netcenter's network map uses the item after S_FALSE when it is not NULL:
+opening or refreshing the Sharing Center without a network crashed the
+shell). The public network gains the property bag, and GetNetwork finds
+the private networks and sets *ppNetwork to NULL when it fails. Strings in
+netprofm.rc (ja.po).
+Scope: the private class is registered only in the Windows 7 shell's
+prefix (prefix/win7.py); the public property bag and GetNetwork fix apply
+to every prefix.
+---
+ dlls/netprofm/Makefile.in        |    6 +-
+ dlls/netprofm/list.c             |   71 ++
+ dlls/netprofm/main.c             |   18 +
+ dlls/netprofm/netprofm.rc        |   33 +
+ dlls/netprofm/netprofm_private.h |    7 +
+ dlls/netprofm/private.c          | 2270 ++++++++++++++++++++++++++++++++++++++
+ dlls/netprofm/resource.h         |   23 +
+ po/ja.po                         |   12 +
+ 8 files changed, 2438 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/netprofm/Makefile.in b/dlls/netprofm/Makefile.in
+index 46af13b..b02a50a 100644
+--- a/dlls/netprofm/Makefile.in
++++ b/dlls/netprofm/Makefile.in
+@@ -1,9 +1,11 @@
+ MODULE    = netprofm.dll
+-IMPORTS   = iphlpapi
++IMPORTS   = iphlpapi oleaut32 ole32 user32 advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+ 	list.c \
+ 	main.c \
+-	netprofm.idl
++	netprofm.idl \
++	netprofm.rc \
++	private.c
+diff --git a/dlls/netprofm/list.c b/dlls/netprofm/list.c
+index af40dc0..021c80f 100644
+--- a/dlls/netprofm/list.c
++++ b/dlls/netprofm/list.c
+@@ -42,12 +42,14 @@ WINE_DEFAULT_DEBUG_CHANNEL(netprofm);
+ struct network
+ {
+     INetwork             INetwork_iface;
++    IPropertyBag         IPropertyBag_iface; /* win4wine: the network's properties (private.c) */
+     LONG                 refs;
+     struct list          entry;
+     GUID                 id;
+     INetworkListManager *mgr;
+     VARIANT_BOOL         connected_to_internet;
+     VARIANT_BOOL         connected;
++    BOOL                 identified;
+ };
+ 
+ struct connection
+@@ -298,6 +300,12 @@ static HRESULT WINAPI network_QueryInterface(
+         INetwork_AddRef( iface );
+         return S_OK;
+     }
++    else if (IsEqualIID( riid, &IID_IPropertyBag ))
++    {
++        *obj = &network->IPropertyBag_iface;
++        INetwork_AddRef( iface );
++        return S_OK;
++    }
+     else
+     {
+         WARN( "interface not supported %s\n", debugstr_guid(riid) );
+@@ -547,6 +555,47 @@ static const struct INetworkVtbl network_vtbl =
+     network_SetCategory
+ };
+ 
++static inline struct network *impl_from_IPropertyBag( IPropertyBag *iface )
++{
++    return CONTAINING_RECORD( iface, struct network, IPropertyBag_iface );
++}
++
++static HRESULT WINAPI network_bag_QueryInterface( IPropertyBag *iface, REFIID riid, void **obj )
++{
++    return INetwork_QueryInterface( &impl_from_IPropertyBag( iface )->INetwork_iface, riid, obj );
++}
++
++static ULONG WINAPI network_bag_AddRef( IPropertyBag *iface )
++{
++    return INetwork_AddRef( &impl_from_IPropertyBag( iface )->INetwork_iface );
++}
++
++static ULONG WINAPI network_bag_Release( IPropertyBag *iface )
++{
++    return INetwork_Release( &impl_from_IPropertyBag( iface )->INetwork_iface );
++}
++
++static HRESULT WINAPI network_bag_Read( IPropertyBag *iface, LPCOLESTR name, VARIANT *var, IErrorLog *log )
++{
++    TRACE( "%p, %s\n", iface, debugstr_w(name) );
++    return network_property( name, impl_from_IPropertyBag( iface )->identified, var );
++}
++
++static HRESULT WINAPI network_bag_Write( IPropertyBag *iface, LPCOLESTR name, VARIANT *var )
++{
++    FIXME( "%p, %s\n", iface, debugstr_w(name) );
++    return E_NOTIMPL;
++}
++
++static const IPropertyBagVtbl network_bag_vtbl =
++{
++    network_bag_QueryInterface,
++    network_bag_AddRef,
++    network_bag_Release,
++    network_bag_Read,
++    network_bag_Write,
++};
++
+ static struct network *create_network( const GUID *id )
+ {
+     struct network *ret;
+@@ -554,7 +603,9 @@ static struct network *create_network( const GUID *id )
+     if (!(ret = calloc( 1, sizeof(*ret) ))) return NULL;
+ 
+     ret->INetwork_iface.lpVtbl = &network_vtbl;
++    ret->IPropertyBag_iface.lpVtbl = &network_bag_vtbl;
+     ret->refs                  = 1;
++    ret->identified            = TRUE;
+     ret->id                    = *id;
+     ret->connected             = VARIANT_FALSE;
+     ret->connected_to_internet = VARIANT_FALSE;
+@@ -1273,6 +1324,26 @@ static HRESULT WINAPI list_manager_GetNetwork(
+         }
+     }
+ 
++    /* win4wine: a network of the private Network List Manager (private.c),
++     * which Windows 7's network user interface asks for by its id */
++    {
++        VARIANT_BOOL connected, internet;
++        BOOL identified;
++
++        if (private_find_network( &gdNetworkId, &connected, &internet, &identified ) &&
++            (network = create_network( &gdNetworkId )))
++        {
++            network->identified = identified;
++            network->connected = connected;
++            network->connected_to_internet = internet;
++            network->mgr = iface;
++            INetworkListManager_AddRef( network->mgr );
++            *ppNetwork = &network->INetwork_iface;
++            return S_OK;
++        }
++    }
++
++    *ppNetwork = NULL;
+     return S_FALSE;
+ }
+ 
+diff --git a/dlls/netprofm/main.c b/dlls/netprofm/main.c
+index dc92504..271caf0 100644
+--- a/dlls/netprofm/main.c
++++ b/dlls/netprofm/main.c
+@@ -99,6 +99,19 @@ static const struct IClassFactoryVtbl netprofm_cf_vtbl =
+ };
+ 
+ static struct netprofm_cf list_manager_cf = { { &netprofm_cf_vtbl }, list_manager_create };
++static struct netprofm_cf private_list_manager_cf = { { &netprofm_cf_vtbl }, private_list_manager_create };
++
++HINSTANCE netprofm_instance;
++
++BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
++{
++    if (reason == DLL_PROCESS_ATTACH)
++    {
++        netprofm_instance = instance;
++        DisableThreadLibraryCalls( instance );
++    }
++    return TRUE;
++}
+ 
+ /***********************************************************************
+  *      DllGetClassObject (NETPROFM.@)
+@@ -113,6 +126,11 @@ HRESULT WINAPI DllGetClassObject( REFCLSID rclsid, REFIID iid, LPVOID *ppv )
+     {
+        cf = &list_manager_cf.IClassFactory_iface;
+     }
++    /* win4wine: Windows 7's private Network List Manager (private.c) */
++    else if (IsEqualGUID( rclsid, &CLSID_CNetworkListManager ))
++    {
++       cf = &private_list_manager_cf.IClassFactory_iface;
++    }
+     if (!cf) return CLASS_E_CLASSNOTAVAILABLE;
+     return IClassFactory_QueryInterface( cf, iid, ppv );
+ }
+diff --git a/dlls/netprofm/netprofm.rc b/dlls/netprofm/netprofm.rc
+new file mode 100644
+index 0000000..746e9be
+--- /dev/null
++++ b/dlls/netprofm/netprofm.rc
+@@ -0,0 +1,33 @@
++/*
++ * netprofm resources (win4wine: Windows 7's private Network List Manager)
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep po
++
++#include "windef.h"
++#include "resource.h"
++
++LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
++
++STRINGTABLE
++{
++    IDS_NETWORK      "Network"
++    IDS_UNIDENTIFIED "Unidentified network"
++    IDS_NONE         "<none>"
++}
+diff --git a/dlls/netprofm/netprofm_private.h b/dlls/netprofm/netprofm_private.h
+index 86da00d..5bd3e18 100644
+--- a/dlls/netprofm/netprofm_private.h
++++ b/dlls/netprofm/netprofm_private.h
+@@ -17,3 +17,10 @@
+  */
+ 
+ HRESULT list_manager_create(void **);
++
++/* win4wine: Windows 7's private Network List Manager (private.c) */
++extern HINSTANCE netprofm_instance;
++extern const CLSID CLSID_CNetworkListManager;
++HRESULT private_list_manager_create(void **);
++BOOL private_find_network(const GUID *, VARIANT_BOOL *, VARIANT_BOOL *, BOOL *);
++HRESULT network_property(const WCHAR *, BOOL, VARIANT *);
+diff --git a/dlls/netprofm/private.c b/dlls/netprofm/private.c
+new file mode 100644
+index 0000000..f5bd26c
+--- /dev/null
++++ b/dlls/netprofm/private.c
+@@ -0,0 +1,2270 @@
++/*
++ * win4wine: Windows 7's private Network List Manager
++ *
++ * Windows 7's network user interface (the Network and Sharing Center,
++ * netcenter.dll, and the notification area's network icon, pnidui.dll) asks
++ * the Network List Service for CLSID_CNetworkListManager
++ * {A47979D2-C419-11D9-A5B4-001185AD2B89} with a private interface,
++ * _INetworkListManager {D0074FFD-570F-4A9B-8D69-199FDBA5723B}, not the public
++ * INetworkListManager. The interfaces' names and their methods' order and
++ * arguments come from Microsoft's public symbols for netprofm.dll, the values
++ * from Windows 7 itself (a probe calling every method on a computer with a
++ * network with and without Internet access, without a gateway and without a
++ * link):
++ *
++ *   network state (_INetwork::GetState, the interfaces' and the manager's
++ *   connectivity): 0x02 disconnected; connected 0x01 | 0x04 with 0x10 (local
++ *   network only, also without a gateway) or 0x20 (Internet access)
++ *   a network's name: "Network" (then "Network 2" ...) with a gateway,
++ *   "Unidentified network" without one; category 0 (public); type 0
++ *   signature: 52 bytes, 01 01 03 00 0f 00 00 f0, 08 (01 without a
++ *   gateway) 00 00 00, 0f 00 00 f0, 32 bytes of hash, 01 00 00 00; its
++ *   properties the DNS suffix ("<none>" without one) and the gateway's MAC
++ *   address ("52-56-00-00-00-0x2": the last byte printed with %#02x)
++ *   interface id: the interface's GUID, the network's id and the signature
++ *   enumeration flags as the public NLM_ENUM_NETWORK (1 connected, 2
++ *   disconnected, 3 all); GetIcon E_INVALIDARG without an icon; GetNewNetworks
++ *   S_FALSE
++ *
++ * Windows serves the class from a service; win4wine's prefix registers it in
++ * the process ("LocalServerInProcess", which combase honours for a request
++ * for a local server). The networks are the Linux system's: one for each
++ * gateway (by the gateway's MAC address and the DNS suffix), kept as Windows 7
++ * keeps them (the NetworkList key's profiles and signatures), and one
++ * unidentified network for each interface without a gateway. A gateway counts
++ * as Internet access, as in the public Network List Manager. The events are
++ * found by looking again every few seconds, from a timer in the thread that
++ * asked for them.
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#define COBJMACROS
++#include <stdarg.h>
++#include <stdio.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "winreg.h"
++#include "objbase.h"
++#include "oleauto.h"
++#include "ocidl.h"
++#include "olectl.h"
++#include "winsock2.h"
++#include "ws2ipdef.h"
++#include "iphlpapi.h"
++#include "netioapi.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++#include "netprofm_private.h"
++#include "resource.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(netprofm);
++
++const CLSID CLSID_CNetworkListManager = {0xa47979d2,0xc419,0x11d9,{0xa5,0xb4,0x00,0x11,0x85,0xad,0x2b,0x89}};
++static const IID IID__INetworkListManager = {0xd0074ffd,0x570f,0x4a9b,{0x8d,0x69,0x19,0x9f,0xdb,0xa5,0x72,0x3b}};
++static const IID IID_IEnumNetwork = {0x26656eaa,0x54eb,0x4e6f,{0x8f,0x85,0x4f,0x0e,0xf9,0x01,0xa4,0x06}};
++static const IID IID__INetwork = {0x8a40a45d,0x055c,0x4b62,{0xab,0xd7,0x6d,0x61,0x3e,0x2c,0xea,0xec}};
++static const IID IID_IEnumNetworkInterface = {0xbcd1de7e,0x2db1,0x418b,{0xb0,0x47,0x4a,0x74,0xe1,0x01,0xf8,0xc1}};
++static const IID IID_INetworkInterface = {0x2a1c9eb2,0xdf62,0x4154,{0xb8,0x00,0x63,0x27,0x8f,0xcb,0x80,0x37}};
++static const IID IID_IEnumNetworkSignature = {0xde9a958a,0xa1a5,0x4812,{0xbd,0xf7,0x18,0x51,0x8f,0xfa,0x6c,0x86}};
++static const IID IID_INetworkSignature = {0xcd1f6367,0xa1b4,0x4062,{0x8e,0x0b,0x1a,0x1f,0x4d,0xc2,0xe0,0xbe}};
++static const IID IID_INotifyNetworkListManagerEvents = {0x1299cf18,0xc4f5,0x4b6a,{0xbb,0x0f,0x22,0x99,0xf0,0x39,0x8e,0x27}};
++static const IID IID_INotifyNetworkEvents = {0x22d2e146,0x1a68,0x40b8,{0x94,0x9c,0x8f,0xd8,0x48,0xb4,0x15,0xe6}};
++static const IID IID_INotifyNetworkSignatureEvents = {0x7d38ba91,0x7859,0x41d1,{0x98,0x4c,0x83,0x5a,0x42,0xd7,0xd3,0x8c}};
++static const IID IID_INotifyNetworkInterfaceEvents = {0x2abc0864,0x9677,0x42e5,{0x88,0x2a,0xd4,0x15,0xc5,0x56,0xc2,0x84}};
++
++#define NP_STATE_CONNECTED    0x01
++#define NP_STATE_DISCONNECTED 0x02
++#define NP_STATE_UP           0x04 /* always with NP_STATE_CONNECTED */
++#define NP_STATE_LOCAL        0x10
++#define NP_STATE_INTERNET     0x20
++
++#define NP_PROPERTY_CONNECTION 0x01
++
++#define SIG_SIZE 52
++#define MAX_IFACES 8
++
++static const WCHAR profiles_key[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Profiles";
++static const WCHAR signatures_key[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Signatures\\Unmanaged";
++
++struct np_network
++{
++    GUID     id;
++    WCHAR    name[256];
++    WCHAR    description[256];
++    DWORD    category;
++    DWORD    state;
++    FILETIME created;
++    FILETIME connected;
++    BOOL     identified;
++    BYTE     sig[SIG_SIZE];
++    WCHAR    dns_suffix[256];
++    BYTE     mac[6];
++    GUID     ifaces[MAX_IFACES];
++    DWORD    iface_states[MAX_IFACES];
++    unsigned int iface_count;
++};
++
++struct np_snapshot
++{
++    LONG refs;
++    unsigned int count;
++    struct np_network nets[1];
++};
++
++static void snapshot_release( struct np_snapshot *snap )
++{
++    if (snap && !InterlockedDecrement( &snap->refs )) free( snap );
++}
++
++static struct np_snapshot *snapshot_addref( struct np_snapshot *snap )
++{
++    InterlockedIncrement( &snap->refs );
++    return snap;
++}
++
++static WCHAR *co_strdup( const WCHAR *str )
++{
++    WCHAR *ret = CoTaskMemAlloc( (wcslen( str ) + 1) * sizeof(WCHAR) );
++    if (ret) wcscpy( ret, str );
++    return ret;
++}
++
++static void load_string( UINT id, WCHAR *buf, int len )
++{
++    if (!LoadStringW( netprofm_instance, id, buf, len )) buf[0] = 0;
++}
++
++/* not a cryptographic hash: it only names a signature */
++static void hash32( const BYTE *data, DWORD len, BYTE out[32] )
++{
++    unsigned int i, k;
++    for (k = 0; k < 4; k++)
++    {
++        UINT64 h = 0xcbf29ce484222325ull ^ (k * 0x9e3779b97f4a7c15ull);
++        for (i = 0; i < len; i++) h = (h ^ data[i]) * 0x100000001b3ull;
++        memcpy( out + k * 8, &h, 8 );
++    }
++}
++
++static void make_signature( BYTE sig[SIG_SIZE], BOOL identified, const BYTE *key, DWORD key_len )
++{
++    static const BYTE head[] = {0x01,0x01,0x03,0x00,0x0f,0x00,0x00,0xf0};
++    memcpy( sig, head, 8 );
++    sig[8] = identified ? 0x08 : 0x01;
++    sig[9] = sig[10] = sig[11] = 0;
++    sig[12] = 0x0f; sig[13] = 0; sig[14] = 0; sig[15] = 0xf0;
++    hash32( key, key_len, sig + 16 );
++    sig[48] = 1; sig[49] = sig[50] = sig[51] = 0;
++}
++
++static void guid_string( const GUID *guid, WCHAR *buf )
++{
++    swprintf( buf, 39, L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", guid->Data1, guid->Data2,
++              guid->Data3, guid->Data4[0], guid->Data4[1], guid->Data4[2], guid->Data4[3], guid->Data4[4],
++              guid->Data4[5], guid->Data4[6], guid->Data4[7] );
++}
++
++static IP_ADAPTER_ADDRESSES *get_adapters(void)
++{
++    ULONG err, size = 8192, flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
++                                    GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
++    IP_ADAPTER_ADDRESSES *tmp, *ret;
++
++    if (!(ret = malloc( size ))) return NULL;
++    while ((err = GetAdaptersAddresses( AF_UNSPEC, flags, NULL, ret, &size )) == ERROR_BUFFER_OVERFLOW)
++    {
++        if (!(tmp = realloc( ret, size ))) break;
++        ret = tmp;
++    }
++    if (err == ERROR_SUCCESS) return ret;
++    free( ret );
++    return NULL;
++}
++
++/* the gateway's MAC address from the neighbour table (each family on its own:
++ * one family's failure fails both together) */
++static BOOL gateway_mac( const IP_ADAPTER_ADDRESSES *aa, BYTE mac[6] )
++{
++    static const ADDRESS_FAMILY families[2] = { AF_INET, AF_INET6 };
++    IP_ADAPTER_GATEWAY_ADDRESS *gw;
++    MIB_IPNET_TABLE2 *table;
++    BOOL found = FALSE;
++    ULONG i, f;
++
++    memset( mac, 0, 6 );
++    for (f = 0; f < ARRAY_SIZE(families) && !found; f++)
++    {
++        if (GetIpNetTable2( families[f], &table )) continue;
++        for (gw = aa->FirstGatewayAddress; gw && !found; gw = gw->Next)
++        {
++            const SOCKADDR *addr = gw->Address.lpSockaddr;
++            if (addr->sa_family != families[f]) continue;
++            for (i = 0; i < table->NumEntries && !found; i++)
++            {
++                const MIB_IPNET_ROW2 *row = &table->Table[i];
++                if (row->PhysicalAddressLength != 6 || row->Address.si_family != addr->sa_family) continue;
++                if (addr->sa_family == AF_INET)
++                    found = row->Address.Ipv4.sin_addr.s_addr == ((const SOCKADDR_IN *)addr)->sin_addr.s_addr;
++                else
++                    found = !memcmp( &row->Address.Ipv6.sin6_addr, &((const SOCKADDR_IN6 *)addr)->sin6_addr,
++                                     sizeof(IN6_ADDR) );
++                if (found) memcpy( mac, row->PhysicalAddress, 6 );
++            }
++        }
++        FreeMibTable( table );
++    }
++    TRACE( "gateway mac found %d %02x:%02x:%02x:%02x:%02x:%02x\n", found, mac[0], mac[1], mac[2], mac[3], mac[4],
++           mac[5] );
++    return found;
++}
++
++static void filetime_now( FILETIME *ft )
++{
++    GetSystemTimeAsFileTime( ft );
++}
++
++static void systemtime_to_filetime( const BYTE *data, DWORD size, FILETIME *ft )
++{
++    SYSTEMTIME st;
++    if (size == sizeof(st))
++    {
++        memcpy( &st, data, sizeof(st) );
++        if (SystemTimeToFileTime( &st, ft )) return;
++    }
++    filetime_now( ft );
++}
++
++static void write_systemtime( HKEY key, const WCHAR *name )
++{
++    SYSTEMTIME st;
++    GetLocalTime( &st );
++    RegSetValueExW( key, name, 0, REG_BINARY, (BYTE *)&st, sizeof(st) );
++}
++
++static void read_profile( HKEY key, struct np_network *net )
++{
++    BYTE data[sizeof(SYSTEMTIME)];
++    DWORD size, value;
++
++    size = sizeof(net->name);
++    if (RegQueryValueExW( key, L"ProfileName", NULL, NULL, (BYTE *)net->name, &size )) net->name[0] = 0;
++    size = sizeof(net->description);
++    if (RegQueryValueExW( key, L"Description", NULL, NULL, (BYTE *)net->description, &size ))
++        wcscpy( net->description, net->name );
++    size = sizeof(value);
++    net->category = RegQueryValueExW( key, L"Category", NULL, NULL, (BYTE *)&value, &size ) ? 0 : value;
++    size = sizeof(data);
++    if (RegQueryValueExW( key, L"DateCreated", NULL, NULL, data, &size )) size = 0;
++    systemtime_to_filetime( data, size, &net->created );
++    size = sizeof(data);
++    if (RegQueryValueExW( key, L"DateLastConnected", NULL, NULL, data, &size )) size = 0;
++    systemtime_to_filetime( data, size, &net->connected );
++}
++
++/* "Network", "Network 2", ...: the first name no profile has */
++static void new_profile_name( HKEY profiles, WCHAR *name, DWORD len )
++{
++    WCHAR base[128], candidate[160], subkey[64], existing[256];
++    DWORD i, n, size;
++    BOOL used;
++    HKEY key;
++
++    load_string( IDS_NETWORK, base, ARRAY_SIZE(base) );
++    for (n = 1; ; n++)
++    {
++        if (n == 1) wcscpy( candidate, base );
++        else swprintf( candidate, ARRAY_SIZE(candidate), L"%s %lu", base, n );
++        used = FALSE;
++        for (i = 0; !used && !RegEnumKeyW( profiles, i, subkey, ARRAY_SIZE(subkey) ); i++)
++        {
++            if (RegOpenKeyExW( profiles, subkey, 0, KEY_READ, &key )) continue;
++            size = sizeof(existing);
++            used = !RegQueryValueExW( key, L"ProfileName", NULL, NULL, (BYTE *)existing, &size ) &&
++                   !wcsicmp( existing, candidate );
++            RegCloseKey( key );
++        }
++        if (!used) break;
++    }
++    lstrcpynW( name, candidate, len );
++}
++
++/* the profile of an identified network: Windows 7's NetworkList key */
++static void find_profile( struct np_network *net )
++{
++    WCHAR sig_name[2 * 32 + 1], id[39];
++    HKEY sigs, sig, profiles, profile;
++    DWORD size, value, i;
++
++    for (i = 0; i < 32; i++) swprintf( sig_name + 2 * i, 3, L"%02X", net->sig[16 + i] );
++    if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, signatures_key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &sigs, NULL ))
++        return;
++    if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, profiles_key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &profiles, NULL ))
++    {
++        RegCloseKey( sigs );
++        return;
++    }
++    if (!RegCreateKeyExW( sigs, sig_name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &sig, NULL ))
++    {
++        size = sizeof(id);
++        if (RegQueryValueExW( sig, L"ProfileGuid", NULL, NULL, (BYTE *)id, &size ) ||
++            FAILED(CLSIDFromString( id, &net->id )) || RegOpenKeyExW( profiles, id, 0, KEY_ALL_ACCESS, &profile ))
++        {
++            WCHAR none[64];
++
++            CoCreateGuid( &net->id );
++            guid_string( &net->id, id );
++            new_profile_name( profiles, net->name, ARRAY_SIZE(net->name) );
++            TRACE( "new profile %s %s\n", debugstr_w(id), debugstr_w(net->name) );
++            if (!RegCreateKeyExW( profiles, id, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &profile, NULL ))
++            {
++                RegSetValueExW( profile, L"ProfileName", 0, REG_SZ, (BYTE *)net->name,
++                                (wcslen( net->name ) + 1) * sizeof(WCHAR) );
++                RegSetValueExW( profile, L"Description", 0, REG_SZ, (BYTE *)net->name,
++                                (wcslen( net->name ) + 1) * sizeof(WCHAR) );
++                value = 0;
++                RegSetValueExW( profile, L"Managed", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
++                RegSetValueExW( profile, L"Category", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
++                value = 6; /* wired */
++                RegSetValueExW( profile, L"NameType", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
++                write_systemtime( profile, L"DateCreated" );
++            }
++            else profile = NULL;
++            RegSetValueExW( sig, L"ProfileGuid", 0, REG_SZ, (BYTE *)id, (wcslen( id ) + 1) * sizeof(WCHAR) );
++            RegSetValueExW( sig, L"Description", 0, REG_SZ, (BYTE *)net->name,
++                            (wcslen( net->name ) + 1) * sizeof(WCHAR) );
++            RegSetValueExW( sig, L"FirstNetwork", 0, REG_SZ, (BYTE *)net->name,
++                            (wcslen( net->name ) + 1) * sizeof(WCHAR) );
++            load_string( IDS_NONE, none, ARRAY_SIZE(none) );
++            RegSetValueExW( sig, L"DnsSuffix", 0, REG_SZ, (BYTE *)(net->dns_suffix[0] ? net->dns_suffix : none),
++                            (wcslen( net->dns_suffix[0] ? net->dns_suffix : none ) + 1) * sizeof(WCHAR) );
++            RegSetValueExW( sig, L"DefaultGatewayMac", 0, REG_BINARY, net->mac, 6 );
++            value = 8;
++            RegSetValueExW( sig, L"Source", 0, REG_DWORD, (BYTE *)&value, sizeof(value) );
++        }
++        if (profile)
++        {
++            write_systemtime( profile, L"DateLastConnected" );
++            read_profile( profile, net );
++            RegCloseKey( profile );
++        }
++        RegCloseKey( sig );
++    }
++    RegCloseKey( profiles );
++    RegCloseKey( sigs );
++}
++
++static struct np_snapshot *snapshot_grow( struct np_snapshot *snap, unsigned int *capacity )
++{
++    struct np_snapshot *tmp;
++    if (snap->count < *capacity) return snap;
++    *capacity *= 2;
++    if (!(tmp = realloc( snap, offsetof(struct np_snapshot, nets[*capacity]) ))) return NULL;
++    return tmp;
++}
++
++static BOOL has_address( const IP_ADAPTER_ADDRESSES *aa )
++{
++    IP_ADAPTER_UNICAST_ADDRESS *ua;
++    for (ua = aa->FirstUnicastAddress; ua; ua = ua->Next)
++    {
++        const SOCKADDR *addr = ua->Address.lpSockaddr;
++        if (addr->sa_family == AF_INET) return TRUE;
++        if (addr->sa_family == AF_INET6 && !IN6_IS_ADDR_LINKLOCAL( &((const SOCKADDR_IN6 *)addr)->sin6_addr ))
++            return TRUE;
++    }
++    return FALSE;
++}
++
++/* the disconnected networks: the profiles that no connected network has */
++static struct np_snapshot *add_disconnected( struct np_snapshot *snap, unsigned int *capacity )
++{
++    WCHAR subkey[64];
++    HKEY profiles, key;
++    unsigned int j;
++    DWORD i;
++    GUID id;
++
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, profiles_key, 0, KEY_READ, &profiles )) return snap;
++    for (i = 0; !RegEnumKeyW( profiles, i, subkey, ARRAY_SIZE(subkey) ); i++)
++    {
++        struct np_network *net;
++
++        if (FAILED(CLSIDFromString( subkey, &id ))) continue;
++        for (j = 0; j < snap->count; j++) if (IsEqualGUID( &snap->nets[j].id, &id )) break;
++        if (j < snap->count) continue;
++        if (RegOpenKeyExW( profiles, subkey, 0, KEY_READ, &key )) continue;
++        if (!(snap = snapshot_grow( snap, capacity ))) break;
++        net = &snap->nets[snap->count++];
++        memset( net, 0, sizeof(*net) );
++        net->id = id;
++        net->identified = TRUE;
++        net->state = NP_STATE_DISCONNECTED;
++        read_profile( key, net );
++        RegCloseKey( key );
++    }
++    RegCloseKey( profiles );
++    return snap;
++}
++
++static struct np_snapshot *take_snapshot(void)
++{
++    static FILETIME unidentified_since;
++    unsigned int capacity = 4, j;
++    IP_ADAPTER_ADDRESSES *buf, *aa;
++    struct np_snapshot *snap;
++
++    if (!(snap = calloc( 1, offsetof(struct np_snapshot, nets[capacity]) ))) return NULL;
++    snap->refs = 1;
++    if (!unidentified_since.dwHighDateTime) filetime_now( &unidentified_since );
++
++    buf = get_adapters();
++    for (aa = buf; aa; aa = aa->Next)
++    {
++        struct np_network *net = NULL;
++        BYTE key[sizeof(GUID) + 6 + 512];
++        DWORD key_len, state;
++        BOOL identified;
++        NET_LUID luid;
++        GUID iface;
++        BYTE mac[6];
++
++        if (aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK || aa->IfType == IF_TYPE_TUNNEL) continue;
++        if (aa->OperStatus != IfOperStatusUp || !has_address( aa )) continue;
++        luid.Value = 0;
++        ConvertInterfaceIndexToLuid( aa->IfIndex, &luid );
++        if (ConvertInterfaceLuidToGuid( &luid, &iface )) continue;
++
++        identified = aa->FirstGatewayAddress != NULL;
++        state = NP_STATE_CONNECTED | NP_STATE_UP | (identified ? NP_STATE_INTERNET : NP_STATE_LOCAL);
++        key_len = 0;
++        if (identified)
++        {
++            const WCHAR *suffix = aa->DnsSuffix ? aa->DnsSuffix : L"";
++            DWORD suffix_len = min( wcslen( suffix ) * sizeof(WCHAR), 512 );
++
++            /* without the gateway's MAC address, its address names the network */
++            if (!gateway_mac( aa, mac ))
++            {
++                const SOCKADDR *addr = aa->FirstGatewayAddress->Address.lpSockaddr;
++                DWORD len = min( aa->FirstGatewayAddress->Address.iSockaddrLength, sizeof(key) - 512 );
++                memcpy( key, addr, len );
++                key_len = len;
++            }
++            else
++            {
++                memcpy( key, mac, 6 );
++                key_len = 6;
++            }
++            memcpy( key + key_len, suffix, suffix_len );
++            key_len += suffix_len;
++        }
++        else
++        {
++            memset( mac, 0, sizeof(mac) );
++            memcpy( key, &iface, sizeof(iface) );
++            key_len = sizeof(iface);
++        }
++
++        if (identified)
++        {
++            BYTE sig[SIG_SIZE];
++            make_signature( sig, TRUE, key, key_len );
++            for (j = 0; j < snap->count; j++)
++                if (snap->nets[j].identified && !memcmp( snap->nets[j].sig, sig, SIG_SIZE )) net = &snap->nets[j];
++        }
++        if (!net)
++        {
++            struct np_snapshot *grown = snapshot_grow( snap, &capacity );
++            if (!grown) break;
++            snap = grown;
++            net = &snap->nets[snap->count++];
++            memset( net, 0, sizeof(*net) );
++            net->identified = identified;
++            make_signature( net->sig, identified, key, key_len );
++            memcpy( net->mac, mac, 6 );
++            if (aa->DnsSuffix) lstrcpynW( net->dns_suffix, aa->DnsSuffix, ARRAY_SIZE(net->dns_suffix) );
++            if (identified) find_profile( net );
++            if (!identified || !net->name[0])
++            {
++                if (!identified)
++                {
++                    /* a stable id for the interface's unidentified network */
++                    net->id = iface;
++                    net->id.Data1 ^= 0x5a5a5a5a;
++                    load_string( IDS_UNIDENTIFIED, net->name, ARRAY_SIZE(net->name) );
++                }
++                else load_string( IDS_NETWORK, net->name, ARRAY_SIZE(net->name) );
++                wcscpy( net->description, net->name );
++                net->created = net->connected = unidentified_since;
++            }
++        }
++        net->state |= state;
++        if (net->state & NP_STATE_INTERNET) net->state &= ~NP_STATE_LOCAL;
++        if (net->iface_count < MAX_IFACES)
++        {
++            net->ifaces[net->iface_count] = iface;
++            net->iface_states[net->iface_count++] = state;
++        }
++    }
++    free( buf );
++    snap = add_disconnected( snap, &capacity );
++    return snap;
++}
++
++static DWORD snapshot_connectivity( const struct np_snapshot *snap )
++{
++    DWORD state = 0;
++    unsigned int i;
++
++    for (i = 0; i < snap->count; i++)
++        if (snap->nets[i].state & NP_STATE_CONNECTED) state |= snap->nets[i].state;
++    if (!state) return NP_STATE_DISCONNECTED;
++    if (state & NP_STATE_INTERNET) state &= ~NP_STATE_LOCAL;
++    return state;
++}
++
++static BOOL enum_flags_match( DWORD flags, DWORD state )
++{
++    if (state & NP_STATE_CONNECTED) return flags & 1;
++    return flags & 2;
++}
++
++/* IClientSecurity: Windows 7's callers set a proxy blanket on each object (as
++ * on the service's proxies), and some fail without one. In the process there is
++ * no proxy: any blanket is accepted. */
++
++static HRESULT WINAPI security_QueryInterface( IClientSecurity *iface, REFIID riid, void **obj )
++{
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_IClientSecurity ))
++    {
++        *obj = iface;
++        return S_OK;
++    }
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI security_AddRef( IClientSecurity *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI security_Release( IClientSecurity *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI security_QueryBlanket( IClientSecurity *iface, IUnknown *proxy, DWORD *authn, DWORD *authz,
++                                             OLECHAR **name, DWORD *level, DWORD *imp, void **info, DWORD *caps )
++{
++    if (authn) *authn = RPC_C_AUTHN_WINNT;
++    if (authz) *authz = RPC_C_AUTHZ_NONE;
++    if (name) *name = NULL;
++    if (level) *level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
++    if (imp) *imp = RPC_C_IMP_LEVEL_IMPERSONATE;
++    if (info) *info = NULL;
++    if (caps) *caps = EOAC_NONE;
++    return S_OK;
++}
++
++static HRESULT WINAPI security_SetBlanket( IClientSecurity *iface, IUnknown *proxy, DWORD authn, DWORD authz,
++                                           OLECHAR *name, DWORD level, DWORD imp, void *info, DWORD caps )
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI security_CopyProxy( IClientSecurity *iface, IUnknown *proxy, IUnknown **copy )
++{
++    return E_NOTIMPL;
++}
++
++static const IClientSecurityVtbl security_vtbl =
++{
++    security_QueryInterface,
++    security_AddRef,
++    security_Release,
++    security_QueryBlanket,
++    security_SetBlanket,
++    security_CopyProxy,
++};
++
++static IClientSecurity client_security = { &security_vtbl };
++
++static BOOL query_security( REFIID riid, void **obj )
++{
++    if (!IsEqualIID( riid, &IID_IClientSecurity )) return FALSE;
++    *obj = &client_security;
++    return TRUE;
++}
++
++/* INetworkSignature */
++
++struct np_signature
++{
++    IUnknown IUnknown_iface; /* the private INetworkSignature */
++    LONG refs;
++    struct np_snapshot *snap;
++    unsigned int net;
++};
++
++typedef struct np_signature np_signature;
++
++static inline np_signature *impl_from_signature( IUnknown *iface )
++{
++    return CONTAINING_RECORD( iface, np_signature, IUnknown_iface );
++}
++
++static HRESULT WINAPI signature_QueryInterface( IUnknown *iface, REFIID riid, void **obj )
++{
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_INetworkSignature ))
++    {
++        *obj = iface;
++        IUnknown_AddRef( iface );
++        return S_OK;
++    }
++    if (query_security( riid, obj )) return S_OK;
++    TRACE( "no interface %s\n", debugstr_guid(riid) );
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI signature_AddRef( IUnknown *iface )
++{
++    return InterlockedIncrement( &impl_from_signature( iface )->refs );
++}
++
++static ULONG WINAPI signature_Release( IUnknown *iface )
++{
++    np_signature *sig = impl_from_signature( iface );
++    LONG refs = InterlockedDecrement( &sig->refs );
++    if (!refs)
++    {
++        snapshot_release( sig->snap );
++        free( sig );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI signature_GetId( IUnknown *iface, DWORD *len, BYTE **id )
++{
++    np_signature *sig = impl_from_signature( iface );
++    TRACE( "%p\n", iface );
++    if (!len || !id) return E_POINTER;
++    if (!(*id = CoTaskMemAlloc( SIG_SIZE ))) return E_OUTOFMEMORY;
++    memcpy( *id, sig->snap->nets[sig->net].sig, SIG_SIZE );
++    *len = SIG_SIZE;
++    return S_OK;
++}
++
++static HRESULT WINAPI signature_GetNetworkId( IUnknown *iface, GUID *id )
++{
++    np_signature *sig = impl_from_signature( iface );
++    TRACE( "%p\n", iface );
++    if (!id) return E_POINTER;
++    *id = sig->snap->nets[sig->net].id;
++    return S_OK;
++}
++
++static HRESULT WINAPI signature_GetDescription( IUnknown *iface, WCHAR **description )
++{
++    np_signature *sig = impl_from_signature( iface );
++    const struct np_network *net = &sig->snap->nets[sig->net];
++    WCHAR none[64];
++
++    TRACE( "%p\n", iface );
++    if (!description) return E_POINTER;
++    load_string( IDS_NONE, none, ARRAY_SIZE(none) );
++    *description = co_strdup( net->identified ? net->description : none );
++    return *description ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI signature_SetDescription( IUnknown *iface, const WCHAR *description )
++{
++    FIXME( "%p %s\n", iface, debugstr_w(description) );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signature_GetType( IUnknown *iface, DWORD *type )
++{
++    TRACE( "%p\n", iface );
++    if (!type) return E_POINTER;
++    *type = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI signature_GetState( IUnknown *iface, DWORD *state )
++{
++    TRACE( "%p\n", iface );
++    if (!state) return E_POINTER;
++    *state = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI signature_GetNetworkProperties( IUnknown *iface, WCHAR **dns_suffix, WCHAR **gateway )
++{
++    np_signature *sig = impl_from_signature( iface );
++    const struct np_network *net = &sig->snap->nets[sig->net];
++    WCHAR none[64], mac[32];
++
++    TRACE( "%p\n", iface );
++    if (!dns_suffix || !gateway) return E_POINTER;
++    load_string( IDS_NONE, none, ARRAY_SIZE(none) );
++    swprintf( mac, ARRAY_SIZE(mac), L"%02x-%02x-%02x-%02x-%02x-%#02x", net->mac[0], net->mac[1], net->mac[2],
++              net->mac[3], net->mac[4], net->mac[5] );
++    *dns_suffix = co_strdup( net->dns_suffix[0] ? net->dns_suffix : none );
++    *gateway = co_strdup( mac );
++    return *dns_suffix && *gateway ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI signature_MoveTo( IUnknown *iface, IUnknown *network )
++{
++    FIXME( "%p %p\n", iface, network );
++    return E_NOTIMPL;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *GetId)( IUnknown *, DWORD *, BYTE ** );
++    HRESULT (WINAPI *GetNetworkId)( IUnknown *, GUID * );
++    HRESULT (WINAPI *GetDescription)( IUnknown *, WCHAR ** );
++    HRESULT (WINAPI *SetDescription)( IUnknown *, const WCHAR * );
++    HRESULT (WINAPI *GetType)( IUnknown *, DWORD * );
++    HRESULT (WINAPI *GetState)( IUnknown *, DWORD * );
++    HRESULT (WINAPI *GetNetworkProperties)( IUnknown *, WCHAR **, WCHAR ** );
++    HRESULT (WINAPI *MoveTo)( IUnknown *, IUnknown * );
++}
++signature_vtbl =
++{
++    { signature_QueryInterface, signature_AddRef, signature_Release },
++    signature_GetId,
++    signature_GetNetworkId,
++    signature_GetDescription,
++    signature_SetDescription,
++    signature_GetType,
++    signature_GetState,
++    signature_GetNetworkProperties,
++    signature_MoveTo,
++};
++
++static IUnknown *create_signature( struct np_snapshot *snap, unsigned int net )
++{
++    np_signature *sig;
++    if (!(sig = calloc( 1, sizeof(*sig) ))) return NULL;
++    sig->IUnknown_iface.lpVtbl = &signature_vtbl.unk;
++    sig->refs = 1;
++    sig->snap = snapshot_addref( snap );
++    sig->net = net;
++    return &sig->IUnknown_iface;
++}
++
++/* INetworkInterface */
++
++struct np_interface
++{
++    IUnknown IUnknown_iface;
++    LONG refs;
++    struct np_snapshot *snap;
++    unsigned int net;
++    unsigned int index;
++};
++
++typedef struct np_interface np_interface;
++
++static inline np_interface *impl_from_interface( IUnknown *iface )
++{
++    return CONTAINING_RECORD( iface, np_interface, IUnknown_iface );
++}
++
++static HRESULT WINAPI interface_QueryInterface( IUnknown *iface, REFIID riid, void **obj )
++{
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_INetworkInterface ))
++    {
++        *obj = iface;
++        IUnknown_AddRef( iface );
++        return S_OK;
++    }
++    if (query_security( riid, obj )) return S_OK;
++    TRACE( "no interface %s\n", debugstr_guid(riid) );
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI interface_AddRef( IUnknown *iface )
++{
++    return InterlockedIncrement( &impl_from_interface( iface )->refs );
++}
++
++static ULONG WINAPI interface_Release( IUnknown *iface )
++{
++    np_interface *itf = impl_from_interface( iface );
++    LONG refs = InterlockedDecrement( &itf->refs );
++    if (!refs)
++    {
++        snapshot_release( itf->snap );
++        free( itf );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI interface_GetId( IUnknown *iface, DWORD *len, BYTE **id )
++{
++    np_interface *itf = impl_from_interface( iface );
++    const struct np_network *net = &itf->snap->nets[itf->net];
++
++    TRACE( "%p\n", iface );
++    if (!len || !id) return E_POINTER;
++    if (!(*id = CoTaskMemAlloc( 2 * sizeof(GUID) + SIG_SIZE ))) return E_OUTOFMEMORY;
++    memcpy( *id, &net->ifaces[itf->index], sizeof(GUID) );
++    memcpy( *id + sizeof(GUID), &net->id, sizeof(GUID) );
++    memcpy( *id + 2 * sizeof(GUID), net->sig, SIG_SIZE );
++    *len = 2 * sizeof(GUID) + SIG_SIZE;
++    return S_OK;
++}
++
++static HRESULT WINAPI interface_GetInterfaceGuid( IUnknown *iface, GUID *guid )
++{
++    np_interface *itf = impl_from_interface( iface );
++    TRACE( "%p\n", iface );
++    if (!guid) return E_POINTER;
++    *guid = itf->snap->nets[itf->net].ifaces[itf->index];
++    return S_OK;
++}
++
++static HRESULT WINAPI interface_GetNetworkId( IUnknown *iface, GUID *id )
++{
++    np_interface *itf = impl_from_interface( iface );
++    TRACE( "%p\n", iface );
++    if (!id) return E_POINTER;
++    *id = itf->snap->nets[itf->net].id;
++    return S_OK;
++}
++
++static HRESULT WINAPI interface_GetType( IUnknown *iface, DWORD *type )
++{
++    TRACE( "%p\n", iface );
++    if (!type) return E_POINTER;
++    *type = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI interface_GetState( IUnknown *iface, DWORD *state )
++{
++    np_interface *itf = impl_from_interface( iface );
++    TRACE( "%p\n", iface );
++    if (!state) return E_POINTER;
++    *state = itf->snap->nets[itf->net].iface_states[itf->index];
++    return S_OK;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *GetId)( IUnknown *, DWORD *, BYTE ** );
++    HRESULT (WINAPI *GetInterfaceGuid)( IUnknown *, GUID * );
++    HRESULT (WINAPI *GetNetworkId)( IUnknown *, GUID * );
++    HRESULT (WINAPI *GetType)( IUnknown *, DWORD * );
++    HRESULT (WINAPI *GetState)( IUnknown *, DWORD * );
++}
++interface_vtbl =
++{
++    { interface_QueryInterface, interface_AddRef, interface_Release },
++    interface_GetId,
++    interface_GetInterfaceGuid,
++    interface_GetNetworkId,
++    interface_GetType,
++    interface_GetState,
++};
++
++static IUnknown *create_interface( struct np_snapshot *snap, unsigned int net, unsigned int index )
++{
++    np_interface *itf;
++    if (!(itf = calloc( 1, sizeof(*itf) ))) return NULL;
++    itf->IUnknown_iface.lpVtbl = &interface_vtbl.unk;
++    itf->refs = 1;
++    itf->snap = snapshot_addref( snap );
++    itf->net = net;
++    itf->index = index;
++    return &itf->IUnknown_iface;
++}
++
++/* the enumerators: IEnumNetwork, IEnumNetworkInterface, IEnumNetworkSignature */
++
++struct np_item
++{
++    unsigned int net;
++    unsigned int index;
++};
++
++struct np_enum
++{
++    IUnknown IUnknown_iface;
++    LONG refs;
++    const IID *iid;
++    struct np_snapshot *snap;
++    IUnknown *(*create)( struct np_snapshot *, unsigned int, unsigned int );
++    unsigned int count;
++    unsigned int pos;
++    struct np_item items[1];
++};
++
++typedef struct np_enum np_enum;
++
++static inline np_enum *impl_from_enum( IUnknown *iface )
++{
++    return CONTAINING_RECORD( iface, np_enum, IUnknown_iface );
++}
++
++static HRESULT WINAPI enum_QueryInterface( IUnknown *iface, REFIID riid, void **obj )
++{
++    np_enum *en = impl_from_enum( iface );
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, en->iid ))
++    {
++        *obj = iface;
++        IUnknown_AddRef( iface );
++        return S_OK;
++    }
++    if (query_security( riid, obj )) return S_OK;
++    TRACE( "no interface %s\n", debugstr_guid(riid) );
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI enum_AddRef( IUnknown *iface )
++{
++    return InterlockedIncrement( &impl_from_enum( iface )->refs );
++}
++
++static ULONG WINAPI enum_Release( IUnknown *iface )
++{
++    np_enum *en = impl_from_enum( iface );
++    LONG refs = InterlockedDecrement( &en->refs );
++    if (!refs)
++    {
++        snapshot_release( en->snap );
++        free( en );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI enum_Next( IUnknown *iface, ULONG count, IUnknown **items, ULONG *fetched )
++{
++    np_enum *en = impl_from_enum( iface );
++    ULONG i = 0;
++
++    TRACE( "%p %lu\n", iface, count );
++    if (!items) return E_POINTER;
++    while (i < count && en->pos < en->count)
++    {
++        const struct np_item *item = &en->items[en->pos++];
++        if (!(items[i] = en->create( en->snap, item->net, item->index )))
++        {
++            while (i--) IUnknown_Release( items[i] );
++            return E_OUTOFMEMORY;
++        }
++        i++;
++    }
++    if (fetched) *fetched = i;
++    /* netcenter's MiniMap uses the item after S_FALSE when it is not NULL */
++    if (i < count) memset( items + i, 0, (count - i) * sizeof(*items) );
++    return i == count ? S_OK : S_FALSE;
++}
++
++static HRESULT WINAPI enum_Skip( IUnknown *iface, ULONG count )
++{
++    np_enum *en = impl_from_enum( iface );
++    TRACE( "%p %lu\n", iface, count );
++    en->pos = min( en->pos + count, en->count );
++    return en->pos < en->count ? S_OK : S_FALSE;
++}
++
++static HRESULT WINAPI enum_Reset( IUnknown *iface )
++{
++    impl_from_enum( iface )->pos = 0;
++    return S_OK;
++}
++
++static np_enum *alloc_enum( const IID *iid, struct np_snapshot *snap,
++                            IUnknown *(*create)( struct np_snapshot *, unsigned int, unsigned int ),
++                            unsigned int capacity );
++
++static HRESULT WINAPI enum_Clone( IUnknown *iface, IUnknown **clone )
++{
++    np_enum *en = impl_from_enum( iface ), *copy;
++    TRACE( "%p\n", iface );
++    if (!clone) return E_POINTER;
++    if (!(copy = alloc_enum( en->iid, en->snap, en->create, en->count ))) return E_OUTOFMEMORY;
++    memcpy( copy->items, en->items, en->count * sizeof(*en->items) );
++    copy->count = en->count;
++    copy->pos = en->pos;
++    *clone = &copy->IUnknown_iface;
++    return S_OK;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *Next)( IUnknown *, ULONG, IUnknown **, ULONG * );
++    HRESULT (WINAPI *Skip)( IUnknown *, ULONG );
++    HRESULT (WINAPI *Reset)( IUnknown * );
++    HRESULT (WINAPI *Clone)( IUnknown *, IUnknown ** );
++}
++enum_vtbl =
++{
++    { enum_QueryInterface, enum_AddRef, enum_Release },
++    enum_Next,
++    enum_Skip,
++    enum_Reset,
++    enum_Clone,
++};
++
++static np_enum *alloc_enum( const IID *iid, struct np_snapshot *snap,
++                            IUnknown *(*create)( struct np_snapshot *, unsigned int, unsigned int ),
++                            unsigned int capacity )
++{
++    np_enum *en;
++    if (!(en = calloc( 1, offsetof(np_enum, items[max( capacity, 1 )]) ))) return NULL;
++    en->IUnknown_iface.lpVtbl = &enum_vtbl.unk;
++    en->refs = 1;
++    en->iid = iid;
++    en->snap = snapshot_addref( snap );
++    en->create = create;
++    return en;
++}
++
++static IUnknown *create_signature_item( struct np_snapshot *snap, unsigned int net, unsigned int index )
++{
++    return create_signature( snap, net );
++}
++
++static HRESULT enum_interfaces( struct np_snapshot *snap, int only_net, IUnknown **ret )
++{
++    unsigned int i, j, total = 0;
++    np_enum *en;
++
++    for (i = 0; i < snap->count; i++) total += snap->nets[i].iface_count;
++    if (!(en = alloc_enum( &IID_IEnumNetworkInterface, snap, create_interface, total ))) return E_OUTOFMEMORY;
++    for (i = 0; i < snap->count; i++)
++    {
++        if (only_net >= 0 && i != only_net) continue;
++        for (j = 0; j < snap->nets[i].iface_count; j++)
++        {
++            en->items[en->count].net = i;
++            en->items[en->count++].index = j;
++        }
++    }
++    *ret = &en->IUnknown_iface;
++    return S_OK;
++}
++
++/* INetwork (with IPropertyBag) */
++
++struct np_net_obj
++{
++    IUnknown IUnknown_iface;
++    IPropertyBag IPropertyBag_iface;
++    LONG refs;
++    struct np_snapshot *snap;
++    unsigned int net;
++};
++
++typedef struct np_net_obj np_net_obj;
++
++static inline np_net_obj *impl_from_network( IUnknown *iface )
++{
++    return CONTAINING_RECORD( iface, np_net_obj, IUnknown_iface );
++}
++
++static inline np_net_obj *impl_from_IPropertyBag( IPropertyBag *iface )
++{
++    return CONTAINING_RECORD( iface, np_net_obj, IPropertyBag_iface );
++}
++
++static HRESULT WINAPI network_QueryInterface( IUnknown *iface, REFIID riid, void **obj )
++{
++    np_net_obj *net = impl_from_network( iface );
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID__INetwork )) *obj = iface;
++    else if (IsEqualIID( riid, &IID_IPropertyBag )) *obj = &net->IPropertyBag_iface;
++    else if (query_security( riid, obj )) return S_OK;
++    else
++    {
++        TRACE( "no interface %s\n", debugstr_guid(riid) );
++        *obj = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( iface );
++    return S_OK;
++}
++
++static ULONG WINAPI network_AddRef( IUnknown *iface )
++{
++    return InterlockedIncrement( &impl_from_network( iface )->refs );
++}
++
++static ULONG WINAPI network_Release( IUnknown *iface )
++{
++    np_net_obj *net = impl_from_network( iface );
++    LONG refs = InterlockedDecrement( &net->refs );
++    if (!refs)
++    {
++        snapshot_release( net->snap );
++        free( net );
++    }
++    return refs;
++}
++
++static struct np_network *network_data( IUnknown *iface )
++{
++    np_net_obj *net = impl_from_network( iface );
++    return &net->snap->nets[net->net];
++}
++
++static HRESULT WINAPI network_GetName( IUnknown *iface, WCHAR **name )
++{
++    TRACE( "%p\n", iface );
++    if (!name) return E_POINTER;
++    *name = co_strdup( network_data( iface )->name );
++    return *name ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI network_GetDescription( IUnknown *iface, WCHAR **description )
++{
++    TRACE( "%p\n", iface );
++    if (!description) return E_POINTER;
++    *description = co_strdup( network_data( iface )->description );
++    return *description ? S_OK : E_OUTOFMEMORY;
++}
++
++static HKEY open_profile( const struct np_network *net, REGSAM access )
++{
++    WCHAR id[39];
++    HKEY profiles, key;
++
++    if (!net->identified) return NULL;
++    guid_string( &net->id, id );
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, profiles_key, 0, KEY_READ, &profiles )) return NULL;
++    if (RegOpenKeyExW( profiles, id, 0, access, &key )) key = NULL;
++    RegCloseKey( profiles );
++    return key;
++}
++
++static HRESULT set_profile_value( const struct np_network *net, const WCHAR *name, DWORD type, const void *data,
++                                  DWORD size )
++{
++    LSTATUS ret;
++    HKEY key;
++
++    if (!(key = open_profile( net, KEY_SET_VALUE ))) return E_ACCESSDENIED;
++    ret = RegSetValueExW( key, name, 0, type, data, size );
++    RegCloseKey( key );
++    return HRESULT_FROM_WIN32( ret );
++}
++
++static HRESULT WINAPI network_SetDescription( IUnknown *iface, const WCHAR *description )
++{
++    struct np_network *net = network_data( iface );
++    HRESULT hr;
++
++    TRACE( "%p %s\n", iface, debugstr_w(description) );
++    if (!description) return E_POINTER;
++    hr = set_profile_value( net, L"Description", REG_SZ, description, (wcslen( description ) + 1) * sizeof(WCHAR) );
++    if (SUCCEEDED(hr)) lstrcpynW( net->description, description, ARRAY_SIZE(net->description) );
++    return hr;
++}
++
++static HRESULT WINAPI network_GetId( IUnknown *iface, GUID *id )
++{
++    TRACE( "%p\n", iface );
++    if (!id) return E_POINTER;
++    *id = network_data( iface )->id;
++    return S_OK;
++}
++
++static HRESULT WINAPI network_Rename( IUnknown *iface, const WCHAR *name )
++{
++    struct np_network *net = network_data( iface );
++    HRESULT hr;
++
++    TRACE( "%p %s\n", iface, debugstr_w(name) );
++    if (!name) return E_POINTER;
++    hr = set_profile_value( net, L"ProfileName", REG_SZ, name, (wcslen( name ) + 1) * sizeof(WCHAR) );
++    if (SUCCEEDED(hr)) lstrcpynW( net->name, name, ARRAY_SIZE(net->name) );
++    return hr;
++}
++
++/* GetIcon's sizes, in the order of SetIcon's icons */
++static const DWORD icon_sizes[4] = { 16, 24, 32, 48 };
++
++#include "pshpack2.h"
++struct icon_dir_entry
++{
++    BYTE  width, height, colors, reserved;
++    WORD  planes, bpp;
++    DWORD size;
++    WORD  id;
++};
++struct icon_dir
++{
++    WORD reserved, type, count;
++    struct icon_dir_entry entries[1];
++};
++#include "poppack.h"
++
++/* An icon as Windows 7 gives it (measured): fIcon 1 and the hotspot (the
++ * centre), the colour and the mask bitmaps' type, width, height, row size,
++ * planes and bits (the mask's rows word-aligned), the colour bits as the
++ * icon resource has them, the mask's rows top to bottom and 4 zero bytes. */
++static HRESULT serialize_icon( const BYTE *res, DWORD res_size, DWORD size, DWORD *len, BYTE **data )
++{
++    const BITMAPINFOHEADER *bih = (const BITMAPINFOHEADER *)res;
++    DWORD mask_row = (size + 15) / 16 * 2, res_mask_row = (size + 31) / 32 * 4, color = size * size * 4, y;
++    DWORD total = 52 + color + mask_row * size + 4;
++    DWORD *head;
++    BYTE *ret;
++
++    if (res_size < sizeof(*bih) || bih->biWidth != size || bih->biBitCount != 32 ||
++        res_size < bih->biSize + color + res_mask_row * size)
++        return E_INVALIDARG;
++    if (!(ret = CoTaskMemAlloc( total ))) return E_OUTOFMEMORY;
++    memset( ret, 0, total );
++    head = (DWORD *)ret;
++    head[0] = 1;
++    head[1] = head[2] = size / 2;
++    head[4] = head[5] = size;
++    head[6] = size * 4;
++    head[7] = MAKELONG( 1, 32 );
++    head[9] = head[10] = size;
++    head[11] = mask_row;
++    head[12] = MAKELONG( 1, 1 );
++    memcpy( ret + 52, res + bih->biSize, color );
++    for (y = 0; y < size; y++)
++        memcpy( ret + 52 + color + y * mask_row, res + bih->biSize + color + (size - 1 - y) * res_mask_row, mask_row );
++    *len = total;
++    *data = ret;
++    return S_OK;
++}
++
++/* the category's icon from Windows 7's pnidui.dll, as Windows 7: a bench
++ * (public), a house (private) and an office (domain) */
++static HRESULT default_icon( DWORD category, DWORD size, DWORD *len, BYTE **data )
++{
++    static const WORD groups[3] = { 2401, 2400, 2402 };
++    const struct icon_dir *dir;
++    HRESULT hr = E_INVALIDARG;
++    HMODULE module;
++    HRSRC res;
++    WORD i;
++
++    if (!(module = LoadLibraryExW( L"pnidui.dll", NULL, LOAD_LIBRARY_AS_DATAFILE ))) return E_INVALIDARG;
++    if ((res = FindResourceW( module, MAKEINTRESOURCEW( groups[min( category, 2 )] ), (LPCWSTR)RT_GROUP_ICON )) &&
++        (dir = LockResource( LoadResource( module, res ) )))
++    {
++        for (i = 0; i < dir->count; i++)
++        {
++            const struct icon_dir_entry *entry = &dir->entries[i];
++            HRSRC icon;
++
++            if ((entry->width ? entry->width : 256) != size || entry->bpp != 32) continue;
++            if ((icon = FindResourceW( module, MAKEINTRESOURCEW( entry->id ), (LPCWSTR)RT_ICON )))
++                hr = serialize_icon( LockResource( LoadResource( module, icon ) ), SizeofResource( module, icon ),
++                                     size, len, data );
++            break;
++        }
++    }
++    FreeLibrary( module );
++    return hr;
++}
++
++static HRESULT WINAPI network_GetIcon( IUnknown *iface, DWORD size, DWORD *len, BYTE **data )
++{
++    const struct np_network *net = network_data( iface );
++    WCHAR name[16];
++    DWORD i, type, bytes;
++    HKEY key;
++
++    TRACE( "%p %lu\n", iface, size );
++    if (!len || !data) return E_POINTER;
++    for (i = 0; i < ARRAY_SIZE(icon_sizes); i++) if (icon_sizes[i] == size) break;
++    if (i == ARRAY_SIZE(icon_sizes)) return E_INVALIDARG;
++    /* an icon the user chose */
++    swprintf( name, ARRAY_SIZE(name), L"Icon%lu", size );
++    if ((key = open_profile( net, KEY_READ )))
++    {
++        if (!RegQueryValueExW( key, name, NULL, &type, NULL, &bytes ) && type == REG_BINARY && bytes &&
++            (*data = CoTaskMemAlloc( bytes )))
++        {
++            if (!RegQueryValueExW( key, name, NULL, NULL, *data, &bytes ))
++            {
++                RegCloseKey( key );
++                *len = bytes;
++                return S_OK;
++            }
++            CoTaskMemFree( *data );
++        }
++        RegCloseKey( key );
++    }
++    return default_icon( net->category, size, len, data );
++}
++
++static HRESULT WINAPI network_SetIcon( IUnknown *iface, DWORD len1, const BYTE *data1, DWORD len2, const BYTE *data2,
++                                       DWORD len3, const BYTE *data3, DWORD len4, const BYTE *data4 )
++{
++    const DWORD lens[4] = { len1, len2, len3, len4 };
++    const BYTE *datas[4] = { data1, data2, data3, data4 };
++    const struct np_network *net = network_data( iface );
++    WCHAR name[16];
++    DWORD i;
++    HKEY key;
++
++    TRACE( "%p %lu %lu %lu %lu\n", iface, len1, len2, len3, len4 );
++    if (!(key = open_profile( net, KEY_SET_VALUE ))) return E_ACCESSDENIED;
++    for (i = 0; i < ARRAY_SIZE(icon_sizes); i++)
++    {
++        swprintf( name, ARRAY_SIZE(name), L"Icon%lu", icon_sizes[i] );
++        if (lens[i] && datas[i]) RegSetValueExW( key, name, 0, REG_BINARY, datas[i], lens[i] );
++        else RegDeleteValueW( key, name );
++    }
++    RegCloseKey( key );
++    return S_OK;
++}
++
++static HRESULT WINAPI network_GetType( IUnknown *iface, DWORD *type )
++{
++    TRACE( "%p\n", iface );
++    if (!type) return E_POINTER;
++    *type = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI network_GetTimeCreatedAndConnected( IUnknown *iface, DWORD *created_low, DWORD *created_high,
++                                                          DWORD *connected_low, DWORD *connected_high )
++{
++    const struct np_network *net = network_data( iface );
++
++    TRACE( "%p\n", iface );
++    if (!created_low || !created_high || !connected_low || !connected_high) return E_POINTER;
++    *created_low = net->created.dwLowDateTime;
++    *created_high = net->created.dwHighDateTime;
++    *connected_low = net->connected.dwLowDateTime;
++    *connected_high = net->connected.dwHighDateTime;
++    return S_OK;
++}
++
++static HRESULT WINAPI network_GetState( IUnknown *iface, DWORD *state )
++{
++    TRACE( "%p\n", iface );
++    if (!state) return E_POINTER;
++    *state = network_data( iface )->state;
++    return S_OK;
++}
++
++static HRESULT WINAPI network_GetCategory( IUnknown *iface, DWORD *category )
++{
++    TRACE( "%p\n", iface );
++    if (!category) return E_POINTER;
++    *category = network_data( iface )->category;
++    return S_OK;
++}
++
++static HRESULT WINAPI network_SetCategory( IUnknown *iface, DWORD category )
++{
++    struct np_network *net = network_data( iface );
++    HRESULT hr;
++
++    TRACE( "%p %lu\n", iface, category );
++    if (category > 2) return E_INVALIDARG;
++    hr = set_profile_value( net, L"Category", REG_DWORD, &category, sizeof(category) );
++    if (SUCCEEDED(hr)) net->category = category;
++    return hr;
++}
++
++static HRESULT WINAPI network_EnumNetworkInterfaces( IUnknown *iface, IUnknown **ret )
++{
++    np_net_obj *net = impl_from_network( iface );
++    TRACE( "%p\n", iface );
++    if (!ret) return E_POINTER;
++    return enum_interfaces( net->snap, net->net, ret );
++}
++
++static HRESULT WINAPI network_EnumNetworkSignatures( IUnknown *iface, DWORD flags, IUnknown **ret )
++{
++    np_net_obj *net = impl_from_network( iface );
++    np_enum *en;
++
++    TRACE( "%p %lu\n", iface, flags );
++    if (!ret) return E_POINTER;
++    if (!(en = alloc_enum( &IID_IEnumNetworkSignature, net->snap, create_signature_item, 1 )))
++        return E_OUTOFMEMORY;
++    /* only a connected network's signature is known */
++    if ((flags & 1) && (network_data( iface )->state & NP_STATE_CONNECTED))
++        en->items[en->count++].net = net->net;
++    *ret = &en->IUnknown_iface;
++    return S_OK;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *GetName)( IUnknown *, WCHAR ** );
++    HRESULT (WINAPI *GetDescription)( IUnknown *, WCHAR ** );
++    HRESULT (WINAPI *SetDescription)( IUnknown *, const WCHAR * );
++    HRESULT (WINAPI *GetId)( IUnknown *, GUID * );
++    HRESULT (WINAPI *Rename)( IUnknown *, const WCHAR * );
++    HRESULT (WINAPI *GetIcon)( IUnknown *, DWORD, DWORD *, BYTE ** );
++    HRESULT (WINAPI *SetIcon)( IUnknown *, DWORD, const BYTE *, DWORD, const BYTE *, DWORD, const BYTE *, DWORD,
++                               const BYTE * );
++    HRESULT (WINAPI *GetType)( IUnknown *, DWORD * );
++    HRESULT (WINAPI *GetTimeCreatedAndConnected)( IUnknown *, DWORD *, DWORD *, DWORD *, DWORD * );
++    HRESULT (WINAPI *GetState)( IUnknown *, DWORD * );
++    HRESULT (WINAPI *GetCategory)( IUnknown *, DWORD * );
++    HRESULT (WINAPI *SetCategory)( IUnknown *, DWORD );
++    HRESULT (WINAPI *EnumNetworkInterfaces)( IUnknown *, IUnknown ** );
++    HRESULT (WINAPI *EnumNetworkSignatures)( IUnknown *, DWORD, IUnknown ** );
++}
++network_vtbl =
++{
++    { network_QueryInterface, network_AddRef, network_Release },
++    network_GetName,
++    network_GetDescription,
++    network_SetDescription,
++    network_GetId,
++    network_Rename,
++    network_GetIcon,
++    network_SetIcon,
++    network_GetType,
++    network_GetTimeCreatedAndConnected,
++    network_GetState,
++    network_GetCategory,
++    network_SetCategory,
++    network_EnumNetworkInterfaces,
++    network_EnumNetworkSignatures,
++};
++
++static HRESULT WINAPI bag_QueryInterface( IPropertyBag *iface, REFIID riid, void **obj )
++{
++    return network_QueryInterface( &impl_from_IPropertyBag( iface )->IUnknown_iface, riid, obj );
++}
++
++static ULONG WINAPI bag_AddRef( IPropertyBag *iface )
++{
++    return network_AddRef( &impl_from_IPropertyBag( iface )->IUnknown_iface );
++}
++
++static ULONG WINAPI bag_Release( IPropertyBag *iface )
++{
++    return network_Release( &impl_from_IPropertyBag( iface )->IUnknown_iface );
++}
++
++/* A network's properties (IPropertyBag::Read), as Windows 7 gives them through
++ * both the private and the public network (measured): NA_NetworkClass
++ * (VT_UINT: 2 identified, 3 unidentified), NA_InternetConnectivityV4/V6
++ * (VT_UI4 0), NA_AllowMerge (VT_BOOL true) and the *ReadOnly and
++ * *SetByPolicy flags (VT_BOOL false); NA_DomainAuthenticationFailed fails
++ * (E_FAIL) and any other name gives VT_EMPTY. */
++HRESULT network_property( const WCHAR *name, BOOL identified, VARIANT *var )
++{
++    static const WCHAR *flags[] = { L"NA_CategoryReadOnly", L"NA_CategorySetByPolicy", L"NA_DescriptionReadOnly",
++                                    L"NA_DescriptionSetByPolicy", L"NA_IconReadOnly", L"NA_IconSetByPolicy",
++                                    L"NA_NameReadOnly", L"NA_NameSetByPolicy" };
++    unsigned int i;
++
++    if (!name || !var) return E_POINTER;
++    VariantInit( var );
++    if (!wcscmp( name, L"NA_NetworkClass" ))
++    {
++        V_VT( var ) = VT_UINT;
++        V_UINT( var ) = identified ? 2 : 3;
++    }
++    else if (!wcscmp( name, L"NA_InternetConnectivityV4" ) || !wcscmp( name, L"NA_InternetConnectivityV6" ))
++    {
++        V_VT( var ) = VT_UI4;
++        V_UI4( var ) = 0;
++    }
++    else if (!wcscmp( name, L"NA_AllowMerge" ))
++    {
++        V_VT( var ) = VT_BOOL;
++        V_BOOL( var ) = VARIANT_TRUE;
++    }
++    else if (!wcscmp( name, L"NA_DomainAuthenticationFailed" )) return E_FAIL;
++    else
++    {
++        for (i = 0; i < ARRAY_SIZE(flags); i++)
++        {
++            if (wcscmp( name, flags[i] )) continue;
++            V_VT( var ) = VT_BOOL;
++            V_BOOL( var ) = VARIANT_FALSE;
++            break;
++        }
++    }
++    return S_OK;
++}
++
++static HRESULT WINAPI bag_Read( IPropertyBag *iface, LPCOLESTR name, VARIANT *var, IErrorLog *log )
++{
++    np_net_obj *net = impl_from_IPropertyBag( iface );
++
++    TRACE( "%p %s\n", iface, debugstr_w(name) );
++    return network_property( name, net->snap->nets[net->net].identified, var );
++}
++
++static HRESULT WINAPI bag_Write( IPropertyBag *iface, LPCOLESTR name, VARIANT *var )
++{
++    FIXME( "%p %s\n", iface, debugstr_w(name) );
++    return E_NOTIMPL;
++}
++
++static const IPropertyBagVtbl bag_vtbl =
++{
++    bag_QueryInterface,
++    bag_AddRef,
++    bag_Release,
++    bag_Read,
++    bag_Write,
++};
++
++static IUnknown *create_network( struct np_snapshot *snap, unsigned int index, unsigned int unused )
++{
++    np_net_obj *net;
++    if (!(net = calloc( 1, sizeof(*net) ))) return NULL;
++    net->IUnknown_iface.lpVtbl = &network_vtbl.unk;
++    net->IPropertyBag_iface.lpVtbl = &bag_vtbl;
++    net->refs = 1;
++    net->snap = snapshot_addref( snap );
++    net->net = index;
++    return &net->IUnknown_iface;
++}
++
++/* connection points and events */
++
++struct np_sink
++{
++    struct list entry;
++    DWORD cookie;
++    IUnknown *unk;
++};
++
++struct np_point
++{
++    IConnectionPoint IConnectionPoint_iface;
++    IConnectionPointContainer *container;
++    const IID *iid;
++    struct list sinks;
++};
++
++struct np_manager
++{
++    IUnknown IUnknown_iface; /* _INetworkListManager */
++    IConnectionPointContainer IConnectionPointContainer_iface;
++    LONG refs;
++    struct np_point points[4];
++    DWORD next_cookie;
++    HWND hwnd;              /* the timer's window, in the thread that asked for events */
++    struct np_snapshot *last;
++};
++
++typedef struct np_manager np_manager;
++
++static inline np_manager *impl_from_manager( IUnknown *iface )
++{
++    return CONTAINING_RECORD( iface, np_manager, IUnknown_iface );
++}
++
++static inline np_manager *impl_from_IConnectionPointContainer( IConnectionPointContainer *iface )
++{
++    return CONTAINING_RECORD( iface, np_manager, IConnectionPointContainer_iface );
++}
++
++static inline struct np_point *impl_from_IConnectionPoint( IConnectionPoint *iface )
++{
++    return CONTAINING_RECORD( iface, struct np_point, IConnectionPoint_iface );
++}
++
++typedef HRESULT (WINAPI *network_event)( IUnknown *, const GUID * );
++typedef HRESULT (WINAPI *network_property_event)( IUnknown *, const GUID *, DWORD );
++typedef HRESULT (WINAPI *signature_event)( IUnknown *, const GUID *, DWORD, const BYTE * );
++
++/* INotifyNetworkEvents: 3 OnNetworkAdded, 4 OnNetworkDeleted, 5 OnNetworkConnected, 6 OnNetworkDisconnected,
++ * 7 OnNetworkPropertyChange; INotifyNetworkSignatureEvents: 3 Added, 4 Deleted, 5 Connected, 6 Disconnected */
++static void fire_network( np_manager *mgr, unsigned int slot, const GUID *id, DWORD flags )
++{
++    struct np_sink *sink, *next;
++
++    LIST_FOR_EACH_ENTRY_SAFE( sink, next, &mgr->points[1].sinks, struct np_sink, entry )
++    {
++        void **vtbl = *(void ***)sink->unk;
++        TRACE( "network event %u %s %#lx to %p\n", slot, debugstr_guid(id), flags, sink->unk );
++        if (slot == 7) ((network_property_event)vtbl[slot])( sink->unk, id, flags );
++        else ((network_event)vtbl[slot])( sink->unk, id );
++    }
++}
++
++static void fire_signature( np_manager *mgr, unsigned int slot, const struct np_network *net )
++{
++    struct np_sink *sink, *next;
++
++    LIST_FOR_EACH_ENTRY_SAFE( sink, next, &mgr->points[2].sinks, struct np_sink, entry )
++    {
++        void **vtbl = *(void ***)sink->unk;
++        TRACE( "signature event %u %s to %p\n", slot, debugstr_guid(&net->id), sink->unk );
++        ((signature_event)vtbl[slot])( sink->unk, &net->id, SIG_SIZE, net->sig );
++    }
++}
++
++typedef HRESULT (WINAPI *connectivity_event)( IUnknown *, DWORD );
++
++/* INotifyNetworkListManagerEvents: 3 OnConnectivityChanged (the name is in
++ * netprofm's public symbols), with the manager's new connectivity */
++static void fire_connectivity( np_manager *mgr, DWORD state )
++{
++    struct np_sink *sink, *next;
++
++    LIST_FOR_EACH_ENTRY_SAFE( sink, next, &mgr->points[0].sinks, struct np_sink, entry )
++    {
++        void **vtbl = *(void ***)sink->unk;
++        TRACE( "connectivity event %#lx to %p\n", state, sink->unk );
++        ((connectivity_event)vtbl[3])( sink->unk, state );
++    }
++}
++
++static const struct np_network *find_network( const struct np_snapshot *snap, const GUID *id )
++{
++    unsigned int i;
++    for (i = 0; snap && i < snap->count; i++) if (IsEqualGUID( &snap->nets[i].id, id )) return &snap->nets[i];
++    return NULL;
++}
++
++static void compare_snapshots( np_manager *mgr, struct np_snapshot *now )
++{
++    struct np_snapshot *before = mgr->last;
++    unsigned int i;
++
++    mgr->last = now;
++    if (!before) return;
++    for (i = 0; i < now->count; i++)
++    {
++        const struct np_network *net = &now->nets[i], *old = find_network( before, &net->id );
++        BOOL connected = net->state & NP_STATE_CONNECTED;
++
++        if (!old) fire_network( mgr, 3, &net->id, 0 );
++        if (connected && (!old || !(old->state & NP_STATE_CONNECTED)))
++        {
++            fire_signature( mgr, 5, net );
++            fire_network( mgr, 5, &net->id, 0 );
++        }
++        else if (!connected && old && (old->state & NP_STATE_CONNECTED))
++        {
++            fire_signature( mgr, 6, old );
++            fire_network( mgr, 6, &net->id, 0 );
++        }
++        else if (old && old->state != net->state)
++            fire_network( mgr, 7, &net->id, NP_PROPERTY_CONNECTION );
++    }
++    for (i = 0; i < before->count; i++)
++    {
++        const struct np_network *old = &before->nets[i];
++        if (find_network( now, &old->id )) continue;
++        if (old->state & NP_STATE_CONNECTED)
++        {
++            fire_signature( mgr, 6, old );
++            fire_network( mgr, 6, &old->id, 0 );
++        }
++        /* an unidentified network has no profile: it goes when it disconnects */
++        fire_network( mgr, 4, &old->id, 0 );
++    }
++    if (snapshot_connectivity( before ) != snapshot_connectivity( now ))
++        fire_connectivity( mgr, snapshot_connectivity( now ) );
++    snapshot_release( before );
++}
++
++static const WCHAR timer_class[] = L"win4wine_netprofm_events";
++
++static LRESULT CALLBACK timer_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    if (msg == WM_TIMER)
++    {
++        np_manager *mgr = (np_manager *)GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++        struct np_snapshot *now;
++
++        if (mgr && (now = take_snapshot())) compare_snapshots( mgr, now );
++        return 0;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++static void start_events( np_manager *mgr )
++{
++    static ATOM atom;
++    WNDCLASSW wc = {0};
++
++    if (mgr->hwnd) return;
++    if (!atom)
++    {
++        wc.lpfnWndProc = timer_proc;
++        wc.hInstance = netprofm_instance;
++        wc.lpszClassName = timer_class;
++        atom = RegisterClassW( &wc );
++    }
++    mgr->hwnd = CreateWindowW( timer_class, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, netprofm_instance, NULL );
++    if (!mgr->hwnd) return;
++    SetWindowLongPtrW( mgr->hwnd, GWLP_USERDATA, (LONG_PTR)mgr );
++    if (!mgr->last) mgr->last = take_snapshot();
++    SetTimer( mgr->hwnd, 1, 3000, NULL );
++}
++
++static void stop_events( np_manager *mgr )
++{
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(mgr->points); i++) if (!list_empty( &mgr->points[i].sinks )) return;
++    if (!mgr->hwnd) return;
++    /* the window belongs to the thread that asked for the events */
++    if (GetWindowThreadProcessId( mgr->hwnd, NULL ) == GetCurrentThreadId()) DestroyWindow( mgr->hwnd );
++    else
++    {
++        SetWindowLongPtrW( mgr->hwnd, GWLP_USERDATA, 0 );
++        PostMessageW( mgr->hwnd, WM_CLOSE, 0, 0 );
++    }
++    mgr->hwnd = NULL;
++}
++
++static HRESULT WINAPI point_QueryInterface( IConnectionPoint *iface, REFIID riid, void **obj )
++{
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_IConnectionPoint ))
++    {
++        *obj = iface;
++        IConnectionPoint_AddRef( iface );
++        return S_OK;
++    }
++    if (query_security( riid, obj )) return S_OK;
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI point_AddRef( IConnectionPoint *iface )
++{
++    return IConnectionPointContainer_AddRef( impl_from_IConnectionPoint( iface )->container );
++}
++
++static ULONG WINAPI point_Release( IConnectionPoint *iface )
++{
++    return IConnectionPointContainer_Release( impl_from_IConnectionPoint( iface )->container );
++}
++
++static HRESULT WINAPI point_GetConnectionInterface( IConnectionPoint *iface, IID *iid )
++{
++    if (!iid) return E_POINTER;
++    *iid = *impl_from_IConnectionPoint( iface )->iid;
++    return S_OK;
++}
++
++static HRESULT WINAPI point_GetConnectionPointContainer( IConnectionPoint *iface, IConnectionPointContainer **cpc )
++{
++    struct np_point *point = impl_from_IConnectionPoint( iface );
++    if (!cpc) return E_POINTER;
++    *cpc = point->container;
++    IConnectionPointContainer_AddRef( *cpc );
++    return S_OK;
++}
++
++static HRESULT WINAPI point_Advise( IConnectionPoint *iface, IUnknown *unk, DWORD *cookie )
++{
++    struct np_point *point = impl_from_IConnectionPoint( iface );
++    np_manager *mgr = impl_from_IConnectionPointContainer( point->container );
++    struct np_sink *sink;
++    IUnknown *obj;
++    HRESULT hr;
++
++    TRACE( "%p %s %p\n", iface, debugstr_guid(point->iid), unk );
++    if (!unk || !cookie) return E_POINTER;
++    if (FAILED(hr = IUnknown_QueryInterface( unk, point->iid, (void **)&obj ))) return CONNECT_E_CANNOTCONNECT;
++    if (!(sink = malloc( sizeof(*sink) )))
++    {
++        IUnknown_Release( obj );
++        return E_OUTOFMEMORY;
++    }
++    sink->unk = obj;
++    sink->cookie = *cookie = ++mgr->next_cookie;
++    list_add_tail( &point->sinks, &sink->entry );
++    start_events( mgr );
++    return S_OK;
++}
++
++static HRESULT WINAPI point_Unadvise( IConnectionPoint *iface, DWORD cookie )
++{
++    struct np_point *point = impl_from_IConnectionPoint( iface );
++    np_manager *mgr = impl_from_IConnectionPointContainer( point->container );
++    struct np_sink *sink;
++
++    TRACE( "%p %lu\n", iface, cookie );
++    LIST_FOR_EACH_ENTRY( sink, &point->sinks, struct np_sink, entry )
++    {
++        if (sink->cookie != cookie) continue;
++        list_remove( &sink->entry );
++        IUnknown_Release( sink->unk );
++        free( sink );
++        stop_events( mgr );
++        return S_OK;
++    }
++    return CONNECT_E_NOCONNECTION;
++}
++
++static HRESULT WINAPI point_EnumConnections( IConnectionPoint *iface, IEnumConnections **connections )
++{
++    FIXME( "%p\n", iface );
++    return E_NOTIMPL;
++}
++
++static const IConnectionPointVtbl point_vtbl =
++{
++    point_QueryInterface,
++    point_AddRef,
++    point_Release,
++    point_GetConnectionInterface,
++    point_GetConnectionPointContainer,
++    point_Advise,
++    point_Unadvise,
++    point_EnumConnections,
++};
++
++static HRESULT WINAPI cpc_QueryInterface( IConnectionPointContainer *iface, REFIID riid, void **obj )
++{
++    return IUnknown_QueryInterface( &impl_from_IConnectionPointContainer( iface )->IUnknown_iface, riid, obj );
++}
++
++static ULONG WINAPI cpc_AddRef( IConnectionPointContainer *iface )
++{
++    return IUnknown_AddRef( &impl_from_IConnectionPointContainer( iface )->IUnknown_iface );
++}
++
++static ULONG WINAPI cpc_Release( IConnectionPointContainer *iface )
++{
++    return IUnknown_Release( &impl_from_IConnectionPointContainer( iface )->IUnknown_iface );
++}
++
++static HRESULT WINAPI cpc_EnumConnectionPoints( IConnectionPointContainer *iface, IEnumConnectionPoints **points )
++{
++    FIXME( "%p\n", iface );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI cpc_FindConnectionPoint( IConnectionPointContainer *iface, REFIID riid,
++                                               IConnectionPoint **point )
++{
++    np_manager *mgr = impl_from_IConnectionPointContainer( iface );
++    unsigned int i;
++
++    TRACE( "%p %s\n", iface, debugstr_guid(riid) );
++    if (!point) return E_POINTER;
++    for (i = 0; i < ARRAY_SIZE(mgr->points); i++)
++    {
++        if (!IsEqualIID( riid, mgr->points[i].iid )) continue;
++        *point = &mgr->points[i].IConnectionPoint_iface;
++        IConnectionPoint_AddRef( *point );
++        return S_OK;
++    }
++    *point = NULL;
++    return CONNECT_E_NOCONNECTION;
++}
++
++static const IConnectionPointContainerVtbl cpc_vtbl =
++{
++    cpc_QueryInterface,
++    cpc_AddRef,
++    cpc_Release,
++    cpc_EnumConnectionPoints,
++    cpc_FindConnectionPoint,
++};
++
++/* _INetworkListManager */
++
++static HRESULT WINAPI manager_QueryInterface( IUnknown *iface, REFIID riid, void **obj )
++{
++    np_manager *mgr = impl_from_manager( iface );
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID__INetworkListManager )) *obj = iface;
++    else if (IsEqualIID( riid, &IID_IConnectionPointContainer )) *obj = &mgr->IConnectionPointContainer_iface;
++    else if (query_security( riid, obj )) return S_OK;
++    else
++    {
++        TRACE( "no interface %s\n", debugstr_guid(riid) );
++        *obj = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( iface );
++    return S_OK;
++}
++
++static ULONG WINAPI manager_AddRef( IUnknown *iface )
++{
++    return InterlockedIncrement( &impl_from_manager( iface )->refs );
++}
++
++static ULONG WINAPI manager_Release( IUnknown *iface )
++{
++    np_manager *mgr = impl_from_manager( iface );
++    LONG refs = InterlockedDecrement( &mgr->refs );
++    unsigned int i;
++
++    if (!refs)
++    {
++        for (i = 0; i < ARRAY_SIZE(mgr->points); i++)
++        {
++            struct np_sink *sink, *next;
++            LIST_FOR_EACH_ENTRY_SAFE( sink, next, &mgr->points[i].sinks, struct np_sink, entry )
++            {
++                list_remove( &sink->entry );
++                IUnknown_Release( sink->unk );
++                free( sink );
++            }
++        }
++        stop_events( mgr );
++        snapshot_release( mgr->last );
++        free( mgr );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI manager_CreateNetwork( IUnknown *iface, const WCHAR *name, IUnknown **network )
++{
++    FIXME( "%p %s\n", iface, debugstr_w(name) );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI manager_EnumNetworks( IUnknown *iface, DWORD flags, IUnknown **ret )
++{
++    struct np_snapshot *snap;
++    unsigned int i;
++    np_enum *en;
++
++    TRACE( "%p %lu\n", iface, flags );
++    if (!ret) return E_POINTER;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    if ((en = alloc_enum( &IID_IEnumNetwork, snap, create_network, snap->count )))
++    {
++        for (i = 0; i < snap->count; i++)
++            if (enum_flags_match( flags, snap->nets[i].state )) en->items[en->count++].net = i;
++    }
++    snapshot_release( snap );
++    if (!en) return E_OUTOFMEMORY;
++    *ret = &en->IUnknown_iface;
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_EnumNetworkInterfaces( IUnknown *iface, IUnknown **ret )
++{
++    struct np_snapshot *snap;
++    HRESULT hr;
++
++    TRACE( "%p\n", iface );
++    if (!ret) return E_POINTER;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    hr = enum_interfaces( snap, -1, ret );
++    snapshot_release( snap );
++    return hr;
++}
++
++static HRESULT WINAPI manager_GetNetwork( IUnknown *iface, const GUID *id, IUnknown **network )
++{
++    struct np_snapshot *snap;
++    unsigned int i;
++    HRESULT hr = E_INVALIDARG;
++
++    TRACE( "%p %s\n", iface, debugstr_guid(id) );
++    if (!id || !network) return E_POINTER;
++    *network = NULL;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    for (i = 0; i < snap->count; i++)
++    {
++        if (!IsEqualGUID( &snap->nets[i].id, id )) continue;
++        hr = (*network = create_network( snap, i, 0 )) ? S_OK : E_OUTOFMEMORY;
++        break;
++    }
++    snapshot_release( snap );
++    return hr;
++}
++
++static HRESULT WINAPI manager_GetNetworkInterface( IUnknown *iface, DWORD len, const BYTE *id, IUnknown **ret )
++{
++    struct np_snapshot *snap;
++    unsigned int i, j;
++    HRESULT hr = E_INVALIDARG;
++
++    TRACE( "%p %lu\n", iface, len );
++    if (!id || !ret) return E_POINTER;
++    *ret = NULL;
++    if (len < sizeof(GUID)) return E_INVALIDARG;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    for (i = 0; i < snap->count && hr == E_INVALIDARG; i++)
++    {
++        for (j = 0; j < snap->nets[i].iface_count; j++)
++        {
++            if (memcmp( &snap->nets[i].ifaces[j], id, sizeof(GUID) )) continue;
++            hr = (*ret = create_interface( snap, i, j )) ? S_OK : E_OUTOFMEMORY;
++            break;
++        }
++    }
++    snapshot_release( snap );
++    return hr;
++}
++
++static HRESULT WINAPI manager_GetBandwidthEstimation( IUnknown *iface, IUnknown **ret )
++{
++    FIXME( "%p\n", iface );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI manager_GetNetworkSignature( IUnknown *iface, DWORD len, const BYTE *id, IUnknown **ret )
++{
++    struct np_snapshot *snap;
++    unsigned int i;
++    HRESULT hr = E_INVALIDARG;
++
++    TRACE( "%p %lu\n", iface, len );
++    if (!id || !ret) return E_POINTER;
++    *ret = NULL;
++    if (len != SIG_SIZE) return E_INVALIDARG;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    for (i = 0; i < snap->count; i++)
++    {
++        if (!(snap->nets[i].state & NP_STATE_CONNECTED) || memcmp( snap->nets[i].sig, id, SIG_SIZE )) continue;
++        hr = (*ret = create_signature( snap, i )) ? S_OK : E_OUTOFMEMORY;
++        break;
++    }
++    snapshot_release( snap );
++    return hr;
++}
++
++static HRESULT WINAPI manager_GetNetworkInterfaces( IUnknown *iface, const GUID *id, DWORD *count, WCHAR ***names )
++{
++    const struct np_network *net;
++    struct np_snapshot *snap;
++    HRESULT hr = S_OK;
++    unsigned int i;
++
++    TRACE( "%p %s\n", iface, debugstr_guid(id) );
++    if (!id || !count || !names) return E_POINTER;
++    *count = 0;
++    *names = NULL;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    if (!(net = find_network( snap, id ))) hr = E_INVALIDARG;
++    else if (net->iface_count && !(*names = CoTaskMemAlloc( net->iface_count * sizeof(WCHAR *) ))) hr = E_OUTOFMEMORY;
++    for (i = 0; SUCCEEDED(hr) && i < net->iface_count; i++)
++    {
++        WCHAR guid[39];
++        guid_string( &net->ifaces[i], guid );
++        if (!((*names)[i] = co_strdup( guid ))) hr = E_OUTOFMEMORY;
++        else *count = i + 1;
++    }
++    snapshot_release( snap );
++    return hr;
++}
++
++static HRESULT WINAPI manager_DeleteNetwork( IUnknown *iface, const GUID *id )
++{
++    WCHAR guid[39], subkey[80], value[39];
++    HKEY sigs, key;
++    DWORD i, size;
++
++    TRACE( "%p %s\n", iface, debugstr_guid(id) );
++    if (!id) return E_POINTER;
++    guid_string( id, guid );
++    if (!RegOpenKeyExW( HKEY_LOCAL_MACHINE, signatures_key, 0, KEY_ALL_ACCESS, &sigs ))
++    {
++        for (i = 0; !RegEnumKeyW( sigs, i, subkey, ARRAY_SIZE(subkey) ); i++)
++        {
++            if (RegOpenKeyExW( sigs, subkey, 0, KEY_READ, &key )) continue;
++            size = sizeof(value);
++            if (!RegQueryValueExW( key, L"ProfileGuid", NULL, NULL, (BYTE *)value, &size ) && !wcsicmp( value, guid ))
++            {
++                RegCloseKey( key );
++                RegDeleteKeyW( sigs, subkey );
++                i--;
++                continue;
++            }
++            RegCloseKey( key );
++        }
++        RegCloseKey( sigs );
++    }
++    if (!RegOpenKeyExW( HKEY_LOCAL_MACHINE, profiles_key, 0, KEY_ALL_ACCESS, &key ))
++    {
++        RegDeleteTreeW( key, guid );
++        RegCloseKey( key );
++    }
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_DeleteNetworkSignature( IUnknown *iface, DWORD len, const BYTE *id )
++{
++    FIXME( "%p %lu\n", iface, len );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI manager_GetNetworkIdByInterface( IUnknown *iface, const WCHAR *name, DWORD *count, GUID **ids )
++{
++    struct np_snapshot *snap;
++    unsigned int i, j;
++    GUID guid;
++
++    TRACE( "%p %s\n", iface, debugstr_w(name) );
++    if (!name || !count || !ids) return E_POINTER;
++    *count = 0;
++    *ids = NULL;
++    if (FAILED(CLSIDFromString( name, &guid ))) return E_INVALIDARG;
++    if (!(snap = take_snapshot())) return E_OUTOFMEMORY;
++    for (i = 0; i < snap->count && !*ids; i++)
++    {
++        for (j = 0; j < snap->nets[i].iface_count; j++)
++        {
++            if (!IsEqualGUID( &snap->nets[i].ifaces[j], &guid )) continue;
++            if ((*ids = CoTaskMemAlloc( sizeof(GUID) )))
++            {
++                **ids = snap->nets[i].id;
++                *count = 1;
++            }
++            break;
++        }
++    }
++    snapshot_release( snap );
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_GetNewNetworks( IUnknown *iface, DWORD *count, IUnknown ***networks )
++{
++    TRACE( "%p\n", iface );
++    if (!count || !networks) return E_POINTER;
++    *count = 0;
++    *networks = NULL;
++    return S_FALSE;
++}
++
++static DWORD current_connectivity(void)
++{
++    struct np_snapshot *snap = take_snapshot();
++    DWORD state;
++
++    if (!snap) return NP_STATE_DISCONNECTED;
++    state = snapshot_connectivity( snap );
++    snapshot_release( snap );
++    return state;
++}
++
++static HRESULT WINAPI manager_IsConnectedToInternet( IUnknown *iface, VARIANT_BOOL *connected )
++{
++    TRACE( "%p\n", iface );
++    if (!connected) return E_POINTER;
++    *connected = current_connectivity() & NP_STATE_INTERNET ? VARIANT_TRUE : VARIANT_FALSE;
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_IsConnected( IUnknown *iface, VARIANT_BOOL *connected )
++{
++    TRACE( "%p\n", iface );
++    if (!connected) return E_POINTER;
++    *connected = current_connectivity() & NP_STATE_CONNECTED ? VARIANT_TRUE : VARIANT_FALSE;
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_GetConnectivity( IUnknown *iface, DWORD *state )
++{
++    TRACE( "%p\n", iface );
++    if (!state) return E_POINTER;
++    *state = current_connectivity();
++    TRACE( "-> %#lx\n", *state );
++    return S_OK;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *CreateNetwork)( IUnknown *, const WCHAR *, IUnknown ** );
++    HRESULT (WINAPI *EnumNetworks)( IUnknown *, DWORD, IUnknown ** );
++    HRESULT (WINAPI *EnumNetworkInterfaces)( IUnknown *, IUnknown ** );
++    HRESULT (WINAPI *GetNetwork)( IUnknown *, const GUID *, IUnknown ** );
++    HRESULT (WINAPI *GetNetworkInterface)( IUnknown *, DWORD, const BYTE *, IUnknown ** );
++    HRESULT (WINAPI *GetBandwidthEstimation)( IUnknown *, IUnknown ** );
++    HRESULT (WINAPI *GetNetworkSignature)( IUnknown *, DWORD, const BYTE *, IUnknown ** );
++    HRESULT (WINAPI *GetNetworkInterfaces)( IUnknown *, const GUID *, DWORD *, WCHAR *** );
++    HRESULT (WINAPI *DeleteNetwork)( IUnknown *, const GUID * );
++    HRESULT (WINAPI *DeleteNetworkSignature)( IUnknown *, DWORD, const BYTE * );
++    HRESULT (WINAPI *GetNetworkIdByInterface)( IUnknown *, const WCHAR *, DWORD *, GUID ** );
++    HRESULT (WINAPI *GetNewNetworks)( IUnknown *, DWORD *, IUnknown *** );
++    HRESULT (WINAPI *IsConnectedToInternet)( IUnknown *, VARIANT_BOOL * );
++    HRESULT (WINAPI *IsConnected)( IUnknown *, VARIANT_BOOL * );
++    HRESULT (WINAPI *GetConnectivity)( IUnknown *, DWORD * );
++}
++manager_vtbl =
++{
++    { manager_QueryInterface, manager_AddRef, manager_Release },
++    manager_CreateNetwork,
++    manager_EnumNetworks,
++    manager_EnumNetworkInterfaces,
++    manager_GetNetwork,
++    manager_GetNetworkInterface,
++    manager_GetBandwidthEstimation,
++    manager_GetNetworkSignature,
++    manager_GetNetworkInterfaces,
++    manager_DeleteNetwork,
++    manager_DeleteNetworkSignature,
++    manager_GetNetworkIdByInterface,
++    manager_GetNewNetworks,
++    manager_IsConnectedToInternet,
++    manager_IsConnected,
++    manager_GetConnectivity,
++};
++
++/* for the public Network List Manager's GetNetwork (list.c) */
++BOOL private_find_network( const GUID *id, VARIANT_BOOL *connected, VARIANT_BOOL *internet, BOOL *identified )
++{
++    struct np_snapshot *snap = take_snapshot();
++    const struct np_network *net;
++    BOOL ret = FALSE;
++
++    if (snap && (net = find_network( snap, id )))
++    {
++        *connected = net->state & NP_STATE_CONNECTED ? VARIANT_TRUE : VARIANT_FALSE;
++        *internet = net->state & NP_STATE_INTERNET ? VARIANT_TRUE : VARIANT_FALSE;
++        *identified = net->identified;
++        ret = TRUE;
++    }
++    snapshot_release( snap );
++    return ret;
++}
++
++HRESULT private_list_manager_create( void **obj )
++{
++    static const IID *iids[4] = { &IID_INotifyNetworkListManagerEvents, &IID_INotifyNetworkEvents,
++                                  &IID_INotifyNetworkSignatureEvents, &IID_INotifyNetworkInterfaceEvents };
++    np_manager *mgr;
++    unsigned int i;
++
++    TRACE( "%p\n", obj );
++    if (!(mgr = calloc( 1, sizeof(*mgr) ))) return E_OUTOFMEMORY;
++    mgr->IUnknown_iface.lpVtbl = &manager_vtbl.unk;
++    mgr->IConnectionPointContainer_iface.lpVtbl = &cpc_vtbl;
++    mgr->refs = 1;
++    for (i = 0; i < ARRAY_SIZE(mgr->points); i++)
++    {
++        mgr->points[i].IConnectionPoint_iface.lpVtbl = &point_vtbl;
++        mgr->points[i].container = &mgr->IConnectionPointContainer_iface;
++        mgr->points[i].iid = iids[i];
++        list_init( &mgr->points[i].sinks );
++    }
++    *obj = &mgr->IUnknown_iface;
++    return S_OK;
++}
+diff --git a/dlls/netprofm/resource.h b/dlls/netprofm/resource.h
+new file mode 100644
+index 0000000..2f3c55c
+--- /dev/null
++++ b/dlls/netprofm/resource.h
+@@ -0,0 +1,23 @@
++/*
++ * netprofm resource ids (win4wine: Windows 7's private Network List Manager)
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#define IDS_NETWORK      1
++#define IDS_UNIDENTIFIED 2
++#define IDS_NONE         3
+diff --git a/po/ja.po b/po/ja.po
+index aa5b4c1..9dc8028 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -8848,6 +8848,18 @@ msgstr "フル フレーム (無圧縮)"
+ msgid "Wine Video 1 video codec"
+ msgstr "Wine ビデオ 1 ビデオコーデック"
+ 
++#: dlls/netprofm/netprofm.rc:28
++msgid "Network"
++msgstr "ネットワーク"
++
++#: dlls/netprofm/netprofm.rc:29
++msgid "Unidentified network"
++msgstr "識別されていないネットワーク"
++
++#: dlls/netprofm/netprofm.rc:30
++msgid "<none>"
++msgstr "<なし>"
++
+ #: dlls/oleacc/oleacc.rc:31
+ msgid "unknown object"
+ msgstr "未知のオブジェクト"

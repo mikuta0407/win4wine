@@ -121,7 +121,7 @@ index 809d429..bcffd20 100644
  
      case WM_THEMECHANGED:
 diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
-index 47b458e..1a151c5 100644
+index cc8764a..a079334 100644
 --- a/dlls/comctl32_v6/button.c
 +++ b/dlls/comctl32_v6/button.c
 @@ -96,8 +96,12 @@ typedef struct _BUTTON_INFO
@@ -175,7 +175,7 @@ index 47b458e..1a151c5 100644
              btnThemedPaintFunc[btn_type](theme, infoPtr, hdc, drawState, dtflags, infoPtr->state & BST_FOCUS);
          }
          else if (btnPaintFunc[btn_type])
-@@ -2851,6 +2872,23 @@ cleanup:
+@@ -2859,6 +2880,23 @@ cleanup:
  /**********************************************************************
   *       Themed Paint Functions
   */
@@ -199,7 +199,7 @@ index 47b458e..1a151c5 100644
  static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
  {
      RECT bgRect, labelRect, imageRect, textRect, focusRect;
-@@ -2886,7 +2924,25 @@ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -2895,7 +2933,25 @@ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
              FillRect(hDC, &bgRect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
          }
      }

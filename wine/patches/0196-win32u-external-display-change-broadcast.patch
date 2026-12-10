@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Display changes made outside Wine reach every window in the shells
+
+Purpose: the shells' taskbar and desktop follow the screen when its mode
+changes outside the shell: with xrandr, the Linux display settings, or a
+monitor plugged in or out.
+Windows behavior: every display mode change, whoever makes it, sends
+WM_DISPLAYCHANGE to all top-level windows. ReactOS's taskbar moves and
+resizes itself on it (traywnd.cpp, OnDisplayChange).
+Wine before: a change the X server reported was sent to the desktop
+window only; the broadcast was kept for ChangeDisplaySettingsEx. After
+xrandr made the screen 1280x800 from 1024x768, ReactOS's taskbar stayed
+1024 pixels wide at its old place, above the screen's bottom.
+Change: in the external shells, a change the driver reports is broadcast
+as one made with ChangeDisplaySettingsEx. A change a program makes is
+then broadcast twice (by the program and by the X server's report),
+which the shells' windows take as one.
+Scope: the external shells only (WIN4WINE_EXTERNAL_SHELL).
+---
+ dlls/win32u/sysparams.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 85de0ac..df88d99 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7567,7 +7567,10 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+         return HandleToUlong( get_taskman_window() );
+ 
+     case NtUserCallNoParam_DisplayModeChanged:
+-        display_mode_changed( FALSE );
++        /* win4wine: in the shells, a change made outside Wine (xrandr, the
++         * Linux display settings, a monitor plugged in) reaches every window,
++         * as on Windows: the shell's taskbar and desktop refit on it. */
++        display_mode_changed( win4wine_external_shell() );
+         return TRUE;
+ 
+     case NtUserCallNoParam_WorkAreaChanged:

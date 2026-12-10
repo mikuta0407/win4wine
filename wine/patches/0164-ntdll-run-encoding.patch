@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: RtlRunEncodeUnicodeString and RtlRunDecodeUnicodeString work
+
+Purpose: XP's User Accounts' Add wizard (netplwiz.dll) keeps the password
+it is given with RtlRunEncodeUnicodeString and decodes it with
+RtlRunDecodeUnicodeString. Wine had both as stubs, which ended the process
+("unimplemented function") on the wizard's password page.
+XP behavior: both are undocumented; their method is not public. Traced on the
+bench with +loaddll and the "unimplemented function" message of the crash.
+Windows behavior: the encoding is in the process's memory only.
+Wine before: stubs, so the first call aborted the program.
+Change: a XOR of the string with the seed, in both directions, so that a
+string encoded with a seed decodes to itself with the same seed. The encoded
+text is never written anywhere else, so the method need not be XP's.
+Evidence: the Add wizard of control userpasswords2 on the bench runs past the
+password page (it aborted there before), tests/accounts.c.
+Scope: for all programs (before, they aborted).
+---
+ dlls/ntdll/ntdll.spec |  4 ++--
+ dlls/ntdll/rtl.c      | 30 ++++++++++++++++++++++++++++++
+ 2 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 07dd7f4..e4effaf 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -994,8 +994,8 @@
+ @ stdcall RtlRestoreLastWin32Error(long) RtlSetLastWin32Error
+ @ stdcall RtlRetrieveNtUserPfn(ptr ptr ptr)
+ @ stub RtlRevertMemoryStream
+-@ stub RtlRunDecodeUnicodeString
+-@ stub RtlRunEncodeUnicodeString
++@ stdcall RtlRunDecodeUnicodeString(long ptr)
++@ stdcall RtlRunEncodeUnicodeString(ptr ptr)
+ @ stdcall RtlRunOnceBeginInitialize(ptr long ptr)
+ @ stdcall RtlRunOnceComplete(ptr long ptr)
+ @ stdcall RtlRunOnceExecuteOnce(ptr ptr ptr ptr)
+diff --git a/dlls/ntdll/rtl.c b/dlls/ntdll/rtl.c
+index b63829a..ca77e82 100644
+--- a/dlls/ntdll/rtl.c
++++ b/dlls/ntdll/rtl.c
+@@ -1679,3 +1679,33 @@ DWORD WINAPI RtlConvertDeviceFamilyInfoToString(DWORD *device_family_size, DWORD
+     memcpy(device_form, unknown_form, form_length);
+     return STATUS_SUCCESS;
+ }
++
++/*********************************************************************
++ *	RtlRunEncodeUnicodeString  (NTDLL.@)
++ *
++ *  Obscures a string in the memory of the process (undocumented, and
++ *  XP's method is not public). Its encoding is a XOR with the seed, so
++ *  RtlRunDecodeUnicodeString, with the same seed, gives the string back.
++ *  netplwiz's wizard keeps a password this way while it waits for it.
++ */
++static void run_xor_unicode_string( UCHAR *seed, UNICODE_STRING *str )
++{
++    ULONG i;
++    UCHAR key = seed ? *seed : 0;
++    BYTE *bytes = (BYTE *)str->Buffer;
++
++    for (i = 0; i < str->Length; i++)
++        bytes[i] ^= key;
++}
++
++void WINAPI RtlRunEncodeUnicodeString( UCHAR *seed, UNICODE_STRING *str )
++{
++    TRACE( "seed %p, %s\n", seed, debugstr_us( str ) );
++    run_xor_unicode_string( seed, str );
++}
++
++void WINAPI RtlRunDecodeUnicodeString( UCHAR seed, UNICODE_STRING *str )
++{
++    TRACE( "seed %#x, %s\n", seed, debugstr_us( str ) );
++    run_xor_unicode_string( &seed, str );
++}

@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 9
+VERSION = 11
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 # TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
@@ -158,7 +158,7 @@ class Prefix:
         if settings.is_dir():
             for source in settings.iterdir():
                 # Assets extracted earlier have ReactOS's w32time.dll, which
-                # sets the clock itself: Wine's (patch 0237) leaves that to
+                # sets the clock itself: Wine's (patch 0243) leaves that to
                 # the Linux system, and takes the place of ReactOS's in a
                 # prefix that had it.
                 if source.name.lower() == 'w32time.dll':
@@ -168,12 +168,21 @@ class Prefix:
                         self.place(builtin, placed)
                     continue
                 self.place(source, self.system / source.name)
+        # The INFs of the mouse and keyboard devices that Wine patch 0301
+        # makes of the Linux ones, out of Wine's own driver search.
+        for name in ('msmouse.inf', 'keyboard.inf', 'input.inf'):
+            if (Path(assets) / 'inf' / name).is_file():
+                self.place(Path(assets) / 'inf' / name, self.path / 'drive_c/windows/inf/win4wine' / name)
+        # ReactOS's setupapi.dll for the device classes' icons (their Icon,
+        # -id, registrations()): Wine's has none.
+        if (Path(assets) / 'resources/setupapi.dll').is_file():
+            self.place(Path(assets) / 'resources/setupapi.dll', self.path / 'drive_c/reactos/res/setupapi.dll')
 
     def power_schemes(self, assets):
         """Power Options' schemes as ReactOS sets them up for a new user, in
         the prefix's language (registry.inf, extract/reactos.py): Wine has
         none, and ReactOS's Power Options cannot open without them. Wine patch
-        0215 reads and writes them where ReactOS keeps them (as XP); the
+        0237 reads and writes them where ReactOS keeps them (as XP); the
         session (session/screen.c) follows the active one. A prefix that has
         them already keeps the user's choices."""
         inf = Path(assets) / 'inf/registry.inf'
@@ -213,7 +222,7 @@ class Prefix:
         its INetCfg in ReactOS's explorer, whose folders show the connections
         (Wine has a netcfgx.dll of its own), the class of TCP/IP's property
         pages and TCP/IP itself (nettcpip.inf), in the prefix's language.
-        Wine patch 0261 makes the adapters of the Linux interfaces, and sends
+        Wine patch 0251 makes the adapters of the Linux interfaces, and sends
         the TCP/IP settings that the pages change to NetworkManager."""
         settings, inf = Path(assets) / 'settings', Path(assets) / 'inf/nettcpip.inf'
         if not (settings / 'netshell.dll').is_file() or not inf.is_file():
@@ -264,6 +273,12 @@ class Prefix:
         # program (a replaced one gave them Wine's version 5, without buttons
         # or edit controls).
         self.place(native / 'sxs/comctl32.dll', self.path / 'drive_c/ros/comctl32.dll')
+        # Wine's 32-bit rundll32 under a name that gets ReactOS's shell DLLs:
+        # rundll32.exe runs shell32's entry points that only ReactOS's shell32
+        # has in it (Wine 0296), as the Control Panel's Folder Options.
+        rundll32 = self.wine.parent.parent / 'lib/wine/i386-windows/rundll32.exe'
+        if rundll32.is_file():
+            self.place(rundll32, self.path / 'drive_c/ros/ros-rundll32.exe')
         wine_controls = self.wine.parent.parent / 'lib/wine/i386-windows/comctl32_v6.dll'
         assembly = self.path / f'drive_c/windows/winsxs/{SXS}/comctl32.dll'
         if wine_controls.is_file() and assembly.is_file():
@@ -271,9 +286,13 @@ class Prefix:
 
     def registrations(self):
         """What a Wine update of the prefix rewrites or a locale change resets."""
+        # The device classes' icons (Wine patch 0301, place_settings).
+        self.reg(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\reactos\res\setupapi.dll')
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')
             self.reg(r'HKCU\Software\Wine\AppDefaults\ros-explorer.exe\DllOverrides', name, 'native')
+            if name != 'comctl32':
+                self.reg(r'HKCU\Software\Wine\AppDefaults\ros-rundll32.exe\DllOverrides', name, 'native')
         # ReactOS's Display Properties over Wine's applet of the name, wherever
         # it is loaded (the Control Panel's folder, control.exe, rundll32).
         self.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native,builtin')

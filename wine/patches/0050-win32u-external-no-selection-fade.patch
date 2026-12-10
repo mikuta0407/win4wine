@@ -22,10 +22,10 @@ Scope: only with WIN4WINE_EXTERNAL_SHELL; the setting itself is kept.
  1 file changed, 4 insertions(+)
 
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index a31998e..3e621b7 100644
+index 0534cf5..5418255 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -6698,6 +6698,10 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6701,6 +6701,10 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
          break;
      case SPI_GETSELECTIONFADE:
          ret = get_entry( &entry_SELECTIONFADE, val, ptr );

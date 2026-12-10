@@ -1,0 +1,84 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netapi32: Implement NetpwNameValidate as Windows 7 answers
+
+Purpose: Windows 7's Computer Name tab can rename the computer: netid.dll
+checks the new name with NetpwNameValidate, a stub in Wine that crashed
+the dialog.
+Windows behavior (Windows 7, measured with a probe for every name type
+1-13, every ASCII character at the start, middle and end and alone,
+lengths, empty names and flags): NetpwNameValidate(name, type, flags)
+returns 0 for a valid name, ERROR_INVALID_NAME (123) for an invalid one
+and ERROR_INVALID_PARAMETER (87) for an unknown type or for flags other
+than 0 and 0x80000000. Invalid: control characters and
+" * + , / : ; < = > ? [ \ ] |, empty names, names of only dots and
+spaces, a space anywhere in a domain name (6) and at either end of a
+computer name (4), names longer than 256, 256, 256, 260, 16, 15, 80,
+260, 80, 15, 259, 8, 15 characters for types 1 to 13. Passwords (2, 12)
+take any characters; network names (8) only the dots-and-spaces rule; a
+message destination (11) may end with '*'. Other characters, such as
+Japanese ones, are valid.
+Wine before: a stub.
+Change: NetpwNameValidate with those rules.
+Scope: every shell.
+---
+ dlls/netapi32/netapi32.c    | 33 +++++++++++++++++++++++++++++++++
+ dlls/netapi32/netapi32.spec |  2 +-
+ 2 files changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/netapi32/netapi32.c b/dlls/netapi32/netapi32.c
+index 788dd78..24df089 100644
+--- a/dlls/netapi32/netapi32.c
++++ b/dlls/netapi32/netapi32.c
+@@ -1382,6 +1382,39 @@ static BOOL numeric_name( const WCHAR *name )
+     return name[wcsspn( name, L"0123456789." )] == 0 && wcspbrk( name, L"0123456789" );
+ }
+ 
++/************************************************************
++ *                NetpwNameValidate (NETAPI32.@)
++ *
++ * win4wine: as Windows 7 answers (measured for every name type with every
++ * ASCII character, lengths, empty names and flags). Windows 7's netid.dll
++ * (the Computer Name tab) checks a new computer name with it.
++ */
++NET_API_STATUS WINAPI NetpwNameValidate(LPCWSTR name, DWORD type, DWORD flags)
++{
++    /* the longest name of each type, NAMETYPE_USER (1) to NAMETYPE_WORKGROUP (13) */
++    static const unsigned int longest[] = { 256, 256, 256, 260, 16, 15, 80, 260, 80, 15, 259, 8, 15 };
++    static const WCHAR invalid[] = L"\"*+,/:;<=>?[\\]|";
++    unsigned int len, i;
++
++    TRACE("%s %lu %#lx\n", debugstr_w(name), type, flags);
++
++    if (type < 1 || type > 13 || (flags & ~0x80000000)) return ERROR_INVALID_PARAMETER;
++    if (!name) return ERROR_INVALID_NAME;
++    len = wcslen(name);
++    if (len > longest[type - 1]) return ERROR_INVALID_NAME;
++    if (type == 2 || type == 12) return NERR_Success;  /* passwords */
++    if (!len || wcsspn(name, L". ") == len) return ERROR_INVALID_NAME;
++    if (type == 8) return NERR_Success;  /* NAMETYPE_NET */
++    for (i = 0; i < len; i++)
++    {
++        if (name[i] < 0x20) return ERROR_INVALID_NAME;
++        if (name[i] == '*' && type == 11 && i == len - 1) continue;  /* NAMETYPE_MESSAGEDEST */
++        if (wcschr(invalid, name[i])) return ERROR_INVALID_NAME;
++        if (name[i] == ' ' && (type == 6 || (type == 4 && (!i || i == len - 1)))) return ERROR_INVALID_NAME;
++    }
++    return NERR_Success;
++}
++
+ /************************************************************
+  *                NetValidateName (NETAPI32.@)
+  *
+diff --git a/dlls/netapi32/netapi32.spec b/dlls/netapi32/netapi32.spec
+index 9f796ec..604c628 100644
+--- a/dlls/netapi32/netapi32.spec
++++ b/dlls/netapi32/netapi32.spec
+@@ -286,7 +286,7 @@
+ @ stub NetpTStrArrayEntryCount
+ @ stub NetpwNameCanonicalize
+ @ stub NetpwNameCompare
+-@ stub NetpwNameValidate
++@ stdcall NetpwNameValidate(wstr long long)
+ @ stub NetpwPathCanonicalize
+ @ stub NetpwPathCompare
+ @ stub NetpwPathType

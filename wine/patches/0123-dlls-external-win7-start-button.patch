@@ -63,7 +63,7 @@ of the taskbar and is not layered.
  6 files changed, 311 insertions(+), 5 deletions(-)
 
 diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
-index aa166bf..1fa5535 100644
+index 17d44dc..43978b6 100644
 --- a/dlls/comctl32_v6/button.c
 +++ b/dlls/comctl32_v6/button.c
 @@ -240,9 +240,18 @@ static inline BOOL button_centers_text( LONG window_style )
@@ -144,10 +144,10 @@ index 38fe9dd..9d34962 100644
  
  W32KAPI void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index f68c0ce..99474bc 100644
+index 11bf91a..15ff7b2 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
-@@ -267,6 +267,8 @@ extern HWND get_hwnd_message_parent(void);
+@@ -268,6 +268,8 @@ extern HWND get_hwnd_message_parent(void);
  extern UINT get_window_dpi_awareness_context( HWND hwnd );
  extern MINMAXINFO get_min_max_info( HWND hwnd );
  extern HWND get_window_relative( HWND hwnd, UINT rel );
@@ -472,7 +472,7 @@ index 64f57d6..b7710ba 100644
          if (!(flags & ULW_COLORKEY)) key = CLR_INVALID;
          window_surface_set_layered( surface, key, -1, 0xff000000 );
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
-index 9ad98c8..ea966e6 100644
+index 7e85853..1f4258c 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
 @@ -432,6 +432,24 @@ static struct x11drv_win_data *alloc_win_data( Display *display, HWND hwnd )
@@ -508,7 +508,7 @@ index 9ad98c8..ea966e6 100644
      /* activated windows are managed */
      if (!(swp_flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW))) return TRUE;
      if (hwnd == get_active_window()) return TRUE;
-@@ -1660,6 +1679,10 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+@@ -1796,6 +1815,10 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
      TRACE( "window %p/%lx, requesting config %s mask %#x above %u, serial %lu\n", data->hwnd, data->whole_window,
             wine_dbgstr_rect(new_rect), mask, above, data->configure_serial );
      XReconfigureWMWindow( data->display, data->whole_window, data->vis.screen, mask, &changes );
@@ -520,7 +520,7 @@ index 9ad98c8..ea966e6 100644
  
  /***********************************************************************
 diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
-index 2440dfe..590b0f7 100644
+index 9570fae..c587f5f 100644
 --- a/dlls/winex11.drv/x11drv.h
 +++ b/dlls/winex11.drv/x11drv.h
 @@ -716,6 +716,7 @@ extern void window_net_wm_state_notify( struct x11drv_win_data *data, unsigned l

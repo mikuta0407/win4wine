@@ -3,7 +3,7 @@
  * A child process takes the foreground with a window over the whole screen,
  * clips the cursor and is ended without releasing the clip, as a game that
  * crashes or is killed. Afterwards the clip must be the whole screen again.
- * With Wine 0160 missing, the old rectangle stays, and under X11 so does the
+ * With Wine 0157 missing, the old rectangle stays, and under X11 so does the
  * invisible clipping window, which swallows every click on the desktop.
  *
  *   clip-exit-test.exe            both cases: a child that is killed and one

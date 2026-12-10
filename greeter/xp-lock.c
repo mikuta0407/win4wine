@@ -24,7 +24,8 @@
  * when it locks.
  *
  * Lines on stdin:  yield (a screen saver starts over the locked screen),
- * saver-ended, lock (no grace period any more).  Lines on stdout: locked (it
+ * saver-ended, lock (no grace period any more), unlock (the display manager's
+ * logon screen let the user back in).  Lines on stdout: locked (it
  * holds the keyboard and the pointer), behind.
  *
  * Exit status: 0 unlocked, 2 it cannot lock on this machine (not set up), any
@@ -543,6 +544,8 @@ static void command(const char *word)
         grace = 0;
     } else if (!strcmp(word, "saver-ended") && state != FRONT) {
         saver_gone();
+    } else if (!strcmp(word, "unlock")) {
+        unlock();
     }
 }
 

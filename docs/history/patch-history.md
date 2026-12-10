@@ -25,7 +25,8 @@
 - 2026-10-16 に、末尾に溜まった 0067〜0119 を整理した。既存のパッチを直すだけのもの 5 本を元のパッチに含め（0071 → 0023、
   0069 → 0029、0117 → 0102、0116 と 0118 → 0105）、ほかはまとまりに合う位置に移した。Windows 7 のシェルのパッチは
   「API と Wine の修正」「版 4 のテーマ」「セッション」「見た目」に分け、名前を書式（`external`、`win7`）に揃えた。119 本を
-  0001〜0114 に振り直した（下の「2026-10-16 の整理」）。最後に当てた後のソースは整理の前と同じ。
+  0001〜0114 に振り直した（下の「2026-10-16 の整理」）。整理の後で、0296 は ReactOS にも広げて `rundll32-win7-shell32-entry-points` から名前を変えた（下の表は新しい名前）。
+最後に当てた後のソースは整理の前と同じ。
   この整理の前の Windows 7 の文書は、0078 より前のパッチを、移植用のリポジトリのコミットの番号（例: 0053 = 今の 0065
   タスクバーの背景）で書いたところがある。
 - 2026-10-16 に 0115（riched20。Windows 7 の検索欄の日本語）を「Windows 7 の見た目」の最後に加えた。番号の振り直しは無い。
@@ -54,9 +55,192 @@
 - 2026-10-21 に末尾の 0132・0133 をまとまりの位置に移した（下の「クイック起動の後の整理」）。最後に当てた後のソースは並べ直しの前と同じ。
 - 2026-10-21 に AshesTom さんのフォークの XP のセッションのための 17 本を、まとまりの位置に加えた（下の「AshesTom さんのフォークの
   統合」）。150 本。
+- 2026-10-21 の後、LunaticOS の取り込み、シェルの設定、Windows 7 のコントロール パネルなどの 172 本（0152〜0322）を末尾に加えた。
+- 2026-12-10 に、末尾の 0152〜0322 をまとまりの位置に分け、既存のパッチを直すだけの 6 本を元のパッチに含めた（下の「2026-12-10 の整理」）。
+  316 本。最後に当てた後のソースは整理の前と同じ。
 
 それ以前の文書（`docs/history/investigations.md` の各節と、Git 管理外の開発の記録）に出てくるパッチ番号は、書いた時点の番号（段階 2 より前の旧番号、
 段階 2〜4 の 10.0 版の番号、段階 5 の 11.0 版の番号、または段階 6 の番号）。下の対応表で今の番号に読み替える。
+
+## 2026-12-10 の整理
+
+旧番号は、この整理の前（win7-polish ブランチ、c6d917d）の番号。2026-10-21 の後に末尾に溜まった 0152〜0322 を、まとまり
+（Wine 一般の修正（その 2）、外部シェルの窓、ドライブ、ネットワーク ドライブと共有、印刷、設定を Linux へ、ReactOS の設定、
+音量、ネットワーク接続、Windows 7 のコントロール パネル、Windows 7 のユーザー アカウント）に分けた。既存のパッチを直すだけの
+もの 6 本を元のパッチに含めた（0321 → 0043、0320 → 0102、0240 → 0231、0269 → 0243、0297 → 0246、0268 → 0248）。
+0043 の名前は `win32u-external-xp-input-languages` から、0248（旧）の名前は `shell32-win7-power-options-advanced` から変えた。
+最後に当てた後のソースは整理の前と同じ（ソースの中のパッチ番号のコメントと、win32u/input.c の関数 1 つの位置だけが違う）。
+
+| 現在 | 旧番号 | 名前 |
+|---|---|---|
+| 0001〜0042、0044〜0101、0103〜0151 | 同じ | （順は同じ） |
+| 0043 | 0043 + 0321 | `win32u-external-input-languages` |
+| 0102 | 0102 + 0320 | `ntdll-mui-files` |
+| 0152 | 0155 | `ntdll-unix-process-handles` |
+| 0153 | 0156 | `dlls-window-property-cache` |
+| 0154 | 0157 | `opengl32-batch-immediate-mode` |
+| 0155 | 0158 | `ole32-clipboard-window-thread-exit` |
+| 0156 | 0159 | `gdi32-uniscribe-script-cache-race` |
+| 0157 | 0160 | `server-release-clip-on-thread-exit` |
+| 0158 | 0161 | `shcore-reg-set-path-size` |
+| 0159 | 0162 | `msi-component-from-descriptor` |
+| 0160 | 0163 | `combase-surrogate-needs-appid` |
+| 0161 | 0253 | `combase-32-bit-surrogate-from-64-bit` |
+| 0162 | 0165 | `win32u-menu-start-end-events` |
+| 0163 | 0168 | `ntdll-query-information-by-name` |
+| 0164 | 0184 | `ntdll-run-encoding` |
+| 0165 | 0203 | `shcore-isos-editions` |
+| 0166 | 0212 | `uxtheme-theme-sys-metrics-of-handle` |
+| 0167 | 0241 | `gdi32-bidi-format-controls` |
+| 0168 | 0242 | `comctl32-taskdialog-resource-title` |
+| 0169 | 0244 | `comctl32-listview-tile-view` |
+| 0170 | 0226 | `comctl32-vertical-trackbar-channel` |
+| 0171 | 0247 | `comctl32-propsheet-lastchanceapply` |
+| 0172 | 0267 | `comctl32-propsheet-fusion-context` |
+| 0173 | 0292 | `comctl32-propsheet-frame-own-context` |
+| 0174 | 0254 | `user32-align-rects` |
+| 0175 | 0255 | `user32-set-display-config` |
+| 0176 | 0256 | `ntdll-rtl-registry-user` |
+| 0177 | 0262 | `combase-hbitmap-inproc-unmarshal` |
+| 0178 | 0281 | `wow64win-set-window-long-ptr` |
+| 0179 | 0293 | `gdi32-uniscribe-fallback-baseline` |
+| 0180 | 0299 | `dwmapi-composition-capable` |
+| 0181 | 0300 | `shlwapi-property-bag` |
+| 0182 | 0301 | `uxtheme-enum-theme-properties` |
+| 0183 | 0311 | `oleaut32-expand-typelib-path` |
+| 0184 | 0316 | `user32-mui-icons` |
+| 0185 | 0319 | `win32u-font-file-info` |
+| 0186 | 0322 | `comctl32-treeview-checkbox-notify` |
+| 0187 | 0152 | `win32u-external-hold-unpainted-surface` |
+| 0188 | 0153 | `win32u-external-shell-wallpaper-change` |
+| 0189 | 0154 | `user32-external-xp-shell-icon-file` |
+| 0190 | 0164 | `user32-hung-windows` |
+| 0191 | 0166 | `winex11-external-xp-screen-saver-setting` |
+| 0192 | 0167 | `user32-lock-work-station-request` |
+| 0193 | 0202 | `user32-external-whole-frames` |
+| 0194 | 0204 | `win32u-external-desktop-no-fullscreen-clip` |
+| 0195 | 0205 | `ntdll-external-xp-no-stream-files` |
+| 0196 | 0219 | `win32u-external-display-change-broadcast` |
+| 0197 | 0263 | `win32u-shell-standard-smoothing` |
+| 0198 | 0169 | `mountmgr-udisks2-signals-only` |
+| 0199 | 0170 | `mountmgr-drive-change-notifications` |
+| 0200 | 0171 | `mountmgr-eject-disc-images` |
+| 0201 | 0172 | `mountmgr-removable-disks` |
+| 0202 | 0173 | `mountmgr-eject-sticks` |
+| 0203 | 0174 | `mountmgr-free-removed-letters` |
+| 0204 | 0178 | `ntdll-network-drives-no-stat` |
+| 0205 | 0207 | `ntdll-mountmgr-drive-device-eject` |
+| 0206 | 0209 | `mountmgr-disc-image-bus-type` |
+| 0207 | 0175 | `mpr-persistent-connections` |
+| 0208 | 0176 | `mpr-external-connect-dialogs` |
+| 0209 | 0177 | `credui-credential-control` |
+| 0210 | 0179 | `mpr-network-browsing` |
+| 0211 | 0180 | `netapi32-local-shares` |
+| 0212 | 0181 | `hnetcfg-no-firewall-services` |
+| 0213 | 0182 | `advapi32-effective-rights` |
+| 0214 | 0183 | `netapi32-local-accounts` |
+| 0215 | 0185 | `advapi32-local-account-names` |
+| 0216 | 0186 | `control-external-userpasswords2` |
+| 0217 | 0208 | `control-external-shell-folders` |
+| 0218 | 0187 | `advapi32-inheritance-source` |
+| 0219 | 0188 | `server-external-folder-admins` |
+| 0220 | 0189 | `server-external-home-closed` |
+| 0221 | 0190 | `advapi32-dacl-protection` |
+| 0222 | 0191 | `server-external-unix-rights` |
+| 0223 | 0192 | `advapi32-tree-reset-security` |
+| 0224 | 0193 | `server-external-shown-lists` |
+| 0225 | 0194 | `advapi32-external-inherit-walk` |
+| 0226 | 0195 | `winspool-follow-cups` |
+| 0227 | 0196 | `winspool-property-sheets` |
+| 0228 | 0197 | `wineps-report-ok` |
+| 0229 | 0198 | `winspool-cups-jobs` |
+| 0230 | 0199 | `winspool-cups-changes` |
+| 0231 | 0200 | `winspool-cups-default` |
+| 0232 | 0201 | `winspool-cups-delete` |
+| 0233 | 0206 | `localspl-cups-job-title-length` |
+| 0234 | 0213 | `dlls-date-time-to-linux` |
+| 0235 | 0245 | `ntdll-time-set-turns-sync-off` |
+| 0236 | 0214 | `dlls-mouse-keyboard-to-linux` |
+| 0237 | 0215 | `dlls-power-options-to-linux` |
+| 0238 | 0216 | `dlls-sound-volume-to-linux` |
+| 0239 | 0217 | `dlls-screen-resolution-to-linux` |
+| 0240 | 0218 | `dlls-computer-name-to-linux` |
+| 0241 | 0220 | `dlls-reactos-computer-name-to-linux` |
+| 0242 | 0227 | `audiosrv-windows-audio-service` |
+| 0243 | 0237 | `w32time-linux-ntp-service` |
+| 0244 | 0221 | `dlls-reactos-tray-icons` |
+| 0245 | 0222 | `uxtheme-reactos-clock` |
+| 0246 | 0223 | `mmdevapi-win7-endpoint-masks` |
+| 0247 | 0224 | `mmdevapi-win7-endpoint-icons` |
+| 0248 | 0225 | `mmdevapi-winepulse-peak-meter` |
+| 0249 | 0243 + 0269 | `mmdevapi-win7-sound-device-interface` |
+| 0250 | 0260 | `iphlpapi-dhcp-enabled-from-tcpip-parameters` |
+| 0251 | 0261 | `setupapi-reactos-network-adapters` |
+| 0252 | 0274 | `setupapi-win7-network-components` |
+| 0253 | 0282 | `setupapi-xp-network-adapters` |
+| 0254 | 0271 | `rasdlg-win7-manual-dial` |
+| 0255 | 0272 | `combase-local-server-in-process` |
+| 0256 | 0273 | `netman-win7-connections` |
+| 0257 | 0275 | `iphlpapi-win7-internal-store` |
+| 0258 | 0276 | `dnsapi-dhcpcsvc-mswsock-win7-apply` |
+| 0259 | 0277 | `rpcrt4-inq-server-princ-name` |
+| 0260 | 0278 | `netman-win7-rename` |
+| 0261 | 0279 | `rtutils-tracing-api` |
+| 0262 | 0280 | `mprapi-admin-server-connect` |
+| 0263 | 0283 | `netman-xp-connections` |
+| 0264 | 0284 | `ndis-xp-connection-statistics` |
+| 0265 | 0285 | `nsiproxy-link-speed` |
+| 0266 | 0286 | `ndis-netbt-devices` |
+| 0267 | 0287 | `iphlpapi-flush-ip-net-table` |
+| 0268 | 0288 | `dhcpcsvc-repair-renew` |
+| 0269 | 0289 | `dhcpcsvc-notify-config-change` |
+| 0270 | 0290 | `tcpip-driver` |
+| 0271 | 0291 | `dnsrslvr-dns-client-service` |
+| 0272 | 0305 | `netprofm-win7-private-list-manager` |
+| 0273 | 0306 | `netman-static-client-security` |
+| 0274 | 0210 | `dlls-external-win7-start-menu-keys` |
+| 0275 | 0211 | `dlls-win7-devices-and-printers` |
+| 0276 | 0228 | `user32-win7-calculate-popup-position` |
+| 0277 | 0229 | `win32u-win7-dialog-keyboard-cues` |
+| 0278 | 0230 | `comctl32-win7-trackbar-focus-cues` |
+| 0279 | 0231 + 0240 | `kernelbase-calendar-date-functions` |
+| 0280 | 0232 | `wkscli-logoncli-forwarders` |
+| 0281 | 0233 | `ntdll-win7-module-activation-context` |
+| 0282 | 0234 | `comctl32-win7-propsheet-page-font` |
+| 0283 | 0235 | `shell32-win7-cpl-messages` |
+| 0284 | 0236 | `shlwapi-win7-registry-ordinals` |
+| 0285 | 0238 | `win32u-win7-caption-frames` |
+| 0286 | 0239 | `shell32-win7-rundll-window` |
+| 0287 | 0246 + 0297 | `powrprof-power-plans` |
+| 0288 | 0248 + 0268 | `shell32-win7-power-options` |
+| 0289 | 0249 | `netjoin-licensing-check` |
+| 0290 | 0250 | `netapi32-name-validate` |
+| 0291 | 0251 | `ntdll-win7-system-properties-comctl32` |
+| 0292 | 0266 | `ntdll-win7-comctl32-builtin-programs` |
+| 0293 | 0252 | `user32-win7-stretch-keeps-alpha` |
+| 0294 | 0257 | `slc-genuine-local` |
+| 0295 | 0258 | `control-win7-system-page` |
+| 0296 | 0259 | `rundll32-shell32-entry-points` |
+| 0297 | 0264 | `shell32-win7-applet-name` |
+| 0298 | 0265 | `setupapi-bidi-localized` |
+| 0299 | 0270 | `comctl32-win7-listview-double-buffer` |
+| 0300 | 0294 | `win32u-shell32-win7-applet-position` |
+| 0301 | 0296 | `setupapi-input-devices` |
+| 0302 | 0298 | `dtpb-unhandled-parent` |
+| 0303 | 0302 | `shell32-win7-control-rundll-fields` |
+| 0304 | 0303 | `shell32-display-html-extensions` |
+| 0305 | 0304 | `shell32-win7-open-control-panel` |
+| 0306 | 0307 | `control-win7-name` |
+| 0307 | 0318 | `kernelbase-win7-intl-cpl` |
+| 0308 | 0295 | `ntdll-winsta-win7-switch-user` |
+| 0309 | 0308 | `netapi32-win7-user-accounts` |
+| 0310 | 0309 | `advapi32-win7-logon-user` |
+| 0311 | 0310 | `ole32-win7-elevation-moniker` |
+| 0312 | 0312 | `samlib-win7-account-provider` |
+| 0313 | 0313 | `userenv-win7-delete-profile` |
+| 0314 | 0314 | `winsta-win7-console-session` |
+| 0315 | 0315 | `winbio-no-units` |
+| 0316 | 0317 | `vaultcli-no-service` |
 
 ## AshesTom さんのフォークの統合（2026-10-21）
 

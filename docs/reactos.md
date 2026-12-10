@@ -104,6 +104,9 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
   標準の Tahoma から合成するのに対し、Wine は `tahomabd.ttf` を使うので、太字の幅が違います。
 - 「ヘルプとサポート」とプリンターの設定は Wine にその部品が無いので使えません。ネットワーク接続は ReactOS のものが Linux の
   インターフェイスと NetworkManager につながります（[architecture.md](architecture.md)）。
+- コントロール パネルの「フォルダ オプション」は `rundll32.exe shell32.dll,Options_RunDLL 0` を起動します。Wine の shell32 にはその入口が
+  無いので、Wine の 0296 が `C:\ros\ros-rundll32.exe`（`reactos.py stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
+  shell の DLL を使います）で動かし直し、ReactOS のダイアログが開きます。
 - フォルダの窓の「フォルダ」の一覧には、Wine の Unix のルート（`/`）も出ます（デスクトップには出しません）。
 - Linux のアプリは、`.desktop` に作業ディレクトリ（`Path`）が無いと prefix の `C:\windows` から始まります（XP のシェルと同じ）。
 - Wayland のセッション（`--wayland`、「ReactOS Shell (Wine, Wayland)」）は XP のシェルの Wayland のセッションと同じ labwc で動きます。

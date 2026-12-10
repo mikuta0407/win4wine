@@ -1,4 +1,5 @@
-/* Change this computer's accounts for XP's User Accounts, through the root helper.
+/* Change this computer's accounts for XP's and Windows 7's User Accounts, through the
+ * root helper.
  *
  *   account REQUEST
  *
@@ -61,6 +62,7 @@
 #define _GNU_SOURCE
 #include "request.h"
 #include "w4w.h"
+#include "lockpam.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -96,6 +98,7 @@ static double KEEP_IDLE = 10, KEEP_MOST = 60;
 enum {
     ACCESS_DENIED = 5, NOT_SUPPORTED = 50, UNEXP_NET_ERR = ERROR_UNEXP_NET_ERR,
     INVALID_PARAMETER = ERROR_INVALID_PARAMETER, CANCELLED = 1223, MEMBER_NOT_IN_ALIAS = 1377,
+    LOGON_FAILURE = 1326, ACCOUNT_RESTRICTION = 1327,
     MEMBER_IN_ALIAS = 1378, BAD_USERNAME = 2202, PASSWORD_TOO_SHORT = 2245,
 };
 /* pkexec's own answers: the prompt was cancelled (126), or not allowed (127,
@@ -139,7 +142,8 @@ static char **arguments(GHashTable *request, const char **input, Refusal *why)
     if (!check_name(name, why))
         ;
     else if (!g_strcmp0(op, "add")) {
-        if (check_fullname(fullname, why) && check_password(password, why)) {
+        /* an empty password: a locked account (session/account-root.c) */
+        if (check_fullname(fullname, why) && (!*password || check_password(password, why))) {
             argv = strv_new("add", name, fullname, NULL);
             *input = password;
         }
@@ -317,6 +321,25 @@ static char *answer(GHashTable *request)
         result = g_strdup_printf("error\n%d\n%s\n", why.code, why.message ? why.message : "");
     g_free(why.message);
     return result;
+}
+
+/* A password check (op=verify), for LogonUser in the prefix: the session's
+ * user's password with PAM, as the lock screens check it. A blank password
+ * that PAM takes is refused as Windows refuses it outside the console
+ * (ERROR_ACCOUNT_RESTRICTION): Windows 7's User Accounts asks that way whether
+ * an account has a password. Other users' passwords take root, so they are
+ * all "wrong" (ERROR_LOGON_FAILURE): such an account is shown with one. A
+ * wrong blank password is answered at once, a wrong other one after PAM's delay. */
+static char *verify(GHashTable *request)
+{
+    const char *name = request_text(request, "name"), *password = request_text(request, "password");
+    if (g_ascii_strcasecmp(name, g_get_user_name()) || strpbrk(password, "\n\r"))
+        return g_strdup_printf("error\n%d\nNot the session's user's password\n", LOGON_FAILURE);
+    if (!pam_check_delay(g_get_user_name(), password, *password != 0))
+        return g_strdup_printf("error\n%d\nWrong password\n", LOGON_FAILURE);
+    if (!*password)
+        return g_strdup_printf("error\n%d\nBlank password\n", ACCOUNT_RESTRICTION);
+    return g_strdup("ok\n");
 }
 
 /* The keeper ---------------------------------------------------------------------- */
@@ -672,9 +695,9 @@ int main(int argc, char **argv)
 {
     if (argc != 2 || argv[1][0] == '-') {
         fputs("usage: account REQUEST\n\n"
-              "Change this computer's accounts for XP's User Accounts, through the root helper\n"
+              "Change this computer's accounts for XP's and Windows 7's User Accounts, through the root helper\n"
               "(/usr/local/libexec/win4wine-account, with pkexec). REQUEST is a file of\n"
-              "\"key=value\" lines (op=add, delete, password, fullname or group; name=, fullname=,\n"
+              "\"key=value\" lines (op=add, delete, password, fullname, group or verify; name=, fullname=,\n"
               "password=, action=, group=, result=), deleted as soon as it is read.\n", stderr);
         return 2;
     }
@@ -691,6 +714,13 @@ int main(int argc, char **argv)
         return 1;
     Refusal why = { 0, NULL };
     const char *input;
+    if (!g_strcmp0(request_get(request, "op"), "verify")) {   /* no root helper, no keeper */
+        char *text = verify(request);
+        request_write_result(request_get(request, "result"), text, ".new");
+        g_free(text);
+        request_free(request);
+        return 0;
+    }
     char **arguments_ = arguments(request, &input, &why);
     if (!arguments_) {   /* a bad request is answered at once, without a keeper */
         char *text = g_strdup_printf("error\n%d\n%s\n", why.code, why.message);

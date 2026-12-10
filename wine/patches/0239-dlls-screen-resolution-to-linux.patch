@@ -1,0 +1,125 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u: Display Properties sets the Linux system's screen resolution
+
+Purpose: a screen resolution chosen in XP's own Display Properties
+(Settings) stays after the session ends, as Windows keeps it; and the
+XP shell's desktop follows the screen when it grows again.
+Windows behavior: ChangeDisplaySettingsEx with CDS_UPDATEREGISTRY keeps
+the mode in the registry, and Windows starts with it. Display
+Properties sets each device's mode with CDS_UPDATEREGISTRY | CDS_NORESET
+and then applies them all with a NULL mode; when it reverts (No, or no
+answer), it sets the old mode the same way. A display mode change drops
+a work area set with SPI_SETWORKAREA: the work area becomes the new
+monitor's, and the taskbar sets its own again.
+Wine before: the registry's modes are in volatile keys, gone with the
+wineserver, so the next session started at the X server's mode. A work
+area set explicitly stayed after a mode change (patch 0030 keeps it).
+XP's taskbar, which saw the monitor's work area already right, did not
+set it again, and XP's desktop, which sizes its view from
+SPI_GETWORKAREA, kept the smaller screen's size after the screen grew
+back: the wallpaper's right and bottom were not repainted and the icons
+stayed in the smaller area.
+Change: with WIN4WINE_SETTINGS, user32 runs the session's settings
+helper ("display") after a mode is applied and kept in the registry:
+a mode set with CDS_UPDATEREGISTRY without CDS_NORESET, or the
+registry's modes applied after one was put there with CDS_NORESET. The
+helper records the outputs' modes as the X server has them, and the
+session sets them again at the next logon. Modes that programs set for
+themselves are not recorded. In the external shells, SPI_GETWORKAREA
+forgets a work area set explicitly when the primary monitor's rectangle
+is no longer the one it had when the work area was set.
+Scope: the helper only with WIN4WINE_SETTINGS (set by the session); the
+work area only with WIN4WINE_EXTERNAL_SHELL. On Wayland Wine emulates
+the modes, and the helper records nothing.
+---
+ dlls/user32/sysparams.c | 34 +++++++++++++++++++++++++++++++++-
+ dlls/win32u/sysparams.c |  9 +++++++++
+ 2 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index a165d3f..2943293 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -616,6 +616,34 @@ LONG WINAPI ChangeDisplaySettingsExA( LPCSTR devname, LPDEVMODEA devmode, HWND h
+ }
+ 
+ 
++/* win4wine: a display mode kept in the registry, as Display Properties keeps
++ * one, is the Linux system's too: the session's settings helper
++ * (WIN4WINE_SETTINGS, session/settings.c) records the outputs' modes, which
++ * the session sets again at the next logon. A mode that a program sets for
++ * itself only (without CDS_UPDATEREGISTRY) is not recorded, as on Windows. */
++static void linux_display_settings( const DEVMODEW *devmode, DWORD flags )
++{
++    static LONG saved; /* modes put in the registry for later (CDS_NORESET) */
++    char helper[1024], display[] = "display", *argv[3];
++
++    if (flags & CDS_TEST) return;
++    if (devmode && (flags & CDS_UPDATEREGISTRY) && (flags & CDS_NORESET))
++    {
++        InterlockedExchange( &saved, 1 );
++        return;
++    }
++    /* A new mode for the registry, or the registry's new modes applied (a
++     * program that restores its own changes applies them too). */
++    if (devmode ? !(flags & CDS_UPDATEREGISTRY) || (flags & CDS_NORESET)
++                : !InterlockedExchange( &saved, 0 ))
++        return;
++    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return;
++    argv[0] = helper;
++    argv[1] = display;
++    argv[2] = NULL;
++    __wine_unix_spawnvp( argv, FALSE );
++}
++
+ /***********************************************************************
+  *		ChangeDisplaySettingsExW (USER32.@)
+  */
+@@ -623,8 +651,12 @@ LONG WINAPI ChangeDisplaySettingsExW( LPCWSTR devname, LPDEVMODEW devmode, HWND
+                                       DWORD flags, LPVOID lparam )
+ {
+     UNICODE_STRING str;
++    LONG ret;
++
+     RtlInitUnicodeString( &str, devname );
+-    return NtUserChangeDisplaySettings( &str, devmode, hwnd, flags, lparam );
++    ret = NtUserChangeDisplaySettings( &str, devmode, hwnd, flags, lparam );
++    if (ret == DISP_CHANGE_SUCCESSFUL) linux_display_settings( devmode, flags );
++    return ret;
+ }
+ 
+ 
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 5525a1c..3259321 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -297,6 +297,7 @@ union sysparam_all_entry
+ static UINT system_dpi;
+ static RECT work_area;
+ static BOOL work_area_explicit;
++static RECT work_area_monitor;  /* the primary monitor's rect when the work area was set */
+ static DWORD process_layout = ~0u;
+ 
+ static HDC display_dc;
+@@ -6350,6 +6351,7 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+         spi_idx = SPI_SETWORKAREA_IDX;
+         work_area = *(RECT*)ptr;
+         work_area_explicit = TRUE;
++        work_area_monitor = get_primary_monitor_rect( 0 );
+         spi_loaded[spi_idx] = TRUE;
+         ret = TRUE;
+         break;
+@@ -6362,6 +6364,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+         if (!ptr) return FALSE;
+ 
+         spi_idx = SPI_SETWORKAREA_IDX;
++        /* As on Windows, a display mode change drops the work area set
++         * before it; the taskbar sets its own again. */
++        if (win4wine_external_shell() && work_area_explicit)
++        {
++            RECT monitor_rect = get_primary_monitor_rect( 0 );
++            if (!EqualRect( &monitor_rect, &work_area_monitor )) work_area_explicit = FALSE;
++        }
+         if (!spi_loaded[spi_idx] ||
+             (win4wine_external_shell() && !work_area_explicit))
+         {

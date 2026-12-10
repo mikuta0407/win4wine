@@ -1,0 +1,109 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Read Control_RunDLL's applet and parameters by position in the Windows 7 shell
+
+Purpose: Windows 7's Personalization opens Window Color and Appearance
+with "desk.cpl,Advanced,@Advanced"; the session showed Display's screen
+resolution page and "disabled by the administrator" instead.
+Windows behavior: on Windows 7 SP1, "rundll32 shell32.dll,Control_RunDLL
+desk.cpl,Advanced,@Advanced" opens Window Color and Appearance: the
+second field chooses the applet (a name, or @ and its number) and the
+third goes to the applet as it is, even when it starts with @.
+Wine before: Wine read any field starting with @ as the applet's number
+and passed "Advanced" to applet 0.
+Change: in the Windows 7 shell, a command with three fields is read by
+position; the parameters are taken whole from the command line.
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7),
+for commands with three fields.
+---
+ dlls/shell32/control.c | 55 ++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index ce08113..53e3377 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -800,6 +800,8 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+     BOOL        quoted = FALSE;
+     CPlApplet *applet;
+     HHOOK       hook = NULL;
++    WCHAR      *win7_applet_name = NULL, *win7_params = NULL;
++    BOOL        positional = FALSE;
+ 
+     buffer = malloc((wcslen(wszCmd) + 1) * sizeof(*wszCmd));
+     if (!buffer) return;
+@@ -859,8 +861,47 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+             extraPmts = extraPmtsBuf;
+     }
+ 
++    /* win4wine: as Windows 7, "file.cpl,applet,parameters" is read by
++     * position: the second field chooses the applet (a name, or @ and its
++     * number), and the third goes to the applet as it is, even when it starts
++     * with @ (Personalization's Window Color runs
++     * "desk.cpl,Advanced,@Advanced"). */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        const WCHAR *first = NULL, *second = NULL, *p;
++        BOOL in_quotes = FALSE;
++
++        for (p = wszCmd; *p; p++)
++        {
++            if (*p == '"') in_quotes = !in_quotes;
++            else if (*p == ',' && !in_quotes)
++            {
++                if (!first) first = p;
++                else { second = p; break; }
++            }
++        }
++        if (second)
++        {
++            WCHAR *field = buffer + (first + 1 - wszCmd);
++
++            win7_applet_name = NULL;
++            sp = -1;
++            if (*field == '@') sp = wcstol(field + 1, NULL, 10);
++            else if (*field) win7_applet_name = field;
++            /* From the command line: the parse above cut it at spaces. */
++            if ((win7_params = wcsdup(second + 1)))
++            {
++                WCHAR *quote;
++                while ((quote = wcschr(win7_params, '"')))
++                    memmove(quote, quote + 1, wcslen(quote) * sizeof(WCHAR));
++            }
++            extraPmts = win7_params && *win7_params ? win7_params : NULL;
++            positional = TRUE;
++        }
++    }
++
+     /* Now check if there had been a numerical value in the extra params */
+-    if ((extraPmts) && (*extraPmts == '@') && (sp == -1)) {
++    if (!positional && (extraPmts) && (*extraPmts == '@') && (sp == -1)) {
+         sp = wcstol(extraPmts + 1, NULL, 10);
+     }
+ 
+@@ -869,8 +910,17 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+     applet = Control_LoadApplet(hWnd, buffer, panel);
+     if (applet)
+     {
++        if (positional)
++        {
++            if (sp == -1 && win7_applet_name)
++            {
++                for (sp = 0; sp < applet->count; sp++)
++                    if (!StrCmpIW(win7_applet_name, applet->info[sp].name)) break;
++            }
++            if (sp < 0) sp = 0;
++        }
+         /* we've been given a textual parameter (or none at all) */
+-        if (sp == -1) {
++        else if (sp == -1) {
+             while ((++sp) != applet->count) {
+                 TRACE("sp %d, name %s\n", sp, debugstr_w(applet->info[sp].name));
+ 
+@@ -949,6 +999,7 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+         Control_UnloadApplet(applet);
+     }
+ 
++    free(win7_params);
+     free(buffer);
+ }
+ 

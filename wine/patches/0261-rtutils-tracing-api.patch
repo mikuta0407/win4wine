@@ -1,0 +1,204 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rtutils: The rest of the tracing API for Windows XP's Network
+
+Purpose: Windows XP's netshell.dll and its 802.1X DLLs (dot3api.dll,
+onex.dll, eappcfg.dll) did not load: they import rtutils' tracing functions
+that Wine has as stubs.
+Windows behavior: TraceDeregister*, TracePrintf*, TraceVprintfEx* and
+TracePutsEx* write to a registered trace ID's log; with no trace ID they do
+nothing.
+Wine before: only TraceRegisterExA/W were implemented.
+Change: the functions return success and trace to the rtutils channel.
+Scope: rtutils.dll.
+---
+ dlls/rtutils/rtutils.spec |  24 ++++----
+ dlls/rtutils/tracing.c    | 138 ++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 150 insertions(+), 12 deletions(-)
+
+diff --git a/dlls/rtutils/rtutils.spec b/dlls/rtutils/rtutils.spec
+index 1c8c9c3..5486459 100644
+--- a/dlls/rtutils/rtutils.spec
++++ b/dlls/rtutils/rtutils.spec
+@@ -33,24 +33,24 @@
+ @ stub RouterLogRegisterA
+ @ stub RouterLogRegisterW
+ @ stub SetIoCompletionProc
+-@ stub TraceDeregisterA
+-@ stub TraceDeregisterExA
+-@ stub TraceDeregisterExW
+-@ stub TraceDeregisterW
++@ stdcall TraceDeregisterA(long)
++@ stdcall TraceDeregisterExA(long long)
++@ stdcall TraceDeregisterExW(long long)
++@ stdcall TraceDeregisterW(long)
+ @ stub TraceDumpExA
+ @ stub TraceDumpExW
+ @ stub TraceGetConsoleA
+ @ stub TraceGetConsoleW
+-@ stub TracePrintfA
+-@ stub TracePrintfExA
+-@ stub TracePrintfExW
+-@ stub TracePrintfW
+-@ stub TracePutsExA
+-@ stub TracePutsExW
++@ varargs TracePrintfA(long str)
++@ varargs TracePrintfExA(long long str)
++@ varargs TracePrintfExW(long long wstr)
++@ varargs TracePrintfW(long wstr)
++@ stdcall TracePutsExA(long long str)
++@ stdcall TracePutsExW(long long wstr)
+ @ stdcall TraceRegisterExA(str long)
+ @ stdcall TraceRegisterExW(wstr long)
+-@ stub TraceVprintfExA
+-@ stub TraceVprintfExW
++@ stdcall TraceVprintfExA(long long str ptr)
++@ stdcall TraceVprintfExW(long long wstr ptr)
+ @ stub UpdateWaitTimer
+ @ stub WTFreeEvent
+ @ stub WTFreeTimer
+diff --git a/dlls/rtutils/tracing.c b/dlls/rtutils/tracing.c
+index 576acbd..546bdbf 100644
+--- a/dlls/rtutils/tracing.c
++++ b/dlls/rtutils/tracing.c
+@@ -62,3 +62,141 @@ DWORD WINAPI TraceRegisterExA(LPCSTR name, DWORD flags)
+     HeapFree(GetProcessHeap(), 0, nameW);
+     return id;
+ }
++
++/* win4wine: the rest of the tracing API, which Windows XP's network
++ * connections (netshell.dll and its 802.1X DLLs) call. Tracing goes to the
++ * rtutils debug channel; TraceRegisterEx gives no trace ID, so nothing is
++ * kept. */
++
++/******************************************************************************
++ * TraceDeregisterW (RTUTILS.@)
++ */
++DWORD WINAPI TraceDeregisterW(DWORD id)
++{
++    TRACE("(%lu)\n", id);
++    return NO_ERROR;
++}
++
++/******************************************************************************
++ * TraceDeregisterA (RTUTILS.@)
++ */
++DWORD WINAPI TraceDeregisterA(DWORD id)
++{
++    return TraceDeregisterW(id);
++}
++
++/******************************************************************************
++ * TraceDeregisterExW (RTUTILS.@)
++ */
++DWORD WINAPI TraceDeregisterExW(DWORD id, DWORD flags)
++{
++    TRACE("(%lu, %lx)\n", id, flags);
++    return NO_ERROR;
++}
++
++/******************************************************************************
++ * TraceDeregisterExA (RTUTILS.@)
++ */
++DWORD WINAPI TraceDeregisterExA(DWORD id, DWORD flags)
++{
++    return TraceDeregisterExW(id, flags);
++}
++
++/******************************************************************************
++ * TraceVprintfExW (RTUTILS.@)
++ */
++DWORD WINAPI TraceVprintfExW(DWORD id, DWORD flags, LPCWSTR format, va_list args)
++{
++    if (TRACE_ON(rtutils) && format)
++    {
++        WCHAR text[1024];
++        _vsnwprintf(text, ARRAY_SIZE(text) - 1, format, args);
++        text[ARRAY_SIZE(text) - 1] = 0;
++        TRACE("%lu %lx: %s\n", id, flags, debugstr_w(text));
++    }
++    return 0;
++}
++
++/******************************************************************************
++ * TraceVprintfExA (RTUTILS.@)
++ */
++DWORD WINAPI TraceVprintfExA(DWORD id, DWORD flags, LPCSTR format, va_list args)
++{
++    if (TRACE_ON(rtutils) && format)
++    {
++        char text[1024];
++        vsnprintf(text, sizeof(text), format, args);
++        TRACE("%lu %lx: %s\n", id, flags, debugstr_a(text));
++    }
++    return 0;
++}
++
++/******************************************************************************
++ * TracePrintfExW (RTUTILS.@)
++ */
++DWORD WINAPIV TracePrintfExW(DWORD id, DWORD flags, LPCWSTR format, ...)
++{
++    va_list args;
++    DWORD ret;
++    va_start(args, format);
++    ret = TraceVprintfExW(id, flags, format, args);
++    va_end(args);
++    return ret;
++}
++
++/******************************************************************************
++ * TracePrintfExA (RTUTILS.@)
++ */
++DWORD WINAPIV TracePrintfExA(DWORD id, DWORD flags, LPCSTR format, ...)
++{
++    va_list args;
++    DWORD ret;
++    va_start(args, format);
++    ret = TraceVprintfExA(id, flags, format, args);
++    va_end(args);
++    return ret;
++}
++
++/******************************************************************************
++ * TracePrintfW (RTUTILS.@)
++ */
++DWORD WINAPIV TracePrintfW(DWORD id, LPCWSTR format, ...)
++{
++    va_list args;
++    DWORD ret;
++    va_start(args, format);
++    ret = TraceVprintfExW(id, 0, format, args);
++    va_end(args);
++    return ret;
++}
++
++/******************************************************************************
++ * TracePrintfA (RTUTILS.@)
++ */
++DWORD WINAPIV TracePrintfA(DWORD id, LPCSTR format, ...)
++{
++    va_list args;
++    DWORD ret;
++    va_start(args, format);
++    ret = TraceVprintfExA(id, 0, format, args);
++    va_end(args);
++    return ret;
++}
++
++/******************************************************************************
++ * TracePutsExW (RTUTILS.@)
++ */
++DWORD WINAPI TracePutsExW(DWORD id, DWORD flags, LPCWSTR text)
++{
++    TRACE("%lu %lx: %s\n", id, flags, debugstr_w(text));
++    return 0;
++}
++
++/******************************************************************************
++ * TracePutsExA (RTUTILS.@)
++ */
++DWORD WINAPI TracePutsExA(DWORD id, DWORD flags, LPCSTR text)
++{
++    TRACE("%lu %lx: %s\n", id, flags, debugstr_a(text));
++    return 0;
++}

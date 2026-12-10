@@ -10,13 +10,13 @@
  *    in the prefix's user.reg, which is watched with inotify; the wineserver
  *    writes it within half a minute of a change).
  *  - The screen saver is the .scr the user chose, run with /s as XP runs it.
- *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0215)
+ *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0237)
  *    says when the monitor goes off (DPMS, which the X server then does) and
  *    when the system goes to standby or hibernates (systemd, through logind,
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch 0246), and screen savers are
+ *    Control\Power in system.reg, Wine patch 0287), and screen savers are
  *    left out (win7).
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
@@ -27,7 +27,7 @@
  *    the hidden prompt. A problem with the agent never keeps the screen from
  *    locking. An agent that ends is started again.
  *  - The lock screen (greeter/xp-lock.c) comes up when it is asked for: by
- *    LockWorkStation (Wine patch 0167 writes IPC/lock-request), by logind (lid
+ *    LockWorkStation (Wine patch 0192 writes IPC/lock-request), by logind (lid
  *    and suspend, session/logind-watch.c) or with "On resume, password
  *    protect" behind a starting screen saver. IPC/lock exists while the screen
  *    is locked; a lock screen that dies without unlocking is started again.
@@ -459,6 +459,7 @@ struct Screen {
     bool lock_ready;        /* the lock screen reported that it is up */
     int lock_failures;
     bool suspending;        /* logind waits for the screen to be locked */
+    bool switch_wanted;     /* Switch User: the logon screen once the screen is locked */
     bool started;
     char *request, *lock_file;
 };
@@ -509,6 +510,7 @@ static void start_agent(Screen *s);
 static void start_standby(Screen *s);
 static void apply_settings(Screen *s);
 static void request_lock(Screen *s);
+static void switch_user(Screen *s);
 static void locked(Screen *s);
 static void handle_lock(Screen *s);
 static void handle_standby(Screen *s);
@@ -608,8 +610,17 @@ void screen_handle(Screen *s)
     if (registry)
         apply_settings(s);
     if (request && is_file(s->request)) {
+        char *text = NULL;
+        g_file_get_contents(s->request, &text, NULL, NULL);
         unlink(s->request);
+        /* "switch" (Wine's WinStationDisconnect, Windows 7's Switch User):
+         * locked first, then the display manager's logon screen. */
+        if (text && g_str_has_prefix(text, "switch"))
+            s->switch_wanted = true;
+        g_free(text);
         request_lock(s);
+        if (s->switch_wanted && s->lock && s->lock_ready)
+            switch_user(s);
     }
     if (s->logind) {
         char **lines = helper_lines(s->logind);
@@ -617,6 +628,9 @@ void screen_handle(Screen *s)
             if (!strcmp(*l, "lock")) {
                 s->suspending = true;
                 request_lock(s);
+            } else if (!strcmp(*l, "unlock") && s->lock) {
+                /* Back from Switch User: the logon screen has checked the password. */
+                helper_send(s->lock, "unlock");
             }
         g_strfreev(lines);
         if (proc_poll(s->logind->proc)) {
@@ -854,6 +868,27 @@ static void handle_idle(Screen *s)
 
 static void unlocked(Screen *s);
 
+/* The display manager's logon screen beside the locked session (LightDM's
+ * dm-tool, as the lock screens' Switch User button runs it). */
+static void switch_user(Screen *s)
+{
+    s->switch_wanted = false;
+    char *tool = g_find_program_in_path("dm-tool");
+    if (!tool) {
+        say("no dm-tool: Switch User only locks the screen");
+        return;
+    }
+    char *argv[] = {tool, "switch-to-greeter", NULL};
+    GError *error = NULL;
+    if (!g_spawn_async(NULL, argv, s->env, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL,
+                       &error)) {
+        printf("cannot run dm-tool: %s\n", error->message);
+        fflush(stdout);
+        g_error_free(error);
+    }
+    g_free(tool);
+}
+
 static void request_lock(Screen *s)
 {
     if (!s->lock_command)
@@ -913,6 +948,8 @@ static void handle_lock(Screen *s)
             s->lock_ready = true;
             s->lock_failures = 0;
             locked(s);
+            if (s->switch_wanted)
+                switch_user(s);
         }
     g_strfreev(lines);
     if (!ended)

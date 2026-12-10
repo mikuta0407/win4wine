@@ -790,10 +790,10 @@ index 09e7984..d71fdb9 100644
  
  /**********************************************************************
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 01bf0c2..f68c0ce 100644
+index 31fe40e..11bf91a 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
-@@ -120,6 +120,7 @@ extern LRESULT popup_menu_window_proc( HWND hwnd, UINT message, WPARAM wparam, L
+@@ -121,6 +121,7 @@ extern LRESULT popup_menu_window_proc( HWND hwnd, UINT message, WPARAM wparam, L
  extern BOOL set_window_menu( HWND hwnd, HMENU handle );
  extern void track_keyboard_menu_bar( HWND hwnd, UINT wparam, WCHAR ch );
  extern void track_mouse_menu_bar( HWND hwnd, INT ht, int x, int y );
@@ -802,7 +802,7 @@ index 01bf0c2..f68c0ce 100644
  /* message.c */
  extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
 diff --git a/dlls/wow64win/user.c b/dlls/wow64win/user.c
-index 8304517..4ab6e92 100644
+index e7ee9f4..91f199f 100644
 --- a/dlls/wow64win/user.c
 +++ b/dlls/wow64win/user.c
 @@ -1505,6 +1505,29 @@ static NTSTATUS WINAPI wow64_NtUserDragDropPost( void *arg, ULONG size )

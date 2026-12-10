@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: A double-buffered list view paints its background whenever it paints in the Windows 7 session.
+
+Purpose: the level meters of Windows 7's Sound dialog were drawn dark teal
+instead of their pale idle colour.
+Windows behavior: a list view with LVS_EX_DOUBLEBUFFER does not erase on
+WM_ERASEBKGND and paints its background in its buffer when it paints.
+Wine before: without an erase it copied the window's old contents into the
+buffer. The dialog redraws the meters (a PNG at alpha 62, drawn with GDI+ in
+custom draw) several times a second over the item; blended again over itself
+each time, the meter became the opaque colour.
+Change: in the Windows 7 session, a double-buffered list view fills its
+background over the paint's clip box when it was not erased.
+Scope: Windows 7 shell session only.
+---
+ dlls/comctl32/listview.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/dlls/comctl32/listview.c b/dlls/comctl32/listview.c
+index 6234e84..e318948 100644
+--- a/dlls/comctl32/listview.c
++++ b/dlls/comctl32/listview.c
+@@ -5573,6 +5573,15 @@ static void LISTVIEW_Refresh(LISTVIEW_INFO *infoPtr, HDC hdc, const RECT *prcEra
+ 
+     if (prcErase) {
+         LISTVIEW_FillBkgnd(infoPtr, hdc, prcErase);
++    } else if ((infoPtr->dwLvExStyle & LVS_EX_DOUBLEBUFFER) && COMCTL32_IsWin7Shell()) {
++        /* win4wine: as Windows 7, a double-buffered list view paints its
++         * background in the buffer whenever it paints (it does not erase on
++         * WM_ERASEBKGND): what custom draw blends over an item, such as the
++         * level meters of Windows 7's Sound dialog, is not blended again over
++         * what was there. */
++        RECT rcErase;
++        if (GetClipBox(hdcOrig, &rcErase) != ERROR)
++            LISTVIEW_FillBkgnd(infoPtr, hdc, &rcErase);
+     } else if (infoPtr->dwLvExStyle & LVS_EX_DOUBLEBUFFER) {
+         /* If no erasing was done (usually because RedrawWindow was called
+          * with RDW_INVALIDATE only) we need to copy the old contents into

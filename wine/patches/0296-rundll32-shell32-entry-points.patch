@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rundll32: Run the shell's own shell32 entry points in the shell's copy of rundll32
+
+Purpose: the Control Panel items Folder Options (Windows 7 and ReactOS)
+and Taskbar and Start Menu (Windows 7) opened nothing.
+Windows behavior: the items run "rundll32.exe shell32.dll,Options_RunDLL 0"
+and "... 1" (+process trace in Wine); Windows 7's shell32 shows the Folder
+Options dialog and has the shell open its taskbar properties. ReactOS's
+shell32 has the same entry point (its export table).
+Wine before: in the Windows 7 and ReactOS shells' sessions rundll32.exe
+keeps Wine's shell32 (the prefix's per-program overrides), which has no
+Options_RunDLL; rundll32 logged "Unable to find the entry point".
+Change: in those sessions, when shell32.dll lacks the entry point, rundll32
+runs the same command line in the prefix's copy of Wine's rundll32 that
+gets the shell's own DLLs like the shell does, and returns its exit code:
+C:\w7\w7-rundll32.exe (64-bit, prefix/win7.py) or C:\ros\ros-rundll32.exe
+(32-bit, prefix/reactos.py). A Wine environment variable cannot do it: a
+new process gets the Unix environment of its parent, not the Windows one.
+Scope: Windows 7 and ReactOS shells only (win4wine_shell()), and only for
+entry points that Wine's shell32 does not have.
+---
+ programs/rundll32/rundll32.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/programs/rundll32/rundll32.c b/programs/rundll32/rundll32.c
+index 2ab635a..fe479a8 100644
+--- a/programs/rundll32/rundll32.c
++++ b/programs/rundll32/rundll32.c
+@@ -39,6 +39,7 @@
+ #include "wine/winbase16.h"
+ #include "wine/asm.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(rundll32);
+ 
+@@ -214,6 +215,44 @@ static WCHAR *parse_arguments( WCHAR *cmdline, WCHAR **dll, WCHAR **entrypoint )
+     return p;
+ }
+ 
++/* In the Windows 7 and ReactOS shells' sessions, an entry point of shell32.dll
++ * that Wine's shell32 does not have (Options_RunDLL: the Control Panel's Folder
++ * Options and Taskbar and Start Menu) runs in the copy of rundll32 that the
++ * prefix keeps under a name that gets the shell's own DLLs, where rundll32.exe
++ * keeps Wine's: C:\\w7\\w7-rundll32.exe (prefix/win7.py, Windows 7's 64-bit
++ * DLLs) or C:\\ros\\ros-rundll32.exe (prefix/reactos.py, ReactOS's 32-bit
++ * DLLs). */
++static void reexec_shell_dlls( WCHAR *args, const WCHAR *dll )
++{
++    const WCHAR *name = wcsrchr( dll, '\\' ) ? wcsrchr( dll, '\\' ) + 1 : dll;
++    STARTUPINFOW si = { sizeof(si) };
++    PROCESS_INFORMATION pi;
++    WCHAR self[MAX_PATH], *cmdline;
++    const WCHAR *app;
++    DWORD exit_code;
++    SIZE_T len;
++
++    switch (win4wine_shell())
++    {
++    case WIN4WINE_SHELL_WIN7: app = L"C:\\w7\\w7-rundll32.exe"; break;
++    case WIN4WINE_SHELL_REACTOS: app = L"C:\\ros\\ros-rundll32.exe"; break;
++    default: return;
++    }
++    if (wcsicmp( name, L"shell32.dll" ) && wcsicmp( name, L"shell32" )) return;
++    if (GetFileAttributesW( app ) == INVALID_FILE_ATTRIBUTES) return;
++    if (GetModuleFileNameW( NULL, self, MAX_PATH ) && !wcsicmp( self, app )) return;
++
++    len = wcslen(app) + wcslen(args) + 4;
++    cmdline = malloc( len * sizeof(WCHAR) );
++    swprintf( cmdline, len, L"\"%s\" %s", app, args );
++    TRACE( "restarting with the shell's DLLs: %s\n", debugstr_w(cmdline) );
++    GetStartupInfoW( &si );
++    if (!CreateProcessW( app, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi )) return;
++    WaitForSingleObject( pi.hProcess, INFINITE );
++    GetExitCodeProcess( pi.hProcess, &exit_code );
++    ExitProcess( exit_code );
++}
++
+ static void reexec_self( WCHAR *args, WORD machine )
+ {
+     SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION machines[8];
+@@ -324,6 +363,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE hOldInstance, LPWSTR szCmdLine
+ #endif
+     }
+ 
++    if (!entry_point && hDll) reexec_shell_dlls( szCmdLine, szDllName );
++
+     if (!entry_point)
+     {
+         /* Windows has a MessageBox here... */

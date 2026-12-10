@@ -1,0 +1,92 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netman: Client security on the connection point container, its points and the enumerator
+
+Purpose: the notification area's network flyout (VAN.dll) opened nothing:
+its dial-up media manager (RasMM.dll) gave up when setting the security
+of netman's objects failed.
+Windows behavior: netman's objects are proxies to the service, so
+CoSetProxyBlanket succeeds on every one of them; RasMM.dll sets it on the
+connection manager, its connection point container and its points.
+Wine before: only the manager and the LAN connections answered
+IClientSecurity (Wine patch 0256).
+Change: one static IClientSecurity, whose blanket changes nothing, for the
+connection point container, its connection points and the enumerator.
+Scope: netman.dll's classes, which only the Windows 7 shell's prefix
+registers.
+---
+ dlls/netman/main.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/dlls/netman/main.c b/dlls/netman/main.c
+index ad4856e..2a04e4f 100644
+--- a/dlls/netman/main.c
++++ b/dlls/netman/main.c
+@@ -297,6 +297,44 @@ static HRESULT WINAPI security_CopyProxy( IClientSecurity *iface, IUnknown *prox
+     return IUnknown_QueryInterface( proxy, &IID_IUnknown, (void **)copy );
+ }
+ 
++/* One object's security for the static objects and the enumerators, whose
++ * blanket the media manager of the network flyout sets too (RasMM.dll). */
++static HRESULT WINAPI static_security_QueryInterface( IClientSecurity *iface, REFIID riid, void **ppv )
++{
++    if (IsEqualIID( riid, &IID_IUnknown ) || IsEqualIID( riid, &IID_IClientSecurity ))
++    {
++        *ppv = iface;
++        return S_OK;
++    }
++    *ppv = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI static_security_AddRef( IClientSecurity *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI static_security_Release( IClientSecurity *iface )
++{
++    return 1;
++}
++
++static const IClientSecurityVtbl static_security_vtbl =
++{
++    static_security_QueryInterface, static_security_AddRef, static_security_Release,
++    security_QueryBlanket, security_SetBlanket, security_CopyProxy,
++};
++
++static IClientSecurity static_security = { &static_security_vtbl };
++
++static BOOL query_static_security( REFIID riid, void **ppv )
++{
++    if (!IsEqualIID( riid, &IID_IClientSecurity )) return FALSE;
++    *ppv = &static_security;
++    return TRUE;
++}
++
+ /* ---- a LAN connection: INetConnection ----------------------------------- */
+ 
+ struct lan_connection
+@@ -1190,6 +1228,7 @@ static HRESULT WINAPI enum_QueryInterface( IEnumNetConnection *iface, REFIID rii
+         IEnumNetConnection_AddRef( iface );
+         return S_OK;
+     }
++    if (query_static_security( riid, ppv )) return S_OK;
+     FIXME( "interface %s\n", debugstr_guid(riid) );
+     *ppv = NULL;
+     return E_NOINTERFACE;
+@@ -1333,6 +1372,7 @@ static HRESULT WINAPI container_QueryInterface( IConnectionPointContainer *iface
+         *ppv = iface;
+         return S_OK;
+     }
++    if (query_static_security( riid, ppv )) return S_OK;
+     *ppv = NULL;
+     return E_NOINTERFACE;
+ }
+@@ -1378,6 +1418,7 @@ static HRESULT WINAPI point_QueryInterface( IConnectionPoint *iface, REFIID riid
+         *ppv = iface;
+         return S_OK;
+     }
++    if (query_static_security( riid, ppv )) return S_OK;
+     *ppv = NULL;
+     return E_NOINTERFACE;
+ }

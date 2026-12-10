@@ -54,7 +54,8 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
   共有フォルダをドライブにでき（gvfs）、ワークグループのコンピュータもたどれます。フォルダの「共有」タブから Samba で
   フォルダを共有できます（XP のシェル）。
 - **ユーザー アカウントとアクセス権（XP のシェル）**: XP の「ユーザー アカウント」で、共有用の Linux のアカウントを作ったり
-  変えたりできます。管理者の権限が要るときは XP 風のパスワードの画面が出ます（polkit）。XP のアクセス権は Linux の
+  変えたりできます（Windows 7 のシェルでは Windows 7 の「ユーザー アカウント」で）。管理者の権限が要るときは XP 風（Windows 7 では
+  Windows 7 風）のパスワードの画面が出ます（polkit）。XP のアクセス権は Linux の
   POSIX ACL と連動し、「このフォルダをプライベートにする」は Linux のプログラムにも効きます（[INSTALL.md](INSTALL.md) の注意も）。
 - **プリンタ**: CUPS のプリンタが「プリンタと FAX」に並び、プロパティ、印刷キュー、一時停止、通常使うプリンタ、削除が
   CUPS に伝わります。PDF を作るプリンタも用意します。プリンタの追加は Linux の「プリンタの設定」で行います。
@@ -65,8 +66,10 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
   右クリックの「Linux の端末で開く」（ReactOS と Windows 7 のシェルではフォルダの窓の背景の右クリック）、ファイルの種類ごとの
   XP のアイコン、「通知のカスタマイズ」の一覧もあります。
 - **キーボードの配列**: 最初は Linux のシステムの配列（`localectl`）です。コントロール パネルの「地域と言語のオプション」→
-  「言語」→「詳細」（XP 自身のもの）で入力言語を足したり既定を変えたりすると、セッションの配列（Wayland では labwc、
-  X11 では setxkbmap）がすぐに従います。2 つ以上なら XP と同じ左 Alt+Shift で切り替わります（`session/keyboard.c`）。
+  「言語」→「詳細」（XP 自身のもの）、Windows 7 では「地域と言語」→「キーボードと言語」→「キーボードの変更」（Windows 7
+  自身のもの）で入力言語を足したり既定を変えたりすると、セッションの配列（Wayland では labwc、X11 では setxkbmap）が
+  すぐに従います。2 つ以上なら Windows と同じ左 Alt+Shift で切り替わります（`session/keyboard.c`）。日本語の入力（Mozc）は
+  配列にかかわらずそのまま使えます。
 - **Linux の設定（XP のシェル）**: XP 自身の「日付と時刻」、「マウス」と「キーボード」、「電源オプション」、「サウンドとオーディオ デバイス」、
   「画面のプロパティ」の解像度と DPI、「システムのプロパティ」のコンピュータ名と説明、ネットワーク接続の
   TCP/IP のプロパティ（NetworkManager）が、Linux の設定を変えます。管理者の
@@ -170,7 +173,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```text
 LightDM ─ XP のようこそ画面 (greeter/)
    └─ XP Shell セッション (session/supervisor.c)
-        ├─ Wine 11.0 + 293 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 316 本のパッチ (wine/patches/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
@@ -197,7 +200,7 @@ LightDM ─ XP のようこそ画面 (greeter/)
   起動中のようこそ画面、タイトルバーのアニメーションと小さいアイコン、Arch Linux への対応、`xp.sh` など。
 - [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine 0094 の NdrStubCall3）。
 - [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
-- [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストの窓と「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（0152〜0201）、USB メモリとディスク イメージ、ネットワーク ドライブと共有、ユーザー アカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
+- [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストの窓と「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスク イメージ、ネットワーク ドライブと共有、ユーザー アカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
 
 ## ライセンス
 

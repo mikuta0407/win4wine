@@ -26,10 +26,10 @@ Scope: all applications (documented behavior).
  1 file changed, 5 insertions(+), 10 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index 932d8c9..5551cce 100644
+index 7be01a1..e6772da 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -155,8 +155,7 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli
+@@ -153,8 +153,7 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli
   */
  HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
  {
@@ -39,7 +39,7 @@ index 932d8c9..5551cce 100644
      HWND hParent;
      HRGN clip = NULL;
      int hasClip = -1;
-@@ -167,9 +166,6 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
+@@ -165,9 +164,6 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
      if(!hParent)
          hParent = hwnd;
      if(prc) {
@@ -49,7 +49,7 @@ index 932d8c9..5551cce 100644
          clip = CreateRectRgn(0,0,1,1);
          hasClip = GetClipRgn(hdc, clip);
          if(hasClip == -1)
-@@ -177,12 +173,11 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
+@@ -175,12 +171,11 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
          else
              IntersectClipRect(hdc, prc->left, prc->top, prc->right, prc->bottom);
      }

@@ -76,6 +76,15 @@ static void on_lock(GDBusConnection *c, const char *sender, const char *path, co
     say("lock");
 }
 
+/* The display manager unlocks the session when its logon screen has let the
+ * user back in (Switch User, then the same user's password): LightDM calls
+ * logind's UnlockSession, which sends Unlock. */
+static void on_unlock(GDBusConnection *c, const char *sender, const char *path, const char *interface,
+                      const char *signal, GVariant *parameters, gpointer data)
+{
+    say("unlock");
+}
+
 static gboolean on_timeout(gpointer data)
 {
     fprintf(stderr, "logind-watch: the screen was not locked in time\n");
@@ -148,6 +157,8 @@ int main(void)
     g_variant_unref(result);
     g_dbus_connection_signal_subscribe(bus, NAME, SESSION, "Lock", path, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
                                        on_lock, NULL, NULL);
+    g_dbus_connection_signal_subscribe(bus, NAME, SESSION, "Unlock", path, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+                                       on_unlock, NULL, NULL);
     g_dbus_connection_signal_subscribe(bus, NAME, MANAGER, "PrepareForSleep", PATH, NULL,
                                        G_DBUS_SIGNAL_FLAGS_NONE, on_sleep, NULL, NULL);
     g_free(path);

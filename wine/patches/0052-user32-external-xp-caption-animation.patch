@@ -257,7 +257,7 @@ index d4b51a9..79ceaf8 100644
  }
  
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 3e621b7..18cc1a9 100644
+index 5418255..3fab1a2 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -5596,6 +5596,7 @@ static BOOL_ENTRY( SCREENSAVEACTIVE, TRUE, DESKTOP_KEY, "ScreenSaveActive" );

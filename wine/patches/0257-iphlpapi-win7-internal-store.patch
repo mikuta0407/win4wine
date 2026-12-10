@@ -1,0 +1,522 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] iphlpapi: The Internal* functions of Windows 7's TCP/IP configuration, their persistent store the adapters' registry settings
+
+Purpose: Windows 7's TCP/IP properties aborted on opening and could not
+apply an address.
+Windows behavior: tcpipcfg.dll reads and writes the addresses, routes and
+interfaces through iphlpapi's Internal* functions, with a store: the
+persistent settings, the active ones, or both.
+Wine before: none of them; nor InitializeIpForwardEntry,
+InitializeUnicastIpAddressEntry, InitializeIpInterfaceEntry and
+ConvertIpv4MaskToLength.
+Change: these functions; the persistent store is the adapters' registry
+settings (Tcpip\Parameters\Interfaces, which reach NetworkManager through
+Wine patch 0252's adapters), the active one the system's tables.
+Scope: callers of these functions.
+---
+ dlls/iphlpapi/iphlpapi.spec   |  26 +--
+ dlls/iphlpapi/iphlpapi_main.c | 425 ++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 438 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/iphlpapi/iphlpapi.spec b/dlls/iphlpapi/iphlpapi.spec
+index 81aeecd..eab36ee 100644
+--- a/dlls/iphlpapi/iphlpapi.spec
++++ b/dlls/iphlpapi/iphlpapi.spec
+@@ -23,7 +23,7 @@
+ @ stdcall ConvertInterfaceNameToLuidA( str ptr )
+ @ stdcall ConvertInterfaceNameToLuidW( wstr ptr )
+ #@ stub ConvertInterfacePhysicalAddressToLuid
+-#@ stub ConvertIpv4MaskToLength
++@ stdcall ConvertIpv4MaskToLength(long ptr)
+ @ stdcall ConvertLengthToIpv4Mask( long ptr )
+ #@ stub ConvertRemoteInterfaceAliasToLuid
+ #@ stub ConvertRemoteInterfaceGuidToLuid
+@@ -163,31 +163,31 @@
+ @ stdcall IcmpSendEcho(ptr long ptr long ptr ptr long long)
+ @ stdcall if_indextoname(long ptr) IPHLP_if_indextoname
+ @ stdcall if_nametoindex(str) IPHLP_if_nametoindex
+-#@ stub InitializeIpForwardEntry
+-#@ stub InitializeIpInterfaceEntry
+-#@ stub InitializeUnicastIpAddressEntry
+-#@ stub InternalCleanupPersistentStore
++@ stdcall InitializeIpForwardEntry(ptr)
++@ stdcall InitializeIpInterfaceEntry(ptr)
++@ stdcall InitializeUnicastIpAddressEntry(ptr)
++@ stdcall InternalCleanupPersistentStore(ptr ptr)
+ #@ stub InternalCreateAnycastIpAddressEntry
+ @ stub InternalCreateIpForwardEntry
+-#@ stub InternalCreateIpForwardEntry2
++@ stdcall InternalCreateIpForwardEntry2(long ptr)
+ @ stub InternalCreateIpNetEntry
+ #@ stub InternalCreateIpNetEntry2
+-#@ stub InternalCreateUnicastIpAddressEntry
++@ stdcall InternalCreateUnicastIpAddressEntry(long ptr)
+ #@ stub InternalDeleteAnycastIpAddressEntry
+ @ stub InternalDeleteIpForwardEntry
+-#@ stub InternalDeleteIpForwardEntry2
++@ stdcall InternalDeleteIpForwardEntry2(long ptr)
+ @ stub InternalDeleteIpNetEntry
+ #@ stub InternalDeleteIpNetEntry2
+-#@ stub InternalDeleteUnicastIpAddressEntry
++@ stdcall InternalDeleteUnicastIpAddressEntry(long ptr)
+ #@ stub InternalFindInterfaceByAddress
+ #@ stub InternalGetAnycastIpAddressEntry
+ #@ stub InternalGetAnycastIpAddressTable
+-#@ stub InternalGetForwardIpTable2
++@ stdcall InternalGetForwardIpTable2(long long ptr)
+ #@ stub InternalGetIfEntry2
+ @ stub InternalGetIfTable
+ #@ stub InternalGetIfTable2
+ @ stub InternalGetIpAddrTable
+-#@ stub InternalGetIpForwardEntry2
++@ stdcall InternalGetIpForwardEntry2(long ptr)
+ @ stub InternalGetIpForwardTable
+ #@ stub InternalGetIpInterfaceEntry
+ #@ stub InternalGetIpInterfaceTable
+@@ -212,11 +212,11 @@
+ #@ stub InternalGetUdpTableWithOwnerModule
+ #@ stub InternalGetUdpTableWithOwnerPid
+ #@ stub InternalGetUnicastIpAddressEntry
+-#@ stub InternalGetUnicastIpAddressTable
++@ stdcall InternalGetUnicastIpAddressTable(long long ptr)
+ @ stub InternalSetIfEntry
+ @ stub InternalSetIpForwardEntry
+ #@ stub InternalSetIpForwardEntry2
+-#@ stub InternalSetIpInterfaceEntry
++@ stdcall InternalSetIpInterfaceEntry(long ptr)
+ @ stub InternalSetIpNetEntry
+ #@ stub InternalSetIpNetEntry2
+ @ stub InternalSetIpStats
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+index a14e3cd..37fc0d0 100644
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -5335,3 +5335,428 @@ DWORD WINAPI SetCurrentThreadCompartmentId( NET_IF_COMPARTMENT_ID id )
+     FIXME( "(%x): stub\n", id );
+     return ERROR_SUCCESS;
+ }
++
++/******************************************************************
++ *    ConvertIpv4MaskToLength (IPHLPAPI.@)
++ */
++DWORD WINAPI ConvertIpv4MaskToLength( ULONG mask, UINT8 *len )
++{
++    ULONG host = ntohl( mask );
++    UINT8 bits = 0;
++
++    while (bits < 32 && (host & (0x80000000u >> bits))) bits++;
++    if (bits < 32 && (host << bits))
++    {
++        *len = 255;
++        return ERROR_INVALID_PARAMETER;
++    }
++    *len = bits;
++    return NO_ERROR;
++}
++
++/******************************************************************
++ *    InitializeIpForwardEntry (IPHLPAPI.@)
++ */
++void WINAPI InitializeIpForwardEntry( MIB_IPFORWARD_ROW2 *row )
++{
++    memset( row, 0, sizeof(*row) );
++    row->ValidLifetime = row->PreferredLifetime = ~0u;
++    row->Metric = ~0u;
++    row->Protocol = MIB_IPPROTO_NETMGMT;
++    row->Loopback = row->AutoconfigureAddress = row->Immortal = TRUE;
++}
++
++/******************************************************************
++ *    InitializeUnicastIpAddressEntry (IPHLPAPI.@)
++ */
++void WINAPI InitializeUnicastIpAddressEntry( MIB_UNICASTIPADDRESS_ROW *row )
++{
++    memset( row, 0, sizeof(*row) );
++    row->PrefixOrigin = IpPrefixOriginUnchanged;
++    row->SuffixOrigin = IpSuffixOriginUnchanged;
++    row->ValidLifetime = row->PreferredLifetime = ~0u;
++    row->OnLinkPrefixLength = 255;
++}
++
++/******************************************************************
++ *    InitializeIpInterfaceEntry (IPHLPAPI.@)
++ */
++void WINAPI InitializeIpInterfaceEntry( MIB_IPINTERFACE_ROW *row )
++{
++    memset( row, 0, sizeof(*row) );
++    row->SitePrefixLength = 255;
++    row->Metric = ~0u;
++}
++
++/* win4wine: the Internal* functions of Windows 7's iphlpapi, which its TCP/IP
++ * configuration (tcpipcfg.dll) calls. Measured on Windows 7, they take the
++ * store first, then the public function's arguments: 0 is the persistent
++ * store, whose addresses and routes are those set by hand (an adapter that
++ * uses DHCP has none), 1 the active one, that of the public function, and 2,
++ * which only changes take (reading it fails with ERROR_INVALID_PARAMETER),
++ * both; the TCP/IP properties' OK changes both.
++ *
++ * Here the persistent store is the registry's IPv4 settings of the adapters,
++ * TCP/IP's Interfaces keys (IPAddress, SubnetMask, DefaultGateway and
++ * DefaultGatewayMetric of an adapter whose EnableDHCP is 0), which go to the
++ * adapters' NetworkManager profiles (setupapi's netadapters.c). */
++enum { STORE_PERSISTENT, STORE_ACTIVE, STORE_BOTH };
++
++#define TCPIP_INTERFACES L"System\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces"
++#define MAX_PERSISTENT 64
++
++struct persistent_interface
++{
++    HKEY        key;
++    NET_LUID    luid;
++    NET_IFINDEX index;
++    BOOL        dhcp;
++};
++
++static BOOL open_persistent_interface( HKEY root, const WCHAR *name, REGSAM access, struct persistent_interface *iface )
++{
++    UNICODE_STRING str;
++    GUID guid;
++    DWORD dhcp = 1, size = sizeof(dhcp);
++
++    RtlInitUnicodeString( &str, name );
++    if (RtlGUIDFromString( &str, &guid )) return FALSE;
++    if (ConvertInterfaceGuidToLuid( &guid, &iface->luid ) || ConvertInterfaceLuidToIndex( &iface->luid, &iface->index ))
++        return FALSE;
++    if (RegOpenKeyExW( root, name, 0, access, &iface->key )) return FALSE;
++    RegQueryValueExW( iface->key, L"EnableDHCP", NULL, NULL, (BYTE *)&dhcp, &size );
++    iface->dhcp = dhcp != 0;
++    return TRUE;
++}
++
++/* the interface of a row: its LUID, or its index when the LUID is 0 */
++static BOOL find_persistent_interface( const NET_LUID *luid, NET_IFINDEX index, struct persistent_interface *iface )
++{
++    WCHAR name[64];
++    HKEY root;
++    DWORD i;
++    BOOL found = FALSE;
++
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, TCPIP_INTERFACES, 0, KEY_READ, &root )) return FALSE;
++    for (i = 0; !found && !RegEnumKeyW( root, i, name, ARRAY_SIZE(name) ); i++)
++    {
++        if (!open_persistent_interface( root, name, KEY_READ | KEY_SET_VALUE, iface )) continue;
++        if (luid->Value ? iface->luid.Value == luid->Value : iface->index == index) found = TRUE;
++        else RegCloseKey( iface->key );
++    }
++    RegCloseKey( root );
++    return found;
++}
++
++static DWORD read_ipv4_list( HKEY key, const WCHAR *name, IN_ADDR *addrs, DWORD max )
++{
++    WCHAR buffer[1024], *p;
++    const WCHAR *end;
++    DWORD size = sizeof(buffer) - 2 * sizeof(WCHAR), count = 0;
++
++    memset( buffer, 0, sizeof(buffer) );
++    if (RegQueryValueExW( key, name, NULL, NULL, (BYTE *)buffer, &size )) return 0;
++    for (p = buffer; *p && count < max; p += wcslen( p ) + 1)
++        if (!RtlIpv4StringToAddressW( p, TRUE, &end, &addrs[count] ) && !*end && addrs[count].s_addr) count++;
++    return count;
++}
++
++static void write_ipv4_list( HKEY key, const WCHAR *name, const IN_ADDR *addrs, DWORD count )
++{
++    WCHAR buffer[MAX_PERSISTENT * 16 + 1], *p = buffer;
++    DWORD i;
++
++    for (i = 0; i < count; i++)
++    {
++        RtlIpv4AddressToStringW( &addrs[i], p );
++        p += wcslen( p ) + 1;
++    }
++    *p++ = 0;
++    RegSetValueExW( key, name, 0, REG_MULTI_SZ, (BYTE *)buffer, (p - buffer) * sizeof(WCHAR) );
++}
++
++static const char *debugstr_ipv4( const ULONG *addr )
++{
++    const BYTE *b = (const BYTE *)addr;
++    return wine_dbg_sprintf( "%u.%u.%u.%u", b[0], b[1], b[2], b[3] );
++}
++
++static void *alloc_table( size_t header, size_t row )
++{
++    return HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, header + MAX_PERSISTENT * row );
++}
++
++static DWORD persistent_addresses( ADDRESS_FAMILY family, MIB_UNICASTIPADDRESS_TABLE **ret )
++{
++    MIB_UNICASTIPADDRESS_TABLE *table;
++    struct persistent_interface iface;
++    IN_ADDR addrs[MAX_PERSISTENT], masks[MAX_PERSISTENT];
++    WCHAR name[64];
++    HKEY root;
++    DWORD i, j, count, nmasks;
++
++    if (!(table = alloc_table( offsetof(MIB_UNICASTIPADDRESS_TABLE, Table), sizeof(table->Table[0]) )))
++        return ERROR_NOT_ENOUGH_MEMORY;
++    if (family != AF_INET6 && !RegOpenKeyExW( HKEY_LOCAL_MACHINE, TCPIP_INTERFACES, 0, KEY_READ, &root ))
++    {
++        for (i = 0; !RegEnumKeyW( root, i, name, ARRAY_SIZE(name) ); i++)
++        {
++            if (!open_persistent_interface( root, name, KEY_READ, &iface )) continue;
++            count = iface.dhcp ? 0 : read_ipv4_list( iface.key, L"IPAddress", addrs, MAX_PERSISTENT );
++            nmasks = read_ipv4_list( iface.key, L"SubnetMask", masks, MAX_PERSISTENT );
++            for (j = 0; j < count && table->NumEntries < MAX_PERSISTENT; j++)
++            {
++                MIB_UNICASTIPADDRESS_ROW *row = &table->Table[table->NumEntries++];
++                InitializeUnicastIpAddressEntry( row );
++                row->Address.Ipv4.sin_family = AF_INET;
++                row->Address.Ipv4.sin_addr = addrs[j];
++                row->InterfaceLuid = iface.luid;
++                row->InterfaceIndex = iface.index;
++                row->PrefixOrigin = IpPrefixOriginManual;
++                row->SuffixOrigin = IpSuffixOriginManual;
++                row->DadState = IpDadStatePreferred;
++                if (j >= nmasks || ConvertIpv4MaskToLength( masks[j].s_addr, &row->OnLinkPrefixLength ))
++                    row->OnLinkPrefixLength = 24;
++            }
++            RegCloseKey( iface.key );
++        }
++        RegCloseKey( root );
++    }
++    *ret = table;
++    return NO_ERROR;
++}
++
++static DWORD persistent_routes( ADDRESS_FAMILY family, MIB_IPFORWARD_TABLE2 **ret )
++{
++    MIB_IPFORWARD_TABLE2 *table;
++    struct persistent_interface iface;
++    IN_ADDR gateways[MAX_PERSISTENT];
++    DWORD metrics[MAX_PERSISTENT];
++    WCHAR name[64], buffer[256], *p;
++    HKEY root;
++    DWORD i, j, count, nmetrics, size;
++
++    if (!(table = alloc_table( offsetof(MIB_IPFORWARD_TABLE2, Table), sizeof(table->Table[0]) )))
++        return ERROR_NOT_ENOUGH_MEMORY;
++    if (family != AF_INET6 && !RegOpenKeyExW( HKEY_LOCAL_MACHINE, TCPIP_INTERFACES, 0, KEY_READ, &root ))
++    {
++        for (i = 0; !RegEnumKeyW( root, i, name, ARRAY_SIZE(name) ); i++)
++        {
++            if (!open_persistent_interface( root, name, KEY_READ, &iface )) continue;
++            count = iface.dhcp ? 0 : read_ipv4_list( iface.key, L"DefaultGateway", gateways, MAX_PERSISTENT );
++            nmetrics = 0;
++            memset( buffer, 0, sizeof(buffer) );
++            size = sizeof(buffer) - 2 * sizeof(WCHAR);
++            if (!RegQueryValueExW( iface.key, L"DefaultGatewayMetric", NULL, NULL, (BYTE *)buffer, &size ))
++                for (p = buffer; *p && nmetrics < MAX_PERSISTENT; p += wcslen( p ) + 1) metrics[nmetrics++] = wcstoul( p, NULL, 10 );
++            for (j = 0; j < count && table->NumEntries < MAX_PERSISTENT; j++)
++            {
++                MIB_IPFORWARD_ROW2 *row = &table->Table[table->NumEntries++];
++                InitializeIpForwardEntry( row );
++                row->InterfaceLuid = iface.luid;
++                row->InterfaceIndex = iface.index;
++                row->DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
++                row->NextHop.Ipv4.sin_family = AF_INET;
++                row->NextHop.Ipv4.sin_addr = gateways[j];
++                row->Metric = j < nmetrics ? metrics[j] : 0;
++                row->Origin = NlroManual;
++                row->Loopback = row->AutoconfigureAddress = FALSE;
++            }
++            RegCloseKey( iface.key );
++        }
++        RegCloseKey( root );
++    }
++    *ret = table;
++    return NO_ERROR;
++}
++
++/* adds ADDR (and MASK) to, or removes it from, the lists of an interface */
++static DWORD change_persistent_list( const NET_LUID *luid, NET_IFINDEX index, const WCHAR *name, const WCHAR *other,
++                                     IN_ADDR addr, IN_ADDR value, BOOL add )
++{
++    struct persistent_interface iface;
++    IN_ADDR addrs[MAX_PERSISTENT], values[MAX_PERSISTENT];
++    DWORD count, nvalues, i;
++
++    if (!find_persistent_interface( luid, index, &iface )) return ERROR_NOT_FOUND;
++    count = read_ipv4_list( iface.key, name, addrs, MAX_PERSISTENT );
++    nvalues = other ? read_ipv4_list( iface.key, other, values, MAX_PERSISTENT ) : 0;
++    for (i = 0; i < count; i++) if (addrs[i].s_addr == addr.s_addr) break;
++    if (add && i == count && count < MAX_PERSISTENT)
++    {
++        addrs[count] = addr;
++        if (other)
++        {
++            while (nvalues < count) values[nvalues++].s_addr = 0;
++            values[nvalues++] = value;
++        }
++        count++;
++    }
++    else if (!add && i < count)
++    {
++        memmove( &addrs[i], &addrs[i + 1], (count - i - 1) * sizeof(addrs[0]) );
++        if (other && i < nvalues)
++        {
++            memmove( &values[i], &values[i + 1], (nvalues - i - 1) * sizeof(values[0]) );
++            nvalues--;
++        }
++        count--;
++    }
++    write_ipv4_list( iface.key, name, addrs, count );
++    if (other) write_ipv4_list( iface.key, other, values, min( nvalues, count ) );
++    RegCloseKey( iface.key );
++    return NO_ERROR;
++}
++
++/* whether a change to STORE changes the persistent store; the active one
++ * follows the NetworkManager profile */
++static DWORD check_store( const char *what, DWORD store, BOOL *persistent )
++{
++    if (store > STORE_BOTH) return ERROR_INVALID_PARAMETER;
++    if (store == STORE_ACTIVE) FIXME( "%s: not changing the active store alone\n", what );
++    *persistent = store != STORE_ACTIVE;
++    return NO_ERROR;
++}
++
++/******************************************************************
++ *    InternalGetUnicastIpAddressTable (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalGetUnicastIpAddressTable( DWORD store, ADDRESS_FAMILY family, MIB_UNICASTIPADDRESS_TABLE **table )
++{
++    TRACE( "%lu %u %p\n", store, family, table );
++    if (!table || (family != AF_INET && family != AF_INET6 && family != AF_UNSPEC)) return ERROR_INVALID_PARAMETER;
++    if (store == STORE_ACTIVE) return GetUnicastIpAddressTable( family, table );
++    if (store != STORE_PERSISTENT) return ERROR_INVALID_PARAMETER;
++    return persistent_addresses( family, table );
++}
++
++/******************************************************************
++ *    InternalGetForwardIpTable2 (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalGetForwardIpTable2( DWORD store, ADDRESS_FAMILY family, MIB_IPFORWARD_TABLE2 **table )
++{
++    TRACE( "%lu %u %p\n", store, family, table );
++    if (!table || (family != AF_INET && family != AF_INET6 && family != AF_UNSPEC)) return ERROR_INVALID_PARAMETER;
++    if (store == STORE_ACTIVE) return GetIpForwardTable2( family, table );
++    if (store != STORE_PERSISTENT) return ERROR_INVALID_PARAMETER;
++    return persistent_routes( family, table );
++}
++
++/******************************************************************
++ *    InternalGetIpForwardEntry2 (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalGetIpForwardEntry2( DWORD store, MIB_IPFORWARD_ROW2 *row )
++{
++    MIB_IPFORWARD_TABLE2 *table;
++    DWORD err, i;
++
++    TRACE( "%lu %p\n", store, row );
++    if (!row) return ERROR_INVALID_PARAMETER;
++    if ((err = InternalGetForwardIpTable2( store, row->DestinationPrefix.Prefix.si_family, &table ))) return err;
++    err = ERROR_NOT_FOUND;
++    for (i = 0; i < table->NumEntries; i++)
++    {
++        MIB_IPFORWARD_ROW2 *r = &table->Table[i];
++        if ((row->InterfaceLuid.Value ? r->InterfaceLuid.Value == row->InterfaceLuid.Value : r->InterfaceIndex == row->InterfaceIndex)
++            && r->DestinationPrefix.PrefixLength == row->DestinationPrefix.PrefixLength
++            && r->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr == row->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr
++            && r->NextHop.Ipv4.sin_addr.s_addr == row->NextHop.Ipv4.sin_addr.s_addr)
++        {
++            *row = *r;
++            err = NO_ERROR;
++            break;
++        }
++    }
++    FreeMibTable( table );
++    return err;
++}
++
++static DWORD change_address( DWORD store, const MIB_UNICASTIPADDRESS_ROW *row, BOOL add )
++{
++    IN_ADDR mask = { 0 };
++    BOOL persistent;
++    DWORD err;
++
++    if ((err = check_store( add ? "create address" : "delete address", store, &persistent )) || !persistent) return err;
++    if (!row) return ERROR_INVALID_PARAMETER;
++    TRACE( "family %u address %s/%u interface %s %lu\n", row->Address.si_family, debugstr_ipv4( &row->Address.Ipv4.sin_addr.s_addr ),
++           row->OnLinkPrefixLength, wine_dbgstr_longlong( row->InterfaceLuid.Value ), row->InterfaceIndex );
++    /* Windows 7's tcpipcfg.dll leaves the family of its rows unset */
++    if (row->Address.si_family == AF_INET6) return NO_ERROR;
++    if (add && ConvertLengthToIpv4Mask( row->OnLinkPrefixLength, &mask.s_addr )) return ERROR_INVALID_PARAMETER;
++    return change_persistent_list( &row->InterfaceLuid, row->InterfaceIndex, L"IPAddress", L"SubnetMask",
++                                   row->Address.Ipv4.sin_addr, mask, add );
++}
++
++static DWORD change_route( DWORD store, const MIB_IPFORWARD_ROW2 *row, BOOL add )
++{
++    IN_ADDR none;
++    BOOL persistent;
++    DWORD err;
++
++    if ((err = check_store( add ? "create route" : "delete route", store, &persistent )) || !persistent) return err;
++    if (!row) return ERROR_INVALID_PARAMETER;
++    TRACE( "family %u prefix /%u next hop %s interface %s %lu\n", row->NextHop.si_family, row->DestinationPrefix.PrefixLength,
++           debugstr_ipv4( &row->NextHop.Ipv4.sin_addr.s_addr ), wine_dbgstr_longlong( row->InterfaceLuid.Value ), row->InterfaceIndex );
++    /* the default gateways */
++    if (row->NextHop.si_family == AF_INET6 || row->DestinationPrefix.PrefixLength) return NO_ERROR;
++    none.s_addr = 0;
++    return change_persistent_list( &row->InterfaceLuid, row->InterfaceIndex, L"DefaultGateway", NULL,
++                                   row->NextHop.Ipv4.sin_addr, none, add );
++}
++
++/******************************************************************
++ *    InternalCreateUnicastIpAddressEntry (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalCreateUnicastIpAddressEntry( DWORD store, const MIB_UNICASTIPADDRESS_ROW *row )
++{
++    TRACE( "%lu %p\n", store, row );
++    return change_address( store, row, TRUE );
++}
++
++/******************************************************************
++ *    InternalDeleteUnicastIpAddressEntry (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalDeleteUnicastIpAddressEntry( DWORD store, const MIB_UNICASTIPADDRESS_ROW *row )
++{
++    TRACE( "%lu %p\n", store, row );
++    return change_address( store, row, FALSE );
++}
++
++/******************************************************************
++ *    InternalCreateIpForwardEntry2 (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalCreateIpForwardEntry2( DWORD store, const MIB_IPFORWARD_ROW2 *row )
++{
++    TRACE( "%lu %p\n", store, row );
++    return change_route( store, row, TRUE );
++}
++
++/******************************************************************
++ *    InternalDeleteIpForwardEntry2 (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalDeleteIpForwardEntry2( DWORD store, const MIB_IPFORWARD_ROW2 *row )
++{
++    TRACE( "%lu %p\n", store, row );
++    return change_route( store, row, FALSE );
++}
++
++/******************************************************************
++ *    InternalSetIpInterfaceEntry (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalSetIpInterfaceEntry( DWORD store, MIB_IPINTERFACE_ROW *row )
++{
++    BOOL persistent;
++
++    TRACE( "%lu %p\n", store, row );
++    return check_store( "set interface", store, &persistent );
++}
++
++/******************************************************************
++ *    InternalCleanupPersistentStore (IPHLPAPI.@)
++ */
++DWORD WINAPI InternalCleanupPersistentStore( void *arg1, void *arg2 )
++{
++    TRACE( "%p %p\n", arg1, arg2 );
++    return NO_ERROR;
++}

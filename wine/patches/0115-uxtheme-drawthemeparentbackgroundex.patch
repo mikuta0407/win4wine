@@ -20,10 +20,10 @@ Scope: a new export.
  3 files changed, 35 insertions(+)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index 5551cce..e87bfcf 100644
+index e6772da..bc23c73 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -194,6 +194,34 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
+@@ -192,6 +192,34 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
  }
  
  

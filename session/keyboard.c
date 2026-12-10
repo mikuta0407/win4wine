@@ -1,4 +1,5 @@
-/* The session's keyboard layout, as XP's Regional and Language Options set it.
+/* The session's keyboard layout, as XP's Regional and Language Options (or
+ * Windows 7's Region and Language) set it.
  *
  * XP keeps the user's input languages in HKCU\Keyboard Layout\Preload (in
  * order, with Substitutes for variants such as French (Canada)) and the key
@@ -10,7 +11,7 @@
  * system's layout as its input language, using /etc/default/keyboard if
  * localectl cannot report an X11 layout during offline setup.
  *
- *   keyboard seed PREFIX --wine WINE    the system's layout as XP's, once
+ *   keyboard seed PREFIX --wine WINE    the system's layout as XP's (Windows 7's), once
  *   keyboard env PREFIX                 XKB_DEFAULT_* lines for labwc
  *   keyboard apply PREFIX               set XKB from the prefix's choice
  *   keyboard apply --klids 0000040c,00000409 [--toggle 1]
@@ -359,13 +360,29 @@ static bool same_list(GPtrArray *a, GPtrArray *b)
     return true;
 }
 
+/* Whether seed has run for the prefix: until then Preload holds only Wine's
+ * default (the locale's layout), not the user's choice. A Windows 7 prefix is
+ * seeded by its stage, which runs after the login's apply. */
+static bool seeded(const char *prefix)
+{
+    char *hive = g_build_filename(prefix, "user.reg", NULL);
+    GPtrArray *keys = reg_read(hive, "Software\\Win4Wine\\Profile", false);
+    g_free(hive);
+    bool found = reg_find(keys, "Software\\Win4Wine\\Profile", "KeyboardLayout") != NULL;
+    reg_keys_free(keys);
+    return found;
+}
+
 /* The XKB settings of the prefix's input languages; the system's own while
- * the prefix has none, or only those that seed could give a system whose
- * layout has no KLID (US English stands for it until the user chooses). */
+ * the prefix has none (or is not seeded), or only those that seed could give
+ * a system whose layout has no KLID (US English stands for it until the user
+ * chooses). */
 static Xkb prefix_settings(const char *prefix)
 {
     char *toggle;
     GPtrArray *klids = preload(prefix, &toggle);
+    if (!seeded(prefix))
+        g_ptr_array_set_size(klids, 0);
     Xkb base = system_settings(NULL);
     GPtrArray *seeded = klids_for(&base);
     bool unknown = false;
@@ -449,7 +466,7 @@ static bool reg(const char *wine, char **env, ...)
     return status == 0;
 }
 
-/* Once per prefix: the system's layouts become XP's input languages. */
+/* Once per prefix: the system's layouts become XP's or Windows 7's input languages. */
 static void seed(const char *prefix, const char *wine)
 {
     char **env = g_get_environ();

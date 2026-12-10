@@ -5,7 +5,7 @@
  * The session (session/supervisor.c, setting "removable") runs it. UDisks2 does
  * the mounting, at /media/USER/LABEL, so Linux programs see the files too, and
  * Wine's mountmgr.sys, which follows UDisks2, makes the removable disk of it
- * (Wine patches 0172 to 0174). The rest of XP's hotplug behaviour is Windows
+ * (Wine patches 0201 to 0203). The rest of XP's hotplug behaviour is Windows
  * programs' (xptray.exe, autoplay.exe), which follow WM_DEVICECHANGE.
  *
  * The ReactOS and Windows 7 shells have no xptray.exe: there an encrypted stick

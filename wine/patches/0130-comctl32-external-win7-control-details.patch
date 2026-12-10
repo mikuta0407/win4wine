@@ -444,10 +444,10 @@ index b0b5d24..0dddad2 100644
                  client_size - get_scaled_metric(infoPtr, 5) : get_scaled_metric(infoPtr, 4);
      }
 diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
-index 1fa5535..47b458e 100644
+index 43978b6..cc8764a 100644
 --- a/dlls/comctl32_v6/button.c
 +++ b/dlls/comctl32_v6/button.c
-@@ -2976,8 +2976,8 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -2985,8 +2985,8 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
          label_rect.left += box_size.cx + text_offset;
      /* XP starts the label at the offset itself; the label's one pixel text
       * margin below would put it a pixel further right. Measured in the XP
@@ -458,7 +458,7 @@ index 1fa5535..47b458e 100644
          label_rect.left--;
  
      old_label_rect = label_rect;
-@@ -3082,11 +3082,12 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
+@@ -3091,11 +3091,12 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
      bgRect = clientRect;
      GetTextMetricsW(hDC, &textMetric);
      /* XP draws the frame's top line a pixel lower and starts the caption a

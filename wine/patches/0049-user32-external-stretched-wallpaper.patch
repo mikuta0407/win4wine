@@ -16,7 +16,7 @@ Wallpaper1.bmp beforehand, as XP does, by prefix/wallpaper-convert.c.
 Without a wallpaper the area is filled with the desktop colour's system
 brush: the desktop window's class brush is a handle of its own process,
 and filled nothing in the shell's (the desktop turned white when Windows
-Classic took the wallpaper away, 0153).
+Classic took the wallpaper away, 0188).
 Scope: only with WIN4WINE_EXTERNAL_SHELL.
 Old patches: 0056.
 ---
@@ -24,7 +24,7 @@ Old patches: 0056.
  1 file changed, 64 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
-index 35cf39b9..aa4e9f44 100644
+index 35cf39b..aa4e9f4 100644
 --- a/dlls/user32/desktop.c
 +++ b/dlls/user32/desktop.c
 @@ -27,11 +27,14 @@

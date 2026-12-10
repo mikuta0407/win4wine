@@ -852,11 +852,11 @@ static Proc *play_sound(const char *event)
     return p;
 }
 
-/* The session's keyboard layout from XP's input languages (Wine patch 0043),
- * or the Linux system's while the prefix has none. */
+/* The session's keyboard layout from XP's or Windows 7's input languages
+ * (Wine patch 0043), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
-    if (!S.xp)
+    if (!S.xp && !S.win7)
         return NULL;
     char *program = bridge("keyboard");
     char **command = strv_new(program, "apply", S.prefix, NULL);
@@ -1535,8 +1535,9 @@ static void run(void)
         unlink(S.request);
         char *ipc_win = windows_path(S.ipc);
         char **proxy_command = strv_new(S.wine, S.proxy, ipc_win, NULL);
-        /* The XP session's proxy also follows XP's input languages (session/keyboard.c). */
-        if (S.xp) {
+        /* The XP and Windows 7 sessions' proxy also follows their input languages
+         * (session/keyboard.c). */
+        if (S.xp || S.win7) {
             char *follow = bridge("keyboard");
             strv_append(&proxy_command, follow);
             g_free(follow);
@@ -1687,6 +1688,12 @@ static char *resolve(const char *name, const char *value)
     return result;
 }
 
+/* session.json "window_snap", true by default in the Windows 7 session. */
+static bool window_snap(Json *config)
+{
+    return json_truthy(config, "window_snap", !strcmp(json_str(config, "shell", "xp"), "win7"));
+}
+
 static void setup(const char *config_path)
 {
     char *error = NULL;
@@ -1752,8 +1759,9 @@ static void setup(const char *config_path)
      * it; Wine leaves them as they are (Windows 7's Start button, patch 0123). */
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
-    /* Opt-in: the proxy snaps windows to half of the screen (Win+arrows, dragging to an edge). */
-    if (json_truthy(S.config, "window_snap", false))
+    /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
+     * edge): Windows 7 has it, so its session has it by default; opt-in for XP and ReactOS. */
+    if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
     Json *im = json_get(S.config, "input_method");
     if (im && im->type != J_NULL && !(im->type == J_STRING && !strcmp(im->string, "fcitx5")))
@@ -1912,14 +1920,18 @@ static void setup(const char *config_path)
 int main(int argc, char **argv)
 {
     char *volatile config_path = NULL;
+    const char *value = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--config") && i + 1 < argc)
             config_path = g_strdup(argv[++i]);
+        else if (!strcmp(argv[i], "--value") && i + 1 < argc)
+            value = argv[++i];
         else if (g_str_has_prefix(argv[i], "--config="))
             config_path = g_strdup(argv[i] + 9);
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
-            printf("usage: supervisor [--config CONFIG]\n\nSession supervisor with shell readiness checks and "
-                   "bounded recovery.\n");
+            printf("usage: supervisor [--config CONFIG] [--value KEY]\n\nSession supervisor with shell readiness "
+                   "checks and bounded recovery.\nWith --value, print KEY of CONFIG (a string, or true for a true\n"
+                   "value) and end: wayland/session.sh reads the configuration so.\n");
             return 0;
         } else {
             fprintf(stderr, "usage: supervisor [--config CONFIG]\nsupervisor: unrecognized argument %s\n", argv[i]);
@@ -1928,6 +1940,18 @@ int main(int argc, char **argv)
     }
     if (!config_path)
         config_path = path(g_get_home_dir(), ".config/win4wine/session.json", NULL);
+    if (value) {
+        Json *config = json_read_file(config_path, NULL);
+        Json *v = config && config->type == J_OBJECT ? json_get(config, value) : NULL;
+        if (v && v->type == J_STRING)
+            printf("%s\n", v->string);
+        else if (!strcmp(value, "window_snap") ? config && config->type == J_OBJECT && window_snap(config)
+                                                : json_truthy(config, value, false))
+            printf("true\n");
+        else
+            return 1;
+        return 0;
+    }
     /* What it writes into a broken pipe (a closed log screen's stdin) only fails. */
     signal(SIGPIPE, SIG_IGN);
     if (setjmp(S.fatal))

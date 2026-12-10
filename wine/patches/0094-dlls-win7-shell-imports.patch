@@ -78,7 +78,7 @@ and behaves as before.
  18 files changed, 391 insertions(+), 46 deletions(-)
 
 diff --git a/dlls/gdi32/gdi32.spec b/dlls/gdi32/gdi32.spec
-index 207549ff..35fc8286 100644
+index 207549f..35fc828 100644
 --- a/dlls/gdi32/gdi32.spec
 +++ b/dlls/gdi32/gdi32.spec
 @@ -51,7 +51,7 @@
@@ -91,7 +91,7 @@ index 207549ff..35fc8286 100644
  @ stdcall CreateBitmapIndirect(ptr)
  @ stdcall CreateBrushIndirect(ptr)
 diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
-index 0c7eacae..464dc9a0 100644
+index 0c7eaca..464dc9a 100644
 --- a/dlls/gdi32/objects.c
 +++ b/dlls/gdi32/objects.c
 @@ -613,6 +613,19 @@ HBITMAP WINAPI CreateBitmap( INT width, INT height, UINT planes,
@@ -115,7 +115,7 @@ index 0c7eacae..464dc9a0 100644
   *           CreateCompatibleBitmap    (GDI32.@)
   *
 diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
-index 5c2501c3..01742e3f 100644
+index 5c2501c..01742e3 100644
 --- a/dlls/kernel32/kernel32.spec
 +++ b/dlls/kernel32/kernel32.spec
 @@ -215,8 +215,8 @@
@@ -149,7 +149,7 @@ index 5c2501c3..01742e3f 100644
  @ stdcall -import WideCharToMultiByte(long long wstr long ptr long ptr ptr)
  @ stdcall WinExec(str long)
 diff --git a/dlls/kernel32/process.c b/dlls/kernel32/process.c
-index 23ec8ce7..05da9cdc 100644
+index 23ec8ce..05da9cd 100644
 --- a/dlls/kernel32/process.c
 +++ b/dlls/kernel32/process.c
 @@ -991,3 +991,67 @@ BOOL WINAPI UmsThreadYield(void *param)
@@ -221,7 +221,7 @@ index 23ec8ce7..05da9cdc 100644
 +    return 0;
 +}
 diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
-index 28c5376e..34402c1c 100644
+index 28c5376..34402c1 100644
 --- a/dlls/kernelbase/kernelbase.spec
 +++ b/dlls/kernelbase/kernelbase.spec
 @@ -972,7 +972,7 @@
@@ -234,7 +234,7 @@ index 28c5376e..34402c1c 100644
  @ stdcall LocalAlloc(long long)
  @ stdcall LocalFileTimeToFileTime(ptr ptr)
 diff --git a/dlls/kernelbase/registry.c b/dlls/kernelbase/registry.c
-index 5ece6fdb..238da3f7 100644
+index 5ece6fd..238da3f 100644
 --- a/dlls/kernelbase/registry.c
 +++ b/dlls/kernelbase/registry.c
 @@ -4144,3 +4144,64 @@ BOOL WINAPI SHRegGetBoolUSValueW(const WCHAR *subkey, const WCHAR *value, BOOL i
@@ -303,7 +303,7 @@ index 5ece6fdb..238da3f7 100644
 +    return TRUE;
 +}
 diff --git a/dlls/ntdll/env.c b/dlls/ntdll/env.c
-index dd4f9c24..0b729599 100644
+index dd4f9c2..0b72959 100644
 --- a/dlls/ntdll/env.c
 +++ b/dlls/ntdll/env.c
 @@ -730,3 +730,21 @@ void init_user_process_params(void)
@@ -329,7 +329,7 @@ index dd4f9c24..0b729599 100644
 +    return RtlSetEnvironmentVariable( env, &name_str, &value_str );
 +}
 diff --git a/dlls/ntdll/misc.c b/dlls/ntdll/misc.c
-index 81ac7b39..976cfc03 100644
+index 81ac7b3..976cfc0 100644
 --- a/dlls/ntdll/misc.c
 +++ b/dlls/ntdll/misc.c
 @@ -247,6 +247,28 @@ void WINAPI WinSqmIncrementDWORD(DWORD unk1, DWORD unk2, DWORD unk3)
@@ -362,7 +362,7 @@ index 81ac7b39..976cfc03 100644
   *                  WinSqmIsOptedIn   (NTDLL.@)
   */
 diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
-index 46cd1dcc..c0f345a3 100644
+index 46cd1dc..c0f345a 100644
 --- a/dlls/ntdll/ntdll.spec
 +++ b/dlls/ntdll/ntdll.spec
 @@ -1013,6 +1013,7 @@
@@ -392,7 +392,7 @@ index 46cd1dcc..c0f345a3 100644
  @ stdcall -private ZwAcceptConnectPort(ptr long ptr long ptr ptr) NtAcceptConnectPort
  @ stdcall -private ZwAccessCheck(ptr long long ptr ptr ptr ptr ptr) NtAccessCheck
 diff --git a/dlls/oleaut32/oleaut32.spec b/dlls/oleaut32/oleaut32.spec
-index 21b52f1f..326fc4a2 100644
+index 21b52f1..326fc4a 100644
 --- a/dlls/oleaut32/oleaut32.spec
 +++ b/dlls/oleaut32/oleaut32.spec
 @@ -417,3 +417,12 @@
@@ -409,7 +409,7 @@ index 21b52f1f..326fc4a2 100644
 +@ stdcall -arch=win64 LPSAFEARRAY_UserUnmarshal64(ptr ptr ptr) LPSAFEARRAY_UserUnmarshal
 +@ stdcall -arch=win64 LPSAFEARRAY_UserFree64(ptr ptr) LPSAFEARRAY_UserFree
 diff --git a/dlls/rpcrt4/ndr_stubless.c b/dlls/rpcrt4/ndr_stubless.c
-index ec09fefc..8125c19e 100644
+index ec09fef..8125c19 100644
 --- a/dlls/rpcrt4/ndr_stubless.c
 +++ b/dlls/rpcrt4/ndr_stubless.c
 @@ -1213,6 +1213,10 @@ static LONG_PTR *stub_do_args(MIDL_STUB_MESSAGE *pStubMsg,
@@ -506,7 +506,7 @@ index ec09fefc..8125c19e 100644
          ULONG proc, void *retval, void **stack_top )
  {
 diff --git a/dlls/rpcrt4/rpcrt4.spec b/dlls/rpcrt4/rpcrt4.spec
-index 428bf0a8..0ef0a742 100644
+index 428bf0a..0ef0a74 100644
 --- a/dlls/rpcrt4/rpcrt4.spec
 +++ b/dlls/rpcrt4/rpcrt4.spec
 @@ -295,6 +295,7 @@
@@ -518,7 +518,7 @@ index 428bf0a8..0ef0a742 100644
  @ stdcall NdrStubForwardingFunction(ptr ptr ptr ptr)
  @ stdcall NdrStubGetBuffer(ptr ptr ptr)
 diff --git a/dlls/user32/controls.h b/dlls/user32/controls.h
-index df06c4f8..8699f6ca 100644
+index df06c4f..8699f6c 100644
 --- a/dlls/user32/controls.h
 +++ b/dlls/user32/controls.h
 @@ -80,6 +80,7 @@ extern LRESULT StaticWndProc_common(HWND,UINT,WPARAM,LPARAM,BOOL);
@@ -530,7 +530,7 @@ index df06c4f8..8699f6ca 100644
  /* nonclient area */
  extern LRESULT NC_HandleSysCommand( HWND hwnd, WPARAM wParam, LPARAM lParam );
 diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
-index aa4e9f44..163b7d37 100644
+index aa4e9f4..163b7d3 100644
 --- a/dlls/user32/desktop.c
 +++ b/dlls/user32/desktop.c
 @@ -127,17 +127,20 @@ LRESULT WINAPI DesktopWndProcW( HWND hwnd, UINT message, WPARAM wParam, LPARAM l
@@ -664,7 +664,7 @@ index aa4e9f44..163b7d37 100644
   *           SetDeskWallpaper   (USER32.@)
   */
 diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
-index feb79ae4..c77b9bb6 100644
+index feb79ae..c77b9bb 100644
 --- a/dlls/user32/misc.c
 +++ b/dlls/user32/misc.c
 @@ -563,3 +563,83 @@ BOOL WINAPI DestroyReasons( void *reasons )
@@ -752,7 +752,7 @@ index feb79ae4..c77b9bb6 100644
 +    return ret;
 +}
 diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
-index 647d2988..4aa12600 100644
+index 647d298..4aa1260 100644
 --- a/dlls/user32/user32.spec
 +++ b/dlls/user32/user32.spec
 @@ -244,7 +244,7 @@
@@ -799,7 +799,7 @@ index 647d2988..4aa12600 100644
  @ stdcall PeekMessageW(ptr long long long long)
  @ stdcall PhysicalToLogicalPoint(long ptr)
 diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
-index 80588392..5a6fb799 100644
+index 8058839..5a6fb79 100644
 --- a/dlls/winsta/main.c
 +++ b/dlls/winsta/main.c
 @@ -89,3 +89,11 @@ BOOLEAN WINAPI WinStationEnumerateW( HANDLE server, PSESSIONIDW *sessionids, ULO
@@ -815,7 +815,7 @@ index 80588392..5a6fb799 100644
 +    return TRUE;
 +}
 diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
-index a582a733..f76241c4 100644
+index a582a73..f76241c 100644
 --- a/dlls/winsta/winsta.spec
 +++ b/dlls/winsta/winsta.spec
 @@ -43,6 +43,7 @@

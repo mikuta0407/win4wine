@@ -1,0 +1,2444 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi, cfgmgr32, newdev, advapi32, shell32: The Mouse and Keyboard dialogs' Hardware tabs list the Linux devices
+
+Purpose: the Mouse and Keyboard dialogs of the XP, ReactOS and Windows 7
+shells have a Hardware tab (devmgr.dll's hardware page) whose list was
+empty, and whose device properties could not open; it should list the
+mouse and keyboard as Windows does, with their General, Driver and
+Details pages.
+Windows behavior: measured on Windows 7 SP1 Professional with probes
+using the public APIs: a PS/2 mouse is ACPI\PNP0F13, "PS/2 Compatible
+Mouse" of msmouse.inf, with no CompatibleIDs and the driver key's
+LocationInformationOverride; a USB mouse is HID\VID_v&PID_p with
+HID_DEVICE_SYSTEM_MOUSE, under input.inf's "USB Input Device"; keyboards
+likewise (ACPI\PNP0303, HID_DEVICE_SYSTEM_KEYBOARD).
+CM_Get_Hardware_Profile_Info_Ex gives profile 1, "Undocked Profile", and
+CR_NO_MORE_HW_PROFILES after it; CM_Get_HW_Prof_Flags gives 0;
+pSetupStringFromGuid writes a braced lowercase GUID;
+SetupDiGetClassDevPropertySheets succeeds with no pages. A class's
+DEVPKEY_NAME and DEVPKEY_DeviceClass_Name are its description; its
+ClassName, ClassInstaller, NoInstallClass (DEVPROP_TYPE_BOOLEAN),
+IconPath, UpperFilters and ClassCoInstallers come from the class key. A
+device's DEVPKEY_NAME is its friendly name or description; the
+DEVPKEY_Device_Driver* keys come from its driver key (DriverDate as a
+FILETIME). An INF's strings are those of [Strings.LLLL] for the user's UI
+language, else [Strings.00PP], else [Strings]. The device manager checks
+the Administrators group with CheckTokenMembership and the Users group
+with shell32's ordinal 245, SHTestTokenMembership(NULL, rid).
+Wine before: no mouse or keyboard devices; the device manager imports
+called unimplemented functions (SetupDiLoadDeviceIcon,
+CM_Open_DevNode_Key_Ex, SetupDiGetClassImageListExW, the class property
+functions, pSetupGuidFromString, SetupDiChangeState,
+SetupDiSetSelectedDriverW, WmiDevInstToInstanceNameW, newdev's
+InstallDevInst, shell32 ordinal 245, ...); SetupDiSetClassInstallParams
+was a stub, so the class installer's DIF_REMOVE crashed; an
+"@file,%key%" string with %SystemRoot% in its path was read as an INF
+string; the class images were Windows 7 only.
+Change: in the XP, ReactOS and Windows 7 sessions, enumerating the Mouse
+and Keyboard classes writes devices for the Linux system's mice and
+keyboards (/proc/bus/input/devices), matched against the shell's own
+msmouse.inf, keyboard.inf and input.inf in %windir%\inf\win4wine (out of
+Wine's driver search), and removes those whose Linux device is gone; they
+cannot be disabled (DN_DISABLEABLE is not set). Implemented the functions
+above as measured, the class and driver device properties, the class
+install parameters and the selected driver; the log configuration
+functions report none; the undocumented signature functions,
+DiShowUpdateDevice, DiRollbackDriver and InstallDevInst fail (no driver
+to update or roll back to); WmiOpenBlock fails with
+ERROR_WMI_GUID_NOT_FOUND. A class without IconPath takes its Icon, -id,
+from the shell's own setupapi.dll named by HKLM\Software\Wine\Setupapi
+ClassIcons (prefix/ places it).
+Scope: the devices in the XP, ReactOS and Windows 7 shells only; the
+functions everywhere.
+---
+ dlls/advapi32/advapi32.spec      |   6 +-
+ dlls/advapi32/wmi.c              |  42 +++
+ dlls/cfgmgr32/cfgmgr32.spec      |  30 +-
+ dlls/newdev/main.c               |  47 +++
+ dlls/newdev/newdev.spec          |   6 +-
+ dlls/setupapi/Makefile.in        |   1 +
+ dlls/setupapi/devinst.c          | 728 +++++++++++++++++++++++++++++++++++++--
+ dlls/setupapi/inputdevs.c        | 639 ++++++++++++++++++++++++++++++++++
+ dlls/setupapi/misc.c             |   4 +-
+ dlls/setupapi/parser.c           |  18 +-
+ dlls/setupapi/setupapi.spec      |  55 +--
+ dlls/setupapi/setupapi_private.h |   4 +
+ dlls/setupapi/stubs.c            | 191 +++++++---
+ dlls/shell32/shell32.spec        |   1 +
+ dlls/shell32/shellord.c          |  21 ++
+ include/cfgmgr32.h               |  40 +++
+ include/newdev.h                 |   2 +
+ include/setupapi.h               |   9 +
+ 18 files changed, 1727 insertions(+), 117 deletions(-)
+
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+index 3a2a9ba..1974f37 100644
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -837,11 +837,11 @@
+ # @ stub UsePinForEncryptedFilesW
+ # @ stub WaitServiceState
+ @ stub WdmWmiServiceMain
+-@ stub WmiCloseBlock
++@ stdcall WmiCloseBlock(ptr)
+ # @ stub WmiCloseTraceWithCursor
+ # @ stub WmiConvertTimestamp
+ # @ stub WmiDevInstToInstanceNameA
+-# @ stub WmiDevInstToInstanceNameW
++@ stdcall WmiDevInstToInstanceNameW(ptr long wstr long)
+ # @ stub WmiEnumerateGuids
+ @ stdcall WmiExecuteMethodA(long str long long ptr ptr ptr)
+ @ stdcall WmiExecuteMethodW(long wstr long long ptr ptr ptr)
+@@ -866,7 +866,7 @@
+ # @ stub WmiQuerySingleInstanceA
+ # @ stub WmiQuerySingleInstanceMultipleA
+ # @ stub WmiQuerySingleInstanceMultipleW
+-@ stub WmiQuerySingleInstanceW
++@ stdcall WmiQuerySingleInstanceW(ptr wstr ptr ptr)
+ # @ stub WmiReceiveNotificationsA
+ # @ stub WmiReceiveNotificationsW
+ @ stdcall WmiSetSingleInstanceA(long str long long ptr)
+diff --git a/dlls/advapi32/wmi.c b/dlls/advapi32/wmi.c
+index d35bcbe..86b6b40 100644
+--- a/dlls/advapi32/wmi.c
++++ b/dlls/advapi32/wmi.c
+@@ -109,9 +109,51 @@ ULONG WMIAPI WmiNotificationRegistrationW(GUID *guid, BOOLEAN enable, void *info
+ ULONG WINAPI WmiOpenBlock(GUID *guid, ULONG access, WMIHANDLE *handle)
+ {
+     FIXME("%s %lu %p: stub\n", debugstr_guid(guid), access, handle);
++    /* no driver provides a data block (a caller would use the handle) */
++    if (handle) *handle = NULL;
++    return ERROR_WMI_GUID_NOT_FOUND;
++}
++
++/******************************************************************************
++ * WmiCloseBlock [ADVAPI32.@]
++ */
++ULONG WMIAPI WmiCloseBlock(WMIHANDLE handle)
++{
++    TRACE("%p\n", handle);
+     return ERROR_SUCCESS;
+ }
+ 
++/******************************************************************************
++ * WmiDevInstToInstanceNameW [ADVAPI32.@]
++ *
++ * The WMI instance name of a device's INDEX-th data block, "<device id>_<index>";
++ * returns the length it needs, in characters with the null.
++ */
++ULONG WMIAPI WmiDevInstToInstanceNameW(WCHAR *name, ULONG len, WCHAR *device, ULONG index)
++{
++    WCHAR suffix[16];
++    ULONG needed;
++
++    TRACE("%p %lu %s %lu\n", name, len, debugstr_w(device), index);
++    swprintf(suffix, ARRAY_SIZE(suffix), L"_%lu", index);
++    needed = wcslen(device) + wcslen(suffix) + 1;
++    if (name && len >= needed)
++    {
++        wcscpy(name, device);
++        wcscat(name, suffix);
++    }
++    return needed;
++}
++
++/******************************************************************************
++ * WmiQuerySingleInstanceW [ADVAPI32.@]
++ */
++ULONG WMIAPI WmiQuerySingleInstanceW(WMIHANDLE handle, const WCHAR *instance, ULONG *size, void *buffer)
++{
++    FIXME("%p %s %p %p: stub\n", handle, debugstr_w(instance), size, buffer);
++    return ERROR_WMI_GUID_NOT_FOUND;
++}
++
+ /******************************************************************************
+  * WmiQueryAllDataA [ADVAPI32.@]
+  */
+diff --git a/dlls/cfgmgr32/cfgmgr32.spec b/dlls/cfgmgr32/cfgmgr32.spec
+index f698c8d..6cb2e76 100644
+--- a/dlls/cfgmgr32/cfgmgr32.spec
++++ b/dlls/cfgmgr32/cfgmgr32.spec
+@@ -38,11 +38,11 @@
+ @ stub CM_First_Range
+ @ stub CM_Free_Log_Conf
+ @ stub CM_Free_Log_Conf_Ex
+-@ stub CM_Free_Log_Conf_Handle
++@ stdcall CM_Free_Log_Conf_Handle(ptr) setupapi.CM_Free_Log_Conf_Handle
+ @ stub CM_Free_Range_List
+ @ stub CM_Free_Res_Des
+ @ stub CM_Free_Res_Des_Ex
+-@ stub CM_Free_Res_Des_Handle
++@ stdcall CM_Free_Res_Des_Handle(ptr) setupapi.CM_Free_Res_Des_Handle
+ @ stdcall CM_Get_Child(ptr long long) setupapi.CM_Get_Child
+ @ stdcall CM_Get_Child_Ex(ptr long long ptr) setupapi.CM_Get_Child_Ex
+ @ stub CM_Get_Class_Key_NameA
+@@ -99,30 +99,30 @@
+ @ stdcall CM_Get_Device_Interface_Property_ExW(wstr ptr ptr ptr ptr long ptr)
+ @ stdcall CM_Get_Device_Interface_Property_KeysW(wstr ptr ptr long)
+ @ stdcall CM_Get_Device_Interface_Property_Keys_ExW(wstr ptr ptr long ptr)
+-@ stub CM_Get_First_Log_Conf
+-@ stub CM_Get_First_Log_Conf_Ex
++@ stdcall CM_Get_First_Log_Conf(ptr long long) setupapi.CM_Get_First_Log_Conf
++@ stdcall CM_Get_First_Log_Conf_Ex(ptr long long ptr) setupapi.CM_Get_First_Log_Conf_Ex
+ @ stub CM_Get_Global_State
+ @ stub CM_Get_Global_State_Ex
+ @ stub CM_Get_HW_Prof_FlagsA
+-@ stub CM_Get_HW_Prof_FlagsW
++@ stdcall CM_Get_HW_Prof_FlagsW(wstr long ptr long) setupapi.CM_Get_HW_Prof_FlagsW
+ @ stub CM_Get_HW_Prof_Flags_ExA
+-@ stub CM_Get_HW_Prof_Flags_ExW
++@ stdcall CM_Get_HW_Prof_Flags_ExW(wstr long ptr long ptr) setupapi.CM_Get_HW_Prof_Flags_ExW
+ @ stub CM_Get_Hardware_Profile_InfoA
+-@ stub CM_Get_Hardware_Profile_InfoW
++@ stdcall CM_Get_Hardware_Profile_InfoW(long ptr long) setupapi.CM_Get_Hardware_Profile_InfoW
+ @ stub CM_Get_Hardware_Profile_Info_ExA
+-@ stub CM_Get_Hardware_Profile_Info_ExW
++@ stdcall CM_Get_Hardware_Profile_Info_ExW(long ptr long ptr) setupapi.CM_Get_Hardware_Profile_Info_ExW
+ @ stub CM_Get_Log_Conf_Priority
+ @ stub CM_Get_Log_Conf_Priority_Ex
+ @ stub CM_Get_Next_Log_Conf
+ @ stub CM_Get_Next_Log_Conf_Ex
+-@ stub CM_Get_Next_Res_Des
+-@ stub CM_Get_Next_Res_Des_Ex
++@ stdcall CM_Get_Next_Res_Des(ptr ptr long ptr long) setupapi.CM_Get_Next_Res_Des
++@ stdcall CM_Get_Next_Res_Des_Ex(ptr ptr long ptr long ptr) setupapi.CM_Get_Next_Res_Des_Ex
+ @ stdcall CM_Get_Parent(ptr long long) setupapi.CM_Get_Parent
+ @ stdcall CM_Get_Parent_Ex(ptr long long ptr) setupapi.CM_Get_Parent_Ex
+-@ stub CM_Get_Res_Des_Data
+-@ stub CM_Get_Res_Des_Data_Ex
+-@ stub CM_Get_Res_Des_Data_Size
+-@ stub CM_Get_Res_Des_Data_Size_Ex
++@ stdcall CM_Get_Res_Des_Data(ptr ptr long long) setupapi.CM_Get_Res_Des_Data
++@ stdcall CM_Get_Res_Des_Data_Ex(ptr ptr long long ptr) setupapi.CM_Get_Res_Des_Data_Ex
++@ stdcall CM_Get_Res_Des_Data_Size(ptr ptr long) setupapi.CM_Get_Res_Des_Data_Size
++@ stdcall CM_Get_Res_Des_Data_Size_Ex(ptr ptr long ptr) setupapi.CM_Get_Res_Des_Data_Size_Ex
+ @ stdcall CM_Get_Sibling(ptr long long) setupapi.CM_Get_Sibling
+ @ stdcall CM_Get_Sibling_Ex(ptr long long ptr) setupapi.CM_Get_Sibling_Ex
+ @ stdcall CM_Get_Version() setupapi.CM_Get_Version
+@@ -146,7 +146,7 @@
+ @ stdcall CM_Open_Class_Key_ExA(ptr str long long ptr long ptr) setupapi.CM_Open_Class_Key_ExA
+ @ stdcall CM_Open_Class_Key_ExW(ptr wstr long long ptr long ptr) setupapi.CM_Open_Class_Key_ExW
+ @ stdcall CM_Open_DevNode_Key(long long long long ptr long) setupapi.CM_Open_DevNode_Key
+-@ stub CM_Open_DevNode_Key_Ex
++@ stdcall CM_Open_DevNode_Key_Ex(long long long long ptr long ptr) setupapi.CM_Open_DevNode_Key_Ex
+ @ stub CM_Query_Arbitrator_Free_Data
+ @ stub CM_Query_Arbitrator_Free_Data_Ex
+ @ stub CM_Query_Arbitrator_Free_Size
+diff --git a/dlls/newdev/main.c b/dlls/newdev/main.c
+index dcf7e39..f7cc9fe 100644
+--- a/dlls/newdev/main.c
++++ b/dlls/newdev/main.c
+@@ -165,3 +165,50 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
+     FIXME("parent %p, inf_path %s, flags %#lx, reboot %p, stub!\n", parent, debugstr_w(inf_path), flags, reboot);
+     return TRUE;
+ }
++
++/***********************************************************************
++ *      DiShowUpdateDevice (NEWDEV.@)
++ *
++ * Wine has no driver to update a device with: as if the wizard were cancelled
++ * (Windows 7's device manager offers it on its driver page).
++ */
++BOOL WINAPI DiShowUpdateDevice(HWND parent, HDEVINFO devinfo, SP_DEVINFO_DATA *device, DWORD flags, BOOL *reboot)
++{
++    FIXME("%p %p %p %#lx %p: stub\n", parent, devinfo, device, flags, reboot);
++    if (reboot) *reboot = FALSE;
++    SetLastError(ERROR_CANCELLED);
++    return FALSE;
++}
++
++/***********************************************************************
++ *      InstallDevInstEx (NEWDEV.@)
++ *
++ * ReactOS's device manager updates a device's driver with this: as
++ * DiShowUpdateDevice, as if its wizard were cancelled.
++ */
++BOOL WINAPI InstallDevInstEx(HWND parent, const WCHAR *instance_id, BOOL update, DWORD *reboot, DWORD unknown)
++{
++    FIXME("%p %s %d %p %#lx: stub\n", parent, debugstr_w(instance_id), update, reboot, unknown);
++    if (reboot) *reboot = 0;
++    SetLastError(ERROR_CANCELLED);
++    return FALSE;
++}
++
++/***********************************************************************
++ *      InstallDevInst (NEWDEV.@)
++ */
++BOOL WINAPI InstallDevInst(HWND parent, const WCHAR *instance_id, BOOL update, DWORD *reboot)
++{
++    return InstallDevInstEx(parent, instance_id, update, reboot, 0);
++}
++
++/***********************************************************************
++ *      DiRollbackDriver (NEWDEV.@)
++ */
++BOOL WINAPI DiRollbackDriver(HDEVINFO devinfo, SP_DEVINFO_DATA *device, HWND parent, DWORD flags, BOOL *reboot)
++{
++    FIXME("%p %p %p %#lx %p: stub\n", devinfo, device, parent, flags, reboot);
++    if (reboot) *reboot = FALSE;
++    SetLastError(ERROR_CANCELLED);
++    return FALSE;
++}
+diff --git a/dlls/newdev/newdev.spec b/dlls/newdev/newdev.spec
+index 6d45c7e..db1b862 100644
+--- a/dlls/newdev/newdev.spec
++++ b/dlls/newdev/newdev.spec
+@@ -2,9 +2,11 @@
+ @ stub DiInstallDevice
+ @ stdcall DiInstallDriverA(ptr str long ptr)
+ @ stdcall DiInstallDriverW(ptr wstr long ptr)
+-@ stub DiRollbackDriver
+-@ stub DiShowUpdateDevice
++@ stdcall DiRollbackDriver(ptr ptr ptr long ptr)
++@ stdcall DiShowUpdateDevice(ptr ptr ptr long ptr)
+ @ stub DiUninstallDevice
++@ stdcall InstallDevInst(ptr wstr long ptr)
++@ stdcall InstallDevInstEx(ptr wstr long ptr long)
+ @ stdcall InstallNewDevice(long ptr ptr)
+ @ stdcall InstallSelectedDriver(long ptr wstr long ptr)
+ @ stub InstallWindowsUpdateDriver
+diff --git a/dlls/setupapi/Makefile.in b/dlls/setupapi/Makefile.in
+index 88830a5..ccc908e 100644
+--- a/dlls/setupapi/Makefile.in
++++ b/dlls/setupapi/Makefile.in
+@@ -10,6 +10,7 @@ SOURCES = \
+ 	dirid.c \
+ 	diskspace.c \
+ 	fakedll.c \
++	inputdevs.c \
+ 	install.c \
+ 	misc.c \
+ 	netadapters.c \
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+index d062646..1219368 100644
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -89,6 +89,8 @@ struct DeviceInfoSet
+     GUID ClassGuid;
+     HWND hwndParent;
+     struct list devices;
++    SP_CLASSINSTALL_HEADER *class_params;
++    DWORD class_params_size;
+ };
+ 
+ struct device
+@@ -106,6 +108,8 @@ struct device
+     struct driver        *drivers;
+     unsigned int          driver_count;
+     struct driver        *selected_driver;
++    SP_CLASSINSTALL_HEADER *class_params;
++    DWORD                 class_params_size;
+ };
+ 
+ struct device_iface
+@@ -824,6 +828,7 @@ static void delete_device(struct device *device)
+     RegCloseKey(device->key);
+     free(device->instanceId);
+     free(device->drivers);
++    free(device->class_params);
+ 
+     LIST_FOR_EACH_ENTRY_SAFE(iface, next, &device->interfaces,
+             struct device_iface, entry)
+@@ -1517,7 +1522,7 @@ SetupDiCreateDeviceInfoListExW(const GUID *ClassGuid,
+         return INVALID_HANDLE_VALUE;
+     }
+ 
+-    list = malloc(size);
++    list = calloc(1, size);
+     if (!list)
+     {
+         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+@@ -2186,6 +2191,28 @@ BOOL WINAPI SetupDiGetClassDescriptionExW(
+ 	return FALSE;
+     }
+ 
++    /* Windows 7 names a class by its ClassDesc, an indirect string in the
++     * user's language, before its default value (measured: "@SysClass.Dll,-3004",
++     * "Mice and other pointing devices"; the device manager shows the former) */
++    {
++        WCHAR spec[MAX_PATH + 16], text[256];
++        DWORD size = sizeof(spec) - sizeof(WCHAR), len;
++
++        memset(spec, 0, sizeof(spec));
++        if (!RegQueryValueExW(hKey, L"ClassDesc", NULL, NULL, (BYTE *)spec, &size) &&
++            pSetupLoadIndirectString(spec, text, ARRAY_SIZE(text), &len))
++        {
++            RegCloseKey(hKey);
++            if (RequiredSize) *RequiredSize = len;
++            if (!ClassDescription || ClassDescriptionSize < len)
++            {
++                SetLastError(ERROR_INSUFFICIENT_BUFFER);
++                return FALSE;
++            }
++            memcpy(ClassDescription, text, len * sizeof(WCHAR));
++            return TRUE;
++        }
++    }
+     dwLength = ClassDescriptionSize * sizeof(WCHAR);
+     ls = RegQueryValueExW(hKey, NULL, NULL, NULL, (BYTE *)ClassDescription, &dwLength);
+     RegCloseKey(hKey);
+@@ -2652,6 +2679,7 @@ HDEVINFO WINAPI SetupDiGetClassDevsExW(const GUID *class, PCWSTR enumstr, HWND p
+         else
+         {
+             win4wine_net_adapters(class);
++            win4wine_input_devices(class);
+             SETUPDI_EnumerateDevices(set, class, enumstr, flags);
+         }
+     }
+@@ -2987,6 +3015,7 @@ BOOL WINAPI SetupDiDestroyDeviceInfoList(HDEVINFO devinfo)
+     {
+         delete_device(device);
+     }
++    free(set->class_params);
+     free(set);
+ 
+     SetLastError(ERROR_SUCCESS);
+@@ -4112,31 +4141,58 @@ HKEY WINAPI SetupDiOpenDeviceInterfaceRegKey(HDEVINFO devinfo, PSP_DEVICE_INTERF
+ }
+ 
+ /***********************************************************************
+- *		SetupDiSetClassInstallParamsA (SETUPAPI.@)
++ *		SetupDiSetClassInstallParamsW (SETUPAPI.@)
++ *
++ * The parameters of the next class installer function, for the device or the
++ * set; NULL clears them.
+  */
+-BOOL WINAPI SetupDiSetClassInstallParamsA(
+-       HDEVINFO  DeviceInfoSet,
+-       PSP_DEVINFO_DATA DeviceInfoData,
+-       PSP_CLASSINSTALL_HEADER ClassInstallParams,
+-       DWORD ClassInstallParamsSize)
++BOOL WINAPI SetupDiSetClassInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
++        SP_CLASSINSTALL_HEADER *params, DWORD size)
+ {
+-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
+-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
+-    return FALSE;
++    SP_CLASSINSTALL_HEADER **stored, *copy = NULL;
++    struct DeviceInfoSet *set;
++    struct device *device = NULL;
++    DWORD *stored_size;
++
++    TRACE("devinfo %p, device_data %p, params %p, size %lu.\n", devinfo, device_data, params, size);
++
++    if (!(set = get_device_set(devinfo))) return FALSE;
++    if (device_data && !(device = get_device(devinfo, device_data))) return FALSE;
++    if (params)
++    {
++        if (size < sizeof(*params) || params->cbSize != sizeof(*params))
++        {
++            SetLastError(ERROR_INVALID_USER_BUFFER);
++            return FALSE;
++        }
++        if (!(copy = malloc(size)))
++        {
++            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++            return FALSE;
++        }
++        memcpy(copy, params, size);
++    }
++    stored = device ? &device->class_params : &set->class_params;
++    stored_size = device ? &device->class_params_size : &set->class_params_size;
++    free(*stored);
++    *stored = copy;
++    *stored_size = copy ? size : 0;
++    if (device)
++    {
++        if (copy) device->params.Flags |= DI_CLASSINSTALLPARAMS;
++        else device->params.Flags &= ~DI_CLASSINSTALLPARAMS;
++    }
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+- *		SetupDiSetClassInstallParamsW (SETUPAPI.@)
++ *		SetupDiSetClassInstallParamsA (SETUPAPI.@)
+  */
+-BOOL WINAPI SetupDiSetClassInstallParamsW(
+-       HDEVINFO  DeviceInfoSet,
+-       PSP_DEVINFO_DATA DeviceInfoData,
+-       PSP_CLASSINSTALL_HEADER ClassInstallParams,
+-       DWORD ClassInstallParamsSize)
++BOOL WINAPI SetupDiSetClassInstallParamsA(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
++        SP_CLASSINSTALL_HEADER *params, DWORD size)
+ {
+-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
+-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
+-    return FALSE;
++    FIXME("%p %p %p %lu: only the parameters without strings are converted\n", devinfo, device_data, params, size);
++    return SetupDiSetClassInstallParamsW(devinfo, device_data, params, size);
+ }
+ 
+ static BOOL call_coinstallers(WCHAR *list, DI_FUNCTION function, HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)
+@@ -4861,6 +4917,434 @@ CONFIGRET WINAPI CM_Get_Parent_Ex(DEVINST *parent, DEVINST devnode, ULONG flags,
+     return CR_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *      CM_Get_DevNode_Registry_Property_ExW (SETUPAPI.@)
++ *
++ * A CM_DRP_* value (SPDRP_* + 1) of the device's hardware key.
++ */
++CONFIGRET WINAPI CM_Get_DevNode_Registry_Property_ExW(DEVINST devnode, ULONG prop, ULONG *type, void *buffer,
++                                                      ULONG *len, ULONG flags, HMACHINE machine)
++{
++    WCHAR path[MAX_DEVICE_ID_LEN + 64];
++    DWORD size, value_type;
++    LSTATUS ret;
++
++    TRACE("%#lx %lu %p %p %p %#lx %p\n", devnode, prop, type, buffer, len, flags, machine);
++
++    if (!len) return CR_INVALID_POINTER;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    if (!prop || prop > ARRAY_SIZE(PropertyMap) || !PropertyMap[prop - 1].nameW) return CR_INVALID_PROPERTY;
++    if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
++    swprintf(path, ARRAY_SIZE(path), L"System\\CurrentControlSet\\Enum\\%s", devinst_table[devnode]);
++    size = buffer ? *len : 0;
++    ret = RegGetValueW(HKEY_LOCAL_MACHINE, path, PropertyMap[prop - 1].nameW, RRF_RT_ANY | RRF_NOEXPAND,
++                       &value_type, buffer, &size);
++    if (ret == ERROR_FILE_NOT_FOUND)
++    {
++        *len = 0;
++        return CR_NO_SUCH_VALUE;
++    }
++    if (type) *type = value_type;
++    *len = size;
++    if (ret == ERROR_MORE_DATA || (!ret && !buffer && size)) return CR_BUFFER_SMALL;
++    return ret ? CR_REGISTRY_ERROR : CR_SUCCESS;
++}
++
++/***********************************************************************
++ *             CM_Get_First_Log_Conf_Ex  (SETUPAPI.@)
++ *
++ * Wine doesn't know which resources a device was given, so every device is
++ * one without them (on Windows 7 a HID mouse is one too, CR_NO_MORE_LOG_CONF).
++ */
++CONFIGRET WINAPI CM_Get_First_Log_Conf_Ex(LOG_CONF *conf, DEVINST devnode, ULONG flags, HMACHINE machine)
++{
++    TRACE("%p %#lx %#lx %p\n", conf, devnode, flags, machine);
++
++    if (conf) *conf = 0;
++    if (flags > OVERRIDE_LOG_CONF) return CR_INVALID_FLAG;
++    if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
++    return CR_NO_MORE_LOG_CONF;
++}
++
++/***********************************************************************
++ *             CM_Get_First_Log_Conf  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_First_Log_Conf(LOG_CONF *conf, DEVINST devnode, ULONG flags)
++{
++    return CM_Get_First_Log_Conf_Ex(conf, devnode, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Free_Log_Conf_Handle  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Free_Log_Conf_Handle(LOG_CONF conf)
++{
++    TRACE("%#Ix\n", conf);
++    return conf ? CR_SUCCESS : CR_INVALID_LOG_CONF;
++}
++
++/***********************************************************************
++ *             CM_Free_Res_Des_Handle  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Free_Res_Des_Handle(RES_DES res_des)
++{
++    TRACE("%#Ix\n", res_des);
++    return res_des ? CR_SUCCESS : CR_INVALID_RES_DES;
++}
++
++/***********************************************************************
++ *             CM_Get_Next_Res_Des_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Next_Res_Des_Ex(RES_DES *next, RES_DES current, RESOURCEID id, RESOURCEID *next_id,
++                                        ULONG flags, HMACHINE machine)
++{
++    TRACE("%p %#Ix %lu %p %#lx %p\n", next, current, id, next_id, flags, machine);
++
++    if (!next) return CR_INVALID_POINTER;
++    *next = 0;
++    return CR_NO_MORE_RES_DES;
++}
++
++/***********************************************************************
++ *             CM_Get_Next_Res_Des  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Next_Res_Des(RES_DES *next, RES_DES current, RESOURCEID id, RESOURCEID *next_id,
++                                     ULONG flags)
++{
++    return CM_Get_Next_Res_Des_Ex(next, current, id, next_id, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Get_Res_Des_Data_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Res_Des_Data_Ex(RES_DES res_des, void *buffer, ULONG len, ULONG flags, HMACHINE machine)
++{
++    TRACE("%#Ix %p %lu %#lx %p\n", res_des, buffer, len, flags, machine);
++    return CR_INVALID_RES_DES;
++}
++
++/***********************************************************************
++ *             CM_Get_Res_Des_Data  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Res_Des_Data(RES_DES res_des, void *buffer, ULONG len, ULONG flags)
++{
++    return CM_Get_Res_Des_Data_Ex(res_des, buffer, len, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Get_Res_Des_Data_Size_Ex  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Res_Des_Data_Size_Ex(ULONG *size, RES_DES res_des, ULONG flags, HMACHINE machine)
++{
++    TRACE("%p %#Ix %#lx %p\n", size, res_des, flags, machine);
++
++    if (size) *size = 0;
++    return CR_INVALID_RES_DES;
++}
++
++/***********************************************************************
++ *             CM_Get_Res_Des_Data_Size  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Res_Des_Data_Size(ULONG *size, RES_DES res_des, ULONG flags)
++{
++    return CM_Get_Res_Des_Data_Size_Ex(size, res_des, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Get_HW_Prof_Flags_ExW  (SETUPAPI.@)
++ *
++ * No device is disabled in a hardware profile.
++ */
++CONFIGRET WINAPI CM_Get_HW_Prof_Flags_ExW(DEVINSTID_W id, ULONG profile, ULONG *value, ULONG flags,
++                                          HMACHINE machine)
++{
++    TRACE("%s %lu %p %#lx %p\n", debugstr_w(id), profile, value, flags, machine);
++
++    if (!value) return CR_INVALID_POINTER;
++    *value = 0;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    return CR_SUCCESS;
++}
++
++/***********************************************************************
++ *             CM_Get_HW_Prof_FlagsW  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_HW_Prof_FlagsW(DEVINSTID_W id, ULONG profile, ULONG *value, ULONG flags)
++{
++    return CM_Get_HW_Prof_Flags_ExW(id, profile, value, flags, NULL);
++}
++
++/***********************************************************************
++ *             CM_Get_Hardware_Profile_Info_ExW  (SETUPAPI.@)
++ *
++ * The one hardware profile, 1, as Windows 7 has it ("Undocked Profile").
++ */
++CONFIGRET WINAPI CM_Get_Hardware_Profile_Info_ExW(ULONG index, HWPROFILEINFO_W *info, ULONG flags, HMACHINE machine)
++{
++    DWORD size;
++
++    TRACE("%lu %p %#lx %p\n", index, info, flags, machine);
++
++    if (!info) return CR_INVALID_POINTER;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    memset(info, 0, sizeof(*info));
++    if (index) return CR_NO_MORE_HW_PROFILES;
++    info->HWPI_ulHWProfile = 1;
++    size = sizeof(info->HWPI_szFriendlyName);
++    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001",
++                     L"FriendlyName", RRF_RT_REG_SZ, NULL, info->HWPI_szFriendlyName, &size))
++        wcscpy(info->HWPI_szFriendlyName, L"Undocked Profile");
++    return CR_SUCCESS;
++}
++
++/***********************************************************************
++ *             CM_Get_Hardware_Profile_InfoW  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Get_Hardware_Profile_InfoW(ULONG index, HWPROFILEINFO_W *info, ULONG flags)
++{
++    return CM_Get_Hardware_Profile_Info_ExW(index, info, flags, NULL);
++}
++
++/***********************************************************************
++ *             pSetupStringFromGuid  (SETUPAPI.@)
++ */
++DWORD WINAPI pSetupStringFromGuid(const GUID *guid, WCHAR *buffer, DWORD len)
++{
++    if (len < 39) return ERROR_INSUFFICIENT_BUFFER;
++    swprintf(buffer, len, L"{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", guid->Data1, guid->Data2,
++             guid->Data3, guid->Data4[0], guid->Data4[1], guid->Data4[2], guid->Data4[3], guid->Data4[4],
++             guid->Data4[5], guid->Data4[6], guid->Data4[7]);
++    return ERROR_SUCCESS;
++}
++
++static LSTATUS open_class_property_key(const GUID *class, DWORD flags, const WCHAR *machine, HKEY *key)
++{
++    WCHAR path[128];
++
++    if (!class) return ERROR_INVALID_PARAMETER;
++    if (machine && *machine) return ERROR_INVALID_COMPUTERNAME;
++    if (flags != DICLASSPROP_INSTALLER && flags != DICLASSPROP_INTERFACE) return ERROR_INVALID_FLAGS;
++    wcscpy(path, flags == DICLASSPROP_INTERFACE ? L"System\\CurrentControlSet\\Control\\DeviceClasses\\"
++                                                : L"System\\CurrentControlSet\\Control\\Class\\");
++    SETUPDI_GuidToString(class, path + wcslen(path));
++    return RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, key);
++}
++
++/* The properties an installer class has in its key's values, as Windows 7
++ * gives them. */
++static const struct
++{
++    const DEVPROPKEY *key;
++    const WCHAR *value;
++    DEVPROPTYPE type;
++}
++class_values[] =
++{
++    { &DEVPKEY_DeviceClass_UpperFilters, L"UpperFilters", DEVPROP_TYPE_STRING_LIST },
++    { &DEVPKEY_DeviceClass_LowerFilters, L"LowerFilters", DEVPROP_TYPE_STRING_LIST },
++    { &DEVPKEY_DeviceClass_Name, NULL, DEVPROP_TYPE_STRING },
++    { &DEVPKEY_DeviceClass_ClassName, L"Class", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_DeviceClass_ClassInstaller, L"Installer32", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_DeviceClass_PropPageProvider, L"EnumPropPages32", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_DeviceClass_NoInstallClass, L"NoInstallClass", DEVPROP_TYPE_BOOLEAN },
++    { &DEVPKEY_DeviceClass_NoDisplayClass, L"NoDisplayClass", DEVPROP_TYPE_BOOLEAN },
++    { &DEVPKEY_DeviceClass_SilentInstall, L"SilentInstall", DEVPROP_TYPE_BOOLEAN },
++    { &DEVPKEY_DeviceClass_NoUseClass, L"NoUseClass", DEVPROP_TYPE_BOOLEAN },
++    { &DEVPKEY_DeviceClass_DefaultService, L"DefaultService", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_DeviceClass_IconPath, L"IconPath", DEVPROP_TYPE_STRING_LIST },
++    { &DEVPKEY_NAME, NULL, DEVPROP_TYPE_STRING },
++    { &DEVPKEY_DeviceClass_ClassCoInstallers, NULL, DEVPROP_TYPE_STRING_LIST },
++};
++
++static DWORD get_class_value_property(const GUID *class, HKEY key, unsigned int index, DEVPROPTYPE *type, BYTE *buf,
++                                      DWORD buf_size, DWORD *req_size)
++{
++    WCHAR text[1024];
++    DWORD size = sizeof(text) - sizeof(WCHAR), value_type;
++    LSTATUS ret;
++
++    memset(text, 0, sizeof(text));
++    if (class_values[index].key == &DEVPKEY_DeviceClass_ClassCoInstallers)
++    {
++        WCHAR name[39];
++
++        SETUPDI_GuidToString(class, name);
++        ret = RegGetValueW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\CoDeviceInstallers", name,
++                           RRF_RT_REG_MULTI_SZ, NULL, text, &size);
++    }
++    else if (!class_values[index].value)
++    {
++        ret = SetupDiGetClassDescriptionExW(class, text, ARRAY_SIZE(text), &size, NULL, NULL) ? 0 : ERROR_NOT_FOUND;
++        size *= sizeof(WCHAR);
++    }
++    else ret = RegQueryValueExW(key, class_values[index].value, NULL, &value_type, (BYTE *)text, &size);
++    if (ret) return ret == ERROR_MORE_DATA ? ERROR_INSUFFICIENT_BUFFER : ERROR_NOT_FOUND;
++
++    if (class_values[index].type == DEVPROP_TYPE_BOOLEAN)
++    {
++        *type = DEVPROP_TYPE_BOOLEAN;
++        if (req_size) *req_size = sizeof(DEVPROP_BOOLEAN);
++        if (buf_size < sizeof(DEVPROP_BOOLEAN)) return ERROR_INSUFFICIENT_BUFFER;
++        *(DEVPROP_BOOLEAN *)buf = DEVPROP_TRUE;
++        return ERROR_SUCCESS;
++    }
++    size = (wcslen(text) + 1) * sizeof(WCHAR);
++    if (class_values[index].type == DEVPROP_TYPE_STRING_LIST)
++    {
++        const WCHAR *p = text;
++
++        while (*p) p += wcslen(p) + 1;
++        size = (p - text + 1) * sizeof(WCHAR);
++    }
++    *type = class_values[index].type;
++    if (req_size) *req_size = size;
++    if (buf_size < size) return ERROR_INSUFFICIENT_BUFFER;
++    memcpy(buf, text, size);
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *             SetupDiGetClassPropertyKeysExW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassPropertyKeysExW(const GUID *class, DEVPROPKEY *keys, DWORD count, DWORD *required,
++                                           DWORD flags, const WCHAR *machine, void *reserved)
++{
++    DWORD i, found = 0, stored;
++    LSTATUS ret;
++    HKEY key;
++
++    TRACE("%s %p %lu %p %#lx %s %p\n", debugstr_guid(class), keys, count, required, flags, debugstr_w(machine),
++          reserved);
++
++    if (!(ret = open_class_property_key(class, flags, machine, &key)))
++    {
++        if (flags == DICLASSPROP_INSTALLER)
++        {
++            for (i = 0; i < ARRAY_SIZE(class_values); i++)
++            {
++                DEVPROPTYPE type;
++                DWORD size;
++                BYTE byte;
++
++                if (get_class_value_property(class, key, i, &type, &byte, 0, &size) == ERROR_NOT_FOUND) continue;
++                if (found < count) keys[found] = *class_values[i].key;
++                found++;
++            }
++        }
++        ret = get_device_reg_properties(key, found < count ? keys + found : NULL, found < count ? count - found : 0,
++                                        &stored);
++        if (ret == ERROR_INSUFFICIENT_BUFFER || (!ret && found > count)) ret = ERROR_INSUFFICIENT_BUFFER;
++        if (required) *required = found + stored;
++        RegCloseKey(key);
++    }
++    else if (ret == ERROR_FILE_NOT_FOUND) ret = ERROR_INVALID_CLASS;
++    SetLastError(ret);
++    return !ret;
++}
++
++/***********************************************************************
++ *             SetupDiGetClassPropertyKeys  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassPropertyKeys(const GUID *class, DEVPROPKEY *keys, DWORD count, DWORD *required,
++                                        DWORD flags)
++{
++    return SetupDiGetClassPropertyKeysExW(class, keys, count, required, flags, NULL, NULL);
++}
++
++/***********************************************************************
++ *             SetupDiGetClassPropertyExW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassPropertyExW(const GUID *class, const DEVPROPKEY *prop_key, DEVPROPTYPE *type,
++                                       BYTE *buffer, DWORD size, DWORD *required, DWORD flags,
++                                       const WCHAR *machine, void *reserved)
++{
++    LSTATUS ret;
++    HKEY key;
++
++    TRACE("%s %p %p %p %lu %p %#lx %s %p\n", debugstr_guid(class), prop_key, type, buffer, size, required, flags,
++          debugstr_w(machine), reserved);
++
++    if (!(ret = open_class_property_key(class, flags, machine, &key)))
++    {
++        unsigned int i;
++
++        for (i = 0; i < ARRAY_SIZE(class_values); i++)
++            if (prop_key && flags == DICLASSPROP_INSTALLER && IsEqualDevPropKey(*prop_key, *class_values[i].key)) break;
++        if (!type || (!buffer && size)) ret = ERROR_INVALID_USER_BUFFER;
++        else if (i < ARRAY_SIZE(class_values))
++        {
++            if ((ret = get_class_value_property(class, key, i, type, buffer, size, required)) == ERROR_NOT_FOUND)
++            {
++                *type = DEVPROP_TYPE_EMPTY;
++                if (required) *required = 0;
++            }
++        }
++        else if (prop_key && IsEqualGUID(&prop_key->fmtid, &DEVPKEY_DeviceClass_UpperFilters.fmtid)
++                 && prop_key->pid >= 21 && prop_key->pid <= 24)
++            ret = ERROR_INVALID_REG_PROPERTY;
++        else
++            ret = get_device_reg_property(key, prop_key, type, buffer, size, required, 0);
++        RegCloseKey(key);
++    }
++    else if (ret == ERROR_FILE_NOT_FOUND) ret = ERROR_INVALID_CLASS;
++    SetLastError(ret);
++    return !ret;
++}
++
++/***********************************************************************
++ *             SetupDiGetClassPropertyW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassPropertyW(const GUID *class, const DEVPROPKEY *prop_key, DEVPROPTYPE *type,
++                                     BYTE *buffer, DWORD size, DWORD *required, DWORD flags)
++{
++    return SetupDiGetClassPropertyExW(class, prop_key, type, buffer, size, required, flags, NULL, NULL);
++}
++
++/***********************************************************************
++ *             CM_Open_DevNode_Key_Ex  (SETUPAPI.@)
++ *
++ * The device's hardware key (Enum\<id>\Device Parameters) or, with
++ * CM_REGISTRY_SOFTWARE, its driver key (Control\Class\<Driver>); Windows 7's
++ * device manager pages read them.
++ */
++CONFIGRET WINAPI CM_Open_DevNode_Key_Ex(DEVINST devnode, REGSAM access, ULONG profile, REGDISPOSITION disposition,
++                                        HKEY *key, ULONG flags, HMACHINE machine)
++{
++    WCHAR id[MAX_DEVICE_ID_LEN], path[MAX_DEVICE_ID_LEN + 64], driver[64];
++    DWORD size = sizeof(driver);
++    LSTATUS ret;
++
++    TRACE("%#lx %#lx %#lx %#lx %p %#lx %p\n", devnode, access, profile, disposition, key, flags, machine);
++
++    if (!key) return CR_INVALID_POINTER;
++    *key = NULL;
++    if (machine) return CR_MACHINE_UNAVAILABLE;
++    if (flags & ~CM_REGISTRY_SOFTWARE) FIXME("flags %#lx not supported\n", flags);
++    if (CM_Get_Device_IDW(devnode, id, ARRAY_SIZE(id), 0)) return CR_INVALID_DEVNODE;
++    swprintf(path, ARRAY_SIZE(path), L"System\\CurrentControlSet\\Enum\\%s", id);
++    if (flags & CM_REGISTRY_SOFTWARE)
++    {
++        if (RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Driver", RRF_RT_REG_SZ, NULL, driver, &size))
++            return CR_NO_SUCH_REGISTRY_KEY;
++        swprintf(path, ARRAY_SIZE(path), L"System\\CurrentControlSet\\Control\\Class\\%s", driver);
++    }
++    else wcscat(path, L"\\Device Parameters");
++    if (disposition == RegDisposition_OpenAlways)
++        ret = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, access, NULL, key, NULL);
++    else
++        ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, access, key);
++    return ret ? CR_NO_SUCH_REGISTRY_KEY : CR_SUCCESS;
++}
++
++/***********************************************************************
++ *             CM_Open_DevNode_Key  (SETUPAPI.@)
++ */
++CONFIGRET WINAPI CM_Open_DevNode_Key(DEVINST devnode, REGSAM access, ULONG profile, REGDISPOSITION disposition,
++                                     HKEY *key, ULONG flags)
++{
++    return CM_Open_DevNode_Key_Ex(devnode, access, profile, disposition, key, flags, NULL);
++}
++
+ /***********************************************************************
+  *             CM_Get_Parent  (SETUPAPI.@)
+  */
+@@ -5368,6 +5852,69 @@ out:
+     return retval;
+ }
+ 
++/* The driver properties Windows 7 gives from a device's driver key. */
++static const struct
++{
++    const DEVPROPKEY *key;
++    const WCHAR *value;
++    DEVPROPTYPE type;
++}
++driver_values[] =
++{
++    { &DEVPKEY_Device_DriverDate, L"DriverDateData", DEVPROP_TYPE_FILETIME },
++    { &DEVPKEY_Device_DriverVersion, L"DriverVersion", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverDesc, L"DriverDesc", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverInfPath, L"InfPath", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverInfSection, L"InfSection", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverInfSectionExt, L"InfSectionExt", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_MatchingDeviceId, L"MatchingDeviceId", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverProvider, L"ProviderName", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverPropPageProvider, L"EnumPropPages32", DEVPROP_TYPE_STRING },
++    { &DEVPKEY_Device_DriverCoInstallers, L"CoInstallers32", DEVPROP_TYPE_STRING_LIST },
++};
++
++static DWORD get_device_property( struct device *device, HDEVINFO devinfo, PSP_DEVINFO_DATA device_data,
++                                  const DEVPROPKEY *prop_key, DEVPROPTYPE *prop_type, BYTE *buf, DWORD buf_size,
++                                  DWORD *req_size, DWORD flags );
++
++/* The device's properties: those it has through its registry values (as
++ * Windows lists them) and then those stored as properties. */
++static DWORD get_device_property_keys( struct device *device, HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
++                                       DEVPROPKEY *keys, DWORD len, DWORD *required )
++{
++    DEVPROPKEY computed[ARRAY_SIZE(PropertyMap) + ARRAY_SIZE(driver_values) + 3];
++    DWORD i, count = 0, stored = 0, ret;
++
++    for (i = 0; i < ARRAY_SIZE(PropertyMap); i++)
++    {
++        if (!PropertyMap[i].devPropType || !PropertyMap[i].nameW) continue;
++        computed[count].fmtid = DEVPKEY_Device_DeviceDesc.fmtid;
++        computed[count].pid = i + 2;
++        count++;
++    }
++    computed[count++] = DEVPKEY_NAME;
++    computed[count++] = DEVPKEY_Device_InstanceId;
++    computed[count++] = DEVPKEY_Device_ContainerId;
++    for (i = 0; i < ARRAY_SIZE(driver_values); i++) computed[count++] = *driver_values[i].key;
++
++    for (i = 0; i < count; )
++    {
++        DEVPROPTYPE type;
++        DWORD size;
++        BYTE byte;
++
++        if (get_device_property( device, devinfo, device_data, &computed[i], &type, &byte, 0, &size, 0 ) == ERROR_NOT_FOUND)
++            memmove( &computed[i], &computed[i + 1], (--count - i) * sizeof(*computed) );
++        else i++;
++    }
++    if (count <= len) memcpy( keys, computed, count * sizeof(*computed) );
++    ret = get_device_reg_properties( device->key, count < len ? keys + count : NULL, count < len ? len - count : 0,
++                                     &stored );
++    if (required) *required = count + stored;
++    if (ret == ERROR_INSUFFICIENT_BUFFER || (!ret && count + stored > len)) return ERROR_INSUFFICIENT_BUFFER;
++    return ret;
++}
++
+ BOOL WINAPI SetupDiGetDevicePropertyKeys( HDEVINFO devinfo, PSP_DEVINFO_DATA device_data,
+                                           DEVPROPKEY *prop_keys, DWORD prop_keys_len,
+                                           DWORD *required_prop_keys, DWORD flags )
+@@ -5392,11 +5939,31 @@ BOOL WINAPI SetupDiGetDevicePropertyKeys( HDEVINFO devinfo, PSP_DEVINFO_DATA dev
+     device = get_device( devinfo, device_data );
+     if (!device)
+         return FALSE;
+-    ret = get_device_reg_properties( device->key, prop_keys, prop_keys_len, required_prop_keys );
++    ret = get_device_property_keys( device, devinfo, device_data, prop_keys, prop_keys_len, required_prop_keys );
+     SetLastError( ret );
+     return !ret;
+ }
+ 
++static DWORD get_driver_value_property( struct device *device, unsigned int index, DEVPROPTYPE *prop_type, BYTE *buf,
++                                        DWORD buf_size, DWORD *req_size )
++{
++    WCHAR driver[64], path[128];
++    DWORD size = sizeof(driver), type;
++    LSTATUS ret;
++
++    if (RegGetValueW( device->key, NULL, L"Driver", RRF_RT_REG_SZ, NULL, driver, &size )) return ERROR_NOT_FOUND;
++    swprintf( path, ARRAY_SIZE(path), L"System\\CurrentControlSet\\Control\\Class\\%s", driver );
++    size = buf_size;
++    ret = RegGetValueW( HKEY_LOCAL_MACHINE, path, driver_values[index].value, RRF_RT_ANY | RRF_NOEXPAND, &type,
++                        buf_size ? buf : NULL, &size );
++    if (ret == ERROR_FILE_NOT_FOUND) return ERROR_NOT_FOUND;
++    if (ret && ret != ERROR_MORE_DATA) return ret;
++    if (driver_values[index].type == DEVPROP_TYPE_FILETIME && size != sizeof(FILETIME)) return ERROR_NOT_FOUND;
++    *prop_type = driver_values[index].type;
++    if (req_size) *req_size = size;
++    return (ret || !buf_size) && size ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS;
++}
++
+ static DWORD get_device_property( struct device *device, HDEVINFO devinfo, PSP_DEVINFO_DATA device_data,
+                                   const DEVPROPKEY *prop_key, DEVPROPTYPE *prop_type, BYTE *buf, DWORD buf_size,
+                                   DWORD *req_size, DWORD flags )
+@@ -5450,6 +6017,27 @@ static DWORD get_device_property( struct device *device, HDEVINFO devinfo, PSP_D
+         else
+             ret = ERROR_NOT_FOUND;
+     }
++    else if (IsEqualGUID( &prop_key->fmtid, &DEVPKEY_Device_DriverDate.fmtid ))
++    {
++        unsigned int i;
++
++        for (i = 0; i < ARRAY_SIZE(driver_values); i++)
++            if (IsEqualDevPropKey( *prop_key, *driver_values[i].key )) break;
++        if (i < ARRAY_SIZE(driver_values))
++            ret = get_driver_value_property( device, i, prop_type, buf, buf_size, req_size );
++        else
++            ret = get_device_reg_property( device->key, prop_key, prop_type, buf, buf_size, req_size, flags );
++    }
++    else if (IsEqualDevPropKey( *prop_key, DEVPKEY_NAME ))
++    {
++        /* the device's name, as Windows 7's device manager pages show it: its
++         * friendly name, or else its description */
++        ret = get_device_property( device, devinfo, device_data, &DEVPKEY_Device_FriendlyName, prop_type, buf,
++                                    buf_size, req_size, flags );
++        if (ret == ERROR_NOT_FOUND)
++            ret = get_device_property( device, devinfo, device_data, &DEVPKEY_Device_DeviceDesc, prop_type, buf,
++                                        buf_size, req_size, flags );
++    }
+     else if (IsEqualDevPropKey( *prop_key, DEVPKEY_Device_InstanceId ))
+     {
+         DWORD size = (wcslen( device->instanceId ) + 1) * sizeof( WCHAR );
+@@ -5501,6 +6089,7 @@ BOOL WINAPI SetupDiGetDevicePropertyW(HDEVINFO devinfo, PSP_DEVINFO_DATA device_
+ 
+     ls = get_device_property(device, devinfo, device_data, prop_key, prop_type, prop_buff, prop_buff_size,
+                              required_size, flags);
++    TRACE("%s %lu -> %lu\n", prop_key ? debugstr_guid(&prop_key->fmtid) : "", prop_key ? prop_key->pid : 0, ls);
+ 
+     SetLastError(ls);
+     return !ls;
+@@ -5521,7 +6110,7 @@ CONFIGRET WINAPI CM_Get_DevNode_Status_Ex(ULONG *status, ULONG *problem, DEVINST
+     if (devnode >= devinst_table_size || !devinst_table[devnode]) return CR_INVALID_DEVNODE;
+     *status = DN_DRIVER_LOADED | DN_STARTED | DN_NT_ENUMERATOR | DN_NT_DRIVER;
+     if (is_root_devinst(devnode)) *status |= DN_ROOT_ENUMERATED;
+-    else *status |= DN_DISABLEABLE;
++    else if (!win4wine_input_device(devinst_table[devnode])) *status |= DN_DISABLEABLE;
+     return CR_SUCCESS;
+ }
+ 
+@@ -6295,6 +6884,68 @@ BOOL WINAPI SetupDiGetSelectedDriverW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_
+     return copy_driver_data(driver_data, device->selected_driver);
+ }
+ 
++/***********************************************************************
++ *              SetupDiSetSelectedDriverW (SETUPAPI.@)
++ *
++ * Selects one of the device's compatible drivers, or none for NULL.
++ */
++BOOL WINAPI SetupDiSetSelectedDriverW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data, SP_DRVINFO_DATA_W *driver_data)
++{
++    struct device *device;
++    unsigned int i;
++
++    TRACE("devinfo %p, device_data %p, driver_data %p.\n", devinfo, device_data, driver_data);
++
++    if (!(device = get_device(devinfo, device_data)))
++        return FALSE;
++    if (!driver_data)
++    {
++        device->selected_driver = NULL;
++        return TRUE;
++    }
++    if (driver_data->cbSize != sizeof(*driver_data))
++    {
++        SetLastError(ERROR_INVALID_USER_BUFFER);
++        return FALSE;
++    }
++    for (i = 0; i < device->driver_count; i++)
++    {
++        if (driver_data->Reserved != (ULONG_PTR)&device->drivers[i]) continue;
++        device->selected_driver = &device->drivers[i];
++        return TRUE;
++    }
++    SetLastError(ERROR_INVALID_PARAMETER);
++    return FALSE;
++}
++
++/***********************************************************************
++ *              SetupDiChangeState (SETUPAPI.@)
++ *
++ * Wine can't enable, disable or stop a device.
++ */
++BOOL WINAPI SetupDiChangeState(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)
++{
++    FIXME("devinfo %p, device_data %p: stub\n", devinfo, device_data);
++    if (!get_device(devinfo, device_data)) return FALSE;
++    SetLastError(ERROR_NOT_DISABLEABLE);
++    return FALSE;
++}
++
++/***********************************************************************
++ *              pSetupGuidFromString (SETUPAPI.@)
++ *
++ * "{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" to a GUID; an RPC status.
++ */
++DWORD WINAPI pSetupGuidFromString(const WCHAR *string, GUID *guid)
++{
++    WCHAR uuid[37];
++
++    if (!string || wcslen(string) != 38 || string[0] != '{' || string[37] != '}') return RPC_S_INVALID_STRING_UUID;
++    memcpy(uuid, string + 1, 36 * sizeof(WCHAR));
++    uuid[36] = 0;
++    return UuidFromStringW(uuid, guid);
++}
++
+ /***********************************************************************
+  *              SetupDiGetSelectedDriverA (SETUPAPI.@)
+  */
+@@ -7761,19 +8412,40 @@ BOOL WINAPI SetupDiGetDeviceInfoListClass(HDEVINFO devinfo, GUID *class_guid)
+ 
+ /***********************************************************************
+  *		SetupDiGetClassInstallParamsW  (SETUPAPI.@)
+- *
+- * Wine keeps no class install parameters: none were set.
+  */
+ BOOL WINAPI SetupDiGetClassInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
+         SP_CLASSINSTALL_HEADER *params, DWORD size, DWORD *required)
+ {
+-    FIXME("devinfo %p, device_data %p, params %p, size %lu, required %p, semi-stub.\n",
+-            devinfo, device_data, params, size, required);
++    struct DeviceInfoSet *set;
++    struct device *device = NULL;
++    SP_CLASSINSTALL_HEADER *stored;
++    DWORD stored_size;
+ 
+-    if (!get_device_set(devinfo))
++    TRACE("devinfo %p, device_data %p, params %p, size %lu, required %p.\n", devinfo, device_data, params, size,
++          required);
++
++    if (!(set = get_device_set(devinfo))) return FALSE;
++    if (device_data && !(device = get_device(devinfo, device_data))) return FALSE;
++    stored = device ? device->class_params : set->class_params;
++    stored_size = device ? device->class_params_size : set->class_params_size;
++    if (!stored)
++    {
++        SetLastError(ERROR_NO_CLASSINSTALL_PARAMS);
+         return FALSE;
+-    SetLastError(ERROR_NO_CLASSINSTALL_PARAMS);
+-    return FALSE;
++    }
++    if (required) *required = stored_size;
++    if (params && params->cbSize != sizeof(*params))
++    {
++        SetLastError(ERROR_INVALID_USER_BUFFER);
++        return FALSE;
++    }
++    if (!params || size < stored_size)
++    {
++        SetLastError(ERROR_INSUFFICIENT_BUFFER);
++        return FALSE;
++    }
++    memcpy(params, stored, stored_size);
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/setupapi/inputdevs.c b/dlls/setupapi/inputdevs.c
+new file mode 100644
+index 0000000..b9c4579
+--- /dev/null
++++ b/dlls/setupapi/inputdevs.c
+@@ -0,0 +1,639 @@
++/*
++ * win4wine: the Linux mice and keyboards as Windows' mouse and keyboard devices
++ *
++ * The Mouse and Keyboard dialogs' Hardware tabs (devmgr.dll's hardware page,
++ * in the XP, ReactOS and Windows 7 shells) list the devices of the Mouse and
++ * Keyboard classes, which Windows' Plug and Play sets up with the drivers
++ * that msmouse.inf and keyboard.inf name for their hardware IDs: measured on
++ * Windows 7, a PS/2 mouse is
++ * ACPI\PNP0F13 (*PNP0F13), "PS/2 Compatible Mouse", whose driver key has
++ * LocationInformationOverride; a USB mouse is HID\VID_v&PID_p, with
++ * HID_DEVICE_SYSTEM_MOUSE, "HID-compliant mouse", under input.inf's "USB
++ * Input Device"; a PS/2 keyboard is ACPI\PNP0303 (*PNP0303), a USB one
++ * HID_DEVICE_SYSTEM_KEYBOARD.
++ *
++ * Wine has no such devices. In the shells' sessions, enumerating the classes
++ * writes them for the Linux system's input devices (/proc/bus/input/devices:
++ * those with a mouse handler, and keyboards with key repeat; a PS/2 port's
++ * several Linux devices are one; virtual ones such as uinput's are left out,
++ * a hypervisor's HID devices are not), with the
++ * hardware IDs that Windows gives them, matched against the shell's own
++ * msmouse.inf, keyboard.inf and input.inf, which prefix/ keeps in
++ * %windir%\inf\win4wine (out of Wine's own driver search). Their strings are
++ * those of the user's language (the INF's localized [Strings], or Windows 7's
++ * DriverStore\<language>\<inf>_loc). A device whose Linux device is gone is
++ * removed.
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <ctype.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winreg.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "winnls.h"
++#include "setupapi.h"
++#include "wine/debug.h"
++#include "wine/win4wine.h"
++
++#include "setupapi_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
++
++#define MOUSE_CLASS    L"{4D36E96F-E325-11CE-BFC1-08002BE10318}"
++#define KEYBOARD_CLASS L"{4D36E96B-E325-11CE-BFC1-08002BE10318}"
++#define ENUM_KEY       L"System\\CurrentControlSet\\Enum"
++#define CLASS_KEY      L"System\\CurrentControlSet\\Control\\Class"
++/* the device keys' mark: written by this file, with what they were made from */
++#define MARK           L"Win4WineInput"
++
++#define MAX_DEVICES 32
++
++#define BUS_USB       0x03
++#define BUS_BLUETOOTH 0x05
++#define BUS_VIRTUAL   0x06
++#define BUS_I8042     0x11
++#define BUS_I2C       0x18
++#define EV_REP        0x100000
++
++struct input_device
++{
++    BOOL  keyboard;
++    BOOL  ps2;
++    BOOL  usb;
++    WCHAR instance[128];     /* under Enum */
++    WCHAR ids[512];          /* hardware IDs, a multi-string */
++    DWORD ids_size;          /* in bytes */
++    WCHAR mark[160];
++    char  port[96];          /* a PS/2 device's port */
++};
++
++struct match
++{
++    WCHAR description[256];
++    WCHAR manufacturer[256];
++    WCHAR section[128];
++    WCHAR id[128];
++    int   rank;
++};
++
++static CRITICAL_SECTION section;
++static CRITICAL_SECTION_DEBUG section_debug =
++{
++    0, 0, &section,
++    { &section_debug.ProcessLocksList, &section_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": section") }
++};
++static CRITICAL_SECTION section = { &section_debug, -1, 0, 0, 0, 0 };
++
++static void add_id( struct input_device *device, const WCHAR *id )
++{
++    DWORD used = device->ids_size / sizeof(WCHAR), len = wcslen( id ) + 1;
++
++    if (used) used--;  /* the list's terminator */
++    if (used + len + 1 > ARRAY_SIZE(device->ids)) return;
++    memcpy( device->ids + used, id, len * sizeof(WCHAR) );
++    device->ids[used + len] = 0;
++    device->ids_size = (used + len + 1) * sizeof(WCHAR);
++}
++
++/* /proc/bus/input/devices, through Wine's Unix path prefix */
++static char *read_devices(void)
++{
++    HANDLE file = CreateFileW( L"\\\\?\\unix\\proc\\bus\\input\\devices", GENERIC_READ,
++                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL );
++    DWORD size = 0, got;
++    char *text = NULL, *bigger;
++
++    if (file == INVALID_HANDLE_VALUE) return NULL;
++    for (;;)
++    {
++        if (!(bigger = realloc( text, size + 4097 ))) break;
++        text = bigger;
++        if (!ReadFile( file, text + size, 4096, &got, NULL ) || !got) break;
++        size += got;
++    }
++    CloseHandle( file );
++    if (text) text[size] = 0;
++    return text;
++}
++
++static BOOL has_word( const char *list, const char *prefix )
++{
++    size_t len = strlen( prefix );
++    const char *p;
++
++    for (p = list; (p = strstr( p, prefix )); p += len)
++        if ((p == list || p[-1] == ' ' || p[-1] == '=') && (p[len] == ' ' || p[len] == '\n' || isdigit( p[len] )))
++            return TRUE;
++    return FALSE;
++}
++
++/* The devices of one block of /proc/bus/input/devices. */
++static unsigned int parse_block( const char *block, struct input_device *out, unsigned int room,
++                                 const struct input_device *seen, unsigned int seen_count, unsigned int *counts )
++{
++    unsigned int bus = 0, vendor = 0, product = 0, version = 0, count = 0, i;
++    unsigned long events = 0;
++    char handlers[256] = "", phys[96] = "", name[128] = "", sysfs[256] = "", *end;
++    const char *line, *p;
++
++    for (line = block; line && *line && *line != '\n'; line = (p = strchr( line, '\n' )) ? p + 1 : NULL)
++    {
++        if (!strncmp( line, "I: ", 3 ))
++            sscanf( line, "I: Bus=%x Vendor=%x Product=%x Version=%x", &bus, &vendor, &product, &version );
++        else if (!strncmp( line, "N: Name=\"", 9 ))
++            sscanf( line + 9, "%127[^\"\n]", name );
++        else if (!strncmp( line, "P: Phys=", 8 ))
++            sscanf( line + 8, "%95[^\n]", phys );
++        else if (!strncmp( line, "S: Sysfs=", 9 ))
++            sscanf( line + 9, "%255[^\n]", sysfs );
++        else if (!strncmp( line, "H: Handlers=", 12 ))
++            sscanf( line + 12, "%255[^\n]", handlers );
++        else if (!strncmp( line, "B: EV=", 6 ))
++            events = strtoul( line + 6, NULL, 16 );
++    }
++    if (bus == BUS_VIRTUAL && !strncmp( sysfs, "/devices/virtual/", 17 )) return 0;
++    if (bus != BUS_I8042 && bus != BUS_USB && bus != BUS_BLUETOOTH && bus != BUS_I2C && bus != BUS_VIRTUAL) return 0;
++    /* isa0060/serio1/input0 and /input1: the same PS/2 port */
++    if (bus == BUS_I8042 && (end = strstr( phys, "/input" ))) *end = 0;
++
++    for (i = 0; i < 2 && count < room; i++)
++    {
++        struct input_device *device = &out[count];
++        BOOL keyboard = i == 1;
++        WCHAR id[128];
++
++        if (!keyboard && !has_word( handlers, "mouse" )) continue;
++        if (keyboard && (!has_word( handlers, "kbd" ) || !(events & EV_REP))) continue;
++        if (bus == BUS_I8042)
++        {
++            unsigned int j;
++            BOOL known = FALSE;
++
++            for (j = 0; j < seen_count; j++)
++                if (seen[j].ps2 && seen[j].keyboard == keyboard && !strcmp( seen[j].port, phys )) known = TRUE;
++            for (j = 0; j < count; j++)
++                if (out[j].ps2 && out[j].keyboard == keyboard && !strcmp( out[j].port, phys )) known = TRUE;
++            if (known) continue;
++        }
++
++        memset( device, 0, sizeof(*device) );
++        device->keyboard = keyboard;
++        device->ps2 = bus == BUS_I8042;
++        device->usb = bus == BUS_USB;
++        lstrcpynA( device->port, phys, sizeof(device->port) );
++        if (device->ps2)
++        {
++            const WCHAR *pnp = keyboard ? L"PNP0303" : L"PNP0F13";
++
++            swprintf( device->instance, ARRAY_SIZE(device->instance), L"ACPI\\%s\\4&0&%u", pnp,
++                      counts[keyboard * 2]++ );
++            swprintf( id, ARRAY_SIZE(id), L"ACPI\\%s", pnp );
++            add_id( device, id );
++            swprintf( id, ARRAY_SIZE(id), L"*%s", pnp );
++            add_id( device, id );
++        }
++        else
++        {
++            swprintf( device->instance, ARRAY_SIZE(device->instance), L"HID\\VID_%04X&PID_%04X\\7&0&0&%04u",
++                      vendor, product, counts[keyboard * 2 + 1]++ );
++            swprintf( id, ARRAY_SIZE(id), L"HID\\VID_%04X&PID_%04X&REV_%04X", vendor, product, version );
++            add_id( device, id );
++            swprintf( id, ARRAY_SIZE(id), L"HID\\VID_%04X&PID_%04X", vendor, product );
++            add_id( device, id );
++            add_id( device, keyboard ? L"HID_DEVICE_SYSTEM_KEYBOARD" : L"HID_DEVICE_SYSTEM_MOUSE" );
++            add_id( device, keyboard ? L"HID_DEVICE_UP:0001_U:0006" : L"HID_DEVICE_UP:0001_U:0002" );
++            add_id( device, L"HID_DEVICE" );
++        }
++        swprintf( device->mark, ARRAY_SIZE(device->mark), L"%04x:%04x:%04x %S", bus, vendor, product, phys );
++        TRACE( "%s %s (%s)\n", debugstr_w(device->instance), debugstr_a(name), debugstr_w(device->mark) );
++        count++;
++    }
++    return count;
++}
++
++static unsigned int read_input_devices( struct input_device *devices, unsigned int room )
++{
++    unsigned int count = 0, counts[4] = {0};
++    char *text = read_devices(), *block;
++
++    if (!text) return 0;
++    for (block = text; block && *block && count < room; )
++    {
++        count += parse_block( block, devices + count, room - count, devices, count, counts );
++        if ((block = strstr( block, "\n\n" ))) block += 2;
++    }
++    free( text );
++    return count;
++}
++
++static BOOL section_exists( HINF hinf, const WCHAR *name )
++{
++    return SetupGetLineCountW( hinf, name ) >= 0;
++}
++
++/* A section with the decoration that a 64-bit or 32-bit Windows would use. */
++static BOOL decorated( HINF hinf, const WCHAR *base, WCHAR *name, DWORD size )
++{
++    static const WCHAR *decorations[] = {L".NTamd64", L".NTx86", L".NT", L""};
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(decorations); i++)
++    {
++        swprintf( name, size, L"%s%s", base, decorations[i] );
++        if (section_exists( hinf, name )) return TRUE;
++    }
++    return FALSE;
++}
++
++/* The string of the user's language: a key the localized [Strings] lacks
++ * comes from [Strings] (ReactOS's INFs translate only some), and Windows 7's
++ * translations are in DriverStore\<language>\<inf>_loc (pSetupLoadIndirectString). */
++static void localize( HINF hinf, const WCHAR *inf, WCHAR *text, DWORD size )
++{
++    WCHAR key[128], value[256], spec[512], result[256];
++    INFCONTEXT context;
++    size_t len = wcslen( text );
++    BOOL ok;
++
++    if (len > 2 && text[0] == '%' && text[len - 1] == '%' && len - 2 < ARRAY_SIZE(key))
++    {
++        lstrcpynW( key, text + 1, len - 1 );
++        if (SetupFindFirstLineW( hinf, L"Strings", key, &context ))
++            SetupGetStringFieldW( &context, 1, text, size, NULL );
++    }
++    for (ok = SetupFindFirstLineW( hinf, L"Strings", NULL, &context ); ok; ok = SetupFindNextLine( &context, &context ))
++    {
++        if (!SetupGetStringFieldW( &context, 0, key, ARRAY_SIZE(key), NULL )) continue;
++        if (!SetupGetStringFieldW( &context, 1, value, ARRAY_SIZE(value), NULL ) || wcscmp( value, text )) continue;
++        swprintf( spec, ARRAY_SIZE(spec), L"@%s,%%%s%%;%s", inf, key, text );
++        if (pSetupLoadIndirectString( spec, result, ARRAY_SIZE(result), NULL )) lstrcpynW( text, result, size );
++        return;
++    }
++}
++
++/* The best model line of the INF for the device's hardware IDs (the earliest
++ * of them), as Windows' driver search ranks them. */
++static BOOL match_driver( HINF hinf, const WCHAR *inf, const WCHAR *ids, struct match *best )
++{
++    WCHAR models[128], actual[160], id[128], manufacturer[256];
++    INFCONTEXT mfg, model;
++    BOOL ok, more;
++    int field, rank;
++
++    best->rank = -1;
++    for (ok = SetupFindFirstLineW( hinf, L"Manufacturer", NULL, &mfg ); ok; ok = SetupFindNextLine( &mfg, &mfg ))
++    {
++        SetupGetStringFieldW( &mfg, 0, manufacturer, ARRAY_SIZE(manufacturer), NULL );
++        if (!SetupGetStringFieldW( &mfg, 1, models, ARRAY_SIZE(models), NULL ))
++            lstrcpynW( models, manufacturer, ARRAY_SIZE(models) );
++        if (!decorated( hinf, models, actual, ARRAY_SIZE(actual) )) continue;
++        for (more = SetupFindFirstLineW( hinf, actual, NULL, &model ); more; more = SetupFindNextLine( &model, &model ))
++        {
++            for (field = 2; SetupGetStringFieldW( &model, field, id, ARRAY_SIZE(id), NULL ); field++)
++            {
++                const WCHAR *p;
++
++                if (!id[0]) continue;
++                for (p = ids, rank = 0; *p; p += wcslen( p ) + 1, rank++)
++                {
++                    if (wcsicmp( p, id )) continue;
++                    if (best->rank < 0 || rank < best->rank)
++                    {
++                        best->rank = rank;
++                        SetupGetStringFieldW( &model, 0, best->description, ARRAY_SIZE(best->description), NULL );
++                        SetupGetStringFieldW( &model, 1, best->section, ARRAY_SIZE(best->section), NULL );
++                        lstrcpynW( best->manufacturer, manufacturer, ARRAY_SIZE(best->manufacturer) );
++                        lstrcpynW( best->id, id, ARRAY_SIZE(best->id) );
++                    }
++                    break;
++                }
++            }
++        }
++    }
++    if (best->rank < 0) return FALSE;
++    localize( hinf, inf, best->description, ARRAY_SIZE(best->description) );
++    localize( hinf, inf, best->manufacturer, ARRAY_SIZE(best->manufacturer) );
++    return TRUE;
++}
++
++/* HKR,,NAME,,value in the AddReg sections of the install section. */
++static BOOL addreg_value( HINF hinf, const WCHAR *inf, const WCHAR *install, const WCHAR *name,
++                          WCHAR *value, DWORD size )
++{
++    WCHAR addreg[128], field[128];
++    INFCONTEXT line, entry;
++    BOOL ok, more;
++    int i;
++
++    for (ok = SetupFindFirstLineW( hinf, install, L"AddReg", &line ); ok; ok = SetupFindNextMatchLineW( &line, L"AddReg", &line ))
++    {
++        for (i = 1; SetupGetStringFieldW( &line, i, addreg, ARRAY_SIZE(addreg), NULL ); i++)
++        {
++            for (more = SetupFindFirstLineW( hinf, addreg, NULL, &entry ); more; more = SetupFindNextLine( &entry, &entry ))
++            {
++                if (!SetupGetStringFieldW( &entry, 1, field, ARRAY_SIZE(field), NULL ) || wcsicmp( field, L"HKR" )) continue;
++                if (!SetupGetStringFieldW( &entry, 3, field, ARRAY_SIZE(field), NULL ) || wcsicmp( field, name )) continue;
++                if (!SetupGetStringFieldW( &entry, 5, value, size, NULL )) continue;
++                localize( hinf, inf, value, size );
++                return TRUE;
++            }
++        }
++    }
++    return FALSE;
++}
++
++static HINF open_inf( const WCHAR *name, WCHAR *path, DWORD size )
++{
++    WCHAR dir[MAX_PATH];
++
++    GetWindowsDirectoryW( dir, ARRAY_SIZE(dir) );
++    swprintf( path, size, L"%s\\inf\\win4wine\\%s", dir, name );
++    return SetupOpenInfFileW( path, NULL, INF_STYLE_WIN4, NULL );
++}
++
++static void set_string( HKEY key, const WCHAR *name, const WCHAR *value )
++{
++    RegSetValueExW( key, name, 0, REG_SZ, (const BYTE *)value, (wcslen( value ) + 1) * sizeof(WCHAR) );
++}
++
++static void set_dword( HKEY key, const WCHAR *name, DWORD value )
++{
++    RegSetValueExW( key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value) );
++}
++
++/* The class key as the class's INF installs it ([ClassInstall32]), when it
++ * has no name yet (Windows 7's come from its setup, extract/win7.py). */
++static void install_class( HINF hinf, const WCHAR *inf, const WCHAR *guid )
++{
++    WCHAR path[128], install[160], value[256], name[64];
++    INFCONTEXT context;
++    HKEY key;
++    DWORD size = 0;
++    int i;
++
++    swprintf( path, ARRAY_SIZE(path), L"%s\\%s", CLASS_KEY, guid );
++    if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )) return;
++    if (RegQueryValueExW( key, NULL, NULL, NULL, NULL, &size ) || size <= sizeof(WCHAR))
++    {
++        if (SetupFindFirstLineW( hinf, L"Version", L"Class", &context ) &&
++            SetupGetStringFieldW( &context, 1, value, ARRAY_SIZE(value), NULL ))
++            set_string( key, L"Class", value );
++        if (decorated( hinf, L"ClassInstall32", install, ARRAY_SIZE(install) ))
++        {
++            static const WCHAR *names[] = {L"", L"Icon", L"NoInstallClass", L"NoDisplayClass", L"SilentInstall"};
++
++            for (i = 0; i < ARRAY_SIZE(names); i++)
++            {
++                if (!addreg_value( hinf, inf, install, names[i], value, ARRAY_SIZE(value) )) continue;
++                lstrcpynW( name, names[i], ARRAY_SIZE(name) );
++                RegSetValueExW( key, name[0] ? name : NULL, 0, REG_SZ, (const BYTE *)value,
++                                (wcslen( value ) + 1) * sizeof(WCHAR) );
++            }
++        }
++    }
++    RegCloseKey( key );
++}
++
++/* "06/21/2006,6.1.7600.16385" */
++static void write_driver_version( HINF hinf, HKEY key )
++{
++    WCHAR text[64], version[64], date[16];
++    INFCONTEXT context;
++    SYSTEMTIME time = {0};
++    FILETIME filetime;
++
++    if (!SetupFindFirstLineW( hinf, L"Version", L"DriverVer", &context )) return;
++    if (SetupGetStringFieldW( &context, 1, text, ARRAY_SIZE(text), NULL ) &&
++        swscanf( text, L"%hu/%hu/%hu", &time.wMonth, &time.wDay, &time.wYear ) == 3)
++    {
++        swprintf( date, ARRAY_SIZE(date), L"%u-%u-%u", time.wMonth, time.wDay, time.wYear );
++        set_string( key, L"DriverDate", date );
++        if (SystemTimeToFileTime( &time, &filetime ))
++            RegSetValueExW( key, L"DriverDateData", 0, REG_BINARY, (const BYTE *)&filetime, sizeof(filetime) );
++    }
++    if (SetupGetStringFieldW( &context, 2, version, ARRAY_SIZE(version), NULL ))
++        set_string( key, L"DriverVersion", version );
++}
++
++/* The driver key's number: the device's own, or the first free one. */
++static BOOL driver_key( HKEY device, const WCHAR *guid, WCHAR *driver, DWORD size )
++{
++    WCHAR path[128];
++    DWORD len = size * sizeof(WCHAR);
++    HKEY key;
++    unsigned int i;
++
++    if (!RegQueryValueExW( device, L"Driver", NULL, NULL, (BYTE *)driver, &len ) && !wcsnicmp( driver, guid, wcslen( guid ) ))
++        return TRUE;
++    for (i = 0; i < 10000; i++)
++    {
++        swprintf( path, ARRAY_SIZE(path), L"%s\\%s\\%04u", CLASS_KEY, guid, i );
++        if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key ))
++        {
++            swprintf( driver, size, L"%s\\%04u", guid, i );
++            return TRUE;
++        }
++        RegCloseKey( key );
++    }
++    return FALSE;
++}
++
++static void write_device( const struct input_device *device, HINF hinf, const WCHAR *name, HINF input )
++{
++    const WCHAR *guid = device->keyboard ? KEYBOARD_CLASS : MOUSE_CLASS;
++    WCHAR path[256], driver[64], install[160], value[256], mark[160];
++    struct match match;
++    DWORD size = sizeof(mark);
++    HKEY key, drv;
++
++    swprintf( path, ARRAY_SIZE(path), L"%s\\%s", ENUM_KEY, device->instance );
++    if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )) return;
++    if (!RegQueryValueExW( key, MARK, NULL, NULL, (BYTE *)mark, &size ) && !wcscmp( mark, device->mark ))
++    {
++        RegCloseKey( key );  /* as it was written */
++        return;
++    }
++    if (!match_driver( hinf, name, device->ids, &match ) || !driver_key( key, guid, driver, ARRAY_SIZE(driver) ))
++    {
++        RegCloseKey( key );
++        return;
++    }
++    RegSetValueExW( key, L"HardwareID", 0, REG_MULTI_SZ, (const BYTE *)device->ids, device->ids_size );
++    /* Windows 7 gives a HID device an empty list and a PS/2 one none */
++    if (device->ps2) RegDeleteValueW( key, L"CompatibleIDs" );
++    else RegSetValueExW( key, L"CompatibleIDs", 0, REG_MULTI_SZ, (const BYTE *)L"\0", 2 * sizeof(WCHAR) );
++    set_string( key, L"ClassGUID", guid );
++    set_string( key, L"Class", device->keyboard ? L"Keyboard" : L"Mouse" );
++    set_string( key, L"DeviceDesc", match.description );
++    set_string( key, L"Mfg", match.manufacturer );
++    set_string( key, L"Driver", driver );
++    set_dword( key, L"ConfigFlags", 0 );
++    set_dword( key, L"Capabilities", device->ps2 ? 0x20 : 0xa0 );
++    set_string( key, L"Service", device->ps2 ? L"i8042prt" : device->keyboard ? L"kbdhid" : L"mouhid" );
++
++    swprintf( path, ARRAY_SIZE(path), L"%s\\%s", CLASS_KEY, driver );
++    if (!RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &drv, NULL ))
++    {
++        INFCONTEXT context;
++
++        set_string( drv, L"DriverDesc", match.description );
++        set_string( drv, L"InfPath", name );
++        set_string( drv, L"InfSection", match.section );
++        set_string( drv, L"MatchingDeviceId", match.id );
++        if (SetupFindFirstLineW( hinf, L"Version", L"Provider", &context ) &&
++            SetupGetStringFieldW( &context, 1, value, ARRAY_SIZE(value), NULL ))
++        {
++            localize( hinf, name, value, ARRAY_SIZE(value) );
++            set_string( drv, L"ProviderName", value );
++        }
++        write_driver_version( hinf, drv );
++        RegDeleteValueW( drv, L"LocationInformationOverride" );
++        if (decorated( hinf, match.section, install, ARRAY_SIZE(install) ))
++        {
++            if (wcslen( install ) > wcslen( match.section ))
++                set_string( drv, L"InfSectionExt", install + wcslen( match.section ) );
++            /* where the device is, as the device manager shows it */
++            if (addreg_value( hinf, name, install, L"LocationInformationOverride", value, ARRAY_SIZE(value) ))
++            {
++                set_string( drv, L"LocationInformationOverride", value );
++                set_string( key, L"LocationInformation", value );
++            }
++        }
++        RegCloseKey( drv );
++    }
++    /* a USB device's parent, input.inf's USB input device */
++    if (device->usb && input != INVALID_HANDLE_VALUE)
++    {
++        static const WCHAR usb[] = L"USB\\Class_03&SubClass_01\0USB\\Class_03\0";
++        struct match parent;
++
++        if (match_driver( input, L"input.inf", usb, &parent )) set_string( key, L"LocationInformation", parent.description );
++    }
++    set_string( key, MARK, device->mark );
++    RegCloseKey( key );
++}
++
++/* The devices this file wrote whose Linux device is gone. */
++static void remove_devices( const struct input_device *devices, unsigned int count )
++{
++    static const WCHAR *enumerators[] = {L"ACPI", L"HID"};
++    WCHAR path[256], name[128], instance[128], mark[160], driver[64];
++    unsigned int e, i, j, k;
++    DWORD len, size;
++    HKEY parent, child, key;
++
++    for (e = 0; e < ARRAY_SIZE(enumerators); e++)
++    {
++        swprintf( path, ARRAY_SIZE(path), L"%s\\%s", ENUM_KEY, enumerators[e] );
++        if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_ALL_ACCESS, &parent )) continue;
++        for (i = 0; len = ARRAY_SIZE(name), !RegEnumKeyExW( parent, i, name, &len, NULL, NULL, NULL, NULL ); i++)
++        {
++            if (RegOpenKeyExW( parent, name, 0, KEY_ALL_ACCESS, &child )) continue;
++            for (j = 0; len = ARRAY_SIZE(instance), !RegEnumKeyExW( child, j, instance, &len, NULL, NULL, NULL, NULL ); )
++            {
++                BOOL keep = TRUE;
++
++                if (!RegOpenKeyExW( child, instance, 0, KEY_READ, &key ))
++                {
++                    size = sizeof(mark);
++                    if (!RegQueryValueExW( key, MARK, NULL, NULL, (BYTE *)mark, &size ))
++                    {
++                        swprintf( path, ARRAY_SIZE(path), L"%s\\%s\\%s", enumerators[e], name, instance );
++                        for (k = 0, keep = FALSE; k < count && !keep; k++)
++                            keep = !wcsicmp( devices[k].instance, path ) && !wcscmp( devices[k].mark, mark );
++                        size = sizeof(driver);
++                        if (!keep && !RegQueryValueExW( key, L"Driver", NULL, NULL, (BYTE *)driver, &size ))
++                        {
++                            swprintf( path, ARRAY_SIZE(path), L"%s\\%s", CLASS_KEY, driver );
++                            RegDeleteTreeW( HKEY_LOCAL_MACHINE, path );
++                        }
++                    }
++                    RegCloseKey( key );
++                }
++                if (keep || RegDeleteTreeW( child, instance )) j++;
++                else
++                {
++                    TRACE( "removed %s\\%s\\%s\n", debugstr_w(enumerators[e]), debugstr_w(name), debugstr_w(instance) );
++                    RegDeleteKeyW( child, instance );
++                }
++            }
++            RegCloseKey( child );
++        }
++        RegCloseKey( parent );
++    }
++}
++
++void win4wine_input_devices( const GUID *class_guid )
++{
++    static const GUID mouse = {0x4d36e96f, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
++    static const GUID keyboard = {0x4d36e96b, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
++    WCHAR mouse_inf[MAX_PATH], keyboard_inf[MAX_PATH], input_inf[MAX_PATH];
++    struct input_device *devices;
++    HINF hinf[2], input;
++    unsigned int count, i;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_REACTOS &&
++        win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    if (class_guid && !IsEqualGUID( class_guid, &mouse ) && !IsEqualGUID( class_guid, &keyboard )) return;
++
++    hinf[0] = open_inf( L"msmouse.inf", mouse_inf, ARRAY_SIZE(mouse_inf) );
++    hinf[1] = open_inf( L"keyboard.inf", keyboard_inf, ARRAY_SIZE(keyboard_inf) );
++    if (hinf[0] == INVALID_HANDLE_VALUE || hinf[1] == INVALID_HANDLE_VALUE)
++    {
++        TRACE( "no msmouse.inf or keyboard.inf in inf\\win4wine\n" );
++        if (hinf[0] != INVALID_HANDLE_VALUE) SetupCloseInfFile( hinf[0] );
++        if (hinf[1] != INVALID_HANDLE_VALUE) SetupCloseInfFile( hinf[1] );
++        return;
++    }
++    input = open_inf( L"input.inf", input_inf, ARRAY_SIZE(input_inf) );
++    if (!(devices = calloc( MAX_DEVICES, sizeof(*devices) ))) goto done;
++    count = read_input_devices( devices, MAX_DEVICES );
++
++    EnterCriticalSection( &section );
++    install_class( hinf[0], L"msmouse.inf", MOUSE_CLASS );
++    install_class( hinf[1], L"keyboard.inf", KEYBOARD_CLASS );
++    for (i = 0; i < count; i++)
++        write_device( &devices[i], hinf[devices[i].keyboard], devices[i].keyboard ? L"keyboard.inf" : L"msmouse.inf",
++                      input );
++    remove_devices( devices, count );
++    LeaveCriticalSection( &section );
++    free( devices );
++
++done:
++    SetupCloseInfFile( hinf[0] );
++    SetupCloseInfFile( hinf[1] );
++    if (input != INVALID_HANDLE_VALUE) SetupCloseInfFile( input );
++}
++
++/* Whether a device is one of these (Wine can't disable or stop them, so the
++ * device manager doesn't offer it). */
++BOOL win4wine_input_device( const WCHAR *instance_id )
++{
++    WCHAR path[MAX_PATH];
++
++    swprintf( path, ARRAY_SIZE(path), L"System\\CurrentControlSet\\Enum\\%s", instance_id );
++    return !RegGetValueW( HKEY_LOCAL_MACHINE, path, MARK, RRF_RT_REG_SZ, NULL, NULL, NULL );
++}
+diff --git a/dlls/setupapi/misc.c b/dlls/setupapi/misc.c
+index 978d09f..aaa759d 100644
+--- a/dlls/setupapi/misc.c
++++ b/dlls/setupapi/misc.c
+@@ -1611,6 +1611,7 @@ static BOOL load_module_string( const WCHAR *spec, WCHAR *text, DWORD size )
+  */
+ BOOL WINAPI pSetupLoadIndirectString( const WCHAR *source, WCHAR *buffer, DWORD size, DWORD *required )
+ {
++    const WCHAR *comma;
+     WCHAR text[1024];
+     DWORD len;
+     BOOL ok;
+@@ -1623,7 +1624,8 @@ BOOL WINAPI pSetupLoadIndirectString( const WCHAR *source, WCHAR *buffer, DWORD
+         return FALSE;
+     }
+     text[0] = 0;
+-    if (wcschr( source, '%' )) ok = load_inf_string( source + 1, text, ARRAY_SIZE(text) );
++    /* "@file.inf,%key%..." (a module's path may have %SystemRoot% too) */
++    if ((comma = wcschr( source, ',' )) && comma[1] == '%') ok = load_inf_string( source + 1, text, ARRAY_SIZE(text) );
+     else ok = load_module_string( source + 1, text, ARRAY_SIZE(text) );
+     if (!ok)
+     {
+diff --git a/dlls/setupapi/parser.c b/dlls/setupapi/parser.c
+index a9c49ff..39c3f12 100644
+--- a/dlls/setupapi/parser.c
++++ b/dlls/setupapi/parser.c
+@@ -900,8 +900,22 @@ static DWORD parse_buffer( struct inf_file *file, const WCHAR *buffer, const WCH
+         return parser.error;
+     }
+ 
+-    /* find the [strings] section */
+-    file->strings_section = find_section( file, L"Strings" );
++    /* find the [strings] section: as Windows 7 does (measured), the one of
++     * the user's UI language, [Strings.LLLL], else of its primary language,
++     * [Strings.00PP], else [Strings]; only that one is used */
++    {
++        WCHAR name[16];
++        LANGID lang = GetUserDefaultUILanguage();
++
++        swprintf( name, ARRAY_SIZE(name), L"Strings.%04x", lang );
++        file->strings_section = find_section( file, name );
++        if (file->strings_section == -1)
++        {
++            swprintf( name, ARRAY_SIZE(name), L"Strings.%04x", PRIMARYLANGID(lang) );
++            file->strings_section = find_section( file, name );
++        }
++        if (file->strings_section == -1) file->strings_section = find_section( file, L"Strings" );
++    }
+ 
+     if (file->strings_section == -1 && parser.broken_line)
+     {
+diff --git a/dlls/setupapi/setupapi.spec b/dlls/setupapi/setupapi.spec
+index 2d2f7d9..777aa98 100644
+--- a/dlls/setupapi/setupapi.spec
++++ b/dlls/setupapi/setupapi.spec
+@@ -48,11 +48,11 @@
+ @ stub CM_First_Range
+ @ stub CM_Free_Log_Conf
+ @ stub CM_Free_Log_Conf_Ex
+-@ stub CM_Free_Log_Conf_Handle
++@ stdcall CM_Free_Log_Conf_Handle(ptr)
+ @ stub CM_Free_Range_List
+ @ stub CM_Free_Res_Des
+ @ stub CM_Free_Res_Des_Ex
+-@ stub CM_Free_Res_Des_Handle
++@ stdcall CM_Free_Res_Des_Handle(ptr)
+ @ stdcall CM_Get_Child(ptr long long)
+ @ stdcall CM_Get_Child_Ex(ptr long long ptr)
+ @ stub CM_Get_Class_Key_NameA
+@@ -105,30 +105,30 @@
+ @ stdcall CM_Get_Device_Interface_List_SizeW(ptr ptr wstr long)
+ @ stdcall CM_Get_Device_Interface_List_Size_ExA(ptr ptr str long ptr)
+ @ stdcall CM_Get_Device_Interface_List_Size_ExW(ptr ptr wstr long ptr)
+-@ stub CM_Get_First_Log_Conf
+-@ stub CM_Get_First_Log_Conf_Ex
++@ stdcall CM_Get_First_Log_Conf(ptr long long)
++@ stdcall CM_Get_First_Log_Conf_Ex(ptr long long ptr)
+ @ stub CM_Get_Global_State
+ @ stub CM_Get_Global_State_Ex
+ @ stub CM_Get_HW_Prof_FlagsA
+-@ stub CM_Get_HW_Prof_FlagsW
++@ stdcall CM_Get_HW_Prof_FlagsW(wstr long ptr long)
+ @ stub CM_Get_HW_Prof_Flags_ExA
+-@ stub CM_Get_HW_Prof_Flags_ExW
++@ stdcall CM_Get_HW_Prof_Flags_ExW(wstr long ptr long ptr)
+ @ stub CM_Get_Hardware_Profile_InfoA
+-@ stub CM_Get_Hardware_Profile_InfoW
++@ stdcall CM_Get_Hardware_Profile_InfoW(long ptr long)
+ @ stub CM_Get_Hardware_Profile_Info_ExA
+-@ stub CM_Get_Hardware_Profile_Info_ExW
++@ stdcall CM_Get_Hardware_Profile_Info_ExW(long ptr long ptr)
+ @ stub CM_Get_Log_Conf_Priority
+ @ stub CM_Get_Log_Conf_Priority_Ex
+ @ stub CM_Get_Next_Log_Conf
+ @ stub CM_Get_Next_Log_Conf_Ex
+-@ stub CM_Get_Next_Res_Des
+-@ stub CM_Get_Next_Res_Des_Ex
++@ stdcall CM_Get_Next_Res_Des(ptr ptr long ptr long)
++@ stdcall CM_Get_Next_Res_Des_Ex(ptr ptr long ptr long ptr)
+ @ stdcall CM_Get_Parent(ptr long long)
+ @ stdcall CM_Get_Parent_Ex(ptr long long ptr)
+-@ stub CM_Get_Res_Des_Data
+-@ stub CM_Get_Res_Des_Data_Ex
+-@ stub CM_Get_Res_Des_Data_Size
+-@ stub CM_Get_Res_Des_Data_Size_Ex
++@ stdcall CM_Get_Res_Des_Data(ptr ptr long long)
++@ stdcall CM_Get_Res_Des_Data_Ex(ptr ptr long long ptr)
++@ stdcall CM_Get_Res_Des_Data_Size(ptr ptr long)
++@ stdcall CM_Get_Res_Des_Data_Size_Ex(ptr ptr long ptr)
+ @ stdcall CM_Get_Sibling(ptr long long)
+ @ stdcall CM_Get_Sibling_Ex(ptr long long ptr)
+ @ stdcall CM_Get_Version()
+@@ -151,7 +151,7 @@
+ @ stdcall CM_Open_Class_Key_ExA(ptr str long long ptr long ptr)
+ @ stdcall CM_Open_Class_Key_ExW(ptr wstr long long ptr long ptr)
+ @ stdcall CM_Open_DevNode_Key(long long long long ptr long)
+-@ stub CM_Open_DevNode_Key_Ex
++@ stdcall CM_Open_DevNode_Key_Ex(long long long long ptr long ptr)
+ @ stub CM_Query_And_Remove_SubTreeA
+ @ stub CM_Query_And_Remove_SubTreeW
+ @ stub CM_Query_And_Remove_SubTree_ExA
+@@ -296,7 +296,7 @@
+ @ stdcall SetupDiBuildDriverInfoList(ptr ptr long)
+ @ stdcall SetupDiCallClassInstaller(long ptr ptr)
+ @ stub SetupDiCancelDriverInfoSearch
+-@ stub SetupDiChangeState
++@ stdcall SetupDiChangeState(ptr ptr)
+ @ stdcall SetupDiClassGuidsFromNameA(str ptr long ptr)
+ @ stdcall SetupDiClassGuidsFromNameExA(str ptr long ptr str ptr)
+ @ stdcall SetupDiClassGuidsFromNameExW(wstr ptr long ptr wstr ptr)
+@@ -338,16 +338,20 @@
+ @ stdcall SetupDiGetClassDescriptionExA(ptr str long ptr str ptr)
+ @ stdcall SetupDiGetClassDescriptionExW(ptr wstr long ptr wstr ptr)
+ @ stdcall SetupDiGetClassDescriptionW(ptr wstr long ptr)
+-@ stub SetupDiGetClassDevPropertySheetsA
+-@ stub SetupDiGetClassDevPropertySheetsW
++@ stdcall SetupDiGetClassDevPropertySheetsA(ptr ptr ptr long ptr long)
++@ stdcall SetupDiGetClassDevPropertySheetsW(ptr ptr ptr long ptr long)
+ @ stdcall SetupDiGetClassDevsA(ptr str long long)
+ @ stdcall SetupDiGetClassDevsExA(ptr str ptr long ptr str ptr)
+ @ stdcall SetupDiGetClassDevsExW(ptr wstr ptr long ptr wstr ptr)
+ @ stdcall SetupDiGetClassDevsW(ptr wstr long long)
+ @ stdcall SetupDiGetClassImageIndex(ptr ptr ptr)
+ @ stdcall SetupDiGetClassImageList(ptr)
+-@ stub SetupDiGetClassImageListExA
+-@ stub SetupDiGetClassImageListExW
++@ stdcall SetupDiGetClassImageListExA(ptr str ptr)
++@ stdcall SetupDiGetClassImageListExW(ptr wstr ptr)
++@ stdcall SetupDiGetClassPropertyExW(ptr ptr ptr ptr long ptr long wstr ptr)
++@ stdcall SetupDiGetClassPropertyKeys(ptr ptr long ptr long)
++@ stdcall SetupDiGetClassPropertyKeysExW(ptr ptr long ptr long wstr ptr)
++@ stdcall SetupDiGetClassPropertyW(ptr ptr ptr ptr long ptr long)
+ @ stub SetupDiGetClassInstallParamsA
+ @ stdcall SetupDiGetClassInstallParamsW(ptr ptr ptr long ptr)
+ @ stdcall SetupDiGetClassRegistryPropertyW(ptr long ptr ptr long ptr wstr ptr)
+@@ -394,6 +398,7 @@
+ @ stdcall SetupDiInstallDeviceInterfaces(ptr ptr)
+ @ stdcall SetupDiInstallDriverFiles(ptr ptr)
+ @ stdcall SetupDiLoadClassIcon(ptr ptr ptr)
++@ stdcall SetupDiLoadDeviceIcon(ptr ptr long long long ptr)
+ @ stub SetupDiMoveDuplicateDevice
+ @ stdcall SetupDiOpenClassRegKey(ptr long)
+ @ stdcall SetupDiOpenClassRegKeyExA(ptr long long str ptr)
+@@ -423,7 +428,7 @@
+ @ stdcall SetupDiSetDriverInstallParamsW(ptr ptr ptr ptr)
+ @ stdcall SetupDiSetSelectedDevice(ptr ptr)
+ @ stub SetupDiSetSelectedDriverA
+-@ stub SetupDiSetSelectedDriverW
++@ stdcall SetupDiSetSelectedDriverW(ptr ptr ptr)
+ @ stub SetupDiUnremoveDevice
+ @ stdcall SetupDuplicateDiskSpaceListA(ptr ptr long long)
+ @ stdcall SetupDuplicateDiskSpaceListW(ptr ptr long long)
+@@ -599,7 +604,7 @@
+ @ stub pSetupGetOsLoaderDriveAndPath
+ @ stdcall pSetupGetQueueFlags(ptr)
+ @ stub pSetupGetVersionDatum
+-@ stub pSetupGuidFromString
++@ stdcall pSetupGuidFromString(wstr ptr)
+ @ stdcall pSetupIsBiDiLocalizedSystem()
+ @ stdcall pSetupIsBiDiLocalizedSystemEx(long)
+ @ stub pSetupIsGuidNull
+@@ -611,7 +616,7 @@
+ @ stdcall pSetupSetGlobalFlags(long)
+ @ stdcall pSetupSetQueueFlags(ptr long)
+ @ stub pSetupSetSystemSourceFlags
+-@ stub pSetupStringFromGuid
++@ stdcall pSetupStringFromGuid(ptr ptr long)
+ @ stdcall pSetupStringTableAddString(ptr wstr long) StringTableAddString
+ @ stdcall pSetupStringTableAddStringEx(ptr wstr long ptr long) StringTableAddStringEx
+ @ stdcall pSetupStringTableDestroy(ptr) StringTableDestroy
+@@ -630,3 +635,7 @@
+ @ varargs SetupWriteTextLog(int64 long long str)
+ @ varargs SetupWriteTextLogError(int64 long long long str)
+ @ stdcall pSetupLoadIndirectString(wstr ptr long ptr)
++@ stdcall SetupVerifyInfFileW(wstr ptr ptr)
++@ stdcall -arch=win64 pSetupDiBuildInfoDataFromStrongName(ptr ptr ptr)
++@ stdcall -arch=win64 pSetupInfGetDigitalSignatureInfo(ptr ptr ptr ptr)
++@ stdcall -arch=win64 pSetupInfIsInbox(ptr)
+diff --git a/dlls/setupapi/setupapi_private.h b/dlls/setupapi/setupapi_private.h
+index d35c1b3..d974da5 100644
+--- a/dlls/setupapi/setupapi_private.h
++++ b/dlls/setupapi/setupapi_private.h
+@@ -103,6 +103,10 @@ extern OSVERSIONINFOW OsVersionInfo;
+ 
+ /* win4wine: the Linux network interfaces as network adapters (netadapters.c) */
+ extern void win4wine_net_adapters( const GUID *class_guid );
++BOOL WINAPI pSetupLoadIndirectString( const WCHAR *source, WCHAR *buffer, DWORD size, DWORD *required );
++/* win4wine: the Linux mice and keyboards as mouse and keyboard devices (inputdevs.c) */
++extern void win4wine_input_devices( const GUID *class_guid );
++extern BOOL win4wine_input_device( const WCHAR *instance_id );
+ 
+ extern BOOL create_fake_dll( const WCHAR *name, const WCHAR *source );
+ extern void cleanup_fake_dlls(void);
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+index 613c011..eeb5819 100644
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -82,18 +82,6 @@ CONFIGRET WINAPI CM_Disconnect_Machine(HMACHINE handle)
+ 
+ }
+ 
+-/***********************************************************************
+- *             CM_Open_DevNode_Key  (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Open_DevNode_Key(
+-    DEVINST dnDevInst, REGSAM access, ULONG ulHardwareProfile, REGDISPOSITION disposition,
+-    PHKEY phkDevice, ULONG ulFlags)
+-{
+-    FIXME("0x%08lx 0x%08lx 0x%08lx 0x%08lx %p 0x%08lx : stub\n", dnDevInst, access, ulHardwareProfile,
+-          disposition, phkDevice, ulFlags);
+-    return CR_SUCCESS;
+-}
+-
+ /***********************************************************************
+  *		SetupInitializeFileLogW(SETUPAPI.@)
+  */
+@@ -193,10 +181,11 @@ BOOL WINAPI SetupSetSourceListW(DWORD flags, PCWSTR *list, UINT count)
+     return FALSE;
+ }
+ 
+-/* win4wine: in the Windows 7 shell's session, the device classes' icons as
+- * Windows 7 has them: their class keys' IconPath, "file,-id" (the setup
+- * classes of networking point at Windows 7's own files), as Windows 7's
+- * Network Connections shows them for an adapter and the items it uses. */
++/* win4wine: the device classes' icons, from their class keys' IconPath,
++ * "file,-id" (in the Windows 7 shell's session the setup classes of
++ * networking point at Windows 7's own files, as its Network Connections shows
++ * them), or their Icon, an icon of the shell's setupapi.dll; the device
++ * managers' pages of each shell show them. */
+ #define CLASS_KEY L"System\\CurrentControlSet\\Control\\Class"
+ 
+ struct class_images
+@@ -221,7 +210,26 @@ static HICON load_class_icon( const GUID *class, int size )
+     memset( path, 0, sizeof(path) );
+     if (RegGetValueW( key, name, L"IconPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_MULTI_SZ | RRF_NOEXPAND,
+                       NULL, path, &len ))
++    {
++        WCHAR id[16];
++        DWORD id_len = sizeof(id);
++
++        /* "Icon", -id, is one of setupapi.dll's icons, which Wine's doesn't
++         * have: the file that has them (HKLM\Software\Wine\Setupapi
++         * ClassIcons, in either view: the shell's own setupapi.dll) */
+         path[0] = 0;
++        len = sizeof(path) - sizeof(id);
++        if (!RegGetValueW( key, name, L"Icon", RRF_RT_REG_SZ, NULL, id, &id_len ) && id[0] == '-' &&
++            (!RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Wine\\Setupapi", L"ClassIcons",
++                            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, path, &len ) ||
++             (len = sizeof(path) - sizeof(id),
++              !RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Wine\\Setupapi", L"ClassIcons",
++                             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL, path, &len ))))
++        {
++            wcscat( path, L"," );
++            wcscat( path, id );
++        }
++    }
+     RegCloseKey( key );
+     if (!(comma = wcsrchr( path, ',' ))) return NULL;
+     *comma = 0;
+@@ -235,18 +243,13 @@ static HICON load_class_icon( const GUID *class, int size )
+     return icon;
+ }
+ 
+-static BOOL win7_shell(void)
+-{
+-    return win4wine_shell() == WIN4WINE_SHELL_WIN7;
+-}
+-
+ /***********************************************************************
+  *      SetupDiDestroyClassImageList (SETUPAPI.@)
+  */
+ BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassListImageData)
+ {
+     TRACE("(%p)\n", ClassListImageData);
+-    if (win7_shell() && ClassListImageData && ClassListImageData->Reserved)
++    if (ClassListImageData && ClassListImageData->Reserved)
+     {
+         ImageList_Destroy( ClassListImageData->ImageList );
+         free( (void *)ClassListImageData->Reserved );
+@@ -270,11 +273,6 @@ BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+     GUID guid;
+ 
+     TRACE("(%p)\n", ClassImageListData);
+-    if (!win7_shell())
+-    {
+-        FIXME("(%p) stub\n", ClassImageListData);
+-        return FALSE;
+-    }
+     if (!ClassImageListData || ClassImageListData->cbSize != sizeof(*ClassImageListData))
+     {
+         SetLastError( ERROR_INVALID_USER_BUFFER );
+@@ -317,11 +315,6 @@ BOOL WINAPI SetupDiGetClassImageIndex(PSP_CLASSIMAGELIST_DATA ClassImageListData
+     unsigned int i;
+ 
+     TRACE("%p %s %p\n", ClassImageListData, debugstr_guid(class), index);
+-    if (!win7_shell())
+-    {
+-        FIXME("%p %p %p\n", ClassImageListData, class, index);
+-        return FALSE;
+-    }
+     if (!ClassImageListData || !(images = (struct class_images *)ClassImageListData->Reserved) || !class || !index)
+     {
+         SetLastError( ERROR_INVALID_PARAMETER );
+@@ -368,16 +361,6 @@ CONFIGRET WINAPI CM_Get_DevNode_Registry_Property_ExA(DEVINST dev, ULONG prop, P
+     return CR_FAILURE;
+ }
+ 
+-/***********************************************************************
+- *      CM_Get_DevNode_Registry_Property_ExW (SETUPAPI.@)
+- */
+-CONFIGRET WINAPI CM_Get_DevNode_Registry_Property_ExW(DEVINST dev, ULONG prop, PULONG regdatatype,
+-    PVOID buf, PULONG len, ULONG flags, HMACHINE machine)
+-{
+-    FIXME("0x%08lx %lu %p %p %p 0x%08lx %p: stub\n", dev, prop, regdatatype, buf, len, flags, machine);
+-    return CR_FAILURE;
+-}
+-
+ /***********************************************************************
+  *      CM_Get_DevNode_Registry_PropertyA (SETUPAPI.@)
+  */
+@@ -550,7 +533,7 @@ BOOL WINAPI SetupDiGetClassBitmapIndex(const GUID *ClassGuid, PINT MiniIconIndex
+  */
+ BOOL WINAPI SetupDiLoadClassIcon(const GUID *ClassGuid, HICON *LargeIcon, PINT MiniIconIndex)
+ {
+-    if (!win7_shell() || !ClassGuid || !LargeIcon || MiniIconIndex)
++    if (!ClassGuid || !LargeIcon || MiniIconIndex)
+     {
+         FIXME(": stub %s, %p, %p\n", debugstr_guid(ClassGuid), LargeIcon, MiniIconIndex);
+         SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+@@ -562,6 +545,128 @@ BOOL WINAPI SetupDiLoadClassIcon(const GUID *ClassGuid, HICON *LargeIcon, PINT M
+     return *LargeIcon != NULL;
+ }
+ 
++/***********************************************************************
++ *              SetupDiGetClassImageListExW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassImageListExW(PSP_CLASSIMAGELIST_DATA data, const WCHAR *machine, void *reserved)
++{
++    TRACE("(%p, %s, %p)\n", data, debugstr_w(machine), reserved);
++    if (machine && *machine)
++    {
++        SetLastError( ERROR_INVALID_COMPUTERNAME );
++        return FALSE;
++    }
++    return SetupDiGetClassImageList( data );
++}
++
++/***********************************************************************
++ *              SetupDiGetClassImageListExA  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassImageListExA(PSP_CLASSIMAGELIST_DATA data, const char *machine, void *reserved)
++{
++    TRACE("(%p, %s, %p)\n", data, debugstr_a(machine), reserved);
++    if (machine && *machine)
++    {
++        SetLastError( ERROR_INVALID_COMPUTERNAME );
++        return FALSE;
++    }
++    return SetupDiGetClassImageList( data );
++}
++
++/***********************************************************************
++ *              SetupDiGetClassDevPropertySheetsW  (SETUPAPI.@)
++ *
++ * The pages of the device's property providers.  Windows 7 gives none for
++ * its mice and keyboards (TRUE, 0 pages, 0 required), and Wine has no
++ * providers.
++ */
++BOOL WINAPI SetupDiGetClassDevPropertySheetsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device, PROPSHEETHEADERW *header,
++                                              DWORD size, DWORD *required, DWORD type)
++{
++    TRACE("(%p, %p, %p, %lu, %p, %lu)\n", devinfo, device, header, size, required, type);
++    if (!header || (type != DIGCDP_FLAG_BASIC && type != DIGCDP_FLAG_ADVANCED
++                    && type != DIGCDP_FLAG_REMOTE_BASIC && type != DIGCDP_FLAG_REMOTE_ADVANCED))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    if (required) *required = 0;
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetupDiGetClassDevPropertySheetsA  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupDiGetClassDevPropertySheetsA(HDEVINFO devinfo, SP_DEVINFO_DATA *device, PROPSHEETHEADERA *header,
++                                              DWORD size, DWORD *required, DWORD type)
++{
++    return SetupDiGetClassDevPropertySheetsW( devinfo, device, (PROPSHEETHEADERW *)header, size, required, type );
++}
++
++/***********************************************************************
++ *              SetupVerifyInfFileW  (SETUPAPI.@)
++ */
++BOOL WINAPI SetupVerifyInfFileW(const WCHAR *inf, SP_ALTPLATFORM_INFO *platform, SP_INF_SIGNER_INFO_W *signer)
++{
++    FIXME("%s %p %p: stub\n", debugstr_w(inf), platform, signer);
++    SetLastError( ERROR_NO_CATALOG_FOR_OEM_INF );
++    return FALSE;
++}
++
++#ifdef _WIN64
++/* Windows 7's device manager imports these undocumented functions; their
++ * arguments are traced and they fail. */
++
++/***********************************************************************
++ *              pSetupDiBuildInfoDataFromStrongName  (SETUPAPI.@)
++ */
++BOOL WINAPI pSetupDiBuildInfoDataFromStrongName(void *a1, void *a2, void *a3)
++{
++    FIXME("%p %p %p: stub\n", a1, a2, a3);
++    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              pSetupInfGetDigitalSignatureInfo  (SETUPAPI.@)
++ */
++BOOL WINAPI pSetupInfGetDigitalSignatureInfo(void *a1, void *a2, void *a3, void *a4)
++{
++    FIXME("%p %p %p %p: stub\n", a1, a2, a3, a4);
++    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              pSetupInfIsInbox  (SETUPAPI.@)
++ */
++BOOL WINAPI pSetupInfIsInbox(void *a1)
++{
++    FIXME("%p: stub\n", a1);
++    return FALSE;
++}
++#endif
++
++/***********************************************************************
++ *              SetupDiLoadDeviceIcon  (SETUPAPI.@)
++ *
++ * The device's class icon (Windows 7's device manager pages show it for the
++ * device; the caller destroys it).
++ */
++BOOL WINAPI SetupDiLoadDeviceIcon(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data, UINT cx, UINT cy, DWORD flags,
++                                  HICON *icon)
++{
++    TRACE("%p, %p, %u, %u, %#lx, %p\n", devinfo, device_data, cx, cy, flags, icon);
++    if (!device_data || device_data->cbSize != sizeof(*device_data) || !icon)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    if (!(*icon = load_class_icon( &device_data->ClassGuid, cx ? cx : GetSystemMetrics( SM_CXICON ) )))
++        *icon = CopyIcon( LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED ) );
++    return *icon != NULL;
++}
++
+ /***********************************************************************
+  *              SetupDiSetSelectedDevice  (SETUPAPI.@)
+  */
+diff --git a/dlls/shell32/shell32.spec b/dlls/shell32/shell32.spec
+index 70eb242..1cb9b60 100644
+--- a/dlls/shell32/shell32.spec
++++ b/dlls/shell32/shell32.spec
+@@ -207,6 +207,7 @@
+  215 stdcall -noname SHStartNetConnectionDialog(long str long)
+  243 stdcall @(long long) shell32_243
+  244 stdcall -noname SHInitRestricted(ptr ptr)
++ 245 stdcall SHTestTokenMembership(ptr long)
+  249 stdcall -noname PathParseIconLocation(ptr) PathParseIconLocationAW
+  250 stdcall -noname PathRemoveExtension(ptr) PathRemoveExtensionAW
+  251 stdcall -noname PathRemoveArgs(ptr) PathRemoveArgsAW
+diff --git a/dlls/shell32/shellord.c b/dlls/shell32/shellord.c
+index c94b259..b9a8e84 100644
+--- a/dlls/shell32/shellord.c
++++ b/dlls/shell32/shellord.c
+@@ -1259,6 +1259,27 @@ BOOL WINAPI FileIconInit(BOOL bFullInit)
+  *     Success: TRUE
+  *     Failure: FALSE
+  */
++/*************************************************************************
++ * SHTestTokenMembership	[SHELL32.245]
++ *
++ * Whether TOKEN (the thread's or process's for NULL) is a member of the
++ * built-in group RID, as CheckTokenMembership answers (Windows 7's device
++ * manager asks it for the users).
++ */
++BOOL WINAPI SHTestTokenMembership(HANDLE token, ULONG rid)
++{
++    SID_IDENTIFIER_AUTHORITY authority = {SECURITY_NT_AUTHORITY};
++    BOOL member = FALSE;
++    PSID sid;
++
++    TRACE("%p %lu\n", token, rid);
++    if (!AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID, rid, 0, 0, 0, 0, 0, 0, &sid))
++        return FALSE;
++    if (!CheckTokenMembership(token, sid, &member)) member = FALSE;
++    FreeSid(sid);
++    return member;
++}
++
+ BOOL WINAPI IsUserAnAdmin(VOID)
+ {
+     SID_IDENTIFIER_AUTHORITY Authority = {SECURITY_NT_AUTHORITY};
+diff --git a/include/cfgmgr32.h b/include/cfgmgr32.h
+index 98956e1..3d20286 100644
+--- a/include/cfgmgr32.h
++++ b/include/cfgmgr32.h
+@@ -207,6 +207,30 @@ typedef HANDLE HCMNOTIFICATION, *PHCMNOTIFICATION;
+ typedef CHAR *DEVNODEID_A, *DEVINSTID_A;
+ typedef WCHAR *DEVNODEID_W, *DEVINSTID_W;
+ typedef ULONG REGDISPOSITION;
++typedef DWORD_PTR LOG_CONF, *PLOG_CONF;
++typedef DWORD_PTR RES_DES, *PRES_DES;
++typedef ULONG RESOURCEID, *PRESOURCEID;
++
++#define BASIC_LOG_CONF                  0x00000000
++#define FILTERED_LOG_CONF               0x00000001
++#define ALLOC_LOG_CONF                  0x00000002
++#define BOOT_LOG_CONF                   0x00000003
++#define FORCED_LOG_CONF                 0x00000004
++#define OVERRIDE_LOG_CONF               0x00000005
++
++typedef struct HWProfileInfo_sA
++{
++    ULONG HWPI_ulHWProfile;
++    CHAR  HWPI_szFriendlyName[MAX_PROFILE_LEN];
++    DWORD HWPI_dwFlags;
++} HWPROFILEINFO_A, *PHWPROFILEINFO_A;
++
++typedef struct HWProfileInfo_sW
++{
++    ULONG HWPI_ulHWProfile;
++    WCHAR HWPI_szFriendlyName[MAX_PROFILE_LEN];
++    DWORD HWPI_dwFlags;
++} HWPROFILEINFO_W, *PHWPROFILEINFO_W;
+ 
+ #define CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES 0x0001
+ typedef enum _CM_NOTIFY_FILTER_TYPE
+@@ -346,6 +370,22 @@ CMAPI CONFIGRET WINAPI CM_Locate_DevNode_ExW(PDEVINST,DEVINSTID_W,ULONG,HMACHINE
+ CMAPI DWORD     WINAPI CM_MapCrToWin32Err(CONFIGRET,DWORD);
+ CMAPI CONFIGRET WINAPI CM_Open_DevNode_Key(DEVINST dnDevInst, REGSAM access, ULONG ulHardwareProfile,
+                                            REGDISPOSITION disposition, PHKEY phkDevice, ULONG ulFlags);
++CMAPI CONFIGRET WINAPI CM_Open_DevNode_Key_Ex(DEVINST,REGSAM,ULONG,REGDISPOSITION,PHKEY,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Get_DevNode_Registry_Property_ExW(DEVINST,ULONG,PULONG,PVOID,PULONG,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Free_Log_Conf_Handle(LOG_CONF);
++CMAPI CONFIGRET WINAPI CM_Free_Res_Des_Handle(RES_DES);
++CMAPI CONFIGRET WINAPI CM_Get_First_Log_Conf(PLOG_CONF,DEVINST,ULONG);
++CMAPI CONFIGRET WINAPI CM_Get_First_Log_Conf_Ex(PLOG_CONF,DEVINST,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Get_Next_Res_Des(PRES_DES,RES_DES,RESOURCEID,PRESOURCEID,ULONG);
++CMAPI CONFIGRET WINAPI CM_Get_Next_Res_Des_Ex(PRES_DES,RES_DES,RESOURCEID,PRESOURCEID,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Get_Res_Des_Data(RES_DES,PVOID,ULONG,ULONG);
++CMAPI CONFIGRET WINAPI CM_Get_Res_Des_Data_Ex(RES_DES,PVOID,ULONG,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Get_Res_Des_Data_Size(PULONG,RES_DES,ULONG);
++CMAPI CONFIGRET WINAPI CM_Get_Res_Des_Data_Size_Ex(PULONG,RES_DES,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Get_HW_Prof_FlagsW(DEVINSTID_W,ULONG,PULONG,ULONG);
++CMAPI CONFIGRET WINAPI CM_Get_HW_Prof_Flags_ExW(DEVINSTID_W,ULONG,PULONG,ULONG,HMACHINE);
++CMAPI CONFIGRET WINAPI CM_Get_Hardware_Profile_InfoW(ULONG,PHWPROFILEINFO_W,ULONG);
++CMAPI CONFIGRET WINAPI CM_Get_Hardware_Profile_Info_ExW(ULONG,PHWPROFILEINFO_W,ULONG,HMACHINE);
+ CMAPI CONFIGRET WINAPI CM_Register_Notification(PCM_NOTIFY_FILTER,PVOID,PCM_NOTIFY_CALLBACK,PHCMNOTIFICATION);
+ CMAPI CONFIGRET WINAPI CM_Unregister_Notification(HCMNOTIFICATION);
+ CMAPI CONFIGRET WINAPI CM_Request_Device_EjectA(DEVINST dev, PPNP_VETO_TYPE type, LPSTR name, ULONG length, ULONG flags);
+diff --git a/include/newdev.h b/include/newdev.h
+index 94b8a94..2ed1f4a 100644
+--- a/include/newdev.h
++++ b/include/newdev.h
+@@ -44,6 +44,8 @@ BOOL WINAPI UpdateDriverForPlugAndPlayDevicesW(HWND parent, const WCHAR *hardwar
+         | DIIRFLAG_HOTPATCH | DIIRFLAG_NOBACKUP | DIIRFLAG_PRE_CONFIGURE_INF | DIIRFLAG_INSTALL_AS_SET)
+ 
+ BOOL WINAPI DiInstallDriverA(HWND parent, const char *inf_path, DWORD flags, BOOL *reboot);
++BOOL WINAPI DiRollbackDriver(HDEVINFO devinfo, SP_DEVINFO_DATA *device, HWND parent, DWORD flags, BOOL *reboot);
++BOOL WINAPI DiShowUpdateDevice(HWND parent, HDEVINFO devinfo, SP_DEVINFO_DATA *device, DWORD flags, BOOL *reboot);
+ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BOOL *reboot);
+ #define DiInstallDriver WINELIB_NAME_AW(DiInstallDriver)
+ 
+diff --git a/include/setupapi.h b/include/setupapi.h
+index 98528e9..261a43f 100644
+--- a/include/setupapi.h
++++ b/include/setupapi.h
+@@ -1394,6 +1394,10 @@ DECL_WINELIB_SETUPAPI_TYPE_AW(PSP_INF_SIGNER_INFO)
+ #define DMI_BKCOLOR 0x00000002
+ #define DMI_USERECT 0x00000004
+ 
++/* SetupDiGetClassProperty flags */
++#define DICLASSPROP_INSTALLER 0x00000001
++#define DICLASSPROP_INTERFACE 0x00000002
++
+ /* SetupDiGetClassDevPropertySheets PropertySheetType values */
+ #define DIGCDP_FLAG_BASIC           0x00000001
+ #define DIGCDP_FLAG_ADVANCED        0x00000002
+@@ -1538,6 +1542,10 @@ WINSETUPAPI BOOL     WINAPI SetupDiGetClassDescriptionExW(const GUID*, PWSTR, DW
+ #define                     SetupDiGetClassDescriptionEx WINELIB_NAME_AW(SetupDiGetClassDescriptionEx)
+ WINSETUPAPI BOOL     WINAPI SetupDiGetClassDevPropertySheetsA(HDEVINFO, PSP_DEVINFO_DATA, LPPROPSHEETHEADERA, DWORD, PDWORD, DWORD);
+ WINSETUPAPI BOOL     WINAPI SetupDiGetClassDevPropertySheetsW(HDEVINFO, PSP_DEVINFO_DATA, LPPROPSHEETHEADERW, DWORD, PDWORD, DWORD);
++WINSETUPAPI BOOL     WINAPI SetupDiGetClassPropertyKeys(const GUID *, DEVPROPKEY *, DWORD, DWORD *, DWORD);
++WINSETUPAPI BOOL     WINAPI SetupDiGetClassPropertyKeysExW(const GUID *, DEVPROPKEY *, DWORD, DWORD *, DWORD, PCWSTR, PVOID);
++WINSETUPAPI BOOL     WINAPI SetupDiGetClassPropertyW(const GUID *, const DEVPROPKEY *, DEVPROPTYPE *, BYTE *, DWORD, DWORD *, DWORD);
++WINSETUPAPI BOOL     WINAPI SetupDiGetClassPropertyExW(const GUID *, const DEVPROPKEY *, DEVPROPTYPE *, BYTE *, DWORD, DWORD *, DWORD, PCWSTR, PVOID);
+ #define                     SetupDiGetClassDevPropertySheets WINELIB_NAME_AW(SetupDiGetClassDevPropertySheets)
+ WINSETUPAPI HDEVINFO WINAPI SetupDiGetClassDevsA(const GUID *,LPCSTR,HWND,DWORD);
+ WINSETUPAPI HDEVINFO WINAPI SetupDiGetClassDevsW(const GUID *,LPCWSTR,HWND,DWORD);
+@@ -1615,6 +1623,7 @@ WINSETUPAPI BOOL     WINAPI SetupDiInstallDevice(HDEVINFO, PSP_DEVINFO_DATA);
+ WINSETUPAPI BOOL     WINAPI SetupDiInstallDeviceInterfaces(HDEVINFO, PSP_DEVINFO_DATA);
+ WINSETUPAPI BOOL     WINAPI SetupDiInstallDriverFiles(HDEVINFO, PSP_DEVINFO_DATA);
+ WINSETUPAPI BOOL     WINAPI SetupDiLoadClassIcon(const GUID *, HICON *, PINT);
++WINSETUPAPI BOOL     WINAPI SetupDiLoadDeviceIcon(HDEVINFO, PSP_DEVINFO_DATA, UINT, UINT, DWORD, HICON *);
+ WINSETUPAPI HKEY     WINAPI SetupDiOpenClassRegKey(const GUID*, REGSAM);
+ WINSETUPAPI HKEY     WINAPI SetupDiOpenClassRegKeyExA(const GUID*, REGSAM, DWORD, PCSTR, PVOID);
+ WINSETUPAPI HKEY     WINAPI SetupDiOpenClassRegKeyExW(const GUID*, REGSAM, DWORD, PCWSTR, PVOID);

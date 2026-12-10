@@ -280,6 +280,19 @@ class Prompted(unittest.TestCase):
         one.key('Down')
         self.assertEqual((one.name, one.password), ('anna', 'x'))
 
+    def test_password_box(self):
+        """A click in the password box (in Windows 7's look, inside the user's
+        tile) keeps the user and what was typed."""
+        p = self.prompt()
+        self.type(p, 'x')
+        box = p.ask('place password')
+        if not box:
+            self.skipTest('this look names no password box')
+        x, y, w, h = box['rect']
+        p.press(x + w // 2, y + h // 2)
+        p.release(x + w // 2, y + h // 2)
+        self.assertEqual((p.name, p.password), ('anna', 'x'))
+
     def test_pointer(self):
         p = self.prompt()
         x, y = p.place('ok')

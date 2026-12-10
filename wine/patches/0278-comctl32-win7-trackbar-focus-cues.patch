@@ -1,0 +1,45 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Windows 7's trackbar hides its focus rectangle with the keyboard cues
+
+Purpose: Windows 7's volume flyout, opened with the mouse, has no dotted
+rectangle around its slider.
+Windows behavior: the trackbar asks WM_QUERYUISTATE and draws its focus
+rectangle only without UISF_HIDEFOCUS (Windows 7, seen in a message
+trace and on screen).
+Wine before: the trackbar drew its focus rectangle whenever it had the
+focus.
+Change: the focus rectangle follows UISF_HIDEFOCUS, and the trackbar
+repaints on WM_UPDATEUISTATE.
+Scope: the Windows 7 shell only (WIN4WINE_SHELL=win7).
+---
+ dlls/comctl32/trackbar.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/comctl32/trackbar.c b/dlls/comctl32/trackbar.c
+index 5142e79..cb4c16d 100644
+--- a/dlls/comctl32/trackbar.c
++++ b/dlls/comctl32/trackbar.c
+@@ -1054,8 +1054,10 @@ TRACKBAR_Refresh (TRACKBAR_INFO *infoPtr, HDC hdcDst)
+ 	}
+     }
+ 
+-    /* draw focus rectangle */
+-    if (infoPtr->flags & TB_IS_FOCUSED) {
++    /* draw focus rectangle (Windows 7 hides it while the keyboard cues are
++     * hidden, as in a dialog opened with the mouse) */
++    if ((infoPtr->flags & TB_IS_FOCUSED) &&
++        !(COMCTL32_IsWin7Shell() && (SendMessageW(infoPtr->hwndSelf, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))) {
+ 	DrawFocusRect(hdc, &rcClient);
+     }
+ 
+@@ -2130,6 +2132,10 @@ TRACKBAR_WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+     case WM_SIZE:
+         return TRACKBAR_Size (infoPtr);
+ 
++    case WM_UPDATEUISTATE:
++        if (COMCTL32_IsWin7Shell()) InvalidateRect (hwnd, NULL, FALSE);
++        return DefWindowProcW (hwnd, uMsg, wParam, lParam);
++
+     case WM_STYLECHANGED:
+         return TRACKBAR_StyleChanged (infoPtr, wParam, (LPSTYLESTRUCT)lParam);
+ 

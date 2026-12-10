@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rpcrt4: RpcMgmtInqServerPrincName stubs for Windows 7's Network Connections
+
+Purpose: Windows 7's connection Status dialog aborted: it asks the network
+location service's server for its principal name.
+Windows behavior: RpcMgmtInqServerPrincName returns the server's name, or
+RPC_S_BINDING_HAS_NO_AUTH for a binding without authentication.
+Wine before: no such function.
+Change: both variants return RPC_S_BINDING_HAS_NO_AUTH.
+Scope: callers of these functions.
+---
+ dlls/rpcrt4/rpc_server.c | 24 ++++++++++++++++++++++++
+ dlls/rpcrt4/rpcrt4.spec  |  4 ++--
+ 2 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/rpcrt4/rpc_server.c b/dlls/rpcrt4/rpc_server.c
+index eb733f6..252c525 100644
+--- a/dlls/rpcrt4/rpc_server.c
++++ b/dlls/rpcrt4/rpc_server.c
+@@ -1745,3 +1745,27 @@ RPC_BINDING_HANDLE WINAPI I_RpcGetCurrentCallHandle(void)
+     TRACE("\n");
+     return RPCRT4_GetThreadCurrentCallHandle();
+ }
++
++/***********************************************************************
++ *             RpcMgmtInqServerPrincNameW (RPCRT4.@)
++ *
++ * win4wine: Windows 7's Network Connections (the state of a connection) asks
++ * a service's principal name before it calls it; Wine has no such services
++ * to authenticate.
++ */
++RPC_STATUS WINAPI RpcMgmtInqServerPrincNameW(RPC_BINDING_HANDLE Binding, ULONG AuthnSvc, RPC_WSTR *ServerPrincName)
++{
++  FIXME("(%p, %lu, %p): stub\n", Binding, AuthnSvc, ServerPrincName);
++  if (ServerPrincName) *ServerPrincName = NULL;
++  return RPC_S_BINDING_HAS_NO_AUTH;
++}
++
++/***********************************************************************
++ *             RpcMgmtInqServerPrincNameA (RPCRT4.@)
++ */
++RPC_STATUS WINAPI RpcMgmtInqServerPrincNameA(RPC_BINDING_HANDLE Binding, ULONG AuthnSvc, RPC_CSTR *ServerPrincName)
++{
++  FIXME("(%p, %lu, %p): stub\n", Binding, AuthnSvc, ServerPrincName);
++  if (ServerPrincName) *ServerPrincName = NULL;
++  return RPC_S_BINDING_HAS_NO_AUTH;
++}
+diff --git a/dlls/rpcrt4/rpcrt4.spec b/dlls/rpcrt4/rpcrt4.spec
+index 0ef0a74..003e5b1 100644
+--- a/dlls/rpcrt4/rpcrt4.spec
++++ b/dlls/rpcrt4/rpcrt4.spec
+@@ -403,8 +403,8 @@
+ @ stub RpcMgmtInqComTimeout
+ @ stub RpcMgmtInqDefaultProtectLevel
+ @ stdcall RpcMgmtInqIfIds(ptr ptr)
+-@ stub RpcMgmtInqServerPrincNameA
+-@ stub RpcMgmtInqServerPrincNameW
++@ stdcall RpcMgmtInqServerPrincNameA(ptr long ptr)
++@ stdcall RpcMgmtInqServerPrincNameW(ptr long ptr)
+ @ stdcall RpcMgmtInqStats(ptr ptr)
+ @ stdcall RpcMgmtIsServerListening(ptr)
+ @ stdcall RpcMgmtSetAuthorizationFn(ptr)
