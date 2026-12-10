@@ -1035,6 +1035,21 @@ def copy_fonts(dest, assets):
             shutil.copyfile(font, fonts / font.name)
 
 
+def input_languages(prefix, assets):
+    """The Linux system's keyboard layouts as the user's input languages
+    (Preload), once per prefix, as XP's setup does (prefix/extras.py): Text
+    Services and Input Languages shows them, and the session's keyboard layout
+    follows its changes (session/keyboard.c, Wine patch 0321)."""
+    program = ROOT / '.local/bridge/keyboard'
+    if not (assets / 'settings/input.dll').is_file() or not program.is_file() or \
+            'KeyboardLayout' in registry_values(prefix.path / 'user.reg', r'Software\\Win4Wine\\Profile'):
+        return
+    try:
+        subprocess.run([str(program), 'seed', str(prefix.path), '--wine', str(prefix.wine)], check=False)
+    finally:
+        prefix.stop()
+
+
 def register_fonts(prefix, assets):
     """Windows 7's fonts in the prefix (copy_fonts) under their names in the
     registry's Fonts key, as Windows lists them (fonts.json): Windows 7's Fonts
@@ -1089,6 +1104,7 @@ def stage(dest, wine=None):
         tray(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
         register_fonts(prefix, Path(config['assets']))
+        input_languages(prefix, Path(config['assets']))
         network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():

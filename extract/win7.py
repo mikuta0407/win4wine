@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 25
+EXTRACT_VERSION = 26
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -100,7 +100,9 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # icardres.dll for its name and icon; its service is not there, and it says
 # so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0317's
 # vaultcli.dll has no vaults, as without the vault service). Region and
-# Language (intl.cpl; Wine patch 0318 gives what it asks of kernel32) and the
+# Language (intl.cpl; Wine patch 0318 gives what it asks of kernel32) with its
+# Text Services and Input Languages (input.dll; the session's keyboard layout
+# follows its input languages, session/keyboard.c), and the
 # Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0319 gives
 # the font files as Windows does). Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
@@ -109,7 +111,7 @@ SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.
             'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl',
             'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll',
             'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll',
-            'intl.cpl', 'fontext.dll', 'fms.dll')
+            'intl.cpl', 'fontext.dll', 'fms.dll', 'input.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
@@ -349,6 +351,17 @@ def select(paths, lang_dir, lang):
             if not found:
                 raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
             wanted[paths[found[-1]]] = f'manifests/{folder}/{component}.manifest'
+    # The keyboard layouts (HKLM's Keyboard Layouts, their names in input.dll),
+    # which Text Services and Input Languages lists; their files are not
+    # needed, the keys follow the session's XKB layout (session/keyboard.c).
+    layouts = {}
+    for path in paths:
+        m = re.match(r'windows/winsxs/manifests/amd64_(microsoft-windows-i\.\.l-keyboard-[0-9a-f]{8})_'
+                     r'31bf3856ad364e35_[\d.]+_none_[0-9a-f]+\.manifest$', path)
+        if m and (m[1] not in layouts or version(path) > version(layouts[m[1]])):
+            layouts[m[1]] = path
+    for component, path in layouts.items():
+        wanted[paths[path]] = f'manifests/settings/{component}.manifest'
     for component in FONT_COMPONENTS:
         found = sorted((p for p in paths if re.match(
             rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),

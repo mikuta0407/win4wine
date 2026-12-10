@@ -1,0 +1,96 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: A tree view's check box tells its parent of the change
+
+Purpose: In Windows 7's Add Input Language dialog (input.dll), checking a
+layout left OK disabled, so no input language could be added.
+Windows behavior: on Windows Vista and later, a check box of a tree view
+(TVS_CHECKBOXES) clicked or toggled with the space bar sends
+NM_TVSTATEIMAGECHANGING, then TVN_ITEMCHANGING (which can refuse the
+change) and TVN_ITEMCHANGED with the item's old and new state.
+Wine before: the state changed without any notification.
+Change: the three notifications around the toggle (TVN_ITEMCHANGING/
+CHANGED as ANSI codes for an ANSI parent).
+Scope: every program (tree views with check boxes).
+---
+ dlls/comctl32/treeview.c | 44 +++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 41 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/comctl32/treeview.c b/dlls/comctl32/treeview.c
+index 6cc49fa..7389460 100644
+--- a/dlls/comctl32/treeview.c
++++ b/dlls/comctl32/treeview.c
+@@ -500,6 +500,8 @@ static INT get_notifycode(const TREEVIEW_INFO *infoPtr, INT code)
+ 	case TVN_BEGINLABELEDITW: return TVN_BEGINLABELEDITA;
+ 	case TVN_ENDLABELEDITW:	  return TVN_ENDLABELEDITA;
+ 	case TVN_GETINFOTIPW:	  return TVN_GETINFOTIPA;
++	case TVN_ITEMCHANGINGW:	  return TVN_ITEMCHANGINGA;
++	case TVN_ITEMCHANGEDW:	  return TVN_ITEMCHANGEDA;
+ 	}
+     }
+     return code;
+@@ -2337,26 +2339,62 @@ TREEVIEW_GetCount(const TREEVIEW_INFO *infoPtr)
+     return (LRESULT)infoPtr->uNumItems;
+ }
+ 
++/* NM_TVSTATEIMAGECHANGING's data (Windows Vista and later) */
++typedef struct
++{
++    NMHDR hdr;
++    HTREEITEM hti;
++    int iOldStateImageIndex;
++    int iNewStateImageIndex;
++} NMTVSTATEIMAGECHANGING;
++
++/* A check box clicked or toggled with the space bar: as on Windows Vista and
++ * later, the parent is told that the state image changes
++ * (NM_TVSTATEIMAGECHANGING), and that the item's state changes
++ * (TVN_ITEMCHANGING, which can refuse it, and TVN_ITEMCHANGED). Dialogs such
++ * as Windows 7's Add Input Language enable their buttons on these. */
+ static VOID
+ TREEVIEW_ToggleItemState(const TREEVIEW_INFO *infoPtr, TREEVIEW_ITEM *item)
+ {
+     if (infoPtr->dwStyle & TVS_CHECKBOXES)
+     {
+ 	static const unsigned int state_table[] = { 0, 2, 1 };
++	NMTVSTATEIMAGECHANGING changing;
++	NMTVITEMCHANGE change;
++	HWND hwnd = infoPtr->hwnd;
++	UINT old_state = item->state;
+ 
+-	unsigned int state;
++	unsigned int state, old;
+ 
+-	state = STATEIMAGEINDEX(item->state);
++	old = state = STATEIMAGEINDEX(item->state);
+ 	TRACE("state: 0x%x\n", state);
+-	item->state &= ~TVIS_STATEIMAGEMASK;
+ 
+ 	if (state < 3)
+ 	    state = state_table[state];
+ 
++	memset(&changing, 0, sizeof(changing));
++	changing.hti = item;
++	changing.iOldStateImageIndex = old;
++	changing.iNewStateImageIndex = state;
++	TREEVIEW_SendRealNotify(infoPtr, NM_TVSTATEIMAGECHANGING, &changing.hdr);
++	if (!IsWindow(hwnd)) return;
++
++	memset(&change, 0, sizeof(change));
++	change.uChanged = TVIF_STATE;
++	change.hItem = item;
++	change.uStateOld = old_state;
++	change.uStateNew = (old_state & ~TVIS_STATEIMAGEMASK) | INDEXTOSTATEIMAGEMASK(state);
++	change.lParam = item->lParam;
++	if (TREEVIEW_SendRealNotify(infoPtr, TVN_ITEMCHANGINGW, &change.hdr) || !IsWindow(hwnd)) return;
++
++	item->state &= ~TVIS_STATEIMAGEMASK;
+ 	item->state |= INDEXTOSTATEIMAGEMASK(state);
+ 
+ 	TRACE("state: 0x%x\n", state);
+ 	TREEVIEW_Invalidate(infoPtr, item);
++
++	change.uStateNew = item->state;
++	TREEVIEW_SendRealNotify(infoPtr, TVN_ITEMCHANGEDW, &change.hdr);
+     }
+ }
+ 

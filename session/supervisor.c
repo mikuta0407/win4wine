@@ -852,11 +852,11 @@ static Proc *play_sound(const char *event)
     return p;
 }
 
-/* The session's keyboard layout from XP's input languages (Wine patch 0043),
- * or the Linux system's while the prefix has none. */
+/* The session's keyboard layout from XP's or Windows 7's input languages
+ * (Wine patches 0043 and 0321), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
-    if (!S.xp)
+    if (!S.xp && !S.win7)
         return NULL;
     char *program = bridge("keyboard");
     char **command = strv_new(program, "apply", S.prefix, NULL);
@@ -1535,8 +1535,9 @@ static void run(void)
         unlink(S.request);
         char *ipc_win = windows_path(S.ipc);
         char **proxy_command = strv_new(S.wine, S.proxy, ipc_win, NULL);
-        /* The XP session's proxy also follows XP's input languages (session/keyboard.c). */
-        if (S.xp) {
+        /* The XP and Windows 7 sessions' proxy also follows their input languages
+         * (session/keyboard.c). */
+        if (S.xp || S.win7) {
             char *follow = bridge("keyboard");
             strv_append(&proxy_command, follow);
             g_free(follow);

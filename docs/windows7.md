@@ -189,6 +189,13 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   以外では `win7.py stage` が 1 にします。形式の変更は `HKCU\Control Panel\International` に書かれ、タスク バーの時計も追従します。
   **既知の差**: ロケールの名前は英語（「Japanese (Japan)」）で、システム ロケールは Linux のロケールに従います（「管理」タブから変えても
   セッションは読みません）。
+- 「キーボードと言語」の「キーボードの変更」: Windows 7 の「テキスト サービスと入力言語」（input.dll）です。入力言語は XP と同じく
+  `HKCU\Keyboard Layout\Preload` で、最初は Linux のシステムの配列（`win7.py stage` が一度だけ `session/keyboard.c seed` で入れます）、
+  変えるとセッションの配列（setxkbmap / labwc）がすぐに従います（proxy がキーを見ます。Wine の 0321）。配列の一覧（HKLM の
+  Keyboard Layouts）は抽出時に Windows 7 の配列の部品（164 個）のマニフェストからレジストリだけを読み、配列の DLL は使いません
+  （キーは XKB に従います）。「入力言語の追加」のチェックには Wine の 0322、ダイアログの日本語には 0320 が要ります。日本語の入力
+  （fcitx5 と Mozc）は入力言語が英語でも使えます。**既知の差**: 言語の名前は英語（「English (United States)」）で、Microsoft IME
+  の行はありません（IME は Linux 側のもの）。「言語バー」タブの設定はセッションでは使いません。
 - 「デスクトップのカスタマイズ」の「フォント」: Windows 7 のフォント フォルダー（fontext.dll と、フォントを並べる fms.dll）で、Linux の
   フォント（ファミリーごと）と Windows 7 のフォントが並びます。fms.dll はフォントのファイルを GetFontFileInfo の大きさから得たパスで
   探すので、Windows と同じパス（ドライブ文字から）と大きさを返す Wine の 0319 が要ります（前は最後の 1 文字が欠けて、レジストリの

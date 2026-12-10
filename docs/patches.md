@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 319 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 322 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -441,6 +441,9 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0317 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 | 0318 | kernelbase: Windows 7 の「地域と言語」（intl.cpl）が kernel32 に求める関数。ポリシーの確認（NlsCheckPolicy は `Software\Policies\Microsoft\Control Panel\International` の値を HKCU、HKLM の順に読む）、変更の通知（何もせず成功）、言語の属性（GetUILanguageInfo/RtlGetUILanguageInfo） | すべてのプログラム |
 | 0319 | win32u: GetFontFileInfo のパスと大きさを Windows と同じに（ドライブのファイルは DOS のパス、必要な大きさは NT のパスと終端の NUL まで。Windows 7 SP1 x64 で測定）。Windows 7 のフォント フォルダーの fms.dll はパスの長さをその大きさから取り、前は最後の 1 文字が欠けてフォントが見つからなかった | すべてのプログラム |
+| 0320 | ntdll: MUI のある（言語中立の）モジュールのリソースを、UI の言語の MUI ファイルから先に読む（Windows と同じ）。Windows 7 の input.dll は英語のダイアログも自分に持つので、前は日本語の Windows 7 でも英語で出ていた。マニフェストは除く（MUI に無く、プロセスの開始中に探される） | すべてのプログラム（MUI のあるモジュールだけ） |
+| 0321 | win32u: 0043 の入力言語（Preload から読む配列の一覧、既定、ほかの言語への切り替え）を Windows 7 のセッションでも。Windows 7 の「テキスト サービスと入力言語」に Linux の配列が出て、変えるとセッションの配列が従う | XP と Windows 7 のセッション |
+| 0322 | comctl32: チェック ボックスのあるツリー ビューで、チェックを変えたときに親へ NM_TVSTATEIMAGECHANGING、TVN_ITEMCHANGING/ITEMCHANGED を送る（Windows Vista 以降と同じ）。Windows 7 の「入力言語の追加」は、これが無いとチェックしても OK が押せなかった | すべてのプログラム |
 
 ## 並び順の考え方
 

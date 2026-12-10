@@ -1,0 +1,72 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: The Windows 7 session's input languages from Keyboard Layout\Preload
+
+Purpose: Windows 7's Text Services and Input Languages (input.dll) shows
+and changes the user's input languages, and the session's keyboard
+layout follows them, as in the XP session.
+Windows behavior: as in 0043: GetKeyboardLayoutList gives Preload's
+layouts in order, and they can be activated.
+Wine before: 0043 did so in the XP shell's session only; the Windows 7
+session had the locale's layout only, which input.dll listed as the only
+input language whatever the session's keyboard was.
+Change: 0043's Preload layouts and activation in the Windows 7 session
+too. Japanese input (the Linux input method) is unchanged: it does not
+depend on the layout.
+Scope: the XP and Windows 7 shells' sessions.
+---
+ dlls/win32u/input.c | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 9928740..e40115c 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -972,10 +972,18 @@ BOOL last_input_keyboard(void)
+     return ret;
+ }
+ 
++/* The sessions whose input languages are the user's (Preload), which the
++ * session's keyboard layout follows: XP's and Windows 7's. */
++static BOOL preload_session(void)
++{
++    enum win4wine_shell shell = win4wine_shell();
++    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
++}
++
+ /***********************************************************************
+  *           get_preload_layouts
+  *
+- * The XP shell's input languages: HKCU\Keyboard Layout\Preload in
++ * The XP or Windows 7 shell's input languages: HKCU\Keyboard Layout\Preload in
+  * order, with their substitutes, as Windows loads them at logon. The keys
+  * themselves follow the session's own keyboard (XKB).
+  */
+@@ -988,7 +996,7 @@ static UINT get_preload_layouts( HKL *layouts, UINT size )
+     WCHAR klid[KL_NAMELENGTH];
+     char name[12];
+ 
+-    if (win4wine_shell() != WIN4WINE_SHELL_XP || !(preload = reg_open_hkcu_key( "Keyboard Layout\\Preload" ))) return 0;
++    if (!preload_session() || !(preload = reg_open_hkcu_key( "Keyboard Layout\\Preload" ))) return 0;
+     substitutes = reg_open_hkcu_key( "Keyboard Layout\\Substitutes" );
+     hkey = reg_open_key( NULL, keyboard_layouts_keyW, sizeof(keyboard_layouts_keyW) );
+     for (i = 1; count < size; i++)
+@@ -1030,7 +1038,7 @@ static HKL get_locale_kbd_layout(void)
+     LCID layout;
+     HKL preload;
+ 
+-    /* The XP shell's first input language. */
++    /* The XP or Windows 7 shell's first input language. */
+     if (get_preload_layouts( &preload, 1 )) return preload;
+ 
+     /* FIXME:
+@@ -1399,8 +1407,8 @@ HKL WINAPI NtUserActivateKeyboardLayout( HKL layout, UINT flags )
+         return 0;
+     }
+ 
+-    /* The XP shell's session switches between its input languages (Preload). */
+-    if (win4wine_shell() != WIN4WINE_SHELL_XP && LOWORD(layout) != MAKELANGID(LANG_INVARIANT, SUBLANG_DEFAULT) &&
++    /* The XP and Windows 7 sessions switch between their input languages (Preload). */
++    if (!preload_session() && LOWORD(layout) != MAKELANGID(LANG_INVARIANT, SUBLANG_DEFAULT) &&
+         (NtQueryDefaultLocale( TRUE, &locale ) || LOWORD(layout) != locale))
+     {
+         RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );

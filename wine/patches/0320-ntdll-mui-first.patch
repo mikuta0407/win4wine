@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: A language-neutral module's resources from its MUI file first
+
+Purpose: Windows 7's Text Services and Input Languages (input.dll) was in
+English in a Japanese Windows 7 session.
+Windows behavior: the resources of a language-neutral module (one with a
+MUI resource) come from the MUI file of the UI language; input.dll keeps
+English copies of its dialogs and strings in itself as well, which the
+MUI file's translations replace.
+Wine before: the MUI file was read only for resources that the module does
+not have.
+Change: the MUI file first for a resource of a language-neutral module,
+then the module. Manifests are left out: they are never in MUI files, and
+they are looked up while the process starts, before the MUI file can be
+opened (opening it then faulted inside the lookup and left its lock held,
+which hung the next lookup in another thread).
+Scope: every program (only modules with a MUI resource: Windows DLLs).
+---
+ dlls/ntdll/resource.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
+index da9603d..6952dfe 100644
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -449,12 +449,22 @@ static HMODULE mui_file_of_entry( HMODULE hmod, const void *entry )
+     return handle;
+ }
+ 
++/* A resource of a language-neutral module comes from its MUI file first, as
++ * on Windows: some files (Windows 7's input.dll) also keep their resources in
++ * English, which the MUI file's translation replaces. Manifests are never in
++ * MUI files; they are looked up while the process starts, before the MUI file
++ * can be opened. */
+ static NTSTATUS find_entry_mui( HMODULE hmod, const LDR_RESOURCE_INFO *info,
+                                 ULONG level, const void **ret, int want_dir )
+ {
+-    NTSTATUS status = find_entry( hmod, info, level, ret, want_dir );
++    NTSTATUS status;
+     HMODULE mui;
+ 
++    if (level >= 2 && info->Type != 24 /* RT_MANIFEST */ && is_language_neutral( hmod ) &&
++        (mui = find_mui_file( hmod )) &&
++        !find_entry( mui, info, level, ret, want_dir ))
++        return STATUS_SUCCESS;
++    status = find_entry( hmod, info, level, ret, want_dir );
+     if ((status == STATUS_RESOURCE_TYPE_NOT_FOUND || status == STATUS_RESOURCE_NAME_NOT_FOUND ||
+          status == STATUS_RESOURCE_LANG_NOT_FOUND) && (mui = find_mui_file( hmod )))
+     {
