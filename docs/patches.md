@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 319 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 320 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -509,7 +509,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | 0315 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | 0316 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 
-### Windows 7 の「Windows クラシック」（0317〜0319）
+### Windows 7 の「Windows クラシック」（0317〜0320）
 
 Windows 7 のシェルを「Windows クラシック」のテーマで実機と同じに描くものです。
 
@@ -517,7 +517,8 @@ Windows 7 のシェルを「Windows クラシック」のテーマで実機と�
 |---|---|---|
 | 0317 | win32u, comctl32: Windows 7 のクラシックのスタートボタン。explorer は層状の Button に WM_PRINTCLIENT を送って 32 bpp の DIB に絵をもらい、アルファなしの UpdateLayeredWindowIndirect で出す。層状のスタートボタンは WM_PRINTCLIENT では描き（WM_PAINT は 0123 のまま描かない）、トレイの窓をアルファなしで更新したときは不透明にしてからタスクバーと重ねる（GDI のアルファ 0 で透明・黒になっていた）。クラシックのボタンの文字を 1 px 上げ、フォーカスの枠を文字の左端から、内側 3 px に描く（実機と画素で比べた） | Windows 7 のシェル（不透明にするのはアルファなしのトレイの窓） |
 | 0318 | user32: Windows 7 のシェルのフォーカスの枠は、市松模様を DC の文字の色（(0, 0) と同じ色の画素）と背景の色（ほかの画素）で XOR する（実機の focuscol.exe）。前は黒と白に固定していて、クラシックのスタートボタンの点線がボタンの面の反転（43, 47, 55）になっていた。実機では explorer の WM_CTLCOLORBTN で背景の色がボタンの面になり、黒になる | Windows 7 のシェル |
-| 0319 | fonts: Marlett の `8`・`9`・`w` を小さな三角（右、下、左。16 px で 4x7、5x3、4x7。実機の marlett.exe）にする。Wine の Marlett では×印で、Windows 7 のスタートメニューの「すべてのプログラム」とシャットダウンの矢印が×になっていた | なし |
+| 0319 | win32u: Windows 7 のシェルでは Marlett を ClearType でもどの品質でも滑らかにしない。実機では同じファイルを別の名前にすると ClearType になり、gasp ではなく名前で決まっている（marlct.exe、ctfont.exe）。前はクラシックのスタートメニューの矢印に ClearType の色が付いていた | Windows 7 のシェル |
+| 0320 | comctl32: Windows 7 のテーマの無いプッシュボタンと分割ボタン。BCM_GETIDEALSIZE は文字と 1 px の余白に横 5 px、縦 7 px を足し、分割ボタンは cx があっても分割の部分を足す（BS_DEFSPLITBUTTON はさらに 2 px。実機の ideal.exe）。分割の部分は記号より 1 px 広く、Marlett の矢印はその幅の高さ、文字はプッシュの部分の枠全体の中央。スタートメニューのシャットダウンのボタンが 5 px 狭く、矢印と文字が 1 px ずれていた | Windows 7 のシェルのテーマの無いボタン |
 
 ## 並び順の考え方
 

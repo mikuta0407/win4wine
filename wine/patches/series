@@ -316,4 +316,5 @@
 0316-vaultcli-no-service.patch
 0317-win32u-comctl32-win7-classic-start-button.patch
 0318-user32-win7-focus-rect-dc-colors.patch
-0319-fonts-marlett-arrows.patch
+0319-win32u-win7-marlett-mono.patch
+0320-comctl32-win7-classic-buttons.patch

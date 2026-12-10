@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 27
+EXTRACT_VERSION = 28
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -179,9 +179,11 @@ COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', '
               # Text files' type, icon and verbs (Wine's Notepad opens them).
               'microsoft-windows-notepad')
 # Fonts: Segoe UI, Tahoma and Microsoft Sans Serif (MS Shell Dlg 2, MS Shell Dlg),
-# and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
-FONTS = {'ja': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|meiryo\w*\.ttc|msgothic\.ttc)$',
-         'en': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf)$'}
+# and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese. Marlett: its hinted
+# glyphs are the Windows Classic caption buttons' and the Start menu's arrows
+# (Wine's own Marlett has no hinting, and crosses for those arrows).
+FONTS = {'ja': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|meiryo\w*\.ttc|msgothic\.ttc|marlett\.ttf)$',
+         'en': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|marlett\.ttf)$'}
 # The components of those fonts: only their names in the registry's Fonts key
 # are read (fonts.json), for the Fonts folder (prefix/win7.py). Their other
 # values (font substitutes, the console's font) are left out.

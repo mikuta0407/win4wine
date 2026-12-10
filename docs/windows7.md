@@ -39,6 +39,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | user32.dll（データ） | システム アイコンだけを読む。`C:\w7\res\user32-w7.dll`（Wine の 0132） |
 | `ja-JP\notepad.exe.mui`（データ） | テキスト ファイルの種類名（「テキスト ドキュメント」、新規作成の名前）だけを読む。`C:\w7\res\notepad.exe.mui`。メモ帳そのものは Wine のもの |
 | Segoe UI、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント |
+| Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の 0113 で読みます） |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 
@@ -287,8 +288,12 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
   UpdateLayeredWindowIndirect で出します（Wine のパッチ 0317）。フォーカスの点線は DC の文字と背景の色で XOR します（0318）。
 - MS UI Gothic の太字（キャプション、スタートボタン）は、Windows と同じく埋め込みのビットマップを 1 px 太らせて描きます。
   そのため、クラシックでは Wine の `AntialiasFakeBoldOrItalic` を `N` にします（ベーシックに戻すと消します）。
-- スタートメニューの「すべてのプログラム」とシャットダウンの矢印は Marlett の `8`・`9`・`w` です。Wine の Marlett では
-  ×印だったので、三角を足しました（0319）。
+- 窓の閉じる・最小化・最大化のボタンの記号と、スタートメニューの「すべてのプログラム」とシャットダウンの矢印は Marlett です。
+  Windows の Marlett はヒンティングで大きさごとに形を整えています（Wine の Marlett にはヒンティングが無く、矢印は×印です）。
+  そのため、取り出し（`EXTRACT_VERSION` 28）がメディアの `marlett.ttf` を取り、prefix が `Fonts` に置きます。Windows 7 は Marlett を
+  ClearType でも滑らかにしないので、Windows 7 のシェルの Wine もそうします（0319）。
+- シャットダウンのボタン（分割ボタン）は、テーマの無いボタンの Windows 7 の大きさ（文字と余白に横 5 px、縦 7 px。分割の部分は
+  記号より 1 px 広い）で描きます（0320）。
 
 ## カーソルとログオン画面
 
@@ -412,8 +417,8 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
 ## 制限
 
 - Aero の効果（ガラス、ライブ サムネイル、Aero Peek）はありません。デスクトップの合成（DWM）が無いためです。
-- クラシックのスタートメニューの矢印（Marlett）は、実機より小さく描かれます。Windows の Marlett はヒンティングで 10〜17 px でも
-  4x7 の三角にしますが、Wine の Marlett にはヒンティングが無いためです。
+- クラシックの太字（MS UI Gothic）は、Windows では 1 px 太らせた画素の一部が灰色になります（濃さは字の列ごとに決まりますが、
+  規則はまだ分かっていません）。win4wine では黒のままで、アクティブなタスクボタンの名前などで少しの画素が違います。
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。
