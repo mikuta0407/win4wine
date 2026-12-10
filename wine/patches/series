@@ -315,3 +315,5 @@
 0315-winbio-no-units.patch
 0316-user32-mui-icons.patch
 0317-vaultcli-no-service.patch
+0318-kernelbase-win7-intl-cpl.patch
+0319-win32u-font-file-info.patch

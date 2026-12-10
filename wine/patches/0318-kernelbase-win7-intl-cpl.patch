@@ -1,0 +1,249 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: What Windows 7's Region and Language asks of kernel32
+
+Purpose: Windows 7's Region and Language (intl.cpl) did not open; with the
+functions as stubs, it showed only one of its tabs.
+Windows behavior: intl.cpl asks NlsCheckPolicy whether each Regional and
+Language Options policy (the value names of Software\Policies\Microsoft\
+Control Panel\International: HideAdminOptions, HideCurrentLocation,
+HideLocaleSelectAndCustomize, RestrictUserLocales, PreventUserOverrides,
+HideLanguageSelection, CustomLocalesNoSelect, as public policy templates
+name them) restricts the user, and leaves out the tabs and groups that are
+restricted; it reports its changes to event tracing (NlsEventDataDescCreate,
+NlsWriteEtwEvent) and to the runtime (NlsUpdateLocale,
+NlsUpdateSystemLocale, NotifyUILanguageChange), and reads languages'
+attributes (GetUILanguageInfo, RtlGetUILanguageInfo).
+Wine before: kernel32 did not export them (intl.cpl did not load), and
+kernelbase's were stubs.
+Change: NlsCheckPolicy reads the named policy value from HKCU, then HKLM
+(set: a nonzero DWORD or a non-empty string); the reports succeed without
+doing anything, since Wine reads the user's settings from the registry on
+each call; GetUILanguageInfo and RtlGetUILanguageInfo give one installed,
+licensed, full language; RtlpSetPreferredUILanguages succeeds. Only the
+first argument of NlsCheckPolicy is known (traces).
+Scope: every program (only programs that use these functions).
+---
+ dlls/kernel32/kernel32.spec     | 14 +++----
+ dlls/kernelbase/kernelbase.spec | 13 +++---
+ dlls/kernelbase/locale.c        | 90 +++++++++++++++++++++++++++++++++++++++++
+ dlls/ntdll/locale.c             | 24 +++++++++++
+ dlls/ntdll/ntdll.spec           |  2 +
+ 5 files changed, 130 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index a23e24f..1552449 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -893,7 +893,7 @@
+ @ stdcall -import GetTimeFormatW(long long ptr wstr ptr long)
+ @ stdcall -import GetTimeZoneInformation(ptr)
+ @ stdcall -import GetTimeZoneInformationForYear(long ptr ptr)
+-# @ stub GetUILanguageInfo
++@ stdcall -import GetUILanguageInfo(long ptr ptr ptr ptr)
+ @ stdcall -arch=win64 GetUmsCompletionListEvent(ptr ptr)
+ # @ stub -arch=win64 GetUmsSystemThreadInformation
+ @ stdcall -import GetUserDefaultLCID()
+@@ -1131,18 +1131,18 @@
+ @ stdcall -import MultiByteToWideChar(long long str long ptr long)
+ @ stdcall -import NeedCurrentDirectoryForExePathA(str)
+ @ stdcall -import NeedCurrentDirectoryForExePathW(wstr)
+-# @ stub NlsCheckPolicy
++@ stdcall -import NlsCheckPolicy(wstr ptr ptr ptr ptr ptr)
+ # @ stub NlsConvertIntegerToString
+-# @ stub NlsEventDataDescCreate
++@ stdcall -import NlsEventDataDescCreate(ptr ptr ptr ptr ptr ptr)
+ # @ stub NlsGetCacheUpdateCount
+ # @ stub NlsResetProcessLocale
+-# @ stub NlsUpdateLocale
+-# @ stub NlsUpdateSystemLocale
+-# @ stub NlsWriteEtwEvent
++@ stdcall -import NlsUpdateLocale(ptr ptr ptr ptr ptr ptr)
++@ stdcall -import NlsUpdateSystemLocale(ptr ptr ptr ptr ptr ptr)
++@ stdcall -import NlsWriteEtwEvent(ptr ptr ptr ptr ptr ptr)
+ @ stdcall -import NormalizeString(long wstr long ptr long)
+ # @ stub NotifyMountMgr
+ @ stub NotifyNLSUserCache
+-# @ stub NotifyUILanguageChange
++@ stdcall NotifyUILanguageChange(ptr ptr ptr ptr ptr ptr) kernelbase.NotifyUILanguageChange
+ # @ stub NumaVirtualQueryNode
+ @ stdcall OpenConsoleW(wstr long long long)
+ @ stub OpenDataFile
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 914c2f9..0375753 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -786,7 +786,7 @@
+ @ stdcall GetTraceEnableFlags(int64) ntdll.EtwGetTraceEnableFlags
+ @ stdcall GetTraceEnableLevel(int64) ntdll.EtwGetTraceEnableLevel
+ @ stdcall -ret64 GetTraceLoggerHandle(ptr) ntdll.EtwGetTraceLoggerHandle
+-@ stub GetUILanguageInfo
++@ stdcall GetUILanguageInfo(long ptr ptr ptr ptr)
+ # @ stub GetUnicodeStringToEightBitSizeRoutine
+ # @ stub GetUnicodeStringToEightBitStringRoutine
+ @ stdcall GetUserDefaultGeoName(ptr long)
+@@ -1018,16 +1018,17 @@
+ # @ stub NamedPipeEventSelect
+ @ stdcall NeedCurrentDirectoryForExePathA(str)
+ @ stdcall NeedCurrentDirectoryForExePathW(wstr)
+-@ stub NlsCheckPolicy
++@ stdcall NlsCheckPolicy(wstr ptr ptr ptr ptr ptr)
+ @ stub NlsDispatchAnsiEnumProc
+-@ stub NlsEventDataDescCreate
++@ stdcall NlsEventDataDescCreate(ptr ptr ptr ptr ptr ptr)
+ @ stub NlsGetACPFromLocale
+ @ stub NlsGetCacheUpdateCount
+ @ stub NlsIsUserDefaultLocale
+-@ stub NlsUpdateLocale
+-@ stub NlsUpdateSystemLocale
++@ stdcall NlsUpdateLocale(ptr ptr ptr ptr ptr ptr)
++@ stdcall NlsUpdateSystemLocale(ptr ptr ptr ptr ptr ptr)
+ @ stdcall NlsValidateLocale(ptr long)
+-@ stub NlsWriteEtwEvent
++@ stdcall NlsWriteEtwEvent(ptr ptr ptr ptr ptr ptr)
++@ stdcall NotifyUILanguageChange(ptr ptr ptr ptr ptr ptr)
+ @ stdcall NormalizeString(long wstr long ptr long)
+ @ stub NotifyMountMgr
+ @ stub NotifyRedirectedStringChange
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index 142c2f5..72cbc98 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -9377,3 +9377,93 @@ int WINAPI GetTimeFormatEx( const WCHAR *name, DWORD flags, const SYSTEMTIME *sy
+     TRACE( "(%s,%lx,%p,%s,%p,%d)\n", debugstr_w(name), flags, systime, debugstr_w(format), buffer, len );
+     return get_time_format( locale, flags, systime, format, buffer, len );
+ }
++
++/***********************************************************************
++ *	NlsCheckPolicy   (kernelbase.@)
++ *
++ * Whether a Regional and Language Options policy restricts the user: the
++ * first argument names the policy value (HideAdminOptions,
++ * HideLocaleSelectAndCustomize, RestrictUserLocales, ...) under
++ * Software\Policies\Microsoft\Control Panel\International, in HKCU or HKLM.
++ * Windows 7's intl.cpl leaves out a tab or a group for each that is set.
++ */
++BOOL WINAPI NlsCheckPolicy( const WCHAR *name, ULONG_PTR unk1, ULONG_PTR unk2, ULONG_PTR unk3,
++                            ULONG_PTR unk4, ULONG_PTR unk5 )
++{
++    static const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    BOOL ret = FALSE;
++    unsigned int i;
++
++    TRACE( "%s\n", debugstr_w(name) );
++    if (!name) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(roots) && !ret; i++)
++    {
++        BYTE data[512];
++        DWORD type, size = sizeof(data);
++        HKEY key;
++
++        if (RegOpenKeyExW( roots[i], L"Software\\Policies\\Microsoft\\Control Panel\\International",
++                           0, KEY_READ, &key )) continue;
++        if (!RegQueryValueExW( key, name, NULL, &type, data, &size ))
++        {
++            if (type == REG_DWORD && size == sizeof(DWORD)) ret = *(DWORD *)data != 0;
++            else if (type == REG_SZ || type == REG_MULTI_SZ) ret = size > sizeof(WCHAR) && *(WCHAR *)data;
++        }
++        RegCloseKey( key );
++    }
++    return ret;
++}
++
++/* Windows 7's intl.cpl reports its changes to Windows' event tracing and to
++ * the client-server runtime, which refreshes its locale cache; Wine reads the
++ * user's settings from the registry on each call, so there is nothing to do. */
++
++ULONG_PTR WINAPI NlsEventDataDescCreate( ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4,
++                                         ULONG_PTR a5, ULONG_PTR a6 )
++{
++    TRACE( "\n" );
++    return TRUE;
++}
++
++ULONG_PTR WINAPI NlsWriteEtwEvent( ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4,
++                                   ULONG_PTR a5, ULONG_PTR a6 )
++{
++    TRACE( "\n" );
++    return TRUE;
++}
++
++ULONG_PTR WINAPI NlsUpdateLocale( ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4,
++                                  ULONG_PTR a5, ULONG_PTR a6 )
++{
++    FIXME( "%Ix %Ix: stub\n", a1, a2 );
++    return TRUE;
++}
++
++ULONG_PTR WINAPI NlsUpdateSystemLocale( ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4,
++                                        ULONG_PTR a5, ULONG_PTR a6 )
++{
++    FIXME( "%Ix %Ix: stub\n", a1, a2 );
++    return TRUE;
++}
++
++ULONG_PTR WINAPI NotifyUILanguageChange( ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4,
++                                         ULONG_PTR a5, ULONG_PTR a6 )
++{
++    FIXME( "%Ix %Ix: stub\n", a1, a2 );
++    return TRUE;
++}
++
++/***********************************************************************
++ *	GetUILanguageInfo   (kernelbase.@)
++ */
++BOOL WINAPI GetUILanguageInfo( DWORD flags, const WCHAR *languages, WCHAR *fallback, DWORD *count, DWORD *attrs )
++{
++    FIXME( "%#lx %s %p %p %p: semi-stub\n", flags, debugstr_w(languages), fallback, count, attrs );
++    if (count)
++    {
++        if (fallback && *count) *fallback = 0;
++        *count = 1;
++    }
++    if (attrs) *attrs = MUI_FULL_LANGUAGE | MUI_LANGUAGE_INSTALLED | MUI_LANGUAGE_LICENSED;
++    return TRUE;
++}
+diff --git a/dlls/ntdll/locale.c b/dlls/ntdll/locale.c
+index 4a93ea7..0c5076e 100644
+--- a/dlls/ntdll/locale.c
++++ b/dlls/ntdll/locale.c
+@@ -1456,3 +1456,27 @@ NTSTATUS WINAPI RtlIdnToUnicode( DWORD flags, const WCHAR *src, INT srclen, WCHA
+     *dstlen = out;
+     return STATUS_SUCCESS;
+ }
++
++/******************************************************************
++ *      RtlGetUILanguageInfo   (NTDLL.@)
++ */
++NTSTATUS WINAPI RtlGetUILanguageInfo( DWORD flags, const WCHAR *languages, WCHAR *fallback, DWORD *count, DWORD *attrs )
++{
++    FIXME( "%#lx %s %p %p %p: semi-stub\n", flags, debugstr_w(languages), fallback, count, attrs );
++    if (count)
++    {
++        if (fallback && *count) *fallback = 0;
++        *count = 1;
++    }
++    if (attrs) *attrs = MUI_FULL_LANGUAGE | MUI_LANGUAGE_INSTALLED | MUI_LANGUAGE_LICENSED;
++    return STATUS_SUCCESS;
++}
++
++/******************************************************************
++ *      RtlpSetPreferredUILanguages   (NTDLL.@)
++ */
++NTSTATUS WINAPI RtlpSetPreferredUILanguages( ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4 )
++{
++    FIXME( "%Ix %Ix %Ix %Ix: stub\n", a1, a2, a3, a4 );
++    return STATUS_SUCCESS;
++}
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 5aa6754..63dcb62 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1039,6 +1039,8 @@
+ @ stdcall RtlSetThreadErrorMode(long ptr)
+ # @ stub RtlSetThreadIsCritical
+ @ stdcall RtlSetThreadPreferredUILanguages(long ptr ptr)
++@ stdcall RtlGetUILanguageInfo(long ptr ptr ptr ptr)
++@ stdcall RtlpSetPreferredUILanguages(ptr ptr ptr ptr)
+ # @ stub RtlSetThreadPoolStartFunc
+ @ stdcall RtlSetTimeZoneInformation(ptr)
+ # @ stub RtlSetTimer

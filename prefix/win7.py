@@ -669,6 +669,12 @@ DEFAULT_PLANS = ('381b4222-f694-41f0-9685-ff5bb260df2e', '8c5e7fda-e8bf-4a96-9a8
 FLYOUT_KEY = r'Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\SysTray\\BattMeter\\Flyout'
 
 
+# The fonts the registry lists (Windows' "Fonts" key, as a .reg section names it)
+FONTS_KEY = r'Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'
+
+# Internet Options' Control Panel item (Wine's inetcpl.cpl)
+INTERNET_OPTIONS_KEY = r'HKCR\CLSID\{A3DD4F92-658A-410F-84FD-6FBBBEF2FFFE}'
+
 # Windows CardSpace's Control Panel item (infocardcpl.cpl)
 CARDSPACE_KEY = r'HKCR\CLSID\{78CB147A-98EA-4AA6-B0DF-C8681F69341C}'
 
@@ -713,6 +719,41 @@ def settings_dialogs(prefix, assets):
                 prefix.reg(card, 'System.ControlPanel.Category', 9, 'REG_DWORD')
                 prefix.reg(card, 'System.Software.TasksFileUrl', 'Internal')
                 prefix.reg(card + r'\DefaultIcon', None, resources + ',-4096', 'REG_EXPAND_SZ')
+        finally:
+            prefix.stop()
+    # Region and Language: the edition's number of display languages (Wine's
+    # default is Ultimate's); intl.cpl offers to install others only where
+    # more than one is allowed.
+    edition = json.loads((assets / 'media.json').read_text()).get('edition') \
+        if (assets / 'media.json').is_file() else None
+    allowed = 1000 if edition in ('Ultimate', 'Enterprise') else 1
+    if (assets / 'settings/intl.cpl').is_file() and registry_values(
+            prefix.path / 'system.reg', r'Software\\Wine\\LicenseInformation').get(
+            'Kernel-MUI-Number-Allowed') != f'dword:{allowed:08x}':
+        try:
+            prefix.reg(r'HKLM\Software\Wine\LicenseInformation', 'Kernel-MUI-Number-Allowed', allowed, 'REG_DWORD')
+        finally:
+            prefix.stop()
+    # Internet Options: Wine's inetcpl.cpl, with Windows 7's name, description
+    # and icon in the Control Panel (Network and Internet). Set once.
+    inetcpl = prefix.path / 'drive_c/w7/res/inetcpl.cpl'
+    if (assets / 'res/inetcpl.cpl').is_file() and not inetcpl.is_file():
+        lang_dir = json.loads((assets / 'media.json').read_text()).get('ui_language', 'en-US')
+        prefix.place(assets / 'res/inetcpl.cpl', inetcpl)
+        if (assets / f'res/{lang_dir}/inetcpl.cpl.mui').is_file():
+            prefix.place(assets / f'res/{lang_dir}/inetcpl.cpl.mui', inetcpl.parent / lang_dir / 'inetcpl.cpl.mui')
+        try:
+            key, strings = INTERNET_OPTIONS_KEY, r'@C:\w7\res\inetcpl.cpl'
+            prefix.reg(key, None, 'Internet Options')
+            prefix.reg(key, 'LocalizedString', strings + ',-4312', 'REG_EXPAND_SZ')
+            prefix.reg(key, 'InfoTip', strings + ',-4313', 'REG_EXPAND_SZ')
+            prefix.reg(key, 'System.ApplicationName', 'Microsoft.InternetOptions')
+            prefix.reg(key, 'System.ControlPanel.Category', 3, 'REG_DWORD')
+            prefix.reg(key, 'System.Software.TasksFileUrl', 'Internal')
+            prefix.reg(key + r'\DefaultIcon', None, r'C:\w7\res\inetcpl.cpl,-4487', 'REG_EXPAND_SZ')
+            prefix.reg(key + r'\Shell\Open\Command', None, r'%SystemRoot%\System32\rundll32.exe '
+                       r'%SystemRoot%\System32\shell32.dll,Control_RunDLL %SystemRoot%\System32\inetcpl.cpl',
+                       'REG_EXPAND_SZ')
         finally:
             prefix.stop()
     if (assets / 'settings/powercpl.dll').is_file() and not registry_values(prefix.path / 'system.reg', FLYOUT_KEY):
@@ -994,6 +1035,26 @@ def copy_fonts(dest, assets):
             shutil.copyfile(font, fonts / font.name)
 
 
+def register_fonts(prefix, assets):
+    """Windows 7's fonts in the prefix (copy_fonts) under their names in the
+    registry's Fonts key, as Windows lists them (fonts.json): Windows 7's Fonts
+    folder shows the fonts of that key. Wine finds the files without them."""
+    names = assets / 'fonts.json'
+    if not names.is_file():
+        return
+    fonts = prefix.path / 'drive_c/windows/Fonts'
+    registered = registry_values(prefix.path / 'system.reg', FONTS_KEY)
+    missing = {file: name for file, name in json.loads(names.read_text(encoding='utf-8')).items()
+               if (fonts / file).is_file() and name not in registered}
+    if not missing:
+        return
+    try:
+        for file, name in missing.items():
+            prefix.reg('HKLM\\' + FONTS_KEY.replace('\\\\', '\\'), name, file)
+    finally:
+        prefix.stop()
+
+
 def fonts_current(dest, lang):
     """Whether Japanese text still falls back to Meiryo.
 
@@ -1027,6 +1088,7 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
+        register_fonts(prefix, Path(config['assets']))
         network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():

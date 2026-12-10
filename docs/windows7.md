@@ -182,6 +182,24 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0317 の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
+- 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・
+  キーボードと言語・管理）が開きます。intl.cpl が kernel32 に求める関数（ポリシーの確認、変更の通知、言語の属性）は Wine の 0318 です。
+  ポリシーは Windows と同じ `Software\Policies\Microsoft\Control Panel\International` の値を読みます（値が無ければすべて出ます）。
+  表示言語を選ぶ欄は、エディションが許す表示言語の数（`Kernel-MUI-Number-Allowed`）が 1 のとき出ないので、Ultimate/Enterprise
+  以外では `win7.py stage` が 1 にします。形式の変更は `HKCU\Control Panel\International` に書かれ、タスク バーの時計も追従します。
+  **既知の差**: ロケールの名前は英語（「Japanese (Japan)」）で、システム ロケールは Linux のロケールに従います（「管理」タブから変えても
+  セッションは読みません）。
+- 「デスクトップのカスタマイズ」の「フォント」: Windows 7 のフォント フォルダー（fontext.dll と、フォントを並べる fms.dll）で、Linux の
+  フォント（ファミリーごと）と Windows 7 のフォントが並びます。fms.dll はフォントのファイルを GetFontFileInfo の大きさから得たパスで
+  探すので、Windows と同じパス（ドライブ文字から）と大きさを返す Wine の 0319 が要ります（前は最後の 1 文字が欠けて、レジストリの
+  ファイル名で登録されたビットマップ フォントの 5 つしか出ませんでした）。Windows 7 のフォントは、Windows と同じ名前
+  （「Meiryo & Meiryo Italic & ... (TrueType)」）でレジストリの Fonts キーに `win7.py stage` が入れます（名前は抽出時に部品の
+  マニフェストから `fonts.json` に読みます）。
+- 「ネットワークとインターネット」の「インターネット オプション」: Wine の inetcpl.cpl が開きます。コントロール パネルでの名前・説明・
+  アイコンは Windows 7 の inetcpl.cpl（`C:\w7\res`）のもので、`win7.py stage` が一度だけ登録します。Windows 7 のタスクのリンクは
+  Internet Explorer の登録を条件にしているので出ません。
+- 「コンピューターの簡単操作」と「自動再生」: Windows 7 の画面は開きますが、拡大鏡・ナレーター・自動再生などを Linux 側に結ぶものが
+  無いので入れていません（カテゴリは「表示する項目がありません」になります）。
 - コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`
   を起動し、Wine の shell32 にはその入口が無いので、Wine の 0259 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
   複製。WINE_PROGRAMS でないので Windows 7 の shell32 を使います）で動かし直します。Windows 7 と同じダイアログが開きます。「既定の

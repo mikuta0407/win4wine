@@ -12,6 +12,7 @@ downloaded; the ISO and the extracted files stay on this machine.
 """
 import argparse
 import hashlib
+import html
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -26,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 24
+EXTRACT_VERSION = 25
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -98,14 +99,17 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
 # so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0317's
-# vaultcli.dll has no vaults, as without the vault service). Placed in
-# system32 as DEVICES.
+# vaultcli.dll has no vaults, as without the vault service). Region and
+# Language (intl.cpl; Wine patch 0318 gives what it asks of kernel32) and the
+# Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0319 gives
+# the font files as Windows does). Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
             'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
             'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl',
             'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll',
-            'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll')
+            'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll',
+            'intl.cpl', 'fontext.dll', 'fms.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
@@ -120,7 +124,10 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
                        'microsoft-windows-u..ountcontrolsettings',
                        # Parental Controls, Windows CardSpace and Credential Manager
                        'microsoft-windows-parentalcontrolspanel', 'microsoft-windows-p..talcontrolssettings',
-                       'wcf-infocardcpl_cpl', 'microsoft-windows-security-vault-cpl')
+                       'wcf-infocardcpl_cpl', 'microsoft-windows-security-vault-cpl',
+                       # Region and Language, the Fonts folder, and Mouse and Keyboard's
+                       # items (the Hardware and Sound category's Mouse link)
+                       'microsoft-windows-intl', 'microsoft-windows-fontext', 'microsoft-windows-main')
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
@@ -171,6 +178,12 @@ COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', '
 # and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
 FONTS = {'ja': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|meiryo\w*\.ttc|msgothic\.ttc)$',
          'en': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf)$'}
+# The components of those fonts: only their names in the registry's Fonts key
+# are read (fonts.json), for the Fonts folder (prefix/win7.py). Their other
+# values (font substitutes, the console's font) are left out.
+FONT_COMPONENTS = ('microsoft-windows-font-truetype-segoeui', 'microsoft-windows-font-truetype-tahoma',
+                   'microsoft-windows-f..-microsoftsansserif', 'microsoft-windows-font-truetype-meiryo',
+                   'microsoft-windows-f..truetype-meiryobold', 'microsoft-windows-font-truetype-msgothic')
 # The localized names of the Start menu's folders.
 START_MENU = ('Start Menu', 'Start Menu/Programs', 'Start Menu/Programs/Startup',
               'Start Menu/Programs/Administrative Tools')
@@ -284,6 +297,10 @@ def select(paths, lang_dir, lang):
     want('Windows/System32/config/SYSTEM', 'hive/SYSTEM')
     # Read for the device classes' icons only (prefix/win7.py)
     want('Windows/System32/setupapi.dll', 'res/setupapi.dll')
+    # Read for Internet Options' name, description and icon in the Control
+    # Panel only (Wine's inetcpl.cpl opens; prefix/win7.py)
+    want('Windows/System32/inetcpl.cpl', 'res/inetcpl.cpl')
+    want(f'Windows/System32/{lang_dir}/inetcpl.cpl.mui', f'res/{lang_dir}/inetcpl.cpl.mui', required=False)
     # The translations of the network components' INF strings (their names),
     # which Wine's setupapi reads from DriverStore\<language> as Windows 7 does
     for path in paths:
@@ -332,6 +349,12 @@ def select(paths, lang_dir, lang):
             if not found:
                 raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
             wanted[paths[found[-1]]] = f'manifests/{folder}/{component}.manifest'
+    for component in FONT_COMPONENTS:
+        found = sorted((p for p in paths if re.match(
+            rf'windows/winsxs/manifests/amd64_{re.escape(component)}_31bf3856ad364e35_[\d.]+_[a-z-]+_[0-9a-f]+\.manifest$', p)),
+            key=version)
+        if found:
+            wanted[paths[found[-1]]] = f'manifests/fonts/{component}.manifest'
     for arch, prefixes in (('amd64', ('amd64',)), ('wow64', ('wow64', 'x86'))):
         for component in COMPONENTS:
             for prefix in prefixes:
@@ -405,6 +428,21 @@ def network_registry(path):
     return '\n'.join(lines) + '\n'
 
 
+def font_names(paths, fonts):
+    """The registry's names of the extracted fonts ({file: name}), from their components."""
+    names = {}
+    files = {p.name.lower() for p in fonts.iterdir()} if fonts.is_dir() else set()
+    for path in paths:
+        text = path.read_text(encoding='utf-8', errors='replace')
+        for key, body in re.findall(r'<registryKey keyName="([^"]*)"[^>]*>(.*?)</registryKey>', text, re.S):
+            if not key.rstrip('\\').lower().endswith('\\currentversion\\fonts'):
+                continue
+            for name, value in re.findall(r'<registryValue name="([^"]*)"[^>]*value="([^"]*)"', body):
+                if value.lower() in files:
+                    names[value.lower()] = html.unescape(name)
+    return dict(sorted(names.items()))
+
+
 def extract(iso, output):
     iso, output = iso.resolve(strict=True), output.resolve()
     if output.exists():
@@ -432,7 +470,8 @@ def extract(iso, output):
         run('7z', 'x', '-y', WIM, f'-o{files}', str(wim), f'@{listfile}', stdout=subprocess.DEVNULL)
         output.mkdir(parents=True)
         manifest = []
-        manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': [], 'settings': [], 'network': []}
+        manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': [], 'settings': [], 'network': [],
+                          'fonts': []}
         system_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/SYSTEM')
         components = network_infs(system_hive)
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
@@ -463,6 +502,8 @@ def extract(iso, output):
             (output / name).write_text(text, encoding='utf-16')
             for item in missing:
                 print(f'Registry entry left out ({arch}):', item, file=sys.stderr)
+        (output / 'fonts.json').write_text(json.dumps(font_names(manifest_paths['fonts'], output / 'fonts'),
+                                                      indent=2, ensure_ascii=False) + '\n')
         (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         (output / 'media.json').write_text(json.dumps(
             {'lang': lang, 'ui_language': lang_dir, 'image': int(index), 'edition': edition,
