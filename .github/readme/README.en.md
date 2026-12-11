@@ -97,8 +97,8 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
 - **Printers**: CUPS's printers are listed in Printers and Faxes; Properties, the print queue, Pause, the default printer
   and Delete reach CUPS. A PDF printer is set up. Printers are added with Linux's Print Settings. The CUPS part is in Wine,
   so every shell has it.
-- **Screen savers and the lock screen (XP shell, X11)**: XP's screen savers, and a lock screen in the look of XP's Welcome
-  screen on Win+L or when the lid is closed.
+- **Screen savers and the lock screen (X11)**: XP's, ReactOS's and Windows 7's screen savers, and a lock screen in the
+  look of the shell on Win+L or when the lid is closed.
 - **Folder windows**: the Details view shows Linux permissions, owner, group and path (XP shell); "Open in Linux
   Terminal" on the context menu (in the ReactOS and Windows 7 shells, on a folder window's background), XP's icons for
   file types, and Customize Notifications' list.
@@ -187,7 +187,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
 ```text
 LightDM ─ XP Welcome greeter (greeter/)
    └─ XP Shell session (session/supervisor.c)
-        ├─ Wine 11.0 + 342 patches (wine/patches/)
+        ├─ Wine 11.0 + 345 patches (wine/patches/)
         │    └─ XP's explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's or Windows 7's in their sessions)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)

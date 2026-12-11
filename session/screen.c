@@ -1,4 +1,4 @@
-/* The XP session's screen savers and lock screen, and what shares the screen
+/* The XP and Windows 7 sessions' screen savers and lock screen, and what shares the screen
  * with them: the permission prompt.
  *
  * The supervisor owns this and sleeps on its pipes (screen_fds) and processes
@@ -6,18 +6,18 @@
  * happened. It polls nothing, so an idle machine is not woken up.
  *
  *  - session/idle-watch.c says when the user is idle and when they come back,
- *    with XP's own settings from Display Properties (HKCU\Control Panel\Desktop
- *    in the prefix's user.reg, which is watched with inotify; the wineserver
- *    writes it within half a minute of a change).
- *  - The screen saver is the .scr the user chose, run with /s as XP runs it.
+ *    with the settings of XP's Display Properties or Windows 7's Screen Saver
+ *    Settings (HKCU\Control Panel\Desktop in the prefix's user.reg, which is
+ *    watched with inotify; the wineserver writes it within half a minute of a
+ *    change).
+ *  - The screen saver is the .scr the user chose, run with /s as Windows runs it.
  *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0252)
  *    says when the monitor goes off (DPMS, which the X server then does) and
  *    when the system goes to standby or hibernates (systemd, through logind,
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch 0304), and screen savers are
- *    left out (win7).
+ *    Control\Power in system.reg, Wine patch 0304).
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
  *    screen is unlocked.
@@ -770,7 +770,7 @@ static void apply_settings(Screen *s)
         s->power = scheme;
         s->have_power = true;
     }
-    char *command = current.timeout && !s->win7 ? g_strdup_printf("idle %d", current.timeout) : g_strdup("off");
+    char *command = current.timeout ? g_strdup_printf("idle %d", current.timeout) : g_strdup("off");
     if (!s->sent || strcmp(command, s->sent)) {
         /* Only a change: a new time starts idle-watch's report afresh. */
         g_free(s->sent);

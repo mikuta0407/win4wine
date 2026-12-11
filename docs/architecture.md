@@ -359,7 +359,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   あり（パッチ 0304）、`session/screen.c` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
   「ディスプレイの電源を切る」を DPMS に、「スリープ」（無ければ「休止状態」）を logind のスリープ・休止状態にします
   （電源と電池のどちらの値かは XP と同じく今の電源で決めます）。prefix の system.reg を見張るので、変えると 30 秒ほどで効きます。
-  Windows 7 のセッションでは idle-watch はこのためだけに動き、スクリーン セーバーはまだ動かしません。
+  idle-watch はスクリーン セーバーの待ち時間も XP と同じく見ます。
 - ReactOS のシェル: ReactOS の ISO（GPL）の設定画面を使います（`extract/reactos.py` の `SETTINGS`。日付と時刻、
   マウスとキーボード、電源オプション、サウンドとオーディオ デバイスとボリューム コントロール、画面、システム）。上の Wine の変更が
   そのまま効きます。管理者のパスワードの画面は ReactOS の見た目です（`greeter/permission-classic.c`。ReactOS の
@@ -432,7 +432,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0170、0229〜0231）を通して `linuxaccounts.dll` にアカウントを頼み、
   `account`（`session/account.c`）が polkit（`pkexec`）で root の補助プログラム（`session/account-root.c` の `win4wine-account` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。Windows 7 の「ユーザー アカウント」（usercpl.dll）も同じプロバイダーの 64bit 版
-  （`C:\w7\bin`）を使い、Wine の 0189、0335〜0341（一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
+  （`C:\w7\bin`）を使い、Wine の 0189、0338〜0344（一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
   （windows7.md）。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
@@ -446,13 +446,13 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### スクリーンセーバーとロック画面（X11）
 
-- `session/screen.c` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の XP の設定
-  （画面のプロパティ）から、スクリーンセーバー（XP の .scr を `/s` で）とロック画面を起動します。XP のロック画面
+- `session/screen.c` が、`session/idle-watch.c`（X の SYNC の IDLETIME）の知らせと、prefix の `user.reg` の設定
+  （XP の画面のプロパティ、Windows 7 のスクリーン セーバーの設定）から、スクリーンセーバー（.scr を `/s` で）とロック画面を起動します。XP のロック画面
   （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
   （`greeter/shell-lock.c`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
   Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.c` で
   描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
-  スタート メニューのシャットダウンの横のメニューにも「ユーザーの切り替え」があり（0334。Windows 7 の shlwapi が見る
+  スタート メニューのシャットダウンの横のメニューにも「ユーザーの切り替え」があり（0337。Windows 7 の shlwapi が見る
   suite mask と、prefix の複数セッションのライセンスの値）、`WinStationDisconnect` が `lock-request` に `switch` と書き、
   セッションはロックしてから同じくログオン画面を出します。ログオン画面で同じ利用者が入り直すと、LightDM が logind の
   `UnlockSession` を呼び、`logind-watch` がそれを伝えてロック画面を閉じます（パスワードを 2 度聞きません。どのシェルでも）。
@@ -506,7 +506,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |
-| スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面。スクリーンセーバーは ReactOS だけ） |
+| スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面とスクリーンセーバー） |
 | 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
 | Linux の列、ファイルの種類の XP のアイコン | ○ | × |
 

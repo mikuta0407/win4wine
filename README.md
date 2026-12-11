@@ -60,7 +60,7 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
 - **プリンタ**: CUPS のプリンタが「プリンタと FAX」に並び、プロパティ、印刷キュー、一時停止、通常使うプリンタ、削除が
   CUPS に伝わります。PDF を作るプリンタも用意します。プリンタの追加は Linux の「プリンタの設定」で行います。
   CUPS とのやり取りは Wine の中なので、どのシェルでも使えます。
-- **スクリーンセーバーとロック画面（X11）**: XP と ReactOS のスクリーンセーバーが選べます。Win+L や、ふたを閉じたときに、
+- **スクリーンセーバーとロック画面（X11）**: XP、ReactOS、Windows 7 のスクリーンセーバーが選べます。Win+L や、ふたを閉じたときに、
   シェルの見た目のロック画面が出ます（XP のようこそ画面、Windows 7 の Win+L の画面、ReactOS の「コンピュータはロック中です」）。
 - **フォルダの窓の追加**: 詳細表示に Linux のパーミッション、所有者、グループ、パスの列が出ます（XP のシェル）。
   右クリックの「Linux の端末で開く」（ReactOS と Windows 7 のシェルではフォルダの窓の背景の右クリック）、ファイルの種類ごとの
@@ -187,7 +187,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```text
 LightDM ─ XP のようこそ画面 (greeter/)
    └─ XP Shell セッション (session/supervisor.c)
-        ├─ Wine 11.0 + 342 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 345 本のパッチ (wine/patches/)
         │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）

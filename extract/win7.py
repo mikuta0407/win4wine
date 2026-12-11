@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 32
+EXTRACT_VERSION = 33
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -93,14 +93,14 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
 # patches 0186 to 0188 and 0320 to 0322 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0189 and 0335 to 0341; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0189 and 0338 to 0344; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0342's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0345's
 # vaultcli.dll has no vaults, as without the vault service). Region and
 # Language (intl.cpl; Wine patch 0324 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
@@ -111,7 +111,9 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # it, from Wine's surrogate as Windows 7 does: Wine patch 0200 passes the
 # bitmaps on), the country theme's name (mctres.dll) and the search folder
 # that the Desktop Background page lists a location's pictures with
-# (SearchFolder.dll; without it the page stayed at the solid colors).
+# (SearchFolder.dll; without it the page stayed at the solid colors), and
+# the screen savers that its Screen Saver Settings list and the session runs
+# (session/screen.c).
 # Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
@@ -120,7 +122,8 @@ SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.
             'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll',
             'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll',
             'intl.cpl', 'fontext.dll', 'fms.dll', 'input.dll', 'PhotoMetadataHandler.dll', 'mctres.dll',
-            'SearchFolder.dll')
+            'SearchFolder.dll', 'Bubbles.scr', 'Mystify.scr', 'PhotoScreensaver.scr', 'Ribbons.scr',
+            'scrnsave.scr', 'ssText3d.scr')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
