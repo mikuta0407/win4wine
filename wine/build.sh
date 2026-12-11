@@ -57,6 +57,10 @@ grep -q '^#define SONAME_LIBCUPS' include/config.h ||
 # settings do not reach the system.
 grep -q '^PULSE_LIBS = .*-lpulse' Makefile ||
     { echo 'Wine would have no PulseAudio/PipeWire sound: install libpulse-dev (Arch: libpulse)' >&2; exit 1; }
+# Without it Windows Media files are not decoded, and Windows 7's games,
+# which load their sounds through it, close at start.
+grep -q '^GSTREAMER_LIBS = .*-lgstreamer' Makefile ||
+    { echo 'Wine would not decode Windows Media: install libgstreamer1.0-dev and libgstreamer-plugins-base1.0-dev (Arch: gstreamer, gst-plugins-base)' >&2; exit 1; }
 if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
     # For scripts/progress.py: the compiler runs that make has left to do
     echo '>>> Counting the files to compile'
