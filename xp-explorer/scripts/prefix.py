@@ -313,7 +313,7 @@ def stage(prefix):
     windows = prefix / 'drive_c/windows'
     if (system / 'rundll32.exe').is_file() and not (windows / 'rundll32.exe').is_file():
         shutil.copyfile(system / 'rundll32.exe', windows / 'rundll32.exe')
-    # ... and with XP's common controls 6 beside it, which Wine patch 0149 lets
+    # ... and with XP's common controls 6 beside it, which Wine patch 0152 lets
     # shell processes load from their own folder: Luna tabs and buttons.
     xp_controls = prefix / 'drive_c/xp/comctl32.dll'
     if xp_controls.is_file() and (prefix / '.patched-wine').is_file():
@@ -462,7 +462,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
               UNIX_ROOT, '1', 'REG_DWORD')
     texts.append(r.text())
     # XP's system icons (IDI_APPLICATION and the message box icons) are read
-    # from XP's user32.dll as data (win4wine patch 0141), under a name that is
+    # from XP's user32.dll as data (win4wine patch 0144), under a name that is
     # not taken for the loaded user32.
     user32 = assets / 'resources/user32.dll'
     if user32.is_file():
@@ -479,7 +479,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
     # script, which only its DllRegisterServer applies, as XP's setup ran it.
     if shimgvw.is_file():
         # It writes a printto command only where there is none, and Wine before
-        # patch 0158 stored half of it: those go first.
+        # patch 0161 stored half of it: those go first.
         with tempfile.TemporaryDirectory() as temp:
             reg = Path(temp) / 'image-printto.reg'
             reg.write_text('Windows Registry Editor Version 5.00\r\n\r\n' +
@@ -712,7 +712,7 @@ def create(assets, prefix, wine):
             themes = windows / 'Resources/Themes'
         shutil.copytree(assets / 'themes', themes, dirs_exist_ok=True)
     # XP's common controls 6 (SP3's 6.0.2600.5512): XP's taskbar and toolbars need it.
-    # With win4wine's Wine (patch 0149) XP Explorer takes it from beside itself and
+    # With win4wine's Wine (patch 0152) XP Explorer takes it from beside itself and
     # the assembly goes in winsxs as win4wine does; with a stock Wine, XP's v6
     # replaces comctl32 in syswow64 for XP Explorer (stage() drops Wine's x86 v6).
     for manifest in (assets / 'sxs').rglob('controls.man'):

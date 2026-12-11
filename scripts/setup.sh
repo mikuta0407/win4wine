@@ -7,7 +7,8 @@
 #                    [--wine-install DIR | --jobs N]
 #   scripts/setup.sh --shell reactos [--lang ja|en] [--theme T] [--greeter] [--dpi N]
 #                    [--wayland] [--wine-install DIR | --jobs N]
-#   scripts/setup.sh --shell win7 --media ISO [--greeter] [--dpi N] [--wine-install DIR | --jobs N]
+#   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
+#                    [--wine-install DIR | --jobs N]
 #
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
 #                  --shell win7, the user's Windows 7 SP1 x64 ISO
@@ -31,7 +32,8 @@
 #                  classic (with the classic Start menu), for a new prefix; given
 #                  explicitly, it is applied to an existing prefix too. For the
 #                  ReactOS shell: classic (the default) or one of ReactOS's visual
-#                  styles, lautus, lunar or mizu
+#                  styles, lautus, lunar or mizu. For the Windows 7 shell: basic
+#                  (Windows 7 Basic, the default) or classic (Windows Classic)
 #   --dpi N        the screen's DPI as XP sets it (LogPixels): 96 (normal), 120 (large)
 #                  or any value from 19 to 480; for the XP shell, the Linux
 #                  applications in its session and the Welcome screen
@@ -81,7 +83,7 @@ while (($#)); do
         --greeter) greeter=yes; shift ;;
         --no-greeter) greeter=no; shift ;;
         --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
-        --theme) theme=${2:?--theme needs luna or classic}; theme_given=yes; shift 2 ;;
+        --theme) theme=${2:?--theme needs a theme name}; theme_given=yes; shift 2 ;;
         --dpi) dpi=${2:?--dpi needs a number}; shift 2 ;;
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
@@ -95,7 +97,9 @@ done
 if [[ $shell == win7 ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 7 ISO with --media (see --help)\n' >&2; exit 2; }
     [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 7 shell follows its media\n' >&2; exit 2; }
-    [[ $theme_given == no ]] || { printf -- '--theme is not available for the Windows 7 shell yet\n' >&2; exit 2; }
+    [[ $theme_given == yes ]] || theme=basic
+    [[ $theme == basic || $theme == classic ]] ||
+        { printf -- '--theme for the Windows 7 shell is basic or classic\n' >&2; exit 2; }
     [[ -z $smoothing ]] || { printf -- '--font-smoothing is for the XP shell\n' >&2; exit 2; }
 elif [[ $shell == reactos ]]; then
     [[ -z $media ]] || { printf -- '--media is for the XP shell; the ReactOS shell needs no media\n' >&2; exit 2; }
@@ -564,12 +568,17 @@ elif [[ $shell == win7 ]]; then
 
     step 'Windows 7 shell prefix'
     prefix=$local/prefix-win7
-    if [[ -f $prefix/win7-shell.json ]]; then
+    if [[ -f $prefix/win7-shell.json && $theme_given == yes ]]; then
+        xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/win7.py" theme "$prefix" "$theme" --wine "$wine" \
+            >> "$local/prefix-win7.log" 2>&1 ||
+            { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the theme failed; see .local/prefix-win7.log\n' >&2; exit 1; }
+        printf 'Theme: %s\n' "$theme"
+    elif [[ -f $prefix/win7-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
         xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/win7.py" create "$assets" "$prefix" \
-            --home "$HOME" --wine "$wine" > "$local/prefix-win7.log" 2>&1 ||
+            --home "$HOME" --wine "$wine" --theme "$theme" > "$local/prefix-win7.log" 2>&1 ||
             { tail -20 "$local/prefix-win7.log" >&2; printf 'Prefix creation failed; see .local/prefix-win7.log\n' >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
     fi

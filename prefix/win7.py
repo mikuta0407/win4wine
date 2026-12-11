@@ -115,6 +115,11 @@ class Prefix:
         self.path = path
         self.wine = Path(shutil.which(str(wine)) or wine).resolve(strict=True)
         self.lang = lang
+        # Windows 7 Basic or Windows Classic (setup.sh --theme)
+        try:
+            self.theme = json.loads((path / MARKER).read_text()).get('theme', 'basic')
+        except (OSError, ValueError):
+            self.theme = 'basic'
         locale = LOCALES[lang]
         self.env = dict(os.environ, WINEPREFIX=str(path), WINEDEBUG=os.environ.get('WINEDEBUG', '-all'),
                         WINEDLLOVERRIDES='mscoree,mshtml=', LANG=locale, LC_ALL=locale)
@@ -131,11 +136,18 @@ class Prefix:
     def reg(self, key, name, value, kind='REG_SZ'):
         self.run('reg', 'add', key, *(('/ve',) if name is None else ('/v', name)), '/t', kind, '/d', str(value), '/f')
 
+    # The session runs in the prefix (set_theme): its server must stay.
+    live = False
+
     def wait(self):
+        if self.live:
+            return
         server = str(self.wine.with_name('wineserver'))
         subprocess.run([server, '-w'], env=self.env, check=False, timeout=120)
 
     def stop(self):
+        if self.live:
+            return
         # Wine's services stay until the server times out; end them so that a
         # wait does not block, and the registry is saved.
         server = str(self.wine.with_name('wineserver'))
@@ -175,7 +187,7 @@ class Prefix:
                 self.place(source, system / source.parent.name / source.name)
         # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
         # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
-        # Windows 7's shell32 has in it (Wine 0296), as the Control Panel's Folder
+        # Windows 7's shell32 has in it (Wine 0299), as the Control Panel's Folder
         # Options and Taskbar and Start Menu.
         rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
         if rundll32.is_file():
@@ -328,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0308 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0311 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -338,20 +350,29 @@ class Prefix:
         icons = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
         for clsid in HIDDEN_DESKTOP_ITEMS:
             self.reg(icons, clsid, 1, 'REG_DWORD')
+        self.wallpaper()
+
+    def wallpaper(self):
+        """Windows 7's wallpaper; none in Windows Classic."""
         user = pwd.getpwuid(os.getuid()).pw_name
         wallpaper = Path(f'users/{user}/AppData/Roaming/Microsoft/Windows/Themes/TranscodedWallpaper.bmp')
-        if (self.path / 'drive_c' / wallpaper).is_file():
+        if (self.path / 'drive_c' / wallpaper).is_file() and self.theme != 'classic':
             desktop = r'HKCU\Control Panel\Desktop'
-            self.reg(desktop, 'Wallpaper', 'C:\\' + str(wallpaper).replace('/', '\\'))
+            path = 'C:\\' + str(wallpaper).replace('/', '\\')
+            self.reg(desktop, 'Wallpaper', path)
             self.reg(desktop, 'WallpaperStyle', '10')
             self.reg(desktop, 'TileWallpaper', '0')
+            if self.live:
+                # the running shell's desktop takes it (with the visual style
+                # set after it: set_theme)
+                self.run(str(ROOT / '.local/bridge/theme-settings.exe'), 'wallpaper', path)
 
 
 def windows_path(path):
     return 'Z:' + str(Path(path).resolve()).replace('/', '\\')
 
 
-def create(assets, dest, home, wine):
+def create(assets, dest, home, wine, theme='basic'):
     assets, dest, home = assets.resolve(strict=True), dest.resolve(), home.resolve(strict=True)
     if dest.exists():
         raise SystemExit(f'Refusing existing prefix: {dest}')
@@ -384,6 +405,7 @@ def create(assets, dest, home, wine):
                         prefix.system / f'{name}.dll')
         wow64_files(prefix, assets, ui)
         shell_only_files(prefix, assets)
+        classic_style(prefix, assets)
         prefix.copy(assets / 'sxs/comctl32.dll', assets / f'sxs/{ui}/comctl32.dll.mui', c / 'w7/comctl32.dll')
         system_icons(dest, assets)
         notepad_strings(dest, assets)
@@ -407,6 +429,7 @@ def create(assets, dest, home, wine):
         prefix.wait()
         settings(prefix, lang)
         prefix.wait()
+        prefix.theme = theme
         appearance(prefix)
     finally:
         prefix.stop()
@@ -422,7 +445,8 @@ def create(assets, dest, home, wine):
     # The registry settings the session's stage keeps.
     stage_registrations(prefix)
     (dest / MARKER).write_text(json.dumps({'assets': str(assets), 'home': str(home), 'wine': str(prefix.wine),
-                                           'lang': lang, 'edition': media['edition']}, indent=2) + '\n')
+                                           'lang': lang, 'edition': media['edition'], 'theme': theme},
+                                          indent=2) + '\n')
     print(f'Prefix ready: {dest}')
 
 
@@ -765,8 +789,8 @@ def settings_dialogs(prefix, assets):
 
 
 # User Accounts over the Linux users: the account provider that Wine's
-# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0183,
-# 0214 and 0309 to 0315), 64-bit for Windows 7's shell, with its
+# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0186,
+# 0217 and 0312 to 0318), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
@@ -806,15 +830,15 @@ def accounts(prefix):
 
 
 # Network Connections' classes that Wine's netman.dll serves in the process
-# (Wine patch 0256): the connection managers and a LAN connection, which
+# (Wine patch 0259): the connection managers and a LAN connection, which
 # Windows 7 serves from its Network Connections service. Combase creates
 # them in the process for a local server's request (LocalServerInProcess,
-# Wine patch 0255).
+# Wine patch 0258).
 NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
                   '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
 # The Network List Manager's private class, which the Network and Sharing
 # Center and the network icon ask the Network List Service for; Wine's
-# netprofm.dll serves it in the process (Wine patch 0272).
+# netprofm.dll serves it in the process (Wine patch 0275).
 NLM_CLASS = '{A47979D2-C419-11D9-A5B4-001185AD2B89}'
 # The network components' notify objects, which Windows 7's setup registers
 # from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
@@ -844,7 +868,7 @@ def network(prefix, assets):
     system_files(prefix, assets, 'network', 'Network Connections')
     for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
         prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
-    # the mouse and keyboard devices' INFs (Wine patch 0301), out of Wine's own driver search
+    # the mouse and keyboard devices' INFs (Wine patch 0304), out of Wine's own driver search
     for path in sorted((assets / 'network/inf').glob('*.inf')):
         prefix.place(path, prefix.path / 'drive_c/windows/inf/win4wine' / path.name)
     if (assets / 'res/setupapi.dll').is_file():
@@ -953,6 +977,19 @@ def start_panel_defaults(prefix, assets):
         marker.write_text('1\n')
 
 
+def classic_style(prefix, assets):
+    """Windows Classic's look of the shell's views (Explorer, the Control Panel and
+    the file dialogs): the shellstyle.dll that Windows 7 keeps in System32 and
+    SysWOW64 for no visual style (without it the views stay empty), with the
+    shell DLLs (place_files). Prefixes made before EXTRACT_VERSION 27 get it once
+    setup.sh has extracted again."""
+    ui = json.loads((assets / 'media.json').read_text())['ui_language']
+    for folder, system in (('native', 'system32'), ('wow64', 'syswow64')):
+        source, target = assets / f'{system}/shellstyle.dll', prefix.path / f'drive_c/w7/{folder}/shellstyle.dll'
+        if source.is_file() and not target.is_file():
+            prefix.copy(source, assets / f'{system}/{ui}/shellstyle.dll.mui', target)
+
+
 def shell_only_files(prefix, assets):
     """The shell's own DLLs (SHELL_ONLY), 64-bit and 32-bit, where they are missing:
     prefixes made by win4wine 0.9.0 to 0.12.0 lack them (the shell did not start).
@@ -990,13 +1027,71 @@ def settings(prefix, lang):
         prefix.reg('HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\' + suffix, 'Personal', 'H:\\')
 
 
+# Windows Classic's font (classic.theme's Metrics: themeui.dll's strings 2037 to 2042)
+CLASSIC_FONTS = {'ja': ('MS UI Gothic', -12), 'en': ('Tahoma', -11)}
+
+
 def appearance(prefix):
-    """Windows 7 Basic: Aero's visual style, and its fonts saved as the user's."""
+    """Windows 7 Basic: Aero's visual style, and its fonts saved as the user's.
+    Windows Classic (prefix.theme): no visual style, Windows 7's classic sizes and
+    font, Wine's classic colors and no wallpaper (theme-settings.c)."""
     env = dict(prefix.env, WIN4WINE_EXTERNAL_SHELL='1', WIN4WINE_SHELL='win7')
     prefix.run(str(ROOT / '.local/bridge/theme-settings.exe'), 'msstyles',
                r'C:\windows\Resources\Themes\Aero\aero.msstyles', 'NormalColor', 'NormalSize', env=env)
     prefix.wait()
     prefix.run(str(ROOT / '.local/bridge/theme-fonts.exe'), env=env)
+    fonts = r'HKCU\Software\Wine\Fonts'
+    if prefix.theme == 'classic':
+        prefix.wait()
+        face, height = CLASSIC_FONTS[prefix.lang]
+        prefix.run(str(ROOT / '.local/bridge/theme-settings.exe'), 'win7-classic', face, str(height), env=env)
+        # Bold captions and the Start button in MS UI Gothic: Windows widens the
+        # embedded bitmaps; Wine smooths a synthetic bold unless told to follow
+        # the font's gasp table (read when the session starts)
+        prefix.reg(fonts, 'AntialiasFakeBoldOrItalic', 'N')
+    else:
+        prefix.run('reg', 'delete', fonts, '/v', 'AntialiasFakeBoldOrItalic', '/f', check=False)
+
+
+def set_theme(path, theme, wine=None):
+    """Switch an existing prefix to Windows 7 Basic or Windows Classic (setup.sh --theme)."""
+    config = json.loads((path / MARKER).read_text())
+    prefix = Prefix(path, wine or session_wine(path) or config['wine'], config.get('lang', 'ja'))
+    prefix.theme = theme
+    # In the running session the change applies at once (the bold text's
+    # rendering follows at the next logon: AntialiasFakeBoldOrItalic). The
+    # helpers run in the session's environment (its display, not setup.sh's
+    # xvfb-run).
+    session = session_environ(path)
+    if session:
+        prefix.live = True
+        prefix.env = dict(session, WINEDEBUG='-all')
+    try:
+        # Explorer shows Windows 7 Basic's wallpaper once it is set before the
+        # visual style (seen in the session; set after it, the desktop stayed plain)
+        prefix.wallpaper()
+        appearance(prefix)
+    finally:
+        prefix.stop()
+    config['theme'] = theme
+    (path / MARKER).write_text(json.dumps(config, indent=2) + '\n')
+
+
+def session_environ(path):
+    """The environment of this user's Windows 7 shell running in the prefix at
+    PATH, or None."""
+    for proc in Path('/proc').iterdir():
+        try:
+            if not proc.name.isdigit() or proc.stat().st_uid != os.getuid():
+                continue
+            if (proc / 'comm').read_text().strip() != 'w7-explorer.exe':
+                continue
+            environ = (proc / 'environ').read_bytes().split(b'\0')
+        except OSError:
+            continue
+        if b'WINEPREFIX=' + bytes(path) in environ:
+            return dict(os.fsdecode(item).split('=', 1) for item in environ if b'=' in item)
+    return None
 
 
 def stage_registrations(prefix):
@@ -1107,6 +1202,7 @@ def stage(dest, wine=None):
         input_languages(prefix, Path(config['assets']))
         network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
+        classic_style(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:
@@ -1195,6 +1291,11 @@ if __name__ == '__main__':
     p.add_argument('prefix', type=Path)
     p.add_argument('--home', type=Path, default=Path.home())
     p.add_argument('--wine', default=os.environ.get('WINE', 'wine'))
+    p.add_argument('--theme', choices=('basic', 'classic'), default='basic')
+    p = commands.add_parser('theme', help='switch to Windows 7 Basic or Windows Classic')
+    p.add_argument('prefix', type=Path)
+    p.add_argument('theme', choices=('basic', 'classic'))
+    p.add_argument('--wine')
     p = commands.add_parser('stage')
     p.add_argument('prefix', type=Path)
     p.add_argument('--wine')
@@ -1205,11 +1306,14 @@ if __name__ == '__main__':
     p.add_argument('--wine')
     args = parser.parse_args()
     if args.command == 'create':
-        create(args.assets, args.prefix, args.home, args.wine)
+        create(args.assets, args.prefix, args.home, args.wine, args.theme)
         raise SystemExit(0)
     path = args.prefix.resolve(strict=True)
     if not (path / MARKER).is_file():
         raise SystemExit('Not a Windows 7 shell prefix')
+    if args.command == 'theme':
+        set_theme(path, args.theme, args.wine)
+        raise SystemExit(0)
     if args.command == 'builtin':
         config = json.loads((path / MARKER).read_text())
         prefix = Prefix(path, args.wine or session_wine(path) or config['wine'], config.get('lang', 'ja'))

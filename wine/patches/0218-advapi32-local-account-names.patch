@@ -1,0 +1,158 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32: the accounts of XP's User Accounts have names
+
+Purpose: XP's User Accounts (netplwiz.dll) names the accounts it lists and adds
+with LookupAccountSidW and LookupAccountNameW. After it adds "anna", it looks
+the name up, and an error there ends the wizard with "An error occurred while
+trying to add the user".
+XP behavior: the names of the computer's accounts are found by LookupAccount*
+(traced on the bench with +advapi: LookupAccountNameW of L"anna" after the
+NetUserAdd).
+Windows behavior: the Security Accounts Manager names its accounts.
+Wine before: LookupAccountSidW names the well-known SIDs, the computer and the
+user who runs Wine (S-1-5-21-0-0-0-1000); any other RID fails with
+ERROR_NONE_MAPPED. LookupAccountNameW names the well-known accounts and that
+user, and fails for any other name.
+Change: where those answers would be ERROR_NONE_MAPPED, in processes of the XP
+shell they ask the provider of this computer's accounts that AccountProvider of
+HKLM\Software\win4wine names (win4wine's linuxaccounts.dll, which reads the
+Linux users): AccountProviderLookupSid and AccountProviderLookupName. The
+well-known SIDs and RID 1000 never reach it, so the DLL is not loaded for them.
+Evidence: tests/accounts.c (LookupAccountNameW of COMPUTER\tester), and the
+Add wizard of control userpasswords2 on the bench, which now finishes.
+Scope: opt-in (WIN4WINE_EXTERNAL_SHELL), only with a provider registered.
+---
+ dlls/advapi32/security.c | 78 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 78 insertions(+)
+
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index 8f4c1fd..5f3b7b3 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -38,6 +38,7 @@
+ #include "objbase.h"
+ #include "iads.h"
+ #include "advapi32_misc.h"
++#include "wine/win4wine.h"
+ #include "lmcons.h"
+ #include "userenv.h"
+ 
+@@ -45,6 +46,8 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(advapi);
+ 
++static void *get_account_provider_proc( const char *name );
++
+ static DWORD trustee_to_sid(DWORD nDestinationSidLength, PSID pDestinationSid, PTRUSTEEW pTrustee);
+ 
+ typedef struct _MAX_SID
+@@ -883,6 +886,7 @@ LookupAccountSidW(
+     SID_NAME_USE use = 0;
+     LPWSTR computer_name = NULL;
+     LPWSTR account_name = NULL;
++    BOOL (WINAPI *lookup_sid)( PSID, WCHAR *, DWORD *, WCHAR *, DWORD *, SID_NAME_USE * );
+ 
+     TRACE("(%s,sid=%s,%p,%p(%lu),%p,%p(%lu),%p)\n",
+ 	  debugstr_w(system),debugstr_sid(sid),
+@@ -989,6 +993,30 @@ LookupAccountSidW(
+         }
+     }
+ 
++    if (dm == NULL && (lookup_sid = get_account_provider_proc( "AccountProviderLookupSid" )))
++    {
++        WCHAR provider_name[UNLEN + 1], provider_domain[MAX_COMPUTERNAME_LENGTH + 1];
++        DWORD name_chars = ARRAY_SIZE(provider_name), domain_chars = ARRAY_SIZE(provider_domain);
++        SID_NAME_USE provider_use;
++
++        if (lookup_sid( sid, provider_name, &name_chars, provider_domain, &domain_chars, &provider_use ))
++        {
++            /* The names take the places of the ones above, which the end frees. */
++            free(account_name);
++            free(computer_name);
++            account_name = malloc( (lstrlenW( provider_name ) + 1) * sizeof(WCHAR) );
++            computer_name = malloc( (lstrlenW( provider_domain ) + 1) * sizeof(WCHAR) );
++            if (account_name && computer_name)
++            {
++                lstrcpyW( account_name, provider_name );
++                lstrcpyW( computer_name, provider_domain );
++                ac = account_name;
++                dm = computer_name;
++                use = provider_use;
++            }
++        }
++    }
++
+     if (dm) {
+         DWORD ac_len = lstrlenW(ac);
+         DWORD dm_len = lstrlenW(dm);
+@@ -1148,6 +1176,28 @@ LookupAccountNameA(
+     return ret;
+ }
+ 
++/* A function of the provider of this computer's accounts (win4wine's
++ * linuxaccounts.dll, which XP's User Accounts uses through netapi32, patch
++ * 0217). Only asked for the accounts that nothing else names: in the XP
++ * shell's processes, the DLL that AccountProvider of HKLM\Software\win4wine
++ * names. */
++static void *get_account_provider_proc( const char *name )
++{
++    static HMODULE provider;
++    WCHAR path[MAX_PATH];
++    DWORD size = sizeof(path);
++    HMODULE module;
++
++    if (!win4wine_external_shell()) return NULL;
++    if (!provider)
++    {
++        if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"AccountProvider", RRF_RT_REG_SZ, NULL,
++                          path, &size ) || !(module = LoadLibraryW( path ))) return NULL;
++        if (InterlockedCompareExchangePointer( (void **)&provider, module, NULL )) FreeLibrary( module );
++    }
++    return (void *)GetProcAddress( provider, name );
++}
++
+ /******************************************************************************
+  * lookup_user_account_name
+  */
+@@ -1431,6 +1481,7 @@ BOOL WINAPI LookupAccountNameW( LPCWSTR lpSystemName, LPCWSTR lpAccountName, PSI
+ {
+     BOOL ret, handled;
+     LSA_UNICODE_STRING account;
++    BOOL (WINAPI *lookup_name)( const WCHAR *, PSID, DWORD *, WCHAR *, DWORD *, SID_NAME_USE * );
+ 
+     TRACE("%s %s %p %p %p %p %p\n", debugstr_w(lpSystemName), debugstr_w(lpAccountName),
+           Sid, cbSid, ReferencedDomainName, cchReferencedDomainName, peUse);
+@@ -1461,6 +1512,33 @@ BOOL WINAPI LookupAccountNameW( LPCWSTR lpSystemName, LPCWSTR lpAccountName, PSI
+     if (handled)
+         return ret;
+ 
++    /* Other accounts of this computer are the provider's. */
++    if ((lookup_name = get_account_provider_proc( "AccountProviderLookupName" )))
++    {
++        BYTE sid_buffer[SECURITY_MAX_SID_SIZE];
++        WCHAR domain_buffer[MAX_COMPUTERNAME_LENGTH + 1];
++        DWORD sid_size = sizeof(sid_buffer), domain_size = ARRAY_SIZE(domain_buffer), domain_length;
++        SID_NAME_USE provider_use;
++
++        if (lookup_name( lpAccountName, (PSID)sid_buffer, &sid_size, domain_buffer, &domain_size, &provider_use ))
++        {
++            domain_length = lstrlenW( domain_buffer );
++            if (!Sid || !ReferencedDomainName || *cbSid < sid_size || *cchReferencedDomainName <= domain_length)
++            {
++                *cbSid = sid_size;
++                *cchReferencedDomainName = domain_length + 1;
++                SetLastError( ERROR_INSUFFICIENT_BUFFER );
++                return FALSE;
++            }
++            memcpy( Sid, sid_buffer, sid_size );
++            *cbSid = sid_size;
++            lstrcpyW( ReferencedDomainName, domain_buffer );
++            *cchReferencedDomainName = domain_length;
++            *peUse = provider_use;
++            return TRUE;
++        }
++    }
++
+     SetLastError( ERROR_NONE_MAPPED );
+     return FALSE;
+ }

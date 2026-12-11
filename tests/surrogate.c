@@ -1,5 +1,5 @@
 /* A class that runs in a DLL surrogate: does CoCreateInstance still start one?
- * (Wine patch 0160 changes how combase looks the class's AppID up.)
+ * (Wine patch 0163 changes how combase looks the class's AppID up.)
  *
  * FOR THE BENCH ONLY: for the time of one call it writes to HKEY_CLASSES_ROOT. It
  * gives the shell link class an AppID of its own with an empty DllSurrogate,

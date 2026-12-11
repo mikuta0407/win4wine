@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 26
+EXTRACT_VERSION = 28
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -35,12 +35,14 @@ LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 SYSTEM32 = ('explorerframe.dll', 'shell32.dll', 'shlwapi.dll', 'propsys.dll', 'shdocvw.dll',
             'dui70.dll', 'duser.dll', 'profapi.dll', 'sndvolsso.dll', 'winbrand.dll', 'shacct.dll',
             'thumbcache.dll', 'authui.dll', 'linkinfo.dll', 'actxprxy.dll',
-            'imageres.dll', 'sud.dll', 'DeviceCenter.dll', 'printui.dll', 'compstui.dll')
+            'imageres.dll', 'sud.dll', 'DeviceCenter.dll', 'printui.dll', 'compstui.dll',
+            # The shell's views in Windows Classic (Aero's shellstyle.dll is in its theme)
+            'shellstyle.dll')
 # Their 32-bit copies (SysWOW64): every program of the session uses Windows 7's
 # shell DLLs for its file dialogs (prefix/win7.py).
 SYSWOW64 = ('explorerframe.dll', 'shell32.dll', 'shlwapi.dll', 'propsys.dll', 'shdocvw.dll', 'dui70.dll',
             'duser.dll', 'profapi.dll', 'sndvolsso.dll', 'winbrand.dll', 'shacct.dll', 'thumbcache.dll',
-            'authui.dll', 'linkinfo.dll', 'actxprxy.dll', 'imageres.dll')
+            'authui.dll', 'linkinfo.dll', 'actxprxy.dll', 'imageres.dll', 'shellstyle.dll')
 # Devices and Printers (DeviceCenter.dll): Function Discovery and its providers
 # of devices (PnP) and printers, the provider process of the device display
 # objects with the device metadata it reads, Windows Search's query parser for
@@ -67,43 +69,43 @@ TRAY = ('stobject.dll', 'batmeter.dll', 'mmres.dll', 'SndVol.exe')
 # settings and schemes that its power icon and the Power Options read.
 TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-definitions')
 # Windows 7's own settings dialogs that work in the session: Date and Time
-# (its changes reach the Linux system through Wine patches 0234 and 0243;
+# (its changes reach the Linux system through Wine patches 0237 and 0246;
 # its classes give the clock's calendar flyout) and Sound (the volume icon's
-# Playback and Recording devices; Wine patches 0249 and 0169 give its device
+# Playback and Recording devices; Wine patches 0252 and 0172 give its device
 # list and its tiles) and Power Options (its page in the Control Panel window,
-# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0287 and
-# 0171 give the plans and the saving, 0172 the advanced settings from the page)
+# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0290 and
+# 0174 give the plans and the saving, 0175 the advanced settings from the page)
 # and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
-# name goes to the Linux host name, Wine patch 0240; 0289 to 0291 give what
+# name goes to the Linux host name, Wine patch 0243; 0292 to 0294 give what
 # netid.dll needs) and Display's pages in the Control Panel window
 # (Display.dll: text size, screen resolution; shgina.dll's local machine object
-# {60664caf-...}, without which Display.dll opens no window; Wine patches 0161, 0174 to 0176 and 0293 give
+# {60664caf-...}, without which Display.dll opens no window; Wine patches 0164, 0177 to 0179 and 0296 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
 # and logo from the branding DLLs below, its links to System Properties' tabs)
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
 # the user, its elevated server for all users is left out) and Mouse and
 # Keyboard (main.cpl: their changes reach the Linux input through Wine patch
-# 0236; devmgr.dll for their Hardware tabs, Wine patches 0298 and 0292, whose
-# devices Wine patch 0301 makes of the Linux mice and keyboards) and
+# 0239; devmgr.dll for their Hardware tabs, Wine patches 0301 and 0295, whose
+# devices Wine patch 0304 makes of the Linux mice and keyboards) and
 # Personalization (themecpl.dll, Display's "Change color scheme") with its
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
-# patches 0180 to 0182 and 0303 to 0305 give what they need; its changes are not applied yet)
+# patches 0183 to 0185 and 0306 to 0308 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0183 and 0309 to 0315; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0186 and 0312 to 0318; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0316's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0319's
 # vaultcli.dll has no vaults, as without the vault service). Region and
-# Language (intl.cpl; Wine patch 0307 gives what it asks of kernel32) with its
+# Language (intl.cpl; Wine patch 0310 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
 # follows its input languages, session/keyboard.c), and the
-# Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0185 gives
+# Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0188 gives
 # the font files as Windows does). Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
@@ -133,12 +135,12 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
-# properties (tcpipcfg.dll): Wine patches 0252 and 0254 to 0260 give the connections
+# properties (tcpipcfg.dll): Wine patches 0255 and 0257 to 0263 give the connections
 # (the Linux interfaces, setupapi and netman), the components' strings and
 # icons and the settings, which go to NetworkManager. The Network and Sharing
 # Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
 # connections ("Change adapter settings"), with its network map and its
-# networks from Wine patch 0272's Network List Manager; the notification
+# networks from Wine patch 0275's Network List Manager; the notification
 # area's network icon (pnidui.dll, netshell's component registers it) with its
 # flyout (VAN.dll, View Available Networks; it closes unless a media manager
 # such as RASMM.dll is registered). Placed in system32 as DEVICES,
@@ -155,7 +157,7 @@ NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkce
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
 NET_CLASS = '{4D36E972-E325-11CE-BFC1-08002BE10318}'
-# The mouse and keyboard classes, whose devices Wine patch 0301 makes of the
+# The mouse and keyboard classes, whose devices Wine patch 0304 makes of the
 # Linux ones with these INFs (in the prefix's inf\win4wine) and their
 # strings' translations.
 DEVICE_CLASSES = ('{4D36E96F-E325-11CE-BFC1-08002BE10318}', '{4D36E96B-E325-11CE-BFC1-08002BE10318}')
@@ -177,9 +179,11 @@ COMPONENTS = ('microsoft-windows-explorer', 'microsoft-windows-explorerframe', '
               # Text files' type, icon and verbs (Wine's Notepad opens them).
               'microsoft-windows-notepad')
 # Fonts: Segoe UI, Tahoma and Microsoft Sans Serif (MS Shell Dlg 2, MS Shell Dlg),
-# and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
-FONTS = {'ja': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|meiryo\w*\.ttc|msgothic\.ttc)$',
-         'en': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf)$'}
+# and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese. Marlett: its hinted
+# glyphs are the Windows Classic caption buttons' and the Start menu's arrows
+# (Wine's own Marlett has no hinting, and crosses for those arrows).
+FONTS = {'ja': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|meiryo\w*\.ttc|msgothic\.ttc|marlett\.ttf)$',
+         'en': r'(segoeui\w*\.ttf|tahoma\w*\.ttf|micross\.ttf|marlett\.ttf)$'}
 # The components of those fonts: only their names in the registry's Fonts key
 # are read (fonts.json), for the Fonts folder (prefix/win7.py). Their other
 # values (font substitutes, the console's font) are left out.

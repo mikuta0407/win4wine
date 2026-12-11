@@ -1,0 +1,252 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32: SetSecurityInfo keeps a list protected, and inherits
+ without duplicates
+
+Purpose: a list set as protected (the Sharing tab's "Make this folder private",
+any program that sets its own rights) must stay protected, and an unprotected
+one must not grow each time it is set. Before, every set of a folder's list
+added the parent's entries again, so a list of 202 entries became 206 and the
+"Do not inherit" state was lost.
+XP behavior: SetSecurityInfo with PROTECTED_DACL_SECURITY_INFORMATION keeps the
+list as given, with no entries of the parent. Without it, the object's
+inherited entries are replaced by the parent's inheritable ones, once, marked
+INHERITED_ACE (MSDN, SetSecurityInfo and the inheritance flags).
+Wine before: the protection was never set in the descriptor, so the list was
+taken as unprotected. combine_dacls wrote INHERITED_ACE and the flags into the
+parent's own list and kept the given list's inherited entries, so each set
+added the entries again.
+Change: the list is protected when SecurityInfo has PROTECTED_DACL_SECURITY_INFORMATION,
+unprotected when it has UNPROTECTED_DACL_SECURITY_INFORMATION, and else as the
+object is now. A protected list is the given one with INHERITED_ACE cleared on
+every entry, and SE_DACL_PROTECTED is set. An unprotected list is the given
+entries without INHERITED_ACE, then copies of the parent's entries that
+children inherit, with INHERITED_ACE: for a file, the object-inherit entries
+with the inheritance flags cleared; for a folder, the container-inherit entries
+without INHERIT_ONLY_ACE (all inheritance flags cleared with NO_PROPAGATE), and
+object-only entries as INHERIT_ONLY_ACE (left out with NO_PROPAGATE).
+SE_DACL_AUTO_INHERITED is set. The parent's list is no longer changed. The
+SecurityInfo flags are passed on unchanged: the server reads them when it
+stores the list (task 6). The two flag values are not in Wine's headers and are defined in
+security.c.
+Evidence: tests/file_acl.py --task 7 on the bench: C15, C17 and C20 pass, and
+C14 and C16 fail only where their mode or default ACL is checked, which task 6
+(the server, Linux permissions from lists) changes. tests/inherit-source.c and
+tests/netshare.c pass (netshare with WIN4WINE_EXTERNAL_SHELL set).
+Scope: advapi32 for every program, since it is documented Win32 behaviour.
+Only lists set on files and folders (SE_FILE_OBJECT) are changed.
+---
+ dlls/advapi32/security.c | 130 ++++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 94 insertions(+), 36 deletions(-)
+
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index d33ce24..c645d51 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -3027,57 +3027,96 @@ BOOL WINAPI FileEncryptionStatusA(LPCSTR lpFileName, LPDWORD lpStatus)
+     return TRUE;
+ }
+ 
+-static NTSTATUS combine_dacls(ACL *parent, ACL *child, ACL **result)
++static BOOL add_ace_copy(ACL *acl, ACE_HEADER *ace, BYTE flags)
++{
++    ACE_HEADER *copy;
++    BOOL ret;
++
++    copy = malloc(ace->AceSize);
++    if (!copy)
++        return FALSE;
++    memcpy(copy, ace, ace->AceSize);
++    copy->AceFlags = flags;
++    ret = AddAce(acl, ACL_REVISION, MAXDWORD, copy, copy->AceSize);
++    free(copy);
++    return ret;
++}
++
++#ifndef PROTECTED_DACL_SECURITY_INFORMATION
++#define PROTECTED_DACL_SECURITY_INFORMATION   0x80000000
++#endif
++#ifndef UNPROTECTED_DACL_SECURITY_INFORMATION
++#define UNPROTECTED_DACL_SECURITY_INFORMATION 0x20000000
++#endif
++
++/* The list an object gets from SetSecurityInfo. A protected list is the given one without INHERITED_ACE.
++ * An unprotected one has the given entries without INHERITED_ACE first, then the entries the parent passes
++ * on, as copies with INHERITED_ACE. The parent's list is never changed. */
++static NTSTATUS combine_dacls(ACL *child, ACL *parent, BOOL is_dir, BOOL protect, ACL **result)
+ {
+     NTSTATUS status;
+     ACL *combined;
+-    int i;
++    DWORD size = child->AclSize + (parent ? parent->AclSize : 0);
++    DWORD i;
+ 
+-    /* initialize a combined DACL containing both inherited and new ACEs */
+-    combined = calloc(1, child->AclSize + parent->AclSize);
++    combined = calloc(1, size);
+     if (!combined)
+         return STATUS_NO_MEMORY;
+ 
+-    status = RtlCreateAcl(combined, parent->AclSize+child->AclSize, ACL_REVISION);
++    status = RtlCreateAcl(combined, size, ACL_REVISION);
+     if (status != STATUS_SUCCESS)
+     {
+         free(combined);
+         return status;
+     }
+ 
+-    /* copy the new ACEs */
+-    for (i=0; i<child->AceCount; i++)
++    for (i = 0; i < child->AceCount; i++)
+     {
+         ACE_HEADER *ace;
+ 
+         if (!GetAce(child, i, (void*)&ace))
+             continue;
+-        if (!AddAce(combined, ACL_REVISION, MAXDWORD, ace, ace->AceSize))
++        if (!protect && (ace->AceFlags & INHERITED_ACE))
++            continue;
++        if (!add_ace_copy(combined, ace, ace->AceFlags & ~INHERITED_ACE))
+             WARN("error adding new ACE\n");
+     }
+ 
+-    /* copy the inherited ACEs */
+-    for (i=0; i<parent->AceCount; i++)
++    for (i = 0; !protect && parent && i < parent->AceCount; i++)
+     {
+         ACE_HEADER *ace;
++        BYTE flags;
+ 
+         if (!GetAce(parent, i, (void*)&ace))
+             continue;
+-        if (!(ace->AceFlags & (OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE)))
+-            continue;
+-        if ((ace->AceFlags & (OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE)) !=
+-                (OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE))
++
++        flags = ace->AceFlags;
++        if (!is_dir)
+         {
+-            FIXME("unsupported flags: %x\n", ace->AceFlags);
+-            continue;
++            /* a file takes only the entries that objects inherit */
++            if (!(flags & OBJECT_INHERIT_ACE))
++                continue;
++            flags &= ~(OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE|NO_PROPAGATE_INHERIT_ACE|INHERIT_ONLY_ACE);
+         }
++        else if (flags & CONTAINER_INHERIT_ACE)
++        {
++            /* a folder takes the entries that folders inherit, active unless they are for objects only */
++            if (flags & NO_PROPAGATE_INHERIT_ACE)
++                flags &= ~(OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE|NO_PROPAGATE_INHERIT_ACE|INHERIT_ONLY_ACE);
++            else
++                flags &= ~INHERIT_ONLY_ACE;
++        }
++        else if (flags & OBJECT_INHERIT_ACE)
++        {
++            /* entries for objects only: a folder gets them as inherit-only, unless they do not propagate */
++            if (flags & NO_PROPAGATE_INHERIT_ACE)
++                continue;
++            flags |= INHERIT_ONLY_ACE;
++        }
++        else
++            continue;
+ 
+-        if (ace->AceFlags & NO_PROPAGATE_INHERIT_ACE)
+-            ace->AceFlags &= ~(OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE|NO_PROPAGATE_INHERIT_ACE);
+-        ace->AceFlags &= ~INHERIT_ONLY_ACE;
+-        ace->AceFlags |= INHERITED_ACE;
+-
+-        if (!AddAce(combined, ACL_REVISION, MAXDWORD, ace, ace->AceSize))
++        if (!add_ace_copy(combined, ace, flags | INHERITED_ACE))
+             WARN("error adding inherited ACE\n");
+     }
+ 
+@@ -3088,7 +3127,7 @@ static NTSTATUS combine_dacls(ACL *parent, ACL *child, ACL **result)
+ /******************************************************************************
+  * SetSecurityInfo [ADVAPI32.@]
+  */
+-DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, 
++DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
+                       SECURITY_INFORMATION SecurityInfo, PSID psidOwner,
+                       PSID psidGroup, PACL pDacl, PACL pSacl)
+ {
+@@ -3113,6 +3152,11 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
+             SECURITY_DESCRIPTOR_CONTROL control;
+             PSECURITY_DESCRIPTOR psd;
+             OBJECT_NAME_INFORMATION *name_info;
++            FILE_BASIC_INFORMATION basic;
++            IO_STATUS_BLOCK io;
++            BOOL protect, is_dir = FALSE;
++            ACL *parent_dacl = NULL;
++            PSECURITY_DESCRIPTOR parent_sd = NULL;
+             DWORD size, rev;
+ 
+             status = NtQuerySecurityObject(handle, SecurityInfo, NULL, 0, &size);
+@@ -3134,10 +3178,21 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
+             free(psd);
+             if (status)
+                 return RtlNtStatusToDosError(status);
+-            /* TODO: copy some control flags to new sd */
++
++            /* protected if SecurityInfo says so, unprotected if it says so, else as the object is now */
++            if (SecurityInfo & PROTECTED_DACL_SECURITY_INFORMATION)
++                protect = TRUE;
++            else if (SecurityInfo & UNPROTECTED_DACL_SECURITY_INFORMATION)
++                protect = FALSE;
++            else
++                protect = !!(control & SE_DACL_PROTECTED);
++
++            status = NtQueryInformationFile(handle, &io, &basic, sizeof(basic), FileBasicInformation);
++            if (!status)
++                is_dir = !!(basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+ 
+             /* inherit parent directory DACL */
+-            if (!(control & SE_DACL_PROTECTED))
++            if (!protect)
+             {
+                 status = NtQueryObject(handle, ObjectNameInformation, NULL, 0, &size);
+                 if (status != STATUS_INFO_LENGTH_MISMATCH)
+@@ -3162,10 +3217,7 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
+                 if (name_info->Name.Length)
+                 {
+                     OBJECT_ATTRIBUTES attr;
+-                    IO_STATUS_BLOCK io;
+                     HANDLE parent;
+-                    PSECURITY_DESCRIPTOR parent_sd;
+-                    ACL *parent_dacl;
+                     DWORD err = ERROR_ACCESS_DENIED;
+ 
+                     name_info->Name.Buffer[name_info->Name.Length/2] = 0;
+@@ -3185,18 +3237,24 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
+                                 NULL, NULL, &parent_dacl, NULL, &parent_sd);
+                         CloseHandle(parent);
+                     }
+-
+-                    if (!err)
+-                    {
+-                        status = combine_dacls(parent_dacl, pDacl, &dacl);
+-                        LocalFree(parent_sd);
+-                        if (status != STATUS_SUCCESS)
+-                            return RtlNtStatusToDosError(status);
+-                    }
++                    /* without the parent's list, the given entries are set alone */
++                    if (err)
++                        parent_dacl = NULL;
+                 }
+                 else
+                     free(name_info);
+             }
++
++            status = combine_dacls(pDacl, parent_dacl, is_dir, protect, &dacl);
++            if (parent_sd)
++                LocalFree(parent_sd);
++            if (status != STATUS_SUCCESS)
++                return RtlNtStatusToDosError(status);
++
++            if (protect)
++                SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
++            else
++                SetSecurityDescriptorControl(&sd, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERITED);
+         }
+ 
+         SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);

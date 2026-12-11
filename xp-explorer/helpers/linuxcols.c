@@ -7,7 +7,7 @@
  * so a slow disk delays the columns, not the folder.
  *
  * Mode, user and group come from NtQueryInformationByName's
- * FileStatLxInformation (Windows 10; Wine patch 0163), which opens nothing.
+ * FileStatLxInformation (Windows 10; Wine patch 0166), which opens nothing.
  * Without it only the path is filled in. No item is ever opened: on Wine,
  * opening a file makes the wineserver open it, which for a device can have
  * side effects and on a hung mount stops every Windows program. That is why

@@ -28,7 +28,14 @@ def patch_paths(patches):
         for line in patch.read_text().splitlines():
             # Include old names too, so deletion/rename patches remain safe.
             if line.startswith(("+++ b/", "--- a/")):
-                name = line[6:].split("\t", 1)[0]
+                names = [line[6:].split("\t", 1)[0]]
+            # A binary patch (GIT binary patch) names its file here only.
+            elif line.startswith("diff --git a/") and " b/" in line:
+                old, new = line[len("diff --git a/"):].split(" b/", 1)
+                names = [old, new]
+            else:
+                continue
+            for name in names:
                 path = Path(name)
                 if path.is_absolute() or ".." in path.parts:
                     raise RuntimeError(f"Unsafe patch path: {name}")

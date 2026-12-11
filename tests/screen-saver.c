@@ -1,8 +1,8 @@
 /* What Display Properties' Screen Saver tab and the session rely on: whether a
- * screen saver is active is the user's setting (Wine patch 0191), the chosen
+ * screen saver is active is the user's setting (Wine patch 0194), the chosen
  * screen saver written to system.ini's [boot] reaches the registry
  * (IniFileMapping, prefix/extras.py), and LockWorkStation succeeds when the
- * session can lock the screen (0192). The settings are put back.
+ * session can lock the screen (0195). The settings are put back.
  * Usage: screen-saver [lock]   ("lock" also calls LockWorkStation, which locks)
  * Exit status 0 when all of it holds. */
 #ifndef UNICODE
