@@ -168,11 +168,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux のアカウントを扱います: `win7.py stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
   `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
-  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0344）、パスワードの有無（0345）、自分と他の人のパスワードの変更と
-  ヒント、名前、画像（shacct.dll の SAM、0347。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0348〜0350。ホームは残ります）が
+  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0345）、パスワードの有無（0346）、自分と他の人のパスワードの変更と
+  ヒント、名前、画像（shacct.dll の SAM、0348。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
+  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0349〜0351。ホームは残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
-  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0346）で開きます。**既知の制限**: パスワードの
+  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0347）で開きます。**既知の制限**: パスワードの
   削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
   オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
@@ -186,7 +186,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   が入れます。アイコンは icardres.dll の MUI にしかなく、Wine の 0190 が MUI からアイコンを取り出します。**既知の制限**:
   「保護者による制限」は Linux に相当するものが無く、開こうとするとユーザーの一覧を読んだ後でカテゴリのページに戻ります
   （原因は未解明）。CardSpace は Windows と同じ「Windows CardSpace サービスを開始できません」のメッセージを出します（.NET 3.0 の
-  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0351 の vaultcli.dll が
+  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0352 の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
 - 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・
@@ -309,8 +309,8 @@ prefix/win7.py builtin .local/prefix-win7 app.exe --undo   # Windows 7 の DLL �
 - ポインターの配色: 「マウスのプロパティ」の「ポインター」は Windows 7 と同じ 12 の配色（Windows Aero、その大きいサイズ、
   Windows スタンダード、Windows 黒、Windows 反転色、拡大ポインター）を並べ（`win7.py stage` がファイルと一覧を入れます。
   名前は Wine の 0332）、選んだ配色（テーマが決める配色も）を Wine のアプリのシステムのカーソルにします（0333。Aero のままなら
-  上の X のテーマ）。**既知の制限**: 配色は、新しく起動したプログラムとログインし直した後に効きます（Windows ではすぐ変わります）。
-  ルート ウィンドウと Linux のアプリは Aero のテーマのままです。
+  上の X のテーマ）。起動中のプログラムも Windows 7 と同じくすぐ変わります（0343）。**既知の制限**: ルート ウィンドウと
+  Linux のアプリは Aero のテーマのままです。
 - ログオン画面: `greeter/win7-greeter.c`（LightDM の greeter。`bridge-wm/build.sh` が作り、`greeter/install.sh --win7` が
   `/usr/local/libexec/win4wine-win7-greeter` に入れます）が、Windows 7 の LogonUI の画面を描きます（`greeter/w7logon.c`）。
   背景（imageres.dll。画面の縦横比に近いもの）、利用者の写真とその枠、パスワードの欄と矢印のボタン、下のボタンと文字（authui.dll と

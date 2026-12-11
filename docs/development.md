@@ -93,6 +93,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（0339。参照機の Windows 7 と同じ。Windows 7 のセッションで。終わりに元の高さに戻す。PASS/FAIL） |
 | `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（0341。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
 | `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（0342。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/scheme-cursors.c` | ポインターの配色（`HKCU\Control Panel\Cursors`）を変えて `SPI_SETCURSORS` を送ると、起動中のプログラムの `LoadCursor(NULL, IDC_ARROW)` と `IDC_WAIT` が同じハンドルのまま新しい絵になり、戻すと元の絵になるか（0343。参照機の Windows 7 と同じ。値は元に戻す。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/listview-positions.c` | 最初に描く前に `LVM_SETITEMPOSITION` で置いたリスト ビューの項目の位置が、描いた後も同じか（0201。参照機の Windows 7 と同じ。PASS/FAIL）。Windows でも動きます |
 | `tests/text-line-feed.c` | DT_SINGLELINE の DrawText が改行文字（CR・LF）を描かず幅にも数えないか（0138。Windows 7 のセッションで。フォントと項目ごとに PASS/FAIL） |
 | `tests/unc-zone.c` | UNC のパスのセキュリティ ゾーン（0199。XP でも動きます。終了コード 0 で PASS） |
