@@ -19,12 +19,12 @@ compile() {
 # The X11 WM (wm.c), a native program: gcc and libxcb's headers. Not
 # -Werror: a compiler newer than the one it was written with may warn, and
 # the session has no other WM. A new inode: the running WM keeps its own.
-if ! command -v gcc >/dev/null || [ ! -f /usr/include/xcb/xcb.h ]; then
-    printf 'The WM (bridge-wm/wm.c) needs gcc and libxcb'"'"'s headers (libxcb1-dev, or libxcb)\n' >&2
+if ! command -v gcc >/dev/null || [ ! -f /usr/include/xcb/xcb.h ] || [ ! -f /usr/include/xcb/randr.h ]; then
+    printf 'The WM (bridge-wm/wm.c) needs gcc and libxcb'"'"'s headers (libxcb1-dev and libxcb-randr0-dev, or libxcb)\n' >&2
     exit 1
 fi
 temporary=$(mktemp "$root/.local/bridge/wm.XXXXXX")
-if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lm; then
+if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lxcb-randr -lm; then
     chmod 755 "$temporary"
     mv -f -- "$temporary" "$root/.local/bridge/wm"
 else
