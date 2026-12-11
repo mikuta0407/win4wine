@@ -47,11 +47,20 @@ static long width(HDC dc, const WCHAR *text)
 
 static void test(const WCHAR *face, int height)
 {
-    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), 200, -60, 1, 32, BI_RGB}};
+    BITMAPINFO info = {0};
     HDC dc = CreateCompatibleDC(NULL);
     void *bits;
-    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-    HFONT font = CreateFontW(height, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, face);
+    HBITMAP bitmap;
+    HFONT font;
+
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = 200;
+    info.bmiHeader.biHeight = -60;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    font = CreateFontW(height, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, face);
     SelectObject(dc, bitmap);
     SelectObject(dc, font);
     check(width(dc, L"\n") == 0, face, "width of a line feed", width(dc, L"\n"), 0);

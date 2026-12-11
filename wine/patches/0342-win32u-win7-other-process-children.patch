@@ -1,0 +1,247 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, winex11: Show what a child of another process's
+ window paints in the Windows 7 session
+
+Purpose: Windows 7's Screen Saver Settings show the selected screen saver
+in the monitor picture: the dialog starts it with "/p HWND" and the saver
+puts its window in the dialog's preview window, from its own process.
+Windows behavior: such a child's painting shows on the screen and stays
+there when its parent, which has WS_CLIPCHILDREN, paints again, through
+WM_PAINT or GetDC (tests/foreign-child.c on the reference Windows 7). The
+Blank saver paints its black window once.
+Wine before: the Blank saver's preview showed the desktop picture that the
+dialog draws in the preview window. A child of another process's window
+draws straight on that window's X window (X11DRV_GetDC), with no window
+surface; its drawing stayed in gdi_display's buffer, which nothing flushed
+in these sessions (0039 no longer flushes when a DC's GC is created), and
+the toplevel's surface covered the child's place at each flush, as it does
+not for children with their own pixel format.
+Change: in the Windows 7 session, releasing a DC of a child of another
+process's window flushes the driver's drawing (X11DRV_ReleaseDC), and the
+child's process tells the toplevel (WM_WINE_SURFACEREGION) to leave out
+the visible rects of children of other processes from its surface's clip
+region, from then on.
+Evidence: tests/foreign-child.c fails before and passes after (and on the
+reference Windows 7); in Screen Saver Settings the Blank saver's preview is
+black each time it is selected, on X11 and Wayland, also the first time
+after the dialog opens and after the dialog is moved; Ribbons and Photos
+still animate; selecting None shows the desktop picture again.
+Scope: only in the Windows 7 session.
+---
+ dlls/win32u/dce.c            | 15 +++++++-
+ dlls/win32u/message.c        |  3 ++
+ dlls/win32u/ntuser_private.h |  1 +
+ dlls/win32u/win32u_private.h |  1 +
+ dlls/win32u/window.c         | 75 ++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c    |  2 +
+ include/ntuser.h             |  1 +
+ 7 files changed, 97 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 02bf2e3b..4bf36834 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1389,7 +1389,7 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+ {
+     struct list drawables = LIST_INIT( drawables );
+     struct dce *dce;
+-    BOOL ret = FALSE;
++    BOOL ret = FALSE, foreign = FALSE;
+ 
+     TRACE( "%p %p\n", hwnd, hdc );
+ 
+@@ -1404,11 +1404,24 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+             dce->count = 0;
+             set_dc_pixel_format_internal( hdc, 0, &drawables );
+             set_dce_flags( dce->hdc, DCHF_DISABLEDC );
++            foreign = win4wine_shell() == WIN4WINE_SHELL_WIN7 && dce->hwnd == hwnd;
+         }
+         ret = TRUE;
+     }
+     user_unlock();
+ 
++    /* win4wine: a child of another process's window, as a screen saver's
++     * preview, paints straight on that window's X window: no window surface
++     * flushes it, so the driver must (X11DRV_ReleaseDC) */
++    if (foreign)
++    {
++        DWORD process;
++        HWND top = NtUserGetAncestor( hwnd, GA_ROOT );
++
++        if (top && top != hwnd && get_window_thread( top, &process ) && process != GetCurrentProcessId())
++            user_driver->pReleaseDC( hwnd, hdc );
++    }
++
+     release_opengl_drawables( &drawables );
+     return ret;
+ }
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 7d621af6..1bfdcedd 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2299,6 +2299,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     case WM_WINE_SYSCOLORS:
+         reload_sys_colors();
+         return 0;
++    case WM_WINE_SURFACEREGION:
++        update_window_surface_region( hwnd );
++        return 0;
+     case WM_WINE_SETPIXELFORMAT:
+         set_window_pixel_format( hwnd, wparam, lparam );
+         return 0;
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 0ec7c8f8..36cfc985 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -88,6 +88,7 @@ typedef struct tagWND
+ #define WIN_NEEDS_SHOW_OWNEDPOPUP 0x0020 /* WM_SHOWWINDOW:SC_SHOW must be sent in the next ShowOwnedPopup call */
+ #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
+ #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
++#define WIN_OTHER_PROCESS_CHILD   0x0100 /* win4wine: has had a child of another process */
+ 
+ #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
+ #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 2a51e10c..1c526268 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -164,6 +164,7 @@ extern HBITMAP get_display_bitmap(void);
+ extern void reload_desk_wallpaper( HWND hwnd );
+ extern void reload_nc_metrics( HWND hwnd );
+ extern void reload_sys_colors(void);
++extern void update_window_surface_region( HWND hwnd );
+ extern INT get_display_depth( UNICODE_STRING *name );
+ extern RECT get_display_rect( const WCHAR *display );
+ extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 5d609c0a..804172b1 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2045,6 +2045,38 @@ static NTSTATUS get_window_region( HWND hwnd, BOOL surface, HRGN *region, RECT *
+     return status;
+ }
+ 
++/* win4wine: a child of another process's window draws on its toplevel's X
++ * window itself (X11DRV_GetDC), so the toplevel's own surface must leave its
++ * place alone, as it does for children with a pixel format; otherwise each
++ * flush of the toplevel paints over it. In Windows 7's Screen Saver Settings
++ * the Blank saver's preview, which paints once, was covered by the desktop
++ * picture that the dialog draws into the preview window (GetDC). */
++static void subtract_other_process_children( HWND parent, HRGN region, const RECT *origin, UINT dpi )
++{
++    struct window_rects rects;
++    DWORD process;
++    HWND *list;
++    HRGN rgn;
++    int i;
++
++    if (!(list = list_window_children( parent ))) return;
++    for (i = 0; list[i]; i++)
++    {
++        if (!(get_window_long( list[i], GWL_STYLE ) & WS_VISIBLE)) continue;
++        if (!get_window_thread( list[i], &process ) || process == GetCurrentProcessId())
++        {
++            subtract_other_process_children( list[i], region, origin, dpi );
++            continue;
++        }
++        if (!get_window_rects( list[i], COORDS_SCREEN, &rects, dpi )) continue;
++        OffsetRect( &rects.visible, -origin->left, -origin->top );
++        rgn = NtGdiCreateRectRgn( rects.visible.left, rects.visible.top, rects.visible.right, rects.visible.bottom );
++        NtGdiCombineRgn( region, region, rgn, RGN_DIFF );
++        NtGdiDeleteObjectApp( rgn );
++    }
++    free( list );
++}
++
+ /***********************************************************************
+  *           update_surface_region
+  */
+@@ -2068,6 +2100,29 @@ static void update_surface_region( HWND hwnd )
+     window_surface_set_shape( win->surface, shape );
+ 
+     if (get_window_region( hwnd, TRUE, &region, &visible )) goto done;
++    if (win->flags & WIN_OTHER_PROCESS_CHILD)
++    {
++        struct window_rects rects;
++        UINT raw_dpi;
++
++        get_win_monitor_dpi( hwnd, &raw_dpi );
++        if (get_window_rects( hwnd, COORDS_SCREEN, &rects, raw_dpi ))
++        {
++            HRGN all = NtGdiCreateRectRgn( 0, 0, rects.visible.right - rects.visible.left,
++                                           rects.visible.bottom - rects.visible.top );
++            if (region)
++            {
++                NtGdiOffsetRgn( region, -visible.left, -visible.top );
++                NtGdiCombineRgn( all, all, region, RGN_AND );
++                NtGdiDeleteObjectApp( region );
++            }
++            subtract_other_process_children( hwnd, all, &rects.visible, raw_dpi );
++            if (shape) NtGdiCombineRgn( all, all, shape, RGN_AND );
++            window_surface_set_clip( win->surface, all );
++            NtGdiDeleteObjectApp( all );
++            goto done;
++        }
++    }
+     if (!region) window_surface_set_clip( win->surface, shape );
+     else
+     {
+@@ -2082,6 +2137,17 @@ done:
+     release_win_ptr( win );
+ }
+ 
++/* WM_WINE_SURFACEREGION (win4wine), in the toplevel's thread */
++void update_window_surface_region( HWND hwnd )
++{
++    WND *win = get_win_ptr( hwnd );
++
++    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
++    win->flags |= WIN_OTHER_PROCESS_CHILD;
++    release_win_ptr( win );
++    update_surface_region( hwnd );
++}
++
+ 
+ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
+ {
+@@ -2469,6 +2535,15 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+ 
+     release_win_ptr( win );
+ 
++    /* win4wine: a child of this process in another process's window; the
++     * USER lock is released now, as sending needs */
++    if (ret && is_child && surface_win && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        DWORD process;
++        if (get_window_thread( surface_win, &process ) && process != GetCurrentProcessId())
++            send_notify_message( surface_win, WM_WINE_SURFACEREGION, 0, 0, FALSE );
++    }
++
+     if (ret)
+     {
+         TRACE( "win %p surface %p -> %p\n", hwnd, old_surface, new_surface );
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 7f19a99f..61b54e38 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -3442,6 +3442,8 @@ void X11DRV_ReleaseDC( HWND hwnd, HDC hdc )
+     escape.dc_rect = NtUserGetVirtualScreenRect( MDT_DEFAULT );
+     OffsetRect( &escape.dc_rect, -2 * escape.dc_rect.left, -2 * escape.dc_rect.top );
+     NtGdiExtEscape( hdc, NULL, 0, X11DRV_ESCAPE, sizeof(escape), (LPSTR)&escape, 0, NULL );
++    /* win4wine: see release_dc (win32u) */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7) XFlush( gdi_display );
+ }
+ 
+ 
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 3e09b653..e1d92dee 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -695,6 +695,7 @@ enum wine_internal_message
+     WM_WINE_DESKWALLPAPER,
+     WM_WINE_NCMETRICS,
+     WM_WINE_SYSCOLORS,
++    WM_WINE_SURFACEREGION,
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,
