@@ -1,0 +1,96 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Tell the property sheet's callback which button was pressed in the Windows 7 shell
+
+Purpose: Windows 7's Screen Saver Settings (desk.cpl, themeui.dll) saved
+nothing: OK and Apply closed or greyed out, and the registry kept the old
+screen saver, timeout and "On resume, display logon screen".
+Windows behavior: Common Controls 6 calls the sheet's callback
+(PSH_USECALLBACK) with PSCB_BUTTONPRESSED (3, documented) and the button
+(PSBTN_OK, PSBTN_APPLYNOW, PSBTN_CANCEL). On the reference Windows 7 (a
+message hook and tests/sheet-button-pressed.c), for OK and Apply:
+PSN_KILLACTIVE to the active page, the callback, then PSN_APPLY; for
+Cancel: PSN_QUERYCANCEL, the callback, then PSN_RESET. themeui's callback
+sends the page EN_KILLFOCUS for its timeout box, and the page writes the
+settings there.
+Wine before: comctl32 never called the callback with PSCB_BUTTONPRESSED,
+so the page's saving code did not run.
+Change: in the Windows 7 shell, comctl32 6 calls the callback with
+PSCB_BUTTONPRESSED after the active page accepted PSN_KILLACTIVE and
+before PSN_APPLY, and for the Cancel button after PSN_QUERYCANCEL and
+before PSN_RESET. prsht.h gets PSCB_BUTTONPRESSED.
+Evidence: data reads in themeui traced on both machines (guard pages, no
+code read) diverge only where Windows enters the callback; with the change
+the dialog saves the screen saver, timeout and logon option for Apply and
+OK, Cancel keeps the old ones, and "(None)" removes SCRNSAVE.EXE.
+tests/sheet-button-pressed.c passes on the reference Windows 7 and in the
+Windows 7 session.
+Scope: Windows 7 shell, Common Controls 6 sheets with a callback.
+---
+ dlls/comctl32/propsheet.c | 27 +++++++++++++++++++++++++++
+ include/prsht.h           |  1 +
+ 2 files changed, 28 insertions(+)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index bef7dbb4..2b5b8d44 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -2001,6 +2001,24 @@ static BOOL PROPSHEET_Finish(HWND hwndDlg)
+   return TRUE;
+ }
+ 
++#if __WINE_COMCTL32_VERSION == 6
++/* win4wine: comctl32 6 tells the sheet's callback which button was pressed
++ * (PSCB_BUTTONPRESSED, documented): for OK and Apply once the active page
++ * accepted PSN_KILLACTIVE and before PSN_APPLY, for Cancel once it accepted
++ * PSN_QUERYCANCEL and before PSN_RESET, as on Windows 7 (message hook and
++ * tests/sheet-button-pressed.c). Windows 7's screen saver settings save the
++ * user's choice only then.
++ * Windows 7 shell only, where its programs expect it. */
++static void PROPSHEET_ButtonPressed(HWND hwnd, LPARAM button)
++{
++    PropSheetInfo *psInfo = GetPropW(hwnd, PropSheetInfoStr);
++
++    if (psInfo && COMCTL32_IsWin7Shell() && (psInfo->ppshheader.dwFlags & PSH_USECALLBACK) &&
++        psInfo->ppshheader.pfnCallback)
++        psInfo->ppshheader.pfnCallback(hwnd, PSCB_BUTTONPRESSED, button);
++}
++#endif
++
+ /******************************************************************************
+  *            PROPSHEET_Apply
+  */
+@@ -2030,6 +2048,10 @@ static BOOL PROPSHEET_Apply(HWND hwndDlg, LPARAM lParam)
+   if (SendMessageW(hwndPage, WM_NOTIFY, 0, (LPARAM) &psn) != FALSE)
+     return FALSE;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  PROPSHEET_ButtonPressed(hwndDlg, lParam ? PSBTN_OK : PSBTN_APPLYNOW);
++#endif
++
+   /*
+    * Send PSN_APPLY to all pages.
+    */
+@@ -2091,6 +2113,11 @@ static void PROPSHEET_Cancel(HWND hwndDlg, LPARAM lParam)
+   if (SendMessageW(hwndPage, WM_NOTIFY, 0, (LPARAM) &psn))
+     return;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  if (!lParam)  /* the Cancel button, not WM_CLOSE */
++    PROPSHEET_ButtonPressed(hwndDlg, PSBTN_CANCEL);
++#endif
++
+   psn.hdr.code = PSN_RESET;
+   psn.lParam   = lParam;
+ 
+diff --git a/include/prsht.h b/include/prsht.h
+index ef541703..1d619795 100644
+--- a/include/prsht.h
++++ b/include/prsht.h
+@@ -408,6 +408,7 @@ DECL_PRSHT_TYPE_AW(LPCPROPSHEETPAGE, LATEST)
+ 
+ #define PSCB_INITIALIZED  1
+ #define PSCB_PRECREATE    2
++#define PSCB_BUTTONPRESSED 3
+ 
+ typedef struct _PSHNOTIFY
+ {

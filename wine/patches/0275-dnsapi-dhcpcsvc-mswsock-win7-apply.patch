@@ -1,0 +1,133 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dnsapi, dhcpcsvc, mswsock: What Windows 7's TCP/IP configuration calls when it applies an adapter's settings
+
+Purpose: Windows 7's TCP/IP properties aborted when applying settings.
+Windows behavior: it calls DnsQueryConfigDword, DnsSetConfigDword,
+DnsResolverOp, DhcpHandlePnPEvent and MigrateWinsockConfiguration to have
+the services take the new settings.
+Wine before: none of them.
+Change: these functions report success; the settings themselves go through
+the registry (Wine patch 0274).
+Scope: callers of these functions.
+---
+ dlls/dhcpcsvc/dhcpcsvc.c    |  9 +++++++++
+ dlls/dhcpcsvc/dhcpcsvc.spec |  2 +-
+ dlls/dnsapi/dnsapi.spec     |  3 +++
+ dlls/dnsapi/main.c          | 30 ++++++++++++++++++++++++++++++
+ dlls/mswsock/mswsock.c      | 13 +++++++++++++
+ dlls/mswsock/mswsock.spec   |  2 +-
+ 6 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/dhcpcsvc/dhcpcsvc.c b/dlls/dhcpcsvc/dhcpcsvc.c
+index 3709861..d3d798d 100644
+--- a/dlls/dhcpcsvc/dhcpcsvc.c
++++ b/dlls/dhcpcsvc/dhcpcsvc.c
+@@ -149,3 +149,12 @@ done:
+     CloseHandle( mgr );
+     return err;
+ }
++
++/* win4wine: Windows 7's TCP/IP configuration (tcpipcfg.dll) tells DHCP of an
++ * adapter's changed settings; the adapters' settings go to NetworkManager
++ * (setupapi's netadapters.c), which takes the addresses again itself. */
++DWORD WINAPI DhcpHandlePnPEvent( DWORD flags, DWORD caller, WCHAR *adapter, void *change, void *reserved )
++{
++    FIXME( "(%#lx, %lu, %s, %p, %p) stub\n", flags, caller, debugstr_w(adapter), change, reserved );
++    return ERROR_SUCCESS;
++}
+diff --git a/dlls/dhcpcsvc/dhcpcsvc.spec b/dlls/dhcpcsvc/dhcpcsvc.spec
+index 7ccd699..220e765 100644
+--- a/dlls/dhcpcsvc/dhcpcsvc.spec
++++ b/dlls/dhcpcsvc/dhcpcsvc.spec
+@@ -11,7 +11,7 @@
+ @ stub DhcpFreeMem
+ @ stub DhcpGetDhcpServicedConnctions
+ @ stub DhcpGetNotificationStatus
+-@ stub DhcpHandlePnPEvent
++@ stdcall DhcpHandlePnPEvent(long long wstr ptr ptr)
+ @ stub DhcpLeaseIpAddress
+ @ stub DhcpLeaseIpAddressEx
+ @ stub DhcpNotifyConfigChange
+diff --git a/dlls/dnsapi/dnsapi.spec b/dlls/dnsapi/dnsapi.spec
+index 4fe8f5b..f110ad9 100644
+--- a/dlls/dnsapi/dnsapi.spec
++++ b/dlls/dnsapi/dnsapi.spec
+@@ -129,3 +129,6 @@
+ @ stdcall DnsWriteQuestionToBuffer_W(ptr ptr wstr long long long)
+ @ stub DnsWriteReverseNameStringForIpAddress
+ @ stub GetCurrentTimeInSeconds
++@ stdcall DnsQueryConfigDword(long wstr)
++@ stdcall DnsSetConfigDword(long wstr long)
++@ stdcall DnsResolverOp(long ptr ptr)
+diff --git a/dlls/dnsapi/main.c b/dlls/dnsapi/main.c
+index 9b057a0..bbf4b99 100644
+--- a/dlls/dnsapi/main.c
++++ b/dlls/dnsapi/main.c
+@@ -243,3 +243,33 @@ DNS_STATUS WINAPI DnsServiceBrowse( PDNS_SERVICE_BROWSE_REQUEST request, PDNS_SE
+     FIXME( "(%p, %p) stub\n", request, cancel );
+     return ERROR_SUCCESS;
+ }
++
++/* win4wine: what Windows 7's TCP/IP configuration (tcpipcfg.dll) imports for
++ * its DNS page. */
++
++/******************************************************************************
++ * DnsQueryConfigDword                     [DNSAPI.@]
++ */
++DWORD WINAPI DnsQueryConfigDword( DNS_CONFIG_TYPE config, const WCHAR *adapter )
++{
++    FIXME( "(%d, %s) stub\n", config, debugstr_w(adapter) );
++    return 0;
++}
++
++/******************************************************************************
++ * DnsSetConfigDword                       [DNSAPI.@]
++ */
++DNS_STATUS WINAPI DnsSetConfigDword( DNS_CONFIG_TYPE config, const WCHAR *adapter, DWORD value )
++{
++    FIXME( "(%d, %s, %lu) stub\n", config, debugstr_w(adapter), value );
++    return ERROR_SUCCESS;
++}
++
++/******************************************************************************
++ * DnsResolverOp                           [DNSAPI.@]
++ */
++DNS_STATUS WINAPI DnsResolverOp( DWORD op, void *arg1, void *arg2 )
++{
++    FIXME( "(%lu, %p, %p) stub\n", op, arg1, arg2 );
++    return ERROR_SUCCESS;
++}
+diff --git a/dlls/mswsock/mswsock.c b/dlls/mswsock/mswsock.c
+index c53ecab..a61314c 100644
+--- a/dlls/mswsock/mswsock.c
++++ b/dlls/mswsock/mswsock.c
+@@ -166,3 +166,16 @@ INT WINAPI WSARecvEx(
+     
+     return SOCKET_ERROR;
+ }
++
++/***********************************************************************
++ *		MigrateWinsockConfiguration  (MSWSOCK.@)
++ *
++ * win4wine: Windows 7's TCP/IP configuration (tcpipcfg.dll) calls it when an
++ * adapter's settings are applied; Wine's Winsock has no providers'
++ * configuration to migrate.
++ */
++DWORD WINAPI MigrateWinsockConfiguration( DWORD arg1, void *arg2, void *arg3 )
++{
++    FIXME( "(%#lx, %p, %p) stub\n", arg1, arg2, arg3 );
++    return 0;
++}
+diff --git a/dlls/mswsock/mswsock.spec b/dlls/mswsock/mswsock.spec
+index 1f2bd78..6255655 100644
+--- a/dlls/mswsock/mswsock.spec
++++ b/dlls/mswsock/mswsock.spec
+@@ -10,7 +10,7 @@
+ @ stub GetServiceW
+ @ stub GetTypeByNameA
+ @ stub GetTypeByNameW
+-@ stub MigrateWinsockConfiguration
++@ stdcall MigrateWinsockConfiguration(long ptr ptr)
+ @ stub NPLoadNameSpaces
+ @ stub NSPStartup
+ @ stub ServiceMain

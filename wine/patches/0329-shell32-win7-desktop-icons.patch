@@ -1,0 +1,495 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Add the Desktop Icon Settings page of Windows 7's Display Control Panel HTML Extensions
+
+Purpose: Personalization's Change desktop icons link did nothing.
+Windows behavior: the link runs "desk.cpl,Web,0"; desk.cpl asks the
+Display Control Panel HTML Extensions object (0321) for
+IShellPropSheetExt and shows the pages its AddPages adds: Desktop Icons,
+dialog 29952 of Windows 7's shell32.dll.mui. Observed on the reference
+Windows 7: the five boxes show and hide Computer, the user's files,
+Network, Recycle Bin and Control Panel; OK writes a box that changed to
+HideDesktopIcons\NewStartPanel (1 hidden, 0 shown; with no value only
+the Recycle Bin shows) and to ClassicStartMenu when hiding or when that
+key exists. The list shows Computer, the user's name, Network and the
+full and empty Recycle Bin, three to a row (100x75 at 96 DPI). Change
+Icon (PickIconDlg) writes the chosen icon to Explorer\CLSID\{CLSID}\
+DefaultIcon in HKCU as an unexpanded REG_EXPAND_SZ
+("%SystemRoot%\System32\imageres.dll,1"); for the Recycle Bin to its
+Full or Empty value, and to the default value too when that matches the
+bin's state. Restore Default writes the value of the class in HKCR.
+The checkbox below is Themes\ThemeChangesDesktopIcons. The desktop
+changes at once.
+Wine before: the object added no page and had no IShellPropSheetExt.
+Change: the page, with the dialog and strings of the mui of the user's
+language (en-US otherwise), the rules above, and a refresh of the
+desktop after OK (F5 to the desktop's list, as a user would press;
+Wine's change notifications do not reach other processes).
+Evidence: the page matches the reference; showing and hiding icons and
+changing and restoring the Network and Recycle Bin icons write the same
+values as the reference and change the desktop at once.
+Scope: Windows 7 shell only (the object is created only there).
+---
+ dlls/shell32/control.c      |  419 +++++++++++++++++++++++++++++++++++++++++++
+ dlls/shell32/shell32_main.h |    3 
+ 2 files changed, 418 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -1204,14 +1204,423 @@
+     pRunDLL_CallEntry16( proc, hwnd, inst, cmdline, cmdshow );
+ }
+ 
++/* win4wine: the Desktop Icons page of Windows 7's Desktop Icon Settings
++ * (Personalization's "Change desktop icons", desk.cpl,Web,0), which the
++ * Display Control Panel HTML Extensions below add for desk.cpl through
++ * IShellPropSheetExt. Its template and texts are Windows 7's (dialog 29952
++ * and strings 30386 to 30389 of shell32.dll.mui). What it reads and writes is
++ * what the page does on the Windows 7 reference machine:
++ * - a checkbox writes HKCU's Explorer\HideDesktopIcons\NewStartPanel
++ *   {CLSID} (1 hidden, 0 shown; without a value only the Recycle Bin is
++ *   shown), and ClassicStartMenu's too when it hides the icon or that key
++ *   exists;
++ * - a changed icon is HKCU's Explorer\CLSID\{CLSID}\DefaultIcon, as
++ *   REG_EXPAND_SZ "%SystemRoot%\System32\imageres.dll,1" (the Recycle Bin's
++ *   "full" or "empty" value, and its default value for the bin's present
++ *   state); Restore Default writes the class's own DefaultIcon there;
++ * - "Allow themes to change desktop icons" is Themes'
++ *   ThemeChangesDesktopIcons.
++ * Windows 7's desktop then shows the change at once. It is told by F5 on its
++ * view, its own refresh: Wine's shell change notifications stay in their
++ * process. */
++#define IDD_DESK_ICONS          29952
++#define IDC_DI_LIST             30068
++#define IDC_DI_CHANGE           30070
++#define IDC_DI_RESTORE          30071
++#define IDC_DI_THEMES           30072
++#define IDS_DI_COMPUTER         30386
++#define IDS_DI_NETWORK          30387
++#define IDS_DI_BIN_FULL         30388
++#define IDS_DI_BIN_EMPTY        30389
++
++static const WCHAR di_computer[] = L"{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
++static const WCHAR di_user_files[] = L"{59031A47-3F72-44A7-89C5-5595FE6B30EE}";
++static const WCHAR di_network[] = L"{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
++static const WCHAR di_recycle_bin[] = L"{645FF040-5081-101B-9F08-00AA002F954E}";
++static const WCHAR di_control_panel[] = L"{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}";
++
++static const struct { UINT id; const WCHAR *clsid; } di_checks[] =
++{
++    { 30078, di_computer }, { 30077, di_user_files }, { 30080, di_network },
++    { 30082, di_recycle_bin }, { 30083, di_control_panel },
++};
++
++static const struct { const WCHAR *clsid; const WCHAR *value; UINT name; } di_icons[] =
++{
++    { di_computer, NULL, IDS_DI_COMPUTER }, { di_user_files, NULL, 0 }, { di_network, NULL, IDS_DI_NETWORK },
++    { di_recycle_bin, L"full", IDS_DI_BIN_FULL }, { di_recycle_bin, L"empty", IDS_DI_BIN_EMPTY },
++};
++
++static const WCHAR di_hide_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons";
++static const WCHAR di_themes_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes";
++
++struct desk_icons
++{
++    HMODULE resources;
++    HIMAGELIST images;
++    BOOL shown[ARRAY_SIZE(di_checks)];
++    BOOL themes;
++    WCHAR *icon[ARRAY_SIZE(di_icons)];          /* changed, not yet applied */
++    DWORD icon_type[ARRAY_SIZE(di_icons)];
++};
++
++/* Windows 7's shell32.dll.mui of the user's language (or en-US's). */
++static HMODULE load_win7_resources(void)
++{
++    WCHAR dir[MAX_PATH], language[LOCALE_NAME_MAX_LENGTH], path[MAX_PATH + LOCALE_NAME_MAX_LENGTH + 20];
++    HMODULE module;
++    unsigned int i;
++
++    if (!GetSystemDirectoryW(dir, ARRAY_SIZE(dir))) return NULL;
++    for (i = 0; i < 2; i++)
++    {
++        if (i == 0 && !LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), language,
++                                        ARRAY_SIZE(language), 0))
++            continue;
++        if (i == 1) lstrcpyW(language, L"en-US");
++        swprintf(path, ARRAY_SIZE(path), L"%s\\%s\\shell32.dll.mui", dir, language);
++        if ((module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)))
++            return module;
++    }
++    return NULL;
++}
++
++HMODULE win7_shell32_resources(void)
++{
++    static HMODULE resources;
++    static BOOL tried;
++
++    if (!tried)
++    {
++        tried = TRUE;
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) resources = load_win7_resources();
++    }
++    return resources;
++}
++
++static BOOL di_shown(const WCHAR *clsid)
++{
++    DWORD hidden, size = sizeof(hidden);
++    WCHAR key[MAX_PATH];
++
++    swprintf(key, ARRAY_SIZE(key), L"%s\\NewStartPanel", di_hide_key);
++    if (!RegGetValueW(HKEY_CURRENT_USER, key, clsid, RRF_RT_REG_DWORD, NULL, &hidden, &size))
++        return !hidden;
++    return clsid == di_recycle_bin;
++}
++
++/* The icon location (as stored) of icon I: changed, the user's, or the class's own. */
++static BOOL di_location(const struct desk_icons *page, unsigned int i, BOOL own, WCHAR *buffer, DWORD size,
++                        DWORD *type)
++{
++    WCHAR key[MAX_PATH];
++
++    if (!own && page->icon[i])
++    {
++        lstrcpynW(buffer, page->icon[i], size / sizeof(WCHAR));
++        *type = page->icon_type[i];
++        return TRUE;
++    }
++    if (!own)
++    {
++        swprintf(key, ARRAY_SIZE(key), L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon",
++                 di_icons[i].clsid);
++        if (!RegGetValueW(HKEY_CURRENT_USER, key, di_icons[i].value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
++                          type, buffer, &size) && *buffer)
++            return TRUE;
++    }
++    swprintf(key, ARRAY_SIZE(key), L"CLSID\\%s\\DefaultIcon", di_icons[i].clsid);
++    return !RegGetValueW(HKEY_CLASSES_ROOT, key, di_icons[i].value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
++                         type, buffer, &size) && *buffer;
++}
++
++/* The file and index of icon I's location. */
++static BOOL di_file(const struct desk_icons *page, unsigned int i, WCHAR *file, DWORD len, int *index)
++{
++    WCHAR location[MAX_PATH];
++    DWORD type;
++
++    if (!di_location(page, i, FALSE, location, sizeof(location), &type)) return FALSE;
++    if (!ExpandEnvironmentStringsW(location, file, len) || !file[0]) return FALSE;
++    *index = PathParseIconLocationW(file);
++    return TRUE;
++}
++
++static void di_set_image(HWND hwnd, struct desk_icons *page, unsigned int i, BOOL add)
++{
++    WCHAR file[MAX_PATH];
++    HICON icon = NULL;
++    int index;
++
++    if (di_file(page, i, file, ARRAY_SIZE(file), &index))
++        PrivateExtractIconsW(file, index, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), &icon, NULL, 1, 0);
++    if (add) ImageList_AddIcon(page->images, icon);
++    else if (icon) ImageList_ReplaceIcon(page->images, i, icon);
++    if (icon) DestroyIcon(icon);
++    if (!add) SendDlgItemMessageW(hwnd, IDC_DI_LIST, LVM_REDRAWITEMS, i, i);
++}
++
++static void di_init(HWND hwnd, struct desk_icons *page)
++{
++    HWND list = GetDlgItem(hwnd, IDC_DI_LIST);
++    DWORD themes = 1, size = sizeof(themes);
++    WCHAR name[MAX_PATH];
++    LVITEMW item = {0};
++    unsigned int i;
++    int cx, cy;
++    HDC hdc;
++
++    for (i = 0; i < ARRAY_SIZE(di_checks); i++)
++    {
++        page->shown[i] = di_shown(di_checks[i].clsid);
++        CheckDlgButton(hwnd, di_checks[i].id, page->shown[i] ? BST_CHECKED : BST_UNCHECKED);
++    }
++    RegGetValueW(HKEY_CURRENT_USER, di_themes_key, L"ThemeChangesDesktopIcons", RRF_RT_REG_DWORD, NULL, &themes, &size);
++    page->themes = themes != 0;
++    CheckDlgButton(hwnd, IDC_DI_THEMES, page->themes ? BST_CHECKED : BST_UNCHECKED);
++
++    page->images = ImageList_Create(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
++                                    ILC_COLOR32 | ILC_MASK, ARRAY_SIZE(di_icons), 0);
++    SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL, (LPARAM)page->images);
++    for (i = 0; i < ARRAY_SIZE(di_icons); i++)
++    {
++        di_set_image(hwnd, page, i, TRUE);
++        name[0] = 0;
++        if (di_icons[i].name) LoadStringW(page->resources, di_icons[i].name, name, ARRAY_SIZE(name));
++        else
++        {
++            size = ARRAY_SIZE(name);
++            GetUserNameW(name, &size);
++        }
++        item.mask = LVIF_TEXT | LVIF_IMAGE;
++        item.iItem = i;
++        item.iImage = i;
++        item.pszText = name;
++        SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&item);
++    }
++    /* Three in a row, 100 by 75 pixels apart at 96 dpi (Windows 7) */
++    if ((hdc = GetDC(list)))
++    {
++        cx = MulDiv(100, GetDeviceCaps(hdc, LOGPIXELSX), 96);
++        cy = MulDiv(75, GetDeviceCaps(hdc, LOGPIXELSY), 96);
++        ReleaseDC(list, hdc);
++        SendMessageW(list, LVM_SETICONSPACING, 0, MAKELPARAM(cx, cy));
++        /* the position of each icon in its cell */
++        for (i = 0; i < ARRAY_SIZE(di_icons); i++)
++            SendMessageW(list, LVM_SETITEMPOSITION, i,
++                         MAKELPARAM((i % 3) * cx + (cx - GetSystemMetrics(SM_CXICON)) / 2, (i / 3) * cy));
++    }
++    item.stateMask = item.state = LVIS_SELECTED | LVIS_FOCUSED;
++    SendMessageW(list, LVM_SETITEMSTATE, 0, (LPARAM)&item);
++}
++
++static int di_selected(HWND hwnd)
++{
++    return SendDlgItemMessageW(hwnd, IDC_DI_LIST, LVM_GETNEXTITEM, -1, LVNI_SELECTED);
++}
++
++static void di_change(HWND hwnd, struct desk_icons *page, unsigned int i, BOOL restore)
++{
++    WCHAR file[MAX_PATH], location[MAX_PATH + 16];
++    DWORD type = REG_EXPAND_SZ;
++    int index = 0;
++
++    if (restore)
++    {
++        if (!di_location(page, i, TRUE, location, sizeof(location), &type)) return;
++    }
++    else
++    {
++        WCHAR unexpanded[MAX_PATH];
++
++        if (!di_file(page, i, file, ARRAY_SIZE(file), &index)) file[0] = 0;
++        if (PickIconDlg(hwnd, file, ARRAY_SIZE(file), &index) != 1) return;
++        if (!PathUnExpandEnvStringsW(file, unexpanded, ARRAY_SIZE(unexpanded))) lstrcpyW(unexpanded, file);
++        swprintf(location, ARRAY_SIZE(location), L"%s,%d", unexpanded, index);
++    }
++    free(page->icon[i]);
++    page->icon[i] = wcsdup(location);
++    page->icon_type[i] = type;
++    di_set_image(hwnd, page, i, FALSE);
++    SendMessageW(GetParent(hwnd), PSM_CHANGED, (WPARAM)hwnd, 0);
++}
++
++static void di_refresh_desktop(void)
++{
++    HWND desktop = FindWindowW(L"Progman", NULL), view = NULL, list = NULL;
++
++    if (desktop) view = FindWindowExW(desktop, NULL, L"SHELLDLL_DefView", NULL);
++    if (view) list = FindWindowExW(view, NULL, L"SysListView32", NULL);
++    if (!list) return;
++    PostMessageW(list, WM_KEYDOWN, VK_F5, 1 | (MapVirtualKeyW(VK_F5, MAPVK_VK_TO_VSC) << 16));
++    PostMessageW(list, WM_KEYUP, VK_F5, 1 | (MapVirtualKeyW(VK_F5, MAPVK_VK_TO_VSC) << 16) | 0xc0000000);
++}
++
++static void di_apply(HWND hwnd, struct desk_icons *page)
++{
++    WCHAR key[MAX_PATH];
++    BOOL changed = FALSE;
++    unsigned int i;
++    HKEY classic;
++
++    for (i = 0; i < ARRAY_SIZE(di_checks); i++)
++    {
++        BOOL shown = IsDlgButtonChecked(hwnd, di_checks[i].id) == BST_CHECKED;
++        DWORD hidden = !shown;
++        BOOL classic_exists;
++
++        if (shown == page->shown[i]) continue;
++        swprintf(key, ARRAY_SIZE(key), L"%s\\NewStartPanel", di_hide_key);
++        RegSetKeyValueW(HKEY_CURRENT_USER, key, di_checks[i].clsid, REG_DWORD, &hidden, sizeof(hidden));
++        swprintf(key, ARRAY_SIZE(key), L"%s\\ClassicStartMenu", di_hide_key);
++        classic_exists = !RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_READ, &classic);
++        if (classic_exists) RegCloseKey(classic);
++        if (hidden || classic_exists)
++            RegSetKeyValueW(HKEY_CURRENT_USER, key, di_checks[i].clsid, REG_DWORD, &hidden, sizeof(hidden));
++        page->shown[i] = shown;
++        changed = TRUE;
++    }
++    if ((IsDlgButtonChecked(hwnd, IDC_DI_THEMES) == BST_CHECKED) != page->themes)
++    {
++        DWORD themes = page->themes = !page->themes;
++        RegSetKeyValueW(HKEY_CURRENT_USER, di_themes_key, L"ThemeChangesDesktopIcons", REG_DWORD, &themes,
++                        sizeof(themes));
++    }
++    for (i = 0; i < ARRAY_SIZE(di_icons); i++)
++    {
++        DWORD size;
++
++        if (!page->icon[i]) continue;
++        swprintf(key, ARRAY_SIZE(key), L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon",
++                 di_icons[i].clsid);
++        size = (wcslen(page->icon[i]) + 1) * sizeof(WCHAR);
++        RegSetKeyValueW(HKEY_CURRENT_USER, key, di_icons[i].value, page->icon_type[i], page->icon[i], size);
++        if (di_icons[i].value)
++        {
++            SHQUERYRBINFO bin = {sizeof(bin)};
++            BOOL empty = FAILED(SHQueryRecycleBinW(NULL, &bin)) || !bin.i64NumItems;
++
++            if (empty == !wcscmp(di_icons[i].value, L"empty"))
++                RegSetKeyValueW(HKEY_CURRENT_USER, key, NULL, page->icon_type[i], page->icon[i], size);
++        }
++        free(page->icon[i]);
++        page->icon[i] = NULL;
++        changed = TRUE;
++    }
++    if (changed)
++    {
++        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
++        di_refresh_desktop();
++    }
++}
++
++static INT_PTR CALLBACK desk_icons_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++    struct desk_icons *page = (struct desk_icons *)GetWindowLongPtrW(hwnd, DWLP_USER);
++    unsigned int i;
++    int item;
++
++    switch (msg)
++    {
++    case WM_INITDIALOG:
++        page = (struct desk_icons *)((PROPSHEETPAGEW *)lparam)->lParam;
++        SetWindowLongPtrW(hwnd, DWLP_USER, (LONG_PTR)page);
++        di_init(hwnd, page);
++        return TRUE;
++    case WM_COMMAND:
++        if (HIWORD(wparam) != BN_CLICKED) break;
++        switch (LOWORD(wparam))
++        {
++        case IDC_DI_CHANGE:
++        case IDC_DI_RESTORE:
++            if ((item = di_selected(hwnd)) >= 0)
++                di_change(hwnd, page, item, LOWORD(wparam) == IDC_DI_RESTORE);
++            return TRUE;
++        case IDC_DI_THEMES:
++            SendMessageW(GetParent(hwnd), PSM_CHANGED, (WPARAM)hwnd, 0);
++            return TRUE;
++        }
++        /* The template's checkboxes are not automatic (BS_3STATE) */
++        for (i = 0; i < ARRAY_SIZE(di_checks); i++)
++        {
++            if (LOWORD(wparam) != di_checks[i].id) continue;
++            CheckDlgButton(hwnd, di_checks[i].id,
++                           IsDlgButtonChecked(hwnd, di_checks[i].id) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED);
++            SendMessageW(GetParent(hwnd), PSM_CHANGED, (WPARAM)hwnd, 0);
++        }
++        return TRUE;
++    case WM_NOTIFY:
++    {
++        NMHDR *hdr = (NMHDR *)lparam;
++
++        if (hdr->idFrom == IDC_DI_LIST && hdr->code == LVN_ITEMCHANGED)
++        {
++            BOOL selected = di_selected(hwnd) >= 0;
++            EnableWindow(GetDlgItem(hwnd, IDC_DI_CHANGE), selected);
++            EnableWindow(GetDlgItem(hwnd, IDC_DI_RESTORE), selected);
++        }
++        else if (hdr->code == PSN_APPLY)
++        {
++            di_apply(hwnd, page);
++            SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, PSNRET_NOERROR);
++            return TRUE;
++        }
++        break;
++    }
++    }
++    return FALSE;
++}
++
++static UINT CALLBACK desk_icons_callback(HWND hwnd, UINT msg, PROPSHEETPAGEW *psp)
++{
++    struct desk_icons *page = (struct desk_icons *)psp->lParam;
++    unsigned int i;
++
++    if (msg == PSPCB_RELEASE && page)
++    {
++        for (i = 0; i < ARRAY_SIZE(page->icon); i++) free(page->icon[i]);
++        if (page->images) ImageList_Destroy(page->images);
++        free(page);
++    }
++    return 1;
++}
++
++static HRESULT desk_icons_add_page(LPFNADDPROPSHEETPAGE add, LPARAM param)
++{
++    HMODULE resources;
++    PROPSHEETPAGEW psp = {sizeof(psp)};
++    struct desk_icons *page;
++    HPROPSHEETPAGE handle;
++    HRSRC resource;
++
++    if (!(resources = win7_shell32_resources())) return S_OK;
++    if (!(resource = FindResourceW(resources, MAKEINTRESOURCEW(IDD_DESK_ICONS), (LPWSTR)RT_DIALOG))) return S_OK;
++    if (!(page = calloc(1, sizeof(*page)))) return E_OUTOFMEMORY;
++    page->resources = resources;
++    psp.dwFlags = PSP_DLGINDIRECT | PSP_USECALLBACK;
++    psp.hInstance = shell32_hInstance;
++    psp.pResource = LockResource(LoadResource(resources, resource));
++    psp.pfnDlgProc = desk_icons_proc;
++    psp.pfnCallback = desk_icons_callback;
++    psp.lParam = (LPARAM)page;
++    if (!(handle = CreatePropertySheetPageW(&psp)))
++    {
++        free(page);
++        return E_FAIL;
++    }
++    if (!add(handle, param)) DestroyPropertySheetPage(handle);
++    return S_OK;
++}
++
+ /* Display Control Panel HTML Extensions ({3FC0B520-68A9-11D0-8D77-00C04FD70822},
+  * CDeskHtmlProp in Windows 7's public symbols), which Windows 7's themeui
+  * asks shell32 for (IID_IBasePropPage) when it opens Window Color and
+  * Appearance. Windows 7's IBasePropPage is undocumented; the method order is
+  * that of CDeskHtmlProp's vtable in Windows 7's shell32 (from its public
+  * symbols): IShellPropSheetExt's AddPages and ReplacePage, then
+- * GetAdvancedDialog and OnApply. Windows 7's dialogs need no page or
+- * advanced dialog from it, so this one has none. */
++ * GetAdvancedDialog and OnApply. desk.cpl asks it for IShellPropSheetExt
++ * and shows its page (the Desktop Icons page above); Window Color and
++ * Appearance needs no page or advanced dialog from it. */
+ static const GUID IID_IBasePropPage = {0xb34e525b, 0x9eb4, 0x433b, {0x8e, 0x0f, 0x01, 0x9c, 0x4f, 0x21, 0xd7, 0xe7}};
+ 
+ typedef struct IBasePropPage IBasePropPage;
+@@ -1249,7 +1658,9 @@
+ {
+     struct display_html_ext *ext = html_ext_from_page(iface);
+ 
+-    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IBasePropPage))
++    /* IBasePropPage starts as IShellPropSheetExt, which desk.cpl asks for */
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IBasePropPage)
++            || IsEqualIID(riid, &IID_IShellPropSheetExt))
+         *out = &ext->IBasePropPage_iface;
+     else if (IsEqualIID(riid, &IID_IObjectWithSite))
+         *out = &ext->IObjectWithSite_iface;
+@@ -1284,7 +1695,7 @@
+ static HRESULT STDMETHODCALLTYPE html_ext_AddPages(IBasePropPage *iface, LPFNADDPROPSHEETPAGE add, LPARAM param)
+ {
+     TRACE("%p %p %Ix\n", iface, add, param);
+-    return S_OK;
++    return desk_icons_add_page(add, param);
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE html_ext_ReplacePage(IBasePropPage *iface, UINT id, LPFNADDPROPSHEETPAGE replace, LPARAM param)
+diff --git a/dlls/shell32/shell32_main.h b/dlls/shell32/shell32_main.h
+--- a/dlls/shell32/shell32_main.h
++++ b/dlls/shell32/shell32_main.h
+@@ -275,4 +275,7 @@
+ 
+ WCHAR *shell_get_resource_string(UINT id);
+ 
++/* win4wine: Windows 7's shell32.dll.mui in its shell session (control.c) */
++HMODULE win7_shell32_resources(void);
++
+ #endif

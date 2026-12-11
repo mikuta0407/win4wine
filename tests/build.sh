@@ -58,6 +58,9 @@ compile "$out/dm-reposition-test.exe" -municode "$root/tests/dm-reposition.c" -l
 compile "$out/screen-saver-test.exe" "$root/tests/screen-saver.c" -luser32 -ladvapi32
 compile "$out/stat-lx-probe-test.exe" -municode "$root/tests/stat-lx-probe.c"
 compile "$out/shell-item-images-test.exe" -municode "$root/tests/shell-item-images.c" -lshell32 -lole32 -luuid -lgdi32
+compile "$out/thumbnail-surrogate-test.exe" -municode "$root/tests/thumbnail-surrogate.c" -lshell32 -lole32 -luuid -lgdi32 -luser32
+compile "$out/theme-documentation-test.exe" -municode "$root/tests/theme-documentation.c" -luxtheme
+compile "$out/listview-positions-test.exe" "$root/tests/listview-positions.c" -lcomctl32
 compile "$out/nc-activate-flash-test.exe" "$root/tests/nc-activate-flash.c" -luser32
 compile "$out/os-edition-test.exe" "$root/tests/os-edition.c"
 compile "$out/caption-ncactivate-test.exe" "$root/tests/caption-ncactivate.c" -lgdi32 -luser32
@@ -73,6 +76,8 @@ compile "$out/surrogate-test.exe" "$root/tests/surrogate.c" -lole32 -luuid -ladv
     "$root/tests/windows-folder-comctl32.rc" "$out/windows-folder-comctl32-res.o"
 compile "$out/windows-folder-comctl32-test.exe" -municode \
     "$root/tests/windows-folder-comctl32.c" "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
+compile "$out/sheet-button-pressed-test.exe" "$root/tests/sheet-button-pressed.c" \
+    "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
 
 compile "$out/hung-window-test.exe" -municode "$root/tests/hung-window.c" -luser32 -lgdi32
 compile "$out/netdrive-test.exe" "$root/tests/netdrive.c" -lmpr -ladvapi32

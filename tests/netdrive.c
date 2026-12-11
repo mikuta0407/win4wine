@@ -1,7 +1,7 @@
 /* Network drives, as programs use them: mapping, listing, universal names,
  * passwords, open files, remembered connections. Needs the XP session with
  * win4wine's network provider (xp-explorer/helpers/linuxnp.c, Wine patch
- * 0220) and a Samba server with the shares and the password the checks below
+ * 0222) and a Samba server with the shares and the password the checks below
  * expect (LunaticOS's test container had one):
  *
  *   netdrive-test.exe [SERVER]          SERVER is "laptop" by default

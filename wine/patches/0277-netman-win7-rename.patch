@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netman: A LAN connection is renamed in its Connection key
+
+Purpose: renaming a connection in Windows 7's Network Connections did
+nothing.
+Windows behavior: the connection's name is the Name value of its
+Control\Network\{class}\{GUID}\Connection key.
+Wine before: Rename (Wine patch 0273) returned E_NOTIMPL.
+Change: Rename writes the name there.
+Scope: netman.dll's LAN connections.
+---
+ dlls/netman/main.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/netman/main.c b/dlls/netman/main.c
+index caa9946..513f2ef 100644
+--- a/dlls/netman/main.c
++++ b/dlls/netman/main.c
+@@ -367,10 +367,21 @@ static HRESULT WINAPI lan_GetUiObjectClassId( INetConnection *iface, CLSID *clsi
+     return S_OK;
+ }
+ 
++/* the connection's name, Control\Network's Connection key of its adapter */
+ static HRESULT WINAPI lan_Rename( INetConnection *iface, const WCHAR *name )
+ {
+-    FIXME( "(%p %s)\n", iface, debugstr_w(name) );
+-    return E_NOTIMPL;
++    struct lan_connection *This = impl_from_INetConnection( iface );
++    WCHAR path[ARRAY_SIZE(NETWORK_KEY) + 64];
++    LSTATUS status;
++
++    TRACE( "(%p)->(%s)\n", This, debugstr_w(name) );
++    if (!name || !name[0]) return E_INVALIDARG;
++    swprintf( path, ARRAY_SIZE(path), NETWORK_KEY L"\\{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\\Connection",
++              This->guid.Data1, This->guid.Data2, This->guid.Data3, This->guid.Data4[0], This->guid.Data4[1],
++              This->guid.Data4[2], This->guid.Data4[3], This->guid.Data4[4], This->guid.Data4[5],
++              This->guid.Data4[6], This->guid.Data4[7] );
++    status = RegSetKeyValueW( HKEY_LOCAL_MACHINE, path, L"Name", REG_SZ, name, (lstrlenW( name ) + 1) * sizeof(WCHAR) );
++    return HRESULT_FROM_WIN32( status );
+ }
+ 
+ static const INetConnectionVtbl lan_vtbl =

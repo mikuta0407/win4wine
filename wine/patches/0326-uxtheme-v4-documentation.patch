@@ -1,0 +1,137 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: GetThemeDocumentationProperty for a format 4 theme.
+
+Purpose: Windows 7's Personalization closed when a theme with Aero's
+visual style was applied: themeui.dll asks for the visual style's
+"ThemeName", and uxtheme read a format 4 theme's missing themes.ini
+(a NULL pointer in UXINI_GetNextLine).
+Windows behavior (Windows 7 reference machine, the documented
+GetThemeDocumentationProperty on Aero.msstyles): ThemeName "Aero",
+DisplayName "Aero style", ToolTip "Aero Visual Style", author "MSX";
+Company, Copyright, URL, Version, Description and other names fail with
+HRESULT_FROM_WIN32(ERROR_UNKNOWN_PROPERTY), although the theme has some
+of them: only the names uxtheme.h defines (SZ_THDOCPROP_*) are answered.
+Wine before: the format 4 reader (0113) skips the documentation class,
+and GetThemeDocumentationProperty passed the NULL ini of a format 4 theme
+to the ini reader.
+Change: for a format 4 theme the four documented names are read from the
+records of the "documentation" class in its RMAP resource (records as in
+VARIANT: TMT_NAME, TMT_DISPLAYNAME, TMT_TOOLTIP, TMT_AUTHOR; the texts
+are strings of the theme's MUI file); other names give
+ERROR_UNKNOWN_PROPERTY. Format 3 themes are read as before.
+Evidence: tests/theme-documentation.c gives the same answers on the
+reference machine and in Wine; the RMAP resource of Windows 7's
+Aero.msstyles holds class 0 ("documentation") records 600 to 608.
+Scope: all programs that read a format 4 theme's documentation.
+---
+ dlls/uxtheme/msstyles.c | 47 +++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/uxtheme/msstyles.h |  1 +
+ dlls/uxtheme/system.c   | 25 +++++++++++++++++++++++++
+ 3 files changed, 73 insertions(+)
+
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index 90815254..3c9b58d6 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -2209,6 +2209,53 @@ static BOOL format_v4_value(PTHEME_FILE tf, const struct v4_record *rec, const B
+     return FALSE;
+ }
+ 
++/***********************************************************************
++ *      MSSTYLES_GetDocumentationV4
++ *
++ * A documentation property of a format 4 theme: a record of the
++ * "documentation" class in the RMAP resource (records as in VARIANT; the
++ * names and texts are mostly strings of the theme's MUI file).
++ */
++BOOL MSSTYLES_GetDocumentationV4(PTHEME_FILE tf, int id, LPWSTR buffer, int count)
++{
++    const BYTE *cmap, *rmap, *p, *end;
++    DWORD len, size, i, index = 0;
++    int documentation = -1;
++    WCHAR text[512];
++
++    if (count <= 0 || !(cmap = find_v4_resource(tf->hTheme, L"CMAP", L"CMAP", &len)) ||
++        !(rmap = find_v4_resource(tf->hTheme, L"RMAP", L"RMAP", &size)))
++        return FALSE;
++    for (i = 0; i < len / sizeof(WCHAR) && documentation < 0;)
++    {
++        const WCHAR *str = (const WCHAR *)cmap + i;
++        if (!*str)
++        {
++            i++;
++            continue;
++        }
++        if (!lstrcmpiW(str, L"documentation")) documentation = index;
++        index++;
++        i += wcsnlen(str, len / sizeof(WCHAR) - i) + 1;
++    }
++    if (documentation < 0) return FALSE;
++    end = rmap + size;
++    for (p = rmap; p + sizeof(struct v4_record) <= end;)
++    {
++        const struct v4_record *rec = (const struct v4_record *)p;
++        const BYTE *data = p + sizeof(*rec);
++
++        p += sizeof(*rec);
++        if (!rec->resource) p += (rec->size + 7) & ~7;
++        if (p > end) break;
++        if (rec->class != documentation || rec->part || rec->state || rec->id != id) continue;
++        if (!format_v4_value(tf, rec, data, text, ARRAY_SIZE(text)) || !text[0]) return FALSE;
++        lstrcpynW(buffer, text, count);
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
+ {
+     const BYTE *cmap, *variant, *bcmap, *p, *end;
+diff --git a/dlls/uxtheme/msstyles.h b/dlls/uxtheme/msstyles.h
+index ff1a2dc8..1a3fc1bc 100644
+--- a/dlls/uxtheme/msstyles.h
++++ b/dlls/uxtheme/msstyles.h
+@@ -129,6 +129,7 @@ BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue);
+ LPCWSTR MSSTYLES_LookupEnumName(int dwEnum, int dwValue);
+ BOOL MSSTYLES_LookupPartState(LPCWSTR pszClass, LPCWSTR pszPart, LPCWSTR pszState, int *iPartId, int *iStateId);
+ PUXINI_FILE MSSTYLES_GetThemeIni(PTHEME_FILE tf);
++BOOL MSSTYLES_GetDocumentationV4(PTHEME_FILE tf, int id, LPWSTR buffer, int count);
+ UINT MSSTYLES_GetThemeDPI(PTHEME_CLASS tc);
+ PTHEME_CLASS MSSTYLES_GetActiveThemeClass(HTHEME theme);
+ BOOL UXTHEME_GetExternalFont(HTHEME theme, HDC dc, int id, LOGFONTW *font);
+diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
+index 7bc46f8e..8750c764 100644
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -998,6 +998,31 @@ HRESULT WINAPI GetThemeDocumentationProperty(LPCWSTR pszThemeName,
+     hr = MSSTYLES_OpenThemeFile(pszThemeName, NULL, NULL, &pt);
+     if(FAILED(hr)) return hr;
+ 
++    /* A format 4 theme (Windows Vista and 7) has no themes.ini: its
++     * documentation is a class of properties. Windows 7 answers only the
++     * names uxtheme.h defines (SZ_THDOCPROP_*), others with
++     * ERROR_UNKNOWN_PROPERTY although the theme has them. */
++    if (pt->version == MSSTYLES_VERSION_V4)
++    {
++        static const struct { const WCHAR *name; int id; } documented[] =
++        {
++            { SZ_THDOCPROP_CANONICALNAME, TMT_NAME },
++            { SZ_THDOCPROP_DISPLAYNAME, TMT_DISPLAYNAME },
++            { SZ_THDOCPROP_TOOLTIP, TMT_TOOLTIP },
++            { SZ_THDOCPROP_AUTHOR, TMT_AUTHOR },
++        };
++
++        hr = HRESULT_FROM_WIN32(ERROR_UNKNOWN_PROPERTY);
++        for (i = 0; i < ARRAY_SIZE(documented); i++)
++            if (!lstrcmpiW(pszPropertyName, documented[i].name))
++            {
++                if (MSSTYLES_GetDocumentationV4(pt, documented[i].id, pszValueBuff, cchMaxValChars)) hr = S_OK;
++                break;
++            }
++        MSSTYLES_CloseThemeFile(pt);
++        return hr;
++    }
++
+     /* Try to load from string resources */
+     hr = E_PROP_ID_UNSUPPORTED;
+     if(MSSTYLES_LookupProperty(pszPropertyName, NULL, &iDocId)) {

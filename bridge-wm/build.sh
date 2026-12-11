@@ -240,11 +240,11 @@ compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxco
 compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
     -Wl,--kill-at -static-libgcc
 # XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
-# 0224), and its helper beside it (smb-share, below).
+# 0226), and its helper beside it (smb-share, below).
 compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
-# XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0227), and
+# XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0229), and
 # its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
@@ -256,7 +256,7 @@ MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/linuxaccounts64.dll
     "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32 || { rm -f -- "$def64"; exit 1; }
 rm -f -- "$def64"
 # A MIDI output device on DirectMusic's synth with XP's gm.dls, which winmm
-# loads from Drivers32 (Wine patch 0264).
+# loads from Drivers32 (Wine patch 0266).
 compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
     "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
 # The same for Windows 7's 64-bit programs (prefix/win7.py puts it in C:\w7\bin

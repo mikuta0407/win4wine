@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Place a child of another process's window under the frame Wine draws
+
+Purpose: in Windows 7's Screen Saver Settings, the screen saver's preview
+(the .scr run with /p and the dialog's static as its parent) sat up and to
+the left of the monitor picture, by the size of the dialog's frame.
+Wine before: the surface of a child window whose toplevel belongs to
+another process was placed from that toplevel's visible rect; in the
+external shells' sessions that X window holds the frame Wine draws, so the
+client area's offset was missing.
+Change: for such a child, the drawable rect is moved by the offset between
+the toplevel's client area and its X window's position on the screen.
+Evidence: the preview fills the monitor picture as on the reference
+Windows 7.
+Scope: external shell sessions; children of other processes' windows.
+---
+ dlls/winex11.drv/init.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 82630385..2c5ea8ec 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -455,6 +455,25 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+                     data->rects.client.top - data->rects.visible.top );
+         release_win_data( data );
+     }
++    else if (win4wine_external_shell() && window && toplevel != hwnd)
++    {
++        /* win4wine: a child in another process's window, as a screen saver's
++         * preview in the settings dialog: that window's X window starts at
++         * its visible rect, which in these sessions holds the frame Wine
++         * draws; without the frame's offset the picture sat that much up and
++         * to the left. */
++        UINT dpi = NtUserGetWinMonitorDpi( toplevel, MDT_RAW_DPI );
++        POINT client = {0, 0}, visible;
++        Window child;
++        int x, y;
++
++        if (XTranslateCoordinates( gdi_display, window, DefaultRootWindow( gdi_display ), 0, 0, &x, &y, &child ))
++        {
++            visible = root_to_virtual_screen( x, y );
++            NtUserMapWindowPoints( toplevel, 0, &client, 1, dpi );
++            OffsetRect( &rect_dst, client.x - visible.x, client.y - visible.y );
++        }
++    }
+ 
+     if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ))
+         set_dc_drawable( surface->hdc_dst, window, &rect_dst, IncludeInferiors );

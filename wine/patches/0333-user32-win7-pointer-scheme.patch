@@ -1,0 +1,106 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Load Windows 7's system cursors from the user's pointer scheme
+
+Purpose: a pointer scheme chosen in Windows 7's Mouse dialog (or set by
+a theme) was saved but never shown.
+Windows behavior: the system cursors (LoadCursor(NULL, IDC_ARROW) and
+the others) are the files the scheme names in HKCU\Control Panel\Cursors
+(Arrow, Wait, SizeNS, ...); an empty value keeps the built-in cursor.
+Wine before: always user32's own cursors (which the Windows 7 session's
+X cursor theme shows with Aero's look).
+Change: in the Windows 7 shell's session, a system cursor whose value
+names a file other than Aero's own loads from that file (.cur or .ani),
+once per process; Aero's files and empty values keep user32's cursors
+and so the X cursor theme as before.
+Evidence: with "Windows Black" applied, the desktop and new programs
+show its black cursors after logging in again; back on "Windows Aero"
+they show Aero's again.
+Scope: Windows 7 shell only. Programs already running keep their
+cursors until they start again (Windows changes them at once).
+---
+ dlls/user32/cursoricon.c |   65 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index f60c8ee3..b8049e7f 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -1420,6 +1420,69 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+     return icon;
+ }
+ 
++/* Windows 7's system cursors follow the user's pointer scheme, the files in
++ * HKCU\Control Panel\Cursors (the Mouse dialog writes them). Its own scheme,
++ * Windows Aero, stays with user32's cursors, which the session's X cursor
++ * theme shows from the same files; an empty value keeps user32's too. Read
++ * once per process, so a new scheme reaches programs started after it. */
++static struct { WORD id; INT width, height, depth; HCURSOR cursor; } scheme_cursors[32];
++static unsigned int scheme_cursor_count;
++
++static HCURSOR scheme_system_cursor( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
++{
++    static const struct { WORD id; const WCHAR *value, *aero; } entries[] =
++    {
++        { 32512, L"Arrow",       L"aero_arrow.cur" },
++        { 32513, L"IBeam",       NULL },
++        { 32514, L"Wait",        L"aero_busy.ani" },
++        { 32515, L"Crosshair",   NULL },
++        { 32516, L"UpArrow",     L"aero_up.cur" },
++        { 32631, L"NWPen",       L"aero_pen.cur" },
++        { 32642, L"SizeNWSE",    L"aero_nwse.cur" },
++        { 32643, L"SizeNESW",    L"aero_nesw.cur" },
++        { 32644, L"SizeWE",      L"aero_ew.cur" },
++        { 32645, L"SizeNS",      L"aero_ns.cur" },
++        { 32646, L"SizeAll",     L"aero_move.cur" },
++        { 32648, L"No",          L"aero_unavail.cur" },
++        { 32649, L"Hand",        L"aero_link.cur" },
++        { 32650, L"AppStarting", L"aero_working.ani" },
++        { 32651, L"Help",        L"aero_helpsel.cur" },
++    };
++    WCHAR value[MAX_PATH], path[MAX_PATH];
++    const WCHAR *file;
++    DWORD size = sizeof(value);
++    unsigned int i, entry;
++    HCURSOR cursor;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !IS_INTRESOURCE( name )) return 0;
++    for (entry = 0; entry < ARRAY_SIZE(entries); entry++)
++        if (entries[entry].id == LOWORD( name )) break;
++    if (entry == ARRAY_SIZE(entries)) return 0;
++    if (loadflags & LR_SHARED)
++        for (i = 0; i < scheme_cursor_count; i++)
++            if (scheme_cursors[i].id == LOWORD( name ) && scheme_cursors[i].width == width &&
++                scheme_cursors[i].height == height && scheme_cursors[i].depth == depth)
++                return scheme_cursors[i].cursor;
++    if (RegGetValueW( HKEY_CURRENT_USER, L"Control Panel\\Cursors", entries[entry].value,
++                      RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, value, &size ) ||
++        !value[0] || !ExpandEnvironmentStringsW( value, path, ARRAY_SIZE(path) ))
++        return 0;
++    file = wcsrchr( path, '\\' );
++    file = file ? file + 1 : path;
++    if (entries[entry].aero && !wcsicmp( file, entries[entry].aero )) return 0;
++    if (!(cursor = CURSORICON_LoadFromFile( path, width, height, depth, TRUE, loadflags & ~LR_SHARED )))
++        return 0;
++    if ((loadflags & LR_SHARED) && scheme_cursor_count < ARRAY_SIZE(scheme_cursors))
++    {
++        scheme_cursors[scheme_cursor_count].id = LOWORD( name );
++        scheme_cursors[scheme_cursor_count].width = width;
++        scheme_cursors[scheme_cursor_count].height = height;
++        scheme_cursors[scheme_cursor_count].depth = depth;
++        scheme_cursors[scheme_cursor_count++].cursor = cursor;
++    }
++    return cursor;
++}
++
+ /**********************************************************************
+  *          CURSORICON_Load
+  *
+@@ -1447,6 +1510,8 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+ 
+     if (!hInstance && !fCursor && (hIcon = shell_system_icon( name, width, height, depth, loadflags )))
+         return hIcon;
++    if (!hInstance && fCursor && (hIcon = scheme_system_cursor( name, width, height, depth, loadflags )))
++        return hIcon;
+     if (!hInstance) hInstance = user32_module;  /* Load OEM cursor/icon */
+ 
+     /* don't cache 16-bit instances (FIXME: should never get 16-bit instances in the first place) */

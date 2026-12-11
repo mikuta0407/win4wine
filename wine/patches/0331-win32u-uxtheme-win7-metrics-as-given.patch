@@ -1,0 +1,117 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, uxtheme: Give Windows 7's programs the window metrics as Windows 7 does
+
+Purpose: Windows 7's Personalization showed Windows 7 Basic and the high
+contrast themes as "Unsaved Theme" in a new window (and after logging in
+again) right after applying them.
+Windows behavior: Personalization builds the metrics a theme sets and
+compares them byte for byte (memcmp of 0x2f4 bytes) with what
+SPI_GETNONCLIENTMETRICS and SPI_GETICONTITLELOGFONT return. Measured on
+the reference Windows 7: a program linked for subsystem 6 or later gets
+the full NONCLIENTMETRICS with the border and the padded border apart
+(1 and 4 with Windows 7 Basic), an older one their sum in the border and
+0 padded; the fonts come back as they were set, bytes after the face
+name's end included.
+Wine before: the padded border was always summed into the border, and
+SPI_SET* zeroed the face name's tail; the two differences were the only
+ones left in the compared bytes (Basic: border 5/0 against 1/4; high
+contrast: the scheme fonts' tails).
+Change: in the Windows 7 shell's session, SPI_GETNONCLIENTMETRICS gives
+programs of subsystem 6 or later the full structure's padded border
+apart, and SPI_SET* keeps a font's bytes. uxtheme's saved metrics, read
+back for restoring, accept either form.
+Evidence: Windows 7 Basic, the high contrast themes, Windows Classic and
+Windows 7 stay selected in a new Personalization window and after
+logging in again, as on the reference; the reference's probe linked for
+6.1 sees 1/4, one linked for 5.2 sees 5/0, the same as here.
+Scope: Windows 7 shell only; other sessions keep the sum and the zeroed
+tail. GetSystemMetrics still gives SM_CXFRAME with the padded border to
+all programs.
+---
+ dlls/uxtheme/system.c   |    9 ++++++---
+ dlls/win32u/sysparams.c |   29 +++++++++++++++++++++++++----
+ 2 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
+index 8750c76..4ae9f13 100644
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -508,17 +508,20 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_
+ 
+     if (bThemeActive && MSSTYLES_AppliedPaddedBorder() >= 0)
+     {
+-        /* SPI_GETNONCLIENTMETRICS counts the padded border in the border; the
+-         * whole structure stores them apart (the style's 1 and 4 on Windows 7) */
++        /* SPI_GETNONCLIENTMETRICS counts the padded border in the border (or,
++         * for Windows 7's own programs, gives it apart); the whole structure
++         * stores them apart (the style's 1 and 4 on Windows 7) */
+         NONCLIENTMETRICSW nm = metrics->non_client_metrics;
++        nm.iBorderWidth += nm.iPaddedBorderWidth - MSSTYLES_AppliedPaddedBorder();
+         nm.iPaddedBorderWidth = MSSTYLES_AppliedPaddedBorder();
+-        nm.iBorderWidth -= nm.iPaddedBorderWidth;
+         SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(nm), &nm, SPIF_UPDATEINIFILE);
+     }
+     else
+     {
+         /* Without iPaddedBorderWidth: the saved border includes the padded
+          * border, which stays as it is (as on Windows 7). */
++        metrics->non_client_metrics.iBorderWidth += metrics->non_client_metrics.iPaddedBorderWidth;
++        metrics->non_client_metrics.iPaddedBorderWidth = 0;
+         metrics->non_client_metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
+         SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, metrics->non_client_metrics.cbSize,
+                               &metrics->non_client_metrics, SPIF_UPDATEINIFILE);
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index b3131e8..cc26ec1 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -5379,6 +5379,18 @@ DWORD get_dialog_base_units(void)
+                      muldiv( cy, get_system_dpi(), USER_DEFAULT_SCREEN_DPI ));
+ }
+ 
++/* win4wine: Windows 7 gives programs made for Windows Vista and later
++ * (subsystem version 6 or more) the padded border apart in the whole
++ * NONCLIENTMETRICS (a border of 1 and a padded border of 4 with its styles),
++ * older ones the sum in the border. Its Personalization compares these with
++ * what a theme sets; summed, Windows 7 Basic never matched again ("Unsaved
++ * Theme"). Other shells keep the sum for all. */
++static BOOL padded_border_apart(void)
++{
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 &&
++           NtCurrentTeb()->Peb->ImageSubSystemMajorVersion >= 6;
++}
++
+ /* adjust some of the raw values found in the registry */
+ static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
+ {
+@@ -5453,9 +5465,13 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+     WCHAR *ptr;
+ 
+     memcpy( &font, ptr_param, sizeof(font) );
+-    /* zero pad the end of lfFaceName so we don't save uninitialised data */
++    /* zero pad the end of lfFaceName so we don't save uninitialised data.
++     * win4wine: Windows 7 keeps all of the font as given, bytes after the
++     * name's end too, and its Personalization compares a scheme's fonts with
++     * these byte for byte; zeroed, a high contrast theme never matched again
++     * ("Unsaved Theme"). */
+     for (ptr = font.lfFaceName; ptr < font.lfFaceName + LF_FACESIZE && *ptr; ptr++);
+-    if (ptr < font.lfFaceName + LF_FACESIZE)
++    if (ptr < font.lfFaceName + LF_FACESIZE && win4wine_shell() != WIN4WINE_SHELL_WIN7)
+         memset( ptr, 0, (font.lfFaceName + LF_FACESIZE - ptr) * sizeof(WCHAR) );
+     if (font.lfHeight < 0) font.lfHeight = map_from_system_dpi( font.lfHeight );
+ 
+@@ -6261,8 +6277,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+               get_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont );
+         if (ret)
+         {
+-            nm->iBorderWidth += padded_border;
+-            if (nm->cbSize == sizeof(NONCLIENTMETRICSW)) nm->iPaddedBorderWidth = 0;
++            if (nm->cbSize == sizeof(NONCLIENTMETRICSW) && padded_border_apart())
++                nm->iPaddedBorderWidth = padded_border;
++            else
++            {
++                nm->iBorderWidth += padded_border;
++                if (nm->cbSize == sizeof(NONCLIENTMETRICSW)) nm->iPaddedBorderWidth = 0;
++            }
+         }
+         normalize_nonclientmetrics( nm );
+         break;

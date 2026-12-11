@@ -187,7 +187,7 @@ class Prefix:
                 self.place(source, system / source.parent.name / source.name)
         # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
         # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
-        # Windows 7's shell32 has in it (Wine 0311), as the Control Panel's Folder
+        # Windows 7's shell32 has in it (Wine 0313), as the Control Panel's Folder
         # Options and Taskbar and Start Menu.
         rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
         if rundll32.is_file():
@@ -340,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0323 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0337 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -411,7 +411,7 @@ def create(assets, dest, home, wine, theme='basic'):
         notepad_strings(dest, assets)
         for font in (assets / 'fonts').iterdir():
             shutil.copyfile(font, c / 'windows/Fonts' / font.name)
-        shutil.copytree(assets / 'themes', c / 'windows/Resources/Themes', dirs_exist_ok=True)
+        theme_files(prefix.path, assets)
         shutil.copytree(assets / 'pictures', c / 'ProgramData/Microsoft/User Account Pictures', dirs_exist_ok=True)
         wallpaper = c / 'windows/Web/Wallpaper/Windows/img0.jpg'
         wallpaper.parent.mkdir(parents=True, exist_ok=True)
@@ -699,7 +699,27 @@ def sounds(prefix, assets):
         if path.is_file():
             prefix.place(path, media / path.relative_to(source))
     marker = prefix.path / '.w7-sounds'
-    if marker.is_file():
+    try:
+        done = marker.read_text().strip()
+    except OSError:
+        done = None
+    if done == '2':
+        return
+    if done:
+        # Imported before the extraction moved the sounds from D: to C:
+        repair = sounds_on_d(prefix.path / 'user.reg')
+        if repair:
+            print('Moving the sound scheme to drive C:', flush=True)
+            fixed = prefix.path / 'drive_c/windows/temp/w7-sounds.reg'
+            fixed.parent.mkdir(parents=True, exist_ok=True)
+            fixed.write_text(repair, encoding='utf-16')
+            try:
+                prefix.run('regedit', '/s', windows_path(fixed), timeout=600)
+                prefix.wait()
+            finally:
+                prefix.stop()
+            fixed.unlink(missing_ok=True)
+        marker.write_text('2\n')
         return
     print('Setting up the sound scheme', flush=True)
     try:
@@ -707,7 +727,50 @@ def sounds(prefix, assets):
         prefix.wait()
     finally:
         prefix.stop()
-    marker.write_text('1\n')
+    marker.write_text('2\n')
+
+
+def pointer_schemes(prefix, assets):
+    """Windows 7's mouse pointers (Windows\\Cursors) and the schemes that the
+    Mouse dialog lists (Windows Aero, its large sizes, Windows Black and so
+    on, in HKLM's Control Panel\\Cursors\\Schemes), where missing. Nothing
+    for an extraction without them (before EXTRACT_VERSION 32)."""
+    source, registry = assets / 'cursors', assets / 'registry-cursors.reg'
+    if not registry.is_file():
+        return
+    windows = prefix.path / 'drive_c/windows'
+    same = [p for p in windows.iterdir() if p.name.lower() == 'cursors' and p.is_dir()]
+    cursors = same[0] if same else windows / 'Cursors'
+    for path in sorted(source.iterdir()):
+        if path.suffix.lower() in ('.cur', '.ani') and not (cursors / path.name).exists():
+            prefix.place(path, cursors / path.name)
+    if registry_values(prefix.path / 'system.reg',
+                       r'Software\\Microsoft\\Windows\\CurrentVersion\\Control Panel\\Cursors\\Schemes'):
+        return
+    print('Setting up the mouse pointer schemes', flush=True)
+    try:
+        prefix.run('regedit', '/s', windows_path(registry), timeout=600)
+        prefix.wait()
+    finally:
+        prefix.stop()
+
+
+def sounds_on_d(path):
+    """The .reg text that moves the sounds of the prefix's schemes (AppEvents
+    in its registry file PATH) from "D:\\Windows\\" to "C:\\Windows\\", as the
+    extraction now gives them; None if none is on D:."""
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    out, key = [], None
+    for line in lines:
+        if line.startswith('['):
+            key = line[1:line.rindex(']')].replace('\\\\', '\\') if line.startswith('[AppEvents\\\\') else None
+        elif key and line.isascii() and re.match(r'(@|"[^"]*")="@?D:\\\\Windows\\\\', line):
+            out += ['', f'[HKEY_CURRENT_USER\\{key}]',
+                    re.sub(r'(?<=")(@?)D:\\\\Windows\\\\', r'\1C:\\\\Windows\\\\', line)]
+    return '\n'.join(['Windows Registry Editor Version 5.00'] + out) + '\n' if out else None
 
 
 # Windows 7's default power plans (Balanced, High performance, Power saver)
@@ -746,6 +809,21 @@ def settings_dialogs(prefix, assets):
             prefix.reg(r'HKCU\Software\Wine\DllOverrides', 'desk.cpl', 'native')
             for name in ('Personalization-Enabled', 'ChangeDesktopBackground-Enabled'):
                 prefix.reg(r'HKLM\Software\Wine\LicenseInformation', name, 1, 'REG_DWORD')
+        finally:
+            prefix.stop()
+    # Personalization reads the edition's licence for transparency when it
+    # applies a theme and when it tells which theme is in use: without it,
+    # Windows 7 Basic never matched the window colour it had set and showed
+    # as "Unsaved Theme" in a new window. Windows 7 Home Premium and above
+    # allow it, Starter and Home Basic do not. Where missing.
+    if (assets / 'settings/desk.cpl').is_file() and 'Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed' \
+            not in registry_values(prefix.path / 'system.reg', r'Software\\Wine\\LicenseInformation'):
+        edition = json.loads((assets / 'media.json').read_text()).get('edition') \
+            if (assets / 'media.json').is_file() else None
+        try:
+            prefix.reg(r'HKLM\Software\Wine\LicenseInformation',
+                       'Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed',
+                       0 if edition in ('Starter', 'Home Basic') else 1, 'REG_DWORD')
         finally:
             prefix.stop()
     # Parental Controls: wpccpl.dll shows it in the Control Panel only with
@@ -814,7 +892,7 @@ def settings_dialogs(prefix, assets):
 
 # User Accounts over the Linux users: the account provider that Wine's
 # netapi32, advapi32 and samlib pass the accounts to (Wine patches 0189,
-# 0227 and 0324 to 0330), 64-bit for Windows 7's shell, with its
+# 0229 and 0338 to 0344), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
@@ -854,15 +932,15 @@ def accounts(prefix):
 
 
 # Network Connections' classes that Wine's netman.dll serves in the process
-# (Wine patch 0271): the connection managers and a LAN connection, which
+# (Wine patch 0273): the connection managers and a LAN connection, which
 # Windows 7 serves from its Network Connections service. Combase creates
 # them in the process for a local server's request (LocalServerInProcess,
-# Wine patch 0270).
+# Wine patch 0272).
 NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
                   '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
 # The Network List Manager's private class, which the Network and Sharing
 # Center and the network icon ask the Network List Service for; Wine's
-# netprofm.dll serves it in the process (Wine patch 0287).
+# netprofm.dll serves it in the process (Wine patch 0289).
 NLM_CLASS = '{A47979D2-C419-11D9-A5B4-001185AD2B89}'
 # The network components' notify objects, which Windows 7's setup registers
 # from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
@@ -892,7 +970,7 @@ def network(prefix, assets):
     system_files(prefix, assets, 'network', 'Network Connections')
     for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
         prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
-    # the mouse and keyboard devices' INFs (Wine patch 0316), out of Wine's own driver search
+    # the mouse and keyboard devices' INFs (Wine patch 0318), out of Wine's own driver search
     for path in sorted((assets / 'network/inf').glob('*.inf')):
         prefix.place(path, prefix.path / 'drive_c/windows/inf/win4wine' / path.name)
     if (assets / 'res/setupapi.dll').is_file():
@@ -999,6 +1077,85 @@ def start_panel_defaults(prefix, assets):
         prefix.stop()
     if done:
         marker.write_text('1\n')
+
+
+def theme_files(dest, assets):
+    """Personalization's themes and their backgrounds, where missing: Aero's
+    visual style and themes in resources\\themes, the folder that Wine's own
+    theme is in and that Personalization lists (prefixes made before
+    EXTRACT_VERSION 31 had them in a Resources\\Themes of their own, which a
+    case-sensitive file system keeps apart: their files go over), the basic
+    and high contrast themes, the backgrounds and the country's theme."""
+    windows = dest / 'drive_c/windows'
+    old = windows / 'Resources'
+    if old.is_dir() and not ((windows / 'resources').is_dir() and old.samefile(windows / 'resources')):
+        for path in sorted(old.rglob('*')):
+            if path.is_file():
+                parts = path.relative_to(old).parts
+                if parts[0] == 'Themes':
+                    parts = ('themes',) + parts[1:]
+                target = windows.joinpath('resources', *parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    shutil.move(path, target)
+        shutil.rmtree(old)
+    def folder(path):
+        """PATH under windows, by the folders there whatever their case (Wine's
+        globalization), as Windows finds them."""
+        place = windows
+        for part in Path(path).parts:
+            same = [p for p in place.iterdir() if p.name.lower() == part.lower()] if place.is_dir() else []
+            place = same[0] if same else place / part
+        return place
+
+    for source, target in (('themes', 'resources/themes'), ('ease-themes', 'resources/Ease of Access Themes'),
+                           ('web/wallpaper', 'Web/Wallpaper'), ('mct', 'Globalization/MCT')):
+        for path in sorted((assets / source).rglob('*')) if (assets / source).is_dir() else ():
+            if path.is_file():
+                place = folder(Path(target) / path.relative_to(assets / source))
+                if not place.exists():
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, place)
+                if path.name.lower() == 'desktop.ini':
+                    # As on Windows 7: the folder read-only, so that the shell
+                    # reads its desktop.ini (the backgrounds' groups get their
+                    # localized names), the file hidden and system.
+                    dos_attributes(place.parent, 0x1)
+                    dos_attributes(place, 0x2 | 0x4)
+
+
+def dos_attributes(path, flags):
+    """Add FLAGS to PATH's DOS attributes as Wine stores them (user.DOSATTRIB,
+    Samba's text form); a directory's read-only attribute counts in the
+    Windows 7 session (Wine 0121). Nothing on a file system without
+    extended attributes."""
+    try:
+        old = int(os.getxattr(path, 'user.DOSATTRIB').split(b'\0')[0], 16)
+    except (OSError, ValueError):
+        old = 0
+    if old | flags != old:
+        try:
+            os.setxattr(path, 'user.DOSATTRIB', b'0x%x' % (old | flags))
+        except OSError:
+            pass
+
+
+def country_theme(prefix, assets):
+    """The country's theme of the edition's language among the Aero themes,
+    which Windows 7 installs at the first logon (the user's InstalledThemes).
+    Set once."""
+    country = json.loads((assets / 'media.json').read_text())['ui_language'].split('-')[-1].upper()
+    theme = assets / f'mct/MCT-{country}/Theme/{country}.theme'
+    if not theme.is_file():
+        return
+    name = rf'C:\Windows\Globalization\MCT\MCT-{country}\Theme\{country}.theme'
+    key = r'Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\InstalledThemes\\MCT'
+    if registry_values(prefix.path / 'user.reg', key):
+        return
+    try:
+        prefix.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\InstalledThemes\MCT', name, '')
+    finally:
+        prefix.stop()
 
 
 def classic_style(prefix, assets):
@@ -1161,7 +1318,7 @@ def links(prefix, shortcuts):
 
 def midi(prefix, assets):
     """MIDI through DirectMusic's software synth with Windows 7's gm.dls
-    (swsynth.dll, xp-explorer/helpers/swsynth.c, from Drivers32 with Wine 0264),
+    (swsynth.dll, xp-explorer/helpers/swsynth.c, from Drivers32 with Wine 0266),
     for 64-bit and 32-bit programs, and the MIDI Mapper plays through it."""
     gm = assets / 'midi/gm.dls'
     if not gm.is_file():
@@ -1385,6 +1542,7 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         sounds(prefix, Path(config['assets']))
+        pointer_schemes(prefix, Path(config['assets']))
         apps(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
         register_fonts(prefix, Path(config['assets']))
@@ -1392,6 +1550,8 @@ def stage(dest, wine=None):
         network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
         classic_style(prefix, Path(config['assets']))
+        theme_files(dest, Path(config['assets']))
+        country_theme(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:

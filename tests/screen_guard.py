@@ -129,7 +129,7 @@ class Guard(unittest.TestCase):
                              f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n' + power)
         temporary.replace(target)
 
-    def start(self, lock=True, logind=False, standby=False, agent=None):
+    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False):
         if agent:
             (self.root / 'fake/agent.mode').write_text(agent)
         self.guard = screen.Screen(
@@ -137,7 +137,8 @@ class Guard(unittest.TestCase):
             saver_command=self.fake('saver'), idle_command=self.fake('idle'),
             lock_command=self.fake('lock') if lock else None,
             logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby,
-            agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None)
+            agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None,
+            win7=win7)
         self.guard.start()
         if agent and not agent.startswith('exit'):
             self.pump(lambda: self.read('agent.args'))
@@ -208,6 +209,14 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(self.read('saver.args')), 1)
         self.tell('idle', 'say active', 'say idle')
         self.pump(lambda: len(self.read('saver.args')) == 2)
+
+    def test_win7_saver(self):
+        # Windows 7's Screen Saver Settings write the same values as XP's
+        self.start(win7=True)
+        self.pump(lambda: self.read('idle.in') == ['dpms 0', 'sleep 0', 'idle 60'])
+        self.tell('idle', 'say idle')
+        self.pump(lambda: self.read('saver.args'))
+        self.assertTrue(self.read('saver.args')[0].endswith(r'ssstars.scr /s'))
 
     def test_settings_followed(self):
         self.start()

@@ -1,7 +1,7 @@
 /* Browsing the network, as XP's shell does it: the workgroup, its computers,
  * a computer's shares, what a \\server\share name stands for, and connections
  * without a drive letter. Needs the XP session with win4wine's network
- * provider (xp-explorer/helpers/linuxnp.c, Wine patch 0223) and a Samba
+ * provider (xp-explorer/helpers/linuxnp.c, Wine patch 0225) and a Samba
  * server with the shares and the password the checks below expect (LunaticOS's
  * test container had one):
  *

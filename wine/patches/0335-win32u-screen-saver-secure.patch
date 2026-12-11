@@ -1,0 +1,59 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Add SPI_GETSCREENSAVESECURE and SPI_SETSCREENSAVESECURE
+
+Purpose: Windows 7's Screen Saver Settings read and write "On resume,
+display logon screen" with these (documented, Vista and later).
+Windows behavior: the value is HKCU\Control Panel\Desktop,
+ScreenSaverIsSecure ("0" or "1").
+Wine before: both failed as unknown actions; the check box showed the
+default and its change was lost.
+Change: a boolean entry for ScreenSaverIsSecure, default FALSE, and the two
+actions in winuser.h.
+Evidence: the dialog shows the registry's value and writes "1" and "0"; the
+session locks the screen behind a secure screen saver (session/screen.c).
+Scope: all programs.
+---
+ dlls/win32u/sysparams.c | 9 +++++++++
+ include/winuser.h       | 2 ++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index cc26ec15..e4dac6f5 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -5610,6 +5610,7 @@ static BOOL_ENTRY( MOUSEBUTTONSWAP, FALSE, MOUSE_KEY, "SwapMouseButtons" );
+ static BOOL_ENTRY( POWEROFFACTIVE, FALSE, DESKTOP_KEY, "PowerOffActive" );
+ static BOOL_ENTRY( SCREENREADER, FALSE, SCREENREADER_KEY, "On" );
+ static BOOL_ENTRY( SCREENSAVEACTIVE, TRUE, DESKTOP_KEY, "ScreenSaveActive" );
++static BOOL_ENTRY( SCREENSAVESECURE, FALSE, DESKTOP_KEY, "ScreenSaverIsSecure" );
+ static BOOL_ENTRY( SCREENSAVERRUNNING, FALSE, DESKTOP_KEY, "WINE_ScreenSaverRunning" ); /* FIXME - real value */
+ static BOOL_ENTRY( SHOWSOUNDS, FALSE, SHOWSOUNDS_KEY, "On" );
+ static BOOL_ENTRY( SNAPTODEFBUTTON, FALSE, MOUSE_KEY, "SnapToDefaultButton" );
+@@ -6728,6 +6729,14 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+     case SPI_GETDESKWALLPAPER:
+         ret = get_entry( &entry_DESKWALLPAPER, val, ptr );
+         break;
++    /* win4wine: "On resume, display logon screen", which Windows 7's screen
++     * saver settings read and write. */
++    case SPI_GETSCREENSAVESECURE:
++        ret = get_entry( &entry_SCREENSAVESECURE, val, ptr );
++        break;
++    case SPI_SETSCREENSAVESECURE:
++        ret = set_entry( &entry_SCREENSAVESECURE, val, ptr, winini );
++        break;
+     case SPI_GETACTIVEWINDOWTRACKING:
+         ret = get_entry( &entry_ACTIVEWINDOWTRACKING, val, ptr );
+         break;
+diff --git a/include/winuser.h b/include/winuser.h
+index c5cd7269..fffa5524 100644
+--- a/include/winuser.h
++++ b/include/winuser.h
+@@ -2439,6 +2439,8 @@ typedef struct tagDROPSTRUCT
+ #define SPI_GETDESKWALLPAPER      115
+ #define SPI_GETAUDIODESCRIPTION   116
+ #define SPI_SETAUDIODESCRIPTION   117
++#define SPI_GETSCREENSAVESECURE   118
++#define SPI_SETSCREENSAVESECURE   119
+ 
+ #define SPI_GETACTIVEWINDOWTRACKING    0x1000
+ #define SPI_SETACTIVEWINDOWTRACKING    0x1001

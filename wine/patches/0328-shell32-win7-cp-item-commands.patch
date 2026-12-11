@@ -1,0 +1,92 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Run the command of a Control Panel item that has one in Windows 7's IOpenControlPanel::Open
+
+Purpose: Personalization's Sounds and Change mouse pointers links opened
+the Control Panel window with an error mark instead of the Sound and
+Mouse dialogs on their pages.
+Windows behavior: a probe calling IOpenControlPanel::Open on the
+reference Windows 7: an item whose class has Shell\Open\Command (Sound,
+Mouse, Keyboard, Region and Language, Date and Time) runs that command,
+expanded, with " ,PAGE" after it when a page is given
+(Open(L"Microsoft.Sound", L"2") runs "rundll32.exe shell32.dll,
+Control_RunDLL C:\Windows\System32\mmsys.cpl ,2"); other items (Display,
+Personalization) open in the Control Panel window.
+Wine before: 0322 opened every item in the Control Panel window.
+Change: Open looks for the item class's Shell\Open\Command first and
+runs it with the page; without one it opens the window as before.
+Evidence: Personalization's Sounds link opens Sound on its Sounds tab and
+Change mouse pointers opens Mouse on its Pointers tab, as on the
+reference.
+Scope: Windows 7 shell only (the Open Control Panel object of 0322).
+---
+ dlls/shell32/control.c |   53 ++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 51 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -805,13 +805,62 @@
+     return S_OK;
+ }
+ 
+-/* win4wine: opens a Control Panel item (and its page) in the shell's
+- * Control Panel window, as Windows 7's IOpenControlPanel::Open. */
++/* win4wine: runs the command of a Control Panel item that has one (its
++ * class's Shell\Open\Command, such as Sound's "rundll32 shell32.dll,
++ * Control_RunDLL mmsys.cpl"), with " ,PAGE" after it as Windows 7 does
++ * (IOpenControlPanel::Open(L"Microsoft.Sound", L"2") runs
++ * "...Control_RunDLL C:\Windows\System32\mmsys.cpl ,2"). FALSE if the
++ * class has no command. */
++static BOOL win7_run_cp_command(const WCHAR *path, const WCHAR *page, HRESULT *hr)
++{
++    static const WCHAR prefix[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::";
++    WCHAR key_name[80], *command;
++    STARTUPINFOW si = {sizeof(si)};
++    PROCESS_INFORMATION pi;
++    DWORD size = 0;
++
++    if (wcsncmp(path, prefix, ARRAY_SIZE(prefix) - 1)) return FALSE;
++    swprintf(key_name, ARRAY_SIZE(key_name), L"CLSID\\%.38s\\Shell\\Open\\Command", path + ARRAY_SIZE(prefix) - 1);
++    if (RegGetValueW(HKEY_CLASSES_ROOT, key_name, NULL, RRF_RT_REG_SZ, NULL, NULL, &size) || size <= sizeof(WCHAR))
++        return FALSE;
++    size += (page ? wcslen(page) + 2 : 0) * sizeof(WCHAR);
++    if (!(command = malloc(size)))
++    {
++        *hr = E_OUTOFMEMORY;
++        return TRUE;
++    }
++    if (RegGetValueW(HKEY_CLASSES_ROOT, key_name, NULL, RRF_RT_REG_SZ, NULL, command, &size))
++    {
++        free(command);
++        return FALSE;
++    }
++    if (page && *page)
++    {
++        lstrcatW(command, L" ,");
++        lstrcatW(command, page);
++    }
++    TRACE("%s -> %s\n", debugstr_w(path), debugstr_w(command));
++    *hr = S_OK;
++    if (CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
++    {
++        CloseHandle(pi.hThread);
++        CloseHandle(pi.hProcess);
++    }
++    else *hr = HRESULT_FROM_WIN32(GetLastError());
++    free(command);
++    return TRUE;
++}
++
++/* win4wine: opens a Control Panel item (and its page) as Windows 7's
++ * IOpenControlPanel::Open: an item with a command runs it, the others open
++ * in the shell's Control Panel window. */
+ static HRESULT win7_open_cp_item(const WCHAR *name, const WCHAR *page)
+ {
+     WCHAR path[MAX_PATH], command[MAX_PATH + 8];
+     HRESULT hr;
+ 
++    if (FAILED(hr = win7_cp_path(name, NULL, path, ARRAY_SIZE(path)))) return hr;
++    if (win7_run_cp_command(path, page, &hr)) return hr;
+     if (FAILED(hr = win7_cp_path(name, page, path, ARRAY_SIZE(path)))) return hr;
+     swprintf(command, ARRAY_SIZE(command), L"shell:%s", path);
+     TRACE("%s %s -> %s\n", debugstr_w(name), debugstr_w(page), debugstr_w(command));

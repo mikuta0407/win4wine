@@ -33,7 +33,7 @@ entries do not fit is ignored, as if there were none (a program can write
 the attribute by hand, and the rest of the server must not see it). Only the
 control flags AUTO_INHERITED and PROTECTED go into the descriptor. A list
 written from now on carries the mark 0x80000000 in its control flags (the
-new rules, which 0237 reads; the mark stays out
+new rules, which 0239 reads; the mark stays out
 of the descriptor).
 Evidence: tests/recycle.c run with XP's shell32. Before, the first delete
 brings the message; with the DACL kept it does not, INFO2 is sound (a
@@ -126,7 +126,7 @@ index f70bec3..bd81729 100644
 +}
 +
 +/* Written by store_dacl under the new rules: the lists written before them are judged by the old rules
-+ * when the new ones are checked (0229). Kept out of the descriptor, whose control has only the flags below. */
++ * when the new ones are checked (0231). Kept out of the descriptor, whose control has only the flags below. */
 +#define STORED_DACL_NEW_RULES 0x80000000
 +#define STORED_DACL_BUFFER (sizeof(unsigned int) + 65536)  /* an ACL is at most 65535 bytes */
 +

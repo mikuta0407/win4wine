@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 30
+EXTRACT_VERSION = 33
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -69,51 +69,61 @@ TRAY = ('stobject.dll', 'batmeter.dll', 'mmres.dll', 'SndVol.exe')
 # settings and schemes that its power icon and the Power Options read.
 TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-definitions')
 # Windows 7's own settings dialogs that work in the session: Date and Time
-# (its changes reach the Linux system through Wine patches 0247 and 0256;
+# (its changes reach the Linux system through Wine patches 0249 and 0258;
 # its classes give the clock's calendar flyout) and Sound (the volume icon's
-# Playback and Recording devices; Wine patches 0262 and 0175 give its device
+# Playback and Recording devices; Wine patches 0264 and 0175 give its device
 # list and its tiles) and Power Options (its page in the Control Panel window,
-# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0302 and
+# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0304 and
 # 0177 give the plans and the saving, 0178 the advanced settings from the page)
 # and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
-# name goes to the Linux host name, Wine patch 0253; 0304 to 0306 give what
+# name goes to the Linux host name, Wine patch 0255; 0306 to 0308 give what
 # netid.dll needs) and Display's pages in the Control Panel window
 # (Display.dll: text size, screen resolution; shgina.dll's local machine object
-# {60664caf-...}, without which Display.dll opens no window; Wine patches 0167, 0180 to 0182 and 0308 give
+# {60664caf-...}, without which Display.dll opens no window; Wine patches 0167, 0180 to 0182 and 0310 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
 # and logo from the branding DLLs below, its links to System Properties' tabs)
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
 # the user, its elevated server for all users is left out) and Mouse and
 # Keyboard (main.cpl: their changes reach the Linux input through Wine patch
-# 0249; devmgr.dll for their Hardware tabs, Wine patches 0313 and 0307, whose
-# devices Wine patch 0316 makes of the Linux mice and keyboards) and
+# 0251; devmgr.dll for their Hardware tabs, Wine patches 0315 and 0309, whose
+# devices Wine patch 0318 makes of the Linux mice and keyboards) and
 # Personalization (themecpl.dll, Display's "Change color scheme") with its
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
-# patches 0186 to 0188 and 0318 to 0320 give what they need; its changes are not applied yet)
+# patches 0186 to 0188 and 0320 to 0322 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0189 and 0324 to 0330; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0189 and 0338 to 0344; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0331's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0345's
 # vaultcli.dll has no vaults, as without the vault service). Region and
-# Language (intl.cpl; Wine patch 0322 gives what it asks of kernel32) with its
+# Language (intl.cpl; Wine patch 0324 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
 # follows its input languages, session/keyboard.c), and the
 # Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0191 gives
-# the font files as Windows does). Placed in system32 as DEVICES.
+# the font files as Windows does), and the pictures' thumbnail provider
+# (PhotoMetadataHandler.dll; Personalization shows the themes' backgrounds with
+# it, from Wine's surrogate as Windows 7 does: Wine patch 0200 passes the
+# bitmaps on), the country theme's name (mctres.dll) and the search folder
+# that the Desktop Background page lists a location's pictures with
+# (SearchFolder.dll; without it the page stayed at the solid colors), and
+# the screen savers that its Screen Saver Settings list and the session runs
+# (session/screen.c).
+# Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
             'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
             'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl',
             'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll',
             'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll',
-            'intl.cpl', 'fontext.dll', 'fms.dll', 'input.dll')
+            'intl.cpl', 'fontext.dll', 'fms.dll', 'input.dll', 'PhotoMetadataHandler.dll', 'mctres.dll',
+            'SearchFolder.dll', 'Bubbles.scr', 'Mystify.scr', 'PhotoScreensaver.scr', 'Ribbons.scr',
+            'scrnsave.scr', 'ssText3d.scr')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
@@ -131,16 +141,19 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
                        'wcf-infocardcpl_cpl', 'microsoft-windows-security-vault-cpl',
                        # Region and Language, the Fonts folder, and Mouse and Keyboard's
                        # items (the Hardware and Sound category's Mouse link)
-                       'microsoft-windows-intl', 'microsoft-windows-fontext', 'microsoft-windows-main')
+                       'microsoft-windows-intl', 'microsoft-windows-fontext', 'microsoft-windows-main',
+                       # The pictures' thumbnails (Personalization's themes, Explorer's views)
+                       # and the search folder (the Desktop Background page's pictures)
+                       'microsoft-windows-photometadatahandler', 'microsoft-windows-searchfolder')
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
-# properties (tcpipcfg.dll): Wine patches 0267 and 0269 to 0275 give the connections
+# properties (tcpipcfg.dll): Wine patches 0269 and 0271 to 0277 give the connections
 # (the Linux interfaces, setupapi and netman), the components' strings and
 # icons and the settings, which go to NetworkManager. The Network and Sharing
 # Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
 # connections ("Change adapter settings"), with its network map and its
-# networks from Wine patch 0287's Network List Manager; the notification
+# networks from Wine patch 0289's Network List Manager; the notification
 # area's network icon (pnidui.dll, netshell's component registers it) with its
 # flyout (VAN.dll, View Available Networks; it closes unless a media manager
 # such as RASMM.dll is registered). Placed in system32 as DEVICES,
@@ -157,7 +170,7 @@ NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkce
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
 NET_CLASS = '{4D36E972-E325-11CE-BFC1-08002BE10318}'
-# The mouse and keyboard classes, whose devices Wine patch 0316 makes of the
+# The mouse and keyboard classes, whose devices Wine patch 0318 makes of the
 # Linux ones with these INFs (in the prefix's inf\win4wine) and their
 # strings' translations.
 DEVICE_CLASSES = ('{4D36E96F-E325-11CE-BFC1-08002BE10318}', '{4D36E96B-E325-11CE-BFC1-08002BE10318}')
@@ -352,8 +365,22 @@ def select(paths, lang_dir, lang):
             wanted[real] = f'fonts/{PurePosixPath(real).name}'
         elif path.startswith('windows/resources/themes/aero/') and not path.endswith('/'):
             wanted[real] = 'themes/' + real[len('Windows/Resources/Themes/'):]
-        elif re.match(r'windows/cursors/aero_[a-z]+\.(cur|ani)$', path):
-            # The Aero cursor scheme (normal size), for the session's X cursor theme
+        elif re.match(r'windows/resources/themes/[^/]+\.theme$', path):
+            # Personalization's themes (Aero's, with their wallpapers below)
+            wanted[real] = 'themes/' + PurePosixPath(real).name
+        elif path.startswith('windows/resources/ease of access themes/') and not path.endswith('/'):
+            # Its basic and high contrast themes
+            wanted[real] = 'ease-themes/' + PurePosixPath(real).name
+        elif path.startswith('windows/web/wallpaper/') and not path.endswith('/'):
+            # The desktop backgrounds, by theme
+            wanted[real] = 'web/wallpaper/' + real[len('Windows/Web/Wallpaper/'):]
+        elif re.match(r'windows/globalization/mct/mct-[a-z]+/', path) and not path.endswith('/'):
+            # The country's theme of the edition's language (the Japanese
+            # media's "Japan"), which Windows 7 installs at the first logon
+            wanted[real] = 'mct/' + real[len('Windows/Globalization/MCT/'):]
+        elif re.match(r'windows/cursors/[^/]+\.(cur|ani)$', path):
+            # The cursors of the pointer schemes (Windows\Cursors); the Aero
+            # scheme's normal size makes the session's X cursor theme
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
@@ -364,6 +391,8 @@ def select(paths, lang_dir, lang):
     want('Windows/System32/config/SYSTEM', 'hive/SYSTEM')
     # The default user's hive, for the sound schemes (registry-sounds.reg; not kept)
     want('Users/Default/NTUSER.DAT', 'hive/NTUSER.DAT')
+    # The software hive, for the pointer schemes (registry-cursors.reg; not kept)
+    want('Windows/System32/config/SOFTWARE', 'hive/SOFTWARE')
     # Read for the device classes' icons only (prefix/win7.py)
     want('Windows/System32/setupapi.dll', 'res/setupapi.dll')
     # Read for Internet Options' name, description and icon in the Control
@@ -403,7 +432,6 @@ def select(paths, lang_dir, lang):
     want('Windows/System32/drivers/gm.dls', 'midi/gm.dls')
     # Only read: the names of the games' Start menu items (apps)
     want(f'Windows/System32/{lang_dir}/gameux.dll.mui', f'strings/{lang_dir}/gameux.dll.mui', required=False)
-    want('Windows/Resources/Themes/aero.theme', 'themes/aero.theme')
     want('Windows/Web/Wallpaper/Windows/img0.jpg', 'web/img0.jpg')
     for folder in START_MENU:
         want(f'ProgramData/Microsoft/Windows/{folder}/desktop.ini', f'startmenu/{folder}/desktop.ini',
@@ -587,6 +615,17 @@ def network_registry(path):
     return '\n'.join(lines) + '\n'
 
 
+def cursors_registry(path):
+    """The .reg text of the mouse pointer schemes (Control Panel\\Cursors:
+    the schemes the Mouse dialog lists and its default), from the software
+    hive at PATH."""
+    software = hive.Hive(path)
+    lines = ['Windows Registry Editor Version 5.00', '']
+    key = r'Microsoft\Windows\CurrentVersion\Control Panel\Cursors'
+    hive.export(software, key, f'HKEY_LOCAL_MACHINE\\Software\\{key}', lines)
+    return '\n'.join(lines) + '\n'
+
+
 def sounds_registry(path):
     """The .reg text of the sound schemes (AppEvents: the events, their
     labels and each scheme's sounds) and of Control Panel\\Sound, as Windows 7
@@ -595,7 +634,10 @@ def sounds_registry(path):
     lines = ['Windows Registry Editor Version 5.00', '']
     for key in ('AppEvents', r'Control Panel\Sound'):
         hive.export(user, key, f'HKEY_CURRENT_USER\\{key}', lines)
-    return '\n'.join(lines) + '\n'
+    # The image was made with Windows on D:, and its schemes name their
+    # sounds as "D:\Windows\Media\..."; Setup gives a user them on C:
+    # (the reference machine: "C:\Windows\Media\Calligraphy\Windows Ding.wav").
+    return re.sub(r'(?<=")(@?)D:\\\\Windows\\\\', r'\1C:\\\\Windows\\\\', '\n'.join(lines) + '\n')
 
 
 def font_names(paths, fonts):
@@ -644,6 +686,8 @@ def extract(iso, output):
                           'fonts': []}
         system_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/SYSTEM')
         user_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/NTUSER.DAT')
+        software_hive = next(files / index / source for source, target in wanted.items()
+                             if target == 'hive/SOFTWARE')
         components = network_infs(system_hive)
         app_manifests = []
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
@@ -678,6 +722,7 @@ def extract(iso, output):
             for item in missing:
                 print(f'Registry entry left out ({arch}):', item, file=sys.stderr)
         (output / 'registry-sounds.reg').write_text(sounds_registry(user_hive), encoding='utf-16')
+        (output / 'registry-cursors.reg').write_text(cursors_registry(software_hive), encoding='utf-16')
         muis = {PurePosixPath(target).name.lower(): files / index / source for source, target in wanted.items()
                 if target.startswith('strings/')}
         apps(output, app_manifests, icons, muis)

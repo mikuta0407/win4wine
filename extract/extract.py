@@ -60,14 +60,14 @@ FILES = {
     # keyboard layouts (prefix/extras.py).
     **dict.fromkeys(('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll', 'intl.inf', 'hivesys.inf'), 'intl'),
     # XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
-    # Wine's mpr.dll asks mprui.dll for (patch 0221), and what mprui loads that
+    # Wine's mpr.dll asks mprui.dll for (patch 0223), and what mprui loads that
     # Wine does not have; and XP's Sharing tab, ntshrui.dll (prefix/extras.py).
     **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
                      'ntshrui.dll'), 'network'),
     # XP's own settings dialogs for the Control Panel, whose changes reach the
-    # Linux system through Wine patch 0247 and session/settings.c (prefix/extras.py).
+    # Linux system through Wine patch 0249 and session/settings.c (prefix/extras.py).
     # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-    # whose devices Wine patch 0316 matches against msmouse.inf and
+    # whose devices Wine patch 0318 matches against msmouse.inf and
     # keyboard.inf, under input.inf's USB input device; their class icons are
     # XP's setupapi.dll's, which the prefix keeps apart from Wine's);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
