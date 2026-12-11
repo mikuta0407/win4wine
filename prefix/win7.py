@@ -340,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0337 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0343 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -892,7 +892,7 @@ def settings_dialogs(prefix, assets):
 
 # User Accounts over the Linux users: the account provider that Wine's
 # netapi32, advapi32 and samlib pass the accounts to (Wine patches 0189,
-# 0229 and 0338 to 0344), 64-bit for Windows 7's shell, with its
+# 0229 and 0344 to 0350), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))

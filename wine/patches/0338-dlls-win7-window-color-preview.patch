@@ -1,0 +1,178 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u: Draw the preview of Windows 7's Window Color and Appearance as Windows 7 does
+
+Purpose: the preview of "Window Color and Appearance" draws its windows
+with DrawCaptionTempW and DrawMenuBarTemp, without a window, at several
+places and in the sizes and fonts being chosen.
+Windows behavior: on the reference Windows 7 (tests/preview-temp.c):
+DrawMenuBarTemp lays the items out again for every rectangle and font,
+draws a classic bar in the menu bar colour and leaves the caller's
+rectangle as it is; DrawCaptionTempW with neither a window nor an icon
+draws no icon and leaves no room for one; LoadImage of a system icon
+without LR_SHARED fails with ERROR_RESOURCE_TYPE_NOT_FOUND (documented),
+and themeui passes that NULL icon.
+Wine before: the menu kept the item positions of its first drawing, so
+with a taller caption the menu bar covered the active window's caption;
+the bar was the visual style's, with every item grey; each caption had the
+default icon.
+Change: in the Windows 7 shell, DrawMenuBarTemp from a program draws a
+classic bar (a per-thread flag that themed_menus honours) after a new
+layout, and Wine's own non-client painting keeps the old path;
+DrawCaptionTempW skips the icon with no window and no icon; LoadImageW
+refuses system icons and cursors without LR_SHARED.
+Evidence: tests/preview-temp.c passes on the reference Windows 7 and in
+the Windows 7 session; the preview matches screenshots of the reference.
+Scope: Windows 7 shell.
+---
+ dlls/user32/cursoricon.c     | 10 ++++++++++
+ dlls/win32u/defwnd.c         |  9 ++++++---
+ dlls/win32u/menu.c           | 33 +++++++++++++++++++++++++++------
+ dlls/win32u/ntuser_private.h |  1 +
+ dlls/win32u/win32u_private.h |  1 +
+ 5 files changed, 45 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index b8049e7f..e7d5b62b 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2319,6 +2319,16 @@ HANDLE WINAPI LoadImageW( HINSTANCE hinst, LPCWSTR name, UINT type,
+ 
+     case IMAGE_ICON:
+     case IMAGE_CURSOR:
++        /* "When loading a system icon or cursor, you must use LR_SHARED or the
++         * function will fail to load the resource" (LoadImage's documentation;
++         * error 1813 on the reference Windows 7). Windows 7's "Window Color and
++         * Appearance" passes the result to DrawCaptionTempW and draws no icon. */
++        if (!hinst && !(loadflags & (LR_SHARED | LR_LOADFROMFILE)) &&
++            win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
++            return 0;
++        }
+         depth = 1;
+         if (!(loadflags & LR_MONOCHROME)) depth = get_display_bpp();
+         return CURSORICON_Load(hinst, name, desiredx, desiredy, depth, (type == IMAGE_CURSOR), loadflags);
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 9e487e5b..2e017b06 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1771,8 +1771,11 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+         draw_caption_bar( hdc, &rc, style, flags & DC_ACTIVE, flags & DC_GRADIENT );
+     }
+ 
+-    /* drawing icon */
+-    if ((flags & DC_ICON) && !(flags & DC_SMALLCAP))
++    /* drawing icon; Windows 7 draws none and leaves no room for one when
++     * there is neither a window nor an icon (the reference Windows 7,
++     * tests/preview-temp.c; the preview of "Window Color and Appearance") */
++    if ((flags & DC_ICON) && !(flags & DC_SMALLCAP) &&
++        (hwnd || icon || win4wine_shell() != WIN4WINE_SHELL_WIN7))
+     {
+         POINT pt;
+ 
+@@ -1927,7 +1930,7 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+ 
+         menu = get_menu( hwnd );
+         if (!is_menu( menu )) rect.top += get_system_metrics( SM_CYMENU );
+-        else rect.top += NtUserDrawMenuBarTemp( hwnd, hdc, &r, menu, NULL );
++        else rect.top += draw_menu_bar_temp( hwnd, hdc, &r, menu, NULL, FALSE );
+     }
+ 
+     TRACE( "rect after menu %s\n", wine_dbgstr_rect( &rect ));
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 772139a5..e1678c16 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2044,7 +2044,7 @@ static void update_menu_theme(void)
+ 
+ static BOOL themed_menus(void)
+ {
+-    return menu_theme_active;
++    return menu_theme_active && !get_user_thread_info()->classic_menu_bar;
+ }
+ 
+ /* XP's menu bar (the XP shell: no WIN4WINE_SHELL): the items fill the bar
+@@ -3135,15 +3135,15 @@ done:
+     if (old_clip) NtGdiDeleteObjectApp( old_clip );
+ }
+ 
+-/***********************************************************************
+- *           NtUserDrawMenuBarTemp   (win32u.@)
+- */
+-DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font )
++/* The menu bar of a window's non-client area (app FALSE), or one drawn by a
++ * program with DrawMenuBarTemp (app TRUE). */
++DWORD draw_menu_bar_temp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font, BOOL app )
+ {
+     BOOL flat_menu = FALSE;
+     HFONT prev_font = 0;
+     struct menu *menu;
+     UINT i, retvalue;
++    RECT bar;
+ 
+     NtUserSystemParametersInfo( SPI_GETFLATMENU, 0, &flat_menu, 0 );
+ 
+@@ -3158,7 +3158,19 @@ DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle
+     prev_font = NtGdiSelectFont( hdc, font );
+ 
+     update_menu_theme();
+-    if (!menu->Height) calc_menu_bar_size( hdc, rect, menu, hwnd );
++    /* Windows 7's DrawMenuBarTemp draws a classic menu bar, lays the items out
++     * again on every call for the rectangle and font given, and leaves the
++     * caller's rectangle as it is (the reference Windows 7,
++     * tests/preview-temp.c). The preview of "Window Color and Appearance"
++     * draws one menu at several places and in several fonts. */
++    if (app)
++    {
++        get_user_thread_info()->classic_menu_bar = TRUE;
++        bar = *rect;
++        calc_menu_bar_size( hdc, &bar, menu, hwnd );
++        rect = &bar;
++    }
++    else if (!menu->Height) calc_menu_bar_size( hdc, rect, menu, hwnd );
+ 
+     rect->bottom = rect->top + menu->Height;
+ 
+@@ -3189,9 +3201,18 @@ DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle
+     }
+ 
+     if (prev_font) NtGdiSelectFont( hdc, prev_font );
++    if (app) get_user_thread_info()->classic_menu_bar = FALSE;
+     return retvalue;
+ }
+ 
++/***********************************************************************
++ *           NtUserDrawMenuBarTemp   (win32u.@)
++ */
++DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font )
++{
++    return draw_menu_bar_temp( hwnd, hdc, rect, handle, font, win4wine_shell() == WIN4WINE_SHELL_WIN7 );
++}
++
+ static UINT get_scroll_arrow_height( const struct menu *menu )
+ {
+     return menucharsize.cy + 4;
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index b05f7ab2..0ec7c8f8 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -129,6 +129,7 @@ struct user_thread_info
+     struct session_thread_data   *session_data;           /* shared session thread data */
+     struct mouse_tracking_info   *mouse_tracking_info;    /* NtUserTrackMouseEvent handling */
+     DWORD                         foreground_time;        /* win4wine: when the thread last made one of its windows the foreground window */
++    BOOL                          classic_menu_bar;       /* win4wine: DrawMenuBarTemp from a program draws a classic menu bar */
+ };
+ 
+ C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 7d267372..e5d68f90 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -114,6 +114,7 @@ extern UINT draw_nc_menu_bar( HDC hdc, RECT *rect, HWND hwnd );
+ extern void end_menu( HWND hwnd );
+ extern HMENU get_menu( HWND hwnd );
+ extern UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y );
++extern DWORD draw_menu_bar_temp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font, BOOL app );
+ extern BOOL get_menu_info( HMENU handle, MENUINFO *info );
+ extern INT get_menu_item_count( HMENU handle );
+ extern UINT get_menu_state( HMENU handle, UINT item_id, UINT flags );

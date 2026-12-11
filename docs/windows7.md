@@ -153,8 +153,10 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   （`Personalization-Enabled`。テーマの比較には `Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed` も）が要り、`win7.py stage` が `HKLM\Software\Wine\LicenseInformation` に入れます。ディスプレイの
   「配色の変更」と個人設定の「ウィンドウの色」は `desk.cpl,Advanced,@Advanced` で「ウィンドウの色とデザイン」を開き、Windows 7 と
   同じ見た目です（Wine の 0186〜0188、0320、0321: dwmapi の序数 106、shlwapi の `SHPropertyBag_`、uxtheme の序数 69 `EnumThemeProperties`、
-  shell32 の `Control_RunDLL` の引数の読み方と themeui が作るクラス）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の 0322。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも 0322 です）。**既知の制限**: ここでの変更は「適用」「OK」を押しても
-  まだ反映されません（Windows 7 では「未保存のテーマ」ができますが、その仕組みは公開の情報からは追えませんでした）。「ClearType テキストの調整」は Windows 7 の
+  shell32 の `Control_RunDLL` の引数の読み方と themeui が作るクラス）。「適用」「OK」で、寸法、フォント、色が Windows 7 と同じく
+  すぐ反映され、開いている窓（ほかのプログラムのものも）はクライアント領域の大きさを保ったまま枠が変わります（Wine の 0337〜0339）。
+  プレビューも Windows 7 と同じに描きます（0338）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の 0322。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも 0322 です）。「ウィンドウの色とデザイン」での変更は個人設定に「未保存のテーマ」として
+  出ます。テーマを適用すると、デスクトップの壁紙と色はログオンし直さなくてもすぐ変わります（Wine の 0340、0341）。「ClearType テキストの調整」は Windows 7 の
   cttune.exe を開き、選んだ設定（ClearType か標準、並び、コントラスト）を `HKCU\Control Panel\Desktop` に書きます。その後に
   起動したプログラムから効き（標準にしたときも、Wine の 0212 がセッションの fontconfig より優先します）、動いているシェルは次の
   ログオンからです。「詳細設定」は
@@ -166,11 +168,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux のアカウントを扱います: `win7.py stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
   `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
-  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0338）、パスワードの有無（0339）、自分と他の人のパスワードの変更と
-  ヒント、名前、画像（shacct.dll の SAM、0341。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0342〜0344。ホームは残ります）が
+  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0344）、パスワードの有無（0345）、自分と他の人のパスワードの変更と
+  ヒント、名前、画像（shacct.dll の SAM、0347。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
+  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0348〜0350。ホームは残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
-  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0340）で開きます。**既知の制限**: パスワードの
+  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0346）で開きます。**既知の制限**: パスワードの
   削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
   オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
@@ -184,7 +186,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   が入れます。アイコンは icardres.dll の MUI にしかなく、Wine の 0190 が MUI からアイコンを取り出します。**既知の制限**:
   「保護者による制限」は Linux に相当するものが無く、開こうとするとユーザーの一覧を読んだ後でカテゴリのページに戻ります
   （原因は未解明）。CardSpace は Windows と同じ「Windows CardSpace サービスを開始できません」のメッセージを出します（.NET 3.0 の
-  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0345 の vaultcli.dll が
+  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0351 の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
 - 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・
@@ -453,7 +455,7 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
   設定」です（0329、「アイコンの変更」は 0330、並びは 0201）。表示の切り替えとアイコンの変更は参照機と同じ値を書き、デスクトップは
   すぐ変わります。「スクリーン セーバー」は Windows 7 の「スクリーン セーバーの設定」で、一覧、プレビュー、設定、待ち時間、
   「再開時にログオン画面に戻る」が Windows 7 と同じく保存されます（Wine の 0206、0334〜0336。`.scr` は `win7.py stage` が置きます）。
-  **既知の制限**: 「ウィンドウの色」（ウィンドウの色とデザイン）は開きますが、変更を「適用」「OK」しても反映されません。
+  プレビューの窓にはスクリーン セーバーが別のプロセスから自分の窓を入れ、「ブランク」も Windows 7 と同じく黒く出ます（0342）。
 - ペイントとワードパッドのリボンは、タイトルバーの下に 23 px の何も無い帯を残します。Windows 7 のクラシックでは、リボンが
   クイック アクセス ツール バーをタイトルバーに出し、帯はありません。リボンはそのために uxtheme の序数 85 番
   （`ClassicWndProc`。公開シンボルの名前）に枠のメッセージとリボン自身のオブジェクトを渡しますが、その取り決めは公開されて

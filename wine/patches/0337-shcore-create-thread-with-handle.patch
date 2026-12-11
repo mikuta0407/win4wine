@@ -1,0 +1,129 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore: Add SHCreateThreadWithHandle (shlwapi ordinal 615)
+
+Purpose: Windows 7's "Window Color and Appearance" (themeui) applies the
+sizes, fonts and colours on threads it starts with
+SHCreateThreadWithHandle (shlwapi ordinal 615; documented).
+Windows behavior: SHCreateThread that also gives the new thread's handle;
+the caller closes it. themeui starts one thread per setting
+(SPI_SETNONCLIENTMETRICS, SPI_SETICONTITLELOGFONT, icon spacing, flat
+menus) and each calls SystemParametersInfoW (an IAT log of themeui on the
+reference Windows 7).
+Wine before: shlwapi had no ordinal 615 and shcore a stub, so no thread
+ran: Apply showed "Please wait" and wrote the scheme to the registry, but
+the sizes never reached the system.
+Change: SHCreateThread and SHCreateThreadWithHandle share one helper,
+which hands the thread's handle to the caller instead of closing it;
+shlwapi forwards ordinal 615 to shcore.
+Evidence: with it the dialog's Apply sets the caption height (SM_CYCAPTION
+and WindowMetrics) as on the reference Windows 7.
+Scope: all programs.
+---
+ dlls/shcore/main.c        | 36 +++++++++++++++++++++++++++++-------
+ dlls/shcore/shcore.spec   |  2 +-
+ dlls/shlwapi/shlwapi.spec |  1 +
+ include/shlwapi.h         |  1 +
+ 4 files changed, 32 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index c56c9caf..c4dd378e 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -1620,16 +1620,12 @@ static DWORD WINAPI shcore_thread_wrapper(void *data)
+     return retval;
+ }
+ 
+-/*************************************************************************
+- *      SHCreateThread        [SHCORE.@]
+- */
+-BOOL WINAPI SHCreateThread(LPTHREAD_START_ROUTINE thread_proc, void *data, DWORD flags, LPTHREAD_START_ROUTINE callback)
++static BOOL create_thread(LPTHREAD_START_ROUTINE thread_proc, void *data, DWORD flags,
++        LPTHREAD_START_ROUTINE callback, HANDLE *handle)
+ {
+     struct thread_data thread_data;
+     BOOL called = FALSE;
+ 
+-    TRACE("%p, %p, %#lx, %p.\n", thread_proc, data, flags, callback);
+-
+     thread_data.thread_proc = thread_proc;
+     thread_data.callback = callback;
+     thread_data.data = data;
+@@ -1657,7 +1653,8 @@ BOOL WINAPI SHCreateThread(LPTHREAD_START_ROUTINE thread_proc, void *data, DWORD
+         {
+             /* Wait for the thread to signal us to continue */
+             WaitForSingleObject(thread_data.hEvent, INFINITE);
+-            CloseHandle(hThread);
++            if (handle) *handle = hThread;
++            else CloseHandle(hThread);
+             called = TRUE;
+         }
+         CloseHandle(thread_data.hEvent);
+@@ -1684,6 +1681,31 @@ BOOL WINAPI SHCreateThread(LPTHREAD_START_ROUTINE thread_proc, void *data, DWORD
+     return called;
+ }
+ 
++/*************************************************************************
++ *      SHCreateThread        [SHCORE.@]
++ */
++BOOL WINAPI SHCreateThread(LPTHREAD_START_ROUTINE thread_proc, void *data, DWORD flags, LPTHREAD_START_ROUTINE callback)
++{
++    TRACE("%p, %p, %#lx, %p.\n", thread_proc, data, flags, callback);
++
++    return create_thread(thread_proc, data, flags, callback, NULL);
++}
++
++/*************************************************************************
++ *      SHCreateThreadWithHandle        [SHCORE.@]
++ *
++ * SHCreateThread that also gives the new thread's handle; the caller
++ * closes it.
++ */
++BOOL WINAPI SHCreateThreadWithHandle(LPTHREAD_START_ROUTINE thread_proc, void *data, DWORD flags,
++        LPTHREAD_START_ROUTINE callback, HANDLE *handle)
++{
++    TRACE("%p, %p, %#lx, %p, %p.\n", thread_proc, data, flags, callback, handle);
++
++    if (handle) *handle = NULL;
++    return create_thread(thread_proc, data, flags, callback, handle);
++}
++
+ /*************************************************************************
+  * SHStrDupW    [SHCORE.@]
+  */
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index 8f7246f9..9b6628c6 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -45,7 +45,7 @@
+ @ stdcall SHCreateStreamOnFileW(wstr long ptr)
+ @ stdcall SHCreateThread(ptr ptr long ptr)
+ @ stdcall SHCreateThreadRef(ptr ptr)
+-@ stub SHCreateThreadWithHandle
++@ stdcall SHCreateThreadWithHandle(ptr ptr long ptr ptr)
+ @ stdcall SHDeleteEmptyKeyA(long str)
+ @ stdcall SHDeleteEmptyKeyW(long wstr)
+ @ stdcall SHDeleteKeyA(long str)
+diff --git a/dlls/shlwapi/shlwapi.spec b/dlls/shlwapi/shlwapi.spec
+index 7a776fbe..34e520e9 100644
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -545,6 +545,7 @@
+ 549 stdcall -noname SHCoCreateInstanceAC(ptr ptr long ptr ptr)
+ 550 stub -noname GetTemplateInfoFromHandle
+ 551 stub -noname IShellFolder_CompareIDs
++615 stdcall -ordinal SHCreateThreadWithHandle(ptr ptr long ptr ptr) shcore.SHCreateThreadWithHandle
+ 630 stdcall -noname SHRegGetBoolValueFromHKCUHKLM(wstr wstr long) shcore.#123
+ 631 stdcall -noname SHRegSetValue(long wstr wstr long long ptr long) shcore.#121
+ 
+diff --git a/include/shlwapi.h b/include/shlwapi.h
+index e127d0ac..17f7cf83 100644
+--- a/include/shlwapi.h
++++ b/include/shlwapi.h
+@@ -1077,6 +1077,7 @@ enum
+ };
+ 
+ WINSHLWAPI BOOL WINAPI SHCreateThread(LPTHREAD_START_ROUTINE,void*,DWORD,LPTHREAD_START_ROUTINE);
++WINSHLWAPI BOOL WINAPI SHCreateThreadWithHandle(LPTHREAD_START_ROUTINE,void*,DWORD,LPTHREAD_START_ROUTINE,HANDLE*);
+ 
+ WINSHLWAPI BOOL WINAPI SHSkipJunction(struct IBindCtx*,const CLSID*);
+ 

@@ -1,0 +1,118 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Give every process the system colors that another process sets in the Windows 7 shell
+
+Purpose: Personalization applies a theme's colors with SetSysColors from a
+process of its own (explorer /factory); the desktop and the other open
+programs have to paint with them.
+Windows behavior: the system colors are the same for every process: after
+SetSysColors, GetSysColor and GetSysColorBrush give the new colors
+everywhere and the desktop shows the theme's background color at once.
+Wine before: each process reads the colors once and keeps them: after the
+Windows Classic theme the desktop stayed black (the background color of
+the Windows 7 theme it had read at logon) until the next logon, and other
+programs kept their colors.
+Change: in the Windows 7 shell, SetSysColors first sends WM_WINE_SYSCOLORS
+to every top-level window, and the window's thread reads the colors again
+before the WM_SYSCOLORCHANGE broadcast. The brush and pen of a changed
+color are replaced, not deleted, as programs may still hold the old
+handles.
+Evidence: Windows 7, Windows Classic, Windows 7 Basic and High Contrast #1
+in a row in Personalization: the desktop takes each background color at
+once, as on the reference Windows 7.
+Scope: Windows 7 shell.
+---
+ dlls/win32u/message.c        |  3 +++
+ dlls/win32u/sysparams.c      | 33 +++++++++++++++++++++++++++++++++
+ dlls/win32u/win32u_private.h |  1 +
+ include/ntuser.h             |  1 +
+ 4 files changed, 38 insertions(+)
+
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 1f6f0969..7d621af6 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2296,6 +2296,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     case WM_WINE_NCMETRICS:
+         reload_nc_metrics( hwnd );
+         return 0;
++    case WM_WINE_SYSCOLORS:
++        reload_sys_colors();
++        return 0;
+     case WM_WINE_SETPIXELFORMAT:
+         set_window_pixel_format( hwnd, wparam, lparam );
+         return 0;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index b96bd9c7..e6c96f20 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7511,6 +7511,20 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
+         if (colors[i] >= 0 && colors[i] < ARRAY_SIZE( system_colors ))
+             set_entry( &system_colors[colors[i]], values[i], 0, 0 );
+ 
++    /* win4wine: Windows keeps one set of system colors; each Wine process
++     * keeps the colors it read first. In the Windows 7 shell, Personalization
++     * sets the colors of a theme from a process of its own, and the desktop
++     * kept painting the color it read at logon (Windows 7's default, black). */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        HWND *list;
++        if ((list = list_window_children( get_desktop_window() )))
++        {
++            for (i = 0; list[i]; i++) send_notify_message( list[i], WM_WINE_SYSCOLORS, 0, 0, FALSE );
++            free( list );
++        }
++    }
++
+     /* Send WM_SYSCOLORCHANGE message to all windows */
+     send_message_timeout( HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0,
+                           SMTO_ABORTIFHUNG, 2000, FALSE );
+@@ -7519,6 +7533,25 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
+     return TRUE;
+ }
+ 
++/* WM_WINE_SYSCOLORS (win4wine), in the window's thread: read the system
++ * colors again. A brush or pen of a changed color is replaced, not deleted:
++ * programs may still hold the old one (GetSysColorBrush). */
++void reload_sys_colors(void)
++{
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE( system_colors ); i++)
++    {
++        COLORREF old = system_colors[i].val, now = 0;
++
++        system_colors[i].hdr.loaded = FALSE;
++        get_entry( &system_colors[i], 0, &now );
++        if (now == old) continue;
++        InterlockedExchangePointer( (void **)&system_colors[i].brush, 0 );
++        InterlockedExchangePointer( (void **)&system_colors[i].pen, 0 );
++    }
++}
++
+ /***********************************************************************
+  *	     NtUserSetProcessDpiAwarenessContext    (win32u.@)
+  */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 2026f458..2a51e10c 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -163,6 +163,7 @@ extern LONG get_char_dimensions( HDC hdc, TEXTMETRICW *metric, int *height );
+ extern HBITMAP get_display_bitmap(void);
+ extern void reload_desk_wallpaper( HWND hwnd );
+ extern void reload_nc_metrics( HWND hwnd );
++extern void reload_sys_colors(void);
+ extern INT get_display_depth( UNICODE_STRING *name );
+ extern RECT get_display_rect( const WCHAR *display );
+ extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
+diff --git a/include/ntuser.h b/include/ntuser.h
+index fe6f01b9..3e09b653 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -694,6 +694,7 @@ enum wine_internal_message
+     WM_WINE_SETWINDOWPLACEMENT,
+     WM_WINE_DESKWALLPAPER,
+     WM_WINE_NCMETRICS,
++    WM_WINE_SYSCOLORS,
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,

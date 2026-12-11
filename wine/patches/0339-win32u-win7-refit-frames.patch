@@ -1,0 +1,180 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Refit open windows when Windows 7's caption and border sizes change
+
+Purpose: after Apply in "Window Color and Appearance", the open windows
+take the new caption and border sizes at once on Windows 7.
+Windows behavior: SPI_SETNONCLIENTMETRICS refits the frames of all open
+windows, in every process, before it returns: a window keeps its position
+and its client size, also without SPIF_SENDCHANGE and for a window that
+keeps WM_SETTINGCHANGE from DefWindowProc (tests/ncm-frames.c on the
+reference Windows 7). The small icons stay 16 pixels when the menu buttons
+grow (SM_CXSMICON with menu sizes 20 and 26 on the reference).
+Wine before: each process keeps the metrics it read first; open windows
+kept their frames until the program was started again, and a window's own
+process painted the old sizes. The external shell's small icons followed
+the menu button's width, which XP does and Windows 7 does not, so a larger
+menu enlarged every caption icon.
+Change: in the Windows 7 shell, a successful SPI_SETNONCLIENTMETRICS sends
+WM_WINE_NCMETRICS to every top-level window; its thread reloads the non-
+client metrics and the menu font, sends SWP_FRAMECHANGED, and grows or
+shrinks a framed window that is neither minimized nor maximized so that
+its client size stays. SM_CXSMICON and SM_CYSMICON keep Wine's size in the
+Windows 7 shell.
+Evidence: tests/ncm-frames.c passes on the reference Windows 7 and in the
+Windows 7 session; Notepad follows the dialog's Apply and OK.
+Scope: Windows 7 shell.
+---
+ dlls/win32u/menu.c           | 11 +++++++-
+ dlls/win32u/message.c        |  3 +++
+ dlls/win32u/sysparams.c      | 52 ++++++++++++++++++++++++++++++++++++
+ dlls/win32u/win32u_private.h |  2 ++
+ include/ntuser.h             |  1 +
+ 5 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index e1678c16..bab036e9 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -1955,9 +1955,18 @@ INT WINAPI NtUserTranslateAccelerator( HWND hwnd, HACCEL accel, MSG *msg )
+     return (i < count);
+ }
+ 
++static HFONT menu_font, menu_font_bold;
++
++/* win4wine: the menu font changed (WM_WINE_NCMETRICS); the old fonts may
++ * still be selected into a DC, so they are left alone. */
++void reset_menu_fonts(void)
++{
++    InterlockedExchangePointer( (void **)&menu_font, NULL );
++    InterlockedExchangePointer( (void **)&menu_font_bold, NULL );
++}
++
+ static HFONT get_menu_font( BOOL bold )
+ {
+-    static HFONT menu_font, menu_font_bold;
+ 
+     HFONT ret = bold ? menu_font_bold : menu_font;
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index c2c49b0f..1f6f0969 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2293,6 +2293,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     case WM_WINE_DESKWALLPAPER:
+         reload_desk_wallpaper( hwnd );
+         return 0;
++    case WM_WINE_NCMETRICS:
++        reload_nc_metrics( hwnd );
++        return 0;
+     case WM_WINE_SETPIXELFORMAT:
+         set_window_pixel_format( hwnd, wparam, lparam );
+         return 0;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index e4dac6f5..b96bd9c7 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6019,6 +6019,54 @@ void reload_desk_wallpaper( HWND hwnd )
+     NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
+ }
+ 
++/* win4wine: Windows 7 refits the frames of all open windows, in every process,
++ * when SPI_SETNONCLIENTMETRICS changes the sizes: a window keeps its position
++ * and its client size (the reference Windows 7, tests/ncm-frames.c; also
++ * without SPIF_SENDCHANGE and for a window that keeps WM_SETTINGCHANGE from
++ * DefWindowProc). Each process keeps the metrics it read first, so each
++ * window's thread reloads them before it refits the window. */
++static void notify_nc_metrics(void)
++{
++    HWND *list;
++    int i;
++
++    if (!(list = list_window_children( get_desktop_window() ))) return;
++    for (i = 0; list[i]; i++) send_notify_message( list[i], WM_WINE_NCMETRICS, 0, 0, FALSE );
++    free( list );
++}
++
++/* WM_WINE_NCMETRICS, in the window's thread */
++void reload_nc_metrics( HWND hwnd )
++{
++    static union sysparam_all_entry * const entries[] =
++    {
++        &entry_BORDER, &entry_PADDEDBORDERWIDTH, &entry_SCROLLWIDTH, &entry_SCROLLHEIGHT,
++        &entry_CAPTIONWIDTH, &entry_CAPTIONHEIGHT, &entry_SMCAPTIONWIDTH, &entry_SMCAPTIONHEIGHT,
++        &entry_MENUWIDTH, &entry_MENUHEIGHT, &entry_MENULOGFONT, &entry_CAPTIONLOGFONT,
++        &entry_SMCAPTIONLOGFONT, &entry_STATUSLOGFONT, &entry_MESSAGELOGFONT,
++    };
++    DWORD style = get_window_long( hwnd, GWL_STYLE );
++    UINT dpi = get_thread_dpi(), i;
++    RECT window, client, now;
++    int dx, dy;
++
++    for (i = 0; i < ARRAY_SIZE(entries); i++) entries[i]->hdr.loaded = FALSE;
++    reset_menu_fonts();
++
++    if (!(style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME))) return;
++    get_window_rect( hwnd, &window, dpi );
++    get_client_rect( hwnd, &client, dpi );
++    NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
++                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER );
++    if (style & (WS_MINIMIZE | WS_MAXIMIZE)) return;
++    get_client_rect( hwnd, &now, dpi );
++    dx = (client.right - client.left) - (now.right - now.left);
++    dy = (client.bottom - client.top) - (now.bottom - now.top);
++    if (dx || dy)
++        NtUserSetWindowPos( hwnd, 0, 0, 0, window.right - window.left + dx, window.bottom - window.top + dy,
++                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER );
++}
++
+ /***********************************************************************
+  *	     NtUserSystemParametersInfoForDpi   (win32u.@)
+  */
+@@ -6322,6 +6370,7 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+                   set_entry( &entry_SMCAPTIONLOGFONT, 0, &nm->lfSmCaptionFont, winini ) &&
+                   set_entry( &entry_STATUSLOGFONT, 0, &nm->lfStatusFont, winini ) &&
+                   set_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont, winini );
++            if (ret && win4wine_shell() == WIN4WINE_SHELL_WIN7) notify_nc_metrics();
+         }
+         break;
+     }
+@@ -7006,6 +7055,9 @@ static BOOL xp_dpi_metric( int index, UINT dpi, int *ret )
+     case SM_CYSMICON:
+     {
+         UINT width;
++        /* Windows 7 keeps its small icons at 16 when the menu buttons grow
++         * (the reference Windows 7 with menu sizes 20 and 26) */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) return FALSE;
+         get_entry_dpi( &entry_MENUWIDTH, 0, &width, dpi );
+         *ret = max( (int)width - 2, 2 ) & ~1;
+         return TRUE;
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index e5d68f90..2026f458 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -114,6 +114,7 @@ extern UINT draw_nc_menu_bar( HDC hdc, RECT *rect, HWND hwnd );
+ extern void end_menu( HWND hwnd );
+ extern HMENU get_menu( HWND hwnd );
+ extern UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y );
++extern void reset_menu_fonts(void);
+ extern DWORD draw_menu_bar_temp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font, BOOL app );
+ extern BOOL get_menu_info( HMENU handle, MENUINFO *info );
+ extern INT get_menu_item_count( HMENU handle );
+@@ -161,6 +162,7 @@ extern DWORD get_dialog_base_units(void);
+ extern LONG get_char_dimensions( HDC hdc, TEXTMETRICW *metric, int *height );
+ extern HBITMAP get_display_bitmap(void);
+ extern void reload_desk_wallpaper( HWND hwnd );
++extern void reload_nc_metrics( HWND hwnd );
+ extern INT get_display_depth( UNICODE_STRING *name );
+ extern RECT get_display_rect( const WCHAR *display );
+ extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
+diff --git a/include/ntuser.h b/include/ntuser.h
+index f34cb374..fe6f01b9 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -693,6 +693,7 @@ enum wine_internal_message
+     WM_WINE_REFIT_MAXIMIZED,
+     WM_WINE_SETWINDOWPLACEMENT,
+     WM_WINE_DESKWALLPAPER,
++    WM_WINE_NCMETRICS,
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,
