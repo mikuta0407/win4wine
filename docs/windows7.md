@@ -44,6 +44,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
 | アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe`、`UIRibbon.dll`、`syncui.dll`）、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`extract/win7.py` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の 0197（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の 0265 が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の 0307 が渡します |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
+| `Resources\Themes\*.theme`、`Resources\Ease of Access Themes\*.theme`、`Web\Wallpaper`、`Globalization\MCT`（国のテーマ。日本語なら「日本」）、`PhotoMetadataHandler.dll`、`mctres.dll` | 個人設定のテーマの一覧と背景の画像（Wine の prefix の小文字の `windows\resources\themes` に置きます。前の版が作った `Resources\Themes` はそこへ移します）。PhotoMetadataHandler.dll は画像の縮小版を作るクラスで、Windows 7 と同じくサムネイルのキャッシュの代理プロセス（dllhost.exe）で動きます（その結果のビットマップを Wine の 0200 が別のプロセスへ渡します）。mctres.dll は国のテーマの名前。`win7.py stage` が国のテーマを Windows 7 の既定と同じく `InstalledThemes\MCT` に登録します |
 
 取り出したファイルには手を加えません。prefix には、Windows 7 と同じく DLL の隣の言語のフォルダに MUI ファイルを置き
 （`system32\ja-JP\shell32.dll.mui`）、Wine がそれを読みます（Wine のパッチ 0102。言語に依存しない DLL で見つからない
@@ -164,11 +165,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux のアカウントを扱います: `win7.py stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
   `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
-  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0325）、パスワードの有無（0326）、自分と他の人のパスワードの変更と
-  ヒント、名前、画像（shacct.dll の SAM、0328。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0329〜0331。ホームは残ります）が
+  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0328）、パスワードの有無（0329）、自分と他の人のパスワードの変更と
+  ヒント、名前、画像（shacct.dll の SAM、0331。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
+  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0332〜0334。ホームは残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
-  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0327）で開きます。**既知の制限**: パスワードの
+  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0330）で開きます。**既知の制限**: パスワードの
   削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
   オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
@@ -182,7 +183,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   が入れます。アイコンは icardres.dll の MUI にしかなく、Wine の 0190 が MUI からアイコンを取り出します。**既知の制限**:
   「保護者による制限」は Linux に相当するものが無く、開こうとするとユーザーの一覧を読んだ後でカテゴリのページに戻ります
   （原因は未解明）。CardSpace は Windows と同じ「Windows CardSpace サービスを開始できません」のメッセージを出します（.NET 3.0 の
-  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0332 の vaultcli.dll が
+  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0335 の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
 - 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・

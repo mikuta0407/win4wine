@@ -1,0 +1,119 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Show a JPEG or another picture that WIC reads as the wallpaper.
+
+Purpose: Windows 7's Desktop Background page (Personalization) saves the
+chosen picture as TranscodedWallpaper.jpg and makes it the wallpaper; the
+desktop stayed plain, and its live preview showed nothing.
+Windows behavior: SystemParametersInfo(SPI_SETDESKWALLPAPER) documents
+that only Windows Server 2003 and XP/2000 cannot take a .jpg file; since
+Windows Vista a JPEG is a wallpaper.
+Wine before: the desktop loaded the wallpaper with LoadImageW
+(IMAGE_BITMAP), so only a .bmp file was shown.
+Change: a wallpaper that is not a bitmap file is decoded with the Windows
+Imaging Component (windowscodecs, loaded only then) into a 32-bit DIB
+section, which the desktop paints as before.
+Evidence: in the Windows 7 session the page's live preview, Save and
+Cancel change the desktop, a theme's slide show starts with its first
+picture, and the wallpaper is there at the next logon.
+Scope: all programs (a wallpaper that is not a .bmp file); bitmaps are
+loaded as before.
+---
+ dlls/user32/desktop.c | 60 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 60 insertions(+)
+
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+index de02eb91..e057bc43 100644
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -22,10 +22,12 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#define COBJMACROS
+ #include "windef.h"
+ #include "winbase.h"
+ #include "wingdi.h"
+ #include "winnls.h"
++#include "wincodec.h"
+ #include "controls.h"
+ #include "wine/win4wine.h"
+ 
+@@ -38,6 +40,62 @@ static WCHAR loaded_wallpaper[MAX_PATH];
+ static LONG loaded_wallpaper_serial;
+ 
+ 
++/***********************************************************************
++ *           load_picture
++ *
++ * A wallpaper that is not a bitmap file: since Windows Vista the wallpaper
++ * may be a JPEG or another picture that the Windows Imaging Component reads
++ * (Windows 7's Desktop Background page sets TranscodedWallpaper.jpg).
++ * windowscodecs is loaded only for such a picture.
++ */
++static HBITMAP load_picture( const WCHAR *filename )
++{
++    /* GUID_WICPixelFormat32bppBGR (not in libuuid) */
++    static const GUID bgr32 = { 0x6fddc324, 0x4e03, 0x4bfe, { 0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0e } };
++    HRESULT (WINAPI *create_factory)( UINT, IWICImagingFactory ** );
++    HRESULT (WINAPI *convert)( REFWICPixelFormatGUID, IWICBitmapSource *, IWICBitmapSource ** );
++    IWICImagingFactory *factory = NULL;
++    IWICBitmapDecoder *decoder = NULL;
++    IWICBitmapFrameDecode *frame = NULL;
++    IWICBitmapSource *source = NULL;
++    HMODULE module = LoadLibraryW( L"windowscodecs.dll" );
++    HBITMAP hbitmap = 0;
++    BITMAPINFO info;
++    UINT width, height;
++    void *bits;
++
++    if (!module) return 0;
++    create_factory = (void *)GetProcAddress( module, "WICCreateImagingFactory_Proxy" );
++    convert = (void *)GetProcAddress( module, "WICConvertBitmapSource" );
++    if (create_factory && convert && SUCCEEDED(create_factory( WINCODEC_SDK_VERSION, &factory )) &&
++        SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename( factory, filename, NULL, GENERIC_READ,
++                                                                WICDecodeMetadataCacheOnDemand, &decoder )) &&
++        SUCCEEDED(IWICBitmapDecoder_GetFrame( decoder, 0, &frame )) &&
++        SUCCEEDED(convert( &bgr32, (IWICBitmapSource *)frame, &source )) &&
++        SUCCEEDED(IWICBitmapSource_GetSize( source, &width, &height )) &&
++        width && height && width <= 0x7fff && height <= 0x7fff)
++    {
++        memset( &info, 0, sizeof(info) );
++        info.bmiHeader.biSize = sizeof(info.bmiHeader);
++        info.bmiHeader.biWidth = width;
++        info.bmiHeader.biHeight = -(LONG)height;
++        info.bmiHeader.biPlanes = 1;
++        info.bmiHeader.biBitCount = 32;
++        info.bmiHeader.biCompression = BI_RGB;
++        if ((hbitmap = CreateDIBSection( 0, &info, DIB_RGB_COLORS, &bits, NULL, 0 )) &&
++            FAILED(IWICBitmapSource_CopyPixels( source, NULL, width * 4, width * 4 * height, bits )))
++        {
++            DeleteObject( hbitmap );
++            hbitmap = 0;
++        }
++    }
++    if (source) IWICBitmapSource_Release( source );
++    if (frame) IWICBitmapFrameDecode_Release( frame );
++    if (decoder) IWICBitmapDecoder_Release( decoder );
++    if (factory) IWICImagingFactory_Release( factory );
++    return hbitmap;
++}
++
+ /***********************************************************************
+  *           DESKTOP_LoadBitmap
+  */
+@@ -47,6 +105,7 @@ static HBITMAP DESKTOP_LoadBitmap( const WCHAR *filename )
+ 
+     if (!filename[0]) return 0;
+     hbitmap = LoadImageW( 0, filename, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION | LR_LOADFROMFILE );
++    if (!hbitmap) hbitmap = load_picture( filename );
+     if (!hbitmap)
+     {
+         WCHAR buffer[MAX_PATH];
+@@ -54,6 +113,7 @@ static HBITMAP DESKTOP_LoadBitmap( const WCHAR *filename )
+         if (buffer[len - 1] != '\\') buffer[len++] = '\\';
+         lstrcpynW( buffer + len, filename, MAX_PATH - len );
+         hbitmap = LoadImageW( 0, buffer, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION | LR_LOADFROMFILE );
++        if (!hbitmap) hbitmap = load_picture( buffer );
+     }
+     return hbitmap;
+ }

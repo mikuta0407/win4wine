@@ -87,6 +87,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/msxml-load-dispatch.c` | DOMDocument を VT_DISPATCH で渡した `load`（0196。XP でも動きます。終了コード 0 で PASS） |
 | `tests/msxml-dtd-defaults.c` | DTD が既定値を宣言する属性を、`getAttribute`・`getAttributeNode`・`getQualifiedItem` で取れるか（0197。項目ごとに PASS/FAIL） |
 | `tests/thumbnail-surrogate.c 画像...` | Windows 7 のサムネイルのキャッシュ（thumbcache.dll）に、渡した画像の縮小版を同時に求める（0200。代理プロセスの dllhost.exe で作られる）。それぞれ黒くないか、新しい dllhost.exe が 1 つ以下か（PASS/FAIL）。Windows 7 の prefix で、64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）で動かします |
+| `tests/theme-documentation.c テーマ` | `GetThemeDocumentationProperty` の名前ごとの答え（0325）。Windows 7 の Aero.msstyles では参照機と同じく ThemeName「Aero」、DisplayName「Aero style」、ToolTip「Aero Visual Style」、author「MSX」で、ほかは 0x80070648。Windows でも動きます |
 | `tests/text-line-feed.c` | DT_SINGLELINE の DrawText が改行文字（CR・LF）を描かず幅にも数えないか（0138。Windows 7 のセッションで。フォントと項目ごとに PASS/FAIL） |
 | `tests/unc-zone.c` | UNC のパスのセキュリティ ゾーン（0199。XP でも動きます。終了コード 0 で PASS） |
 | `tests/propsheet-actctx.c` | PSP_USEFUSIONCONTEXT のページを、その activation context の中で作る（0178。PASS/FAIL） |

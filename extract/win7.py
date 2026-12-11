@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 30
+EXTRACT_VERSION = 31
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -93,27 +93,34 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
 # patches 0186 to 0188 and 0319 to 0321 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0189 and 0325 to 0331; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0189 and 0328 to 0334; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0332's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0335's
 # vaultcli.dll has no vaults, as without the vault service). Region and
 # Language (intl.cpl; Wine patch 0323 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
 # follows its input languages, session/keyboard.c), and the
 # Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0191 gives
-# the font files as Windows does). Placed in system32 as DEVICES.
+# the font files as Windows does), and the pictures' thumbnail provider
+# (PhotoMetadataHandler.dll; Personalization shows the themes' backgrounds with
+# it, from Wine's surrogate as Windows 7 does: Wine patch 0200 passes the
+# bitmaps on), the country theme's name (mctres.dll) and the search folder
+# that the Desktop Background page lists a location's pictures with
+# (SearchFolder.dll; without it the page stayed at the solid colors).
+# Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
             'SystemPropertiesProtection.exe', 'Display.dll', 'shgina.dll', 'systemcpl.dll', 'cttune.exe',
             'main.cpl', 'devmgr.dll', 'themecpl.dll', 'themeui.dll', 'desk.cpl',
             'usercpl.dll', 'shpafact.dll', 'UserAccountControlSettings.exe', 'UserAccountControlSettings.dll',
             'wpccpl.dll', 'Wpc.dll', 'infocardcpl.cpl', 'infocardapi.dll', 'icardres.dll', 'Vault.dll',
-            'intl.cpl', 'fontext.dll', 'fms.dll', 'input.dll')
+            'intl.cpl', 'fontext.dll', 'fms.dll', 'input.dll', 'PhotoMetadataHandler.dll', 'mctres.dll',
+            'SearchFolder.dll')
 # Their registrations (registry-settings.reg).
 SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 'microsoft-windows-display',
                        'microsoft-windows-shgina', 'microsoft-windows-systemcpl',
@@ -131,7 +138,10 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
                        'wcf-infocardcpl_cpl', 'microsoft-windows-security-vault-cpl',
                        # Region and Language, the Fonts folder, and Mouse and Keyboard's
                        # items (the Hardware and Sound category's Mouse link)
-                       'microsoft-windows-intl', 'microsoft-windows-fontext', 'microsoft-windows-main')
+                       'microsoft-windows-intl', 'microsoft-windows-fontext', 'microsoft-windows-main',
+                       # The pictures' thumbnails (Personalization's themes, Explorer's views)
+                       # and the search folder (the Desktop Background page's pictures)
+                       'microsoft-windows-photometadatahandler', 'microsoft-windows-searchfolder')
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
@@ -352,6 +362,19 @@ def select(paths, lang_dir, lang):
             wanted[real] = f'fonts/{PurePosixPath(real).name}'
         elif path.startswith('windows/resources/themes/aero/') and not path.endswith('/'):
             wanted[real] = 'themes/' + real[len('Windows/Resources/Themes/'):]
+        elif re.match(r'windows/resources/themes/[^/]+\.theme$', path):
+            # Personalization's themes (Aero's, with their wallpapers below)
+            wanted[real] = 'themes/' + PurePosixPath(real).name
+        elif path.startswith('windows/resources/ease of access themes/') and not path.endswith('/'):
+            # Its basic and high contrast themes
+            wanted[real] = 'ease-themes/' + PurePosixPath(real).name
+        elif path.startswith('windows/web/wallpaper/') and not path.endswith('/'):
+            # The desktop backgrounds, by theme
+            wanted[real] = 'web/wallpaper/' + real[len('Windows/Web/Wallpaper/'):]
+        elif re.match(r'windows/globalization/mct/mct-[a-z]+/', path) and not path.endswith('/'):
+            # The country's theme of the edition's language (the Japanese
+            # media's "Japan"), which Windows 7 installs at the first logon
+            wanted[real] = 'mct/' + real[len('Windows/Globalization/MCT/'):]
         elif re.match(r'windows/cursors/aero_[a-z]+\.(cur|ani)$', path):
             # The Aero cursor scheme (normal size), for the session's X cursor theme
             wanted[real] = 'cursors/' + PurePosixPath(real).name
@@ -403,7 +426,6 @@ def select(paths, lang_dir, lang):
     want('Windows/System32/drivers/gm.dls', 'midi/gm.dls')
     # Only read: the names of the games' Start menu items (apps)
     want(f'Windows/System32/{lang_dir}/gameux.dll.mui', f'strings/{lang_dir}/gameux.dll.mui', required=False)
-    want('Windows/Resources/Themes/aero.theme', 'themes/aero.theme')
     want('Windows/Web/Wallpaper/Windows/img0.jpg', 'web/img0.jpg')
     for folder in START_MENU:
         want(f'ProgramData/Microsoft/Windows/{folder}/desktop.ini', f'startmenu/{folder}/desktop.ini',

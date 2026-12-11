@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi: DwmpRestartComposition and DwmpSetAssessmentUsage succeed on 64-bit.
+
+Purpose: Windows 7's Personalization closed while it applied a theme:
+themeui.dll calls these two unnamed exports (ordinals 103 and 120), which
+were stubs.
+Windows behavior: not documented; they reach the desktop window manager.
+Wine before: unimplemented stubs, so the call ended the process.
+Change: on 64-bit both return S_OK without reading their arguments, as
+DwmpActivateLivePreview (0125): there is no desktop window manager to
+restart or tell. 32-bit keeps the stubs (stdcall would have to know the
+size of the arguments).
+Evidence: with this and the uxtheme patch, choosing the 日本 (Japan) theme
+in the Windows 7 session sets its visual style, slide show and sounds.
+Scope: 64-bit programs calling them (Windows 7's themeui.dll).
+---
+ dlls/dwmapi/dwmapi.spec   |  6 ++++--
+ dlls/dwmapi/dwmapi_main.c | 21 +++++++++++++++++++++
+ 2 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 5ddfac73..cfdf59b1 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -1,7 +1,8 @@
+ 100 stub DwmpDxGetWindowSharedSurface
+ 101 stub DwmpDxUpdateWindowSharedSurface
+ 102 stdcall DwmEnableComposition(long)
+-103 stub -noname DwmpRestartComposition
++103 stdcall -noname -arch=win64 DwmpRestartComposition()
++103 stub -noname -arch=win32 DwmpRestartComposition
+ 104 stub -noname DwmpSetColorizationColor
+ 105 stub -noname DwmpStartOrStopFlip3D
+ 106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
+@@ -16,7 +17,8 @@
+ 115 stub -noname DwmpStartupViaUserInit
+ 118 stub -noname DwmpGetAssessment
+ 119 stub -noname DwmpGetAssessmentUsage
+-120 stub -noname DwmpSetAssessmentUsage
++120 stdcall -noname -arch=win64 DwmpSetAssessmentUsage()
++120 stub -noname -arch=win32 DwmpSetAssessmentUsage
+ 121 stub -noname DwmpIsSessionDWM
+ 124 stdcall -noname -arch=win64 DwmpRegisterThumbnail()
+ 124 stub -noname -arch=win32 DwmpRegisterThumbnail
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index e2c7e63a..ff306425 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -430,6 +430,27 @@ HRESULT WINAPI DwmpActivateLivePreview(void)
+     return S_OK;
+ }
+ 
++/**********************************************************************
++ *           DwmpRestartComposition         (DWMAPI.103)
++ *           DwmpSetAssessmentUsage         (DWMAPI.120)
++ *
++ * Windows 7's Personalization (themeui.dll) calls them when it applies a
++ * theme. There is no desktop window manager to restart or tell anything;
++ * their arguments have no public description and are not read (see
++ * DwmpActivateLivePreview).
++ */
++HRESULT WINAPI DwmpRestartComposition(void)
++{
++    TRACE( "\n" );
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpSetAssessmentUsage(void)
++{
++    TRACE( "\n" );
++    return S_OK;
++}
++
+ /**********************************************************************
+  *           DwmpRegisterThumbnail         (DWMAPI.124)
+  *

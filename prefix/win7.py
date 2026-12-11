@@ -340,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0324 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0327 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -411,7 +411,7 @@ def create(assets, dest, home, wine, theme='basic'):
         notepad_strings(dest, assets)
         for font in (assets / 'fonts').iterdir():
             shutil.copyfile(font, c / 'windows/Fonts' / font.name)
-        shutil.copytree(assets / 'themes', c / 'windows/Resources/Themes', dirs_exist_ok=True)
+        theme_files(prefix.path, assets)
         shutil.copytree(assets / 'pictures', c / 'ProgramData/Microsoft/User Account Pictures', dirs_exist_ok=True)
         wallpaper = c / 'windows/Web/Wallpaper/Windows/img0.jpg'
         wallpaper.parent.mkdir(parents=True, exist_ok=True)
@@ -814,7 +814,7 @@ def settings_dialogs(prefix, assets):
 
 # User Accounts over the Linux users: the account provider that Wine's
 # netapi32, advapi32 and samlib pass the accounts to (Wine patches 0189,
-# 0228 and 0325 to 0331), 64-bit for Windows 7's shell, with its
+# 0228 and 0328 to 0334), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
@@ -999,6 +999,85 @@ def start_panel_defaults(prefix, assets):
         prefix.stop()
     if done:
         marker.write_text('1\n')
+
+
+def theme_files(dest, assets):
+    """Personalization's themes and their backgrounds, where missing: Aero's
+    visual style and themes in resources\\themes, the folder that Wine's own
+    theme is in and that Personalization lists (prefixes made before
+    EXTRACT_VERSION 31 had them in a Resources\\Themes of their own, which a
+    case-sensitive file system keeps apart: their files go over), the basic
+    and high contrast themes, the backgrounds and the country's theme."""
+    windows = dest / 'drive_c/windows'
+    old = windows / 'Resources'
+    if old.is_dir() and not ((windows / 'resources').is_dir() and old.samefile(windows / 'resources')):
+        for path in sorted(old.rglob('*')):
+            if path.is_file():
+                parts = path.relative_to(old).parts
+                if parts[0] == 'Themes':
+                    parts = ('themes',) + parts[1:]
+                target = windows.joinpath('resources', *parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    shutil.move(path, target)
+        shutil.rmtree(old)
+    def folder(path):
+        """PATH under windows, by the folders there whatever their case (Wine's
+        globalization), as Windows finds them."""
+        place = windows
+        for part in Path(path).parts:
+            same = [p for p in place.iterdir() if p.name.lower() == part.lower()] if place.is_dir() else []
+            place = same[0] if same else place / part
+        return place
+
+    for source, target in (('themes', 'resources/themes'), ('ease-themes', 'resources/Ease of Access Themes'),
+                           ('web/wallpaper', 'Web/Wallpaper'), ('mct', 'Globalization/MCT')):
+        for path in sorted((assets / source).rglob('*')) if (assets / source).is_dir() else ():
+            if path.is_file():
+                place = folder(Path(target) / path.relative_to(assets / source))
+                if not place.exists():
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, place)
+                if path.name.lower() == 'desktop.ini':
+                    # As on Windows 7: the folder read-only, so that the shell
+                    # reads its desktop.ini (the backgrounds' groups get their
+                    # localized names), the file hidden and system.
+                    dos_attributes(place.parent, 0x1)
+                    dos_attributes(place, 0x2 | 0x4)
+
+
+def dos_attributes(path, flags):
+    """Add FLAGS to PATH's DOS attributes as Wine stores them (user.DOSATTRIB,
+    Samba's text form); a directory's read-only attribute counts in the
+    Windows 7 session (Wine 0121). Nothing on a file system without
+    extended attributes."""
+    try:
+        old = int(os.getxattr(path, 'user.DOSATTRIB').split(b'\0')[0], 16)
+    except (OSError, ValueError):
+        old = 0
+    if old | flags != old:
+        try:
+            os.setxattr(path, 'user.DOSATTRIB', b'0x%x' % (old | flags))
+        except OSError:
+            pass
+
+
+def country_theme(prefix, assets):
+    """The country's theme of the edition's language among the Aero themes,
+    which Windows 7 installs at the first logon (the user's InstalledThemes).
+    Set once."""
+    country = json.loads((assets / 'media.json').read_text())['ui_language'].split('-')[-1].upper()
+    theme = assets / f'mct/MCT-{country}/Theme/{country}.theme'
+    if not theme.is_file():
+        return
+    name = rf'C:\Windows\Globalization\MCT\MCT-{country}\Theme\{country}.theme'
+    key = r'Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\InstalledThemes\\MCT'
+    if registry_values(prefix.path / 'user.reg', key):
+        return
+    try:
+        prefix.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\InstalledThemes\MCT', name, '')
+    finally:
+        prefix.stop()
 
 
 def classic_style(prefix, assets):
@@ -1392,6 +1471,8 @@ def stage(dest, wine=None):
         network(prefix, Path(config['assets']))
         branding(prefix, Path(config['assets']))
         classic_style(prefix, Path(config['assets']))
+        theme_files(dest, Path(config['assets']))
+        country_theme(prefix, Path(config['assets']))
         if not (dest / '.w7-quick-launch').exists() and (Path(config['assets']) / 'quicklaunch').is_dir():
             # Prefixes made before the default Quick Launch items
             try:
