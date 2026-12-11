@@ -1,6 +1,6 @@
 /*
  * print-changes CMD ARGS: the calls XP makes to change a printer or a job, one at a time
- * (Wine patch 0244).  It changes things, so use it only on queues made for the test.
+ * (Wine patch 0245).  It changes things, so use it only on queues made for the test.
  *
  *   print-changes pause|resume|purge QUEUE      SetPrinterW, level 0, PRINTER_CONTROL_*
  *   print-changes job CMD QUEUE NUMBER          SetJobW on CUPS's job NUMBER (as CUPS says it, the program

@@ -15,8 +15,8 @@ This writes XP's default components so, from nettcpip.inf, netmscli.inf,
 netserv.inf and netpschd.inf (extract/extract.py's tray group), in the INFs'
 language, and the NetBIOS over TCP/IP service's key (NetBT), whose settings
 TCP/IP's properties write when they are applied. The instance GUIDs are
-fixed, so that writing them again changes nothing. Wine patches 0268 and
-0269 give the Linux interfaces' adapters the driver values INetCfg wants.
+fixed, so that writing them again changes nothing. Wine patches 0269 and
+0270 give the Linux interfaces' adapters the driver values INetCfg wants.
 prefix/extras.py imports it.
 
   xp_network.py TRAY      print the registry file

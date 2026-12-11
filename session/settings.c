@@ -17,7 +17,7 @@
  *   settings ntp-sync            synchronize now; exit status 0 when it did
  *   settings zones               the Linux zones of the Windows ones it knows (tests)
  *
- * The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0248)
+ * The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0249)
  * when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
  * (SetTimeZoneInformation, SetDynamicTimeZoneInformation), as Date and Time
  * Properties does. systemd-timedated makes the change; polkit asks for an
@@ -30,7 +30,7 @@
  * service, so Internet Time shows it off), and on again if the time is not set
  * after all.
  *
- * Mouse and Keyboard Properties (Wine patch 0250 passes their values whenever
+ * Mouse and Keyboard Properties (Wine patch 0251 passes their values whenever
  * one changes): speed (pointer speed 1 to 20), accel ("Enhance pointer
  * precision", 0 or 1), swap (the primary and secondary buttons swapped), delay
  * (keyboard repeat delay 0 to 3) and rate (repeat rate 0 to 31). On X they
@@ -40,10 +40,10 @@
  * alike; Wine leaves the buttons to the X server then.
  *
  * Standby and hibernation from Windows (SetSuspendState, as XP's Turn Off
- * Computer calls it; Wine patch 0251) go to logind through systemctl; logind
+ * Computer calls it; Wine patch 0252) go to logind through systemctl; logind
  * has the session lock the screen first (session/logind-watch.c).
  *
- * Display Properties' screen resolution (Wine patch 0253): Wine sets the mode
+ * Display Properties' screen resolution (Wine patch 0254): Wine sets the mode
  * through XRandR itself and runs "display" when the mode is kept in the
  * registry; the outputs' modes, rates and places then go to displays.json in
  * the session's state directory, and the session sets them again at the next
@@ -53,7 +53,7 @@
  * Outputs that are not connected then, or no longer offer the mode, keep
  * theirs.
  *
- * System Properties' Computer Name (SetComputerNameEx; Wine patch 0254) renames
+ * System Properties' Computer Name (SetComputerNameEx; Wine patch 0255) renames
  * the Linux system through systemd-hostnamed, its static host name, which a
  * host name that DHCP gives does not override. Linux takes letters, digits and
  * hyphens only, where Windows takes more: the others end with exit status 3,
@@ -79,7 +79,7 @@
  *
  * ReactOS's Network Connections (its netshell.dll and netcfgx.dll) list the
  * network adapters that Wine's setupapi.dll makes of the Linux interfaces
- * (Wine patch 0267), from adapters: a block of KEY=VALUE lines for each
+ * (Wine patch 0268), from adapters: a block of KEY=VALUE lines for each
  * Ethernet or wireless interface, the blocks apart by an empty line, with
  * index (the interface's index, which Wine's adapter has too), name, model
  * (the device's, from udev), uuid (the NetworkManager profile that the
@@ -101,7 +101,7 @@
  * (session/network-root.c, installed by session/account-setup.c), which
  * pkexec runs after an administrator's password. Exit status 0 when it was done.
  *
- * Internet Time (Wine's w32time.dll, Wine patch 0257, the Windows Time
+ * Internet Time (Wine's w32time.dll, Wine patch 0258, the Windows Time
  * service that Date and Time asks): ntp-status writes can (the system has an
  * NTP client that systemd-timedated drives), enabled (it runs), synchronized
  * (the kernel's clock is), server (the server systemd-timesyncd uses, or the
@@ -314,7 +314,7 @@ static bool set_ntp(bool on)
 /* Set the clock; the exit status: 0 when set, 2 when set with network
  * time synchronization turned off, 1 when not set. timedated refuses while
  * NTP is on ("Automatic time synchronization is enabled"): a time set by
- * hand turns synchronization off first (Wine patch 0248 then writes the
+ * hand turns synchronization off first (Wine patch 0249 then writes the
  * time service's setting, which Internet Time shows), and on again if the
  * time is not set after all. */
 static int set_time(const char *seconds)

@@ -1,4 +1,4 @@
-/* GetThemeDocumentationProperty of a visual style (Wine 0325).
+/* GetThemeDocumentationProperty of a visual style (Wine 0326).
  *
  * Windows 7's Personalization asks Aero.msstyles (a format 4 theme) for its
  * "ThemeName" when it applies a theme; Wine read the themes.ini that format 4

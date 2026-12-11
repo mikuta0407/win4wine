@@ -20,7 +20,7 @@ goes on to the caller.
 Evidence: Microsoft's documentation of CPSFUNC_SET_RESULT, SETRESULT_INFO and
 PFNPROPSHEETUI (Windows driver documentation). On the
 bench: A5 is kept when chosen from the folder's menu and from the button in the
-printer's properties; with 0241 alone both showed A4 again, and Cancel saves nothing.
+printer's properties; with 0242 alone both showed A4 again, and Cancel saves nothing.
 Scope: all processes (no opt-in): documented API. Wine's own compstui does not
 implement CPSFUNC_SET_RESULT: it logs a FIXME and nothing else changes.
 ---

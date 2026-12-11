@@ -1,5 +1,5 @@
 /*
- * cups-calls CMD [QUEUE [JOB]]: the CUPS requests Wine patches 0240 to 0246 make, made as Wine's Unix side
+ * cups-calls CMD [QUEUE [JOB]]: the CUPS requests Wine patches 0241 to 0247 make, made as Wine's Unix side
  * makes them, over a connection of its own with a limit of 2 s (never CUPS_HTTP_DEFAULT, which can
  * wait for ever).
  *

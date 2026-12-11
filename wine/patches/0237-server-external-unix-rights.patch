@@ -30,13 +30,13 @@ Change: in the XP session only.
   Administrators, Users) reach nothing. Execute is the file's own x of its class
   when the class has r (a list never adds x); a folder's x comes with its r.
 - unix_sd makes a list from the POSIX ACL (read_unix_acl) each time it is asked
-  (not from the mode), protected, with the owner, Administrators (0233), the
+  (not from the mode), protected, with the owner, Administrators (0234), the
   group, named users and groups and Everyone. A named entry or the group that
   is given less than Everyone gives gets a deny for the rest, so that Everyone
   does not add to it.
 - set_unix_sd: protection is what SecurityInfo says, else the object's own. A
   list the object already has (same bytes, same protection) changes nothing. A
-  home folder (0234) refuses a list that gives more than its current ACL. The
+  home folder (0235) refuses a list that gives more than its current ACL. The
   list is stored, with its protection, before the mode changes; a list too big
   for the attribute is removed from it. Then the access and default ACLs are
   written: a base-only access ACL is the mode (fchmod); otherwise the mask is
@@ -678,7 +678,7 @@ index 4fc1dfc..a7928c0 100644
 +}
 +
 +/* the list of a file or folder from its POSIX ACL (6.3): the owner as mode_to_sd makes it, the Administrators
-+ * as 0225 does, the group and each named user or group (each with a deny for what Everyone gives them beyond
++ * as 0226 does, the group and each named user or group (each with a deny for what Everyone gives them beyond
 + * their own bits), then Everyone with other's bits. A Linux mode does not follow its parent: the control is
 + * protected. */
 +static struct security_descriptor *unix_acl_to_sd( const struct stat *st, const struct unix_acl *acl,
@@ -801,7 +801,7 @@ index 4fc1dfc..a7928c0 100644
 +    return unix_acl_to_sd( st, &acl, user, group );
 +}
 +
-+/* the rights in the list of the home folder (0226) may not exceed the current entries' (never more) */
++/* the rights in the list of the home folder (0227) may not exceed the current entries' (never more) */
 +static int gives_more( const struct unix_acl *cur, const struct unix_acl *new )
 +{
 +    unsigned int i, j;

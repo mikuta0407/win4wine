@@ -11,7 +11,7 @@ InitializeUnicastIpAddressEntry, InitializeIpInterfaceEntry and
 ConvertIpv4MaskToLength.
 Change: these functions; the persistent store is the adapters' registry
 settings (Tcpip\Parameters\Interfaces, which reach NetworkManager through
-Wine patch 0268's adapters), the active one the system's tables.
+Wine patch 0269's adapters), the active one the system's tables.
 Scope: callers of these functions.
 ---
  dlls/iphlpapi/iphlpapi.spec   |  26 +--

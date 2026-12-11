@@ -51,7 +51,7 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
      * the Windows 7 changes apply (patches 0120 to 0141). */
     if (shell->name)
         env = g_environ_setenv(env, "WIN4WINE_SHELL", shell->name, TRUE);
-    /* Windows' settings dialogs change the Linux system through this helper (Wine patch 0248). */
+    /* Windows' settings dialogs change the Linux system through this helper (Wine patch 0249). */
     env = g_environ_setenv(env, "WIN4WINE_SETTINGS", settings, TRUE);
     /* The prefix decides its architecture; the recovery prefix takes Wine's default. */
     env = g_environ_unsetenv(env, "WINEARCH");

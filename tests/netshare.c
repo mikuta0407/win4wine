@@ -1,7 +1,7 @@
 /* Folder sharing as XP's Sharing tab (ntshrui.dll) does it: shares through
- * netapi32 (Wine patch 0225) and win4wine's share provider
- * (xp-explorer/helpers/linuxshare.c), the firewall it asks about (0226),
- * the access it reads from a security descriptor (0227) and the class it asks
+ * netapi32 (Wine patch 0226) and win4wine's share provider
+ * (xp-explorer/helpers/linuxshare.c), the firewall it asks about (0227),
+ * the access it reads from a security descriptor (0228) and the class it asks
  * whether guests may come in. Needs the XP session with Samba set up
  * (session/samba-setup.c):
  *

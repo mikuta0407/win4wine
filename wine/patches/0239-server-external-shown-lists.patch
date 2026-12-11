@@ -4,7 +4,7 @@ Subject: [PATCH] server: in the XP session, a stored list is shown only while it
 
 Purpose: XP's dialogs must show the rights a file has, whoever changed them, and
 a file that has what its folder passes on must count as inheriting, so that a
-change to the folder can reach it (0239).
+change to the folder can reach it (0240).
 XP behavior: files and folders inherit from the folder they are in unless their
 list is protected.
 Wine before: a stored list always won over the mode, so after "chmod 700" it
@@ -20,7 +20,7 @@ Change: in the XP session only (shown_sd).
   the folders above a share) are not compared.
 - Otherwise the list the folder above shows (found the same way, at most 32
   folders up, same owner and file system) is applied as advapi32 inherits it
-  (0235). If that gives exactly the file's access ACL, and its default ACL
+  (0236). If that gives exactly the file's access ACL, and its default ACL
   where it has one, it is shown: its entries carry INHERITED_ACE and it is not
   protected.
 - Otherwise the list made from the Linux permissions, protected, as before.
@@ -185,7 +185,7 @@ index a7928c0..9c471f4 100644
 +}
 +
 +/* what a file or folder inherits from the list of the folder it is in, as advapi32's SetSecurityInfo works it out
-+ * (0227), so that this list written back is the same list; the owner and group are MODE_SD's. NULL if nothing is
++ * (0228), so that this list written back is the same list; the owner and group are MODE_SD's. NULL if nothing is
 + * passed on. */
 +static struct security_descriptor *inherited_sd( const struct security_descriptor *parent,
 +                                                 const struct security_descriptor *mode_sd, int is_dir )
@@ -331,7 +331,7 @@ index a7928c0..9c471f4 100644
 +    return shown_sd_at( unix_fd, st, name, 0 );
 +}
 +
- /* the rights in the list of the home folder (0226) may not exceed the current entries' (never more) */
+ /* the rights in the list of the home folder (0227) may not exceed the current entries' (never more) */
  static int gives_more( const struct unix_acl *cur, const struct unix_acl *new )
  {
 @@ -868,15 +1071,27 @@ static int apply_unix_sd( int unix_fd, const struct stat *st, const struct secur

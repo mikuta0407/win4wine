@@ -9,8 +9,8 @@ IOCTL_STORAGE_MEDIA_REMOVAL to allow the removal and then
 IOCTL_STORAGE_EJECT_MEDIA; it takes the volume's device (\\?\Volume{GUID}).
 Wine before: mountmgr.sys answered IOCTL_STORAGE_MEDIA_REMOVAL as
 unsupported, so XP said "An error was encountered trying to eject" and went
-no further, and it did not eject sticks (0214 ejects disc images).
-Change: for a removable drive that 0215 knows as a stick or a memory card,
+no further, and it did not eject sticks (0215 ejects disc images).
+Change: for a removable drive that 0216 knows as a stick or a memory card,
 IOCTL_STORAGE_MEDIA_REMOVAL and IOCTL_DISK_MEDIA_REMOVAL succeed (there is no
 lock), and the eject requests run "udisksctl unmount" on each mounted
 partition of the drive and then "udisksctl power-off". A volume that cannot be
@@ -20,7 +20,7 @@ what was unlocked on the drive, as UDisks2 refuses to power off a drive with
 an unlocked encrypted device; a device that cannot be locked is busy too. A
 drive that cannot be powered off stays, with nothing mounted. UDisks2 allows
 all of it to the user of the active session without a password. The drive letters go with the devices
-(0213 announces it).
+(0214 announces it).
 Evidence: XP Explorer's Eject on the bench with a UDisks2 stand-in;
 tests/hotplug-probe.c eject.
 Scope: all programs; only drives UDisks2 reports as removable that are neither

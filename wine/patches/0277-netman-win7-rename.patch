@@ -5,7 +5,7 @@ Purpose: renaming a connection in Windows 7's Network Connections did
 nothing.
 Windows behavior: the connection's name is the Name value of its
 Control\Network\{class}\{GUID}\Connection key.
-Wine before: Rename (Wine patch 0272) returned E_NOTIMPL.
+Wine before: Rename (Wine patch 0273) returned E_NOTIMPL.
 Change: Rename writes the name there.
 Scope: netman.dll's LAN connections.
 ---

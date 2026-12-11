@@ -16,7 +16,7 @@ RefreshAll, StatusChange and AddressChange; disconnected: StatusChange 0),
 of a rename and of changed properties (ConnectionModified with the
 connection's NETCON_PROPERTIES_EX); Disconnect and Connect disable and
 enable the adapter.
-Wine before (patches 0272 and 0276): Windows 7's layout of the info, no
+Wine before (patches 0273 and 0277): Windows 7's layout of the info, no
 policies class, no connection point, Connect and Disconnect E_NOTIMPL; the
 state ignored the link.
 Change: the policies class allows every change; XP's info layout, kept in

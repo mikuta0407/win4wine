@@ -1,0 +1,44 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Keep the icon positions a list view gets before its first paint.
+
+Purpose: Windows 7's Desktop Icon Settings lists its five icons three to
+a row: it sets their positions (LVM_SETITEMPOSITION) right after adding
+them, before the list is painted.
+Windows behavior: a position set before the first paint stays (probe on
+the reference Windows 7: items placed at 34,0 134,0 234,0 34,75 134,75
+read back the same after the window was shown and painted).
+Wine before: the list view computes its item metrics and arranges every
+item at its first paint (bNoItemMetrics), so the positions given before
+were thrown away and the five icons stood in one row.
+Change: LVM_SETITEMPOSITION does that first layout itself when it has
+not happened yet, then sets the position, so the paint has nothing to
+arrange.
+Evidence: the probe reads the positions it set, as on Windows; the
+Desktop Icon Settings list matches the reference; Wine's listview tests
+(built alone) give the same results with and without the change.
+Scope: every program that positions list view items before the first
+paint.
+---
+ dlls/comctl32/listview.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/dlls/comctl32/listview.c b/dlls/comctl32/listview.c
+index 6234e84b..d913ecb4 100644
+--- a/dlls/comctl32/listview.c
++++ b/dlls/comctl32/listview.c
+@@ -9396,6 +9396,15 @@ static BOOL LISTVIEW_SetItemPosition(LISTVIEW_INFO *infoPtr, INT nItem, const PO
+     if (!pt || nItem < 0 || nItem >= infoPtr->nItemCount ||
+ 	!is_icon_view(infoPtr)) return FALSE;
+ 
++    /* Lay the items out now, as the first paint would: a position given
++     * before it is kept (Windows 7), not arranged over. */
++    if (infoPtr->bNoItemMetrics)
++    {
++        infoPtr->bNoItemMetrics = FALSE;
++        LISTVIEW_UpdateItemSize(infoPtr);
++        LISTVIEW_Arrange(infoPtr, LVA_DEFAULT);
++    }
++
+     Pt = *pt;
+     LISTVIEW_GetOrigin(infoPtr, &Origin);
+ 

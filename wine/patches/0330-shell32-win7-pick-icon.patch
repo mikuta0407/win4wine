@@ -1,0 +1,265 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Show Windows 7's Change Icon dialog from PickIconDlg in its shell
+
+Purpose: Change Icon in Desktop Icon Settings did nothing: PickIconDlg
+is a stub.
+Windows behavior: PickIconDlg (documented) shows Change Icon, dialog
+1060 of Windows 7's shell32.dll.mui: the file in an edit box with
+Browse, the file's icons in a list of columns with the current one
+selected (a negative index is a resource id), OK and Cancel. From
+Desktop Icon Settings on the reference Windows 7 its Restore Defaults
+button is hidden and the list reaches down to the buttons. Browse
+filters with string 9020; a file without icons gives string 8721. It
+returns 1 with the path and index when OK is pressed, else 0.
+Wine before: a FIXME, returning -1 without a dialog.
+Change: that dialog with the mui's template and strings; a file without
+icons falls back to shell32.dll.
+Evidence: choosing the shield for Network and a padlock for the empty
+Recycle Bin returns the indices the reference writes, and the dialog
+looks as on the reference.
+Scope: Windows 7 shell only; elsewhere PickIconDlg stays the stub.
+---
+ dlls/shell32/dialogs.c |  225 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 225 insertions(+)
+
+diff --git a/dlls/shell32/dialogs.c b/dlls/shell32/dialogs.c
+--- a/dlls/shell32/dialogs.c
++++ b/dlls/shell32/dialogs.c
+@@ -73,12 +73,237 @@
+ static void FillList (HWND, char *, BOOL) ;
+ 
+ 
++/* win4wine: PickIconDlg (documented) in the Windows 7 shell session, with
++ * Windows 7's Change Icon dialog (dialog 1060 of shell32.dll.mui): the file's
++ * icons in a list of columns, which fills the dialog down to its buttons;
++ * Restore Defaults is not shown (the reference machine, from the Desktop Icon
++ * Settings). Browse uses string 9020 as its filter, a file without icons
++ * string 8721. FALSE when the dialog is not there (other sessions). */
++#define IDD_PICK_ICON           1060
++#define IDC_PI_BROWSE           12288
++#define IDC_PI_PATH             12290
++#define IDC_PI_LIST             12297
++#define IDC_PI_RESTORE          12323
++#define IDS_PI_NO_ICONS         8721
++#define IDS_PI_FILTER           9020
++
++struct pick_icon
++{
++    WCHAR *path;
++    UINT path_len;
++    int index;
++    WCHAR loaded[MAX_PATH];
++};
++
++static BOOL CALLBACK pi_find_id(HMODULE module, const WCHAR *type, WCHAR *name, LONG_PTR param)
++{
++    int *find = (int *)param;           /* the id, then its position */
++
++    if (IS_INTRESOURCE(name) && LOWORD(name) == find[0]) return FALSE;
++    find[1]++;
++    return TRUE;
++}
++
++/* The position of index INDEX (an icon resource's id when negative) in FILE. */
++static int pi_position(const WCHAR *file, int index)
++{
++    int find[2] = { -index, 0 };
++    HMODULE module;
++
++    if (index >= 0) return index;
++    if (!(module = LoadLibraryExW(file, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) return 0;
++    if (EnumResourceNamesW(module, (LPCWSTR)RT_GROUP_ICON, pi_find_id, (LONG_PTR)find)) find[1] = 0;
++    FreeLibrary(module);
++    return find[1];
++}
++
++static void pi_clear(HWND list)
++{
++    int i, count = SendMessageW(list, LB_GETCOUNT, 0, 0);
++
++    for (i = 0; i < count; i++) DestroyIcon((HICON)SendMessageW(list, LB_GETITEMDATA, i, 0));
++    SendMessageW(list, LB_RESETCONTENT, 0, 0);
++}
++
++/* Fills the list with the icons of the file in the edit box. */
++static BOOL pi_load(HWND hwnd, struct pick_icon *pick, int select, BOOL complain)
++{
++    HWND list = GetDlgItem(hwnd, IDC_PI_LIST);
++    WCHAR text[MAX_PATH], file[MAX_PATH];
++    UINT i, count;
++    HICON icon;
++
++    GetDlgItemTextW(hwnd, IDC_PI_PATH, text, ARRAY_SIZE(text));
++    if (!ExpandEnvironmentStringsW(text, file, ARRAY_SIZE(file))) lstrcpyW(file, text);
++    count = PrivateExtractIconsW(file, 0, 0, 0, NULL, NULL, 0, 0);
++    if (!count || count == ~0u)
++    {
++        if (complain)
++        {
++            WCHAR format[512], message[MAX_PATH + 512], title[128];
++            const WCHAR *args[] = { text };
++
++            LoadStringW(win7_shell32_resources(), IDS_PI_NO_ICONS, format, ARRAY_SIZE(format));
++            FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY, format, 0, 0, message,
++                           ARRAY_SIZE(message), (va_list *)args);
++            GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
++            MessageBoxW(hwnd, message, title, MB_OK | MB_ICONWARNING);
++        }
++        return FALSE;
++    }
++    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
++    pi_clear(list);
++    for (i = 0; i < count; i++)
++    {
++        icon = NULL;
++        PrivateExtractIconsW(file, i, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), &icon, NULL, 1, 0);
++        SendMessageW(list, LB_SETITEMDATA, SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)L""), (LPARAM)icon);
++    }
++    SendMessageW(list, LB_SETCURSEL, select >= 0 && select < count ? select : 0, 0);
++    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
++    InvalidateRect(list, NULL, TRUE);
++    lstrcpyW(pick->loaded, text);
++    return TRUE;
++}
++
++static void pi_browse(HWND hwnd, struct pick_icon *pick)
++{
++    WCHAR filter[256] = {0}, file[MAX_PATH], *p;
++    OPENFILENAMEW ofn = {sizeof(ofn)};
++
++    LoadStringW(win7_shell32_resources(), IDS_PI_FILTER, filter, ARRAY_SIZE(filter) - 1);
++    for (p = filter; *p; p++) if (*p == '#') *p = 0;
++    GetDlgItemTextW(hwnd, IDC_PI_PATH, file, ARRAY_SIZE(file));
++    ofn.hwndOwner = hwnd;
++    ofn.lpstrFilter = filter;
++    ofn.lpstrFile = file;
++    ofn.nMaxFile = ARRAY_SIZE(file);
++    ofn.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
++    if (!GetOpenFileNameW(&ofn)) return;
++    SetDlgItemTextW(hwnd, IDC_PI_PATH, file);
++    pi_load(hwnd, pick, 0, TRUE);
++}
++
++static INT_PTR CALLBACK pick_icon_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++    struct pick_icon *pick = (struct pick_icon *)GetWindowLongPtrW(hwnd, DWLP_USER);
++    WCHAR text[MAX_PATH], file[MAX_PATH];
++
++    switch (msg)
++    {
++    case WM_INITDIALOG:
++    {
++        HWND list = GetDlgItem(hwnd, IDC_PI_LIST), ok = GetDlgItem(hwnd, IDOK);
++        RECT list_rect, ok_rect;
++
++        pick = (struct pick_icon *)lparam;
++        SetWindowLongPtrW(hwnd, DWLP_USER, (LONG_PTR)pick);
++        ShowWindow(GetDlgItem(hwnd, IDC_PI_RESTORE), SW_HIDE);
++        /* the list down to the buttons, as far above them as it is below its label */
++        GetWindowRect(list, &list_rect);
++        GetWindowRect(ok, &ok_rect);
++        MapWindowPoints(NULL, hwnd, (POINT *)&list_rect, 2);
++        MapWindowPoints(NULL, hwnd, (POINT *)&ok_rect, 2);
++        SetWindowPos(list, NULL, 0, 0, list_rect.right - list_rect.left,
++                     ok_rect.top - MulDiv(ok_rect.bottom - ok_rect.top, 1, 2) - list_rect.top,
++                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
++        SendMessageW(list, LB_SETCOLUMNWIDTH, GetSystemMetrics(SM_CXICON) + 4, 0);
++        SendDlgItemMessageW(hwnd, IDC_PI_PATH, EM_LIMITTEXT, MAX_PATH - 1, 0);
++        SetDlgItemTextW(hwnd, IDC_PI_PATH, pick->path);
++        if (!ExpandEnvironmentStringsW(pick->path, file, ARRAY_SIZE(file))) lstrcpyW(file, pick->path);
++        if (!pi_load(hwnd, pick, pi_position(file, pick->index), FALSE))
++        {
++            /* as Windows: shell32's icons when the file has none */
++            GetSystemDirectoryW(file, ARRAY_SIZE(file));
++            lstrcatW(file, L"\\shell32.dll");
++            SetDlgItemTextW(hwnd, IDC_PI_PATH, file);
++            pi_load(hwnd, pick, 0, FALSE);
++        }
++        return TRUE;
++    }
++    case WM_MEASUREITEM:
++    {
++        MEASUREITEMSTRUCT *measure = (MEASUREITEMSTRUCT *)lparam;
++        measure->itemWidth = GetSystemMetrics(SM_CXICON) + 4;
++        measure->itemHeight = GetSystemMetrics(SM_CYICON) + 12;
++        return TRUE;
++    }
++    case WM_DRAWITEM:
++    {
++        DRAWITEMSTRUCT *draw = (DRAWITEMSTRUCT *)lparam;
++        int cx = GetSystemMetrics(SM_CXICON), cy = GetSystemMetrics(SM_CYICON);
++
++        if (draw->itemID == (UINT)-1) return TRUE;
++        FillRect(draw->hDC, &draw->rcItem, GetSysColorBrush(draw->itemState & ODS_SELECTED ? COLOR_HIGHLIGHT : COLOR_WINDOW));
++        if (draw->itemData)
++            DrawIconEx(draw->hDC, (draw->rcItem.left + draw->rcItem.right - cx) / 2,
++                       (draw->rcItem.top + draw->rcItem.bottom - cy) / 2, (HICON)draw->itemData, cx, cy, 0, NULL,
++                       DI_NORMAL);
++        if (draw->itemState & ODS_FOCUS) DrawFocusRect(draw->hDC, &draw->rcItem);
++        return TRUE;
++    }
++    case WM_COMMAND:
++        switch (LOWORD(wparam))
++        {
++        case IDC_PI_BROWSE:
++            if (HIWORD(wparam) == BN_CLICKED) pi_browse(hwnd, pick);
++            return TRUE;
++        case IDC_PI_PATH:
++            if (HIWORD(wparam) == EN_KILLFOCUS)
++            {
++                GetDlgItemTextW(hwnd, IDC_PI_PATH, text, ARRAY_SIZE(text));
++                if (wcsicmp(text, pick->loaded)) pi_load(hwnd, pick, 0, TRUE);
++            }
++            return TRUE;
++        case IDC_PI_LIST:
++            if (HIWORD(wparam) == LBN_DBLCLK) PostMessageW(hwnd, WM_COMMAND, IDOK, 0);
++            return TRUE;
++        case IDOK:
++            GetDlgItemTextW(hwnd, IDC_PI_PATH, text, ARRAY_SIZE(text));
++            if (wcsicmp(text, pick->loaded))
++            {
++                pi_load(hwnd, pick, 0, TRUE);
++                return TRUE;
++            }
++            lstrcpynW(pick->path, text, pick->path_len);
++            pick->index = max(0, (int)SendDlgItemMessageW(hwnd, IDC_PI_LIST, LB_GETCURSEL, 0, 0));
++            pi_clear(GetDlgItem(hwnd, IDC_PI_LIST));
++            EndDialog(hwnd, 1);
++            return TRUE;
++        case IDCANCEL:
++            pi_clear(GetDlgItem(hwnd, IDC_PI_LIST));
++            EndDialog(hwnd, 0);
++            return TRUE;
++        }
++        break;
++    }
++    return FALSE;
++}
++
++static BOOL win7_pick_icon_dlg(HWND owner, WCHAR *path, UINT path_len, int *index, int *ret)
++{
++    struct pick_icon pick = { path, path_len, index ? *index : 0 };
++    HMODULE resources = win7_shell32_resources();
++    HRSRC resource;
++
++    if (!resources || !path || !path_len) return FALSE;
++    if (!(resource = FindResourceW(resources, MAKEINTRESOURCEW(IDD_PICK_ICON), (LPWSTR)RT_DIALOG))) return FALSE;
++    *ret = DialogBoxIndirectParamW(shell32_hInstance, LockResource(LoadResource(resources, resource)), owner,
++                                   pick_icon_proc, (LPARAM)&pick);
++    if (*ret == 1 && index) *index = pick.index;
++    return TRUE;
++}
++
+ /*************************************************************************
+  * PickIconDlg					[SHELL32.62]
+  *
+  */
+ INT WINAPI PickIconDlg(HWND hwndOwner, WCHAR *path, UINT path_len, INT *index)
+ {
++    int ret;
++
++    /* win4wine: Windows 7's Change Icon dialog in its shell session */
++    if (win7_pick_icon_dlg(hwndOwner, path, path_len, index, &ret)) return ret;
+     FIXME("(%p,%s,%u,%p):stub.\n", hwndOwner, debugstr_w(path), path_len, index);
+     return 0xffffffff;
+ }

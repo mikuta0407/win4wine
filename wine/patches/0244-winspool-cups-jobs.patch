@@ -28,7 +28,7 @@ cause an import. If either question gets no answer, nothing changes.
 The import first asks for the jobs on its connection, before cupsGetDests2: that
 is one request, so a timeout causes no reconnect inside libcups (cupsGetDests2
 makes two requests and reconnects when the first gets no answer, which would
-loop on a nearly full backlog, past the check of cups_connect in 0240). Only a
+loop on a nearly full backlog, past the check of cups_connect in 0241). Only a
 server error (0x05xx) counts as no answer; another error, such as a refusal, is
 an answer, and the printers are still listed.
 Evidence: Microsoft's documentation of EnumJobs, GetJob, JOB_INFO_1, JOB_INFO_2
