@@ -340,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0331 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0332 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -786,6 +786,21 @@ def settings_dialogs(prefix, assets):
                 prefix.reg(r'HKLM\Software\Wine\LicenseInformation', name, 1, 'REG_DWORD')
         finally:
             prefix.stop()
+    # Personalization reads the edition's licence for transparency when it
+    # applies a theme and when it tells which theme is in use: without it,
+    # Windows 7 Basic never matched the window colour it had set and showed
+    # as "Unsaved Theme" in a new window. Windows 7 Home Premium and above
+    # allow it, Starter and Home Basic do not. Where missing.
+    if (assets / 'settings/desk.cpl').is_file() and 'Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed' \
+            not in registry_values(prefix.path / 'system.reg', r'Software\\Wine\\LicenseInformation'):
+        edition = json.loads((assets / 'media.json').read_text()).get('edition') \
+            if (assets / 'media.json').is_file() else None
+        try:
+            prefix.reg(r'HKLM\Software\Wine\LicenseInformation',
+                       'Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed',
+                       0 if edition in ('Starter', 'Home Basic') else 1, 'REG_DWORD')
+        finally:
+            prefix.stop()
     # Parental Controls: wpccpl.dll shows it in the Control Panel only with
     # the edition's licence for it (Windows 7 Professional has it). Windows
     # CardSpace: .NET's setup, not the component, gives its Control Panel
@@ -852,7 +867,7 @@ def settings_dialogs(prefix, assets):
 
 # User Accounts over the Linux users: the account provider that Wine's
 # netapi32, advapi32 and samlib pass the accounts to (Wine patches 0189,
-# 0229 and 0332 to 0338), 64-bit for Windows 7's shell, with its
+# 0229 and 0333 to 0339), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))

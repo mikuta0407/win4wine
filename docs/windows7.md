@@ -149,7 +149,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   ログオフ」も使えます）。「詳細設定」（アダプターとモニターのプロパティ）と「スクリーン セーバーの変更」はまだ開きません。
 - 個人設定と「ウィンドウの色とデザイン」: Windows 7 の themecpl.dll（個人設定のページ）、themeui.dll、desk.cpl（Wine のものの
   代わりに native）を置き、`registry-settings.reg` に入れます。個人設定にはエディションのライセンスの値
-  （`Personalization-Enabled`）が要り、`win7.py stage` が `HKLM\Software\Wine\LicenseInformation` に入れます。ディスプレイの
+  （`Personalization-Enabled`。テーマの比較には `Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed` も）が要り、`win7.py stage` が `HKLM\Software\Wine\LicenseInformation` に入れます。ディスプレイの
   「配色の変更」と個人設定の「ウィンドウの色」は `desk.cpl,Advanced,@Advanced` で「ウィンドウの色とデザイン」を開き、Windows 7 と
   同じ見た目です（Wine の 0186〜0188、0320、0321: dwmapi の序数 106、shlwapi の `SHPropertyBag_`、uxtheme の序数 69 `EnumThemeProperties`、
   shell32 の `Control_RunDLL` の引数の読み方と themeui が作るクラス）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の 0322。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも 0322 です）。**既知の制限**: ここでの変更は「適用」「OK」を押しても
@@ -165,11 +165,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux のアカウントを扱います: `win7.py stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
   `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
-  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0332）、パスワードの有無（0333）、自分と他の人のパスワードの変更と
-  ヒント、名前、画像（shacct.dll の SAM、0335。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0336〜0338。ホームは残ります）が
+  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0333）、パスワードの有無（0334）、自分と他の人のパスワードの変更と
+  ヒント、名前、画像（shacct.dll の SAM、0336。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
+  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0337〜0339。ホームは残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
-  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0334）で開きます。**既知の制限**: パスワードの
+  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0335）で開きます。**既知の制限**: パスワードの
   削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
   オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
@@ -183,7 +183,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   が入れます。アイコンは icardres.dll の MUI にしかなく、Wine の 0190 が MUI からアイコンを取り出します。**既知の制限**:
   「保護者による制限」は Linux に相当するものが無く、開こうとするとユーザーの一覧を読んだ後でカテゴリのページに戻ります
   （原因は未解明）。CardSpace は Windows と同じ「Windows CardSpace サービスを開始できません」のメッセージを出します（.NET 3.0 の
-  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0339 の vaultcli.dll が
+  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0340 の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
 - 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・
@@ -437,12 +437,14 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
   そのサービスは無いので、変化を見つけた netprofm が F5 と同じ更新をさせます。Wine の 0289）。ヘルプとサポートは使えません。
 - 個人設定（デスクトップの右クリックの「個人設定」）: テーマの一覧（Aero、ベーシックとハイ コントラスト、国のテーマ）、背景の画像、
   テーマの適用（視覚スタイル、背景のスライド ショー、サウンド。Aero のテーマは合成が無いので Windows 7 ベーシックの見た目）は
-  Windows 7 と同じく動き、ログインし直しても残ります（Wine の 0200、0325〜0327）。「サウンド」と「マウス ポインターの変更」は
+  Windows 7 と同じく動き、ログインし直しても残ります（Wine の 0200、0325〜0327）。当てたテーマは、開き直しても
+  ログインし直しても選ばれたままです（個人設定は今の寸法、フォント、色をテーマのものとバイトごとに比べます。Wine の 0331 と、
+  `win7.py stage` が入れる透明効果のライセンスの値 `Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed`。
+  Starter と Home Basic では 0）。「サウンド」と「マウス ポインターの変更」は
   サウンドとマウスのダイアログをそのタブで開き（0328）、「デスクトップ アイコンの変更」は Windows 7 の「デスクトップ アイコンの
   設定」です（0329、「アイコンの変更」は 0330、並びは 0201）。表示の切り替えとアイコンの変更は参照機と同じ値を書き、デスクトップは
   すぐ変わります。**既知の制限**: 「ウィンドウの色」（ウィンドウの色とデザイン）は開きますが、変更を「適用」「OK」しても反映されません。
   「スクリーン セーバー」の一覧は「(なし)」だけです。マウスのポインターの配色は「(なし)」だけです（`Windows\Cursors` を置いていません）。
-  ログインし直すと、当てたテーマが「未保存のテーマ」として出ます。
 - ペイントとワードパッドのリボンは、タイトルバーの下に 23 px の何も無い帯を残します。Windows 7 のクラシックでは、リボンが
   クイック アクセス ツール バーをタイトルバーに出し、帯はありません。リボンはそのために uxtheme の序数 85 番
   （`ClassicWndProc`。公開シンボルの名前）に枠のメッセージとリボン自身のオブジェクトを渡しますが、その取り決めは公開されて
