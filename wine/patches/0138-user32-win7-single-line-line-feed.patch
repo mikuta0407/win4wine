@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Neither draw nor measure line breaks in Windows 7's one-line text
+
+Purpose: the ribbon of Windows 7's WordPad and Paint has no boxes under
+"Paste" and "Picture" and after its group names.
+Windows behavior: measured on Windows 7 SP1 (Japanese) with
+tests/text-line-feed.c: DrawText with DT_SINGLELINE neither draws nor
+measures a carriage return or a line feed. A lone line feed is 0 wide and
+leaves no pixels, and "A<LF>B" is as wide as "AB" and has its pixels, with
+Segoe UI, Meiryo UI, MS UI Gothic and Tahoma. The ribbon draws the second
+line of its labels so (DrawText of "\n" alone, DT_SINGLELINE).
+Wine before: the line break was copied into the line and drawn with the
+font's glyph for it: a box (and 8 to 12 pixels of width).
+Change: TEXT_NextLineW leaves carriage returns and line feeds out of a
+DT_SINGLELINE line in the Windows 7 shell.
+Evidence: tests/text-line-feed.c: Windows 7 24 PASS; before, 20 FAIL;
+after, 24 PASS in the Windows 7 session. ExtTextOut still draws the glyph
+(Windows 7 does not); the ribbon does not use it.
+Scope: the Windows 7 shell (WIN4WINE_SHELL win7) only; XP's and ReactOS's
+text is unchanged.
+---
+ dlls/user32/text.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/dlls/user32/text.c b/dlls/user32/text.c
+--- a/dlls/user32/text.c
++++ b/dlls/user32/text.c
+@@ -695,6 +695,14 @@
+                (str[i] != TAB || !(format & DT_EXPANDTABS)) &&
+                ((str[i] != CR && str[i] != LF) || (format & DT_SINGLELINE)))
+         {
++            /* Windows 7 neither shows nor measures a carriage return or line
++             * feed in one-line text (tests/text-line-feed.c). */
++            if ((format & DT_SINGLELINE) && (str[i] == CR || str[i] == LF) &&
++                win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            {
++                (*count)--, i++;
++                continue;
++            }
+             /* XP drops a lone prefix at the end of the text (tests/text-underline.c). */
+             if (!(format & DT_NOPREFIX) && *count == 1 && str[i] == PREFIX && win4wine_external_shell())
+             {

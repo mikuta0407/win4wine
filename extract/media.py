@@ -76,6 +76,41 @@ def resource_ids(path, rtype):
     return []
 
 
+def string_table(path):
+    """The string table of the PE file PATH (a .mui too): {ID: text}, of the
+    first language it has."""
+    directory = resource_directory(path)
+    if not directory:
+        return {}
+    data, base, entries = directory
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    count, optional = struct.unpack_from('<H12xH', data, pe + 6)
+    sections = [struct.unpack_from('<IIII', data, pe + 24 + optional + 40 * i + 8) for i in range(count)]
+
+    def offset(rva):
+        for size, address, raw_size, raw in sections:
+            if address <= rva < address + max(size, raw_size):
+                return rva - address + raw
+        raise ValueError(f'{path}: RVA outside the image')
+
+    table = {}
+    for kind, target in entries(base):
+        if kind != 6 or not target & 0x80000000:
+            continue
+        for block, languages in entries(base + (target & 0x7fffffff)):
+            if not languages & 0x80000000:
+                continue
+            for _, leaf in entries(base + (languages & 0x7fffffff))[:1]:
+                rva, size = struct.unpack_from('<II', data, base + leaf)
+                at = offset(rva)
+                for k in range(16):
+                    length = struct.unpack_from('<H', data, at)[0]
+                    if length:
+                        table[(block - 1) * 16 + k] = data[at + 2:at + 2 + 2 * length].decode('utf-16-le')
+                    at += 2 + 2 * length
+    return table
+
+
 def tested(assets):
     """The recognized language of the extracted XP files in ASSETS, or None."""
     for lang in resource_languages(Path(assets) / 'system32/shell32.dll', RT_VERSION):

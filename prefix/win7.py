@@ -187,7 +187,7 @@ class Prefix:
                 self.place(source, system / source.parent.name / source.name)
         # Wine's rundll32 under a name that gets Windows 7's shell DLLs (it is not
         # one of WINE_PROGRAMS): rundll32.exe runs shell32's entry points that only
-        # Windows 7's shell32 has in it (Wine 0300), as the Control Panel's Folder
+        # Windows 7's shell32 has in it (Wine 0311), as the Control Panel's Folder
         # Options and Taskbar and Start Menu.
         rundll32 = self.wine.parent.parent / 'lib/wine/x86_64-windows/rundll32.exe'
         if rundll32.is_file():
@@ -340,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0312 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0323 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -813,8 +813,8 @@ def settings_dialogs(prefix, assets):
 
 
 # User Accounts over the Linux users: the account provider that Wine's
-# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0186,
-# 0217 and 0313 to 0319), 64-bit for Windows 7's shell, with its
+# netapi32, advapi32 and samlib pass the accounts to (Wine patches 0189,
+# 0227 and 0324 to 0330), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
@@ -854,15 +854,15 @@ def accounts(prefix):
 
 
 # Network Connections' classes that Wine's netman.dll serves in the process
-# (Wine patch 0260): the connection managers and a LAN connection, which
+# (Wine patch 0271): the connection managers and a LAN connection, which
 # Windows 7 serves from its Network Connections service. Combase creates
 # them in the process for a local server's request (LocalServerInProcess,
-# Wine patch 0259).
+# Wine patch 0270).
 NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
                   '{BA126ADB-2166-11D1-B1D0-00805FC1270E}')
 # The Network List Manager's private class, which the Network and Sharing
 # Center and the network icon ask the Network List Service for; Wine's
-# netprofm.dll serves it in the process (Wine patch 0276).
+# netprofm.dll serves it in the process (Wine patch 0287).
 NLM_CLASS = '{A47979D2-C419-11D9-A5B4-001185AD2B89}'
 # The network components' notify objects, which Windows 7's setup registers
 # from the components' INF files: TCP/IP's (IPv4 and IPv6, whose properties
@@ -892,7 +892,7 @@ def network(prefix, assets):
     system_files(prefix, assets, 'network', 'Network Connections')
     for path in sorted((assets / 'network/DriverStore').glob('*/*.inf_loc')):
         prefix.place(path, prefix.system / 'DriverStore' / path.parent.name / path.name)
-    # the mouse and keyboard devices' INFs (Wine patch 0305), out of Wine's own driver search
+    # the mouse and keyboard devices' INFs (Wine patch 0316), out of Wine's own driver search
     for path in sorted((assets / 'network/inf').glob('*.inf')):
         prefix.place(path, prefix.path / 'drive_c/windows/inf/win4wine' / path.name)
     if (assets / 'res/setupapi.dll').is_file():
@@ -1027,6 +1027,169 @@ def shell_only_files(prefix, assets):
                 prefix.copy(assets / f'{system}/{name}.dll', assets / f'{system}/{ui}/{name}.dll.mui', target)
                 missing = True
     return missing
+
+# Windows 7's own programs (extract/win7.py APPS): the Start menu folders their
+# components name, as the session's Linux programs have them (session/linux-apps.c)
+APP_FOLDERS = {'ja': {'Accessories': 'アクセサリ', r'Accessories\System Tools': r'アクセサリ\システム ツール',
+                      'Games': 'ゲーム'},
+               'en': {}}
+# Those that Wine has too: Windows 7's, where they are (the data components
+# are 32-bit: Windows 7 has no 64-bit Jet, and 64-bit programs find Wine's).
+APP_OVERRIDES = {'data': ('msado15', 'oledb32', 'msdaps', 'msdasql'),
+                 # Windows 7's ribbon (Paint, WordPad), for both architectures
+                 'accessories': ('uiribbon',)}
+# Windows 7's GM collection and the synth driver of extract/win7.py's MIDI:
+# 64-bit and 32-bit (C:\w7\bin, C:\w7\bin\wow64), each in its view of Drivers32.
+MIDI_DRIVERS = (('swsynth64.dll', r'C:\w7\bin\swsynth.dll', '/reg:64'),
+                ('swsynth.dll', r'C:\w7\bin\wow64\swsynth.dll', '/reg:32'))
+MIDI_NAME = 'GS Wavetable SW Synth'
+
+
+def c_path(prefix, path):
+    """The prefix's file for the Windows path PATH (C:\\...), its folders matched
+    without regard to case as Windows does."""
+    target = prefix.path / 'drive_c'
+    for part in path[3:].split('\\'):
+        if target.is_dir():
+            found = next((p for p in target.iterdir() if p.name.lower() == part.lower()), None)
+            target = found or target / part
+        else:
+            target = target / part
+    return target
+
+
+def apps(prefix, assets):
+    """Windows 7's own programs (extract/win7.py APPS), as Windows 7's setup
+    installs them: their files where their components put them, over Wine's
+    own of the same name (calc.exe, wordpad.exe), which then load native; their
+    registry entries; their Start menu items, once (the user may remove them),
+    in the folders the session's Linux programs use, with Windows 7's names
+    (desktop.ini). A game's item opens the game (Windows 7's opens it through
+    the Games folder). Nothing for an extraction without them."""
+    for info in sorted((assets / 'apps').glob('*.json')) if (assets / 'apps').is_dir() else ():
+        group = info.stem
+        data = json.loads(info.read_text())
+        overrides = []
+        for item in data['files']:
+            target = c_path(prefix, item['target'])
+            name = target.name.lower()
+            if name.endswith('.exe') and any((prefix.wine.parent.parent / f'lib/wine/{arch}-windows' / name).is_file()
+                                             for arch in ('x86_64', 'i386')):
+                overrides.append(name)
+            prefix.place(assets / item['source'], target)
+        marker = prefix.path / f'.w7-apps-{group}'
+        texts = [assets / f'registry-apps-{group}.reg', assets / f'registry-apps-{group}-wow64.reg']
+        digest = hashlib.sha256(b''.join(p.read_bytes() for p in texts if p.is_file())).hexdigest()
+        if marker.is_file() and marker.read_text().split()[:1] == [digest]:
+            continue
+        print(f"Installing Windows 7's {group}", flush=True)
+        try:
+            for path, regedit in zip(texts, ('regedit', r'C:\windows\syswow64\regedit.exe')):
+                if path.is_file():
+                    prefix.run(regedit, '/s', windows_path(path), timeout=600)
+            for name in APP_OVERRIDES.get(group, ()):
+                prefix.reg(r'HKCU\Software\Wine\DllOverrides', name, 'native,builtin')
+            for name in sorted(set(overrides)):
+                # Windows 7's in place of Wine's of the same name
+                prefix.reg(r'HKCU\Software\Wine\DllOverrides', name, 'native')
+            if not marker.is_file():
+                links(prefix, data['shortcuts'])
+            prefix.wait()
+        finally:
+            prefix.stop()
+        marker.write_text(digest + '\n')
+    midi(prefix, assets)
+
+
+def links(prefix, shortcuts):
+    """The Start menu items SHORTCUTS (from the components' manifests) and their
+    names in their folders' desktop.ini, as Windows 7 names them."""
+    lines, names = [], {}
+    folders = APP_FOLDERS.get(prefix.lang, {})
+    programs = r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
+    for item in shortcuts:
+        folder = item['destinationPath'].rstrip('\\')
+        if not folder.lower().startswith(programs.lower() + '\\'):
+            continue          # Media Center's items beside the games
+        sub = folder[len(programs) + 1:]
+        folder = programs + '\\' + folders.get(sub, sub)
+        target, arguments = item['targetPath'], item['arguments']
+        icon = item['iconPath']
+        if target.lower().startswith('shell:'):
+            # The Games folder's item of a game: the game itself
+            target = icon.rsplit(',', 1)[0]
+        file, _, index = icon.rpartition(',')
+        icon = f'{file}|{index}' if file and index.lstrip('-').isdigit() else icon
+        link = folder + '\\' + item['destinationName']
+        directory = target.rsplit('\\', 1)[0] if '\\' in target else ''
+        # Their names and descriptions in the media's language (extract/win7.py
+        # apps): Windows 7's are resources of DLLs that the prefix has from
+        # Wine (gameux.dll)
+        description = item.get('text') or ('' if item['description'].startswith('@') else item['description'])
+        lines.append('\t'.join((link, target, arguments, directory, icon, description)))
+        if item.get('name'):
+            names.setdefault(folder, {})[item['destinationName']] = item['name']
+    if not lines:
+        return
+    env = dict(prefix.env, WINEDLLOVERRIDES=prefix.env.get('WINEDLLOVERRIDES', '') + ';winemenubuilder.exe=d')
+    result = subprocess.run([str(prefix.wine), str(ROOT / '.local/bridge/linux-links.exe')], env=env,
+                            input='\n'.join(lines) + '\n', capture_output=True, text=True, encoding='utf-8',
+                            timeout=120, check=False)
+    for line in result.stdout.splitlines():
+        if line.startswith('fail '):
+            print('* Start menu item not made:', line[5:], flush=True)
+    for folder, entries in names.items():
+        path = c_path(prefix, folder)
+        ini = path / 'desktop.ini'
+        text = ini.read_text(encoding='utf-16') if ini.is_file() else ''
+        if '[LocalizedFileNames]' not in text:
+            text = text.rstrip('\r\n') + ('\r\n\r\n' if text else '') + '[LocalizedFileNames]\r\n'
+        for name, value in entries.items():
+            line = re.compile(rf'^{re.escape(name)}=.*$', re.M | re.I)
+            if line.search(text):
+                text = line.sub(lambda _: f'{name}={value}\r', text)
+            else:
+                text = text.rstrip('\r\n') + f'\r\n{name}={value}\r\n'
+        if not path.is_dir():
+            continue
+        ini.write_text(text, encoding='utf-16')
+        windows = 'C:\\' + str(path.relative_to(prefix.path / 'drive_c')).replace('/', '\\')
+        prefix.run('attrib', '+s', windows, check=False)
+        prefix.run('attrib', '+h', windows + '\\desktop.ini', check=False)
+        prefix.run('attrib', '+s', windows + '\\desktop.ini', check=False)
+
+
+def midi(prefix, assets):
+    """MIDI through DirectMusic's software synth with Windows 7's gm.dls
+    (swsynth.dll, xp-explorer/helpers/swsynth.c, from Drivers32 with Wine 0264),
+    for 64-bit and 32-bit programs, and the MIDI Mapper plays through it."""
+    gm = assets / 'midi/gm.dls'
+    if not gm.is_file():
+        return
+    for system in ('system32', 'syswow64'):
+        prefix.place(gm, prefix.path / f'drive_c/windows/{system}/drivers/gm.dls')
+    missing = [source for source, _, _ in MIDI_DRIVERS if not (ROOT / '.local/bridge' / source).is_file()]
+    if missing:
+        print('* MIDI synth not built:', ', '.join(missing), flush=True)
+        return
+    for source, target, _ in MIDI_DRIVERS:
+        prefix.place(ROOT / '.local/bridge' / source, c_path(prefix, target))
+    marker = prefix.path / '.w7-midi'
+    if marker.is_file():
+        return
+    try:
+        for _, target, view in MIDI_DRIVERS:
+            prefix.run('reg', 'add', r'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Drivers32', '/v', 'midi1',
+                       '/t', 'REG_SZ', '/d', target, '/f', view)
+            prefix.run('reg', 'add', r'HKLM\Software\Microsoft\DirectMusic', '/v', 'GMFilePath', '/t', 'REG_SZ',
+                       '/d', r'C:\windows\system32\drivers\gm.dls', '/f', view)
+        prefix.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Multimedia\MIDIMap', 'CurrentInstrument',
+                   MIDI_NAME)
+        prefix.reg(r'HKCU\Software\Microsoft\Windows\CurrentVersion\Multimedia\MIDIMap', 'UseScheme', 0,
+                   'REG_DWORD')
+    finally:
+        prefix.stop()
+    marker.write_text('1\n')
 
 
 def effects(prefix):
@@ -1222,6 +1385,7 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         sounds(prefix, Path(config['assets']))
+        apps(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
         register_fonts(prefix, Path(config['assets']))
         input_languages(prefix, Path(config['assets']))

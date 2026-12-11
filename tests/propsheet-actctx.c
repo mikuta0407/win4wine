@@ -1,5 +1,5 @@
 /* A property sheet page with PSP_USEFUSIONCONTEXT is created in its
- * activation context (Wine 0177).
+ * activation context (Wine 0178).
  *
  * XP's Add Network Place Wizard (netplwiz.dll) gives each page its
  * manifest's context, which names Common Controls 6, and selects its

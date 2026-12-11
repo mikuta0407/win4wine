@@ -92,7 +92,7 @@ static void hide_advanced_tab(const PROCESS_INFORMATION *started)
 }
 
 /* The dialog gets a rundll32 of its own, with the command line of Wine's
- * control.exe (patch 0219). In this 32-bit process the system directory is the
+ * control.exe (patch 0229). In this 32-bit process the system directory is the
  * 32-bit one, where XP's netplwiz.dll is. */
 static void open_accounts(HWND owner)
 {

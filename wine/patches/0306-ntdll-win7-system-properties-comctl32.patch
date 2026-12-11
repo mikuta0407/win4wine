@@ -1,0 +1,80 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Give Windows 7's own programs Windows 7's Common Controls 6 in the Windows 7 session
+
+Purpose: Windows 7's System Properties (SystemPropertiesComputerName.exe)
+shows its Computer Name tab instead of crashing, and Windows 7's own
+programs that the prefix installs (Calculator, Paint, WordPad, the games)
+start.
+Windows behavior: a program's manifest asks for Common Controls 6, and
+Windows 7's programs get Windows 7's. The sheet of System Properties
+(sysdm.cpl) and its pages, among them the page netid.dll makes with
+CreateNetIDPropertyPage, are of one Common Controls 6.
+Wine before: the programs got Wine's Common Controls 6, while netid.dll,
+a Windows 7 DLL with a manifest of its own, got Windows 7's (patch 0126).
+Wine's PropertySheetW took the foreign page handle for a PROPSHEETPAGE and
+crashed copying it. Windows 7's Calculator called comctl32's ordinal 392,
+which Wine's lacks, and was ended.
+Change: in the Windows 7 session, an .exe that is not a Wine builtin and
+lies where Windows 7 keeps its own programs (the Windows directory, C:\w7,
+Program Files' Windows NT and Microsoft Games, also under Program Files
+(x86)) resolves comctl32.dll to Windows 7's, as Windows 7's DLLs do.
+Programs installed elsewhere keep Wine's.
+Evidence: +loaddll shows only C:\w7\comctl32.dll in System Properties; the
+Computer Name tab and its Change dialog work, and a new name reaches the
+Linux host name through patch 0251. Windows 7's Calculator opens with its
+buttons.
+Scope: the Windows 7 session (WIN4WINE_SHELL=win7), only those programs.
+---
+ dlls/ntdll/loader.c | 31 +++++++++++++++++++++++++++++--
+ 1 file changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3325,6 +3325,32 @@
+  * manifest's context; the programs themselves keep Wine's assembly. A copy
+  * there that is a Wine builtin is not used.
+  */
++/* win4wine: whether the process is one of Windows 7's own programs: an .exe
++ * that is not a Wine builtin, where Windows 7 keeps its programs (the Windows
++ * directory, C:\w7, its Accessories and games). Their manifests ask for Common
++ * Controls 6, and they are made for Windows 7's (System Properties' pages come
++ * from DLLs with manifests of their own, such as netid.dll's Computer Name,
++ * and a property sheet of Wine's cannot show pages of Windows 7's;
++ * Calculator calls functions that only Windows 7's has). */
++static BOOL windows_program( const UNICODE_STRING *image )
++{
++    static const WCHAR *const places[] =
++    {
++        L"C:\\windows\\", L"C:\\w7\\", L"C:\\Program Files\\Windows NT\\",
++        L"C:\\Program Files (x86)\\Windows NT\\", L"C:\\Program Files\\Microsoft Games\\",
++        L"C:\\Program Files (x86)\\Microsoft Games\\",
++    };
++    unsigned int i, len = image->Length / sizeof(WCHAR);
++
++    if (len < 5 || wcsicmp( image->Buffer + len - 4, L".exe" )) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(places); i++)
++    {
++        size_t n = wcslen( places[i] );
++        if (len > n && !wcsnicmp( image->Buffer, places[i], n )) return native_pe_file( image->Buffer );
++    }
++    return FALSE;
++}
++
+ static WCHAR *shell_comctl32(void)
+ {
+     const UNICODE_STRING *image = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+@@ -3348,10 +3374,11 @@
+         memcpy( path, image->Buffer, dir * sizeof(WCHAR) );
+         wcscpy( path + dir, L"comctl32.dll" );
+     }
+-    else if (kind == WIN4WINE_SHELL_WIN7 && native_module_context())
++    else if (kind == WIN4WINE_SHELL_WIN7 && (native_module_context() || windows_program( image )))
+     {
+         /* A Windows 7 DLL that another program loaded (the shell's DLLs in its file
+-         * dialogs) binds to Windows 7's Common Controls 6, the program to Wine's. */
++         * dialogs) binds to Windows 7's Common Controls 6, the program to Wine's;
++         * Windows 7's own programs too (windows_program). */
+         static const WCHAR native64[] = L"C:\\w7\\comctl32.dll", native32[] = L"C:\\w7\\wow64\\comctl32.dll";
+         const WCHAR *native = sizeof(void *) == 8 ? native64 : native32;
+         if (!(path = RtlAllocateHeap( GetProcessHeap(), 0, (wcslen( native ) + 1) * sizeof(WCHAR) ))) return NULL;

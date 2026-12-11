@@ -1,7 +1,7 @@
 /* A program that loads a null selector into %gs, as 16-bit programs and some copy
  * protections do, and goes on making system calls. 64-bit Windows keeps working;
  * Wine has to put back the base its 64-bit side needs. A CPU without FSGSBASE
- * (Atom N550) shows whether it does (patch 0192).
+ * (Atom N550) shows whether it does (patch 0193).
  *
  *   gs-base-test.exe [ROUNDS]     (default 100000; 32-bit and 64-bit)
  *

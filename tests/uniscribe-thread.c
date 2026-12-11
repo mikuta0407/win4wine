@@ -1,6 +1,6 @@
 /* uniscribe-thread: threads that meet in Uniscribe's font cache at the same time.
  *   uniscribe-thread-test
- * Wine patch 0162. XP Explorer's folder windows each have a thread, and when a drive goes they
+ * Wine patch 0164. XP Explorer's folder windows each have a thread, and when a drive goes they
  * redraw at once. Every thread makes a SCRIPT_CACHE for the same few fonts and frees it again,
  * so that two often make the same one at the same time. Without the patch the program crashes or
  * hangs within seconds: Wine takes the other thread's cache off its list and frees its own,

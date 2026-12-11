@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Say to the time service that synchronization is off when the clock set by hand turned it off
+
+Purpose: a time set by hand in Date and Time while the Linux system
+synchronizes with network time servers is set, and Internet Time then
+shows synchronization off: it failed with "変更を保存できませんでした"
+before, as systemd-timedated refuses a time while NTP is on.
+Windows behavior: Date and Time sets the clock also when Internet Time
+synchronizes (the service corrects it at its next synchronization).
+Wine before (patch 0247): the session's settings helper asked timedated
+to set the time, which refused ("Automatic time synchronization is
+enabled"), and NtSetSystemTime failed.
+Change: the helper (session/settings.c time) turns NTP off before it
+sets the time, as the user decided (a clock that NTP would set back at
+once is no use), and exits with 2; NtSetSystemTime then writes NoSync to
+the time service's Parameters\Type, which Date and Time's Internet Time
+reads (Wine's W32Time service, patch 0256, sees the change and finds
+Linux as it says).
+Evidence: in the Windows 7 session, Date and Time Settings with an hour
+more: two polkit prompts (network time, system time), the clock moves, no
+error, NTP=no, Type NoSync, and Internet Time says that it is not set to
+synchronize when Date and Time opens again.
+Scope: only with WIN4WINE_SETTINGS (every session).
+---
+ dlls/ntdll/unix/sync.c | 31 ++++++++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index de307f0..0d3716e 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2516,6 +2516,30 @@ NTSTATUS WINAPI NtQuerySystemTime( LARGE_INTEGER *time )
+ }
+ 
+ 
++/* win4wine: the settings helper turned the Linux system's network time
++ * synchronization off to set the clock by hand (exit status 2): the time
++ * service's setting says so too, as Internet Time shows it (Wine's W32Time
++ * service sees the change and finds Linux as it says). */
++static void time_service_nosync(void)
++{
++    static const char path[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\W32Time\\Parameters";
++    WCHAR pathW[sizeof(path)], nameW[5], valueW[7];
++    OBJECT_ATTRIBUTES attr;
++    UNICODE_STRING name;
++    HANDLE key;
++
++    ascii_to_unicode( pathW, path, sizeof(path) );
++    init_unicode_string( &name, pathW );
++    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if (NtOpenKey( &key, KEY_SET_VALUE, &attr )) return;
++    ascii_to_unicode( nameW, "Type", sizeof(nameW) / sizeof(WCHAR) );
++    ascii_to_unicode( valueW, "NoSync", sizeof(valueW) / sizeof(WCHAR) );
++    init_unicode_string( &name, nameW );
++    NtSetValueKey( key, &name, 0, REG_SZ, valueW, sizeof(valueW) );
++    NtClose( key );
++}
++
++
+ /***********************************************************************
+  *              NtSetSystemTime (NTDLL.@)
+  */
+@@ -2541,7 +2565,12 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
+         if (ticks < 0) return STATUS_INVALID_PARAMETER;
+         snprintf( seconds, sizeof(seconds), "%lld.%07lld", (long long)(ticks / TICKSPERSEC),
+                   (long long)(ticks % TICKSPERSEC) );
+-        return __wine_unix_spawnvp( argv, TRUE ) ? STATUS_PRIVILEGE_NOT_HELD : STATUS_SUCCESS;
++        switch (__wine_unix_spawnvp( argv, TRUE ))
++        {
++        case 0: return STATUS_SUCCESS;
++        case 2: time_service_nosync(); return STATUS_SUCCESS;
++        default: return STATUS_PRIVILEGE_NOT_HELD;
++        }
+     }
+     ERR( "not allowed: difference %d ms\n", (int)(diff / 10000) );
+     return STATUS_PRIVILEGE_NOT_HELD;

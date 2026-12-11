@@ -1,4 +1,4 @@
-/* The title of a wizard with PSH_PROPTITLE (Wine 0193).
+/* The title of a wizard with PSH_PROPTITLE (Wine 0194).
  *
  * XP's Create Shortcut wizard (appwiz.cpl's NewLinkHere) passes PSH_PROPTITLE
  * with PSH_WIZARD_LITE, and XP titles it with its page's caption, "Create

@@ -1149,7 +1149,7 @@ static void show_network(void)
  * stobject.dll with hotplug.dll (the Safely Remove Hardware icon) and the Shell
  * Hardware Detection service (AutoPlay). Here they follow the WM_DEVICECHANGE
  * messages that Wine's mountmgr.sys broadcasts for USB sticks, memory cards and
- * mounted disc images (Wine patch 0202): the sounds, the balloons, the icon and
+ * mounted disc images (Wine patch 0212): the sounds, the balloons, the icon and
  * its menu, and autoplay.exe for each drive that arrives. Windows APIs only. */
 
 typedef struct

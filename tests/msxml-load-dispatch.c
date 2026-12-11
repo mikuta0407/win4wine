@@ -1,4 +1,4 @@
-/* IXMLDOMDocument::load from a DOMDocument passed as VT_DISPATCH (Wine 0195).
+/* IXMLDOMDocument::load from a DOMDocument passed as VT_DISPATCH (Wine 0196).
  *
  * MSDN lists "a DOMDocument object" among load's sources. XP's Add Network
  * Place Wizard (netplwiz.dll) passes its transfer manifest that way, as

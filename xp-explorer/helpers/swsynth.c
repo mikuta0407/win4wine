@@ -6,7 +6,7 @@
  * synth on the Linux side.
  *
  * winmm loads it as a driver from HKLM\Software\Microsoft\Windows NT\
- * CurrentVersion\Drivers32 ("midi1"), with Wine patch 0207; the MIDI Mapper
+ * CurrentVersion\Drivers32 ("midi1"), with Wine patch 0264; the MIDI Mapper
  * uses it by its name (MIDIMap's CurrentInstrument). Public APIs only: the
  * driver interface of mmddk.h and DirectMusic's ports, collections and
  * buffers. An instrument is downloaded to the port when a channel first

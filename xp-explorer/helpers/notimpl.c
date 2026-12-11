@@ -1,17 +1,16 @@
 /* Stand-ins for the XP programs the prefix does not have.
  *
- * One source, built under four names by bridge-wm/build.sh and installed into
+ * One source, built under two names by bridge-wm/build.sh and installed into
  * the 32-bit system directory (prefix/extras.py) only where XP's own file is
  * missing:
  *   hnetwiz.dll   "Set up a home or small office network" (HomeNetWizardRunDll)
  *   wzcdlg.dll    "Set up a wireless network ..." (FlashConfigCreateNetwork)
- *   powercfg.cpl  Power Options, which Display Properties' Power button runs
- *   ncpa.cpl      Network Connections, Properties of My Network Places, and the
- *                 server of XP's Network Connections folder (see below)
- * and, in all of them, the in-process servers of the drop targets that "E-mail
+ * (the same source also knows powercfg.cpl and ncpa.cpl, which the prefix gets
+ * from XP), and, in both of them, the in-process servers of the drop targets that "E-mail
  * this file" and "Print pictures" ask for (see below).
  * What it does depends on the file's own name (see "programs"): it says "Not
- * implemented yet." in an information box, or, where a Linux program does the
+ * implemented yet." in an information box (in Japanese where the user's UI
+ * language is), or, where a Linux program does the
  * job, starts that through /usr/bin/env, as iexplore.exe does, and says it only
  * when the program is not installed. As a control panel item it takes its
  * icon from the XP files in C:\xp\tray, when there. Public Win32 APIs only. */
@@ -33,15 +32,16 @@ static const struct
 {
     const WCHAR *file;      /* this file's name without its extension */
     const WCHAR *title;     /* the entry's name */
+    const WCHAR *title_ja;  /* the same in Japanese */
     const WCHAR *info;      /* the control panel item's description */
     const WCHAR *program;   /* the Linux program that does it, or NULL */
     const WCHAR *icons;     /* XP's file with the icon (icon 0), or NULL */
 } programs[] = {
-    {L"hnetwiz", L"Network Setup", L"", NULL, NULL},
-    {L"wzcdlg", L"Wireless Network Setup", L"", NULL, NULL},
-    {L"powercfg", L"Power Options", L"Configure energy-saving settings for your computer.", NULL,
+    {L"hnetwiz", L"Network Setup", L"ネットワーク セットアップ", L"", NULL, NULL},
+    {L"wzcdlg", L"Wireless Network Setup", L"ワイヤレス ネットワークのセットアップ", L"", NULL, NULL},
+    {L"powercfg", L"Power Options", L"電源オプション", L"Configure energy-saving settings for your computer.", NULL,
      L"C:\\xp\\tray\\powercfg.cpl"},
-    {L"ncpa", L"Network Connections", L"Connect to other computers, networks and the Internet.",
+    {L"ncpa", L"Network Connections", L"ネットワーク接続", L"Connect to other computers, networks and the Internet.",
      L"nm-connection-editor", L"C:\\xp\\tray\\netshell.dll"},
 };
 
@@ -55,6 +55,14 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
     }
     return TRUE;
 }
+
+/* EN, or JA where the user's UI language is Japanese. */
+static const WCHAR *text(const WCHAR *en, const WCHAR *ja)
+{
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE ? ja : en;
+}
+
+#define NOT_IMPLEMENTED text(L"Not implemented yet.", L"この機能はまだ実装されていません。")
 
 static int which(void)
 {
@@ -102,7 +110,7 @@ static void run(HWND owner)
             if (sh(script, FALSE, NULL)) return;
         }
     }
-    MessageBoxW(owner, L"Not implemented yet.", programs[i].title, MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(owner, NOT_IMPLEMENTED, text(programs[i].title, programs[i].title_ja), MB_OK | MB_ICONINFORMATION);
 }
 
 /* rundll32's entry points: void CALLBACK Entry(HWND, HINSTANCE, LPSTR, int) */
@@ -179,6 +187,7 @@ struct target
 {
     IDropTarget iface;
     const WCHAR *title;
+    const WCHAR *title_ja;
 };
 
 static HRESULT WINAPI target_query(IDropTarget *iface, REFIID riid, void **out)
@@ -221,16 +230,16 @@ static HRESULT WINAPI target_leave(IDropTarget *iface)
 static HRESULT WINAPI target_drop(IDropTarget *iface, IDataObject *data, DWORD keys, POINTL point, DWORD *effect)
 {
     (void)data; (void)keys; (void)point;
-    MessageBoxW(NULL, L"Not implemented yet.", CONTAINING_RECORD(iface, struct target, iface)->title,
-                MB_OK | MB_ICONINFORMATION);
+    struct target *target = CONTAINING_RECORD(iface, struct target, iface);
+    MessageBoxW(NULL, NOT_IMPLEMENTED, text(target->title, target->title_ja), MB_OK | MB_ICONINFORMATION);
     *effect = DROPEFFECT_NONE;
     return S_OK;
 }
 
 static IDropTargetVtbl target_vtbl = {target_query, target_ref, target_ref, target_enter, target_over,
                                       target_leave, target_drop};
-static struct target mail_target = {{&target_vtbl}, L"E-mail this file"};
-static struct target print_target = {{&target_vtbl}, L"Print Pictures"};
+static struct target mail_target = {{&target_vtbl}, L"E-mail this file", L"このファイルを電子メールで送信する"};
+static struct target print_target = {{&target_vtbl}, L"Print Pictures", L"写真の印刷"};
 
 static HRESULT WINAPI factory_query(IClassFactory *iface, REFIID riid, void **out)
 {

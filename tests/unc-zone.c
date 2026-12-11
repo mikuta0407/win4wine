@@ -1,4 +1,4 @@
-/* The security zone of a network path (Wine 0197).
+/* The security zone of a network path (Wine 0199).
  *
  * Windows puts a UNC path whose server name has no dot (\\laptop\Public) in
  * the Local intranet zone while ZoneMap's UNCAsIntranet is on (its default);

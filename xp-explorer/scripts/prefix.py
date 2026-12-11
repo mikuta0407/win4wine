@@ -116,6 +116,37 @@ class Reg:
         return '\r\n'.join(out) + '\r\n'
 
 
+# XP's Start menu folders of these items, in the media's language: the names
+# XP's setup gives them (COMMUNIC.INF's and MULTIMED.INF's ProfileItems, which
+# prefix/xp_components.py follows for the accessories). Prefixes made before
+# had them in English folders on Japanese XP too, beside XP's own.
+PROGRAMS = r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
+ACCESSORY_FOLDERS = {
+    'ja': {'communications': 'アクセサリ\\通信', 'entertainment': 'アクセサリ\\エンターテイメント'},
+    'en': {'communications': 'Accessories\\Communications', 'entertainment': 'Accessories\\Entertainment'},
+}
+OLD_ACCESSORY_LINKS = ('Accessories/Communications/Network Connections.lnk',
+                       'Accessories/Communications/Wireless Network Connection.lnk',
+                       'Accessories/Entertainment/Windows Media Player.lnk')
+
+
+def accessory_link(assets, prefix, kind, name):
+    """The path of the Start menu item NAME in XP's folder KIND
+    (ACCESSORY_FOLDERS); the item's old English one goes where XP's is another."""
+    folder = ACCESSORY_FOLDERS[media.language(assets)][kind]
+    if not folder.startswith('Accessories'):
+        programs = prefix / 'drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs'
+        for old in OLD_ACCESSORY_LINKS:
+            if old.endswith('/' + name):
+                (programs / old).unlink(missing_ok=True)
+                for parent in ((programs / old).parent, (programs / old).parent.parent):
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        pass
+    return PROGRAMS + '\\' + folder + '\\' + name
+
+
 def save_shortcut(wine, prefix, env, link, target, arguments='', directory='', icon='', description=''):
     """Create an XP Start menu link with the Shell Link API."""
     helper = BIN / 'linux-links.exe'
@@ -316,7 +347,7 @@ def stage(prefix):
     windows = prefix / 'drive_c/windows'
     if (system / 'rundll32.exe').is_file() and not (windows / 'rundll32.exe').is_file():
         shutil.copyfile(system / 'rundll32.exe', windows / 'rundll32.exe')
-    # ... and with XP's common controls 6 beside it, which Wine patch 0152 lets
+    # ... and with XP's common controls 6 beside it, which Wine patch 0153 lets
     # shell processes load from their own folder: Luna tabs and buttons.
     xp_controls = prefix / 'drive_c/xp/comctl32.dll'
     if xp_controls.is_file() and (prefix / '.patched-wine').is_file():
@@ -465,7 +496,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
               UNIX_ROOT, '1', 'REG_DWORD')
     texts.append(r.text())
     # XP's system icons (IDI_APPLICATION and the message box icons) are read
-    # from XP's user32.dll as data (win4wine patch 0144), under a name that is
+    # from XP's user32.dll as data (win4wine patch 0145), under a name that is
     # not taken for the loaded user32.
     user32 = assets / 'resources/user32.dll'
     if user32.is_file():
@@ -482,7 +513,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
     # script, which only its DllRegisterServer applies, as XP's setup ran it.
     if shimgvw.is_file():
         # It writes a printto command only where there is none, and Wine before
-        # patch 0161 stored half of it: those go first.
+        # patch 0164 stored half of it: those go first.
         with tempfile.TemporaryDirectory() as temp:
             reg = Path(temp) / 'image-printto.reg'
             reg.write_text('Windows Registry Editor Version 5.00\r\n\r\n' +
@@ -510,12 +541,10 @@ def xp_defaults(assets, prefix, wine, folders=True):
         set_dos_attributes(path, 0x4)
     # XP's icon cache keeps the folders' old icons: it is rebuilt.
     (home / 'AppData/Local/IconCache.db').unlink(missing_ok=True)
-    save_shortcut(wine, prefix, env,
-                  r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Communications\Network Connections.lnk',
+    save_shortcut(wine, prefix, env, accessory_link(assets, prefix, 'communications', 'Network Connections.lnk'),
                   r'C:\xp\bin\xptray.exe', 'connections', r'C:\xp\bin', r'C:\xp\tray\netshell.dll',
                   'View and manage network connections')
-    save_shortcut(wine, prefix, env,
-                  r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Communications\Wireless Network Connection.lnk',
+    save_shortcut(wine, prefix, env, accessory_link(assets, prefix, 'communications', 'Wireless Network Connection.lnk'),
                   r'C:\xp\bin\xptray.exe', 'wireless', r'C:\xp\bin', r'C:\xp\tray\netshell.dll',
                   'Choose an available wireless network')
     (prefix / '.xp-defaults').write_text(DEFAULTS_VERSION + '\n')
@@ -641,8 +670,7 @@ def install_wmp(assets, prefix, wine, env):
         subprocess.run([wine, r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(reg).replace('/', '\\')],
                        env=env, check=True)
     player_path = r'C:\Program Files\Windows Media Player'
-    save_shortcut(wine, prefix, env,
-                  r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Entertainment\Windows Media Player.lnk',
+    save_shortcut(wine, prefix, env, accessory_link(assets, prefix, 'entertainment', 'Windows Media Player.lnk'),
                   player_path + r'\wmplayer.exe', directory=player_path, icon=player_path + r'\wmplayer.exe',
                   description='Windows Media Player')
 
@@ -727,7 +755,7 @@ def create(assets, prefix, wine):
             themes = windows / 'Resources/Themes'
         shutil.copytree(assets / 'themes', themes, dirs_exist_ok=True)
     # XP's common controls 6 (SP3's 6.0.2600.5512): XP's taskbar and toolbars need it.
-    # With win4wine's Wine (patch 0152) XP Explorer takes it from beside itself and
+    # With win4wine's Wine (patch 0153) XP Explorer takes it from beside itself and
     # the assembly goes in winsxs as win4wine does; with a stock Wine, XP's v6
     # replaces comctl32 in syswow64 for XP Explorer (stage() drops Wine's x86 v6).
     for manifest in (assets / 'sxs').rglob('controls.man'):
