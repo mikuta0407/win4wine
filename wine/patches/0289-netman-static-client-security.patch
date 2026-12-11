@@ -8,7 +8,7 @@ Windows behavior: netman's objects are proxies to the service, so
 CoSetProxyBlanket succeeds on every one of them; RasMM.dll sets it on the
 connection manager, its connection point container and its points.
 Wine before: only the manager and the LAN connections answered
-IClientSecurity (Wine patch 0271).
+IClientSecurity (Wine patch 0272).
 Change: one static IClientSecurity, whose blanket changes nothing, for the
 connection point container, its connection points and the enumerator.
 Scope: netman.dll's classes, which only the Windows 7 shell's prefix

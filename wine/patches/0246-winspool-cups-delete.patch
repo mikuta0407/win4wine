@@ -17,7 +17,7 @@ part of DeletePrinter is delete_printer_entry, which gives an error if the print
 key could not be deleted, and which the import calls for queues that CUPS no longer
 has (so it never sends a request of its own). DeletePrinter, in a process with
 WIN4WINE_EXTERNAL_SHELL, first sends CUPS-Delete-Printer for a CUPS printer (through
-0243's cups_request); a queue that is already gone counts as deleted, any other
+0244's cups_request); a queue that is already gone counts as deleted, any other
 error fails and changes nothing in XP. It returns TRUE only if everything worked.
 Without the opt-in only the registry part runs, as before.
 Evidence: on the bench: Delete of a new queue in XP

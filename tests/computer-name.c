@@ -1,7 +1,7 @@
 /* The names XP's Computer Name tab (netid.dll) checks, as Windows XP SP3
  * answers them (measured on the reference VM): NetValidateName,
  * I_NetNameValidate and DnsNameCompareEx_W, and the workgroup the network
- * calls report (Wine patch 0253).
+ * calls report (Wine patch 0254).
  *
  *   computer-name-test.exe [OUT]
  *

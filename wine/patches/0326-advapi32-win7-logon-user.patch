@@ -89,7 +89,7 @@ index 668f0dd..4271972 100644
  static DWORD trustee_to_sid(DWORD nDestinationSidLength, PSID pDestinationSid, PTRUSTEEW pTrustee);
  
 @@ -1181,7 +1180,7 @@ LookupAccountNameA(
-  * 0219). Only asked for the accounts that nothing else names: in the XP
+  * 0220). Only asked for the accounts that nothing else names: in the XP
   * shell's processes, the DLL that AccountProvider of HKLM\Software\win4wine
   * names. */
 -static void *get_account_provider_proc( const char *name )

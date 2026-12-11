@@ -64,7 +64,7 @@ CLASSES = ('Briefcase', r'CLSID\{85BBD920-42A0-1069-A2E4-08002B30309D}', 'SoundR
 REGISTER = ('zipfldr.dll',)
 # MIDI: XP's General MIDI sound set, DirectMusic's
 # default collection, and our synth driver on DirectMusic, which winmm loads
-# from Drivers32 (Wine patch 0264) and the MIDI Mapper uses by its name.
+# from Drivers32 (Wine patch 0265) and the MIDI Mapper uses by its name.
 GM = 'midi/gm.dls'
 GM_PATH = r'C:\windows\system32\drivers\gm.dls'
 SYNTH_DRIVER = r'C:\xp\bin\swsynth.dll'

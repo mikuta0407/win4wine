@@ -91,7 +91,7 @@ index 8f4c1fd..5f3b7b3 100644
  
 +/* A function of the provider of this computer's accounts (win4wine's
 + * linuxaccounts.dll, which XP's User Accounts uses through netapi32, patch
-+ * 0219). Only asked for the accounts that nothing else names: in the XP
++ * 0220). Only asked for the accounts that nothing else names: in the XP
 + * shell's processes, the DLL that AccountProvider of HKLM\Software\win4wine
 + * names. */
 +static void *get_account_provider_proc( const char *name )

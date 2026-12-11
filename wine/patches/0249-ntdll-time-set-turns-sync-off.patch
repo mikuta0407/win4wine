@@ -7,14 +7,14 @@ shows synchronization off: it failed with "変更を保存できませんでし�
 before, as systemd-timedated refuses a time while NTP is on.
 Windows behavior: Date and Time sets the clock also when Internet Time
 synchronizes (the service corrects it at its next synchronization).
-Wine before (patch 0247): the session's settings helper asked timedated
+Wine before (patch 0248): the session's settings helper asked timedated
 to set the time, which refused ("Automatic time synchronization is
 enabled"), and NtSetSystemTime failed.
 Change: the helper (session/settings.c time) turns NTP off before it
 sets the time, as the user decided (a clock that NTP would set back at
 once is no use), and exits with 2; NtSetSystemTime then writes NoSync to
 the time service's Parameters\Type, which Date and Time's Internet Time
-reads (Wine's W32Time service, patch 0256, sees the change and finds
+reads (Wine's W32Time service, patch 0257, sees the change and finds
 Linux as it says).
 Evidence: in the Windows 7 session, Date and Time Settings with an hour
 more: two polkit prompts (network time, system time), the clock moves, no

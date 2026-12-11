@@ -8,11 +8,11 @@ Windows behavior: a mounted ISO's drive reports BusTypeFileBackedVirtual
 in its STORAGE_DEVICE_DESCRIPTOR (Windows 8 and later; the value is in the
 Windows SDK's STORAGE_BUS_TYPE, after BusTypeVirtual).
 Wine before: every drive that is not a hotplugged one said BusTypeScsi, a
-loop device's (0213) as a real drive's. Wine's STORAGE_BUS_TYPE ended at
+loop device's (0214) as a real drive's. Wine's STORAGE_BUS_TYPE ended at
 BusTypeMmc.
 Change: ntddstor.h gets BusTypeVirtual and BusTypeFileBackedVirtual, and
 mountmgr.sys answers BusTypeFileBackedVirtual for a disc image (a loop
-device that is a CD or DVD drive, 0218's is_disc_image).
+device that is a CD or DVD drive, 0219's is_disc_image).
 Evidence: the XP session in the test VM: its Safely Remove Hardware listed
 the VM's empty DVD drive as "Disc Image - Drive(D:)" beside a mounted
 image; with this, only the image.

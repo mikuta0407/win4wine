@@ -3547,7 +3547,7 @@ static void handle_event(xcb_generic_event_t *ev)
             shell_key(e);
         else if (type == XCB_KEY_PRESS && e->state & XCB_MOD_MASK_4 && is_lock_key(e->detail, e->state))
         {
-            /* Wine gets the key too (and drops it, patch 0205): it saw the
+            /* Wine gets the key too (and drops it, patch 0206): it saw the
              * Windows key go down, and would open the Start menu for it alone. */
             request_lock();
             xcb_allow_events(conn, XCB_ALLOW_REPLAY_KEYBOARD, e->time);

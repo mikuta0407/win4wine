@@ -16,7 +16,7 @@ Change: declare the SDC_* flags. For a supplied configuration, each active
 path's source mode (size, position, depth, rotation and the path's refresh
 rate when the new size has it) is tested with CDS_TEST; with SDC_APPLY they
 are set with CDS_NORESET (and CDS_UPDATEREGISTRY for SDC_SAVE_TO_DATABASE)
-and applied together. The settings hook (0252) passes a saved mode on to
+and applied together. The settings hook (0253) passes a saved mode on to
 the Linux display settings.
 Scope: every shell (only a supplied configuration is handled; other
 requests stay a stub).

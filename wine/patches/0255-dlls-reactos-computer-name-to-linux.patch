@@ -20,7 +20,7 @@ sets them at each start from the Linux name). In the session
 (WIN4WINE_SETTINGS), services.exe passes WIN4WINE_SETTINGS on to the
 services, and the Server and Workstation services' process watches
 srvcomment: it starts as the Linux system's description, and a new one
-goes to NetServerSetInfo (patch 0253: the Linux system's pretty host
+goes to NetServerSetInfo (patch 0254: the Linux system's pretty host
 name, through polkit), or back to the Linux system's when that fails.
 Scope: the NV values everywhere, as Windows; the rest only with
 WIN4WINE_SETTINGS.
@@ -92,7 +92,7 @@ index e317e1a..ecefa4e 100644
 +/* win4wine: the computer's description where programs write it themselves.
 + * ReactOS's System Properties (netid.dll) reads and writes the registry's
 + * srvcomment, as the Server service keeps it, where XP's calls
-+ * NetServerSetInfo, which sets the Linux system's (patch 0253). In the
++ * NetServerSetInfo, which sets the Linux system's (patch 0254). In the
 + * session (WIN4WINE_SETTINGS), the registry starts with the Linux system's
 + * description; a new one written there goes to NetServerSetInfo, and back to
 + * the Linux system's when that fails (no password given). */

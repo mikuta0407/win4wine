@@ -13,7 +13,7 @@ Change: for a CD or DVD drive whose Unix device is a loop device, the two
 requests run "udisksctl unmount" and "udisksctl loop-delete" on it. UDisks2
 allows both to the user who set the device up, without a password. A volume
 that cannot be unmounted (files open on it) gives STATUS_DEVICE_BUSY and
-stays. The drive goes because its device does (0212 announces it). Other
+stays. The drive goes because its device does (0213 announces it). Other
 devices, real drives among them, are answered as before.
 Evidence: on the EeePC, XP Explorer's Eject on a mounted image.
 Scope: all programs; only loop devices that are CD or DVD drives.

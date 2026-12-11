@@ -108,12 +108,12 @@ INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
 # XP's own settings dialogs (assets/settings), in the 32-bit system directory
 # where XP's Control Panel finds them: Date and Time, Mouse and Keyboard (with
 # the Device Manager pages of their Hardware tabs), Power Options, Sounds and
-# Audio Devices with Volume Control, which Wine patch 0251 gives the system's
+# Audio Devices with Volume Control, which Wine patch 0252 gives the system's
 # volume; System Properties with its Computer Name tab (netid.dll), which Wine
-# patch 0253 lets rename the Linux system. Wine has none of its own.
+# patch 0254 lets rename the Linux system. Wine has none of its own.
 SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'powercfg.cpl', 'batmeter.dll', 'mmsys.cpl', 'mmdriver.inf',
             'sndvol32.exe', 'sysdm.cpl', 'netid.dll')
-# The INFs of the mouse and keyboard devices that Wine patch 0316 makes of the
+# The INFs of the mouse and keyboard devices that Wine patch 0317 makes of the
 # Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 DEVICE_INFS = ('msmouse.inf', 'keyboard.inf', 'input.inf')
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -129,7 +129,7 @@ TRAY_INTERFACES = (('{FB852B2C-6BAD-4605-9551-F15F87830935}', 'ITrayNotify'),
 ISO_CLASS = 'win4wine.isoimage'
 LAYOUTS_KEY = r'System\CurrentControlSet\Control\Keyboard Layouts'
 # XP's connect and disconnect dialogs (assets/network): mprui.dll, which
-# Wine's mpr.dll calls (patch 0221), netplwiz.dll, which holds them, and the
+# Wine's mpr.dll calls (patch 0222), netplwiz.dll, which holds them, and the
 # LAN Manager libraries mprui loads. Wine has none of these.
 NETWORK = ('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll')
 # XP's Sharing tab, "Sharing and Security..." and the hand on a shared folder's
@@ -158,7 +158,7 @@ READ_ONLY_SHARE = (struct.pack('<BBHIIII', 1, 0, 0x8004, 0, 0, 0, 20)       # th
 # and netcfgx.dll (assets/tray), and the wired and wireless authentication DLLs
 # netshell.dll loads (assets/connections). Wine's own netcfgx.dll and
 # wzcsapi.dll stay everywhere but in XP Explorer. Wine's netman.dll serves the
-# connections in the process (Wine patches 0270 and 0271), as XP's Network
+# connections in the process (Wine patches 0271 and 0272), as XP's Network
 # Connections service does: its managers, a LAN connection and the group
 # policies, which XP's folder asks whether the user may change connections.
 # XP's Explorer loads the folder's object in the notification area
@@ -268,7 +268,7 @@ def registry(xpx, language='en'):
     # extraction without it leaves XP Explorer with Wine's too.
     r.add(r'HKCU\Software\Wine\DllOverrides', 'actxprxy', 'builtin')
     # The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-    # patch 0316; extras() places it).
+    # patch 0317; extras() places it).
     r.add(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\xp\res\setupapi.dll')
     r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', 'actxprxy', 'native,builtin')
     for iid, name in TRAY_INTERFACES:
@@ -500,13 +500,13 @@ def sharing_registry(xpx):
     r.add(r'HKLM\System\CurrentControlSet\Control\Lsa', 'ForceGuest', '1', 'REG_DWORD')
     r.add(r'HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity', 'SrvsvcDefaultShareInfo',
           READ_ONLY_SHARE.hex(), 'REG_BINARY')
-    # Wine's netapi32 passes the shares to ours (patch 0224).
+    # Wine's netapi32 passes the shares to ours (patch 0225).
     r.add(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\xp\bin\linuxshare.dll')
     return r
 
 
 def accounts_registry(xpx):
-    """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0227):
+    """Wine's netapi32 passes XP's User Accounts over the Linux users to ours (patch 0228):
     linuxaccounts.dll, which the account helper of session/account.c serves."""
     r = xpx.Reg()
     r.add(r'HKLM\Software\win4wine', 'AccountProvider', r'C:\xp\bin\linuxaccounts.dll')
@@ -802,7 +802,7 @@ def time_zones(assets, prefix, wine, language):
 def power_schemes(assets, prefix, wine):
     """Power Options' schemes as XP sets them up, from the user's HIVEDEF.INF
     (the user's part: names, monitor and standby times, the active scheme) and
-    HIVESFT.INF (the machine's): Wine has none. Wine patch 0250 reads and
+    HIVESFT.INF (the machine's): Wine has none. Wine patch 0251 reads and
     writes them where XP keeps them; the session (session/screen.c) follows
     the active one. A prefix that has them already keeps the user's choices."""
     import xpreg

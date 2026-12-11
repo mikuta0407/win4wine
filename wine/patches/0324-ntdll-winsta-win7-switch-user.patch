@@ -21,7 +21,7 @@ VER_SUITE_SINGLEUSERTS, wineboot adds VER_SUITE_TERMINAL to the shared
 data's suite mask and sets its console session to 1, and
 WinStationDisconnect of the current session writes "switch" to the
 session's lock request file (WIN4WINE_LOCK_REQUEST, as LockWorkStation does
-since patch 0205): the session locks the screen and then runs dm-tool
+since patch 0206): the session locks the screen and then runs dm-tool
 switch-to-greeter. prefix/win7.py sets the license value.
 Scope: the suite mask and console session in the Windows 7 shell only;
 WinStationDisconnect in any external shell session (elsewhere it stays
@@ -77,7 +77,7 @@ index 5a6fb79..8c36907 100644
 +/* win4wine: in an external shell's session, disconnecting the console session
 + * (Windows 7's Start menu "Switch User") locks the screen and shows the display
 + * manager's logon screen: the session's supervisor reads the request (as
-+ * LockWorkStation's, patch 0205) and the lock screen switches to the logon
++ * LockWorkStation's, patch 0206) and the lock screen switches to the logon
 + * screen. As on Windows, it returns without waiting. */
 +static BOOL request_switch_user(void)
 +{

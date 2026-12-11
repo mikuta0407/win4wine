@@ -18,7 +18,7 @@ In the XP shell's session an applet runs as XP's shell runs it: "C:\windows\
 rundll32.exe C:\windows\system32\shell32.dll,Control_RunDLL APPLET", XP's
 32-bit shell32 with XP's comctl32 beside rundll32; without that rundll32, as
 before. Wine's 64-bit desk.cpl ran in control.exe before (from LunaticOS,
-its 0211).
+its 0212).
 Evidence: the Run box of the XP session in the test VM opens XP's Control
 Panel (category view) and Printers and Faxes.
 Scope: opt-in (WIN4WINE_EXTERNAL_SHELL), the XP and ReactOS shells for the

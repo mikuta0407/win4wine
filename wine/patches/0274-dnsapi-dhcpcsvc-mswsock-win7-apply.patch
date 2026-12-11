@@ -7,7 +7,7 @@ DnsResolverOp, DhcpHandlePnPEvent and MigrateWinsockConfiguration to have
 the services take the new settings.
 Wine before: none of them.
 Change: these functions report success; the settings themselves go through
-the registry (Wine patch 0272).
+the registry (Wine patch 0273).
 Scope: callers of these functions.
 ---
  dlls/dhcpcsvc/dhcpcsvc.c    |  9 +++++++++

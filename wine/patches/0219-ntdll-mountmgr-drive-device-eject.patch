@@ -2,7 +2,7 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] ntdll, mountmgr: ReactOS's Eject on a disc image or a stick
 
 Purpose: the ReactOS shell's "Eject" on the drive of a mounted disc image
-(or a stick) takes it out, as XP's does (0213, 0215).
+(or a stick) takes it out, as XP's does (0214, 0216).
 Windows behavior: \\.\E: names the drive's volume device; a user may open
 it for reading and send it requests. ReactOS's shell32
 (CDrivesFolder.cpp, DoEjectDrive, 0.4.16) opens \\.\E: for reading, locks

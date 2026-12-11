@@ -10,7 +10,7 @@ Microsoft.NetworkAndSharingCenter".
 Wine before: control.exe passed "/name ..." to Control_RunDLL as a file.
 Change: in the Windows 7 shell's session, "/name NAME [/page PAGE]" opens
 the item with the Open Control Panel object (IOpenControlPanel::Open,
-Wine patch 0320).
+Wine patch 0321).
 Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7).
 ---
  programs/control/Makefile.in |  2 +-

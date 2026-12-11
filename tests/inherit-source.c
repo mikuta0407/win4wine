@@ -1,12 +1,12 @@
 /* Where a folder's access rights come from, as XP's Sharing tab asks for a
- * folder that looks private (GetInheritanceSourceW, Wine patch 0231):
+ * folder that looks private (GetInheritanceSourceW, Wine patch 0232):
  *
  *   inherit-source-test.exe
  *
  * Makes C:\inherit-probe with a folder, a folder in that one and a file, gives
  * them access lists and removes them again. First it checks that a new folder
  * gives Administrators access, as XP's tab needs for one that is not private
- * (patch 0232). Prints PASS or FAIL for each check;
+ * (patch 0233). Prints PASS or FAIL for each check;
  * the exit code is the number of failures. Holds on a real XP too. In Wine it
  * needs the XP session, whose server keeps access lists (patch 0120). */
 #ifndef UNICODE

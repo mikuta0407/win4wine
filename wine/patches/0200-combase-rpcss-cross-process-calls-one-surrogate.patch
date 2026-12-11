@@ -1,0 +1,240 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, rpcss: Calls from another process get bitmaps for another process; one surrogate per class.
+
+Purpose: Windows 7's Personalization showed every theme's picture black,
+and each theme started a dllhost.exe that stayed. The pictures' thumbnail
+provider (PhotoMetadataHandler.dll) runs in the thumbnail cache's surrogate
+({AB8902B4-...}, DllSurrogate), in an apartment of its own, and returns the
+thumbnail as an HBITMAP.
+Windows behavior: the marshaling context of a call is that of its caller:
+a caller in another process gets the bitmap's bits (MSHCTX_LOCAL). A
+surrogate serves every activation of its class while it runs.
+Wine before: a server channel kept the context the object was first
+marshaled with; the provider was first passed to another apartment of the
+surrogate (MSHCTX_INPROC), and the shell, which then called it from its own
+process, got the bare handle of the surrogate's bitmap (black). rpcss
+dropped a class registered with REGCLS_SURROGATE after one activation, as
+a single-use one, and every activation (one per theme, at the same time)
+started a dllhost.exe of its own, which never ended.
+Change: the dispatcher notes whether the caller is another process
+(I_RpcBindingInqLocalClientPID); while it runs the call, a server channel
+made for MSHCTX_INPROC gives MSHCTX_LOCAL. rpcss keeps a REGCLS_SURROGATE
+registration as a multiple-use one, and activations of a class that is
+not running wait (a named mutex per class) for the server the first of
+them starts; one that arrives on the starting thread while it waits (its
+messages are dispatched) waits for that server too.
+Evidence: +ole traces of the shell and the surrogate (HBITMAP marshaled
+MSHCTX_INPROC, unmarshaled MSHCTX_LOCAL; a second activation of the class
+on the starting thread); Personalization in the VM shows the themes'
+backgrounds with one dllhost.exe; tests/thumbnail-surrogate.c (four
+pictures at once: before, three failed and three dllhost.exe ran).
+Scope: all programs (COM calls into an object passed between apartments
+and then to another process; activations of local servers and surrogates).
+---
+ dlls/combase/combase_private.h | 10 +++++++
+ dlls/combase/rpc.c             | 64 ++++++++++++++++++++++++++++++++++++++++++
+ programs/rpcss/rpcss_main.c    |  3 +-
+ 3 files changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index a05084a5..9a8ae1ad 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -70,6 +70,14 @@ enum tlsdata_flags
+     OLETLS_MULTITHREADED = 0x100,
+ };
+ 
++/* A class whose server a thread is starting (rpc_get_local_class_object) */
++struct server_start
++{
++    CLSID clsid;
++    HANDLE mutex;
++    struct server_start *next;
++};
++
+ /* this is what is stored in TEB->ReservedForOle */
+ struct tlsdata
+ {
+@@ -93,6 +101,8 @@ struct tlsdata
+     DWORD             spies_lock;
+     DWORD             cancelcount;
+     CO_MTA_USAGE_COOKIE implicit_mta_cookie; /* mta referenced by roapi from sta thread */
++    BOOL              remote_call;   /* the call being executed came from another process */
++    struct server_start *server_start; /* the classes whose servers this thread is starting */
+ };
+ 
+ extern HRESULT WINAPI InternalTlsAllocData(struct tlsdata **data);
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index 8421ce9d..91b66a71 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -108,6 +108,7 @@ struct dispatch_params
+     IUnknown          *iface; /* interface being called */
+     HANDLE             handle; /* handle that will become signaled when call finishes */
+     BOOL               bypass_rpcrt; /* bypass RPC runtime? */
++    BOOL               remote; /* the caller is another process */
+     RPC_STATUS         status; /* status (out) */
+     HRESULT            hr; /* hresult (out) */
+ };
+@@ -646,6 +647,17 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, DWORD clscontext, HANDLE
+     return S_OK;
+ }
+ 
++static void end_server_start(struct server_start *start)
++{
++    struct tlsdata *tlsdata;
++
++    if (!start->mutex) return;
++    if (SUCCEEDED(com_get_tlsdata(&tlsdata))) tlsdata->server_start = start->next;
++    ReleaseMutex(start->mutex);
++    CloseHandle(start->mutex);
++    start->mutex = NULL;
++}
++
+ HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID riid, void **obj)
+ {
+     PMInterfacePointer objref = NULL;
+@@ -656,23 +668,54 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID rii
+     int tries = 0;
+     ULONG length;
+     HRESULT hr;
++    struct server_start start = { .mutex = NULL }, *cur;
++    struct tlsdata *tlsdata;
+     static const int MAXTRIES = 30; /* 30 seconds */
+ 
+     TRACE("clsid %s, riid %s\n", debugstr_guid(rclsid), debugstr_guid(riid));
+ 
++    if (FAILED(hr = com_get_tlsdata(&tlsdata)))
++        return hr;
++
+     while (tries++ < MAXTRIES)
+     {
+         DWORD index, start_ticks;
+         HANDLE process = 0;
++        BOOL nested = FALSE;
+ 
+         if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
+             break;
+ 
++        /* A call that arrives on this thread while it waits for the server it
++         * started (its messages are dispatched) waits for that server too. */
+         if (tries == 1)
++            for (cur = tlsdata->server_start; cur; cur = cur->next)
++                if (IsEqualCLSID(&cur->clsid, rclsid)) nested = TRUE;
++
++        if (tries == 1 && !nested)
+         {
++            /* One server for the class: activations made at the same time (the
++             * thumbnails of a folder, each asking for the surrogate) wait for
++             * the server the first of them starts, instead of starting one each
++             * that stays. */
++            WCHAR name[64] = L"Local\\com-server-start-";
++
++            StringFromGUID2(rclsid, name + wcslen(name), CHARS_IN_GUID);
++            if ((start.mutex = CreateMutexW(NULL, FALSE, name)))
++            {
++                CoWaitForMultipleHandles(0, MAXTRIES * 1000, 1, &start.mutex, &index);
++                start.clsid = *rclsid;
++                start.next = tlsdata->server_start;
++                tlsdata->server_start = &start;
++                if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
++                    break;
++            }
+             if ((hr = create_local_service(rclsid)) && (hr = create_server(rclsid, &process)) &&
+                 (hr = create_surrogate_server(rclsid, clscontext, &process)) )
++            {
++                end_server_start(&start);
+                 return hr;
++            }
+         }
+ 
+         /* Wait for one second, even if messages arrive. */
+@@ -683,6 +726,7 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID rii
+             {
+                 WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
+                 CloseHandle(process);
++                end_server_start(&start);
+                 return E_NOINTERFACE;
+             }
+         } while (GetTickCount() - start_ticks < 1000);
+@@ -690,6 +734,8 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID rii
+         if (process) CloseHandle(process);
+     }
+ 
++    end_server_start(&start);
++
+     if (!objref || tries >= MAXTRIES)
+         return E_NOINTERFACE;
+ 
+@@ -1263,6 +1309,7 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
+         else
+         {
+             message_state->params.bypass_rpcrt = TRUE;
++            message_state->params.remote = FALSE;
+             message_state->target_hwnd = apartment_getwindow(apt);
+             message_state->target_tid = apt->tid;
+             /* we assume later on that this being non-NULL is the indicator that
+@@ -1619,10 +1666,17 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetDestCtx(LPRPCCHANNELBUFFER iface
+ static HRESULT WINAPI ServerRpcChannelBuffer_GetDestCtx(LPRPCCHANNELBUFFER iface, DWORD* dest_context, void** dest_context_data)
+ {
+     RpcChannelBuffer *This = (RpcChannelBuffer *)iface;
++    struct tlsdata *tlsdata;
+ 
+     TRACE("(%p,%p)\n", dest_context, dest_context_data);
+ 
+     *dest_context = This->dest_context;
++    /* The stub's channel keeps the context of the object's first marshaling,
++     * but a reference to it passed on by another apartment of the process
++     * reaches it from other processes too: what is returned to them, such as
++     * a bitmap, has to be marshaled for another process. */
++    if (*dest_context == MSHCTX_INPROC && SUCCEEDED(com_get_tlsdata(&tlsdata)) && tlsdata->remote_call)
++        *dest_context = MSHCTX_LOCAL;
+     *dest_context_data = This->dest_context_data;
+     return S_OK;
+ }
+@@ -1900,6 +1954,7 @@ void rpc_execute_call(struct dispatch_params *params)
+     ORPC_EXTENT_ARRAY orpc_ext_array;
+     WIRE_ORPC_EXTENT *first_wire_orpc_extent;
+     GUID old_causality_id;
++    BOOL old_remote_call;
+     struct tlsdata *tlsdata;
+     struct apartment *apt;
+ 
+@@ -1995,7 +2050,10 @@ void rpc_execute_call(struct dispatch_params *params)
+     old_causality_id = tlsdata->causality_id;
+     tlsdata->causality_id = orpcthis.cid;
+     tlsdata->pending_call_count_server++;
++    old_remote_call = tlsdata->remote_call;
++    tlsdata->remote_call = params->remote;
+     params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
++    tlsdata->remote_call = old_remote_call;
+     tlsdata->pending_call_count_server--;
+     tlsdata->causality_id = old_causality_id;
+ 
+@@ -2048,6 +2106,12 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
+     params->hr = S_OK;
+     params->handle = NULL;
+     params->bypass_rpcrt = FALSE;
++    params->remote = FALSE;
++    {
++        ULONG pid;
++        if (I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK && pid != GetCurrentProcessId())
++            params->remote = TRUE;
++    }
+ 
+     /* Note: this is the important difference between STAs and MTAs - we
+      * always execute RPCs to STAs in the thread that originally created the
+diff --git a/programs/rpcss/rpcss_main.c b/programs/rpcss/rpcss_main.c
+index dfe5ced7..3111e466 100644
+--- a/programs/rpcss/rpcss_main.c
++++ b/programs/rpcss/rpcss_main.c
+@@ -61,7 +61,8 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
+         return E_OUTOFMEMORY;
+ 
+     entry->clsid = *clsid;
+-    entry->single_use = !(flags & (REGCLS_MULTIPLEUSE | REGCLS_MULTI_SEPARATE));
++    /* A surrogate (dllhost) serves every activation of the class it loaded. */
++    entry->single_use = !(flags & (REGCLS_MULTIPLEUSE | REGCLS_MULTI_SEPARATE | REGCLS_SURROGATE));
+     if (!(entry->object = malloc(FIELD_OFFSET(MInterfacePointer, abData[object->ulCntData]))))
+     {
+         free(entry);

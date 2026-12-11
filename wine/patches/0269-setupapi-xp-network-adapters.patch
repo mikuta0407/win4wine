@@ -8,7 +8,7 @@ Windows behavior: XP's netcfgx.dll reads the adapter's driver key (its
 Linkage's Export as a list, TCP/IP as its only upper binding) and names
 connections "Local Area Connection" (netshell.dll's strings 1811 and 1813);
 a disabled device keeps CONFIGFLAG_DISABLED.
-Wine before (patches 0265 and 0267): the devices were written in the
+Wine before (patches 0266 and 0268): the devices were written in the
 ReactOS and Windows 7 sessions only, and each enumeration wrote
 ConfigFlags 0; a settings helper failure removed every device.
 Change: the XP session gets the devices too, with XP's driver values;

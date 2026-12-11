@@ -1,5 +1,5 @@
 /* win4wine's account provider (xp-explorer/helpers/linuxaccounts.c) called
- * directly, as Wine's netapi32 calls it (patch 0227): the lists, the
+ * directly, as Wine's netapi32 calls it (patch 0228): the lists, the
  * information, the groups, the SIDs and the changes, with PASS or FAIL for each
  * check. No netapi32 patch needed; the provider is loaded from C:\xp\bin, and
  * the changes go through session/account.c and the root helper (pkexec).

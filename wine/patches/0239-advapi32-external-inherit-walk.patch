@@ -13,7 +13,7 @@ could add files but not overwrite the ones that were there
 (tests/file_acl.py C32).
 Change: in the XP session, SetNamedSecurityInfoW on a folder with a DACL:
 - before the folder is set, its children that follow it are noted: those whose
-  list is not protected (0237 shows a file without a stored list so when it has
+  list is not protected (0238 shows a file without a stored list so when it has
   what the folder passes on), with their own entries;
 - the folder is set; if what its list hands down (generic rights mapped, empty
   entries left out) is as before, nothing else happens;
@@ -25,7 +25,7 @@ Change: in the XP session, SetNamedSecurityInfoW on a folder with a DACL:
 - a child that did not follow, but now has just what the folder passes on (a
   file closed with chmod, once the folder is closed too), gets the list it had,
   protected: its rights stay, and sharing the folder again does not open it.
-TreeResetNamedSecurityInfoW (0236) sets each object itself, without this. An
+TreeResetNamedSecurityInfoW (0237) sets each object itself, without this. An
 allow entry with no rights (what unsharing leaves of Everyone) no longer counts
 as opening a folder up.
 Evidence: tests/file_acl.py --task 14 on the bench (C32, C33), and XP's Sharing
@@ -244,7 +244,7 @@ index a68566f..668f0dd 100644
 +};
 +
 +/* The children of FOLDER, with which of them follow it: to be asked before the folder changes, as a file without a
-+ * stored list follows when it has what the folder passes on (0229).  Links and mount points are left alone; another
++ * stored list follows when it has what the folder passes on (0230).  Links and mount points are left alone; another
 + * user's file that follows is an error.  Returns the first error. */
 +static DWORD find_children( const WCHAR *folder, DWORD uid, struct child **list )
 +{

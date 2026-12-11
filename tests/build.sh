@@ -58,6 +58,7 @@ compile "$out/dm-reposition-test.exe" -municode "$root/tests/dm-reposition.c" -l
 compile "$out/screen-saver-test.exe" "$root/tests/screen-saver.c" -luser32 -ladvapi32
 compile "$out/stat-lx-probe-test.exe" -municode "$root/tests/stat-lx-probe.c"
 compile "$out/shell-item-images-test.exe" -municode "$root/tests/shell-item-images.c" -lshell32 -lole32 -luuid -lgdi32
+compile "$out/thumbnail-surrogate-test.exe" -municode "$root/tests/thumbnail-surrogate.c" -lshell32 -lole32 -luuid -lgdi32 -luser32
 compile "$out/nc-activate-flash-test.exe" "$root/tests/nc-activate-flash.c" -luser32
 compile "$out/os-edition-test.exe" "$root/tests/os-edition.c"
 compile "$out/caption-ncactivate-test.exe" "$root/tests/caption-ncactivate.c" -lgdi32 -luser32
