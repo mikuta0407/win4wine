@@ -18,6 +18,9 @@ Scope: every prefix (a prefix gets the DLL with its next update).
  dlls/netjoin/main.c       | 39 +++++++++++++++++++++++++++++++++++++++
  dlls/netjoin/netjoin.spec |  1 +
  5 files changed, 49 insertions(+)
+ create mode 100644 dlls/netjoin/Makefile.in
+ create mode 100644 dlls/netjoin/main.c
+ create mode 100644 dlls/netjoin/netjoin.spec
 
 diff --git a/configure b/configure
 index af0ee61..917aa60 100755

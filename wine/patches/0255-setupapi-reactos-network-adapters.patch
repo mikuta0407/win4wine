@@ -38,6 +38,7 @@ the session's settings helper; enumerations of other classes are unchanged.
  dlls/setupapi/netadapters.c      | 674 +++++++++++++++++++++++++++++++++++++++
  dlls/setupapi/setupapi_private.h |   3 +
  4 files changed, 682 insertions(+), 1 deletion(-)
+ create mode 100644 dlls/setupapi/netadapters.c
 
 diff --git a/dlls/setupapi/Makefile.in b/dlls/setupapi/Makefile.in
 index 4a2d110..49c6a92 100644

@@ -168,7 +168,7 @@ class Prefix:
                         self.place(builtin, placed)
                     continue
                 self.place(source, self.system / source.name)
-        # The INFs of the mouse and keyboard devices that Wine patch 0304
+        # The INFs of the mouse and keyboard devices that Wine patch 0305
         # makes of the Linux ones, out of Wine's own driver search.
         for name in ('msmouse.inf', 'keyboard.inf', 'input.inf'):
             if (Path(assets) / 'inf' / name).is_file():
@@ -243,7 +243,7 @@ class Prefix:
         its INetCfg in ReactOS's explorer, whose folders show the connections
         (Wine has a netcfgx.dll of its own), the class of TCP/IP's property
         pages and TCP/IP itself (nettcpip.inf), in the prefix's language.
-        Wine patch 0254 makes the adapters of the Linux interfaces, and sends
+        Wine patch 0255 makes the adapters of the Linux interfaces, and sends
         the TCP/IP settings that the pages change to NetworkManager."""
         settings, inf = Path(assets) / 'settings', Path(assets) / 'inf/nettcpip.inf'
         if not (settings / 'netshell.dll').is_file() or not inf.is_file():
@@ -296,7 +296,7 @@ class Prefix:
         self.place(native / 'sxs/comctl32.dll', self.path / 'drive_c/ros/comctl32.dll')
         # Wine's 32-bit rundll32 under a name that gets ReactOS's shell DLLs:
         # rundll32.exe runs shell32's entry points that only ReactOS's shell32
-        # has in it (Wine 0299), as the Control Panel's Folder Options.
+        # has in it (Wine 0300), as the Control Panel's Folder Options.
         rundll32 = self.wine.parent.parent / 'lib/wine/i386-windows/rundll32.exe'
         if rundll32.is_file():
             self.place(rundll32, self.path / 'drive_c/ros/ros-rundll32.exe')
@@ -307,7 +307,7 @@ class Prefix:
 
     def registrations(self):
         """What a Wine update of the prefix rewrites or a locale change resets."""
-        # The device classes' icons (Wine patch 0304, place_settings).
+        # The device classes' icons (Wine patch 0305, place_settings).
         self.reg(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\reactos\res\setupapi.dll')
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')

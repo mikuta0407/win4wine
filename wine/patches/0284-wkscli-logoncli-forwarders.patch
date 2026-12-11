@@ -20,6 +20,10 @@ Scope: every prefix (a prefix gets them with its next update).
  dlls/wkscli/Makefile.in     |  3 ++
  dlls/wkscli/wkscli.spec     | 23 ++++++++++++++
  6 files changed, 108 insertions(+)
+ create mode 100644 dlls/logoncli/Makefile.in
+ create mode 100644 dlls/logoncli/logoncli.spec
+ create mode 100644 dlls/wkscli/Makefile.in
+ create mode 100644 dlls/wkscli/wkscli.spec
 
 diff --git a/configure b/configure
 index 79969a5..af0ee61 100755

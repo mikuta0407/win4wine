@@ -18,6 +18,7 @@ Scope: every program (Windows behaviour without biometric hardware).
  dlls/winbio/main.c      | 115 ++++++++++++++++++++++++++++++++++++++++++++++++
  dlls/winbio/winbio.spec |  24 +++++-----
  3 files changed, 131 insertions(+), 11 deletions(-)
+ create mode 100644 dlls/winbio/main.c
 
 diff --git a/dlls/winbio/Makefile.in b/dlls/winbio/Makefile.in
 index e2d7e87..6066f2e 100644

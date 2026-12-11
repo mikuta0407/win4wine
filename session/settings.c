@@ -79,7 +79,7 @@
  *
  * ReactOS's Network Connections (its netshell.dll and netcfgx.dll) list the
  * network adapters that Wine's setupapi.dll makes of the Linux interfaces
- * (Wine patch 0254), from adapters: a block of KEY=VALUE lines for each
+ * (Wine patch 0255), from adapters: a block of KEY=VALUE lines for each
  * Ethernet or wireless interface, the blocks apart by an empty line, with
  * index (the interface's index, which Wine's adapter has too), name, model
  * (the device's, from udev), uuid (the NetworkManager profile that the

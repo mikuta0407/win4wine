@@ -41,6 +41,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | Segoe UI、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント |
 | Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の 0113 で読みます） |
+| `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 
 取り出したファイルには手を加えません。prefix には、Windows 7 と同じく DLL の隣の言語のフォルダに MUI ファイルを置き
@@ -64,7 +65,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 ありません。`registry-network.reg` には、イメージの SYSTEM ハイブ（`Windows\System32\config\SYSTEM`。取り出して読むだけで、
 残しません）から、そのクラスのキーと `Control\Network` のキーを入れます。`Control\Network` の `Config`（コンポーネントの
 バインド）は入れず、Windows 7 と同じく netcfgx.dll がセッションのアダプタに合わせて作ります。アダプタのクラスはキーそのもの
-だけで、アダプタは Wine の 0254/0277 が Linux のインターフェイスから作ります。クラスの `IconPath` は `C:\w7\res\setupapi.dll` に
+だけで、アダプタは Wine の 0255/0278 が Linux のインターフェイスから作ります。クラスの `IconPath` は `C:\w7\res\setupapi.dll` に
 書き換えます。
 
 ## prefix（`prefix/win7.py`）
@@ -91,20 +92,20 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   デバイスのメタデータの置き場（`C:\ProgramData\Microsoft\Windows\DeviceMetadataStore`。無いとプロバイダーが終了します）を作ります
   （`stage` が毎回確かめ、登録はその `.reg` が変わったときだけ入れます）。コンピューター本体、Wine のデバイス（マウス・キーボードなど）、
   CUPS のプリンターが出ます。プリンターの右クリック（印刷ジョブの表示、通常使うプリンターに設定、印刷設定、プリンターのプロパティ）と
-  テスト ページの印刷も使えます。Wine 側はパッチ 0278（デバイスの木構造とプロパティ、private namespace、NDR の式、プリンターの変更通知の中身など）。
+  テスト ページの印刷も使えます。Wine 側はパッチ 0279（デバイスの木構造とプロパティ、private namespace、NDR の式、プリンターの変更通知の中身など）。
   Wine の更新は Windows 7 の DLL のクラスの登録（`InProcServer32`）も Wine の shell32 のもので上書きするので（シェル項目のマーシャラーが
   "Apartment" になり、スレッドの間で項目を渡せなかった。プリンター フォルダーは Wine のものに戻った）、更新のあとインターフェースの proxy と
   一緒に Windows 7 の登録に戻します。
 - 通知領域の音量: 上の表の `stobject` などを `system32` に置き、`registry-tray.reg` を入れます（「デバイスとプリンター」と同じく、
   登録はその `.reg` が変わったときだけ）。音量アイコンは Windows Audio サービス（Wine の 0245）が動いていることと装置のアイコン（0250）を
-  確かめて出ます。アイコンのクリックで開くフライアウト（`SndVol.exe -f`）は、Wine の 0251（ピーク メーター）、0279（タスクバーの上の
-  位置）、0280・0281（マウスで開いたときはフォーカス枠を出さない）で Windows 7 と同じに出ます。prefix は Windows 10 を名乗り、
+  確かめて出ます。アイコンのクリックで開くフライアウト（`SndVol.exe -f`）は、Wine の 0251（ピーク メーター）、0280（タスクバーの上の
+  位置）、0281・0282（マウスで開いたときはフォーカス枠を出さない）で Windows 7 と同じに出ます。prefix は Windows 10 を名乗り、
   `SndVol.exe` はそのときデスクトップの合成（Wine は有効と答えます）を前提にした枠を作るので、`SndVol.exe` だけ AppDefaults で
   Windows 7 にします。
 - 日付と時刻: 上の表の `timedate.cpl` を `system32` に置き、`registry-settings.reg` を入れます（`tray` と同じ）。Windows 7 の
-  timedate.cpl は shlwapi の序数 630 で「インターネット時刻」のタブを出すかを聞くので、Wine の 0287 がそれを持ちます。暦の関数
-  （0282）、wkscli と logoncli（0283）、マニフェストの無い DLL の activation context（0284）、プロパティ シートのページのフォント（0285）、
-  `Control_RunDLL` がアプレットに送るメッセージの順（0286）も要ります。「インターネット時刻」は XP と同じく Linux の NTP です（architecture.md）。
+  timedate.cpl は shlwapi の序数 630 で「インターネット時刻」のタブを出すかを聞くので、Wine の 0288 がそれを持ちます。暦の関数
+  （0283）、wkscli と logoncli（0284）、マニフェストの無い DLL の activation context（0285）、プロパティ シートのページのフォント（0286）、
+  `Control_RunDLL` がアプレットに送るメッセージの順（0287）も要ります。「インターネット時刻」は XP と同じく Linux の NTP です（architecture.md）。
 - サウンド: 上の表の `mmsys.cpl` を「日付と時刻」と同じく置きます。装置の一覧は、各装置に文書の無いインターフェースを
   求めるので Wine の 0252 がそれを返し（Windows 7 のセッションの 64bit だけ）、タイル表示で並べるので Wine の 0172 が list view の
   タイル表示を持ちます（タイルとアイコン・文字の位置は実機と同じ）。装置の名前は Wine の名前（「Out: default」など）で、状態の行
@@ -112,7 +113,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 - 電源オプション: 上の表の `powercfg.cpl` と `powercpl.dll` を同じく置き、`win7.py stage` が powercpl.dll の電源プランのオブジェクト
   （`{5BFF4E02-D379-4050-A382-C6504A980D46}`）だけを登録します（コンポーネントの残りはコントロール パネルの窓の電源オプションの
   ページで、Windows 7 のコントロール パネルの窓が要るので入れません）。開くのは詳細設定のダイアログで、引数の無い `powercfg.cpl` も
-  Wine の 0291 がそれにします。プランと値は Wine の 0290 の powrprof がレジストリから読み書きし、「OK」「適用」で書くのは 0174 の
+  Wine の 0292 がそれにします。プランと値は Wine の 0291 の powrprof がレジストリから読み書きし、「OK」「適用」で書くのは 0174 の
   `PSN_LASTCHANCEAPPLY` のときです。「既定のプランの復元」も使えます。選んだプランの「ディスプレイの電源を切る」「スリープ」
   「休止状態」はセッションが X の DPMS と logind のスリープにします（architecture.md）。dui70 と duser は Wine に無いので、
   Wine のプログラム（control.exe や rundll32.exe）に builtin を指定しません（指定すると powercpl.dll が読み込めませんでした）。
@@ -120,12 +121,12 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   （セッションはスタンバイから戻るとき `lock_on_suspend` のとおりロックします）。
 - システムのプロパティ: 上の表の `SystemPropertiesComputerName.exe` と `sysdm.cpl`、`netid.dll` を同じく置きます。Windows 7 の
   sysdm.cpl には `CPlApplet` が無く、Windows 7 と同じく `SystemPropertiesComputerName.exe` から開きます。「コンピューター名」タブ
-  の netid.dll には Wine の netjoin.dll（0292）と `NetpwNameValidate`（0293）が要り、シートとページが同じ Windows 7 の
-  Common Controls 6 になるよう、Wine の 0294 がこのプログラムに Windows 7 の Common Controls を使わせます。「変更」で決めた名前は
+  の netid.dll には Wine の netjoin.dll（0293）と `NetpwNameValidate`（0294）が要り、シートとページが同じ Windows 7 の
+  Common Controls 6 になるよう、Wine の 0295 がこのプログラムに Windows 7 の Common Controls を使わせます。「変更」で決めた名前は
   XP と同じく Wine の 0243 が Linux のホスト名にし（polkit がセッションの Windows 7 の見た目の画面でパスワードを聞きます）、
   Windows 7 と同じく再起動を求めるメッセージと「後で再起動する」が出ます。「システムの保護」と「リモート」のタブは入れていません。
-  スタート メニューの「コンピューター」の「プロパティ」（`control system`、Wine の 0298）は Windows 7 と同じくコントロール パネルの
-  「システム」のページ（systemcpl.dll）を開きます。ページが import する slc.dll の関数を Wine の 0297 が持ち（ライセンス認証は「状態を確認できません」）、エディションの名前と
+  スタート メニューの「コンピューター」の「プロパティ」（`control system`、Wine の 0299）は Windows 7 と同じくコントロール パネルの
+  「システム」のページ（systemcpl.dll）を開きます。ページが import する slc.dll の関数を Wine の 0298 が持ち（ライセンス認証は「状態を確認できません」）、エディションの名前と
   ロゴは `win7.py stage` が `C:\Windows\Branding` に置く basebrd.dll（と MUI）と shellbrd.dll から出ます。左の「システムの詳細設定」は
   `SystemPropertiesAdvanced.exe` の「詳細設定」タブを開きます。「リモートの設定」「システムの保護」はそのタブが無いので「コンピューター名」
   タブで開きます。「Service Pack 1」の行は `win7.py stage` がレジストリに書く `CSDVersion`（Windows 7 SP1 と同じ「Service Pack 1」
@@ -136,7 +137,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   開きません。Windows 7 の左にある「デバイス マネージャー」は mmc.exe が無いので出ません。
 - ディスプレイ: 上の表の `Display.dll` と `shgina.dll` を同じく置き、`registry-settings.reg` に入れます（コントロール パネルの項目、
   デスクトップの右クリックの「画面の解像度」）。どちらも Windows 7 のコントロール パネルの窓（スタート メニューの「コントロール
-  パネル」）の中のページです。窓の中の絵は 32bit のビットマップを縮めたもので、Wine の 0296 がアルファを残して縮めます（前は窓が
+  パネル」）の中のページです。窓の中の絵は 32bit のビットマップを縮めたもので、Wine の 0297 がアルファを残して縮めます（前は窓が
   空でした）。ページの移動は 32bit の dllhost の `IOpenControlPanel` を通るので、Wine の 0164 が 64bit のプログラムに 32bit の
   サーバーを出し、`win7.py stage` が ShellWindows の Wine の `InprocServer32`（64bit の側）を消します（Windows 7 と同じく
   explorer が持ちます）。「画面の解像度」で選ぶと Wine の 0177 の `AlignRects` で「適用」が有効になり、「適用」は 0178 の
@@ -148,8 +149,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   代わりに native）を置き、`registry-settings.reg` に入れます。個人設定にはエディションのライセンスの値
   （`Personalization-Enabled`）が要り、`win7.py stage` が `HKLM\Software\Wine\LicenseInformation` に入れます。ディスプレイの
   「配色の変更」と個人設定の「ウィンドウの色」は `desk.cpl,Advanced,@Advanced` で「ウィンドウの色とデザイン」を開き、Windows 7 と
-  同じ見た目です（Wine の 0183〜0185、0306、0307: dwmapi の序数 106、shlwapi の `SHPropertyBag_`、uxtheme の序数 69 `EnumThemeProperties`、
-  shell32 の `Control_RunDLL` の引数の読み方と themeui が作るクラス）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の 0308。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも 0308 です）。**既知の制限**: ここでの変更は「適用」「OK」を押しても
+  同じ見た目です（Wine の 0183〜0185、0307、0308: dwmapi の序数 106、shlwapi の `SHPropertyBag_`、uxtheme の序数 69 `EnumThemeProperties`、
+  shell32 の `Control_RunDLL` の引数の読み方と themeui が作るクラス）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の 0309。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも 0309 です）。**既知の制限**: ここでの変更は「適用」「OK」を押しても
   まだ反映されません（Windows 7 では「未保存のテーマ」ができますが、その仕組みは公開の情報からは追えませんでした）。「ClearType テキストの調整」は Windows 7 の
   cttune.exe を開き、選んだ設定（ClearType か標準、並び、コントラスト）を `HKCU\Control Panel\Desktop` に書きます。その後に
   起動したプログラムから効き（標準にしたときも、Wine の 0200 がセッションの fontconfig より優先します）、動いているシェルは次の
@@ -162,11 +163,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux のアカウントを扱います: `win7.py stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
   `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
-  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0312）、パスワードの有無（0313）、自分と他の人のパスワードの変更と
-  ヒント、名前、画像（shacct.dll の SAM、0315。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0316〜0318。ホームは残ります）が
+  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0313）、パスワードの有無（0314）、自分と他の人のパスワードの変更と
+  ヒント、名前、画像（shacct.dll の SAM、0316。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
+  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0317〜0319。ホームは残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
-  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0314）で開きます。**既知の制限**: パスワードの
+  XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（0315）で開きます。**既知の制限**: パスワードの
   削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
   オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
@@ -180,11 +181,11 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   が入れます。アイコンは icardres.dll の MUI にしかなく、Wine の 0187 が MUI からアイコンを取り出します。**既知の制限**:
   「保護者による制限」は Linux に相当するものが無く、開こうとするとユーザーの一覧を読んだ後でカテゴリのページに戻ります
   （原因は未解明）。CardSpace は Windows と同じ「Windows CardSpace サービスを開始できません」のメッセージを出します（.NET 3.0 の
-  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0319 の vaultcli.dll が
+  サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の 0320 の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
 - 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・
-  キーボードと言語・管理）が開きます。intl.cpl が kernel32 に求める関数（ポリシーの確認、変更の通知、言語の属性）は Wine の 0310 です。
+  キーボードと言語・管理）が開きます。intl.cpl が kernel32 に求める関数（ポリシーの確認、変更の通知、言語の属性）は Wine の 0311 です。
   ポリシーは Windows と同じ `Software\Policies\Microsoft\Control Panel\International` の値を読みます（値が無ければすべて出ます）。
   表示言語を選ぶ欄は、エディションが許す表示言語の数（`Kernel-MUI-Number-Allowed`）が 1 のとき出ないので、Ultimate/Enterprise
   以外では `win7.py stage` が 1 にします。形式の変更は `HKCU\Control Panel\International` に書かれ、タスク バーの時計も追従します。
@@ -209,36 +210,36 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 - 「コンピューターの簡単操作」と「自動再生」: Windows 7 の画面は開きますが、拡大鏡・ナレーター・自動再生などを Linux 側に結ぶものが
   無いので入れていません（カテゴリは「表示する項目がありません」になります）。
 - コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`
-  を起動し、Wine の shell32 にはその入口が無いので、Wine の 0299 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
+  を起動し、Wine の shell32 にはその入口が無いので、Wine の 0300 が `C:\w7\w7-rundll32.exe`（`win7.py stage` が置く Wine の rundll32 の
   複製。WINE_PROGRAMS でないので Windows 7 の shell32 を使います）で動かし直します。Windows 7 と同じダイアログが開きます。「既定の
   プログラム」は Windows 7 のページ、「キーボード」「マウス」「プログラムの追加と削除」は Wine のダイアログです。「詳細な電源オプション」
-  は `control.exe "powercfg.cpl",詳細な電源オプション` で、名前は applet を選ぶだけなので（Wine の 0300。前は名前が引数として渡り、
+  は `control.exe "powercfg.cpl",詳細な電源オプション` で、名前は applet を選ぶだけなので（Wine の 0301。前は名前が引数として渡り、
   powercfg.cpl がコントロール パネルの窓のページを開こうとして何も開きませんでした）、引数の無いときと同じく詳細設定のダイアログが
   開きます。そのダイアログは SysLink を持ち、powercfg.cpl は活性化コンテキストを外して（NULL で）作るので、Common Controls 6 の
   マニフェストを持たないプロセス（Wine の rundll32.exe）からは開きません（control.exe からは開きます）。Windows 7 の「電源オプション」
   のページ（powercpl.dll）は、実機と同じく「お気に入りのプラン」にバランスと省電力、「追加のプラン」に高パフォーマンスを出します
-  （プランの「パーソナリティ」の値は、実機と同じく既定のプランの GUID です。Wine の 0290。バッテリ メーターの Flyout のキーは
+  （プランの「パーソナリティ」の値は、実機と同じく既定のプランの GUID です。Wine の 0291。バッテリ メーターの Flyout のキーは
   `prefix/win7.py` が実機と同じく入れます）。
   「管理ツール」は空のフォルダーです（Windows 7 の項目は mmc のスナップイン（コンピューターの管理、サービス、イベント ビューアー、
   タスク スケジューラなど）か、Wine に無いもの（ODBC の odbcad32、メモリ診断、iSCSI、PowerShell）を開くので入れていません）。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
-  暦の関数を使うので、Wine の 0282 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
-  （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も 0282 で Windows 7 に
+  暦の関数を使うので、Wine の 0283 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
+  （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も 0283 で Windows 7 に
   合わせています（XP でも同じ書式です）。カレンダーが数字の前に入れる左から右への記号は、Windows と同じく描きません（0170）。
 - ネットワーク接続: 上の表のネットワークのファイルを置きます。Windows 7 と同じく、コントロール パネルの「ネットワークとインターネット」の
   「ネットワークと共有センター」の「アダプターの設定の変更」から開きます（`ncpa.cpl` からも）。共有センターの地図（このコンピューター →
   ネットワーク → インターネット）とアクティブなネットワーク（名前、場所、アクセスの種類、接続）は、Windows 7 ではネットワークの場所の
-  認識（NLA）のサービスの非公開の Network List Manager が出すもので、Wine の netprofm.dll（0275）がプロセスの中で持ちます。
+  認識（NLA）のサービスの非公開の Network List Manager が出すもので、Wine の netprofm.dll（0276）がプロセスの中で持ちます。
   ネットワークはゲートウェイの MAC と DNS サフィックスで見分け、Windows 7 と同じく「ネットワーク」「ネットワーク 2」…と名前を付けて
   レジストリ（`NetworkList`）に残します。ゲートウェイの無いインターフェイスは「識別されていないネットワーク」です。通知領域には
   ネットワークのアイコン（pnidui.dll）が出て、クリックで Windows 7 と同じフライアウト（VAN.dll。「現在の接続先」、ネットワークと
-  アクセス、「ネットワークと共有センターを開く」。0276/0310）が開きます。Windows 7 ではネットワーク接続のサービス（netman）が接続を持ちますが、
-  prefix にそのサービスは無いので、Wine の netman.dll（0259）が接続マネージャーをプロセスの中に作ります（`win7.py stage` が
-  クラスに `LocalServerInProcess` を付け、Wine の 0258 がローカル サーバーの求めをプロセスの中にします）。接続は Linux の
-  Ethernet と無線のインターフェイスで（0254/0277。名前の変更は 0263）、「プロパティ」は Windows 7 と同じコンポーネントの一覧と
-  アイコンと日本語の名前（0255）を出し、「インターネット プロトコル バージョン 4 (TCP/IPv4)」のプロパティは今の設定（NetworkManager
+  アクセス、「ネットワークと共有センターを開く」。0277/0311）が開きます。Windows 7 ではネットワーク接続のサービス（netman）が接続を持ちますが、
+  prefix にそのサービスは無いので、Wine の netman.dll（0260）が接続マネージャーをプロセスの中に作ります（`win7.py stage` が
+  クラスに `LocalServerInProcess` を付け、Wine の 0259 がローカル サーバーの求めをプロセスの中にします）。接続は Linux の
+  Ethernet と無線のインターフェイスで（0255/0278。名前の変更は 0264）、「プロパティ」は Windows 7 と同じコンポーネントの一覧と
+  アイコンと日本語の名前（0256）を出し、「インターネット プロトコル バージョン 4 (TCP/IPv4)」のプロパティは今の設定（NetworkManager
   のプロファイル）を出して、「OK」で IP アドレス、サブネット マスク、デフォルト ゲートウェイ、DNS サーバーを NetworkManager の
-  プロファイルに書きます（0260、0261。設定の補助の `ipv4-set`）。Windows 7 と同じく、新しいアドレスはその場で効き、再起動は求めません（TCP/IP の画面は NetBIOS over TCP/IP のサービス（NetBT）のキーを開けないと再起動を求めるので、`win7.py stage` がそのキーを入れます）。「状態」と「詳細」は今のアドレスを出します。「状態」の
+  プロファイルに書きます（0261、0262。設定の補助の `ipv4-set`）。Windows 7 と同じく、新しいアドレスはその場で効き、再起動は求めません（TCP/IP の画面は NetBIOS over TCP/IP のサービス（NetBT）のキーを開けないと再起動を求めるので、`win7.py stage` がそのキーを入れます）。「状態」と「詳細」は今のアドレスを出します。「状態」の
   IPv4/IPv6 の接続は、ネットワークの場所の認識（NLA）のサービスが無いので「接続していません」と出ます。「無効にする」「診断する」は
   何もしません。TCP/IP のコンポーネントの通知オブジェクト（tcpipcfg.dll、netcfgx.dll）は INF からの登録なので、`win7.py stage`
   が登録します。
@@ -339,6 +340,10 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   `C:\xp\linux-apps\relaunch.tsv` に名前・コマンド・アイコンを書き、proxy が Windows 7 の shell32 と同じ窓のプロパティ
   （AppUserModel の RelaunchCommand、RelaunchIconResource、RelaunchDisplayNameResource）に付けます。以前は題が "proxy" でした）。
 - Linux のトレイアイコン（StatusNotifierItem と XEmbed）は、Windows 7 の通知領域に出ます（Wine の 0124）。
+- サウンド: XP のシェルと同じく、ログオン、ログオフ、終了（シャットダウンと再起動）でサウンド スキームの音を鳴らします
+  （`session/playsound.c`）。起動してから最初のログオンは Windows 7 の起動音（`imageres.dll` のもの。「サウンド」の
+  「Windows スタートアップのサウンドを再生する」が切ってあれば鳴らしません）、2 回目からはログオンの音です。
+  メッセージ ボックスと MessageBeep はスキームの音を鳴らします（Wine の 0253。前は X のベル）。
 - 日本語入力は XP のシェルと同じ fcitx5 + Mozc です。入力モード（「あ」など）は通知領域に出て、Wine のアプリでは窓の中で
   変換します。
 - Windows のアプリがスタートメニューに作るショートカットは、「すべてのプログラム」に並びます。
@@ -385,9 +390,9 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   入り、選ぶとすべての窓を最小化します（Windows 7 では、デスクトップを見せたあと元に戻せますが、ここでは窓ごとに戻します）。
 - 窓の枠とキャプションのボタンは Windows 7 ベーシックと同じ大きさです（枠 8 px、最小化・最大化・閉じるのボタン 31x17。Wine の
   0116。Windows 7 SP1 の実機で同じ位置・大きさの Notepad と画素ごとに比べています）。ダイアログやメッセージ ボックスなど、
-  大きさを変えられない窓も、実機と同じくキャプションがあれば同じ 8 px の枠です（Wine の 0288。広がった枠ではサイズは変わりません）。
+  大きさを変えられない窓も、実機と同じくキャプションがあれば同じ 8 px の枠です（Wine の 0289。広がった枠ではサイズは変わりません）。
 - コントロール パネルのアプレット（「日付と時刻」など）は、実機と同じくキャプションにアプレットのアイコンが出て、タスクバーにボタンが
-  あります（Wine の 0289）。
+  あります（Wine の 0290）。
 - メニュー（メニュー バーとポップアップ）は Windows 7 のテーマで描きます（Wine の 0117、0129）。項目の大きさや文字の位置、影は
   実機と画素ごとに同じです（ClearType の色を除く）。Windows 7 の既定どおりキーボードの手掛かりは隠れ、アクセス キーの下線は
   Alt や F10 でメニューを使う間だけ出ます。

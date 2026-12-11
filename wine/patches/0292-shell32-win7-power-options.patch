@@ -11,7 +11,7 @@ the page needs Windows 7's Control Panel window.
 Change: in the Windows 7 session, powercfg.cpl without parameters opens its
 page (shell:::{025A5937-A6BE-4686-A844-36FE4BEC8B6D}) when powercpl.dll's
 page is registered; otherwise it is launched as "powercfg.cpl,,3", the
-advanced settings (patches 0290 and 0174).
+advanced settings (patches 0291 and 0174).
 Scope: the Windows 7 session (WIN4WINE_SHELL=win7).
 ---
  dlls/shell32/control.c | 29 ++++++++++++++++++++++++++++-

@@ -45,6 +45,9 @@ to every prefix.
  dlls/netprofm/resource.h         |   23 +
  po/ja.po                         |   12 +
  8 files changed, 2438 insertions(+), 2 deletions(-)
+ create mode 100644 dlls/netprofm/netprofm.rc
+ create mode 100644 dlls/netprofm/private.c
+ create mode 100644 dlls/netprofm/resource.h
 
 diff --git a/dlls/netprofm/Makefile.in b/dlls/netprofm/Makefile.in
 index 46af13b..b02a50a 100644

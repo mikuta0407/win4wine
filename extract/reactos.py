@@ -55,11 +55,11 @@ FILES = {
     # (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
     # System Properties with its Computer Name tab (netid.dll), Display
     # Properties with its adapter and monitor pages, and Network Connections
-    # (netshell.dll, netcfgx.dll; Wine patches 0253 and 0254).
+    # (netshell.dll, netcfgx.dll; Wine patches 0254 and 0255).
     **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
     # TCP/IP's names for Network Connections (prefix/reactos.py network).
     'inf/nettcpip.inf': 'inf/nettcpip.inf',
-    # The Hardware tabs' mouse and keyboard devices (Wine patch 0304).
+    # The Hardware tabs' mouse and keyboard devices (Wine patch 0305).
     **{f'inf/{name}': f'inf/{name}' for name in ('msmouse.inf', 'keyboard.inf', 'input.inf')},
     # The cursors are read from user32.dll's resources (greeter/cursors.c).
     'system32/user32.dll': 'resources/user32.dll',

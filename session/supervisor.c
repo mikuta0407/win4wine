@@ -837,11 +837,12 @@ static void start_shares(void)
     g_free(share);
 }
 
-/* An event of XP's sound scheme (the XP shell only), as XP plays it. */
+/* An event of XP's or Windows 7's sound scheme, as they play it (or
+ * "--startup", Windows 7's startup sound; session/playsound.c). */
 static Proc *play_sound(const char *event)
 {
     char *player = bridge("playsound.exe");
-    if (!S.xp || !is_file(player)) {
+    if ((!S.xp && !S.win7) || !is_file(player)) {
         g_free(player);
         return NULL;
     }
@@ -850,6 +851,24 @@ static Proc *play_sound(const char *event)
     g_strfreev(command);
     g_free(player);
     return p;
+}
+
+/* The sound of a logon: the startup sound at the first logon since the
+ * machine started (Windows 7's own, from imageres.dll), the logon sound at
+ * the others, as XP and Windows 7 play them. The kernel's boot id tells the
+ * first one: the state folder keeps the last one seen. */
+static void play_logon_sound(void)
+{
+    char *boot = read_text("/proc/sys/kernel/random/boot_id");
+    char *stamp = path(S.state, "boot-id", NULL);
+    char *seen = read_text(stamp);
+    bool first = !boot || !seen || strcmp(g_strstrip(boot), g_strstrip(seen));
+    if (boot)
+        g_file_set_contents(stamp, boot, -1, NULL);
+    play_sound(!first ? "WindowsLogon" : S.win7 ? "--startup" : "SystemStart");
+    g_free(boot);
+    g_free(seen);
+    g_free(stamp);
 }
 
 /* The session's keyboard layout from XP's or Windows 7's input languages
@@ -1399,10 +1418,11 @@ static bool end_requested(Proc *shell)
     close_guard();
     show_welcome("logoff");
     wait_welcome(5);
-    Proc *sound = play_sound("WindowsLogoff");
+    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7 play them */
+    Proc *sound = play_sound(!strcmp(request, "logoff") ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
-        proc_wait(sound, 10); /* XP's log off sound ends before the session */
+        proc_wait(sound, 10); /* the log off sound ends before the session */
     char *extra = g_strdup_printf(",\n  \"request\": \"%s\"", request);
     status_write("ending", extra);
     g_free(extra);
@@ -1563,7 +1583,7 @@ static void run(void)
                 g_free(extra);
                 hide_welcome();
                 if (attempt == 1)
-                    play_sound("SystemStart");
+                    play_logon_sound();
                 start_guard();
                 start_removable();
                 /* One at a time, while the desktop is already usable */

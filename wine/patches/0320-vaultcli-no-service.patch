@@ -20,6 +20,9 @@ Scope: every program (no vaults, as without the service).
  dlls/vaultcli/main.c        | 85 +++++++++++++++++++++++++++++++++++++++++++++
  dlls/vaultcli/vaultcli.spec | 27 ++++++++++++++
  5 files changed, 120 insertions(+)
+ create mode 100644 dlls/vaultcli/Makefile.in
+ create mode 100644 dlls/vaultcli/main.c
+ create mode 100644 dlls/vaultcli/vaultcli.spec
 
 diff --git a/configure b/configure
 index 917aa60..bd1a067 100755

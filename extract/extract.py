@@ -65,7 +65,7 @@ FILES = {
     # XP's own settings dialogs for the Control Panel, whose changes reach the
     # Linux system through Wine patch 0237 and session/settings.c (prefix/extras.py).
     # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-    # whose devices Wine patch 0304 matches against msmouse.inf and
+    # whose devices Wine patch 0305 matches against msmouse.inf and
     # keyboard.inf, under input.inf's USB input device; their class icons are
     # XP's setupapi.dll's, which the prefix keeps apart from Wine's);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf

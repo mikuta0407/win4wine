@@ -85,7 +85,7 @@ INTL_NATIVE = ('intl.cpl', 'input', 'syssetup', 'sfcfiles')
 # patch 0243 lets rename the Linux system. Wine has none of its own.
 SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'powercfg.cpl', 'batmeter.dll', 'mmsys.cpl', 'mmdriver.inf',
             'sndvol32.exe', 'sysdm.cpl', 'netid.dll')
-# The INFs of the mouse and keyboard devices that Wine patch 0304 makes of the
+# The INFs of the mouse and keyboard devices that Wine patch 0305 makes of the
 # Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 DEVICE_INFS = ('msmouse.inf', 'keyboard.inf', 'input.inf')
 # XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -130,7 +130,7 @@ READ_ONLY_SHARE = (struct.pack('<BBHIIII', 1, 0, 0x8004, 0, 0, 0, 20)       # th
 # and netcfgx.dll (assets/tray), and the wired and wireless authentication DLLs
 # netshell.dll loads (assets/connections). Wine's own netcfgx.dll and
 # wzcsapi.dll stay everywhere but in XP Explorer. Wine's netman.dll serves the
-# connections in the process (Wine patches 0258 and 0259), as XP's Network
+# connections in the process (Wine patches 0259 and 0260), as XP's Network
 # Connections service does: its managers, a LAN connection and the group
 # policies, which XP's folder asks whether the user may change connections.
 # XP's Explorer loads the folder's object in the notification area
@@ -210,7 +210,7 @@ def registry(xpx, language='en'):
     # extraction without it leaves XP Explorer with Wine's too.
     r.add(r'HKCU\Software\Wine\DllOverrides', 'actxprxy', 'builtin')
     # The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-    # patch 0304; extras() places it).
+    # patch 0305; extras() places it).
     r.add(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\xp\res\setupapi.dll')
     r.add(r'HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides', 'actxprxy', 'native,builtin')
     for iid, name in TRAY_INTERFACES:
