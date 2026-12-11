@@ -47,6 +47,7 @@ a message pump hook. XP's and ReactOS's shell modules do not register one.
  dlls/user32/message.c   | 194 +++++++++++++++++++++++++++++++++++++++++++++++-
  dlls/user32/user32.spec |  10 +--
  5 files changed, 262 insertions(+), 10 deletions(-)
+ create mode 100644 dlls/samlib/main.c
 
 diff --git a/dlls/samlib/Makefile.in b/dlls/samlib/Makefile.in
 index 6b4a15f..585f7f2 100644

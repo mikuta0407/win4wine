@@ -19,7 +19,7 @@ menu's arrows and the caption buttons match it pixel for pixel (with
 Windows 7's Marlett, which prefix/win7.py copies from the media).
 Scope: the Windows 7 shell's session.
 ---
- dlls/win32u/freetype.c |   11 +++++++++++
+ dlls/win32u/freetype.c | 11 +++++++++++
  1 file changed, 11 insertions(+)
 
 diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c

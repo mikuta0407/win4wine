@@ -1,0 +1,110 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] control: Open Control Panel items by canonical name in the Windows 7 shell
+
+Purpose: the network flyout's "Open Network and Sharing Center" link
+opened nothing.
+Windows behavior: Windows 7's control.exe takes "/name NAME [/page PAGE]"
+(documented: "Executing Control Panel Items") and opens the item with that
+canonical name; the flyout runs "control.exe /name
+Microsoft.NetworkAndSharingCenter".
+Wine before: control.exe passed "/name ..." to Control_RunDLL as a file.
+Change: in the Windows 7 shell's session, "/name NAME [/page PAGE]" opens
+the item with the Open Control Panel object (IOpenControlPanel::Open,
+Wine patch 0318).
+Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7).
+---
+ programs/control/Makefile.in |  2 +-
+ programs/control/control.c   | 54 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/programs/control/Makefile.in b/programs/control/Makefile.in
+index 52979d1..8962a65 100644
+--- a/programs/control/Makefile.in
++++ b/programs/control/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = control.exe
+-IMPORTS   = shell32 user32 comctl32
++IMPORTS   = shell32 ole32 user32 comctl32
+ 
+ EXTRADLLFLAGS = -mwindows -municode
+ 
+diff --git a/programs/control/control.c b/programs/control/control.c
+index 7c3bd8e..f44ac66 100644
+--- a/programs/control/control.c
++++ b/programs/control/control.c
+@@ -23,7 +23,9 @@
+ 
+ #include <stdio.h>
+ #include <string.h>
++#include <wchar.h>
+ #include <windows.h>
++#include <objbase.h>
+ #include <commctrl.h>
+ #include <shellapi.h>
+ #include "wine/win4wine.h"
+@@ -125,6 +127,55 @@ static void launch_system_page(void)
+     launch_folder(L"shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}");
+ }
+ 
++/* In the Windows 7 shell's session, "control /name NAME [/page PAGE]" opens
++ * the Control Panel item with that canonical name (Windows 7's network flyout
++ * opens Microsoft.NetworkAndSharingCenter so) with the Open Control Panel
++ * object (IOpenControlPanel, documented in the Windows SDK). */
++typedef struct IOpenControlPanel IOpenControlPanel;
++typedef struct IOpenControlPanelVtbl
++{
++    HRESULT (STDMETHODCALLTYPE *QueryInterface)(IOpenControlPanel *iface, REFIID riid, void **out);
++    ULONG (STDMETHODCALLTYPE *AddRef)(IOpenControlPanel *iface);
++    ULONG (STDMETHODCALLTYPE *Release)(IOpenControlPanel *iface);
++    HRESULT (STDMETHODCALLTYPE *Open)(IOpenControlPanel *iface, const WCHAR *name, const WCHAR *page, IUnknown *site);
++} IOpenControlPanelVtbl;
++struct IOpenControlPanel { const IOpenControlPanelVtbl *lpVtbl; };
++
++static const CLSID CLSID_OpenControlPanel = {0x06622d85, 0x6856, 0x4460, {0x8d, 0xe1, 0xa8, 0x19, 0x21, 0xb4, 0x1c, 0x4b}};
++static const IID IID_IOpenControlPanel = {0xd11ad862, 0x66de, 0x4df4, {0xbf, 0x6c, 0x1f, 0x56, 0x21, 0x99, 0x6a, 0xf1}};
++
++static void launch_by_name(const WCHAR *cmdline)
++{
++    WCHAR **argv;
++    const WCHAR *name = NULL, *page = NULL;
++    IOpenControlPanel *panel;
++    HRESULT hr = E_FAIL;
++    int argc, i;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    if (!(argv = CommandLineToArgvW(cmdline, &argc))) return;
++    for (i = 0; i + 1 < argc; i += 2)
++    {
++        if (!lstrcmpiW(argv[i], L"/name")) name = argv[i + 1];
++        else if (!lstrcmpiW(argv[i], L"/page")) page = argv[i + 1];
++        else break;
++    }
++    if (name && i == argc)
++    {
++        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
++        if (SUCCEEDED(CoCreateInstance(&CLSID_OpenControlPanel, NULL, CLSCTX_INPROC_SERVER, &IID_IOpenControlPanel,
++                                       (void **)&panel)))
++        {
++            hr = panel->lpVtbl->Open(panel, name, page, NULL);
++            panel->lpVtbl->Release(panel);
++        }
++        CoUninitialize();
++        LocalFree(argv);
++        ExitProcess(SUCCEEDED(hr) ? 0 : 1);
++    }
++    LocalFree(argv);
++}
++
+ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nCmdShow)
+ {
+     InitCommonControls();
+@@ -135,6 +186,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+         launch(lpszCmdLine);
+     }
+ 
++    if (!wcsnicmp(lpszCmdLine, L"/name", 5))
++        launch_by_name(lpszCmdLine);
++
+     if (win4wine_external_shell() && !lstrcmpiW(lpszCmdLine, L"USERPASSWORDS2"))
+         launch_user_accounts();
+ 

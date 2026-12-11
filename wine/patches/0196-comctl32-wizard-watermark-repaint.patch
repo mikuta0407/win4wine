@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: a Wizard97 page change repaints the watermark's area
+
+Purpose: the pages after a wizard's welcome page no longer keep strips of
+its watermark picture beside and below them (XP's Add Network Place
+Wizard).
+Wine before: a Wizard97 sheet paints an exterior page's watermark on the
+sheet itself, from the top down to the bottom line. On a page change only
+the header band was invalidated, so the margins beside and below an
+interior page kept the watermark's pixels.
+Change: a Wizard97 sheet with PSH_WATERMARK invalidates its whole area
+above the bottom line on every page change.
+Evidence: the Add Network Place Wizard on the bench: before, a dark strip
+along the left edge and the bottom of every page after the welcome page;
+after, the dialog's colour there, and the welcome and Completing pages
+still show the watermark. No probe (pixels).
+Scope: all programs; Wizard97 wizards with a watermark.
+Upstream: maybe: small and general, but its evidence is a screenshot, not a probe or a conformance test.
+---
+ dlls/comctl32/propsheet.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index 336eddd..fee5b90 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -2316,6 +2316,22 @@ static BOOL PROPSHEET_SetCurSel(HWND hwndDlg,
+     InvalidateRect(hwndDlg, &r, TRUE);
+   }
+ 
++  /* An exterior page's watermark is painted on the sheet around the page:
++   * repaint everything above the bottom line, or the next page keeps its
++   * edges beside and below it. */
++  if ( (psInfo->ppshheader.dwFlags & (PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)) &&
++       (psInfo->ppshheader.dwFlags & PSH_WATERMARK) )
++  {
++    HWND hwndLine = GetDlgItem(hwndDlg, IDC_SUNKEN_LINE);
++    RECT r;
++
++    GetClientRect(hwndLine, &r);
++    MapWindowPoints(hwndLine, hwndDlg, (LPPOINT) &r, 2);
++    SetRect(&r, 0, 0, r.right, r.top);
++
++    InvalidateRect(hwndDlg, &r, TRUE);
++  }
++
+   /*
+    * Display the new page.
+    */

@@ -122,3 +122,11 @@ python3 "$root/tests/font_parser.py"
 compile "$out/classic-start-sizing-test.exe" -municode \
     "$root/tests/classic-start-sizing.c" "$out/classic-start-sizing-res.o" \
     -luxtheme -lcomctl32 -lgdi32
+compile "$out/wallpaper-style-test.exe" -municode "$root/tests/wallpaper-style.c" -luser32 -lgdi32 -ladvapi32
+compile "$out/wizard-title-test.exe" -municode "$root/tests/wizard-title.c" -lcomctl32 -luser32
+compile "$out/richedit-face-test.exe" -municode "$root/tests/richedit-face.c" -lgdi32 -luser32
+compile "$out/propsheet-actctx-test.exe" -municode "$root/tests/propsheet-actctx.c" -luser32 -lkernel32
+compile "$out/msxml-load-dispatch-test.exe" -municode "$root/tests/msxml-load-dispatch.c" -lole32 -loleaut32
+compile "$out/unc-zone-test.exe" -municode "$root/tests/unc-zone.c" -lurlmon -lole32
+# NtCurrentTeb() reads %gs:0x30, which GCC takes for a read near address zero.
+compile "$out/gs-base-test.exe" -Wno-unused-parameter -Wno-array-bounds "$root/tests/gs-base.c"

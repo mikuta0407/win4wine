@@ -1,0 +1,149 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, wineboot, winsta: Windows 7's Start menu switches users
+
+Purpose: the Windows 7 session's Start menu had no "Switch User" in its
+shut down menu; it should lock the session and show the display manager's
+logon screen, as Windows 7 shows its own.
+Windows behavior: measured on Windows 7 SP1 Professional (tests in
+.local/probes/w7/fus): GetVersionEx's wSuiteMask is VER_SUITE_SINGLEUSERTS
+(0x100), KUSER_SHARED_DATA's SuiteMask 0x110 (with VER_SUITE_TERMINAL) and
+its ActiveConsoleId 1; IsOS(OS_FASTUSERSWITCHING) and
+IsOS(OS_PERSONALTERMINALSERVER) are TRUE. Windows 7's shlwapi answers
+IsOS(OS_FASTUSERSWITCHING) from the suite mask and the license value
+TerminalServices-RemoteConnectionManager-AllowMultipleSessions (traced in
+Wine: NtQueryLicenseValue). The Start menu's Switch User calls
+WinStationDisconnect for the current session (traced in Wine).
+Wine before: a version read from the registry had no suite mask (a FIXME),
+so both IsOS answers were FALSE and the item was left out;
+WinStationDisconnect was a stub.
+Change: in the Windows 7 session a workstation's registry version has
+VER_SUITE_SINGLEUSERTS, wineboot adds VER_SUITE_TERMINAL to the shared
+data's suite mask and sets its console session to 1, and
+WinStationDisconnect of the current session writes "switch" to the
+session's lock request file (WIN4WINE_LOCK_REQUEST, as LockWorkStation does
+since patch 0203): the session locks the screen and then runs dm-tool
+switch-to-greeter. prefix/win7.py sets the license value.
+Scope: the suite mask and console session in the Windows 7 shell only;
+WinStationDisconnect in any external shell session (elsewhere it stays
+unimplemented).
+---
+ dlls/ntdll/version.c         |  6 ++++++
+ dlls/winsta/main.c           | 37 +++++++++++++++++++++++++++++++++++++
+ dlls/winsta/winsta.spec      |  2 +-
+ programs/wineboot/wineboot.c |  7 +++++++
+ 4 files changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/version.c b/dlls/ntdll/version.c
+index 5a11a6f..7956caf 100644
+--- a/dlls/ntdll/version.c
++++ b/dlls/ntdll/version.c
+@@ -31,6 +31,7 @@
+ #include "wine/debug.h"
+ #include "ntdll_misc.h"
+ #include "ddk/wdm.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ver);
+ 
+@@ -364,6 +365,11 @@ static BOOL get_nt_registry_version( RTL_OSVERSIONINFOEXW *version )
+         }
+ 
+         /* FIXME: get wSuiteMask */
++        /* win4wine: Windows 7 (SP1, Professional) reports Single User
++         * Terminal Services; its shlwapi's IsOS(OS_FASTUSERSWITCHING), which
++         * the Start menu's Switch User needs, is FALSE without it. */
++        if (version->wProductType == VER_NT_WORKSTATION && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            version->wSuiteMask = VER_SUITE_SINGLEUSERTS;
+     }
+ 
+     NtClose( hkey );
+diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
+index 5a6fb79..8c36907 100644
+--- a/dlls/winsta/main.c
++++ b/dlls/winsta/main.c
+@@ -24,6 +24,7 @@
+ #include "winternl.h"
+ #include "wine/debug.h"
+ #include "winsta.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winsta);
+ 
+@@ -97,3 +98,39 @@ BOOLEAN WINAPI WinStationIsSessionRemoteable( HANDLE server, ULONG logon_id, BOO
+     if (remoteable) *remoteable = FALSE;
+     return TRUE;
+ }
++
++/* win4wine: in an external shell's session, disconnecting the console session
++ * (Windows 7's Start menu "Switch User") locks the screen and shows the display
++ * manager's logon screen: the session's supervisor reads the request (as
++ * LockWorkStation's, patch 0195) and the lock screen switches to the logon
++ * screen. As on Windows, it returns without waiting. */
++static BOOL request_switch_user(void)
++{
++    WCHAR path[MAX_PATH];
++    HANDLE file;
++    DWORD written;
++    BOOL ret;
++
++    if (!win4wine_external_shell() || GetEnvironmentVariableW( L"WIN4WINE_LOCK_REQUEST", path, MAX_PATH ) - 1 >= MAX_PATH - 1)
++        return FALSE;
++    file = CreateFileW( path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
++    if (file == INVALID_HANDLE_VALUE)
++    {
++        ERR( "cannot record the request in %s\n", debugstr_w(path) );
++        return FALSE;
++    }
++    ret = WriteFile( file, "switch\n", 7, &written, NULL );
++    CloseHandle( file );
++    return ret;
++}
++
++BOOLEAN WINAPI WinStationDisconnect( HANDLE server, ULONG logon_id, BOOLEAN wait )
++{
++    TRACE( "%p %lu %d\n", server, logon_id, wait );
++    if (!server && logon_id == LOGONID_CURRENT
++        && request_switch_user())
++        return TRUE;
++    FIXME( "%p %lu %d: not supported\n", server, logon_id, wait );
++    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
++    return FALSE;
++}
+diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
+index f76241c..04d18ca 100644
+--- a/dlls/winsta/winsta.spec
++++ b/dlls/winsta/winsta.spec
+@@ -25,7 +25,7 @@
+ @ stub WinStationConnectA
+ @ stub WinStationConnectCallback
+ @ stub WinStationConnectW
+-@ stub WinStationDisconnect
++@ stdcall WinStationDisconnect(long long long)
+ @ stub WinStationEnumerateA
+ @ stub WinStationEnumerateLicenses
+ @ stub WinStationEnumerateProcesses
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 7e23967..f627fb8 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -83,6 +83,7 @@
+ #include <newdev.h>
+ #include "wine/win4wine.h"
+ #include "resource.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wineboot);
+ 
+@@ -350,6 +351,12 @@ static void create_user_shared_data(void)
+     data->NtMajorVersion              = version.dwMajorVersion;
+     data->NtMinorVersion              = version.dwMinorVersion;
+     data->SuiteMask                   = version.wSuiteMask;
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && (version.wSuiteMask & VER_SUITE_SINGLEUSERTS))
++    {
++        /* Windows 7 SP1 Professional: SuiteMask 0x110 (GetVersionEx 0x100), console session 1 */
++        data->SuiteMask |= VER_SUITE_TERMINAL;
++        data->ActiveConsoleId = 1;
++    }
+     wcscpy( data->NtSystemRoot, L"C:\\windows" );
+ 
+     UnmapViewOfFile( data );

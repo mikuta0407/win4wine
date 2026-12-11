@@ -33,7 +33,7 @@ entries do not fit is ignored, as if there were none (a program can write
 the attribute by hand, and the rest of the server must not see it). Only the
 control flags AUTO_INHERITED and PROTECTED go into the descriptor. A list
 written from now on carries the mark 0x80000000 in its control flags (the
-new rules, which 0227 reads; the mark stays out
+new rules, which 0235 reads; the mark stays out
 of the descriptor).
 Evidence: tests/recycle.c run with XP's shell32. Before, the first delete
 brings the message; with the DACL kept it does not, INFO2 is sound (a

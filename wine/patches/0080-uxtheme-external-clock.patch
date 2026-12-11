@@ -18,6 +18,7 @@ Old patches: 0019.
  dlls/uxtheme/system.c     |   1 +
  dlls/uxtheme/uxthemedll.h |   2 +
  4 files changed, 157 insertions(+)
+ create mode 100644 dlls/uxtheme/clock.c
 
 diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
 index 71aa376..1e29b12 100644
