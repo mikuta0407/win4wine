@@ -27,6 +27,10 @@
   </resistance>
   <keyboard>
     <keybind key="A-F4"><action name="Close" /></keybind>
+    <!-- Task Manager, as Windows (the proxy reads shellkeys.tsv; a random
+         number, as labwc numbers its own writes from 1) -->
+    <keybind key="C-A-Delete"><action name="Execute" command="sh -c 'printf &quot;%s task-manager\n&quot; $(od -An -N4 -tu4 /dev/urandom) &gt; &quot;$WIN4WINE_IPC/shellkeys.new&quot; &amp;&amp; mv -f &quot;$WIN4WINE_IPC/shellkeys.new&quot; &quot;$WIN4WINE_IPC/shellkeys.tsv&quot;'" /></keybind>
+    <keybind key="C-S-Escape"><action name="Execute" command="sh -c 'printf &quot;%s task-manager\n&quot; $(od -An -N4 -tu4 /dev/urandom) &gt; &quot;$WIN4WINE_IPC/shellkeys.new&quot; &amp;&amp; mv -f &quot;$WIN4WINE_IPC/shellkeys.new&quot; &quot;$WIN4WINE_IPC/shellkeys.tsv&quot;'" /></keybind>
   </keyboard>
   <mouse>
     <default />

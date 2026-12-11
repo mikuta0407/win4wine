@@ -362,6 +362,25 @@ static const char *renamed(const char *zone)
     return zone;
 }
 
+/* Whether IANA zones A and B give the same UTC offset from now on (every six
+ * hours over two years): a Windows zone stands for several of them. */
+static bool same_clock(const char *a, const char *b)
+{
+    GTimeZone *first = g_time_zone_new_identifier(a), *second = g_time_zone_new_identifier(b);
+    bool same = first && second;
+    gint64 moment = g_get_real_time() / G_USEC_PER_SEC / 3600 * 3600;
+    for (int i = 0; same && i < 2 * 365 * 4; i++, moment += 6 * 3600) {
+        int one = g_time_zone_find_interval(first, G_TIME_TYPE_UNIVERSAL, moment);
+        int two = g_time_zone_find_interval(second, G_TIME_TYPE_UNIVERSAL, moment);
+        same = g_time_zone_get_offset(first, one) == g_time_zone_get_offset(second, two);
+    }
+    if (first)
+        g_time_zone_unref(first);
+    if (second)
+        g_time_zone_unref(second);
+    return same;
+}
+
 static bool set_timezone(const char *key)
 {
     const char *zone = zone_of(key);
@@ -371,7 +390,19 @@ static bool set_timezone(const char *key)
         g_free(quoted);
         return false;
     }
-    return call(&TIMEDATE, "SetTimezone", "sb", renamed(zone), "true", NULL);
+    zone = renamed(zone);
+    /* The table has one IANA zone per Windows key (CLDR's main one: "FLE
+     * Standard Time" is Kyiv). A system on Sofia, which Windows shows as the
+     * same zone, keeps its own when the zone is applied again. */
+    Json *current = get_property(&TIMEDATE, "Timezone");
+    if (current && current->type == J_STRING && current->string[0] &&
+        (!strcmp(current->string, zone) || same_clock(current->string, zone))) {
+        log_("%s: keeping %s (the same clock as %s)", key, current->string, zone);
+        json_free(current);
+        return true;
+    }
+    json_free(current);
+    return call(&TIMEDATE, "SetTimezone", "sb", zone, "true", NULL);
 }
 
 static const char *timesync_clock(void)

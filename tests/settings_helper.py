@@ -26,6 +26,11 @@ SETTINGS = Path(sys.argv.pop(1) if len(sys.argv) > 1 else ROOT / '.local/bridge/
 # busctl: notes its arguments, and fails when the file "fail" exists.
 FAKE = '''#!/bin/sh
 d=$(dirname "$0")
+# timedated's current zone, from the file "timezone" (not noted as a call).
+case "$*" in *get-property*timedate1*Timezone*)
+    [ -e "$d/timezone" ] && { printf '{"type":"s","data":"%s"}\\n' "$(cat "$d/timezone")"; exit 0; }
+    exit 1 ;;
+esac
 echo "$*" >> "$d/calls"
 [ -e "$d/fail" ] && { echo "Call failed: Interactive authentication required." >&2; exit 1; }
 exit 0
@@ -173,6 +178,17 @@ class Settings(unittest.TestCase):
     def test_timezone(self):
         self.assertEqual(self.run_settings('timezone', 'Tokyo Standard Time').returncode, 0)
         self.assertTrue(self.calls()[0].endswith('SetTimezone sb Asia/Tokyo true'), self.calls())
+
+    def test_timezone_same_clock(self):
+        # Sofia is "FLE Standard Time", whose table entry is Kyiv: kept.
+        (self.dir / 'timezone').write_text('Europe/Sofia')
+        self.assertEqual(self.run_settings('timezone', 'FLE Standard Time').returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_timezone_other_clock(self):
+        (self.dir / 'timezone').write_text('Europe/Sofia')
+        self.assertEqual(self.run_settings('timezone', 'Israel Standard Time').returncode, 0)
+        self.assertTrue(self.calls()[0].endswith('SetTimezone sb Asia/Jerusalem true'), self.calls())
 
     def test_xp_zone_names(self):
         self.assertEqual(self.run_settings('timezone', 'Mexico Standard Time').returncode, 0)
