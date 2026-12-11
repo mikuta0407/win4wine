@@ -137,6 +137,17 @@ fi
 [[ -z $media ]] || media=$(realpath -e -- "$media")
 [[ $EUID -ne 0 ]] || { printf 'Run this as the user who will log in, not as root\n' >&2; exit 2; }
 [[ $root != *[[:space:]]* ]] || { printf 'The checkout path must not contain spaces: %s\n' "$root" >&2; exit 2; }
+# Releases are the tags (vX.Y.Z); master between them is work in progress.
+# A warning, not an error: developers and testers set up from master too.
+if command -v git >/dev/null && git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
+    if release=$(git -C "$root" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null); then
+        printf 'win4wine %s\n' "$release"
+    else
+        printf 'Warning: this checkout (%s) is not a release, and may not work yet.\n' \
+            "$(git -C "$root" describe --tags --always 2>/dev/null)" >&2
+        printf '  For a release: git fetch --tags && git checkout vX.Y.Z (see INSTALL.md, "Updating")\n' >&2
+    fi
+fi
 # Debian 13 is the tested system; Arch Linux and its derivatives (CachyOS,
 # EndeavourOS, ...) get their packages from pacman instead of apt.
 if command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
