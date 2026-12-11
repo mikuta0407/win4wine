@@ -699,7 +699,27 @@ def sounds(prefix, assets):
         if path.is_file():
             prefix.place(path, media / path.relative_to(source))
     marker = prefix.path / '.w7-sounds'
-    if marker.is_file():
+    try:
+        done = marker.read_text().strip()
+    except OSError:
+        done = None
+    if done == '2':
+        return
+    if done:
+        # Imported before the extraction moved the sounds from D: to C:
+        repair = sounds_on_d(prefix.path / 'user.reg')
+        if repair:
+            print('Moving the sound scheme to drive C:', flush=True)
+            fixed = prefix.path / 'drive_c/windows/temp/w7-sounds.reg'
+            fixed.parent.mkdir(parents=True, exist_ok=True)
+            fixed.write_text(repair, encoding='utf-16')
+            try:
+                prefix.run('regedit', '/s', windows_path(fixed), timeout=600)
+                prefix.wait()
+            finally:
+                prefix.stop()
+            fixed.unlink(missing_ok=True)
+        marker.write_text('2\n')
         return
     print('Setting up the sound scheme', flush=True)
     try:
@@ -707,7 +727,25 @@ def sounds(prefix, assets):
         prefix.wait()
     finally:
         prefix.stop()
-    marker.write_text('1\n')
+    marker.write_text('2\n')
+
+
+def sounds_on_d(path):
+    """The .reg text that moves the sounds of the prefix's schemes (AppEvents
+    in its registry file PATH) from "D:\\Windows\\" to "C:\\Windows\\", as the
+    extraction now gives them; None if none is on D:."""
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    out, key = [], None
+    for line in lines:
+        if line.startswith('['):
+            key = line[1:line.rindex(']')].replace('\\\\', '\\') if line.startswith('[AppEvents\\\\') else None
+        elif key and line.isascii() and re.match(r'(@|"[^"]*")="@?D:\\\\Windows\\\\', line):
+            out += ['', f'[HKEY_CURRENT_USER\\{key}]',
+                    re.sub(r'(?<=")(@?)D:\\\\Windows\\\\', r'\1C:\\\\Windows\\\\', line)]
+    return '\n'.join(['Windows Registry Editor Version 5.00'] + out) + '\n' if out else None
 
 
 # Windows 7's default power plans (Balanced, High performance, Power saver)

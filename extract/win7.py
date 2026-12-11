@@ -617,7 +617,10 @@ def sounds_registry(path):
     lines = ['Windows Registry Editor Version 5.00', '']
     for key in ('AppEvents', r'Control Panel\Sound'):
         hive.export(user, key, f'HKEY_CURRENT_USER\\{key}', lines)
-    return '\n'.join(lines) + '\n'
+    # The image was made with Windows on D:, and its schemes name their
+    # sounds as "D:\Windows\Media\..."; Setup gives a user them on C:
+    # (the reference machine: "C:\Windows\Media\Calligraphy\Windows Ding.wav").
+    return re.sub(r'(?<=")(@?)D:\\\\Windows\\\\', r'\1C:\\\\Windows\\\\', '\n'.join(lines) + '\n')
 
 
 def font_names(paths, fonts):
