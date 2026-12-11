@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Linux's POSIX access and default ACLs, for the access lists of folders.
 
-The format of session/smb-share.c and of Wine's server (patch 0222), for the
+The format of session/smb-share.c and of Wine's server (patch 0225), for the
 tests of both. Nothing runs from the command line; tests/posix_acl.py checks it.
 
   read(path, name)            [(tag, id, perm)], sorted

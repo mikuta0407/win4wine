@@ -1,0 +1,340 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dlls: Date and Time Properties set the Linux system's clock and time zone
+
+Purpose: XP's own Date and Time Properties (timedate.cpl from the user's
+XP media) change the Linux system's clock and time zone, and show the
+current zone as XP does.
+Windows behavior: SetLocalTime, SetSystemTime, SetTimeZoneInformation and
+SetDynamicTimeZoneInformation set the machine's clock and zone, for an
+administrator. GetTimeZoneInformation gives a zone without daylight saving
+time no daylight bias and its standard name as the daylight name too (XP:
+Tokyo returns bias -540, daylight bias 0, both names "東京 (標準時)").
+Wine before: NtSetSystemTime refused any change of more than half a second,
+RtlSetTimeZoneInformation refused always, SetDynamicTimeZoneInformation was
+a stub, and a zone without daylight saving time came back with the
+registry's -60 and its daylight name, so XP's Date and Time Properties said
+"東京 (夏時間)". The C library reads /etc/localtime once, so a running Wine
+never noticed a new Linux time zone.
+Change: with WIN4WINE_SETTINGS (the session's settings helper,
+session/settings.c) NtSetSystemTime passes a change of two seconds or more
+to it ("time SECONDS"; Date and Time Properties sets the clock to what it
+shows at each Apply), and SetTimeZoneInformation finds the registry's zone
+by its Std name and passes the key ("timezone KEY"); SetDynamicTimeZoneInformation
+is implemented the same way. The helper asks systemd-timedated, which asks
+polkit. ntdll and the wineserver notice a changed /etc/localtime. In the XP
+and ReactOS shells' sessions a zone without daylight saving time gets
+daylight bias 0 and the standard name as its daylight name.
+Scope: only processes with WIN4WINE_SETTINGS (set by the session) change
+the Linux system or reread /etc/localtime; only XP and ReactOS shell
+sessions get XP's daylight fields. Other Wine programs keep Wine's
+behaviour.
+---
+ dlls/kernel32/kernel32.spec     |  2 +-
+ dlls/kernelbase/kernelbase.spec |  2 +-
+ dlls/kernelbase/locale.c        | 91 +++++++++++++++++++++++++++++++++++++++++
+ dlls/ntdll/unix/sync.c          | 15 +++++++
+ dlls/ntdll/unix/system.c        | 37 +++++++++++++++++
+ server/fd.c                     | 29 +++++++++++++
+ 6 files changed, 174 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 01742e3..5aef9ff 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1422,7 +1422,7 @@
+ @ stdcall -import SetDefaultDllDirectories(long)
+ @ stdcall SetDllDirectoryA(str)
+ @ stdcall SetDllDirectoryW(wstr)
+-# @ stub SetDynamicTimeZoneInformation
++@ stdcall -import SetDynamicTimeZoneInformation(ptr)
+ @ stdcall -import SetEndOfFile(long)
+ @ stdcall -import SetEnvironmentStringsA(str)
+ @ stdcall -import SetEnvironmentStringsW(wstr)
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 34402c1..8b48cd2 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -1469,7 +1469,7 @@
+ @ stdcall SetCurrentDirectoryA(str)
+ @ stdcall SetCurrentDirectoryW(wstr)
+ @ stdcall SetDefaultDllDirectories(long)
+-# @ stub SetDynamicTimeZoneInformation
++@ stdcall SetDynamicTimeZoneInformation(ptr)
+ @ stdcall SetEndOfFile(long)
+ @ stdcall SetEnvironmentStringsA(str)
+ @ stdcall SetEnvironmentStringsW(wstr)
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index 853cdae..f4be8e7 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -37,6 +37,7 @@
+ #include "winternl.h"
+ #include "kernelbase.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(nls);
+ 
+@@ -5717,6 +5718,13 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetDynamicTimeZoneInformation( DYNAMIC_TIME_ZONE_
+         RtlLeaveCriticalSection( &tzname_section );
+     }
+ 
++    /* win4wine: a zone without daylight saving time has no daylight name of its
++     * own, as XP returns it; XP's Date and Time Properties names the current
++     * zone by the daylight name unless it is in standard time. */
++    if (!info->DaylightDate.wMonth &&
++        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS))
++        wcscpy( info->DaylightName, info->StandardName );
++
+     NtQuerySystemTime( &now );
+     return get_timezone_id( (TIME_ZONE_INFORMATION *)info, now, FALSE );
+ }
+@@ -7254,11 +7262,94 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadPreferredUILanguages( DWORD flags, PCZZWS
+ }
+ 
+ 
++/* win4wine: the session's settings helper (WIN4WINE_SETTINGS), which makes the
++ * change on the Linux system, run with ARG and VALUE; whether it did. */
++static BOOL linux_setting( const char *arg, const WCHAR *value )
++{
++    char helper[1024], *utf8, *argv[4];
++    int len;
++    NTSTATUS status;
++
++    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return FALSE;
++    len = WideCharToMultiByte( CP_UTF8, 0, value, -1, NULL, 0, NULL, NULL );
++    if (!(utf8 = HeapAlloc( GetProcessHeap(), 0, len ))) return FALSE;
++    WideCharToMultiByte( CP_UTF8, 0, value, -1, utf8, len, NULL, NULL );
++    argv[0] = helper;
++    argv[1] = (char *)arg;
++    argv[2] = utf8;
++    argv[3] = NULL;
++    status = __wine_unix_spawnvp( argv, TRUE );
++    HeapFree( GetProcessHeap(), 0, utf8 );
++    return !status;
++}
++
++static BOOL settings_helper(void)
++{
++    char helper[8];
++    return GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) > 0;
++}
++
++/* The key name of the registry's time zone that INFO is: XP's Date and Time
++ * passes a zone's Std name and its rules, without the key. */
++static BOOL time_zone_key( const TIME_ZONE_INFORMATION *info, WCHAR *key, DWORD size )
++{
++    HKEY zones, zone;
++    WCHAR name[128], std[64];
++    DWORD index, len, type;
++    BOOL found = FALSE;
++
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones", 0,
++                       KEY_READ, &zones )) return FALSE;
++    for (index = 0; !found; index++)
++    {
++        len = ARRAY_SIZE(name);
++        if (RegEnumKeyExW( zones, index, name, &len, NULL, NULL, NULL, NULL )) break;
++        if (RegOpenKeyExW( zones, name, 0, KEY_READ, &zone )) continue;
++        len = sizeof(std);
++        if (!RegQueryValueExW( zone, L"Std", NULL, &type, (BYTE *)std, &len ) && type == REG_SZ &&
++            !wcsncmp( std, info->StandardName, ARRAY_SIZE(info->StandardName) ) && wcslen( name ) < size)
++        {
++            lstrcpyW( key, name );
++            found = TRUE;
++        }
++        RegCloseKey( zone );
++    }
++    RegCloseKey( zones );
++    return found;
++}
++
+ /***********************************************************************
+  *	SetTimeZoneInformation   (kernelbase.@)
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH SetTimeZoneInformation( const TIME_ZONE_INFORMATION *info )
+ {
++    WCHAR key[128];
++
++    /* win4wine: the Linux system's time zone. */
++    if (settings_helper())
++    {
++        if (time_zone_key( info, key, ARRAY_SIZE(key) ) && linux_setting( "timezone", key )) return TRUE;
++        SetLastError( ERROR_PRIVILEGE_NOT_HELD );
++        return FALSE;
++    }
++    return set_ntstatus( RtlSetTimeZoneInformation( (const RTL_TIME_ZONE_INFORMATION *)info ));
++}
++
++
++/***********************************************************************
++ *	SetDynamicTimeZoneInformation   (kernelbase.@)
++ */
++BOOL WINAPI DECLSPEC_HOTPATCH SetDynamicTimeZoneInformation( const DYNAMIC_TIME_ZONE_INFORMATION *info )
++{
++    /* win4wine: the Linux system's time zone, by the key the caller names. */
++    if (settings_helper())
++    {
++        if (info->TimeZoneKeyName[0] && linux_setting( "timezone", info->TimeZoneKeyName )) return TRUE;
++        if (!info->TimeZoneKeyName[0] &&
++            SetTimeZoneInformation( (const TIME_ZONE_INFORMATION *)info )) return TRUE;
++        SetLastError( ERROR_PRIVILEGE_NOT_HELD );
++        return FALSE;
++    }
+     return set_ntstatus( RtlSetTimeZoneInformation( (const RTL_TIME_ZONE_INFORMATION *)info ));
+ }
+ 
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index e59f211..de307f0 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2523,11 +2523,26 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
+ {
+     LARGE_INTEGER now;
+     LONGLONG diff;
++    const char *helper = getenv( "WIN4WINE_SETTINGS" );
+ 
+     NtQuerySystemTime( &now );
+     if (old) *old = now;
+     diff = new->QuadPart - now.QuadPart;
+     if (diff > -TICKSPERSEC / 2 && diff < TICKSPERSEC / 2) return STATUS_SUCCESS;
++    /* win4wine: the session's settings helper sets the Linux clock. Date and Time
++     * Properties sets the clock to what it shows at each Apply, a second off at
++     * most: that is no change to ask the user's password for. */
++    if (helper && *helper)
++    {
++        LONGLONG ticks = new->QuadPart - (LONGLONG)(SECS_1601_TO_1970 * TICKSPERSEC);
++        char seconds[32], time_arg[] = "time", *argv[] = { (char *)helper, time_arg, seconds, NULL };
++
++        if (diff > -2 * TICKSPERSEC && diff < 2 * TICKSPERSEC) return STATUS_SUCCESS;
++        if (ticks < 0) return STATUS_INVALID_PARAMETER;
++        snprintf( seconds, sizeof(seconds), "%lld.%07lld", (long long)(ticks / TICKSPERSEC),
++                  (long long)(ticks % TICKSPERSEC) );
++        return __wine_unix_spawnvp( argv, TRUE ) ? STATUS_PRIVILEGE_NOT_HELD : STATUS_SUCCESS;
++    }
+     ERR( "not allowed: difference %d ms\n", (int)(diff / 10000) );
+     return STATUS_PRIVILEGE_NOT_HELD;
+ }
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 350bcea..b6ef18b 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -31,6 +31,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/types.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <errno.h>
+ #include <sys/time.h>
+@@ -81,6 +82,7 @@
+ #include "wine/asm.h"
+ #include "unix_private.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
+ 
+@@ -2892,6 +2894,34 @@ static time_t find_dst_change(time_t start, time_t end, int *is_dst)
+     return min;
+ }
+ 
++
++/* win4wine: notice that the Linux system's time zone changed (Date and Time
++ * Properties through the session's settings helper): the C library reads
++ * /etc/localtime only once, unless TZ changes. */
++static int localtime_changed(void)
++{
++    static struct stat last;
++    static int known, user_tz = -1, toggle;
++    struct stat st;
++
++    if (!getenv( "WIN4WINE_SETTINGS" )) return 0;
++    if (user_tz < 0) user_tz = getenv( "TZ" ) != NULL;
++    if (user_tz || lstat( "/etc/localtime", &st )) return 0;
++    if (known && st.st_ino == last.st_ino && st.st_mtime == last.st_mtime && st.st_ctime == last.st_ctime)
++        return 0;
++    last = st;
++    if (!known)
++    {
++        known = 1;
++        return 0;
++    }
++    toggle = !toggle;
++    if (toggle) setenv( "TZ", ":/etc/localtime", 1 );
++    else unsetenv( "TZ" );
++    tzset();
++    return 1;
++}
++
+ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
+ {
+     static RTL_DYNAMIC_TIME_ZONE_INFORMATION cached_tzi;
+@@ -2903,6 +2933,7 @@ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
+ 
+     mutex_lock( &timezone_mutex );
+ 
++    if (localtime_changed()) current_year = -1;
+     year_start = time(NULL);
+     tm = gmtime(&year_start);
+     bias = (LONG)(mktime(tm) - year_start) / 60;
+@@ -3003,6 +3034,12 @@ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
+     }
+ 
+     find_reg_tz_info(tzi, tz_name, current_year + 1900);
++    /* win4wine: a zone without daylight saving time has no daylight bias, as
++     * XP returns it (the registry's TZI keeps -60). kernelbase's
++     * GetDynamicTimeZoneInformation gives it no daylight name either. */
++    if (!tzi->DaylightDate.wMonth &&
++        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS))
++        tzi->DaylightBias = 0;
+     cached_tzi = *tzi;
+     mutex_unlock( &timezone_mutex );
+ }
+diff --git a/server/fd.c b/server/fd.c
+index a276399..5e515da 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -379,6 +379,34 @@ static void atomic_store_long(volatile LONG *ptr, LONG value)
+ #endif
+ }
+ 
++
++/* win4wine: notice that the Linux system's time zone changed (Date and Time
++ * Properties through the session's settings helper): the C library reads
++ * /etc/localtime only once, unless TZ changes. */
++static int localtime_changed(void)
++{
++    static struct stat last;
++    static int known, user_tz = -1, toggle;
++    struct stat st;
++
++    if (!getenv( "WIN4WINE_SETTINGS" )) return 0;
++    if (user_tz < 0) user_tz = getenv( "TZ" ) != NULL;
++    if (user_tz || lstat( "/etc/localtime", &st )) return 0;
++    if (known && st.st_ino == last.st_ino && st.st_mtime == last.st_mtime && st.st_ctime == last.st_ctime)
++        return 0;
++    last = st;
++    if (!known)
++    {
++        known = 1;
++        return 0;
++    }
++    toggle = !toggle;
++    if (toggle) setenv( "TZ", ":/etc/localtime", 1 );
++    else unsetenv( "TZ" );
++    tzset();
++    return 1;
++}
++
+ static void set_user_shared_data_time(void)
+ {
+     timeout_t tick_count = monotonic_time / 10000;
+@@ -389,6 +417,7 @@ static void set_user_shared_data_time(void)
+ 
+     if (monotonic_time - last_timezone_update > TICKS_PER_SEC)
+     {
++        localtime_changed();
+         now = time( NULL );
+         tm = gmtime( &now );
+         timezone_bias = mktime( tm ) - now;

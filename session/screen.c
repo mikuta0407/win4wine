@@ -10,13 +10,13 @@
  *    in the prefix's user.reg, which is watched with inotify; the wineserver
  *    writes it within half a minute of a change).
  *  - The screen saver is the .scr the user chose, run with /s as XP runs it.
- *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0237)
+ *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0240)
  *    says when the monitor goes off (DPMS, which the X server then does) and
  *    when the system goes to standby or hibernates (systemd, through logind,
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch 0287), and screen savers are
+ *    Control\Power in system.reg, Wine patch 0290), and screen savers are
  *    left out (win7).
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
@@ -27,7 +27,7 @@
  *    the hidden prompt. A problem with the agent never keeps the screen from
  *    locking. An agent that ends is started again.
  *  - The lock screen (greeter/xp-lock.c) comes up when it is asked for: by
- *    LockWorkStation (Wine patch 0192 writes IPC/lock-request), by logind (lid
+ *    LockWorkStation (Wine patch 0195 writes IPC/lock-request), by logind (lid
  *    and suspend, session/logind-watch.c) or with "On resume, password
  *    protect" behind a starting screen saver. IPC/lock exists while the screen
  *    is locked; a lock screen that dies without unlocking is started again.

@@ -50,16 +50,16 @@ FILES = {
         'tahoma.ttf', 'tahomabd.ttf', 'Marlett.ttf', 'DroidSansFallback.ttf')},
     # ReactOS's own settings dialogs for its Control Panel (prefix/reactos.py
     # SETTINGS), whose changes reach the Linux system through the same Wine
-    # patches as XP's (0234 and 0236 to 0240): Date and Time (its Internet Time asks
-    # Wine's w32time.dll, patch 0243), Mouse and Keyboard and Sounds and Audio Devices
+    # patches as XP's (0237 and 0239 to 0243): Date and Time (its Internet Time asks
+    # Wine's w32time.dll, patch 0246), Mouse and Keyboard and Sounds and Audio Devices
     # (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
     # System Properties with its Computer Name tab (netid.dll), Display
     # Properties with its adapter and monitor pages, and Network Connections
-    # (netshell.dll, netcfgx.dll; Wine patches 0250 and 0251).
+    # (netshell.dll, netcfgx.dll; Wine patches 0253 and 0254).
     **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
     # TCP/IP's names for Network Connections (prefix/reactos.py network).
     'inf/nettcpip.inf': 'inf/nettcpip.inf',
-    # The Hardware tabs' mouse and keyboard devices (Wine patch 0301).
+    # The Hardware tabs' mouse and keyboard devices (Wine patch 0304).
     **{f'inf/{name}': f'inf/{name}' for name in ('msmouse.inf', 'keyboard.inf', 'input.inf')},
     # The cursors are read from user32.dll's resources (greeter/cursors.c).
     'system32/user32.dll': 'resources/user32.dll',

@@ -1,0 +1,136 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, mountmgr: ReactOS's Eject on a disc image or a stick
+
+Purpose: the ReactOS shell's "Eject" on the drive of a mounted disc image
+(or a stick) takes it out, as XP's does (0203, 0205).
+Windows behavior: \\.\E: names the drive's volume device; a user may open
+it for reading and send it requests. ReactOS's shell32
+(CDrivesFolder.cpp, DoEjectDrive, 0.4.16) opens \\.\E: for reading, locks
+the volume, sends FSCTL_DISMOUNT_VOLUME, IOCTL_STORAGE_MEDIA_REMOVAL
+(allow) and IOCTL_STORAGE_EJECT_MEDIA.
+Wine before: ntdll opened the drive's Unix device (dosdevices/e::), a
+loop device or a stick's partition that only root and the disk group may
+open: ERROR_ACCESS_DENIED, and Eject did nothing (ReactOS shows no message
+when the drive does not open). XP's shell opens the volume
+(\\?\Volume{...}), which is mountmgr's device, so it ejected.
+Change: when the user may not open a drive's Unix device, ntdll opens the
+object its DOS name links to, mountmgr's device for the drive, instead.
+mountmgr answers FSCTL_DISMOUNT_VOLUME and the removal request for disc
+images and sticks (the eject unmounts them), and NtFsControlFile keeps the
+driver's answer to FSCTL_DISMOUNT_VOLUME for a device without a Unix fd.
+Evidence: ReactOS session in the test VM: Eject on a mounted ISO's drive
+removes the drive and its loop device; a probe that opens \\.\E: and sends
+the same requests gets them all done (before: the open failed with
+error 5).
+Scope: all programs; only drives whose Unix device the user may not open
+(they failed before), and only disc images and sticks in mountmgr.
+---
+ dlls/mountmgr.sys/device.c | 29 ++++++++++++++++++++++++-----
+ dlls/ntdll/unix/file.c     | 26 +++++++++++++++++++++++++-
+ 2 files changed, 49 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
+index 612d178..d1b1832 100644
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -1930,6 +1930,14 @@ done:
+     return status;
+ }
+ 
++/* Whether the device is a disc image: a loop device that is a CD or DVD drive.
++ * Called within device_section. */
++static BOOL is_disc_image( const struct disk_device *dev )
++{
++    return (dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device &&
++           !strncmp( dev->unix_device, "/dev/loop", 9 );
++}
++
+ /* Eject a disc image: a loop device that UDisks2 follows as a CD or DVD drive.
+  * Unmount it and delete the loop device, with UDisks2, which lets the user of
+  * the session do both without a password; the drive goes with the device.
+@@ -1944,8 +1952,7 @@ static NTSTATUS eject_disc_image( struct disk_device *dev )
+     NTSTATUS status = STATUS_NOT_SUPPORTED;
+ 
+     EnterCriticalSection( &device_section );
+-    if ((dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device &&
+-        !strncmp( dev->unix_device, "/dev/loop", 9 ))
++    if (is_disc_image( dev ))
+     {
+         device = strdup( dev->unix_device );
+         mounted = dev->unix_mount != NULL;
+@@ -2112,9 +2119,21 @@ static NTSTATUS WINAPI harddisk_ioctl( DEVICE_OBJECT *device, IRP *irp )
+     }
+     case IOCTL_DISK_MEDIA_REMOVAL:
+     case IOCTL_STORAGE_MEDIA_REMOVAL:
+-        /* XP's shell allows the removal of a stick before it ejects it. There
+-         * is no lock to open or close. */
+-        if (dev->hotplug.bus)
++        /* XP's shell allows the removal of a stick before it ejects it, and
++         * ReactOS's that of a stick or a disc image. There is no lock to open
++         * or close. */
++        if (dev->hotplug.bus || is_disc_image( dev ))
++        {
++            status = STATUS_SUCCESS;
++            break;
++        }
++        FIXME( "Unsupported ioctl %lx\n", irpsp->Parameters.DeviceIoControl.IoControlCode );
++        status = STATUS_NOT_SUPPORTED;
++        break;
++    case FSCTL_DISMOUNT_VOLUME:
++        /* ReactOS's shell dismounts the volume before it ejects it: the eject
++         * unmounts a stick or a disc image (eject_stick, eject_disc_image). */
++        if (dev->hotplug.bus || is_disc_image( dev ))
+         {
+             status = STATUS_SUCCESS;
+             break;
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index b0659bf..e4f9a03 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4702,6 +4702,16 @@ NTSTATUS open_unix_file( HANDLE *handle, const char *unix_name, ACCESS_MASK acce
+ }
+ 
+ 
++/* Whether NAME is a drive's DOS device, \??\X:. */
++static BOOL is_drive_device( const UNICODE_STRING *name )
++{
++    const WCHAR *p = name->Buffer;
++
++    return p && name->Length == 6 * sizeof(WCHAR) && p[0] == '\\' && p[1] == '?' && p[2] == '?' &&
++           p[3] == '\\' && ((p[4] | 0x20) >= 'a' && (p[4] | 0x20) <= 'z') && p[5] == ':';
++}
++
++
+ /******************************************************************************
+  *              NtCreateFile   (NTDLL.@)
+  */
+@@ -4755,6 +4765,14 @@ NTSTATUS WINAPI NtCreateFile( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBU
+         name_hidden = is_hidden_file( unix_name );
+         status = open_unix_file( handle, unix_name, access, &new_attr, attributes,
+                                  sharing, disposition, options, ea_buffer, ea_length );
++        /* A drive (\\.\X:) whose Unix device the user may not open, such as a
++         * disc image's loop device: mountmgr's device for the drive, which its
++         * DOS name links to, answers the requests made of the drive (eject). */
++        if (status == STATUS_ACCESS_DENIED && disposition == FILE_OPEN && is_drive_device( new_attr.ObjectName ))
++        {
++            status = server_open_file_object( handle, access, &new_attr, sharing, options );
++            TRACE( "%s: the drive's device, status %x\n", debugstr_us(new_attr.ObjectName), status );
++        }
+     }
+     else WARN( "%s not found (%x)\n", debugstr_us(attr->ObjectName), status );
+ 
+@@ -6873,7 +6891,13 @@ NTSTATUS WINAPI NtFsControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
+     case FSCTL_DISMOUNT_VOLUME:
+         status = server_ioctl_file( handle, event, apc, apc_context, io, code,
+                                     in_buffer, in_size, out_buffer, out_size );
+-        if (!status) status = unmount_device( handle );
++        if (!status)
++        {
++            NTSTATUS unmounted = unmount_device( handle );
++            /* A driver's device (mountmgr's for a drive) has no Unix device:
++             * the driver answered for the volume. */
++            if (unmounted != STATUS_BAD_DEVICE_TYPE) status = unmounted;
++        }
+         return status;
+ 
+     case FSCTL_PIPE_IMPERSONATE:

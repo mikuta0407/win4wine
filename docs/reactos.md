@@ -41,7 +41,7 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 
 - ReactOS の DLL は `syswow64` に置きます（shell32 などは KnownDlls なので、exe の隣は探されません）。prefix 全体では
   Wine の DLL のまま（DllOverrides の `builtin`）にし、`ros-explorer.exe` だけに AppDefaults で `native` を使わせます。
-  Common Controls 6 は `C:\ros\comctl32.dll` に置き、ros-explorer.exe だけがそれを使います（Wine のパッチ 0143。Windows 7 の
+  Common Controls 6 は `C:\ros\comctl32.dll` に置き、ros-explorer.exe だけがそれを使います（Wine のパッチ 0146。Windows 7 の
   0126 と同じ仕組み）。`winsxs` の Wine のアセンブリはそのままで、ほかのプログラムは Wine の Common Controls 6 を使います
   （以前は Wine のファイルを置き換えていたため、ほかの 32bit のアプリでボタンやエディットが作られませんでした）。
 - ReactOS の explorer は、`HKLM\...\Winlogon` の `Shell` に自分のファイル名があるときだけシェルになります。`ros-explorer.exe` にします。
@@ -105,7 +105,7 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 - 「ヘルプとサポート」とプリンターの設定は Wine にその部品が無いので使えません。ネットワーク接続は ReactOS のものが Linux の
   インターフェイスと NetworkManager につながります（[architecture.md](architecture.md)）。
 - コントロール パネルの「フォルダ オプション」は `rundll32.exe shell32.dll,Options_RunDLL 0` を起動します。Wine の shell32 にはその入口が
-  無いので、Wine の 0296 が `C:\ros\ros-rundll32.exe`（`reactos.py stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
+  無いので、Wine の 0299 が `C:\ros\ros-rundll32.exe`（`reactos.py stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
   shell の DLL を使います）で動かし直し、ReactOS のダイアログが開きます。「表示」タブの「詳細設定」の一覧は、ReactOS の
   セットアップが書く項目（ISO の `registry.inf`）を `reactos.py stage` が prefix に入れます。
 - フォルダの窓の「フォルダ」の一覧には、Wine の Unix のルート（`/`）も出ます（デスクトップには出しません）。

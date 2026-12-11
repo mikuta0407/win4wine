@@ -152,7 +152,7 @@ def stage_media(prefix, wine=None):
         if not (fonts / source.name).exists():
             shutil.copyfile(source, fonts / source.name)
     # XP's system icons (IDI_APPLICATION and the message box icons) are read
-    # from XP's user32.dll as data (Wine 0141), under a name that is not taken
+    # from XP's user32.dll as data (Wine 0144), under a name that is not taken
     # for the loaded user32.
     source, target = assets / 'resources/user32.dll', prefix / 'drive_c/xp/res/user32-xp.dll'
     if source.is_file() and not same(source, target):
