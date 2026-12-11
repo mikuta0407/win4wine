@@ -29,7 +29,11 @@ points answer IClientSecurity (pnidui sets a proxy blanket on them before
 Advise), and the enumerators set the items they could not fetch to NULL
 (netcenter's network map uses the item after S_FALSE when it is not NULL:
 opening or refreshing the Sharing Center without a network crashed the
-shell). The public network gains the property bag, and GetNetwork finds
+shell). An open Sharing Center does not listen to these events (it waits
+for the netprofm and netman services, which the prefix does not have), so
+when the poll sees a change, F5 is posted to the page's DirectUI window
+in the frames titled with the Sharing Center's name, as the user would.
+The public network gains the property bag, and GetNetwork finds
 the private networks and sets *ppNetwork to NULL when it fails. Strings in
 netprofm.rc (ja.po).
 Scope: the private class is registered only in the Windows 7 shell's
@@ -276,10 +280,10 @@ index 86da00d..5bd3e18 100644
 +HRESULT network_property(const WCHAR *, BOOL, VARIANT *);
 diff --git a/dlls/netprofm/private.c b/dlls/netprofm/private.c
 new file mode 100644
-index 0000000..f5bd26c
+index 0000000..0cdb7ba
 --- /dev/null
 +++ b/dlls/netprofm/private.c
-@@ -0,0 +1,2270 @@
+@@ -0,0 +1,2320 @@
 +/*
 + * win4wine: Windows 7's private Network List Manager
 + *
@@ -1932,9 +1936,53 @@ index 0000000..f5bd26c
 +    return NULL;
 +}
 +
++/* An open Network and Sharing Center gets its updates from the netprofm and
++ * netman services on Windows; here it is told to refresh, as F5 does: the key
++ * goes to the page's own DirectUI window (the one in the XBabyHost), the
++ * frame's title is the item's name. */
++static BOOL CALLBACK refresh_page( HWND hwnd, LPARAM lparam )
++{
++    WCHAR class[32];
++
++    if (!GetClassNameW( hwnd, class, ARRAY_SIZE(class) ) || wcscmp( class, L"DirectUIHWND" )) return TRUE;
++    if (!GetClassNameW( GetParent( hwnd ), class, ARRAY_SIZE(class) ) || wcscmp( class, L"XBabyHost" )) return TRUE;
++    PostMessageW( hwnd, WM_KEYDOWN, VK_F5, 0x003f0001 );
++    PostMessageW( hwnd, WM_KEYUP, VK_F5, 0xc03f0001 );
++    return FALSE;
++}
++
++static BOOL CALLBACK refresh_sharing_center( HWND hwnd, LPARAM lparam )
++{
++    const WCHAR *name = (const WCHAR *)lparam;
++    WCHAR class[32], title[256];
++    HWND tab, view;
++
++    if (!GetClassNameW( hwnd, class, ARRAY_SIZE(class) ) || wcscmp( class, L"CabinetWClass" )) return TRUE;
++    if (!GetWindowTextW( hwnd, title, ARRAY_SIZE(title) ) || wcscmp( title, name )) return TRUE;
++    if ((tab = FindWindowExW( hwnd, NULL, L"ShellTabWindowClass", NULL )) &&
++        (view = FindWindowExW( tab, NULL, L"DUIViewWndClassName", NULL )))
++        EnumChildWindows( view, refresh_page, 0 );
++    return TRUE;
++}
++
++static void refresh_sharing_centers(void)
++{
++    static WCHAR name[256];
++    HKEY key;
++
++    if (!name[0] && !RegOpenKeyExW( HKEY_CLASSES_ROOT, L"CLSID\\{8E908FC9-BECC-40F6-915B-F4CA0E70D03D}", 0,
++                                    KEY_READ, &key ))
++    {
++        if (RegLoadMUIStringW( key, L"LocalizedString", name, sizeof(name), NULL, 0, NULL )) name[0] = 0;
++        RegCloseKey( key );
++    }
++    if (name[0]) EnumWindows( refresh_sharing_center, (LPARAM)name );
++}
++
 +static void compare_snapshots( np_manager *mgr, struct np_snapshot *now )
 +{
 +    struct np_snapshot *before = mgr->last;
++    BOOL changed = FALSE;
 +    unsigned int i;
 +
 +    mgr->last = now;
@@ -1944,6 +1992,7 @@ index 0000000..f5bd26c
 +        const struct np_network *net = &now->nets[i], *old = find_network( before, &net->id );
 +        BOOL connected = net->state & NP_STATE_CONNECTED;
 +
++        if (!old || old->state != net->state) changed = TRUE;
 +        if (!old) fire_network( mgr, 3, &net->id, 0 );
 +        if (connected && (!old || !(old->state & NP_STATE_CONNECTED)))
 +        {
@@ -1962,6 +2011,7 @@ index 0000000..f5bd26c
 +    {
 +        const struct np_network *old = &before->nets[i];
 +        if (find_network( now, &old->id )) continue;
++        changed = TRUE;
 +        if (old->state & NP_STATE_CONNECTED)
 +        {
 +            fire_signature( mgr, 6, old );
@@ -1971,8 +2021,12 @@ index 0000000..f5bd26c
 +        fire_network( mgr, 4, &old->id, 0 );
 +    }
 +    if (snapshot_connectivity( before ) != snapshot_connectivity( now ))
++    {
++        changed = TRUE;
 +        fire_connectivity( mgr, snapshot_connectivity( now ) );
++    }
 +    snapshot_release( before );
++    if (changed) refresh_sharing_centers();
 +}
 +
 +static const WCHAR timer_class[] = L"win4wine_netprofm_events";
