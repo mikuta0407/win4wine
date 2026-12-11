@@ -7,7 +7,7 @@ connections (one per network adapter), and a connection gives its
 properties, status, device GUID and the creator of new connections.
 Wine before: netman.dll had only a stub class factory.
 Change: the connection manager and LAN connection manager enumerate the
-network adapters' connections (the Linux interfaces, Wine patch 0255) with
+network adapters' connections (the Linux interfaces, Wine patch 0256) with
 INetConnection, INetLanConnection and the connection creator for LAN
 connections; netcon.idl gains their interfaces.
 Scope: netman.dll's callers (Windows 7's Network Connections).
@@ -19,6 +19,9 @@ Scope: netman.dll's callers (Windows 7's Network Connections).
  dlls/netman/netman.spec |    2 +
  include/netcon.idl      |   38 ++
  6 files changed, 1180 insertions(+)
+ create mode 100644 dlls/netman/Makefile.in
+ create mode 100644 dlls/netman/main.c
+ create mode 100644 dlls/netman/netman.spec
 
 diff --git a/configure b/configure
 index d3659ce..22fe109 100755

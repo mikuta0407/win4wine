@@ -13,12 +13,12 @@ owners at the same places). Default-positioned overlapped windows cascade
 starts again at 0, which takes the first slot's position, so it comes
 twice: (273,175), (39,25), (39,25), (78,50). CW_USEDEFAULT sizes are 960x557,
 three quarters of the work area and 20px shorter.
-Wine before: the owner window (patch 0289) was created at (0,0), and the
+Wine before: the owner window (patch 0290) was created at (0,0), and the
 external shells' cascade (patch 0044) used XP's steps and size.
 Change: the owner window takes the default position; in the Windows 7
 session the cascade uses Windows 7's steps, restart and default height.
 Scope: the cascade change applies to the Windows 7 shell only; the owner
-window is created only in the Windows 7 session (patch 0289).
+window is created only in the Windows 7 session (patch 0290).
 ---
  dlls/shell32/control.c |  5 ++++-
  dlls/win32u/window.c   | 20 ++++++++++++++------

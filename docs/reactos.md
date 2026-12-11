@@ -105,7 +105,7 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 - 「ヘルプとサポート」とプリンターの設定は Wine にその部品が無いので使えません。ネットワーク接続は ReactOS のものが Linux の
   インターフェイスと NetworkManager につながります（[architecture.md](architecture.md)）。
 - コントロール パネルの「フォルダ オプション」は `rundll32.exe shell32.dll,Options_RunDLL 0` を起動します。Wine の shell32 にはその入口が
-  無いので、Wine の 0299 が `C:\ros\ros-rundll32.exe`（`reactos.py stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
+  無いので、Wine の 0300 が `C:\ros\ros-rundll32.exe`（`reactos.py stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
   shell の DLL を使います）で動かし直し、ReactOS のダイアログが開きます。「表示」タブの「詳細設定」の一覧は、ReactOS の
   セットアップが書く項目（ISO の `registry.inf`）を `reactos.py stage` が prefix に入れます。
 - フォルダの窓の「フォルダ」の一覧には、Wine の Unix のルート（`/`）も出ます（デスクトップには出しません）。

@@ -23,6 +23,8 @@ process).
  dlls/tcpip.sys/main.c      | 51 ++++++++++++++++++++++++++++++++++++++++++++++
  loader/wine.inf.in         | 13 ++++++++++++
  5 files changed, 73 insertions(+)
+ create mode 100644 dlls/tcpip.sys/Makefile.in
+ create mode 100644 dlls/tcpip.sys/main.c
 
 diff --git a/configure b/configure
 index 22fe109..39d14ba 100755

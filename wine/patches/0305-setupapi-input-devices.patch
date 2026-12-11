@@ -70,6 +70,7 @@ functions everywhere.
  include/newdev.h                 |   2 +
  include/setupapi.h               |   9 +
  18 files changed, 1727 insertions(+), 117 deletions(-)
+ create mode 100644 dlls/setupapi/inputdevs.c
 
 diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
 index 3a2a9ba..1974f37 100644

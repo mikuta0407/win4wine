@@ -73,36 +73,36 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # its classes give the clock's calendar flyout) and Sound (the volume icon's
 # Playback and Recording devices; Wine patches 0252 and 0172 give its device
 # list and its tiles) and Power Options (its page in the Control Panel window,
-# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0290 and
+# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0291 and
 # 0174 give the plans and the saving, 0175 the advanced settings from the page)
 # and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
-# name goes to the Linux host name, Wine patch 0243; 0292 to 0294 give what
+# name goes to the Linux host name, Wine patch 0243; 0293 to 0295 give what
 # netid.dll needs) and Display's pages in the Control Panel window
 # (Display.dll: text size, screen resolution; shgina.dll's local machine object
-# {60664caf-...}, without which Display.dll opens no window; Wine patches 0164, 0177 to 0179 and 0296 give
+# {60664caf-...}, without which Display.dll opens no window; Wine patches 0164, 0177 to 0179 and 0297 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
 # and logo from the branding DLLs below, its links to System Properties' tabs)
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
 # the user, its elevated server for all users is left out) and Mouse and
 # Keyboard (main.cpl: their changes reach the Linux input through Wine patch
-# 0239; devmgr.dll for their Hardware tabs, Wine patches 0301 and 0295, whose
-# devices Wine patch 0304 makes of the Linux mice and keyboards) and
+# 0239; devmgr.dll for their Hardware tabs, Wine patches 0302 and 0296, whose
+# devices Wine patch 0305 makes of the Linux mice and keyboards) and
 # Personalization (themecpl.dll, Display's "Change color scheme") with its
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
-# patches 0183 to 0185 and 0306 to 0308 give what they need; its changes are not applied yet)
+# patches 0183 to 0185 and 0307 to 0309 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0186 and 0312 to 0318; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0186 and 0313 to 0319; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0319's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0320's
 # vaultcli.dll has no vaults, as without the vault service). Region and
-# Language (intl.cpl; Wine patch 0310 gives what it asks of kernel32) with its
+# Language (intl.cpl; Wine patch 0311 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
 # follows its input languages, session/keyboard.c), and the
 # Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0188 gives
@@ -135,12 +135,12 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
-# properties (tcpipcfg.dll): Wine patches 0255 and 0257 to 0263 give the connections
+# properties (tcpipcfg.dll): Wine patches 0256 and 0258 to 0264 give the connections
 # (the Linux interfaces, setupapi and netman), the components' strings and
 # icons and the settings, which go to NetworkManager. The Network and Sharing
 # Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
 # connections ("Change adapter settings"), with its network map and its
-# networks from Wine patch 0275's Network List Manager; the notification
+# networks from Wine patch 0276's Network List Manager; the notification
 # area's network icon (pnidui.dll, netshell's component registers it) with its
 # flyout (VAN.dll, View Available Networks; it closes unless a media manager
 # such as RASMM.dll is registered). Placed in system32 as DEVICES,
@@ -157,7 +157,7 @@ NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkce
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
 NET_CLASS = '{4D36E972-E325-11CE-BFC1-08002BE10318}'
-# The mouse and keyboard classes, whose devices Wine patch 0304 makes of the
+# The mouse and keyboard classes, whose devices Wine patch 0305 makes of the
 # Linux ones with these INFs (in the prefix's inf\win4wine) and their
 # strings' translations.
 DEVICE_CLASSES = ('{4D36E96F-E325-11CE-BFC1-08002BE10318}', '{4D36E96B-E325-11CE-BFC1-08002BE10318}')

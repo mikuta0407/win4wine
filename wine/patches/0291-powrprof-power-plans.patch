@@ -43,6 +43,8 @@ Scope: every shell; only the Windows 7 prefix has the registry data.
  dlls/powrprof/powrprof.spec |   35 +-
  include/powrprof.h          |   27 ++
  6 files changed, 1132 insertions(+), 48 deletions(-)
+ create mode 100644 dlls/powrprof/plans.c
+ create mode 100644 dlls/powrprof/powrprof.rc
 
 diff --git a/dlls/powrprof/Makefile.in b/dlls/powrprof/Makefile.in
 index d081c6a..411df0d 100644

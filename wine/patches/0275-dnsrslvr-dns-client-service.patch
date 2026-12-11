@@ -26,6 +26,9 @@ EventLog, AudioSrv and W32Time (no new process).
  dlls/dnsrslvr/main.c        | 88 +++++++++++++++++++++++++++++++++++++++++++++
  loader/wine.inf.in          | 17 +++++++++
  6 files changed, 114 insertions(+)
+ create mode 100644 dlls/dnsrslvr/Makefile.in
+ create mode 100644 dlls/dnsrslvr/dnsrslvr.spec
+ create mode 100644 dlls/dnsrslvr/main.c
 
 diff --git a/configure b/configure
 index 39d14ba..79969a5 100755
