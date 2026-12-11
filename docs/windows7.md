@@ -446,8 +446,8 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
   おらず、Wine の uxtheme の 85 番は XP の番号の `GetWindowTheme` です。
 - Windows 7 のゲーム（ソリティアなど）は、効果音（.wma）を Windows Media の読み込み（wmvcore）で開くので、Wine が GStreamer と
   組んでビルドされ、ASF と WMA を読むプラグインがある必要があります（`scripts/setup.sh` が入れ、`wine/build.sh` は GStreamer が
-  無いと止まります）。Chess Titans と Purble Place 以外のゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、
-  マインスイーパ、上海）は、窓は開きますが中身が描かれません。これらは Direct3D で窓の中の子窓に描き、その表示がまだ見えません。
+  無いと止まります）。ソリティアなどのカード ゲームと上海、マインスイーパは、窓の中の子窓に Direct3D で描くので、Wine が
+  XComposite と組んでビルドされている必要があります（同じく `scripts/setup.sh` が入れ、`wine/build.sh` は無いと止まります）。
 - スタートメニューの「スリープ」「休止状態」は何もしません（「ロック」はロック画面を出します）。
 - Wine は利用者を管理者として動かすので、管理者かどうかを題名に出すアプリ（Notepad++ の「[Administrator]」など）はそう表示します
   （Windows Vista 以降として動く prefix の Wine で同じです。Windows 7 の DLL によるものではありません）。
