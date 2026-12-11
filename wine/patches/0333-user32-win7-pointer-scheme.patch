@@ -15,8 +15,8 @@ and so the X cursor theme as before.
 Evidence: with "Windows Black" applied, the desktop and new programs
 show its black cursors after logging in again; back on "Windows Aero"
 they show Aero's again.
-Scope: Windows 7 shell only. Programs already running keep their
-cursors until they start again (Windows changes them at once).
+Scope: Windows 7 shell only. 0343 changes the cursors of programs
+already running.
 ---
  dlls/user32/cursoricon.c |   65 ++++++++++++++++++++++++++++++++++++++++++++++
  1 file changed, 65 insertions(+)

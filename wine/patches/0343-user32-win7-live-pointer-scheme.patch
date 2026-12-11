@@ -1,0 +1,365 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u: Change the cursors of running programs with
+ Windows 7's pointer scheme
+
+Purpose: a pointer scheme chosen in Windows 7's Mouse dialog (or set by a
+theme) reached only programs started after it (0333); the desktop, the
+taskbar and open windows kept the old pointers until the next logon.
+Windows behavior: after the values of HKCU\Control Panel\Cursors change
+and SPI_SETCURSORS is sent (the Mouse dialog passes only
+SPIF_SENDCHANGE), LoadCursor(NULL, IDC_ARROW) in a running program gives
+the same handle as before, with the new picture, also for an animated
+cursor (tests/scheme-cursors.c on the reference Windows 7).
+Wine before: SPI_SETCURSORS was not implemented (it failed, and nothing
+was broadcast without SPIF_UPDATEINIFILE), each process kept the cursors
+it had loaded, and win32u cannot set a cursor's data twice.
+Change: in the Windows 7 session, SPI_SETCURSORS succeeds and always
+broadcasts WM_SETTINGCHANGE (SPI_SETCURSORS); user32 keeps each shared
+system cursor of the process, the scheme's file or its own, as one handle,
+and when the broadcast reaches one of the process's windows it loads the
+cursors whose values changed and swaps the new pictures into those handles
+(NtUserCallTwoParam_ReplaceCursor; the driver drops its X cursors for
+them), then sets the current cursor again.
+Evidence: tests/scheme-cursors.c fails before and passes after, with the
+same pictures for Windows Black as on the reference; with Notepad and the
+Mouse dialog open, switching between Windows Aero and Windows Black
+changes the pointers over the desktop, the taskbar, Notepad (also its text
+and its border) and the dialog at once, and back.
+Scope: only in the Windows 7 session.
+---
+ dlls/user32/cursoricon.c     | 148 +++++++++++++++++++++++++----------
+ dlls/user32/user_private.h   |   1 +
+ dlls/user32/winproc.c        |   3 +
+ dlls/win32u/cursoricon.c     |  41 ++++++++++
+ dlls/win32u/sysparams.c      |  21 ++++-
+ dlls/win32u/win32u_private.h |   1 +
+ include/ntuser.h             |   1 +
+ 7 files changed, 175 insertions(+), 41 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index e7d5b62b..c22845bf 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -1423,66 +1423,133 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+ /* Windows 7's system cursors follow the user's pointer scheme, the files in
+  * HKCU\Control Panel\Cursors (the Mouse dialog writes them). Its own scheme,
+  * Windows Aero, stays with user32's cursors, which the session's X cursor
+- * theme shows from the same files; an empty value keeps user32's too. Read
+- * once per process, so a new scheme reaches programs started after it. */
+-static struct { WORD id; INT width, height, depth; HCURSOR cursor; } scheme_cursors[32];
++ * theme shows from the same files; an empty value keeps user32's too.
++ * Each shared system cursor of a process is one handle, which the scheme's
++ * file or user32's cursor fills; a new scheme (SPI_SETCURSORS) refills it in
++ * place, as Windows changes the cursors of running programs at once. */
++#define LR_NOSCHEME 0x40000000  /* private: user32's own cursor */
++
++static const struct { WORD id; const WCHAR *value, *aero; } scheme_entries[] =
++{
++    { 32512, L"Arrow",       L"aero_arrow.cur" },
++    { 32513, L"IBeam",       NULL },
++    { 32514, L"Wait",        L"aero_busy.ani" },
++    { 32515, L"Crosshair",   NULL },
++    { 32516, L"UpArrow",     L"aero_up.cur" },
++    { 32631, L"NWPen",       L"aero_pen.cur" },
++    { 32642, L"SizeNWSE",    L"aero_nwse.cur" },
++    { 32643, L"SizeNESW",    L"aero_nesw.cur" },
++    { 32644, L"SizeWE",      L"aero_ew.cur" },
++    { 32645, L"SizeNS",      L"aero_ns.cur" },
++    { 32646, L"SizeAll",     L"aero_move.cur" },
++    { 32648, L"No",          L"aero_unavail.cur" },
++    { 32649, L"Hand",        L"aero_link.cur" },
++    { 32650, L"AppStarting", L"aero_working.ani" },
++    { 32651, L"Help",        L"aero_helpsel.cur" },
++};
++
++static struct
++{
++    unsigned int entry;
++    INT width, height, depth;
++    UINT loadflags;
++    HCURSOR cursor;
++    WCHAR value[MAX_PATH];  /* the scheme's value it was filled from */
++} scheme_cursors[64];
+ static unsigned int scheme_cursor_count;
+ 
+-static HCURSOR scheme_system_cursor( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
++static void get_scheme_value( unsigned int entry, WCHAR *value )
+ {
+-    static const struct { WORD id; const WCHAR *value, *aero; } entries[] =
+-    {
+-        { 32512, L"Arrow",       L"aero_arrow.cur" },
+-        { 32513, L"IBeam",       NULL },
+-        { 32514, L"Wait",        L"aero_busy.ani" },
+-        { 32515, L"Crosshair",   NULL },
+-        { 32516, L"UpArrow",     L"aero_up.cur" },
+-        { 32631, L"NWPen",       L"aero_pen.cur" },
+-        { 32642, L"SizeNWSE",    L"aero_nwse.cur" },
+-        { 32643, L"SizeNESW",    L"aero_nesw.cur" },
+-        { 32644, L"SizeWE",      L"aero_ew.cur" },
+-        { 32645, L"SizeNS",      L"aero_ns.cur" },
+-        { 32646, L"SizeAll",     L"aero_move.cur" },
+-        { 32648, L"No",          L"aero_unavail.cur" },
+-        { 32649, L"Hand",        L"aero_link.cur" },
+-        { 32650, L"AppStarting", L"aero_working.ani" },
+-        { 32651, L"Help",        L"aero_helpsel.cur" },
+-    };
+-    WCHAR value[MAX_PATH], path[MAX_PATH];
++    DWORD size = MAX_PATH * sizeof(WCHAR);
++
++    if (RegGetValueW( HKEY_CURRENT_USER, L"Control Panel\\Cursors", scheme_entries[entry].value,
++                      RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, value, &size ))
++        value[0] = 0;
++}
++
++/* the cursor for a value of the scheme: its file, or 0 for user32's own */
++static HCURSOR load_scheme_file( unsigned int entry, const WCHAR *value, INT width, INT height, INT depth, UINT loadflags )
++{
++    WCHAR path[MAX_PATH];
+     const WCHAR *file;
+-    DWORD size = sizeof(value);
++
++    if (!value[0] || !ExpandEnvironmentStringsW( value, path, ARRAY_SIZE(path) )) return 0;
++    file = wcsrchr( path, '\\' );
++    file = file ? file + 1 : path;
++    if (scheme_entries[entry].aero && !wcsicmp( file, scheme_entries[entry].aero )) return 0;
++    return CURSORICON_LoadFromFile( path, width, height, depth, TRUE, loadflags & ~(LR_SHARED | LR_NOSCHEME) );
++}
++
++static HCURSOR scheme_system_cursor( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
++{
++    WCHAR value[MAX_PATH];
+     unsigned int i, entry;
+     HCURSOR cursor;
+ 
+-    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !IS_INTRESOURCE( name )) return 0;
+-    for (entry = 0; entry < ARRAY_SIZE(entries); entry++)
+-        if (entries[entry].id == LOWORD( name )) break;
+-    if (entry == ARRAY_SIZE(entries)) return 0;
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !IS_INTRESOURCE( name ) || (loadflags & LR_NOSCHEME)) return 0;
++    for (entry = 0; entry < ARRAY_SIZE(scheme_entries); entry++)
++        if (scheme_entries[entry].id == LOWORD( name )) break;
++    if (entry == ARRAY_SIZE(scheme_entries)) return 0;
+     if (loadflags & LR_SHARED)
+         for (i = 0; i < scheme_cursor_count; i++)
+-            if (scheme_cursors[i].id == LOWORD( name ) && scheme_cursors[i].width == width &&
++            if (scheme_cursors[i].entry == entry && scheme_cursors[i].width == width &&
+                 scheme_cursors[i].height == height && scheme_cursors[i].depth == depth)
+                 return scheme_cursors[i].cursor;
+-    if (RegGetValueW( HKEY_CURRENT_USER, L"Control Panel\\Cursors", entries[entry].value,
+-                      RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, value, &size ) ||
+-        !value[0] || !ExpandEnvironmentStringsW( value, path, ARRAY_SIZE(path) ))
+-        return 0;
+-    file = wcsrchr( path, '\\' );
+-    file = file ? file + 1 : path;
+-    if (entries[entry].aero && !wcsicmp( file, entries[entry].aero )) return 0;
+-    if (!(cursor = CURSORICON_LoadFromFile( path, width, height, depth, TRUE, loadflags & ~LR_SHARED )))
+-        return 0;
++    get_scheme_value( entry, value );
++    if (!(cursor = load_scheme_file( entry, value, width, height, depth, loadflags )))
++    {
++        /* user32's own; a shared one is kept too, to be refilled later */
++        if (!(loadflags & LR_SHARED)) return 0;
++        if (!(cursor = CURSORICON_Load( 0, name, width, height, depth, TRUE, loadflags | LR_NOSCHEME ))) return 0;
++    }
+     if ((loadflags & LR_SHARED) && scheme_cursor_count < ARRAY_SIZE(scheme_cursors))
+     {
+-        scheme_cursors[scheme_cursor_count].id = LOWORD( name );
++        scheme_cursors[scheme_cursor_count].entry = entry;
+         scheme_cursors[scheme_cursor_count].width = width;
+         scheme_cursors[scheme_cursor_count].height = height;
+         scheme_cursors[scheme_cursor_count].depth = depth;
+-        scheme_cursors[scheme_cursor_count++].cursor = cursor;
++        scheme_cursors[scheme_cursor_count].loadflags = loadflags;
++        scheme_cursors[scheme_cursor_count].cursor = cursor;
++        lstrcpyW( scheme_cursors[scheme_cursor_count++].value, value );
+     }
+     return cursor;
+ }
+ 
++/* SPI_SETCURSORS reached one of the process's windows */
++void reload_scheme_cursors(void)
++{
++    HCURSOR current = NtUserGetCursor(), cursor;
++    WCHAR value[MAX_PATH];
++    BOOL refresh = FALSE;
++    unsigned int i;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    for (i = 0; i < scheme_cursor_count; i++)
++    {
++        unsigned int entry = scheme_cursors[i].entry;
++        UINT flags = scheme_cursors[i].loadflags & ~LR_SHARED;
++
++        get_scheme_value( entry, value );
++        if (!wcscmp( value, scheme_cursors[i].value )) continue;
++        if (!(cursor = load_scheme_file( entry, value, scheme_cursors[i].width, scheme_cursors[i].height,
++                                         scheme_cursors[i].depth, flags )) &&
++            !(cursor = CURSORICON_Load( 0, MAKEINTRESOURCEW( scheme_entries[entry].id ), scheme_cursors[i].width,
++                                        scheme_cursors[i].height, scheme_cursors[i].depth, TRUE, flags | LR_NOSCHEME )))
++            continue;
++        /* the old picture goes to the new handle, which is then destroyed */
++        if (NtUserCallTwoParam( HandleToUlong( scheme_cursors[i].cursor ), HandleToUlong( cursor ),
++                                NtUserCallTwoParam_ReplaceCursor ))
++            lstrcpyW( scheme_cursors[i].value, value );
++        DestroyCursor( cursor );
++        if (scheme_cursors[i].cursor == current) refresh = TRUE;
++    }
++    if (refresh)
++    {
++        NtUserSetCursor( 0 );
++        NtUserSetCursor( current );
++    }
++}
++
+ /**********************************************************************
+  *          CURSORICON_Load
+  *
+@@ -1512,6 +1579,7 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+         return hIcon;
+     if (!hInstance && fCursor && (hIcon = scheme_system_cursor( name, width, height, depth, loadflags )))
+         return hIcon;
++    loadflags &= ~LR_NOSCHEME;
+     if (!hInstance) hInstance = user32_module;  /* Load OEM cursor/icon */
+ 
+     /* don't cache 16-bit instances (FIXME: should never get 16-bit instances in the first place) */
+diff --git a/dlls/user32/user_private.h b/dlls/user32/user_private.h
+index 3513e502..d3ceff47 100644
+--- a/dlls/user32/user_private.h
++++ b/dlls/user32/user_private.h
+@@ -160,6 +160,7 @@ typedef struct
+ 
+ extern int bitmap_info_size( const BITMAPINFO * info, WORD coloruse );
+ extern BOOL get_icon_size( HICON handle, SIZE *size );
++extern void reload_scheme_cursors(void);
+ 
+ extern struct user_api_hook *user_api;
+ LRESULT WINAPI USER_DefDlgProc(HWND, UINT, WPARAM, LPARAM, BOOL);
+diff --git a/dlls/user32/winproc.c b/dlls/user32/winproc.c
+index 14ad3315..93f9f7f1 100644
+--- a/dlls/user32/winproc.c
++++ b/dlls/user32/winproc.c
+@@ -701,6 +701,9 @@ LRESULT dispatch_win_proc_params( struct win_proc_params *params )
+     DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext( ULongToHandle( params->dpi_context ) );
+     LRESULT result = 0;
+ 
++    /* win4wine: a new pointer scheme, before the window sees it */
++    if (params->msg == WM_SETTINGCHANGE && params->wparam == SPI_SETCURSORS) reload_scheme_cursors();
++
+     if (!params->ansi)
+     {
+         if (params->procW == WINPROC_PROC16)
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+index 217ac59c..11efe4fe 100644
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -636,6 +636,47 @@ BOOL WINAPI NtUserSetCursorIconData( HCURSOR cursor, UNICODE_STRING *module, UNI
+     return TRUE;
+ }
+ 
++/* win4wine: Windows 7's session gives a system cursor the picture of a new
++ * pointer scheme in place, as the handle stays in window classes; the old
++ * picture goes to the source, which user32 then destroys */
++BOOL replace_cursor( HCURSOR target, HCURSOR source )
++{
++    struct cursoricon_object *dst, *src, tmp;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || target == source) return FALSE;
++    if (!(dst = get_icon_ptr( target ))) return FALSE;
++    if (!(src = get_icon_ptr( source )))
++    {
++        release_user_handle_ptr( dst );
++        return FALSE;
++    }
++    if (dst->is_icon != src->is_icon)
++    {
++        release_user_handle_ptr( src );
++        release_user_handle_ptr( dst );
++        return FALSE;
++    }
++    tmp = *dst;
++    dst->is_ani = src->is_ani;
++    dst->delay = src->delay;
++    dst->module = src->module;
++    dst->resname = src->resname;
++    if (src->is_ani) dst->ani = src->ani;
++    else dst->frame = src->frame;
++    src->is_ani = tmp.is_ani;
++    src->delay = tmp.delay;
++    src->module = tmp.module;
++    src->resname = tmp.resname;
++    if (tmp.is_ani) src->ani = tmp.ani;
++    else src->frame = tmp.frame;
++    release_user_handle_ptr( src );
++    release_user_handle_ptr( dst );
++    /* the driver makes its cursors again from the new pictures */
++    user_driver->pDestroyCursorIcon( target );
++    user_driver->pDestroyCursorIcon( source );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *	     NtUserFindExistingCursorIcon (win32u.@)
+  */
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index e6c96f20..18342d0a 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6692,7 +6692,23 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+         ret = set_entry( &entry_POWEROFFACTIVE, val, ptr, winini );
+         break;
+ 
+-    WINE_SPI_FIXME(SPI_SETCURSORS);
++    case SPI_SETCURSORS:
++        /* win4wine: Windows 7's session reloads the system cursors from the
++         * user's pointer scheme; each process does so for its own when the
++         * broadcast reaches it (user32). Windows changes them in all programs
++         * whatever the flags (the Mouse dialog passes only SPIF_SENDCHANGE). */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            static const WCHAR emptyW[1];
++            send_message_timeout( HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETCURSORS, (LPARAM)emptyW,
++                                  SMTO_ABORTIFHUNG, 2000, FALSE );
++            winini = 0;  /* sent */
++            ret = TRUE;
++            break;
++        }
++        FIXME( "Unimplemented action: %u (SPI_SETCURSORS)\n", action );
++        RtlSetLastWin32Error( ERROR_INVALID_SPI_VALUE );
++        break;
+     WINE_SPI_FIXME(SPI_SETICONS);
+ 
+     case SPI_GETDEFAULTINPUTLANG:
+@@ -7856,6 +7872,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
+         *(RECT *)arg1 = get_virtual_screen_rect( 0, arg2 );
+         return 1;
+ 
++    case NtUserCallTwoParam_ReplaceCursor:
++        return replace_cursor( UlongToHandle(arg1), UlongToHandle(arg2) );
++
+     /* temporary exports */
+     case NtUserAllocWinProc:
+         return (UINT_PTR)alloc_winproc( (WNDPROC)arg1, arg2 );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 1c526268..4b1963a1 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -165,6 +165,7 @@ extern void reload_desk_wallpaper( HWND hwnd );
+ extern void reload_nc_metrics( HWND hwnd );
+ extern void reload_sys_colors(void);
+ extern void update_window_surface_region( HWND hwnd );
++extern BOOL replace_cursor( HCURSOR target, HCURSOR source );
+ extern INT get_display_depth( UNICODE_STRING *name );
+ extern RECT get_display_rect( const WCHAR *display );
+ extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
+diff --git a/include/ntuser.h b/include/ntuser.h
+index e1d92dee..2e48a801 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1267,6 +1267,7 @@ enum
+     NtUserCallTwoParam_SetIMECompositionRect,
+     NtUserCallTwoParam_AdjustWindowRect,
+     NtUserCallTwoParam_GetVirtualScreenRect,
++    NtUserCallTwoParam_ReplaceCursor,
+     /* temporary exports */
+     NtUserAllocWinProc,
+ };
