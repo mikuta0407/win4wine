@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 31
+EXTRACT_VERSION = 32
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -93,14 +93,14 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
 # patches 0186 to 0188 and 0320 to 0322 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0189 and 0333 to 0339; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0189 and 0335 to 0341; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0340's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0342's
 # vaultcli.dll has no vaults, as without the vault service). Region and
 # Language (intl.cpl; Wine patch 0324 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
@@ -375,8 +375,9 @@ def select(paths, lang_dir, lang):
             # The country's theme of the edition's language (the Japanese
             # media's "Japan"), which Windows 7 installs at the first logon
             wanted[real] = 'mct/' + real[len('Windows/Globalization/MCT/'):]
-        elif re.match(r'windows/cursors/aero_[a-z]+\.(cur|ani)$', path):
-            # The Aero cursor scheme (normal size), for the session's X cursor theme
+        elif re.match(r'windows/cursors/[^/]+\.(cur|ani)$', path):
+            # The cursors of the pointer schemes (Windows\Cursors); the Aero
+            # scheme's normal size makes the session's X cursor theme
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
@@ -387,6 +388,8 @@ def select(paths, lang_dir, lang):
     want('Windows/System32/config/SYSTEM', 'hive/SYSTEM')
     # The default user's hive, for the sound schemes (registry-sounds.reg; not kept)
     want('Users/Default/NTUSER.DAT', 'hive/NTUSER.DAT')
+    # The software hive, for the pointer schemes (registry-cursors.reg; not kept)
+    want('Windows/System32/config/SOFTWARE', 'hive/SOFTWARE')
     # Read for the device classes' icons only (prefix/win7.py)
     want('Windows/System32/setupapi.dll', 'res/setupapi.dll')
     # Read for Internet Options' name, description and icon in the Control
@@ -609,6 +612,17 @@ def network_registry(path):
     return '\n'.join(lines) + '\n'
 
 
+def cursors_registry(path):
+    """The .reg text of the mouse pointer schemes (Control Panel\\Cursors:
+    the schemes the Mouse dialog lists and its default), from the software
+    hive at PATH."""
+    software = hive.Hive(path)
+    lines = ['Windows Registry Editor Version 5.00', '']
+    key = r'Microsoft\Windows\CurrentVersion\Control Panel\Cursors'
+    hive.export(software, key, f'HKEY_LOCAL_MACHINE\\Software\\{key}', lines)
+    return '\n'.join(lines) + '\n'
+
+
 def sounds_registry(path):
     """The .reg text of the sound schemes (AppEvents: the events, their
     labels and each scheme's sounds) and of Control Panel\\Sound, as Windows 7
@@ -669,6 +683,8 @@ def extract(iso, output):
                           'fonts': []}
         system_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/SYSTEM')
         user_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/NTUSER.DAT')
+        software_hive = next(files / index / source for source, target in wanted.items()
+                             if target == 'hive/SOFTWARE')
         components = network_infs(system_hive)
         app_manifests = []
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
@@ -703,6 +719,7 @@ def extract(iso, output):
             for item in missing:
                 print(f'Registry entry left out ({arch}):', item, file=sys.stderr)
         (output / 'registry-sounds.reg').write_text(sounds_registry(user_hive), encoding='utf-16')
+        (output / 'registry-cursors.reg').write_text(cursors_registry(software_hive), encoding='utf-16')
         muis = {PurePosixPath(target).name.lower(): files / index / source for source, target in wanted.items()
                 if target.startswith('strings/')}
         apps(output, app_manifests, icons, muis)

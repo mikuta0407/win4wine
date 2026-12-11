@@ -340,7 +340,7 @@ class Prefix:
         self.reg(nt, 'CSDVersion', 'Service Pack 1')
         self.reg(r'HKLM\System\CurrentControlSet\Control\Windows', 'CSDVersion', 0x100, 'REG_DWORD')
         # Fast user switching (the Start menu's Switch User): Windows 7's shlwapi
-        # asks the licensing for multiple sessions (and Wine patch 0332 gives the
+        # asks the licensing for multiple sessions (and Wine patch 0334 gives the
         # suite mask that goes with it); Windows 7 Professional allows them.
         self.reg(r'HKLM\Software\Wine\LicenseInformation',
                  'TerminalServices-RemoteConnectionManager-AllowMultipleSessions', 1, 'REG_DWORD')
@@ -730,6 +730,31 @@ def sounds(prefix, assets):
     marker.write_text('2\n')
 
 
+def pointer_schemes(prefix, assets):
+    """Windows 7's mouse pointers (Windows\\Cursors) and the schemes that the
+    Mouse dialog lists (Windows Aero, its large sizes, Windows Black and so
+    on, in HKLM's Control Panel\\Cursors\\Schemes), where missing. Nothing
+    for an extraction without them (before EXTRACT_VERSION 32)."""
+    source, registry = assets / 'cursors', assets / 'registry-cursors.reg'
+    if not registry.is_file():
+        return
+    windows = prefix.path / 'drive_c/windows'
+    same = [p for p in windows.iterdir() if p.name.lower() == 'cursors' and p.is_dir()]
+    cursors = same[0] if same else windows / 'Cursors'
+    for path in sorted(source.iterdir()):
+        if path.suffix.lower() in ('.cur', '.ani') and not (cursors / path.name).exists():
+            prefix.place(path, cursors / path.name)
+    if registry_values(prefix.path / 'system.reg',
+                       r'Software\\Microsoft\\Windows\\CurrentVersion\\Control Panel\\Cursors\\Schemes'):
+        return
+    print('Setting up the mouse pointer schemes', flush=True)
+    try:
+        prefix.run('regedit', '/s', windows_path(registry), timeout=600)
+        prefix.wait()
+    finally:
+        prefix.stop()
+
+
 def sounds_on_d(path):
     """The .reg text that moves the sounds of the prefix's schemes (AppEvents
     in its registry file PATH) from "D:\\Windows\\" to "C:\\Windows\\", as the
@@ -867,7 +892,7 @@ def settings_dialogs(prefix, assets):
 
 # User Accounts over the Linux users: the account provider that Wine's
 # netapi32, advapi32 and samlib pass the accounts to (Wine patches 0189,
-# 0229 and 0333 to 0339), 64-bit for Windows 7's shell, with its
+# 0229 and 0335 to 0341), 64-bit for Windows 7's shell, with its
 # helper beside it, which has the root helper change the accounts through
 # pkexec (session/account.c, session/account-root.c).
 ACCOUNT_HELPERS = (('linuxaccounts64.dll', 'linuxaccounts.dll'), ('account', 'account'))
@@ -1517,6 +1542,7 @@ def stage(dest, wine=None):
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
         sounds(prefix, Path(config['assets']))
+        pointer_schemes(prefix, Path(config['assets']))
         apps(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
         register_fonts(prefix, Path(config['assets']))

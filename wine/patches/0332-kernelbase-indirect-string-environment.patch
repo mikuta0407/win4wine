@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Expand environment variables in SHLoadIndirectString's module path
+
+Purpose: Windows 7's Mouse dialog listed its pointer schemes without
+names (only " (system scheme)").
+Windows behavior: the dialog names each system scheme with
+SHLoadIndirectString("@%systemroot%\system32\main.cpl,-1020") and so
+on, and Windows 7 shows "Windows Aero (system scheme)": the module's
+path may hold environment variables.
+Wine before: the path went to LoadLibraryW as it was, which failed, and
+the string stayed empty.
+Change: a path with "%" is expanded first.
+Evidence: the reference Windows 7's list and ours show the same names in
+the same order.
+Scope: all programs; only module paths with "%" change, which failed
+before.
+---
+ dlls/kernelbase/string.c |   16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/dlls/kernelbase/string.c b/dlls/kernelbase/string.c
+index f83ae35f..3c7ef40c 100644
+--- a/dlls/kernelbase/string.c
++++ b/dlls/kernelbase/string.c
+@@ -1475,6 +1475,22 @@ HRESULT WINAPI SHLoadIndirectString(const WCHAR *src, WCHAR *dst, UINT dst_len,
+         index_str++;
+         index = wcstol(index_str, NULL, 10);
+ 
++        /* win4wine: the module's path may hold environment variables, as
++         * "@%systemroot%\system32\main.cpl,-1020" (Windows 7's mouse pointer
++         * schemes); Windows expands them. */
++        if (wcschr(dllname, '%'))
++        {
++            DWORD len = ExpandEnvironmentStringsW(dllname, NULL, 0);
++            WCHAR *expanded = len ? LocalAlloc(LMEM_FIXED, len * sizeof(WCHAR)) : NULL;
++
++            if (expanded && ExpandEnvironmentStringsW(dllname, expanded, len))
++            {
++                LocalFree(dllname);
++                dllname = expanded;
++            }
++            else LocalFree(expanded);
++        }
++
+         hmod = LoadLibraryW(dllname);
+         if (!hmod) goto end;
+ 
