@@ -85,6 +85,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/hung-window.c MODE [秒] [題名]` | 応答しなくなるプログラム（すぐ、クリックで、キーで、ドラッグ中、メニューを開いたまま、閉じるよう頼まれたとき、モーダルのダイアログを出して）を、指定の秒数かずっと。タスクバー、Alt+Tab、ゴーストの窓、「プログラムの終了」を試します（[architecture.md](architecture.md) の「応答しないプログラム」） |
 | `tests/alt-tab.c` | 動いているセッションで、proxy の Alt+Tab の決まり（モーダルのダイアログ、隠れた持ち主、ツール ウィンドウ）を試す窓。どれが一覧に出るかは先頭に書いてあります |
 | `tests/wine_restore.py` | Win32 から最小化して元に戻した Wine の窓が、もう一度表示される（`WINE` と `WINEPREFIX` を渡します） |
+| `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |
 | `tests/xterm_redraw.py`, `tests/wm_latency.py` | 再描画と遅れ |
@@ -137,6 +138,15 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 ```
 
 `session/install.sh` が入れる起動用のスクリプトはこのチェックアウトを指すので、チェックアウトを移したら入れ直してください。
+
+## リリース
+
+リリースはタグ（`vX.Y.Z`）と GitHub の Releases です。master は開発中で、利用者にはタグを入れてもらいます。
+
+1. README.md、INSTALL.md、`.github/readme/README.en.md`、`.github/readme/INSTALL.en.md` の `git clone --branch` と
+   `git checkout` のタグを新しい版にし、コミットします（`tests/release_tag.py` が、4 つがそろっていて、最新のタグより
+   古くないことを確かめます）。
+2. そのコミットに注釈付きのタグを付けて push し、Releases を作ります。
 
 ## 既存の環境を更新する
 

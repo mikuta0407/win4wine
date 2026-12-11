@@ -24,10 +24,10 @@
 ## Install
 
 1. Get a Windows XP Professional SP3 (x86) ISO (Japanese or English) **yourself**.
-2. On a freshly installed Debian 13, run as the user who will log in:
+2. On a freshly installed Debian 13, run as the user who will log in (`v0.18.0` is the latest release):
 
 ```sh
-git clone https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
@@ -49,6 +49,10 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```
 
 and choose the session "Windows 7 Shell (Wine, X11)".
+
+Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/mikuta0407/win4wine/releases) page; master is work
+in progress and may not work. To install another release or to update, pick a tag as in
+[Updating](INSTALL.en.md#updating).
 
 Details: 🔗 [installation guide (INSTALL.en.md)](INSTALL.en.md). Building Wine takes about 90 minutes on 4 cores.
 The theme (XP's classic one, for example) and the text size can be changed later ([Changing the look and the text size](INSTALL.en.md#changing-the-look-and-the-text-size)).

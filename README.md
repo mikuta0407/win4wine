@@ -140,10 +140,10 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
 ## 試してみる
 
 1. Windows XP Professional SP3（x86）の ISO（日本語版か英語版）を**ご自身で**用意してください。
-2. 新しくインストールした Debian 13 に、ログインして使う利用者として入り、次を実行します。
+2. 新しくインストールした Debian 13 に、ログインして使う利用者として入り、次を実行します（`v0.18.0` は最新のリリースです）。
 
 ```sh
-git clone https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
@@ -165,6 +165,9 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```
 
 ログイン画面でセッション「Windows 7 Shell (Wine, X11)」を選びます。
+
+リリースは [Releases](https://github.com/mikuta0407/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、
+動かないことがあります。別のリリースを入れるときや更新するときは、[INSTALL.md の「更新する」](INSTALL.md#更新する)の手順でタグを選びます。
 
 詳しい手順とオプションは 🔗 [導入手順（INSTALL.md）](INSTALL.md) にあります。Wine をソースからビルドするので、4 コアで 1 時間半ほどかかります。
 テーマ（XP のクラシックなど）と文字の大きさは、後から変えられます（[見た目と文字の大きさを変える](INSTALL.md#見た目と文字の大きさを変える)）。

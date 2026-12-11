@@ -27,9 +27,11 @@
 ## 1. まとめて入れる
 
 XP のシェルを使う利用者で（root ではなく）実行してください。パッケージとシステムのファイルには sudo を使います。
+`--branch` で入れるリリースのタグを選びます（`v0.18.0` は最新のリリース。一覧は
+[Releases](https://github.com/mikuta0407/win4wine/releases)）。master は開発中で、動かないことがあります（`setup.sh` が警告します）。
 
 ```sh
-git clone https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
@@ -268,15 +270,19 @@ Wayland のセッションでは、Linux のアプリは出力ごとの倍率（
 
 ```sh
 cd ~/win4wine
-git pull
+git fetch --tags
+git checkout v0.18.0   # 入れたいリリースのタグ（Releases の一覧から）
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じオプションで
 ```
+
+タグを checkout すると、git は「detached HEAD」と知らせますが、そのままで構いません。master を `git clone` で入れた環境も、
+同じ手順でリリースに移れます。開発中の master を試すときは `git checkout master && git pull` です。
 
 済んでいる段階は省きます。新しく要るパッケージを入れ、パッチが変わっていれば Wine の変わった部分をビルドし直し、bridge を
 ビルドし直します。次にログインしたときから新しいものを使います。
 
-- **`git pull` のあとは、ログアウトする前に必ず `scripts/setup.sh` を実行し直してください。** 0.18 からセッションと
-  ログイン画面が C のプログラムになり、Python 版（`session/supervisor.py` など）は無くなりました。pull しただけでは、
+- **更新（checkout や pull）のあとは、ログアウトする前に必ず `scripts/setup.sh` を実行し直してください。** 0.18 からセッションと
+  ログイン画面が C のプログラムになり、Python 版（`session/supervisor.py` など）は無くなりました。checkout や pull をしただけでは、
   ログイン画面の一覧のセッションが消えたファイルを指したままで、選ぶとすぐに終わります。`setup.sh` は、ほかのシェルの
   セッション（XP、ReactOS、Windows 7 のどれでも、この checkout から入れたもの）も C 版に書き換え、LightDM が使っている
   Python 版のログイン画面も、どのシェルのものでも C 版に置き換えます。シェルごとに実行し直す必要はありません。
