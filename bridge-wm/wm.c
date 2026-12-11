@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
+#include <xcb/randr.h>
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -881,18 +882,61 @@ static void configure_rect(struct client *c, int x, int y, int width, int height
     configure(c, &values);
 }
 
-/* Cover the whole screen with native client C, without a border. */
+/* The monitor that rectangle R (x, y, width, height) overlaps most, or the
+ * one nearest to it, in OUT; the whole screen without RandR 1.5's monitors.
+ * A monitor set with xrandr --setmonitor counts as one. */
+static int monitor_of(const int r[4], int out[4])
+{
+    const xcb_query_extension_reply_t *randr = xcb_get_extension_data(conn, &xcb_randr_id);
+    xcb_randr_get_monitors_reply_t *monitors = NULL;
+    long best = -1, nearest = -1;
+    if (randr && randr->present)
+        monitors = xcb_randr_get_monitors_reply(conn, xcb_randr_get_monitors(conn, root, 1), NULL);
+    if (monitors)
+    {
+        xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(monitors);
+        for (; it.rem; xcb_randr_monitor_info_next(&it))
+        {
+            const xcb_randr_monitor_info_t *m = it.data;
+            long w = (long)(r[0] + r[2] < m->x + m->width ? r[0] + r[2] : m->x + m->width) -
+                     (r[0] > m->x ? r[0] : m->x);
+            long h = (long)(r[1] + r[3] < m->y + m->height ? r[1] + r[3] : m->y + m->height) -
+                     (r[1] > m->y ? r[1] : m->y);
+            long cx = r[0] + r[2] / 2, cy = r[1] + r[3] / 2;
+            long dx = cx < m->x ? m->x - cx : cx >= m->x + m->width ? cx - (m->x + m->width - 1) : 0;
+            long dy = cy < m->y ? m->y - cy : cy >= m->y + m->height ? cy - (m->y + m->height - 1) : 0;
+            long overlap = w > 0 && h > 0 ? w * h : 0, distance = dx * dx + dy * dy;
+            if (overlap > best || (overlap == 0 && best <= 0 && (nearest < 0 || distance < nearest)))
+            {
+                if (overlap == 0) nearest = distance;
+                best = overlap;
+                out[0] = m->x, out[1] = m->y, out[2] = m->width, out[3] = m->height;
+            }
+        }
+        free(monitors);
+        if (best >= 0) return 1;
+    }
+    {
+        xcb_get_geometry_reply_t *g = get_geometry(root);
+        if (!g) return 0;
+        out[0] = 0, out[1] = 0, out[2] = g->width, out[3] = g->height;
+        free(g);
+        return 1;
+    }
+}
+
+/* Cover the monitor native client C was on before full screen, without a
+ * border (on Windows, a full screen window covers its own monitor only). */
 static void fit_fullscreen(struct client *c)
 {
-    xcb_get_geometry_reply_t *g = get_geometry(root);
     struct values values = {0};
-    if (!g) return;
-    set_value(&values, XCB_CONFIG_WINDOW_X, 0);
-    set_value(&values, XCB_CONFIG_WINDOW_Y, 0);
-    set_value(&values, XCB_CONFIG_WINDOW_WIDTH, g->width);
-    set_value(&values, XCB_CONFIG_WINDOW_HEIGHT, g->height);
+    int area[4];
+    if (!monitor_of(c->fullscreen ? c->fullscreen_restore : c->geometry, area)) return;
+    set_value(&values, XCB_CONFIG_WINDOW_X, area[0]);
+    set_value(&values, XCB_CONFIG_WINDOW_Y, area[1]);
+    set_value(&values, XCB_CONFIG_WINDOW_WIDTH, area[2]);
+    set_value(&values, XCB_CONFIG_WINDOW_HEIGHT, area[3]);
     set_value(&values, XCB_CONFIG_WINDOW_BORDER_WIDTH, 0);
-    free(g);
     if (memcmp(c->geometry, values.v, sizeof(c->geometry))) configure(c, &values);
 }
 
@@ -1063,10 +1107,26 @@ static void keep_unmanaged_above(const xcb_window_t *before, int before_count, c
 
 /* Windows 7's Start button over the taskbar and the user picture over the
  * Start menu are unmanaged (override-redirect) windows of their own;
- * raising the taskbar or the menu must not cover them. */
+ * raising the taskbar or the menu must not cover them. Each goes right
+ * above the window that owns it (WM_TRANSIENT_FOR), not above everything:
+ * a full screen window that covers the taskbar covers its Start button too,
+ * as on Windows. */
 static void raise_overlays(void)
 {
-    for (int i = 0; i < overlay_count; i++) configure_stack(overlays[i], XCB_STACK_MODE_ABOVE);
+    for (int i = 0; i < overlay_count; i++)
+    {
+        xcb_get_property_reply_t *r = get_property(overlays[i], XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1);
+        xcb_window_t owner = r && r->format == 32 && xcb_get_property_value_length(r) >= 4 ?
+                             *(uint32_t *)xcb_get_property_value(r) : XCB_NONE;
+        struct client *c = owner ? find_client(owner) : NULL;
+        free(r);
+        if (c && !c->hidden)
+        {
+            uint32_t list[2] = {owner, XCB_STACK_MODE_ABOVE};
+            xcb_configure_window(conn, overlays[i], XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+        }
+        else configure_stack(overlays[i], XCB_STACK_MODE_ABOVE);
+    }
 }
 
 /* Whether client C is a screen saver's window: its program is a .scr. */
