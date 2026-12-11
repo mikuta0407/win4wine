@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: put the GS base back also when the kernel reports it as right
+
+Purpose: SimCity 2000's setup, a 16-bit program, installs on an Atom N550.
+Windows behavior: a program that loads %gs keeps running.
+Wine before: 16-bit programs and some copy protections leave a null selector
+in %gs, which clears the base that Wine's 64-bit side finds the TEB with.
+check_invalid_gsbase() repairs that at the first fault, unless the kernel says
+the base is the TEB. Without FSGSBASE the kernel puts a thread's base back when
+it switches to a thread with a null selector, so by the time the handler asks,
+it can be right again: the fault went to the program. setup.exe sat at 78% and
+winevdm.exe crashed in wow64.dll, reading address 0x30.
+Change: a fault of a %gs instruction below sizeof(TEB), which no right base can
+produce, is retried although the base reads as right now.
+Evidence: tests/gs-base.c on the EeePC (Atom N550, Linux 7.3.4): before, FAIL
+in 3 of 3 runs of both builds (32-bit within 10000 rounds, 64-bit at once);
+after, PASS in 3 of 3 of both. SimCity 2000 Special Edition's setup crashed
+every time before and reaches its 32-bit installer after.
+Scope: all x86-64 processes.
+---
+ dlls/ntdll/unix/signal_x86_64.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index 62be480..fa89ec0 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2296,7 +2296,7 @@ static BOOL handle_syscall_trap( ucontext_t *sigcontext, siginfo_t *siginfo )
+  *
+  * Check for fault caused by invalid %gs value (some copy protection schemes mess with it).
+  */
+-static inline BOOL check_invalid_gsbase( ucontext_t *ucontext )
++static inline BOOL check_invalid_gsbase( ucontext_t *ucontext, ULONG_PTR addr )
+ {
+     extern const void *__wine_syscall_dispatcher_gs_load_ptr;
+     extern const void *__wine_unix_call_dispatcher_gs_load_ptr;
+@@ -2322,7 +2322,10 @@ static inline BOOL check_invalid_gsbase( ucontext_t *ucontext )
+     /* init_handler() has already reset GSBASE, we can't determine what it was before the signal */
+ #endif
+ 
+-    if (cur_gsbase == (ULONG_PTR)teb) return FALSE;
++    /* A correct base does not make an address as low as this, so the base was wrong when the
++     * instruction ran.  The kernel can have restored it since: without FSGSBASE it does so when it
++     * switches back to a thread that has a null selector in %gs. */
++    if (cur_gsbase == (ULONG_PTR)teb && addr >= sizeof(TEB)) return FALSE;
+ 
+     if (rip != __wine_syscall_dispatcher_gs_load_ptr && rip != __wine_unix_call_dispatcher_gs_load_ptr)
+     {
+@@ -2432,7 +2435,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
+         rec.NumberParameters = 2;
+         rec.ExceptionInformation[0] = (ERROR_sig(ucontext) >> 1) & 0x09;
+         rec.ExceptionInformation[1] = (ULONG_PTR)siginfo->si_addr;
+-        if (!virtual_handle_fault( &rec, (void *)RSP_sig(ucontext) ) || check_invalid_gsbase( ucontext ))
++        if (!virtual_handle_fault( &rec, (void *)RSP_sig(ucontext) ) || check_invalid_gsbase( ucontext, (ULONG_PTR)siginfo->si_addr ))
+         {
+             leave_handler( ucontext );
+             return;

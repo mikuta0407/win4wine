@@ -240,11 +240,11 @@ compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxco
 compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
     -Wl,--kill-at -static-libgcc
 # XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
-# 0214), and its helper beside it (smb-share, below).
+# 0224), and its helper beside it (smb-share, below).
 compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
-# XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0217), and
+# XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0227), and
 # its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
@@ -255,6 +255,24 @@ sed 's/@[0-9]*$//' "$helpers/linuxaccounts.def" > "$def64"
 MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/linuxaccounts64.dll" -std=gnu11 -shared \
     "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32 || { rm -f -- "$def64"; exit 1; }
 rm -f -- "$def64"
+# A MIDI output device on DirectMusic's synth with XP's gm.dls, which winmm
+# loads from Drivers32 (Wine patch 0264).
+compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
+    "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
+# The same for Windows 7's 64-bit programs (prefix/win7.py puts it in C:\w7\bin
+# as swsynth.dll): its exports are undecorated.
+def64=$(mktemp --suffix=.def "$root/.local/bridge/swsynth64.XXXXXX")
+sed 's/@[0-9]*$//' "$helpers/swsynth.def" > "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/swsynth64.dll" -std=gnu11 -shared \
+    -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" "$def64" -static-libgcc -lwinmm -lole32 -luuid ||
+    { rm -f -- "$def64"; exit 1; }
+rm -f -- "$def64"
+# Stand-ins for XP programs that the prefix lacks: one source under two names;
+# prefix/extras.py installs each only where XP has none.
+for name in hnetwiz.dll wzcdlg.dll; do
+    compile "$root/.local/bridge/$name" -std=gnu11 -shared "$helpers/notimpl.c" "$helpers/notimpl.def" \
+        -Wl,--kill-at -static-libgcc -luser32 -lshell32 -lole32 -luuid
+done
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (prefix/extras.py puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \

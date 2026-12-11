@@ -1,4 +1,4 @@
-/* Whether the user's home folder can be opened to others (Wine patch 0223).
+/* Whether the user's home folder can be opened to others (Wine patch 0233).
  * XP's Sharing tab gives Everyone rights on a folder even when the share is
  * refused, and sshd takes no keys from a home folder that others may write to,
  * nor from one its group may write to when the group has other members.

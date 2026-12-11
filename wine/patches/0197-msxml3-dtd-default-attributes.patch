@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] msxml3: Give elements the attributes that the DTD declares with a default value
+
+Purpose: Windows 7's WordPad starts in the Windows 7 session instead of
+crashing on its settings.
+Windows behavior: MSXML gives an element the attributes that its
+document's DTD declares with a default value, though the element does not
+have them; WordPad reads its settings document so (the attributes'
+getQualifiedItem of "primaryLangId" and "subLangId").
+Wine before: libxml2 answered such a name with the attribute's declaration
+(XML_ATTRIBUTE_DECL). create_node had no node for it ("unsupported node
+type 16"): getQualifiedItem and getAttributeNode returned S_OK with no
+node, and WordPad read through the NULL pointer.
+Change: documents are parsed with XML_COMPLETE_ATTRS, so libxml2 adds the
+defaulted attributes to the elements, as MSXML has them.
+Evidence: tests/msxml-dtd-defaults.c (32-bit and 64-bit, bench): before,
+FAIL for getAttributeNode and getQualifiedItem of the defaulted attribute;
+after, PASS for all four checks. Windows 7's WordPad opens its window.
+Not run on a real Windows yet.
+Scope: all programs; documents of Wine's msxml3 that have a DTD.
+---
+ dlls/msxml3/domdoc.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/msxml3/domdoc.c b/dlls/msxml3/domdoc.c
+--- a/dlls/msxml3/domdoc.c
++++ b/dlls/msxml3/domdoc.c
+@@ -537,6 +537,10 @@
+     pctx->sax = &sax_handler;
+     pctx->_private = This;
+     pctx->recovery = 0;
++    /* win4wine: attributes that the DTD gives a default value are the
++     * element's attributes, as in MSXML (WordPad of Windows 7 reads its
++     * settings so); otherwise libxml2 answers their declarations. */
++    pctx->loadsubset |= XML_COMPLETE_ATTRS;
+ 
+     if (encoding != XML_CHAR_ENCODING_NONE)
+         xmlSwitchEncoding(pctx, encoding);

@@ -10,7 +10,9 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'prefix'))
 from media import language as media_language
+import xp_components
 
 FILES = {
     'explorer.exe': 'windows',
@@ -58,14 +60,14 @@ FILES = {
     # keyboard layouts (prefix/extras.py).
     **dict.fromkeys(('intl.cpl', 'input.dll', 'syssetup.dll', 'sfcfiles.dll', 'intl.inf', 'hivesys.inf'), 'intl'),
     # XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
-    # Wine's mpr.dll asks mprui.dll for (patch 0211), and what mprui loads that
+    # Wine's mpr.dll asks mprui.dll for (patch 0221), and what mprui loads that
     # Wine does not have; and XP's Sharing tab, ntshrui.dll (prefix/extras.py).
     **dict.fromkeys(('mprui.dll', 'netplwiz.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
                      'ntshrui.dll'), 'network'),
     # XP's own settings dialogs for the Control Panel, whose changes reach the
-    # Linux system through Wine patch 0237 and session/settings.c (prefix/extras.py).
+    # Linux system through Wine patch 0247 and session/settings.c (prefix/extras.py).
     # Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-    # whose devices Wine patch 0305 matches against msmouse.inf and
+    # whose devices Wine patch 0316 matches against msmouse.inf and
     # keyboard.inf, under input.inf's USB input device; their class icons are
     # XP's setupapi.dll's, which the prefix keeps apart from Wine's);
     # Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
@@ -92,6 +94,8 @@ FILES = {
     'actxprxy.dll': 'com',
     # Image thumbnails and previews in folder windows (and Windows Picture and Fax Viewer).
     'shimgvw.dll': 'shell',
+    # XP's Photo Printing Wizard, Picture Tasks' "Print pictures" (prefix/extras.py).
+    'photowiz.dll': 'shell',
     # XP's Windows Classic theme for Display Properties (CLASSIC.THE_ on the CD).
     'classic.the': 'themes',
     **dict.fromkeys(('tahoma.ttf', 'tahomabd.ttf', 'msgothic.ttc', 'marlett.ttf',
@@ -106,6 +110,24 @@ FILES = {
                      'chess.bmp', 'dirtbike.bmp', 'dog.bmp', 'drip.bmp', 'duck.bmp', 'fish.bmp',
                      'frog.bmp', 'guitar.bmp', 'horses.bmp', 'kick.bmp', 'liftoff.bmp', 'palmtree.bmp',
                      'pnkflowr.bmp', 'redflowr.bmp', 'skater.bmp', 'snwflake.bmp', 'soccer.bmp'), 'pictures'),
+    # XP's database components, which many programs of its time expect: ADO and
+    # OLE DB (MDAC 2.8, as MDAC.INF lists them), DAO and the Jet 4.0 engine
+    # (prefix/extras.py).
+    **dict.fromkeys(('msado15.dll', 'msader15.dll', 'msador15.dll', 'msadomd.dll', 'msadox.dll', 'msadrh15.dll',
+                     'msjro.dll', 'msado20.tlb', 'msado21.tlb', 'msado25.tlb', 'msado26.tlb', 'msado27.tlb',
+                     'msadce.dll', 'msadcer.dll', 'msadcf.dll', 'msadcfr.dll', 'msadco.dll', 'msadcor.dll',
+                     'oledb32.dll', 'oledb32r.dll', 'msdadc.dll', 'msdaenum.dll', 'msdaer.dll', 'msdaosp.dll',
+                     'msdaps.dll', 'msdasc.dll', 'msdasql.dll', 'msdasqlr.dll', 'msdatt.dll', 'msdaurl.dll',
+                     'msxactps.dll', 'msdatl3.dll', 'msdart.dll', 'dao360.dll', 'msjet40.dll',
+                     'msjetoledb40.dll', 'msjint40.dll', 'msjter40.dll', 'msjtes40.dll', 'mswstr10.dll',
+                     'mswdat10.dll', 'msrd2x40.dll', 'msrd3x40.dll', 'msrepl40.dll', 'msexch40.dll',
+                     'msexcl40.dll', 'msltus40.dll', 'mspbde40.dll', 'mstext40.dll', 'msxbde40.dll',
+                     'expsrv.dll', 'vbajet32.dll'), 'data'),
+    # XP's accessories and games: the INFs of its optional components, from which
+    # copy_accessories() takes the files they install (prefix/xp_components.py).
+    **dict.fromkeys((*xp_components.COMPONENTS, xp_components.SYSSETUP), 'accessories'),
+    # XP's General MIDI sound set (Roland GS), for MIDI and DirectMusic.
+    'gm.dls': 'midi',
     'blue_ss.dll': 'themes/Luna/Shell/NormalColor',
     'home_ss.dll': 'themes/Luna/Shell/Homestead',
     'metal_ss.dll': 'themes/Luna/Shell/Metallic',
@@ -129,7 +151,8 @@ SERVICE_PACK_CAB = 'sp3.cab'
 RENAMED = {'classic.the': 'Windows Classic.theme'}
 # Groups a later version added; setup.sh adds them to an earlier extraction (--only).
 ADDED_GROUPS = ('cpl', 'tray', 'ie', 'wmp', 'inf', 'shell', 'media', 'duser', 'intl', 'themes',
-                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections', 'fonts')
+                'screensavers', 'com', 'network', 'credui', 'print', 'settings', 'connections', 'fonts', 'data', 'accessories',
+                'midi')
 
 
 def setup_sources(paths):
@@ -183,7 +206,7 @@ def missing_groups(output):
         return all((output / path).exists() for path in ((paths,) if isinstance(paths, str) else paths))
     checks = {'cpl': 'cpl/desk.cpl',
               'tray': ('tray/hotplug.dll', 'tray/winsrv.dll', 'tray/win32k.sys', 'tray/netcfgx.dll', 'tray/nettcpip.inf'),
-              'ie': 'ie/iexplore.exe', 'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': 'shell/shimgvw.dll',
+              'ie': 'ie/iexplore.exe', 'wmp': 'wmp/wmplayer.exe', 'inf': 'inf/hivecls.inf', 'shell': ('shell/shimgvw.dll', 'shell/photowiz.dll'),
               'media': 'media', 'duser': 'system32/duser.dll', 'intl': 'intl/input.dll',
               'themes': 'themes/Windows Classic.theme', 'screensavers': 'screensavers/ssstars.scr',
               'com': 'com/actxprxy.dll', 'network': 'network/ntshrui.dll', 'credui': 'credui/credui.dll',
@@ -192,7 +215,10 @@ def missing_groups(output):
                            'settings/msmouse.inf', 'settings/keyboard.inf', 'settings/input.inf',
                            'settings/setupapi.dll'),
               'connections': tuple(f'connections/{name}' for name, group in FILES.items() if group == 'connections'),
-              'fonts': tuple(f'fonts/{name}' for name in language_files(output))}
+              'fonts': tuple(f'fonts/{name}' for name in language_files(output)),
+              'data': ('data/msado15.dll', 'data/msjet40.dll', 'data/msjetoledb40.dll'),
+              'accessories': ('accessories/accessor.inf', 'accessories/mspaint.exe', 'accessories/appwiz.cpl'),
+              'midi': 'midi/gm.dls'}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 
 
@@ -238,7 +264,9 @@ def extract(source, output, only=None):
             if not matches:
                 return from_cabinet(name, group)
             original = matches[0]
-            target = output / group / ('shellstyle.dll' if name.endswith('_ss.dll') else RENAMED.get(name, name))
+            # The accessories keep their names on the CD, which their INFs name.
+            renamed = name if group == 'accessories' else RENAMED.get(name, name)
+            target = output / group / ('shellstyle.dll' if name.endswith('_ss.dll') else renamed)
             target.parent.mkdir(parents=True, exist_ok=True)
             if original.name.lower() == compressed:
                 stage = root / 'expanded'
@@ -274,6 +302,12 @@ def extract(source, output, only=None):
             manifest.append({'name': str(target.relative_to(output)),
                              'source': f'{cabinet.relative_to(media)}:{name}',
                              'sha256': hashlib.sha256(target.read_bytes()).hexdigest()})
+        def copy_accessories():
+            folder = output / 'accessories'
+            infs = {name: xp_components.read(folder / name)
+                    for name in (*xp_components.COMPONENTS, xp_components.SYSSETUP) if (folder / name).is_file()}
+            for name in xp_components.source_files(infs):
+                copy_one(name, 'accessories')
         sounds = media_files(paths)
         RENAMED.update(sounds)
         if only:
@@ -287,6 +321,8 @@ def extract(source, output, only=None):
             if 'fonts' in groups:
                 group_files.update(language_files(output))
             copy(group_files)
+            if 'accessories' in groups:
+                copy_accessories()
             listed = output / 'manifest.json'
             old = json.loads(listed.read_text()) if listed.is_file() else []
             names = {entry['name'] for entry in manifest}
@@ -294,6 +330,7 @@ def extract(source, output, only=None):
             print(f'Extracted {len(manifest)} files ({", ".join(only)}) to {output}')
             return
         copy(FILES)
+        copy_accessories()
         copy(dict.fromkeys(sounds, 'media'))
         for original in paths:
             if original.name.lower() != 'shellstyle.dll':

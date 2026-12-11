@@ -1,0 +1,96 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winmm: load the MIDI drivers installed in Drivers32
+
+Purpose: MIDI music plays through a software synthesizer (XP's Media Player,
+Pinball, the MCI sequencer, games of the time), as through XP's "Microsoft GS
+Wavetable SW Synth".
+Windows behavior: winmm loads the drivers named by the "midi" and "midi1" to
+"midi9" values of HKLM\Software\Microsoft\Windows NT\CurrentVersion\
+Drivers32, as documented for installing an installable MIDI driver; they come
+before the MIDI Mapper, which picks one of them. A driver's modMessage gets
+the index of its own device, from 0 (mmddk.h's uDeviceID, as documented).
+Wine before: MMDRV_Init installed only mmdevapi, msacm32.drv and midimap.dll.
+mmdevapi gives MIDI output only through the Unix drivers' ALSA sequencer, so a
+system without a hardware or FluidSynth sequencer had no MIDI device, and an
+installed MIDI driver was never loaded. MMDRV_Message passed winmm's global
+device ID, which only Wine's own first driver could take.
+Change: MMDRV_Init reads those ten values and installs each driver (a non-empty
+REG_SZ) between mmdevapi and the mappers, as long as two places remain for the
+mappers; MMDRV_Message passes a driver the ID minus its first one.
+Evidence: tests/midi-synth.c on the bench with lunaticsynth.dll (our driver, on
+DirectMusic's dmsynth) in "midi1": before, no software synth was listed; after,
+PASS: listed as device 0, opened in 160-180 ms, a chord, a GS variation, a drum
+and a SysEx, also through the MIDI Mapper. XP's mplay32.exe plays PINBALL.MID
+and the ALSA output holds the music. On the EeePC, where ALSA's "Midi Through"
+is device 0: with only the first part, the synth (device 1) answered
+MODM_GETDEVCAPS with MMSYSERR_BADDEVICEID and the mapper found no synth;
+with both, all PASS.
+Scope: all processes; without such values nothing changes.
+Upstream: good: documented Windows behaviour in a few lines, with nothing of
+LunaticOS in it (the driver it loads is ours, the loading is not).
+---
+ dlls/winmm/lolvldrv.c | 35 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 33 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winmm/lolvldrv.c b/dlls/winmm/lolvldrv.c
+index b0283e7..154e391 100644
+--- a/dlls/winmm/lolvldrv.c
++++ b/dlls/winmm/lolvldrv.c
+@@ -90,6 +90,7 @@ DWORD  MMDRV_Message(LPWINE_MLD mld, UINT wMsg, DWORD_PTR dwParam1,
+     DWORD			ret;
+     WINE_MM_DRIVER_PART*	part;
+     WINE_LLTYPE*		llType = &llTypes[mld->type];
++    UINT			dev;
+ 
+     TRACE("(%s %d %u 0x%08Ix 0x%08Ix 0x%08Ix)\n",
+ 	  llTypes[mld->type].typestr, mld->uDeviceID, wMsg,
+@@ -113,9 +114,13 @@ DWORD  MMDRV_Message(LPWINE_MLD mld, UINT wMsg, DWORD_PTR dwParam1,
+ 
+     assert(part->fnMessage32);
+ 
++    /* A driver numbers its own devices from 0, whatever drivers come before it. */
++    dev = mld->uDeviceID;
++    if ((UINT16)dev != (UINT16)-1) dev -= part->nIDMin;
++
+     TRACE("Calling message(dev=%d msg=%u usr=0x%08Ix p1=0x%08Ix p2=0x%08Ix)\n",
+-          mld->uDeviceID, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
+-    ret = part->fnMessage32(mld->uDeviceID, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
++          dev, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
++    ret = part->fnMessage32(dev, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
+     TRACE("=> %s\n", WINMM_ErrorToString(ret));
+ 
+     return ret;
+@@ -481,7 +486,33 @@ static	BOOL	MMDRV_Install(LPCSTR drvRegName, LPCSTR drvFileName, BOOL bIsMapper)
+  */
+ static void MMDRV_Init(void)
+ {
++    HKEY hKey;
++
+     MMDRV_Install("mmdevapi", "mmdevapi.dll", FALSE);
++
++    /* MIDI drivers installed like on Windows, as "midi" and "midi1" to "midi9"
++     * values of Drivers32 (software synthesizers and the like). Two places
++     * are kept for the mappers. */
++    if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32",
++                       0, KEY_QUERY_VALUE, &hKey))
++    {
++        char name[8], file[MAX_PATH];
++        DWORD size, type;
++        int i;
++
++        for (i = 0; i < 10 && MMDrvsHi + 2 < ARRAY_SIZE(MMDrvs); i++)
++        {
++            if (i) sprintf(name, "midi%d", i);
++            else strcpy(name, "midi");
++            size = sizeof(file);
++            if (RegQueryValueExA(hKey, name, NULL, &type, (BYTE *)file, &size) || type != REG_SZ || !file[0])
++                continue;
++            file[sizeof(file) - 1] = 0;
++            MMDRV_Install(name, file, FALSE);
++        }
++        RegCloseKey(hKey);
++    }
++
+     MMDRV_Install("wavemapper", "msacm32.drv", TRUE);
+     MMDRV_Install("midimapper", "midimap.dll", TRUE);
+ }

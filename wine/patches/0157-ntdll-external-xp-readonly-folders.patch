@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: in the XP session a folder keeps its read-only
+ attribute, so a new Briefcase is a Briefcase
+
+Purpose: New » Briefcase makes a folder with the Briefcase's icon and view,
+not a plain folder.
+XP behavior: syncui.dll (New » Briefcase) writes a desktop.ini with the
+Briefcase's CLSID into the new folder and makes the folder read-only
+(SetFileAttributesW with FILE_ATTRIBUTE_READONLY, seen in a relay trace).
+The shell reads a folder's desktop.ini only when the folder is read-only or
+a system folder. A directory's read-only attribute does not stop writing
+into it.
+Wine before: FILE_ATTRIBUTE_READONLY is dropped for directories (0121 keeps
+it in user.DOSATTRIB only for the Windows 7 shell), so the folder read back
+as 0x10, the shell never read its desktop.ini and showed a plain folder.
+Change: 0121's keep_directory_readonly() holds for the XP shell too: a
+directory's FILE_ATTRIBUTE_READONLY is stored in user.DOSATTRIB (as Samba
+stores it) and read back from it; its Unix mode is unchanged, so it stays
+writable. Files keep their read-only attribute in the Unix mode as before.
+Evidence: bench, New » Briefcase on the desktop: before, the folder had no
+user.DOSATTRIB and a folder icon; after, user.DOSATTRIB 0x1, the Briefcase
+icon, and (with synceng.dll in the prefix) it opens in the Briefcase's view
+with its welcome wizard. A plain New Folder gets no attribute, and the
+Briefcase can still be deleted.
+Scope: only the XP shell session (win4wine_shell() == XP); 0121 keeps the
+Windows 7 session's part.
+Upstream: no: behind the XP session's opt-in and built on 0121; keeping a directory's read-only attribute for every program (as Samba does) could suit Wine, but would change what all programs see.
+---
+ dlls/ntdll/unix/file.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index ac9e247..f53e8f0 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -1647,7 +1647,10 @@ static inline ULONG get_file_attributes( const struct stat *st )
+  * or a system folder. */
+ static BOOL keep_directory_readonly( const struct stat *st )
+ {
+-    return S_ISDIR( st->st_mode ) && win4wine_shell() == WIN4WINE_SHELL_WIN7;
++    /* XP's shell too: it makes a Briefcase's folder read-only, and reads the
++     * Briefcase's class from its desktop.ini only then. */
++    return S_ISDIR( st->st_mode ) &&
++           (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP);
+ }
+ 
+ 

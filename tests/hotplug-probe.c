@@ -1,5 +1,5 @@
 /* Removable drives as a Windows program sees them: USB sticks, memory cards and
- * mounted disc images (Wine patches 0202, 0204-0206; the XP shell's hotplug UI).
+ * mounted disc images (Wine patches 0212, 0214-0216; the XP shell's hotplug UI).
  *
  *   hotplug-probe.exe list [OUT]            every drive from D: on: type, label, file
  *                                           system, size and storage descriptor.

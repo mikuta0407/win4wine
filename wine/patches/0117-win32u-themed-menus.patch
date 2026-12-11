@@ -49,6 +49,7 @@ the current menus.
  dlls/wow64win/user.c         |  23 +++
  include/ntuser.h             |  35 +++-
  10 files changed, 568 insertions(+), 9 deletions(-)
+ create mode 100644 dlls/uxtheme/menu.c
 
 diff --git a/dlls/user32/text.c b/dlls/user32/text.c
 index 8b18023..ede816e 100644

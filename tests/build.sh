@@ -35,6 +35,7 @@ compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32
 compile "$out/foreground-focus-test.exe" -mwindows "$root/tests/foreground-focus.c" -luser32
 compile "$out/alt-tab-test.exe" -municode "$root/tests/alt-tab.c" -luser32
+compile "$out/midi-synth-test.exe" "$root/tests/midi-synth.c" -lwinmm
 compile "$out/alpha-blend-test.exe" "$root/tests/alpha-blend.c" -lgdi32
 compile "$out/part-black-test.exe" "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
 compile "$out/notify-icon-test.exe" "$root/tests/notify-icon.c" -luxtheme -lshell32 -lgdi32 -luser32
@@ -51,6 +52,7 @@ compile "$out/msgbox-layout-test.exe" -municode -mwindows "$root/tests/msgbox-la
 compile "$out/theme-part-sizes-test.exe" -municode "$root/tests/theme-part-sizes.c" -luxtheme -lgdi32 -luser32
 compile "$out/rebar-bands-test.exe" -municode "$root/tests/rebar-bands.c" -luser32
 compile "$out/number-format-test.exe" -municode "$root/tests/number-format.c"
+compile "$out/jet-test.exe" -municode "$root/tests/jet.c" -lole32 -loleaut32 -luuid
 compile "$out/notify-broadcast-test.exe" -municode "$root/tests/notify-broadcast.c" -luser32
 compile "$out/dm-reposition-test.exe" -municode "$root/tests/dm-reposition.c" -luser32
 compile "$out/screen-saver-test.exe" "$root/tests/screen-saver.c" -luser32 -ladvapi32
@@ -120,3 +122,13 @@ python3 "$root/tests/font_parser.py"
 compile "$out/classic-start-sizing-test.exe" -municode \
     "$root/tests/classic-start-sizing.c" "$out/classic-start-sizing-res.o" \
     -luxtheme -lcomctl32 -lgdi32
+compile "$out/wallpaper-style-test.exe" -municode "$root/tests/wallpaper-style.c" -luser32 -lgdi32 -ladvapi32
+compile "$out/wizard-title-test.exe" -municode "$root/tests/wizard-title.c" -lcomctl32 -luser32
+compile "$out/richedit-face-test.exe" -municode "$root/tests/richedit-face.c" -lgdi32 -luser32
+compile "$out/propsheet-actctx-test.exe" -municode "$root/tests/propsheet-actctx.c" -luser32 -lkernel32
+compile "$out/msxml-load-dispatch-test.exe" -municode "$root/tests/msxml-load-dispatch.c" -lole32 -loleaut32
+compile "$out/msxml-dtd-defaults-test.exe" -municode "$root/tests/msxml-dtd-defaults.c" -lole32 -loleaut32
+compile "$out/text-line-feed-test.exe" -municode "$root/tests/text-line-feed.c" -lgdi32 -luser32
+compile "$out/unc-zone-test.exe" -municode "$root/tests/unc-zone.c" -lurlmon -lole32
+# NtCurrentTeb() reads %gs:0x30, which GCC takes for a read near address zero.
+compile "$out/gs-base-test.exe" -Wno-unused-parameter -Wno-array-bounds "$root/tests/gs-base.c"

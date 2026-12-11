@@ -1,0 +1,86 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon: a UNC path to a server without dots is in the Local intranet zone
+
+Purpose: XP's My Network Places groups a network place such as
+\\laptop\Public under "Local Network", not "The Internet".
+Windows behavior: with ZoneMap's UNCAsIntranet on (the default, which
+urlmon.inf registers), network paths are in the Local intranet zone; a
+server name with dots or an address is not (Wine's own sec_mgr test
+expects the Internet zone for file://some%20file.jpg). XP's folder asks
+MapUrlToZone for each place's target and groups by the answer.
+Wine before: UNCAsIntranet was registered but never read; a file URL with
+a host fell through to the file protocol's default, the Internet zone.
+Change: a file URL whose host has no dot, and which no ZoneMap domain
+rule maps, is in the Local intranet zone while UNCAsIntranet (HKCU, then
+HKLM) is not 0.
+Evidence: tests/unc-zone.c (32-bit and 64-bit, bench): before, zone 3 for
+\\laptop\Public, \\laptop\Public\picture.jpg and file://laptop/Public;
+after, zone 1; \\laptop.example.com\Public and \\192.168.1.5\Public stay 3,
+file:///C:/windows/ stays 0. My Network Places on the bench shows "Public
+on laptop" under Local Network. Not run on a real Windows yet.
+Scope: all programs; MapUrlToZone and what uses it for file URLs with a
+host (download prompts, IE's security settings for shares).
+Upstream: good: implements a setting Wine already registers, follows Windows' documented zone rule and Wine's existing test, small, with a probe.
+---
+ dlls/urlmon/sec_mgr.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/dlls/urlmon/sec_mgr.c b/dlls/urlmon/sec_mgr.c
+index 21f1b9e..21584cd 100644
+--- a/dlls/urlmon/sec_mgr.c
++++ b/dlls/urlmon/sec_mgr.c
+@@ -488,6 +488,43 @@ static HRESULT get_zone_from_domains(IUri *uri, DWORD *zone)
+     return hres;
+ }
+ 
++/* A file URL whose host has no dot is a network path on the local network
++ * (\\server\share). With ZoneMap's UNCAsIntranet (HKCU, then HKLM; on unless
++ * set to 0) it is in the Local intranet zone; names with dots and addresses
++ * stay with the protocol's default, as on Windows. */
++static BOOL is_intranet_unc(IUri *uri)
++{
++    static const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    DWORD value = 1, size, type;
++    BSTR host;
++    HKEY key;
++    BOOL unc;
++    int i;
++
++    if(FAILED(IUri_GetHost(uri, &host)))
++        return FALSE;
++    unc = *host && !wcschr(host, '.');
++    SysFreeString(host);
++    if(!unc)
++        return FALSE;
++
++    for(i = 0; i < ARRAY_SIZE(roots); i++) {
++        LONG res;
++
++        if(RegOpenKeyExW(roots[i], zone_map_keyW, 0, KEY_QUERY_VALUE, &key))
++            continue;
++        size = sizeof(value);
++        res = RegQueryValueExW(key, L"UNCAsIntranet", NULL, &type, (BYTE*)&value, &size);
++        RegCloseKey(key);
++        if(!res && type == REG_DWORD)
++            break;
++        value = 1;
++    }
++
++    TRACE("UNCAsIntranet %lu\n", value);
++    return value != 0;
++}
++
+ static HRESULT map_security_uri_to_zone(IUri *uri, DWORD *zone)
+ {
+     HRESULT hres;
+@@ -546,6 +583,10 @@ static HRESULT map_security_uri_to_zone(IUri *uri, DWORD *zone)
+ 
+     if(*zone == URLZONE_INVALID) {
+         hres = get_zone_from_domains(uri, zone);
++        if(hres == S_FALSE && !wcsicmp(scheme, L"file") && is_intranet_unc(uri)) {
++            *zone = URLZONE_INTRANET;
++            hres = S_OK;
++        }
+         if(hres == S_FALSE)
+             hres = get_zone_from_reg(scheme, zone);
+     }

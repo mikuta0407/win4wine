@@ -317,7 +317,9 @@ static void notify(UINT event, HWND window)
  * under a native client: "NUMBER windows VK..." with the keys pressed while
  * the Windows key was down, or "NUMBER ctrl-escape". Enter them into Wine as
  * the keyboard would; Wine's foreground then handles XP's hotkeys and the
- * Start menu keys as for its own windows. */
+ * Start menu keys as for its own windows. "NUMBER task-manager" (Ctrl+Alt+Del
+ * or Ctrl+Shift+Esc) comes whatever has the keyboard, as nothing in Wine does
+ * what Windows does for those keys. */
 static void key_input(INPUT *input, WORD vk, BOOL up)
 {
     memset(input, 0, sizeof(*input));
@@ -346,6 +348,57 @@ static unsigned release_held_keys(INPUT *inputs, unsigned max)
         if (GetAsyncKeyState(vk) & 0x8000) key_input(&inputs[count++], (WORD)vk, TRUE);
     }
     return count;
+}
+
+/* The running Task Manager's window, if any: its main dialog. */
+static BOOL CALLBACK find_task_manager(HWND window, LPARAM found)
+{
+    WCHAR name[MAX_PATH], class[8];
+    DWORD pid, size = MAX_PATH;
+    const WCHAR *base;
+    HANDLE process;
+    BOOL ours = FALSE;
+    if (GetWindow(window, GW_OWNER) || !GetClassNameW(window, class, ARRAYSIZE(class)) || wcscmp(class, L"#32770"))
+        return TRUE;
+    GetWindowThreadProcessId(window, &pid);
+    if (!(process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) return TRUE;
+    if (QueryFullProcessImageNameW(process, 0, name, &size))
+    {
+        base = wcsrchr(name, '\\');
+        ours = base && !_wcsicmp(base + 1, L"taskmgr.exe");
+    }
+    CloseHandle(process);
+    if (ours) *(HWND *)found = window;
+    return !ours;
+}
+
+/* Ctrl+Alt+Del (as XP with the classic logon) and Ctrl+Shift+Esc: Task
+ * Manager, the running one brought forward if there is one (Wine's does not
+ * keep to one instance). */
+static void task_manager(void)
+{
+    WCHAR path[MAX_PATH + 16];
+    STARTUPINFOW startup;
+    PROCESS_INFORMATION process;
+    HWND window = NULL;
+    UINT length;
+
+    EnumWindows(find_task_manager, (LPARAM)&window);
+    if (window)
+    {
+        if (!IsWindowVisible(window)) ShowWindowAsync(window, SW_SHOW); /* "Hide When Minimized" */
+        SwitchToThisWindow(window, TRUE);
+        return;
+    }
+    length = GetSystemDirectoryW(path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return;
+    wcscat(path, L"\\taskmgr.exe");
+    memset(&startup, 0, sizeof(startup));
+    startup.cb = sizeof(startup);
+    if (!CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) return;
+    AllowSetForegroundWindow(process.dwProcessId);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
 }
 
 static BOOL shell_named(const WCHAR *name)
@@ -386,6 +439,7 @@ static void shell_key_events(BOOL start)
         HWND desktop = FindWindowW(L"Progman", NULL);
         if (desktop) PostMessageW(desktop, WM_CLOSE, 0, 0);
     }
+    else if (!strcmp(kind, "task-manager")) task_manager();
     /* Windows 7's Start menu closes again when the Escape key's release
      * reaches it; the Windows key alone opens it as Ctrl+Esc does. */
     else if (!strcmp(kind, "ctrl-escape") && windows7_shell())
@@ -899,7 +953,7 @@ static unsigned long owner_of(unsigned long xid)
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0193). Never share the
+ * not refused and waits for no other thread (Wine 0203). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
@@ -937,17 +991,36 @@ static BOOL CALLBACK next_active_candidate(HWND hwnd, LPARAM param)
     return FALSE;
 }
 
+static BOOL minimized_frame(HWND hwnd)
+{
+    unsigned i;
+    for (i = 0; i < MAX_CLIENTS; ++i)
+        if (clients[i].xid && clients[i].seen && clients[i].hwnd == hwnd) return IsIconic(hwnd);
+    return FALSE;
+}
+
 /* A Linux window that had the keyboard was closed: its frame is still the
  * foreground window. Destroying it would have Wine activate the window
  * below the frame in Win32's order, often the desktop, while the WM gives
  * the X focus to the next window: the desktop's activation came last and
- * no window had the keyboard. Hand the foreground over first, as XP does. */
+ * no window had the keyboard. Hand the foreground over first, as XP does.
+ *
+ * Or it was minimized, and no other window is shown: the WM then gives the
+ * desktop the X focus and names it in _NET_ACTIVE_WINDOW, but the frame's
+ * thread, busy with the click on its minimize button, does not follow, and
+ * the frame stayed the foreground window: the Windows key opened no Start
+ * menu. The proxy owns the foreground, so Wine lets it pass it on. With
+ * other windows shown, the WM's choice is left to stand. */
 static void pass_foreground(void)
 {
     struct next_active next = {0};
     HWND foreground = GetForegroundWindow();
-    if (!foreground || !closing_frame(foreground)) return;
+    BOOL minimized;
+    if (!foreground) return;
+    minimized = minimized_frame(foreground);
+    if (!minimized && !closing_frame(foreground)) return;
     EnumWindows(next_active_candidate, (LPARAM)&next);
+    if (next.found && minimized) return;
     if (!next.found) next.found = FindWindowW(L"Progman", NULL);
     if (next.found) SetForegroundWindow(next.found);
 }

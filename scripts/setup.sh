@@ -199,9 +199,11 @@ arch_packages() {
     packages=(
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
         base-devel flex bison pkgconf git ca-certificates gettext
-        libx11 libxext libxrender libxrandr libxi libxcursor libxinerama
+        libx11 libxext libxrender libxrandr libxi libxcursor libxinerama libxcomposite
         # (libpulse: Wine plays through PipeWire or PulseAudio and sets the system volume)
         freetype2 fontconfig gnutls libglvnd alsa-lib libpulse dbus systemd-libs libcups
+        # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
+        gstreamer gst-plugins-base gst-plugins-good gst-plugins-ugly gst-libav
         mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
@@ -269,9 +271,14 @@ else
         build-essential flex bison pkg-config git ca-certificates
         # Wine's translations (msgfmt): Wine's own programs and dialogs in the session's language
         gettext
-        libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+        # (libxcomposite-dev: Direct3D and OpenGL drawn into child windows, e.g. Windows 7's card games)
+        libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev
         # (libpulse-dev: Wine plays through PipeWire or PulseAudio and sets the system volume)
         libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev
+        # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
+        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+        # (plugins-ugly has the ASF reader of .wma files, libav their decoder)
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth

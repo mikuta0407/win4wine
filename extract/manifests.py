@@ -123,10 +123,14 @@ def entries(path):
     return keys + list(settings.items()), strings
 
 
-def convert(paths, icons=None):
+def convert(paths, icons=None, runtime=None):
     """The .reg text of the manifests PATHS, and what was left out.
 
-    ICONS (a DLL's name -> its icon groups' IDs) turns icon indexes into IDs."""
+    ICONS (a DLL's name -> its icon groups' IDs) turns icon indexes into IDs.
+    RUNTIME, where given, are the folders of the components' architecture
+    (a 32-bit component's system32 is syswow64), whose names are matched
+    without regard to case."""
+    folders = {k.lower(): v for k, v in runtime.items()} if runtime else None
     out = ['Windows Registry Editor Version 5.00', '']
     missing = set()
     for path in paths:
@@ -135,7 +139,10 @@ def convert(paths, icons=None):
         def resolve(text):
             def sub(m):
                 name = m.group(1)
-                if name in RUNTIME:
+                if folders is not None:
+                    if name.lower() in folders:
+                        return folders[name.lower()]
+                elif name in RUNTIME:
                     return RUNTIME[name]
                 if name in strings:
                     return strings[name]

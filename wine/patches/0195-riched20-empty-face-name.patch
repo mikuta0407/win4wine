@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] riched20: an empty face name in EM_SETCHARFORMAT gives the text Arial
+
+Purpose: XP's WordPad shows Arial, 10 and Western in its format bar for a
+new document, and types in Arial.
+XP behavior: XP's own msftedit.dll (RichEdit 4.1, RICHEDIT50W), given
+EM_SETCHARFORMAT with CFM_FACE and an empty szFaceName, stores "Arial",
+whatever the charset (0, 204, 161, 128, 2) and also over a face set before
+(Times New Roman); XP's riched20.dll answers the same. XP's WordPad sets its
+new document's format so: cbSize 92, mask 0xf000001f, 10 points, face "".
+Wine before: the empty name was stored, so the text had no face: WordPad's
+font and script boxes stayed empty (its list has no "" entry).
+Change: handle_EM_SETCHARFORMAT turns an empty face name with CFM_FACE into
+"Arial" before applying the format (SCF_DEFAULT, SCF_SELECTION, SCF_ALL).
+Evidence: tests/richedit-face.c, 32-bit and 64-bit on the bench: before,
+face "" in all six cases (FAIL); after, "Arial" (PASS), as XP's
+msftedit.dll gives when run beside the probe with WINEDLLOVERRIDES=msftedit=n
+(only its public messages are used). WordPad's format bar then reads Arial,
+10, Western. Only measured with the English XP's DLLs.
+Scope: all programs; EM_SETCHARFORMAT with CFM_FACE and an empty face name.
+Upstream: good: a general fix towards behaviour measured with XP's own RichEdit through its public messages, small, with a probe.
+---
+ dlls/riched20/editor.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/riched20/editor.c b/dlls/riched20/editor.c
+index f39f07b..18bba39 100644
+--- a/dlls/riched20/editor.c
++++ b/dlls/riched20/editor.c
+@@ -3205,6 +3205,12 @@ static LRESULT handle_EM_SETCHARFORMAT( ME_TextEditor *editor, WPARAM flags, con
+ 
+     if (!cfany_to_cf2w( &fmt, fmt_in )) return 0;
+ 
++    /* An empty face name does not leave the text without a font: native
++     * RichEdit (msftedit and riched20 of XP) gives it Arial, whatever the
++     * charset or the face before. XP's WordPad sets its default this way. */
++    if ((fmt.dwMask & CFM_FACE) && !fmt.szFaceName[0])
++        lstrcpyW( fmt.szFaceName, L"Arial" );
++
+     if (flags & SCF_ALL)
+     {
+         if (editor->mode & TM_PLAINTEXT)

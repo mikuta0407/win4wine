@@ -1,4 +1,4 @@
-/* NtQueryInformationByName (Wine patch 0166; Windows 10 1709): prints
+/* NtQueryInformationByName (Wine patch 0169; Windows 10 1709): prints
  * FileStatInformation and FileStatLxInformation for each path given, and
  * what NtQueryInformationFile says through a handle for the ones that may be
  * opened. Compare with

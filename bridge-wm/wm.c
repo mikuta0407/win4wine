@@ -38,6 +38,7 @@
 #define XK_Break 0xff6b
 #define XK_space 0x20
 #define XK_Escape 0xff1b
+#define XK_Delete 0xffff
 #define XK_Return 0xff0d
 #define XK_Left 0xff51
 #define XK_Up 0xff52
@@ -104,6 +105,8 @@ struct client
     xcb_window_t id;
     enum kind kind;
     int hidden, framed, icon_dirty, placed, moving, redirected;
+    int frame_state; /* a proxy frame's WM_STATE as the WM shows it (frame_state()) */
+    int frame_withdrawn; /* Wine withdrew the frame; its map request is awaited */
     int show_desktop; /* XP's WorkerW holding the desktop's icons */
     int has_restore, restore[4];
     /* A native client in EWMH full screen, and its rectangle without it */
@@ -190,7 +193,7 @@ static struct
 static xcb_keycode_t min_keycode, max_keycode;
 static int keysyms_per_keycode;
 static xcb_keysym_t *keymap;
-static xcb_keycode_t tab_code, escape_code, f4_code, l_code;
+static xcb_keycode_t tab_code, escape_code, f4_code, l_code, delete_code;
 static xcb_keycode_t alt_codes[32], super_codes[2];
 static int alt_count, super_count;
 static struct { xcb_keycode_t code; const char *script; } volume_codes[ARRAY_SIZE(volume_keys)];
@@ -1266,6 +1269,27 @@ static void set_wm_state(xcb_window_t w, uint32_t state)
     set_property(w, A.WM_STATE, A.WM_STATE, data, 2);
 }
 
+/* A proxy frame's WM_STATE says what the WM does with it: 1 (Normal)
+ * while it shows the frame, 3 (Iconic) while it hides it with its
+ * minimized client, none before it is ready. Without it, winex11 waited
+ * for its map request to be answered for good and held back every later
+ * request; meanwhile the frame's thread did not follow _NET_ACTIVE_WINDOW,
+ * so a minimized frame stayed Win32's foreground window and took the keys
+ * that belonged to the window the WM activated after it.
+ *
+ * ANSWER writes it even when it has not changed: each request Wine makes
+ * for the frame (map, iconify, withdraw) waits for a WM_STATE change. Where
+ * the value differs from what Wine asked for, Wine takes the WM's: a write
+ * to a withdrawn frame answers Wine's map request too, so none follows. */
+static void frame_state(struct client *frame, int state, int answer)
+{
+    if (frame->frame_state == state && !answer) return;
+    frame->frame_state = state;
+    if (!state) return;
+    set_wm_state(frame->id, (uint32_t)state);
+    frame->frame_withdrawn = 0;
+}
+
 /* _NET_WM_STATE without REMOVE (two atoms, 0 for none) and with ADD */
 static void edit_net_wm_state(xcb_window_t w, const xcb_atom_t *remove, int remove_count, const xcb_atom_t *add,
                               int add_count)
@@ -1583,13 +1607,28 @@ static void focus(xcb_window_t w)
     redraw_native(w);
 }
 
-/* Focus the most recently managed client that is shown, or nothing. */
+/* Focus the most recently managed client that is shown, or else XP's
+ * desktop, or nothing. On the root window no Wine thread gets a key, so
+ * the Windows key would open no Start menu until the desktop was clicked
+ * (after minimizing or closing the only window). */
 static void focus_visible(void)
 {
     for (int i = client_count - 1; i >= 0; i--)
         if (clients[i]->kind == KIND_NORMAL && !clients[i]->hidden)
         {
             focus(clients[i]->id);
+            return;
+        }
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->kind == KIND_DESKTOP)
+        {
+            /* No task is active, but _NET_ACTIVE_WINDOW names the desktop:
+             * Win32's foreground follows it (the foreground window's thread
+             * in winex11 sets it, past Wine's foreground lock). With 0 the
+             * minimized window stayed the foreground window and took the
+             * keys. A click on the desktop activates it in Win32 itself. */
+            focus_shell(clients[i]->id, XCB_CURRENT_TIME);
+            set_one(root, A._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, clients[i]->id);
             return;
         }
     xcb_set_input_focus(conn, REVERT_TO_POINTER_ROOT, root, XCB_CURRENT_TIME);
@@ -1619,7 +1658,11 @@ static void minimize(xcb_window_t w)
         if (frames[i].native == w)
         {
             struct client *frame = find_client(frames[i].frame);
-            if (frame) xcb_unmap_window(conn, frame->id);
+            if (frame)
+            {
+                xcb_unmap_window(conn, frame->id);
+                frame_state(frame, 3, 0);
+            }
         }
     set_wm_state(w, 3);
     edit_net_wm_state(w, NULL, 0, &A._NET_WM_STATE_HIDDEN, 1);
@@ -1986,6 +2029,19 @@ static void manage_window(xcb_window_t w, int iconic)
     if (client->kind == KIND_PROXY)
     {
         if (!is_frame(w)) xcb_unmap_window(conn, w);
+        else if (client->frame_state)
+        {
+            /* Wine maps a frame again after withdrawing it (below). From
+             * Iconic the frame was restored in Win32 (the taskbar and
+             * Alt+Tab restore the frame itself): its client comes back with
+             * it, as a frame minimized in Win32 takes its client along. */
+            struct client *native = find_client(frame_native(w));
+            client->frame_withdrawn = 0;
+            if (client->frame_state == 3 && native && native->hidden) focus(native->id);
+            if (native) client->frame_state = native->hidden ? 3 : 1;
+            if (client->frame_state == 1) xcb_map_window(conn, w);
+            frame_state(client, client->frame_state, 1);
+        }
         return;
     }
     if (iconic)
@@ -3015,8 +3071,11 @@ static void sync_frames(void)
                 set_value(&values, XCB_CONFIG_WINDOW_BORDER_WIDTH, 0);
                 configure(native, &values);
             }
-            if (native->hidden || (ready && !ready->ready)) xcb_unmap_window(conn, c->id);
+            if (native->hidden || (ready && !ready->ready) || c->frame_withdrawn) xcb_unmap_window(conn, c->id);
             else xcb_map_window(conn, c->id);
+            /* (A withdrawn frame's map request is answered by manage_window.) */
+            if (!c->frame_withdrawn && native->hidden) frame_state(c, 3, 0);
+            else if (!c->frame_withdrawn && (!ready || ready->ready)) frame_state(c, 1, 0);
         }
         else xcb_unmap_window(conn, c->id);
     }
@@ -3371,6 +3430,18 @@ static void handle_event(xcb_generic_event_t *ev)
          * UnmapNotify (XWithdrawWindow); Wine 11 restores a minimized window
          * this way and maps it again once WM_STATE is gone. */
         int withdrawn = c && c->hidden && send_event && c->kind == KIND_NORMAL;
+        /* Wine withdraws a frame (XWithdrawWindow) on its way from Iconic
+         * to Normal, or to hide it, and waits for WM_STATE to go. The frame
+         * stays unmapped until Wine maps it again: sync_frames leaves it
+         * alone meanwhile, since Wine's XMapWindow on a frame that is
+         * already mapped makes no map request, which manage_window answers. */
+        if (c && c->kind == KIND_PROXY && send_event && c->frame_state)
+        {
+            xcb_unmap_window(conn, e->window);
+            xcb_delete_property(conn, e->window, A.WM_STATE);
+            c->frame_withdrawn = 1;
+            if (!is_frame(e->window)) c->frame_state = 0;
+        }
         if (c && (!c->hidden || withdrawn) && c->kind != KIND_PROXY)
         {
             /* ICCCM withdrawal acknowledgement. Wine waits for PropertyDelete
@@ -3463,12 +3534,20 @@ static void handle_event(xcb_generic_event_t *ev)
              * repeated presses of that key are ignored there. */
             shell_combo_event(type, e->detail, e->state);
         }
+        /* Ctrl+Shift+Esc and Ctrl+Alt+Del: Task Manager (the proxy), whatever
+         * has the keyboard, as Windows does; nothing in Wine takes them. */
+        else if (type == XCB_KEY_PRESS && !switching &&
+                 ((e->detail == escape_code &&
+                   (e->state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT)) == (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT)) ||
+                  (delete_code && e->detail == delete_code &&
+                   (e->state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1)) == (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1))))
+            write_shell_keys("task-manager", NULL, 0);
         else if (type == XCB_KEY_PRESS &&
                  (is_super(e->detail) || (e->detail == escape_code && e->state & XCB_MOD_MASK_CONTROL)))
             shell_key(e);
         else if (type == XCB_KEY_PRESS && e->state & XCB_MOD_MASK_4 && is_lock_key(e->detail, e->state))
         {
-            /* Wine gets the key too (and drops it, patch 0195): it saw the
+            /* Wine gets the key too (and drops it, patch 0205): it saw the
              * Windows key go down, and would open the Start menu for it alone. */
             request_lock();
             xcb_allow_events(conn, XCB_ALLOW_REPLAY_KEYBOARD, e->time);
@@ -3551,7 +3630,15 @@ static void handle_event(xcb_generic_event_t *ev)
         else if (e->type == A._NET_CLOSE_WINDOW) close_window(e->window);
         else if (e->type == A.WM_CHANGE_STATE && values[0] == 3)
         {
-            if (c) minimize(e->window);
+            if (c && c->kind == KIND_PROXY)
+            {
+                /* A frame minimized in Win32 (the proxy follows its client,
+                 * or a program minimized it): its client goes with it. */
+                struct client *native = find_client(frame_native(e->window));
+                if (native && !native->hidden) minimize(native->id);
+                if (is_frame(e->window)) frame_state(c, 3, 1);
+            }
+            else if (c) minimize(e->window);
         }
         else if (e->type == A._NET_WM_STATE && c)
         {
@@ -3745,6 +3832,7 @@ static void setup_wm(void)
     load_keymap();
     tab_code = keysym_to_keycode(XK_Tab);
     escape_code = keysym_to_keycode(XK_Escape);
+    delete_code = keysym_to_keycode(XK_Delete);
     f4_code = keysym_to_keycode(XK_F4);
     l_code = keysym_to_keycode(XK_l);
     {
@@ -3771,6 +3859,9 @@ static void setup_wm(void)
                             XCB_MOD_MASK_1 | locks[i]);
         grab_key(f4_code, XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
         if (l_code) grab_key(l_code, XCB_MOD_MASK_4 | locks[i], XCB_GRAB_MODE_SYNC);
+        /* Task Manager's keys (Ctrl+Alt+Del, Ctrl+Shift+Esc) */
+        if (delete_code) grab_key(delete_code, XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
+        grab_key(escape_code, XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT | locks[i], XCB_GRAB_MODE_ASYNC);
     }
     /* The Windows key with XP's hotkeys (Win+R, Win+E, ...) and Ctrl+Esc
      * belong to the shell even while a native client has the keyboard; see shell_key. */

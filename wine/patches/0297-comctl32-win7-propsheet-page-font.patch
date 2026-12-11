@@ -1,0 +1,166 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Windows 7's property sheets size each page with its own font
+
+Purpose: the pages of Windows 7's Date and Time (and other applets)
+are as large as Windows 7 makes them.
+Windows behavior: Common Controls 6 sizes each page of a property
+sheet with the dialog base units of its own template's font when the
+template has DS_SETFONT (Common Controls 5: only DS_SHELLFONT): x from
+the average width of the font's 52 letters, y from its height; the
+display area is the largest of them, and the sheet keeps its own font
+(Windows 7, measured with a probe and Meiryo and Tahoma pages).
+Wine before: pages were sized with the sheet's dialog units, so pages
+with a larger font than the sheet's were cut off.
+Change: PROPSHEET_CollectPageInfo measures each page's font and the
+page area is the larger of the two sizes (not for wizards).
+Scope: Windows 7 sessions only.
+---
+ dlls/comctl32/propsheet.c | 86 ++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 81 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index fee5b90..bef7dbb 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -132,6 +132,7 @@ typedef struct tagPropSheetInfo
+   HFONT hFontBold;
+   int width;
+   int height;
++  SIZE own_font_size;  /* win4wine: the largest page measured in its own font (Windows 7) */
+   HIMAGELIST hImageList;
+   BOOL ended;
+   INT result;
+@@ -642,6 +643,74 @@ static VOID PROPSHEET_UnImplementedFlags(DWORD dwFlags)
+ }
+ #undef add_flag
+ 
++/******************************************************************************
++ *            PROPSHEET_PageFontSize
++ *
++ * win4wine: Windows 7 sizes a page in the font of its own template (with
++ * DS_SETFONT; Common Controls 5: DS_SHELLFONT), with that font's dialog base
++ * units, and the display area fits the largest page; the sheet keeps its own
++ * font. Measured on Windows 7 with pages of Meiryo 9, MS Shell Dlg 8 and
++ * Tahoma 12. Wine maps every page with the sheet's font.
++ */
++static void PROPSHEET_PageFontSize(PropSheetInfo *psInfo, DWORD style, BOOL ex, const WORD *font,
++                                   int width, int height)
++{
++  static const WCHAR alphabet[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
++  LOGFONTW lf = { 0 };
++  TEXTMETRICW tm;
++  HFONT hfont;
++  HGDIOBJ old;
++  SIZE size;
++  HDC hdc;
++  int cx;
++
++#if __WINE_COMCTL32_VERSION == 6
++  if (!(style & DS_SETFONT)) return;
++#else
++  if ((style & DS_SHELLFONT) != DS_SHELLFONT) return;
++#endif
++  if (!(hdc = GetDC( 0 ))) return;
++  lf.lfHeight = -MulDiv( font[0], GetDeviceCaps( hdc, LOGPIXELSY ), 72 );
++  if (ex)
++  {
++    lf.lfWeight = font[1];
++    lf.lfItalic = LOBYTE( font[2] );
++    lf.lfCharSet = HIBYTE( font[2] );
++    font += 3;
++  }
++  else
++  {
++    lf.lfCharSet = DEFAULT_CHARSET;
++    font++;
++  }
++  lstrcpynW( lf.lfFaceName, font, LF_FACESIZE );
++  /* as the dialog manager */
++  if ((style & DS_SHELLFONT) == DS_SHELLFONT && !wcscmp( lf.lfFaceName, L"MS Shell Dlg" ))
++    lstrcpyW( lf.lfFaceName, L"MS Shell Dlg 2" );
++  if ((hfont = CreateFontIndirectW( &lf )))
++  {
++    old = SelectObject( hdc, hfont );
++    if (GetTextMetricsW( hdc, &tm ) && GetTextExtentPoint32W( hdc, alphabet, 52, &size ))
++    {
++      cx = (size.cx / 26 + 1) / 2;
++      psInfo->own_font_size.cx = max( psInfo->own_font_size.cx, MulDiv( width, cx, 4 ));
++      psInfo->own_font_size.cy = max( psInfo->own_font_size.cy, MulDiv( height, tm.tmHeight, 8 ));
++    }
++    SelectObject( hdc, old );
++    DeleteObject( hfont );
++  }
++  ReleaseDC( 0, hdc );
++}
++
++/* the size of the largest page in pixels, in RC */
++static void PROPSHEET_MapPageArea(HWND hwndDlg, const PropSheetInfo *psInfo, RECT *rc)
++{
++  MapDialogRect( hwndDlg, rc );
++  if (psInfo->ppshheader.dwFlags & (PSH_WIZARD | PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)) return;
++  rc->right = max( rc->right, rc->left + psInfo->own_font_size.cx );
++  rc->bottom = max( rc->bottom, rc->top + psInfo->own_font_size.cy );
++}
++
+ /******************************************************************************
+  *            PROPSHEET_GetPageRect
+  *
+@@ -667,7 +736,7 @@ static void PROPSHEET_GetPageRect(const PropSheetInfo * psInfo, HWND hwndDlg,
+         }
+         rc->right = psInfo->width - rc->left;
+         rc->bottom = psInfo->height - rc->top;
+-        MapDialogRect(hwndDlg, rc);
++        PROPSHEET_MapPageArea(hwndDlg, psInfo, rc);
+ 
+         if ((psInfo->ppshheader.dwFlags & (PSH_WIZARD97_NEW | PSH_WIZARD97_OLD)) &&
+             (psInfo->ppshheader.dwFlags & PSH_HEADER) &&
+@@ -820,7 +889,8 @@ static BOOL PROPSHEET_CollectPageInfo(HPROPSHEETPAGE hpsp,
+ {
+   const DLGTEMPLATE* pTemplate;
+   const WORD*  p;
+-  DWORD dwFlags;
++  DWORD dwFlags, style;
++  BOOL istemplateex;
+   int width, height;
+ 
+   if (!hpsp)
+@@ -855,7 +925,9 @@ static BOOL PROPSHEET_CollectPageInfo(HPROPSHEETPAGE hpsp,
+ 
+   p = (const WORD *)pTemplate;
+ 
+-  if (((const MyDLGTEMPLATEEX*)pTemplate)->signature == 0xFFFF)
++  istemplateex = ((const MyDLGTEMPLATEEX*)pTemplate)->signature == 0xFFFF;
++  style = istemplateex ? ((const MyDLGTEMPLATEEX*)pTemplate)->style : pTemplate->style;
++  if (istemplateex)
+   {
+     /* DLGTEMPLATEEX (not defined in any std. header file) */
+ 
+@@ -944,6 +1016,10 @@ static BOOL PROPSHEET_CollectPageInfo(HPROPSHEETPAGE hpsp,
+   if (dwFlags & PSP_USETITLE)
+       psInfo->proppage[index].pszText = HPSP_get_title(hpsp, p);
+ 
++  if (resize && COMCTL32_IsWin7Shell() &&
++      !(psInfo->ppshheader.dwFlags & (PSH_WIZARD | PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)))
++      PROPSHEET_PageFontSize(psInfo, style, istemplateex, p + lstrlenW( p ) + 1, width, height);
++
+   /*
+    * Build the image list for icons
+    */
+@@ -1126,7 +1202,7 @@ static BOOL PROPSHEET_SizeMismatch(HWND hwndDlg, const PropSheetInfo* psInfo)
+    * Biggest page size.
+    */
+   SetRect(&rcPage, 0, 0, psInfo->width, psInfo->height);
+-  MapDialogRect(hwndDlg, &rcPage);
++  PROPSHEET_MapPageArea(hwndDlg, psInfo, &rcPage);
+   TRACE("biggest page %s\n", wine_dbgstr_rect(&rcPage));
+ 
+   if ( (rcPage.right - rcPage.left) != (rcOrigTab.right - rcOrigTab.left) )
+@@ -1160,7 +1236,7 @@ static BOOL PROPSHEET_AdjustSize(HWND hwndDlg, PropSheetInfo* psInfo)
+    * Biggest page size.
+    */
+   SetRect(&rc, 0, 0, psInfo->width, psInfo->height);
+-  MapDialogRect(hwndDlg, &rc);
++  PROPSHEET_MapPageArea(hwndDlg, psInfo, &rc);
+ 
+   /* retrieve the dialog units */
+   units.left = units.right = 4;

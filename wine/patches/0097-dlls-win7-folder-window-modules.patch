@@ -39,6 +39,13 @@ before now get these answers.
  dlls/samcli/Makefile.in     |  1 +
  dlls/samcli/samcli.spec     | 35 +++++++++++++++++++
  11 files changed, 184 insertions(+)
+ create mode 100644 dlls/dsrole/Makefile.in
+ create mode 100644 dlls/dsrole/dsrole.spec
+ create mode 100644 dlls/ntshrui/Makefile.in
+ create mode 100644 dlls/ntshrui/main.c
+ create mode 100644 dlls/ntshrui/ntshrui.spec
+ create mode 100644 dlls/samcli/Makefile.in
+ create mode 100644 dlls/samcli/samcli.spec
 
 diff --git a/configure b/configure
 index df4c4a9..df9ece5 100755

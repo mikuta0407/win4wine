@@ -23,9 +23,10 @@ win4wine の主な判断とその理由を、話題ごとにまとめたもの�
 | browselc、shdoclc、linkinfo、msgina、mydocs | XP（資源・一部の機能） | 日本語のメニューと文字、ショートカット、ログオフ・終了のダイアログ、アイコン（調査 8・14・36・39） |
 | comctl32 | XP の v6（XP のシェルのプロセスだけ） | Wine の comctl32 では XP の explorer の toolbar が動きません。ボタンなどは Wine のテーマ付きの実装を別名で使います（調査 7、パッチ 0066・0067） |
 | uxtheme | Wine | 利用者の Luna のテーマファイルを Wine の uxtheme で描きます。XP のテーマのサービスは入れません |
-| user32.dll（データとして） | XP（アイコンだけ） | アプリの既定のアイコンやメッセージ ボックスのアイコンを XP のものにします。`C:\xp\res\user32-xp.dll` に置いて資源だけを読みます（パッチ 0144。カーソルもここから取り出しています） |
+| user32.dll（データとして） | XP（アイコンだけ） | アプリの既定のアイコンやメッセージ ボックスのアイコンを XP のものにします。`C:\xp\res\user32-xp.dll` に置いて資源だけを読みます（パッチ 0145。カーソルもここから取り出しています） |
 | kernel32、ntdll、user32、gdi32 など | Wine | Linux の上で動かす基盤です |
-| mshtml、mscoree | 無効 | IE と .NET は対象外です |
+| mshtml | XP の（Internet Explorer 6）を iexplore.exe、wmplayer.exe、rundll32.exe と XP の explorer で。ほかでは無効 | Gecko は使いません。環境変数ではなくレジストリで無効にします（環境変数はプログラムごとの設定に勝つため）。rundll32.exe と XP の explorer では urlmon、wininet、mlang は Wine のままです（IE のものは探す道に無く、IE の urlmon には Wine の DLL が呼ぶものがありません）。XP のウィザード（ネットワーク プレースの追加、写真の印刷）がこれを使います |
+| mscoree | 無効 | .NET は対象外です |
 
 XP の DLL を使うのは **xp-explorer.exe のプロセスだけ**です（AppDefaults）。セッション全体を XP の DLL にすると、
 Wine 自身の管理のプロセスや復旧の経路まで XP の DLL に頼ることになるためです（「Override の隔離」）。
@@ -112,4 +113,4 @@ prefix を作り、そのシェルの DLL はそのシェルのプロセスに�
 - 測るのは寸法、色、規則などの数値だけで、XP の画素そのものはリポジトリに入れません。
 - 試験は `tests/` にあり、同じプローブを実際の XP と Wine の両方で動かして結果を比べます（[development.md](development.md)）。
 - コントロールやメッセージ ボックスは、同じ窓を実際の XP と XP のセッションの両方に出して画素で比べ、Wine の側を XP に合わせています
-  （パッチ 0063、0141〜0145。Windows 7 は 0129〜0135）。
+  （パッチ 0063、0142〜0146。Windows 7 は 0129〜0135）。

@@ -25,6 +25,7 @@ Old patches: 0021, 0029, 0038.
  dlls/uxtheme/system.c     |   1 +
  dlls/uxtheme/uxthemedll.h |   1 +
  4 files changed, 158 insertions(+)
+ create mode 100644 dlls/uxtheme/rebar.c
 
 diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
 index 1e29b12..e16c2e7 100644

@@ -1,5 +1,5 @@
 /* XP's User Accounts' calls, as netplwiz makes them, through netapi32 and
- * advapi32 (Wine patches 0217 and 0167) into win4wine's account provider
+ * advapi32 (Wine patches 0227 and 0170) into win4wine's account provider
  * (xp-explorer/helpers/linuxaccounts.c). PASS or FAIL for each check; the
  * exit code is the number of failures.
  *

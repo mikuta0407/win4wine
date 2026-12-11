@@ -1,0 +1,34 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] msxml3: IXMLDOMDocument::load takes a DOMDocument passed as VT_DISPATCH
+
+Purpose: XP's Add Network Place Wizard (netplwiz.dll) gets its transfer
+manifest: its name page shows the address and a name for the place, and
+its Completing page links to it.
+Windows behavior: documented: load's source may be "a DOMDocument object"
+or any object with IStream, ISequentialStream or IPersistStream, and a
+DOMDocument is an IDispatch.
+Wine before: only VT_UNKNOWN was looked at; VT_DISPATCH gave "VT type not
+supported (9)" and S_FALSE. netplwiz passes its manifest that way, so the
+name page stayed empty and the Completing page's link showed "</a>".
+Change: VT_DISPATCH takes the VT_UNKNOWN path (the same union member).
+Evidence: tests/msxml-load-dispatch.c (32-bit and 64-bit, bench): before,
+FAIL for VT_DISPATCH (hr 0x1) and PASS for VT_UNKNOWN; after, PASS for
+both. Not run on a real Windows yet.
+Scope: all programs; documents of Wine's msxml3.
+Upstream: good: documented source type, a one-line fix, and the probe can become a conformance test.
+---
+ dlls/msxml3/domdoc.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/dlls/msxml3/domdoc.c b/dlls/msxml3/domdoc.c
+index f35daff..bd95f74 100644
+--- a/dlls/msxml3/domdoc.c
++++ b/dlls/msxml3/domdoc.c
+@@ -2264,6 +2264,7 @@ static HRESULT WINAPI domdoc_load(
+             }
+         }
+         break;
++    case VT_DISPATCH: /* a DOMDocument passed as an object */
+     case VT_UNKNOWN:
+     {
+         ISequentialStream *stream = NULL;

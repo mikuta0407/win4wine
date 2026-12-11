@@ -26,6 +26,11 @@ SETTINGS = ('timedate.cpl', 'main.cpl', 'devmgr.dll', 'mmsys.cpl', 'sndvol32.exe
             'sysdm.cpl', 'netid.dll', 'desk.cpl', 'deskadp.dll', 'deskmon.dll', 'stobject.dll',
             'netshell.dll', 'ncpa.cpl', 'netcfgx.dll')
 
+# ReactOS's own accessories and games (prefix/reactos.py apps), with the
+# shortcuts.inf of ReactOS's setup that names their Start menu items.
+APPS = ('calc.exe', 'charmap.exe', 'mspaint.exe', 'wordpad.exe', 'sndrec32.exe', 'magnify.exe', 'osk.exe',
+        'sol.exe', 'spider.exe', 'winmine.exe', 'cards.dll')
+
 # Paths inside the ISO outside reactos/ -> path in the output: the registry's
 # defaults (Power Options' schemes in the user's language, prefix/reactos.py).
 ISO_FILES = {'i386/registry.inf': 'inf/registry.inf'}
@@ -50,16 +55,16 @@ FILES = {
         'tahoma.ttf', 'tahomabd.ttf', 'Marlett.ttf', 'DroidSansFallback.ttf')},
     # ReactOS's own settings dialogs for its Control Panel (prefix/reactos.py
     # SETTINGS), whose changes reach the Linux system through the same Wine
-    # patches as XP's (0237 and 0239 to 0243): Date and Time (its Internet Time asks
-    # Wine's w32time.dll, patch 0246), Mouse and Keyboard and Sounds and Audio Devices
+    # patches as XP's (0247 and 0249 to 0253): Date and Time (its Internet Time asks
+    # Wine's w32time.dll, patch 0256), Mouse and Keyboard and Sounds and Audio Devices
     # (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
     # System Properties with its Computer Name tab (netid.dll), Display
     # Properties with its adapter and monitor pages, and Network Connections
-    # (netshell.dll, netcfgx.dll; Wine patches 0254 and 0255).
+    # (netshell.dll, netcfgx.dll; Wine patches 0265 and 0266).
     **{f'system32/{name}': f'settings/{name}' for name in SETTINGS},
     # TCP/IP's names for Network Connections (prefix/reactos.py network).
     'inf/nettcpip.inf': 'inf/nettcpip.inf',
-    # The Hardware tabs' mouse and keyboard devices (Wine patch 0305).
+    # The Hardware tabs' mouse and keyboard devices (Wine patch 0316).
     **{f'inf/{name}': f'inf/{name}' for name in ('msmouse.inf', 'keyboard.inf', 'input.inf')},
     # The cursors are read from user32.dll's resources (greeter/cursors.c).
     'system32/user32.dll': 'resources/user32.dll',
@@ -67,6 +72,8 @@ FILES = {
     'system32/credui.dll': 'resources/credui.dll',
     # The device classes' icons (prefix/reactos.py place_settings).
     'system32/setupapi.dll': 'resources/setupapi.dll',
+    **{f'system32/{name}': f'apps/{name}' for name in APPS},
+    'inf/shortcuts.inf': 'inf/shortcuts.inf',
     'Web/Wallpaper/Nebula.bmp': 'wallpaper/Nebula.bmp',
     # ReactOS's visual styles, for the shell's optional themes (classic is the default).
     **{f'Resources/Themes/{name}/{name.lower()}.msstyles': f'themes/{name}/{name.lower()}.msstyles'

@@ -110,7 +110,7 @@ stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (0, 0, 508, 334, 0) WM_STATE [] state [] extents []
+frame-a viewable (0, 0, 508, 334, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (26, 59, 500, 300, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -134,7 +134,7 @@ stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 508, 334, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 508, 334, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (44, 80, 500, 300, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -158,7 +158,7 @@ stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (44, 80, 592, 366, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -182,7 +182,7 @@ stack ['desktop', 'frame-a', 'native-a', 'native-b', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -206,7 +206,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -230,7 +230,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 26, 1024, 544, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -254,7 +254,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -278,7 +278,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'dock', 'native-b']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE'] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -302,7 +302,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b unmapped (100, 100, 300, 200, 0) WM_STATE [3, 0] state ['_NET_WM_STATE_HIDDEN'] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -326,7 +326,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock']
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -350,7 +350,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -374,7 +374,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -398,7 +398,7 @@ stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (40, 50, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (40, 50, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -422,7 +422,7 @@ stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -446,7 +446,7 @@ stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN', '_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -470,7 +470,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 26, 1024, 544, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_MAXIMIZED_HORZ', '_NET_WM_STATE_MAXIMIZED_VERT'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -494,7 +494,7 @@ stack ['desktop', 'native-b', 'frame-a', 'dock', 'native-a', 'owned-c']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -518,7 +518,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock']
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -542,7 +542,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
@@ -566,7 +566,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'native-
 focus native-f
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents []
@@ -591,7 +591,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'native-f', 'doc
 focus wine-f
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_FULLSCREEN'] extents []
@@ -617,7 +617,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f gone
@@ -643,7 +643,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'show-desktop', 
 focus show-desktop
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f gone
@@ -669,7 +669,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f gone
@@ -695,7 +695,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock']
 focus owned-c
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f gone
@@ -721,7 +721,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup']
 focus popup
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f gone
@@ -747,7 +747,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup',
 focus popup
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
 native-f gone
@@ -774,7 +774,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
 native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
@@ -802,7 +802,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
@@ -831,7 +831,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -861,7 +861,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -891,7 +891,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus popup
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -921,7 +921,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus saver
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -952,7 +952,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus saver
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -984,7 +984,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus saver-logo
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -1016,7 +1016,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -1049,7 +1049,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -1081,7 +1081,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'saver-small', '
 focus saver-small
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -1113,7 +1113,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'native-b', 'dock', 'popup',
 focus saver-small
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock viewable (20, 20, 100, 100, 0) WM_STATE [] state [] extents []
@@ -1145,7 +1145,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup',
 focus lock
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock viewable (0, 0, 1024, 600, 0) WM_STATE [] state [] extents []
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock gone
@@ -1177,7 +1177,7 @@ stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup',
 focus native-a
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock gone
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock gone
@@ -1215,7 +1215,7 @@ stack ['desktop', 'frame-a', 'native-a', 'owned-c', 'wine-window', 'native-b', '
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a viewable (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock gone
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock gone
@@ -1247,7 +1247,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'wine-window', 'native-b', 'dock', 'popu
 focus native-b
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock gone
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock gone
@@ -1277,7 +1277,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'dock', 'popu
 focus wine-window
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 lock gone
 menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
 menu-over-lock gone
@@ -1305,7 +1305,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 
 focus hung
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 hung viewable (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
 hung-menu viewable (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
@@ -1336,7 +1336,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 
 focus hung
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 hung viewable (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
 hung-menu viewable (310, 320, 80, 40, 0) WM_STATE [] state [] extents []
@@ -1367,7 +1367,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 
 focus ghost
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 ghost viewable (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung unmapped (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung-dialog unmapped (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
@@ -1399,7 +1399,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 
 focus ghost
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 ghost viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung unmapped (300, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung-dialog unmapped (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
@@ -1431,7 +1431,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 
 focus hung
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 ghost viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
@@ -1463,7 +1463,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'hung-menu', 
 focus hung
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 ghost gone
 hung viewable (350, 310, 200, 120, 0) WM_STATE [1, 0] state [] extents []
 hung-dialog viewable (320, 330, 100, 60, 0) WM_STATE [1, 0] state [] extents []
@@ -1495,7 +1495,7 @@ stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'dock', 'popu
 focus wine-window
 desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
 dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
-frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
 ghost gone
 hung gone
 hung-dialog gone

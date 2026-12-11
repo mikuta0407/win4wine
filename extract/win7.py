@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 29
+EXTRACT_VERSION = 30
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -69,43 +69,43 @@ TRAY = ('stobject.dll', 'batmeter.dll', 'mmres.dll', 'SndVol.exe')
 # settings and schemes that its power icon and the Power Options read.
 TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-definitions')
 # Windows 7's own settings dialogs that work in the session: Date and Time
-# (its changes reach the Linux system through Wine patches 0237 and 0246;
+# (its changes reach the Linux system through Wine patches 0247 and 0256;
 # its classes give the clock's calendar flyout) and Sound (the volume icon's
-# Playback and Recording devices; Wine patches 0252 and 0172 give its device
+# Playback and Recording devices; Wine patches 0262 and 0175 give its device
 # list and its tiles) and Power Options (its page in the Control Panel window,
-# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0291 and
-# 0174 give the plans and the saving, 0175 the advanced settings from the page)
+# powercpl.dll, and its advanced settings, powercfg.cpl; Wine patches 0302 and
+# 0177 give the plans and the saving, 0178 the advanced settings from the page)
 # and System Properties' Computer Name
 # (SystemPropertiesComputerName.exe with sysdm.cpl and netid.dll: the new
-# name goes to the Linux host name, Wine patch 0243; 0293 to 0295 give what
+# name goes to the Linux host name, Wine patch 0253; 0304 to 0306 give what
 # netid.dll needs) and Display's pages in the Control Panel window
 # (Display.dll: text size, screen resolution; shgina.dll's local machine object
-# {60664caf-...}, without which Display.dll opens no window; Wine patches 0164, 0177 to 0179 and 0297 give
+# {60664caf-...}, without which Display.dll opens no window; Wine patches 0167, 0180 to 0182 and 0308 give
 # the Control Panel's pictures, its page navigation, the resolution change and the
 # text size) and System (systemcpl.dll, the Computer's Properties; its edition
 # and logo from the branding DLLs below, its links to System Properties' tabs)
 # and Display's ClearType Text Tuner (cttune.exe; it sets the smoothing for
 # the user, its elevated server for all users is left out) and Mouse and
 # Keyboard (main.cpl: their changes reach the Linux input through Wine patch
-# 0239; devmgr.dll for their Hardware tabs, Wine patches 0302 and 0296, whose
-# devices Wine patch 0305 makes of the Linux mice and keyboards) and
+# 0249; devmgr.dll for their Hardware tabs, Wine patches 0313 and 0307, whose
+# devices Wine patch 0316 makes of the Linux mice and keyboards) and
 # Personalization (themecpl.dll, Display's "Change color scheme") with its
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
-# patches 0183 to 0185 and 0307 to 0309 give what they need; its changes are not applied yet)
+# patches 0186 to 0188 and 0318 to 0320 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0186 and 0313 to 0319; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0189 and 0324 to 0330; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0320's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0331's
 # vaultcli.dll has no vaults, as without the vault service). Region and
-# Language (intl.cpl; Wine patch 0311 gives what it asks of kernel32) with its
+# Language (intl.cpl; Wine patch 0322 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout
 # follows its input languages, session/keyboard.c), and the
-# Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0188 gives
+# Fonts folder (fontext.dll, with fms.dll that lists the fonts; 0191 gives
 # the font files as Windows does). Placed in system32 as DEVICES.
 SETTINGS = ('timedate.cpl', 'mmsys.cpl', 'powercfg.cpl', 'powercpl.dll', 'sysdm.cpl', 'netid.dll',
             'SystemPropertiesComputerName.exe', 'SystemPropertiesAdvanced.exe', 'SystemPropertiesRemote.exe',
@@ -135,12 +135,12 @@ SETTINGS_COMPONENTS = ('microsoft-windows-timedate', 'microsoft-windows-mmsys', 
 # Windows 7's Network Connections (ncpa.cpl opens the folder, netshell.dll,
 # which loads nlaapi.dll and wlanutil.dll), a connection's properties
 # (netcfgx.dll: the network components and their bindings) and the TCP/IP
-# properties (tcpipcfg.dll): Wine patches 0256 and 0258 to 0264 give the connections
+# properties (tcpipcfg.dll): Wine patches 0267 and 0269 to 0275 give the connections
 # (the Linux interfaces, setupapi and netman), the components' strings and
 # icons and the settings, which go to NetworkManager. The Network and Sharing
 # Center (netcenter.dll, with qutil.dll), the Control Panel's way to the
 # connections ("Change adapter settings"), with its network map and its
-# networks from Wine patch 0276's Network List Manager; the notification
+# networks from Wine patch 0287's Network List Manager; the notification
 # area's network icon (pnidui.dll, netshell's component registers it) with its
 # flyout (VAN.dll, View Available Networks; it closes unless a media manager
 # such as RASMM.dll is registered). Placed in system32 as DEVICES,
@@ -157,7 +157,7 @@ NETWORK_COMPONENTS = ('microsoft-windows-netshell', 'microsoft-windows-networkce
 NETWORK_CLASSES = ('{4D36E973-E325-11CE-BFC1-08002BE10318}', '{4D36E974-E325-11CE-BFC1-08002BE10318}',
                    '{4D36E975-E325-11CE-BFC1-08002BE10318}')
 NET_CLASS = '{4D36E972-E325-11CE-BFC1-08002BE10318}'
-# The mouse and keyboard classes, whose devices Wine patch 0305 makes of the
+# The mouse and keyboard classes, whose devices Wine patch 0316 makes of the
 # Linux ones with these INFs (in the prefix's inf\win4wine) and their
 # strings' translations.
 DEVICE_CLASSES = ('{4D36E96F-E325-11CE-BFC1-08002BE10318}', '{4D36E96B-E325-11CE-BFC1-08002BE10318}')
@@ -196,6 +196,37 @@ START_MENU = ('Start Menu', 'Start Menu/Programs', 'Start Menu/Programs/Startup'
 # The default user's Quick Launch folder: Show Desktop, Window Switcher and
 # their localized names.
 QUICK_LAUNCH = ('Shows Desktop.lnk', 'Window Switcher.lnk', 'desktop.ini')
+# Windows 7's own programs, which prefix/win7.py installs as Windows 7's setup
+# does: the components (WinSxS) that hold these files, each with the component
+# of its strings in the language (FILE.mui). A component's manifest says where
+# its files go, its Start menu shortcuts and its registry entries.
+# accessories: Calculator, Character Map, Paint, WordPad, Sound Recorder,
+# Snipping Tool, Sticky Notes, the ribbon of Paint and WordPad, the Briefcase,
+# MFC (WordPad).
+# games: those that need no network. data: Jet 4.0, DAO and the 32-bit data
+# access components (ADO, OLE DB), for programs with a database (Windows 7
+# has no 64-bit Jet). "wow64" is the 32-bit component (wow64_ or x86_).
+APPS = {
+    'accessories': tuple(('amd64', name) for name in (
+        'calc.exe', 'charmap.exe', 'mspaint.exe', 'wordpad.exe', 'SoundRecorder.exe', 'SnippingTool.exe',
+        'StikyNot.exe', 'UIRibbon.dll', 'syncui.dll', 'mfc42u.dll')) + (('wow64', 'UIRibbon.dll'), ('wow64', 'syncui.dll')),
+    'games': tuple(('amd64', name) for name in (
+        'Solitaire.exe', 'SpiderSolitaire.exe', 'FreeCell.exe', 'Hearts.exe', 'MineSweeper.exe', 'PurblePlace.exe',
+        'Mahjong.exe', 'Chess.exe', 'CardGames.dll')),
+    'data': tuple(('wow64', name) for name in (
+        'msado15.dll', 'msader15.dll', 'msadox.dll', 'msadomd.dll', 'msadrh15.dll', 'msjro.dll', 'msado27.tlb',
+        'msadce.dll', 'msadco.dll', 'oledb32.dll', 'oledb32r.dll', 'msdadc.dll', 'msdaenum.dll', 'msdaer.dll',
+        'msdaps.dll', 'msdasc.dll', 'msdasql.dll', 'msdatl3.dll', 'msdart.dll', 'dao360.dll', 'msjet40.dll',
+        'msjetoledb40.dll', 'msjint40.dll', 'msjter40.dll', 'msjtes40.dll', 'mswstr10.dll', 'mswdat10.dll',
+        'msrd2x40.dll', 'msrd3x40.dll', 'msrepl40.dll', 'msexch40.dll', 'msexcl40.dll', 'msltus40.dll',
+        'mspbde40.dll', 'mstext40.dll', 'msxbde40.dll', 'expsrv.dll', 'vbajet32.dll')),
+}
+# Files of these components that are not installed: their licenses.
+APP_SKIP = ('.xrm-ms',)
+# Where a 32-bit component's files go on 64-bit Windows 7.
+WOW64_RUNTIME = dict(manifests.RUNTIME, **{
+    'runtime.system32': r'C:\windows\syswow64', 'runtime.programFiles': r'C:\Program Files (x86)',
+    'runtime.commonFiles': r'C:\Program Files (x86)\Common Files'})
 
 
 def run(*args, **kwargs):
@@ -238,6 +269,33 @@ def listing(wim, index):
             path = line[7:][len(prefix):]
             paths[path.lower()] = path
     return paths
+
+
+def app_components(paths, lang_dir):
+    """{(group, arch, component): its manifest's image path} of APPS: for each
+    file, the newest component that holds it and the newest of its strings."""
+    folders = {}
+    for path in paths:
+        m = re.match(r'windows/winsxs/((amd64|wow64|x86)_[^/]+)/([^/]+)$', path)
+        if m:
+            folders.setdefault(m[3], []).append((m[2], m[1]))
+    manifest_dir = {}
+    for path in paths:
+        m = re.match(r'windows/winsxs/manifests/(.+)\.manifest$', path)
+        if m:
+            manifest_dir[m[1]] = path
+    found = {}
+    for group, files in APPS.items():
+        for arch, name in files:
+            prefixes = ('amd64',) if arch == 'amd64' else ('wow64', 'x86')
+            for file, strings in ((name.lower(), False), (name.lower() + '.mui', True)):
+                stems = sorted((stem for prefix, stem in folders.get(file, ()) if prefix in prefixes and
+                                (f'_{lang_dir.lower()}_' in stem) == strings and stem in manifest_dir), key=version)
+                if stems:
+                    found[group, arch, stems[-1]] = paths[manifest_dir[stems[-1]]]
+                elif not strings:
+                    raise SystemExit(f'Not in this Windows 7 image: the component of {name} ({arch})')
+    return found
 
 
 def select(paths, lang_dir, lang):
@@ -340,6 +398,11 @@ def select(paths, lang_dir, lang):
     want('Windows/System32/user32.dll', 'cursors/user32.dll')
     # Read for the text file's type names only ("Text Document", prefix/win7.py)
     want(f'Windows/System32/{lang_dir}/notepad.exe.mui', f'res/{lang_dir}/notepad.exe.mui', required=False)
+    # DirectMusic's GM collection, for MIDI through the session's software synth
+    # (prefix/win7.py midi)
+    want('Windows/System32/drivers/gm.dls', 'midi/gm.dls')
+    # Only read: the names of the games' Start menu items (apps)
+    want(f'Windows/System32/{lang_dir}/gameux.dll.mui', f'strings/{lang_dir}/gameux.dll.mui', required=False)
     want('Windows/Resources/Themes/aero.theme', 'themes/aero.theme')
     want('Windows/Web/Wallpaper/Windows/img0.jpg', 'web/img0.jpg')
     for folder in START_MENU:
@@ -351,6 +414,12 @@ def select(paths, lang_dir, lang):
     # Component manifests, for the registry (not kept).
     # The 32-bit view of a component is in a manifest of its own: wow64_ for
     # components with 64-bit counterparts, x86_ for the others.
+    # Windows 7's own programs (APPS): each component's files and its manifest
+    for (group, arch, stem), manifest in app_components(paths, lang_dir).items():
+        wanted[manifest] = f'manifests/apps/{group}/{arch}/{stem}.manifest'
+        for path, real in paths.items():
+            if path.startswith(f'windows/winsxs/{stem}/') and not path.endswith(APP_SKIP):
+                wanted[real] = f'apps/{group}/{arch}/{stem}/{PurePosixPath(real).name}'
     for components, folder in ((DEVICE_COMPONENTS, 'devices'), (TRAY_COMPONENTS, 'tray'),
                                (SETTINGS_COMPONENTS, 'settings'), (NETWORK_COMPONENTS, 'network')):
         for component in components:
@@ -390,6 +459,74 @@ def select(paths, lang_dir, lang):
                 if arch == 'amd64':
                     raise SystemExit(f'Not in this Windows 7 image: the manifest of {component}')
     return wanted
+
+
+def resolve(text, runtime, strings=None):
+    """TEXT with the manifest's variables ($(runtime.system32)) resolved, or None."""
+    lower = {k.lower(): v for k, v in runtime.items()}
+    try:
+        return re.sub(r'\$\(([^)]+)\)', lambda m: lower[m[1].lower()] if m[1].lower() in lower
+                      else (strings or {})[m[1]], text)
+    except KeyError:
+        return None
+
+
+def apps(output, found, icons, muis):
+    """For each group of APPS: apps/GROUP.json, where its files go (from the
+    component's folder to a path on C:) and its Start menu shortcuts, and
+    registry-apps-GROUP.reg and registry-apps-GROUP-wow64.reg, the 64-bit and
+    32-bit views of their registry. A shortcut's name and description are
+    resources ("@file,-id"): its 'name' and 'text' are their strings in the
+    media's language, from the .mui files extracted (MUIS: more of them, by
+    name), as the prefix has no such files for some (gameux.dll)."""
+    for path in [*output.glob('system32/*/*.mui'), *output.glob('apps/*/amd64/*/*.mui')]:
+        muis.setdefault(path.name.lower(), path)
+    tables = {}
+
+    def resource_string(reference):
+        file, _, number = reference.lstrip('@').rpartition(',')
+        name = file.replace('/', '\\').rsplit('\\', 1)[-1].lower() + '.mui'
+        if not number.lstrip('-').isdigit() or name not in muis:
+            return ''
+        if name not in tables:
+            tables[name] = media.string_table(muis[name])
+        return tables[name].get(abs(int(number)), '')
+
+    groups = {}
+    for target, path in sorted(found):
+        _, _, group, arch, name = target.split('/')
+        groups.setdefault(group, []).append((arch, name.removesuffix('.manifest'), path))
+    for group, components in groups.items():
+        files, shortcuts, views = [], [], {'amd64': [], 'wow64': []}
+        for arch, stem, path in components:
+            runtime = manifests.RUNTIME if arch == 'amd64' else WOW64_RUNTIME
+            root = __import__('xml.etree.ElementTree', fromlist=['ET']).parse(path).getroot()
+            strings = {'string.' + e.get('id', ''): e.get('value', '') for e in root.iter(manifests.NS + 'string')}
+            folder_files = {p.name.lower(): p.name for p in (output / 'apps' / group / arch / stem).glob('*')}
+            for element in root.iter(manifests.NS + 'file'):
+                name, folder = element.get('name', ''), resolve(element.get('destinationPath', ''), runtime, strings)
+                source = folder_files.get(name.lower())
+                if not folder or not source:
+                    continue
+                files.append({'source': f'apps/{group}/{arch}/{stem}/{source}',
+                              'target': folder.rstrip('\\') + '\\' + name})
+            for element in root.iter(manifests.NS + 'shortCut'):
+                item = {key: resolve(element.get(key, ''), runtime, strings) for key in
+                        ('destinationPath', 'destinationName', 'targetPath', 'arguments', 'iconPath',
+                         'description', 'displayResource')}
+                if all(item[key] for key in ('destinationPath', 'destinationName', 'targetPath')):
+                    item['name'] = resource_string(item['displayResource'])
+                    item['text'] = resource_string(item['description'])
+                    shortcuts.append(item)
+            views[arch].append(path)
+        (output / 'apps' / f'{group}.json').write_text(
+            json.dumps({'files': files, 'shortcuts': shortcuts}, indent=2, ensure_ascii=False) + '\n')
+        for arch, suffix in (('amd64', ''), ('wow64', '-wow64')):
+            text, missing = manifests.convert(views[arch], icons,
+                                              runtime=manifests.RUNTIME if arch == 'amd64' else WOW64_RUNTIME)
+            (output / f'registry-apps-{group}{suffix}.reg').write_text(text, encoding='utf-16')
+            for item in missing:
+                print(f'Registry entry left out ({group}, {arch}):', item, file=sys.stderr)
 
 
 def network_infs(path):
@@ -508,6 +645,7 @@ def extract(iso, output):
         system_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/SYSTEM')
         user_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/NTUSER.DAT')
         components = network_infs(system_hive)
+        app_manifests = []
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
                 continue
@@ -515,10 +653,13 @@ def extract(iso, output):
                     and PurePosixPath(target).stem.lower().removesuffix('.inf') not in DEVICE_INFS):
                 continue
             data = (files / index / source).read_bytes()
+            if target.startswith('manifests/apps/'):
+                app_manifests.append((target, files / index / source))
+                continue
             if target.startswith('manifests/'):
                 manifest_paths[target.split('/')[1]].append(files / index / source)
                 continue
-            if target.startswith('hive/'):
+            if target.startswith(('hive/', 'strings/')):
                 continue
             dest = output / target
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -537,6 +678,9 @@ def extract(iso, output):
             for item in missing:
                 print(f'Registry entry left out ({arch}):', item, file=sys.stderr)
         (output / 'registry-sounds.reg').write_text(sounds_registry(user_hive), encoding='utf-16')
+        muis = {PurePosixPath(target).name.lower(): files / index / source for source, target in wanted.items()
+                if target.startswith('strings/')}
+        apps(output, app_manifests, icons, muis)
         (output / 'fonts.json').write_text(json.dumps(font_names(manifest_paths['fonts'], output / 'fonts'),
                                                       indent=2, ensure_ascii=False) + '\n')
         (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

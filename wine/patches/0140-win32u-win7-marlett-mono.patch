@@ -1,0 +1,46 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Windows 7 never smooths Marlett
+
+Purpose: the Windows Classic Start menu's arrows (Marlett) had ClearType
+colour fringes in the Windows 7 shell.
+Windows behavior: Windows 7 draws Marlett without smoothing in ClearType
+text and with every quality (default, antialiased, ClearType, natural),
+while a copy of the same file under another family name gets ClearType,
+as do Wingdings, Webdings and Symbol (marlct.exe and ctfont.exe on the
+reference Windows 7 SP1 machine). It is the font's name, not its gasp
+table (Tahoma's gasp also asks for no smoothing at 9 to 16 pixels, and
+Tahoma gets ClearType there).
+Wine before: Marlett followed the session's ClearType like other fonts.
+Change: in the Windows 7 shell, a font whose family is Marlett is drawn
+in black and white.
+Evidence: marlct.exe gives the same black pixel counts as the reference
+machine for '8' and 'r' at 12 to 24 pixels with every quality; the Start
+menu's arrows and the caption buttons match it pixel for pixel (with
+Windows 7's Marlett, which prefix/win7.py copies from the media).
+Scope: the Windows 7 shell's session.
+---
+ dlls/win32u/freetype.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index 84e8501251ffeb4b150d9979a40f1173c26f33da..4868da559597ea813931aa505bc3021c2fc3d658 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -2140,6 +2140,17 @@ static BOOL has_bitmap_strike( struct gdi_font *font )
+  */
+ static UINT freetype_get_aa_flags( struct gdi_font *font, UINT aa_flags, BOOL antialias_fakes )
+ {
++    /* Windows 7 never smooths Marlett, not in ClearType text either and with
++       every quality; a copy of the same file under another name gets ClearType
++       (marlct.exe and ctfont.exe on the reference Windows 7 SP1 machine). The
++       shell draws the Windows Classic Start menu's arrows with it. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        FT_Face ft_face = get_ft_face( font );
++
++        if (ft_face->family_name && !strcmp( ft_face->family_name, "Marlett" )) return GGO_BITMAP;
++    }
++
+     /* fixup the antialiasing flags for that font */
+     switch (aa_flags)
+     {

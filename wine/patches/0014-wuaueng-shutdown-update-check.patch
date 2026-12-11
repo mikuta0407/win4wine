@@ -17,6 +17,7 @@ Old patches: 0052.
  dlls/wuaueng/main.c       | 34 ++++++++++++++++++++++++++++++++++
  dlls/wuaueng/wuaueng.spec |  2 +-
  3 files changed, 36 insertions(+), 1 deletion(-)
+ create mode 100644 dlls/wuaueng/main.c
 
 diff --git a/dlls/wuaueng/Makefile.in b/dlls/wuaueng/Makefile.in
 index 03325f5..8622bb4 100644

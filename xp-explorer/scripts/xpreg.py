@@ -66,10 +66,16 @@ def reginst(path, encoding='latin-1'):
 
 def fields(line):
     """The comma-separated fields of an INF line, with quotes and a trailing
-    comment removed."""
-    out, current, quoted = [], '', False
-    for c in line:
-        if c == '"':
+    comment removed; two quotes in a quoted field are one (batfile's command
+    is "%1" %*)."""
+    out, current, quoted, skip = [], '', False, False
+    for i, c in enumerate(line):
+        if skip:
+            skip = False
+        elif c == '"' and quoted and line[i + 1:i + 2] == '"':
+            current += '"'
+            skip = True
+        elif c == '"':
             quoted = not quoted
         elif c == ';' and not quoted:
             break

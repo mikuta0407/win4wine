@@ -26,6 +26,7 @@ Old patches: 0026, 0035, 0040, 0057 (its font profile part).
  dlls/uxtheme/property.c     |   1 +
  dlls/uxtheme/system.c       |   1 +
  7 files changed, 191 insertions(+)
+ create mode 100644 dlls/uxtheme/font-profile.c
 
 diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
 index 900803f..71aa376 100644

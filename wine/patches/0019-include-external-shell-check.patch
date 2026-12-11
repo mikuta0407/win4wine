@@ -19,6 +19,7 @@ variable and keep Wine's behaviour in every later patch that uses it.
  include/Makefile.in     |   1 +
  include/wine/win4wine.h | 131 ++++++++++++++++++++++++++++++++++++++++++++++++
  2 files changed, 132 insertions(+)
+ create mode 100644 include/wine/win4wine.h
 
 diff --git a/include/Makefile.in b/include/Makefile.in
 index e0987ce..71af5b6 100644

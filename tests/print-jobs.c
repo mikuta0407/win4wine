@@ -1,5 +1,5 @@
 /*
- * print-jobs QUEUE [COUNT]: what winspool says about a CUPS queue's jobs (Wine patch 0232).
+ * print-jobs QUEUE [COUNT]: what winspool says about a CUPS queue's jobs (Wine patch 0242).
  *
  * EnumJobsW and EnumJobsA at levels 1 and 2 with no buffer, with the size they ask for and with one
  * byte less; a wrong level; FirstJob and NoJobs; GetJobW and GetJobA for every job; a job that is

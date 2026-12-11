@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 12
+VERSION = 13
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 # TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
@@ -98,6 +98,17 @@ LINKED_FONTS = ('Tahoma', 'MS Shell Dlg', 'MS Shell Dlg 2', 'Microsoft Sans Seri
 # is also the user's value in Shell Folders, and the common folder's value.
 MENU_FOLDERS = (('StartUp', 'Common StartUp'), ('Administrative Tools', 'Common Administrative Tools'))
 MENU_FOLDER_NAMES = {'ja': ('スタートアップ', '管理ツール')}
+# ReactOS's own accessories and games (extract/reactos.py APPS) and the
+# sections of its shortcuts.inf that list them: the folder of each, in the
+# INF's strings, where the session's Linux programs (session/linux-apps.c)
+# have the same folder under another name in Japanese.
+APPS_FOLDER = 'drive_c/reactos/apps'
+APP_SECTIONS = {'accessoriesshortcuts': ('ACCESSORIES',), 'systemtoolsshortcuts': ('ACCESSORIES', 'SYSTOOLS'),
+                'accessibilityshortcuts': ('ACCESSORIES', 'ACCESSIBILITY'),
+                'entertainmentshortcuts': ('ACCESSORIES', 'ENTERTAINMENT'), 'gamesshortcuts': ('GAMES',)}
+APP_FOLDER_NAMES = {'ja': {'ACCESSORIES': 'アクセサリ', 'SYSTOOLS': 'システム ツール', 'ENTERTAINMENT': 'エンターテイメント',
+                           'GAMES': 'ゲーム'}}
+INF_LANGUAGES = {'ja': '0411'}
 HIDDEN_DESKTOP_ITEMS = ('{871C5380-42A0-1069-A2EA-08002B30309D}', '{9D20AAE8-0625-44B0-9CA7-71889C2254D9}')
 
 
@@ -158,7 +169,7 @@ class Prefix:
         if settings.is_dir():
             for source in settings.iterdir():
                 # Assets extracted earlier have ReactOS's w32time.dll, which
-                # sets the clock itself: Wine's (patch 0246) leaves that to
+                # sets the clock itself: Wine's (patch 0256) leaves that to
                 # the Linux system, and takes the place of ReactOS's in a
                 # prefix that had it.
                 if source.name.lower() == 'w32time.dll':
@@ -168,7 +179,7 @@ class Prefix:
                         self.place(builtin, placed)
                     continue
                 self.place(source, self.system / source.name)
-        # The INFs of the mouse and keyboard devices that Wine patch 0305
+        # The INFs of the mouse and keyboard devices that Wine patch 0316
         # makes of the Linux ones, out of Wine's own driver search.
         for name in ('msmouse.inf', 'keyboard.inf', 'input.inf'):
             if (Path(assets) / 'inf' / name).is_file():
@@ -182,7 +193,7 @@ class Prefix:
         """Power Options' schemes as ReactOS sets them up for a new user, in
         the prefix's language (registry.inf, extract/reactos.py): Wine has
         none, and ReactOS's Power Options cannot open without them. Wine patch
-        0240 reads and writes them where ReactOS keeps them (as XP); the
+        0250 reads and writes them where ReactOS keeps them (as XP); the
         session (session/screen.c) follows the active one. A prefix that has
         them already keeps the user's choices."""
         inf = Path(assets) / 'inf/registry.inf'
@@ -243,7 +254,7 @@ class Prefix:
         its INetCfg in ReactOS's explorer, whose folders show the connections
         (Wine has a netcfgx.dll of its own), the class of TCP/IP's property
         pages and TCP/IP itself (nettcpip.inf), in the prefix's language.
-        Wine patch 0255 makes the adapters of the Linux interfaces, and sends
+        Wine patch 0266 makes the adapters of the Linux interfaces, and sends
         the TCP/IP settings that the pages change to NetworkManager."""
         settings, inf = Path(assets) / 'settings', Path(assets) / 'inf/nettcpip.inf'
         if not (settings / 'netshell.dll').is_file() or not inf.is_file():
@@ -290,13 +301,13 @@ class Prefix:
         for name in SHELL_DLLS + EXTRA_DLLS:
             self.place(native / f'{name}.dll', self.system / f'{name}.dll')
         # ReactOS's Common Controls 6 beside the shell, which takes it from
-        # there (Wine 0146); the assembly stays Wine's, for every other 32-bit
+        # there (Wine 0147); the assembly stays Wine's, for every other 32-bit
         # program (a replaced one gave them Wine's version 5, without buttons
         # or edit controls).
         self.place(native / 'sxs/comctl32.dll', self.path / 'drive_c/ros/comctl32.dll')
         # Wine's 32-bit rundll32 under a name that gets ReactOS's shell DLLs:
         # rundll32.exe runs shell32's entry points that only ReactOS's shell32
-        # has in it (Wine 0300), as the Control Panel's Folder Options.
+        # has in it (Wine 0311), as the Control Panel's Folder Options.
         rundll32 = self.wine.parent.parent / 'lib/wine/i386-windows/rundll32.exe'
         if rundll32.is_file():
             self.place(rundll32, self.path / 'drive_c/ros/ros-rundll32.exe')
@@ -307,7 +318,7 @@ class Prefix:
 
     def registrations(self):
         """What a Wine update of the prefix rewrites or a locale change resets."""
-        # The device classes' icons (Wine patch 0305, place_settings).
+        # The device classes' icons (Wine patch 0316, place_settings).
         self.reg(r'HKLM\Software\Wine\Setupapi', 'ClassIcons', r'C:\reactos\res\setupapi.dll')
         for name in SHELL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'builtin')
@@ -377,6 +388,51 @@ class Prefix:
                 self.reg(key + r'\Shell Folders', value_name,
                          'C:\\' + root.replace('/', '\\') + relative)
 
+    def apps(self, assets):
+        """ReactOS's own accessories and games (ASSETS/apps) in a folder of
+        their own (C:\\reactos\\apps: Wine has a WordPad of its own in the
+        system directory), and, once (the user may remove them), their Start
+        menu items as ReactOS's setup makes them (shortcuts.inf), in the
+        prefix's language. Assets extracted before they were wanted have none.
+        True when it ran Wine."""
+        source = Path(assets) / 'apps'
+        inf = Path(assets) / 'inf/shortcuts.inf'
+        if not source.is_dir() or not inf.is_file():
+            return False
+        folder = self.path / APPS_FOLDER
+        for path in source.iterdir():
+            self.place(path, folder / path.name)
+        marker = self.path / '.ros-apps'
+        if marker.is_file():
+            return False
+        text = inf.read_bytes().decode('utf-16')
+        strings = inf_section(text, 'strings')
+        if self.lang in INF_LANGUAGES:
+            strings.update(inf_section(text, 'strings.' + INF_LANGUAGES[self.lang]))
+        strings.update(APP_FOLDER_NAMES.get(self.lang, {}))
+        names = {path.name.lower() for path in source.iterdir()}
+        lines = []
+        for section, parts in APP_SECTIONS.items():
+            menu = '\\'.join(strings[part] for part in parts)
+            for line in inf_lines(text, section):
+                fields = [field.strip() for field in line.split(',')]
+                program = fields[0].rsplit('\\', 1)[-1].lower()
+                if program not in names or len(fields) < 3:
+                    continue
+                title, description = (strings.get(field.strip('%'), field) for field in fields[1:3])
+                target = 'C:\\reactos\\apps\\' + program
+                lines.append('\t'.join((r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs' + '\\' + menu +
+                                        '\\' + title + '.lnk', target, '', '', target + '|0', description)))
+        env = dict(self.env, WINEDLLOVERRIDES=self.env.get('WINEDLLOVERRIDES', '') + ';winemenubuilder.exe=d')
+        result = subprocess.run([str(self.wine), str(ROOT / '.local/bridge/linux-links.exe')], env=env,
+                                input='\n'.join(lines) + '\n', capture_output=True, text=True, encoding='utf-8',
+                                timeout=120, check=False)
+        for line in result.stdout.splitlines():
+            if line.startswith('fail '):
+                print('* Start menu item not made:', line[5:], flush=True)
+        marker.write_text('1\n')
+        return True
+
     def theme(self, name):
         """Turn visual styles off (classic) or apply one of ReactOS's."""
         helper = ROOT / '.local/bridge/theme-settings.exe'
@@ -433,6 +489,18 @@ def inf_section(text, name):
             key, value = line.split('=', 1)
             values[key.strip()] = value.strip().strip('"')
     return values
+
+
+def inf_lines(text, name):
+    """The lines of section NAME (lowercase) of an INF's TEXT, without comments."""
+    lines, section = [], None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('['):
+            section = line[1:].split(']')[0].strip().lower()
+        elif section == name and line and not line.startswith(';'):
+            lines.append(line)
+    return lines
 
 
 def quick_launch(dest):
@@ -581,6 +649,8 @@ def stage(dest, wine=None):
         # Nothing changed, but a first wineboot or an update may have replaced files.
         prefix.place_files()
         prefix.place_settings(config['assets'])
+        if prefix.apps(config['assets']):
+            prefix.stop()
         return
     print('Updating the ReactOS shell prefix', flush=True)
     try:
@@ -594,6 +664,7 @@ def stage(dest, wine=None):
         prefix.folder_options(config['assets'])
         prefix.network(config['assets'])
         prefix.volume_lines()
+        prefix.apps(config['assets'])
         current = timestamp.read_text().strip() if timestamp.is_file() else ''
         temp = version.with_suffix('.tmp')
         temp.write_text(f'{VERSION} {current}\n')

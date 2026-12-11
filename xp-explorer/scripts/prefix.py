@@ -53,6 +53,9 @@ SERVERS = [(c, 'browseui.dll') for c in (
     ('{A5E46E3A-8849-11D1-9D8C-00C04FC99D61}', 'shdocvw.dll'),
     ('{42AEDC87-2188-41FD-B9A3-0C966FEABEC1}', 'shdocvw.dll'),
     ('{EFA24E64-B078-11D0-89E4-00C04FC9E26E}', 'shdocvw.dll'),
+    # MruLongList, which shell32's SHAddToRecentDocs creates; XP's shdocvw serves it (Wine's own
+    # registration points at shell32, whose native file has no such class).
+    ('{53BD6B4E-3780-4693-AFC3-7161C2F3EE9C}', 'shdocvw.dll'),
 ] + [(c, 'shell32.dll') for c in (
     '{26FDC864-BE88-46E7-9235-032D8EA5162E}', '{7EB5FBE4-2100-49E6-8593-17E130122F91}',
     '{5B4DAE26-B807-11D0-9815-00C04FD91972}', '{4622AD11-FF23-11D0-8D34-00A0C90F2719}',
@@ -111,6 +114,37 @@ class Reg:
                     out.append(f'{lhs}="{esc(value)}"')
             out.append('')
         return '\r\n'.join(out) + '\r\n'
+
+
+# XP's Start menu folders of these items, in the media's language: the names
+# XP's setup gives them (COMMUNIC.INF's and MULTIMED.INF's ProfileItems, which
+# prefix/xp_components.py follows for the accessories). Prefixes made before
+# had them in English folders on Japanese XP too, beside XP's own.
+PROGRAMS = r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
+ACCESSORY_FOLDERS = {
+    'ja': {'communications': 'アクセサリ\\通信', 'entertainment': 'アクセサリ\\エンターテイメント'},
+    'en': {'communications': 'Accessories\\Communications', 'entertainment': 'Accessories\\Entertainment'},
+}
+OLD_ACCESSORY_LINKS = ('Accessories/Communications/Network Connections.lnk',
+                       'Accessories/Communications/Wireless Network Connection.lnk',
+                       'Accessories/Entertainment/Windows Media Player.lnk')
+
+
+def accessory_link(assets, prefix, kind, name):
+    """The path of the Start menu item NAME in XP's folder KIND
+    (ACCESSORY_FOLDERS); the item's old English one goes where XP's is another."""
+    folder = ACCESSORY_FOLDERS[media.language(assets)][kind]
+    if not folder.startswith('Accessories'):
+        programs = prefix / 'drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs'
+        for old in OLD_ACCESSORY_LINKS:
+            if old.endswith('/' + name):
+                (programs / old).unlink(missing_ok=True)
+                for parent in ((programs / old).parent, (programs / old).parent.parent):
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        pass
+    return PROGRAMS + '\\' + folder + '\\' + name
 
 
 def save_shortcut(wine, prefix, env, link, target, arguments='', directory='', icon='', description=''):
@@ -313,7 +347,7 @@ def stage(prefix):
     windows = prefix / 'drive_c/windows'
     if (system / 'rundll32.exe').is_file() and not (windows / 'rundll32.exe').is_file():
         shutil.copyfile(system / 'rundll32.exe', windows / 'rundll32.exe')
-    # ... and with XP's common controls 6 beside it, which Wine patch 0152 lets
+    # ... and with XP's common controls 6 beside it, which Wine patch 0153 lets
     # shell processes load from their own folder: Luna tabs and buttons.
     xp_controls = prefix / 'drive_c/xp/comctl32.dll'
     if xp_controls.is_file() and (prefix / '.patched-wine').is_file():
@@ -462,7 +496,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
               UNIX_ROOT, '1', 'REG_DWORD')
     texts.append(r.text())
     # XP's system icons (IDI_APPLICATION and the message box icons) are read
-    # from XP's user32.dll as data (win4wine patch 0144), under a name that is
+    # from XP's user32.dll as data (win4wine patch 0145), under a name that is
     # not taken for the loaded user32.
     user32 = assets / 'resources/user32.dll'
     if user32.is_file():
@@ -479,7 +513,7 @@ def xp_defaults(assets, prefix, wine, folders=True):
     # script, which only its DllRegisterServer applies, as XP's setup ran it.
     if shimgvw.is_file():
         # It writes a printto command only where there is none, and Wine before
-        # patch 0161 stored half of it: those go first.
+        # patch 0164 stored half of it: those go first.
         with tempfile.TemporaryDirectory() as temp:
             reg = Path(temp) / 'image-printto.reg'
             reg.write_text('Windows Registry Editor Version 5.00\r\n\r\n' +
@@ -507,12 +541,10 @@ def xp_defaults(assets, prefix, wine, folders=True):
         set_dos_attributes(path, 0x4)
     # XP's icon cache keeps the folders' old icons: it is rebuilt.
     (home / 'AppData/Local/IconCache.db').unlink(missing_ok=True)
-    save_shortcut(wine, prefix, env,
-                  r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Communications\Network Connections.lnk',
+    save_shortcut(wine, prefix, env, accessory_link(assets, prefix, 'communications', 'Network Connections.lnk'),
                   r'C:\xp\bin\xptray.exe', 'connections', r'C:\xp\bin', r'C:\xp\tray\netshell.dll',
                   'View and manage network connections')
-    save_shortcut(wine, prefix, env,
-                  r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Communications\Wireless Network Connection.lnk',
+    save_shortcut(wine, prefix, env, accessory_link(assets, prefix, 'communications', 'Wireless Network Connection.lnk'),
                   r'C:\xp\bin\xptray.exe', 'wireless', r'C:\xp\bin', r'C:\xp\tray\netshell.dll',
                   'Choose an available wireless network')
     (prefix / '.xp-defaults').write_text(DEFAULTS_VERSION + '\n')
@@ -574,6 +606,10 @@ def install_wmp(assets, prefix, wine, env):
         target.mkdir(parents=True, exist_ok=True)
         for path in source.iterdir():
             shutil.copyfile(path, target / path.name)
+    # wmplayer.exe looks for setup_wm.exe in the current directory and the system
+    # directories (XP's setup puts it in system32), not beside itself, and quits
+    # silently when it is not there. The 32-bit player's system directory is syswow64.
+    shutil.copyfile(source / 'setup_wm.exe', prefix / 'drive_c/windows/syswow64/setup_wm.exe')
     r = Reg()
     natives = [p.stem for p in source.glob('*.dll')]
     r.add(r'HKCU\Software\Wine\DllOverrides', 'wmplayer.exe', 'native')
@@ -581,10 +617,13 @@ def install_wmp(assets, prefix, wine, env):
         for dll in natives:
             r.add(rf'HKCU\Software\Wine\AppDefaults\{program}\DllOverrides', dll,
                   'native,builtin' if program == 'regsvr32.exe' else 'native')
-    # No first-run wizard: XP set this up on the first logon.
-    preferences = r'HKCU\Software\Microsoft\MediaPlayer\Preferences'
-    r.add(preferences, 'AcceptedPrivacyStatement', '1', 'REG_DWORD')
-    r.add(preferences, 'FirstTime', '1', 'REG_DWORD')
+    # Its window is HTML: it needs IE6's engine, as iexplore.exe does (without it
+    # the player starts, finds no mshtml and ends without a window).
+    # urlmon and wininet also load for wmvcore.dll, beside the player and not in
+    # IE's folder: Wine's own serve it there.
+    for dll in IE_NATIVE:
+        r.add(r'HKCU\Software\Wine\AppDefaults\wmplayer.exe\DllOverrides', dll,
+              'native,builtin' if dll in ('urlmon', 'wininet') else 'native')
     texts = [r.text()]
     inf = xpreg.read_inf(source / 'wmp.inf')
     folder = r'%ProgramFiles%\Windows Media Player'
@@ -604,6 +643,11 @@ def install_wmp(assets, prefix, wine, env):
         subprocess.run([wine, r'C:\windows\syswow64\regsvr32.exe', '/s',
                         rf'C:\Program Files (x86)\Windows Media Player\{dll}'], env=env)
     r = Reg()
+    # No first-run wizard: XP set this up on the first logon. After wmp.inf's
+    # PerUserStub, which writes AcceptedPrivacyStatement 0 and so starts setup_wm.
+    preferences = r'HKCU\Software\Microsoft\MediaPlayer\Preferences'
+    r.add(preferences, 'AcceptedPrivacyStatement', '1', 'REG_DWORD')
+    r.add(preferences, 'FirstTime', '1', 'REG_DWORD')
     player = r'"%ProgramFiles%\Windows Media Player\wmplayer.exe"'
     r.add(r'HKCR\Applications\wmplayer.exe\shell\open\command', None, player + r' /Open "%1"',
           'REG_EXPAND_SZ')
@@ -626,8 +670,7 @@ def install_wmp(assets, prefix, wine, env):
         subprocess.run([wine, r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(reg).replace('/', '\\')],
                        env=env, check=True)
     player_path = r'C:\Program Files\Windows Media Player'
-    save_shortcut(wine, prefix, env,
-                  r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Entertainment\Windows Media Player.lnk',
+    save_shortcut(wine, prefix, env, accessory_link(assets, prefix, 'entertainment', 'Windows Media Player.lnk'),
                   player_path + r'\wmplayer.exe', directory=player_path, icon=player_path + r'\wmplayer.exe',
                   description='Windows Media Player')
 
@@ -712,7 +755,7 @@ def create(assets, prefix, wine):
             themes = windows / 'Resources/Themes'
         shutil.copytree(assets / 'themes', themes, dirs_exist_ok=True)
     # XP's common controls 6 (SP3's 6.0.2600.5512): XP's taskbar and toolbars need it.
-    # With win4wine's Wine (patch 0152) XP Explorer takes it from beside itself and
+    # With win4wine's Wine (patch 0153) XP Explorer takes it from beside itself and
     # the assembly goes in winsxs as win4wine does; with a stock Wine, XP's v6
     # replaces comctl32 in syswow64 for XP Explorer (stage() drops Wine's x86 v6).
     for manifest in (assets / 'sxs').rglob('controls.man'):

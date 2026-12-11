@@ -1,0 +1,432 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32: in the XP session, a folder's new rights reach what
+ is inside it
+
+Purpose: "Allow network users to change my files" must cover the files that are
+already in the folder, taking it back must close them again, and unticking
+"Make this folder private" must open what is inside.
+XP behavior: SetNamedSecurityInfo passes a folder's inheritable entries on to
+the files and folders in it that do not protect their lists (MSDN, "Automatic
+Propagation of Inheritable ACEs").
+Wine before: only the folder's own list was set. In a writable share visitors
+could add files but not overwrite the ones that were there
+(tests/file_acl.py C32).
+Change: in the XP session, SetNamedSecurityInfoW on a folder with a DACL:
+- before the folder is set, its children that follow it are noted: those whose
+  list is not protected (0237 shows a file without a stored list so when it has
+  what the folder passes on), with their own entries;
+- the folder is set; if what its list hands down (generic rights mapped, empty
+  entries left out) is as before, nothing else happens;
+- else each noted child gets its own entries and the folder's, and a folder
+  among them does the same for its children;
+- links and mount points are left alone, another user's file that follows is an
+  error, and rights that open a folder up are not given to dot files or to
+  files with several hard links. The first error is returned;
+- a child that did not follow, but now has just what the folder passes on (a
+  file closed with chmod, once the folder is closed too), gets the list it had,
+  protected: its rights stay, and sharing the folder again does not open it.
+TreeResetNamedSecurityInfoW (0236) sets each object itself, without this. An
+allow entry with no rights (what unsharing leaves of Everyone) no longer counts
+as opening a folder up.
+Evidence: tests/file_acl.py --task 14 on the bench (C32, C33), and XP's Sharing
+tab: a visitor overwrites a file that was there before the folder was shared.
+Scope: only processes of the XP shell session. SetSecurityInfo on a handle
+passes nothing on, as before.
+---
+ dlls/advapi32/security.c | 331 +++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 294 insertions(+), 37 deletions(-)
+
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index a68566f..668f0dd 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -2525,6 +2525,30 @@ DWORD WINAPI SetNamedSecurityInfoA(LPSTR pObjectName,
+     return r;
+ }
+ 
++static DWORD set_named_file_security( LPWSTR name, SECURITY_INFORMATION info, PSID owner, PSID group,
++                                      PACL dacl, PACL sacl )
++{
++    DWORD access = 0, err;
++    HANDLE handle;
++
++    if (info & (OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION))
++        access |= WRITE_OWNER;
++    if (info & DACL_SECURITY_INFORMATION)
++        access |= WRITE_DAC | READ_CONTROL;
++    if (info & SACL_SECURITY_INFORMATION)
++        access |= ACCESS_SYSTEM_SECURITY;
++
++    if (!(err = get_security_file( name, access, &handle )))
++    {
++        err = SetSecurityInfo( handle, SE_FILE_OBJECT, info, owner, group, dacl, sacl );
++        CloseHandle( handle );
++    }
++    return err;
++}
++
++static DWORD propagate_security( LPWSTR name, SECURITY_INFORMATION info, PSID owner, PSID group,
++                                 PACL dacl, PACL sacl );
++
+ /******************************************************************************
+  * SetNamedSecurityInfoW [ADVAPI32.@]
+  */
+@@ -2565,14 +2589,11 @@ DWORD WINAPI SetNamedSecurityInfoW(LPWSTR pObjectName,
+         }
+         break;
+     case SE_FILE_OBJECT:
+-        if (SecurityInfo & DACL_SECURITY_INFORMATION)
+-            access |= READ_CONTROL;
+-        if (!(err = get_security_file( pObjectName, access, &handle )))
+-        {
+-            err = SetSecurityInfo( handle, ObjectType, SecurityInfo, psidOwner, psidGroup, pDacl, pSacl );
+-            CloseHandle( handle );
+-        }
+-        break;
++        /* a folder's new rights are passed on to what is inside it, in the XP session, where they are the
++         * Linux permissions too */
++        if (win4wine_shell() == WIN4WINE_SHELL_XP)
++            return propagate_security( pObjectName, SecurityInfo, psidOwner, psidGroup, pDacl, pSacl );
++        return set_named_file_security( pObjectName, SecurityInfo, psidOwner, psidGroup, pDacl, pSacl );
+     default:
+         FIXME( "Object type %d is not currently supported.\n", ObjectType );
+         return ERROR_SUCCESS;
+@@ -3382,6 +3403,23 @@ static NTSTATUS query_lx_info( const WCHAR *path, FILE_STAT_LX_INFORMATION *info
+     return status;
+ }
+ 
++/* a copy of the entries of DACL that are the object's own, not inherited */
++static ACL *own_entries( const ACL *dacl )
++{
++    DWORD size = dacl ? dacl->AclSize : sizeof(ACL), i;
++    ACE_HEADER *ace;
++    ACL *list;
++
++    if (!(list = calloc( 1, size ))) return NULL;
++    InitializeAcl( list, size, ACL_REVISION );
++    for (i = 0; dacl && i < dacl->AceCount; i++)
++    {
++        if (!GetAce( (ACL *)dacl, i, (void *)&ace ) || (ace->AceFlags & INHERITED_ACE)) continue;
++        AddAce( list, ACL_REVISION, MAXDWORD, ace, ace->AceSize );
++    }
++    return list;
++}
++
+ /* the list a child gets: an empty one, or with KeepExplicit its own entries that are not inherited */
+ static DWORD tree_child_list( const WCHAR *path, BOOL keep_explicit, ACL **list )
+ {
+@@ -3389,35 +3427,16 @@ static DWORD tree_child_list( const WCHAR *path, BOOL keep_explicit, ACL **list
+     ACL *dacl = NULL;
+     DWORD err;
+ 
+-    *list = calloc( 1, sizeof(ACL) );
+-    if (!*list) return ERROR_NOT_ENOUGH_MEMORY;
+-    InitializeAcl( *list, sizeof(ACL), ACL_REVISION );
+-    if (!keep_explicit) return ERROR_SUCCESS;
+-
+-    err = GetNamedSecurityInfoW( (LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+-                                 NULL, NULL, &dacl, NULL, &sd );
+-    if (err) return err;
+-    if (dacl)
++    *list = NULL;
++    if (keep_explicit)
+     {
+-        DWORD i;
+-        ACE_HEADER *ace;
+-
+-        free( *list );
+-        *list = calloc( 1, dacl->AclSize );
+-        if (!*list)
+-        {
+-            LocalFree( sd );
+-            return ERROR_NOT_ENOUGH_MEMORY;
+-        }
+-        InitializeAcl( *list, dacl->AclSize, ACL_REVISION );
+-        for (i = 0; i < dacl->AceCount; i++)
+-        {
+-            if (!GetAce( dacl, i, (void *)&ace ) || (ace->AceFlags & INHERITED_ACE)) continue;
+-            AddAce( *list, ACL_REVISION, MAXDWORD, ace, ace->AceSize );
+-        }
++        err = GetNamedSecurityInfoW( (LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
++                                     NULL, NULL, &dacl, NULL, &sd );
++        if (err) return err;
+     }
++    *list = own_entries( dacl );
+     LocalFree( sd );
+-    return ERROR_SUCCESS;
++    return *list ? ERROR_SUCCESS : ERROR_NOT_ENOUGH_MEMORY;
+ }
+ 
+ static DWORD tree_set_child_once( struct tree_walk *w, const WCHAR *path )
+@@ -3427,8 +3446,8 @@ static DWORD tree_set_child_once( struct tree_walk *w, const WCHAR *path )
+ 
+     err = tree_child_list( path, w->keep_explicit, &list );
+     if (!err)
+-        err = SetNamedSecurityInfoW( (LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+-                                     NULL, NULL, list, NULL );
++        err = set_named_file_security( (LPWSTR)path, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
++                                       NULL, NULL, list, NULL );
+     free( list );
+     return err;
+ }
+@@ -3524,6 +3543,7 @@ static BOOL list_opens( const ACL *dacl, PSID owner )
+ 
+         if (!GetAce( (ACL *)dacl, i, (void *)&ace ) || ace->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+         if (!(ace->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE))) continue;
++        if (!((ACCESS_ALLOWED_ACE *)ace)->Mask) continue;  /* what unsharing leaves of Everyone */
+         sid = (const SID *)&((ACCESS_ALLOWED_ACE *)ace)->SidStart;
+         if (EqualSid( (PSID)sid, owner ) || IsWellKnownSid( (PSID)sid, WinCreatorOwnerSid ) ||
+             IsWellKnownSid( (PSID)sid, WinLocalSystemSid ) || IsWellKnownSid( (PSID)sid, WinBuiltinAdministratorsSid ))
+@@ -3533,6 +3553,243 @@ static BOOL list_opens( const ACL *dacl, PSID owner )
+     return FALSE;
+ }
+ 
++/* The entries of a folder's list that what is inside it inherits, as one list that two of these can be compared by:
++ * generic rights mapped, INHERITED_ACE cleared, entries that give or deny nothing left out. */
++static DWORD passed_on( const WCHAR *folder, ACL **ret )
++{
++    static const GENERIC_MAPPING mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE,
++                                             FILE_ALL_ACCESS };
++    PSECURITY_DESCRIPTOR sd = NULL;
++    ACL *dacl = NULL, *list;
++    ACE_HEADER *ace;
++    DWORD err, size, i;
++
++    err = GetNamedSecurityInfoW( folder, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd );
++    if (err) return err;
++    size = dacl ? dacl->AclSize : sizeof(ACL);
++    if (!(list = calloc( 1, size )))
++    {
++        LocalFree( sd );
++        return ERROR_NOT_ENOUGH_MEMORY;
++    }
++    InitializeAcl( list, size, ACL_REVISION );
++    for (i = 0; dacl && i < dacl->AceCount; i++)
++    {
++        ACCESS_ALLOWED_ACE *entry;
++
++        if (!GetAce( dacl, i, (void *)&ace ) || !(ace->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)))
++            continue;
++        if (ace->AceType != ACCESS_ALLOWED_ACE_TYPE && ace->AceType != ACCESS_DENIED_ACE_TYPE) continue;
++        entry = (ACCESS_ALLOWED_ACE *)ace;
++        MapGenericMask( &entry->Mask, (GENERIC_MAPPING *)&mapping );
++        if (!entry->Mask) continue;
++        ace->AceFlags &= ~INHERITED_ACE;
++        AddAce( list, ACL_REVISION, MAXDWORD, ace, ace->AceSize );
++    }
++    LocalFree( sd );
++    *ret = list;
++    return ERROR_SUCCESS;
++}
++
++static BOOL same_entries( ACL *a, ACL *b )
++{
++    ACE_HEADER *x, *y;
++    DWORD i;
++
++    if (a->AceCount != b->AceCount) return FALSE;
++    for (i = 0; i < a->AceCount; i++)
++    {
++        if (!GetAce( a, i, (void *)&x ) || !GetAce( b, i, (void *)&y )) return FALSE;
++        if (x->AceSize != y->AceSize || memcmp( x, y, x->AceSize )) return FALSE;
++    }
++    return TRUE;
++}
++
++/* a child of a folder that is about to change, as it is before the change */
++struct child
++{
++    struct child *next;
++    ACL *list;         /* if it follows: its entries that are not inherited; else its whole list */
++    BOOL follows;      /* its list is not protected */
++    BOOL careful;      /* a dot file, or a file with several links: never opened up */
++    WCHAR path[1];
++};
++
++/* The children of FOLDER, with which of them follow it: to be asked before the folder changes, as a file without a
++ * stored list follows when it has what the folder passes on (0229).  Links and mount points are left alone; another
++ * user's file that follows is an error.  Returns the first error. */
++static DWORD find_children( const WCHAR *folder, DWORD uid, struct child **list )
++{
++    struct child **tail = list;
++    DWORD len = lstrlenW( folder ), ret = ERROR_SUCCESS;
++    BOOL slash = len && folder[len - 1] == '\\';
++    WCHAR path[MAX_PATH];
++    WIN32_FIND_DATAW data;
++    HANDLE find;
++
++    *list = NULL;
++    if (len + 3 > MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
++    lstrcpyW( path, folder );
++    lstrcatW( path, slash ? L"*" : L"\\*" );
++    find = FindFirstFileW( path, &data );
++    if (find == INVALID_HANDLE_VALUE)
++    {
++        DWORD err = GetLastError();
++        return err == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : err;
++    }
++
++    do
++    {
++        FILE_STAT_LX_INFORMATION info;
++        PSECURITY_DESCRIPTOR sd = NULL;
++        SECURITY_DESCRIPTOR_CONTROL control;
++        struct child *child;
++        BOOL follows;
++        ACL *dacl = NULL;
++        DWORD err, revision;
++        NTSTATUS status;
++
++        if (!lstrcmpW( data.cFileName, L"." ) || !lstrcmpW( data.cFileName, L".." )) continue;
++        if (len + 1 + lstrlenW( data.cFileName ) >= MAX_PATH)
++        {
++            if (!ret) ret = ERROR_FILENAME_EXCED_RANGE;
++            continue;
++        }
++        lstrcpyW( path, folder );
++        if (!slash) lstrcatW( path, L"\\" );
++        lstrcatW( path, data.cFileName );
++
++        if ((status = query_lx_info( path, &info )))
++        {
++            if (!ret) ret = RtlNtStatusToDosError( status );
++            continue;
++        }
++        if (info.ReparseTag || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
++        err = GetNamedSecurityInfoW( path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
++                                     NULL, NULL, &dacl, NULL, &sd );
++        if (err)
++        {
++            if (!ret) ret = err;
++            continue;
++        }
++        if (!dacl || !GetSecurityDescriptorControl( sd, &control, &revision ))
++        {
++            LocalFree( sd );
++            continue;
++        }
++        follows = !(control & SE_DACL_PROTECTED);
++        if (info.LxUid != uid)
++        {
++            if (!ret && follows) ret = ERROR_ACCESS_DENIED;
++            LocalFree( sd );
++            continue;
++        }
++        child = malloc( offsetof( struct child, path[lstrlenW( path ) + 1] ) );
++        if (child)
++        {
++            if (follows) child->list = own_entries( dacl );
++            else if ((child->list = malloc( dacl->AclSize ))) memcpy( child->list, dacl, dacl->AclSize );
++            if (!child->list)
++            {
++                free( child );
++                child = NULL;
++            }
++        }
++        LocalFree( sd );
++        if (!child)
++        {
++            ret = ERROR_NOT_ENOUGH_MEMORY;
++            break;
++        }
++        lstrcpyW( child->path, path );
++        child->follows = follows;
++        child->careful = data.cFileName[0] == '.' ||
++                         (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && info.NumberOfLinks > 1);
++        child->next = NULL;
++        *tail = child;
++        tail = &child->next;
++    } while (FindNextFileW( find, &data ));
++
++    FindClose( find );
++    return ret;
++}
++
++/* A child that did not follow its folder (closed with chmod, say) may have just what the folder passes on now, and
++ * would be taken to follow from here on: it gets the list it had, protected, which leaves its rights as they are. */
++static DWORD keep_apart( const struct child *child )
++{
++    PSECURITY_DESCRIPTOR sd = NULL;
++    SECURITY_DESCRIPTOR_CONTROL control;
++    DWORD err, revision;
++    BOOL follows;
++    ACL *dacl;
++
++    err = GetNamedSecurityInfoW( child->path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
++                                 NULL, NULL, &dacl, NULL, &sd );
++    if (err) return err;
++    follows = GetSecurityDescriptorControl( sd, &control, &revision ) && !(control & SE_DACL_PROTECTED);
++    LocalFree( sd );
++    if (!follows) return ERROR_SUCCESS;
++    return set_named_file_security( (LPWSTR)child->path,
++                                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
++                                    NULL, NULL, child->list, NULL );
++}
++
++/* Sets a file's or folder's security, and passes a change of what a folder's list hands down on to the children that
++ * follow it, and from them further.  A child whose list is protected keeps it, and
++ * so does all inside it; rights that open a folder up are not given to dot files or to files with several links.
++ * Returns the first error. */
++static DWORD propagate_security( LPWSTR name, SECURITY_INFORMATION info, PSID owner, PSID group,
++                                 PACL dacl, PACL sacl )
++{
++    struct child *children = NULL, *child;
++    ACL *before = NULL, *after = NULL;
++    FILE_STAT_LX_INFORMATION stat;
++    DWORD err, ret = ERROR_SUCCESS;
++    BOOL walk, opening = FALSE;
++
++    walk = (info & DACL_SECURITY_INFORMATION) && dacl && !query_lx_info( name, &stat ) &&
++           (stat.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
++           !(stat.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && !stat.ReparseTag && !passed_on( name, &before );
++    if (walk) ret = find_children( name, stat.LxUid, &children );
++
++    err = set_named_file_security( name, info, owner, group, dacl, sacl );
++    if (!err && walk && !(err = passed_on( name, &after )) && !same_entries( before, after ))
++    {
++        BYTE token_buffer[256];
++        TOKEN_USER *token_user = (TOKEN_USER *)token_buffer;
++        HANDLE token;
++        DWORD length;
++
++        if (OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ))
++        {
++            if (GetTokenInformation( token, TokenUser, token_buffer, sizeof(token_buffer), &length ))
++                opening = list_opens( after, token_user->User.Sid );
++            CloseHandle( token );
++        }
++        for (child = children; child; child = child->next)
++        {
++            if (!child->follows) err = keep_apart( child );
++            else if (opening && child->careful) continue;
++            else err = propagate_security( child->path,
++                                           DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
++                                           NULL, NULL, child->list, NULL );
++            if (!ret) ret = err;
++        }
++        err = ret;
++    }
++
++    while ((child = children))
++    {
++        children = child->next;
++        free( child->list );
++        free( child );
++    }
++    free( before );
++    free( after );
++    return err;
++}
++
+ /******************************************************************************
+  * TreeSetNamedSecurityInfoW   [ADVAPI32.@]
+  */
+@@ -3577,7 +3834,7 @@ DWORD WINAPI TreeResetNamedSecurityInfoW( LPWSTR pObjectName,
+     if (ObjectType != SE_FILE_OBJECT || (SecurityInfo & ~dacl_flags))
+         return ERROR_CALL_NOT_IMPLEMENTED;
+ 
+-    err = SetNamedSecurityInfoW( pObjectName, SE_FILE_OBJECT, SecurityInfo, NULL, NULL, pDacl, NULL );
++    err = set_named_file_security( pObjectName, SecurityInfo, NULL, NULL, pDacl, NULL );
+     if (err) return err;
+ 
+     status = query_lx_info( pObjectName, &info );

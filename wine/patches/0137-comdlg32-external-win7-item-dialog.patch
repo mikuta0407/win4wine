@@ -48,6 +48,8 @@ programs keep Wine's dialog.
  dlls/comdlg32/navbar7.c   | 1080 +++++++++++++++++++++++++++++++++++++++++++++
  dlls/comdlg32/navbar7.h   |   28 ++
  6 files changed, 1319 insertions(+), 15 deletions(-)
+ create mode 100644 dlls/comdlg32/navbar7.c
+ create mode 100644 dlls/comdlg32/navbar7.h
 
 diff --git a/dlls/comdlg32/Makefile.in b/dlls/comdlg32/Makefile.in
 index c298c08..8236673 100644

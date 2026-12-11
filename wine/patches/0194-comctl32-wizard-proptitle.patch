@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: a wizard is titled with its page's title, and an untitled page keeps it
+
+Purpose: XP's Create Shortcut wizard (New » Shortcut) is titled "Create
+Shortcut", and each further page with its own title, not "Wizard". XP's
+Add Network Place Wizard keeps its title on every page.
+XP behavior: the wizard's title bar shows the current page's title
+("Create Shortcut", then "Select a Title for the Program"). appwiz.cpl's
+NewLinkHere passes PSH_WIZARD_LITE | PSH_PROPTITLE | PSH_NOAPPLYNOW, so on
+XP PSH_PROPTITLE does not change a wizard's title. netplwiz's Add Network
+Place Wizard titles its first page (PSP_USETITLE) and none of the others
+(no PSP_USETITLE, empty template captions); XP shows "Add Network Place
+Wizard" on all of them.
+Wine before: PROPSHEET_SetTitleW honoured PSH_PROPTITLE for wizards too: it
+formatted the page's title into the sheet template's caption, which is
+"%s Properties" for a property sheet but "Wizard", with no %s, for a
+wizard, so every such wizard was titled "Wizard". Showing a wizard page
+set the sheet's title to the page's even when that was empty, so the Add
+Network Place Wizard had no title from its second page on.
+Change: PSH_PROPTITLE only applies to property sheets, not to any wizard.
+A wizard page whose title is empty leaves the wizard's title as it is.
+Evidence: tests/wizard-title.c (32-bit and 64-bit, in the bench session):
+before, a wizard with PSH_PROPTITLE (PSH_WIZARD or PSH_WIZARD_LITE) was
+titled "Wizard"; after, "Page Title", its page's. A wizard without the flag
+and a property sheet with it ("Properties for Thing") are unchanged. XP's
+Create Shortcut wizard on the bench is titled "Create Shortcut" and then
+"Select a Title for the Program". A wizard whose first page is titled
+and whose other pages are not: before, "" on pages 2 and 3; after, the
+first page's title on all three; the Add Network Place Wizard keeps its
+title. What a wizard with only the header's pszCaption shows is not
+asserted (it was "Wizard" before and after). Not run on a real XP yet.
+Scope: all programs; wizards whose header has PSH_PROPTITLE, and wizards
+with untitled pages.
+Upstream: maybe: small general fixes with a probe, but what Windows does is inferred from XP's own wizards, not yet measured with the probe on Windows.
+---
+ dlls/comctl32/propsheet.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index 0b37a65..336eddd 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -1764,7 +1764,10 @@ static BOOL PROPSHEET_ShowPage(HWND hwndDlg, int index, PropSheetInfo * psInfo)
+      PROPSHEET_CreatePage(hwndDlg, index, psInfo, psInfo->proppage[index].hpage);
+   }
+ 
+-  if (psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD)
++  /* A wizard page without a title keeps the wizard's title (XP's Add
++   * Network Place Wizard titles only its first page). */
++  if ((psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD) &&
++      psInfo->proppage[index].pszText && *psInfo->proppage[index].pszText)
+   {
+      PROPSHEET_SetTitleW(hwndDlg, psInfo->ppshheader.dwFlags,
+                          psInfo->proppage[index].pszText);
+@@ -2375,7 +2378,9 @@ static void PROPSHEET_SetTitleW(HWND hwndDlg, DWORD dwStyle, LPCWSTR lpszText)
+       return;
+     lpszText = szTitle;
+   }
+-  if (dwStyle & PSH_PROPTITLE)
++  /* A wizard's title is the page's or the caption itself: PSH_PROPTITLE
++   * would format it into the wizard template's caption ("Wizard"). */
++  if ((dwStyle & PSH_PROPTITLE) && !(dwStyle & INTRNL_ANY_WIZARD))
+   {
+     WCHAR* dest;
+     int lentitle = lstrlenW(lpszText);
