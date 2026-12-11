@@ -1,6 +1,6 @@
 /* Do XP's database components work? Creates an .mdb with ADOX over the Jet 4.0 OLE DB
  * provider, writes rows through ADO and reads them back with a Recordset, as database
- * programs of XP's time do (plans/jet.md). Late bound (IDispatch), so no headers of
+ * programs of XP's time do. Late bound (IDispatch), so no headers of
  * MDAC are needed. 32-bit only, as XP's Jet is.
  *
  *   jet-test.exe [FILE.mdb]      create FILE (default jet-probe.mdb, removed first)
