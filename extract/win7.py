@@ -93,14 +93,14 @@ TRAY_COMPONENTS = ('microsoft-windows-stobject', 'microsoft-windows-p..-policy-d
 # Window Color and Appearance (desk.cpl over Wine's own, themeui.dll; Wine
 # patches 0186 to 0188 and 0320 to 0322 give what they need; its changes are not applied yet)
 # and User Accounts (usercpl.dll, over the Linux users through the account
-# provider, prefix/win7.py, and Wine patches 0189 and 0338 to 0344; shpafact.dll, the
+# provider, prefix/win7.py, and Wine patches 0189 and 0343 to 0349; shpafact.dll, the
 # elevation factory its administrator pages ask for) with User Account
 # Control Settings (UserAccountControlSettings.exe and .dll; nothing in the
 # session asks for them). The rest of the User Accounts and Family Safety
 # category: Parental Controls (wpccpl.dll, Wpc.dll; Wine's wpc.dll prefers
 # the native one), Windows CardSpace (infocardcpl.cpl with infocardapi.dll,
 # icardres.dll for its name and icon; its service is not there, and it says
-# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0345's
+# so as Windows 7 does) and Credential Manager (Vault.dll; Wine patch 0350's
 # vaultcli.dll has no vaults, as without the vault service). Region and
 # Language (intl.cpl; Wine patch 0324 gives what it asks of kernel32) with its
 # Text Services and Input Languages (input.dll; the session's keyboard layout

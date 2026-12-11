@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Add ordinal 2000, which Windows 7's shell32 imports
+
+Purpose: Windows 7's shell32 (the native shell of the Windows 7 session)
+imports user32 ordinal 2000, an unnamed export, and its desktop view calls
+it without arguments when it picks the background of the desktop's list
+view.
+Windows behavior: the export returns TRUE on the reference Windows 7 with
+the Aero, Windows Classic and High Contrast Black themes, with a wallpaper
+and none, and the desktop's list view stays transparent (CLR_NONE,
+LVS_EX_TRANSPARENTBKGND) over the desktop window, which paints the
+wallpaper or the color (tests/desktop-listview.c). Found by logging
+shell32's imports in the desktop process; the export table of Windows 7's
+user32 has no name for it.
+Wine before: Wine's user32 had no ordinal 2000, so winebuild gave it to
+LoadIconA; LoadIconA(0, 0) returned 0, and after a theme without a
+wallpaper the desktop became a solid list view that stayed in that color
+when a later theme set a wallpaper again, until the next logon.
+Change: ordinal 2000 is a function without arguments that returns TRUE
+(LoadIconA moves to another ordinal; programs import it by name).
+Evidence: tests/desktop-listview.c passes on the reference Windows 7 and
+in the Windows 7 session; Windows Classic followed by Windows 7 Basic
+shows the Harmony wallpaper again.
+Scope: all programs (only Windows 7's shell32 imports the ordinal).
+---
+ dlls/user32/misc.c      | 17 +++++++++++++++++
+ dlls/user32/user32.spec |  1 +
+ 2 files changed, 18 insertions(+)
+
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+index 0b4d7253..40a4a1e2 100644
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -767,3 +767,20 @@ BOOL WINAPI PaintMonitor( HMONITOR monitor, HDC hdc, const RECT *rect )
+     RestoreDC( hdc, saved );
+     return ret;
+ }
++
++/***********************************************************************
++ *		User32Ordinal2000 (USER32.2000)
++ *
++ * win4wine: an unnamed export of Windows 7's user32, which Windows 7's
++ * shell32 imports. Its desktop view calls it without arguments when it
++ * picks the background of the desktop's list view, and keeps the list view
++ * transparent over the desktop window when it returns TRUE. It returns TRUE
++ * on the reference Windows 7 in every theme, with a wallpaper or none
++ * (tests/desktop-listview.c). Without the export the import was LoadIconA,
++ * which winebuild had put at this ordinal, and the desktop of a theme with
++ * no wallpaper stayed a solid list view that never showed a wallpaper again.
++ */
++BOOL WINAPI User32Ordinal2000(void)
++{
++    return TRUE;
++}
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 9e5504c8..8ce6af12 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -7,6 +7,7 @@
+ # 1553 stub DwmGetDxRgn
+ 1554 stub @
+ 
++2000 stdcall -noname User32Ordinal2000()
+ 2001 stub @
+ 2002 stub @
+ 

@@ -89,6 +89,9 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/thumbnail-surrogate.c 画像...` | Windows 7 のサムネイルのキャッシュ（thumbcache.dll）に、渡した画像の縮小版を同時に求める（0200。代理プロセスの dllhost.exe で作られる）。それぞれ黒くないか、新しい dllhost.exe が 1 つ以下か（PASS/FAIL）。Windows 7 の prefix で、64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）で動かします |
 | `tests/theme-documentation.c テーマ` | `GetThemeDocumentationProperty` の名前ごとの答え（0326）。Windows 7 の Aero.msstyles では参照機と同じく ThemeName「Aero」、DisplayName「Aero style」、ToolTip「Aero Visual Style」、author「MSX」で、ほかは 0x80070648。Windows でも動きます |
 | `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（0334。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
+| `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（0338。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（0339。参照機の Windows 7 と同じ。Windows 7 のセッションで。終わりに元の高さに戻す。PASS/FAIL） |
+| `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（0341。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
 | `tests/listview-positions.c` | 最初に描く前に `LVM_SETITEMPOSITION` で置いたリスト ビューの項目の位置が、描いた後も同じか（0201。参照機の Windows 7 と同じ。PASS/FAIL）。Windows でも動きます |
 | `tests/text-line-feed.c` | DT_SINGLELINE の DrawText が改行文字（CR・LF）を描かず幅にも数えないか（0138。Windows 7 のセッションで。フォントと項目ごとに PASS/FAIL） |
 | `tests/unc-zone.c` | UNC のパスのセキュリティ ゾーン（0199。XP でも動きます。終了コード 0 で PASS） |
