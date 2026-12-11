@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 319 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 320 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -518,6 +518,12 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | 0317 | winsta: Windows 7 のシェルでは、セッションの利用者の「Console」のセッション 1 つを `WinStationEnumerateW` と `WinStationQueryInformationW`（WinStationInformation。構造体は phnt の winsta.h）で返す。`WinStationFreeMemory` を実装。「ユーザー アカウント」がアカウントの削除の前にログオン中かを見る | セッションは Windows 7 のシェル、FreeMemory はすべてのプログラム |
 | 0318 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | 0319 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
+
+### サウンド（0320）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0320 | win32u・user32: MessageBeep が Windows と同じくサウンド スキームの音を鳴らす（MB_OK と 0xffffffff は「一般の警告音」`.Default`、MB_ICONHAND は `SystemHand`、MB_ICONQUESTION は `SystemQuestion`、MB_ICONEXCLAMATION は `SystemExclamation`、MB_ICONASTERISK は `SystemAsterisk`。音の無いイベントは鳴らさない）。user32 のコールバック（NtUserSoundEvent。WoW64 の変換つき）が winmm の PlaySoundW で鳴らし、失敗したときだけ X のベル。メッセージ ボックスは出たときにアイコンの音を鳴らす。前は X のベルだけで、メッセージ ボックスは鳴らなかった | XP と Windows 7 のシェル（ReactOS はスキームが無いのでベルのまま） |
 
 ## 並び順の考え方
 

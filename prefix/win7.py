@@ -686,6 +686,30 @@ def tray(prefix, assets):
                 prefix.stop()
 
 
+def sounds(prefix, assets):
+    """Windows 7's sounds (Windows\\Media) and its sound schemes, which the
+    shell, the session (session/playsound.c) and Wine's MessageBeep play. The
+    schemes are imported once: after that they are the user's own settings
+    (the Sound dialog's). Nothing for an extraction without them."""
+    source, registry = assets / 'media', assets / 'registry-sounds.reg'
+    if not source.is_dir() or not registry.is_file():
+        return
+    media = prefix.path / 'drive_c/windows/Media'
+    for path in sorted(source.rglob('*')):
+        if path.is_file():
+            prefix.place(path, media / path.relative_to(source))
+    marker = prefix.path / '.w7-sounds'
+    if marker.is_file():
+        return
+    print('Setting up the sound scheme', flush=True)
+    try:
+        prefix.run('regedit', '/s', windows_path(registry), timeout=600)
+        prefix.wait()
+    finally:
+        prefix.stop()
+    marker.write_text('1\n')
+
+
 # Windows 7's default power plans (Balanced, High performance, Power saver)
 # and the battery meter's flyout key (settings_dialogs).
 DEFAULT_PLANS = ('381b4222-f694-41f0-9685-ff5bb260df2e', '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
@@ -1197,6 +1221,7 @@ def stage(dest, wine=None):
         start_panel_defaults(prefix, Path(config['assets']))
         devices(prefix, Path(config['assets']))
         tray(prefix, Path(config['assets']))
+        sounds(prefix, Path(config['assets']))
         settings_dialogs(prefix, Path(config['assets']))
         register_fonts(prefix, Path(config['assets']))
         input_languages(prefix, Path(config['assets']))

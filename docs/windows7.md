@@ -41,6 +41,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | Segoe UI、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント |
 | Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の 0113 で読みます） |
+| `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 
 取り出したファイルには手を加えません。prefix には、Windows 7 と同じく DLL の隣の言語のフォルダに MUI ファイルを置き
@@ -339,6 +340,10 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   `C:\xp\linux-apps\relaunch.tsv` に名前・コマンド・アイコンを書き、proxy が Windows 7 の shell32 と同じ窓のプロパティ
   （AppUserModel の RelaunchCommand、RelaunchIconResource、RelaunchDisplayNameResource）に付けます。以前は題が "proxy" でした）。
 - Linux のトレイアイコン（StatusNotifierItem と XEmbed）は、Windows 7 の通知領域に出ます（Wine の 0124）。
+- サウンド: XP のシェルと同じく、ログオン、ログオフ、終了（シャットダウンと再起動）でサウンド スキームの音を鳴らします
+  （`session/playsound.c`）。起動してから最初のログオンは Windows 7 の起動音（`imageres.dll` のもの。「サウンド」の
+  「Windows スタートアップのサウンドを再生する」が切ってあれば鳴らしません）、2 回目からはログオンの音です。
+  メッセージ ボックスと MessageBeep はスキームの音を鳴らします（Wine の 0320。前は X のベル）。
 - 日本語入力は XP のシェルと同じ fcitx5 + Mozc です。入力モード（「あ」など）は通知領域に出て、Wine のアプリでは窓の中で
   変換します。
 - Windows のアプリがスタートメニューに作るショートカットは、「すべてのプログラム」に並びます。

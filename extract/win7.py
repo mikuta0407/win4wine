@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 28
+EXTRACT_VERSION = 29
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -299,8 +299,13 @@ def select(paths, lang_dir, lang):
             wanted[real] = 'cursors/' + PurePosixPath(real).name
         elif path.startswith('programdata/microsoft/user account pictures/'):
             wanted[real] = 'pictures/' + real[len('ProgramData/Microsoft/User Account Pictures/'):]
+        elif path.startswith('windows/media/') and not path.endswith('/'):
+            # The sounds of the sound schemes (Windows\Media and its schemes' folders)
+            wanted[real] = 'media/' + real[len('Windows/Media/'):]
     # The SYSTEM hive, for the network components' keys (not kept)
     want('Windows/System32/config/SYSTEM', 'hive/SYSTEM')
+    # The default user's hive, for the sound schemes (registry-sounds.reg; not kept)
+    want('Users/Default/NTUSER.DAT', 'hive/NTUSER.DAT')
     # Read for the device classes' icons only (prefix/win7.py)
     want('Windows/System32/setupapi.dll', 'res/setupapi.dll')
     # Read for Internet Options' name, description and icon in the Control
@@ -445,6 +450,17 @@ def network_registry(path):
     return '\n'.join(lines) + '\n'
 
 
+def sounds_registry(path):
+    """The .reg text of the sound schemes (AppEvents: the events, their
+    labels and each scheme's sounds) and of Control Panel\\Sound, as Windows 7
+    gives a new user, from the default user's hive at PATH."""
+    user = hive.Hive(path)
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for key in ('AppEvents', r'Control Panel\Sound'):
+        hive.export(user, key, f'HKEY_CURRENT_USER\\{key}', lines)
+    return '\n'.join(lines) + '\n'
+
+
 def font_names(paths, fonts):
     """The registry's names of the extracted fonts ({file: name}), from their components."""
     names = {}
@@ -490,6 +506,7 @@ def extract(iso, output):
         manifest_paths = {'amd64': [], 'wow64': [], 'devices': [], 'tray': [], 'settings': [], 'network': [],
                           'fonts': []}
         system_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/SYSTEM')
+        user_hive = next(files / index / source for source, target in wanted.items() if target == 'hive/NTUSER.DAT')
         components = network_infs(system_hive)
         for source, target in sorted(wanted.items(), key=lambda item: item[1]):
             if (files / index / source).is_dir():
@@ -501,7 +518,7 @@ def extract(iso, output):
             if target.startswith('manifests/'):
                 manifest_paths[target.split('/')[1]].append(files / index / source)
                 continue
-            if target == 'hive/SYSTEM':
+            if target.startswith('hive/'):
                 continue
             dest = output / target
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -519,6 +536,7 @@ def extract(iso, output):
             (output / name).write_text(text, encoding='utf-16')
             for item in missing:
                 print(f'Registry entry left out ({arch}):', item, file=sys.stderr)
+        (output / 'registry-sounds.reg').write_text(sounds_registry(user_hive), encoding='utf-16')
         (output / 'fonts.json').write_text(json.dumps(font_names(manifest_paths['fonts'], output / 'fonts'),
                                                       indent=2, ensure_ascii=False) + '\n')
         (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

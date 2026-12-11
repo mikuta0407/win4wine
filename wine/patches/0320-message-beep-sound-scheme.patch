@@ -1,0 +1,146 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32: MessageBeep plays the sound scheme's sounds
+
+Purpose: in the XP and Windows 7 sessions, a message box and MessageBeep
+only rang the X bell.
+Windows behavior: MessageBeep plays the sound scheme's event of the type
+(MB_OK and 0xffffffff: Default Beep (.Default), MB_ICONHAND: Critical Stop
+(SystemHand), MB_ICONQUESTION: Question (SystemQuestion),
+MB_ICONEXCLAMATION: Exclamation (SystemExclamation), MB_ICONASTERISK:
+Asterisk (SystemAsterisk)); an event without a sound plays nothing. A
+message box plays its icon's sound when it is shown.
+Wine before: NtUserMessageBeep rang the display driver's bell (the X
+bell), and message boxes played nothing.
+Change: a user32 callback (NtUserSoundEvent, with its WoW64 thunk) that
+plays the type's event with winmm's PlaySoundW (SND_ALIAS | SND_ASYNC |
+SND_NODEFAULT). NtUserMessageBeep calls it in the XP and Windows 7
+sessions while beeps are on (SPI_GETBEEP), and rings the bell only when
+the callback fails. The message box calls NtUserMessageBeep with its
+icon in those sessions.
+Scope: the XP and Windows 7 shell sessions (ReactOS keeps the bell; its
+prefix has no sound scheme).
+---
+ include/ntuser.h        |    9 ++++++++-
+ dlls/win32u/sysparams.c |   14 +++++++++++++-
+ dlls/user32/user_main.c |   26 ++++++++++++++++++++++++++
+ dlls/user32/msgbox.c    |    3 +++
+ dlls/wow64win/user.c    |    6 ++++++
+ 5 files changed, 56 insertions(+), 2 deletions(-)
+
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -96,7 +96,8 @@
+     USER32_CALLBACK_ENTRY(DragDropDrag) \
+     USER32_CALLBACK_ENTRY(DragDropDrop) \
+     USER32_CALLBACK_ENTRY(DragDropPost) \
+-    USER32_CALLBACK_ENTRY(MenuTheme)
++    USER32_CALLBACK_ENTRY(MenuTheme) \
++    USER32_CALLBACK_ENTRY(SoundEvent)
+ 
+ enum
+ {
+@@ -601,6 +602,12 @@
+     BOOL grayed;
+ };
+ 
++/* NtUserSoundEvent params: the sound of a MessageBeep type (win4wine) */
++struct sound_event_params
++{
++    UINT type;
++};
++
+ /* NtUserMenuTheme params: the menu parts of a version 4 visual style (win4wine) */
+ enum menu_theme_op
+ {
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7501,7 +7501,19 @@
+ {
+     BOOL active = TRUE;
+     NtUserSystemParametersInfo( SPI_GETBEEP, 0, &active, FALSE );
+-    if (active) user_driver->pBeep();
++    if (!active) return TRUE;
++    /* The XP and Windows 7 sessions play the sound scheme's sound of the
++       type, as Windows does (user32's callback), instead of the X bell. */
++    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        struct sound_event_params params = { .type = type };
++        void *ret_ptr;
++        ULONG ret_len;
++
++        if (!KeUserModeCallback( NtUserSoundEvent, &params, sizeof(params), &ret_ptr, &ret_len ))
++            return TRUE;
++    }
++    user_driver->pBeep();
+     return TRUE;
+ }
+ 
+--- a/dlls/user32/user_main.c
++++ b/dlls/user32/user_main.c
+@@ -24,6 +24,7 @@
+ #include "controls.h"
+ #include "imm.h"
+ #include "immdev.h"
++#include "mmsystem.h"
+ #include "wine/debug.h"
+ 
+ 
+@@ -208,6 +209,31 @@
+     return STATUS_SUCCESS;
+ }
+ 
++/* MessageBeep's sound in the XP and Windows 7 sessions: the sound scheme's
++ * event of the type (Default Beep for MB_OK and 0xffffffff), played as
++ * Windows plays it; an event without a sound plays nothing. */
++static NTSTATUS WINAPI User32SoundEvent( void *args, ULONG size )
++{
++    static BOOL (WINAPI *play_sound)( const WCHAR *, HMODULE, DWORD );
++    const struct sound_event_params *params = args;
++    const WCHAR *event;
++    HMODULE module;
++
++    switch (params->type)
++    {
++    case MB_ICONHAND:        event = L"SystemHand"; break;
++    case MB_ICONQUESTION:    event = L"SystemQuestion"; break;
++    case MB_ICONEXCLAMATION: event = L"SystemExclamation"; break;
++    case MB_ICONASTERISK:    event = L"SystemAsterisk"; break;
++    default:                 event = L".Default"; break;
++    }
++    if (!play_sound && (module = LoadLibraryW( L"winmm.dll" )))
++        play_sound = (void *)GetProcAddress( module, "PlaySoundW" );
++    if (!play_sound) return STATUS_NOT_SUPPORTED;
++    play_sound( event, NULL, SND_ALIAS | SND_ASYNC | SND_NODEFAULT );
++    return STATUS_SUCCESS;
++}
++
+ static KERNEL_CALLBACK_PROC kernel_callback_table[NtUserCallCount] =
+ {
+ #define USER32_CALLBACK_ENTRY(name) User32##name,
+--- a/dlls/user32/msgbox.c
++++ b/dlls/user32/msgbox.c
+@@ -547,6 +547,9 @@
+        NtUserSetWindowContextHelpId(hwnd, mbp->dwContextHelpId);
+        MSGBOX_OnInit(hwnd, mbp);
+        SetPropA(hwnd, "WINE_MSGBOX_HELPCALLBACK", mbp->lpfnMsgBoxCallback);
++       /* The XP and Windows 7 sessions: the sound of the box's icon, as Windows plays it */
++       if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
++           NtUserMessageBeep( mbp->dwStyle & MB_ICONMASK );
+        break;
+    }
+ 
+--- a/dlls/wow64win/user.c
++++ b/dlls/wow64win/user.c
+@@ -1528,6 +1528,12 @@
+     return dispatch_callback( NtUserMenuTheme, &params32, sizeof(params32) );
+ }
+ 
++static NTSTATUS WINAPI wow64_NtUserSoundEvent( void *arg, ULONG size )
++{
++    /* struct sound_event_params is the same in both */
++    return dispatch_callback( NtUserSoundEvent, arg, size );
++}
++
+ ntuser_callback user_callbacks[NtUserCallCount] =
+ {
+ #define USER32_CALLBACK_ENTRY(name) wow64_NtUser##name,

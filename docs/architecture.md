@@ -467,6 +467,11 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
   背景に出します。
+- サウンド: XP と Windows 7 のセッションでは、supervisor が `playsound.exe`（`session/playsound.c`）でサウンド スキームの音を
+  鳴らします。起動してから最初のログオン（カーネルの boot id を状態のフォルダの `boot-id` と比べます）は起動音（XP は
+  `SystemStart`、Windows 7 は `imageres.dll` の起動音）、2 回目からは `WindowsLogon`、ログオフは `WindowsLogoff`、
+  シャットダウンと再起動は `SystemExit` です。メッセージ ボックスと MessageBeep は Wine の 0320 がスキームの音
+  （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - キーボードの配列: XP と Windows 7 のセッションでは、proxy のスレッドが入力言語のレジストリのキーを見て `session/keyboard.c` を起動します（以前の `keyboard-watch.exe` の代わり。メモリーが 14 MB ほど減りました）。
 
 ### シェルごとの対応
@@ -474,6 +479,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | 機能 | XP | ReactOS・Windows 7 |
 |---|---|---|
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
+| ログオン・ログオフ・終了とメッセージ ボックスのサウンド | ○ | Windows 7 は ○（Windows 7 の起動音とスキーム）、ReactOS は ×（X のベル） |
 | .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
