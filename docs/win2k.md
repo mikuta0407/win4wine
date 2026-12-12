@@ -5,8 +5,8 @@ XP のシェルの代わりに動かすセッションです。XP のシェル�
 トレイ）、同じ supervisor で動きます。
 
 yuyukkuri さんの PR #14（Windows 2000 のシェル）を引き継ぎ、今の master の作り（C のセッション、1 本のパッチ列と
-`WIN4WINE_SHELL=win2k` での切り替え）に合わせて移したものです。取り出し（`extract/win2k.py`）、prefix
-（`prefix/win2k.py`、`prefix/win2k_defaults.py`、`prefix/win2k-defaults.c`）と Wine のパッチの多くは、PR のものを元にしています。
+`WIN4WINE_SHELL=win2k` での切り替え）に合わせて移したものです。取り出し（`w4w extract-win2k`）、prefix
+（`w4w win2k`、`prefix/win2k-defaults.c`）と Wine のパッチの多くは、PR のものを元にしています。
 
 ```sh
 scripts/setup.sh --shell win2k --media <Windows 2000 SP4 の ISO かインストール済みの WINNT フォルダ> [--greeter] [--wayland]
@@ -19,7 +19,7 @@ scripts/setup.sh --shell win2k --media <Windows 2000 SP4 の ISO かインスト
 ## メディア
 
 Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、インストール済みの Windows のフォルダを使います。
-`extract/win2k.py` は `I386` の圧縮されたファイルを展開し、`TXTSETUP.SIF` と `LAYOUT.INF` の名前でシェルが使うものだけを
+`w4w extract-win2k` は `I386` の圧縮されたファイルを展開し、`TXTSETUP.SIF` と `LAYOUT.INF` の名前でシェルが使うものだけを
 `.local/assets-win2k` に取り出します。何もダウンロードしません。言語はメディアから決まります（日本語と英語）。
 
 非公式の拡張カーネルを統合したメディアは使えません。更新された DLL が、メディアに無い DLL（`SETUPXPI.dll` など）を

@@ -10,14 +10,14 @@
  * the WM keeps it on top (_WIN4WINE_LOCK), and it holds the keyboard and the
  * pointer.
  *
- *   Windows 7 (greeter/w7logon.c, from extract/win7.py's files): the user's
+ *   Windows 7 (greeter/w7logon.c, from w4w extract-win7's files): the user's
  *   tile with "Locked", the password field and Switch User, as Win+L shows
  *   them. Switch User shows the display manager's logon screen beside the
  *   session (dm-tool switch-to-greeter), and this one stays locked.
- *   ReactOS (greeter/rosdialog.c, from extract/reactos.py's files): msgina's
+ *   ReactOS (greeter/rosdialog.c, from w4w extract-reactos's files): msgina's
  *   "Computer Locked", then after Ctrl+Alt+Delete "Unlock Computer" with the
  *   user's name and the password.
- *   Windows 2000 (greeter/w2kdialog.c, from extract/win2k.py's files): its
+ *   Windows 2000 (greeter/w2kdialog.c, from w4w extract-win2k's files): its
  *   msgina's "Computer Locked" and "Unlock Computer" on the winlogon
  *   desktop's colour, in the media's language.
  *

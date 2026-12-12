@@ -1,7 +1,7 @@
 /* Stand-ins for the XP programs the prefix does not have.
  *
  * One source, built under two names by bridge-wm/build.sh and installed into
- * the 32-bit system directory (prefix/extras.py) only where XP's own file is
+ * the 32-bit system directory (w4w extras) only where XP's own file is
  * missing:
  *   hnetwiz.dll   "Set up a home or small office network" (HomeNetWizardRunDll)
  *   wzcdlg.dll    "Set up a wireless network ..." (FlashConfigCreateNetwork)
@@ -177,7 +177,7 @@ static const GUID CLSID_NetworkConnections =
  * the Mail Recipient, {9E56BE60-C50F-11CF-9A2C-00A0C90A90CE}, of "E-mail this
  * file" (XP's is sendmail.dll, not registered), and the Photo Printing Wizard,
  * {60FD46DE-F830-4894-A628-6FA81BC0190D}, of "Print pictures" when XP's
- * photowiz.dll was not extracted (prefix/extras.py registers it over this). */
+ * photowiz.dll was not extracted (w4w extras registers it over this). */
 static const GUID CLSID_MailRecipient =
     {0x9E56BE60, 0xC50F, 0x11CF, {0x9A, 0x2C, 0x00, 0xA0, 0xC9, 0x0A, 0x90, 0xCE}};
 static const GUID CLSID_PhotoPrinting =

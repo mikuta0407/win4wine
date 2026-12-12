@@ -1163,8 +1163,8 @@ static void wake(int number)
     }
 }
 
-/* Whose files ASSETS are: "reactos" (extract/reactos.py's manifest names it),
- * "win7" (extract/win7.py's, with aero.msstyles) or "xp". */
+/* Whose files ASSETS are: "reactos" (w4w extract-reactos's manifest names it),
+ * "win7" (w4w extract-win7's, with aero.msstyles) or "xp". */
 static const char *shell_of(const char *assets)
 {
     char *manifest = g_build_filename(assets, "manifest.json", NULL), *text = NULL;
@@ -1179,7 +1179,7 @@ static const char *shell_of(const char *assets)
     }
     if (!strcmp(shell, "xp") && g_file_test(aero, G_FILE_TEST_IS_REGULAR))
         shell = "win7";
-    /* Windows 2000's files (extract/win2k.py): its msgina.dll, and no logonui.exe, which came with XP. */
+    /* Windows 2000's files (w4w extract-win2k): its msgina.dll, and no logonui.exe, which came with XP. */
     char *msgina = g_build_filename(assets, "system32/msgina.dll", NULL);
     char *logonui = g_build_filename(assets, "system32/logonui.exe", NULL);
     if (!strcmp(shell, "xp") && g_file_test(msgina, G_FILE_TEST_IS_REGULAR) &&

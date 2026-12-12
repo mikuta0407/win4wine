@@ -84,7 +84,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
   color schemes; the schemes are made from your ISO's HIVEDEF.INF and themeui.dll), image thumbnails and previews,
   XP's sounds (startup, logon and logoff too),
   Network Connections, Internet Explorer 6, Windows Media Player 9, and the Start menu's left column (Internet,
-  E-mail and the most used programs), all from your own ISO's files (`prefix/extras.py`).
+  E-mail and the most used programs), all from your own ISO's files (`w4w extras`).
 - **USB sticks and disc images**: USB sticks and memory cards are mounted as they are plugged in and become a "Removable
   Disk" with a drive letter. XP's Eject and Safely Remove Hardware, the hotplug sounds and balloons, AutoPlay and the
   password dialog of an encrypted (LUKS) stick are XP's own. "Mount" on an .iso file makes it a CD drive (mounting and

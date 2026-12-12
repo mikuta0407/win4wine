@@ -8,7 +8,7 @@ shutdown button and its menu, the session it starts, and the usual greeter
 where it cannot run. What the greeter shows is compared with the library's
 picture of that state.
 
-    tests/win7_greeter.py ASSETS [OUTDIR]   (extract/win7.py's output)
+    tests/win7_greeter.py ASSETS [OUTDIR]   (`w4w extract-win7`'s output)
 
 With OUTDIR the pictures of some states are also written as PNG files.
 

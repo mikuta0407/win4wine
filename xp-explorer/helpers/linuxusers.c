@@ -3,7 +3,7 @@
  * XP's Control Panel starts C:\windows\system32\nusrmgr.cpl for its User
  * Accounts category, and lists it in Classic View. XP's own file is an HTML
  * application that does not work here yet, so this
- * applet, built as nusrmgr.cpl and put in its place (prefix/extras.py), opens
+ * applet, built as nusrmgr.cpl and put in its place (w4w extras), opens
  * XP's other User Accounts dialog, netplwiz.dll's, as "control
  * userpasswords2" does, and takes its Advanced tab away: stored passwords, the
  * .NET Passport wizard, Local Users and Groups and Ctrl+Alt+Delete at logon,

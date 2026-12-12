@@ -1,0 +1,52 @@
+package stage
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// Quick Launch gets Show Desktop under the name of the prefix's language.
+func TestQuickLaunchLanguage(t *testing.T) {
+	for _, c := range []struct{ config, want string }{
+		{`{"language": "de"}`, "Desktop anzeigen.scf"},
+		{`{"language": "en"}`, "Show Desktop.scf"},
+		{`{}`, "デスクトップの表示.scf"},
+		{`{"language": "fr"}`, "Show Desktop.scf"},
+	} {
+		prefix := t.TempDir()
+		if err := os.WriteFile(filepath.Join(prefix, "xp-shell.json"), []byte(c.config), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		StageQuickLaunch(prefix)
+		files, err := filepath.Glob(filepath.Join(prefix, "drive_c/users/*/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch/*.scf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, f := range files {
+			names = append(names, filepath.Base(f))
+		}
+		if !reflect.DeepEqual(names, []string{c.want}) {
+			t.Errorf("%s: %q, want %q", c.config, names, c.want)
+		}
+	}
+}
+
+// A Quick Launch folder that is there already is the user's: nothing is added.
+func TestQuickLaunchKept(t *testing.T) {
+	prefix := t.TempDir()
+	StageQuickLaunch(prefix)
+	files, _ := filepath.Glob(filepath.Join(prefix, "drive_c/users/*/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch/*"))
+	if len(files) != 1 {
+		t.Fatalf("%q", files)
+	}
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
+	}
+	StageQuickLaunch(prefix)
+	if again, _ := filepath.Glob(filepath.Join(filepath.Dir(files[0]), "*")); len(again) != 0 {
+		t.Errorf("added to the user's folder: %q", again)
+	}
+}

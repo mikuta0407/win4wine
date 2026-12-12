@@ -58,8 +58,8 @@
 #define LOCK_PAM "/etc/pam.d/win4wine-lock"
 /* polkit's setuid helper checks the password for the permission prompt (package polkitd) */
 #define POLKIT_HELPER "/usr/lib/polkit-1/polkit-agent-helper-1"
-/* What runs the Python parts that are not in C yet */
-#define PYTHON "python3"
+/* The prefix tools, in Go (w4w/; scripts/setup.sh builds them) */
+#define W4W ".local/bin/w4w"
 
 typedef void (*Task)(void);
 typedef struct {
@@ -411,8 +411,8 @@ static Json *marker(void)
 }
 
 /* The language of the prefix's media: "language" in the XP prefix's marker
- * (prefix/create.py; Japanese before English was supported), "lang" in the
- * ReactOS and Windows 7 prefixes' (prefix/reactos.py, prefix/win7.py). */
+ * (w4w create; Japanese before English was supported), "lang" in the
+ * ReactOS and Windows 7 prefixes' (w4w reactos, w4w win7). */
 static char *language(void)
 {
     Json *m = marker();
@@ -705,11 +705,6 @@ static Proc *restart_input_method(GArray *restarts)
 
 /* Helpers started once the shell is up ----------------------------------------- */
 
-static char *python_script(const char *relative)
-{
-    return path(S.root, relative, NULL);
-}
-
 /* Once the shell is up: put the Linux applications into the Start menu and
  * follow changes. The menu keeps them between sessions, so it has them from
  * the beginning; what changed since comes in now. */
@@ -792,7 +787,7 @@ static void start_removable(void)
 
 /* Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso files
  * for the ReactOS, Windows 7 and Windows 2000 shells (session/shell-verbs.c; the XP shell
- * has them from prefix/extras.py). Nothing is done while they are
+ * has them from w4w extras). Nothing is done while they are
  * registered already. */
 static void start_shell_verbs(void)
 {
@@ -917,7 +912,7 @@ static Proc *keyboard(void)
 /* Pin the most used programs in the Start menu's left column.
  *
  * XP's own list of them stays empty under Wine; XP Explorer's startmenu.exe
- * (prefix/extras.py) counts them from XP's usage data. It runs in the
+ * (w4w extras) counts them from XP's usage data. It runs in the
  * shell's Wine, a while after the shell is up: before the shell it had to
  * start Wine and stop it again, which took 10 s of each login on an Atom N550. */
 static void pin_recent(void)
@@ -1559,8 +1554,8 @@ static void run(void)
     g_strfreev(input);
     g_free(settings);
     /* Install only the shell family in this dedicated prefix. Runtime overrides select them. */
-    char *stage = python_script(S.shell->stage[0]);
-    char **command = strv_new(PYTHON, stage, NULL);
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, S.shell->stage[0], NULL);
     if (S.shell->stage[1])
         strv_append(&command, S.shell->stage[1]);
     strv_append(&command, S.prefix);
@@ -1568,13 +1563,13 @@ static void run(void)
     strv_append(&command, S.wine);
     int staged = run_command(command, NULL, NULL, false, -1);
     g_strfreev(command);
-    g_free(stage);
+    g_free(w4w);
     if (staged != 0)
-        fatal("%s failed (%d)", S.shell->stage[0], staged);
+        fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
-     * it. stage.py stops any Wine it started; this is for one left from an
+     * it. The stage stops any Wine it started; this is for one left from an
      * earlier session, so that the shell starts the desktop. */
     stop_wine();
     GArray *crashes = g_array_new(FALSE, FALSE, sizeof(double));
@@ -1739,10 +1734,10 @@ static char *resolve(const char *name, const char *value)
     return result;
 }
 
-/* session.json "window_snap", true by default in the Windows 7 session. */
+/* session.json "window_snap", true by default in every shell's session. */
 static bool window_snap(Json *config)
 {
-    return json_truthy(config, "window_snap", !strcmp(json_str(config, "shell", "xp"), "win7"));
+    return json_truthy(config, "window_snap", true);
 }
 
 static void setup(const char *config_path)
@@ -1811,7 +1806,7 @@ static void setup(const char *config_path)
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
-     * edge): Windows 7 has it, so its session has it by default; opt-in for XP and ReactOS. */
+     * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
     if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
     Json *im = json_get(S.config, "input_method");

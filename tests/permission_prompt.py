@@ -8,8 +8,8 @@ helper.
 
     tests/permission_prompt.py ASSETS...
 
-Each ASSETS is the output of extract/extract.py (XP, with credui.dll and
-luna.msstyles), extract/reactos.py, extract/win7.py or extract/win2k.py; the look is chosen by
+Each ASSETS is the output of `w4w extract` (XP, with credui.dll and
+luna.msstyles), `w4w extract-reactos`, `w4w extract-win7` or `w4w extract-win2k`; the look is chosen by
 the files, as the prompt chooses it. It runs .local/bridge/xp-permission
 (bridge-wm/build.sh), or $WIN4WINE_XP_PERMISSION.
 """

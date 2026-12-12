@@ -58,7 +58,7 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 
 ## 2. What the script does
 
-1. Installs packages (Wine's build dependencies, Xorg, Python for creating the prefix, fcitx5 + Mozc, …), and LightDM if there is no display manager.
+1. Installs packages (Wine's build dependencies, Xorg, fcitx5 + Mozc, …), and LightDM if there is no display manager.
 2. Fetches Wine 11.0, applies the patches and builds it (`.local/wine-install`; about 90 minutes on 4 cores; log in `.local/wine-build.log`).
    While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
 3. Builds the bridge (the WM, the tray bridge and the proxy windows). The WM (`bridge-wm/wm.c`) and the tray bridge
@@ -159,7 +159,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ## ARM64 machines (Box64, experimental)
 
 On ARM64 Linux, the Wine built for x86-64 runs under [Box64](https://github.com/ptitSeb/box64).
-labwc (`wayland/build.sh`) and Python are the ARM64 machine's own.
+labwc (`wayland/build.sh`) and `w4w` (Go, `w4w/build.sh`) are the ARM64 machine's own.
 
 - Tested on an AYN Thor (Snapdragon 8 Gen 2) running a Fedora 44 based OS, with Box64 0.4.5, the Wayland session, and the
   ReactOS, English XP and English Windows 7 shells (this repository at 45d7286). `setup.sh` was not used: the prefixes were
@@ -186,8 +186,6 @@ labwc (`wayland/build.sh`) and Python are the ARM64 machine's own.
 - `.local/wine-box64/bin/wine` and `wineserver` are small scripts that run Wine's own programs under Box64. They cannot be
   links: the session follows links and would run the x86-64 Wine directly, which fails. `lib/` and `share/` link to Wine's.
 - The shell starts more slowly under Box64; on the Thor, session.json's `readiness_timeout` was set to 90.
-- Do not put the x86-64 Debian's Python modules in `PYTHONPATH`: they broke the ARM64 Python's GI there (only Box64 uses
-  the `--libs` libraries).
 
 ## 3. Log in
 
@@ -232,7 +230,7 @@ Restart the display manager (or reboot).
 | `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop to grey and ask in a dialog of XP's look (XP shell, X11; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
 | `huge_pages` | `true` | `false`: no transparent huge pages for the session's processes, which saves a little memory (about 10 MB on LunaticOS's EeePC). The X server is not covered |
 | `dpms` | `0` | seconds idle after which the monitor goes off (the X server's power saving); `0` never. Used only while the prefix has no power schemes: XP's Power Options sets the monitor's time and standby otherwise |
-| `window_snap` | `false` | `true` lets windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
+| `window_snap` | `true` | windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing; `false` turns it off): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
 
 ## Changing the look and the text size
 
@@ -293,8 +291,8 @@ rebuilds the bridge. The new versions are used from the next login.
   For the lock screen, run it with `--greeter`.
 - **Access rights (XP shell)**: from this update on, changing a file's or folder's access rights in the XP session (the
   Sharing tab, "Make this folder private" and so on) changes its Linux permissions (POSIX ACLs and mode) the same way, and
-  a `chmod` on Linux shows in XP. Before updating, `tools/dacl-backup.py save ~/dacl-backup.json` keeps the lists Wine
-  stored, and `tools/dacl-backup.py restore ~/dacl-backup.json` puts them back (`getfacl -R` keeps the Linux permissions).
+  a `chmod` on Linux shows in XP. Before updating, `.local/bin/w4w dacl-backup save ~/dacl-backup.json` keeps the lists Wine
+  stored, and `.local/bin/w4w dacl-backup restore ~/dacl-backup.json` puts them back (`getfacl -R` keeps the Linux permissions).
 
 ## Troubleshooting
 

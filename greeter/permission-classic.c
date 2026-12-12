@@ -2,7 +2,7 @@
  * no visual style, the "Windows Standard" colors (classic.c), Tahoma, with the
  * banner of keys of ReactOS's credui.dll (Wine's: bitmap 200, 320x60) and the
  * padlock of its shell32.dll, in XP's layout below a classic caption bar.
- * ASSETS is extract/reactos.py's output. */
+ * ASSETS is w4w extract-reactos's output. */
 #include "classic.h"
 #include "luna.h"
 #include "permission.h"

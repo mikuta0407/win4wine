@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check XP's Welcome screen (greeter/welcome.c) against numbers measured on the reference XP.
 
-python3 tests/greeter_layout.py ASSETS   (extract/extract.py's output, with logonui.exe)
+python3 tests/greeter_layout.py ASSETS   (`w4w extract`'s output, with logonui.exe)
 
 It draws with .local/bridge/welcome-render (tests/welcome-render.c, bridge-wm/build.sh).
 Each state is drawn the way XP showed it (accounts Administrator, builder and

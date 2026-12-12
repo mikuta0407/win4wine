@@ -19,7 +19,7 @@
  * message box instead: Wine would start it in another directory.
  *
  * linux-launch.exe --mount-iso PATH mounts the disc image PATH, "Mount" on .iso
- * files (prefix/extras.py), and opens the CD drive Wine makes of it, unless the
+ * files (w4w extras), and opens the CD drive Wine makes of it, unless the
  * disc was mounted just now and AutoPlay takes it from there (xptray.exe starts
  * autoplay.exe for it; in the Windows 2000 shell, when the disc has an AutoRun,
  * autoplay.exe --watch runs it). PATH is the

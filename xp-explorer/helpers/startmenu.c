@@ -1,6 +1,6 @@
 /* XP Start panel settings and pinned programs (the left column, above the
  * separator). Runs with XP's native shell32 (an AppDefaults override set by
- * scripts/prefix.py), whose Start menu pin list XP Explorer reads.
+ * w4w xp-prefix), whose Start menu pin list XP Explorer reads.
  *
  * Usage: startmenu.exe panel            turn XP's two-column Start panel on
  *        startmenu.exe webview          turn the folder task pane on (common tasks)

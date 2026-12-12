@@ -806,7 +806,7 @@ int main(int argc, char **argv)
     char *assets = NULL, *lock_request = NULL, *prompt_text = NULL, *proc_dir = NULL;
     GOptionEntry options[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the XP shell's LogPixels, for the prompt", "N"},
-        {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets, "extract/extract.py's output, for the prompt", "DIR"},
+        {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets, "w4w extract's output, for the prompt", "DIR"},
         {"lock-request", 0, 0, G_OPTION_ARG_FILENAME, &lock_request,
          "the file that asks the session to lock, for the prompt's Win+L", "PATH"},
         {"hidden", 0, 0, G_OPTION_ARG_NONE, &start_hidden, "the screen is not free: cancel all until \"show\"",

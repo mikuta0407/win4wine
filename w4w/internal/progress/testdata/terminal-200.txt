@@ -1,0 +1,156 @@
+[2K[1mbuild: Configuring  (0:00)[0m[2K[1mbuild: Configuring  (0:00)[0m
+[2K[2m  checking for gcc... gcc[0m[1A[2K[1mbuild: Configuring  (0:01)[0m
+[2K[2m  checking for gcc... gcc[0m
+[2K[2m  git 10%[0m
+[2K[2m  git done[0m[1A[1A[1A[2K[1mbuild: Compiling 25 files  [....................]   0%  0/25  (0:04)[0m
+[2K[2m  checking for gcc... gcc[0m
+[2K[2m  git 10%[0m
+[2K[2m  git done[0m[1A[1A[1A[2K[1mbuild: Compiling 25 files  [##..................]  12%  3/25  ~0:02 left  (0:04)[0m
+[2K[2m  git done[0m
+[2K[2m  compile dlls/foo/objx.o[0m
+[2K[2m  compile dlls/foo/objxx.o[0m
+[2K[2m  compile dlls/foo/objxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###.................]  16%  4/25  ~6:09 left  (1:14)[0m
+[2K[2m  compile dlls/foo/objx.o[0m
+[2K[2m  compile dlls/foo/objxx.o[0m
+[2K[2m  compile dlls/foo/objxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [####................]  20%  5/25  ~4:31:21 left  (1:07:54)[0m
+[2K[2m  compile dlls/foo/objxx.o[0m
+[2K[2m  compile dlls/foo/objxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [#####...............]  28%  7/25  ~2:54:27 left  (1:07:54)[0m
+[2K[2m  compile dlls/foo/objxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [#####...............]  28%  7/25  ~2:54:29 left  (1:07:55)[0m
+[2K[2m  compile dlls/foo/objxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [#####...............]  28%  7/25  ~2:54:37 left  (1:07:58)[0m
+[2K[2m  compile dlls/foo/objxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [#######.............]  36%  9/25  ~2:00:44 left  (1:07:59)[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [########............]  40%  10/25  ~1:43:37 left  (1:09:09)[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [########............]  44%  11/25  ~2:52:46 left  (2:15:49)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [##########..........]  52%  13/25  ~2:05:18 left  (2:15:49)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###########.........]  56%  14/25  ~1:46:42 left  (2:15:53)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [############........]  60%  15/25  ~1:30:33 left  (2:15:53)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [############........]  64%  16/25  ~1:17:03 left  (2:17:03)[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [#############.......]  68%  17/25  ~1:35:50 left  (3:23:43)[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###############.....]  76%  19/25  ~1:04:18 left  (3:23:44)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [################....]  84%  21/25  ~38:47 left  (3:23:45)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [################....]  84%  21/25  ~38:48 left  (3:23:48)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [################....]  84%  21/25  ~38:48 left  (3:23:48)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [#################...]  88%  22/25  ~27:56 left  (3:24:58)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [##################..]  92%  23/25  ~23:36 left  (4:31:38)[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###################.]  99%  25/25  ~0:00 left  (4:31:38)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###################.]  99%  27/25  ~-21:53 left  (4:31:39)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###################.]  99%  28/25  ~-30:54 left  (4:31:42)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###################.]  99%  28/25  ~-30:54 left  (4:31:43)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###################.]  99%  28/25  ~-30:47 left  (4:32:53)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25 files  [###################.]  99%  29/25  ~-47:11 left  (5:39:33)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Linking  (5:39:33)[0m
+[2K[2m  winegcc dlls/foo/foo.dll[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [###.................]  16%  2/12  ~0:04 left  (5:39:34)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [#####...............]  25%  3/12  ~0:11 left  (5:39:37)[0m
+[2K[2m  compile dlls/foo/objxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.o[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##########..........]  50%  6/12  ~0:04 left  (5:39:37)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [###########.........]  58%  7/12  ~0:53 left  (5:40:47)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [#############.......]  66%  8/12  ~33:57 left  (6:47:27)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [....................]   0%  0/12  (6:47:27)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [###.................]  16%  2/12  ~5:39:37 left  (6:47:28)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [########............]  42%  3/7  ~1:30:38 left  (6:47:31)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  x[0m[1A[1A[1A[1A[2K[1mbuild: short  (6:47:32)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  x[0m
+[2K[2m  long yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy[0m[1A[1A[1A[1A[2K[1mbuild: short  (6:47:32)[0m
+[2K[2m  Linking target lib.so[0m
+[2K[2m  x[0m
+[2K[2m  long yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy[0m
+[2K[2m  z[0m[1A[1A[1A[1A[Jbuild: failed (3) in 6:47:33

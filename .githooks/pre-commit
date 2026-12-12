@@ -1,2 +1,3 @@
 #!/bin/sh
-exec python3 scripts/check-staged.py
+w4w=$(w4w/build.sh --path) || exit 1
+exec "$w4w" check-staged

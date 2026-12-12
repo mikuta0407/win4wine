@@ -55,7 +55,7 @@ static const char *BROWSER = "C:\\xp\\bin\\iexplore.exe";
 static bool WIN2K;
 #define SHELL32 "C:\\windows\\system32\\shell32.dll"
 /* A copy of linux-links.exe under the name whose shell32 is XP's
- * (prefix/extras.py): only XP's makes a shortcut to \\HOST that opens.
+ * (w4w extras): only XP's makes a shortcut to \\HOST that opens.
  * Windows 2000's prefix has its own shell32 for every program. */
 #define WRITER "network-links.exe"
 #define MAX_COMPUTERS 200

@@ -86,7 +86,7 @@ helper removable session/removable.c gio-unix-2.0
 # My Network Places: mDNS and SSDP, and network-shortcuts on a change.
 helper network-places session/network-places.c gio-unix-2.0
 # The helpers of the network provider and the share provider (linuxnp.dll,
-# linuxshare.dll), which prefix/extras.py puts beside them in C:\xp\bin: SMB
+# linuxshare.dll), which w4w extras puts beside them in C:\xp\bin: SMB
 # shares mounted with gvfs, and folders shared with Samba's usershares.
 helper smb-connect session/smb-connect.c gio-2.0 -I"$root/session" "$root/session/request.c" \
     "$root/session/w4w.c" -lm
@@ -190,7 +190,7 @@ helper supervisor session/supervisor.c "xcb glib-2.0" -I"$root/session" "$root/s
     "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/shells.c" \
     "$root/session/w4w.c" -lm
 # The keyboard layout of XP's input languages (session/keyboard.c), for the
-# supervisor, proxy.exe, the Wayland session and prefix/extras.py.
+# supervisor, proxy.exe, the Wayland session and w4w extras.
 helper keyboard session/keyboard.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # What Windows' settings dialogs change on the Linux system (session/settings.c),
 # which Wine runs (WIN4WINE_SETTINGS) and the supervisor at logon.
@@ -217,13 +217,13 @@ compile "$root/.local/bridge/proxy.exe" "$root/bridge-wm/proxy.c" "$root/bridge-
 compile "$root/.local/bridge/inspect.exe" "$root/bridge-wm/inspect.c" -luser32 -lgdi32 -lole32 -lshell32 -luuid
 compile "$root/.local/bridge/menu-settings.exe" "$root/prefix/menu-settings.c" -lshell32
 compile "$root/.local/bridge/theme-settings.exe" "$root/prefix/theme-settings.c" -luxtheme
-# The time zones' names in the prefix's language and XP's map regions (prefix/extras.py).
+# The time zones' names in the prefix's language and XP's map regions (w4w extras).
 compile "$root/.local/bridge/tz-names.exe" "$root/prefix/tz-names.c" -ladvapi32
 compile "$root/.local/bridge/wallpaper-convert.exe" -municode "$root/prefix/wallpaper-convert.c" -lole32 -luuid -lwindowscodecs
-# Windows 7's shell prefix (prefix/win7.py).
+# Windows 7's shell prefix (w4w win7).
 compile "$root/.local/bridge/theme-fonts.exe" "$root/prefix/theme-fonts.c" -luxtheme
 compile "$root/.local/bridge/user-profile.exe" -municode "$root/prefix/user-profile.c" -lole32 -lshell32 -luuid
-# Windows 2000's shell prefix (prefix/win2k.py): the setup INFs' defaults.
+# Windows 2000's shell prefix (w4w win2k): the setup INFs' defaults.
 compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
 # Linux applications in the XP Start menu (session/linux-apps.c).
 # Its manifest asks for common controls 6: themed buttons in its message boxes.
@@ -232,7 +232,7 @@ compile "$root/.local/bridge/linux-launch.exe" "$root/session/linux-launch.c" "$
     -mwindows -luser32 -lshell32
 rm -f "$root/.local/bridge/linux-launch.res"
 # Its helper for "Mount" on disc images (--mount-iso) is iso-mount above.
-# The icon of .iso files (prefix/extras.py).
+# The icon of .iso files (w4w extras).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
 # XP's logon and log off sounds (session/supervisor.c).
@@ -268,7 +268,7 @@ compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxs
 # its helper beside it (account, below), which runs the root helper through pkexec.
 compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
-# The same for Windows 7's 64-bit User Accounts (prefix/win7.py puts it in
+# The same for Windows 7's 64-bit User Accounts (w4w win7 puts it in
 # C:\w7\bin as linuxaccounts.dll): its exports are undecorated.
 def64=$(mktemp --suffix=.def "$root/.local/bridge/linuxaccounts64.XXXXXX")
 sed 's/@[0-9]*$//' "$helpers/linuxaccounts.def" > "$def64"
@@ -279,7 +279,7 @@ rm -f -- "$def64"
 # loads from Drivers32 (Wine patch 0266).
 compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
     "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
-# The same for Windows 7's 64-bit programs (prefix/win7.py puts it in C:\w7\bin
+# The same for Windows 7's 64-bit programs (w4w win7 puts it in C:\w7\bin
 # as swsynth.dll): its exports are undecorated.
 def64=$(mktemp --suffix=.def "$root/.local/bridge/swsynth64.XXXXXX")
 sed 's/@[0-9]*$//' "$helpers/swsynth.def" > "$def64"
@@ -288,13 +288,13 @@ MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/swsynth64.dll" -std
     { rm -f -- "$def64"; exit 1; }
 rm -f -- "$def64"
 # Stand-ins for XP programs that the prefix lacks: one source under two names;
-# prefix/extras.py installs each only where XP has none.
+# w4w extras installs each only where XP has none.
 for name in hnetwiz.dll wzcdlg.dll; do
     compile "$root/.local/bridge/$name" -std=gnu11 -shared "$helpers/notimpl.c" "$helpers/notimpl.def" \
         -Wl,--kill-at -static-libgcc -luser32 -lshell32 -lole32 -luuid
 done
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
-# above (prefix/extras.py puts it in the system directory).
+# above (w4w extras puts it in the system directory).
 compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
     -Wl,--kill-at -static-libgcc -luser32
 # XP's systray.exe, which Sounds and Audio Devices runs to show the volume icon

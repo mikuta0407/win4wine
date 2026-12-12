@@ -12,7 +12,7 @@ scripts/setup.sh --shell reactos --lang ja    # 英語なら --lang en
 
 ## 使う ReactOS のファイル
 
-`extract/reactos.py` が、ReactOS の公式のリリース（GitHub の `0.4.16-release` の `ReactOS-0.4.16-i386.zip`）を取得し、
+`w4w extract-reactos` が、ReactOS の公式のリリース（GitHub の `0.4.16-release` の `ReactOS-0.4.16-i386.zip`）を取得し、
 SHA-256 を確かめて、ISO から次のものだけを `.local/assets-reactos` に取り出します。取得した zip は `.local/dl` に残ります。
 `--zip` で手元の zip も使えます。
 
@@ -36,7 +36,7 @@ ReactOS は全体として GPL-2.0-or-later です。使う DLL のソースは�
 win4wine は ReactOS のファイルを同梱せず、公式のリリースから取得して使うだけです。取り出したファイルを配るときは、
 GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、ReactOS の `0.4.16-release` のタグ）を示してください。
 
-## prefix（`prefix/reactos.py`）
+## prefix（`w4w reactos`）
 
 `.local/prefix-reactos` は WoW64 の prefix で、XP の prefix と同じ考え方で作ります。
 
@@ -56,18 +56,18 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 - 見た目（作るときだけ）: テーマを切り（クラシック）、ReactOS の既定の配色（`win32ss/gdi/ntgdi/stockobj.c`）と寸法と
   フォント（`boot/bootdata/hivedef.inf`）、壁紙 Nebula（塗りつぶし）、スタートメニューの「ログオフ」。
   Wine の名前空間の「Internet」と「/」はデスクトップに出しません。「ヘルプとサポート」は出しません（Wine にヘルプが無いため）。
-- ReactOS 0.4.16 の shell32.dll の 1 バイトを直します（`prefix/reactos.py` の `FIXES`。リリースのファイルと SHA-256 が
+- ReactOS 0.4.16 の shell32.dll の 1 バイトを直します（`w4w reactos` の `fixes`。リリースのファイルと SHA-256 が
   一致するときだけ）。`CChangeNotifyServer::ShouldNotify` は「ドライブが増えた」（`SHCNE_DRIVEADD`）を全部の窓に送り、
   `CDefView::OnChangeNotify` はそれを自分の項目として足すため、ドライブが増えると開いているフォルダの窓に「E:\」の項目が
   出ていました。マスク `SHCNE_GLOBALEVENTS` からこのビットを外し、マイ コンピュータの窓とフォルダのツリーにだけ届けます。
-  取り出したファイル（`extract/reactos.py`）はそのままで、prefix の `C:\ros\native` の写しを直します。
-- `reactos.py stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録を入れ直します。
+  取り出したファイル（`w4w extract-reactos`）はそのままで、prefix の `C:\ros\native` の写しを直します。
+- `w4w reactos stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録を入れ直します。
 
 ## セッション
 
 session.json（`~/.config/win4wine/reactos-session.json`）の `"shell": "reactos"` で、supervisor は次のように動きます。
 
-- `C:\ros\ros-explorer.exe` を起動し、`prefix/reactos.py stage` を使います。XP のようこそ画面は出しません。
+- `C:\ros\ros-explorer.exe` を起動し、`w4w reactos stage` を使います。XP のようこそ画面は出しません。
 - `WIN4WINE_FOLDER_SHELL` を設定します。ReactOS のシェルはコントロール パネル、検索、Win+E、ショートカットの「リンク先を開く」を
   `explorer.exe` の起動で開きますが、この prefix の explorer.exe は Wine のデスクトップの管理です。パッチ 0090 で、Wine の explorer は
   そうした起動を ros-explorer.exe に渡します。
@@ -83,7 +83,7 @@ explorer はツールバーの配置を保存しないので（ReactOS 自身の
 ## テーマ（任意）
 
 既定はクラシックですが、ReactOS の 3 つのテーマも選べます。`scripts/setup.sh --shell reactos --theme lautus`（`lunar`、`mizu`）、
-または `python3 prefix/reactos.py theme PREFIX lautus`。テーマは Wine の uxtheme が描きます（`prefix/theme-settings.c` の
+または `.local/bin/w4w reactos theme PREFIX lautus`。テーマは Wine の uxtheme が描きます（`prefix/theme-settings.c` の
 `msstyles` で当てます）。ReactOS のテーマのスタートボタンは負の余白を持つので、Wine のパッチ 0091 で余白の負の値を読めるようにしました。
 
 ## ログイン画面（任意）
@@ -106,9 +106,9 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 - 「ヘルプとサポート」とプリンターの設定は Wine にその部品が無いので使えません。ネットワーク接続は ReactOS のものが Linux の
   インターフェイスと NetworkManager につながります（[architecture.md](architecture.md)）。
 - コントロール パネルの「フォルダ オプション」は `rundll32.exe shell32.dll,Options_RunDLL 0` を起動します。Wine の shell32 にはその入口が
-  無いので、Wine の 0313 が `C:\ros\ros-rundll32.exe`（`reactos.py stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
+  無いので、Wine の 0313 が `C:\ros\ros-rundll32.exe`（`w4w reactos stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
   shell の DLL を使います）で動かし直し、ReactOS のダイアログが開きます。「表示」タブの「詳細設定」の一覧は、ReactOS の
-  セットアップが書く項目（ISO の `registry.inf`）を `reactos.py stage` が prefix に入れます。
+  セットアップが書く項目（ISO の `registry.inf`）を `w4w reactos stage` が prefix に入れます。
 - XP と Windows 7 の部品のうち、Microsoft のメディアから取るもの（Jet 4.0 と DAO、MIDI の音色 `gm.dls`、Internet Explorer 6 の
   ウィザード、Windows Media Player）は、ReactOS には同じものが無いので入りません。Wine 側の直し（ウィザードの題名、RichEdit、
   MSXML、UNC のゾーンなど）は ReactOS のシェルにも効きます。

@@ -9,11 +9,11 @@
  * over Display, Std and Dlt, as XP's own registry has them.
  *
  * Wine's zones also lack XP's MapID, the regions of Time Zone's world map that
- * light up for a zone: prefix/extras.py writes XP's own, and a zone XP did not
+ * light up for a zone: w4w extras writes XP's own, and a zone XP did not
  * have gets the MapID of an XP zone with the same offset from UTC, without
  * which the map stays empty.
  *
- * prefix/extras.py runs it with the prefix's language, after each Wine update.
+ * w4w extras runs it with the prefix's language, after each Wine update.
  */
 #include <windows.h>
 #include <stdio.h>

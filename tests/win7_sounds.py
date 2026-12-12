@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""tests/win7_sounds.py ASSETS: a Windows 7 extraction (extract/win7.py) has
+"""tests/win7_sounds.py ASSETS: a Windows 7 extraction (`w4w extract-win7`) has
 the sounds the session and MessageBeep play: registry-sounds.reg gives each
 event a current sound under HKEY_CURRENT_USER\\AppEvents, and the files are
-in media/ (prefix/win7.py puts them in C:\\windows\\Media)."""
+in media/ (`w4w win7` puts them in C:\\windows\\Media)."""
 from pathlib import Path
 import re
 import sys

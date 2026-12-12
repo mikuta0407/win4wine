@@ -8,7 +8,7 @@ layout tests/greeter_layout.py checks against XP.
 
     tests/xp_greeter.py ASSETS
 
-ASSETS is extract/extract.py's output. It runs .local/bridge/xp-greeter and
+ASSETS is `w4w extract`'s output. It runs .local/bridge/xp-greeter and
 welcome-render (bridge-wm/build.sh), or $WIN4WINE_XP_GREETER, and needs Xvfb,
 xdotool and ImageMagick's import. Skipped where the greeter is set up
 (/etc/win4wine/greeter.json): its files would be the ones drawn.

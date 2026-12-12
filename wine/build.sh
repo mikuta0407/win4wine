@@ -28,7 +28,8 @@ if [[ ! -d $src/.git ]]; then
 fi
 [[ $(git -C "$src" rev-parse HEAD) == "$WINE_COMMIT" ]] || { echo 'Unexpected upstream commit' >&2; exit 1; }
 echo '>>> Patching'
-patches=$(python3 "$root/wine/patch-state.py" --digest "$root/wine/patches")
+w4w=$("$root/w4w/build.sh" --path)
+patches=$("$w4w" patch-state --digest "$root/wine/patches")
 # This checkout's own source has the series it was last patched with; when
 # that differs (an update or another branch), it goes back to upstream first.
 # A source given with WINE_SOURCE keeps its edits.
@@ -36,7 +37,7 @@ if [[ -z ${WINE_SOURCE:-} && $(cat "$src/.git/win4wine-patches" 2>/dev/null) != 
     git -C "$src" reset -q --hard
     git -C "$src" clean -q -f -d
 fi
-python3 "$root/wine/patch-state.py" "$src" "$root/wine/patches" --apply
+"$w4w" patch-state "$src" "$root/wine/patches" --apply
 [[ -n ${WINE_SOURCE:-} ]] || echo "$patches" > "$src/.git/win4wine-patches"
 mkdir -p "$build" "$install"
 cd "$build"
@@ -66,7 +67,7 @@ grep -q '^GSTREAMER_LIBS = .*-lgstreamer' Makefile ||
 grep -q '^#define SONAME_LIBXCOMPOSITE' include/config.h ||
     { echo 'Wine would not show 3D drawn into child windows: install libxcomposite-dev (Arch: libxcomposite)' >&2; exit 1; }
 if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
-    # For scripts/progress.py: the compiler runs that make has left to do
+    # For w4w progress: the compiler runs that make has left to do
     echo '>>> Counting the files to compile'
     echo ">>> Compiling $(make -n 2>/dev/null | grep -c -- ' -c -o ') files"
 else

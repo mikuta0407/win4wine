@@ -6,17 +6,16 @@
 
 | 場所 | 中身 |
 |---|---|
-| `wine/` | 基にする Wine（`upstream.env`）、パッチ（`patches/` と `series`）、ビルド（`build.sh`）、パッチの適用（`patch-state.py`） |
+| `wine/` | 基にする Wine（`upstream.env`）、パッチ（`patches/` と `series`）、ビルド（`build.sh`） |
 | `bridge-wm/` | X11 の WM（`wm.c`）、Win32 の代理（`proxy.c`）、トレイの仲介（`tray.c`）、調査用の道具（`inspect.c`） |
 | `wayland/` | Wayland のセッション: labwc と wlroots の版（`upstream.env`）、パッチ（`patches/`）、ビルド（`build.sh`）、labwc の設定（`labwc/`）、起動（`session.sh`） |
 | `session/` | セッションの起動と見張り（`supervisor.c`。画面のロックなどは `screen.c`）、常駐する C の見張り（`*.c`。`bridge-wm/build.sh` がビルド）、Linux のアプリのスタートメニュー（`linux-apps.c`）、セッションの外から使う `win4wine-wine`（`wine.c`。Wine の環境は supervisor と同じ `shells.c`）、セッションの登録 |
-| `prefix/` | prefix の作成（`create.py`）、更新（`stage.py`）、見た目と DPI（`display.py`）、レジストリの設定（registry profile） |
-| `extract/` | ISO から必要なファイルだけを取り出す（`extract.py`）、XP の言語の判断（`media.py`） |
+| `w4w/` | Go で書いた道具の `w4w`（`w4w/build.sh` が `.local/bin/w4w` にビルド）: ISO から必要なファイルだけを取り出す（`w4w extract` など）、XP の言語の判断（`w4w media`）、prefix の作成（`w4w create`）、更新（`w4w stage`）、見た目と DPI（`w4w display`）、レジストリの設定（registry profile）、パッチの適用（`w4w patch-state`）、手で使う道具（保存された DACL の保存と復元の `w4w dacl-backup`、パスの権限の表示の `w4w show-rights`、前からある共有の権限の直しの `w4w share-rights`）。詳しくは [w4w/README.md](../w4w/README.md) |
+| `prefix/` | prefix の中で動かす補助プログラム（`theme-settings.c` など。`bridge-wm/build.sh` がビルド）と、XP の prefix の DLL の組み合わせの切り替え（`profile.sh`） |
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
-| `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）、コミット前の検査 |
+| `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`） |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
 | `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
-| `tools/` | 手で使う道具: 保存された DACL の保存と復元（`dacl-backup.py`）、パスの権限の表示（`show-rights.py`）、前からある共有の権限の直し（`share-rights.py`） |
 | `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |
 | `localres/`, `.local/` | ISO、取り出したファイル、prefix、ビルド、ログ、画面。**Git の管理外です** |
 
@@ -26,7 +25,7 @@
 git config core.hooksPath .githooks
 ```
 
-コミット前の検査（`scripts/check-staged.py`）は、`localres/`・`.local/` のファイル、PE、レジストリのハイブ、字体、NUL を含む
+コミット前の検査（`w4w check-staged`）は、`localres/`・`.local/` のファイル、PE、レジストリのハイブ、字体、NUL を含む
 バイナリを拒否します（`git add -f` でも拒否します）。例外は `docs/images/` の PNG（README のスクリーンショット）だけです。
 
 ## chroot での開発環境
@@ -43,20 +42,21 @@ chroot の中で次のように作ります。
 ```sh
 cd /work
 ./wine/build.sh > .local/wine-build.log 2>&1    # Wine の取得、パッチ、ビルド
-# 進み具合を見るなら: scripts/progress.py .local/wine-build.log Wine -- ./wine/build.sh
+# 進み具合を見るなら: .local/bin/w4w progress .local/wine-build.log Wine -- ./wine/build.sh
 ./bridge-wm/build.sh                            # .local/bridge（proxy.exe、linux-launch.exe など）
 ./tests/build.sh                                # プローブ
-./extract/extract.py localres/WindowsXPSP3.iso .local/assets
+./w4w/build.sh                                  # .local/bin/w4w（Go の道具）
+.local/bin/w4w extract localres/WindowsXPSP3.iso .local/assets
 Xvfb :95 -screen 0 1280x800x24 -nolisten tcp > .local/xvfb.log 2>&1 &
 export DISPLAY=:95 WINE=/work/.local/wine-install/bin/wine
-./prefix/create.py .local/assets .local/prefix-dev --home /home/builder --wine "$WINE"
+.local/bin/w4w create .local/assets .local/prefix-dev --home /home/builder --wine "$WINE"
 ```
 
 - `wine/build.sh` は `WINE_SOURCE`、`WINE_BUILD`、`WINE_INSTALL`、`JOBS` で場所と並列数を変えられます。
   Wine は新しい WoW64 の方式（`--enable-archs=i386,x86_64`）でビルドするので、i386 のライブラリは要りません。
 - パッチを変えたら、**新しいソースとビルドディレクトリで configure から**ビルドして確かめてください。使い回したビルド
   ディレクトリでは古いオブジェクトが残り、漏れ（ヘッダーの登録など）に気づけません。
-- `extract.py` と `create.py` は、出力先がすでにあると止まります。やり直すときは別の名前で作ってください。
+- `w4w extract` と `w4w create` は、出力先がすでにあると止まります。やり直すときは別の名前で作ってください。
 - `wayland/build.sh` は labwc を取得し、wlroots と libsfdo を subproject として取得してパッチを当て、静的に組み込みます
   （`LABWC_SOURCE`、`LABWC_BUILD`、`LABWC_INSTALL`、`JOBS`）。chroot には `scripts/setup.sh` の `--wayland` のパッケージが
   要ります。入れ子で試すときは、chroot の Xvfb の上で `WLR_BACKENDS=x11 WLR_X11_OUTPUTS=2 WLR_RENDERER=pixman` として
@@ -65,10 +65,10 @@ export DISPLAY=:95 WINE=/work/.local/wine-install/bin/wine
 ## パッチ
 
 ```sh
-python3 wine/patch-state.py SOURCE wine/patches --apply   # 未改変の Wine 11.0 に全部当たるか
+.local/bin/w4w patch-state SOURCE wine/patches --apply   # 未改変の Wine 11.0 に全部当たるか
 ```
 
-labwc と wlroots のパッチも同じ道具で確かめられます（`wine/patch-state.py SOURCE wayland/patches/labwc --apply`。
+labwc と wlroots のパッチも同じ道具で確かめられます（`.local/bin/w4w patch-state SOURCE wayland/patches/labwc --apply`。
 wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当てます）。
 
 一覧、並び、書式、opt-in の判定は [patches.md](patches.md) にあります。`.local/wine-upstream` を直接変えたものを成果物にせず、
@@ -106,7 +106,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/hung-window.c MODE [秒] [題名]` | 応答しなくなるプログラム（すぐ、クリックで、キーで、ドラッグ中、メニューを開いたまま、閉じるよう頼まれたとき、モーダルのダイアログを出して）を、指定の秒数かずっと。タスクバー、Alt+Tab、ゴーストの窓、「プログラムの終了」を試します（[architecture.md](architecture.md) の「応答しないプログラム」） |
 | `tests/alt-tab.c` | 動いているセッションで、proxy の Alt+Tab の決まり（モーダルのダイアログ、隠れた持ち主、ツール ウィンドウ）を試す窓。どれが一覧に出るかは先頭に書いてあります |
 | `tests/wine_restore.py` | Win32 から最小化して元に戻した Wine の窓が、もう一度表示される（`WINE` と `WINEPREFIX` を渡します） |
-| `tests/win7_sounds.py ASSETS` | Windows 7 の取り出し（`extract/win7.py` の出力）に、セッションと MessageBeep が鳴らすイベントの音（`registry-sounds.reg` の `.Current` と `media/` のファイル）がある |
+| `tests/win7_sounds.py ASSETS` | Windows 7 の取り出し（`w4w extract-win7` の出力）に、セッションと MessageBeep が鳴らすイベントの音（`registry-sounds.reg` の `.Current` と `media/` のファイル）がある |
 | `tests/win7_cursors.py ASSETS` | Windows 7 の取り出しに、「マウスのプロパティ」が並べる 12 のポインターの配色（`registry-cursors.reg` の `Control Panel\Cursors\Schemes`）と、それが指す `cursors/` のファイルがある |
 | `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
@@ -118,17 +118,16 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（0090）、ログオフ（0024） |
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
-| `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `extract/reactos.py` が取り出したもの |
-| `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `extract/win7.py` が取り出したもの |
+| `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
+| `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
 | `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）と、ファイルや PAM の設定がないときの終了コード |
-| `tests/reactos_fixes.py [ASSETS]` | ReactOS の DLL のバイトの直し（`prefix/reactos.py` の `FIXES`）。ASSETS があればリリースの shell32.dll でも |
-| `tests/reactos_settings.py [ASSETS]` | ReactOS のシェルの設定画面の初めの値（`prefix/reactos.py`）: registry.inf から prefix の言語で入れる電源設定と、ボリューム コントロールのマスターの行。ASSETS が無ければ電源設定は飛ばします |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |
-| `tests/patch_state.py`, `tests/font_*.py`, `tests/workarea.py`, `tests/dpi_settings.py`, `tests/box64_wine.py` | 単体の試験 |
-| `tests/win7_proxies.py` | Windows 7 のシェルの prefix で、Wine の更新のあとにインターフェイスのプロキシを Windows 7 のものに戻す（`prefix/win7.py` の `proxies`）。Wine は使いません |
-| `tests/xp_language.py [ja=ASSETS] [en=ASSETS]` | 日本語版と英語版の XP で変わるレジストリの設定と、取り出したファイルの言語の判断 |
-| `tests/removable.py`, `tests/iso_mount.py`, `tests/smb_connect.py`, `tests/smb_share.py`, `tests/netdrive_watch.py`, `tests/network_places.py`, `tests/samba_setup.py`, `tests/account*.py`, `tests/polkit_agent.py`, `tests/permission_prompt.py ASSETS...` と `tests/permission_drive.py ASSETS`（管理者のパスワードの画面 `greeter/permission.c`。前者は描く内容を XP・ReactOS・Windows 7 の展開先ごとに、後者は入力と polkit の補助プログラムとのやり取りを、どちらも X なしで）, `tests/screen_guard.py`, `tests/logind_watch.py`, `tests/logoff.py`, `tests/posix_acl.py`, `tests/wine_dacl.py`, `tests/dacl_backup.py`, `tests/share_rights.py`, `tests/linuxcols.py`, `tests/keyboard.py`, `tests/samefile.py`, `tests/shell_verbs.py`, `tests/settings_helper.py` | LunaticOS から入った部分の単体の試験（`shell-verbs` は ReactOS と Windows 7 のシェルの右クリックの項目）。Wine も root も使わず、偽のコマンドと作った prefix で動きます（`tests/idle_watch.py BINARY` は Xvfb で `session/idle-watch.c` を、`tests/tray_host.py` は `dbus-run-session` の中で）。C のプログラム（`removable`、`network-places`、`netdrive-watch`、`polkit-agent`、`logind-watch`、`linux-apps-watch`、`iso-mount`、`shell-verbs`、`network-shortcuts`、`smb-connect`、`smb-share`、`account`、`win4wine-account`、`account-setup`、`samba-setup`）の試験は、`.local/bridge` にビルドしたものを、私用の D-Bus に立てた UDisks2、Avahi、polkitd、logind の代役などに対して動かします |
+| `tests/font_parser.py`, `tests/workarea.py`, `tests/dpi_settings.py`, `tests/box64_wine.py` | 単体の試験 |
+| `cd w4w && go test ./...` | `w4w` の単体の試験。Wine は使わず、偽の `wine`（`internal/testkit`）が受けた引数と .reg を確かめます: registry profile の言語ごとの値（`internal/registry`）、取り出したファイルの言語の判断（`internal/media`）、新しい prefix のフォントの設定と `w4w display`（`internal/create`、`internal/display`）、ReactOS の DLL のバイトの直しと設定画面の初めの値（`internal/reactos`。リリースのファイルを使う試験は `.local/assets-reactos` か `W4W_REACTOS_ASSETS` が無ければ飛ばします）、Windows 7 のインターフェイスのプロキシ（`internal/win7`）、パッチの適用（`internal/patchstate`）、共有の権限（`internal/sharerights`）、変わっていないファイルの記録（`internal/samefile`）など |
+| `tests/xp_language.py [ja=ASSETS] [en=ASSETS] [de=ASSETS]` | 取り出したファイルの言語を `w4w media` が正しく判断するか。ASSETS が無ければ飛ばします |
+| `tests/extraction_integration.py [ASSETS]` | `w4w extract` でインストール済みの Windows ディレクトリから取り出す（ASSETS が無ければ飛ばします） |
+| `tests/removable.py`, `tests/iso_mount.py`, `tests/smb_connect.py`, `tests/smb_share.py`, `tests/netdrive_watch.py`, `tests/network_places.py`, `tests/samba_setup.py`, `tests/account*.py`, `tests/polkit_agent.py`, `tests/permission_prompt.py ASSETS...` と `tests/permission_drive.py ASSETS`（管理者のパスワードの画面 `greeter/permission.c`。前者は描く内容を XP・ReactOS・Windows 7 の展開先ごとに、後者は入力と polkit の補助プログラムとのやり取りを、どちらも X なしで）, `tests/screen_guard.py`, `tests/logind_watch.py`, `tests/logoff.py`, `tests/posix_acl.py`, `tests/wine_dacl.py`, `tests/dacl_backup.py`, `tests/linuxcols.py`, `tests/keyboard.py`, `tests/shell_verbs.py`, `tests/settings_helper.py` | LunaticOS から入った部分の単体の試験（`shell-verbs` は ReactOS と Windows 7 のシェルの右クリックの項目）。Wine も root も使わず、偽のコマンドと作った prefix で動きます（`tests/idle_watch.py BINARY` は Xvfb で `session/idle-watch.c` を、`tests/tray_host.py` は `dbus-run-session` の中で）。C のプログラム（`removable`、`network-places`、`netdrive-watch`、`polkit-agent`、`logind-watch`、`linux-apps-watch`、`iso-mount`、`shell-verbs`、`network-shortcuts`、`smb-connect`、`smb-share`、`account`、`win4wine-account`、`account-setup`、`samba-setup`）の試験は、`.local/bridge` にビルドしたものを、私用の D-Bus に立てた UDisks2、Avahi、polkitd、logind の代役などに対して動かします |
 | `tests/file_acl.py`, `tests/netbrowse.c`, `tests/netdrive.c`, `tests/netshare.c`, `tests/print-*.c`, `tests/cups-calls.c` | アクセス権、ネットワーク、プリンタのプローブ。XP のセッションと、決まった共有とパスワードの Samba のサーバーや CUPS のキューが要るものがあります（それぞれの先頭に書いてあります）。アクセス権を変えるものは、コンテナか仮想マシンで動かします |
 | `tests/computer-name.c` | XP の「コンピュータ名」タブが確かめる名前（`NetValidateName`、`I_NetNameValidate`、`DnsNameCompareEx_W`）とワークグループを、XP SP3 で測った答えと比べます（0255）。XP でも PASS になります |
 | `tests/*.c` | 公開 API のプローブ。同じものを Wine と実際の XP で動かして数値を比べます（DPI は `dpi-metrics.c`、`char-widths-dpi.c`、`caption-glyph-dpi.c`、`text-bits-dpi.c`） |
@@ -175,20 +174,20 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 
 1. セッションを止め、wineserver が終わったことを確かめます。
 2. Wine の install を入れ替えます。
-3. `./prefix/stage.py --wine "$WINE" "$WINEPREFIX"` を実行します。wine.inf の更新を見て wineboot、XP の COM の再登録、
+3. `.local/bin/w4w stage --wine "$WINE" "$WINEPREFIX"` を実行します。wine.inf の更新を見て wineboot、XP の COM の再登録、
    registry profile の適用、XP の DLL の配置を行います。セッションの起動時にも自動で動きます。
 4. `bridge-wm/build.sh` で bridge を作り直し、セッションを起動し直します。
 
-見た目と DPI は、セッションを止めてから `prefix/display.py --theme luna|classic --menu xp|classic --dpi N` で変えます（`--theme` は XP のテーマと同じく壁紙も変えます。classic はなし、luna は Bliss）。N は XP と
+見た目と DPI は、セッションを止めてから `.local/bin/w4w display --theme luna|classic --menu xp|classic --dpi N` で変えます（`--theme` は XP のテーマと同じく壁紙も変えます。classic はなし、luna は Bliss）。N は XP と
 同じく 96（通常）、120（大きいサイズ）、またはカスタムの 19〜480 です。セッションは同じ DPI を Linux のアプリにも渡します
 （`Xft.dpi`、fontconfig、カーソルの大きさ、192 以上では GTK の `GDK_SCALE`。`session/dpi.c`）。ようこそ画面の DPI は
 `/etc/win4wine/greeter.json` の `"dpi"` で決めます（XP でもマシン全体の設定です）。
 
 ## 既存の XP のハイブから取り込む
 
-`python3-hivex` を入れ、読み取り専用で変換します。名前空間の CLSID と NLS の限られた値だけを扱い、サービス、ドライバ、
+ハイブは読み取り専用で読んで変換します（`w4w hive-to-reg`。hivex は使いません）。名前空間の CLSID と NLS の限られた値だけを扱い、サービス、ドライバ、
 ログオン、製品情報は移しません。
 
 ```sh
-./prefix/hive-to-reg.py --software .../SOFTWARE --system .../SYSTEM --output .local/shell-hive.reg
+.local/bin/w4w hive-to-reg --software .../SOFTWARE --system .../SYSTEM --output .local/shell-hive.reg
 ```

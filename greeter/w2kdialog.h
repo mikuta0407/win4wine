@@ -69,7 +69,7 @@ typedef struct {
     GHashTable *strings, *icons;
 } W2kAssets;
 
-/* The files in ROOT (extract/win2k.py's output) in LANG ("ja" or "en"), with
+/* The files in ROOT (w4w extract-win2k's output) in LANG ("ja" or "en"), with
  * fontconfig pointed at Windows 2000's fonts, its file written in CACHE; NULL
  * with *PROBLEM (to be freed) when one is missing. Before any text is drawn. */
 W2kAssets *w2k_assets_open(const char *root, const char *lang, const char *cache, char **problem);

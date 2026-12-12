@@ -307,7 +307,7 @@ PangoContext *text_context(void)
 
 Assets *assets_open(const char *root, const char *cache, char **problem)
 {
-    /* What the screen needs from extract/extract.py's output. */
+    /* What the screen needs from w4w extract's output. */
     static const char *const required[] = {"system32/logonui.exe", "system32/msgina.dll", "system32/winlogon.exe",
                                            "fonts/msgothic.ttc"};
     GString *missing = g_string_new(NULL);

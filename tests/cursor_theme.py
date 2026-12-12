@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check greeter/cursors.c: the X cursor theme made from the user's XP user32.dll.
 
-python3 tests/cursor_theme.py ASSETS   (extract/extract.py's output, with resources/user32.dll)
+python3 tests/cursor_theme.py ASSETS   (`w4w extract`'s output, with resources/user32.dll)
 
 Every name that winex11 asks for Windows' standard cursors
 (dlls/winex11.drv/mouse.c) must be in the theme; the arrow's hot spot is its

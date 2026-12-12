@@ -24,7 +24,7 @@ enum {
 
 typedef struct W7Assets W7Assets;
 
-/* The files in ROOT: those greeter/install.sh --win7 copies, or extract/win7.py's
+/* The files in ROOT: those greeter/install.sh --win7 copies, or w4w extract-win7's
  * output itself (its system32, branding and pictures folders); with
  * fontconfig pointed at their fonts, its file written in CACHE. NULL with
  * *PROBLEM (to be freed) when one is missing. Before any text is drawn. */

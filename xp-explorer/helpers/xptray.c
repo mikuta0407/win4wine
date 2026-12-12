@@ -2691,7 +2691,7 @@ static LRESULT CALLBACK connections_proc(HWND hwnd, UINT message, WPARAM wparam,
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-/* XP's own Network Connections folder (netshell.dll), which prefix/extras.py
+/* XP's own Network Connections folder (netshell.dll), which w4w extras
  * registers when the XP media had its files. It opens in the shell's process,
  * where a connection's Status window finds the notification area's object. */
 static BOOL open_connections_folder(void)

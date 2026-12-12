@@ -9,7 +9,7 @@
  * selected item's background (aero.c), imageres.dll's shield and error icons,
  * authui.dll's frame of a user's picture, and Segoe UI or Meiryo. Its words
  * are ours. The user's picture is the Linux account's (AccountsService), else
- * Windows 7's default. ASSETS is extract/win7.py's output. */
+ * Windows 7's default. ASSETS is w4w extract-win7's output. */
 #include "aero.h"
 #include "luna.h"
 #include "permission.h"

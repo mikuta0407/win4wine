@@ -10,7 +10,7 @@
  * Windows 7 gives a new user three links in the Links folder, which its
  * folder windows show under Favorites: the desktop, Downloads and Recent
  * Places. This makes them through IShellLink, pointing at the user's own
- * known folders, as Windows 7's links do (prefix/win7.py writes the
+ * known folders, as Windows 7's links do (w4w win7 writes the
  * folder's desktop.ini with their Japanese names). An existing link is
  * left alone. */
 #define COBJMACROS

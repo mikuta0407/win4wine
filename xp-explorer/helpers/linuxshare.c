@@ -3,7 +3,7 @@
  * XP's Sharing tab (ntshrui.dll) shares folders with netapi32's NetShare*
  * functions, which Wine does not have for the local computer: Wine's
  * netapi32 passes them to this DLL (patch 0226), named by the value
- * ShareProvider of HKLM\Software\win4wine (prefix/extras.py).
+ * ShareProvider of HKLM\Software\win4wine (w4w extras).
  *
  * A share is a Samba usershare, a file in /var/lib/samba/usershares that
  * Samba reads as it changes. Lists are read from those files here, since XP

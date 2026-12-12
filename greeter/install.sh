@@ -2,18 +2,18 @@
 # Make LightDM show XP's Welcome screen (greeter/xp-greeter.c, built by bridge-wm/build.sh).
 #   greeter/install.sh ASSETS [SESSION]
 #                                copy the greeter and the XP files it reads from ASSETS
-#                                (extract/extract.py's output), then make it LightDM's greeter;
+#                                (w4w extract's output), then make it LightDM's greeter;
 #                                SESSION is the default session (xp-shell, or xp-shell-wayland)
 #   greeter/install.sh --reactos ASSETS LANG [SESSION]
 #                                the same with ReactOS's logon screen (greeter/reactos-greeter.c)
-#                                from extract/reactos.py's output, in LANG (ja or en); SESSION
+#                                from w4w extract-reactos's output, in LANG (ja or en); SESSION
 #                                defaults to reactos-shell
 #   greeter/install.sh --win7 ASSETS [SESSION]
 #                                Windows 7's logon screen (greeter/win7-greeter.c) from
-#                                extract/win7.py's output; SESSION defaults to windows7-shell
+#                                w4w extract-win7's output; SESSION defaults to windows7-shell
 #   greeter/install.sh --win2k ASSETS [SESSION]
 #                                Windows 2000's logon screen (greeter/win2k-greeter.c) from
-#                                extract/win2k.py's output, in its media's language; SESSION
+#                                w4w extract-win2k's output, in its media's language; SESSION
 #                                defaults to win2k-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 #   greeter/install.sh --update  replace the Python greeter an earlier version (before 0.18)
@@ -50,9 +50,9 @@ if [[ ${1:-} == --update ]]; then
 fi
 if [[ ${1:-} == --win7 ]]; then
     assets=${2:?Usage: greeter/install.sh --win7 ASSETS [SESSION]}
-    ui=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ui_language"])' "$assets/media.json")
+    ui=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" ui_language)
     for f in system32/authui.dll "system32/$ui/authui.dll.mui" system32/imageres.dll branding/basebrd.dll pictures/user.bmp; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win7.py\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-win7\n' "$assets/$f" >&2; exit 1; }
     done
     [[ -x $root/.local/bridge/win7-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win7-greeter" >&2; exit 1; }
@@ -80,11 +80,11 @@ if [[ ${1:-} == --win7 ]]; then
 fi
 if [[ ${1:-} == --win2k ]]; then
     assets=${2:?Usage: greeter/install.sh --win2k ASSETS [SESSION]}
-    lang=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("lang", "en"))' "$assets/media.json")
+    lang=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" lang en)
     fonts=(fonts/tahoma.ttf fonts/tahomabd.ttf)
     [[ $lang != ja ]] || fonts+=(fonts/msgothic.ttc)
     for f in system32/msgina.dll system32/winlogon.exe "${fonts[@]}"; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win2k.py\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-win2k\n' "$assets/$f" >&2; exit 1; }
     done
     [[ -x $root/.local/bridge/win2k-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win2k-greeter" >&2; exit 1; }
@@ -109,7 +109,7 @@ if [[ ${1:-} == --reactos ]]; then
     assets=${2:?Usage: greeter/install.sh --reactos ASSETS LANG [SESSION]}
     lang=${3:?Usage: greeter/install.sh --reactos ASSETS LANG [SESSION]}
     for f in system32/msgina.dll wallpaper/Nebula.bmp fonts/tahoma.ttf fonts/tahomabd.ttf fonts/DroidSansFallback.ttf; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/reactos.py\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-reactos\n' "$assets/$f" >&2; exit 1; }
     done
     [[ -x $root/.local/bridge/reactos-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/reactos-greeter" >&2; exit 1; }
@@ -130,7 +130,7 @@ if [[ ${1:-} == --reactos ]]; then
 fi
 assets=${1:?Usage: greeter/install.sh ASSETS | --reactos ASSETS LANG | --remove}
 for f in system32/logonui.exe system32/msgina.dll system32/winlogon.exe fonts/msgothic.ttc; do
-    [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/extract.py\n' "$assets/$f" >&2; exit 1; }
+    [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract\n' "$assets/$f" >&2; exit 1; }
 done
 # LightDM runs the greeter as its own user, which cannot read a private home or checkout.
 [[ -x $root/.local/bridge/xp-greeter ]] ||
@@ -144,7 +144,7 @@ sudo rm -rf "$share/code"
 sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"
 fonts=(fonts/msgothic.ttc fonts/arial.ttf)
-if [[ $(python3 "$root/extract/media.py" "$assets") != ja ]]; then
+if [[ $("$("$root/w4w/build.sh" --path)" media "$assets") != ja ]]; then
     # Western XP draws the screen in Arial, Tahoma and Franklin Gothic Medium with
     # their own bold and italic faces, its dialog in Microsoft Sans Serif.
     fonts+=(fonts/{arialbd,arialbi,ariali,tahoma,tahomabd,framd,framdit,micross}.ttf)

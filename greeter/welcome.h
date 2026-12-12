@@ -48,7 +48,7 @@ typedef struct {
 
 enum { MODULE_LOGONUI, MODULE_MSGINA, MODULE_WINLOGON, MODULE_LUNA };
 
-/* The files in ROOT (extract/extract.py's output) with fontconfig pointed at
+/* The files in ROOT (w4w extract's output) with fontconfig pointed at
  * the XP fonts, its file written in CACHE (NULL: the user's cache); NULL with
  * *PROBLEM (to be freed) when something the screen needs is missing. Before
  * any text is drawn. */

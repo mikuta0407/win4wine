@@ -59,7 +59,7 @@ class Box64WineTests(unittest.TestCase):
         self.assertFalse(wine.is_symlink())
         self.assertEqual(wine.resolve(), wine)
         self.assertEqual(wine.resolve().with_name('wineserver'), self.out / 'bin/wineserver')
-        # prefix/create.py, stage.py, reactos.py and win7.py: Wine's lib/ and share/ beside bin/.
+        # `w4w create`, `stage`, `reactos` and `win7`: Wine's lib/ and share/ beside bin/.
         self.assertTrue((wine.parent.parent / 'lib/wine/x86_64-windows/win4wine-controls.dll').is_file())
         self.assertTrue((wine.parent.parent / 'share/wine/wine.inf').is_file())
         # scripts/setup.sh --wine-install compares the patches the Wine was built with.

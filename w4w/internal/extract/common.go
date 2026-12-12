@@ -1,0 +1,216 @@
+package extract
+
+// Helpers the extractors share (extract, extract-win2k, extract-win7,
+// extract-reactos): pathlib's rglob and iterdir, shutil.copyfile, the
+// manifest's entries and subprocess.run(..., check=True).
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"win4wine/w4w/internal/pyjson"
+	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/textenc"
+	"win4wine/w4w/internal/winerun"
+)
+
+// Must panics with ERR (an uncaught exception, or an *exit.Error).
+func Must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// Run is subprocess.run(ARGS, check=True, stdout=subprocess.DEVNULL).
+func Run(args ...string) {
+	_, err := winerun.Run(winerun.Opts{Check: true, Stdout: winerun.Discard}, args...)
+	Must(err)
+}
+
+// IsFile is Path.is_file(): a regular file, symbolic links followed.
+func IsFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// IsDir is Path.is_dir().
+func IsDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+// Exists is Path.exists().
+func Exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// lessParts orders paths as pathlib does: by their parts, each compared as
+// a string (code point order).
+func lessParts(a, b string) bool {
+	pa, pb := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		if pa[i] != pb[i] {
+			return pa[i] < pb[i]
+		}
+	}
+	return len(pa) < len(pb)
+}
+
+// SortPaths is sorted() of Paths.
+func SortPaths(paths []string) {
+	sort.SliceStable(paths, func(i, j int) bool { return lessParts(paths[i], paths[j]) })
+}
+
+// Files is sorted(p for p in Path(top).rglob('*') if p.is_file()): symbolic
+// links to folders are not walked into.
+func Files(top string) []string {
+	var out []string
+	filepath.WalkDir(top, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == top {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if IsFile(p) {
+				out = append(out, p)
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			out = append(out, p)
+		}
+		return nil
+	})
+	SortPaths(out)
+	return out
+}
+
+// IterDir is Path(dir).iterdir(): the entries' paths in the directory's own
+// order (os.scandir), not sorted.
+func IterDir(dir string) []string {
+	f, err := os.Open(dir)
+	Must(err)
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	Must(err)
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = filepath.Join(dir, n)
+	}
+	return out
+}
+
+// Rel is str(p.relative_to(base)) for a path below BASE.
+func Rel(p, base string) string {
+	if p == base {
+		return "."
+	}
+	return strings.TrimPrefix(p, strings.TrimSuffix(base, "/")+"/")
+}
+
+// Name is Path(p).name.
+func Name(p string) string { return filepath.Base(p) }
+
+// CopyFile is shutil.copyfile(src, dst).
+func CopyFile(src, dst string) {
+	in, err := os.Open(src)
+	Must(err)
+	defer in.Close()
+	out, err := os.Create(dst)
+	Must(err)
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	Must(err)
+}
+
+// MkdirAll is Path.mkdir(parents=True, exist_ok=True).
+func MkdirAll(p string) { Must(os.MkdirAll(p, 0o777)) }
+
+// FileSHA256 is hashlib.sha256(Path(p).read_bytes()).hexdigest().
+func FileSHA256(p string) string {
+	f, err := os.Open(p)
+	Must(err)
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	Must(err)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// SHA256 is hashlib.sha256(data).hexdigest().
+func SHA256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// Entry is a manifest entry: {'name': ..., 'source': ..., 'sha256': ...}.
+func Entry(name, source, sha string) *pyjson.Object {
+	return pyjson.NewObject("name", name, "source", source, "sha256", sha)
+}
+
+// WriteText is Path.write_text(text) (UTF-8, no newline translation).
+func WriteText(p, text string) { Must(os.WriteFile(p, []byte(text), 0o666)) }
+
+// Manifest is json.dumps(manifest, indent=2) + '\n'.
+func Manifest(entries []*pyjson.Object) string {
+	list := make([]any, len(entries))
+	for i, e := range entries {
+		list[i] = e
+	}
+	return pyjson.DumpsIndent(list, 2) + "\n"
+}
+
+// SetupSources is {installed name: name on the medium} for the files that
+// TXTSETUP.SIF (the first of PATHS so named) installs under another name.
+func SetupSources(paths []string) map[string]string {
+	sources := map[string]string{}
+	var sif string
+	for _, p := range paths {
+		if pystr.Lower(Name(p)) == "txtsetup.sif" {
+			sif = p
+			break
+		}
+	}
+	if sif == "" {
+		return sources
+	}
+	data, err := os.ReadFile(sif)
+	Must(err)
+	section, haveSection := "", false
+	for _, raw := range pystr.SplitLines(textenc.Latin1(data)) {
+		line := pystr.Strip(strings.SplitN(raw, ";", 2)[0])
+		if strings.HasPrefix(line, "[") {
+			section, haveSection = pystr.Lower(pystr.StripChars(line, "[]")), true
+		} else if haveSection && strings.HasPrefix(section, "sourcedisksfiles") && strings.Contains(line, "=") {
+			kv := strings.SplitN(line, "=", 2)
+			name, value := pystr.Lower(pystr.Strip(kv[0])), pystr.Lower(pystr.Strip(kv[1]))
+			fields := strings.Split(value, ",")
+			for i := range fields {
+				fields[i] = pystr.Strip(fields[i])
+			}
+			if len(fields) > 10 && fields[10] != "" && fields[10] != name {
+				if _, ok := sources[fields[10]]; !ok {
+					sources[fields[10]] = name
+				}
+			}
+		}
+	}
+	return sources
+}
+
+// Compressed is the medium's name of NAME compressed (stem.ex_), as
+// name.rsplit('.', 1) splits it; a name without a dot raises.
+func Compressed(name string) string {
+	i := strings.LastIndex(name, ".")
+	if i < 0 {
+		panic("ValueError: not enough values to unpack (expected 2, got 1)")
+	}
+	return name[:i] + "." + pystr.Slice(name[i+1:], 2) + "_"
+}

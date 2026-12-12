@@ -6,7 +6,7 @@ helper's stdin, with a made-up helper. No X.
 
     tests/permission_drive.py ASSETS
 
-ASSETS is extract/extract.py's output, with credui.dll and luna.msstyles. It
+ASSETS is `w4w extract`'s output, with credui.dll and luna.msstyles. It
 runs .local/bridge/xp-permission (bridge-wm/build.sh), or
 $WIN4WINE_XP_PERMISSION.
 """

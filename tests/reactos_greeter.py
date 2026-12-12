@@ -7,7 +7,7 @@ right password, the session it starts, Shut Down, and the usual greeter where
 it cannot run. What it shows is compared with the library's picture of that
 state.
 
-    tests/reactos_greeter.py ASSETS [OUTDIR]   (extract/reactos.py's output)
+    tests/reactos_greeter.py ASSETS [OUTDIR]   (`w4w extract-reactos`'s output)
 
 The dialogs are laid out from msgina.dll's templates; at 1024x768 in English
 their client areas and places are those measured on ReactOS 0.4.16 (the

@@ -2,7 +2,7 @@
 """Windows 7's and ReactOS's lock screens (greeter/shell-lock.c) without X:
 the pictures of their states (--render), and what it says where it cannot lock.
 
-    tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS   (extract/win7.py's and extract/reactos.py's output)
+    tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS   (`w4w extract-win7`'s and `w4w extract-reactos`'s output)
 
 The pictures were compared pixel for pixel with the Python version before it
 went; here each state must draw, and the states must differ where the screen
