@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 35
+const ExtractVersion = 36
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -292,6 +292,9 @@ type appGroup struct {
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
 // or x86_).
+// shortcuts: only the Start menu items of these components (Notepad, Command
+// Prompt in Accessories), which open Wine's own programs of the same name:
+// none of their files or registry entries (shortcutsGroup).
 var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
@@ -307,7 +310,12 @@ var apps = []appGroup{
 		"msjetoledb40.dll", "msjint40.dll", "msjter40.dll", "msjtes40.dll", "mswstr10.dll", "mswdat10.dll",
 		"msrd2x40.dll", "msrd3x40.dll", "msrepl40.dll", "msexch40.dll", "msexcl40.dll", "msltus40.dll",
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
+	{shortcutsGroup, archApps("amd64", "notepad.exe", "cmd.exe")},
 }
+
+// shortcutsGroup is the group of apps whose components give their Start menu
+// items only.
+const shortcutsGroup = "shortcuts"
 
 // appSkip: files of these components that are not installed: their licenses.
 const appSkip = ".xrm-ms"
@@ -466,6 +474,29 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 					}
 				}
 				stems = sortByVersion(stems)
+				if g.group == shortcutsGroup && !item.strings && len(stems) > 0 {
+					// Every component with the file, the newest of each: the
+					// item can be in another than the program's own
+					// (Notepad's is in microsoft-windows-notepad, whose
+					// notepad.exe is C:\windows's, not notepadwin's).
+					newest := map[string]string{}
+					var names []string
+					for _, stem := range stems {
+						name := stem
+						if i := strings.Index(stem, "_31bf3856ad364e35_"); i > 0 {
+							name = stem[:i]
+						}
+						if _, ok := newest[name]; !ok {
+							names = append(names, name)
+						}
+						newest[name] = stem
+					}
+					for _, name := range names {
+						real, _ := paths.Get(manifestDir[newest[name]])
+						found.Set(appKey{g.group, f.arch, newest[name]}, real)
+					}
+					continue
+				}
 				if len(stems) > 0 {
 					stem := stems[len(stems)-1]
 					real, _ := paths.Get(manifestDir[stem])
@@ -494,6 +525,11 @@ func dropRunes(s string, n int) string {
 type selection struct {
 	paths  *omap.Map[string, string]
 	wanted *omap.Map[string, string]
+	// apps: the app components' manifests (image path, output path). Kept
+	// apart from wanted, which has one output path for each image path:
+	// a manifest that is also wanted for something else (Notepad's, for
+	// the text file type) is still an app's (its Start menu item).
+	apps []appManifest
 }
 
 func (s *selection) want(path, target string, required bool) {
@@ -538,7 +574,7 @@ func componentRe(prefix, component string) *regexp.Regexp {
 }
 
 // selectFiles is select(): image path -> output path of the files to extract.
-func selectFiles(paths *omap.Map[string, string], langDir, lang string) *omap.Map[string, string] {
+func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.Map[string, string], []appManifest) {
 	s := &selection{paths: paths, wanted: omap.New[string, string]()}
 	keys := paths.Keys()
 	var manifestKeys []string
@@ -690,10 +726,13 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) *omap.Ma
 	// components with 64-bit counterparts, x86_ for the others.
 	// Windows 7's own programs (apps): each component's files and its manifest
 	for key, manifest := range appComponents(paths, langDir).All() {
-		s.wanted.Set(manifest, "manifests/apps/"+key.group+"/"+key.arch+"/"+key.stem+".manifest")
+		target := "manifests/apps/" + key.group + "/" + key.arch + "/" + key.stem + ".manifest"
+		s.wanted.Set(manifest, target)
+		s.apps = append(s.apps, appManifest{target, manifest})
 		prefix := "windows/winsxs/" + key.stem + "/"
 		for path, real := range paths.All() {
-			if strings.HasPrefix(path, prefix) && !strings.HasSuffix(path, appSkip) {
+			// shortcuts: the manifest only (the items' names are shell32's strings)
+			if strings.HasPrefix(path, prefix) && !strings.HasSuffix(path, appSkip) && key.group != shortcutsGroup {
 				s.wanted.Set(real, "apps/"+key.group+"/"+key.arch+"/"+key.stem+"/"+pypath.Name(real))
 			}
 		}
@@ -755,7 +794,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) *omap.Ma
 			}
 		}
 	}
-	return s.wanted
+	return s.wanted, s.apps
 }
 
 var variableRe = regexp.MustCompile(`\$\(([^)]+)\)`)
@@ -909,6 +948,9 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 				folderFiles[pystr.Lower(filepath.Base(p))] = filepath.Base(p)
 			}
 			for _, e := range root.Iter(manifests.NS + "file") {
+				if group == shortcutsGroup {
+					break
+				}
 				name := e.GetDefault("name", "")
 				folder, ok := resolve(e.GetDefault("destinationPath", ""), runtime, strs)
 				source, have := folderFiles[pystr.Lower(name)]
@@ -945,11 +987,16 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 				item.Set("text", resourceString(values["description"]))
 				shortcuts = append(shortcuts, item)
 			}
-			views[c.arch] = append(views[c.arch], c.path)
+			if group != shortcutsGroup {
+				views[c.arch] = append(views[c.arch], c.path)
+			}
 		}
 		extract.WriteText(filepath.Join(output, "apps", group+".json"),
 			pyjson.DumpsOpts(pyjson.NewObject("files", files, "shortcuts", shortcuts), pyjson.Options{Indent: 2, Unicode: true})+"\n")
 		for _, view := range []struct{ arch, suffix string }{{"amd64", ""}, {"wow64", "-wow64"}} {
+			if group == shortcutsGroup {
+				break
+			}
 			runtime := manifests.Runtime
 			if view.arch != "amd64" {
 				runtime = wow64Runtime
@@ -1172,7 +1219,7 @@ func run(iso, output string) {
 		lang = "en"
 	}
 	paths := listing(wimPath, index)
-	wanted := selectFiles(paths, langDir, lang)
+	wanted, appSources := selectFiles(paths, langDir, lang)
 	files := filepath.Join(temp, "image")
 	listfile := filepath.Join(temp, "list.txt")
 	var list strings.Builder
@@ -1197,6 +1244,9 @@ func run(iso, output string) {
 	systemHive, userHive, softwareHive := hivePath("hive/SYSTEM"), hivePath("hive/NTUSER.DAT"), hivePath("hive/SOFTWARE")
 	componentINFs := networkINFs(systemHive)
 	var appManifests []appManifest
+	for _, a := range appSources {
+		appManifests = append(appManifests, appManifest{a.target, imagePath(a.path)})
+	}
 	type item struct{ source, target string }
 	var items []item
 	for source, target := range wanted.All() {
@@ -1226,8 +1276,7 @@ func run(iso, output string) {
 		data, err := os.ReadFile(path)
 		extract.Must(err)
 		if strings.HasPrefix(it.target, "manifests/apps/") {
-			appManifests = append(appManifests, appManifest{it.target, path})
-			continue
+			continue // appManifests
 		}
 		if strings.HasPrefix(it.target, "manifests/") {
 			kind := strings.Split(it.target, "/")[1]
