@@ -1464,6 +1464,17 @@ func appearance(p *prefix) {
 		`C:\windows\Resources\Themes\Aero\aero.msstyles`, "NormalColor", "NormalSize")
 	p.wait()
 	p.Call(shellprefix.Call{Env: env}, filepath.Join(bridge, "theme-fonts.exe"))
+	// The theme file the user has: without CurrentTheme, Windows 7's first logon
+	// applies InstallTheme, which the default hive gives as classic.theme (Windows
+	// setup sets aero.theme): a new Windows 7 Basic prefix came up as Windows
+	// Classic after its first logon.
+	themeFile := `%SystemRoot%\resources\themes\aero.theme`
+	if p.theme == "classic" {
+		themeFile = `%SystemRoot%\resources\Ease of Access Themes\classic.theme`
+	}
+	themes := `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes`
+	p.regKind(themes, "InstallTheme", themeFile, "REG_EXPAND_SZ")
+	p.reg(themes, "CurrentTheme", strings.Replace(themeFile, `%SystemRoot%`, `C:\windows`, 1))
 	fonts := `HKCU\Software\Wine\Fonts`
 	if p.theme == "classic" {
 		p.wait()
