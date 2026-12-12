@@ -34,8 +34,8 @@ Wine 自身の管理のプロセスや復旧の経路まで XP の DLL に頼る
 ## Wine の prefix
 
 - XP のシェルのための専用の prefix を作ります。COM の登録やレジストリの値は、必要と確かめたものだけを自分で書き
-  （`prefix/registry.py` の registry profile）、実際の XP のレジストリを丸ごと移すことはしません（調査 6）。
-- Wine は自分の版が変わると prefix を更新して登録を書き戻すので、`prefix/stage.py` が更新の印を見て、XP の DLL と登録を
+  （`w4w/internal/registry` の registry profile）、実際の XP のレジストリを丸ごと移すことはしません（調査 6）。
+- Wine は自分の版が変わると prefix を更新して登録を書き戻すので、`w4w stage` が更新の印を見て、XP の DLL と登録を
   入れ直します（調査 13）。
 - prefix は 64-bit（WoW64）です。XP の DLL は `syswow64` に置き、XP のシェルのための登録は 32-bit の側にだけ書きます
   （「64bit（WoW64）対応」）。

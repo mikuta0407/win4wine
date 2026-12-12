@@ -1,14 +1,16 @@
 # w4w
 
-One Go binary for the tools win4wine used to run with Python. Each
-subcommand replaces one script, takes the same arguments and gives the same
-results: stdout, exit status, files and registry contents, byte for byte.
-`w4w` with no argument lists the subcommands and the script each replaces.
+One Go binary for win4wine's tools. They were Python scripts once: each
+subcommand took the place of one, with the same arguments and the same
+results (stdout, exit status, files and registry contents, byte for byte),
+and the scripts are gone. `w4w` with no argument lists the subcommands.
 
     w4w/build.sh          builds CHECKOUT/.local/bin/w4w
+    w4w/build.sh --path   the same, quietly, and prints the binary's path
 
-The tests in tests/ stay Python and keep testing the Python scripts until
-phase 3 points the callers at w4w.
+The packages' tests are Go tests (`go test ./...`, no Wine: the prefix code
+runs a stand-in wine, internal/testkit). tests/ has the integration tests;
+those of w4w run .local/bin/w4w (tests/lib/w4w.py builds it).
 
 ## Rules
 
@@ -33,37 +35,31 @@ phase 3 points the callers at w4w.
       GOOS=linux GOARCH=386 go vet ./... && GOARCH=386 go build ./...
       GOOS=linux GOARCH=arm64 go vet ./... && GOARCH=arm64 go build ./...
 
-  and run your Python-against-Go comparison at least once with a 386 binary
-  (`GOARCH=386 go build -o /some/scratch/w4w386 .`; it runs on an amd64
-  host). A 386 binary outside CHECKOUT/.local/bin needs `W4W_ROOT=CHECKOUT`.
-- Verify by comparing the Python script and w4w on real inputs: same stdout,
-  same exit status, same files (cmp), same registry (the .reg text, or
-  `wine reg export` of both prefixes). stderr may differ where Python prints
-  a traceback: w4w prints one line, `w4w CMD: message`, with the same status.
-  argparse's --help text is close to Python's but not the same (the program
-  name differs anyway).
-- No Microsoft data in the repository, test fixtures included: compare
-  against the user's local media under .local/ or a scratch folder.
-- Don't edit the Python files or their callers; phase 3 rewires them.
+  and run the tests at least once with a 386 binary (`GOARCH=386 go test
+  ./...` runs on an amd64 host). A 386 binary outside CHECKOUT/.local/bin
+  needs `W4W_ROOT=CHECKOUT`.
+- Keep the behavior: what a command prints, its exit status and the files
+  and registry it writes were verified byte for byte against the Python
+  scripts it replaced. A change to them is a change of behavior: check it on
+  real inputs (same files with cmp, the .reg text or `wine reg export` of
+  the prefixes). On an error w4w prints one line, `w4w CMD: message`.
+- No Microsoft data in the repository, test fixtures included: tests that
+  need real files read the user's local media under .local/ (or a folder an
+  environment variable names) and skip without it. testkit.VersionPE makes
+  a PE file with a version resource in a given language, without data.
 
 ## Layout
 
-    main.go                     the subcommand table (name, script, Main)
-    internal/<name>/            one package per Python module
-    testdata/libcmp.py          prints what Python's library functions return
-    testdata/libcmp/main.go     prints what the Go ports return, the same way
+    main.go                     the subcommand table (name, about, Main)
+    internal/<name>/            one package per command or shared part
+    internal/testkit/           for the tests: a stand-in wine, a PE file
     testdata/deccmp/            cp932/cp1252/UTF-8 decoding, for the codecs
+    testdata/pixcmp/            pixbuf's pictures, to compare with GdkPixbuf
 
 A command package has `func Main(args []string) int`; main.go runs it as
 `exit.Run("w4w "+name, ...)`, which turns a panic into Python's ending (see
-exit below). Packages a script imports (xpreg, registry, samefile, media,
-hive, manifests, ...) export Go versions of the functions others call.
-
-To compare libraries: `python3 testdata/libcmp.py CASE ARGS...` against
-`go run ./testdata/libcmp CASE ARGS...` (cases: resource-ids, string-table,
-payloads, languages, reginst, hive-entries, hive-entries-reginst, convert,
-hive-export, manifests, components, components-install, network, registry,
-fields, samefile). Add cases there for what you port.
+exit below). Packages other commands use (xpreg, registry, samefile, media,
+hive, manifests, ...) export the functions they call.
 
 ## Shared helpers
 
@@ -158,12 +154,13 @@ and Python 3.13's matching rules work as in Python.
 - etree: `Parse`/`ParseBytes` as xml.etree.ElementTree: tags as
   "{namespace}local", `Get`, `Iter(tag)`, `FindAll`, `Find`, Text, Tail;
   UTF-16 and BOMs, attribute-value whitespace normalized as expat does.
-- hive: a reader of regf hives as extract/hive.py (Open, Key, Subkeys,
-  Values, Export, ValueLine).
+- hive: a reader of regf hives (Open, Key, Subkeys, Values, Export,
+  ValueLine).
 - xattr: `Get`, `List`, `Set`, `Remove`, with follow true or false
   (os.getxattr(..., follow_symlinks=...)).
-- samefile: as prefix/samefile.py, but **call `samefile.Save()` before the
-  command returns** (Python saved it at exit with atexit).
+- samefile: whether a staged file is still its source's copy, remembered
+  in the prefix; **call `samefile.Save()` before the command returns**
+  (Python saved it at exit with atexit).
 
 ### The extractors
 
@@ -177,7 +174,7 @@ They take TMPDIR for their temporary folders, as Python's tempfile does
 
 ### The shell prefixes (win7, reactos)
 
-shellprefix has what prefix/win7.py and prefix/reactos.py share:
+shellprefix has what `w4w win7` and `w4w reactos` share:
 `Prefix{Path, Wine, Lang, Env}` with `Run`/`Try`/`Call` (wine with output
 to /dev/null, check and timeout as their run(); errors panic), `Wait`,
 `Kill`, `WineRoot`; `ResolveWine` (shutil.which + resolve(strict=True)),
@@ -227,9 +224,10 @@ environment). What they share beyond the packages above:
 - os.walk order is the file system's, not sorted: use pywalk.
 - Root() depends on where the binary is; tests with a binary elsewhere set
   W4W_ROOT.
-- python3-hivex raises on a key that lacks a value it is asked for, so
-  prefix/hive-to-reg.py stops (status 1, no output) on a SOFTWARE hive
-  whose namespace keys lack a default or LocalizedString value, such as
-  Windows 7's. `w4w hive-to-reg` does the same on purpose.
+- python3-hivex, which the Python hive-to-reg used, raises on a key that
+  lacks a value it is asked for, so that script stopped (status 1, no
+  output) on a SOFTWARE hive whose namespace keys lack a default or
+  LocalizedString value, such as Windows 7's. `w4w hive-to-reg` does the
+  same on purpose.
 - Python's int() of floats truncates and `//`/`%` floor: negative numbers
   give other results than Go's / and % (see progress's clock).

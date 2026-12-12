@@ -55,7 +55,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 ## 2. スクリプトがすること
 
-1. パッケージを入れます（Wine のビルドの依存、Xorg、prefix の作成に使う Python、fcitx5 + Mozc など）。ディスプレイマネージャが無ければ LightDM も入れます。
+1. パッケージを入れます（Wine のビルドの依存、Xorg、fcitx5 + Mozc など）。ディスプレイマネージャが無ければ LightDM も入れます。
 2. Wine 11.0 を取得し、パッチを当ててビルドします（`.local/wine-install`。4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。
    ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
 3. bridge（ウィンドウマネージャー、トレイの仲介、代理ウィンドウ）をビルドします。ウィンドウマネージャー（`bridge-wm/wm.c`）と
@@ -155,7 +155,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ## ARM64 のマシン（Box64、実験的）
 
 ARM64 の Linux では、x86-64 用にビルドした Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。
-labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのものを使います。
+labwc（`wayland/build.sh`）と `w4w`（Go。`w4w/build.sh`）は、その ARM64 のマシンのものを使います。
 
 - 確かめたのは AYN Thor（Snapdragon 8 Gen 2）の Fedora 44 系の OS で、Box64 0.4.5、Wayland のセッション、ReactOS・
   英語版の XP・英語版の Windows 7 のシェルです（このリポジトリの 45d7286）。`setup.sh` は使わず、prefix は `prefix/create.py`・
@@ -183,8 +183,6 @@ labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのもの
 - `.local/wine-box64/bin/wine` と `wineserver` は、Box64 で Wine の本体を動かす小さなスクリプトです（リンクにはできません。
   セッションはリンクの先をたどるので、x86-64 の Wine を直接動かして失敗します）。`lib/` と `share/` は Wine のものへのリンクです。
 - Box64 ではシェルの起動が遅くなります。Thor では `session.json` の `readiness_timeout` を 90 にしました。
-- x86-64 の Debian の Python のモジュールを `PYTHONPATH` に入れないでください。ARM64 の Python の GI と合わずに壊れました
-  （`--libs` のライブラリは Box64 だけが使います）。
 
 ## 3. ログインする
 
@@ -300,7 +298,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じ
 - **アクセス権の注意（XP のシェル）**: この更新から、XP のセッションでファイルやフォルダのアクセス権（「共有」タブ、
   「このフォルダをプライベートにする」など）を変えると、Linux の権限（POSIX ACL とモード）も同じように変わります。
   逆に Linux で `chmod` などをすると、XP の表示もそれに従います。更新の前に、Wine が残した DACL を
-  `tools/dacl-backup.py save ~/dacl-backup.json` で保存しておくと、`tools/dacl-backup.py restore ~/dacl-backup.json` で戻せます
+  `.local/bin/w4w dacl-backup save ~/dacl-backup.json` で保存しておくと、`.local/bin/w4w dacl-backup restore ~/dacl-backup.json` で戻せます
   （Linux の権限そのものは `getfacl -R` で保存できます）。
 
 ## うまく動かないとき
