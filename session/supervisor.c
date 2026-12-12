@@ -806,11 +806,25 @@ static void start_shell_verbs(void)
     g_free(launch);
 }
 
+/* Once the shell is up: the network drives to be reconnected at logon, as
+ * Windows 2000 restores them (the XP shell's xptray.exe does it there). */
+static void reconnect_drives(void)
+{
+    char *provider = path(S.prefix, "drive_c/win2k/bin/linuxnp.dll", NULL);
+    if (S.win2k && is_file(provider)) {
+        char **command = strv_new(S.wine, "C:\\windows\\syswow64\\rundll32.exe",
+                                  "C:\\win2k\\bin\\linuxnp.dll,ReconnectRunDll", NULL);
+        spawn(command, "reconnect");
+        g_strfreev(command);
+    }
+    g_free(provider);
+}
+
 /* Once the shell is up: network drives (linuxnp.dll) whose computer does not
- * answer are disconnected until it does. The XP shell only. */
+ * answer are disconnected until it does. The XP and Windows 2000 shells. */
 static void start_drive_watch(void)
 {
-    if (S.drive_watch || !S.xp)
+    if (S.drive_watch || (!S.xp && !S.win2k))
         return;
     char *watch = bridge("netdrive-watch");
     if (!is_executable(watch)) {
@@ -825,10 +839,11 @@ static void start_drive_watch(void)
 }
 
 /* Once the shell is up: Samba, if folders are shared (linuxshare.dll,
- * session/smb-share.c). It runs on after the session, as XP's shares do. */
+ * session/smb-share.c). It runs on after the session, as XP's and Windows
+ * 2000's shares do. */
 static void start_shares(void)
 {
-    if (S.shares || !S.xp)
+    if (S.shares || (!S.xp && !S.win2k))
         return;
     char *share = bridge("smb-share");
     char **command = strv_new(share, "--start", NULL);
@@ -1589,7 +1604,8 @@ static void run(void)
                 start_guard();
                 start_removable();
                 /* One at a time, while the desktop is already usable */
-                Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 10, start_drive_watch },
+                Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
+                                { 10, start_drive_watch },
                                 { 12, start_shares }, { 15, start_network_places }, { 30, pin_recent } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }

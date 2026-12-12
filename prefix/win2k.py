@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 75
+VERSION = 77
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -302,6 +302,11 @@ PRINTER_DLLS = ('printui', 'ntprint')
 # volume class keys) is not among them: it lives only in the
 # medium's DRIVER.CAB, which the extractor does not open.
 CLASS_DLLS = ('batt', 'mdminst', 'netcfgx', 'sti_ci', 'msports')
+# Network drives and sharing (extract/win2k.py since EXTRACT_VERSION 43):
+# mprui.dll's Map Network Drive and Disconnect dialogs, which Wine's mpr.dll
+# shows (patch 0223), the LAN Manager libraries they load, and the Sharing
+# tab (ntshrui.dll). Optional: older extractions lack them.
+NETWORK_DLLS = ('mprui', 'netui0', 'netui1', 'netui2', 'netrap', 'ntshrui')
 # The device setup classes (GUID, Icon, Installer32,
 # EnumPropPages32), as the reference install holds them under
 # HKLM\SYSTEM\CurrentControlSet\Control\Class; None where the
@@ -470,6 +475,18 @@ NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1
 NETWORK_INFS = ('nettcpip.inf', 'netmscli.inf', 'netserv.inf')
 # The account provider and its helper (.local/bridge, bridge-wm/build.sh).
 ACCOUNT_HELPERS = (('linuxaccounts.dll', 'linuxaccounts.dll'), ('account', 'account'))
+# Network drives, as in the XP shell: Wine's mpr.dll passes the connections
+# to this network provider (xp-explorer/helpers/linuxnp.c), which asks
+# smb-connect beside it to mount the share (session/smb-connect.c).
+NETWORK_HELPERS = (('linuxnp.dll', 'linuxnp.dll'), ('smb-connect', 'smb-connect'),
+                   # Shared folders: Wine's netapi32 passes the shares to
+                   # this provider (patch 0226), which asks smb-share
+                   # beside it.
+                   ('linuxshare.dll', 'linuxshare.dll'), ('smb-share', 'smb-share'))
+# ntshrui.dll's Sharing tab and its copy hook, as Windows 2000's setup registers them.
+SHARING_PAGE = '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
+SHARING_COPY_HOOK = '{40dd6e20-7c17-11ce-a804-00aa003ca9f6}'
+NETWORK_PROVIDER = 'linuxnp'
 ACCOUNT_PROVIDER = r'C:\win2k\bin\linuxaccounts.dll'
 # The INFs that Wine (patch 0318) matches the Linux mice and keyboards
 # against for the Mouse and Keyboard applets' Hardware tab.
@@ -1168,11 +1185,12 @@ class Prefix:
         # Wine's netapi32 passes them to the provider (Wine patch 0229),
         # which asks the "account" helper beside it. The applet runs in
         # the 32-bit rundll32, so the provider is the 32-bit build.
-        for source, name in ACCOUNT_HELPERS:
+        for source, name in ACCOUNT_HELPERS + NETWORK_HELPERS:
             if (bridge / source).is_file():
                 self.place(bridge / source, win2k / 'bin' / name)
-        if (win2k / 'bin/account').is_file():
-            (win2k / 'bin/account').chmod(0o755)
+        for name in ('account', 'smb-connect', 'smb-share'):
+            if (win2k / 'bin' / name).is_file():
+                (win2k / 'bin' / name).chmod(0o755)
         # Not hosted on its own any more: rundll32 runs the applets in
         # win2k-rundll32.exe (Wine patch 0313).
         (win2k / 'win2k-system.exe').unlink(missing_ok=True)
@@ -1189,7 +1207,7 @@ class Prefix:
         for name in [stem + '.cpl' for stem in CPLS] + ['logon.scr']:
             if (native / name).is_file():
                 self.place(native / name, self.system / name)
-        for name in CPL_DLLS + PANEL_DLLS + PRINTER_DLLS + CLASS_DLLS:
+        for name in CPL_DLLS + PANEL_DLLS + PRINTER_DLLS + CLASS_DLLS + NETWORK_DLLS:
             if (native / f'{name}.dll').is_file():
                 self.place(native / f'{name}.dll', self.system / f'{name}.dll')
 
@@ -2093,6 +2111,35 @@ class Prefix:
         self.input_devices(assets)
         for view in (32, 64):
             self.reg(r'HKLM\Software\win4wine', 'AccountProvider', ACCOUNT_PROVIDER, view=view)
+        # Network drives: Wine's mpr.dll loads the providers of this list.
+        # The name is the one Windows 2000's own provider has, which the
+        # shell shows.
+        service = 'HKLM\\System\\CurrentControlSet\\Services\\' + NETWORK_PROVIDER
+        self.reg(service + r'\NetworkProvider', 'Name', 'Microsoft Windows Network')
+        self.reg(service + r'\NetworkProvider', 'ProviderPath', r'C:\win2k\bin\linuxnp.dll')
+        self.reg(r'HKLM\System\CurrentControlSet\Control\NetworkProvider\Order', 'ProviderOrder',
+                 NETWORK_PROVIDER)
+        # The Sharing tab of folders and drives (ntshrui.dll, native in
+        # Explorer only: Wine has a builtin of the name), which shares
+        # through Samba (session/smb-share.c).
+        if (self.system / 'ntshrui.dll').is_file():
+            self.reg(r'HKCU\Software\Wine\DllOverrides', 'ntshrui', 'builtin')
+            self.reg(r'HKCU\Software\Wine\AppDefaults\w2k-explorer.exe\DllOverrides', 'ntshrui', 'native')
+            approved = r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved'
+            for clsid in (SHARING_PAGE, SHARING_COPY_HOOK):
+                key = 'HKCR\\CLSID\\' + clsid
+                self.reg(key, None, 'Shell extensions for sharing', view=32)
+                self.reg(key + r'\InprocServer32', None, 'ntshrui.dll', view=32)
+                self.reg(key + r'\InprocServer32', 'ThreadingModel', 'Apartment', view=32)
+                self.reg(approved, clsid, 'Shell extensions for sharing', view=32)
+            for item in ('Directory', 'Drive'):
+                for handlers in ('ContextMenuHandlers', 'PropertySheetHandlers'):
+                    self.reg(f'HKCR\\{item}\\shellex\\{handlers}\\Sharing', None, SHARING_PAGE, view=32)
+            self.reg(r'HKCR\Directory\shellex\CopyHookHandlers\Sharing', None, SHARING_COPY_HOOK, view=32)
+            # The shell asks it whether a folder is shared.
+            self.reg(r'HKCR\Network\SharingHandler', None, 'ntshrui.dll', view=32)
+            for view in (32, 64):
+                self.reg(r'HKLM\Software\win4wine', 'ShareProvider', r'C:\win2k\bin\linuxshare.dll', view=view)
         self.profile_layout()
         self.windows_skeleton()
         self.font_keys()
@@ -3036,7 +3083,8 @@ def heal_applets(dest, assets):
     # measured replaced), so heal by content, into the system directory
     # and into the native stash place_files() restores from.
     heal = [([stem + '.cpl' for stem in CPLS] + ['logon.scr'], 'cpl')]
-    heal += [([f'{name}.dll' for name in CPL_DLLS + PANEL_DLLS + PRINTER_DLLS + CLASS_DLLS], 'system32')]
+    heal += [([f'{name}.dll' for name in CPL_DLLS + PANEL_DLLS + PRINTER_DLLS + CLASS_DLLS + NETWORK_DLLS],
+              'system32')]
     for names, sub in heal:
         for name in names:
             source = assets / sub / name

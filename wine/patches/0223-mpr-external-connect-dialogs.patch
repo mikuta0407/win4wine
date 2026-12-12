@@ -10,17 +10,21 @@ and the Disconnect Network Drives dialog (its import tables).
 Wine before: stubs that failed with WN_NO_NETWORK, so XP's menu items did
 nothing.
 Change: with mprui.dll there (XP's, put in the prefix by prefix/extras.py),
-these functions call it. Without it they stay stubs.
+these functions call it. Without it they stay stubs. Windows 2000's mprui.dll
+(prefix/win2k.py) exports them without the MPRUI_ prefix: those names are
+taken when the prefixed ones are missing (it has WNetConnectionDialog1W and
+WNetDisconnectDialog1W, not WNetDisconnectDialog).
 Evidence: in the XP session on the bench: Map Network Drive and Disconnect
 from My Computer's menu open XP's dialogs; they map and disconnect drives of
-a Samba server through xp-explorer/helpers/linuxnp.c.
+a Samba server through xp-explorer/helpers/linuxnp.c. In the Windows 2000
+session, Map Network Drive opens its dialog and maps a Samba share.
 Scope: opt-in (WIN4WINE_EXTERNAL_SHELL).
 ---
- dlls/mpr/wnet.c | 39 +++++++++++++++++++++++++++++++++++++++
- 1 file changed, 39 insertions(+)
+ dlls/mpr/wnet.c | 44 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
 
 diff --git a/dlls/mpr/wnet.c b/dlls/mpr/wnet.c
-index f01eb82..c90b29e 100644
+index f01eb82..617d0f6 100644
 --- a/dlls/mpr/wnet.c
 +++ b/dlls/mpr/wnet.c
 @@ -34,6 +34,7 @@
@@ -31,7 +35,7 @@ index f01eb82..c90b29e 100644
  #include "mprres.h"
  #include "wnetpriv.h"
  
-@@ -2974,6 +2975,20 @@ DWORD WINAPI WNetGetUserW( LPCWSTR lpName, LPWSTR lpUserID, LPDWORD lpBufferSize
+@@ -2974,6 +2975,25 @@ DWORD WINAPI WNetGetUserW( LPCWSTR lpName, LPWSTR lpUserID, LPDWORD lpBufferSize
      return GetLastError();
  }
  
@@ -41,18 +45,23 @@ index f01eb82..c90b29e 100644
 +{
 +    static HMODULE mprui;
 +    HMODULE module;
++    void *proc;
 +
 +    if (!win4wine_external_shell()) return NULL;
 +    if (!mprui && (module = LoadLibraryW(L"mprui.dll")) &&
 +        InterlockedCompareExchangePointer((void **)&mprui, module, NULL))
 +        FreeLibrary(module);
-+    return mprui ? (void *)GetProcAddress(mprui, name) : NULL;
++    if (!mprui) return NULL;
++    if ((proc = GetProcAddress(mprui, name))) return proc;
++    /* Windows 2000's mprui.dll exports them without the prefix */
++    if (!strncmp(name, "MPRUI_", 6)) proc = GetProcAddress(mprui, name + 6);
++    return proc;
 +}
 +
  /*********************************************************************
   * WNetConnectionDialog [MPR.@]
   */
-@@ -3009,6 +3024,14 @@ DWORD WINAPI WNetConnectionDialog1A( LPCONNECTDLGSTRUCTA lpConnDlgStruct )
+@@ -3009,6 +3029,14 @@ DWORD WINAPI WNetConnectionDialog1A( LPCONNECTDLGSTRUCTA lpConnDlgStruct )
   */
  DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
  {
@@ -67,7 +76,7 @@ index f01eb82..c90b29e 100644
      FIXME( "(%p): stub\n", lpConnDlgStruct );
  
      SetLastError(WN_NO_NETWORK);
-@@ -3020,6 +3043,14 @@ DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
+@@ -3020,6 +3048,14 @@ DWORD WINAPI WNetConnectionDialog1W( LPCONNECTDLGSTRUCTW lpConnDlgStruct )
   */
  DWORD WINAPI WNetDisconnectDialog( HWND hwnd, DWORD dwType )
  {
@@ -82,7 +91,7 @@ index f01eb82..c90b29e 100644
      FIXME( "(%p, %08lX): stub\n", hwnd, dwType );
  
      SetLastError(WN_NO_NETWORK);
-@@ -3042,6 +3073,14 @@ DWORD WINAPI WNetDisconnectDialog1A( LPDISCDLGSTRUCTA lpConnDlgStruct )
+@@ -3042,6 +3078,14 @@ DWORD WINAPI WNetDisconnectDialog1A( LPDISCDLGSTRUCTA lpConnDlgStruct )
   */
  DWORD WINAPI WNetDisconnectDialog1W( LPDISCDLGSTRUCTW lpConnDlgStruct )
  {

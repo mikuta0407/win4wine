@@ -53,6 +53,12 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
   クライアント、ファイルとプリンタ共有、TCP/IP。メディアの INF から）を出します。TCP/IP の IP アドレスと DNS は Linux の
   値を示し、変えると Linux（NetworkManager）に届きます（XP と同じ Wine 0268〜0270、0280）。接続の共有と新しい接続の
   作成（ダイヤルアップ）は、Windows 2000 自身のポリシー（`NC_ShowSharedAccessUi`、`NC_NewConnectionWizard`）で出しません
+- ネットワーク ドライブ: 「ネットワーク ドライブの割り当て」（Windows 2000 の画面）で Samba の共有をつなぎ（XP と同じ
+  `linuxnp.dll` と gvfs、Wine 0222〜0225）、ドライブの右クリックの「切断」で外します。「ログオン時に再接続する」のドライブは
+  ログオンでつなぎ直し、相手が応答しない間は外します（`netdrive-watch`）。「ツール」の「ネットワーク ドライブの切断」の
+  一覧の画面はありません（Windows 2000 の mprui.dll に、Wine から呼べる形の関数がありません）
+- 共有: フォルダとドライブの「共有」タブ（Windows 2000 の ntshrui.dll）で、Samba の共有を作り・外します（XP と同じ
+  `linuxshare.dll` と `smb-share`。Wine 0226〜0228）。新しい共有は XP と同じく Everyone の読み取りです
 - 通知領域: Windows 2000 の stobject.dll の音量のアイコン（クリックで音量とミュート。Linux の音量に届きます。Wine
   0367）、電源のアイコン（バッテリがあるか「アイコンをタスク バーに常に表示する」のとき）、ネットワーク接続のアイコン
   （接続の「接続時にタスク バーにアイコンを表示する」。切り替えるとすぐ出入りします。Wine 0280）。どれも Windows 2000

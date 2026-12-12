@@ -65,7 +65,7 @@ def named_resource(path, rtype, name, language):
     return None if start is None else data[start:start + size]
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 42
+EXTRACT_VERSION = 43
 
 # The bitmaps installed in %SystemRoot%. The Japanese names and
 # source files were paired by hash against the installed SP4 system.
@@ -147,6 +147,12 @@ FILES = {
                      # folder operation (measured: opening the control
                      # panel or the Printers folder killed the shell).
                      'printui.dll', 'ntprint.dll',
+                     # Network drives: Wine's mpr.dll shows mprui.dll's
+                     # Map Network Drive and Disconnect dialogs (patch
+                     # 0223), which load the LAN Manager libraries.
+                     'mprui.dll', 'netui0.dll', 'netui1.dll', 'netui2.dll', 'netrap.dll',
+                     # The Sharing tab of folders and drives.
+                     'ntshrui.dll',
                      # Support files the applets look for in the
                      # system directory when they open (all three are
                      # in TXTSETUP.SIF's system32 list): inetcpl.cpl's
