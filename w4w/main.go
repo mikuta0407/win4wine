@@ -8,6 +8,7 @@ import (
 
 	"win4wine/w4w/internal/checkstaged"
 	"win4wine/w4w/internal/create"
+	"win4wine/w4w/internal/daclbackup"
 	"win4wine/w4w/internal/display"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/extract"
@@ -23,6 +24,8 @@ import (
 	"win4wine/w4w/internal/pins"
 	"win4wine/w4w/internal/progress"
 	"win4wine/w4w/internal/reactos"
+	"win4wine/w4w/internal/sharerights"
+	"win4wine/w4w/internal/showrights"
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/win2k"
 	"win4wine/w4w/internal/win7"
@@ -66,6 +69,9 @@ var commands = []command{
 	{"patch-state", "wine/patch-state.py", patchstate.Main},
 	{"progress", "scripts/progress.py", progress.Main},
 	{"check-staged", "scripts/check-staged.py", checkstaged.Main},
+	{"dacl-backup", "tools/dacl-backup.py", daclbackup.Main},
+	{"share-rights", "tools/share-rights.py", sharerights.Main},
+	{"show-rights", "tools/show-rights.py", showrights.Main},
 }
 
 func usage() {
