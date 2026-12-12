@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '51'
+VERSION = '52'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -833,6 +833,37 @@ def notepad_defaults(assets, prefix, wine):
     regedit(wine, prefix, xpreg.hive_entries(xpreg.read_inf(hivedef), 'HKCU', (r'Software\Microsoft\Notepad',)))
 
 
+# urlmon.dll's names of the security zones 0 to 4 (its REGINST's strings).
+ZONE_NAMES = ('local', 'intranet', 'trusted', 'internet', 'untrusted')
+
+
+def zone_names(assets, prefix, wine, language):
+    """The security zones' names and descriptions as XP's urlmon.dll registers
+    them (folder windows show the zone in the status bar; Internet Options
+    lists them); Wine's are English."""
+    import xpreg
+    urlmon = assets / 'ie/urlmon.dll'
+    if not urlmon.is_file():
+        return
+    strings = {}
+    for line in xpreg.reginst(urlmon, 'cp932' if language == 'ja' else 'cp1252').splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            strings[key.strip().lower()] = value.strip().strip('"')
+    zones = r'Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones'
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for zone, name in enumerate(ZONE_NAMES):
+        values = [f'"{value}"="{strings[key]}"' for value, key in (('DisplayName', 'name_' + name),
+                                                                   ('Description', 'desc_' + name))
+                  if strings.get(key)]
+        if values:
+            for root in ('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE'):
+                lines += [f'[{root}\\{zones}\\{zone}]', *values, '']
+    # Both registry views (C:\windows\regedit.exe is the 64-bit one).
+    regedit(wine, prefix, '\r\n'.join(lines) + '\r\n',
+            programs=(r'C:\windows\syswow64\regedit.exe', r'C:\windows\regedit.exe'))
+
+
 def screen_saver_mapping(wine, prefix):
     """Display Properties writes the chosen screen saver to system.ini's [boot]
     and reads it from the registry: Windows keeps that entry in the registry
@@ -1051,6 +1082,7 @@ def apply(prefix, wine):
     time_zones(assets, prefix, wine, config.get('language', 'en'))
     power_schemes(assets, prefix, wine)
     notepad_defaults(assets, prefix, wine)
+    zone_names(assets, prefix, wine, config.get('language', 'en'))
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)

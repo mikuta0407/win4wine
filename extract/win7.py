@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 33
+EXTRACT_VERSION = 34
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -399,6 +399,9 @@ def select(paths, lang_dir, lang):
     # Panel only (Wine's inetcpl.cpl opens; prefix/win7.py)
     want('Windows/System32/inetcpl.cpl', 'res/inetcpl.cpl')
     want(f'Windows/System32/{lang_dir}/inetcpl.cpl.mui', f'res/{lang_dir}/inetcpl.cpl.mui', required=False)
+    # Read for the security zones' names and descriptions only (media.json;
+    # Wine's urlmon has English ones, which Internet Options lists)
+    want(f'Windows/System32/{lang_dir}/urlmon.dll.mui', 'strings/urlmon.dll.mui', required=False)
     # The translations of the network components' INF strings (their names),
     # which Wine's setupapi reads from DriverStore\<language> as Windows 7 does
     for path in paths:
@@ -655,6 +658,19 @@ def font_names(paths, fonts):
     return dict(sorted(names.items()))
 
 
+# urlmon.dll's strings of the security zones 0 to 4, as Windows 7 registers
+# them (its REGINST's NAME_*_LH and DESC_*, which its .mui translates).
+ZONE_STRINGS = ((4126, 4131), (4127, 4132), (4128, 4133), (4129, 4134), (4130, 4135))
+
+
+def zone_names(mui):
+    """The security zones' [name, description], from urlmon.dll.mui."""
+    if not mui or not mui.is_file():
+        return []
+    table = media.string_table(mui)
+    return [[table.get(name, ''), table.get(description, '')] for name, description in ZONE_STRINGS]
+
+
 def extract(iso, output):
     iso, output = iso.resolve(strict=True), output.resolve()
     if output.exists():
@@ -731,7 +747,8 @@ def extract(iso, output):
         (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         (output / 'media.json').write_text(json.dumps(
             {'lang': lang, 'ui_language': lang_dir, 'image': int(index), 'edition': edition,
-             'extract_version': EXTRACT_VERSION}, indent=2) + '\n')
+             'zones': zone_names(muis.get('urlmon.dll.mui')),
+             'extract_version': EXTRACT_VERSION}, indent=2, ensure_ascii=False) + '\n')
         print(f'Extracted {len(manifest)} files of Windows 7 {edition} ({lang_dir}) to {output}')
 
 

@@ -365,3 +365,4 @@
 0365-netcfgx-class-installer.patch
 0366-user32-loadtransparent-rle.patch
 0367-winmm-preferred-device-init.patch
+0368-urlmon-shell-zone-names.patch

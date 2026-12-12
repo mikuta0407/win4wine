@@ -211,7 +211,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   マニフェストから `fonts.json` に読みます）。
 - 「ネットワークとインターネット」の「インターネット オプション」: Wine の inetcpl.cpl が開きます。コントロール パネルでの名前・説明・
   アイコンは Windows 7 の inetcpl.cpl（`C:\w7\res`）のもので、`win7.py stage` が一度だけ登録します。Windows 7 のタスクのリンクは
-  Internet Explorer の登録を条件にしているので出ません。
+  Internet Explorer の登録を条件にしているので出ません。「セキュリティ」のタブのゾーンの名前と説明は、メディアの urlmon.dll.mui
+  から抽出時に読み（`media.json`）、`win7.py stage` がレジストリに入れます（Windows 7 と同じ「制限付きサイト」など。Wine 0368）。
 - 「コンピューターの簡単操作」と「自動再生」: Windows 7 の画面は開きますが、拡大鏡・ナレーター・自動再生などを Linux 側に結ぶものが
   無いので入れていません（カテゴリは「表示する項目がありません」になります）。
 - コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`

@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 25
+VERSION = 26
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -1013,6 +1013,31 @@ def branding(prefix, assets):
             prefix.place(source / name, target / folder / name)
 
 
+ZONES_KEY = r'Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones'
+
+
+def zone_names(prefix, assets):
+    """The security zones' names and descriptions in the media's language, as
+    Windows 7's urlmon.dll registers them (extract/win7.py, media.json);
+    Wine's are English, and Internet Options lists them."""
+    zones = json.loads((assets / 'media.json').read_text()).get('zones', [])
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for zone, (name, description) in enumerate(zones):
+        values = [f'"{value}"="{text}"' for value, text in (('DisplayName', name), ('Description', description))
+                  if text]
+        for root in ('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE'):
+            lines += [f'[{root}\\{ZONES_KEY}\\{zone}]', *values, '']
+    if not zones:
+        return
+    registry = prefix.path / 'drive_c/w7/zones.reg'
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-16')
+    # Both registry views
+    for regedit in ('regedit', r'C:\windows\syswow64\regedit.exe'):
+        prefix.run(regedit, '/s', windows_path(registry), timeout=600)
+    registry.unlink()
+
+
 def wow64_files(prefix, assets, ui):
     """The 32-bit shell DLLs (and Common Controls 6) in C:\\w7\\wow64, from extract/win7.py's SysWOW64 files."""
     wow64 = prefix.path / 'drive_c/w7/wow64'
@@ -1585,6 +1610,7 @@ def stage(dest, wine=None):
                 prefix.wow64_registry(assets)
             wow64_files(prefix, assets, json.loads((assets / 'media.json').read_text())['ui_language'])
             prefix.overrides()
+            zone_names(prefix, assets)
         prefix.registrations()
         if config.get('assets') and (not wine_current or applied[:1] != [str(VERSION)]):
             # After Wine's update, and once for prefixes that a Wine update before

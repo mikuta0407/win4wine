@@ -1,0 +1,63 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon: the shells' own names of the standard zones
+
+Purpose: in the XP and Windows 7 shells, Internet Options named the
+security zones in Wine's words ("マイ コンピューター", "制限済みサイト").
+Windows behavior: GetZoneAttributes gives a zone's DisplayName and
+Description from the registry, where urlmon.dll's REGINST wrote them in
+the system's language (XP's media: "マイ コンピュータ", "制限付きサイト";
+Windows 7's: "コンピューター").
+Wine before: for zones 0 to 4 the names are Wine's own translations,
+whatever the registry has.
+Change: in the Windows 2000, XP and Windows 7 sessions, whose prefixes
+write their media's names (prefix/win2k.py, prefix/extras.py,
+prefix/win7.py), the standard zones' names and descriptions come from
+the registry, as on Windows.
+Scope: IInternetZoneManager::GetZoneAttributes for zones 0 to 4 in
+those sessions; ReactOS's session and plain Wine keep Wine's.
+---
+ dlls/urlmon/sec_mgr.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/urlmon/sec_mgr.c b/dlls/urlmon/sec_mgr.c
+--- a/dlls/urlmon/sec_mgr.c
++++ b/dlls/urlmon/sec_mgr.c
+@@ -33,6 +33,7 @@
+ #include "shlwapi.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(urlmon);
+ static const WCHAR wszZonesKey[] =
+@@ -1411,6 +1412,14 @@
+ /********************************************************************
+  *      IInternetZoneManager_GetZoneAttributes
+  */
++/* The Windows 2000, XP and Windows 7 shells' prefixes have their media's
++ * names and descriptions of the standard zones in the registry. */
++static BOOL registry_zone_names(void)
++{
++    enum win4wine_shell shell = win4wine_shell();
++    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K;
++}
++
+ static HRESULT WINAPI ZoneMgrImpl_GetZoneAttributes(IInternetZoneManagerEx2* iface,
+                                                     DWORD dwZone,
+                                                     ZONEATTRIBUTES* pZoneAttributes)
+@@ -1433,7 +1442,14 @@
+     if (FAILED(hr))
+         TRACE("Zone %ld not in HKLM\n", dwZone);
+ 
+-    if (dwZone < 5) {
++    if (dwZone < 5 && registry_zone_names()) {
++        /* as Windows: the names that the shell's own urlmon.dll registered,
++         * in the media's language */
++        get_string_from_reg(hcu, hklm, L"DisplayName",
++                            pZoneAttributes->szDisplayName, ARRAY_SIZE(pZoneAttributes->szDisplayName));
++        get_string_from_reg(hcu, hklm, L"Description",
++                            pZoneAttributes->szDescription, ARRAY_SIZE(pZoneAttributes->szDescription));
++    } else if (dwZone < 5) {
+         /* For the standard zones (0-4), ignore the name and description in the registry and return
+          * a name and description in the user's own language. */
+         LoadStringW(urlmon_instance, IDS_SEC_ZONE0_NAME + dwZone,
