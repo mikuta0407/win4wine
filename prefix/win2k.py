@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 78
+VERSION = 79
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -220,7 +220,9 @@ COMPANION_FILES = ('getuname.dll', 'msvcp50.dll', 'msswch.dll',
                    'imgcmn.dll', 'profmap.dll',
                    # Resource libraries loaded by name at run time:
                    # the account manager's and the mail engine's.
-                   'acctres.dll', 'inetres.dll')
+                   'acctres.dll', 'inetres.dll',
+                   # desk.cpl's extensions (DISPLAY_PAGES).
+                   'plustab.dll', 'deskadp.dll', 'deskmon.dll', 'deskperf.dll')
 # The Program Files applications the Start menu names, each with its
 # whole folder as a genuine install has it (extract/win2k.py's
 # 'program-files' groups, keyed by the folder below Program Files).
@@ -974,6 +976,35 @@ CLASS_SERVERS = (
     ('{30D02401-6A81-11D0-8274-00C04FD5AE38}', 'shdocvw.dll'),
     ('{FF393560-C2A7-11CF-BFF4-444553540000}', 'shdocvw.dll'),
     ('{7BD29E00-76C1-11CF-9DD0-00A0C9034933}', 'shdocvw.dll'),
+    # Display Properties' extensions (DISPLAY_PAGES).
+    ('{41E300E0-78B6-11CE-849B-444553540000}', 'plustab.dll'),
+    ('{42071712-76D4-11D1-8B24-00A0C9068FF3}', 'deskadp.dll'),
+    ('{42071713-76D4-11D1-8B24-00A0C9068FF3}', 'deskmon.dll'),
+    ('{F92E8C40-3D33-11D2-B1AA-080036A75B03}', 'deskperf.dll'),
+)
+# desk.cpl's property sheet extensions as hivesft.inf registers them:
+# the Effects tab of Display Properties ("Desk") and the Adapter, Monitor
+# and Troubleshooting pages of its Advanced dialog ("Device"). hivesft.inf
+# also names shell32's DeskHtmlExt under "Desk" (the Web tab); with it
+# desk.cpl leaves out its own Background tab, and shell32's page added Web
+# but no Background, so it is not registered (no Web tab, as noted in
+# docs/win2k.md). The Panning page {42071714} and ICM's monitor page have
+# no file on the medium's i386 folder outside DRIVER.CAB.
+DISPLAY_PAGES = (
+    ('Desk', 'PlusPack CPL Extension', '{41E300E0-78B6-11ce-849B-444553540000}'),
+    ('Device', 'Display Adapter CPL Extension', '{42071712-76d4-11d1-8b24-00a0c9068ff3}'),
+    ('Device', 'Display Monitor CPL Extension', '{42071713-76d4-11d1-8b24-00a0c9068ff3}'),
+    ('Device', 'Display TroubleShoot CPL Extension', '{f92e8c40-3d33-11d2-b1aa-080036a75b03}'),
+)
+# The desktop classes' default values, which HIVECLS.INF writes as
+# literals. The shell shows LocalizedString (NAMESPACE_STRINGS), but the
+# Effects tab's desktop icon list reads the default value, which was
+# Wine's English name ("My Computer", "Trash").
+NAMESPACE_NAMES = (
+    ('{20D04FE0-3AEA-1069-A2D8-08002B30309D}', {'ja': 'マイ コンピュータ', 'en': 'My Computer'}),
+    ('{450D8FBA-AD25-11D0-98A8-0800361B1103}', {'ja': 'マイ ドキュメント', 'en': 'My Documents'}),
+    ('{208D2C60-3AEA-1069-A2D7-08002B30309D}', {'ja': 'マイ ネットワーク', 'en': 'My Network Places'}),
+    ('{645FF040-5081-101B-9F08-00AA002F954E}', {'ja': 'ごみ箱', 'en': 'Recycle Bin'}),
 )
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # The code pages Wine records for each language (locale_current)
@@ -1943,6 +1974,13 @@ class Prefix:
             key = 'HKCR\\CLSID\\' + clsid + '\\InprocServer32'
             self.reg(key, None, dll, view=32)
             self.reg(key, 'ThreadingModel', 'Apartment', view=32)
+        for folder, name, clsid in DISPLAY_PAGES:
+            self.reg(r'HKLM\Software\Microsoft\Windows\CurrentVersion\Controls Folder' + '\\' + folder
+                     + r'\shellex\PropertySheetHandlers' + '\\' + name, None, clsid, view=32)
+            self.reg(r'HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved',
+                     clsid, name, view=32)
+        for clsid, names in NAMESPACE_NAMES:
+            self.reg('HKCR\\CLSID\\' + clsid, None, names[self.lang], view=32)
         # The folder-view control the Web view templates host
         # (CDefViewOC), in the full form shell32's registration script
         # writes it (REGINST, [RegShellObjects]): name, expand-string

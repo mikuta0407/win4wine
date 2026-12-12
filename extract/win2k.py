@@ -65,7 +65,7 @@ def named_resource(path, rtype, name, language):
     return None if start is None else data[start:start + size]
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 44
+EXTRACT_VERSION = 45
 
 # The bitmaps installed in %SystemRoot%. The Japanese names and
 # source files were paired by hash against the installed SP4 system.
@@ -285,7 +285,12 @@ FILES = {
                      'batt.dll', 'mdminst.dll', 'netcfgx.dll',
                      'sti_ci.dll', 'msports.dll',
                      # The logon screen's strings are read from winlogon.exe (greeter/).
-                     'winlogon.exe'), 'system32'),
+                     'winlogon.exe',
+                     # Display Properties' Effects tab (plustab.dll) and the
+                     # Adapter, Monitor and Troubleshooting pages of its
+                     # Advanced dialog (deskadp, deskmon, deskperf), which
+                     # hivesft.inf registers as desk.cpl's extensions.
+                     'plustab.dll', 'deskadp.dll', 'deskmon.dll', 'deskperf.dll'), 'system32'),
     # The control panel applets of a default Windows 2000 Professional
     # install, and its logon screen saver. prefix/win2k.py stages them
     # and overrides Wine's same-named builtins to the genuine files.

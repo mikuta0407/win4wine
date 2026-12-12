@@ -66,6 +66,8 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
   （w2k-explorer.exe だけがメディアの HTML エンジンを読み、ほかのプログラムには mshtml がありません）
 - エクスプローラ バー: 「フォルダ」（フォルダのツリー）、「お気に入り」、「履歴」（「今日」など）を、メディアの Internet Explorer 6 の
   shdocvw.dll で出します
+- 画面のプロパティの「効果」タブ（デスクトップのアイコン、視覚効果）と、「設定」の「詳細」の「アダプタ」「モニタ」
+  「トラブルシューティング」（Windows 2000 の plustab.dll、deskadp.dll、deskmon.dll、deskperf.dll）
 - 自動再生: CD とディスク イメージの autorun.inf を Windows 2000 と同じく実行します（ダイアログはありません。
   Shift で飛ばせ、NoDriveTypeAutoRun の CD-ROM のビットと Cdrom サービスの Autorun に従います。
   `autoplay.exe --watch`。Windows 2000 の Explorer は Wine のドライブからは AutoRun を取りません）
@@ -108,6 +110,8 @@ Windows のセキュリティ、ログオフの各ダイアログは PR の Pyth
 ## まだ無いもの
 
 - 「検索」のバーは枠と上のボタンだけで、中身（検索アシスタントのページ）が出ません
+- 画面のプロパティの「Web」タブ（shell32 の DeskHtmlExt）。登録すると Windows 2000 と同じく「背景」タブが shell32 のものに
+  替わりますが、その「背景」が出ないので登録していません
 - PR の文字の送り幅の Windows 2000 だけの違い（PR の 0179、0181）と擬似の太字（0064）。XP では Wine と同じ値で、
   Windows 2000 だけの違いは手元に Windows 2000 が無く確かめられないので入れていません
 
