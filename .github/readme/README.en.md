@@ -153,7 +153,7 @@ cd ~/win4wine
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
 `--greeter` makes the login screen the shell's own too (without it, the current login screen stays).
-Wine is built from source: about 90 minutes on 4 cores.
+From a release's tag, Wine is downloaded already built (elsewhere, master for example, Wine is built: about 90 minutes on 4 cores).
 
 **3. Reboot**
 
