@@ -1069,19 +1069,10 @@ func create(assets, prefix, wine string) error {
 	return nil
 }
 
-// linuxApps is the run of scripts/linux_apps.py, which the trimmed
-// xp-explorer folder does not have: Python could not open the file
-// (status 2), and check=True raised.
+// linuxApps adds the Linux applications to the Start menu with the
+// session's helper (.local/bridge/linux-apps), as scripts/setup.sh does.
 func linuxApps(prefix, wine string, env []string) {
-	script := filepath.Join(Root(), "scripts/linux_apps.py")
-	python := "/usr/bin/python3"
-	cmd := []string{python, script, prefix, "--wine", wine}
-	if pyshutil.IsFile(script) {
-		xputil.Run(env, true, 0, cmd...)
-		return
-	}
-	fmt.Fprintf(os.Stderr, "%s: can't open file %s: [Errno 2] No such file or directory\n", python, pystr.Repr(script))
-	panic(&winerun.CalledProcessError{Cmd: cmd, Status: 2})
+	xputil.Run(env, true, 0, filepath.Join(winerun.Root(), ".local/bridge/linux-apps"), prefix, "--wine", wine)
 }
 
 func writeUTF16(path, text string) error {
