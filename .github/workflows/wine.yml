@@ -1,13 +1,15 @@
-# Wine with win4wine's patches, built on Debian 13 (trixie) for machines that
-# would take hours to build it (scripts/setup.sh --wine-install).
+# A release's builds, made on Debian 13 (trixie): Wine with win4wine's patches
+# and w4w for amd64, 386 and arm64. scripts/setup.sh run from a release's tag
+# downloads them instead of building them (Wine takes hours on a slow machine).
 #
 # - a tag vX.Y.Z: attached to that tag's release (made as a draft if there is none)
 # - by hand (Actions > Wine > Run workflow): an artifact of the run
 # - a pull request that changes wine/: built, to see that it still builds
 #
-# The release gets the binaries with their licenses, the patched source they
-# were built from (the LGPL's corresponding source) and SHA256SUMS
-# (scripts/wine-package.sh).
+# The release gets Wine with its licenses, the patched source it was built
+# from (the LGPL's corresponding source, scripts/wine-package.sh), w4w's
+# binaries and SHA256SUMS of them all, which setup.sh checks. A tag with a
+# hyphen (v0.19.0-rc.1) makes a prerelease.
 name: Wine
 
 on:
@@ -18,6 +20,7 @@ on:
     paths:
       - 'wine/**'
       - 'scripts/wine-package.sh'
+      - 'w4w/**'
       - '.github/workflows/wine.yml'
 
 concurrency:
@@ -47,6 +50,15 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: w4w
+        run: |
+          mkdir -p dist
+          cd w4w
+          for arch in amd64 386 arm64; do
+            GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+              go build -trimpath -buildvcs=false -o "../dist/w4w-linux-$arch" .
+          done
+
       - name: Build
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -61,6 +73,9 @@ jobs:
           fi
           echo "label=$label" >> "$GITHUB_ENV"
           scripts/wine-package.sh "$label" dist
+          # One SHA256SUMS for Wine's files and w4w's
+          (cd dist && sha256sum w4w-linux-amd64 w4w-linux-386 w4w-linux-arm64) >> dist/SHA256SUMS
+          cat dist/SHA256SUMS
         shell: bash
 
       - name: Artifact
@@ -78,12 +93,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # Beside w4w's binaries, which have w4w/SHA256SUMS of their own
-          mv dist/SHA256SUMS dist/SHA256SUMS-wine
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-              --title "$GITHUB_REF_NAME" --notes "Wine with win4wine's patches: see README.win4wine in the archive."
+            pre=
+            [[ $GITHUB_REF_NAME == *-* ]] && pre=--prerelease
+            gh release create "$GITHUB_REF_NAME" dist/* --draft $pre --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes "Release notes to come."
           fi
         shell: bash

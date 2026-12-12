@@ -48,6 +48,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--dpi N` | the screen's DPI (XP's "DPI setting"): 96 (normal), 120 (large) or any value from 19 to 480; for the XP shell, the Linux applications in its session and the Welcome screen |
 | `--wayland` | also install the Wayland session "XP Shell (Wine, Wayland)" (builds labwc and wlroots): a scale per monitor, scales such as 125% or 150%, XP frames for Wayland applications; with `--greeter` it becomes the Welcome screen's default session. **Even more experimental than the X11 session** (tested less, with known limits; [docs/wayland.md](../../docs/wayland.md)) |
 | `--wine-install DIR` | use a Wine built on another Debian 13 machine (a copy of its `.local/wine-install`) instead of building it here |
+| `--build-wine` | build Wine here even from a release's tag, instead of downloading the release's build |
 | `--jobs N` | parallel jobs for the Wine build (default: the number of CPUs) |
 | `--no-shadowfb` | on a virtual machine, leave the way X draws as it is (step 8 of "2. What the script does") |
 | `--shell reactos` | set up ReactOS's shell instead of XP's (no `--media`; see "The ReactOS shell" below) |
@@ -60,8 +61,9 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 ## 2. What the script does
 
 1. Installs packages (Wine's build dependencies, Xorg, fcitx5 + Mozc, …), and LightDM if there is no display manager.
-2. Fetches Wine 11.0, applies the patches and builds it (`.local/wine-install`; about 90 minutes on 4 cores; log in `.local/wine-build.log`).
-   While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
+2. Sets up Wine (`.local/wine-install`). From a release's tag it downloads the Wine and w4w built for that release (Wine on
+   x86_64; w4w also for i386 and ARM64), checked against the release's SHA256SUMS. Elsewhere (master, for example) it fetches
+   Wine 11.0, applies the patches and builds it (about 90 minutes on 4 cores; log in `.local/wine-build.log`). While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
 3. Builds the bridge (the WM, the tray bridge and the proxy windows). The WM (`bridge-wm/wm.c`) and the tray bridge
    (`bridge-wm/tray.c`) need gcc and the headers of libxcb, GLib and GdkPixbuf (setup.sh installs them); the setup stops
    if they do not build.

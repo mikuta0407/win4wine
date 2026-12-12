@@ -4,13 +4,13 @@
 #
 #   scripts/setup.sh --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
-#                    [--wine-install DIR | --jobs N]
+#                    [--wine-install DIR | --build-wine] [--jobs N]
 #   scripts/setup.sh --shell reactos [--lang ja|en] [--theme T] [--greeter] [--dpi N]
-#                    [--wayland] [--wine-install DIR | --jobs N]
+#                    [--wayland] [--wine-install DIR | --build-wine] [--jobs N]
 #   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
-#                    [--wine-install DIR | --jobs N]
+#                    [--wine-install DIR | --build-wine] [--jobs N]
 #   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wayland]
-#                    [--wine-install DIR | --jobs N]
+#                    [--wine-install DIR | --build-wine] [--jobs N]
 #
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
 #                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell win2k,
@@ -56,6 +56,8 @@
 #                  use a Wine built elsewhere with this repository's patches (the
 #                  .local/wine-install of another Debian 13 machine, copied anywhere)
 #                  instead of building it here
+#   --build-wine   build Wine here even from a release's tag, whose release
+#                  has it built (downloaded otherwise; about 1.5 hours on 4 cores)
 #   --jobs N       parallel jobs for the Wine build (default: the number of CPUs)
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
@@ -80,6 +82,7 @@ dpi=
 smoothing=
 wayland=no
 prebuilt=
+build_wine=no
 shadowfb=yes
 while (($#)); do
     case $1 in
@@ -94,6 +97,7 @@ while (($#)); do
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
+        --build-wine) build_wine=yes; shift ;;
         --wine-install) prebuilt=$(realpath -e -- "${2:?--wine-install needs a directory}"); shift 2 ;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) printf 'Unknown option %s (see --help)\n' "$1" >&2; exit 2 ;;
@@ -294,7 +298,7 @@ else
         libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev librsvg2-common
         # w4w (w4w/: prefix creation and media extraction): a release's binary,
         # or built with Go (installed only then)
-        curl ca-certificates
+        curl ca-certificates xz-utils
         # My Network Places: mDNS (session/network-places.c)
         avahi-daemon
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c),
@@ -415,14 +419,37 @@ make_locale() {
 }
 
 step 'Tools'
-# Prefix creation, media extraction and the build helpers (w4w/, in Go). A
-# release checkout takes the release's binary for this machine, checked
-# against w4w/SHA256SUMS (w4w/release.sh); anything else, or no download,
-# builds it with Go, which is installed for that.
+# A release checkout (its tag, with w4w/ and wine/ as tagged) takes the
+# release's own builds: w4w for this machine and, on x86_64, Wine, which
+# .github/workflows/wine.yml attaches to the release with their SHA256SUMS.
+# Anything else, or a failed download, builds them here.
 w4w=$local/bin/w4w
+release_tag=$(git -C "$root" describe --tags --exact-match 2>/dev/null) || release_tag=
+release_url=https://github.com/mikuta0407/win4wine/releases/download/$release_tag
+# release_asset NAME DEST: the release's file NAME at DEST, checked against the
+# release's SHA256SUMS
+release_asset() {
+    local want
+    [[ -n $release_tag ]] || return 1
+    if [[ ! -s $local/release-sums/$release_tag ]]; then
+        mkdir -p "$local/release-sums"
+        curl -fsSL --retry 3 -o "$local/release-sums/$release_tag" "$release_url/SHA256SUMS" ||
+            { rm -f "$local/release-sums/$release_tag"; return 1; }
+    fi
+    want=$(awk -v name="$1" '$2 == name { print $1 }' "$local/release-sums/$release_tag")
+    [[ -n $want ]] || return 1
+    [[ -f $2 && $(sha256sum < "$2" | cut -d' ' -f1) == "$want" ]] && return 0
+    mkdir -p "$(dirname "$2")"
+    curl -fL --retry 3 --progress-bar -o "$2.download" "$release_url/$1" || { rm -f "$2.download"; return 1; }
+    if [[ $(sha256sum < "$2.download" | cut -d' ' -f1) != "$want" ]]; then
+        printf '%s does not match the release'"'"'s SHA256SUMS\n' "$1" >&2
+        rm -f "$2.download"
+        return 1
+    fi
+    mv -f "$2.download" "$2"
+}
 w4w_release() {
-    local tag arch want
-    tag=$(git -C "$root" describe --tags --exact-match 2>/dev/null) || return 1
+    local arch
     git -C "$root" diff --quiet HEAD -- w4w || return 1
     case $(uname -m) in
         x86_64) arch=amd64 ;;
@@ -430,23 +457,9 @@ w4w_release() {
         aarch64|arm64) arch=arm64 ;;
         *) return 1 ;;
     esac
-    want=$(awk -v name="w4w-linux-$arch" '$2 == name { print $1 }' "$root/w4w/SHA256SUMS" 2>/dev/null)
-    [[ -n $want ]] || return 1
-    if [[ -x $w4w && $(sha256sum < "$w4w" | cut -d' ' -f1) == "$want" ]]; then
-        printf 'w4w: the %s binary\n' "$tag"
-        return 0
-    fi
-    mkdir -p "$local/bin"
-    curl -fsSL --retry 3 -o "$w4w.download" \
-        "https://github.com/mikuta0407/win4wine/releases/download/$tag/w4w-linux-$arch" || { rm -f "$w4w.download"; return 1; }
-    if [[ $(sha256sum < "$w4w.download" | cut -d' ' -f1) != "$want" ]]; then
-        printf 'w4w: the downloaded binary does not match w4w/SHA256SUMS; building it instead\n' >&2
-        rm -f "$w4w.download"
-        return 1
-    fi
-    chmod 755 "$w4w.download"
-    mv -f "$w4w.download" "$w4w"
-    printf 'w4w: downloaded the %s binary\n' "$tag"
+    release_asset "w4w-linux-$arch" "$w4w" || return 1
+    chmod 755 "$w4w"
+    printf 'w4w: the %s release'"'"'s build\n' "$release_tag"
 }
 if ! w4w_release; then
     if ! command -v go >/dev/null; then
@@ -469,6 +482,28 @@ fi
 
 step 'Wine'
 wine=$local/wine-install/bin/wine
+# The release's Wine, built with this checkout's patches, as .local/wine-install
+wine_release() {
+    local name=win4wine-wine-$release_tag archive unpack
+    [[ -n $release_tag && $build_wine == no && $(uname -m) == x86_64 ]] || return 1
+    git -C "$root" diff --quiet HEAD -- wine || return 1
+    archive=$local/release-wine/$name-linux-amd64.tar.xz
+    printf 'Downloading the %s release'"'"'s Wine\n' "$release_tag"
+    release_asset "$name-linux-amd64.tar.xz" "$archive" || return 1
+    unpack=$local/wine-install.unpack
+    rm -rf "$unpack"
+    mkdir -p "$unpack"
+    tar -C "$unpack" -xJf "$archive" || { rm -rf "$unpack"; return 1; }
+    if [[ ! -f $unpack/$name/lib/wine/x86_64-windows/win4wine-controls.dll ||
+          $(cat "$unpack/$name/win4wine-patches" 2>/dev/null) != "$patches" ]]; then
+        printf 'The release'"'"'s Wine was not built with the patches of this checkout\n' >&2
+        rm -rf "$unpack"
+        return 1
+    fi
+    rm -rf "$local/wine-install"
+    mv "$unpack/$name" "$local/wine-install"
+    rm -rf "$unpack" "$local/release-wine"
+}
 # The patches of this checkout; a build records those it was made with.
 patches=$("$w4w" patch-state --digest "$root/wine/patches")
 if [[ -n $prebuilt ]]; then
@@ -479,7 +514,7 @@ if [[ -n $prebuilt ]]; then
     [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) == "$patches" ]] ||
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
 elif [[ -x $wine && -f $local/wine-install/lib/wine/x86_64-windows/win4wine-controls.dll &&
-        $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]]; then
+        $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
     # Kept whatever its kind: a rebuild takes hours on a slow machine.
     kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
     printf 'Built: %s (%s build)\n' "$("$wine" --version)" "$kind"
