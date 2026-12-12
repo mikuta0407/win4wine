@@ -1976,7 +1976,7 @@ static void tray_start(void)
     }
 }
 
-/* Window snapping, opt-in (session.json "window_snap"), as Windows 7 does:
+/* Window snapping (session.json "window_snap", on by default), as Windows 7 does:
  * Win+Left and Win+Right put the foreground window on half of its monitor's
  * work area, Win+Up maximizes it and Win+Down restores or minimizes it.
  * Dragging a caption to the left or right edge of the screen snaps the

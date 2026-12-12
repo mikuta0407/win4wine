@@ -1,21 +1,22 @@
 # オリジナル機能
 
 win4wine は XP の見た目と動きをそのまま再現するのが基本ですが、XP には無い機能もいくつか足しています。
-XP と ReactOS のシェルでは、どれも既定ではオフで、`session.json`（ReactOS のシェルなら `reactos-session.json`）で
-選んだときだけ動きます。オフのときの動きは XP と同じです。Windows 7 のシェルでは、Windows 7 にある機能（窓の寄せ）は既定でオンです。
+窓の寄せはどのシェルでも既定でオンで、`session.json`（ReactOS のシェルなら `reactos-session.json`、Windows 7 は
+`win7-session.json`、Windows 2000 は `win2k-session.json`）に `"window_snap": false` と書くとオフになります。オフのときの動きは
+XP と同じです。
 
 ## 窓の寄せ（`window_snap`）
 
-Windows 7 の Aero Snap のように、窓を画面の左右の半分に寄せたり、最大化したりできます。Windows 7 のシェルでは既定でオンで、
-`win7-session.json` に `"window_snap": false` と書くとオフになります。
+Windows 7 の Aero Snap のように、窓を画面の左右の半分に寄せたり、最大化したりできます。どのシェルでも既定でオンです。
+オフにするには、シェルの設定ファイルに次のように書きます。
 
 ```json
 {
-  "window_snap": true
+  "window_snap": false
 }
 ```
 
-次にログインしたときから効きます。XP のシェルと ReactOS のシェル、X11 と Wayland のセッションのどれでも使えます。
+次にログインしたときから効きます。XP、ReactOS、Windows 7、Windows 2000 のシェル、X11 と Wayland のセッションのどれでも使えます。
 Wine の窓にも、Linux のアプリの窓（XP の枠を付けたもの）にも同じように効きます。
 
 ### 操作

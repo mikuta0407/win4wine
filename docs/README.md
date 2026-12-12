@@ -10,7 +10,7 @@
 | [windows7.md](windows7.md) | Windows 7 のシェル（実験的）。Windows 7 の ISO から作るセッション、取り出すファイル、部品のマニフェストからのレジストリ、prefix、制限 |
 | [win2k.md](win2k.md) | Windows 2000 のシェル（試作、PR #14 の引き継ぎ）。SP4 のメディアから作るセッション、できることとまだ無いもの |
 | [wayland.md](wayland.md) | Wayland のセッション（試験中）。パッチを当てた labwc、モニターごとの倍率、X11 のセッションとの違い |
-| [original-features.md](original-features.md) | XP には無いオリジナル機能（既定はオフ）。窓の寄せ（`window_snap`） |
+| [original-features.md](original-features.md) | XP には無いオリジナル機能。窓の寄せ（`window_snap`、既定でオン） |
 
 使い方と導入は、リポジトリの [README](../README.md) と [INSTALL.md](../INSTALL.md) にあります。
 

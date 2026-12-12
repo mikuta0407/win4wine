@@ -210,7 +210,7 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   タスク マネージャー（`taskmgr.exe`）を起動し、もう開いていれば前に出します。Wayland のセッションでは labwc の `rc.xml` の
   キーの割り当てが同じ行を書きます。最小化で有効な窓が無くなったときは、WM がデスクトップにフォーカスを渡し、キーボードが
   どこにも届かない状態を残しません（LunaticOS から）。
-- **窓の寄せ（`window_snap` のとき。Windows 7 のシェルでは既定）**: proxy が Win+←/→/↑/↓、Win+Shift+矢印、Win+Home を
+- **窓の寄せ（`window_snap`。既定でオン）**: proxy が Win+←/→/↑/↓、Win+Shift+矢印、Win+Home を
   `RegisterHotKey` で受け取り、前面の窓（Linux の窓に
   フォーカスがあればその枠）を作業領域の左右の半分に寄せたり、最大化・元に戻す・最小化したりします。寄せる前の位置は proxy が
   覚えていて、Win+↓ や反対側の Win+矢印で戻します。X11 のセッションでは、Wine の移動のループが送る EVENT_SYSTEM_MOVESIZESTART/END

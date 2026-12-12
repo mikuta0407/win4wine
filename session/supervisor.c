@@ -1739,10 +1739,10 @@ static char *resolve(const char *name, const char *value)
     return result;
 }
 
-/* session.json "window_snap", true by default in the Windows 7 session. */
+/* session.json "window_snap", true by default in every shell's session. */
 static bool window_snap(Json *config)
 {
-    return json_truthy(config, "window_snap", !strcmp(json_str(config, "shell", "xp"), "win7"));
+    return json_truthy(config, "window_snap", true);
 }
 
 static void setup(const char *config_path)
@@ -1811,7 +1811,7 @@ static void setup(const char *config_path)
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
-     * edge): Windows 7 has it, so its session has it by default; opt-in for XP and ReactOS. */
+     * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
     if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
     Json *im = json_get(S.config, "input_method");
