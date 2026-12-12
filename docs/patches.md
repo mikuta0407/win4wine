@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 369 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 370 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -552,7 +552,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | 0351 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | 0352 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 
-### Windows 2000 のシェル（0353〜0369）
+### Windows 2000 のシェル（0353〜0370）
 
 Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引き継いだもの）のためのものです。
 
@@ -575,6 +575,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0367 | winmm: `waveOutMessage`・`waveInMessage` の `DRVM_MAPPER_PREFERRED_GET` が、先にデバイスを一覧してから既定のデバイスを答える（Windows はプロセスの最初の呼び出しでも既定のデバイスを返す）。前はプロセスで最初の winmm の呼び出しだと -1（デバイス無し）を返し、Windows 2000 の stobject.dll が続く `mixerGetID` に失敗して、通知領域の音量のアイコンを出さなかった | なし |
 | 0368 | urlmon: 標準のゾーン（0〜4）の名前と説明を、Windows と同じくレジストリから返す。prefix がメディアの urlmon.dll の名前を入れる（Windows 2000・XP は REGINST、Windows 7 は urlmon.dll.mui）。前は Wine の訳（「マイ コンピューター」「制限済みサイト」）で、インターネット オプションの名前が XP・Windows 7 と違っていた | Windows 2000・XP・Windows 7 のシェル（ReactOS と素の Wine は Wine の訳） |
 | 0369 | user32・comctl32: WM_SETFONT で、高さを項目の整数倍にするリスト ボックスを新しい項目の高さに合わせ直す（XP で測った動き）。前はシステム フォントの 18 px のままで、Windows 2000 の「日付と時刻」の空の AM/PM 欄が時刻の枠の下に白くはみ出していた | 常に（Windows と同じ動き） |
+| 0370 | opengl32: glDrawBuffer を呼ばない単一バッファのコンテキストは前面バッファに描くとみなし、glFlush で画面に出す（Windows と同じ）。前は何も表示されず、Windows 2000 の「3D パイプ」が真っ黒だった（XP のものはダブル バッファで、影響なし） | 常に（Windows と同じ動き） |
 
 ## 並び順の考え方
 

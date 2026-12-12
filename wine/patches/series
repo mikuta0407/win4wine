@@ -367,3 +367,4 @@
 0367-winmm-preferred-device-init.patch
 0368-urlmon-shell-zone-names.patch
 0369-user32-listbox-setfont-integral-height.patch
+0370-opengl32-single-buffered-front-present.patch

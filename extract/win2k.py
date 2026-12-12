@@ -65,7 +65,7 @@ def named_resource(path, rtype, name, language):
     return None if start is None else data[start:start + size]
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 43
+EXTRACT_VERSION = 44
 
 # The bitmaps installed in %SystemRoot%. The Japanese names and
 # source files were paired by hash against the installed SP4 system.
@@ -309,6 +309,12 @@ FILES = {
     'setupapi.dll': 'resources',
     # The desktop's browser icon is read from the local module as data.
     'mshtml.dll': 'resources',
+    # The screen savers a Windows 2000 Professional setup installs (its
+    # LAYOUT.INF), besides logon.scr in the cpl group. prefix/win2k.py
+    # puts them where the Screen Saver tab looks, as the XP shell does.
+    **dict.fromkeys(('scrnsave.scr', 'ss3dfo.scr', 'ssbezier.scr', 'ssflwbox.scr', 'ssmarque.scr',
+                     'ssmaze.scr', 'ssmyst.scr', 'sspipes.scr', 'ssstars.scr', 'sstext3d.scr'),
+                    'screensavers'),
     # The Explorer Web View uses the matching HTML engine from this medium.
     **dict.fromkeys(('urlmon.dll', 'wininet.dll', 'mshtmled.dll', 'jscript.dll',
                      'vbscript.dll', 'msls31.dll', 'mlang.dll', 'mshtml.tlb'), 'webview'),

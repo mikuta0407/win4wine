@@ -307,6 +307,11 @@ CLASS_DLLS = ('batt', 'mdminst', 'netcfgx', 'sti_ci', 'msports')
 # shows (patch 0223), the LAN Manager libraries they load, and the Sharing
 # tab (ntshrui.dll). Optional: older extractions lack them.
 NETWORK_DLLS = ('mprui', 'netui0', 'netui1', 'netui2', 'netrap', 'ntshrui')
+# The screen savers a Windows 2000 Professional setup installs besides
+# logon.scr (its LAYOUT.INF; extract/win2k.py's screensavers group), in
+# the system directory, where the Screen Saver tab looks for them.
+SCREEN_SAVERS = ('scrnsave.scr', 'ss3dfo.scr', 'ssbezier.scr', 'ssflwbox.scr', 'ssmarque.scr',
+                 'ssmaze.scr', 'ssmyst.scr', 'sspipes.scr', 'ssstars.scr', 'sstext3d.scr')
 # The device setup classes (GUID, Icon, Installer32,
 # EnumPropPages32), as the reference install holds them under
 # HKLM\SYSTEM\CurrentControlSet\Control\Class; None where the
@@ -1207,7 +1212,7 @@ class Prefix:
         # prefix created before they were added has none of them; its
         # stage must not fail for their absence (it did once, and the
         # session died with it).
-        for name in [stem + '.cpl' for stem in CPLS] + ['logon.scr']:
+        for name in [stem + '.cpl' for stem in CPLS] + ['logon.scr', *SCREEN_SAVERS]:
             if (native / name).is_file():
                 self.place(native / name, self.system / name)
         for name in CPL_DLLS + PANEL_DLLS + PRINTER_DLLS + CLASS_DLLS + NETWORK_DLLS:
@@ -3085,7 +3090,7 @@ def heal_applets(dest, assets):
     # copies of the applets Wine also ships (appwiz, inetcpl, joy were
     # measured replaced), so heal by content, into the system directory
     # and into the native stash place_files() restores from.
-    heal = [([stem + '.cpl' for stem in CPLS] + ['logon.scr'], 'cpl')]
+    heal = [([stem + '.cpl' for stem in CPLS] + ['logon.scr'], 'cpl'), (list(SCREEN_SAVERS), 'screensavers')]
     heal += [([f'{name}.dll' for name in CPL_DLLS + PANEL_DLLS + PRINTER_DLLS + CLASS_DLLS + NETWORK_DLLS],
               'system32')]
     for names, sub in heal:
