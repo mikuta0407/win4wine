@@ -187,6 +187,27 @@ file unless equal: filecmp.cmp), `CopyFile`/`CopyTree` (shutil's),
 globs), `IterDir` (unsorted, for first-match lookups by case), `ReadText`
 (strict UTF-8, universal newlines) and `WindowsC`.
 
+### The XP prefix commands
+
+create, stage, extras, migrate, xp-prefix and pins call each other
+in-process where the Python modules imported each other (stage.Prepare,
+stage.Stage, extras.State/Stage, create.Create, pins.Run with an
+environment). What they share beyond the packages above:
+
+- pyshutil: shutil's copyfile, copy, copy2, copystat (with xattrs) and
+  copytree, unlink(missing_ok=True), pathlib's `glob('*')` (unsorted) and
+  `rglob` (3.14's order), is_file/is_dir/exists/is_symlink.
+- xputil: read_text/write_text, `Run`/`RunQuiet`/`Capture` as
+  subprocess.run (raising panics), `Regedit` (a named .reg file in a new
+  temporary folder, as the scripts' TemporaryDirectory blocks), `Which`.
+- pixbuf: xp-prefix's wallpaper as GdkPixbuf made it: a JPEG decoder that
+  gives libjpeg-turbo's pixels (islow IDCT, fancy upsampling), gdk-pixbuf's
+  bilinear scaling and its BMP writer. The host's gdk-pixbuf may load JPEG
+  through glycin instead, whose pixels differ; classic gdk-pixbuf (Debian)
+  uses libjpeg-turbo.
+- tempfile.NamedTemporaryFile makes files with mode 0600, and the staged
+  DLLs keep it: use os.CreateTemp, not a file of your own mode.
+
 ## Pitfalls
 
 - Python's str methods differ from Go's strings package: split()/strip()
