@@ -24,6 +24,7 @@ import (
 	"win4wine/w4w/internal/pins"
 	"win4wine/w4w/internal/progress"
 	"win4wine/w4w/internal/reactos"
+	"win4wine/w4w/internal/scripttools"
 	"win4wine/w4w/internal/sharerights"
 	"win4wine/w4w/internal/showrights"
 	"win4wine/w4w/internal/stage"
@@ -72,6 +73,12 @@ var commands = []command{
 	{"dacl-backup", "tools/dacl-backup.py", daclbackup.Main},
 	{"share-rights", "tools/share-rights.py", sharerights.Main},
 	{"show-rights", "tools/show-rights.py", showrights.Main},
+	{"json-get", "inline Python in the shell scripts", scripttools.JSONGet},
+	{"session-config", "scripts/setup.sh's session settings", scripttools.SessionConfig},
+	{"xp-session-config", "xp.sh's session settings", scripttools.XPSessionConfig},
+	{"greeter-dpi", "scripts/setup.sh's greeter DPI", scripttools.GreeterDPI},
+	{"xattr-probe", "scripts/setup.sh's ea_inode check", scripttools.XattrProbe},
+	{"extract-version", "EXTRACT_VERSION of extract/win7.py, win2k.py", scripttools.ExtractVersion},
 }
 
 func usage() {
