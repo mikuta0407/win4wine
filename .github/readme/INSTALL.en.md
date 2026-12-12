@@ -335,6 +335,9 @@ sudo rm /usr/share/wayland-sessions/xp-shell-wayland.desktop /usr/local/bin/xp-s
 sudo rm /usr/share/xsessions/reactos-shell.desktop /usr/local/bin/reactos-shell-session   # and the ReactOS shell's
 sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin/reactos-shell-wayland-session
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # and the Windows 7 shell's
+sudo rm /usr/share/wayland-sessions/windows7-shell-wayland.desktop /usr/local/bin/windows7-shell-wayland-session
+sudo rm /usr/share/xsessions/win2k-shell.desktop /usr/local/bin/win2k-shell-session   # and the Windows 2000 shell's
+sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/win2k-shell-wayland-session
 .local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo .local/bridge/samba-setup --undo     # put Samba's settings back
@@ -345,3 +348,17 @@ sudo .local/bridge/account-setup --undo   # remove the user accounts helper and 
 The builds, extracted files and prefix go away with `.local/` of this checkout.
 Packages the script installed (LightDM, Samba and CUPS included), the switch of display manager, the groups
 (`sambashare`, `lpadmin`) and CUPS's "PDF" printer are not undone.
+
+### Back to GDM or another display manager
+
+With `--greeter` the display manager becomes LightDM. To go back to GNOME's GDM, for example, run the following and reboot.
+If no login screen comes up, log in on the text console (Ctrl+Alt+F3) and run it there.
+
+```sh
+# Debian, Ubuntu (choose gdm3 in the list)
+sudo dpkg-reconfigure gdm3
+# Arch Linux
+sudo systemctl enable --force gdm.service
+```
+
+For KDE's SDDM, read `sddm` for `gdm3` and `sddm.service` for `gdm.service`.

@@ -129,7 +129,7 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 ### What you need
 
-- Debian 13 or similar (tested on a freshly installed Debian 13; Arch Linux and its derivatives only partly)
+- Debian 13 or similar (tested on Debian 13; others untested)
 - The ISO of the shell (see [the table above](#what-it-is); none for ReactOS)
 
 ### Steps
@@ -163,6 +163,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 
 - Options, changing the theme or the text size: [INSTALL.en.md](INSTALL.en.md)
 - Updating: [Updating](INSTALL.en.md#updating)
+- Uninstalling, back to GDM and the like: [Uninstall](INSTALL.en.md#uninstall)
 - Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/mikuta0407/win4wine/releases) page; master is work in progress and may not work.
 
 ## Caution

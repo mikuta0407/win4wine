@@ -129,7 +129,7 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 ### 用意するもの
 
-- Debian 13 など（確かめているのは、新しくインストールした Debian 13 です。Arch Linux 系は一部だけ確認済み）
+- Debian 13 など（動作確認済みは Debian 13。その他は未テスト）
 - 使うシェルの ISO（[上の表](#これは何)のもの。ReactOS は不要）
 
 ### 入れ方
@@ -163,6 +163,7 @@ Wine をソースからビルドするので、4 コアで 1 時間半ほどか�
 
 - オプション、テーマや文字の大きさの変更: [INSTALL.md](INSTALL.md)
 - 更新のしかた: [INSTALL.md の「更新する」](INSTALL.md#更新する)
+- 元に戻す、GDM などに戻す: [INSTALL.md の「元に戻す」](INSTALL.md#元に戻す)
 - リリースは [Releases](https://github.com/mikuta0407/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、動かないことがあります。
 
 ## 注意

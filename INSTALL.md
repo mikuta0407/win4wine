@@ -339,6 +339,9 @@ sudo rm /usr/share/wayland-sessions/xp-shell-wayland.desktop /usr/local/bin/xp-s
 sudo rm /usr/share/xsessions/reactos-shell.desktop /usr/local/bin/reactos-shell-session   # ReactOS のシェルのセッションも
 sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin/reactos-shell-wayland-session
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # Windows 7 のシェルのセッションも
+sudo rm /usr/share/wayland-sessions/windows7-shell-wayland.desktop /usr/local/bin/windows7-shell-wayland-session
+sudo rm /usr/share/xsessions/win2k-shell.desktop /usr/local/bin/win2k-shell-session   # Windows 2000 のシェルのセッションも
+sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/win2k-shell-wayland-session
 .local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # 作ったスタートメニューの項目を消す
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # 仮想マシンの X の設定を消す（次に X を起動したときから）
 sudo .local/bridge/samba-setup --undo     # Samba の設定を元に戻す
@@ -349,3 +352,17 @@ sudo .local/bridge/account-setup --undo   # ユーザー アカウントの補�
 ビルドしたもの、取り出したファイル、prefix は、このチェックアウトの `.local/` を消せば消えます。
 スクリプトが入れたパッケージ（LightDM、Samba、CUPS を含みます）、ディスプレイマネージャの切り替え、グループ（`sambashare`、
 `lpadmin`）、CUPS の「PDF」プリンタは元に戻しません。
+
+### GDM などに戻す
+
+`--greeter` を付けると、ディスプレイマネージャが LightDM に切り替わります。GNOME の GDM などに戻すには、次を実行して再起動します。
+ログイン画面が出ないときは、Ctrl+Alt+F3 の文字の画面でログインして実行します。
+
+```sh
+# Debian、Ubuntu（一覧で gdm3 を選ぶ）
+sudo dpkg-reconfigure gdm3
+# Arch Linux
+sudo systemctl enable --force gdm.service
+```
+
+KDE の SDDM なら、`gdm3` を `sddm`、`gdm.service` を `sddm.service` に読み替えます。
