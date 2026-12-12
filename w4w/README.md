@@ -175,6 +175,18 @@ stdout to /dev/null), `CopyFile`, `Entry` and `Manifest` (manifest.json),
 They take TMPDIR for their temporary folders, as Python's tempfile does
 (Windows 7's install.wim is over 2 GB: keep TMPDIR off a small tmpfs).
 
+### The shell prefixes (win7, reactos)
+
+shellprefix has what prefix/win7.py and prefix/reactos.py share:
+`Prefix{Path, Wine, Lang, Env}` with `Run`/`Try`/`Call` (wine with output
+to /dev/null, check and timeout as their run(); errors panic), `Wait`,
+`Kill`, `WineRoot`; `ResolveWine` (shutil.which + resolve(strict=True)),
+`Env` (the prefix's environment), `Place` (copy through a 0600 temporary
+file unless equal: filecmp.cmp), `CopyFile`/`CopyTree` (shutil's),
+`RegistryValues` (registry_values()), `Glob`/`RGlob` (sorted pathlib
+globs), `IterDir` (unsorted, for first-match lookups by case), `ReadText`
+(strict UTF-8, universal newlines) and `WindowsC`.
+
 ## Pitfalls
 
 - Python's str methods differ from Go's strings package: split()/strip()
