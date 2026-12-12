@@ -1,4 +1,4 @@
-// Package migrate is `w4w migrate`, the port of prefix/migrate.py: move a
+// Package migrate is `w4w migrate`: move a
 // dedicated 32-bit XP prefix to a new 64-bit (WoW64) prefix, with create's
 // and stage's functions called in-process.
 //
@@ -30,7 +30,7 @@ import (
 
 // description as argparse fills it (80 columns).
 const description = `Move a dedicated 32-bit XP prefix to a new 64-bit (WoW64) prefix. A WoW64 Wine
-cannot run a 32-bit prefix. The new prefix is created with create.py from the
+cannot run a 32-bit prefix. The new prefix is created with w4w create from the
 same local XP extraction, then receives the old prefix's user settings (HKCU,
 which both registry views share) and the files of its user profiles. The old
 prefix is only read and stays as it is. Windows applications installed in the

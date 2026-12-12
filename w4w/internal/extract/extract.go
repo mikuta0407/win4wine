@@ -1,4 +1,4 @@
-// Package extract is `w4w extract`, the port of extract/extract.py: extract
+// Package extract is `w4w extract`: extract
 // only from a user supplied local XP SP3 ISO or Windows directory.
 package extract
 
@@ -69,7 +69,7 @@ var files = concat(
 		"duser.dll"), "system32"),
 	// XP's Display Properties (Themes, Desktop, Screen Saver, Appearance, Settings).
 	fromKeys(keys("desk.cpl", "themeui.dll", "deskadp.dll", "deskmon.dll", "logon.scr"), "cpl"),
-	// XP's other screen savers, listed by the Screen Saver tab (prefix/extras.py
+	// XP's other screen savers, listed by the Screen Saver tab (`w4w extras`
 	// puts them in syswow64 with logon.scr, "Windows XP").
 	fromKeys(keys("scrnsave.scr", "ss3dfo.scr", "ssbezier.scr", "ssflwbox.scr", "ssmarque.scr",
 		"ssmypics.scr", "ssmyst.scr", "sspipes.scr", "ssstars.scr", "sstext3d.scr"), "screensavers"),
@@ -84,13 +84,13 @@ var files = concat(
 		"hotplug.dll", "newdev.dll", "winsrv.dll", "win32k.sys", "netcfgx.dll", "nettcpip.inf",
 		"netmscli.inf", "netserv.inf", "netpschd.inf"), "tray"),
 	// Internet Explorer 6 for the desktop's Internet icon, installed beside its
-	// iexplore.exe (prefix/extras.py), never over Wine's system DLLs.
+	// iexplore.exe (`w4w extras`), never over Wine's system DLLs.
 	fromKeys(keys("iexplore.exe", "mshtml.dll", "mshtmled.dll", "mshtmler.dll", "mshtml.tlb", "jscript.dll",
 		"vbscript.dll", "urlmon.dll", "wininet.dll", "mlang.dll", "msls31.dll", "iepeers.dll",
 		"imgutil.dll", "pngfilt.dll", "msrating.dll", "dxtrans.dll", "dxtmsft.dll",
 		"iedkcs32.dll"), "ie"),
 	// Windows Media Player 9 (and 6.4, mplayer2.exe) with the Windows Media Format
-	// runtime and decoders, installed beside wmplayer.exe (prefix/extras.py).
+	// runtime and decoders, installed beside wmplayer.exe (`w4w extras`).
 	fromKeys(keys("wmplayer.exe", "mplayer2.exe", "wmp.dll", "wmploc.dll", "wmpcore.dll", "wmpui.dll",
 		"wmpband.dll", "wmpasf.dll", "wmpdxm.dll", "wmpns.dll", "wmpcd.dll", "wmpshell.dll",
 		"mpvis.dll", "wmvcore.dll", "wmasf.dll", "wmnetmgr.dll", "wmidx.dll", "wmerror.dll",
@@ -100,15 +100,15 @@ var files = concat(
 		"custsat.dll", "wmp.inf"), "wmp"),
 	// XP's Regional and Language Options with its Text Services and Input
 	// Languages (input.dll) and what they load, and the INFs that list XP's
-	// keyboard layouts (prefix/extras.py).
+	// keyboard layouts (`w4w extras`).
 	fromKeys(keys("intl.cpl", "input.dll", "syssetup.dll", "sfcfiles.dll", "intl.inf", "hivesys.inf"), "intl"),
 	// XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
 	// Wine's mpr.dll asks mprui.dll for (patch 0223), and what mprui loads that
-	// Wine does not have; and XP's Sharing tab, ntshrui.dll (prefix/extras.py).
+	// Wine does not have; and XP's Sharing tab, ntshrui.dll (`w4w extras`).
 	fromKeys(keys("mprui.dll", "netplwiz.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		"ntshrui.dll"), "network"),
 	// XP's own settings dialogs for the Control Panel, whose changes reach the
-	// Linux system through Wine patch 0249 and session/settings.c (prefix/extras.py).
+	// Linux system through Wine patch 0249 and session/settings.c (`w4w extras`).
 	// Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
 	// whose devices Wine patch 0318 matches against msmouse.inf and
 	// keyboard.inf, under input.inf's USB input device; their class icons are
@@ -120,24 +120,24 @@ var files = concat(
 		"msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll"), "settings"),
 	// XP's Network Connections folder (netshell.dll and netcfgx.dll of the tray
 	// group) and what netshell.dll loads that Wine does not have: the wired
-	// and wireless authentication DLLs of SP3 (prefix/extras.py).
+	// and wireless authentication DLLs of SP3 (`w4w extras`).
 	fromKeys(keys("dot3api.dll", "dot3dlg.dll", "onex.dll", "eappcfg.dll", "eappprxy.dll", "wzcsapi.dll"),
 		"connections"),
 	// XP's "Enter Network Password" dialog, whose banner of keys the permission
 	// prompt draws (greeter/permission.c).
 	group("credui", "credui.dll"),
 	// XP's Printers and Faxes: its folder, queue and property windows, which
-	// Wine's printui.dll does not have (prefix/extras.py).
+	// Wine's printui.dll does not have (`w4w extras`).
 	fromKeys(keys("printui.dll", "compstui.dll"), "print"),
 	// XP's registry defaults (sounds, Explorer settings, file types and their
-	// icons), read by prefix/extras.py.
+	// icons), read by `w4w extras`.
 	fromKeys(keys("hivedef.inf", "hivesft.inf", "hivecls.inf"), "inf"),
 	// XP's proxies for the shell's COM interfaces. Taskbar Properties' Customize
 	// Notifications reaches the notification area through two that Wine's lacks.
 	group("com", "actxprxy.dll"),
 	// Image thumbnails and previews in folder windows (and Windows Picture and Fax Viewer).
 	group("shell", "shimgvw.dll"),
-	// XP's Photo Printing Wizard, Picture Tasks' "Print pictures" (prefix/extras.py).
+	// XP's Photo Printing Wizard, Picture Tasks' "Print pictures" (`w4w extras`).
 	group("shell", "photowiz.dll"),
 	// XP's Windows Classic theme for Display Properties (CLASSIC.THE_ on the CD).
 	group("themes", "classic.the"),
@@ -147,7 +147,7 @@ var files = concat(
 	// XP's default wallpaper and its 23 default user account pictures (48x48).
 	group("web/wallpaper", "bliss.jpg"),
 	// Only the cursors are read from user32.dll (greeter/cursors.c); it is kept out of
-	// system32, whose DLLs prefix/create.py copies into the prefix.
+	// system32, whose DLLs `w4w create` copies into the prefix.
 	group("resources", "user32.dll"),
 	fromKeys(keys("airplane.bmp", "astro.bmp", "beach.bmp", "butterfl.bmp", "car.bmp", "cat.bmp",
 		"chess.bmp", "dirtbike.bmp", "dog.bmp", "drip.bmp", "duck.bmp", "fish.bmp",
@@ -155,7 +155,7 @@ var files = concat(
 		"pnkflowr.bmp", "redflowr.bmp", "skater.bmp", "snwflake.bmp", "soccer.bmp"), "pictures"),
 	// XP's database components, which many programs of its time expect: ADO and
 	// OLE DB (MDAC 2.8, as MDAC.INF lists them), DAO and the Jet 4.0 engine
-	// (prefix/extras.py).
+	// (`w4w extras`).
 	fromKeys(keys("msado15.dll", "msader15.dll", "msador15.dll", "msadomd.dll", "msadox.dll", "msadrh15.dll",
 		"msjro.dll", "msado20.tlb", "msado21.tlb", "msado25.tlb", "msado26.tlb", "msado27.tlb",
 		"msadce.dll", "msadcer.dll", "msadcf.dll", "msadcfr.dll", "msadco.dll", "msadcor.dll",
@@ -167,7 +167,7 @@ var files = concat(
 		"msexcl40.dll", "msltus40.dll", "mspbde40.dll", "mstext40.dll", "msxbde40.dll",
 		"expsrv.dll", "vbajet32.dll"), "data"),
 	// XP's accessories and games: the INFs of its optional components, from which
-	// copy_accessories() takes the files they install (prefix/xp_components.py).
+	// copyAccessories takes the files they install (`w4w xp-components`).
 	fromKeys(accessories(), "accessories"),
 	// XP's General MIDI sound set (Roland GS), for MIDI and DirectMusic.
 	group("midi", "gm.dls"),

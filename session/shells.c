@@ -37,7 +37,7 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
      * every program but iexplore.exe, which gets XP's): an override here would
      * beat it and leave Internet Explorer 6 without its HTML engine. Windows
      * 2000's prefix does the same for w2k-explorer.exe, whose Web view needs
-     * its HTML engine (prefix/win2k.py). */
+     * its HTML engine (w4w win2k). */
     const char *disabled = !strcmp(shell->module, "xp-explorer") || !strcmp(shell->module, "w2k-explorer") ?
                            "mscoree" : "mscoree,mshtml";
     char *overrides = g_strdup_printf("explorer=b;%s=n;%s=;uxtheme=b;winemenubuilder.exe=d", shell->module,

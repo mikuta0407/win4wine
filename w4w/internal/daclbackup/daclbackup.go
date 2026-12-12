@@ -1,4 +1,4 @@
-// Package daclbackup is `w4w dacl-backup`, the port of tools/dacl-backup.py:
+// Package daclbackup is `w4w dacl-backup`:
 // save and restore Wine's stored access lists (the extended attribute
 // user.wine.dacl) under a folder.
 package daclbackup

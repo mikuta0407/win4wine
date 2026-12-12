@@ -2,7 +2,7 @@
  *
  *   shell-verbs PREFIX [--wine WINE] [--remove]
  *
- * The XP shell has both from prefix/extras.py: a context menu handler in
+ * The XP shell has both from w4w extras: a context menu handler in
  * linuxcols.dll and the class of .iso files, beside C:\xp\bin's helpers. The
  * other shells' prefixes have no C:\xp\bin; session/linux-apps.c puts
  * linux-launch.exe into C:\xp\linux-apps for every shell. This puts iso-mount
@@ -13,11 +13,11 @@
  *   --terminal (session/linux-launch.c). Not on folders and drives themselves:
  *   a static verb there becomes the default of a double click where the class
  *   has no default verb of its own (Wine takes the first verb by name; see
- *   prefix/registry.py for Directory\shell in the XP prefix). ReactOS's shell32
+ *   w4w/internal/registry for Directory\shell in the XP prefix). ReactOS's shell32
  *   (0.4.16, CDefaultContextMenu::InvokeRegVerb) runs a static verb only for
  *   selected items, never on a background: there it is the XP shell's context
  *   menu handler instead, linuxcols.dll beside linux-launch.exe, on folders,
- *   drives and backgrounds as in the XP shell (prefix/extras.py);
+ *   drives and backgrounds as in the XP shell (w4w extras);
  * - "Mount" on .iso files: linux-launch.exe --mount-iso, which runs iso-mount
  *   beside it. Wine's mountmgr.sys (patches 0213 to 0215) makes the mounted
  *   image a CD drive, whatever the shell.
@@ -48,7 +48,7 @@
 static const char *const MARKERS[] = { "reactos-shell.json", "win7-shell.json", "win2k-shell.json" };
 /* From the bridge: the helper of "Mount" and the icon of disc images; for the
  * ReactOS shell also linuxcols.dll (xp-explorer/helpers/linuxcols.c, 32-bit as
- * ReactOS's explorer) and its menu handler, as prefix/extras.py has them. */
+ * ReactOS's explorer) and its menu handler, as w4w extras has them. */
 static const char *const FILES[] = { "iso-mount", "iso-disc.ico" };
 static const char *const HANDLER_FILES[] = { "linuxcols.dll" };
 /* What earlier versions put there. */

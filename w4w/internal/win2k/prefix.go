@@ -499,7 +499,7 @@ func (p *prefix) fontKeys() {
 	// Wine's Uniscribe, which edit controls draw with, takes the characters
 	// from SimSun, which the prefix lacks, and they showed as boxes. Take
 	// them from the user interface font, as the rest of the window. The
-	// scripts' tags: hani, kana (as prefix/extras.py).
+	// scripts' tags: hani, kana (as `w4w extras`).
 	for _, tag := range []string{"696e6168", "616e616b"} {
 		p.sz(`HKCU\Software\Wine\Uniscribe\Fallback`, tag, uiFonts["ja"])
 	}

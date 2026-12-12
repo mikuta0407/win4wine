@@ -1,4 +1,4 @@
-// Package win7 is `w4w win7`, the port of prefix/win7.py: create and stage
+// Package win7 is `w4w win7`: create and stage
 // a dedicated 64-bit (WoW64) prefix for Windows 7's shell, switch its theme
 // or give programs Wine's shell DLLs back.
 package win7
@@ -24,11 +24,11 @@ import (
 
 const description = `Create and stage a dedicated 64-bit (WoW64) prefix for Windows 7's shell (experimental).
 
-  win7.py create ASSETS PREFIX [--home HOME] [--wine WINE]
-  win7.py stage PREFIX [--wine WINE]
-  win7.py builtin PREFIX PROGRAM... [--undo] [--wine WINE]
+  w4w win7 create ASSETS PREFIX [--home HOME] [--wine WINE]
+  w4w win7 stage PREFIX [--wine WINE]
+  w4w win7 builtin PREFIX PROGRAM... [--undo] [--wine WINE]
 
-ASSETS is the output of extract/win7.py (the image's language decides the
+ASSETS is the output of w4w extract-win7 (the image's language decides the
 prefix's: Japanese or English).
 
 Windows 7's x64 explorer runs as C:\w7\w7-explorer.exe, a 64-bit process.
@@ -45,7 +45,7 @@ and "builtin" gives them back to other programs that do not work with
 Windows 7's.
 DLLs that the shell only reads for their strings and icons (imageres) are
 placed in system32 without overrides. The registry gets what the components
-of these files register (their manifests, extract/manifests.py), not the
+of these files register (their manifests, w4w manifests), not the
 registry of an installed Windows.
 
 The session runs "stage" before each start: a Wine update of the prefix

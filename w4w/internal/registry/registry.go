@@ -1,4 +1,4 @@
-// Package registry is the port of prefix/registry.py: the XP shell's
+// Package registry is the XP shell's
 // registry profile (minimal native shell COM registrations absent from
 // Wine's generated prefix), written through `wine reg` calls.
 //
@@ -191,7 +191,7 @@ var NamespaceStrings = []NamespaceString{
 }
 
 // Install writes the XP shell's registry profile. LANGUAGE is the XP
-// media's (extract/media.py); "" is ja.
+// media's (`w4w media`); "" is ja.
 //
 // English XP needs no font profile and keeps Wine's 75px icon spacing:
 // Wine's reading of the English Luna theme and its defaults give the fonts
@@ -255,7 +255,7 @@ func Install(run RunFunc, exists ExistsFunc, language string) (err error) {
 			"/t", "REG_SZ", "/d", "-1170", "/f")
 		r("reg", "add", marker, "/v", "IconSpacing", "/t", "REG_DWORD", "/d", "1", "/f")
 	}
-	// XP's default user desktop: Bliss stretched over the screen. stage.py
+	// XP's default user desktop: Bliss stretched over the screen. `w4w stage`
 	// copies the user's extracted Bliss.jpg and converts it to Wallpaper1.bmp
 	// as XP does. Seed once and keep any later choice.
 	if !exists(marker, "WallpaperBitmap") {

@@ -1,10 +1,10 @@
-// Package manifests is `w4w manifests`, the port of extract/manifests.py:
+// Package manifests is `w4w manifests`:
 // registry entries of Windows 7 component manifests, as a .reg file.
 //
 // Windows 7 installs each component from a manifest in WinSxS\Manifests
 // that lists its files and its registry keys and values: COM classes, shell
 // folders, file types, and the default values of its settings (the
-// configuration schema). extract/win7.py writes the entries of the
+// configuration schema). `w4w extract-win7` writes the entries of the
 // components whose files the Windows 7 shell prefix uses, so the prefix gets
 // what those components register, not the whole registry of an installed
 // Windows.
@@ -33,7 +33,7 @@ const usage = `Registry entries of Windows 7 component manifests, as a .reg file
 Windows 7 installs each component from a manifest in WinSxS\Manifests that
 lists its files and its registry keys and values: COM classes, shell folders,
 file types, and the default values of its settings (the configuration
-schema). extract/win7.py writes the entries of the components whose files the
+schema). w4w extract-win7 writes the entries of the components whose files the
 Windows 7 shell prefix uses, so the prefix gets what those components
 register, not the whole registry of an installed Windows.
 

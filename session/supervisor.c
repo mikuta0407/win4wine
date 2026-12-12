@@ -411,8 +411,8 @@ static Json *marker(void)
 }
 
 /* The language of the prefix's media: "language" in the XP prefix's marker
- * (prefix/create.py; Japanese before English was supported), "lang" in the
- * ReactOS and Windows 7 prefixes' (prefix/reactos.py, prefix/win7.py). */
+ * (w4w create; Japanese before English was supported), "lang" in the
+ * ReactOS and Windows 7 prefixes' (w4w reactos, w4w win7). */
 static char *language(void)
 {
     Json *m = marker();
@@ -787,7 +787,7 @@ static void start_removable(void)
 
 /* Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso files
  * for the ReactOS, Windows 7 and Windows 2000 shells (session/shell-verbs.c; the XP shell
- * has them from prefix/extras.py). Nothing is done while they are
+ * has them from w4w extras). Nothing is done while they are
  * registered already. */
 static void start_shell_verbs(void)
 {
@@ -912,7 +912,7 @@ static Proc *keyboard(void)
 /* Pin the most used programs in the Start menu's left column.
  *
  * XP's own list of them stays empty under Wine; XP Explorer's startmenu.exe
- * (prefix/extras.py) counts them from XP's usage data. It runs in the
+ * (w4w extras) counts them from XP's usage data. It runs in the
  * shell's Wine, a while after the shell is up: before the shell it had to
  * start Wine and stop it again, which took 10 s of each login on an Atom N550. */
 static void pin_recent(void)

@@ -5,7 +5,7 @@
  *
  * With --reactos the user32.dll is ReactOS's: its cursors get no shadow, as in
  * ReactOS and Windows 2000. With --win7 the cursors are Windows 7's Aero
- * scheme: the .cur and .ani files of its Windows\Cursors (extract/win7.py),
+ * scheme: the .cur and .ani files of its Windows\Cursors (w4w extract-win7),
  * with the I-beam and the crosshair, which the scheme leaves to user32, from
  * Windows 7's user32.dll. Their images carry their own soft shadow in their
  * alpha; the animated ones (busy, working) become animated X cursors.

@@ -9,7 +9,7 @@
  * unsmoothed), msgina's dialog width (274 dialog units), sunken fields that
  * show the password as asterisks, and the padlock of Windows 2000's
  * shell32.dll. Where the rows go below the band is inferred: XP's prompt's
- * order and spacing (permission-xp.c). ASSETS is extract/win2k.py's output. */
+ * order and spacing (permission-xp.c). ASSETS is w4w extract-win2k's output. */
 #include "classic.h"
 #include "luna.h"
 #include "permission.h"

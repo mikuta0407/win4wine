@@ -5,7 +5,7 @@
  * caption, small caption, menu, status, message box and icon title fonts) as
  * the user's nonclient metrics and icon title font. Wine's uxtheme sets them
  * for the session without saving them, so a prefix made for Windows 7's
- * shell keeps Wine's Tahoma; prefix/win7.py runs this once the style is
+ * shell keeps Wine's Tahoma; w4w win7 runs this once the style is
  * active. It must run in the prefix's language: Windows 7's aero.msstyles
  * names its fonts in its MUI file ("メイリオ, 9" in Japanese). */
 #include <windows.h>

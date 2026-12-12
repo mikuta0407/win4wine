@@ -1,6 +1,5 @@
-// Package xpcomponents is `w4w xp-components`, the port of
-// prefix/xp_components.py: XP's accessories and games, installed from XP's
-// own INFs.
+// Package xpcomponents is `w4w xp-components`: XP's accessories and games,
+// installed from XP's own INFs.
 //
 // XP's setup installs them as optional components: ACCESSOR.INF
 // (Calculator, Character Map, Paint, the New menu's templates, wallpapers,
@@ -10,8 +9,8 @@
 // items (ProfileItems). SYSSETUP.INF lists Notepad, Command Prompt and the
 // accessibility programs in a format of its own.
 //
-// extract/extract.py takes the INFs and the files they name from the user's
-// CD into assets/accessories (SourceFiles); prefix/extras.py installs them
+// `w4w extract` takes the INFs and the files they name from the user's
+// CD into assets/accessories (SourceFiles); `w4w extras` installs them
 // (Install). The names of files, folders and items are the INF's
 // [Strings], so the media's language gives them.
 package xpcomponents

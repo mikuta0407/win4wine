@@ -22,7 +22,7 @@ type regValue struct {
 }
 
 // Reg collects values and imports them in one regedit run per registry
-// view (prefix.py's Reg).
+// view.
 type Reg struct {
 	keys *omap.Map[string, *[]regValue]
 }

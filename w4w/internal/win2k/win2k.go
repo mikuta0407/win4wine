@@ -1,7 +1,7 @@
-// Package win2k is `w4w win2k`, the port of prefix/win2k.py: create or
+// Package win2k is `w4w win2k`: create or
 // stage a dedicated 64-bit (WoW64) prefix for Windows 2000's shell.
 //
-// ASSETS comes from extract/win2k.py. Windows 2000's explorer runs as
+// ASSETS comes from `w4w extract-win2k`. Windows 2000's explorer runs as
 // C:\win2k\w2k-explorer.exe, a 32-bit process; it loads Windows 2000's
 // shell DLLs, which are placed in syswow64 (several are KnownDlls, so the
 // explorer's own directory is not searched). The prefix keeps Wine's DLLs
@@ -34,15 +34,15 @@ import (
 
 const description = `Create or stage a dedicated 64-bit (WoW64) prefix for Windows 2000's shell.
 
-  win2k.py create ASSETS PREFIX [--home DIR] [--wine WINE] [--lang ja|en]
-  win2k.py stage PREFIX [--wine WINE]
+  w4w win2k create ASSETS PREFIX [--home DIR] [--wine WINE] [--lang ja|en]
+  w4w win2k stage PREFIX [--wine WINE]
 
-ASSETS comes from extract/win2k.py. Windows 2000's explorer runs as
+ASSETS comes from w4w extract-win2k. Windows 2000's explorer runs as
 C:\win2k\w2k-explorer.exe, a 32-bit process; it loads Windows 2000's shell
 DLLs, which are placed in syswow64 (several are KnownDlls, so the explorer's
 own directory is not searched). The prefix keeps Wine's DLLs for every other
 program (DllOverrides builtin) and gives w2k-explorer.exe the native ones
-(AppDefaults), as prefix/create.py does for XP's explorer and prefix/reactos.py
+(AppDefaults), as w4w create does for XP's explorer and w4w reactos
 for ReactOS's. Windows 2000 has no visual styles and no side-by-side
 assemblies: its Common Controls are version 5.81, in syswow64 like the rest
 of the shell family. The session runs "stage" before each start: a Wine

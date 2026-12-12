@@ -950,7 +950,7 @@ int main(int argc, char **argv)
     GOptionEntry entries[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the XP shell's LogPixels", "N"},
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option,
-         "extract/extract.py's output, without the greeter's configuration", "DIR"},
+         "w4w extract's output, without the greeter's configuration", "DIR"},
         {"behind", 0, 0, G_OPTION_ARG_NONE, &start_behind, "below the screen saver that is starting", NULL},
         {"grace", 0, 0, G_OPTION_ARG_DOUBLE, &grace, "seconds in which no password is asked for", "SECONDS"},
         {"standby", 0, 0, G_OPTION_ARG_NONE, &standby, "get ready, then wait on stdin for \"start [OPTIONS]\"", NULL},

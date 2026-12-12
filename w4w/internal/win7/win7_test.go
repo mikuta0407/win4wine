@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The expected values are what prefix/win7.py's functions return.
+// The expected values are what the Python version's functions returned.
 func TestMoveToC(t *testing.T) {
 	in := `"x"="@D:\\Windows\\y \"D:\\Windows\\z" D:\\Windows\\`
 	want := `"x"="@C:\\Windows\\y \"C:\\Windows\\z" D:\\Windows\\`

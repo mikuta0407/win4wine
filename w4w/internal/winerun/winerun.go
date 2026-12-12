@@ -284,8 +284,8 @@ func WindowsPath(path string) string {
 }
 
 // Regedit imports the .reg TEXT with each of PROGRAMS (`wine PROGRAM /S
-// FILE`, check=True), from a UTF-16 file in a temporary folder, as
-// prefix/extras.py's regedit() did. No PROGRAMS: the 32-bit regedit.
+// FILE`, check=True), from a UTF-16 file in a temporary folder. No
+// PROGRAMS: the 32-bit regedit.
 func (w *Wine) Regedit(text string, programs ...string) error {
 	if len(programs) == 0 {
 		programs = []string{`C:\windows\syswow64\regedit.exe`}

@@ -1,4 +1,4 @@
-// The data tables of prefix/win2k.py, each under its Python name.
+// The data tables of `w4w win2k`, each under its Python name.
 
 package win2k
 
@@ -18,7 +18,7 @@ var extraDlls = []string{"msgina", "webvw", "mydocs", "linkinfo", "browselc"}
 // CPLS.
 //
 // The control panel applets of a default Windows 2000 Professional
-// install (extract/win2k.py's 'cpl' group, without the extension).
+// install (`w4w extract-win2k`'s 'cpl' group, without the extension).
 // They are hosted by name -- control.exe, rundll32's Control_RunDLL or
 // the shell's own enumeration -- and Wine has builtins of some of the
 // same names, which the loader prefers over the staged files unless an
@@ -71,7 +71,7 @@ var menuResourceDlls = []string{"sp3res.dll"}
 
 // FONT_FILES.
 //
-// The genuine install's full font set (extract/win2k.py's 'fonts'
+// The genuine install's full font set (`w4w extract-win2k`'s 'fonts'
 // group): every file its Fonts registry key names, plus marlett.ttf
 // and app932.fon, which the system loads by file name. Staged into
 // the Fonts folder by stage_components(); a face the shell or an
@@ -82,14 +82,14 @@ var fontFiles = []string{"app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf"
 // APP_FILES.
 //
 // The programs the Start menu names that live in the system
-// directory (extract/win2k.py's 'system32' group), with the card
+// directory (`w4w extract-win2k`'s 'system32' group), with the card
 // library the two card games share and the management console's
 // snap-in libraries.
 var appFiles = []string{"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "DfrgRes.dll", "dfrgsnap.dll", "dfrgui.dll", "dfrgfat.exe", "dfrgntfs.exe", "els.dll", "eudcedit.exe", "eventvwr.msc", "filemgmt.dll", "freecell.exe", "magnify.exe", "mmc.exe", "mmcbase.dll", "mmcndmgr.dll", "mobsync.exe", "mspaint.exe", "mycomput.dll", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "perfmon.msc", "secpol.msc", "services.msc", "sndrec32.exe", "sndvol32.exe", "sol.exe", "sysmon.ocx", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wsecedit.dll", "wupdmgr.exe", "gpedit.dll", "gptext.dll", "fdeploy.dll", "appmgmts.dll", "scesrv.dll", "gpedit.msc", "catsrv.dll", "catsrvut.dll", "catsrvps.dll", "mfcsubs.dll", "comsnap.dll", "clbcatq.dll", "clbcatex.dll", "colbact.dll", "comrepl.dll", "mtxex.dll", "mtxlegih.dll", "comuid.dll", "mtxclu.dll", "msdtcui.dll", "msdtclog.dll", "msdtcprx.dll", "mfc42.dll", "inetcomm.dll", "msident.dll", "msidntld.dll", "icfgnt5.dll", "dataclen.dll", "occache.dll", "internat.exe", "indicdll.dll", "stobject.dll", "webcheck.dll"}
 
 // WMP_FILES.
 //
-// Windows Media Player 6.4's system side (extract/win2k.py's
+// Windows Media Player 6.4's system side (`w4w extract-win2k`'s
 // 'system32' group): the player executable in Program Files imports
 // msdxm.ocx from the system directory directly, so without these
 // files it does not start at all (measured: loader status
@@ -160,7 +160,7 @@ var trayRegister = []string{"stobject.dll", "webcheck.dll"}
 // COMPANION_FILES.
 //
 // Companions the staged programs import from the system directory
-// (extract/win2k.py's 'system32' group; found by an import sweep
+// (`w4w extract-win2k`'s 'system32' group; found by an import sweep
 // over every staged binary -- without them the loader refuses the
 // program, as it refused charmap.exe over getuname.dll).
 var companionFiles = []string{"getuname.dll", "msvcp50.dll", "msswch.dll", "mag_hook.dll", "ntmsapi.dll", "mobsync.dll", "scecli.dll", "hypertrm.dll", "inetcfg.dll", "msoeacct.dll", "msoert2.dll", "oieng400.dll", "imgcmn.dll", "profmap.dll", "acctres.dll", "inetres.dll", "plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll"}
@@ -189,7 +189,7 @@ var printerDlls = []string{"printui", "ntprint"}
 
 // CLASS_DLLS.
 //
-// The device setup classes' support modules (extract/win2k.py's
+// The device setup classes' support modules (`w4w extract-win2k`'s
 // 'system32' group): the class keys' Installer32 and
 // EnumPropPages32 values name them, and the class image list
 // resolves a non-negative Icon value through the Installer32
@@ -202,7 +202,7 @@ var classDlls = []string{"batt", "mdminst", "netcfgx", "sti_ci", "msports"}
 
 // NETWORK_DLLS.
 //
-// Network drives and sharing (extract/win2k.py since EXTRACT_VERSION 43):
+// Network drives and sharing (`w4w extract-win2k` since EXTRACT_VERSION 43):
 // mprui.dll's Map Network Drive and Disconnect dialogs, which Wine's mpr.dll
 // shows (patch 0223), the LAN Manager libraries they load, and the Sharing
 // tab (ntshrui.dll). Optional: older extractions lack them.
@@ -211,7 +211,7 @@ var networkDlls = []string{"mprui", "netui0", "netui1", "netui2", "netrap", "nts
 // SCREEN_SAVERS.
 //
 // The screen savers a Windows 2000 Professional setup installs besides
-// logon.scr (its LAYOUT.INF; extract/win2k.py's screensavers group), in
+// logon.scr (its LAYOUT.INF; `w4w extract-win2k`'s screensavers group), in
 // the system directory, where the Screen Saver tab looks for them.
 var screenSavers = []string{"scrnsave.scr", "ss3dfo.scr", "ssbezier.scr", "ssflwbox.scr", "ssmarque.scr", "ssmaze.scr", "ssmyst.scr", "sspipes.scr", "ssstars.scr", "sstext3d.scr"}
 
@@ -226,7 +226,7 @@ var netmanClasses = []string{"{BA126AD1-2166-11D1-B1D0-00805FC1270E}", "{BA126AE
 // NETWORK_INFS.
 //
 // The network INFs Windows 2000's setup installs the default components
-// from (extract/win2k.py's 'setup' group; prefix/xp_network.py).
+// from (`w4w extract-win2k`'s 'setup' group; `w4w xp-network`).
 var networkInfs = []string{"nettcpip.inf", "netmscli.inf", "netserv.inf"}
 
 // INPUT_INFS.
@@ -249,7 +249,7 @@ var japaneseFonts = []string{"app932.fon", "msgothic.ttc", "msmincho.ttc"}
 // PF_FILES: the folder below Program Files, and its files.
 //
 // The Program Files applications the Start menu names, each with its
-// whole folder as a genuine install has it (extract/win2k.py's
+// whole folder as a genuine install has it (`w4w extract-win2k`'s
 // 'program-files' groups, keyed by the folder below Program Files).
 var pfFiles = []pfGroup{
 	{"Windows Media Player", []string{"laprxy.dll", "logagent.exe", "mplayer2.exe", "npds.zip", "npdsplay.dll", "npwmsdrm.dll"}},
@@ -368,7 +368,7 @@ var panelClassNames = []clsidNames{
 // setup writes as literals in HIVECLS.INF (マイ コンピュータ,
 // マイ ネットワーク, マイ ドキュメント, ごみ箱, コントロール パネル,
 // プリンタ). Five of the six numbers are the ones XP's table in
-// prefix/registry.py uses for the same classes; Printers differs
+// `w4w/internal/registry` uses for the same classes; Printers differs
 // (9301 here, XP's 9319 is a different string in 2000's shell32).
 var namespaceStrings = []struct {
 	CLSID string
@@ -460,11 +460,11 @@ var shortcutDefs = []shortcutDef{
 //
 // COM classes of the shell DLLs that Windows 2000's setup registers but the
 // DLLs' own DllRegisterServer does not write under Wine (the same gap
-// prefix/registry.py covers for XP: its log note names BandSite {ECD4FC4D}
+// `w4w/internal/registry` covers for XP: its log note names BandSite {ECD4FC4D}
 // and ShellBrowser {AF604EFE}, without which the shell's start fails).
 // The providers are the genuine Windows 2000 DLLs' own factories, verified
 // with prefix/class-probe.c (DllGetClassObject) against the extracted
-// DLLs, the way registry.py's XP table was verified. Where XP's table and
+// DLLs, the way the XP table of w4w/internal/registry was verified. Where XP's table and
 // 2000's factories differ this table follows 2000: {5B4DAE26} and the
 // taskbar bands {D82BE2B0} and {0E5CBF21} are browseui's before XP (XP's
 // are shell32's and shdocvw's; registering {0E5CBF21} to shell32 made the
@@ -554,7 +554,7 @@ var namespaceNames = []clsidNames{
 // COLORS.
 //
 // Windows 2000's default color scheme ("Windows Standard"), by their registry
-// names. The same values are in ReactOS's stockobj.c (prefix/reactos.py),
+// names. The same values are in ReactOS's stockobj.c (`w4w reactos`),
 // which took them from Windows 2000; they are checked against the Windows
 // 2000 media's own defaults when the shell is brought up.
 // HotTrackingColor is the one entry where the value below is the LIVE system

@@ -1,4 +1,4 @@
-// Package xpreg is `w4w xpreg`, the port of xp-explorer/scripts/xpreg.py:
+// Package xpreg is `w4w xpreg`:
 // registry entries of XP's own self-registration, for chosen classes.
 //
 // XP's shell DLLs (shell32, shdocvw, browseui, ...) carry their registration

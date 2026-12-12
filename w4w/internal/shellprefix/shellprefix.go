@@ -1,4 +1,4 @@
-// Package shellprefix has what prefix/win7.py and prefix/reactos.py share:
+// Package shellprefix has what `w4w win7` and `w4w reactos` share:
 // a dedicated prefix's Wine (found and resolved as shutil.which and
 // Path.resolve(strict=True) did), its environment, running wine and its
 // server as subprocess.run did, placing files without truncating a mapped

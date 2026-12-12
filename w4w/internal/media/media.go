@@ -1,4 +1,4 @@
-// Package media is `w4w media`, the port of extract/media.py: the language
+// Package media is `w4w media`: the language
 // of extracted XP files (Japanese, English, or German), and the PE
 // resource readers other modules use.
 //
@@ -17,7 +17,7 @@ import (
 	"win4wine/w4w/internal/textenc"
 )
 
-const usage = `w4w media [--warn] ASSETS    prints the language of an extract/extract.py output;
+const usage = `w4w media [--warn] ASSETS    prints the language of w4w extract's output;
                             --warn also warns on stderr about an untested language`
 
 // RTVersion is RT_VERSION.

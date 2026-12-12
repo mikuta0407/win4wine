@@ -10,7 +10,7 @@
  * session goes on without it. The window stays above the windows mapped after
  * it.
  *
- * --assets is extract/extract.py's output, without the greeter's configuration.
+ * --assets is w4w extract's output, without the greeter's configuration.
  *
  * For tests: --render FILE.png --size WxH [--word WORD] draws the screen (for
  * 'logoff' with WORD's line) into a PNG file and ends, without a display;
@@ -64,7 +64,7 @@ int main(int argc, char **argv)
     GOptionEntry entries[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the XP shell's LogPixels", "N"},
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option,
-         "extract/extract.py's output, without the greeter's configuration", "DIR"},
+         "w4w extract's output, without the greeter's configuration", "DIR"},
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
         {"word", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_word, NULL, NULL},

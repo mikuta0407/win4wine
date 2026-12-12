@@ -734,7 +734,7 @@ func (p *prefix) inputDevices(assets string) {
 // networkConnections is network_connections: Windows 2000's Network and
 // Dial-up Connections folder: the genuine netshell.dll's and netcfgx.dll's
 // own registrations, Wine's netman.dll classes, and the default components
-// from Windows 2000's INFs (prefix/xp_network.py).
+// from Windows 2000's INFs (`w4w xp-network`).
 func (p *prefix) networkConnections(assets string) {
 	env := winerun.Env(p.env, "WINEDLLOVERRIDES=netshell,netcfgx=n")
 	for _, name := range []string{"netshell", "netcfgx"} {

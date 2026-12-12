@@ -1,4 +1,4 @@
-// Package extractwin7 is `w4w extract-win7`, the port of extract/win7.py:
+// Package extractwin7 is `w4w extract-win7`:
 // extract the files of Windows 7's shell from a user supplied Windows 7 SP1
 // x64 ISO.
 package extractwin7
@@ -32,13 +32,13 @@ import (
 
 const description = `Extract the files of Windows 7's shell from a user supplied Windows 7 SP1 x64 ISO.
 
-  win7.py ISO OUTPUT
+  w4w extract-win7 ISO OUTPUT
 
 The ISO's sources/install.wim holds one image per edition; the shell's files
 are the same in all of them, and the Professional image is used when there is
 one (else the last). Only the files that the Windows 7 shell prefix uses are
-kept (prefix/win7.py), with the MUI files of the image's language, and the
-registry entries of their components (extract/manifests.py). Nothing is
+kept (w4w win7), with the MUI files of the image's language, and the
+registry entries of their components (w4w manifests). Nothing is
 downloaded; the ISO and the extracted files stay on this machine.
 `
 
@@ -52,7 +52,7 @@ const ExtractVersion = 36
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
 
 // system32: Windows 7's shell and the DLLs it uses from Windows 7
-// (prefix/win7.py says which are loaded only by the shell and which only
+// (`w4w win7` says which are loaded only by the shell and which only
 // for their resources).
 var system32 = []string{"explorerframe.dll", "shell32.dll", "shlwapi.dll", "propsys.dll", "shdocvw.dll",
 	"dui70.dll", "duser.dll", "profapi.dll", "sndvolsso.dll", "winbrand.dll", "shacct.dll",
@@ -62,7 +62,7 @@ var system32 = []string{"explorerframe.dll", "shell32.dll", "shlwapi.dll", "prop
 	"shellstyle.dll"}
 
 // syswow64: their 32-bit copies (SysWOW64): every program of the session
-// uses Windows 7's shell DLLs for its file dialogs (prefix/win7.py).
+// uses Windows 7's shell DLLs for its file dialogs (`w4w win7`).
 var syswow64 = []string{"explorerframe.dll", "shell32.dll", "shlwapi.dll", "propsys.dll", "shdocvw.dll", "dui70.dll",
 	"duser.dll", "profapi.dll", "sndvolsso.dll", "winbrand.dll", "shacct.dll", "thumbcache.dll",
 	"authui.dll", "linkinfo.dll", "actxprxy.dll", "imageres.dll", "shellstyle.dll"}
@@ -125,7 +125,7 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 // Appearance (desk.cpl over Wine's own, themeui.dll; Wine patches 0186 to
 // 0188 and 0320 to 0322 give what they need; its changes are not applied
 // yet) and User Accounts (usercpl.dll, over the Linux users through the
-// account provider, prefix/win7.py, and Wine patches 0189 and 0345 to 0351;
+// account provider, `w4w win7`, and Wine patches 0189 and 0345 to 0351;
 // shpafact.dll, the elevation factory its administrator pages ask for) with
 // User Account Control Settings (UserAccountControlSettings.exe and .dll;
 // nothing in the session asks for them). The rest of the User Accounts and
@@ -250,7 +250,7 @@ var fonts = map[string]*regexp.Regexp{
 
 // fontComponents: the components of those fonts: only their names in the
 // registry's Fonts key are read (fonts.json), for the Fonts folder
-// (prefix/win7.py). Their other values (font substitutes, the console's
+// (`w4w win7`). Their other values (font substitutes, the console's
 // font) are left out.
 var fontComponents = []string{"microsoft-windows-font-truetype-segoeui", "microsoft-windows-font-truetype-tahoma",
 	"microsoft-windows-f..-microsoftsansserif", "microsoft-windows-font-truetype-meiryo",
@@ -279,7 +279,7 @@ type appGroup struct {
 	files []app
 }
 
-// apps (APPS): Windows 7's own programs, which prefix/win7.py installs as
+// apps (APPS): Windows 7's own programs, which `w4w win7` installs as
 // Windows 7's setup does: the components (WinSxS) that hold these files,
 // each with the component of its strings in the language (FILE.mui). A
 // component's manifest says where its files go, its Start menu shortcuts
@@ -663,10 +663,10 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	s.want("Users/Default/NTUSER.DAT", "hive/NTUSER.DAT", true)
 	// The software hive, for the pointer schemes (registry-cursors.reg; not kept)
 	s.want("Windows/System32/config/SOFTWARE", "hive/SOFTWARE", true)
-	// Read for the device classes' icons only (prefix/win7.py)
+	// Read for the device classes' icons only (`w4w win7`)
 	s.want("Windows/System32/setupapi.dll", "res/setupapi.dll", true)
 	// Read for Internet Options' name, description and icon in the Control
-	// Panel only (Wine's inetcpl.cpl opens; prefix/win7.py)
+	// Panel only (Wine's inetcpl.cpl opens; `w4w win7`)
 	s.want("Windows/System32/inetcpl.cpl", "res/inetcpl.cpl", true)
 	s.want("Windows/System32/"+langDir+"/inetcpl.cpl.mui", "res/"+langDir+"/inetcpl.cpl.mui", false)
 	// Read for the security zones' names and descriptions only (media.json;
@@ -701,16 +701,16 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "syswow64/"+langDir+"/"+name+".mui", false)
 	}
 	// The edition's name on the logon screen (greeter/w7logon.c), and with its
-	// strings and the logo (shellbrd.dll) on the System page (prefix/win7.py)
+	// strings and the logo (shellbrd.dll) on the System page (`w4w win7`)
 	s.want("Windows/Branding/Basebrd/basebrd.dll", "branding/basebrd.dll", true)
 	s.want("Windows/Branding/Basebrd/"+langDir+"/basebrd.dll.mui", "branding/"+langDir+"/basebrd.dll.mui", false)
 	s.want("Windows/Branding/ShellBrd/shellbrd.dll", "branding/shellbrd.dll", false)
 	// Read for its I-beam and crosshair cursors only (greeter/cursors.c --win7)
 	s.want("Windows/System32/user32.dll", "cursors/user32.dll", true)
-	// Read for the text file's type names only ("Text Document", prefix/win7.py)
+	// Read for the text file's type names only ("Text Document", `w4w win7`)
 	s.want("Windows/System32/"+langDir+"/notepad.exe.mui", "res/"+langDir+"/notepad.exe.mui", false)
 	// DirectMusic's GM collection, for MIDI through the session's software synth
-	// (prefix/win7.py midi)
+	// (`w4w win7` midi)
 	s.want("Windows/System32/drivers/gm.dls", "midi/gm.dls", true)
 	// Only read: the names of the games' Start menu items (apps)
 	s.want("Windows/System32/"+langDir+"/gameux.dll.mui", "strings/"+langDir+"/gameux.dll.mui", false)

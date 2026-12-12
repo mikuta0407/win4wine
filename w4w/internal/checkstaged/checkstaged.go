@@ -1,6 +1,5 @@
-// Package checkstaged is `w4w check-staged`, the port of
-// scripts/check-staged.py: reject executable/font/media/hive material from
-// the Git index.
+// Package checkstaged is `w4w check-staged`: reject executable, font,
+// media and hive material from the Git index.
 //
 // The only binaries allowed are PNG images under docs/images/ (the README
 // screenshot) and our own icons, .ico files under resources/ (drawn after

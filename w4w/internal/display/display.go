@@ -1,4 +1,4 @@
-// Package display is `w4w display`, the port of prefix/display.py: set
+// Package display is `w4w display`: set
 // classic/Luna, the Start menu, the DPI and the font smoothing of a
 // dedicated prefix; only what is given changes.
 package display
@@ -146,7 +146,7 @@ func Main(args []string) int {
 		run(winerun.Env(env, "WIN4WINE_EXTERNAL_SHELL=1"), wine, themeHelper, theme)
 		// The wallpaper of XP's themes: none over the classic theme's blue-grey
 		// (Windows Classic.theme), Bliss with Windows XP's (luna.theme), here the
-		// bitmap stage.py makes of it as XP does for the default user.
+		// bitmap `w4w stage` makes of it as XP does for the default user.
 		wallpaper := ""
 		if theme != "classic" {
 			wallpaper = `C:\users\` + winerun.LoginName() + `\AppData\Local\Microsoft\Wallpaper1.bmp`

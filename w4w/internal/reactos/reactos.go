@@ -1,4 +1,4 @@
-// Package reactos is `w4w reactos`, the port of prefix/reactos.py: create
+// Package reactos is `w4w reactos`: create
 // or stage a dedicated 64-bit (WoW64) prefix for ReactOS's shell, or apply
 // one of its themes.
 package reactos
@@ -28,19 +28,19 @@ import (
 
 const description = `Create or stage a dedicated 64-bit (WoW64) prefix for ReactOS's shell.
 
-  reactos.py create ASSETS PREFIX [--home DIR] [--wine WINE] [--lang ja|en] [--theme THEME]
-  reactos.py stage PREFIX [--wine WINE]
-  reactos.py theme PREFIX THEME [--wine WINE]
+  w4w reactos create ASSETS PREFIX [--home DIR] [--wine WINE] [--lang ja|en] [--theme THEME]
+  w4w reactos stage PREFIX [--wine WINE]
+  w4w reactos theme PREFIX THEME [--wine WINE]
 
 THEME is classic (ReactOS's default classic look, the default) or one of
 ReactOS's visual styles: lautus, lunar or mizu.
 
-ASSETS comes from extract/reactos.py. ReactOS's explorer runs as
+ASSETS comes from w4w extract-reactos. ReactOS's explorer runs as
 C:\ros\ros-explorer.exe, a 32-bit process; it loads ReactOS's shell DLLs,
 which are placed in syswow64 (several are KnownDlls, so the explorer's own
 directory is not searched). The prefix keeps Wine's DLLs for every other
 program (DllOverrides builtin) and gives ros-explorer.exe the native ones
-(AppDefaults), as prefix/create.py does for XP's explorer. The session runs
+(AppDefaults), as w4w create does for XP's explorer. The session runs
 "stage" before each start: a Wine update of the prefix replaces the DLLs and
 the shell's registrations, and Wine rewrites the font links when the prefix
 starts under another locale.
@@ -85,7 +85,7 @@ func unhex(s string) []byte {
 }
 
 // Fixes to ReactOS 0.4.16's own DLLs, applied to C:\ros\native before they
-// are placed (see prefix/reactos.py FIXES): shell32.dll's
+// are placed (fixDLLs): shell32.dll's
 // CChangeNotifyServer::ShouldNotify no longer sends SHCNE_DRIVEADD to every
 // window.
 var fixes = []fix{

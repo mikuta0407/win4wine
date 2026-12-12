@@ -1,5 +1,5 @@
-// Package win2kdefaults is the port of prefix/win2k_defaults.py: the
-// selected registry defaults of the user's Windows 2000 setup media
+// Package win2kdefaults is the selected registry defaults of the user's
+// Windows 2000 setup media
 // (hivedef.inf, hivesft.inf, hivesys.inf, optional.inf), installed into a
 // prefix from a temporary INF that Wine's AddReg processing reads.
 package win2kdefaults

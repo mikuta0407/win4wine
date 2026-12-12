@@ -1,4 +1,4 @@
-// Package showrights is `w4w show-rights`, the port of tools/show-rights.py:
+// Package showrights is `w4w show-rights`:
 // shows what Linux and XP's access list say about paths, and changes nothing.
 //
 // For each path: a line with the mode (four octal digits), owner:group and

@@ -7,7 +7,7 @@ greeter/ldm.c), the session's Ctrl+Alt+Delete dialog
 dialog (greeter/w2k-splash.c), the lock screen (greeter/shell-lock.c --shell
 win2k) and the permission prompt (greeter/permission-w2k.c).
 
-    tests/win2k_greeter.py ASSETS [OUTDIR]   (extract/win2k.py's output)
+    tests/win2k_greeter.py ASSETS [OUTDIR]   (`w4w extract-win2k`'s output)
 
 The dialogs are laid out from msgina.dll's templates by the rules yuyukkuri
 measured on Windows 2000 for PR #14; at 1024x768 in Japanese the frames'

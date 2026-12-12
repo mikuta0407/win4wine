@@ -1,4 +1,4 @@
-// Package xpnetwork is `w4w xp-network`, the port of prefix/xp_network.py:
+// Package xpnetwork is `w4w xp-network`:
 // XP's network components, installed from the user's XP INFs.
 //
 // XP's Network Connections (netshell.dll) shows a connection's Properties
@@ -13,12 +13,12 @@
 // when there are none.
 //
 // This writes XP's default components so, from nettcpip.inf, netmscli.inf,
-// netserv.inf and netpschd.inf (extract/extract.py's tray group), in the
+// netserv.inf and netpschd.inf (`w4w extract`'s tray group), in the
 // INFs' language, and the NetBIOS over TCP/IP service's key (NetBT), whose
 // settings TCP/IP's properties write when they are applied. The instance
 // GUIDs are fixed, so that writing them again changes nothing. Wine patches
 // 0269 and 0270 give the Linux interfaces' adapters the driver values
-// INetCfg wants. prefix/extras.py imports it.
+// INetCfg wants. `w4w extras` imports it.
 package xpnetwork
 
 import (
@@ -42,7 +42,7 @@ const description = `XP's network components, installed from the user's XP INFs.
 
 This writes XP's default components (Client for Microsoft Networks, File and
 Printer Sharing, QoS Packet Scheduler, Internet Protocol (TCP/IP)) from the
-INFs of extract/extract.py's tray group, as a .reg file.
+INFs of w4w extract's tray group, as a .reg file.
 
   w4w xp-network TRAY      print the registry file`
 
@@ -74,7 +74,7 @@ var Components = []Component{
 
 // Win2kComponents are Windows 2000's components after its setup: the same,
 // but no QoS Packet Scheduler (Windows 2000 Professional does not install
-// it), from Windows 2000's INFs (prefix/win2k.py).
+// it), from Windows 2000's INFs (`w4w win2k`).
 var Win2kComponents = func() []Component {
 	var out []Component
 	for _, c := range Components {

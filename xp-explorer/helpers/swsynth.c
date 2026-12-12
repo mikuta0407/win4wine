@@ -1,6 +1,6 @@
 /* A MIDI output device for winmm: General MIDI played by DirectMusic's
  * software synth with DirectMusic's default GM collection, which the prefix
- * points at XP's own gm.dls (prefix/xp_components.py).
+ * points at XP's own gm.dls (w4w xp-components).
  * As XP's "Microsoft GS Wavetable SW Synth" does, it lets programs that play
  * MIDI through midiOut (MIDI files, the MCI sequencer, games) sound without a
  * synth on the Linux side.

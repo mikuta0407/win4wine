@@ -1,6 +1,6 @@
-// Package stage is `w4w stage`, the port of prefix/stage.py: restore the
+// Package stage is `w4w stage`: restore the
 // native shell DLLs atomically after Wine prefix updates. create and
-// migrate call its functions, as the Python modules imported stage.
+// migrate call its functions.
 //
 //	w4w stage PREFIX [--wine WINE]
 package stage
@@ -194,7 +194,7 @@ func Stage(prefix, wine string) error {
 	}
 	// msgina supplies XP's own shut down dialog and mydocs the icons of My
 	// Documents and My Pictures; older extractions lack them. comctl32 is
-	// XP's version 5 that create.py places; a new prefix's own first wineboot
+	// XP's version 5 that `w4w create` places; a new prefix's own first wineboot
 	// could still replace it (seen once in the WoW64 test VM).
 	for _, name := range []string{"shell32", "shdocvw", "browseui", "shlwapi", "comctl32", "linkinfo", "browselc", "shdoclc",
 		"msgina", "mydocs"} {
@@ -527,7 +527,7 @@ func Main(args []string) int {
 	if err := Stage(prefix, wine); err != nil {
 		return exit.Report("w4w stage", err)
 	}
-	// XP Explorer's additions (prefix/extras.py): IE6, Display Properties, DirectUser...
+	// XP Explorer's additions (`w4w extras`): IE6, Display Properties, DirectUser...
 	if extras.State(prefix) != "" {
 		extras.Stage(prefix)
 	}

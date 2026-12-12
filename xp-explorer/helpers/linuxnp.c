@@ -2,7 +2,7 @@
  *
  * Wine's mpr.dll passes WNetAddConnection, WNetCancelConnection and the list
  * of connections to the providers of HKLM\System\CurrentControlSet\Control\
- * NetworkProvider\Order; prefix/extras.py registers this one. XP's own,
+ * NetworkProvider\Order; w4w extras registers this one. XP's own,
  * ntlanman.dll, talks to the LanMan redirector, which Wine does not have.
  *
  * It also answers XP's shell about the network: the workgroup, its computers

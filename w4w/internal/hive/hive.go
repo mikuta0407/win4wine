@@ -1,7 +1,7 @@
-// Package hive is the port of extract/hive.py: a reader of Windows registry
+// Package hive is a reader of Windows registry
 // hive files (regf), enough to export keys of the offline SYSTEM hive of the
 // user's Windows 7 media as .reg text, and to read values as hivex did for
-// prefix/hive-to-reg.py.
+// `w4w hive-to-reg`.
 package hive
 
 import (

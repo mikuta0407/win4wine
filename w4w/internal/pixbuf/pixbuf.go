@@ -1,5 +1,5 @@
 // Package pixbuf stands in for the parts of GdkPixbuf that
-// xp-explorer/scripts/prefix.py used for the wallpaper:
+// `w4w xp-prefix` used for the wallpaper:
 // Pixbuf.new_from_file of a JPEG, scale_simple with BILINEAR, and savev
 // as "bmp". It gives the same pixels:
 //

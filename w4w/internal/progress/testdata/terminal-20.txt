@@ -1,0 +1,156 @@
+[2K[1mbuild: Configuring [0m[2K[1mbuild: Configuring [0m
+[2K[2m  checking for gcc.[0m[1A[2K[1mbuild: Configuring [0m
+[2K[2m  checking for gcc.[0m
+[2K[2m  git 10%[0m
+[2K[2m  git done[0m[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  checking for gcc.[0m
+[2K[2m  git 10%[0m
+[2K[2m  git done[0m[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  git done[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m[1A[1A[1A[1A[2K[1mbuild: Compiling 25[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Linking  (5:[0m
+[2K[2m  winegcc dlls/foo/[0m
+[2K[2m  bad � utf8[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  compile dlls/foo/[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [..[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m[1A[1A[1A[1A[2K[1mbuild: Linking  [##[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  x[0m[1A[1A[1A[1A[2K[1mbuild: short  (6:47[0m
+[2K[2m  Linking target li[0m
+[2K[2m  Linking target li[0m
+[2K[2m  x[0m
+[2K[2m  long yyyyyyyyyyyy[0m[1A[1A[1A[1A[2K[1mbuild: short  (6:47[0m
+[2K[2m  Linking target li[0m
+[2K[2m  x[0m
+[2K[2m  long yyyyyyyyyyyy[0m
+[2K[2m  z[0m[1A[1A[1A[1A[Jbuild: failed (3) in 6:47:33

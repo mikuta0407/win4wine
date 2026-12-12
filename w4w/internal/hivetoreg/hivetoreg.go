@@ -1,4 +1,4 @@
-// Package hivetoreg is `w4w hive-to-reg`, the port of prefix/hive-to-reg.py:
+// Package hivetoreg is `w4w hive-to-reg`:
 // read local XP hives without modifying them; export a bounded shell
 // allowlist. The Python version read the hives with hivex; this reads them
 // with internal/hive and looks keys and values up as hivex does (names

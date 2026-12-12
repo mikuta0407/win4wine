@@ -37,7 +37,7 @@ var names = [][2]string{
 	{"{2559a1f1-21d7-11d4-bdaf-00c04f60b9f0}", `@C:\w7\w7-explorer.exe,-7021`},
 }
 
-// Windows 7's shell DLLs native in every program but Wine's own (see prefix/win7.py NATIVE).
+// Windows 7's shell DLLs native in every program but Wine's own.
 var native = []string{"explorerframe", "shell32", "shlwapi", "propsys", "shdocvw", "dui70", "duser", "profapi",
 	"thumbcache", "linkinfo"}
 

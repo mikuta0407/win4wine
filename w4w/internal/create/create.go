@@ -1,6 +1,6 @@
-// Package create is `w4w create`, the port of prefix/create.py: a
+// Package create is `w4w create`: a
 // dedicated 64-bit (WoW64) prefix from locally extracted XP files. migrate
-// calls Create, as migrate.py imported create.
+// calls Create.
 //
 //	w4w create ASSETS PREFIX [--home HOME] [--wine WINE]
 package create
@@ -210,7 +210,7 @@ func Create(assets, dest, home, wine string) error {
 	reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoSimpleStartMenu", "1", "REG_DWORD")
 	reg(`HKCU\Control Panel\Desktop`, "LogPixels", "96", "REG_DWORD")
 	reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "WebView", "0", "REG_DWORD")
-	// The profile follows this Wine update of the prefix (see stage.py).
+	// The profile follows this Wine update of the prefix (see `w4w stage`).
 	update, err := xputil.ReadText(filepath.Join(dest, ".update-timestamp"))
 	must(err)
 	must(xputil.WriteText(filepath.Join(dest, ".xp-registry-version"), fmt.Sprintf("%d %s\n", registry.Version, pystr.Strip(update))))

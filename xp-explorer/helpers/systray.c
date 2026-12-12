@@ -4,7 +4,7 @@
  * Turning one off it does itself, with WM_USER + 220 to the SystemTray_Main
  * window, xptray.exe's (xptray.c); this sends the same with TRUE. Without
  * xptray running it sets the bit in the registry, which xptray reads when it
- * starts. Installed in the 32-bit system directory (prefix/extras.py). */
+ * starts. Installed in the 32-bit system directory (w4w extras). */
 #include <windows.h>
 #include <stdlib.h>
 

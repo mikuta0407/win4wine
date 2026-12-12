@@ -360,7 +360,7 @@ fi
 # Sharing a folder is a Samba usershare, which needs this group (from the
 # next logon). Debian's samba makes it; on Arch Linux usershares are not set
 # up, and the Sharing tab says that sharing is unavailable. Sharing is the XP
-# and Windows 2000 shells' (prefix/extras.py and prefix/win2k.py register its
+# and Windows 2000 shells' (w4w extras and w4w win2k register its
 # provider): the other shells leave Samba's configuration alone.
 if [[ $shell == xp || $shell == win2k ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"

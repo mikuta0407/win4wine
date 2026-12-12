@@ -1,4 +1,4 @@
-// Package xpschemes is `w4w xp-schemes`, the port of prefix/xp_schemes.py:
+// Package xpschemes is `w4w xp-schemes`:
 // XP's color schemes for Display Properties, made from the user's own files.
 //
 // At a user's first logon XP's themeui.dll turns the classic appearance

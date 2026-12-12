@@ -40,7 +40,7 @@ typedef struct {
     cairo_surface_t *keyboard, *shutdown, *lock;   /* icons; NULL without one */
 } RosAssets;
 
-/* The files in ROOT (extract/reactos.py's output) in LANG ("en" or "ja"), with
+/* The files in ROOT (w4w extract-reactos's output) in LANG ("en" or "ja"), with
  * fontconfig pointed at ReactOS's fonts, its file written in CACHE; NULL with
  * *PROBLEM (to be freed) when one is missing. Before any text is drawn. */
 RosAssets *ros_assets_open(const char *root, const char *lang, const char *cache, char **problem);

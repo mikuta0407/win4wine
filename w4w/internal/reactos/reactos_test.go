@@ -2,7 +2,7 @@ package reactos
 
 import "testing"
 
-// The expected values are what prefix/reactos.py's functions return.
+// The expected values are what the Python version's functions returned.
 func TestLogfont(t *testing.T) {
 	want := "f5ffffff000000000000000000000000bc02000000000001000000005400610068006f006d0061" +
 		"0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"

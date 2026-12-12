@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""tests/win7_cursors.py ASSETS: a Windows 7 extraction (extract/win7.py) has
+"""tests/win7_cursors.py ASSETS: a Windows 7 extraction (`w4w extract-win7`) has
 the mouse pointer schemes the Mouse dialog lists: registry-cursors.reg gives
 Windows 7's 12 schemes under HKLM's Control Panel\\Cursors\\Schemes, and every
-file they name is in cursors/ (prefix/win7.py puts them in C:\\windows\\Cursors,
+file they name is in cursors/ (`w4w win7` puts them in C:\\windows\\Cursors,
 where Wine 0333 loads the chosen scheme's)."""
 from pathlib import Path
 import re

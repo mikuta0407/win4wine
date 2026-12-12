@@ -1,4 +1,4 @@
-// Package progress is `w4w progress`, the port of scripts/progress.py: run a
+// Package progress is `w4w progress`: run a
 // build, keep its whole output in a log and show only how far it is.
 //
 //	w4w progress LOG NAME -- COMMAND [ARG...]

@@ -1,6 +1,6 @@
-// Package extras is `w4w extras`, the port of prefix/extras.py: XP
+// Package extras is `w4w extras`: XP
 // Explorer's additions (xp-explorer/) in the XP shell session's prefix.
-// stage calls State and Stage, as stage.py imported extras.
+// stage calls State and Stage.
 //
 //	w4w extras PREFIX [--wine WINE]   apply (scripts/setup.sh runs it)
 //	w4w extras PREFIX --check WINE    exit 1 when they need applying again
@@ -61,12 +61,12 @@ and Language Options, whose input languages the session's keyboard layout follow
 (session/keyboard.c); and XP's database components, ADO and the Jet 4.0 engine,
 for programs with an Access database; XP's accessories and games (Paint,
 Calculator, WordPad, Solitaire, Pinball ...) from the INFs of XP's optional
-components, and the New menu's items (prefix/xp_components.py). This applies them to a prefix made by prefix/create.py, with
-xp-explorer/scripts/prefix.py's own code, and again when they change.
+components, and the New menu's items (w4w xp-components). This applies them to a prefix made by w4w create, with
+w4w xp-prefix's own code, and again when they change.
 
-  extras.py PREFIX --wine WINE      apply (scripts/setup.sh runs it)
-  extras.py PREFIX --check WINE     exit 1 when they need applying again
-  extras.py PREFIX --stage          put XP's files back after a Wine update
+  w4w extras PREFIX --wine WINE      apply (scripts/setup.sh runs it)
+  w4w extras PREFIX --check WINE     exit 1 when they need applying again
+  w4w extras PREFIX --stage          put XP's files back after a Wine update
 `
 
 func must(err error) { xputil.Must(err) }
@@ -261,7 +261,7 @@ func concat(lists ...[]string) []string {
 	return out
 }
 
-// xpExplorer is xp_explorer(): xp-explorer/scripts/prefix.py with its
+// xpExplorer sets up `w4w xp-prefix`'s code with its
 // helpers taken from .local/bridge.
 func xpExplorer() {
 	xpprefix.Bin = bridge()
@@ -277,7 +277,7 @@ var words = map[string]map[string]string{
 const def = xpprefix.Default
 
 // registry is registry(xpx, language): what XP Explorer's registry profile
-// adds to the session's (prefix/registry.py).
+// adds to the session's (`w4w/internal/registry`).
 func registry(language string) *xpprefix.Reg {
 	word := func(text string) string {
 		if w, ok := words[language][text]; ok {
@@ -365,7 +365,7 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(`HKLM\System\CurrentControlSet\Control\Session Manager\Environment`, "ResourceDir",
 		`%SystemRoot%\resources`, "REG_EXPAND_SZ")
 	// The folder task pane, Display Properties' pages and the Start menu's
-	// other classes (xp-explorer/scripts/prefix.py SERVERS).
+	// other classes (xpprefix.Servers).
 	for _, s := range xpprefix.Servers {
 		r.Add(`HKCR\CLSID\`+s.CLSID+`\InprocServer32`, def, s.DLL)
 		r.Add(`HKCR\CLSID\`+s.CLSID+`\InprocServer32`, "ThreadingModel", "Apartment")
@@ -451,7 +451,7 @@ func networkRegistry(assets string) string {
 }
 
 // hasConnections is whether XP's Network Connections folder can be set up:
-// all its files and the network INFs (prefix/xp_network.py).
+// all its files and the network INFs (`w4w xp-network`).
 func hasConnections(assets string) bool {
 	for _, name := range connectionsDLLs {
 		if connectionFile(assets, name) == "" {
@@ -492,7 +492,7 @@ func env(prefix string, more ...string) []string {
 
 // connections is XP's Network Connections folder: netshell.dll's and
 // netcfgx.dll's own registrations, the classes and overrides of
-// connections_registry, and XP's network components (prefix/xp_network.py),
+// connections_registry, and XP's network components (`w4w xp-network`),
 // with the files already in syswow64 (stage).
 func connections(assets, prefix, wine string) {
 	e := env(prefix)
@@ -1010,7 +1010,7 @@ func installComponents(assets, prefix, wine string) {
 	verbs.Add(`HKCR\MIDFile\shell\play\command`, def, `mplay32.exe /play /close "%L"`)
 	verbs.Add(`HKCR\MIDFile\shell\open`, def, "&Open")
 	verbs.Add(`HKCR\MIDFile\shell\open\command`, def, `mplay32.exe "%L"`)
-	// The EUDC registration XP carries, as prefix/win2k.py plants it: the
+	// The EUDC registration XP carries, as `w4w win2k` plants it: the
 	// code ranges under Nls\Codepage (without them eudcedit.exe exits at
 	// startup) and the default EUDC font of each Far East code page (where
 	// the editor saves and from which text draws the user's characters).
@@ -1383,13 +1383,13 @@ func writeInfs(windows string) {
 // themes is Display Properties' Windows XP and Windows Classic themes.
 func themes(assets, prefix, wine string) {
 	e := env(prefix, "WINEDLLOVERRIDES=themeui=n")
-	// The Windows XP theme's Bliss.bmp: stage.py's stage_media, at each start.
+	// The Windows XP theme's Bliss.bmp: `w4w stage`'s StageMedia, at each start.
 	// themeui's own registration: Theme.Manager, the visual style folders,
 	// .theme and .msstyles files.
 	xputil.Run(e, false, 0, wine, `C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\system32\themeui.dll`)
 	// The Windows Classic style's color schemes and the themes' visual style
 	// settings, which XP's themeui writes at first logon and Wine's does not:
-	// made from the user's HIVEDEF.INF and themeui.dll (prefix/xp_schemes.py).
+	// made from the user's HIVEDEF.INF and themeui.dll (`w4w xp-schemes`).
 	hivedef, themeui := filepath.Join(assets, "inf/hivedef.inf"), filepath.Join(assets, "cpl/themeui.dll")
 	if pyshutil.IsFile(hivedef) && pyshutil.IsFile(themeui) {
 		text, err := xpschemes.Registry(readINF(hivedef), themeui)
@@ -1563,7 +1563,7 @@ func apply(prefix, wine string) error {
 	xpprefix.InstallIE(assets, prefix, wine)
 	// Its wineboot registers XP's shell32 again, whose My Computer icon is
 	// %SystemRoot%\Explorer.exe,0: Wine's explorer.exe, a blank page. Ours is
-	// XP's explorer under its own name (prefix/registry.py).
+	// XP's explorer under its own name (`w4w/internal/registry`).
 	regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
 		"[HKEY_CLASSES_ROOT\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\DefaultIcon]\r\n"+
 		"@=\"C:\\\\xp\\\\xp-explorer.exe,0\"\r\n")

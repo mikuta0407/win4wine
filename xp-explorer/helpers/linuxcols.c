@@ -2,7 +2,7 @@
  * path, chosen in Details view like any other column.
  *
  * A column handler (IColumnProvider) that XP's own shell32 loads from
- * HKCR\Folder\shellex\ColumnHandlers (prefix/extras.py registers it). It only
+ * HKCR\Folder\shellex\ColumnHandlers (w4w extras registers it). It only
  * reads. XP asks for the columns from its background task (SHCOLSTATE_SLOW),
  * so a slow disk delays the columns, not the folder.
  *
@@ -159,7 +159,7 @@ enum column { COLUMN_PERMISSIONS, COLUMN_OWNER, COLUMN_GROUP, COLUMN_PATH, COLUM
 #define FIRST_PID 2  /* property IDs 0 and 1 are reserved */
 
 /* After the four columns come the same four once more, hidden, for the Details
- * section of the task pane (prefix/extras.py lists them): XP shows a property
+ * section of the task pane (w4w extras lists them): XP shows a property
  * it does not know without a name, so their values bring one along. */
 #define DETAILS_COUNT (2 * COLUMN_COUNT)
 

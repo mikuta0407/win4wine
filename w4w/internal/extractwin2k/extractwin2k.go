@@ -1,4 +1,4 @@
-// Package extractwin2k is `w4w extract-win2k`, the port of extract/win2k.py:
+// Package extractwin2k is `w4w extract-win2k`:
 // extract only from a user supplied local Windows 2000 SP4 ISO or Windows
 // directory.
 package extractwin2k
@@ -26,14 +26,14 @@ import (
 
 const description = `Extract only from a user supplied local Windows 2000 SP4 ISO or Windows directory.
 
-  win2k.py SOURCE OUTPUT
+  w4w extract-win2k SOURCE OUTPUT
 
 SOURCE is the ISO or an installed Windows 2000 directory (its WINNT folder).
 The medium's files are mostly in I386, each compressed on its own (the last
 letter of the extension replaced by "_"); TXTSETUP.SIF says the name setup
 installs a file under when the medium names it otherwise, and LAYOUT.INF
 which sounds it installs into the Media folder. Only the files that the
-Windows 2000 shell prefix uses are kept (prefix/win2k.py). Nothing is
+Windows 2000 shell prefix uses are kept (w4w win2k). Nothing is
 downloaded; the ISO and the extracted files stay on this machine.
 `
 
@@ -99,9 +99,9 @@ var files = concat(
 	group("setup", "optional.inf"),
 	// The default network components' INFs: TCP/IP (with NetBIOS over
 	// TCP/IP), Client for Microsoft Networks and File and Printer Sharing,
-	// which prefix/win2k.py installs as Windows 2000's setup does.
+	// which `w4w win2k` installs as Windows 2000's setup does.
 	group("setup", "nettcpip.inf"), group("setup", "netmscli.inf"), group("setup", "netserv.inf"),
-	// The Hardware tab's mice and keyboards (prefix/win2k.py).
+	// The Hardware tab's mice and keyboards (`w4w win2k`).
 	group("setup", "msmouse.inf"), group("setup", "keyboard.inf"), group("setup", "input.inf"),
 	group("windows", "explorer.exe"),
 	// The Getting Started program the Start menu names;
@@ -143,7 +143,7 @@ var files = concat(
 		// and Users and Passwords is launched from
 		// netplwiz.dll (its icon is read from there too).
 		// A default Windows 2000 install has all four in
-		// system32; prefix/win2k.py registers the classes.
+		// system32; `w4w win2k` registers the classes.
 		"mstask.dll", "netshell.dll", "fontext.dll", "netplwiz.dll",
 		// The Printers folder is shell32's, but it is
 		// built on printui.dll's folder API (hFolder-
@@ -196,7 +196,7 @@ var files = concat(
 		// ASF/DirectShow runtime (dxmasf, strmdll,
 		// asfsipc), the DRM pair and the DirectShow
 		// codec filters. mplayer2.inf is the component's
-		// own setup INF; prefix/win2k.py installs it
+		// own setup INF; `w4w win2k` installs it
 		// into the INF directory.
 		"msdxm.ocx", "dxmasf.dll", "strmdll.dll", "asfsipc.dll",
 		"drmclien.dll", "drmstor.dll", "dxmrtp.dll", "msdxmlc.dll",
@@ -206,7 +206,7 @@ var files = concat(
 		// [Version] names layout.inf as its layout file:
 		// SetupOpenAppendInfFileW fails without layout.inf
 		// and the applet then shows both lists empty
-		// (measured 2026-11-17). prefix/win2k.py installs
+		// (measured 2026-11-17). `w4w win2k` installs
 		// both into the INF directory, like mplayer2.inf.
 		"intl.inf", "layout.inf",
 		// Companions the staged programs import from
@@ -289,7 +289,7 @@ var files = concat(
 		// outside DRIVER.CAB, which this extractor
 		// does not open; that module is a known
 		// gap, and the class keys name it anyway
-		// (prefix/win2k.py's CLASS_KEYS).
+		// (`w4w win2k`'s classKeys).
 		"batt.dll", "mdminst.dll", "netcfgx.dll",
 		"sti_ci.dll", "msports.dll",
 		// The logon screen's strings are read from winlogon.exe (greeter/).
@@ -300,7 +300,7 @@ var files = concat(
 		// hivesft.inf registers as desk.cpl's extensions.
 		"plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll"), "system32"),
 	// The control panel applets of a default Windows 2000 Professional
-	// install, and its logon screen saver. prefix/win2k.py stages them
+	// install, and its logon screen saver. `w4w win2k` stages them
 	// and overrides Wine's same-named builtins to the genuine files.
 	fromKeys(keys("access.cpl", "appwiz.cpl", "desk.cpl", "hdwwiz.cpl",
 		"inetcpl.cpl", "intl.cpl", "irprops.cpl", "joy.cpl",
@@ -316,14 +316,14 @@ var files = concat(
 	// in a host substitute with different glyphs.
 	fromKeys(keys("app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf", "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "coure.fon", "couri.ttf", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf", "jsmalle.fon", "l_10646.ttf", "lucon.ttf", "marlett.ttf", "micross.ttf", "modern.fon", "msgothic.ttc", "msmincho.ttc", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "roman.fon", "script.fon", "serife.fon", "sserife.fon", "symbol.ttf", "symbole.fon", "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf", "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "webdings.ttf", "wingding.ttf"), "fonts"),
 	// Only the cursors are read from user32.dll (greeter/cursors.py); it is kept out of
-	// system32, whose DLLs prefix/win2k.py copies into the prefix.
+	// system32, whose DLLs `w4w win2k` copies into the prefix.
 	group("resources", "user32.dll"),
 	// Read class and status icons as resources, never as system SetupAPI code.
 	group("resources", "setupapi.dll"),
 	// The desktop's browser icon is read from the local module as data.
 	group("resources", "mshtml.dll"),
 	// The screen savers a Windows 2000 Professional setup installs (its
-	// LAYOUT.INF), besides logon.scr in the cpl group. prefix/win2k.py
+	// LAYOUT.INF), besides logon.scr in the cpl group. `w4w win2k`
 	// puts them where the Screen Saver tab looks, as the XP shell does.
 	fromKeys(keys("scrnsave.scr", "ss3dfo.scr", "ssbezier.scr", "ssflwbox.scr", "ssmarque.scr",
 		"ssmaze.scr", "ssmyst.scr", "sspipes.scr", "ssstars.scr", "sstext3d.scr"),

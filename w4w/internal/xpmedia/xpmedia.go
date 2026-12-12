@@ -1,4 +1,4 @@
-// Package xpmedia is `w4w xp-media`, the port of xp-explorer/scripts/media.py:
+// Package xpmedia is `w4w xp-media`:
 // the language of extracted XP files, ja (Japanese XP) or en (English XP).
 //
 // It is the language of the version resource of the extraction's
@@ -16,7 +16,7 @@ import (
 	"win4wine/w4w/internal/pypath"
 )
 
-const usage = `w4w xp-media [--warn] ASSETS    prints the language of an extract/extract.py output;
+const usage = `w4w xp-media [--warn] ASSETS    prints the language of w4w extract's output;
                                --warn also warns on stderr about an untested language`
 
 // RTVersion is RT_VERSION.

@@ -1,7 +1,6 @@
-// Package sharerights is `w4w share-rights`, the port of
-// tools/share-rights.py: lets visitors read what was shared before the
-// folders above a share were opened to visitors: lists, and with --fix
-// gives it the rights.
+// Package sharerights is `w4w share-rights`: lets visitors read what was
+// shared before the folders above a share were opened to visitors: lists,
+// and with --fix gives it the rights.
 package sharerights
 
 import (

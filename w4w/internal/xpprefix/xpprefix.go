@@ -1,7 +1,6 @@
-// Package xpprefix is `w4w xp-prefix`, the port of
-// xp-explorer/scripts/prefix.py: the Wine prefix that runs XP's
+// Package xpprefix is `w4w xp-prefix`: the Wine prefix that runs XP's
 // explorer.exe in a Wine virtual desktop, trimmed from win4wine's own for a
-// stock Wine. prefix/extras.py imported it as a module with its helpers
+// stock Wine. `w4w extras` imported it as a module with its helpers
 // taken from .local/bridge; extras sets Bin the same way.
 //
 //	w4w xp-prefix ASSETS PREFIX [--wine WINE]
@@ -40,16 +39,16 @@ import (
 
 const description = `Create the Wine prefix that runs XP's explorer.exe in a Wine virtual desktop.
 
-Trimmed from win4wine's prefix/create.py, prefix/registry.py and prefix/stage.py
+Trimmed from win4wine's w4w create, w4w/internal/registry and w4w stage
 (LGPL-2.1-or-later) for a stock, unpatched Wine: no session, no greeter, no
-Japanese profile. Usage: prefix.py ASSETS PREFIX
+Japanese profile. Usage: w4w xp-prefix ASSETS PREFIX
 `
 
 // Root is the script's ROOT: the checkout's xp-explorer folder.
 func Root() string { return filepath.Join(winerun.Root(), "xp-explorer") }
 
 // Bin is where the helpers are: ROOT/.local/bin, or what a caller sets
-// (prefix/extras.py set .local/bridge).
+// (`w4w extras` set .local/bridge).
 var Bin string
 
 func bin() string {
@@ -82,7 +81,7 @@ var (
 type Server struct{ CLSID, DLL string }
 
 // Servers are the COM servers XP Explorer needs that Wine's prefix does not
-// register (from win4wine's registry.py).
+// register (from win4wine's registry profile, w4w/internal/registry).
 var Servers = func() []Server {
 	var s []Server
 	add := func(dll string, classes ...string) {
@@ -138,7 +137,7 @@ var namespaceStrings = [][3]string{
 
 // XP's Start menu folders of these items, in the media's language: the names
 // XP's setup gives them (COMMUNIC.INF's and MULTIMED.INF's ProfileItems, which
-// prefix/xp_components.py follows for the accessories). Prefixes made before
+// `w4w xp-components` follows for the accessories). Prefixes made before
 // had them in English folders on Japanese XP too, beside XP's own.
 const programs = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
 
@@ -281,7 +280,7 @@ func registry() *Reg {
 	r.Add(advanced, "Start_ShowRun", "1", "REG_DWORD")
 	r.Add(advanced, "Start_ShowNetPlaces", "1", "REG_DWORD")
 	// XP's own list of most used programs stays empty under Wine; the pins of
-	// startmenu.exe recent stand in for it (scripts/pins.py), without empty rows.
+	// startmenu.exe recent stand in for it (`w4w pins`), without empty rows.
 	// StartMenuInit: XP's first logon would clear the usage data and the pins.
 	r.Add(advanced, "Start_MinMFU", "0", "REG_DWORD")
 	r.Add(advanced, "StartMenuInit", "2", "REG_DWORD")
@@ -348,7 +347,7 @@ func patched(wine string) bool {
 	return pyshutil.IsFile(filepath.Join(wineLib(wine), "i386-windows/win4wine-controls.dll"))
 }
 
-// Classes taken from XP's own self-registration (scripts/xpreg.py): the Start
+// Classes taken from XP's own self-registration (`w4w xpreg`): the Start
 // menu's Internet and E-mail items (shdocvw) and their icon extractor.
 var xpClasses = []struct {
 	dll     string
@@ -1063,8 +1062,7 @@ func create(assets, prefix, wine string) error {
 	fmt.Println("* Adding the Linux applications to All Programs...")
 	linuxApps(prefix, wine, env)
 	if status := exit.Run("w4w pins", func() int { return pins.Run([]string{prefix, "--wine", wine}, env) }); status != 0 {
-		panic(&winerun.CalledProcessError{Cmd: []string{"python3", filepath.Join(Root(), "scripts/pins.py"), prefix,
-			"--wine", wine}, Status: status})
+		panic(&winerun.CalledProcessError{Cmd: []string{"w4w", "pins", prefix, "--wine", wine}, Status: status})
 	}
 	xputil.Run(env, false, 0, wineserver, "-w")
 	fmt.Printf("Prefix ready: %s\n", prefix)

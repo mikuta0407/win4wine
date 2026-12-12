@@ -1,4 +1,4 @@
-// Package pins is `w4w pins`, the port of xp-explorer/scripts/pins.py:
+// Package pins is `w4w pins`:
 // the left column of XP's Start menu.
 //
 //	w4w pins PREFIX [--wine WINE]

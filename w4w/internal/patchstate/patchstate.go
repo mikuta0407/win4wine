@@ -1,4 +1,4 @@
-// Package patchstate is `w4w patch-state`, the port of wine/patch-state.py:
+// Package patchstate is `w4w patch-state`:
 // detect an ordered, overlapping patch series without changing local edits.
 package patchstate
 
