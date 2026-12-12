@@ -1,0 +1,89 @@
+# Wine with win4wine's patches, built on Debian 13 (trixie) for machines that
+# would take hours to build it (scripts/setup.sh --wine-install).
+#
+# - a tag vX.Y.Z: attached to that tag's release (made as a draft if there is none)
+# - by hand (Actions > Wine > Run workflow): an artifact of the run
+# - a pull request that changes wine/: built, to see that it still builds
+#
+# The release gets the binaries with their licenses, the patched source they
+# were built from (the LGPL's corresponding source) and SHA256SUMS
+# (scripts/wine-package.sh).
+name: Wine
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'wine/**'
+      - 'scripts/wine-package.sh'
+      - '.github/workflows/wine.yml'
+
+concurrency:
+  group: wine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      - name: Packages
+        run: |
+          apt-get update
+          # The Wine build's packages of scripts/setup.sh, so that this Wine is
+          # configured as a local build is; Go for w4w (Debian 13: 1.24), gh for the release
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential flex bison pkg-config git ca-certificates gettext \
+            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
+            libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
+            golang-go xz-utils gh
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          JOBS=$(nproc) WIN4WINE_RELEASE=1 wine/build.sh
+
+      - name: Package
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            label=$GITHUB_REF_NAME
+          else
+            label=$(git rev-parse --short=10 HEAD)
+          fi
+          echo "label=$label" >> "$GITHUB_ENV"
+          scripts/wine-package.sh "$label" dist
+        shell: bash
+
+      - name: Artifact
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: win4wine-wine-${{ env.label }}
+          path: dist/
+          retention-days: 14
+          compression-level: 0
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Beside w4w's binaries, which have w4w/SHA256SUMS of their own
+          mv dist/SHA256SUMS dist/SHA256SUMS-wine
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes "Wine with win4wine's patches: see README.win4wine in the archive."
+          fi
+        shell: bash
