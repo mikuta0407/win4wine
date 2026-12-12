@@ -16,7 +16,7 @@
 </p>
 
 > [!IMPORTANT]
-> A personal project. It has only been tested on a **freshly installed Debian 13** set up with the installation script.
+> A personal project. It is tested on a **freshly installed Debian 13** set up with the installation script.
 > A virtual machine or a spare machine is recommended.
 
 ## What it is
@@ -129,7 +129,7 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 ### What you need
 
-- A freshly installed Debian 13
+- Debian 13 or similar (tested on a freshly installed Debian 13; Arch Linux and its derivatives only partly)
 - The ISO of the shell (see [the table above](#what-it-is); none for ReactOS)
 
 ### Steps
