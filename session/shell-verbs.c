@@ -1,4 +1,4 @@
-/* "Open in Linux Terminal" and "Mount" on .iso files for the ReactOS and Windows 7 shells.
+/* "Open in Linux Terminal" and "Mount" on .iso files for the ReactOS, Windows 7 and Windows 2000 shells.
  *
  *   shell-verbs PREFIX [--wine WINE] [--remove]
  *
@@ -492,8 +492,8 @@ int main(int argc, char **argv)
             wine = argv[i] + 7;
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             fputs("usage: shell-verbs PREFIX [--wine WINE] [--remove]\n\n"
-                  "\"Open in Linux Terminal\" and \"Mount\" on .iso files for the ReactOS and\n"
-                  "Windows 7 shells; --remove takes the verbs and files back.\n", stdout);
+                  "\"Open in Linux Terminal\" and \"Mount\" on .iso files for the ReactOS,\n"
+                  "Windows 7 and Windows 2000 shells; --remove takes the verbs and files back.\n", stdout);
             return 0;
         } else if (argv[i][0] == '-' || prefix_arg)
             return usage();
@@ -514,7 +514,7 @@ int main(int argc, char **argv)
         g_free(path);
     }
     if (!marked) {
-        fputs("Expected the prefix of the ReactOS or Windows 7 shell (the XP shell has these already)\n", stderr);
+        fputs("Expected the prefix of the ReactOS, Windows 7 or Windows 2000 shell (the XP shell has these already)\n", stderr);
         return 1;
     }
     if (remove) {

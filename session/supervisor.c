@@ -791,7 +791,7 @@ static void start_removable(void)
 }
 
 /* Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso files
- * for the ReactOS and Windows 7 shells (session/shell-verbs.c; the XP shell
+ * for the ReactOS, Windows 7 and Windows 2000 shells (session/shell-verbs.c; the XP shell
  * has them from prefix/extras.py). Nothing is done while they are
  * registered already. */
 static void start_shell_verbs(void)
@@ -1492,7 +1492,7 @@ static void fallback(void)
     /* A Wine desktop plus file browser and a native terminal gives an escape route. */
     char *home = windows_path(g_get_home_dir());
     char **explorer = strv_new(S.wine, "explorer", home, NULL);
-    char **xterm = strv_new("xterm", "-title", "XP shell recovery", NULL);
+    char **xterm = strv_new("xterm", "-title", "win4wine shell recovery", NULL);
     Proc *browser = spawn_env(explorer, "fallback", env);
     Proc *terminal = spawn_env(xterm, "recovery-terminal", env);
     g_strfreev(explorer);

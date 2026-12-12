@@ -368,10 +368,10 @@ fi
 
 # Sharing a folder is a Samba usershare, which needs this group (from the
 # next logon). Debian's samba makes it; on Arch Linux usershares are not set
-# up, and the Sharing tab says that sharing is unavailable. Sharing and XP's
-# User Accounts are the XP shell's (prefix/extras.py registers their providers):
-# the other shells leave Samba's configuration and the accounts alone.
-if [[ $shell == xp ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
+# up, and the Sharing tab says that sharing is unavailable. Sharing is the XP
+# and Windows 2000 shells' (prefix/extras.py and prefix/win2k.py register its
+# provider): the other shells leave Samba's configuration alone.
+if [[ $shell == xp || $shell == win2k ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"
 fi
 # Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
@@ -456,18 +456,18 @@ step 'Bridge'
 "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
 printf 'Built .local/bridge\n'
 
-# Only folders shared from XP, visitors acting as an account of their own, and
+# Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
 # it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
-if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
+if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/samba-setup" --user "$(id -un)"
 fi
-# XP's and Windows 7's User Accounts change accounts, and Network Connections
-# repairs a connection, through root copies of .local/bridge/win4wine-account
+# XP's and Windows 7's User Accounts and Windows 2000's Users and Passwords
+# change accounts, and XP's Network Connections repairs a connection, through root copies of .local/bridge/win4wine-account
 # and win4wine-network (session/account-root.c, session/network-root.c), which
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
-if [[ $shell == xp || $shell == win7 ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+if [[ $shell == xp || $shell == win7 || $shell == win2k ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/account-setup" --user "$(id -un)"
 fi
 
