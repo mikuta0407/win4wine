@@ -19,7 +19,7 @@ handles.
 Evidence: Windows 7, Windows Classic, Windows 7 Basic and High Contrast #1
 in a row in Personalization: the desktop takes each background color at
 once, as on the reference Windows 7.
-Scope: Windows 7 shell.
+Scope: the Windows 7, XP, ReactOS and Windows 2000 shells.
 ---
  dlls/win32u/message.c        |  3 +++
  dlls/win32u/sysparams.c      | 35 +++++++++++++++++++++++++++++++++++
@@ -42,7 +42,7 @@ index 1f6f096..7d621af 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 1f63970..ae6c423 100644
+index 1f63970..3ae3e7a 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -7511,6 +7511,22 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
@@ -53,9 +53,9 @@ index 1f63970..ae6c423 100644
 +     * keeps the colors it read first. In the Windows 7 shell, Personalization
 +     * sets the colors of a theme from a process of its own, and the desktop
 +     * kept painting the color it read at logon (Windows 7's default, black).
-+     * Windows 2000's Display Properties (Appearance) sets them from its own
-+     * process too. */
-+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++     * The Display Properties of XP, ReactOS and Windows 2000 (Appearance) set
++     * them from their own process too. */
++    if (win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
 +    {
 +        HWND *list;
 +        if ((list = list_window_children( get_desktop_window() )))
