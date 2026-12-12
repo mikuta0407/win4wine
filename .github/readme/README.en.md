@@ -191,7 +191,7 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
 ## Similar projects
 
 - [loss32](https://loss32.org/): a planned Linux distribution whose desktop is made only of Win32 software on Wine,
-  with parts of ReactOS. While win4wine runs XP's own shell on Debian, loss32 is built from free software only.
+  with parts of ReactOS. While win4wine runs Windows' own shells on Debian, loss32 is built from free software only.
 
 ## Ground rules
 
