@@ -112,6 +112,8 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 - XP と Windows 7 の部品のうち、Microsoft のメディアから取るもの（Jet 4.0 と DAO、MIDI の音色 `gm.dls`、Internet Explorer 6 の
   ウィザード、Windows Media Player）は、ReactOS には同じものが無いので入りません。Wine 側の直し（ウィザードの題名、RichEdit、
   MSXML、UNC のゾーンなど）は ReactOS のシェルにも効きます。
+- 自動再生と CD の AutoRun はありません（XP と Windows 2000 のシェルにはあります）。ReactOS 自身の動きを確かめてから合わせる、
+  今後の候補です。
 - フォルダの窓の「フォルダ」の一覧には、Wine の Unix のルート（`/`）も出ます（デスクトップには出しません）。
 - Linux のアプリは、`.desktop` に作業ディレクトリ（`Path`）が無いと prefix の `C:\windows` から始まります（XP のシェルと同じ）。
 - Wayland のセッション（`--wayland`、「ReactOS Shell (Wine, Wayland)」）は XP のシェルの Wayland のセッションと同じ labwc で動きます。
