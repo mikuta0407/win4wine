@@ -1,0 +1,63 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Windows 2000's console session is session 0
+
+Purpose: Windows 2000's Power Options (powercfg.cpl from the user's
+media) did not start and was missing from the Control Panel
+(yuyukkuri's PR #14 found the cause; its 0159 numbered every pre-Vista
+prefix's sessions from 0 in the server).
+Windows behavior: up to Windows XP and Server 2003 the console session is
+session 0; Windows Vista reserves session 0 for services and gives the
+first interactive session 1 (Microsoft's "session 0 isolation"). Windows
+2000's powercfg.cpl calls ProcessIdToSessionId in CPL_INIT and gives up
+unless it is in session 0 (its power settings are the console's).
+Wine before: every process is in session 1, the Vista numbering, so
+powercfg.cpl's CPL_INIT failed right after GetPwrCapabilities.
+Change: in the Windows 2000 shell's session ProcessIdToSessionId reports
+session 1, Wine's console session, as 0. The server, the tokens and the
+object namespace (\Sessions\1) are unchanged. With it Power Options
+opens, lists Windows 2000's schemes and saves them through patch 0252's
+powrprof, and the session applies them to Linux as for XP.
+Scope: the Windows 2000 shell's session only (win4wine_shell()); XP's
+powercfg.cpl does not check the session.
+---
+ dlls/kernelbase/process.c | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/kernelbase/process.c b/dlls/kernelbase/process.c
+index 3656e40..c391573 100644
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -30,6 +30,7 @@
+ #include "winternl.h"
+ 
+ #include "kernelbase.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ #include "wine/condrv.h"
+ 
+@@ -1119,14 +1120,19 @@ BOOL WINAPI DECLSPEC_HOTPATCH ProcessIdToSessionId( DWORD pid, DWORD *id )
+     NTSTATUS status;
+ 
+     if (pid == GetCurrentProcessId())
+-    {
+         *id = NtCurrentTeb()->Peb->SessionId;
+-        return TRUE;
++    else
++    {
++        if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid ))) return FALSE;
++        status = NtQueryInformationProcess( process, ProcessSessionInformation, id, sizeof(*id), NULL );
++        CloseHandle( process );
++        if (!set_ntstatus( status )) return FALSE;
+     }
+-    if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid ))) return FALSE;
+-    status = NtQueryInformationProcess( process, ProcessSessionInformation, id, sizeof(*id), NULL );
+-    CloseHandle( process );
+-    return set_ntstatus( status );
++    /* Windows 2000 numbers the console session 0 (Vista and later reserve
++     * session 0 for services and give the console 1, as Wine does). Its
++     * Power Options refuses to start in any other session. */
++    if (*id == 1 && win4wine_shell() == WIN4WINE_SHELL_WIN2K) *id = 0;
++    return TRUE;
+ }
+ 
+ 
