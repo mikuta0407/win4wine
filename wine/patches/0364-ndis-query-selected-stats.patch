@@ -1,0 +1,43 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ndis.sys: IOCTL_NDIS_QUERY_SELECTED_STATS for Windows 2000's connection
+
+Purpose: Windows 2000's connection Status window (netshell.dll) did not
+open.
+Windows behavior: Windows 2000's Status asks
+IOCTL_NDIS_QUERY_SELECTED_STATS (0x17000e) with the list of OIDs XP asks
+with IOCTL_NDIS_RESERVED7 (traced: the same fourteen, OID_OPTIONAL flags
+and the connected time item among them); ntddndis.h has the answer as
+NDIS_STATISTICS_VALUE entries, {OID, size, value} one after another, the
+layout patch 0281 writes for RESERVED7.
+Wine before (patch 0281): only IOCTL_NDIS_QUERY_GLOBAL_STATS and
+IOCTL_NDIS_RESERVED7; the request failed, and the Status window with it.
+Change: IOCTL_NDIS_QUERY_SELECTED_STATS is answered as RESERVED7 is.
+Scope: ndis.sys.
+---
+ dlls/ndis.sys/main.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ndis.sys/main.c b/dlls/ndis.sys/main.c
+index f15000d..ebf1679 100644
+--- a/dlls/ndis.sys/main.c
++++ b/dlls/ndis.sys/main.c
+@@ -187,7 +187,10 @@ static void query_global_stats(IRP *irp, const MIB_IF_ROW2 *netdev)
+ /* IOCTL_NDIS_RESERVED7: Windows XP's connection status asks for several OIDs
+  * at once, a list of OIDs, and gets each value as the OID, its size and the
+  * value, one after another. An OID with OID_OPTIONAL is left out when there
+- * is no value; another one fails the request. (Measured on Windows XP.) */
++ * is no value; another one fails the request. (Measured on Windows XP.)
++ * IOCTL_NDIS_QUERY_SELECTED_STATS, which Windows 2000's connection status
++ * asks, takes the same list and answers the same NDIS_STATISTICS_VALUE
++ * entries (ntddndis.h). */
+ static void query_selected_stats( IRP *irp, const MIB_IF_ROW2 *netdev )
+ {
+     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+@@ -313,6 +316,7 @@ static NTSTATUS WINAPI ndis_ioctl(DEVICE_OBJECT *device, IRP *irp)
+     switch (irpsp->Parameters.DeviceIoControl.IoControlCode)
+     {
+     case IOCTL_NDIS_QUERY_GLOBAL_STATS:
++    case IOCTL_NDIS_QUERY_SELECTED_STATS:
+     case IOCTL_NDIS_RESERVED7:
+         if ((status = start_stats( irp, netdev )) == STATUS_PENDING) return status;
+         irp->IoStatus.Status = status;

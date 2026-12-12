@@ -30,8 +30,8 @@ Scope: netman.dll's LAN connections; the XP layout of the info and the
 show icon characteristic only in the XP session.
 ---
  dlls/netman/Makefile.in |   2 +-
- dlls/netman/main.c      | 736 ++++++++++++++++++++++++++++++++++++++++++++++--
- 2 files changed, 720 insertions(+), 18 deletions(-)
+ dlls/netman/main.c      | 743 ++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 727 insertions(+), 18 deletions(-)
 
 diff --git a/dlls/netman/Makefile.in b/dlls/netman/Makefile.in
 index 1b3a009..3c24e8a 100644
@@ -45,7 +45,7 @@ index 1b3a009..3c24e8a 100644
  EXTRADLLFLAGS = -Wb,--prefer-native
  
 diff --git a/dlls/netman/main.c b/dlls/netman/main.c
-index 513f2ef..ad4856e 100644
+index 513f2ef..077e237 100644
 --- a/dlls/netman/main.c
 +++ b/dlls/netman/main.c
 @@ -20,6 +20,20 @@
@@ -144,10 +144,17 @@ index 513f2ef..ad4856e 100644
              if (cursor->IfType == IF_TYPE_IEEE80211) *submedia = NCSM_WIRELESS;
              break;
          }
-@@ -128,6 +174,19 @@ static void query_string( HKEY key, const WCHAR *name, WCHAR *buffer, DWORD size
+@@ -128,6 +174,26 @@ static void query_string( HKEY key, const WCHAR *name, WCHAR *buffer, DWORD size
      buffer[size - 1] = 0;
  }
  
++/* The sessions whose Network Connections (netshell.dll) are XP's or Windows
++ * 2000's, which share the info layout and the show icon characteristic. */
++static BOOL xp_connections(void)
++{
++    return win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K;
++}
++
 +/* The connection's characteristics: Windows XP's show its icon in the
 + * notification area when its Properties say so (ShowIcon). */
 +static DWORD connection_characteristics( const GUID *guid )
@@ -155,7 +162,7 @@ index 513f2ef..ad4856e 100644
 +    WCHAR path[CONNECTION_PATH_LEN];
 +    DWORD show = 0, size = sizeof(show);
 +
-+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return LAN_CHARACTERISTICS;
++    if (!xp_connections()) return LAN_CHARACTERISTICS;
 +    connection_path( guid, path );
 +    RegGetValueW( HKEY_LOCAL_MACHINE, path, L"ShowIcon", RRF_RT_REG_DWORD, NULL, &show, &size );
 +    return LAN_CHARACTERISTICS | (show ? NCCF_SHOW_ICON : 0);
@@ -164,7 +171,7 @@ index 513f2ef..ad4856e 100644
  /* The network adapters' connections, as Windows' LAN class manager lists
   * them: the adapters' devices (their driver keys' NetCfgInstanceId and
   * DriverDesc) with their connections' names. */
-@@ -139,7 +198,7 @@ static unsigned int read_connections( struct connection **out )
+@@ -139,7 +205,7 @@ static unsigned int read_connections( struct connection **out )
      HDEVINFO set;
      HKEY network = NULL, key;
      WCHAR guid[40], path[64];
@@ -173,7 +180,7 @@ index 513f2ef..ad4856e 100644
  
      *out = NULL;
      set = SetupDiGetClassDevsW( &GUID_NET_CLASS, NULL, NULL, DIGCF_PRESENT );
-@@ -163,6 +222,8 @@ static unsigned int read_connections( struct connection **out )
+@@ -163,6 +229,8 @@ static unsigned int read_connections( struct connection **out )
          CLSIDFromString( guid, &connection->guid );
          query_string( key, L"DriverDesc", connection->device, ARRAY_SIZE(connection->device) );
          RegCloseKey( key );
@@ -182,7 +189,7 @@ index 513f2ef..ad4856e 100644
          swprintf( path, ARRAY_SIZE(path), L"%s\\Connection", guid );
          if (network && !RegOpenKeyExW( network, path, 0, KEY_READ, &key ))
          {
-@@ -171,6 +232,7 @@ static unsigned int read_connections( struct connection **out )
+@@ -171,6 +239,7 @@ static unsigned int read_connections( struct connection **out )
          }
          connection->submedia = NCSM_LAN;
          connection->status = adapter_status( &connection->guid, &connection->submedia );
@@ -190,7 +197,7 @@ index 513f2ef..ad4856e 100644
          TRACE( "%s %s %s status %u\n", debugstr_guid(&connection->guid), debugstr_w(connection->name),
                 debugstr_w(connection->device), connection->status );
          count++;
-@@ -307,16 +369,386 @@ static ULONG WINAPI lan_Release( INetConnection *iface )
+@@ -307,16 +376,386 @@ static ULONG WINAPI lan_Release( INetConnection *iface )
      return ref;
  }
  
@@ -581,7 +588,7 @@ index 513f2ef..ad4856e 100644
  }
  
  static HRESULT WINAPI lan_Delete( INetConnection *iface )
-@@ -352,7 +784,7 @@ static HRESULT WINAPI lan_GetProperties( INetConnection *iface, NETCON_PROPERTIE
+@@ -352,7 +791,7 @@ static HRESULT WINAPI lan_GetProperties( INetConnection *iface, NETCON_PROPERTIE
      props->pszwDeviceName = co_strdup( connection.device );
      props->Status = connection.status;
      props->MediaType = NCM_LAN;
@@ -590,7 +597,7 @@ index 513f2ef..ad4856e 100644
      props->clsidThisObject = CLSID_LanConnection;
      props->clsidUiObject = CLSID_LanConnectionUi;
      *out = props;
-@@ -371,16 +803,14 @@ static HRESULT WINAPI lan_GetUiObjectClassId( INetConnection *iface, CLSID *clsi
+@@ -371,16 +810,14 @@ static HRESULT WINAPI lan_GetUiObjectClassId( INetConnection *iface, CLSID *clsi
  static HRESULT WINAPI lan_Rename( INetConnection *iface, const WCHAR *name )
  {
      struct lan_connection *This = impl_from_INetConnection( iface );
@@ -610,7 +617,7 @@ index 513f2ef..ad4856e 100644
      return HRESULT_FROM_WIN32( status );
  }
  
-@@ -545,7 +975,7 @@ static HRESULT WINAPI connection2_GetPropertiesEx( void *iface, NETCON_PROPERTIE
+@@ -545,7 +982,7 @@ static HRESULT WINAPI connection2_GetPropertiesEx( void *iface, NETCON_PROPERTIE
      props->ncStatus = connection.status;
      props->ncMediaType = NCM_LAN;
      props->ncSubMediaType = connection.submedia;
@@ -619,7 +626,7 @@ index 513f2ef..ad4856e 100644
      props->clsidThisObject = CLSID_LanConnection;
      props->clsidUiObject = CLSID_LanConnectionUi;
      props->bstrPersistData = SysAllocStringByteLen( (const char *)&connection.guid, sizeof(GUID) );
-@@ -553,13 +983,43 @@ static HRESULT WINAPI connection2_GetPropertiesEx( void *iface, NETCON_PROPERTIE
+@@ -553,13 +990,43 @@ static HRESULT WINAPI connection2_GetPropertiesEx( void *iface, NETCON_PROPERTIE
      return S_OK;
  }
  
@@ -664,7 +671,7 @@ index 513f2ef..ad4856e 100644
  
  typedef struct
  {
-@@ -567,6 +1027,13 @@ typedef struct
+@@ -567,6 +1034,13 @@ typedef struct
      GUID guid;
  } LANCON_INFO;
  
@@ -678,7 +685,7 @@ index 513f2ef..ad4856e 100644
  static struct lan_connection *impl_from_lan( void *iface )
  {
      return CONTAINING_RECORD( iface, struct lan_connection, INetLanConnection_iface );
-@@ -587,22 +1054,71 @@ static ULONG WINAPI lan_info_Release( void *iface )
+@@ -587,22 +1061,71 @@ static ULONG WINAPI lan_info_Release( void *iface )
      return INetConnection_Release( &impl_from_lan( iface )->INetConnection_iface );
  }
  
@@ -707,7 +714,7 @@ index 513f2ef..ad4856e 100644
      if (!info) return E_POINTER;
      lan_connection_info( This, &connection );
 -    if (!(info->device = co_strdup( connection.device ))) return E_OUTOFMEMORY;
-+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
++    if (xp_connections())
 +    {
 +        LANCON_INFO_XP *xp = (LANCON_INFO_XP *)info;
 +        WCHAR path[CONNECTION_PATH_LEN];
@@ -742,7 +749,7 @@ index 513f2ef..ad4856e 100644
 +
 +    TRACE( "(%p)->(%#lx %p)\n", This, mask, info );
 +    if (!info) return E_POINTER;
-+    if (win4wine_shell() != WIN4WINE_SHELL_XP || !(name = xp_flag_value( mask, &value ))) return S_OK;
++    if (!xp_connections() || !(name = xp_flag_value( mask, &value ))) return S_OK;
 +    value = !!((const LANCON_INFO_XP *)info)->flag;
 +    connection_path( &This->guid, path );
 +    if ((status = RegSetKeyValueW( HKEY_LOCAL_MACHINE, path, name, REG_DWORD, &value, sizeof(value) )))
@@ -752,7 +759,7 @@ index 513f2ef..ad4856e 100644
      return S_OK;
  }
  
-@@ -802,6 +1318,119 @@ static struct manager *impl_from_IConnectionManager2( IConnectionManager2 *iface
+@@ -802,6 +1325,119 @@ static struct manager *impl_from_IConnectionManager2( IConnectionManager2 *iface
      return CONTAINING_RECORD( iface, struct manager, IConnectionManager2_iface );
  }
  
@@ -872,7 +879,7 @@ index 513f2ef..ad4856e 100644
  static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
  {
      TRACE( "(%p)->(%s %p)\n", This, debugstr_guid(riid), ppv );
-@@ -813,6 +1442,11 @@ static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
+@@ -813,6 +1449,11 @@ static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
          *ppv = &This->IClientSecurity_iface;
      else if (IsEqualIID( riid, &IID_ConnectionCreator ))
          *ppv = &This->creator_iface;
@@ -884,7 +891,7 @@ index 513f2ef..ad4856e 100644
      else
      {
          FIXME( "interface %s\n", debugstr_guid(riid) );
-@@ -933,7 +1567,7 @@ static SAFEARRAY *connection_properties( const struct connection *connection )
+@@ -933,7 +1574,7 @@ static SAFEARRAY *connection_properties( const struct connection *connection )
          FAILED(put_long( array, 4, connection->status )) ||
          FAILED(put_long( array, 5, NCM_LAN )) ||
          FAILED(put_long( array, 6, connection->submedia )) ||
@@ -893,7 +900,7 @@ index 513f2ef..ad4856e 100644
          FAILED(put_guid( array, 8, &CLSID_LanConnection )) ||
          FAILED(put_guid( array, 9, &CLSID_LanConnectionUi )) ||
          FAILED(put_string( array, 10, L"" )) ||
-@@ -1120,8 +1754,74 @@ static HRESULT create_lan( REFIID riid, void **ppv )
+@@ -1120,8 +1761,74 @@ static HRESULT create_lan( REFIID riid, void **ppv )
      return create_lan_connection( NULL, riid, ppv );
  }
  
@@ -968,7 +975,7 @@ index 513f2ef..ad4856e 100644
  
  HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **ppv )
  {
-@@ -1130,6 +1830,8 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **ppv )
+@@ -1130,6 +1837,8 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **ppv )
          return IClassFactory_QueryInterface( &manager_factory.IClassFactory_iface, riid, ppv );
      if (IsEqualCLSID( clsid, &CLSID_LanConnection ))
          return IClassFactory_QueryInterface( &lan_factory.IClassFactory_iface, riid, ppv );

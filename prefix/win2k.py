@@ -30,12 +30,13 @@ import subprocess
 import tempfile
 
 import win2k_defaults
+import xp_network
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 69
+VERSION = 70
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -277,12 +278,12 @@ PF_FILES = {
 }
 # The servers of the control panel's namespace items (see PANEL_ITEMS):
 # the Scheduled Tasks folder (mstask), Network and Dial-up Connections
-# (netshell), the Fonts folder (fontext) and Users and Passwords
-# (netplwiz, launched through rundll32; only its icon is read from the
-# DLL by the shell). A default Windows 2000 install has all four in
-# system32, and Wine has builtins of three of the names, which the
+# (netshell, see network_connections()), the Fonts folder (fontext) and
+# Users and Passwords (netplwiz, launched through rundll32; only its icon
+# is read from the DLL by the shell). A default Windows 2000 install has
+# all four in system32, and Wine has builtins of the names, which the
 # loader prefers over the staged files unless an override says native.
-PANEL_DLLS = ('mstask', 'fontext', 'netplwiz')
+PANEL_DLLS = ('mstask', 'fontext', 'netplwiz', 'netshell')
 # The Printers folder's support DLLs: the genuine shell32 delay-loads
 # printui.dll's folder API (hFolderRegister, bFolderEnumPrinters,
 # bFolderRefresh, bFolderGetPrinter, the print-notification pair) and
@@ -453,6 +454,20 @@ RECYCLE_BIN_FULL_ICON = r'%SystemRoot%\system32\shell32.dll,32'
 # Express itself is not staged in the prefix, so the second target
 # is absent like wupdmgr's. The folder also holds the Show Desktop
 # command file, planted by shortcuts() from SHOW_DESKTOP_SCF.
+# Network and Dial-up Connections, as Explorer opens it: inside the
+# control panel, inside My Computer.
+NETWORK_CONNECTIONS_PATH = (r'::{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
+                            r'\::{21EC2020-3AEA-1069-A2DD-08002B30309D}'
+                            r'\::{7007ACC7-3202-11D1-AAD2-00805FC1270E}')
+# Wine's netman.dll serves the connections in the process (Wine patches
+# 0272, 0273 and 0280), as Windows 2000's Network Connections service
+# does: the connection manager, its LAN class manager, the LAN
+# connection and the group policies.
+NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1-B1D0-00805FC1270E}',
+                  '{BA126ADB-2166-11D1-B1D0-00805FC1270E}', '{BA126AD8-2166-11D1-B1D0-00805FC1270E}')
+# The network INFs Windows 2000's setup installs the default components
+# from (extract/win2k.py's 'setup' group; prefix/xp_network.py).
+NETWORK_INFS = ('nettcpip.inf', 'netmscli.inf', 'netserv.inf')
 SHORTCUT_DEFS = (
     {'common': True,
      'target': r'C:\windows\system32\wupdmgr.exe', 'args': None,
@@ -616,8 +631,11 @@ SHORTCUT_DEFS = (
                'en': ('Phone Dialer.lnk', None)}},
     {'common': 'smc',
      'sub': {'ja': r'プログラム\アクセサリ\通信', 'en': r'Programs\Accessories\Communications'},
-     'target': r'C:\win2k\xptray.exe', 'args': 'connections',
-     'workdir': r'C:\win2k', 'icon': None, 'icon_index': 0, 'relpath': None,
+     'target': r'C:\win2k\w2k-explorer.exe', 'args': NETWORK_CONNECTIONS_PATH,
+     'workdir': r'C:\win2k', 'icon': r'%SystemRoot%\system32\netshell.dll', 'icon_index': 0, 'relpath': None,
+     # Prefixes before version 70 opened xptray.exe's connections
+     # window here; such a link is replaced (see shortcuts()).
+     'replaces': 'xptray.exe',
      'names': {'ja': ('ネットワークとダイヤルアップ接続.lnk', None),
                'en': ('Network and Dial-up Connections.lnk', None)}},
     {'common': 'smc',
@@ -1505,7 +1523,6 @@ class Prefix:
         # The control panel's namespace servers, likewise by name.
         for name in PANEL_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'native')
-        self.reg(r'HKCU\Software\Wine\DllOverrides', 'netshell', 'builtin')
         # The Printers folder's support DLLs, likewise by name.
         for name in PRINTER_DLLS:
             self.reg(r'HKCU\Software\Wine\DllOverrides', name, 'native')
@@ -2040,7 +2057,7 @@ class Prefix:
                  '{35CEC8A3-2BE6-11D2-8773-92E220524153}', view=32)
         self.reg(ssodl, 'WebCheck',
                  '{E6FB5E20-DE35-11CF-9C87-00AA005127ED}', view=32)
-        self.run('reg', 'delete', ssodl, '/v', 'Network.ConnectionTray', '/f', '/reg:32', check=False)
+        self.network_connections(assets)
         self.profile_layout()
         self.windows_skeleton()
         self.font_keys()
@@ -2128,8 +2145,6 @@ class Prefix:
         self.reg(base + r'\InProcCPLs', 'appwiz.cpl', '', view=32)
         self.reg(base + r'\NameSpace\Printers', None,
                  '{2227A280-3AEA-1069-A2DE-08002B30309D}', view=32)
-        self.run('reg', 'delete', base + r'\NameSpace\{7007ACC7-3202-11D1-AAD2-00805FC1270E}',
-                 '/f', '/reg:32', check=False)
         for clsid, by_lang in PANEL_NAMESPACE:
             self.reg(base + '\\NameSpace\\' + clsid, None, pick(by_lang), view=32)
         # Two of the staged applets a genuine panel never shows: the
@@ -2144,6 +2159,45 @@ class Prefix:
         for applet in ('ncpa.cpl', 'odbccp32.cpl'):
             if not self.reg_value_present(key, applet):
                 self.reg(key, applet, 'No')
+
+    def network_connections(self, assets):
+        """Windows 2000's Network and Dial-up Connections folder: the
+        genuine netshell.dll's and netcfgx.dll's own registrations (the
+        folder, its control panel item and the notification area's
+        Network.ConnectionTray, which shows the connections' Status
+        windows; the components' notify objects, TCP/IP's properties
+        among them), Wine's netman.dll classes, and the default
+        components from Windows 2000's INFs (prefix/xp_network.py)."""
+        env = dict(self.env, WINEDLLOVERRIDES='netshell,netcfgx=n')
+        for name in ('netshell', 'netcfgx'):
+            self.run(r'C:\windows\syswow64\regsvr32.exe', '/s', rf'C:\windows\syswow64\{name}.dll',
+                     env=env, check=False)
+        for clsid in NETMAN_CLASSES:
+            for view in (32, 64):
+                key = 'HKCR\\CLSID\\' + clsid + '\\InprocServer32'
+                self.reg(key, None, 'netman.dll', view=view)
+                self.reg(key, 'ThreadingModel', 'Both', view=view)
+                self.reg(key, 'LocalServerInProcess', '', view=view)
+        # Windows 2000's own policies (its system.adm): connection
+        # sharing has nothing under it here, nor have the dial-up, VPN
+        # and direct connections the New Connection Wizard makes
+        # (Wine's rasapi32), so the Sharing tab
+        # (NC_ShowSharedAccessUi, machine) and the wizard
+        # (NC_NewConnectionWizard, user) are left out.
+        policies = r'Software\Policies\Microsoft\Windows\Network Connections'
+        self.reg('HKLM\\' + policies, 'NC_ShowSharedAccessUi', 0, 'REG_DWORD')
+        self.reg('HKCU\\' + policies, 'NC_NewConnectionWizard', 0, 'REG_DWORD')
+        setup = Path(assets) / 'setup'
+        if not all((setup / name).is_file() for name in NETWORK_INFS):
+            return
+        text = xp_network.registry(setup, xp_network.WIN2K_COMPONENTS)
+        if not text:
+            return
+        # (System\CurrentControlSet is the same in both registry views.)
+        with tempfile.TemporaryDirectory() as temp:
+            reg = Path(temp) / 'network.reg'
+            reg.write_text(text, encoding='utf-16')
+            self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(reg).replace('/', '\\'))
 
     def profile_layout(self):
         """Lay the profiles out the way a Windows 2000 install does.
@@ -2527,10 +2581,10 @@ class Prefix:
             if sub:
                 dest = dest.joinpath(*sub.split('\\'))
             jobs.append((dest / filename,
-                         shortcut_bytes(spec, descriptions.get(description_key))))
+                         shortcut_bytes(spec, descriptions.get(description_key)), spec.get('replaces')))
         scf_name = SHOW_DESKTOP_NAMES.get(self.lang)
         if scf_name:
-            jobs.append((folders['ql'] / scf_name, SHOW_DESKTOP_SCF))
+            jobs.append((folders['ql'] / scf_name, SHOW_DESKTOP_SCF, None))
         record = self.path / '.w2k-seeded-shortcuts'
         seeded = set()
         if record.is_file():
@@ -2544,9 +2598,14 @@ class Prefix:
                       'read; shortcuts are left as they are')
                 return
         drive = self.path / 'drive_c'
-        for dest, content in jobs:
+        for dest, content, replaces in jobs:
             key = str(dest.relative_to(drive))
             if dest.is_file():
+                # A link an earlier version planted with a target since
+                # changed is planted again; any other is the user's.
+                if replaces and any(replaces.encode(codec) in dest.read_bytes()
+                                    for codec in ('utf-16-le', 'ascii')):
+                    dest.write_bytes(content)
                 seeded.add(key)
                 continue
             if key in seeded:
@@ -2801,9 +2860,6 @@ def stage_components(dest, assets):
     browser = assets / 'resources/mshtml.dll'
     if browser.is_file():
         Prefix.place(browser, root / 'win2k/res/mshtml-win2k.dll')
-    network = assets / 'system32/netshell.dll'
-    if network.is_file():
-        Prefix.place(network, root / 'win2k/res/netshell.dll')
     # Older extracts can still start the shell. An updated extract restores
     # the genuine class icons without replacing Wine's SetupAPI module.
     setupapi = assets / 'resources/setupapi.dll'

@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi: Windows 2000's name for a Linux interface's connection
+
+Purpose: in the Windows 2000 shell's session, the Linux interfaces'
+connections are named as Windows 2000 names them, in its language.
+Windows 2000 behavior: a new LAN connection is "Local Area Connection"
+("ローカル エリア接続" in Japanese), then "Local Area Connection 2" and so
+on; netshell.dll has the name as string 16022 (XP's and Windows 7's have
+it as 1811, with a wireless one as 1813; Windows 2000 has none for
+wireless connections).
+Wine before (patches 0268 to 0270): the XP and Windows 7 sessions' names
+come from string 1811 or 1813, which Windows 2000's netshell.dll does not
+have, so the name stayed English.
+Change: in the Windows 2000 shell's session the name is string 16022 of
+netshell.dll, for wired and wireless interfaces alike.
+Scope: the Windows 2000 shell's session (win4wine_shell()).
+---
+ dlls/setupapi/netadapters.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/setupapi/netadapters.c b/dlls/setupapi/netadapters.c
+index cd56b8e..c956a90 100644
+--- a/dlls/setupapi/netadapters.c
++++ b/dlls/setupapi/netadapters.c
+@@ -540,10 +540,15 @@ static void connection_name( HKEY network, const struct adapter *adapter, WCHAR
+     HKEY key;
+ 
+     if (win7) lstrcpyW( base, adapter->wireless ? L"Wireless Network Connection" : L"Local Area Connection" );
++    /* Windows 2000's netshell.dll has its "Local Area Connection" as string
++     * 16022, and no name of its own for a wireless one. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) lstrcpyW( base, L"Local Area Connection" );
+     if ((module = LoadLibraryExW( win7 ? L"netshell.dll" : L"netcfgx.dll", NULL, LOAD_LIBRARY_AS_DATAFILE )))
+     {
+-        if (LoadStringW( module, win7 ? (adapter->wireless ? 1813 : 1811) : 8000, text, ARRAY_SIZE(text) ))
+-            lstrcpyW( base, text );
++        UINT id = win7 ? (adapter->wireless ? 1813 : 1811) : 8000;
++
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) id = 16022;
++        if (LoadStringW( module, id, text, ARRAY_SIZE(text) )) lstrcpyW( base, text );
+         FreeLibrary( module );
+     }
+     if (!win7)

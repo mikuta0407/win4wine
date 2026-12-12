@@ -360,3 +360,6 @@
 0360-setupapi-addreg-view-flags.patch
 0361-win32u-enumerate-linked-charsets.patch
 0362-win32u-sys-colors-temp.patch
+0363-setupapi-win2k-connection-name.patch
+0364-ndis-query-selected-stats.patch
+0365-netcfgx-class-installer.patch
