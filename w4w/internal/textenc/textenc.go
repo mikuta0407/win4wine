@@ -297,3 +297,45 @@ func Universal(s string) string {
 	}
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
+
+// CP932Strict is bytes.decode('cp932'), strict: a byte that does not start
+// a character panics with a *DecodeError, as Python raises.
+func CP932Strict(data []byte) string {
+	var b strings.Builder
+	for i := 0; i < len(data); {
+		c := data[i]
+		if r := cp932Single[c]; r >= 0 {
+			b.WriteRune(r)
+			i++
+			continue
+		}
+		reason := "illegal multibyte sequence"
+		if row := cp932Row[c]; row >= 0 {
+			if i+1 >= len(data) {
+				reason = "incomplete multibyte sequence"
+			} else if t := data[i+1]; t >= 0x40 && t <= 0xfc {
+				if r := cp932Pairs[row][t-0x40]; r != 0 {
+					b.WriteRune(rune(r))
+					i += 2
+					continue
+				}
+			}
+		}
+		panic(&DecodeError{"cp932", i, i + 1, reason})
+	}
+	return b.String()
+}
+
+// CP1252Strict is bytes.decode('cp1252'), strict: an undefined byte panics
+// with a *DecodeError, as Python raises.
+func CP1252Strict(data []byte) string {
+	var b strings.Builder
+	for i, c := range data {
+		r := cp1252Table[c]
+		if r < 0 {
+			panic(&DecodeError{"charmap", i, i + 1, "character maps to <undefined>"})
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
