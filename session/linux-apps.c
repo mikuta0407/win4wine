@@ -36,8 +36,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PROGRAMS "drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs"
 #define WINDOWS_PROGRAMS "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"
+#define SHELL_FOLDERS "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders"
 #define STATE "drive_c/xp/linux-apps"
 #define WINDOWS_STATE "C:\\xp\\linux-apps"
 
@@ -1052,8 +1052,22 @@ static GHashTable *wanted(void)
 }
 
 typedef struct {
-    char *prefix, *wine, *programs, *state_dir, *state_file;
+    char *prefix, *wine, *programs, *windows_programs, *state_dir, *state_file;
 } Menu;
+
+/* The common Programs folder the prefix registers (Windows 2000's profile has it in
+ * Documents and Settings, by the media's language); Wine's default otherwise. */
+static char *common_programs(const char *prefix)
+{
+    char *file = g_build_filename(prefix, "system.reg", NULL);
+    GPtrArray *keys = reg_read(file, SHELL_FOLDERS, false);
+    const RegValue *v = keys ? reg_find(keys, SHELL_FOLDERS, "Common Programs") : NULL;
+    char *path = v && v->type == REG_STRING_V && g_ascii_strncasecmp(v->string, "C:\\", 3) == 0 &&
+                 !strstr(v->string, "..") ? g_strdup(v->string) : g_strdup(WINDOWS_PROGRAMS);
+    reg_keys_free(keys);
+    g_free(file);
+    return path;
+}
 
 static char *link_path(const Menu *m, const char *link)
 {
@@ -1515,7 +1529,7 @@ static void sync_menu(const Menu *m, bool remove, int *written, int *removed)
         g_strfreev(parts);
         char *icon = g_strdup_printf("%s/%s.ico", icons, file_id);
         char *location = make_icon(item->icon, icon) ? windows_path_in(m->prefix, icon) : g_strdup("");
-        g_string_append_printf(lines, "%s\\%s\t%s\\apps\\%s\t%s\t%s\t%s\t%s\n", WINDOWS_PROGRAMS, item->link,
+        g_string_append_printf(lines, "%s\\%s\t%s\\apps\\%s\t%s\t%s\t%s\t%s\n", m->windows_programs, item->link,
                                WINDOWS_STATE, item->launcher, item->arguments, item->directory, location,
                                item->description);
         g_free(location);
@@ -1530,7 +1544,7 @@ static void sync_menu(const Menu *m, bool remove, int *written, int *removed)
         if (!g_hash_table_contains(pending, file_id))
             continue;
         Item *item = g_hash_table_lookup(new, file_id);
-        char *link = g_strdup_printf("%s\\%s", WINDOWS_PROGRAMS, item->link);
+        char *link = g_strdup_printf("%s\\%s", m->windows_programs, item->link);
         if (!g_hash_table_contains(failed, "*") && !g_hash_table_contains(failed, link))
             g_hash_table_insert(done, (char *)file_id, item);
         g_free(link);
@@ -1630,7 +1644,10 @@ int main(int argc, char **argv)
         fputs("Expected a dedicated shell prefix\n", stderr);
         return 1;
     }
-    Menu m = { real, (char *)wine, g_build_filename(real, PROGRAMS, NULL), g_build_filename(real, STATE, NULL), NULL };
+    Menu m = { real, (char *)wine, NULL, common_programs(real), g_build_filename(real, STATE, NULL), NULL };
+    char *relative = replace_chars(m.windows_programs + 3, "\\", '/');
+    m.programs = g_build_filename(real, "drive_c", relative, NULL);
+    g_free(relative);
     m.state_file = g_build_filename(m.state_dir, "state.json", NULL);
     int written, removed;
     sync_menu(&m, remove, &written, &removed);
