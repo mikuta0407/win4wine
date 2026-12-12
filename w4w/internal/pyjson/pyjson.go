@@ -89,6 +89,7 @@ func (o *Object) Copy() *Object {
 type Options struct {
 	Indent   int
 	SortKeys bool
+	Unicode  bool // ensure_ascii=False: non-ASCII characters as they are
 }
 
 // Dumps is json.dumps(value) (ensure_ascii, separators ", " and ": ").
@@ -120,7 +121,7 @@ func write(b *strings.Builder, v any, opts Options, level int) {
 			b.WriteString("false")
 		}
 	case string:
-		b.WriteString(Quote(t))
+		b.WriteString(quote(t, opts))
 	case int:
 		b.WriteString(strconv.Itoa(t))
 	case int64:
@@ -195,7 +196,7 @@ func writeObject(b *strings.Builder, keys []string, values map[string]any, opts 
 		if opts.Indent >= 0 {
 			newline(b, opts, level+1)
 		}
-		b.WriteString(Quote(k))
+		b.WriteString(quote(k, opts))
 		b.WriteString(": ")
 		write(b, values[k], opts, level+1)
 	}
@@ -247,6 +248,48 @@ func Float(f float64) string {
 		r += ".0"
 	}
 	return r
+}
+
+func quote(s string, opts Options) string {
+	if opts.Unicode {
+		return QuoteUnicode(s)
+	}
+	return Quote(s)
+}
+
+// QuoteUnicode is a JSON string as json.dumps writes it with
+// ensure_ascii=False: only '"', '\\' and the control characters below
+// U+0020 are escaped; everything else is written as it is.
+func QuoteUnicode(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		default:
+			if c < 0x20 {
+				fmt.Fprintf(&b, `\u%04x`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // Quote is a JSON string as json.dumps writes it with ensure_ascii: \uXXXX
