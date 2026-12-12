@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/dacl-backup.py on a temporary folder: save, change, restore. Needs user.* attributes.
+"""`w4w dacl-backup` on a temporary folder: save, change, restore. Needs user.* attributes.
 
     tests/dacl_backup.py
 """
@@ -10,7 +10,10 @@ import tempfile
 from pathlib import Path
 import unittest
 
-TOOL = Path(__file__).resolve().parents[1] / 'tools/dacl-backup.py'
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+import w4w  # noqa: E402
+
+TOOL = w4w.path()
 ATTRIBUTE = 'user.wine.dacl'
 
 
@@ -29,7 +32,7 @@ class Backup(unittest.TestCase):
         self.file = self.root / 'backup.txt'
 
     def run_tool(self, *args):
-        return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True)
+        return subprocess.run([TOOL, 'dacl-backup', *args], capture_output=True, text=True)
 
     def test_save_and_restore(self):
         self.assertEqual(self.run_tool('save', str(self.file), str(self.root)).returncode, 0)

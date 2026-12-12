@@ -1,7 +1,7 @@
-// Package samefile is the port of prefix/samefile.py: whether a staged file
-// is still the same as its source, without reading both.
+// Package samefile tells whether a staged file is still the same as its
+// source, without reading both.
 //
-// prefix/stage.py checks some 80 files before each session. Reading them all
+// `w4w stage` checks some 80 files before each session. Reading them all
 // was 134 MB at every login: 6 s on the EeePC's hard disk. A pair found equal
 // is remembered in PREFIX/.staged.json with both files' size, times and
 // inode; while those stay the same, the pair is equal. Anything that writes
@@ -10,8 +10,7 @@
 // Without Use(), or with the file gone or broken, contents are always
 // compared.
 //
-// Python saved the pairs at exit (atexit); callers of Use must call Save
-// before they end (defer samefile.Save()).
+// Callers of Use must call Save before they end (defer samefile.Save()).
 package samefile
 
 import (
@@ -31,7 +30,8 @@ import (
 const Name = ".staged.json"
 
 var (
-	store   string // the file that keeps the pairs; "" without Use
+	compare = Equal // reads both files; the tests count its calls
+	store   string  // the file that keeps the pairs; "" without Use
 	pairs   = pyjson.NewObject()
 	changed bool
 )
@@ -182,7 +182,7 @@ func Same(source, target string) bool {
 	equal := false
 	if isFile(source) && isFile(target) {
 		var err error
-		equal, err = Equal(source, target)
+		equal, err = compare(source, target)
 		if err != nil {
 			panic(err)
 		}
