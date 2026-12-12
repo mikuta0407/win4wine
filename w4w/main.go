@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"win4wine/w4w/internal/checkstaged"
 	"win4wine/w4w/internal/create"
 	"win4wine/w4w/internal/display"
 	"win4wine/w4w/internal/exit"
@@ -18,7 +19,9 @@ import (
 	"win4wine/w4w/internal/manifests"
 	"win4wine/w4w/internal/media"
 	"win4wine/w4w/internal/migrate"
+	"win4wine/w4w/internal/patchstate"
 	"win4wine/w4w/internal/pins"
+	"win4wine/w4w/internal/progress"
 	"win4wine/w4w/internal/reactos"
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/win2k"
@@ -60,6 +63,9 @@ var commands = []command{
 	{"pins", "xp-explorer/scripts/pins.py", pins.Main},
 	{"xp-media", "xp-explorer/scripts/media.py", xpmedia.Main},
 	{"xpreg", "xp-explorer/scripts/xpreg.py", xpreg.Main},
+	{"patch-state", "wine/patch-state.py", patchstate.Main},
+	{"progress", "scripts/progress.py", progress.Main},
+	{"check-staged", "scripts/check-staged.py", checkstaged.Main},
 }
 
 func usage() {
