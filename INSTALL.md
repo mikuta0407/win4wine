@@ -149,7 +149,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 - `--wayland` を付けると、Wayland のセッション「Windows 7 Shell (Wine, Wayland)」も入れます（X11 のセッション以上に実験的です。
   [docs/wayland.md](docs/wayland.md)）。
 - `--theme classic` で、Windows 7 の「Windows クラシック」のテーマにします（既定は `basic`）。入れた後でも、`--theme` を付けて
-  実行し直すか `python3 prefix/win7.py theme .local/prefix-win7 basic|classic` で切り替えられます。`--dpi` も使えます。
+  実行し直すか `.local/bin/w4w win7 theme .local/prefix-win7 basic|classic` で切り替えられます。`--dpi` も使えます。
 - 確かめたのは日本語版の Windows 7 Professional SP1 です。英語版は、日本語版のメディアの文字（MUI）を英語の言語パック（KB2483139）のものに入れ替えて確かめました（英語版のメディアそのものはまだ試していません）。言語はメディアから判断し、英語版では英語のロケール（`en_US.UTF-8`）で入れます。詳しくは [docs/windows7.md](docs/windows7.md) にあります。
 
 ## ARM64 のマシン（Box64、実験的）
