@@ -1,0 +1,68 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: step rectangle gradients as Windows does
+
+Purpose: gradients, Windows 2000's caption among them, were a unit too
+bright at some points (found by yuyukkuri's PR #14, patches 0180 and
+0201, on Windows 2000's caption).
+Windows behavior: measured on XP with a self-written probe, GradientFill
+with GRADIENT_FILL_RECT_H and _V into a 32 bpp DIB, six runs of 37 to
+700 pixels with 8-bit and 16-bit vertex colours, rising and falling: each
+channel advances by a 16.16 fixed-point step rounded down, value =
+((v0 << 16) + pos * floor(((v1 - v0) << 16) / len)) >> 24. This model
+gives every one of the 1271 pixels; the exact interpolation Wine used
+misses 23 of them by one, the rounded 8.8 step of PR 0180 misses 474.
+Change: the 32 and 24 bpp rectangle gradients use that step, kept within
+0 to 255. With it, the probe's output under Wine is identical to XP's.
+The dithered 16 and 8 bpp paths and triangles are unchanged.
+Scope: GradientFill's rectangles into 32 and 24 bpp surfaces, all shells
+(the classic captions' gradient among them).
+---
+ dlls/win32u/dibdrv/primitives.c | 26 +++++++++++++++++++-------
+ 1 file changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/win32u/dibdrv/primitives.c b/dlls/win32u/dibdrv/primitives.c
+index 250115e..a9da7e2 100644
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -4915,22 +4915,34 @@ static void blend_rects_null(const dib_info *dst, int num, const RECT *rc,
+ {
+ }
+ 
++/* Windows steps a rectangle's gradient in 16.16 fixed point, the step rounded
++ * down (measured on XP: every pixel of six runs, 37 to 700 pixels long; an exact
++ * interpolation is a unit too bright at some points) */
++static inline BYTE gradient_channel( USHORT v0, USHORT v1, unsigned int pos, unsigned int len )
++{
++    LONGLONG diff = (LONGLONG)((int)v1 - (int)v0) << 16, step, value;
++
++    step = diff >= 0 ? diff / len : -((-diff + len - 1) / len);
++    value = (((LONGLONG)v0 << 16) + pos * step) >> 24;
++    return value < 0 ? 0 : value > 255 ? 255 : value;
++}
++
+ static inline DWORD gradient_rgb_8888( const TRIVERTEX *v, unsigned int pos, unsigned int len )
+ {
+     BYTE r, g, b, a;
+-    r = (v[0].Red   * (len - pos) + v[1].Red   * pos) / len / 256;
+-    g = (v[0].Green * (len - pos) + v[1].Green * pos) / len / 256;
+-    b = (v[0].Blue  * (len - pos) + v[1].Blue  * pos) / len / 256;
+-    a = (v[0].Alpha * (len - pos) + v[1].Alpha * pos) / len / 256;
++    r = gradient_channel( v[0].Red,   v[1].Red,   pos, len );
++    g = gradient_channel( v[0].Green, v[1].Green, pos, len );
++    b = gradient_channel( v[0].Blue,  v[1].Blue,  pos, len );
++    a = gradient_channel( v[0].Alpha, v[1].Alpha, pos, len );
+     return a << 24 | r << 16 | g << 8 | b;
+ }
+ 
+ static inline DWORD gradient_rgb_24( const TRIVERTEX *v, unsigned int pos, unsigned int len )
+ {
+     BYTE r, g, b;
+-    r = (v[0].Red   * (len - pos) + v[1].Red   * pos) / len / 256;
+-    g = (v[0].Green * (len - pos) + v[1].Green * pos) / len / 256;
+-    b = (v[0].Blue  * (len - pos) + v[1].Blue  * pos) / len / 256;
++    r = gradient_channel( v[0].Red,   v[1].Red,   pos, len );
++    g = gradient_channel( v[0].Green, v[1].Green, pos, len );
++    b = gradient_channel( v[0].Blue,  v[1].Blue,  pos, len );
+     return r << 16 | g << 8 | b;
+ }
+ 

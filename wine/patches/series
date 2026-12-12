@@ -371,3 +371,5 @@
 0371-ntdll-win2k-explorer-image-list-depth.patch
 0372-win32u-sizing-from-pointer.patch
 0373-user32-shell-desktop-pattern.patch
+0374-win32u-win2k-menu-bar-layout.patch
+0375-win32u-gradient-fixed-step.patch
