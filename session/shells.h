@@ -10,7 +10,7 @@
 #include <stddef.h>
 
 /* The prefix is made for one of them (prefix/create.py, prefix/reactos.py,
- * prefix/win7.py); its staging step runs before each start. */
+ * prefix/win7.py, prefix/win2k.py); its staging step runs before each start. */
 typedef struct {
     const char *key, *marker, *module, *command;
     const char *stage[2];
@@ -23,7 +23,7 @@ typedef struct {
 extern const Shell SHELLS[];
 extern const size_t SHELL_COUNT;
 
-/* The shell of KEY (xp, reactos, win7), or NULL. */
+/* The shell of KEY (xp, reactos, win7, win2k), or NULL. */
 const Shell *shell_find(const char *key);
 
 /* ENV (consumed) with the variables every Wine program of SHELL's session

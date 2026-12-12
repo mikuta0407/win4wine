@@ -350,3 +350,9 @@
 0350-winsta-win7-console-session.patch
 0351-winbio-no-units.patch
 0352-vaultcli-no-service.patch
+0353-kernelbase-drivetype-volume-guid.patch
+0354-user32-win2k-system-icons.patch
+0355-shell32-win2k-registered-folders.patch
+0356-user32-expand-icon-file-names.patch
+0357-shell32-win2k-profile-layout.patch
+0358-win32u-win2k-display-mode-fields.patch

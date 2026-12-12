@@ -1620,8 +1620,8 @@ int main(int argc, char **argv)
         return 1;
     }
     bool marked = false;
-    const char *markers[] = { "xp-shell.json", "reactos-shell.json", "win7-shell.json" };
-    for (int i = 0; i < 3; i++) {
+    const char *markers[] = { "xp-shell.json", "reactos-shell.json", "win7-shell.json", "win2k-shell.json" };
+    for (size_t i = 0; i < G_N_ELEMENTS(markers); i++) {
         char *marker = g_build_filename(real, markers[i], NULL);
         marked |= is_file(marker);
         g_free(marker);

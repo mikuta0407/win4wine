@@ -302,6 +302,11 @@ static bool all_there(GPtrArray *needed, const char *what)
 char **screen_agent_command(const char *agent, const char *helper, const char *assets, const char *shell, int dpi,
                             const char *lock_request)
 {
+    if (shell && !strcmp(shell, "win2k")) {
+        fputs("no permission prompt: none in Windows 2000's look yet\n", stderr);
+        fflush(stderr);
+        return NULL;
+    }
     GPtrArray *needed = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(needed, g_strdup(agent));
     g_ptr_array_add(needed, g_strdup(helper));
@@ -335,6 +340,11 @@ char **screen_agent_command(const char *agent, const char *helper, const char *a
 char **screen_shell_lock_command(const char *program, const char *shell, const char *assets, const char *lang,
                                  int dpi)
 {
+    if (!strcmp(shell, "win2k")) {
+        fputs("no lock screen: none in Windows 2000's look yet\n", stderr);
+        fflush(stderr);
+        return NULL;
+    }
     GPtrArray *needed = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(needed, g_build_filename(assets, !strcmp(shell, "win7") ? "system32/authui.dll"
                                                                            : "system32/msgina.dll", NULL));

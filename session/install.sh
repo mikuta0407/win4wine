@@ -1,10 +1,12 @@
 #!/bin/bash
-# install.sh [--reactos | --win7] [--wayland LABWC] : the XP shell's X11 session, and
+# install.sh [--reactos | --win7 | --win2k] [--wayland LABWC] : the XP shell's X11 session, and
 # with a labwc built by wayland/build.sh also its Wayland session. With --reactos,
 # instead the "ReactOS Shell" session, which reads ~/.config/win4wine/reactos-session.json
 # (with --wayland also its Wayland session). With --win7, instead the "Windows 7 Shell"
 # session, which reads ~/.config/win4wine/win7-session.json (with --wayland
-# also its Wayland session). The sessions of shells set up earlier stay; those
+# also its Wayland session). With --win2k, instead the "Windows 2000 Shell" session,
+# which reads ~/.config/win4wine/win2k-session.json (with --wayland also its
+# Wayland session). The sessions of shells set up earlier stay; those
 # that ran the Python supervisor of this checkout (before 0.18) run the C one.
 # Also, per user, ~/.local/bin/win4wine-wine (session/wine.c).
 set -euo pipefail
@@ -13,13 +15,19 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 labwc=
 reactos=no
 win7=no
+win2k=no
 if [[ ${1:-} == --reactos ]]; then
     reactos=yes
     shift
 elif [[ ${1:-} == --win7 ]]; then
     win7=yes
     shift
+elif [[ ${1:-} == --win2k ]]; then
+    win2k=yes
+    shift
 fi
+other=no
+[[ $reactos == no && $win7 == no && $win2k == no ]] || other=yes
 if [[ ${1:-} == --wayland ]]; then
     labwc=$(realpath -e -- "${2:?--wayland needs the labwc binary}")
     [[ $labwc != *$'\n'* ]] || exit 1
@@ -40,9 +48,9 @@ x11_session() {
     as_root install -Dm755 "$wrapper" "/usr/local/bin/$name-session"
 }
 # The XP shell's session only when that is the shell being set up: with
-# --reactos or --win7 alone there is no session.json, and the login screen
-# would list an "XP Shell" session that ends at once.
-if [[ $reactos == no && $win7 == no ]]; then
+# --reactos, --win7 or --win2k alone there is no session.json, and the login
+# screen would list an "XP Shell" session that ends at once.
+if [[ $other == no ]]; then
     x11_session xp-shell
     as_root install -Dm644 "$root/session/xp-shell.desktop" /usr/share/xsessions/xp-shell.desktop
     printf 'Installed Xsession. Configuration: ~/.config/win4wine/session.json\n'
@@ -62,8 +70,13 @@ if [[ $win7 == yes ]]; then
     as_root install -Dm644 "$root/session/windows7-shell.desktop" /usr/share/xsessions/windows7-shell.desktop
     printf 'Installed the Windows 7 shell Xsession. Configuration: ~/.config/win4wine/win7-session.json\n'
 fi
+if [[ $win2k == yes ]]; then
+    x11_session win2k-shell win2k-session.json
+    as_root install -Dm644 "$root/session/win2k-shell.desktop" /usr/share/xsessions/win2k-shell.desktop
+    printf 'Installed the Windows 2000 shell Xsession. Configuration: ~/.config/win4wine/win2k-session.json\n'
+fi
 if [[ -n $labwc ]]; then
-    if [[ $reactos == no && $win7 == no ]]; then
+    if [[ $other == no ]]; then
         printf '#!/bin/bash\nexec %q %q\n' "$root/wayland/session.sh" "$labwc" > "$wrapper"
         as_root install -Dm755 "$wrapper" /usr/local/bin/xp-shell-wayland-session
         as_root install -Dm644 "$root/session/xp-shell-wayland.desktop" \
@@ -85,6 +98,14 @@ if [[ -n $labwc ]]; then
         as_root install -Dm644 "$root/session/windows7-shell-wayland.desktop" \
             /usr/share/wayland-sessions/windows7-shell-wayland.desktop
         printf 'Installed the Windows 7 shell Wayland session\n'
+    fi
+    if [[ $win2k == yes ]]; then
+        printf '#!/bin/bash\nexec %q %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/win2k-session.json" "$@"\n' \
+            "$root/wayland/session.sh" "$labwc" > "$wrapper"
+        as_root install -Dm755 "$wrapper" /usr/local/bin/win2k-shell-wayland-session
+        as_root install -Dm644 "$root/session/win2k-shell-wayland.desktop" \
+            /usr/share/wayland-sessions/win2k-shell-wayland.desktop
+        printf 'Installed the Windows 2000 shell Wayland session\n'
     fi
 fi
 # Sessions of the other shells, set up earlier from this checkout with the

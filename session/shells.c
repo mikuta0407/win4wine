@@ -11,6 +11,9 @@ const Shell SHELLS[] = {
     /* Experimental: Windows 7's x64 explorer (prefix/win7.py). */
     { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "prefix/win7.py", "stage" },
       "w7-splash", true, "win7", "win7", "win7-session.json" },
+    /* Windows 2000's explorer (prefix/win2k.py), after yuyukkuri's PR #14. */
+    { "win2k", "win2k-shell.json", "w2k-explorer", "C:\\win2k\\w2k-explorer.exe", { "prefix/win2k.py", "stage" },
+      NULL, true, "win2k", NULL, "win2k-session.json" },
 };
 const size_t SHELL_COUNT = G_N_ELEMENTS(SHELLS);
 

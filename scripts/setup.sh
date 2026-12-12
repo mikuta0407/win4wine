@@ -9,15 +9,21 @@
 #                    [--wayland] [--wine-install DIR | --jobs N]
 #   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
 #                    [--wine-install DIR | --jobs N]
+#   scripts/setup.sh --shell win2k --media ISO [--dpi N] [--wayland]
+#                    [--wine-install DIR | --jobs N]
 #
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
-#                  --shell win7, the user's Windows 7 SP1 x64 ISO
-#   --shell S      xp (the default), reactos or win7. reactos: ReactOS's shell
+#                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell win2k,
+#                  the user's Windows 2000 SP4 ISO or Windows directory
+#   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
 #                  (classic look), downloaded from the ReactOS release, so no XP media
 #                  is needed. win7 (experimental): Windows 7's shell (Windows 7 Basic)
 #                  from the user's Windows 7 ISO, in the language of its media.
+#                  win2k (experimental): Windows 2000's shell from the user's
+#                  Windows 2000 media, in its language (no logon screen of its own yet).
 #                  Each is registered as its own session ("ReactOS Shell (Wine, X11)",
-#                  "Windows 7 Shell (Wine, X11)"), beside the others that are set up
+#                  "Windows 7 Shell (Wine, X11)", "Windows 2000 Shell (Wine, X11)"),
+#                  beside the others that are set up
 #   --lang L       ja or en: the language of the ReactOS shell and its session
 #                  (default: ja when the current locale is Japanese, else en;
 #                  an existing prefix keeps its language: move it away to change
@@ -78,7 +84,7 @@ shadowfb=yes
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
-        --shell) shell=${2:?--shell needs xp, reactos or win7}; shift 2 ;;
+        --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
         --greeter) greeter=yes; shift ;;
         --no-greeter) greeter=no; shift ;;
@@ -93,8 +99,15 @@ while (($#)); do
         *) printf 'Unknown option %s (see --help)\n' "$1" >&2; exit 2 ;;
     esac
 done
-[[ $shell == xp || $shell == reactos || $shell == win7 ]] || { printf -- '--shell is xp, reactos or win7\n' >&2; exit 2; }
-if [[ $shell == win7 ]]; then
+[[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
+    { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+if [[ $shell == win2k ]]; then
+    [[ -n $media ]] || { printf 'Give the Windows 2000 ISO with --media (see --help)\n' >&2; exit 2; }
+    [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 2000 shell follows its media\n' >&2; exit 2; }
+    [[ $theme_given == no ]] || { printf -- '--theme is not available for the Windows 2000 shell\n' >&2; exit 2; }
+    [[ $greeter == no ]] || { printf -- '--greeter: the Windows 2000 shell has no logon screen yet\n' >&2; exit 2; }
+    [[ -z $smoothing ]] || { printf -- '--font-smoothing is for the XP shell\n' >&2; exit 2; }
+elif [[ $shell == win7 ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 7 ISO with --media (see --help)\n' >&2; exit 2; }
     [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 7 shell follows its media\n' >&2; exit 2; }
     [[ $theme_given == yes ]] || theme=basic
@@ -606,6 +619,42 @@ elif [[ $shell == win7 ]]; then
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
+elif [[ $shell == win2k ]]; then
+    step 'Windows 2000 files'
+    assets=$local/assets-win2k
+    wanted=$(sed -n 's/^EXTRACT_VERSION = //p' "$root/extract/win2k.py")
+    have=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("extract_version", 1))' \
+        "$assets/media.json" 2>/dev/null || echo 0)
+    if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
+        printf 'Extracted already: %s\n' "$assets"
+    else
+        mkdir -p "$local/tmp"
+        rm -rf "$assets.new"
+        TMPDIR=$local/tmp python3 "$root/extract/win2k.py" "$media" "$assets.new"
+        rm -rf "$assets"
+        mv "$assets.new" "$assets"
+    fi
+    lang=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["lang"])' "$assets/media.json")
+    printf 'Windows 2000 in %s\n' "$([[ $lang == ja ]] && echo Japanese || echo English)"
+    make_locale
+
+    step 'Windows 2000 shell prefix'
+    prefix=$local/prefix-win2k
+    if [[ -f $prefix/win2k-shell.json ]]; then
+        printf 'Created already: %s\n' "$prefix"
+    else
+        [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
+        xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/win2k.py" create "$assets" "$prefix" \
+            --home "$HOME" --wine "$wine" --lang "$lang" > "$local/prefix-win2k.log" 2>&1 ||
+            { tail -20 "$local/prefix-win2k.log" >&2; printf 'Prefix creation failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
+        printf 'Created %s\n' "$prefix"
+    fi
+    if [[ -n $dpi ]]; then
+        WINEPREFIX=$prefix WINE=$wine python3 "$root/prefix/display.py" --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
+            { tail -20 "$local/prefix-win2k.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
+        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        printf 'DPI: %s\n' "$dpi"
+    fi
 else
     step 'ReactOS files'
     assets=$local/assets-reactos
@@ -652,6 +701,7 @@ case $shell in
     xp) config_name=session.json ;;
     reactos) config_name=reactos-session.json ;;
     win7) config_name=win7-session.json ;;
+    win2k) config_name=win2k-session.json ;;
 esac
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
 if [[ -f $config ]]; then
@@ -694,6 +744,8 @@ if shell == 'reactos':
     settings.update(shell='reactos', cursor_theme='win4wine-reactos')
 elif shell == 'win7':
     settings.update(shell='win7', cursor_theme='win4wine-win7')
+elif shell == 'win2k':
+    settings.update(shell='win2k', cursor_theme='win4wine-win2k')
 open(config, 'w').write(json.dumps(settings, indent=2) + '\n')
 EOF
     printf 'Wrote %s\n' "$config"
@@ -702,12 +754,16 @@ if [[ $wayland == yes && $shell == reactos ]]; then
     "$root/session/install.sh" --reactos --wayland "$labwc"
 elif [[ $wayland == yes && $shell == win7 ]]; then
     "$root/session/install.sh" --win7 --wayland "$labwc"
+elif [[ $wayland == yes && $shell == win2k ]]; then
+    "$root/session/install.sh" --win2k --wayland "$labwc"
 elif [[ $wayland == yes ]]; then
     "$root/session/install.sh" --wayland "$labwc"
 elif [[ $shell == reactos ]]; then
     "$root/session/install.sh" --reactos
 elif [[ $shell == win7 ]]; then
     "$root/session/install.sh" --win7
+elif [[ $shell == win2k ]]; then
+    "$root/session/install.sh" --win2k
 else
     "$root/session/install.sh"
 fi
@@ -763,6 +819,15 @@ if [[ $shell == win7 ]]; then
         "$root/greeter/install.sh" --win7 "$assets" \
             "$([[ $wayland == yes ]] && echo windows7-shell-wayland || echo windows7-shell)"
     fi
+elif [[ $shell == win2k ]]; then
+    # Windows 2000's cursors for the session: no shadow, as in Windows 2000 itself.
+    theme=$(mktemp -d)
+    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-win2k" --reactos
+    sudo rm -rf /usr/share/icons/win4wine-win2k
+    sudo cp -r "$theme/win4wine-win2k" /usr/share/icons/
+    sudo chmod -R a+rX /usr/share/icons/win4wine-win2k
+    rm -rf "$theme"
+    printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
 elif [[ $shell == reactos ]]; then
     if [[ $greeter == yes ]]; then
         "$root/greeter/install.sh" --reactos "$assets" "$lang" \
@@ -808,6 +873,8 @@ elif [[ $shell == win7 && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the Windows 7 logon screen logs in to the Windows 7 shell.\n'
 elif [[ $shell == win7 ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 7 Shell (Wine, X11)" at the login screen.\n'
+elif [[ $shell == win2k ]]; then
+    printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
 elif [[ $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the XP Welcome screen logs in to the XP shell.\n'
 else
@@ -817,6 +884,8 @@ if [[ $wayland == yes && $shell == reactos ]]; then
     printf 'The Wayland session is "ReactOS Shell (Wine, Wayland)"; outputs and scales: reactos-session.json "outputs".\n'
 elif [[ $wayland == yes && $shell == win7 ]]; then
     printf 'The Wayland session is "Windows 7 Shell (Wine, Wayland)"; outputs and scales: win7-session.json "outputs".\n'
+elif [[ $wayland == yes && $shell == win2k ]]; then
+    printf 'The Wayland session is "Windows 2000 Shell (Wine, Wayland)"; outputs and scales: win2k-session.json "outputs".\n'
 elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
 fi

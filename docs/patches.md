@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 352 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 358 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -60,7 +60,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0019 | include: opt-in と、セッションのシェルの種類（XP・Windows 7・ReactOS）の判定を加える | — |
+| 0019 | include: opt-in と、セッションのシェルの種類（XP・Windows 7・ReactOS・Windows 2000）の判定を加える | — |
 | 0020 | explorer: シェルのウィンドウと endpoint を外部のシェルに任せる | あり |
 | 0021 | kernelbase: explorer.exe の名前を、名前を変えた XP のシェルに解決する | あり |
 | 0022 | ntdll: comctl32 を実行ファイルの隣から読ませる | あり |
@@ -89,7 +89,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 0040 | winex11: X のフォーカスを失ったとき、マウスのキャプチャを持つ窓に、ポインターの位置での外側のクリックを渡す（Windows は前面のアプリの外のクリックをキャプチャの窓に渡し、コンボ ボックスの一覧が閉じる）。アプリ自身のタスクバーのボタンを押すと、開いた一覧が閉じなかった | あり |
 | 0041 | riched20: IME の変換中の文字を、選択の色ではなく Windows と同じ下線で表示する（未変換は波線、変換中の文節は太線、ほかの文節は細線。カーソルは変換中の文節の後ろ。Windows 7 の検索欄と画素で同じ） | あり |
 | 0042 | winex11: 外部シェルのデスクトップの窓（シェルの窓）は、フォーカスを受けても X で一番上にしない。窓を閉じたときに XP のタスクバーが隠れて、デスクトップが閉じて開き直したように見えていた（AshesTom） | あり |
-| 0043 | win32u: XP と Windows 7 のセッションの入力言語を HKCU\Keyboard Layout\Preload（と Substitutes）から読む（GetKeyboardLayoutList、既定の配列、ほかの言語への ActivateKeyboardLayout）。XP と Windows 7 の「テキスト サービスと入力言語」で入力言語を変えられ、セッションがそれを保つ（キーは session/keyboard.c が同じ値から XKB を設定）。LoadKeyboardLayout は名前どおりの配列を返し、SPI_SETDEFAULTINPUTLANG と UnloadKeyboardLayout は成功する（前は入力言語を変えるたびに「既定の入力言語は変更されませんでした」、削除で「使用中のため削除されませんでした」と出ていた）。Preload の最初の値は無いときだけ書く（Wine 全体） | あり（XP と Windows 7 のセッション） |
+| 0043 | win32u: XP と Windows 7 のセッションの入力言語を HKCU\Keyboard Layout\Preload（と Substitutes）から読む（GetKeyboardLayoutList、既定の配列、ほかの言語への ActivateKeyboardLayout）。XP と Windows 7 の「テキスト サービスと入力言語」で入力言語を変えられ、セッションがそれを保つ（キーは session/keyboard.c が同じ値から XKB を設定）。LoadKeyboardLayout は名前どおりの配列を返し、SPI_SETDEFAULTINPUTLANG と UnloadKeyboardLayout は成功する（前は入力言語を変えるたびに「既定の入力言語は変更されませんでした」、削除で「使用中のため削除されませんでした」と出ていた）。Preload の最初の値は無いときだけ書く（Wine 全体）。Windows 2000 の「地域のオプション」（入力ロケール）も同じ値を使う | あり（XP、Windows 7 と Windows 2000 のセッション） |
 
 ### ウィンドウの配置、UI 状態、メニュー、WM_PRINT、壁紙（0044〜0052）
 
@@ -217,7 +217,7 @@ msstyles の形式 4 を読み、版 4 のスタイルの部品を描きます�
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0120 | server: ファイルとフォルダに付けた DACL を拡張属性 `user.wine.dacl` に残し、セキュリティを読むときにそれを返す（所有者とグループは今までどおり Unix の所有者から）。Windows 7 の shell32 はごみ箱のフォルダの DACL を自分の付けたものと比べ、違うと「ごみ箱が壊れています」と出す。XP のセッションでも残す（XP のごみ箱も同じように比べる）。どの大きさの DACL も読み、壊れたものは無視する（XP のセッションと大きな DACL は LunaticOS） | あり（`WIN4WINE_SHELL=win7` と XP のセッション） |
+| 0120 | server: ファイルとフォルダに付けた DACL を拡張属性 `user.wine.dacl` に残し、セキュリティを読むときにそれを返す（所有者とグループは今までどおり Unix の所有者から）。Windows 7 の shell32 はごみ箱のフォルダの DACL を自分の付けたものと比べ、違うと「ごみ箱が壊れています」と出す。XP のセッションでも残す（XP のごみ箱も同じように比べる）。どの大きさの DACL も読み、壊れたものは無視する（XP のセッションと大きな DACL は LunaticOS）。Windows 2000 の shell32 も XP と同じく比べる | あり（`WIN4WINE_SHELL=win7`、`win2k` と XP のセッション） |
 | 0121 | ntdll: ディレクトリの読み取り専用の属性を、Unix のモードは変えずに拡張属性 `user.DOSATTRIB` に残す（Samba と同じ形）。Windows 7 は Links・Favorites・Desktop を読み取り専用にし（known folder の Attributes。最初のセッションで KF_FLAG_INIT のときに付ける）、シェルは読み取り専用か system のフォルダでだけ desktop.ini を読む。Wine はこの属性を捨て、prefix が付けた system の属性まで消えて、お気に入りの「最近表示した場所」が「RecentPlaces」になっていた | あり（`WIN4WINE_SHELL=win7`） |
 | 0122 | uxtheme: Windows 7 のタスクバーが自分で通知領域と時計を描く。`WIN4WINE_SHELL=win7` では 0079（DrawThemeParentBackground で通知領域の背景だけを描く）と 0080（時計の差し替え）をしない（Windows 7 の通知領域の背景は半透明で、黒くなり、時刻が二重になった）。BeginBufferedPaint の BP_PAINTPARAMS（BPPF_ERASE、prcExclude、pBlendFunction での AlphaBlend）、BufferedPaintClear、BufferedPaintSetAlpha を文書どおりに | 一部あり（`WIN4WINE_SHELL=win7`） |
 | 0123 | win32u, winex11, comctl32: Windows 7 のスタートボタン（タスクバーが持ち主のレイヤードウィンドウ）とスタートメニューのユーザーの写真を描く。半透明の画素を持ち主の窓が出している画素（その surface の写し）と合成し、持ち主の外やまだ描かれていない所ではアルファが 128 未満の画素を抜いてほかは乗算を戻す（元の画像を覚えておき、持ち主が新しく描いたら合成し直す）（合成のマネージャーが無いと縁が黒いギザギザになった）。ホバーで窓が伸びるときは、新しい画像を描いてから大きさを変え、その後で送り出す。窓は WM の管理にせず、大きさを変えたら画像の前に X と同期する（伸びた所が一瞬黒くなった）。0066 のスタートボタンのクラスは、レイヤードの窓には描かない。Wayland のセッション（`WIN4WINE_COMPOSITED`）では合成せず、compositor に任せる | あり（`WIN4WINE_SHELL=win7`） |
@@ -504,7 +504,7 @@ Windows 7 のコントロール パネルとそのアプレット（日付と時
 | 0310 | user32: Windows 7 のセッションで、`LoadImage` が 32bit のビットマップを大きさを変えて読むとき、`HALFTONE` でなく画素を繰り返して縮め、アルファを残す（Windows 7 で測ったとおり）。前はアルファが消え、Windows 7 のコントロール パネルの窓（shell32 の DirectUI）の絵が透明になって窓が空だった | Windows 7 のセッション |
 | 0311 | slc: `SLIsWindowsGenuineLocal` と、`SLGetSLIDList`・`SLGetPKeyInformation`・`SLGetProductSkuInformation`（Wine のほかのライセンスの問い合わせと同じく `SL_E_RIGHT_NOT_GRANTED`）、`SLRegisterEvent`・`SLUnregisterEvent`（成功）。型は SDK の文書のとおり。Windows 7 の「システム」のページ（systemcpl.dll）が import する。前は無いか例外を出すスタブで、ページの窓が落ちていた | すべて |
 | 0312 | control: Windows 7 のセッションで、`control system`（スタート メニューの「コンピューター」の「プロパティ」が起動する）が、Windows 7 の systemcpl.dll があれば Windows 7 と同じく「システム」のページ（`shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}`）を explorer.exe で開く。前は `Control_RunDLL` に渡して何も開かなかった | Windows 7 のセッション |
-| 0313 | rundll32: Windows 7 と ReactOS のセッションで、Wine の shell32 に無い入口（`Options_RunDLL`。コントロール パネルの「フォルダー オプション」、Windows 7 の「タスク バーと [スタート] メニュー」）を求められたら、同じコマンド ラインを、prefix が置く Wine の rundll32 の複製（シェル自身の DLL を使う名前）で動かし直す。Windows 7 は `C:\w7\w7-rundll32.exe`（64 ビット、`win7.py stage`）、ReactOS は `C:\ros\ros-rundll32.exe`（32 ビット、`reactos.py stage`）。前は「入口が見つからない」で何も開かなかった。Wine の環境変数では、子プロセスが Windows 側の環境を Unix の環境に持たないので切り替えられない | Windows 7 と ReactOS のセッション |
+| 0313 | rundll32: Windows 7 と ReactOS のセッションで、Wine の shell32 に無い入口（`Options_RunDLL`。コントロール パネルの「フォルダー オプション」、Windows 7 の「タスク バーと [スタート] メニュー」）を求められたら、同じコマンド ラインを、prefix が置く Wine の rundll32 の複製（シェル自身の DLL を使う名前）で動かし直す。Windows 7 は `C:\w7\w7-rundll32.exe`（64 ビット、`win7.py stage`）、ReactOS は `C:\ros\ros-rundll32.exe`（32 ビット、`reactos.py stage`）。前は「入口が見つからない」で何も開かなかった。Wine の環境変数では、子プロセスが Windows 側の環境を Unix の環境に持たないので切り替えられない。Windows 2000 のセッションでは、shell32 の入口をすべて `C:\win2k\win2k-rundll32.exe`（32 ビット、`win2k.py`）で動かす（XP の rundll32 が XP の shell32 を使うのと同じ。Windows 2000 の「システム」は Wine の shell32 では落ちた） | Windows 7、ReactOS と Windows 2000 のセッション |
 | 0314 | shell32: Windows 7 のセッションで、コントロール パネルの項目の `"file.cpl",名前` の名前は applet を選ぶだけで、applet に引数として渡さない（「詳細な電源オプション」が名前を引数として受け取り、Windows 7 のコントロール パネルの窓のページを開こうとして何も開かなかった。引数なしなので 0305 の詳細設定が開く） | Windows 7 のシェル |
 | 0315 | setupapi: `pSetupIsBiDiLocalizedSystem(Ex)`（右から左に読む言語か）を持ち、FALSE を返す（Windows 7 のマウスとキーボードの「ハードウェア」タブの devmgr.dll が import して、前は起動で止まった） | すべて（新しい関数だけ） |
 | 0316 | comctl32: Windows 7 のセッションで、`LVS_EX_DOUBLEBUFFER` のリスト ビューは消去が無くても描くときに背景を塗る（前は窓の前の中身を重ね、サウンドのレベル メーターが濃い色になった） | Windows 7 のシェル |
@@ -552,13 +552,26 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | 0351 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | 0352 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 
+### Windows 2000 のシェル（0353〜0358）
+
+Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引き継いだもの）のためのものです。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0353 | kernelbase: `GetDriveTypeW` がボリュームの GUID のパス（`\\?\Volume{...}\`）を受け付け、そのボリュームの種類を返す（最初のマウント ポイントに置き換える）。Windows 2000 の shell32 はドライブの種類をこのパスで聞き、DRIVE_UNKNOWN だとマイ コンピュータのドライブ名が化けていた。参照機の Windows 7 では `C:\` と同じ 3（`tests/expand-paths.c`） | すべてのプログラム |
+| 0354 | user32: Windows 2000 のシェルでは、システムのアイコンを Windows 2000 の user32.dll（データとして `C:\win2k\res\user32-win2k.dll`）から読み、モジュール無しの番号 100〜105 もそのアイコンにする（explorer はスタート ボタンの旗を `LoadImageW(NULL, 105)` で読む） | Windows 2000 のシェル |
+| 0355 | shell32: Windows 2000 のシェルでは、`_SHRegisterFolders` が既定の英語のパスでなく登録されたフォルダを作る。日本語の prefix で空の「Programs」がスタート メニューの項目として出ていた | Windows 2000 のシェル |
+| 0356 | user32: アイコンのファイル名の環境変数を展開してから探す（`%SystemRoot%\system32\...`）。参照機の Windows 7 では `ExtractIconExW` と `PrivateExtractIconsW` がそのままの名前でアイコンを返す（`tests/expand-paths.c`）。Windows 2000 の「プログラムのアクセスと既定の設定」などのアイコンが一般のものになっていた | すべてのプログラム |
+| 0357 | shell32, wineboot: Windows 2000 のシェルでは、Windows 2000 のプロファイルの配置にする。`%ALLUSERSPROFILE%`・`%PUBLIC%`・`%ProgramData%` は Documents and Settings\All Users、User Shell Folders に無いフォルダ（管理ツール）は Shell Folders から読み、セッションの環境は ALLUSERSPROFILE と HOMEPATH `\` を持ち LOCALAPPDATA を持たない。スタート メニューに All Users の項目と管理ツールが出る | Windows 2000 のシェル |
+| 0358 | win32u: Windows 2000 のシェルでは、`EnumDisplaySettingsExW` の一覧のモードに深さ・大きさ・表示のフラグ・リフレッシュ レート（不明なら 1）だけを持たせる。Windows 2000 の「画面のプロパティ」の「設定」がこれで開く | Windows 2000 のシェル |
+
 ## 並び順の考え方
 
 まとまりは「opt-in の要らない修正 → XP の部品が呼ぶ API → 外部シェルの基盤 → bridge との連携 → ウィンドウ → 文字と画素 →
 コントロール → uxtheme → Wayland のセッション → ReactOS のシェル → Windows 7 のシェル（API と Wine の修正 → 版 4 のテーマ →
 セッション → 見た目 → Windows クラシック）→ Windows 7 のための仕組みを使う XP と ReactOS の細部」の順です。その後に、シェルを Linux の機能につなぐもの
 （Wine 一般の修正（その 2）→ 外部シェルの窓 → ドライブ → ネットワーク ドライブと共有 → 印刷 → 設定を Linux へ → ReactOS の設定 →
-音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント）を置いています。
+音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル）を置いています。
 同じまとまりの中では、後のパッチが前のパッチのコードを使う順にしてあります
 （例: 0070〜0072 は 0069 の枠の描画を前提にしています）。新しいパッチもまとまりに合う位置に入れ、末尾に溜めません。
 LunaticOS から取り込んだものは、表の最後の括弧に向こうの番号を書いています。

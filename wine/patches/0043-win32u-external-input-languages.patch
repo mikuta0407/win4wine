@@ -1,10 +1,12 @@
 From: AshesTom <258768419+AshesTom@users.noreply.github.com>
-Subject: [PATCH] win32u: the XP and Windows 7 shells' input languages from Keyboard Layout\Preload
+Subject: [PATCH] win32u: the XP, Windows 7 and Windows 2000 shells' input languages
+ from Keyboard Layout\Preload
 
 Purpose: XP's Text Services and Input Languages (input.dll, from Regional
 and Language Options), and Windows 7's (input.dll, from Region and
 Language), show and change the user's input languages (French, ...), and
-the session keeps them.
+the session keeps them; so does Windows 2000's Regional Options (Input
+Locales).
 Windows behavior: the layouts loaded at logon are HKCU\Keyboard
 Layout\Preload in order, with HKCU\Keyboard Layout\Substitutes for
 variants; GetKeyboardLayoutList returns them and the first is the default.
@@ -20,7 +22,7 @@ input.dll said "既定の入力言語は変更されませんでした" (the def
 language was not changed) after every change, and "... は現在使用中のため
 削除されませんでした" (not removed, being in use) for a removed layout,
 which it then dropped at the next logon with the rest of Preload.
-Change: in the XP and Windows 7 shells' sessions, the layout list and the
+Change: in the XP, Windows 7 and Windows 2000 shells' sessions, the layout list and the
 default layout come from Preload (a variant's HKL from its Layout Id), and
 other languages can be activated; LoadKeyboardLayout returns the named
 layout (the HKL that the layout list has), SPI_SETDEFAULTINPUTLANG
@@ -33,7 +35,7 @@ session sets from the same values (session/keyboard.c). Japanese input
 (the Linux input method) does not depend on the layout. In the Windows 7
 session input.dll listed the locale's layout as the only input language
 before, whatever the session's keyboard was.
-Scope: the XP and Windows 7 shells' sessions (the ReactOS session keeps the
+Scope: the XP, Windows 7 and Windows 2000 shells' sessions (the ReactOS session keeps the
 locale's layout); the Preload write for every Wine application.
 ---
  dlls/user32/input.c          | 26 ++++++++++++
@@ -72,7 +74,7 @@ index 6d26e4f..49ad5a4 100644
 +     * Languages then passes to SPI_SETDEFAULTINPUTLANG, as those of
 +     * GetKeyboardLayoutList are. */
 +    shell = win4wine_shell();
-+    if (shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7)
++    if (shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K)
 +    {
 +        layout = UlongToHandle( MAKELONG( LOWORD( tmp ), id ) );
 +        if (flags & KLF_ACTIVATE) NtUserActivateKeyboardLayout( layout, 0 );
@@ -92,7 +94,7 @@ index 6d26e4f..49ad5a4 100644
 +     * (win32u), which Text Services and Input Languages rewrites after it has
 +     * unloaded the ones it removes; it reports an error when that fails. Wine
 +     * keeps no loaded layouts: the caller's thread leaves the layout. */
-+    if (shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7)
++    if (shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K)
 +    {
 +        TRACE_(keyboard)( "layout %p\n", layout );
 +        if (layout == NtUserGetKeyboardLayout( 0 )) NtUserActivateKeyboardLayout( (HKL)HKL_NEXT, 0 );
@@ -110,11 +112,11 @@ index d14baa9..8f33498 100644
  }
  
 +/* The sessions whose input languages are the user's (Preload), which the
-+ * session's keyboard layout follows: XP's and Windows 7's. */
++ * session's keyboard layout follows: XP's, Windows 7's and Windows 2000's. */
 +static BOOL preload_session(void)
 +{
 +    enum win4wine_shell shell = win4wine_shell();
-+    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
++    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K;
 +}
 +
 +/***********************************************************************

@@ -72,7 +72,7 @@ static struct {
     const Shell *shell;
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
-    bool compositor, xp, win7, guarded;
+    bool compositor, xp, win7, win2k, guarded;
     char **env;
     GPtrArray *wine_envs;          /* char ** each */
     const char *input_method;
@@ -837,12 +837,12 @@ static void start_shares(void)
     g_free(share);
 }
 
-/* An event of XP's or Windows 7's sound scheme, as they play it (or
- * "--startup", Windows 7's startup sound; session/playsound.c). */
+/* An event of XP's, Windows 7's or Windows 2000's sound scheme, as they play
+ * it (or "--startup", Windows 7's startup sound; session/playsound.c). */
 static Proc *play_sound(const char *event)
 {
     char *player = bridge("playsound.exe");
-    if ((!S.xp && !S.win7) || !is_file(player)) {
+    if ((!S.xp && !S.win7 && !S.win2k) || !is_file(player)) {
         g_free(player);
         return NULL;
     }
@@ -865,17 +865,18 @@ static void play_logon_sound(void)
     bool first = !boot || !seen || strcmp(g_strstrip(boot), g_strstrip(seen));
     if (boot)
         g_file_set_contents(stamp, boot, -1, NULL);
-    play_sound(!first ? "WindowsLogon" : S.win7 ? "--startup" : "SystemStart");
+    /* Windows 2000 has no logon sound: it plays Start Windows at each logon. */
+    play_sound(S.win2k || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
     g_free(boot);
     g_free(seen);
     g_free(stamp);
 }
 
-/* The session's keyboard layout from XP's or Windows 7's input languages
- * (Wine patch 0043), or the Linux system's while the prefix has none. */
+/* The session's keyboard layout from XP's, Windows 7's or Windows 2000's input
+ * languages (Wine patch 0043), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
-    if (!S.xp && !S.win7)
+    if (!S.xp && !S.win7 && !S.win2k)
         return NULL;
     char *program = bridge("keyboard");
     char **command = strv_new(program, "apply", S.prefix, NULL);
@@ -1418,8 +1419,9 @@ static bool end_requested(Proc *shell)
     close_guard();
     show_welcome("logoff");
     wait_welcome(5);
-    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7 play them */
-    Proc *sound = play_sound(!strcmp(request, "logoff") ? "WindowsLogoff" : "SystemExit");
+    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
+     * play them; Windows 2000 plays it at a log off too. */
+    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
         proc_wait(sound, 10); /* the log off sound ends before the session */
@@ -1555,9 +1557,9 @@ static void run(void)
         unlink(S.request);
         char *ipc_win = windows_path(S.ipc);
         char **proxy_command = strv_new(S.wine, S.proxy, ipc_win, NULL);
-        /* The XP and Windows 7 sessions' proxy also follows their input languages
-         * (session/keyboard.c). */
-        if (S.xp || S.win7) {
+        /* The XP, Windows 7 and Windows 2000 sessions' proxy also follows their
+         * input languages (session/keyboard.c). */
+        if (S.xp || S.win7 || S.win2k) {
             char *follow = bridge("keyboard");
             strv_append(&proxy_command, follow);
             g_free(follow);
@@ -1874,6 +1876,7 @@ static void setup(const char *config_path)
      * lock screen: XP's greeter/xp-lock.c, Windows 7's and ReactOS's
      * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
+    S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
     S.guarded = !S.compositor;
     S.screen_saver = json_truthy(S.config, "screen_saver", true);
     S.lock_screen = S.guarded && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);

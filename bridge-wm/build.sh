@@ -205,6 +205,8 @@ compile "$root/.local/bridge/wallpaper-convert.exe" -municode "$root/prefix/wall
 # Windows 7's shell prefix (prefix/win7.py).
 compile "$root/.local/bridge/theme-fonts.exe" "$root/prefix/theme-fonts.c" -luxtheme
 compile "$root/.local/bridge/user-profile.exe" -municode "$root/prefix/user-profile.c" -lole32 -lshell32 -luuid
+# Windows 2000's shell prefix (prefix/win2k.py): the setup INFs' defaults.
+compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
 # Linux applications in the XP Start menu (session/linux-apps.c).
 # Its manifest asks for common controls 6: themed buttons in its message boxes.
 i686-w64-mingw32-windres -I "$root/session" "$root/session/linux-launch.rc" -O coff -o "$root/.local/bridge/linux-launch.res"

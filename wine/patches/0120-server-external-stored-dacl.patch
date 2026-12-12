@@ -1,5 +1,6 @@
 From: Codex <codex@localhost>
-Subject: [PATCH] server: keep the DACL of files for XP's and Windows 7's shell
+Subject: [PATCH] server: keep the DACL of files for XP's, Windows 7's and
+ Windows 2000's shell
 
 Purpose: make the Recycle Bin work in the XP session, and stop Windows 7's
 shell from reporting "C:\ のごみ箱が壊れています" at every start.
@@ -15,12 +16,15 @@ DACL D:P(A;CIOI;GA;;;BA)(A;CIOI;GA;;;SY)(A;CIOI;GA;;;<user SID>), and at
 start it reads the folder's security (NtQuerySecurityObject) and compares
 the DACL with that one. On a mismatch it asks to empty the broken recycle
 bin.
+Windows 2000 behavior: shell32 creates and checks RECYCLER\<user SID> as
+XP's does (yuyukkuri's PR #14: without a kept DACL the bin is reported
+corrupted at the first delete).
 Wine before: the server does not keep a file's security descriptor; it
 builds one from the Unix mode (two ACEs), so the comparison always failed.
 In the XP session deleted files did not show in the Recycle Bin: its index,
 INFO2, ended up with a record where the header belongs.
 Change: when the server runs with the WIN4WINE_EXTERNAL_SHELL opt-in and
-WIN4WINE_SHELL unset (the XP session) or win7, the DACL given when a file
+WIN4WINE_SHELL unset (the XP session), win7 or win2k, the DACL given when a file
 or directory is created (FILE_CREATE, FILE_SUPERSEDE, FILE_OVERWRITE_IF)
 or set with DACL_SECURITY_INFORMATION is kept in the user.wine.dacl
 extended attribute (the DACL control flags, then the ACL), and reading the
@@ -40,7 +44,7 @@ brings the message; with the DACL kept it does not, INFO2 is sound (a
 20-byte header, then records of 800 bytes) and the Recycle Bin folder lists
 the deleted files. With WIN4WINE_SHELL=win7, a recreated recycle bin folder
 carries the three ACEs and the message no longer appears.
-Scope: only in the XP and Windows 7 shell sessions; without the opt-in and
+Scope: only in the XP, Windows 7 and Windows 2000 shell sessions; without the opt-in and
 in the ReactOS session nothing is stored or read.
 Evidence for the list changes: tests/file_acl.py --task 5 on the bench.
 C19 passes (a malformed list is ignored, and the folder's mode answers).
@@ -114,15 +118,15 @@ index f70bec3..bd81729 100644
  
 +#define XATTR_DACL XATTR_USER_PREFIX "wine.dacl"
 +
-+/* In the XP shell session and with the Windows 7 shell, the DACL given to a
-+ * file or directory is kept in an extended attribute and returned instead of the
-+ * one made from the Unix mode: their shell32 checks the DACL of the recycle bin
++/* With XP's, Windows 2000's and Windows 7's shells, the DACL given to a file or
++ * directory is kept in an extended attribute and returned instead of the one
++ * made from the Unix mode: their shell32 checks the DACL of the recycle bin
 + * folders it creates. */
 +static int stored_dacl_enabled(void)
 +{
 +    enum win4wine_shell shell = win4wine_shell();
 +
-+    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
++    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K;
 +}
 +
 +/* Written by store_dacl under the new rules: the lists written before them are judged by the old rules

@@ -1,0 +1,73 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] user32: Windows 2000's system icons in its shell
+
+Purpose: Windows 2000's Start button shows its flag, and its message boxes
+and dialogs its own system icons (yuyukkuri's PR #14).
+Windows behavior: the system icons are user32.dll's icons 100 to 105;
+Windows 2000's explorer loads the Start button's flag as
+LoadImageW(NULL, MAKEINTRESOURCE(105), IMAGE_ICON, ...).
+Wine before: Wine's own icons; a load by number 100 to 105 without a
+module found nothing, and the Start button had no flag.
+Change: as for XP and Windows 7 (0145/0133), in the Windows 2000 shell's
+session the system icons come from Windows 2000's user32.dll, kept as
+data in C:\win2k\res\user32-win2k.dll; numbers 100 to 105 without a module
+load those icons too.
+Scope: the Windows 2000 shell's session only.
+---
+ dlls/user32/cursoricon.c | 25 ++++++++++++++++---------
+ 1 file changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index c22845b..d46101c 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -1369,13 +1369,15 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+                              INT width, INT height, INT depth,
+                              BOOL fCursor, UINT loadflags);
+ 
+-/* The system icons (IDI_APPLICATION to IDI_SHIELD) of the Windows 7 and XP
+- * shell sessions are those of their user32.dll, which the prefix keeps as
+- * data in C:\w7\res\user32-w7.dll and C:\xp\res\user32-xp.dll (a data file
+- * named user32.dll would be taken for the loaded user32), as icons 100 to 106
+- * (XP's to 105). Shared ones are kept here, as Wine cannot name a data file's
+- * module for its own cache (so LR_COPYFROMRESOURCE scales them, as Windows
+- * does for a class's small icon). */
++/* The system icons (IDI_APPLICATION to IDI_SHIELD) of the Windows 7, XP and
++ * Windows 2000 shell sessions are those of their user32.dll, which the prefix
++ * keeps as data in C:\w7\res\user32-w7.dll, C:\xp\res\user32-xp.dll and
++ * C:\win2k\res\user32-win2k.dll (a data file named user32.dll would be taken
++ * for the loaded user32), as icons 100 to 106 (XP's and Windows 2000's to 105).
++ * Windows 2000's explorer also loads them by those numbers, with no module (its
++ * Start button's flag is icon 105). Shared ones are kept here, as Wine cannot
++ * name a data file's module for its own cache (so LR_COPYFROMRESOURCE scales
++ * them, as Windows does for a class's small icon). */
+ static struct { WORD id; INT width, height, depth; HICON icon; } shell_icons[32];
+ static unsigned int shell_icon_count;
+ static HMODULE shell_icon_module;
+@@ -1389,7 +1391,12 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+     HICON icon;
+     WORD id;
+ 
+-    if (!IS_INTRESOURCE( name ) || LOWORD( name ) < LOWORD( IDI_APPLICATION ) || LOWORD( name ) > LOWORD( IDI_SHIELD ))
++    if (!IS_INTRESOURCE( name )) return 0;
++    if (LOWORD( name ) >= LOWORD( IDI_APPLICATION ) && LOWORD( name ) <= LOWORD( IDI_SHIELD ))
++        id = ids[LOWORD( name ) - LOWORD( IDI_APPLICATION )];
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && LOWORD( name ) >= 100 && LOWORD( name ) <= 105)
++        id = LOWORD( name );
++    else
+         return 0;
+     if (!tried)
+     {
+@@ -1397,11 +1404,11 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+         tried = TRUE;
+         if (win4wine_shell() == WIN4WINE_SHELL_WIN7) path = L"C:\\w7\\res\\user32-w7.dll";
+         else if (win4wine_shell() == WIN4WINE_SHELL_XP) path = L"C:\\xp\\res\\user32-xp.dll";
++        else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) path = L"C:\\win2k\\res\\user32-win2k.dll";
+         if (path)
+             shell_icon_module = LoadLibraryExW( path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE );
+     }
+     if (!shell_icon_module) return 0;
+-    id = ids[LOWORD( name ) - LOWORD( IDI_APPLICATION )];
+     if (loadflags & LR_SHARED)
+         for (i = 0; i < shell_icon_count; i++)
+             if (shell_icons[i].id == id && shell_icons[i].width == width && shell_icons[i].height == height &&

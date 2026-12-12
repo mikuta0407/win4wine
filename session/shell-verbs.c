@@ -45,7 +45,7 @@
 #define LINUX_TERMINAL "{8524E83F-A4B4-4B25-8120-520029CC6172}"
 #define APPROVED "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved"
 
-static const char *const MARKERS[] = { "reactos-shell.json", "win7-shell.json" };
+static const char *const MARKERS[] = { "reactos-shell.json", "win7-shell.json", "win2k-shell.json" };
 /* From the bridge: the helper of "Mount" and the icon of disc images; for the
  * ReactOS shell also linuxcols.dll (xp-explorer/helpers/linuxcols.c, 32-bit as
  * ReactOS's explorer) and its menu handler, as prefix/extras.py has them. */
