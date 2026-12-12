@@ -369,3 +369,4 @@
 0369-user32-listbox-setfont-integral-height.patch
 0370-opengl32-single-buffered-front-present.patch
 0371-ntdll-win2k-explorer-image-list-depth.patch
+0372-win32u-sizing-from-pointer.patch
