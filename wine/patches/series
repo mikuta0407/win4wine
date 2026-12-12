@@ -373,3 +373,5 @@
 0373-user32-shell-desktop-pattern.patch
 0374-win32u-win2k-menu-bar-layout.patch
 0375-win32u-gradient-fixed-step.patch
+0376-user32-icon-color-count.patch
+0377-user32-icon-shrink-average.patch
