@@ -47,7 +47,7 @@ Windows 2000 で測った規則（`greeter/w2kdialog.py`）を移したもので
 Windows のセキュリティ、ログオフの各ダイアログは PR の Python の絵と 1 ピクセルまで同じです。
 
 - **ログオン画面**（`greeter/win2k-greeter.c`、`greeter/install.sh --win2k`）: 「Windows へログオン」のダイアログが
-  最初から出て、最後のユーザーの名前が入り、パスワードの欄に入力できます。「オプション」で広がり、「シャットダウン」で
+  最初から出て、この画面から前回ログオンしたユーザーの名前が入り、パスワードの欄に入力できます。「オプション」で広がり、「シャットダウン」で
   シャットダウン、再起動、スタンバイ（休止状態）を選べます。パスワードが違うと msgina のメッセージが出ます。
   `/etc/win4wine/win2k-greeter.json` の `"ctrl_alt_del": true` で、先に「Ctrl+Alt+Del キーを押してログオンしてください」
   を出します（既定は出さない。DisableCAD の Windows 2000 と同じ）。

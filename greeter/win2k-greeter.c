@@ -540,7 +540,7 @@ int main(int argc, char **argv)
     }
     XSetErrorHandler(ignore_errors);
     accounts = ldm_users(&account_count);
-    const char *hint = ldm_select_user_hint();
+    const char *hint = ldm_last_user();
     screen = w2k_screen_new(assets, hint ? hint : account_count ? accounts[0].name : "", g_get_host_name());
     screen->page = ctrl_alt_del ? W2K_WELCOME : W2K_LOGON;
     w2k_set_actions(screen, FALSE, ldm_can_suspend(), ldm_can_hibernate());

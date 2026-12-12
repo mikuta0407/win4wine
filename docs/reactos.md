@@ -95,7 +95,7 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 
 - 「ようこそ」では Ctrl+Alt+Delete で「ログオン」に進みます。`/etc/win4wine/reactos-greeter.json` の `"ctrl_alt_del": false` で、
   最初から「ログオン」を出します。
-- 「ログオン」の利用者名は LightDM が選ぶ利用者（前回の利用者）です。ログオン先はこのマシンの名前です。
+- 「ログオン」の利用者名は、この画面から前回ログオンした利用者です（Windows と同じ。LightDM の利用者の切り替えでは、切り替え先の利用者）。ログオン先はこのマシンの名前です。
 - 「シャットダウン」では、シャットダウンと再起動（できるならスリープ）を選べます。
 - 配置は 1024×768 の ReactOS 0.4.16 で測った位置と同じです（`tests/reactos_greeter.py`）。
 

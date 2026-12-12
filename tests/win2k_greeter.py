@@ -328,6 +328,24 @@ class Greeter(Display):
         self.assertEqual(self.greeter.wait(timeout=10), 0)
         self.logged(['session anna win2k-shell-wayland'])
 
+    def test_the_last_user(self):
+        # As Windows 2000: the user who last logged on from this screen, not LightDM's first.
+        state = self.dir / 'last-user'
+        self.fake['users'].reverse()
+        self.start(state=str(state))
+        self.check('first', page='logon', user='ben', focus=PASSWORD)
+        self.xdo('key', 'shift+Tab')
+        for _ in range(3):
+            self.xdo('key', 'BackSpace')
+        self.xdo('type', 'anna')
+        self.xdo('key', 'Tab')
+        self.xdo('type', 'apw')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(state.read_text(), 'anna')
+        self.start()
+        self.check('again', page='logon', user='anna', focus=PASSWORD)
+
     def test_options_and_shut_down(self):
         self.start()
         self.xdo('key', 'alt+o')
