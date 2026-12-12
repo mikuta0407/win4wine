@@ -2,13 +2,13 @@
   <img src="docs/images/screenshot.png" alt="win4wine: Debian 13 の上で動く Windows XP のシェルと、Linux と Windows のアプリ" width="800" />
 </p>
 <p align="center">
-  <strong>Linux のデスクトップを、Windows XP のシェルで。</strong>
+  <strong>Linux のデスクトップを、Windows のシェルで。</strong><br />
+  Windows XP ・ Windows 2000 ・ Windows 7 ・ ReactOS
 </p>
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-blue?style=flat" alt="License: LGPL-2.1-or-later"></a>
   <img src="https://img.shields.io/badge/Debian-13-A81D33?style=flat&logo=debian&logoColor=white" alt="Debian 13">
   <img src="https://img.shields.io/badge/Wine-11.0-8B0000?style=flat" alt="Wine 11.0">
-  <img src="https://img.shields.io/badge/status-experimental-orange?style=flat" alt="Status: experimental">
 </p>
 <p align="center">
   <strong>日本語</strong> ·
@@ -16,19 +16,28 @@
 </p>
 
 > [!IMPORTANT]
-> **個人の実験的なプロジェクトです。** 日常の作業環境として使えるほど完成してはいません。
-> 動作を確かめているのは、**新しくインストールした Debian 13** に導入スクリプトで入れた場合だけです。
-> すでに使っている環境（ほかのデスクトップ環境やディスプレイマネージャが入っているものなど）への導入は試していません。
+> 個人のプロジェクトです。動作を確かめているのは、**新しくインストールした Debian 13** に導入スクリプトで入れた場合だけです。
 > 試すときは、仮想マシンや試験用のマシンをおすすめします。
 
 ## これは何？
 
-Windows の `explorer.exe` を、パッチを当てた Wine の上で **Linux のデスクトップシェル**として動かすプロジェクトです。
-タスクバー、スタートメニュー、デスクトップ、フォルダの窓は Windows 本物のもので、Linux のアプリもそこから使えます。
+Linux のデスクトップで、Windows の**タスクバー、スタートメニュー、デスクトップ、エクスプローラー**をそのまま使えるようにします。
+Windows 本物の `explorer.exe` を、パッチを当てた Wine の上で動かしています。Linux のアプリも、Windows のアプリと同じように
+タスクバーやスタートメニューから使えます。
 
-使えるシェルは **Windows XP**、**Windows 2000**、**Windows 7** と、**[ReactOS](https://reactos.org/)** です。
+対応しているシェルは次の 4 つです。並べて入れて、ログイン画面で選べます。
+
+| シェル | 用意するもの | 見た目 |
+|---|---|---|
+| Windows XP | Windows XP Professional SP3（x86）の ISO | Luna、クラシック |
+| Windows 2000 | Windows 2000 Professional SP4 の ISO | クラシック |
+| Windows 7 | Windows 7 SP1（x64）の ISO | ベーシック、クラシック |
+| ReactOS | 不要（公式のリリースを自動で取得） | クラシック |
+
 Microsoft のファイルは同梱していません。お手元の ISO から、必要なファイルだけを取り出して使います。
-ReactOS は自由なソフトウェアなので ISO は要らず、導入スクリプトが公式のリリースから取得します。
+どのシェルも日本語版と英語版のメディアに対応しています。
+
+## スクリーンショット
 
 <table>
   <tr>
@@ -97,10 +106,9 @@ ReactOS は自由なソフトウェアなので ISO は要らず、導入スク�
 
 ## できること
 
-**シェル**
-- XP（Luna・クラシック）、2000、7（ベーシック・クラシック）、ReactOS のシェル。並べて入れて、ログイン画面で選べます
-- 日本語版と英語版のメディアに対応
+**見た目**
 - ログオン画面、ロック画面、スクリーンセーバーもそれぞれの Windows のもの（ログオン画面は任意）
+- コントロール パネルの個人設定や画面のプロパティで、テーマや配色を変えられます
 
 **Linux との統合**
 - Linux のアプリにシェルの枠が付き、タスクバー、Alt+Tab、スタートメニューから使えます
@@ -122,33 +130,34 @@ ReactOS は自由なソフトウェアなので ISO は要らず、導入スク�
 ### 用意するもの
 
 - 新しくインストールした Debian 13
-- 使うシェルの ISO（ReactOS は不要）
-  - Windows XP Professional SP3（x86）
-  - Windows 2000 Professional SP4
-  - Windows 7 SP1（x64）
+- 使うシェルの ISO（[上の表](#これは何)のもの。ReactOS は不要）
 
 ### 入れ方
 
-ログインして使う利用者で、次を実行します（`v0.18.0` は最新のリリースです）。
+ログインして使う利用者で、次の順に進めます。
+
+**1. 取得する**（`v0.18.0` は最新のリリースです）
 
 ```sh
 git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
-scripts/setup.sh --media /path/to/WindowsXP.iso --greeter
 ```
 
-最後の行は、シェルによって次のように変えます。
+**2. 導入スクリプトを実行する**（シェルごとに次のどれか。ISO のパスはお手元のものに）
 
 | シェル | コマンド |
 |---|---|
-| Windows XP | `scripts/setup.sh --media XP の ISO` |
-| Windows 2000 | `scripts/setup.sh --shell win2k --media 2000 の ISO` |
-| Windows 7 | `scripts/setup.sh --shell win7 --media 7 の ISO` |
-| ReactOS | `scripts/setup.sh --shell reactos` |
+| Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
+| Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
+| Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
+| ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
-- `--greeter` を付けると、ログイン画面もそのシェルのものになります。
-- Wine をソースからビルドするので、4 コアで 1 時間半ほどかかります。
-- 終わったら再起動し、ログイン画面でセッション（「XP Shell (Wine, X11)」など）を選びます。
+`--greeter` はログオン画面もそのシェルのものにします（付けなければ、今のログイン画面のまま）。
+Wine をソースからビルドするので、4 コアで 1 時間半ほどかかります。
+
+**3. 再起動する**
+
+ログイン画面でセッション（「Windows 2000 Shell (Wine, X11)」など）を選んで入ります。
 
 ### もっと詳しく
 
@@ -159,20 +168,19 @@ scripts/setup.sh --media /path/to/WindowsXP.iso --greeter
 ## 注意
 
 > [!WARNING]
-> - **Windows XP（と Windows 7、Windows 2000）の ISO はご自身で入手してください。** このリポジトリにも導入スクリプトにも、Microsoft のファイルを
->   取得する処理はありません。ISO と取り出したファイルの扱いは、Microsoft の使用許諾に従ってください。
+> - **Windows の ISO はご自身で入手してください。** このリポジトリにも導入スクリプトにも、Microsoft のファイルを取得する処理はありません。
+>   ISO と取り出したファイルの扱いは、Microsoft の使用許諾に従ってください。
 > - **利用は自己責任でお願いします。** データの損失や不具合について、作者は責任を負いません。
 > - Microsoft とも Wine プロジェクトとも関係のない、非公式のプロジェクトです。
-> - 確かめているのは日本語版と英語版の XP SP3（x86）だけです。ほかの言語の XP も英語版と同じ設定で入れるので動くかもしれませんが、
->   一切試していません（`setup.sh` は警告を出して続けます）。
+> - 確かめているのは日本語版と英語版のメディアだけです。ほかの言語のメディアは英語版と同じ設定で入れます（`setup.sh` は警告を出して続けます）。
 
 ## 仕組み
 
 ```text
-LightDM ─ XP のようこそ画面 (greeter/)
-   └─ XP Shell セッション (session/supervisor.c)
+LightDM ─ ログオン画面 (greeter/)
+   └─ シェルのセッション (session/supervisor.c)
         ├─ Wine 11.0 + 381 本のパッチ (wine/patches/)
-        │    └─ XP の explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS や Windows 7 のシェルではそれらのもの）
+        │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
         └─ fcitx5 + Mozc, トレイの仲介 (bridge-wm/tray.c)
@@ -183,12 +191,12 @@ LightDM ─ XP のようこそ画面 (greeter/)
 ## 似たプロジェクト
 
 - [loss32](https://loss32.org/): Wine の上の Win32 のソフトウェアだけでデスクトップを作る Linux ディストリビューションの計画です。
-  ReactOS の部品も使います。win4wine が XP 本物のシェルを Debian の上で動かすのに対し、loss32 は自由なソフトウェアだけで作ります。
+  ReactOS の部品も使います。win4wine が Windows 本物のシェルを Debian の上で動かすのに対し、loss32 は自由なソフトウェアだけで作ります。
 
 ## 守っていること
 
 - Windows 由来のバイナリには手を加えません。違いは Wine とその周辺で吸収します。
-- Microsoft のバイナリを逆アセンブルしません。挙動は公開 API と、実際の XP の上で動かす自作のプローブで調べています。
+- Microsoft のバイナリを逆アセンブルしません。挙動は公開 API と、実際の Windows の上で動かす自作のプローブで調べています。
 - Microsoft のファイル、取り出したもの、Wine の prefix は、Git 管理外の `localres/` と `.local/` にだけ置きます。
 
 ## 貢献してくださった方

@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="../../docs/images/screenshot-en.png" alt="win4wine: the English Windows XP shell with Linux and Windows applications on Debian 13" width="800" />
+  <img src="../../docs/images/screenshot-en.png" alt="win4wine: the Windows XP shell on Debian 13 with Linux and Windows applications" width="800" />
 </p>
 <p align="center">
-  <strong>Your Linux desktop, with the Windows XP shell.</strong>
+  <strong>The Linux desktop, with a Windows shell.</strong><br />
+  Windows XP · Windows 2000 · Windows 7 · ReactOS
 </p>
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-blue?style=flat" alt="License: LGPL-2.1-or-later"></a>
   <img src="https://img.shields.io/badge/Debian-13-A81D33?style=flat&logo=debian&logoColor=white" alt="Debian 13">
   <img src="https://img.shields.io/badge/Wine-11.0-8B0000?style=flat" alt="Wine 11.0">
-  <img src="https://img.shields.io/badge/status-experimental-orange?style=flat" alt="Status: experimental">
 </p>
 <p align="center">
   <a href="../../README.md">日本語</a> ·
@@ -16,19 +16,28 @@
 </p>
 
 > [!IMPORTANT]
-> **This is a personal, experimental project**, not a finished product for daily use.
-> It has only been tested on a **freshly installed Debian 13** set up with the installation script.
-> Installing it on a system already in use (with another desktop environment or display manager, for example) has not been tried.
+> A personal project. It has only been tested on a **freshly installed Debian 13** set up with the installation script.
 > A virtual machine or a spare machine is recommended.
 
 ## What it is
 
-It runs Windows' own `explorer.exe` on a patched Wine as the **desktop shell of Linux**.
-The taskbar, Start menu, desktop and folder windows are Windows' real ones, and Linux applications work from them too.
+It gives the Linux desktop Windows' own **taskbar, Start menu, desktop and Explorer**.
+Windows' real `explorer.exe` runs on a patched Wine. Linux applications work from the taskbar and the Start menu just as
+Windows applications do.
 
-The shells are **Windows XP**, **Windows 2000**, **Windows 7** and **[ReactOS](https://reactos.org/)**.
+Four shells are supported. They can be installed side by side and chosen at the login screen.
+
+| Shell | What you need | Looks |
+|---|---|---|
+| Windows XP | A Windows XP Professional SP3 (x86) ISO | Luna, classic |
+| Windows 2000 | A Windows 2000 Professional SP4 ISO | Classic |
+| Windows 7 | A Windows 7 SP1 (x64) ISO | Basic, classic |
+| ReactOS | Nothing (its official release is downloaded) | Classic |
+
 No Microsoft files are included: only the files that are needed are extracted locally from your own ISO.
-ReactOS is free software, so it needs no ISO; the setup script downloads its official release.
+Every shell works with Japanese and English media.
+
+## Screenshots
 
 <table>
   <tr>
@@ -97,10 +106,9 @@ ReactOS is free software, so it needs no ISO; the setup script downloads its off
 
 ## What it does
 
-**Shells**
-- XP (Luna, classic), 2000, 7 (Basic, classic) and ReactOS, installed side by side and chosen at the login screen
-- Japanese and English media
+**Looks**
 - Each Windows' own logon screen (optional), lock screen and screen savers
+- Themes and colors from Control Panel's Personalization or Display Properties
 
 **Working with Linux**
 - Linux applications get the shell's frames and work from the taskbar, Alt+Tab and the Start menu
@@ -122,33 +130,34 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 ### What you need
 
 - A freshly installed Debian 13
-- An ISO of the shell you want (none for ReactOS):
-  - Windows XP Professional SP3 (x86)
-  - Windows 2000 Professional SP4
-  - Windows 7 SP1 (x64)
+- The ISO of the shell (see [the table above](#what-it-is); none for ReactOS)
 
-### Setting it up
+### Steps
 
-As the user who will log in (`v0.18.0` is the latest release):
+As the user who will log in:
+
+**1. Get it** (`v0.18.0` is the latest release)
 
 ```sh
 git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
-scripts/setup.sh --media /path/to/WindowsXP.iso --greeter
 ```
 
-For another shell, change the last line:
+**2. Run the setup script** (one of these, with the path of your ISO)
 
 | Shell | Command |
 |---|---|
-| Windows XP | `scripts/setup.sh --media XP-ISO` |
-| Windows 2000 | `scripts/setup.sh --shell win2k --media 2000-ISO` |
-| Windows 7 | `scripts/setup.sh --shell win7 --media 7-ISO` |
-| ReactOS | `scripts/setup.sh --shell reactos` |
+| Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
+| Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
+| Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
+| ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
-- With `--greeter` the login screen is the shell's own too.
-- Wine is built from source: about 90 minutes on 4 cores.
-- Then reboot and choose the session ("XP Shell (Wine, X11)" and so on) at the login screen.
+`--greeter` makes the login screen the shell's own too (without it, the current login screen stays).
+Wine is built from source: about 90 minutes on 4 cores.
+
+**3. Reboot**
+
+Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login screen.
 
 ### More
 
@@ -159,20 +168,19 @@ For another shell, change the last line:
 ## Caution
 
 > [!WARNING]
-> - **Obtain the Windows XP (and Windows 7, Windows 2000) ISO yourself.** Neither this repository nor its scripts download any Microsoft files.
->   Follow Microsoft's license terms for the ISO and the files extracted from it.
-> - **Use at your own risk.** The author is not responsible for data loss or any other problems.
-> - This is an unofficial project, not affiliated with Microsoft or the Wine project.
-> - Only the Japanese and the English XP SP3 (x86) have been tested. XP in other languages is set up the same way as English XP
->   and might work, but it has not been tested at all (`setup.sh` warns and goes on).
+> - **Get the Windows ISOs yourself.** Neither this repository nor the setup script downloads any Microsoft files.
+>   Use the ISOs and the extracted files as Microsoft's license allows.
+> - **Use at your own risk.** The author is not responsible for data loss or other problems.
+> - An unofficial project, not affiliated with Microsoft or the Wine project.
+> - Only Japanese and English media have been tried. Media in other languages are set up as English ones (`setup.sh` warns and continues).
 
 ## How it works
 
 ```text
-LightDM ─ XP Welcome greeter (greeter/)
-   └─ XP Shell session (session/supervisor.c)
+LightDM ─ logon screen (greeter/)
+   └─ the shell's session (session/supervisor.c)
         ├─ Wine 11.0 + 381 patches (wine/patches/)
-        │    └─ XP's explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's or Windows 7's in their sessions)
+        │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)
         └─ fcitx5 + Mozc, tray bridge (bridge-wm/tray.c)
@@ -188,7 +196,7 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
 ## Ground rules
 
 - Binaries from Windows are never modified; differences are handled in Wine and around it.
-- Microsoft binaries are never disassembled. Behavior is studied through public APIs and our own probes on a real XP.
+- Microsoft binaries are never disassembled. Behavior is studied through public APIs and our own probes on real Windows.
 - Microsoft files, extracted files and prefixes live only in `localres/` and `.local/`, which Git ignores.
 
 ## Contributors
