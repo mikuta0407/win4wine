@@ -65,7 +65,7 @@ def named_resource(path, rtype, name, language):
     return None if start is None else data[start:start + size]
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 41
+EXTRACT_VERSION = 42
 
 # The bitmaps installed in %SystemRoot%. The Japanese names and
 # source files were paired by hash against the installed SP4 system.
@@ -93,6 +93,8 @@ FILES = {
     # TCP/IP), Client for Microsoft Networks and File and Printer Sharing,
     # which prefix/win2k.py installs as Windows 2000's setup does.
     'nettcpip.inf': 'setup', 'netmscli.inf': 'setup', 'netserv.inf': 'setup',
+    # The Hardware tab's mice and keyboards (prefix/win2k.py).
+    'msmouse.inf': 'setup', 'keyboard.inf': 'setup', 'input.inf': 'setup',
     'explorer.exe': 'windows',
     # The Getting Started program the Start menu names;
     # setup installs it beside explorer.exe.
