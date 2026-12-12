@@ -1440,6 +1440,11 @@ int main(int argc, char **argv)
         return status < 0 ? 1 : status;
     iexplore = g_build_filename(argv[1], "drive_c/xp/bin/iexplore.exe", NULL);
     if (!g_file_test(iexplore, G_FILE_TEST_IS_REGULAR)) {
+        /* the Windows 2000 shell's: network-shortcuts places what it needs */
+        g_free(iexplore);
+        iexplore = g_build_filename(argv[1], "win2k-shell.json", NULL);
+    }
+    if (!g_file_test(iexplore, G_FILE_TEST_IS_REGULAR)) {
         fprintf(stderr, "XP Explorer's additions are missing (prefix/extras.py)\n");
         return 1;
     }

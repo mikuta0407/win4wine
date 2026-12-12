@@ -735,7 +735,7 @@ static void start_linux_menu(void)
  * be the first to start. Switched off, it removes its shortcuts. */
 static void start_network_places(void)
 {
-    if (S.network || !S.xp)
+    if (S.network || (!S.xp && !S.win2k))
         return;
     char *links = bridge("linux-links.exe");
     bool have = is_file(links);

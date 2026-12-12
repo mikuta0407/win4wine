@@ -524,11 +524,28 @@ static BOOL add_lines(struct enumeration *enumeration, char *lines, const WCHAR 
     return TRUE;
 }
 
+/* network-shortcuts' list beside this DLL's folder: C:\\xp\\bin\\linuxnp.dll reads
+ * C:\\xp\\network-places\\computers.txt, the Windows 2000 shell's C:\\win2k\\bin one
+ * C:\\win2k\\network-places\\computers.txt. */
+static const WCHAR *computers_path(void)
+{
+    static WCHAR path[MAX_PATH];
+    WCHAR here[MAX_PATH], *slash;
+
+    if (path[0]) return path;
+    if (!GetModuleFileNameW(module, here, MAX_PATH - 40) || !(slash = wcsrchr(here, '\\'))) return COMPUTERS;
+    *slash = 0;
+    if (!(slash = wcsrchr(here, '\\'))) return COMPUTERS;
+    wcscpy(slash, L"\\network-places\\computers.txt");
+    wcscpy(path, here);
+    return path;
+}
+
 /* The computers of the workgroup: what network-shortcuts last wrote. */
 static DWORD list_computers(struct enumeration *enumeration)
 {
-    HANDLE file = CreateFileW(COMPUTERS, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                              0, NULL);
+    HANDLE file = CreateFileW(computers_path(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, 0, NULL);
     DWORD done = 0, error = 0;
     char *text;
 

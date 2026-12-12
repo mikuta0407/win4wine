@@ -57,6 +57,8 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
   `linuxnp.dll` と gvfs、Wine 0222〜0225）、ドライブの右クリックの「切断」で外します。「ログオン時に再接続する」のドライブは
   ログオンでつなぎ直し、相手が応答しない間は外します（`netdrive-watch`）。「ツール」の「ネットワーク ドライブの切断」の
   一覧の画面はありません（Windows 2000 の mprui.dll に、Wine から呼べる形の関数がありません）
+- マイ ネットワーク: LAN の Web ページ・プリンタ・SSH・共有のあるコンピュータのショートカットを置き（XP と同じ
+  `network-places`。Avahi と UPnP）、Web ページは Linux のブラウザで開きます
 - 共有: フォルダとドライブの「共有」タブ（Windows 2000 の ntshrui.dll）で、Samba の共有を作り・外します（XP と同じ
   `linuxshare.dll` と `smb-share`。Wine 0226〜0228）。新しい共有は XP と同じく Everyone の読み取りです
 - 通知領域: Windows 2000 の stobject.dll の音量のアイコン（クリックで音量とミュート。Linux の音量に届きます。Wine
