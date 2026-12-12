@@ -23,14 +23,15 @@ has them on the device's sink or source (the default ones for the default
 device), with the level as PulseAudio's slider (volume over the normal
 volume); the other drivers leave them unimplemented. IAudioEndpointVolume
 uses them (dB as 60 dB a decade, PulseAudio's cubic scale) and a thread
-calls the registered callbacks on changes. In the XP and ReactOS shells
-the mixer's master line is the endpoint volume, with one channel and no
-source line, and its callbacks get MM_MIXM_CONTROL_CHANGE. ONEBYID takes
-the line from the control in the session.
+calls the registered callbacks on changes. In the XP, ReactOS and Windows
+2000 shells the mixer's master line is the endpoint volume, with one
+channel and no source line, and its callbacks get MM_MIXM_CONTROL_CHANGE.
+ONEBYID takes the line from the control in the session.
 Scope: winepulse acts only with WIN4WINE_SETTINGS (set by the session);
 elsewhere, and with ALSA, OSS or CoreAudio, the endpoint volume is Wine's
-as before. The mixer changes only in the XP and ReactOS shells, and only
-when the endpoint volume is the system's.
+as before. The mixer changes only in the XP, ReactOS and Windows 2000
+shells (Windows 2000's Volume Control and Sounds and Multimedia use the
+mixer as XP's do), and only when the endpoint volume is the system's.
 ---
  dlls/mmdevapi/audiovolume.c        | 264 ++++++++++++++++++++++++++++++++++++-
  dlls/mmdevapi/mmdevapi_private.h   |   2 +
@@ -776,8 +777,8 @@ index fa1c446..16e03f7 100644
  
      ISimpleAudioVolume *volume;
  
-+    /* win4wine: in the XP and ReactOS shells the mixer's master volume and
-+     * mute are the device's own (the system's, mmdevapi), as on XP */
++    /* win4wine: in the XP, ReactOS and Windows 2000 shells the mixer's master
++     * volume and mute are the device's own (the system's, mmdevapi), as on XP */
 +    IAudioEndpointVolume *endpoint;
 +    IAudioEndpointVolumeCallback endpoint_notify;
 +
@@ -875,7 +876,7 @@ index fa1c446..16e03f7 100644
 +    IAudioEndpointVolume *endpoint;
 +    DWORD mask = 0;
 +
-+    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_REACTOS)
++    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_REACTOS && shell != WIN4WINE_SHELL_WIN2K)
 +        return;
 +    if (FAILED(IMMDevice_Activate(device, &IID_IAudioEndpointVolume, CLSCTX_INPROC_SERVER, NULL,
 +                                  (void **)&endpoint)))
@@ -907,8 +908,8 @@ index fa1c446..16e03f7 100644
      return MMSYSERR_NOERROR;
  }
  
-+/* win4wine: whether the mixer's master line is the system's volume (the XP
-+ * and ReactOS shells, with winepulse). It then has no source line: Wine's
++/* win4wine: whether the mixer's master line is the system's volume (the XP,
++ * ReactOS and Windows 2000 shells, with winepulse). It then has no source line: Wine's
 + * would be the process's own volume, beside the master in XP's Volume Control. */
 +#define WINMM_MXDM_SYSTEMVOLUME (MXDM_USER + 0x100)
 +
@@ -918,7 +919,7 @@ index fa1c446..16e03f7 100644
 +{
 +    enum win4wine_shell shell = win4wine_shell();
 +
-+    if(shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_REACTOS)
++    if(shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_REACTOS && shell != WIN4WINE_SHELL_WIN2K)
 +        return FALSE;
 +    /* The device thread has the device enumerator. */
 +    if(!WINMM_StartDevicesThread())

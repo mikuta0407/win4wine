@@ -15,20 +15,30 @@ and so the X cursor theme as before.
 Evidence: with "Windows Black" applied, the desktop and new programs
 show its black cursors after logging in again; back on "Windows Aero"
 they show Aero's again.
-Scope: Windows 7 shell only. 0343 changes the cursors of programs
+Windows 2000: its Mouse dialog's schemes name the files of the
+Accessibility component (prefix/win2k.py places them); its default scheme
+has empty values, so user32's cursors stay as before.
+Scope: Windows 7 and Windows 2000 shells only. 0343 changes the cursors of programs
 already running.
 ---
- dlls/user32/cursoricon.c |   65 ++++++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 65 insertions(+)
+ dlls/user32/cursoricon.c | 72 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 72 insertions(+)
 
 diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
-index f60c8ee3..b8049e7f 100644
+index f60c8ee..260ee82 100644
 --- a/dlls/user32/cursoricon.c
 +++ b/dlls/user32/cursoricon.c
-@@ -1420,6 +1420,69 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+@@ -1420,6 +1420,76 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
      return icon;
  }
  
++/* The sessions whose system cursors follow the pointer scheme: Windows 7's and
++ * Windows 2000's (whose own scheme, with empty values, is user32's cursors). */
++static BOOL scheme_shell(void)
++{
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K;
++}
++
 +/* Windows 7's system cursors follow the user's pointer scheme, the files in
 + * HKCU\Control Panel\Cursors (the Mouse dialog writes them). Its own scheme,
 + * Windows Aero, stays with user32's cursors, which the session's X cursor
@@ -63,7 +73,7 @@ index f60c8ee3..b8049e7f 100644
 +    unsigned int i, entry;
 +    HCURSOR cursor;
 +
-+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !IS_INTRESOURCE( name )) return 0;
++    if (!scheme_shell() || !IS_INTRESOURCE( name )) return 0;
 +    for (entry = 0; entry < ARRAY_SIZE(entries); entry++)
 +        if (entries[entry].id == LOWORD( name )) break;
 +    if (entry == ARRAY_SIZE(entries)) return 0;
@@ -95,7 +105,7 @@ index f60c8ee3..b8049e7f 100644
  /**********************************************************************
   *          CURSORICON_Load
   *
-@@ -1447,6 +1510,8 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+@@ -1447,6 +1517,8 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
  
      if (!hInstance && !fCursor && (hIcon = shell_system_icon( name, width, height, depth, loadflags )))
          return hIcon;

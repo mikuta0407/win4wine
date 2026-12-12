@@ -1,5 +1,5 @@
 From: Claude <noreply@anthropic.com>
-Subject: [PATCH] winex11: keep the screen saver setting in the registry in the XP and Windows 7 sessions
+Subject: [PATCH] winex11: keep the screen saver setting in the registry in the XP, Windows 7 and Windows 2000 sessions
 
 Purpose: Display Properties' Screen Saver tab (XP) and the Screen Saver
 Settings (Windows 7) show and store whether a screen saver is active, so
@@ -13,14 +13,15 @@ blanker, which these sessions turn off because they start screen savers
 themselves (session/idle-watch.c).
 Change: winex11 does not handle the two actions, so win32u's registry entry
 answers them.
-Scope: the XP session (the external shell opt-in without WIN4WINE_SHELL)
-and the Windows 7 session.
+Windows 2000's Screen Saver tab uses the same two actions.
+Scope: the XP session (the external shell opt-in without WIN4WINE_SHELL),
+the Windows 7 session and the Windows 2000 session.
 ---
- dlls/winex11.drv/x11drv_main.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ dlls/winex11.drv/x11drv_main.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
 
 diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
-index 0b8eedad..f72df93a 100644
+index 0b8eeda..e0bde9a 100644
 --- a/dlls/winex11.drv/x11drv_main.c
 +++ b/dlls/winex11.drv/x11drv_main.c
 @@ -49,6 +49,7 @@
@@ -31,14 +32,15 @@ index 0b8eedad..f72df93a 100644
  #include "wine/list.h"
  #include "wine/vulkan.h"
  #include "wine/vulkan_driver.h"
-@@ -774,6 +775,13 @@ struct x11drv_thread_data *x11drv_init_thread_data(void)
+@@ -774,6 +775,14 @@ struct x11drv_thread_data *x11drv_init_thread_data(void)
   */
  BOOL X11DRV_SystemParametersInfo( UINT action, UINT int_param, void *ptr_param, UINT flags )
  {
-+    /* win4wine: the XP and Windows 7 sessions start the screen savers
-+     * themselves, so whether one is active is the user's setting, not the X
-+     * server's blanking timer. */
-+    if ((win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7) &&
++    /* win4wine: the XP, Windows 7 and Windows 2000 sessions start the screen
++     * savers themselves, so whether one is active is the user's setting, not
++     * the X server's blanking timer. */
++    if ((win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7 ||
++         win4wine_shell() == WIN4WINE_SHELL_WIN2K) &&
 +        (action == SPI_GETSCREENSAVEACTIVE || action == SPI_SETSCREENSAVEACTIVE))
 +        return FALSE;  /* win32u keeps ScreenSaveActive in the registry */
 +

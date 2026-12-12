@@ -21,21 +21,23 @@ to it ("time SECONDS"; Date and Time Properties sets the clock to what it
 shows at each Apply), and SetTimeZoneInformation finds the registry's zone
 by its Std name and passes the key ("timezone KEY"); SetDynamicTimeZoneInformation
 is implemented the same way. The helper asks systemd-timedated, which asks
-polkit. ntdll and the wineserver notice a changed /etc/localtime. In the XP
-and ReactOS shells' sessions a zone without daylight saving time gets
-daylight bias 0 and the standard name as its daylight name.
+polkit. ntdll and the wineserver notice a changed /etc/localtime. In the
+XP, ReactOS and Windows 2000 shells' sessions a zone without daylight
+saving time gets daylight bias 0 and the standard name as its daylight
+name (Windows 2000's Date and Time Properties also said "Tokyo (Daylight
+Time)").
 Scope: only processes with WIN4WINE_SETTINGS (set by the session) change
-the Linux system or reread /etc/localtime; only XP and ReactOS shell
-sessions get XP's daylight fields. Other Wine programs keep Wine's
+the Linux system or reread /etc/localtime; only XP, ReactOS and Windows
+2000 shell sessions get XP's daylight fields. Other Wine programs keep Wine's
 behaviour.
 ---
  dlls/kernel32/kernel32.spec     |  2 +-
  dlls/kernelbase/kernelbase.spec |  2 +-
- dlls/kernelbase/locale.c        | 91 +++++++++++++++++++++++++++++++++++++++++
- dlls/ntdll/unix/sync.c          | 15 +++++++
- dlls/ntdll/unix/system.c        | 37 +++++++++++++++++
- server/fd.c                     | 29 +++++++++++++
- 6 files changed, 174 insertions(+), 2 deletions(-)
+ dlls/kernelbase/locale.c        | 92 ++++++++++++++++++++++++++++++++
+ dlls/ntdll/unix/sync.c          | 15 ++++++
+ dlls/ntdll/unix/system.c        | 38 +++++++++++++
+ server/fd.c                     | 29 ++++++++++
+ 6 files changed, 176 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
 index 01742e3..5aef9ff 100644
@@ -64,7 +66,7 @@ index 34402c1..8b48cd2 100644
  @ stdcall SetEnvironmentStringsA(str)
  @ stdcall SetEnvironmentStringsW(wstr)
 diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
-index 853cdae..f4be8e7 100644
+index 853cdae..36c4597 100644
 --- a/dlls/kernelbase/locale.c
 +++ b/dlls/kernelbase/locale.c
 @@ -37,6 +37,7 @@
@@ -75,7 +77,7 @@ index 853cdae..f4be8e7 100644
  
  WINE_DEFAULT_DEBUG_CHANNEL(nls);
  
-@@ -5717,6 +5718,13 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetDynamicTimeZoneInformation( DYNAMIC_TIME_ZONE_
+@@ -5717,6 +5718,14 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetDynamicTimeZoneInformation( DYNAMIC_TIME_ZONE_
          RtlLeaveCriticalSection( &tzname_section );
      }
  
@@ -83,13 +85,14 @@ index 853cdae..f4be8e7 100644
 +     * own, as XP returns it; XP's Date and Time Properties names the current
 +     * zone by the daylight name unless it is in standard time. */
 +    if (!info->DaylightDate.wMonth &&
-+        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS))
++        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS ||
++         win4wine_shell() == WIN4WINE_SHELL_WIN2K))
 +        wcscpy( info->DaylightName, info->StandardName );
 +
      NtQuerySystemTime( &now );
      return get_timezone_id( (TIME_ZONE_INFORMATION *)info, now, FALSE );
  }
-@@ -7254,11 +7262,94 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadPreferredUILanguages( DWORD flags, PCZZWS
+@@ -7254,11 +7263,94 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadPreferredUILanguages( DWORD flags, PCZZWS
  }
  
  
@@ -216,7 +219,7 @@ index e59f211..de307f0 100644
      return STATUS_PRIVILEGE_NOT_HELD;
  }
 diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
-index 350bcea..b6ef18b 100644
+index 350bcea..a921ec7 100644
 --- a/dlls/ntdll/unix/system.c
 +++ b/dlls/ntdll/unix/system.c
 @@ -31,6 +31,7 @@
@@ -278,7 +281,7 @@ index 350bcea..b6ef18b 100644
      year_start = time(NULL);
      tm = gmtime(&year_start);
      bias = (LONG)(mktime(tm) - year_start) / 60;
-@@ -3003,6 +3034,12 @@ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
+@@ -3003,6 +3034,13 @@ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
      }
  
      find_reg_tz_info(tzi, tz_name, current_year + 1900);
@@ -286,13 +289,14 @@ index 350bcea..b6ef18b 100644
 +     * XP returns it (the registry's TZI keeps -60). kernelbase's
 +     * GetDynamicTimeZoneInformation gives it no daylight name either. */
 +    if (!tzi->DaylightDate.wMonth &&
-+        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS))
++        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS ||
++         win4wine_shell() == WIN4WINE_SHELL_WIN2K))
 +        tzi->DaylightBias = 0;
      cached_tzi = *tzi;
      mutex_unlock( &timezone_mutex );
  }
 diff --git a/server/fd.c b/server/fd.c
-index a276399..5e515da 100644
+index 7c7dea8..9a1fdb1 100644
 --- a/server/fd.c
 +++ b/server/fd.c
 @@ -379,6 +379,34 @@ static void atomic_store_long(volatile LONG *ptr, LONG value)

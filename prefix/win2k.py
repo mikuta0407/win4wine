@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 66
+VERSION = 67
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -2757,6 +2757,16 @@ def stage_components(dest, assets):
     follow the seeded-record discipline described below."""
     assets = Path(assets)
     root = dest / 'drive_c'
+    # The pointer schemes' cursor files (the Accessibility component's
+    # copy into the windows directory's Cursors folder); the Mouse
+    # dialog lists the schemes from the registry (win2k_defaults).
+    cursors = assets / 'cursors'
+    if cursors.is_dir():
+        (root / 'windows/Cursors').mkdir(parents=True, exist_ok=True)
+        for path in sorted(cursors.iterdir()):
+            target = root / 'windows/Cursors' / path.name
+            if path.is_file() and not (target.is_file() and filecmp.cmp(path, target, shallow=False)):
+                shutil.copyfile(path, target)
     browser = assets / 'resources/mshtml.dll'
     if browser.is_file():
         Prefix.place(browser, root / 'win2k/res/mshtml-win2k.dll')

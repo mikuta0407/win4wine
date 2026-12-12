@@ -357,3 +357,4 @@
 0357-shell32-win2k-profile-layout.patch
 0358-win32u-win2k-display-mode-fields.patch
 0359-kernelbase-win2k-console-session.patch
+0360-setupapi-addreg-view-flags.patch

@@ -65,7 +65,7 @@ def named_resource(path, rtype, name, language):
     return None if start is None else data[start:start + size]
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 38
+EXTRACT_VERSION = 39
 
 # The bitmaps installed in %SystemRoot%. The Japanese names and
 # source files were paired by hash against the installed SP4 system.
@@ -86,6 +86,9 @@ DESKTOP_BITMAPS = {
 FILES = {
     'hivedef.inf': 'setup', 'hivesft.inf': 'setup', 'hivesys.inf': 'setup',
     'syssetup.inf': 'setup', 'inseng.dll': 'setup',
+    # The Accessibility component, installed by default: the mouse
+    # pointer schemes and their cursor files (cursor_files()).
+    'optional.inf': 'setup',
     'explorer.exe': 'windows',
     # The Getting Started program the Start menu names;
     # setup installs it beside explorer.exe.
@@ -376,6 +379,35 @@ def media_files(paths):
     return renamed
 
 
+def cursor_files(paths):
+    """The cursor files of the pointer schemes: what OPTIONAL.INF's copy
+    sections put into the windows directory's Cursors folder (directory
+    25, "Cursors"), which the Mouse dialog's schemes name."""
+    inf = next((p for p in paths if p.name.lower() in ('optional.inf', 'optional.in_')), None)
+    if not inf:
+        return []
+    if inf.name.lower().endswith('_'):
+        with tempfile.TemporaryDirectory() as temp:
+            run('cabextract', '-q', '-d', temp, str(inf))
+            raw = next(Path(temp).iterdir()).read_bytes()
+    else:
+        raw = inf.read_bytes()
+    text = raw.decode('utf-16') if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else raw.decode('latin-1')
+    sections, current, wanted = {}, None, set()
+    for raw_line in text.splitlines():
+        line = raw_line.split(';', 1)[0].strip()
+        if line.startswith('['):
+            current = line.strip('[]').strip().lower()
+            sections[current] = []
+        elif current and line:
+            sections[current].append(line)
+    for line in sections.get('destinationdirs', []):
+        name, _, value = line.partition('=')
+        if [v.strip().lower() for v in value.split(',')] == ['25', 'cursors']:
+            wanted.add(name.strip().lower())
+    return sorted({line.split(',')[0].strip().lower() for name in wanted for line in sections.get(name, [])})
+
+
 def run(*args):
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 
@@ -542,6 +574,8 @@ def extract(source, output):
         for name in renamed:
             if name.endswith(('.wav', '.mid')):
                 copy_one(name, 'media')
+        for name in cursor_files(paths):
+            copy_one(name, 'cursors')
         required = ['windows/explorer.exe', 'resources/setupapi.dll'] + ['system32/' + n for n in
                                                 ('shell32.dll', 'browseui.dll', 'shdocvw.dll', 'shlwapi.dll')]
         missing = [n for n in required if not (staging / n).is_file()]

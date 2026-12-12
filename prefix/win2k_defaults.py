@@ -5,14 +5,23 @@ import tempfile
 
 
 NT_ROOT = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-USER_ROOTS = ('AppEvents', r'Control Panel\PowerCfg')
+USER_ROOTS = ('AppEvents', r'Control Panel\PowerCfg', r'Control Panel\Cursors')
+# The Mouse dialog's pointer schemes (OPTIONAL.INF, the Accessibility component).
+CURSOR_SCHEMES = (r'Software\Microsoft\Windows\CurrentVersion\Control Panel\Cursors\Schemes',)
 MACHINE_ROOTS = (
     NT_ROOT + r'\Time Zones', NT_ROOT + r'\Fonts', NT_ROOT + r'\FontSubstitutes',
-    NT_ROOT + r'\FontLink', NT_ROOT + r'\IniFileMapping\control.ini', r'SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\PowerCfg',
+    NT_ROOT + r'\FontLink', NT_ROOT + r'\IniFileMapping\control.ini',
+    # Display Properties' screen saver (system.ini [boot] SCRNSAVE.EXE) is the
+    # user's Control Panel\Desktop value, which the session reads.
+    NT_ROOT + r'\IniFileMapping\system.ini\boot', r'SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\PowerCfg',
 )
 SYSTEM_ROOTS = (r'SYSTEM\CurrentControlSet\Control\Keyboard Layouts',)
-ROW = re.compile(r'^(HKCU|HKLM)\s*,\s*"([^"]+)"\s*,\s*("(?:[^"]|"")*"|[^,;]*)\s*,\s*(0x[\da-f]+|0)(.*)$',
+# An empty flags field is REG_SZ (0), as OPTIONAL.INF's pointer schemes have it.
+ROW = re.compile(r'^(HKCU|HKLM)\s*,\s*"([^"]+)"\s*,\s*("(?:[^"]|"")*"|[^,;]*)\s*,\s*(0x[\da-f]+|0|)(.*)$',
                  re.IGNORECASE)
+
+
+KEY_ROW = re.compile(r'^(HKCU|HKLM)\s*,\s*"([^"]+)"\s*$', re.IGNORECASE)
 
 
 def matches(key, roots):
@@ -37,20 +46,26 @@ def build_inf(source, user, language, machine_roots=MACHINE_ROOTS):
         if in_strings:
             strings.append(line)
             continue
+        key_only = KEY_ROW.fullmatch(line)
+        if key_only and user and key_only.group(1).upper() == 'HKCU' and matches(key_only.group(2), USER_ROOTS):
+            # A key without values (hivedef.inf's Control Panel\Cursors,
+            # which a genuine install has and the Mouse dialog writes into).
+            entries.append(f'HKCU,"{key_only.group(2)}"')
+            continue
         entry = ROW.fullmatch(line)
         if not entry:
             continue
         hive, key, name, flag, data = entry.groups()
         hive = hive.upper()
         if user and hive == 'HKCU' and matches(key, USER_ROOTS):
-            flags = int(flag, 0)
+            flags = int(flag or '0', 0)
             if flags & 4:  # The port only installs defaults.
                 continue
             entries.append(f'HKCU,"{key}",{name},{flags | 2:#010x}{data}')
             if matches(key, ('AppEvents',)):
                 entries.append(f'HKU,".Default\\{key}",{name},{flags | 2:#010x}{data}')
         elif not user and hive == 'HKLM' and matches(key, machine_roots):
-            flags = int(flag, 0)
+            flags = int(flag or '0', 0)
             if flags & 4:
                 continue
             if matches(key, (NT_ROOT + r'\Time Zones',)):
@@ -73,7 +88,7 @@ def install(prefix, assets):
     directory = Path(assets) / 'setup'
     for filename, user, roots in (
         ('hivedef.inf', True, ()), ('hivesft.inf', False, MACHINE_ROOTS),
-        ('hivesys.inf', False, SYSTEM_ROOTS),
+        ('hivesys.inf', False, SYSTEM_ROOTS), ('optional.inf', False, CURSOR_SCHEMES),
     ):
         source = directory / filename
         if not source.is_file():
