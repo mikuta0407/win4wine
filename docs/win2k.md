@@ -64,6 +64,8 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
   `network-places`。Avahi と UPnP）、Web ページは Linux のブラウザで開きます
 - Web 表示: フォルダの窓の左の欄（説明、関連項目、ドライブの容量の円グラフ）を Windows 2000 の mshtml.dll で出します
   （w2k-explorer.exe だけがメディアの HTML エンジンを読み、ほかのプログラムには mshtml がありません）
+- エクスプローラ バー: 「フォルダ」（フォルダのツリー）、「お気に入り」、「履歴」（「今日」など）を、メディアの Internet Explorer 6 の
+  shdocvw.dll で出します
 - 自動再生: CD とディスク イメージの autorun.inf を Windows 2000 と同じく実行します（ダイアログはありません。
   Shift で飛ばせ、NoDriveTypeAutoRun の CD-ROM のビットと Cdrom サービスの Autorun に従います。
   `autoplay.exe --watch`。Windows 2000 の Explorer は Wine のドライブからは AutoRun を取りません）
@@ -105,6 +107,7 @@ Windows のセキュリティ、ログオフの各ダイアログは PR の Pyth
 
 ## まだ無いもの
 
+- 「検索」のバーは枠と上のボタンだけで、中身（検索アシスタントのページ）が出ません
 - PR の文字の送り幅の Windows 2000 だけの違い（PR の 0179、0181）と擬似の太字（0064）。XP では Wine と同じ値で、
   Windows 2000 だけの違いは手元に Windows 2000 が無く確かめられないので入れていません
 

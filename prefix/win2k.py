@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 77
+VERSION = 78
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -924,11 +924,18 @@ def shortcut_bytes(spec, description, directory=False):
 # The providers are the genuine Windows 2000 DLLs' own factories, verified
 # with prefix/class-probe.c (DllGetClassObject) against the extracted
 # DLLs, the way registry.py's XP table was verified. Where XP's table and
-# 2000's factories differ this table follows 2000: {5B4DAE26}, the taskbar
-# bands {D82BE2B0} and {0E5CBF21}, and the Explorer Band {EFA24E64} are
-# browseui's before XP (XP's are shell32's and shdocvw's; registering
-# {0E5CBF21} to shell32 made the genuine factory refuse it and folder
-# windows failed to open). Eight further entries XP's table names
+# 2000's factories differ this table follows 2000: {5B4DAE26} and the
+# taskbar bands {D82BE2B0} and {0E5CBF21} are browseui's before XP (XP's
+# are shell32's and shdocvw's; registering {0E5CBF21} to shell32 made the
+# genuine factory refuse it and folder windows failed to open).
+# The Explorer bars are the media's Internet Explorer 6 shdocvw.dll's,
+# whose registration data names them: Folders {EFA24E64}, Favorites
+# {EFA24E61}, History {EFA24E62} and Search {30D02401}, and the History
+# and Temporary Internet Files folders ({FF393560}, {7BD29E00}) the
+# profile's desktop.ini files name. browseui's factory answers for
+# {EFA24E64} too, but a folder window's Folders bar stayed empty with it;
+# with shdocvw's it shows the tree, and History shows "Today" instead of
+# the bare History.IE5 folder. Eight further entries XP's table names
 # ({0BE35200}, {26FDC864}, {3F6953F0}, {7849596A}, {7EB5FBE4}, {A2A9545D},
 # {D912F8CF}, {42AEDC87}) are not in this table: no genuine shell DLL's
 # factory provides them and their GUIDs appear in none of the genuine
@@ -948,7 +955,6 @@ CLASS_SERVERS = (
     ('{AF604EFE-8897-11D1-B944-00A0C90312E1}', 'browseui.dll'),
     ('{0E5CBF21-D15F-11D0-8301-00AA005B4383}', 'browseui.dll'),
     ('{D82BE2B0-5764-11D0-A96E-00C04FD705A2}', 'browseui.dll'),
-    ('{EFA24E64-B078-11D0-89E4-00C04FC9E26E}', 'browseui.dll'),
     ('{DD313E04-FEFF-11D1-8ECD-0000F87A470C}', 'browseui.dll'),
     ('{E13EF4E4-D2F2-11D0-9816-00C04FD91972}', 'browseui.dll'),
     ('{ECD4FC4D-521C-11D0-B792-00A0C90312E1}', 'browseui.dll'),
@@ -962,6 +968,12 @@ CLASS_SERVERS = (
     ('{DDB008FE-048D-11D1-B9CD-00C04FC2C1D2}', 'shell32.dll'),
     ('{E7D3DB4E-199C-11D1-9828-00C04FD91972}', 'shell32.dll'),
     ('{A5E46E3A-8849-11D1-9D8C-00C04FC99D61}', 'shdocvw.dll'),
+    ('{EFA24E64-B078-11D0-89E4-00C04FC9E26E}', 'shdocvw.dll'),
+    ('{EFA24E61-B078-11D0-89E4-00C04FC9E26E}', 'shdocvw.dll'),
+    ('{EFA24E62-B078-11D0-89E4-00C04FC9E26E}', 'shdocvw.dll'),
+    ('{30D02401-6A81-11D0-8274-00C04FD5AE38}', 'shdocvw.dll'),
+    ('{FF393560-C2A7-11CF-BFF4-444553540000}', 'shdocvw.dll'),
+    ('{7BD29E00-76C1-11CF-9DD0-00A0C9034933}', 'shdocvw.dll'),
 )
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # The code pages Wine records for each language (locale_current)
