@@ -20,6 +20,7 @@ import (
 	"win4wine/w4w/internal/win2k"
 	"win4wine/w4w/internal/win7"
 	"win4wine/w4w/internal/xpprefix"
+	"win4wine/w4w/internal/xpreg"
 )
 
 type command struct {
@@ -42,6 +43,7 @@ var commands = []command{
 	{"win2k", "prefix/win2k.py", win2k.Main},
 	{"xp-prefix", "xp-explorer/scripts/prefix.py", xpprefix.Main},
 	{"pins", "xp-explorer/scripts/pins.py", pins.Main},
+	{"xpreg", "xp-explorer/scripts/xpreg.py", xpreg.Main},
 }
 
 func usage() {
