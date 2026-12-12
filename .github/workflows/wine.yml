@@ -1,5 +1,6 @@
 # A release's builds, made on Debian 13 (trixie): Wine with win4wine's patches
-# and w4w for amd64, 386 and arm64. scripts/setup.sh run from a release's tag
+# for amd64 (also run on ARM64 under Box64) and 386 (untested), and w4w for
+# amd64, 386 and arm64. scripts/setup.sh run from a release's tag
 # downloads them instead of building them (Wine takes hours on a slow machine).
 #
 # - a tag vX.Y.Z: attached to that tag's release (made as a draft if there is none)
@@ -28,25 +29,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  amd64:
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 300
-    permissions:
-      contents: write
     steps:
       - name: Packages
         run: |
           apt-get update
           # The Wine build's packages of scripts/setup.sh, so that this Wine is
-          # configured as a local build is; Go for w4w (Debian 13: 1.24), gh for the release
+          # configured as a local build is; Go for w4w (Debian 13: 1.24)
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential flex bison pkg-config git ca-certificates gettext \
             libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
             libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
-            golang-go xz-utils gh
+            golang-go xz-utils
 
       - uses: actions/checkout@v4
 
@@ -66,33 +65,72 @@ jobs:
 
       - name: Package
         run: |
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            label=$GITHUB_REF_NAME
-          else
-            label=$(git rev-parse --short=10 HEAD)
-          fi
-          echo "label=$label" >> "$GITHUB_ENV"
-          scripts/wine-package.sh "$label" dist
-          # One SHA256SUMS for Wine's files and w4w's
+          scripts/wine-package.sh "$(scripts/wine-label.sh)" dist
           (cd dist && sha256sum w4w-linux-amd64 w4w-linux-386 w4w-linux-arm64) >> dist/SHA256SUMS
-          cat dist/SHA256SUMS
+          mv dist/SHA256SUMS dist/SHA256SUMS.amd64
         shell: bash
 
-      - name: Artifact
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: win4wine-wine-${{ env.label }}
+          name: dist-amd64
           path: dist/
           retention-days: 14
           compression-level: 0
 
+  i386:
+    # A 32-bit Debian 13 in Docker: GitHub's actions do not run inside one
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and package
+        run: |
+          label=$(scripts/wine-label.sh)
+          docker run --rm --platform linux/386 -v "$PWD:/src" -w /src -e label="$label" \
+            debian:trixie linux32 bash -euo pipefail -c '
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential flex bison pkg-config git ca-certificates gettext \
+                libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
+                libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
+                libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+                gcc-mingw-w64-i686 golang-go xz-utils
+              git config --global --add safe.directory /src
+              JOBS=$(nproc) WIN4WINE_RELEASE=1 wine/build.sh
+              WINE_PACKAGE_SOURCE=no scripts/wine-package.sh "$label" dist
+              mv dist/SHA256SUMS dist/SHA256SUMS.386
+              chown -R '"$(id -u):$(id -g)"' dist'
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-386
+          path: dist/
+          retention-days: 14
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [amd64, i386]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # One SHA256SUMS for all the files, which setup.sh checks
+          cat dist/SHA256SUMS.amd64 dist/SHA256SUMS.386 > dist/SHA256SUMS
+          rm dist/SHA256SUMS.amd64 dist/SHA256SUMS.386
+          (cd dist && sha256sum -c SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else

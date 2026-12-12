@@ -46,10 +46,17 @@ extra=()
 for version in {24..43}; do extra+=("--disable-d3dx9_$version"); done
 for version in {33..43}; do extra+=("--disable-d3dx10_$version"); done
 for version in {33..42} 46 47; do extra+=("--disable-d3dcompiler_$version"); done
-# New WoW64: 64-bit Unix libraries only, with i386 and x86_64 PE modules, so
-# the host needs no i386 libraries and runs 32-bit and 64-bit applications.
+# On x86_64, new WoW64: 64-bit Unix libraries only, with i386 and x86_64 PE
+# modules, so the host needs no i386 libraries and runs 32-bit and 64-bit
+# applications. On i386 (untested), a 32-bit Wine. ARM64 machines run the
+# x86_64 build under Box64 (scripts/box64-wine.sh).
+case $(uname -m) in
+    x86_64) archs=(i386 x86_64) ;;
+    i?86) archs=(i386) ;;
+    *) echo "Wine is built on x86_64 or i386, not $(uname -m) (ARM64: see INSTALL.md)" >&2; exit 1 ;;
+esac
 echo '>>> Configuring'
-"$src/configure" --prefix="$install" --enable-archs=i386,x86_64 --without-wayland --disable-tests "${extra[@]}" \
+"$src/configure" --prefix="$install" --enable-archs="$(IFS=,; echo "${archs[*]}")" --without-wayland --disable-tests "${extra[@]}" \
     "${flags[@]}"
 # Without it Wine still builds, and XP has no printers.
 grep -q '^#define SONAME_LIBCUPS' include/config.h ||
@@ -85,8 +92,8 @@ echo '>>> Installing'
 make install "${install_flags[@]}"
 # Isolate Wine's themed controls from the XP common-control module. Since
 # Wine 11 they are in comctl32_v6; comctl32 is the version 5 module.
-# Both architectures: 64-bit applications in the session load it too.
-for arch in i386 x86_64; do
+# Every architecture: 64-bit applications in the session load it too.
+for arch in "${archs[@]}"; do
     controls_tmp=$(mktemp "$install/lib/wine/$arch-windows/win4wine-controls.dll.XXXXXX")
     cp -p -- "$install/lib/wine/$arch-windows/comctl32_v6.dll" "$controls_tmp"
     mv -f -- "$controls_tmp" "$install/lib/wine/$arch-windows/win4wine-controls.dll"

@@ -49,6 +49,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--wayland` | also install the Wayland session "XP Shell (Wine, Wayland)" (builds labwc and wlroots): a scale per monitor, scales such as 125% or 150%, XP frames for Wayland applications; with `--greeter` it becomes the Welcome screen's default session. **Even more experimental than the X11 session** (tested less, with known limits; [docs/wayland.md](../../docs/wayland.md)) |
 | `--wine-install DIR` | use a Wine built on another Debian 13 machine (a copy of its `.local/wine-install`) instead of building it here |
 | `--build-wine` | build Wine here even from a release's tag, instead of downloading the release's build |
+| `--box64-libs DIR` | on ARM64, x86-64 libraries for Box64 (see "ARM64 machines" below) |
 | `--jobs N` | parallel jobs for the Wine build (default: the number of CPUs) |
 | `--no-shadowfb` | on a virtual machine, leave the way X draws as it is (step 8 of "2. What the script does") |
 | `--shell reactos` | set up ReactOS's shell instead of XP's (no `--media`; see "The ReactOS shell" below) |
@@ -61,8 +62,8 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 ## 2. What the script does
 
 1. Installs packages (Wine's build dependencies, Xorg, fcitx5 + Mozc, …), and LightDM if there is no display manager.
-2. Sets up Wine (`.local/wine-install`). From a release's tag it downloads the Wine and w4w built for that release (Wine on
-   x86_64; w4w also for i386 and ARM64), checked against the release's SHA256SUMS. Elsewhere (master, for example) it fetches
+2. Sets up Wine (`.local/wine-install`). From a release's tag it downloads the Wine and w4w built for that release, checked against the release's SHA256SUMS: Wine for x86_64 (run under Box64 on ARM64, see "ARM64
+   machines" below) or i386 (untested). Elsewhere (master, for example) it fetches
    Wine 11.0, applies the patches and builds it (about 90 minutes on 4 cores; log in `.local/wine-build.log`). While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
 3. Builds the bridge (the WM, the tray bridge and the proxy windows). The WM (`bridge-wm/wm.c`) and the tray bridge
    (`bridge-wm/tray.c`) need gcc and the headers of libxcb, GLib and GdkPixbuf (setup.sh installs them); the setup stops
@@ -192,7 +193,18 @@ labwc (`wayland/build.sh`) and `w4w` (Go, `w4w/build.sh`) are the ARM64 machine'
 - Under FEX, a prefix made with the same Wine lacked its 32-bit DLLs (`syswow64`), and the 32-bit shells did not run
   ([docs/history/investigations.md](../../docs/history/investigations.md), Japanese).
 
-1. Build Wine on an x86-64 Debian 13 machine (or in `scripts/debian.sh`'s chroot there): `./wine/build.sh`.
+From a release's tag, `setup.sh` downloads the release's x86-64 Wine, makes a directory that runs it under Box64
+(`.local/wine-box64`) and uses that (untested). Install Box64 (step 3 below) and give the x86-64 libraries (step 2) with
+`--box64-libs`:
+
+```sh
+scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-linux-gnu
+```
+
+To set it up by hand:
+
+1. Build Wine on an x86-64 Debian 13 machine (or in `scripts/debian.sh`'s chroot there): `./wine/build.sh`, or unpack a
+   release's `win4wine-wine-…-linux-amd64.tar.xz`.
 2. Copy its `.local/wine-install` and that x86-64 Debian 13 file system (for the chroot, `.local/debian`) to the ARM64
    machine. Box64 loads from it the libraries it does not replace with its native ARM64 ones (`libgcc_s.so.1`, ...).
 3. Install Box64 ([Box64's build guide](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)).
