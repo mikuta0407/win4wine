@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 70
+VERSION = 71
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -1374,6 +1374,13 @@ class Prefix:
             for face in ('MS Shell Dlg', 'MS Shell Dlg 2'):
                 for view in (32, 64):
                     self.reg(link, face, 'MSGOTHIC.TTC,MS Gothic', 'REG_MULTI_SZ', view=view)
+            # Japanese text in a font without it (the folder windows' address
+            # bar): Wine's Uniscribe, which edit controls draw with, takes the
+            # characters from SimSun, which the prefix lacks, and they showed
+            # as boxes. Take them from the user interface font, as the rest
+            # of the window. The scripts' tags: hani, kana (as prefix/extras.py).
+            for tag in ('696e6168', '616e616b'):
+                self.reg(r'HKCU\Software\Wine\Uniscribe\Fallback', tag, UI_FONTS['ja'])
 
     def webview(self, assets, *, fresh=False, refresh=False):
         """Install the media's HTML engine beside the 32-bit Explorer executable."""
