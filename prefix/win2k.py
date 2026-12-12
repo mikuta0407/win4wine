@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 79
+VERSION = 80
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -1316,6 +1316,44 @@ class Prefix:
             if overwrite or not self.reg_value_present(metrics, name):
                 self.reg(metrics, name, logfont(-12 if self.lang == 'ja' else -11, weight, face), 'REG_BINARY')
 
+    def scheme_fonts(self):
+        """The Japanese color schemes' fonts in the prefix's default font.
+
+        Japanese HIVEDEF.INF's last AddReg section sets the window
+        metrics fonts to MS UI Gothic -12 (window_metrics), but its
+        schemes still name Tahoma with the Shift JIS character set at
+        -11 ("Windows スタンダード" included). Wine draws that with a
+        smaller fallback face, so picking the default scheme in Display
+        Properties shrank every menu, caption and icon title. Rewrite
+        those fonts to MS UI Gothic, -11 to -12, leaving the larger
+        sizes of the large-font schemes and the weights as they are.
+        Idempotent: a rewritten font no longer names Tahoma."""
+        if self.lang != 'ja':
+            return
+        key = r'HKCU\Control Panel\Appearance\Schemes'
+        # reg writes to a pipe in the console code page; the names are Japanese.
+        result = subprocess.run([str(self.wine), 'reg', 'query', key], env=self.env, check=False, timeout=60,
+                                capture_output=True, encoding='cp932', errors='replace')
+        tahoma = 'Tahoma'.encode('utf-16le') + b'\0\0'
+        face = UI_FONTS['ja'].encode('utf-16le').ljust(64, b'\0')
+        for line in result.stdout.splitlines():
+            match = re.match(r'\s+(.+?)\s+REG_BINARY\s+([0-9A-Fa-f]+)\s*$', line)
+            if not match:
+                continue
+            name, data = match.group(1), bytearray.fromhex(match.group(2))
+            changed = False
+            at = data.find(tahoma)
+            while at >= 28:
+                font = at - 28
+                if data[font + 23] == 128:  # SHIFTJIS_CHARSET
+                    if int.from_bytes(data[font:font + 4], 'little', signed=True) == -11:
+                        data[font:font + 4] = (-12).to_bytes(4, 'little', signed=True)
+                    data[at:at + 64] = face
+                    changed = True
+                at = data.find(tahoma, at + 2)
+            if changed:
+                self.reg(key, name, data.hex(), 'REG_BINARY')
+
     def reg_binary(self, key, name):
         """The bytes of a REG_BINARY value in the live registry, or None."""
         result = subprocess.run([str(self.wine), 'reg', 'query', key, '/v', name], env=self.env,
@@ -1557,6 +1595,7 @@ class Prefix:
         self.window_metrics(overwrite=False)
         self.visual_effects(overwrite=False)
         win2k_defaults.install(self, assets)
+        self.scheme_fonts()
         self.screen_saver()
         self.class_keys()
         for name in SHELL_DLLS:
