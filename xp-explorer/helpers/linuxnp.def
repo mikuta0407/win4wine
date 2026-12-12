@@ -12,3 +12,4 @@ EXPORTS
     NPGetResourceParent@12
     NPFormatNetworkName@20
     ReconnectNetworkDrives@0
+    ReconnectRunDllW@16

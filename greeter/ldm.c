@@ -30,7 +30,9 @@ static int user_count;
 static gboolean fake;
 static char **fake_passwords, **fake_sessions, *fake_default, *fake_log, *fake_user;
 static gboolean fake_can_suspend, fake_can_hibernate, fake_authenticating, fake_authenticated;
-static char *fake_select;
+static char *fake_select, *fake_state;
+/* The user being authenticated, for ldm_last_user. */
+static char *auth_user;
 static gboolean no_users_allowed;
 
 /* A string member of a small JSON object text, or NULL (flat objects only). */
@@ -116,6 +118,7 @@ static gboolean fake_open(const char *file, char **problem)
     fake_default = member(text, "default");
     fake_log = member(text, "log");
     fake_select = member(text, "select");
+    fake_state = member(text, "state");
     fake_can_suspend = g_regex_match_simple("\"can_suspend\"\\s*:\\s*true", text, 0, 0);
     fake_can_hibernate = g_regex_match_simple("\"can_hibernate\"\\s*:\\s*true", text, 0, 0);
     g_free(text);
@@ -281,6 +284,8 @@ const LdmUser *ldm_users(int *count)
 
 void ldm_authenticate(const char *user)
 {
+    g_free(auth_user);
+    auth_user = g_strdup(user);
     if (fake) {
         g_free(fake_user);
         fake_user = g_strdup(user);
@@ -365,9 +370,32 @@ char *ldm_session_for(const char *saved)
     return session;
 }
 
+/* Where the name of the user who last logged on from this screen is kept: in
+ * the greeter user's cache, as lightdm-gtk-greeter keeps its own; the stand-in
+ * names its own file ("state"). NULL for none; to be freed. */
+static char *last_user_file(void)
+{
+    if (fake)
+        return fake_state ? g_strdup(fake_state) : NULL;
+    return g_build_filename(g_get_user_cache_dir(), "win4wine-greeter", "last-user", NULL);
+}
+
+static void remember_user(void)
+{
+    char *file = last_user_file();
+    if (file && auth_user && *auth_user) {
+        char *folder = g_path_get_dirname(file);
+        g_mkdir_with_parents(folder, 0700);
+        g_file_set_contents(file, auth_user, -1, NULL);
+        g_free(folder);
+    }
+    g_free(file);
+}
+
 gboolean ldm_start_session(const char *session, char **problem)
 {
     *problem = NULL;
+    remember_user();
     if (fake) {
         if (session && g_str_has_prefix(session, "refused")) {
             *problem = g_strdup("the stand-in refuses this session");
@@ -388,6 +416,21 @@ const char *ldm_select_user_hint(void)
 {
     const char *hint = fake ? fake_select : l.get_select_user_hint(greeter);
     return hint && *hint ? hint : NULL;
+}
+
+const char *ldm_last_user(void)
+{
+    static char *last;
+    const char *hint = ldm_select_user_hint();
+    if (hint)
+        return hint;
+    if (!last) {
+        char *file = last_user_file();
+        if (!file || !g_file_get_contents(file, &last, NULL, NULL) || !*g_strstrip(last))
+            g_clear_pointer(&last, g_free);
+        g_free(file);
+    }
+    return last;
 }
 
 void ldm_allow_no_users(void)

@@ -72,7 +72,7 @@ static struct {
     const Shell *shell;
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
-    bool compositor, xp, win7, guarded;
+    bool compositor, xp, win7, win2k, guarded;
     char **env;
     GPtrArray *wine_envs;          /* char ** each */
     const char *input_method;
@@ -735,7 +735,7 @@ static void start_linux_menu(void)
  * be the first to start. Switched off, it removes its shortcuts. */
 static void start_network_places(void)
 {
-    if (S.network || !S.xp)
+    if (S.network || (!S.xp && !S.win2k))
         return;
     char *links = bridge("linux-links.exe");
     bool have = is_file(links);
@@ -791,7 +791,7 @@ static void start_removable(void)
 }
 
 /* Once the shell is up: "Open in Linux Terminal" and "Mount" on .iso files
- * for the ReactOS and Windows 7 shells (session/shell-verbs.c; the XP shell
+ * for the ReactOS, Windows 7 and Windows 2000 shells (session/shell-verbs.c; the XP shell
  * has them from prefix/extras.py). Nothing is done while they are
  * registered already. */
 static void start_shell_verbs(void)
@@ -806,11 +806,38 @@ static void start_shell_verbs(void)
     g_free(launch);
 }
 
+/* Once the shell is up: the network drives to be reconnected at logon, as
+ * Windows 2000 restores them (the XP shell's xptray.exe does it there). */
+static void reconnect_drives(void)
+{
+    char *provider = path(S.prefix, "drive_c/win2k/bin/linuxnp.dll", NULL);
+    if (S.win2k && is_file(provider)) {
+        char **command = strv_new(S.wine, "C:\\windows\\syswow64\\rundll32.exe",
+                                  "C:\\win2k\\bin\\linuxnp.dll,ReconnectRunDll", NULL);
+        spawn(command, "reconnect");
+        g_strfreev(command);
+    }
+    g_free(provider);
+}
+
+/* Once the shell is up: Windows 2000's AutoRun of the CDs that arrive, which
+ * its own Explorer does not take from Wine's drives (autoplay.exe --watch). */
+static void start_autorun(void)
+{
+    char *program = path(S.prefix, "drive_c/win2k/bin/autoplay.exe", NULL);
+    if (S.win2k && is_file(program)) {
+        char **command = strv_new(S.wine, "C:\\win2k\\bin\\autoplay.exe", "--watch", NULL);
+        spawn(command, "autorun");
+        g_strfreev(command);
+    }
+    g_free(program);
+}
+
 /* Once the shell is up: network drives (linuxnp.dll) whose computer does not
- * answer are disconnected until it does. The XP shell only. */
+ * answer are disconnected until it does. The XP and Windows 2000 shells. */
 static void start_drive_watch(void)
 {
-    if (S.drive_watch || !S.xp)
+    if (S.drive_watch || (!S.xp && !S.win2k))
         return;
     char *watch = bridge("netdrive-watch");
     if (!is_executable(watch)) {
@@ -825,10 +852,11 @@ static void start_drive_watch(void)
 }
 
 /* Once the shell is up: Samba, if folders are shared (linuxshare.dll,
- * session/smb-share.c). It runs on after the session, as XP's shares do. */
+ * session/smb-share.c). It runs on after the session, as XP's and Windows
+ * 2000's shares do. */
 static void start_shares(void)
 {
-    if (S.shares || !S.xp)
+    if (S.shares || (!S.xp && !S.win2k))
         return;
     char *share = bridge("smb-share");
     char **command = strv_new(share, "--start", NULL);
@@ -837,12 +865,12 @@ static void start_shares(void)
     g_free(share);
 }
 
-/* An event of XP's or Windows 7's sound scheme, as they play it (or
- * "--startup", Windows 7's startup sound; session/playsound.c). */
+/* An event of XP's, Windows 7's or Windows 2000's sound scheme, as they play
+ * it (or "--startup", Windows 7's startup sound; session/playsound.c). */
 static Proc *play_sound(const char *event)
 {
     char *player = bridge("playsound.exe");
-    if ((!S.xp && !S.win7) || !is_file(player)) {
+    if ((!S.xp && !S.win7 && !S.win2k) || !is_file(player)) {
         g_free(player);
         return NULL;
     }
@@ -865,17 +893,18 @@ static void play_logon_sound(void)
     bool first = !boot || !seen || strcmp(g_strstrip(boot), g_strstrip(seen));
     if (boot)
         g_file_set_contents(stamp, boot, -1, NULL);
-    play_sound(!first ? "WindowsLogon" : S.win7 ? "--startup" : "SystemStart");
+    /* Windows 2000 has no logon sound: it plays Start Windows at each logon. */
+    play_sound(S.win2k || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
     g_free(boot);
     g_free(seen);
     g_free(stamp);
 }
 
-/* The session's keyboard layout from XP's or Windows 7's input languages
- * (Wine patch 0043), or the Linux system's while the prefix has none. */
+/* The session's keyboard layout from XP's, Windows 7's or Windows 2000's input
+ * languages (Wine patch 0043), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
-    if (!S.xp && !S.win7)
+    if (!S.xp && !S.win7 && !S.win2k)
         return NULL;
     char *program = bridge("keyboard");
     char **command = strv_new(program, "apply", S.prefix, NULL);
@@ -1418,8 +1447,9 @@ static bool end_requested(Proc *shell)
     close_guard();
     show_welcome("logoff");
     wait_welcome(5);
-    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7 play them */
-    Proc *sound = play_sound(!strcmp(request, "logoff") ? "WindowsLogoff" : "SystemExit");
+    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
+     * play them; Windows 2000 plays it at a log off too. */
+    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
         proc_wait(sound, 10); /* the log off sound ends before the session */
@@ -1462,7 +1492,7 @@ static void fallback(void)
     /* A Wine desktop plus file browser and a native terminal gives an escape route. */
     char *home = windows_path(g_get_home_dir());
     char **explorer = strv_new(S.wine, "explorer", home, NULL);
-    char **xterm = strv_new("xterm", "-title", "XP shell recovery", NULL);
+    char **xterm = strv_new("xterm", "-title", "win4wine shell recovery", NULL);
     Proc *browser = spawn_env(explorer, "fallback", env);
     Proc *terminal = spawn_env(xterm, "recovery-terminal", env);
     g_strfreev(explorer);
@@ -1555,9 +1585,9 @@ static void run(void)
         unlink(S.request);
         char *ipc_win = windows_path(S.ipc);
         char **proxy_command = strv_new(S.wine, S.proxy, ipc_win, NULL);
-        /* The XP and Windows 7 sessions' proxy also follows their input languages
-         * (session/keyboard.c). */
-        if (S.xp || S.win7) {
+        /* The XP, Windows 7 and Windows 2000 sessions' proxy also follows their
+         * input languages (session/keyboard.c). */
+        if (S.xp || S.win7 || S.win2k) {
             char *follow = bridge("keyboard");
             strv_append(&proxy_command, follow);
             g_free(follow);
@@ -1587,7 +1617,8 @@ static void run(void)
                 start_guard();
                 start_removable();
                 /* One at a time, while the desktop is already usable */
-                Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 10, start_drive_watch },
+                Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
+                                { 10, start_drive_watch }, { 11, start_autorun },
                                 { 12, start_shares }, { 15, start_network_places }, { 30, pin_recent } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
@@ -1874,6 +1905,7 @@ static void setup(const char *config_path)
      * lock screen: XP's greeter/xp-lock.c, Windows 7's and ReactOS's
      * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
+    S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
     S.guarded = !S.compositor;
     S.screen_saver = json_truthy(S.config, "screen_saver", true);
     S.lock_screen = S.guarded && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);

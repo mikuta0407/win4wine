@@ -17,11 +17,11 @@ interface's profile is active; when the helper gives no list, the devices
 stay as they are.
 Scope: setupapi's network class enumeration in the win4wine sessions.
 ---
- dlls/setupapi/netadapters.c | 79 +++++++++++++++++++++++++++++++--------------
+ dlls/setupapi/netadapters.c | 79 +++++++++++++++++++++++++-----------
  1 file changed, 55 insertions(+), 24 deletions(-)
 
 diff --git a/dlls/setupapi/netadapters.c b/dlls/setupapi/netadapters.c
-index c2fe256..a3938f7 100644
+index c2fe256..cd56b8e 100644
 --- a/dlls/setupapi/netadapters.c
 +++ b/dlls/setupapi/netadapters.c
 @@ -18,7 +18,10 @@
@@ -143,9 +143,9 @@ index c2fe256..a3938f7 100644
 +static void write_driver( HKEY key, const struct adapter *adapter, const WCHAR *instance )
  {
 -    static const WCHAR upper_bind[] = L"Tcpip\0Tcpip6\0";
-+    /* XP has no TCP/IP version 6 to bind */
++    /* XP and Windows 2000 have no TCP/IP version 6 to bind */
 +    static const WCHAR upper_bind[] = L"Tcpip\0Tcpip6\0", xp_upper_bind[] = L"Tcpip\0";
-+    BOOL xp = win4wine_shell() == WIN4WINE_SHELL_XP;
++    BOOL xp = win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K;
 +    WCHAR export[64];
      HKEY sub;
  
@@ -211,7 +211,7 @@ index c2fe256..a3938f7 100644
  
 -    if (win4wine_shell() != WIN4WINE_SHELL_REACTOS && win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
 +    if (win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_REACTOS &&
-+        win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++        win4wine_shell() != WIN4WINE_SHELL_WIN7 && win4wine_shell() != WIN4WINE_SHELL_WIN2K) return;
      if (class_guid && !IsEqualGUID( class_guid, &net )) return;
      if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) )) return;
      if (!(list = calloc( MAX_ADAPTERS, sizeof(*list) ))) return;

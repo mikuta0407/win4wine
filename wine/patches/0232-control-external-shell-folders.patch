@@ -24,14 +24,14 @@ Panel (category view) and Printers and Faxes.
 Scope: opt-in (WIN4WINE_EXTERNAL_SHELL), the XP and ReactOS shells for the
 two folders, the XP shell for the applets.
 ---
- programs/control/control.c | 56 ++++++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 56 insertions(+)
+ programs/control/control.c | 62 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 62 insertions(+)
 
 diff --git a/programs/control/control.c b/programs/control/control.c
-index 38a08d3..1bcf1b3 100644
+index 38a08d3..641e042 100644
 --- a/programs/control/control.c
 +++ b/programs/control/control.c
-@@ -31,8 +31,44 @@
+@@ -31,8 +31,49 @@
  
  extern void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdShow);
  
@@ -51,10 +51,15 @@ index 38a08d3..1bcf1b3 100644
 +    UINT length;
 +    BOOL ok;
 +
-+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return FALSE;
-+    length = GetWindowsDirectoryW(path, ARRAY_SIZE(path));
-+    if (!length || length + ARRAY_SIZE(rundll32) > ARRAY_SIZE(path)) return FALSE;
-+    lstrcatW(path, rundll32);
++    /* Windows 2000's shell runs its applets in its own copy of rundll32 (prefix/win2k.py). */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) lstrcpyW(path, L"C:\\\\win2k\\\\win2k-rundll32.exe");
++    else
++    {
++        if (win4wine_shell() != WIN4WINE_SHELL_XP) return FALSE;
++        length = GetWindowsDirectoryW(path, ARRAY_SIZE(path));
++        if (!length || length + ARRAY_SIZE(rundll32) > ARRAY_SIZE(path)) return FALSE;
++        lstrcatW(path, rundll32);
++    }
 +    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return FALSE;
 +    length = GetSystemDirectoryW(shell32, ARRAY_SIZE(shell32));
 +    if (!length || length + 12 > ARRAY_SIZE(shell32)) return FALSE;
@@ -76,7 +81,7 @@ index 38a08d3..1bcf1b3 100644
    Control_RunDLLW(GetDesktopWindow(), 0, what, SW_SHOW);
    ExitProcess(0);
  }
-@@ -58,12 +94,29 @@ static void launch_user_accounts(void)
+@@ -58,12 +99,30 @@ static void launch_user_accounts(void)
      ExitProcess(0);
  }
  
@@ -86,7 +91,8 @@ index 38a08d3..1bcf1b3 100644
 + * explorer (WIN4WINE_FOLDER_SHELL). */
 +static BOOL shell_folders(void)
 +{
-+    return win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS;
++    return win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS ||
++           win4wine_shell() == WIN4WINE_SHELL_WIN2K;
 +}
 +
 +static void launch_folder(const WCHAR *folder)
@@ -106,7 +112,7 @@ index 38a08d3..1bcf1b3 100644
          launch(lpszCmdLine);
      }
  
-@@ -86,7 +139,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+@@ -86,7 +145,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
      if (!lstrcmpiW(lpszCmdLine, L"PORTS"))
          launch(L"sysdm.cpl,,1");
      if (!lstrcmpiW(lpszCmdLine, L"PRINTERS"))

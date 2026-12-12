@@ -41,6 +41,10 @@ COMPONENTS = ((PROTOCOL, 'nettcpip.inf', 'ms_tcpip'),
               (CLIENT, 'netmscli.inf', 'ms_msclient'),
               (SERVICE, 'netserv.inf', 'ms_server'),
               (SERVICE, 'netpschd.inf', 'ms_psched'))
+# Windows 2000's components after its setup: the same, but no QoS Packet
+# Scheduler (Windows 2000 Professional does not install it), from Windows
+# 2000's INFs (prefix/win2k.py).
+WIN2K_COMPONENTS = tuple(c for c in COMPONENTS if c[2] != 'ms_psched')
 SERVICES_KEY = r'HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services'
 # The services of the components whose keys the components' settings write
 # to and Wine has none of: NetBIOS over TCP/IP's (NetBT), its interfaces'
@@ -231,10 +235,11 @@ def service_keys(inf, component):
     return keys
 
 
-def registry(tray):
-    """The .reg text of XP's components from the INFs in TRAY, or None."""
+def registry(tray, components=COMPONENTS):
+    """The .reg text of XP's components (or COMPONENTS') from the INFs in
+    TRAY, or None."""
     keys = {}
-    for klass, name, component in COMPONENTS:
+    for klass, name, component in components:
         path = Path(tray) / name
         if not path.is_file():
             return None

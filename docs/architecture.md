@@ -298,6 +298,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ 0251）が設定の補助に
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
+  「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
+  起動中のプログラムのポインタもすぐ変わります（パッチ 0333、0343。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
+  ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。
   「ハードウェア」タブには Linux のマウスとキーボード（`/proc/bus/input/devices`）が、Windows と同じハードウェア ID の
   デバイスとして出ます（パッチ 0318。PS/2 なら「PS/2 互換マウス」、USB なら「HID 準拠マウス」）。ドライバの名前や日付は
   シェル自身の msmouse.inf・keyboard.inf・input.inf から読みます（prefix は `C:\windows\inf\win4wine` に置き、Wine 自身の
@@ -402,6 +405,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   1 つのドライブ文字の「リムーバブル ディスク」にし、取り出しでアンマウントと電源の切断をし、外したドライブの文字を空けます。
 - XP のシェルでは、接続の音とバルーン、「ハードウェアの安全な取り外し」を `xptray.exe` が、自動再生を `autoplay.exe` が
   XP のファイルの文字とテンプレートで出します（XP では Shell Hardware Detection サービスがしていたこと）。
+  Windows 2000 のシェルでは `autoplay.exe --watch` が常駐し、届いた CD とディスク イメージの AutoRun だけを実行します
+  （Windows 2000 にはダイアログがありません）。
   「ハードウェアの安全な取り外し」は USB メモリとディスク イメージだけを出し（コンピュータ自身の CD ドライブは出しません。0221）、
   取り外しの前に、そのドライブを表示しているフォルダの窓を閉じます（XP と同じ。窓の変更通知がフォルダを開いたままにし、
   アンマウントできませんでした）。
@@ -478,7 +483,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`extract/extract.py` が利用者の CD から次のものも取り出し、`prefix/extras.py` と
   `prefix/xp_components.py` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、
-  アクセサリとゲーム（電卓、ペイント、WordPad、ブリーフケース、ソリティアなど）と「新規作成」の項目、DirectMusic の GM の音色
+  アクセサリとゲーム（電卓、ペイント、WordPad、外字エディタ、ブリーフケース、ソリティアなど）と「新規作成」の項目、DirectMusic の GM の音色
   （`gm.dls`）。MIDI は Wine の 0266 が Drivers32 から読み込む `swsynth.dll`（`xp-explorer/helpers/swsynth.c`）がこの音色で
   鳴らします。Internet Explorer 6 の HTML のエンジンは iexplore.exe、wmplayer.exe のほか、rundll32.exe と XP の explorer でも使い、
   XP のウィザード（ネットワーク プレースの追加、写真の印刷）が開きます（ほかのプログラムでは mshtml を無効のままにします）。
@@ -504,7 +509,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | ログオン・ログオフ・終了とメッセージ ボックスのサウンド | ○ | Windows 7 は ○（Windows 7 の起動音とスキーム）、ReactOS は ×（X のベル） |
 | .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
-| ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います） |
+| ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います。Windows 2000 はネットワーク ドライブ、マイ ネットワーク、共有が ○） |
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |
 | スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面とスクリーンセーバー） |
 | 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |

@@ -1,0 +1,140 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] shell32, wineboot: Windows 2000's profile layout in its shell
+
+Purpose: Windows 2000's Start menu shows the common items (All Users) and
+Administrative Tools, and its programs see Windows 2000's environment
+(yuyukkuri's PR #14).
+Windows behavior (a Windows 2000 SP4 install, its registry and "set"):
+ProfileList has ProfilesDirectory=%SystemDrive%\Documents and Settings,
+AllUsersProfile=All Users and no Public or ProgramData value: the common
+profile is Documents and Settings\All Users. Administrative Tools and
+Common Administrative Tools are in Shell Folders only, not in User Shell
+Folders, and SHGetFolderPath(CSIDL_COMMON_ADMINTOOLS) gives the All Users
+path. The session's environment has ALLUSERSPROFILE (the All Users
+profile), HOMEPATH "\" for a local profile, and no LOCALAPPDATA.
+Wine before: %ALLUSERSPROFILE% and %PUBLIC% expanded to C:\users\Public
+and %ProgramData% to C:\ProgramData (Vista's layout); a folder only in
+Shell Folders was not found; wineboot wrote no ALLUSERSPROFILE, HOMEPATH as
+the profile's path, and LOCALAPPDATA.
+Change: in the Windows 2000 shell's session %ALLUSERSPROFILE%, %PUBLIC%
+and %ProgramData% expand to ProfilesDirectory\AllUsersProfile; a folder
+missing from User Shell Folders is read from Shell Folders; wineboot
+writes ALLUSERSPROFILE and HOMEPATH "\", and no LOCALAPPDATA.
+Scope: the Windows 2000 shell's session only (the PR's first version
+applied to every shell).
+---
+ dlls/shell32/shellpath.c     | 43 ++++++++++++++++++++++++++++++++++-
+ programs/wineboot/wineboot.c | 16 +++++++++++--
+ 2 files changed, 56 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index 5ef6474..df2460d 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2179,6 +2179,22 @@ static HRESULT _SHGetUserShellFolderPath(HKEY rootKey, LPCWSTR userPrefix,
+         else
+             hr = S_OK;
+     }
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && (dwPathLen = MAX_PATH * sizeof(WCHAR),
++             !RegQueryValueExW(shellFolderKey, value, NULL, &dwType, (LPBYTE)path, &dwPathLen)) &&
++             (dwType == REG_EXPAND_SZ || dwType == REG_SZ))
++    {
++        /* Windows 2000 keeps some folders in Shell Folders only (Administrative
++         * Tools, Common Administrative Tools), and its shell finds them there. */
++        path[dwPathLen / sizeof(WCHAR)] = '\0';
++        if (dwType == REG_EXPAND_SZ && path[0] == '%')
++        {
++            WCHAR szTemp[MAX_PATH];
++
++            _SHExpandEnvironmentStrings(path, szTemp);
++            lstrcpynW(path, szTemp, MAX_PATH);
++        }
++        hr = S_OK;
++    }
+     else
+         hr = E_FAIL;
+     RegCloseKey(shellFolderKey);
+@@ -2549,6 +2565,17 @@ static HRESULT _SHGetProfilesValue(HKEY profilesKey, LPCWSTR szValueName,
+  * If one of the directly handled environment variables is expanded, only
+  * expands a single variable, and only in the beginning of szSrc.
+  */
++/* The length of the common profile's variable that NAME starts with, or 0. */
++static int win2k_common_variable(const WCHAR *name)
++{
++    static const WCHAR *const variables[] = { L"%ALLUSERSPROFILE%", L"%PUBLIC%", L"%ProgramData%" };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(variables); i++)
++        if (!wcsnicmp(name, variables[i], lstrlenW(variables[i]))) return lstrlenW(variables[i]);
++    return 0;
++}
++
+ static HRESULT _SHExpandEnvironmentStrings(LPCWSTR szSrc, LPWSTR szDest)
+ {
+     HRESULT hr;
+@@ -2583,7 +2610,21 @@ static HRESULT _SHExpandEnvironmentStrings(LPCWSTR szSrc, LPWSTR szDest)
+     lstrcpyW(szTemp, szSrc);
+     while (SUCCEEDED(hr) && szTemp[0] == '%')
+     {
+-        if (!wcsnicmp(szTemp, L"%ALLUSERSPROFILE%", lstrlenW(L"%ALLUSERSPROFILE%")))
++        int common;
++
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && (common = win2k_common_variable(szTemp)))
++        {
++            /* Windows 2000's common profile is AllUsersProfile in ProfilesDirectory
++             * (Documents and Settings\All Users); it has no Public or ProgramData
++             * folder of its own. */
++            WCHAR szAllUsers[MAX_PATH];
++
++            hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
++            PathAppendW(szDest, szProfilesPrefix);
++            PathAppendW(szDest, szAllUsers);
++            PathAppendW(szDest, szTemp + common);
++        }
++        else if (!wcsnicmp(szTemp, L"%ALLUSERSPROFILE%", lstrlenW(L"%ALLUSERSPROFILE%")))
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index f627fb8..f8d3c49 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -912,6 +912,7 @@ done:
+ 
+ static void create_volatile_environment_registry_key(void)
+ {
++    BOOL win2k = win4wine_shell() == WIN4WINE_SHELL_WIN2K;
+     WCHAR path[MAX_PATH];
+     WCHAR computername[MAX_COMPUTERNAME_LENGTH + 1 + 2];
+     DWORD size;
+@@ -933,17 +934,28 @@ static void create_volatile_environment_registry_key(void)
+     if (SUCCEEDED(hr))
+     {
+         set_reg_value( hkey, L"USERPROFILE", path );
+-        set_reg_value( hkey, L"HOMEPATH", path + 2 );
++        /* Windows 2000's local logon: HOMEPATH is the root of the home drive. */
++        set_reg_value( hkey, L"HOMEPATH", win2k ? L"\\" : path + 2 );
+         path[2] = '\0';
+         set_reg_value( hkey, L"HOMEDRIVE", path );
+     }
+ 
++    /* Windows 2000's ALLUSERSPROFILE: the All Users profile, which has its Application Data. */
++    if (win2k && SUCCEEDED(SHGetFolderPathW( NULL, CSIDL_COMMON_APPDATA | CSIDL_FLAG_CREATE, NULL,
++                                             SHGFP_TYPE_CURRENT, path )))
++    {
++        PathRemoveFileSpecW( path );
++        set_reg_value( hkey, L"ALLUSERSPROFILE", path );
++    }
++
+     size = ARRAY_SIZE(path);
+     if (GetUserNameW( path, &size )) set_reg_value( hkey, L"USERNAME", path );
+ 
+     set_reg_value( hkey, L"HOMESHARE", L"" );
+ 
+-    hr = SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
++    /* LOCALAPPDATA came with Vista. */
++    hr = win2k ? E_FAIL : SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL,
++                                            SHGFP_TYPE_CURRENT, path );
+     if (SUCCEEDED(hr))
+         set_reg_value( hkey, L"LOCALAPPDATA", path );
+ 

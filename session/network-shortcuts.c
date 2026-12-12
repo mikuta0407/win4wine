@@ -47,12 +47,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define STATE "drive_c/xp/network-places"
-#define WINDOWS_STATE "C:\\xp\\network-places"
-#define BROWSER "C:\\xp\\bin\\iexplore.exe"
+/* The XP shell's, or the Windows 2000 shell's (its prefix's marker tells,
+ * main): there the browser stand-in is a copy beside the other programs. */
+static const char *STATE = "drive_c/xp/network-places";
+static const char *WINDOWS_STATE = "C:\\xp\\network-places";
+static const char *BROWSER = "C:\\xp\\bin\\iexplore.exe";
+static bool WIN2K;
 #define SHELL32 "C:\\windows\\system32\\shell32.dll"
 /* A copy of linux-links.exe under the name whose shell32 is XP's
- * (prefix/extras.py): only XP's makes a shortcut to \\HOST that opens. */
+ * (prefix/extras.py): only XP's makes a shortcut to \\HOST that opens.
+ * Windows 2000's prefix has its own shell32 for every program. */
 #define WRITER "network-links.exe"
 #define MAX_COMPUTERS 200
 
@@ -1063,7 +1067,7 @@ static void add_entry(GPtrArray *result, const char *device, const char *title, 
     e->name = g_strdup(title);
     e->kind = g_strdup(kind);
     e->icon = icon_index(icon);
-    e->target = g_strdup(url && *url ? BROWSER : WINDOWS_STATE "\\linux-launch.exe");
+    e->target = url && *url ? g_strdup(BROWSER) : g_strconcat(WINDOWS_STATE, "\\linux-launch.exe", NULL);
     if (url && *url)
         e->arguments = g_strdup(url);
     else if (command)
@@ -1353,9 +1357,34 @@ typedef struct {
     char *prefix, *wine, *links, *windows_links, *state_dir, *state_file, *computers_file;
 } Folder;
 
+/* The Windows 2000 shell's NetHood under drive C:, relative, as its Shell
+ * Folders key in the prefix's user.reg has it ("C:\\Documents and
+ * Settings\\USER\\NetHood" when the prefix was made). */
+static char *win2k_nethood(const char *prefix, const char *user)
+{
+    char *reg = g_build_filename(prefix, "user.reg", NULL), *text = NULL, *relative = NULL;
+    if (g_file_get_contents(reg, &text, NULL, NULL)) {
+        const char *at = strstr(text, "\n\"NetHood\"=\"C:\\\\");
+        if (at) {
+            at += strlen("\n\"NetHood\"=\"C:\\\\");
+            GString *out = g_string_new(NULL);
+            for (; *at && *at != '"' && *at != '\n'; at++) {
+                if (at[0] == '\\' && at[1] == '\\')
+                    at++;
+                g_string_append_c(out, *at == '\\' ? '/' : *at);
+            }
+            relative = g_string_free(out, FALSE);
+        }
+    }
+    g_free(text);
+    g_free(reg);
+    return relative ? relative : g_strdup_printf("Documents and Settings/%s/NetHood", user);
+}
+
 static void folder_init(Folder *f, const char *prefix, const char *wine, const char *user)
 {
-    char *relative = g_strdup_printf("users/%s/AppData/Roaming/Microsoft/Windows/Network Shortcuts", user);
+    char *relative = WIN2K ? win2k_nethood(prefix, user)
+                           : g_strdup_printf("users/%s/AppData/Roaming/Microsoft/Windows/Network Shortcuts", user);
     f->prefix = g_strdup(prefix);
     f->wine = g_strdup(wine);
     f->links = g_build_filename(prefix, "drive_c", relative, NULL);
@@ -1506,8 +1535,9 @@ static void folder_install_programs(const Folder *f)
     char *bridge = bridge_env && *bridge_env ? g_strdup(bridge_env)
                                              : g_build_filename(checkout_root(), ".local/bridge", NULL);
     g_mkdir_with_parents(f->state_dir, 0777);
-    const char *files[][2] = { { "linux-launch.exe", "linux-launch.exe" }, { "linux-links.exe", WRITER } };
-    for (int i = 0; i < 2; i++) {
+    const char *files[][2] = { { "linux-launch.exe", "linux-launch.exe" }, { "linux-links.exe", WRITER },
+                               { "iexplore.exe", "iexplore.exe" } };
+    for (int i = 0; i < (WIN2K ? 3 : 2); i++) {
         char *source = g_build_filename(bridge, files[i][0], NULL), *target = g_build_filename(f->state_dir, files[i][1], NULL);
         if (!is_file(target) || !same_contents(source, target)) {
             char *data;
@@ -2250,11 +2280,20 @@ int main(int argc, char **argv)
     }
     char *marker = g_build_filename(prefix, "xp-shell.json", NULL);
     if (!is_file(marker)) {
-        fputs("Expected a dedicated XP prefix\n", stderr);
+        g_free(marker);
+        marker = g_build_filename(prefix, "win2k-shell.json", NULL);
+        WIN2K = true;
+        STATE = "drive_c/win2k/network-places";
+        WINDOWS_STATE = "C:\\win2k\\network-places";
+        BROWSER = "C:\\win2k\\network-places\\iexplore.exe";
+    }
+    if (!is_file(marker)) {
+        fputs("Expected a dedicated XP or Windows 2000 prefix\n", stderr);
         return 1;
     }
     Json *shell = json_read_file(marker, NULL);
-    JAPANESE = shell && shell->type == J_OBJECT && !g_strcmp0(json_str(shell, "language", "en"), "ja");
+    JAPANESE = shell && shell->type == J_OBJECT &&
+               !g_strcmp0(json_str(shell, WIN2K ? "lang" : "language", "en"), "ja");
     json_free(shell);
     g_free(marker);
     long limit;

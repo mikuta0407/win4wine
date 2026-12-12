@@ -2,26 +2,31 @@ From: AshesTom <258768419+AshesTom@users.noreply.github.com>
 Subject: [PATCH] winmm: expand environment variables in sound file paths
 
 Purpose: XP's sounds play: Explorer's navigation click, balloons, errors,
-logon and logoff (the sound scheme from the user's HIVEDEF.INF).
+logon and logoff (the sound scheme from the user's HIVEDEF.INF); so do
+Windows 2000's.
 Windows behavior: the sound scheme stores REG_EXPAND_SZ paths such as
 "%SystemRoot%\media\Windows XP Start.wav", and PlaySound opens them, from the
 scheme (SND_ALIAS) or when the program passes the path itself (SND_FILENAME,
-as XP's Explorer does for balloons).
+as XP's Explorer does for balloons). Windows 2000's scheme stores bare file
+names ("chord.wav"), which PlaySound finds in the windows directory's Media
+folder.
 Wine before: the path was opened as it is, so nothing played; the scheme's
 paths were also read into 128 characters.
 Change: a path with '%' is expanded with ExpandEnvironmentStrings when it
 does not open as given; the scheme's paths go through the same function and
-may have MAX_PATH characters.
-Scope: PlaySound with paths containing '%'.
+may have MAX_PATH characters. A bare file name that is found nowhere else is
+opened from the windows directory's Media folder.
+Scope: PlaySound with paths containing '%', and with bare file names not
+found on the search path.
 ---
- dlls/winmm/playsound.c | 11 ++++++++---
- 1 file changed, 8 insertions(+), 3 deletions(-)
+ dlls/winmm/playsound.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/winmm/playsound.c b/dlls/winmm/playsound.c
-index bd26bf4..ba5269f 100644
+index bd26bf4..cc9907b 100644
 --- a/dlls/winmm/playsound.c
 +++ b/dlls/winmm/playsound.c
-@@ -53,12 +53,17 @@ static BOOL bPlaySoundStop;
+@@ -53,23 +53,37 @@ static BOOL bPlaySoundStop;
  static HMMIO	get_mmioFromFile(LPCWSTR lpszName)
  {
      HMMIO       ret;
@@ -40,7 +45,19 @@ index bd26bf4..ba5269f 100644
      if (SearchPathW(NULL, lpszName, L".wav", ARRAY_SIZE(buf), buf, &dummy))
      {
          return mmioOpenW(buf, NULL,
-@@ -69,7 +74,7 @@ static HMMIO	get_mmioFromFile(LPCWSTR lpszName)
+                          MMIO_ALLOCBUF | MMIO_READ | MMIO_DENYWRITE);
+     }
++    /* As Windows: a bare file name, as Windows 2000's sound scheme has them
++     * ("chord.wav"), is looked for in the windows directory's Media folder. */
++    if (!wcspbrk(lpszName, L"\\/:") && GetWindowsDirectoryW(expanded, ARRAY_SIZE(expanded)) &&
++        wcslen(expanded) + wcslen(lpszName) + 8 < ARRAY_SIZE(expanded))
++    {
++        wcscat(expanded, L"\\Media\\");
++        wcscat(expanded, lpszName);
++        return mmioOpenW(expanded, NULL, MMIO_ALLOCBUF | MMIO_READ | MMIO_DENYWRITE);
++    }
+     return 0;
+ }
  
  static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
  {
@@ -49,7 +66,7 @@ index bd26bf4..ba5269f 100644
      LPWSTR	ptr;
      HMMIO  	hmmio;
      HKEY        hRegSnd, hRegApp, hScheme, hSnd;
-@@ -134,7 +139,7 @@ static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
+@@ -134,7 +148,7 @@ static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
      err = RegQueryValueExW(hSnd, NULL, 0, &type, (LPBYTE)str, &count);
      RegCloseKey(hSnd);
      if (err != 0 || !*str) goto none;

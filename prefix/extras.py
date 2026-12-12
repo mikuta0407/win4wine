@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '51'
+VERSION = '54'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -713,6 +713,17 @@ def install_components(assets, prefix, wine):
     verbs.add(r'HKCR\MIDFile\shell\play\command', None, 'mplay32.exe /play /close "%L"')
     verbs.add(r'HKCR\MIDFile\shell\open', None, '&Open')
     verbs.add(r'HKCR\MIDFile\shell\open\command', None, 'mplay32.exe "%L"')
+    # The EUDC registration XP carries, as prefix/win2k.py plants it: the
+    # code ranges under Nls\Codepage (without them eudcedit.exe exits at
+    # startup) and the default EUDC font of each Far East code page (where
+    # the editor saves and from which text draws the user's characters).
+    eudc_range = r'HKLM\SYSTEM\CurrentControlSet\Control\Nls\Codepage\EUDCCodeRange'
+    for codepage, ranges in (('932', 'F040-F9FC'), ('936', 'AAA1-AFFE,F8A1-FEFE,A140-A7A0'),
+                             ('949', 'C9A1-C9FE,FEA1-FEFE'), ('950', 'FA40-FEFE,8E40-A0FE,8140-8DFE,C6A1-C8FE'),
+                             ('Unicode', 'E000-F8FF')):
+        verbs.add(eudc_range, codepage, ranges)
+    for codepage in ('932', '936', '949', '950'):
+        verbs.add(rf'HKCU\EUDC\{codepage}', 'SystemDefaultEUDCFont', r'C:\windows\fonts\EUDC.TTE')
     regedit(wine, prefix, verbs.text())
     copies, items = xp_components.install(assets, prefix, user(prefix), lambda text: regedit(wine, prefix, text),
                                           links, register)
@@ -831,6 +842,37 @@ def notepad_defaults(assets, prefix, wine):
     if match and match.group(1) != 'System':
         return
     regedit(wine, prefix, xpreg.hive_entries(xpreg.read_inf(hivedef), 'HKCU', (r'Software\Microsoft\Notepad',)))
+
+
+# urlmon.dll's names of the security zones 0 to 4 (its REGINST's strings).
+ZONE_NAMES = ('local', 'intranet', 'trusted', 'internet', 'untrusted')
+
+
+def zone_names(assets, prefix, wine, language):
+    """The security zones' names and descriptions as XP's urlmon.dll registers
+    them (folder windows show the zone in the status bar; Internet Options
+    lists them); Wine's are English."""
+    import xpreg
+    urlmon = assets / 'ie/urlmon.dll'
+    if not urlmon.is_file():
+        return
+    strings = {}
+    for line in xpreg.reginst(urlmon, 'cp932' if language == 'ja' else 'cp1252').splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            strings[key.strip().lower()] = value.strip().strip('"')
+    zones = r'Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones'
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for zone, name in enumerate(ZONE_NAMES):
+        values = [f'"{value}"="{strings[key]}"' for value, key in (('DisplayName', 'name_' + name),
+                                                                   ('Description', 'desc_' + name))
+                  if strings.get(key)]
+        if values:
+            for root in ('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE'):
+                lines += [f'[{root}\\{zones}\\{zone}]', *values, '']
+    # Both registry views (C:\windows\regedit.exe is the 64-bit one).
+    regedit(wine, prefix, '\r\n'.join(lines) + '\r\n',
+            programs=(r'C:\windows\syswow64\regedit.exe', r'C:\windows\regedit.exe'))
 
 
 def screen_saver_mapping(wine, prefix):
@@ -1051,6 +1093,7 @@ def apply(prefix, wine):
     time_zones(assets, prefix, wine, config.get('language', 'en'))
     power_schemes(assets, prefix, wine)
     notepad_defaults(assets, prefix, wine)
+    zone_names(assets, prefix, wine, config.get('language', 'en'))
     if (assets / 'intl/input.dll').is_file():
         for text in keyboard_layouts(assets):
             regedit(wine, prefix, text)

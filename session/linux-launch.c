@@ -21,7 +21,8 @@
  * linux-launch.exe --mount-iso PATH mounts the disc image PATH, "Mount" on .iso
  * files (prefix/extras.py), and opens the CD drive Wine makes of it, unless the
  * disc was mounted just now and AutoPlay takes it from there (xptray.exe starts
- * autoplay.exe for it). PATH is the
+ * autoplay.exe for it; in the Windows 2000 shell, when the disc has an AutoRun,
+ * autoplay.exe --watch runs it). PATH is the
  * rest of the command line, as for --terminal. iso-mount beside this program
  * (session/iso-mount.c) asks UDisks2 and writes what came of it into a file;
  * Wine's mountmgr.sys, which follows UDisks2, gives the disc a drive letter. */
@@ -357,6 +358,19 @@ static BOOL autoplay_runs(void)
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && FindWindowW(L"XPTrayHelper", NULL);
 }
 
+/* Whether Windows 2000's AutoRun (autoplay.exe --watch) runs ROOT's: it is
+ * there, and the disc has an AutoRun. */
+static BOOL autorun_runs(const WCHAR *root)
+{
+    WCHAR inf[16], line[8];
+
+    if (!FindWindowW(L"Win4WineAutoRun", NULL)) return FALSE;
+    wcscpy(inf, root);
+    wcscat(inf, L"autorun.inf");
+    if (GetPrivateProfileStringW(L"autorun", L"open", L"", line, ARRAYSIZE(line), inf)) return TRUE;
+    return GetPrivateProfileStringW(L"autorun", L"shellexecute", L"", line, ARRAYSIZE(line), inf) > 0;
+}
+
 static void open_disc(const char *device, const char *mount_point, BOOL new)
 {
     typedef WCHAR *(CDECL *dos_file_name)(const char *);
@@ -366,7 +380,7 @@ static void open_disc(const char *device, const char *mount_point, BOOL new)
     if ((root[0] = drive_of(device, mount_point)))
     {
         /* A new disc is AutoPlay's: its AutoRun, its dialog or its window. */
-        if (new && autoplay_runs()) return;
+        if (new && (autoplay_runs() || autorun_runs(root))) return;
         if (new) Sleep(SETTLE_MS);
         open_folder(root);
         return;

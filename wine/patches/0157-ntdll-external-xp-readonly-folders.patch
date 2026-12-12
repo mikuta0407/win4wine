@@ -26,14 +26,14 @@ Scope: only the XP shell session (win4wine_shell() == XP); 0121 keeps the
 Windows 7 session's part.
 Upstream: no: behind the XP session's opt-in and built on 0121; keeping a directory's read-only attribute for every program (as Samba does) could suit Wine, but would change what all programs see.
 ---
- dlls/ntdll/unix/file.c | 5 ++++-
- 1 file changed, 4 insertions(+), 1 deletion(-)
+ dlls/ntdll/unix/file.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
-index ac9e247..f53e8f0 100644
+index ac9e247..61d0cce 100644
 --- a/dlls/ntdll/unix/file.c
 +++ b/dlls/ntdll/unix/file.c
-@@ -1647,7 +1647,10 @@ static inline ULONG get_file_attributes( const struct stat *st )
+@@ -1647,7 +1647,11 @@ static inline ULONG get_file_attributes( const struct stat *st )
   * or a system folder. */
  static BOOL keep_directory_readonly( const struct stat *st )
  {
@@ -41,7 +41,8 @@ index ac9e247..f53e8f0 100644
 +    /* XP's shell too: it makes a Briefcase's folder read-only, and reads the
 +     * Briefcase's class from its desktop.ini only then. */
 +    return S_ISDIR( st->st_mode ) &&
-+           (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP);
++           (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP ||
++            win4wine_shell() == WIN4WINE_SHELL_WIN2K);
  }
  
  

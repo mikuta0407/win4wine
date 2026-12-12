@@ -109,7 +109,7 @@ index 8821220..d6d4951 100644
 --- a/dlls/win32u/input.c
 +++ b/dlls/win32u/input.c
 @@ -961,6 +961,25 @@ static BOOL preload_session(void)
-     return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
+     return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K;
  }
  
 +/***********************************************************************

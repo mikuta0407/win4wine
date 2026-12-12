@@ -44,7 +44,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win7-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 25
+VERSION = 26
 LOCALES = {'ja': 'ja_JP.UTF-8', 'en': 'en_US.UTF-8'}
 # Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 SXS = 'amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef'
@@ -1013,6 +1013,31 @@ def branding(prefix, assets):
             prefix.place(source / name, target / folder / name)
 
 
+ZONES_KEY = r'Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones'
+
+
+def zone_names(prefix, assets):
+    """The security zones' names and descriptions in the media's language, as
+    Windows 7's urlmon.dll registers them (extract/win7.py, media.json);
+    Wine's are English, and Internet Options lists them."""
+    zones = json.loads((assets / 'media.json').read_text()).get('zones', [])
+    lines = ['Windows Registry Editor Version 5.00', '']
+    for zone, (name, description) in enumerate(zones):
+        values = [f'"{value}"="{text}"' for value, text in (('DisplayName', name), ('Description', description))
+                  if text]
+        for root in ('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE'):
+            lines += [f'[{root}\\{ZONES_KEY}\\{zone}]', *values, '']
+    if not zones:
+        return
+    registry = prefix.path / 'drive_c/w7/zones.reg'
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-16')
+    # Both registry views
+    for regedit in ('regedit', r'C:\windows\syswow64\regedit.exe'):
+        prefix.run(regedit, '/s', windows_path(registry), timeout=600)
+    registry.unlink()
+
+
 def wow64_files(prefix, assets, ui):
     """The 32-bit shell DLLs (and Common Controls 6) in C:\\w7\\wow64, from extract/win7.py's SysWOW64 files."""
     wow64 = prefix.path / 'drive_c/w7/wow64'
@@ -1255,21 +1280,87 @@ def apps(prefix, assets):
         finally:
             prefix.stop()
         marker.write_text(digest + '\n')
+    new_links(prefix, assets)
+    eudc(prefix)
     midi(prefix, assets)
+
+
+def new_links(prefix, assets):
+    """The Start menu items of programs added to a group after the prefix had
+    it (the Private Character Editor, EXTRACT_VERSION 35): once, as for the
+    others. .w7-apps-links lists the items made; a prefix without it has the
+    items it shows."""
+    listed = prefix.path / '.w7-apps-links'
+    shortcuts = [item for info in sorted((assets / 'apps').glob('*.json')) if (assets / 'apps').is_dir()
+                 for item in json.loads(info.read_text())['shortcuts'] if link_path(prefix, item)]
+    if listed.is_file():
+        made = set(listed.read_text(encoding='utf-8').splitlines())
+    else:
+        made = {link_path(prefix, item) for item in shortcuts if c_path(prefix, link_path(prefix, item)).exists()}
+    missing = [item for item in shortcuts if link_path(prefix, item) not in made
+               and (prefix.path / f'.w7-apps-{group_of(assets, item)}').is_file()]
+    if missing:
+        try:
+            links(prefix, missing)
+            prefix.wait()
+        finally:
+            prefix.stop()
+    listed.write_text(''.join(f'{link_path(prefix, item)}\n' for item in shortcuts), encoding='utf-8')
+
+
+def group_of(assets, item):
+    """The group of APPS whose components have the Start menu item ITEM."""
+    for info in sorted((assets / 'apps').glob('*.json')):
+        if item in json.loads(info.read_text())['shortcuts']:
+            return info.stem
+    return None
+
+
+def eudc(prefix):
+    """The EUDC registration Windows 7 carries, as the XP and Windows 2000
+    prefixes have it: the code ranges under Nls\\Codepage (without them the
+    Private Character Editor exits at startup) and the default EUDC font of
+    each Far East code page, where the editor saves and from which text draws
+    the user's characters. Where missing."""
+    if not (prefix.system / 'eudcedit.exe').is_file() or '932' in registry_values(
+            prefix.path / 'system.reg', r'System\\ControlSet001\\Control\\Nls\\Codepage\\EUDCCodeRange'):
+        return
+    try:
+        key = r'HKLM\SYSTEM\CurrentControlSet\Control\Nls\Codepage\EUDCCodeRange'
+        for codepage, ranges in (('932', 'F040-F9FC'), ('936', 'AAA1-AFFE,F8A1-FEFE,A140-A7A0'),
+                                 ('949', 'C9A1-C9FE,FEA1-FEFE'), ('950', 'FA40-FEFE,8E40-A0FE,8140-8DFE,C6A1-C8FE'),
+                                 ('Unicode', 'E000-F8FF')):
+            prefix.reg(key, codepage, ranges)
+        for codepage in ('932', '936', '949', '950'):
+            prefix.reg(rf'HKCU\EUDC\{codepage}', 'SystemDefaultEUDCFont', r'C:\windows\Fonts\EUDC.TTE')
+    finally:
+        prefix.stop()
+
+
+def link_path(prefix, item):
+    """The Windows path of the Start menu item ITEM (a component's shortcut),
+    in the folders APP_FOLDERS names; None for Media Center's items beside the
+    games. Items for the Default profile (the Private Character Editor's),
+    which Windows 7 gives every new user, are in the common Programs beside
+    the others."""
+    programs = r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
+    folder = item['destinationPath'].rstrip('\\')
+    for root in (programs, r'C:\users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs'):
+        if folder.lower().startswith(root.lower() + '\\'):
+            sub = folder[len(root) + 1:]
+            return programs + '\\' + APP_FOLDERS.get(prefix.lang, {}).get(sub, sub) + '\\' + item['destinationName']
+    return None
 
 
 def links(prefix, shortcuts):
     """The Start menu items SHORTCUTS (from the components' manifests) and their
     names in their folders' desktop.ini, as Windows 7 names them."""
     lines, names = [], {}
-    folders = APP_FOLDERS.get(prefix.lang, {})
-    programs = r'C:\ProgramData\Microsoft\Windows\Start Menu\Programs'
     for item in shortcuts:
-        folder = item['destinationPath'].rstrip('\\')
-        if not folder.lower().startswith(programs.lower() + '\\'):
-            continue          # Media Center's items beside the games
-        sub = folder[len(programs) + 1:]
-        folder = programs + '\\' + folders.get(sub, sub)
+        link = link_path(prefix, item)
+        if not link:
+            continue
+        folder = link.rsplit('\\', 1)[0]
         target, arguments = item['targetPath'], item['arguments']
         icon = item['iconPath']
         if target.lower().startswith('shell:'):
@@ -1277,7 +1368,6 @@ def links(prefix, shortcuts):
             target = icon.rsplit(',', 1)[0]
         file, _, index = icon.rpartition(',')
         icon = f'{file}|{index}' if file and index.lstrip('-').isdigit() else icon
-        link = folder + '\\' + item['destinationName']
         directory = target.rsplit('\\', 1)[0] if '\\' in target else ''
         # Their names and descriptions in the media's language (extract/win7.py
         # apps): Windows 7's are resources of DLLs that the prefix has from
@@ -1585,6 +1675,7 @@ def stage(dest, wine=None):
                 prefix.wow64_registry(assets)
             wow64_files(prefix, assets, json.loads((assets / 'media.json').read_text())['ui_language'])
             prefix.overrides()
+            zone_names(prefix, assets)
         prefix.registrations()
         if config.get('assets') and (not wine_current or applied[:1] != [str(VERSION)]):
             # After Wine's update, and once for prefixes that a Wine update before

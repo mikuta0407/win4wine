@@ -43,7 +43,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の 0113 で読みます） |
 | `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。イメージは Windows を D: に置いて作られていて、スキームの音が `D:\Windows\Media\…` なので、インストールした Windows 7 と同じく `C:\Windows\Media\…` に直します（前の版が D: のまま入れた prefix は、次の `setup.sh` で C: に直します）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
-| アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe`、`UIRibbon.dll`、`syncui.dll`）、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`extract/win7.py` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の 0197（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の 0266 が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の 0308 が渡します |
+| アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe`、外字エディター `eudcedit.exe` と、それが起動で作るヘルプ ウィンドウの代理 `HelpPaneProxy.dll`、`UIRibbon.dll`、`syncui.dll`）、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`extract/win7.py` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の 0197（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。外字エディターの項目は、Windows 7 では新しいユーザーごとのスタート メニュー（Default のプロファイル）に作られますが、ここではほかの項目と同じ共通のフォルダ（「アクセサリ」の「システム ツール」）に作ります。外字の登録（`EUDCCodeRange` と `HKCU\EUDC`）は XP や Windows 2000 と同じものを入れ、描いた文字はほかのプログラムの文字にも出ます（Wine 0379〜0381）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の 0266 が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の 0308 が渡します |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 | `Resources\Themes\*.theme`、`Resources\Ease of Access Themes\*.theme`、`Web\Wallpaper`、`Globalization\MCT`（国のテーマ。日本語なら「日本」）、`PhotoMetadataHandler.dll`、`mctres.dll` | 個人設定のテーマの一覧と背景の画像（Wine の prefix の小文字の `windows\resources\themes` に置きます。前の版が作った `Resources\Themes` はそこへ移します）。PhotoMetadataHandler.dll は画像の縮小版を作るクラスで、Windows 7 と同じくサムネイルのキャッシュの代理プロセス（dllhost.exe）で動きます（その結果のビットマップを Wine の 0200 が別のプロセスへ渡します）。mctres.dll は国のテーマの名前。`win7.py stage` が国のテーマを Windows 7 の既定と同じく `InstalledThemes\MCT` に登録します |
 
@@ -211,7 +211,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   マニフェストから `fonts.json` に読みます）。
 - 「ネットワークとインターネット」の「インターネット オプション」: Wine の inetcpl.cpl が開きます。コントロール パネルでの名前・説明・
   アイコンは Windows 7 の inetcpl.cpl（`C:\w7\res`）のもので、`win7.py stage` が一度だけ登録します。Windows 7 のタスクのリンクは
-  Internet Explorer の登録を条件にしているので出ません。
+  Internet Explorer の登録を条件にしているので出ません。「セキュリティ」のタブのゾーンの名前と説明は、メディアの urlmon.dll.mui
+  から抽出時に読み（`media.json`）、`win7.py stage` がレジストリに入れます（Windows 7 と同じ「制限付きサイト」など。Wine 0368）。
 - 「コンピューターの簡単操作」と「自動再生」: Windows 7 の画面は開きますが、拡大鏡・ナレーター・自動再生などを Linux 側に結ぶものが
   無いので入れていません（カテゴリは「表示する項目がありません」になります）。
 - コントロール パネルのほかの項目: 「フォルダー オプション」と「タスク バーと [スタート] メニュー」は `rundll32.exe shell32.dll,Options_RunDLL`
@@ -436,6 +437,9 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0136 で
 - Aero の効果（ガラス、ライブ サムネイル、Aero Peek）はありません。デスクトップの合成（DWM）が無いためです。
 - クラシックの太字（MS UI Gothic）は、Windows では 1 px 太らせた画素の一部が灰色になります（濃さは字の列ごとに決まりますが、
   規則はまだ分かっていません）。win4wine では黒のままで、アクティブなタスクボタンの名前などで少しの画素が違います。
+- 自動再生（CD や USB メモリを入れたときのダイアログ）はありません。Windows 7 のダイアログは DirectUI の窓で、XP のように
+  Windows 自身のダイアログのテンプレートを使って出すことができないためです（Windows 7 は autorun.inf を直接は実行しないので、
+  Windows 2000 のような AutoRun だけの形にもしていません）。今後の候補です。
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。

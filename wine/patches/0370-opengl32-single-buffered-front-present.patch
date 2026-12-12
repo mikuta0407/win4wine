@@ -1,0 +1,36 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] opengl32: a single-buffered window's glFlush shows what was drawn
+
+Purpose: Windows 2000's 3D Pipes screen saver stayed black.
+Windows behavior: a context on a single-buffered pixel format draws to
+the front buffer until glDrawBuffer says otherwise, so glFlush puts what
+was drawn on the screen. 3D Pipes draws that way, never calling
+glDrawBuffer.
+Wine before: flush_context presented the window only when the context's
+recorded draw buffers named a front buffer; a context that never called
+glDrawBuffer has none recorded, so nothing was presented. Measured with a
+single-buffered window cleared red: its window stayed grey.
+Change: with no draw buffer recorded, a single-buffered drawable counts
+as drawing to its front buffer.
+Scope: OpenGL windows with a single-buffered pixel format whose program
+does not call glDrawBuffer.
+---
+ dlls/opengl32/unix_wgl.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/opengl32/unix_wgl.c b/dlls/opengl32/unix_wgl.c
+index 8196566..b167ae2 100644
+--- a/dlls/opengl32/unix_wgl.c
++++ b/dlls/opengl32/unix_wgl.c
+@@ -1446,7 +1446,10 @@ static void flush_context( TEB *teb, void (*flush)(void) )
+     const struct opengl_funcs *funcs = teb->glTable;
+     UINT flags = 0;
+ 
+-    if (flush && ctx && !ctx->draw_fbo && context_draws_front( ctx ) && draw->client) flags |= GL_FLUSH_PRESENT;
++    /* A single-buffered window draws to its front buffer until glDrawBuffer says otherwise */
++    if (flush && ctx && !ctx->draw_fbo && draw->client &&
++        (context_draws_front( ctx ) || (!ctx->color_buffer.draw_buffers[0] && !draw->doublebuffer)))
++        flags |= GL_FLUSH_PRESENT;
+     if ((flags & GL_FLUSH_PRESENT) && draw->buffer_map[0] == GL_BACK_LEFT) flags |= GL_FLUSH_FORCE_SWAP;
+ 
+     if (!ctx || !funcs->p_wgl_context_flush( &ctx->base, flush, flags ))

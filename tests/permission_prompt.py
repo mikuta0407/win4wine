@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What the permission prompt draws (greeter/permission.c with its looks:
-permission-xp.c, permission-classic.c, permission-w7.c), through its previews:
+permission-xp.c, permission-classic.c, permission-w7.c, permission-w2k.c), through its previews:
 polkit's texts stay in their places, every state shows, the sizes and the
 places of the parts, the dimmed screen, and what happens without the shell's
 files. No X. tests/permission_drive.py has the keyboard, the pointer and the
@@ -9,7 +9,7 @@ helper.
     tests/permission_prompt.py ASSETS...
 
 Each ASSETS is the output of extract/extract.py (XP, with credui.dll and
-luna.msstyles), extract/reactos.py or extract/win7.py; the look is chosen by
+luna.msstyles), extract/reactos.py, extract/win7.py or extract/win2k.py; the look is chosen by
 the files, as the prompt chooses it. It runs .local/bridge/xp-permission
 (bridge-wm/build.sh), or $WIN4WINE_XP_PERMISSION.
 """
@@ -44,7 +44,12 @@ def shell_of(assets):
             return 'reactos'
     except (OSError, ValueError):
         pass
-    return 'win7' if (assets / 'themes/Aero/aero.msstyles').is_file() else 'xp'
+    if (assets / 'themes/Aero/aero.msstyles').is_file():
+        return 'win7'
+    # Windows 2000's: its msgina.dll without XP's logonui.exe.
+    if (assets / 'system32/msgina.dll').is_file() and not (assets / 'system32/logonui.exe').is_file():
+        return 'win2k'
+    return 'xp'
 
 
 def request(users=('anna', 'ben'), **changes):
@@ -197,7 +202,7 @@ class Look:
         for what, state in self.STATES:
             new(what, state)
         for name in self.HOT:
-            if self.SHELL != 'reactos':  # the classic look has no hot parts
+            if self.SHELL not in ('reactos', 'win2k'):  # the classic looks have no hot parts
                 new(f'{name} hot', {'error': WRONG, 'hover': name})
             new(f'{name} pressed', {'error': WRONG, 'hover': name, 'pressed': name})
         new('checking', {'error': WRONG, 'checking': True})
@@ -333,11 +338,21 @@ class Windows7:
             copy.rmdir()
 
 
+class Windows2000:
+    """Windows 2000's look: msgina's band over a classic dialog, the screen behind as it is."""
+
+    def test_dimmed(self):
+        prompt = self.driven(request())
+        colors = bytes((0, 127, 255, 0, 10, 200, 90, 0))
+        self.assertEqual(prompt.ask('fade ' + colors.hex()), colors.hex())
+
+
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
     for assets in ASSETS:
         shell = shell_of(assets)
-        bases = (Windows7, Look) if shell == 'win7' else (Padlock, Look)
+        bases = (Windows7, Look) if shell == 'win7' else (Windows2000, Padlock, Look) if shell == 'win2k' \
+            else (Padlock, Look)
         case = type(f'{shell.capitalize()}Look', (*bases, unittest.TestCase), {'ASSETS': assets, 'SHELL': shell})
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite

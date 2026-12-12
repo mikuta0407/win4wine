@@ -1,0 +1,61 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi: AddReg and DelReg honour the registry view flags
+
+Purpose: the machine-wide defaults that the Windows 2000 prefix takes from
+the user's setup INFs (time zones, fonts, the IniFileMapping that keeps
+Display Properties' screen saver in the user's registry) reached only the
+32-bit view, so Wine's kernel32, which reads IniFileMapping from the
+64-bit view, wrote the chosen screen saver into system.ini and the session
+never saw it.
+Windows behavior: an AddReg or DelReg entry with FLG_ADDREG_64BITKEY
+(0x1000) works in the 64-bit view of the registry, one with
+FLG_ADDREG_32BITKEY (0x4000) in the 32-bit view, whichever process runs
+the INF; without either, in the process's own view.
+Wine before: both flags were ignored; a 32-bit process wrote everything
+under Wow6432Node.
+Change: the key is opened or created with KEY_WOW64_64KEY or
+KEY_WOW64_32KEY when the entry has the flag.
+Scope: every program; INF entries without the flags are unchanged.
+---
+ dlls/setupapi/install.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/setupapi/install.c b/dlls/setupapi/install.c
+index 8fcfc8b..651b145 100644
+--- a/dlls/setupapi/install.c
++++ b/dlls/setupapi/install.c
+@@ -483,6 +483,7 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
+     {
+         DWORD options = 0;
+         WCHAR buffer[MAX_INF_STRING_LENGTH];
++        REGSAM view;
+         INT flags;
+ 
+         /* get root */
+@@ -509,19 +510,23 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
+         }
+         /* Wine extension: magic support for symlinks */
+         if (flags >> 16 == REG_LINK) options = REG_OPTION_OPEN_LINK | REG_OPTION_CREATE_LINK;
++        /* the registry view the entry names, as on Windows */
++        if (flags & FLG_ADDREG_64BITKEY) view = KEY_WOW64_64KEY;
++        else if (flags & FLG_ADDREG_32BITKEY) view = KEY_WOW64_32KEY;
++        else view = 0;
+ 
+         if (info->delete || (flags & FLG_ADDREG_OVERWRITEONLY))
+         {
+-            if (RegOpenKeyExW( root_key, buffer, options, MAXIMUM_ALLOWED, &hkey ))
++            if (RegOpenKeyExW( root_key, buffer, options, MAXIMUM_ALLOWED | view, &hkey ))
+                 continue;  /* ignore if it doesn't exist */
+         }
+         else
+         {
+             DWORD res = RegCreateKeyExW( root_key, buffer, 0, NULL, options,
+-                                         MAXIMUM_ALLOWED, NULL, &hkey, NULL );
++                                         MAXIMUM_ALLOWED | view, NULL, &hkey, NULL );
+             if (res == ERROR_ALREADY_EXISTS && (options & REG_OPTION_CREATE_LINK))
+                 res = RegCreateKeyExW( root_key, buffer, 0, NULL, REG_OPTION_OPEN_LINK,
+-                                       MAXIMUM_ALLOWED, NULL, &hkey, NULL );
++                                       MAXIMUM_ALLOWED | view, NULL, &hkey, NULL );
+             if (res)
+             {
+                 ERR( "could not create key %p %s\n", root_key, debugstr_w(buffer) );

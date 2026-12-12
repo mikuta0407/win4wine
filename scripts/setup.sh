@@ -9,15 +9,21 @@
 #                    [--wayland] [--wine-install DIR | --jobs N]
 #   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
 #                    [--wine-install DIR | --jobs N]
+#   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wayland]
+#                    [--wine-install DIR | --jobs N]
 #
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
-#                  --shell win7, the user's Windows 7 SP1 x64 ISO
-#   --shell S      xp (the default), reactos or win7. reactos: ReactOS's shell
+#                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell win2k,
+#                  the user's Windows 2000 SP4 ISO or Windows directory
+#   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
 #                  (classic look), downloaded from the ReactOS release, so no XP media
 #                  is needed. win7 (experimental): Windows 7's shell (Windows 7 Basic)
 #                  from the user's Windows 7 ISO, in the language of its media.
+#                  win2k (experimental): Windows 2000's shell from the user's
+#                  Windows 2000 media, in its language.
 #                  Each is registered as its own session ("ReactOS Shell (Wine, X11)",
-#                  "Windows 7 Shell (Wine, X11)"), beside the others that are set up
+#                  "Windows 7 Shell (Wine, X11)", "Windows 2000 Shell (Wine, X11)"),
+#                  beside the others that are set up
 #   --lang L       ja or en: the language of the ReactOS shell and its session
 #                  (default: ja when the current locale is Japanese, else en;
 #                  an existing prefix keeps its language: move it away to change
@@ -25,7 +31,7 @@
 #                  of XP's Welcome screen
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
-#                  Windows 7's logon screen
+#                  Windows 7's logon screen; with --shell win2k, Windows 2000's
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -78,7 +84,7 @@ shadowfb=yes
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
-        --shell) shell=${2:?--shell needs xp, reactos or win7}; shift 2 ;;
+        --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
         --greeter) greeter=yes; shift ;;
         --no-greeter) greeter=no; shift ;;
@@ -93,8 +99,14 @@ while (($#)); do
         *) printf 'Unknown option %s (see --help)\n' "$1" >&2; exit 2 ;;
     esac
 done
-[[ $shell == xp || $shell == reactos || $shell == win7 ]] || { printf -- '--shell is xp, reactos or win7\n' >&2; exit 2; }
-if [[ $shell == win7 ]]; then
+[[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
+    { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+if [[ $shell == win2k ]]; then
+    [[ -n $media ]] || { printf 'Give the Windows 2000 ISO with --media (see --help)\n' >&2; exit 2; }
+    [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 2000 shell follows its media\n' >&2; exit 2; }
+    [[ $theme_given == no ]] || { printf -- '--theme is not available for the Windows 2000 shell\n' >&2; exit 2; }
+    [[ -z $smoothing ]] || { printf -- '--font-smoothing is for the XP shell\n' >&2; exit 2; }
+elif [[ $shell == win7 ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 7 ISO with --media (see --help)\n' >&2; exit 2; }
     [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 7 shell follows its media\n' >&2; exit 2; }
     [[ $theme_given == yes ]] || theme=basic
@@ -209,17 +221,16 @@ arch_packages() {
         cabextract xorg-server-xvfb xorg-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
         # Mouse Properties' settings (xinput)
-        xorg-server xorg-xsetroot xorg-setxkbmap xorg-xinput xterm python python-xlib
-        python-gobject glib2 gdk-pixbuf2 librsvg
-        # the WM, the tray bridge and the lock screen (bridge-wm/wm.c, tray.c,
-        # greeter/xp-lock.c; libxcb, glib2, gdk-pixbuf2, pango and cairo have
-        # their headers)
-        libxcb pango cairo
+        xorg-server xorg-xsetroot xorg-setxkbmap xorg-xinput xterm
+        # the WM, the tray bridge, the session's programs, the lock screens, the
+        # logon screens and the permission prompt, all in C (bridge-wm/*.c,
+        # session/*.c, greeter/*.c; these packages have their headers)
+        libxcb glib2 gdk-pixbuf2 librsvg pango cairo
+        # prefix creation and media extraction (prefix/, extract/; the wallpaper
+        # is converted with GdkPixbuf)
+        python python-gobject
         # My Network Places: mDNS (session/network-places.c; enable avahi-daemon.service)
         avahi
-        # the password prompt for administrator rights (greeter/permission.c),
-        # which polkit's agent (session/polkit-agent.c) shows
-        python-cairo gtk3 pango
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c)
         udisks2 polkit
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
@@ -245,7 +256,8 @@ arch_packages() {
         packages+=(noto-fonts-cjk)
     fi
     if [[ $greeter == yes ]]; then
-        packages+=(lightdm lightdm-gtk-greeter gtk3 python-cairo)
+        # (Arch's lightdm has the liblightdm-gobject the logon screens load)
+        packages+=(lightdm lightdm-gtk-greeter)
     elif [[ -z $(arch_display_manager) ]]; then
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
@@ -284,17 +296,17 @@ else
         cabextract p7zip-full xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
         # Mouse Properties' settings (xinput)
-        xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm python3 python3-xlib
-        # the WM, the tray bridge, the session's watches and the lock screen
-        # (bridge-wm/wm.c, tray.c, session/*.c, greeter/xp-lock.c)
+        xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm
+        # the WM, the tray bridge, the session's programs, the lock screens, the
+        # logon screens and the permission prompt, all in C (bridge-wm/*.c,
+        # session/*.c, greeter/*.c)
         libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev libxcb-randr0-dev
-        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev
-        python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
+        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev librsvg2-common
+        # prefix creation and media extraction (prefix/, extract/; the wallpaper
+        # is converted with GdkPixbuf)
+        python3 python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0
         # My Network Places: mDNS (session/network-places.c)
         avahi-daemon
-        # the password prompt for administrator rights (greeter/permission.c),
-        # which polkit's agent (session/polkit-agent.c) shows
-        python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c),
         # without a password in the session
         udisks2 polkitd pkexec libpam-systemd
@@ -327,7 +339,8 @@ else
         packages+=(fonts-noto-cjk)
     fi
     if [[ $greeter == yes ]]; then
-        packages+=(lightdm lightdm-gtk-greeter gir1.2-lightdm-1 gir1.2-gtk-3.0 python3-gi-cairo)
+        # (the logon screens load liblightdm-gobject; lightdm-gtk-greeter is their fallback)
+        packages+=(lightdm lightdm-gtk-greeter liblightdm-gobject-1-0)
     elif [[ ! -e /etc/X11/default-display-manager ]]; then
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
@@ -356,10 +369,10 @@ fi
 
 # Sharing a folder is a Samba usershare, which needs this group (from the
 # next logon). Debian's samba makes it; on Arch Linux usershares are not set
-# up, and the Sharing tab says that sharing is unavailable. Sharing and XP's
-# User Accounts are the XP shell's (prefix/extras.py registers their providers):
-# the other shells leave Samba's configuration and the accounts alone.
-if [[ $shell == xp ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
+# up, and the Sharing tab says that sharing is unavailable. Sharing is the XP
+# and Windows 2000 shells' (prefix/extras.py and prefix/win2k.py register its
+# provider): the other shells leave Samba's configuration alone.
+if [[ $shell == xp || $shell == win2k ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
     sudo usermod -aG sambashare "$(id -un)"
 fi
 # Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
@@ -444,18 +457,18 @@ step 'Bridge'
 "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
 printf 'Built .local/bridge\n'
 
-# Only folders shared from XP, visitors acting as an account of their own, and
+# Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
 # it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
-if [[ $shell == xp && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
+if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/samba-setup" --user "$(id -un)"
 fi
-# XP's and Windows 7's User Accounts change accounts, and Network Connections
-# repairs a connection, through root copies of .local/bridge/win4wine-account
+# XP's and Windows 7's User Accounts and Windows 2000's Users and Passwords
+# change accounts, and XP's Network Connections repairs a connection, through root copies of .local/bridge/win4wine-account
 # and win4wine-network (session/account-root.c, session/network-root.c), which
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
-if [[ $shell == xp || $shell == win7 ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+if [[ $shell == xp || $shell == win7 || $shell == win2k ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/account-setup" --user "$(id -un)"
 fi
 
@@ -606,6 +619,42 @@ elif [[ $shell == win7 ]]; then
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
+elif [[ $shell == win2k ]]; then
+    step 'Windows 2000 files'
+    assets=$local/assets-win2k
+    wanted=$(sed -n 's/^EXTRACT_VERSION = //p' "$root/extract/win2k.py")
+    have=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("extract_version", 1))' \
+        "$assets/media.json" 2>/dev/null || echo 0)
+    if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
+        printf 'Extracted already: %s\n' "$assets"
+    else
+        mkdir -p "$local/tmp"
+        rm -rf "$assets.new"
+        TMPDIR=$local/tmp python3 "$root/extract/win2k.py" "$media" "$assets.new"
+        rm -rf "$assets"
+        mv "$assets.new" "$assets"
+    fi
+    lang=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["lang"])' "$assets/media.json")
+    printf 'Windows 2000 in %s\n' "$([[ $lang == ja ]] && echo Japanese || echo English)"
+    make_locale
+
+    step 'Windows 2000 shell prefix'
+    prefix=$local/prefix-win2k
+    if [[ -f $prefix/win2k-shell.json ]]; then
+        printf 'Created already: %s\n' "$prefix"
+    else
+        [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
+        xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/win2k.py" create "$assets" "$prefix" \
+            --home "$HOME" --wine "$wine" --lang "$lang" > "$local/prefix-win2k.log" 2>&1 ||
+            { tail -20 "$local/prefix-win2k.log" >&2; printf 'Prefix creation failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
+        printf 'Created %s\n' "$prefix"
+    fi
+    if [[ -n $dpi ]]; then
+        WINEPREFIX=$prefix WINE=$wine python3 "$root/prefix/display.py" --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
+            { tail -20 "$local/prefix-win2k.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
+        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        printf 'DPI: %s\n' "$dpi"
+    fi
 else
     step 'ReactOS files'
     assets=$local/assets-reactos
@@ -652,6 +701,7 @@ case $shell in
     xp) config_name=session.json ;;
     reactos) config_name=reactos-session.json ;;
     win7) config_name=win7-session.json ;;
+    win2k) config_name=win2k-session.json ;;
 esac
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
 if [[ -f $config ]]; then
@@ -694,6 +744,8 @@ if shell == 'reactos':
     settings.update(shell='reactos', cursor_theme='win4wine-reactos')
 elif shell == 'win7':
     settings.update(shell='win7', cursor_theme='win4wine-win7')
+elif shell == 'win2k':
+    settings.update(shell='win2k', cursor_theme='win4wine-win2k')
 open(config, 'w').write(json.dumps(settings, indent=2) + '\n')
 EOF
     printf 'Wrote %s\n' "$config"
@@ -702,12 +754,16 @@ if [[ $wayland == yes && $shell == reactos ]]; then
     "$root/session/install.sh" --reactos --wayland "$labwc"
 elif [[ $wayland == yes && $shell == win7 ]]; then
     "$root/session/install.sh" --win7 --wayland "$labwc"
+elif [[ $wayland == yes && $shell == win2k ]]; then
+    "$root/session/install.sh" --win2k --wayland "$labwc"
 elif [[ $wayland == yes ]]; then
     "$root/session/install.sh" --wayland "$labwc"
 elif [[ $shell == reactos ]]; then
     "$root/session/install.sh" --reactos
 elif [[ $shell == win7 ]]; then
     "$root/session/install.sh" --win7
+elif [[ $shell == win2k ]]; then
+    "$root/session/install.sh" --win2k
 else
     "$root/session/install.sh"
 fi
@@ -763,6 +819,21 @@ if [[ $shell == win7 ]]; then
         "$root/greeter/install.sh" --win7 "$assets" \
             "$([[ $wayland == yes ]] && echo windows7-shell-wayland || echo windows7-shell)"
     fi
+elif [[ $shell == win2k ]]; then
+    # Windows 2000's cursors for the session: no shadow, as in Windows 2000 itself.
+    theme=$(mktemp -d)
+    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-win2k" --reactos
+    sudo rm -rf /usr/share/icons/win4wine-win2k
+    sudo cp -r "$theme/win4wine-win2k" /usr/share/icons/
+    sudo chmod -R a+rX /usr/share/icons/win4wine-win2k
+    rm -rf "$theme"
+    if [[ $greeter == yes ]]; then
+        printf 'Installed Windows 2000 cursors\n'
+        "$root/greeter/install.sh" --win2k "$assets" \
+            "$([[ $wayland == yes ]] && echo win2k-shell-wayland || echo win2k-shell)"
+    else
+        printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
+    fi
 elif [[ $shell == reactos ]]; then
     if [[ $greeter == yes ]]; then
         "$root/greeter/install.sh" --reactos "$assets" "$lang" \
@@ -808,6 +879,10 @@ elif [[ $shell == win7 && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the Windows 7 logon screen logs in to the Windows 7 shell.\n'
 elif [[ $shell == win7 ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 7 Shell (Wine, X11)" at the login screen.\n'
+elif [[ $shell == win2k && $greeter == yes ]]; then
+    printf 'Restart the display manager (or reboot): the Windows 2000 logon screen logs in to the Windows 2000 shell.\n'
+elif [[ $shell == win2k ]]; then
+    printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
 elif [[ $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the XP Welcome screen logs in to the XP shell.\n'
 else
@@ -817,6 +892,8 @@ if [[ $wayland == yes && $shell == reactos ]]; then
     printf 'The Wayland session is "ReactOS Shell (Wine, Wayland)"; outputs and scales: reactos-session.json "outputs".\n'
 elif [[ $wayland == yes && $shell == win7 ]]; then
     printf 'The Wayland session is "Windows 7 Shell (Wine, Wayland)"; outputs and scales: win7-session.json "outputs".\n'
+elif [[ $wayland == yes && $shell == win2k ]]; then
+    printf 'The Wayland session is "Windows 2000 Shell (Wine, Wayland)"; outputs and scales: win2k-session.json "outputs".\n'
 elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
 fi

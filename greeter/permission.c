@@ -1179,6 +1179,14 @@ static const char *shell_of(const char *assets)
     }
     if (!strcmp(shell, "xp") && g_file_test(aero, G_FILE_TEST_IS_REGULAR))
         shell = "win7";
+    /* Windows 2000's files (extract/win2k.py): its msgina.dll, and no logonui.exe, which came with XP. */
+    char *msgina = g_build_filename(assets, "system32/msgina.dll", NULL);
+    char *logonui = g_build_filename(assets, "system32/logonui.exe", NULL);
+    if (!strcmp(shell, "xp") && g_file_test(msgina, G_FILE_TEST_IS_REGULAR) &&
+        !g_file_test(logonui, G_FILE_TEST_IS_REGULAR))
+        shell = "win2k";
+    g_free(msgina);
+    g_free(logonui);
     g_free(text);
     g_free(aero);
     g_free(manifest);
@@ -1249,7 +1257,26 @@ int main(int argc, char **argv)
         char *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "welcome", NULL);
         Resources *resources = res_open(logonui);
         gboolean english = TRUE;
-        if (strcmp(shell, "xp")) {
+        if (!strcmp(shell, "win2k")) {
+            /* Windows 2000's Tahoma and MS UI Gothic; its msgina's strings tell the media's language. */
+            char *msgina = g_build_filename(assets, "system32/msgina.dll", NULL);
+            Resources *w2k = res_open(msgina);
+            gboolean japanese = FALSE;
+            if (w2k) {
+                GArray *languages = res_languages(w2k, RT_STRING);
+                for (guint i = 0; i < languages->len; i++)
+                    japanese |= g_array_index(languages, guint32, i) == 0x411;
+                g_array_unref(languages);
+                res_free(w2k);
+            }
+            g_free(msgina);
+            if (resources)
+                res_free(resources);
+            char *file = welcome_fontconfig(fonts, cache, FALSE);
+            g_setenv("FONTCONFIG_FILE", file, TRUE);
+            g_free(file);
+            dialog = w2k_permission_dialog(assets, dpi, japanese, &problem);
+        } else if (strcmp(shell, "xp")) {
             /* ReactOS's shell: its Tahoma and the LiveCD's CJK fallback; Windows 7's: Segoe UI and Meiryo. */
             char *file = welcome_fontconfig(fonts, cache, FALSE);
             g_setenv("FONTCONFIG_FILE", file, TRUE);

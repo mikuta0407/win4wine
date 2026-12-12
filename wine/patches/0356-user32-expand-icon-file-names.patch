@@ -1,0 +1,43 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] user32: expand environment variables in icon file names
+
+Purpose: shortcuts whose icon is stored as "%SystemRoot%\system32\..."
+show that icon (Windows 2000's "Set Program Access and Defaults", for
+one; yuyukkuri's PR #14).
+Windows behavior: ExtractIconExW and PrivateExtractIconsW expand the
+environment variables in the file name: shells pass the stored, unexpanded
+icon location to them.
+Wine before: the name went to SearchPathW as given, which failed, and the
+generic icon was shown.
+Change: ICO_ExtractIconExW expands the name first
+(ExpandEnvironmentStringsW); a name that does not fit is used as given.
+Scope: every program.
+---
+ dlls/user32/exticon.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/user32/exticon.c b/dlls/user32/exticon.c
+index 382f0d2..cf54629 100644
+--- a/dlls/user32/exticon.c
++++ b/dlls/user32/exticon.c
+@@ -307,12 +307,18 @@ static UINT ICO_ExtractIconExW(
+ 	LPBYTE		peimage;
+ 	HANDLE		fmapping;
+ 	DWORD		fsizeh,fsizel;
+-        WCHAR		szExePath[MAX_PATH];
+-        DWORD		dwSearchReturn;
++        WCHAR		szExePath[MAX_PATH], szExpanded[MAX_PATH];
++        DWORD		dwSearchReturn, dwExpanded;
+         BOOL		tried_mui = FALSE;
+ 
+ 	TRACE("%s, %d, %d %p 0x%08x\n", debugstr_w(lpszExeFileName), nIconIndex, nIcons, pIconId, flags);
+ 
++        /* Windows expands environment variables in the file name: icon
++         * locations are commonly stored unexpanded ("%SystemRoot%\system32\..."). */
++        dwExpanded = ExpandEnvironmentStringsW(lpszExeFileName, szExpanded, ARRAY_SIZE(szExpanded));
++        if (dwExpanded && dwExpanded <= ARRAY_SIZE(szExpanded))
++            lpszExeFileName = szExpanded;
++
+         dwSearchReturn = SearchPathW(NULL, lpszExeFileName, NULL, ARRAY_SIZE(szExePath), szExePath, NULL);
+         if ((dwSearchReturn == 0) || (dwSearchReturn > ARRAY_SIZE(szExePath)))
+         {

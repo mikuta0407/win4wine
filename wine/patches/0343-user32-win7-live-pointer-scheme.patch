@@ -25,22 +25,25 @@ same pictures for Windows Black as on the reference; with Notepad and the
 Mouse dialog open, switching between Windows Aero and Windows Black
 changes the pointers over the desktop, the taskbar, Notepad (also its text
 and its border) and the dialog at once, and back.
-Scope: only in the Windows 7 session.
+Windows 2000: tests/scheme-cursors.c failed in its session too and passes
+with it; choosing "Windows Black" in its Mouse dialog turns the pointer
+over the desktop black at once.
+Scope: the Windows 7, XP, ReactOS and Windows 2000 sessions.
 ---
- dlls/user32/cursoricon.c     | 148 +++++++++++++++++++++++++----------
+ dlls/user32/cursoricon.c     | 148 +++++++++++++++++++++++++---------
  dlls/user32/user_private.h   |   1 +
  dlls/user32/winproc.c        |   3 +
- dlls/win32u/cursoricon.c     |  41 ++++++++++
- dlls/win32u/sysparams.c      |  21 ++++-
+ dlls/win32u/cursoricon.c     |  42 ++++++++++
+ dlls/win32u/sysparams.c      |  22 ++++-
  dlls/win32u/win32u_private.h |   1 +
  include/ntuser.h             |   1 +
- 7 files changed, 175 insertions(+), 41 deletions(-)
+ 7 files changed, 177 insertions(+), 41 deletions(-)
 
 diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
-index e7d5b62b..c22845bf 100644
+index a9e9a4d..886428b 100644
 --- a/dlls/user32/cursoricon.c
 +++ b/dlls/user32/cursoricon.c
-@@ -1423,66 +1423,133 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+@@ -1434,66 +1434,133 @@ static BOOL scheme_shell(void)
  /* Windows 7's system cursors follow the user's pointer scheme, the files in
   * HKCU\Control Panel\Cursors (the Mouse dialog writes them). Its own scheme,
   * Windows Aero, stays with user32's cursors, which the session's X cursor
@@ -131,11 +134,11 @@ index e7d5b62b..c22845bf 100644
      unsigned int i, entry;
      HCURSOR cursor;
  
--    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !IS_INTRESOURCE( name )) return 0;
+-    if (!scheme_shell() || !IS_INTRESOURCE( name )) return 0;
 -    for (entry = 0; entry < ARRAY_SIZE(entries); entry++)
 -        if (entries[entry].id == LOWORD( name )) break;
 -    if (entry == ARRAY_SIZE(entries)) return 0;
-+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !IS_INTRESOURCE( name ) || (loadflags & LR_NOSCHEME)) return 0;
++    if (!scheme_shell() || !IS_INTRESOURCE( name ) || (loadflags & LR_NOSCHEME)) return 0;
 +    for (entry = 0; entry < ARRAY_SIZE(scheme_entries); entry++)
 +        if (scheme_entries[entry].id == LOWORD( name )) break;
 +    if (entry == ARRAY_SIZE(scheme_entries)) return 0;
@@ -184,7 +187,7 @@ index e7d5b62b..c22845bf 100644
 +    BOOL refresh = FALSE;
 +    unsigned int i;
 +
-+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    if (!scheme_shell()) return;
 +    for (i = 0; i < scheme_cursor_count; i++)
 +    {
 +        unsigned int entry = scheme_cursors[i].entry;
@@ -214,7 +217,7 @@ index e7d5b62b..c22845bf 100644
  /**********************************************************************
   *          CURSORICON_Load
   *
-@@ -1512,6 +1579,7 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+@@ -1523,6 +1590,7 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
          return hIcon;
      if (!hInstance && fCursor && (hIcon = scheme_system_cursor( name, width, height, depth, loadflags )))
          return hIcon;
@@ -223,7 +226,7 @@ index e7d5b62b..c22845bf 100644
  
      /* don't cache 16-bit instances (FIXME: should never get 16-bit instances in the first place) */
 diff --git a/dlls/user32/user_private.h b/dlls/user32/user_private.h
-index 3513e502..d3ceff47 100644
+index 3513e50..d3ceff4 100644
 --- a/dlls/user32/user_private.h
 +++ b/dlls/user32/user_private.h
 @@ -160,6 +160,7 @@ typedef struct
@@ -235,7 +238,7 @@ index 3513e502..d3ceff47 100644
  extern struct user_api_hook *user_api;
  LRESULT WINAPI USER_DefDlgProc(HWND, UINT, WPARAM, LPARAM, BOOL);
 diff --git a/dlls/user32/winproc.c b/dlls/user32/winproc.c
-index 14ad3315..93f9f7f1 100644
+index 14ad331..93f9f7f 100644
 --- a/dlls/user32/winproc.c
 +++ b/dlls/user32/winproc.c
 @@ -701,6 +701,9 @@ LRESULT dispatch_win_proc_params( struct win_proc_params *params )
@@ -249,10 +252,10 @@ index 14ad3315..93f9f7f1 100644
      {
          if (params->procW == WINPROC_PROC16)
 diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
-index 217ac59c..11efe4fe 100644
+index 217ac59..7211053 100644
 --- a/dlls/win32u/cursoricon.c
 +++ b/dlls/win32u/cursoricon.c
-@@ -636,6 +636,47 @@ BOOL WINAPI NtUserSetCursorIconData( HCURSOR cursor, UNICODE_STRING *module, UNI
+@@ -636,6 +636,48 @@ BOOL WINAPI NtUserSetCursorIconData( HCURSOR cursor, UNICODE_STRING *module, UNI
      return TRUE;
  }
  
@@ -263,7 +266,8 @@ index 217ac59c..11efe4fe 100644
 +{
 +    struct cursoricon_object *dst, *src, tmp;
 +
-+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || target == source) return FALSE;
++    if (win4wine_shell() == WIN4WINE_SHELL_NONE || win4wine_shell() == WIN4WINE_SHELL_OTHER ||
++        target == source) return FALSE;
 +    if (!(dst = get_icon_ptr( target ))) return FALSE;
 +    if (!(src = get_icon_ptr( source )))
 +    {
@@ -301,10 +305,10 @@ index 217ac59c..11efe4fe 100644
   *	     NtUserFindExistingCursorIcon (win32u.@)
   */
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index e6c96f20..18342d0a 100644
+index ae6c423..3034a4b 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -6692,7 +6692,23 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6692,7 +6692,24 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
          ret = set_entry( &entry_POWEROFFACTIVE, val, ptr, winini );
          break;
  
@@ -313,8 +317,9 @@ index e6c96f20..18342d0a 100644
 +        /* win4wine: Windows 7's session reloads the system cursors from the
 +         * user's pointer scheme; each process does so for its own when the
 +         * broadcast reaches it (user32). Windows changes them in all programs
-+         * whatever the flags (the Mouse dialog passes only SPIF_SENDCHANGE). */
-+        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++         * whatever the flags (the Mouse dialog passes only SPIF_SENDCHANGE).
++         * XP's, ReactOS's and Windows 2000's sessions too. */
++        if (win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
 +        {
 +            static const WCHAR emptyW[1];
 +            send_message_timeout( HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETCURSORS, (LPARAM)emptyW,
@@ -329,7 +334,7 @@ index e6c96f20..18342d0a 100644
      WINE_SPI_FIXME(SPI_SETICONS);
  
      case SPI_GETDEFAULTINPUTLANG:
-@@ -7856,6 +7872,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
+@@ -7860,6 +7877,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
          *(RECT *)arg1 = get_virtual_screen_rect( 0, arg2 );
          return 1;
  
@@ -340,7 +345,7 @@ index e6c96f20..18342d0a 100644
      case NtUserAllocWinProc:
          return (UINT_PTR)alloc_winproc( (WNDPROC)arg1, arg2 );
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 1c526268..4b1963a1 100644
+index 1c52626..4b1963a 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -165,6 +165,7 @@ extern void reload_desk_wallpaper( HWND hwnd );
@@ -352,7 +357,7 @@ index 1c526268..4b1963a1 100644
  extern RECT get_display_rect( const WCHAR *display );
  extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
 diff --git a/include/ntuser.h b/include/ntuser.h
-index e1d92dee..2e48a801 100644
+index e1d92de..2e48a80 100644
 --- a/include/ntuser.h
 +++ b/include/ntuser.h
 @@ -1267,6 +1267,7 @@ enum

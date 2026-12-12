@@ -26,19 +26,21 @@ reference Windows 7); in Screen Saver Settings the Blank saver's preview is
 black each time it is selected, on X11 and Wayland, also the first time
 after the dialog opens and after the dialog is moved; Ribbons and Photos
 still animate; selecting None shows the desktop picture again.
-Scope: only in the Windows 7 session.
+Windows 2000: its Display Properties preview the screen saver the same
+way; tests/foreign-child.c failed in its session too and passes with it.
+Scope: only in the Windows 7 and Windows 2000 sessions.
 ---
- dlls/win32u/dce.c            | 15 +++++++-
+ dlls/win32u/dce.c            | 16 +++++++-
  dlls/win32u/message.c        |  3 ++
  dlls/win32u/ntuser_private.h |  1 +
  dlls/win32u/win32u_private.h |  1 +
- dlls/win32u/window.c         | 75 ++++++++++++++++++++++++++++++++++++
- dlls/winex11.drv/window.c    |  2 +
+ dlls/win32u/window.c         | 76 +++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c    |  3 ++
  include/ntuser.h             |  1 +
- 7 files changed, 97 insertions(+), 1 deletion(-)
+ 7 files changed, 100 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
-index 02bf2e3b..4bf36834 100644
+index 02bf2e3..9818c11 100644
 --- a/dlls/win32u/dce.c
 +++ b/dlls/win32u/dce.c
 @@ -1389,7 +1389,7 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
@@ -50,11 +52,12 @@ index 02bf2e3b..4bf36834 100644
  
      TRACE( "%p %p\n", hwnd, hdc );
  
-@@ -1404,11 +1404,24 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+@@ -1404,11 +1404,25 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
              dce->count = 0;
              set_dc_pixel_format_internal( hdc, 0, &drawables );
              set_dce_flags( dce->hdc, DCHF_DISABLEDC );
-+            foreign = win4wine_shell() == WIN4WINE_SHELL_WIN7 && dce->hwnd == hwnd;
++            foreign = (win4wine_shell() == WIN4WINE_SHELL_WIN7 ||
++                       win4wine_shell() == WIN4WINE_SHELL_WIN2K) && dce->hwnd == hwnd;
          }
          ret = TRUE;
      }
@@ -76,7 +79,7 @@ index 02bf2e3b..4bf36834 100644
      return ret;
  }
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index 7d621af6..1bfdcedd 100644
+index 7d621af..1bfdced 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -2299,6 +2299,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
@@ -90,7 +93,7 @@ index 7d621af6..1bfdcedd 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
-index 0ec7c8f8..36cfc985 100644
+index 0ec7c8f..36cfc98 100644
 --- a/dlls/win32u/ntuser_private.h
 +++ b/dlls/win32u/ntuser_private.h
 @@ -88,6 +88,7 @@ typedef struct tagWND
@@ -102,7 +105,7 @@ index 0ec7c8f8..36cfc985 100644
  #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
  #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 2a51e10c..1c526268 100644
+index 2a51e10..1c52626 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -164,6 +164,7 @@ extern HBITMAP get_display_bitmap(void);
@@ -114,7 +117,7 @@ index 2a51e10c..1c526268 100644
  extern RECT get_display_rect( const WCHAR *display );
  extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index 5d609c0a..804172b1 100644
+index 5d609c0..84c1993 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
 @@ -2045,6 +2045,38 @@ static NTSTATUS get_window_region( HWND hwnd, BOOL surface, HRGN *region, RECT *
@@ -204,13 +207,14 @@ index 5d609c0a..804172b1 100644
  
  static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
  {
-@@ -2469,6 +2535,15 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+@@ -2469,6 +2535,16 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
  
      release_win_ptr( win );
  
 +    /* win4wine: a child of this process in another process's window; the
 +     * USER lock is released now, as sending needs */
-+    if (ret && is_child && surface_win && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    if (ret && is_child && surface_win &&
++        (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K))
 +    {
 +        DWORD process;
 +        if (get_window_thread( surface_win, &process ) && process != GetCurrentProcessId())
@@ -221,20 +225,21 @@ index 5d609c0a..804172b1 100644
      {
          TRACE( "win %p surface %p -> %p\n", hwnd, old_surface, new_surface );
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
-index 7f19a99f..61b54e38 100644
+index 7f19a99..95b5289 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -3442,6 +3442,8 @@ void X11DRV_ReleaseDC( HWND hwnd, HDC hdc )
+@@ -3442,6 +3442,9 @@ void X11DRV_ReleaseDC( HWND hwnd, HDC hdc )
      escape.dc_rect = NtUserGetVirtualScreenRect( MDT_DEFAULT );
      OffsetRect( &escape.dc_rect, -2 * escape.dc_rect.left, -2 * escape.dc_rect.top );
      NtGdiExtEscape( hdc, NULL, 0, X11DRV_ESCAPE, sizeof(escape), (LPSTR)&escape, 0, NULL );
 +    /* win4wine: see release_dc (win32u) */
-+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7) XFlush( gdi_display );
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++        XFlush( gdi_display );
  }
  
  
 diff --git a/include/ntuser.h b/include/ntuser.h
-index 3e09b653..e1d92dee 100644
+index 3e09b65..e1d92de 100644
 --- a/include/ntuser.h
 +++ b/include/ntuser.h
 @@ -695,6 +695,7 @@ enum wine_internal_message

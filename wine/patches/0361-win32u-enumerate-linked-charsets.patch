@@ -1,0 +1,82 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Enumerate a font in a charset that its system link gives it
+
+Purpose: Windows 2000's Display Properties warned that its own default
+colour scheme, "Windows Standard" (Tahoma in the Japanese charset), has
+fonts unsuited to the language, and offered to replace them.
+Windows behavior (measured on Japanese XP SP3, whose Tahoma, like Windows
+2000's, declares no Japanese code page): EnumFontFamiliesExW lists Tahoma
+(regular and bold) for SHIFTJIS_CHARSET, and lists it among all fonts in
+that charset; Microsoft Sans Serif likewise. Both have a
+FontLink\SystemLink entry to MS UI Gothic. With DEFAULT_CHARSET, Tahoma's
+charsets are its own ones only (no SHIFTJIS_CHARSET entry).
+Wine before: a face was enumerated only in the charsets of its own font
+file, so Tahoma in SHIFTJIS_CHARSET gave nothing.
+Change: for an enumeration of one charset, a family's system link adds
+the charsets of its linked fonts.
+Scope: every program; enumerations with DEFAULT_CHARSET are unchanged.
+---
+ dlls/win32u/font.c | 22 ++++++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index ee6358e..e534bdb 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -3403,7 +3403,7 @@ static BOOL face_matches( const WCHAR *family_name, struct gdi_font_face *face,
+ 
+ static BOOL enum_face_charsets( const struct gdi_font_family *family, struct gdi_font_face *face,
+                                 struct enum_charset *list, DWORD count, font_enum_proc proc, LPARAM lparam,
+-                                const WCHAR *subst )
++                                const WCHAR *subst, DWORD linked )
+ {
+     ENUMLOGFONTEXW elf;
+     NEWTEXTMETRICEXW ntm;
+@@ -3444,7 +3444,7 @@ static BOOL enum_face_charsets( const struct gdi_font_family *family, struct gdi
+         }
+         else
+         {
+-            if (!(face->fs.fsCsb[0] & list[i].mask)) continue;
++            if (!((face->fs.fsCsb[0] | linked) & list[i].mask)) continue;
+             /* use the DEFAULT_CHARSET case only if no other charset is present */
+             if (list[i].charset == DEFAULT_CHARSET && (face->fs.fsCsb[0] & ~list[i].mask)) continue;
+             elf.elfLogFont.lfCharSet = ntm.ntmTm.tmCharSet = list[i].charset;
+@@ -3463,6 +3463,18 @@ static BOOL enum_face_charsets( const struct gdi_font_family *family, struct gdi
+     return TRUE;
+ }
+ 
++/* The charsets that a family's system link (FontLink\SystemLink) gives it,
++ * for an enumeration of one charset: Windows lists Tahoma in Japanese, which
++ * only its linked MS UI Gothic has, when that charset is asked for, but not
++ * among Tahoma's charsets when all of them are. */
++static DWORD linked_charsets( const struct gdi_font_family *family, UINT charset )
++{
++    struct gdi_font_link *link;
++
++    if (charset == DEFAULT_CHARSET || !(link = find_gdi_font_link( family->family_name ))) return 0;
++    return link->fs.fsCsb[0];
++}
++
+ /*************************************************************
+  * font_EnumFonts
+  */
+@@ -3498,7 +3510,8 @@ static BOOL font_EnumFonts( PHYSDEV dev, LOGFONTW *lf, font_enum_proc proc, LPAR
+             LIST_FOR_EACH_ENTRY( face, get_family_face_list(family), struct gdi_font_face, entry )
+             {
+                 if (!face_matches( family->family_name, face, face_name )) continue;
+-                if (!enum_face_charsets( family, face, enum_charsets, count, proc, lparam, orig_name ))
++                if (!enum_face_charsets( family, face, enum_charsets, count, proc, lparam, orig_name,
++                                         linked_charsets( family, charset ) ))
+                     return FALSE; /* enum_face_charsets() unlocked font_lock */
+ 	    }
+ 	}
+@@ -3509,7 +3522,8 @@ static BOOL font_EnumFonts( PHYSDEV dev, LOGFONTW *lf, font_enum_proc proc, LPAR
+         WINE_RB_FOR_EACH_ENTRY( family, &family_name_tree, struct gdi_font_family, name_entry )
+         {
+             face = LIST_ENTRY( list_head(get_family_face_list(family)), struct gdi_font_face, entry );
+-            if (!enum_face_charsets( family, face, enum_charsets, count, proc, lparam, NULL ))
++            if (!enum_face_charsets( family, face, enum_charsets, count, proc, lparam, NULL,
++                                     linked_charsets( family, charset ) ))
+                 return FALSE; /* enum_face_charsets() unlocked font_lock */
+ 	}
+     }

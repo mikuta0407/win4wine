@@ -9,16 +9,16 @@ libraries read the Unix environment, PE modules the process environment
 (ntdll, which cannot call kernel32, through RtlQueryEnvironmentVariable_U),
 as the individual checks did. The session sets it to 1 for the XP shell,
 its helpers and the bridge proxy. win4wine_shell() also names the session's
-shell, from WIN4WINE_SHELL (win7 or reactos, in any case; unset for XP's),
-and is WIN4WINE_SHELL_NONE without the opt-in, so that one parser serves
-every later patch that tells the shells apart. The header is listed in
+shell, from WIN4WINE_SHELL (win7, reactos or win2k, in any case; unset
+for XP's), and is WIN4WINE_SHELL_NONE without the opt-in, so that one
+parser serves every later patch that tells the shells apart. The header is listed in
 include/Makefile.in so that makedep finds it in a fresh build tree.
 Scope: no behaviour by itself. Ordinary Wine applications do not set the
 variable and keep Wine's behaviour in every later patch that uses it.
 ---
  include/Makefile.in     |   1 +
- include/wine/win4wine.h | 131 ++++++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 132 insertions(+)
+ include/wine/win4wine.h | 133 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 134 insertions(+)
  create mode 100644 include/wine/win4wine.h
 
 diff --git a/include/Makefile.in b/include/Makefile.in
@@ -35,10 +35,10 @@ index e0987ce..71af5b6 100644
  	wine/wine_common_ver.rc \
 diff --git a/include/wine/win4wine.h b/include/wine/win4wine.h
 new file mode 100644
-index 0000000..4e4c42e
+index 0000000..6a95c55
 --- /dev/null
 +++ b/include/wine/win4wine.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,133 @@
 +/*
 + * Opt-in check for the external XP shell (win4wine)
 + *
@@ -48,9 +48,9 @@ index 0000000..4e4c42e
 + * read the Unix environment, PE modules (ntdll through Rtl) the process
 + * environment.
 + *
-+ * WIN4WINE_SHELL names the session's shell when it is not XP's: win7 or
-+ * reactos (in any case). win4wine_shell() gives it, or WIN4WINE_SHELL_NONE
-+ * without the opt-in.
++ * WIN4WINE_SHELL names the session's shell when it is not XP's: win7,
++ * reactos or win2k (in any case). win4wine_shell() gives it, or
++ * WIN4WINE_SHELL_NONE without the opt-in.
 + */
 +
 +#ifndef __WINE_WINE_WIN4WINE_H
@@ -62,13 +62,15 @@ index 0000000..4e4c42e
 +    WIN4WINE_SHELL_XP,       /* no WIN4WINE_SHELL */
 +    WIN4WINE_SHELL_WIN7,
 +    WIN4WINE_SHELL_REACTOS,
++    WIN4WINE_SHELL_WIN2K,
 +    WIN4WINE_SHELL_OTHER,
 +};
 +
 +/* NAME is WIN4WINE_SHELL's value, LEN characters */
 +#define WIN4WINE_SHELL_KIND(name, len) \
 +    (win4wine_shell_name_is( (name), (len), "win7" ) ? WIN4WINE_SHELL_WIN7 : \
-+     win4wine_shell_name_is( (name), (len), "reactos" ) ? WIN4WINE_SHELL_REACTOS : WIN4WINE_SHELL_OTHER)
++     win4wine_shell_name_is( (name), (len), "reactos" ) ? WIN4WINE_SHELL_REACTOS : \
++     win4wine_shell_name_is( (name), (len), "win2k" ) ? WIN4WINE_SHELL_WIN2K : WIN4WINE_SHELL_OTHER)
 +
 +#ifdef WINE_UNIX_LIB
 +

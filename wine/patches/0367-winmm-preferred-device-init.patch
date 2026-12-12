@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winmm: list the devices before answering DRVM_MAPPER_PREFERRED_GET
+
+Purpose: Windows 2000's notification area had no volume icon.
+Windows behavior: waveOutMessage(WAVE_MAPPER, DRVM_MAPPER_PREFERRED_GET)
+gives the preferred device's ID whenever the system has one, whatever
+the process called before. Windows 2000's stobject.dll asks it first,
+then takes the device's mixer with mixerGetID(id, MIXER_OBJECTF_WAVEOUT)
+for its volume icon.
+Wine before: the devices are listed on the first call that needs them,
+and this message was not one: as the first winmm call of a process it
+answered -1 (no device), mixerGetID failed with MMSYSERR_INVALHANDLE,
+and stobject.dll left the volume icon out.
+Change: both the wave out and wave in handlers list the devices first.
+Scope: DRVM_MAPPER_PREFERRED_GET.
+---
+ dlls/winmm/waveform.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/winmm/waveform.c b/dlls/winmm/waveform.c
+--- a/dlls/winmm/waveform.c
++++ b/dlls/winmm/waveform.c
+@@ -3455,6 +3455,8 @@
+         if(!dwParam1 || !dwParam2)
+             return MMSYSERR_INVALPARAM;
+ 
++        /* the first call in a process may come before the devices are listed */
++        WINMM_InitMMDevices();
+         if(g_outmmdevices_count > 0)
+             /* Device 0 is always the default device */
+             *(DWORD *)dwParam1 = 0;
+@@ -3861,6 +3863,8 @@
+         if(!dwParam1 || !dwParam2)
+             return MMSYSERR_INVALPARAM;
+ 
++        /* the first call in a process may come before the devices are listed */
++        WINMM_InitMMDevices();
+         if(g_inmmdevices_count > 0)
+             /* Device 0 is always the default device */
+             *(DWORD *)dwParam1 = 0;

@@ -1,0 +1,81 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] ntdll: Windows 2000's Explorer gets 24-bit image lists
+
+Purpose: Linux programs' notification icons in Windows 2000's taskbar
+(the input method's keyboard among them) lost their light parts and
+showed as dark boxes (yuyukkuri's PR #14).
+Windows behavior: Windows 2000's Explorer creates its notification
+area's image list with no colour depth (ILC_COLOR), which its comctl32
+makes 4 bits per pixel (measured here with the media's comctl32: 4 bpp
+for ILC_MASK and for 0, 24 for ILC_COLOR24). Windows 2000's own icons are
+16-colour, so it showed them unchanged; today's icons, with many colours
+and partly transparent pixels, lose most of them in 16 colours.
+Wine before: the same 4-bit list; the keyboard symbol's light keys,
+partly transparent, became the dark background.
+Change: for the Windows 2000 shell, w2k-explorer.exe's own import of
+comctl32's ImageList_Create gets 24 bits per pixel where no depth is
+asked for. Requested depths, other programs and other modules keep
+comctl32's own choice; Windows 2000's 16-colour icons look the same in
+the deeper list.
+Scope: w2k-explorer.exe's image lists without a colour depth, Windows
+2000 shell only.
+---
+ dlls/ntdll/loader.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index d7baed6..6fce435 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1134,6 +1134,19 @@ void * WINAPI RtlFindExportedRoutineByName( HMODULE module, const char *name )
+ }
+ 
+ 
++/* The Windows 2000 Explorer creates the notification toolbar's image
++ * list without a colour depth. Its version of comctl32 then uses 4 bpp. */
++static HANDLE (WINAPI *win2k_create_image_list)( int, int, UINT, int, int );
++
++static HANDLE WINAPI win2k_taskbar_image_list( int width, int height, UINT flags, int count, int grow )
++{
++    /* ILC_COLORDDB covers the depth field, including ILC_COLOR24. */
++    const UINT color_mask = 0xfe, color24 = 0x18;
++
++    if (!(flags & color_mask)) flags |= color24;
++    return win2k_create_image_list( width, height, flags, count, grow );
++}
++
+ /*************************************************************************
+  *		import_dll
+  *
+@@ -1157,6 +1170,7 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
+     PVOID protect_base;
+     SIZE_T protect_size = 0;
+     DWORD protect_old;
++    BOOL win2k_taskbar;
+ 
+     thunk_list = get_rva( module, (DWORD)descr->FirstThunk );
+     if (descr->OriginalFirstThunk)
+@@ -1185,6 +1199,11 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
+         return FALSE;
+     }
+ 
++    win2k_taskbar = module == NtCurrentTeb()->Peb->ImageBaseAddress &&
++                   !wcsicmp( wm->ldr.BaseDllName.Buffer, L"w2k-explorer.exe" ) &&
++                   !wcsicmp( wmImp->ldr.BaseDllName.Buffer, L"comctl32.dll" ) &&
++                   win4wine_shell() == WIN4WINE_SHELL_WIN2K;
++
+     /* unprotect the import address table since it can be located in
+      * readonly section */
+     while (import_list[protect_size].u1.Ordinal) protect_size++;
+@@ -1253,6 +1272,11 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
+                      name, pe_name->Name, debugstr_w(wm->ldr.FullDllName.Buffer),
+                      (void *)thunk_list->u1.Function );
+             }
++            else if (win2k_taskbar && !strcmp( (const char *)pe_name->Name, "ImageList_Create" ))
++            {
++                win2k_create_image_list = (void *)thunk_list->u1.Function;
++                thunk_list->u1.Function = (ULONG_PTR)win2k_taskbar_image_list;
++            }
+             TRACE_(imports)("--- %s %s.%d = %p\n",
+                             pe_name->Name, name, pe_name->Hint, (void *)thunk_list->u1.Function);
+         }

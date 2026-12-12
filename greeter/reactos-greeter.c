@@ -412,7 +412,7 @@ int main(int argc, char **argv)
     }
     XSetErrorHandler(ignore_errors);
     accounts = ldm_users(&account_count);
-    const char *hint = ldm_select_user_hint();
+    const char *hint = ldm_last_user();
     screen = ros_screen_new(assets, hint ? hint : account_count ? accounts[0].name : "", g_get_host_name());
     if (!ctrl_alt_del)
         screen->page = ROS_LOGON;

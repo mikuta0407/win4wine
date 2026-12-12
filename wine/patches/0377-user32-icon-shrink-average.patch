@@ -1,0 +1,160 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] user32: average the source pixels when shrinking an icon
+
+Purpose: programs whose icons hold only a 32x32 image (FreeCell,
+Minesweeper) showed black silhouettes as small icons in menus
+(yuyukkuri's PR #14, patch 0175).
+Windows behavior: measured on XP with a self-written probe (32x32 icons
+of 4 and 24 bpp with random pixels, made at 16x16 and 20x20 with
+CreateIconFromResourceEx): at 16x16 the color plane is the 2x2 box
+average of the source with truncating division, every pixel; at 20x20
+XP blends a little differently, but an area-weighted average is close
+(mean error 19 against 71 to 76 before). PR 0175 measured the same 2:1
+average on Windows 2000.
+Wine before: one StretchDIBits under the DC's default BLACKONWHITE mode,
+which ANDs the dropped rows and columns and crushes most colors to black.
+Change: a shrunken icon's color plane is the area-weighted average of
+the source pixels each destination pixel covers; its alpha comes from
+the scaled image. Growing an icon is unchanged (not measured).
+Scope: icons made smaller than their nearest image, all shells.
+---
+ dlls/user32/cursoricon.c | 109 ++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 104 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index e11a56d..c597536 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -785,6 +785,95 @@ done:
+     return alpha;
+ }
+ 
++/***********************************************************************
++ *          fill_color_averaged
++ *
++ * Fill an icon frame's color bitmap with a scaled copy of the source
++ * color image.  Windows averages the source pixels covered by each
++ * destination pixel (an exact box average at integer ratios, with
++ * truncating division).  A StretchDIBits under the DC's default
++ * BLACKONWHITE mode instead ANDs the eliminated rows and columns
++ * together, which crushes most colors of a shrunken icon to black --
++ * the small icons of programs whose resources hold only a 32x32
++ * image (FreeCell, Minesweeper) rendered as black silhouettes.
++ */
++static BOOL fill_color_averaged( HBITMAP color, HDC hdc, const BITMAPINFO *bmi, const void *color_bits,
++                                 INT src_width, INT src_height, INT width, INT height )
++{
++    BITMAPINFO info;
++    HBITMAP src_bmp;
++    HDC src_dc;
++    void *src_bits;
++    unsigned int *dst_bits;
++    BOOL ret = FALSE;
++    INT x, y;
++
++    memset( &info, 0, sizeof(info) );
++    info.bmiHeader.biSize = sizeof(info.bmiHeader);
++    info.bmiHeader.biWidth = src_width;
++    info.bmiHeader.biHeight = -src_height;
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    info.bmiHeader.biCompression = BI_RGB;
++
++    if (!(src_dc = CreateCompatibleDC( 0 ))) return FALSE;
++    if (!(src_bmp = CreateDIBSection( src_dc, &info, DIB_RGB_COLORS, &src_bits, NULL, 0 )))
++    {
++        DeleteDC( src_dc );
++        return FALSE;
++    }
++    SelectObject( src_dc, src_bmp );
++    StretchDIBits( src_dc, 0, 0, src_width, src_height, 0, 0, src_width, src_height,
++                   color_bits, bmi, DIB_RGB_COLORS, SRCCOPY );
++
++    if ((dst_bits = malloc( (SIZE_T)width * height * 4 )))
++    {
++        const unsigned int *src = src_bits;
++        const ULONGLONG total = (ULONGLONG)src_width * src_height;
++
++        for (y = 0; y < height; y++)
++        {
++            INT sy_first = (y * src_height) / height;
++            INT sy_last = ((y + 1) * src_height - 1) / height;
++            for (x = 0; x < width; x++)
++            {
++                INT sx_first = (x * src_width) / width;
++                INT sx_last = ((x + 1) * src_width - 1) / width;
++                ULONGLONG acc[4] = { 0, 0, 0, 0 };
++                INT sx, sy;
++                for (sy = sy_first; sy <= sy_last; sy++)
++                {
++                    INT wy = min( (y + 1) * src_height, (sy + 1) * height ) - max( y * src_height, sy * height );
++                    for (sx = sx_first; sx <= sx_last; sx++)
++                    {
++                        INT wx = min( (x + 1) * src_width, (sx + 1) * width ) - max( x * src_width, sx * width );
++                        ULONGLONG w = (ULONGLONG)wx * wy;
++                        const unsigned char *px = (const unsigned char *)(src + sy * src_width + sx);
++                        acc[0] += w * px[0];
++                        acc[1] += w * px[1];
++                        acc[2] += w * px[2];
++                        acc[3] += w * px[3];
++                    }
++                }
++                {
++                    unsigned char *dst = (unsigned char *)(dst_bits + y * width + x);
++                    dst[0] = (unsigned char)(acc[0] / total);
++                    dst[1] = (unsigned char)(acc[1] / total);
++                    dst[2] = (unsigned char)(acc[2] / total);
++                    dst[3] = (unsigned char)(acc[3] / total);
++                }
++            }
++        }
++        info.bmiHeader.biWidth = width;
++        info.bmiHeader.biHeight = -height;
++        ret = !!SetDIBits( hdc, color, 0, height, dst_bits, &info, DIB_RGB_COLORS );
++        free( dst_bits );
++    }
++    DeleteObject( src_bmp );
++    DeleteDC( src_dc );
++    return ret;
++}
++
+ static BOOL create_icon_frame( const BITMAPINFO *bmi, DWORD maxsize, POINT hotspot, BOOL is_icon,
+                                INT width, INT height, UINT flags, struct cursoricon_frame *frame )
+ {
+@@ -794,6 +883,7 @@ static BOOL create_icon_frame( const BITMAPINFO *bmi, DWORD maxsize, POINT hotsp
+     LONG bmi_width, bmi_height;
+     BITMAPINFO *bmi_copy;
+     BOOL do_stretch;
++    BOOL scaled = FALSE;
+     HDC hdc = 0;
+     WORD bpp;
+     BOOL ret = FALSE;
+@@ -895,14 +985,23 @@ static BOOL create_icon_frame( const BITMAPINFO *bmi, DWORD maxsize, POINT hotsp
+     {
+         if (!(frame->mask = CreateBitmap( width, height, 1, 1, NULL ))) goto done;
+         if (!(frame->color = create_color_bitmap( width, height ))) goto done;
+-        SelectObject( hdc, frame->color );
+-        StretchDIBits( hdc, 0, 0, width, height,
+-                       0, 0, bmi_width, bmi_height,
+-                       color_bits, bmi_copy, DIB_RGB_COLORS, SRCCOPY );
++        /* measured on XP for shrinking (a box average at 2:1); growing is unchanged */
++        if (do_stretch && width <= bmi_width && height <= bmi_height)
++            scaled = fill_color_averaged( frame->color, hdc, bmi_copy, color_bits,
++                                          bmi_width, bmi_height, width, height );
++        if (!scaled)
++        {
++            SelectObject( hdc, frame->color );
++            StretchDIBits( hdc, 0, 0, width, height,
++                           0, 0, bmi_width, bmi_height,
++                           color_bits, bmi_copy, DIB_RGB_COLORS, SRCCOPY );
++        }
+ 
+         if (bmi_has_alpha( bmi_copy, color_bits ))
+         {
+-            frame->alpha = create_alpha_bitmap( frame->color, bmi_copy, color_bits );
++            /* a scaled frame's alpha must come from the scaled image */
++            frame->alpha = create_alpha_bitmap( frame->color, scaled ? NULL : bmi_copy,
++                                                scaled ? NULL : color_bits );
+             if (!mask_size)  /* generate mask from alpha */
+             {
+                 LONG x, y, dst_stride = ((bmi_width + 31) / 8) & ~3;

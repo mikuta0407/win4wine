@@ -1,0 +1,41 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] win32u: Windows 2000's display mode fields in its shell
+
+Purpose: Windows 2000's Display Properties opens its Settings page
+(yuyukkuri's PR #14).
+Windows behavior: EnumDisplaySettingsExW in a Windows 2000 SP4 guest gave
+dmFields 007c0000 (depth, size, display flags, refresh rate) and a refresh
+rate of 1 (the adapter's default) where the rate is not known, with and
+without EDS_RAWMODE.
+Wine before: dmFields 003c0080 (with orientation, without the refresh
+rate) under Xvfb; the applet could not initialize.
+Change: in the Windows 2000 shell's session a listed mode has those five
+fields only, and a refresh rate of 1 when it has none. The current mode
+and the stored modes are unchanged.
+Scope: the Windows 2000 shell's session only.
+---
+ dlls/win32u/sysparams.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 18342d0..d99aeda 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -4452,6 +4452,17 @@ static BOOL source_enum_display_settings( const struct source *source, UINT inde
+         {
+             memcpy( &devmode->dmFields, &source_mode->dmFields, offsetof(DEVMODEW, dmICMMethod) - FIELD_OFFSET(DEVMODEW, dmFields) );
+             devmode->dmDisplayFlags &= ~WINE_DM_UNSUPPORTED;
++            /* Windows 2000 gives a listed mode's depth, size, flags and refresh
++             * rate, 1 (the adapter's default) where the rate is not known: its
++             * Display Properties needs the rate to list the modes. */
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                devmode->dmFields &= DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFLAGS |
++                                     DM_DISPLAYFREQUENCY;
++                if (!(devmode->dmFields & DM_DISPLAYFREQUENCY) || !devmode->dmDisplayFrequency)
++                    devmode->dmDisplayFrequency = 1;
++                devmode->dmFields |= DM_DISPLAYFREQUENCY;
++            }
+             return TRUE;
+         }
+     }

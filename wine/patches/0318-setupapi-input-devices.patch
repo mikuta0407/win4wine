@@ -34,12 +34,13 @@ InstallDevInst, shell32 ordinal 245, ...); SetupDiSetClassInstallParams
 was a stub, so the class installer's DIF_REMOVE crashed; an
 "@file,%key%" string with %SystemRoot% in its path was read as an INF
 string; the class images were Windows 7 only.
-Change: in the XP, ReactOS and Windows 7 sessions, enumerating the Mouse
-and Keyboard classes writes devices for the Linux system's mice and
-keyboards (/proc/bus/input/devices), matched against the shell's own
-msmouse.inf, keyboard.inf and input.inf in %windir%\inf\win4wine (out of
-Wine's driver search), and removes those whose Linux device is gone; they
-cannot be disabled (DN_DISABLEABLE is not set). Implemented the functions
+Change: in the XP, ReactOS, Windows 7 and Windows 2000 sessions,
+enumerating the Mouse and Keyboard classes writes devices for the Linux
+system's mice and keyboards (/proc/bus/input/devices), matched against
+the shell's own msmouse.inf, keyboard.inf and input.inf in
+%windir%\inf\win4wine (out of Wine's driver search), and removes those
+whose Linux device is gone; they cannot be disabled (DN_DISABLEABLE is
+not set). Implemented the functions
 above as measured, the class and driver device properties, the class
 install parameters and the selected driver; the log configuration
 functions report none; the undocumented signature functions,
@@ -48,8 +49,8 @@ to update or roll back to); WmiOpenBlock fails with
 ERROR_WMI_GUID_NOT_FOUND. A class without IconPath takes its Icon, -id,
 from the shell's own setupapi.dll named by HKLM\Software\Wine\Setupapi
 ClassIcons (prefix/ places it).
-Scope: the devices in the XP, ReactOS and Windows 7 shells only; the
-functions everywhere.
+Scope: the devices in the XP, ReactOS, Windows 7 and Windows 2000 shells
+only; the functions everywhere.
 ---
  dlls/advapi32/advapi32.spec      |   6 +-
  dlls/advapi32/wmi.c              |  42 +++
@@ -1775,7 +1776,7 @@ index 0000000..b9c4579
 +    unsigned int count, i;
 +
 +    if (win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_REACTOS &&
-+        win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++        win4wine_shell() != WIN4WINE_SHELL_WIN7 && win4wine_shell() != WIN4WINE_SHELL_WIN2K) return;
 +    if (class_guid && !IsEqualGUID( class_guid, &mouse ) && !IsEqualGUID( class_guid, &keyboard )) return;
 +
 +    hinf[0] = open_inf( L"msmouse.inf", mouse_inf, ARRAY_SIZE(mouse_inf) );

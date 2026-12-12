@@ -11,6 +11,9 @@ const Shell SHELLS[] = {
     /* Experimental: Windows 7's x64 explorer (prefix/win7.py). */
     { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "prefix/win7.py", "stage" },
       "w7-splash", true, "win7", "win7", "win7-session.json" },
+    /* Windows 2000's explorer (prefix/win2k.py), after yuyukkuri's PR #14. */
+    { "win2k", "win2k-shell.json", "w2k-explorer", "C:\\win2k\\w2k-explorer.exe", { "prefix/win2k.py", "stage" },
+      "w2k-splash", true, "win2k", NULL, "win2k-session.json" },
 };
 const size_t SHELL_COUNT = G_N_ELEMENTS(SHELLS);
 
@@ -32,8 +35,11 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
      * Desktop folder, which the shell shows as a desktop item of its own.
      * No Mono and no Gecko. In XP's prefix the registry disables mshtml (for
      * every program but iexplore.exe, which gets XP's): an override here would
-     * beat it and leave Internet Explorer 6 without its HTML engine. */
-    const char *disabled = !strcmp(shell->module, "xp-explorer") ? "mscoree" : "mscoree,mshtml";
+     * beat it and leave Internet Explorer 6 without its HTML engine. Windows
+     * 2000's prefix does the same for w2k-explorer.exe, whose Web view needs
+     * its HTML engine (prefix/win2k.py). */
+    const char *disabled = !strcmp(shell->module, "xp-explorer") || !strcmp(shell->module, "w2k-explorer") ?
+                           "mscoree" : "mscoree,mshtml";
     char *overrides = g_strdup_printf("explorer=b;%s=n;%s=;uxtheme=b;winemenubuilder.exe=d", shell->module,
                                       disabled);
     env = g_environ_setenv(env, "WINEPREFIX", prefix, TRUE);

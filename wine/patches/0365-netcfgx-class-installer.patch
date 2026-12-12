@@ -1,0 +1,69 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netcfgx: NetClassInstaller and NetPropPageProvider
+
+Purpose: in the Windows 2000 shell's prefix, whose network device setup
+class names "NetCfgx.dll,NetClassInstaller" as its installer (as Windows
+does), a 64-bit process that ran the class installer for the Linux
+interfaces' devices aborted ("unimplemented function
+netcfgx.dll.NetClassInstaller"), and the prefix's update with it.
+Windows behavior: a class installer returns ERROR_DI_DO_DEFAULT for a
+request it leaves to SetupAPI's default handling; an EnumPropPages32
+provider returns FALSE when it adds no pages.
+Wine before: both were stubs that abort the caller.
+Change: the installer leaves every request to the default handling, and
+the provider adds no pages. (Wine writes the network adapters' devices
+itself, patches 0268 to 0270; the genuine 32-bit netcfgx.dll still serves
+the Windows shells' own property pages.)
+Scope: netcfgx.dll.
+---
+ dlls/netcfgx/main.c       | 17 +++++++++++++++++
+ dlls/netcfgx/netcfgx.spec |  4 ++--
+ 2 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/netcfgx/main.c b/dlls/netcfgx/main.c
+index d3dcf4a..087457f 100644
+--- a/dlls/netcfgx/main.c
++++ b/dlls/netcfgx/main.c
+@@ -24,6 +24,7 @@
+ #include "windef.h"
+ #include "winbase.h"
+ #include "ole2.h"
++#include "setupapi.h"
+ #include "rpcproxy.h"
+ #include "wine/debug.h"
+ 
+@@ -136,3 +137,19 @@ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* ppv)
+ 
+     return IClassFactory_QueryInterface(cf, riid, ppv);
+ }
++
++/* The network device setup class's installer and property page provider, as
++ * a class key names them (Installer32, EnumPropPages32). Wine installs the
++ * network adapters' devices itself: the installer leaves every request to
++ * SetupAPI's default handling, and the provider adds no pages. */
++DWORD WINAPI NetClassInstaller( DI_FUNCTION function, HDEVINFO set, SP_DEVINFO_DATA *device )
++{
++    TRACE( "(%#x %p %p)\n", function, set, device );
++    return ERROR_DI_DO_DEFAULT;
++}
++
++BOOL WINAPI NetPropPageProvider( SP_PROPSHEETPAGE_REQUEST *request, LPFNADDPROPSHEETPAGE add, LPARAM param )
++{
++    TRACE( "(%p %p %#Ix)\n", request, add, param );
++    return FALSE;
++}
+diff --git a/dlls/netcfgx/netcfgx.spec b/dlls/netcfgx/netcfgx.spec
+index cb48a6d..eaea24d 100644
+--- a/dlls/netcfgx/netcfgx.spec
++++ b/dlls/netcfgx/netcfgx.spec
+@@ -7,8 +7,8 @@
+ @ stub ModemClassCoInstaller
+ @ stub NetCfgDiagFromCommandArgs
+ @ stub NetCfgDiagRepairRegistryBindings
+-@ stub NetClassInstaller
+-@ stub NetPropPageProvider
++@ stdcall NetClassInstaller(long ptr ptr)
++@ stdcall NetPropPageProvider(ptr ptr long)
+ @ stub RasAddBindings
+ @ stub RasCountBindings
+ @ stub RasRemoveBindings

@@ -21,6 +21,7 @@ starts under another locale.
 import argparse
 import filecmp
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'reactos-shell.json'
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 13
+VERSION = 14
 # Loaded natively by ros-explorer.exe only; Wine has builtin modules of these names.
 # TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 TCPIP_INSTANCE = '{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}'
@@ -224,6 +225,38 @@ class Prefix:
             path = Path(temp) / 'power.reg'
             for reg in regs:
                 # The machine's part where the 32-bit Power Options reads it.
+                path.write_text(reg, encoding='utf-16')
+                self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(path).replace('/', '\\'))
+
+    def pointer_schemes(self, assets):
+        """The Mouse dialog's pointer scheme as ReactOS sets it up
+        (registry.inf, extract/reactos.py): its one scheme, ReactOS Default
+        (ReactOS's own cursors), and that scheme as the user's. Wine has
+        neither. Once: a prefix that has the scheme keeps the user's choice.
+        Wine patches 0333 and 0343 load the cursors a scheme or Browse
+        sets, in running programs too."""
+        inf = Path(assets) / 'inf/registry.inf'
+        key = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Cursors\Schemes'
+        if not inf.is_file():
+            return
+        # Wine makes the key, empty; a scheme in it is ReactOS's or the user's.
+        section = '[software\\\\' + key.split('\\', 1)[1].replace('\\', '\\\\').lower() + ']'
+        lines = (self.path / 'system.reg').read_text(errors='replace').splitlines()
+        start = next((i for i, line in enumerate(lines) if line.lower().startswith(section)), None)
+        if start is not None and any(line.startswith('"') for line in
+                                     itertools.takewhile(lambda line: not line.startswith('['), lines[start + 1:])):
+            return
+        sys.path.insert(0, str(ROOT / 'xp-explorer/scripts'))
+        import xpreg
+        texts = [part.decode('utf-16-le', 'replace') for part in inf.read_bytes().split(b'\xff\xfe')[1:]]
+        regs = []
+        for root, name in (('HKLM', key), ('HKCU', r'Control Panel\Cursors')):
+            text = next((t for t in texts if f'{root},"{name}"' in t), None)
+            if text is not None:
+                regs.append(xpreg.hive_entries(text, root, (name,)))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'pointers.reg'
+            for reg in regs:
                 path.write_text(reg, encoding='utf-16')
                 self.run(r'C:\windows\syswow64\regedit.exe', '/S', 'Z:' + str(path).replace('/', '\\'))
 
@@ -588,6 +621,7 @@ def create(assets, dest, home, wine, lang, theme='classic'):
         prefix.place_settings(assets)
         prefix.registrations()
         prefix.power_schemes(assets)
+        prefix.pointer_schemes(assets)
         prefix.folder_options(assets)
         prefix.network(assets)
         prefix.volume_lines()
@@ -661,6 +695,7 @@ def stage(dest, wine=None):
         prefix.place_settings(config['assets'])
         prefix.registrations()
         prefix.power_schemes(config['assets'])
+        prefix.pointer_schemes(config['assets'])
         prefix.folder_options(config['assets'])
         prefix.network(config['assets'])
         prefix.volume_lines()

@@ -306,7 +306,11 @@ char **screen_agent_command(const char *agent, const char *helper, const char *a
     g_ptr_array_add(needed, g_strdup(agent));
     g_ptr_array_add(needed, g_strdup(helper));
     char *manifest = g_build_filename(assets, "manifest.json", NULL);
-    if (is_file(manifest) && shell && !strcmp(shell, "reactos")) {
+    if (shell && !strcmp(shell, "win2k")) {
+        /* Windows 2000's look (greeter/permission-w2k.c): msgina's banner, its fonts. */
+        g_ptr_array_add(needed, g_build_filename(assets, "system32/msgina.dll", NULL));
+        g_ptr_array_add(needed, g_build_filename(assets, "fonts/tahoma.ttf", NULL));
+    } else if (is_file(manifest) && shell && !strcmp(shell, "reactos")) {
         /* ReactOS's classic look (greeter/permission-classic.c). */
         g_ptr_array_add(needed, g_build_filename(assets, "resources/credui.dll", NULL));
         g_ptr_array_add(needed, g_build_filename(assets, "fonts/tahoma.ttf", NULL));

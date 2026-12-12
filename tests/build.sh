@@ -83,6 +83,7 @@ compile "$out/ncm-frames-test.exe" -municode "$root/tests/ncm-frames.c" -luser32
 compile "$out/desktop-listview-test.exe" "$root/tests/desktop-listview.c" -luser32
 compile "$out/foreign-child-test.exe" "$root/tests/foreign-child.c" -lgdi32 -luser32
 compile "$out/scheme-cursors-test.exe" "$root/tests/scheme-cursors.c" -ladvapi32 -lgdi32 -luser32
+compile "$out/expand-paths-test.exe" "$root/tests/expand-paths.c" -lshell32 -luser32
 
 compile "$out/hung-window-test.exe" -municode "$root/tests/hung-window.c" -luser32 -lgdi32
 compile "$out/netdrive-test.exe" "$root/tests/netdrive.c" -lmpr -ladvapi32

@@ -1,0 +1,49 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] shell32: create Windows 2000's registered shell folders
+
+Purpose: no extra English "Programs" item in Windows 2000's Start menu on a
+Japanese prefix (yuyukkuri's PR #14).
+Windows behavior: setup names the profile folders in the system's language
+(a Japanese install's Programs folder is プログラム); nothing creates an
+English one beside it. Windows 2000's Start menu lists each folder of the
+Start Menu folders; it does not take an English "Programs" for the
+Programs folder.
+Wine before: _SHRegisterFolders, run at every prefix update, created each
+registered folder's English default path, not the registered one: an empty
+"Programs" in both Start Menu folders, shown as an item of its own.
+Change: in the Windows 2000 shell's session the registered path is created
+(SHGFP_TYPE_CURRENT). Without a registered value Wine writes and creates
+its default, as before.
+Scope: the Windows 2000 shell's session only.
+---
+ dlls/shell32/shellpath.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index f242903..5ef6474 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -49,6 +49,7 @@
+ #include "pidl.h"
+ #include "shlwapi.h"
+ #include "sddl.h"
++#include "wine/win4wine.h"
+ #include "knownfolders.h"
+ #include "initguid.h"
+ #include "shobjidl.h"
+@@ -3157,9 +3158,12 @@ static HRESULT _SHRegisterFolders(HKEY hRootKey, HANDLE hToken,
+         else
+         {
+             /* create the default dir, which may be different from the path
+-             * stored in the registry. */
+-            SHGetFolderPathW(NULL, folders[i] | CSIDL_FLAG_CREATE,
+-             hToken, SHGFP_TYPE_DEFAULT, path);
++             * stored in the registry. In the Windows 2000 shell's session the
++             * registered one: its setup gave the folders localised names
++             * (a Japanese install's Programs folder), and its shell would list
++             * an English default as a Start menu item of its own. */
++            SHGetFolderPathW(NULL, folders[i] | CSIDL_FLAG_CREATE, hToken,
++             win4wine_shell() == WIN4WINE_SHELL_WIN2K ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, path);
+         }
+     }
+     if (hUserKey)

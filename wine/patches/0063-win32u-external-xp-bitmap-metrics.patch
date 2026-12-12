@@ -18,16 +18,16 @@ the outline's.
 Evidence: abcw.exe and cw.exe give XP's values for every character
 tested; the edit, list box and other controls of xpcmp.exe are
 pixel-identical to XP's.
-Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL).
+Scope: the XP and Windows 2000 shells' sessions.
 ---
- dlls/win32u/freetype.c | 36 ++++++++++++++++++++++++++++++++++++
- 1 file changed, 36 insertions(+)
+ dlls/win32u/freetype.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
 
 diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
-index c6a501c..8e346ac 100644
+index c6a501c..36f12a2 100644
 --- a/dlls/win32u/freetype.c
 +++ b/dlls/win32u/freetype.c
-@@ -3236,6 +3236,42 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+@@ -3236,6 +3236,45 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
      if (win4wine_external_shell() && !matrices && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
          metrics.horiAdvance == ((((ft_face->glyph->linearHoriAdvance + 512) >> 10) + 32) & -64))
          metrics.horiAdvance = ((ft_face->glyph->linearHoriAdvance + 0x8000) >> 16) << 6;
@@ -35,9 +35,12 @@ index c6a501c..8e346ac 100644
 +     * draws with them, from the bitmap, and the advance from the outline:
 +     * MS UI Gothic -12's "f" and "j" have no negative A or C width there and
 +     * its kana have a C width (abcw.exe and cw.exe on the reference XP
-+     * machine); an edit control's margins come from these. */
++     * machine); an edit control's margins come from these. Windows 2000 measures
++     * the same way (yuyukkuri's PR #14: MS UI Gothic -11's U+30FC is 6x2 at
++     * (1,6) with the outline's advance of 9). */
 +    if (format == GGO_METRICS && !matrices && !vertical_metrics && !(load_flags & FT_LOAD_NO_HINTING) &&
-+        !font->fake_bold && has_bitmap_strike( font ) && win4wine_shell() == WIN4WINE_SHELL_XP &&
++        !font->fake_bold && has_bitmap_strike( font ) &&
++        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K) &&
 +        !pFT_Load_Glyph( ft_face, glyph, get_load_flags( GGO_BITMAP ) ) &&
 +        ft_face->glyph->format == FT_GLYPH_FORMAT_BITMAP)
 +    {

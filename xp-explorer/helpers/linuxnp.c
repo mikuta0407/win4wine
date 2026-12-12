@@ -22,7 +22,8 @@
  * The helper is asked through files in the user's runtime directory
  * (linuxhelper.h), which hold the password.
  *
- * Exports for xptray.exe: ReconnectNetworkDrives, run at logon.
+ * Exports for xptray.exe: ReconnectNetworkDrives, run at logon (ReconnectRunDllW
+ * through rundll32 in the Windows 2000 session).
  *
  * Every process that loads mpr.dll loads this DLL, so it imports no more than
  * kernel32. Public Win32 APIs, and Wine's mountmgr requests. */
@@ -523,11 +524,28 @@ static BOOL add_lines(struct enumeration *enumeration, char *lines, const WCHAR 
     return TRUE;
 }
 
+/* network-shortcuts' list beside this DLL's folder: C:\\xp\\bin\\linuxnp.dll reads
+ * C:\\xp\\network-places\\computers.txt, the Windows 2000 shell's C:\\win2k\\bin one
+ * C:\\win2k\\network-places\\computers.txt. */
+static const WCHAR *computers_path(void)
+{
+    static WCHAR path[MAX_PATH];
+    WCHAR here[MAX_PATH], *slash;
+
+    if (path[0]) return path;
+    if (!GetModuleFileNameW(module, here, MAX_PATH - 40) || !(slash = wcsrchr(here, '\\'))) return COMPUTERS;
+    *slash = 0;
+    if (!(slash = wcsrchr(here, '\\'))) return COMPUTERS;
+    wcscpy(slash, L"\\network-places\\computers.txt");
+    wcscpy(path, here);
+    return path;
+}
+
 /* The computers of the workgroup: what network-shortcuts last wrote. */
 static DWORD list_computers(struct enumeration *enumeration)
 {
-    HANDLE file = CreateFileW(COMPUTERS, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                              0, NULL);
+    HANDLE file = CreateFileW(computers_path(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, 0, NULL);
     DWORD done = 0, error = 0;
     char *text;
 
@@ -792,6 +810,14 @@ DWORD WINAPI ReconnectNetworkDrives(void)
     if (!(mpr = LoadLibraryW(L"mpr.dll")) ||
         !(connect = (restore)(void *)GetProcAddress(mpr, "WNetRestoreConnectionW"))) return ERROR_NO_NETWORK;
     return connect(NULL, NULL);
+}
+
+/* The same through rundll32, for the shells without xptray.exe (the
+ * Windows 2000 session runs it at logon, as Windows 2000 restores them). */
+void WINAPI ReconnectRunDllW(HWND window, HINSTANCE instance, LPWSTR line, int show)
+{
+    (void)window; (void)instance; (void)line; (void)show;
+    ReconnectNetworkDrives();
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)

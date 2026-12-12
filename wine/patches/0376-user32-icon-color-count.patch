@@ -1,0 +1,170 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: of images as deep, choose the icon with more colors
+
+Purpose: FreeCell's icon showed its 8-color image instead of its
+16-color one, its greys too dark (found by yuyukkuri's PR #14, patch
+0176).
+Windows behavior: measured on XP with hand-built icon directories passed
+to LookupIconIdFromDirectoryEx (6 groups, sizes 16, 32 and 48, color and
+LR_MONOCHROME): of the images nearest in size, the one nearest the
+display's depth wins (a 32 bpp image over 8 and 4 bpp ones); of images
+as deep, a color lookup takes the one with the larger bColorCount (0
+counting as 256) and a monochrome one the smaller, whatever their order.
+Wine before: the first of the images as deep, so an 8-color image listed
+before a 16-color one won (FreeCell's group 601: ids 2 and 3).
+Change: the icon getters report bColorCount too, and the tie between
+images as deep goes by it. All 36 lookups of the probe now give XP's
+answer. (PR 0176's Windows 2000 model ignores the depth; XP does not.)
+Scope: icons loaded from resources and .ico files whose group has images
+of the same size and depth.
+---
+ dlls/user32/cursoricon.c | 34 +++++++++++++++++++++-------------
+ 1 file changed, 21 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index d19dc30..e11a56d 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -437,7 +437,7 @@ static BITMAPINFO *load_png(const char *png_data, DWORD *size)
+  *   accessing cursor and icon resources in files and resource entries.
+  */
+ typedef BOOL (*fnGetCIEntry)( LPCVOID dir, DWORD size, int n,
+-                              int *width, int *height, int *bits );
++                              int *width, int *height, int *bits, int *colors );
+ 
+ /**********************************************************************
+  *	    CURSORICON_FindBestIcon
+@@ -447,7 +447,7 @@ typedef BOOL (*fnGetCIEntry)( LPCVOID dir, DWORD size, int n,
+ static int CURSORICON_FindBestIcon( LPCVOID dir, DWORD size, fnGetCIEntry get_entry,
+                                     int width, int height, int depth, UINT loadflags )
+ {
+-    int i, cx, cy, bits, bestEntry = -1;
++    int i, cx, cy, bits, colors, best_colors = 0, bestEntry = -1;
+     UINT iTotalDiff, iXDiff=0, iYDiff=0, iColorDiff;
+     UINT iTempXDiff, iTempYDiff, iTempColorDiff;
+ 
+@@ -463,11 +463,11 @@ static int CURSORICON_FindBestIcon( LPCVOID dir, DWORD size, fnGetCIEntry get_en
+     else if (!width && !height)
+     {
+         /* use the size of the first entry */
+-        if (!get_entry( dir, size, 0, &width, &height, &bits )) return -1;
++        if (!get_entry( dir, size, 0, &width, &height, &bits, &colors )) return -1;
+         iTotalDiff = 0;
+     }
+ 
+-    for ( i = 0; iTotalDiff && get_entry( dir, size, i, &cx, &cy, &bits ); i++ )
++    for ( i = 0; iTotalDiff && get_entry( dir, size, i, &cx, &cy, &bits, &colors ); i++ )
+     {
+         iTempXDiff = abs(width - cx);
+         iTempYDiff = abs(height - cy);
+@@ -481,17 +481,22 @@ static int CURSORICON_FindBestIcon( LPCVOID dir, DWORD size, fnGetCIEntry get_en
+     }
+ 
+     /* Find Best Colors for Best Fit */
+-    for ( i = 0; get_entry( dir, size, i, &cx, &cy, &bits ); i++ )
++    for ( i = 0; get_entry( dir, size, i, &cx, &cy, &bits, &colors ); i++ )
+     {
+         TRACE("entry %d: %d x %d, %d bpp\n", i, cx, cy, bits);
+ 
+         if(abs(width - cx) == iXDiff && abs(height - cy) == iYDiff)
+         {
+             iTempColorDiff = abs(depth - bits);
+-            if(iColorDiff > iTempColorDiff)
++            /* Of images as deep, Windows takes the one with more colors, or with
++             * fewer for a monochrome icon, whatever their order (measured on XP
++             * with LookupIconIdFromDirectoryEx: FreeCell's 8 and 16 color images) */
++            if(iColorDiff > iTempColorDiff ||
++               (iColorDiff == iTempColorDiff && (depth > 1 ? colors > best_colors : colors < best_colors)))
+             {
+                 bestEntry = i;
+                 iColorDiff = iTempColorDiff;
++                best_colors = colors;
+             }
+         }
+     }
+@@ -500,7 +505,7 @@ static int CURSORICON_FindBestIcon( LPCVOID dir, DWORD size, fnGetCIEntry get_en
+ }
+ 
+ static BOOL CURSORICON_GetResIconEntry( LPCVOID dir, DWORD size, int n,
+-                                        int *width, int *height, int *bits )
++                                        int *width, int *height, int *bits, int *colors )
+ {
+     const CURSORICONDIR *resdir = dir;
+     const ICONRESDIR *icon;
+@@ -513,6 +518,7 @@ static BOOL CURSORICON_GetResIconEntry( LPCVOID dir, DWORD size, int n,
+     *width = icon->bWidth;
+     *height = icon->bHeight;
+     *bits = resdir->idEntries[n].wBitCount;
++    *colors = icon->bColorCount ? icon->bColorCount : 256;
+     if (!*width && !*height) *width = *height = 256;
+     return TRUE;
+ }
+@@ -527,7 +533,7 @@ static BOOL CURSORICON_GetResIconEntry( LPCVOID dir, DWORD size, int n,
+ static int CURSORICON_FindBestCursor( LPCVOID dir, DWORD size, fnGetCIEntry get_entry,
+                                       int width, int height, int depth, UINT loadflags )
+ {
+-    int i, maxwidth, maxheight, maxbits, cx, cy, bits, bestEntry = -1;
++    int i, maxwidth, maxheight, maxbits, cx, cy, bits, colors, bestEntry = -1;
+ 
+     if (loadflags & LR_DEFAULTSIZE)
+     {
+@@ -537,14 +543,14 @@ static int CURSORICON_FindBestCursor( LPCVOID dir, DWORD size, fnGetCIEntry get_
+     else if (!width && !height)
+     {
+         /* use the first entry */
+-        if (!get_entry( dir, size, 0, &width, &height, &bits )) return -1;
++        if (!get_entry( dir, size, 0, &width, &height, &bits, &colors )) return -1;
+         return 0;
+     }
+ 
+     /* First find the largest one smaller than or equal to the requested size*/
+ 
+     maxwidth = maxheight = maxbits = 0;
+-    for ( i = 0; get_entry( dir, size, i, &cx, &cy, &bits ); i++ )
++    for ( i = 0; get_entry( dir, size, i, &cx, &cy, &bits, &colors ); i++ )
+     {
+         if (cx > width || cy > height) continue;
+         if (cx < maxwidth || cy < maxheight) continue;
+@@ -566,7 +572,7 @@ static int CURSORICON_FindBestCursor( LPCVOID dir, DWORD size, fnGetCIEntry get_
+     /* Now find the smallest one larger than the requested size */
+ 
+     maxwidth = maxheight = 255;
+-    for ( i = 0; get_entry( dir, size, i, &cx, &cy, &bits ); i++ )
++    for ( i = 0; get_entry( dir, size, i, &cx, &cy, &bits, &colors ); i++ )
+     {
+         if (cx > maxwidth || cy > maxheight) continue;
+         if (cx == maxwidth && cy == maxheight)
+@@ -588,7 +594,7 @@ static int CURSORICON_FindBestCursor( LPCVOID dir, DWORD size, fnGetCIEntry get_
+ }
+ 
+ static BOOL CURSORICON_GetResCursorEntry( LPCVOID dir, DWORD size, int n,
+-                                          int *width, int *height, int *bits )
++                                          int *width, int *height, int *bits, int *colors )
+ {
+     const CURSORICONDIR *resdir = dir;
+     const CURSORDIR *cursor;
+@@ -601,6 +607,7 @@ static BOOL CURSORICON_GetResCursorEntry( LPCVOID dir, DWORD size, int n,
+     *width = cursor->wWidth;
+     *height = cursor->wHeight;
+     *bits = resdir->idEntries[n].wBitCount;
++    *colors = 0;
+     if (*height == *width * 2) *height /= 2;
+     return TRUE;
+ }
+@@ -630,7 +637,7 @@ static const CURSORICONDIRENTRY *CURSORICON_FindBestCursorRes( const CURSORICOND
+ }
+ 
+ static BOOL CURSORICON_GetFileEntry( LPCVOID dir, DWORD size, int n,
+-                                     int *width, int *height, int *bits )
++                                     int *width, int *height, int *bits, int *colors )
+ {
+     const CURSORICONFILEDIR *filedir = dir;
+     const CURSORICONFILEDIRENTRY *entry;
+@@ -644,6 +651,7 @@ static BOOL CURSORICON_GetFileEntry( LPCVOID dir, DWORD size, int n,
+     if (entry->dwDIBOffset > size - sizeof(info->biSize)) return FALSE;
+     info = (const BITMAPINFOHEADER *)((const char *)dir + entry->dwDIBOffset);
+ 
++    *colors = entry->bColorCount ? entry->bColorCount : 256;
+     if (info->biSize == PNG_SIGN) return get_png_info(info, size, width, height, bits);
+ 
+     if (info->biSize != sizeof(BITMAPCOREHEADER))

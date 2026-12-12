@@ -2430,6 +2430,44 @@ static void volume_key(const char *script)
     }
 }
 
+/* Windows 2000's Ctrl+Alt+Del: its "Windows Security" dialog
+ * (greeter/win2k-security.c, beside this program), one at a time, in the
+ * Windows 2000 shell's session; elsewhere Task Manager, as before. The dialog
+ * locks, logs off, shuts down and opens Task Manager through the IPC
+ * directory itself. Returns 0 when there is no such dialog. */
+static time_t started;
+
+static int security_dialog(void)
+{
+    static pid_t running;
+    static char program[PATH_MAX];
+    const char *shell = getenv("WIN4WINE_SHELL");
+    if (!shell || strcmp(shell, "win2k")) return 0;
+    if (!program[0])
+    {
+        ssize_t n = readlink("/proc/self/exe", program, sizeof(program) - 32);
+        char *slash = n > 0 ? memrchr(program, '/', n) : NULL;
+        if (!slash) return 0;
+        strcpy(slash + 1, "win2k-security");
+    }
+    if (access(program, X_OK)) return 0;
+    /* The WM ignores SIGCHLD: an ended dialog is gone at once. */
+    if (running > 0 && !kill(running, 0)) return 1;
+    char since[32];
+    snprintf(since, sizeof(since), "%lld", (long long)started);
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (!pid)
+    {
+        signal(SIGCHLD, SIG_DFL);
+        setsid();
+        execl(program, program, "--ipc", ipc, "--logon-time", since, (char *)NULL);
+        _exit(127);
+    }
+    running = pid;
+    return 1;
+}
+
 /* Publish native geometry from the cache, without X round trips. */
 static void write_geometry(void)
 {
@@ -3535,7 +3573,12 @@ static void handle_event(xcb_generic_event_t *ev)
             shell_combo_event(type, e->detail, e->state);
         }
         /* Ctrl+Shift+Esc and Ctrl+Alt+Del: Task Manager (the proxy), whatever
-         * has the keyboard, as Windows does; nothing in Wine takes them. */
+         * has the keyboard, as Windows does; nothing in Wine takes them.
+         * Windows 2000's Ctrl+Alt+Del opens its security dialog instead. */
+        else if (type == XCB_KEY_PRESS && !switching && delete_code && e->detail == delete_code &&
+                 (e->state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1)) == (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1) &&
+                 security_dialog())
+            ;
         else if (type == XCB_KEY_PRESS && !switching &&
                  ((e->detail == escape_code &&
                    (e->state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT)) == (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT)) ||
@@ -4049,6 +4092,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    started = time(NULL);
     if (!ipc_argument)
     {
         fprintf(stderr, "usage: wm --ipc IPC [--no-composite]\nwm: the following arguments are required: --ipc\n");

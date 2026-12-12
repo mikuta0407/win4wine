@@ -276,6 +276,23 @@ class Greeter(unittest.TestCase):
         # The saved session of another shell is not kept: the greeter's own.
         self.logged(['session ben reactos-shell'])
 
+    def test_the_last_user(self):
+        # As Windows (and ReactOS): the user who last logged on from this screen, not LightDM's first.
+        state = self.dir / 'last-user'
+        self.start('--no-ctrl-alt-del', state=str(state))
+        self.check('first', page='logon', user='anna', focus=PASSWORD)
+        self.xdo('key', 'shift+Tab')
+        for _ in range(4):
+            self.xdo('key', 'BackSpace')
+        self.xdo('type', 'ben')
+        self.xdo('key', 'Tab')
+        self.xdo('type', 'b pw')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(state.read_text(), 'ben')
+        self.start('--no-ctrl-alt-del')
+        self.check('again', page='logon', user='ben', focus=PASSWORD)
+
     def test_shut_down(self):
         self.start()
         self.xdo('key', 'ctrl+alt+Delete')

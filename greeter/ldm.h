@@ -28,6 +28,10 @@ gboolean ldm_open(const LdmCallbacks *callbacks, void *data, char **problem);
 void ldm_allow_no_users(void);
 /* The user to show at first (LightDM's hint), or NULL. */
 const char *ldm_select_user_hint(void);
+/* The user the classic logon dialogs (Windows 2000's, ReactOS's) show at
+ * first: LightDM's hint, or the user who last logged on from this screen, as
+ * Windows does; NULL for none. */
+const char *ldm_last_user(void);
 /* The users LightDM lists (COUNT of them; they stay). */
 const LdmUser *ldm_users(int *count);
 void ldm_authenticate(const char *user);

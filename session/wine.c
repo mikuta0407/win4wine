@@ -1,4 +1,4 @@
-/* win4wine-wine [--shell xp|reactos|win7] [WINE ARGUMENTS...]
+/* win4wine-wine [--shell xp|reactos|win7|win2k] [WINE ARGUMENTS...]
  *
  * Run "wine" as the session runs it: in the shell's prefix, with the session's
  * Wine and its opt-ins (WIN4WINE_EXTERNAL_SHELL and the rest, session/shells.c),
@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 static const char HELP[] =
-    "win4wine-wine [--shell xp|reactos|win7] [WINE ARGUMENTS...]\n"
+    "win4wine-wine [--shell xp|reactos|win7|win2k] [WINE ARGUMENTS...]\n"
     "\n"
     "Run \"wine\" as the session runs it: in the shell's prefix, with the session's\n"
     "Wine and its opt-ins (WIN4WINE_EXTERNAL_SHELL and the rest, session/shells.c),\n"

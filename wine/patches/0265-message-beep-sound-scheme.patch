@@ -1,8 +1,8 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u, user32: MessageBeep plays the sound scheme's sounds
 
-Purpose: in the XP and Windows 7 sessions, a message box and MessageBeep
-only rang the X bell.
+Purpose: in the XP, Windows 7 and Windows 2000 sessions, a message box and
+MessageBeep only rang the X bell.
 Windows behavior: MessageBeep plays the sound scheme's event of the type
 (MB_OK and 0xffffffff: Default Beep (.Default), MB_ICONHAND: Critical Stop
 (SystemHand), MB_ICONQUESTION: Question (SystemQuestion),
@@ -13,30 +13,31 @@ Wine before: NtUserMessageBeep rang the display driver's bell (the X
 bell), and message boxes played nothing.
 Change: a user32 callback (NtUserSoundEvent, with its WoW64 thunk) that
 plays the type's event with winmm's PlaySoundW (SND_ALIAS | SND_ASYNC |
-SND_NODEFAULT). NtUserMessageBeep calls it in the XP and Windows 7
-sessions while beeps are on (SPI_GETBEEP), and rings the bell only when
+SND_NODEFAULT). NtUserMessageBeep calls it in the XP, Windows 7 and
+Windows 2000 sessions while beeps are on (SPI_GETBEEP), and rings the bell only when
 the callback fails. The message box calls NtUserMessageBeep with its
 icon in those sessions.
-Scope: the XP and Windows 7 shell sessions (ReactOS keeps the bell; its
-prefix has no sound scheme).
+Scope: the XP, Windows 7 and Windows 2000 shell sessions (ReactOS keeps
+the bell; its prefix has no sound scheme).
 ---
- dlls/user32/msgbox.c    |  3 +++
+ dlls/user32/msgbox.c    |  4 ++++
  dlls/user32/user_main.c | 26 ++++++++++++++++++++++++++
- dlls/win32u/sysparams.c | 14 +++++++++++++-
+ dlls/win32u/sysparams.c | 16 +++++++++++++++-
  dlls/wow64win/user.c    |  6 ++++++
  include/ntuser.h        |  9 ++++++++-
- 5 files changed, 56 insertions(+), 2 deletions(-)
+ 5 files changed, 59 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
-index e69b2ee..e2a2f2a 100644
+index e69b2ee..fac5a51 100644
 --- a/dlls/user32/msgbox.c
 +++ b/dlls/user32/msgbox.c
-@@ -547,6 +547,9 @@ static INT_PTR CALLBACK MSGBOX_DlgProc( HWND hwnd, UINT message,
+@@ -547,6 +547,10 @@ static INT_PTR CALLBACK MSGBOX_DlgProc( HWND hwnd, UINT message,
         NtUserSetWindowContextHelpId(hwnd, mbp->dwContextHelpId);
         MSGBOX_OnInit(hwnd, mbp);
         SetPropA(hwnd, "WINE_MSGBOX_HELPCALLBACK", mbp->lpfnMsgBoxCallback);
-+       /* The XP and Windows 7 sessions: the sound of the box's icon, as Windows plays it */
-+       if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
++       /* The XP, Windows 7 and Windows 2000 sessions: the sound of the box's icon, as Windows plays it */
++       if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7 ||
++           win4wine_shell() == WIN4WINE_SHELL_WIN2K)
 +           NtUserMessageBeep( mbp->dwStyle & MB_ICONMASK );
         break;
     }
@@ -86,18 +87,20 @@ index 768b744..74930e2 100644
  {
  #define USER32_CALLBACK_ENTRY(name) User32##name,
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index e4308d9..b3131e8 100644
+index e4308d9..0b86e80 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -7506,7 +7506,19 @@ BOOL WINAPI NtUserMessageBeep( UINT type )
+@@ -7506,7 +7506,21 @@ BOOL WINAPI NtUserMessageBeep( UINT type )
  {
      BOOL active = TRUE;
      NtUserSystemParametersInfo( SPI_GETBEEP, 0, &active, FALSE );
 -    if (active) user_driver->pBeep();
 +    if (!active) return TRUE;
-+    /* The XP and Windows 7 sessions play the sound scheme's sound of the
-+       type, as Windows does (user32's callback), instead of the X bell. */
-+    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    /* The XP, Windows 7 and Windows 2000 sessions play the sound scheme's
++       sound of the type, as Windows does (user32's callback), instead of
++       the X bell. */
++    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7 ||
++        win4wine_shell() == WIN4WINE_SHELL_WIN2K)
 +    {
 +        struct sound_event_params params = { .type = type };
 +        void *ret_ptr;

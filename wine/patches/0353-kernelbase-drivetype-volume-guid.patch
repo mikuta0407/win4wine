@@ -1,0 +1,59 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] kernelbase: GetDriveTypeW takes volume GUID paths
+
+Purpose: Windows 2000's My Computer and folder titles show drive names
+(yuyukkuri's PR #14).
+Windows behavior: GetDriveTypeW takes a volume GUID path
+(\\?\Volume{...}\) as the root and gives the type of the volume it names,
+as for a drive letter. Windows 2000's shell32 asks for a drive item's
+type with that path; with DRIVE_UNKNOWN it leaves the item nameless and
+formats the name from an uninitialized buffer.
+Wine before: GetDriveTypeW(\\?\Volume{...}\) returned DRIVE_UNKNOWN: the
+mount manager's query is by the drive letter.
+Change: a volume GUID root is replaced by the volume's first mount point
+(GetVolumePathNamesForVolumeNameW); without one the root stays as given.
+Scope: every program; other roots are unchanged.
+---
+ dlls/kernelbase/volume.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/dlls/kernelbase/volume.c b/dlls/kernelbase/volume.c
+index 1d46b21..eaa4aeb 100644
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -547,17 +547,35 @@ UINT WINAPI DECLSPEC_HOTPATCH GetLogicalDriveStringsW( UINT len, LPWSTR buffer )
+ }
+ 
+ 
++/* Whether ROOT is a volume GUID path, \\?\Volume{...}\ (or \\.\Volume{...}\). */
++static BOOL is_volume_guid_path( LPCWSTR root )
++{
++    return root && root[0] == '\\' && root[1] == '\\' && (root[2] == '?' || root[2] == '.') &&
++           root[3] == '\\' && !wcsnicmp( root + 4, L"Volume{", 7 );
++}
++
+ /***********************************************************************
+  *           GetDriveTypeW   (kernelbase.@)
+  */
+ UINT WINAPI DECLSPEC_HOTPATCH GetDriveTypeW( LPCWSTR root )
+ {
+     FILE_FS_DEVICE_INFORMATION info;
++    WCHAR mount_points[MAX_PATH];
+     IO_STATUS_BLOCK io;
+     NTSTATUS status;
+     HANDLE handle;
++    DWORD len;
+     UINT ret;
+ 
++    /* Windows takes a volume GUID path as the root too, and gives the type of
++     * the volume it names. The queries below know drive letters only (the
++     * mount manager's is by the letter): the volume's first mount point
++     * stands for it. */
++    if (is_volume_guid_path( root ) &&
++        GetVolumePathNamesForVolumeNameW( root, mount_points, ARRAY_SIZE(mount_points), &len ) &&
++        mount_points[0])
++        root = mount_points;
++
+     if (!open_device_root( root, &handle ))
+     {
+         /* CD ROM devices do not necessarily have a volume, but a drive type */
