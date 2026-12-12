@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 71
+VERSION = 72
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -1764,6 +1764,16 @@ class Prefix:
             self.reg(tkey, 'param', param, view=32)
         # Disk Cleanup's handlers use the strings from their own registration resources.
         labels = json.loads((Path(assets) / 'media.json').read_text()).get('shell_labels', {})
+        # The security zones' names and descriptions as urlmon.dll's
+        # registration writes them (Wine's are English): folder windows show
+        # the zone in the status bar, Internet Options lists them.
+        zones = r'Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones'
+        for zone, name in enumerate(('local', 'intranet', 'trusted', 'internet', 'untrusted')):
+            for root, view in (('HKCU', None), ('HKLM', 32), ('HKLM', 64)):
+                for value, label in (('DisplayName', labels.get('name_' + name)),
+                                     ('Description', labels.get('desc_' + name))):
+                    if label:
+                        self.reg(f'{root}\\{zones}\\{zone}', value, label, view=view)
         vc = (r'HKLM\Software\Microsoft\Windows\CurrentVersion'
               r'\Explorer\VolumeCaches')
         vc_plants = (

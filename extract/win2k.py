@@ -65,7 +65,7 @@ def named_resource(path, rtype, name, language):
     return None if start is None else data[start:start + size]
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 40
+EXTRACT_VERSION = 41
 
 # The bitmaps installed in %SystemRoot%. The Japanese names and
 # source files were paired by hash against the installed SP4 system.
@@ -477,6 +477,10 @@ def setup_strings(raw, language):
     return strings
 
 
+# urlmon.dll's names of the security zones 0 to 4 (REGINST strings).
+ZONE_NAMES = ('local', 'intranet', 'trusted', 'internet', 'untrusted')
+
+
 def shell_labels(assets, language):
     """Read only the text values the port uses from the media's registration resources."""
     labels = {}
@@ -486,6 +490,8 @@ def shell_labels(assets, language):
         ('system32/shdocvw.dll', ('desc_cachefiles', 'desc_removecachefiles', 'desc_advbuttontext',
                                  'desc_ocachefiles', 'desc_oremovecachefiles', 'desc_oadvbuttontext',
                                  'theinternet_it', 'menu_openhomepage')),
+        # The security zones' names, which folder windows show in the status bar.
+        ('webview/urlmon.dll', tuple(f'{kind}_{zone}' for zone in ZONE_NAMES for kind in ('name', 'desc'))),
     ):
         path = assets / name
         if not path.is_file():
