@@ -98,8 +98,83 @@
   （`control`）、0340（ほかのプロセスへのシステムの色）を Windows 2000 のセッションにも広げ、フォントの列挙のシステム リンク
   （0361）と SetSysColorsTemp の win32u への伝達（0362）を「Windows 2000 のシェル」の最後に加えた。362 本。
 
+- 2026-12-12 に、Windows 2000 のシェルのための 19 本（0363〜0381: 接続の名前、ndis、netcfgx、LR_LOADTRANSPARENT、winmm、ゾーンの名前、
+  リスト ボックス、OpenGL、イメージ リスト、サイズ変更、模様、メニュー バー、グラデーション、アイコン、外字）を
+  「Windows 2000 のシェル」の最後に加えた。381 本。
+- 2026-12-13 に、2026-12-10 の整理の後に末尾に溜まった Windows 7 の個人設定（0325〜0343）と Windows 2000 のシェル（0353〜0381）の
+  パッチのうち、どのシェルにも効く修正をまとまりの位置に移し、既存のパッチを直すだけの 2 本を元のパッチに含めた
+  （下の「2026-12-13 の整理」）。379 本。
+
 それ以前の文書（`docs/history/investigations.md` の各節と、Git 管理外の開発の記録）に出てくるパッチ番号は、書いた時点の番号（段階 2 より前の旧番号、
 段階 2〜4 の 10.0 版の番号、段階 5 の 11.0 版の番号、または段階 6 の番号）。下の対応表で今の番号に読み替える。
+
+## 2026-12-13 の整理
+
+旧番号は、この整理の前（master、bde010b）の番号。どのシェルにも効く修正を、それぞれのまとまりの最後に移した。
+「Wine 一般の修正（その 2）」に、Windows 7 の個人設定と Windows 2000 のシェルのための一般の修正と外字（0202〜0220）、
+「外部シェルの窓」にほかのプロセスの子の窓と模様（0232、0233）、「ドライブ」にボリュームの GUID のパス（0243）、
+「音量とサウンド」に winmm（0289）、「ネットワーク接続」に ndis と netcfgx（0314、0315）。Windows 7 だけのものは
+「Windows 7 のコントロール パネル」に、Windows 2000 だけのものは「Windows 2000 のシェル」に残した。shcore の 1 本（0350）は
+0326（旧 0301）の shlwapi の序数の後でないと当たらないので、SetSysColorsTemp の 1 本（0376）は 0358・0359（旧 0339・0340）の
+後でないと当たらないので、それぞれのまとまりに残した。既存のパッチを直すだけの 2 本を元のパッチに含めた（0343 → 0333、
+0381 → 0379）。0333 は 0343 の位置（0361）に移して含め、題を `user32, win32u: Windows 7's pointer scheme, also in running programs` にした。
+最後に当てた後のソースは整理の前と同じ（ソースの中のパッチ番号のコメント 9 か所だけが違う）。
+
+| 現在 | 旧番号 | 名前 |
+|---|---|---|
+| 0001〜0201 | 同じ | （順は同じ） |
+| 0202 | 0325 | `user32-wallpaper-pictures` |
+| 0203 | 0326 | `uxtheme-v4-documentation` |
+| 0204 | 0332 | `kernelbase-indirect-string-environment` |
+| 0205 | 0335 | `win32u-screen-saver-secure` |
+| 0206 | 0341 | `user32-ordinal-2000` |
+| 0207 | 0356 | `user32-expand-icon-file-names` |
+| 0208 | 0360 | `setupapi-addreg-view-flags` |
+| 0209 | 0361 | `win32u-enumerate-linked-charsets` |
+| 0210 | 0366 | `user32-loadtransparent-rle` |
+| 0211 | 0368 | `urlmon-shell-zone-names` |
+| 0212 | 0369 | `user32-listbox-setfont-integral-height` |
+| 0213 | 0370 | `opengl32-single-buffered-front-present` |
+| 0214 | 0372 | `win32u-sizing-from-pointer` |
+| 0215 | 0375 | `win32u-gradient-fixed-step` |
+| 0216 | 0376 | `user32-icon-color-count` |
+| 0217 | 0377 | `user32-icon-shrink-average` |
+| 0218 | 0378 | `win32u-caption-gradient-edges` |
+| 0219 | 0379 + 0381 | `gdi32-eudc` |
+| 0220 | 0380 | `win32u-eudc-glyph-substitution` |
+| 0221〜0231 | 0202〜0212 | （順は同じ） |
+| 0232 | 0336 | `winex11-external-child-of-other-process` |
+| 0233 | 0373 | `user32-shell-desktop-pattern` |
+| 0234〜0242 | 0213〜0221 | （順は同じ） |
+| 0243 | 0353 | `kernelbase-drivetype-volume-guid` |
+| 0244〜0288 | 0222〜0266 | （順は同じ） |
+| 0289 | 0367 | `winmm-preferred-device-init` |
+| 0290〜0313 | 0267〜0290 | （順は同じ） |
+| 0314 | 0364 | `ndis-query-selected-stats` |
+| 0315 | 0365 | `netcfgx-class-installer` |
+| 0316〜0349 | 0291〜0324 | （順は同じ） |
+| 0350 | 0337 | `shcore-create-thread-with-handle` |
+| 0351 | 0327 | `dwmapi-win7-theme-apply` |
+| 0352 | 0328 | `shell32-win7-cp-item-commands` |
+| 0353 | 0329 | `shell32-win7-desktop-icons` |
+| 0354 | 0330 | `shell32-win7-pick-icon` |
+| 0355 | 0331 | `win32u-uxtheme-win7-metrics-as-given` |
+| 0356 | 0334 | `comctl32-win7-sheet-button-pressed` |
+| 0357 | 0338 | `dlls-win7-window-color-preview` |
+| 0358 | 0339 | `win32u-win7-refit-frames` |
+| 0359 | 0340 | `win32u-win7-reload-sys-colors` |
+| 0360 | 0342 | `win32u-win7-other-process-children` |
+| 0361 | 0333 + 0343 | `user32-win7-pointer-scheme` |
+| 0362〜0370 | 0344〜0352 | （順は同じ） |
+| 0371 | 0354 | `user32-win2k-system-icons` |
+| 0372 | 0355 | `shell32-win2k-registered-folders` |
+| 0373 | 0357 | `shell32-win2k-profile-layout` |
+| 0374 | 0358 | `win32u-win2k-display-mode-fields` |
+| 0375 | 0359 | `kernelbase-win2k-console-session` |
+| 0376 | 0362 | `win32u-sys-colors-temp` |
+| 0377 | 0363 | `setupapi-win2k-connection-name` |
+| 0378 | 0371 | `ntdll-win2k-explorer-image-list-depth` |
+| 0379 | 0374 | `win32u-win2k-menu-bar-layout` |
 
 ## 2026-12-11 の LunaticOS の取り込み
 

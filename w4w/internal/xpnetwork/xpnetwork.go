@@ -17,7 +17,7 @@
 // INFs' language, and the NetBIOS over TCP/IP service's key (NetBT), whose
 // settings TCP/IP's properties write when they are applied. The instance
 // GUIDs are fixed, so that writing them again changes nothing. Wine patches
-// 0269 and 0270 give the Linux interfaces' adapters the driver values
+// 0292 and 0293 give the Linux interfaces' adapters the driver values
 // INetCfg wants. `w4w extras` imports it.
 package xpnetwork
 
