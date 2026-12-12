@@ -364,3 +364,4 @@
 0364-ndis-query-selected-stats.patch
 0365-netcfgx-class-installer.patch
 0366-user32-loadtransparent-rle.patch
+0367-winmm-preferred-device-init.patch

@@ -25,13 +25,16 @@ with a thread that watches the interfaces (their link through
 MediaConnectState, their first IPv4 address) and tells the sinks on their
 own threads; Disconnect and Connect bring the Linux interface down or up
 through the session's settings helper and set the device's
-CONFIGFLAG_DISABLED, which shows the connection disabled.
+CONFIGFLAG_DISABLED, which shows the connection disabled. Windows 2000's
+sinks get a changed connection's NETCON_PROPERTIES (INetConnection's), as
+its notification area reads the GUID and characteristics from them to
+show or hide the connection's icon.
 Scope: netman.dll's LAN connections; the XP layout of the info and the
-show icon characteristic only in the XP session.
+show icon characteristic only in the XP and Windows 2000 sessions.
 ---
  dlls/netman/Makefile.in |   2 +-
- dlls/netman/main.c      | 743 ++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 727 insertions(+), 18 deletions(-)
+ dlls/netman/main.c      | 760 ++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 744 insertions(+), 18 deletions(-)
 
 diff --git a/dlls/netman/Makefile.in b/dlls/netman/Makefile.in
 index 1b3a009..3c24e8a 100644
@@ -45,7 +48,7 @@ index 1b3a009..3c24e8a 100644
  EXTRADLLFLAGS = -Wb,--prefer-native
  
 diff --git a/dlls/netman/main.c b/dlls/netman/main.c
-index 513f2ef..077e237 100644
+index 513f2ef..2244d51 100644
 --- a/dlls/netman/main.c
 +++ b/dlls/netman/main.c
 @@ -20,6 +20,20 @@
@@ -626,7 +629,7 @@ index 513f2ef..077e237 100644
      props->clsidThisObject = CLSID_LanConnection;
      props->clsidUiObject = CLSID_LanConnectionUi;
      props->bstrPersistData = SysAllocStringByteLen( (const char *)&connection.guid, sizeof(GUID) );
-@@ -553,13 +990,43 @@ static HRESULT WINAPI connection2_GetPropertiesEx( void *iface, NETCON_PROPERTIE
+@@ -553,13 +990,60 @@ static HRESULT WINAPI connection2_GetPropertiesEx( void *iface, NETCON_PROPERTIE
      return S_OK;
  }
  
@@ -638,6 +641,23 @@ index 513f2ef..077e237 100644
 +    NETCON_PROPERTIES_EX props = { 0 };
 +
 +    if (!find_connection( guid, &connection )) return;
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        /* Windows 2000's sinks take INetConnection's NETCON_PROPERTIES,
++         * as its tray reads the GUID and characteristics from them */
++        NETCON_PROPERTIES old = { 0 };
++
++        old.guidId = connection.guid;
++        old.pszwName = connection.name;
++        old.pszwDeviceName = connection.device;
++        old.Status = connection.status;
++        old.MediaType = NCM_LAN;
++        old.dwCharacter = connection_characteristics( &connection.guid );
++        old.clsidThisObject = CLSID_LanConnection;
++        old.clsidUiObject = CLSID_LanConnectionUi;
++        sink->lpVtbl->ConnectionModified( sink, &old );
++        return;
++    }
 +    props.guidId = connection.guid;
 +    props.bstrName = SysAllocString( connection.name );
 +    props.bstrDeviceName = SysAllocString( connection.device );
@@ -671,7 +691,7 @@ index 513f2ef..077e237 100644
  
  typedef struct
  {
-@@ -567,6 +1034,13 @@ typedef struct
+@@ -567,6 +1051,13 @@ typedef struct
      GUID guid;
  } LANCON_INFO;
  
@@ -685,7 +705,7 @@ index 513f2ef..077e237 100644
  static struct lan_connection *impl_from_lan( void *iface )
  {
      return CONTAINING_RECORD( iface, struct lan_connection, INetLanConnection_iface );
-@@ -587,22 +1061,71 @@ static ULONG WINAPI lan_info_Release( void *iface )
+@@ -587,22 +1078,71 @@ static ULONG WINAPI lan_info_Release( void *iface )
      return INetConnection_Release( &impl_from_lan( iface )->INetConnection_iface );
  }
  
@@ -759,7 +779,7 @@ index 513f2ef..077e237 100644
      return S_OK;
  }
  
-@@ -802,6 +1325,119 @@ static struct manager *impl_from_IConnectionManager2( IConnectionManager2 *iface
+@@ -802,6 +1342,119 @@ static struct manager *impl_from_IConnectionManager2( IConnectionManager2 *iface
      return CONTAINING_RECORD( iface, struct manager, IConnectionManager2_iface );
  }
  
@@ -879,7 +899,7 @@ index 513f2ef..077e237 100644
  static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
  {
      TRACE( "(%p)->(%s %p)\n", This, debugstr_guid(riid), ppv );
-@@ -813,6 +1449,11 @@ static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
+@@ -813,6 +1466,11 @@ static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
          *ppv = &This->IClientSecurity_iface;
      else if (IsEqualIID( riid, &IID_ConnectionCreator ))
          *ppv = &This->creator_iface;
@@ -891,7 +911,7 @@ index 513f2ef..077e237 100644
      else
      {
          FIXME( "interface %s\n", debugstr_guid(riid) );
-@@ -933,7 +1574,7 @@ static SAFEARRAY *connection_properties( const struct connection *connection )
+@@ -933,7 +1591,7 @@ static SAFEARRAY *connection_properties( const struct connection *connection )
          FAILED(put_long( array, 4, connection->status )) ||
          FAILED(put_long( array, 5, NCM_LAN )) ||
          FAILED(put_long( array, 6, connection->submedia )) ||
@@ -900,7 +920,7 @@ index 513f2ef..077e237 100644
          FAILED(put_guid( array, 8, &CLSID_LanConnection )) ||
          FAILED(put_guid( array, 9, &CLSID_LanConnectionUi )) ||
          FAILED(put_string( array, 10, L"" )) ||
-@@ -1120,8 +1761,74 @@ static HRESULT create_lan( REFIID riid, void **ppv )
+@@ -1120,8 +1778,74 @@ static HRESULT create_lan( REFIID riid, void **ppv )
      return create_lan_connection( NULL, riid, ppv );
  }
  
@@ -975,7 +995,7 @@ index 513f2ef..077e237 100644
  
  HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **ppv )
  {
-@@ -1130,6 +1837,8 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **ppv )
+@@ -1130,6 +1854,8 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **ppv )
          return IClassFactory_QueryInterface( &manager_factory.IClassFactory_iface, riid, ppv );
      if (IsEqualCLSID( clsid, &CLSID_LanConnection ))
          return IClassFactory_QueryInterface( &lan_factory.IClassFactory_iface, riid, ppv );
