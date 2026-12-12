@@ -70,6 +70,8 @@ struct Dialog {
 Dialog *xp_dialog(const char *assets, int dpi, char **problem);
 Dialog *classic_dialog(const char *assets, int dpi, char **problem);
 Dialog *w7_dialog(const char *assets, int dpi, char **problem);
+/* Windows 2000's look (permission-w2k.c); JAPANESE: its media's language is Japanese. */
+Dialog *w2k_permission_dialog(const char *assets, int dpi, gboolean japanese, char **problem);
 
 /* XP's layout, which ReactOS's look shares (permission-xp.c): the rectangles
  * at DPI from the frame's top left corner. CAPTION is the frame's top down to

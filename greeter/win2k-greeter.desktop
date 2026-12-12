@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Windows 2000 logon screen
+Comment=LightDM greeter drawn like Windows 2000's logon dialogs
+Exec=/usr/local/libexec/win4wine-win2k-greeter
+Type=Application

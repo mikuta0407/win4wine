@@ -1,0 +1,157 @@
+/* Windows 2000's logon screen (msgina's dialogs) drawn with cairo and Pango
+ * (w2kdialog.c), for the logon greeter, the lock, the Ctrl+Alt+Del dialog
+ * and the status screens of the Windows 2000 shell. After yuyukkuri's
+ * greeter/w2kdialog.py in PR #14.
+ * Built into each program that needs it (bridge-wm/build.sh). */
+#ifndef GREETER_W2KDIALOG_H
+#define GREETER_W2KDIALOG_H
+
+#include <cairo.h>
+#include <glib.h>
+
+#include "welcome.h"
+
+#define W2K_CONFIG "/etc/win4wine/win2k-greeter.json"
+
+enum {
+    /* msgina's dialogs: "Press Ctrl+Alt+Delete", Logon, Windows Security,
+     * Computer Locked, Unlock Computer, Shut Down, Log Off, the status dialog. */
+    W2K_IDD_WELCOME = 1400, W2K_IDD_LOGON = 1500, W2K_IDD_SECURITY = 1800, W2K_IDD_LOCKED = 1900,
+    W2K_IDD_UNLOCK = 1950, W2K_IDD_SHUTDOWN = 2200, W2K_IDD_LOGOFF = 2250, W2K_IDD_STATUS = 2450,
+    W2K_IDOK = 1, W2K_IDCANCEL = 2,
+    /* Logon */
+    W2K_IDC_SHUTDOWN = 1501, W2K_IDC_USERNAME = 1502, W2K_IDC_PASSWORD = 1503, W2K_IDC_DOMAIN = 1504,
+    W2K_IDC_DIALUP = 1505, W2K_IDC_OPTIONS = 1514, W2K_IDC_LEGAL = 2400,
+    /* Windows Security */
+    W2K_IDC_LOCK = 1800, W2K_IDC_LOGOFF = 1801, W2K_IDC_SHUTDOWN_DIALOG = 1802, W2K_IDC_CHANGE_PASSWORD = 1803,
+    W2K_IDC_TASK_MANAGER = 1804, W2K_IDC_LOGON_NAME = 1806, W2K_IDC_LOGON_DATE = 1807,
+    /* Computer Locked, Unlock Computer */
+    W2K_IDC_LOCKED_ICON = 2403, W2K_IDC_LOCKED_MESSAGE = 1902, W2K_IDC_UNLOCK_ICON = 2404,
+    W2K_IDC_UNLOCK_MESSAGE = 1952, W2K_IDC_UNLOCK_USERNAME = 1953, W2K_IDC_UNLOCK_PASSWORD = 1954,
+    W2K_IDC_UNLOCK_DOMAIN_LABEL = 1957, W2K_IDC_UNLOCK_DOMAIN = 1956, W2K_IDC_UNLOCK_OPTIONS = 2401,
+    W2K_IDC_SMARTCARD = 2406,
+    /* Shut Down, the status dialog */
+    W2K_IDC_ACTION = 2201, W2K_IDC_DESCRIPTION = 2202, W2K_IDC_STATUS = 2451,
+    /* msgina's strings */
+    W2K_IDS_LOCKED_BY_FULL = 1500, W2K_IDS_LOGONTITLE = 1501, W2K_IDS_WRONG = 1505, W2K_IDS_LOCKED = 1518,
+    W2K_IDS_LOGGED_ON_FULL = 1519, W2K_IDS_LOCKED_BY = 1550, W2K_IDS_LOGGED_ON = 1551,
+    W2K_IDS_LOCKED_OTHER = 1552, W2K_IDS_UNLOCK_WRONG = 1553,
+    W2K_IDS_OPTIONS_MORE = 1800, W2K_IDS_OPTIONS_LESS = 1801, W2K_IDS_CAD = 1810,
+    W2K_IDS_SHUTDOWN = 8000, W2K_IDS_SHUTDOWN_DESC = 8001, W2K_IDS_RESTART = 8002, W2K_IDS_RESTART_DESC = 8003,
+    W2K_IDS_SLEEP = 8004, W2K_IDS_SLEEP_DESC = 8005, W2K_IDS_HIBERNATE = 8008, W2K_IDS_HIBERNATE_DESC = 8009,
+    W2K_IDS_LOGOFF_USER = 8010, W2K_IDS_LOGOFF_DESC = 8011, W2K_IDS_TAGLINE = 8100,
+    /* winlogon.exe's status lines */
+    W2K_IDS_STATUS_PERSONAL = 1679, W2K_IDS_STATUS_LOGOFF = 1680, W2K_IDS_STATUS_SHUTDOWN = 1684,
+    W2K_IDS_STATUS_SAVING = 1687, W2K_IDS_STATUS_STARTING = 1690,
+    /* msgina's icons and bitmaps */
+    W2K_IDI_LOGOFF = 21, W2K_IDI_SHUTDOWN = 22, W2K_IDI_KEYBOARD = 109, W2K_IDI_LOCK = 115,
+    W2K_IDB_SHUTDOWN = 101, W2K_IDB_STRIP = 103, W2K_IDB_LOGON = 107,
+};
+
+/* The winlogon desktop's colour: the "Windows Standard" scheme's Background. */
+extern const guint8 W2K_DESKTOP[3];
+
+/* A run of the tagline under the banner ("Built on <B>NT</B> Technology"). */
+typedef struct {
+    char *text;
+    gboolean bold, italic;
+} W2kRun;
+
+/* Windows 2000's files that the screens read (greeter/install.sh copies them). */
+typedef struct {
+    char *root;
+    guint32 language;
+    Resources *msgina, *winlogon;   /* winlogon: NULL without it (the status lines) */
+    Bitmap *banner_logon, *banner_shutdown, *strip;
+    W2kRun *tagline;
+    int tagline_count;
+    /* private */
+    GHashTable *strings, *icons;
+} W2kAssets;
+
+/* The files in ROOT (extract/win2k.py's output) in LANG ("ja" or "en"), with
+ * fontconfig pointed at Windows 2000's fonts, its file written in CACHE; NULL
+ * with *PROBLEM (to be freed) when one is missing. Before any text is drawn. */
+W2kAssets *w2k_assets_open(const char *root, const char *lang, const char *cache, char **problem);
+/* String NUMBER of msgina in the language; "" without it. It stays (never NULL). */
+const char *w2k_string(W2kAssets *assets, guint32 number);
+/* String NUMBER of winlogon.exe; "" without it (to be freed). */
+char *w2k_winlogon_string(W2kAssets *assets, guint32 number);
+/* "lang" and "assets" of the Windows 2000 prefix's marker (win2k-shell.json)
+ * of the user's session, for the session's own screens without the logon
+ * screen's configuration; FALSE without one. */
+gboolean w2k_session_assets(char **root, char **lang);
+
+typedef enum {
+    W2K_NONE, W2K_WELCOME, W2K_LOGON, W2K_SHUTDOWN, W2K_LOCKED, W2K_UNLOCK, W2K_SECURITY, W2K_LOGOFF
+} W2kPage;
+
+#define W2K_ACTIONS 6
+
+/* A screen's state; w2k_render draws it. */
+typedef struct {
+    W2kAssets *assets;
+    W2kPage page;             /* W2K_NONE: the desktop's colour alone */
+    GString *user, *password;
+    char *domain;
+    guint32 focus;            /* a control's id */
+    gboolean caret;
+    guint32 pressed;          /* a button's id, or 0 */
+    char *message_title, *message;   /* a message box over the dialog; NULL without one */
+    gboolean message_pressed;
+    gboolean expanded;        /* the logon dialog's Options */
+    gboolean dialup;          /* its dial-up check box */
+    gboolean authenticating;  /* LightDM checks the password: every control is disabled */
+    /* Shut Down: the names' and descriptions' strings; the drop-down list */
+    guint32 actions[W2K_ACTIONS][2];
+    int action_count, action;
+    gboolean combo_open;
+    int combo_highlight;
+    /* The texts msgina sets at run time: who can unlock, who is logged on and since when */
+    char *lock_message, *logon_name, *logon_date, *logoff_user;
+    /* private */
+    const char *family;
+    int px, base_x, base_y;
+} W2kScreen;
+
+W2kScreen *w2k_screen_new(W2kAssets *assets, const char *user, const char *domain);
+/* A message box over the dialog (copies); NULL takes it away. */
+void w2k_set_message(W2kScreen *screen, const char *title, const char *text);
+/* Shut Down's choices: as at the logon screen (shut down, restart, and
+ * standby and hibernate when they can be had), or in the session (log off
+ * first). Resets the choice. */
+void w2k_set_actions(W2kScreen *screen, gboolean session, gboolean can_sleep, gboolean can_hibernate);
+/* The screen as an RGB24 surface. */
+cairo_surface_t *w2k_render(W2kScreen *screen, int width, int height);
+/* The desktop's colour alone. */
+cairo_surface_t *w2k_background(int width, int height);
+/* The dialog's outer rectangle and its client origin on a screen of WIDTH x HEIGHT. */
+void w2k_geometry(W2kScreen *screen, int width, int height, Rect *outer, int *client_x, int *client_y);
+/* The id of the enabled control at the point, or 0. */
+guint32 w2k_hit(W2kScreen *screen, int width, int height, int x, int y);
+/* The controls that Tab visits, in order: at most MOST ids into IDS; their number. */
+int w2k_tab_order(W2kScreen *screen, guint32 *ids, int most);
+/* The button whose mnemonic (the letter after "&") is CHARACTER, or 0. */
+guint32 w2k_mnemonic(W2kScreen *screen, gunichar character);
+/* Whether the point is on the message box's OK button. */
+gboolean w2k_message_ok_hit(W2kScreen *screen, int width, int height, int x, int y);
+/* What a point hits of Shut Down's choice: -1 nothing, -2 the field, or an
+ * item of the open list. */
+int w2k_combo_target(W2kScreen *screen, int width, int height, int x, int y);
+
+/* msgina's status dialog ("Please wait...") with LINE, on the desktop's colour,
+ * one third down the screen; STRIP_Y is where its moving strip is, STRIP its
+ * picture (to be destroyed). */
+typedef struct {
+    cairo_surface_t *base, *strip;
+    Rect place;               /* the strip's rectangle on the screen */
+} W2kStatus;
+
+W2kStatus *w2k_status_new(W2kScreen *screen, const char *line, int width, int height);
+void w2k_status_free(W2kStatus *status);
+/* The strip moved by PHASE pixels (it wraps around) at X, Y of CR. */
+void w2k_status_wave(W2kStatus *status, cairo_t *cr, int x, int y, int phase);
+/* msgina moves the strip 5 pixels every 30 ms. */
+enum { W2K_STATUS_FRAME_MS = 30, W2K_STATUS_STEP = 5 };
+
+#endif

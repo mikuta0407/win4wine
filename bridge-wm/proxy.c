@@ -319,7 +319,8 @@ static void notify(UINT event, HWND window)
  * the keyboard would; Wine's foreground then handles XP's hotkeys and the
  * Start menu keys as for its own windows. "NUMBER task-manager" (Ctrl+Alt+Del
  * or Ctrl+Shift+Esc) comes whatever has the keyboard, as nothing in Wine does
- * what Windows does for those keys. */
+ * what Windows does for those keys. "NUMBER logoff", "shutdown" and "reboot"
+ * come from Windows 2000's security dialog. */
 static void key_input(INPUT *input, WORD vk, BOOL up)
 {
     memset(input, 0, sizeof(*input));
@@ -440,6 +441,11 @@ static void shell_key_events(BOOL start)
         if (desktop) PostMessageW(desktop, WM_CLOSE, 0, 0);
     }
     else if (!strcmp(kind, "task-manager")) task_manager();
+    /* Windows 2000's security dialog (greeter/win2k-security.c): Log Off and
+     * Shut Down end the session as the Start menu's do. */
+    else if (!strcmp(kind, "logoff")) ExitWindowsEx(EWX_LOGOFF, 0);
+    else if (!strcmp(kind, "shutdown")) ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, 0);
+    else if (!strcmp(kind, "reboot")) ExitWindowsEx(EWX_REBOOT, 0);
     /* Windows 7's Start menu closes again when the Escape key's release
      * reaches it; the Windows key alone opens it as Ctrl+Esc does. */
     else if (!strcmp(kind, "ctrl-escape") && windows7_shell())

@@ -139,18 +139,32 @@ helper win7-greeter greeter/win7-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.
     "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
 # X cursor themes from the user's XP, ReactOS or Windows 7 cursors (scripts/setup.sh, greeter/install.sh).
 helper cursor-theme greeter/cursors.c "glib-2.0 cairo" -I"$root/greeter" "$root/greeter/res.c" -lm
-# Windows 7's and ReactOS's lock screens (the supervisor runs it when the screen locks).
+# Windows 7's, ReactOS's and Windows 2000's lock screens (the supervisor runs it when the screen locks).
 helper shell-lock greeter/shell-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/rosdialog.c" "$root/greeter/classic.c" \
+    "$root/greeter/w2kdialog.c" "$root/session/w4w.c" \
     "$root/greeter/lockpam.c" "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -ldl -lm
 # LightDM's ReactOS logon screen (greeter/install.sh --reactos installs it).
 helper reactos-greeter greeter/reactos-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# LightDM's Windows 2000 logon screen (greeter/install.sh --win2k installs it).
+helper win2k-greeter greeter/win2k-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+    -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/ldm.c" \
+    "$root/session/w4w.c" -ldl -lm
+# Windows 2000's status dialog while its shell starts and while the session ends (the supervisor runs it).
+helper w2k-splash greeter/w2k-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
+    "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lm
+# Windows 2000's Ctrl+Alt+Delete dialog (the WM runs it in the Windows 2000 session).
+helper win2k-security greeter/win2k-security.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+    -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lm
 # The permission prompt, which the session's polkit agent runs for each request.
 helper xp-permission greeter/permission.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/permission-xp.c" "$root/greeter/permission-classic.c" "$root/greeter/classic.c" \
-    "$root/greeter/permission-w7.c" "$root/greeter/aero.c" "$root/greeter/pixbuf.c" \
+    "$root/greeter/permission-w7.c" "$root/greeter/permission-w2k.c" "$root/greeter/aero.c" "$root/greeter/pixbuf.c" \
     "$root/greeter/luna.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lpthread -lm
 # The Welcome screen's drawing (greeter/welcome.c) alone, for tests/greeter_layout.py and xp_greeter.py.
@@ -160,6 +174,10 @@ helper welcome-render tests/welcome-render.c "pangocairo gdk-pixbuf-2.0" -I"$roo
 helper ros-render tests/ros-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/session/w4w.c" -lm
+# Windows 2000's logon screens' drawing (greeter/w2kdialog.c) alone, for tests/win2k_greeter.py.
+helper w2k-render tests/w2k-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
+    "$root/greeter/res.c" "$root/session/w4w.c" -lm
 # Windows 7's logon screen's drawing (greeter/w7logon.c) alone, for tests/win7_greeter.py.
 helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \

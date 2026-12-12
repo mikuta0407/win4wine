@@ -11,6 +11,10 @@
 #   greeter/install.sh --win7 ASSETS [SESSION]
 #                                Windows 7's logon screen (greeter/win7-greeter.c) from
 #                                extract/win7.py's output; SESSION defaults to windows7-shell
+#   greeter/install.sh --win2k ASSETS [SESSION]
+#                                Windows 2000's logon screen (greeter/win2k-greeter.c) from
+#                                extract/win2k.py's output, in its media's language; SESSION
+#                                defaults to win2k-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 #   greeter/install.sh --update  replace the Python greeter an earlier version (before 0.18)
 #                                installed with the C one, with the files it has already
@@ -30,7 +34,7 @@ if [[ ${1:-} == --update ]]; then
     # scripts/setup.sh runs this every time: LightDM may show a greeter of another
     # shell than the one set up now. The C greeters read the same copied files.
     [[ -d $share/code ]] || exit 0
-    for name in xp reactos win7; do
+    for name in xp reactos win7 win2k; do
         desktop=/usr/share/xgreeters/$name-greeter.desktop
         grep -q "^Exec=$share/code/" "$desktop" 2>/dev/null || continue
         [[ -x $root/.local/bridge/$name-greeter ]] ||
@@ -39,7 +43,7 @@ if [[ ${1:-} == --update ]]; then
         sudo install -Dm644 "$root/greeter/$name-greeter.desktop" "$desktop"
         printf 'Updated %s to the C greeter\n' "$desktop"
     done
-    # The lock screens of all three shells check the password with it now.
+    # The lock screens of all the shells check the password with it now.
     sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
     sudo rm -rf "$share/code"
     exit 0
@@ -72,6 +76,33 @@ if [[ ${1:-} == --win7 ]]; then
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
     printf '[Seat:*]\ngreeter-session=win7-greeter\nuser-session=%s\n' "${3:-windows7-shell}" | sudo install -Dm644 /dev/stdin "$seat"
     printf 'Installed the Windows 7 logon screen as %s. Settings: /etc/win4wine/win7-greeter.json\n' "$seat"
+    exit 0
+fi
+if [[ ${1:-} == --win2k ]]; then
+    assets=${2:?Usage: greeter/install.sh --win2k ASSETS [SESSION]}
+    lang=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("lang", "en"))' "$assets/media.json")
+    fonts=(fonts/tahoma.ttf fonts/tahomabd.ttf)
+    [[ $lang != ja ]] || fonts+=(fonts/msgothic.ttc)
+    for f in system32/msgina.dll system32/winlogon.exe "${fonts[@]}"; do
+        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win2k.py\n' "$assets/$f" >&2; exit 1; }
+    done
+    [[ -x $root/.local/bridge/win2k-greeter ]] ||
+        { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win2k-greeter" >&2; exit 1; }
+    sudo rm -rf "$share/win2k"
+    sudo install -d -m755 "$share/win2k/system32" "$share/win2k/fonts"
+    # The greeter itself, where LightDM's user can run it.
+    sudo install -Dm755 "$root/.local/bridge/win2k-greeter" /usr/local/libexec/win4wine-win2k-greeter
+    sudo rm -rf "$share/code"
+    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    # msgina's dialogs and winlogon's status lines.
+    sudo install -m644 "$assets"/system32/{msgina.dll,winlogon.exe} "$share/win2k/system32/"
+    for f in "${fonts[@]}"; do sudo install -m644 "$assets/$f" "$share/win2k/fonts/"; done
+    # "ctrl_alt_del": true shows "Press Ctrl-Alt-Delete to begin" first.
+    printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": false, "fallback": "lightdm-gtk-greeter"}\n' \
+        "$share" "$lang" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
+    sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
+    printf '[Seat:*]\ngreeter-session=win2k-greeter\nuser-session=%s\n' "${3:-win2k-shell}" | sudo install -Dm644 /dev/stdin "$seat"
+    printf 'Installed the Windows 2000 logon screen as %s. Settings: /etc/win4wine/win2k-greeter.json\n' "$seat"
     exit 0
 fi
 if [[ ${1:-} == --reactos ]]; then
