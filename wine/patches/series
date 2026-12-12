@@ -370,3 +370,4 @@
 0370-opengl32-single-buffered-front-present.patch
 0371-ntdll-win2k-explorer-image-list-depth.patch
 0372-win32u-sizing-from-pointer.patch
+0373-user32-shell-desktop-pattern.patch
