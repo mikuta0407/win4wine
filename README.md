@@ -97,6 +97,10 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
 - **Windows 7 のシェル（任意・実験的）**: Windows 7 SP1 x64 の explorer で動かすセッションです（Windows 7 ベーシックか Windows クラシックの見た目。
   Aero のガラスはまだありません）。スタートメニュー、タスクバー、通知領域、フォルダの窓が動き、Linux のアプリもアプリごとに
   タスクバーにまとまります。確かめたのは日本語版と、その文字を英語の言語パックのものに入れ替えた英語版です。
+- **Windows 2000 のシェル（任意）**: Windows 2000 Professional SP4 の explorer で動かすセッションです。スタートメニュー、
+  タスク バー、フォルダの窓（フォルダ・お気に入り・履歴のバー）、コントロール パネル（画面、日付と時刻、ネットワーク、ユーザー、
+  電源など。Linux の設定を変えます）、ログオン画面とロック画面が動きます。日本語版と英語版のメディアに対応します
+  （[docs/win2k.md](docs/win2k.md)）。
 
 <table>
   <tr>
@@ -120,9 +124,35 @@ Windows 7 の ISO があれば、**Windows 7 のシェル**（Windows 7 ベー�
     </td>
   </tr>
   <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-win7-classic.png" alt="Windows クラシックのテーマの Windows 7 のシェルのコンピューターとスタートメニュー" width="400" /><br />
+      Windows 7 の Windows クラシック（<code>--theme classic</code>）
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-win7-personalize.png" alt="Windows 7 の個人設定とスクリーン セーバーの設定" width="400" /><br />
+      Windows 7 の個人設定（テーマ、ウィンドウの色、サウンド、スクリーン セーバー）
+    </td>
+  </tr>
+  <tr>
     <td align="center" colspan="2">
       <img src="docs/images/screenshot-win7-logon.png" alt="Windows 7 のログオン画面で利用者を選ぶところ" width="400" /><br />
       Windows 7 のログオン画面（<code>--greeter</code>）
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/images/screenshot-win2k.png" alt="Windows 2000 のシェルのスタートメニューと、Linux と Windows のアプリ" width="800" /><br />
+      Windows 2000 のシェル（<code>--shell win2k</code>。実験的）
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-settings-win2k.png" alt="Windows 2000 のコントロール パネルと画面のプロパティ、同じ解像度を示す Linux の端末" width="400" /><br />
+      Windows 2000 の画面のプロパティが Linux の解像度を変える
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-win2k-logon.png" alt="Windows 2000 のログオン画面" width="400" /><br />
+      Windows 2000 のログオン画面（<code>--greeter</code>）
     </td>
   </tr>
   <tr>
@@ -166,6 +196,14 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 
 ログイン画面でセッション「Windows 7 Shell (Wine, X11)」を選びます。
 
+Windows 2000 のシェルは、Windows 2000 Professional SP4 の ISO から作ります。
+
+```sh
+scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
+```
+
+ログイン画面でセッション「Windows 2000 Shell (Wine, X11)」を選びます。
+
 リリースは [Releases](https://github.com/mikuta0407/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、
 動かないことがあります。別のリリースを入れるときや更新するときは、[INSTALL.md の「更新する」](INSTALL.md#更新する)の手順でタグを選びます。
 
@@ -175,7 +213,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ## 注意
 
 > [!WARNING]
-> - **Windows XP（と Windows 7）の ISO はご自身で入手してください。** このリポジトリにも導入スクリプトにも、Microsoft のファイルを
+> - **Windows XP（と Windows 7、Windows 2000）の ISO はご自身で入手してください。** このリポジトリにも導入スクリプトにも、Microsoft のファイルを
 >   取得する処理はありません。ISO と取り出したファイルの扱いは、Microsoft の使用許諾に従ってください。
 > - **利用は自己責任でお願いします。** データの損失や不具合について、作者は責任を負いません。
 > - Microsoft とも Wine プロジェクトとも関係のない、非公式のプロジェクトです。
@@ -214,11 +252,12 @@ LightDM ─ XP のようこそ画面 (greeter/)
   起動中のようこそ画面、タイトルバーのアニメーションと小さいアイコン、Arch Linux への対応、`xp.sh` など。
 - [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine 0094 の NdrStubCall3）。
 - [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
+- [yuyukkuri](https://github.com/yuyukkuri) さん: Windows 2000 のシェル（PR #14。取り出し、prefix、Wine のパッチ、ログオン画面などの元になりました）。
 - [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストの窓と「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスク イメージ、ネットワーク ドライブと共有、ユーザー アカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
 
 ## ライセンス
 
 [LGPL-2.1-or-later](LICENSE)（Wine と同じ）です。対象はこのリポジトリのコードとパッチだけです。
 ただし `wayland/patches/labwc/` は labwc と同じ GPL-2.0-only、`wayland/patches/wlroots/` は wlroots と同じ MIT です。
-Windows XP と Windows 7 のファイルと、スクリーンショットに写っている XP と Windows 7 の画面の著作権は Microsoft にあります。
+Windows XP、Windows 7、Windows 2000 のファイルと、スクリーンショットに写っているそれらの画面の著作権は Microsoft にあります。
 ReactOS のシェルで使う ReactOS のファイルは、ReactOS のライセンス（GPL-2.0-or-later、DLL の多くは LGPL-2.1-or-later）に従います。

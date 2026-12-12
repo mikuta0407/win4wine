@@ -3,7 +3,7 @@
 [日本語](../../INSTALL.md) · **English**
 
 > [!WARNING]
-> - Obtain the Windows XP ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
+> - Obtain the Windows XP (and Windows 7, Windows 2000) ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
 > - This is an experimental project. It has only been tested on a **freshly installed Debian 13** set up with `scripts/setup.sh`;
 >   installing it on a system already in use has not been tried. The script installs packages and may change LightDM's
 >   settings (see "2. What the script does"). A virtual machine or a spare machine is recommended.
@@ -41,7 +41,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 | Option | Meaning |
 |---|---|
-| `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO |
+| `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO |
 | `--greeter` | make the login screen XP's Welcome screen (LightDM becomes the display manager) |
 | `--no-greeter` | keep the current login screen (default); only XP's cursors are installed |
 | `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper) |
@@ -52,6 +52,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--no-shadowfb` | on a virtual machine, leave the way X draws as it is (step 8 of "2. What the script does") |
 | `--shell reactos` | set up ReactOS's shell instead of XP's (no `--media`; see "The ReactOS shell" below) |
 | `--shell win7` | set up Windows 7's shell (experimental); `--media` is a Windows 7 ISO (see "The Windows 7 shell" below) |
+| `--shell win2k` | set up Windows 2000's shell; `--media` is a Windows 2000 ISO (see "The Windows 2000 shell" below) |
 | `--lang ja\|en` | the ReactOS shell's language (default: `ja` if the current locale is Japanese, else `en`) |
 
 If it fails, just run it again: finished steps are skipped. Everything it builds stays in `.local/` of this checkout.
@@ -153,8 +154,29 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 - The prefix is `.local/prefix-win7`, the settings `~/.config/win4wine/win7-session.json` and the session
   "**Windows 7 Shell (Wine, X11)**". It can be set up beside the XP and ReactOS shells (they share Wine and the bridge).
 - Windows 7's Aero cursors are installed; with `--greeter` the login screen is Windows 7's logon screen too.
-- `--theme` and `--wayland` are not available for it yet; `--dpi` is.
+- With `--wayland`, the Wayland session "Windows 7 Shell (Wine, Wayland)" is installed too (even more experimental than X11;
+  [docs/wayland.md](../../docs/wayland.md)).
+- `--theme classic` gives Windows 7's "Windows Classic" theme (the default is `basic`). Later, run setup.sh again with `--theme`
+  or `.local/bin/w4w win7 theme .local/prefix-win7 basic|classic`. `--dpi` is available too.
 - Tested with Japanese Windows 7 Professional SP1. English was tried with that media's strings (MUI) replaced by those of the English language pack (KB2483139); English installation media itself has not been tried yet. The language follows the media, and English Windows 7 is set up with the English locale (`en_US.UTF-8`). Details: [docs/windows7.md](../../docs/windows7.md) (Japanese).
+
+## The Windows 2000 shell
+
+With a Windows 2000 Professional SP4 ISO (with SP4 integrated), Windows 2000's shell can be set up:
+
+```sh
+scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
+```
+
+- Only the files the shell uses are extracted from the ISO's `I386` into `.local/assets-win2k`. The media decides the language
+  (Japanese and English). Media with an unofficial extended kernel integrated do not work ("メディア" in
+  [docs/win2k.md](../../docs/win2k.md)).
+- The prefix is `.local/prefix-win2k`, the settings `~/.config/win4wine/win2k-session.json` and the session
+  "**Windows 2000 Shell (Wine, X11)**". It can be set up beside the other shells (they share Wine and the bridge).
+- Windows 2000's cursors are installed; with `--greeter` the login screen is Windows 2000's logon screen too.
+- With `--wayland`, the Wayland session "Windows 2000 Shell (Wine, Wayland)" is installed too (even more experimental than X11).
+  `--dpi` is available; `--theme` is not (Windows 2000's Appearance tab changes the look).
+- Based on yuyukkuri's PR #14. What works and the limits: [docs/win2k.md](../../docs/win2k.md) (Japanese).
 
 ## ARM64 machines (Box64, experimental)
 
@@ -219,7 +241,7 @@ Restart the display manager (or reboot).
 | `cursor_theme` | `win4wine-xp` | cursor theme; `null` for none |
 | `shutdown_command`, `reboot_command` | `systemctl --no-ask-password poweroff` / `reboot` | commands run by Turn Off Computer |
 | `outputs` | (none) | the Wayland session's settings per output, e.g. `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}` (`mode` too; `wlr-randr` lists the names) |
-| `shell` | `xp` | `reactos` for ReactOS's shell (setup.sh writes it into `reactos-session.json`), `win7` for Windows 7's (`win7-session.json`) |
+| `shell` | `xp` | `reactos` for ReactOS's shell (setup.sh writes it into `reactos-session.json`), `win7` for Windows 7's (`win7-session.json`), `win2k` for Windows 2000's (`win2k-session.json`) |
 | `primary` | the leftmost output | the output the Wayland session makes Win32's primary monitor; XP's desktop and taskbar are on it |
 | `composite` | `true` | the X server keeps the contents of Wine's windows (Composite's automatic redirection): moving or closing a window no longer shows the Wine windows below black until they repaint. `false` turns it off |
 | `removable` | `true` | mount USB sticks and memory cards as they are plugged in and show them in My Computer (needs `udisks2`; every shell). The XP shell asks for the password of LUKS-encrypted ones. `false` leaves them unmounted; `{"forget_autoplay": true}` also drops at each logon what AutoPlay's "Always do the selected action" kept |

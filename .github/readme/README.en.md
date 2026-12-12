@@ -48,7 +48,13 @@ With a Windows 7 SP1 x64 ISO, the Windows 7 shell (experimental) can be set up t
 scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 ```
 
-and choose the session "Windows 7 Shell (Wine, X11)".
+and choose the session "Windows 7 Shell (Wine, X11)". The Windows 2000 shell comes from a Windows 2000 Professional SP4 ISO:
+
+```sh
+scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
+```
+
+and its session is "Windows 2000 Shell (Wine, X11)".
 
 Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/mikuta0407/win4wine/releases) page; master is work
 in progress and may not work. To install another release or to update, pick a tag as in
@@ -129,9 +135,13 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
   Japanese). The X11 session is the one to try first.
 - **ReactOS shell (optional)**: the session with ReactOS 0.4.16's explorer instead of XP's, in Japanese or English; it can be set
   up beside the XP shell.
-- **Windows 7 shell (optional, experimental)**: the session with Windows 7 SP1 x64's explorer (the Windows 7 Basic look; no Aero
+- **Windows 7 shell (optional, experimental)**: the session with Windows 7 SP1 x64's explorer (the Windows 7 Basic or Windows Classic look; no Aero
   glass yet). The Start menu, taskbar, notification area and folder windows work, and Linux applications are grouped per
   application on the taskbar. Tested with Japanese Windows 7, and in English with its strings replaced by the English language pack's.
+- **Windows 2000 shell (optional)**: the session with Windows 2000 Professional SP4's explorer. The Start menu, taskbar, folder
+  windows (with the Folders, Favorites and History bars), Control Panel (Display, Date/Time, network, users, power and more, which
+  change the Linux settings), and the logon and lock screens work. Japanese and English media
+  ([docs/win2k.md](../../docs/win2k.md), in Japanese).
 
 <table>
   <tr>
@@ -155,9 +165,35 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
     </td>
   </tr>
   <tr>
+    <td align="center" width="50%">
+      <img src="../../docs/images/screenshot-win7-classic.png" alt="The Windows 7 shell's Computer window and Start menu with the Windows Classic theme" width="400" /><br />
+      Windows 7's Windows Classic (<code>--theme classic</code>)
+    </td>
+    <td align="center" width="50%">
+      <img src="../../docs/images/screenshot-win7-personalize.png" alt="Windows 7's Personalization and Screen Saver Settings" width="400" /><br />
+      Windows 7's Personalization (themes, window color, sounds, screen saver)
+    </td>
+  </tr>
+  <tr>
     <td align="center" colspan="2">
       <img src="../../docs/images/screenshot-win7-logon.png" alt="Choosing a user on the Windows 7 logon screen" width="400" /><br />
       The Windows 7 logon screen (<code>--greeter</code>)
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="../../docs/images/screenshot-win2k.png" alt="The Windows 2000 shell's Start menu with Linux and Windows applications" width="800" /><br />
+      The Windows 2000 shell (<code>--shell win2k</code>; experimental; Japanese media shown)
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="../../docs/images/screenshot-settings-win2k.png" alt="Windows 2000's Control Panel and Display Properties beside a Linux terminal showing the same resolution" width="400" /><br />
+      Windows 2000's Display Properties change the Linux resolution
+    </td>
+    <td align="center" width="50%">
+      <img src="../../docs/images/screenshot-win2k-logon.png" alt="The Windows 2000 logon screen" width="400" /><br />
+      The Windows 2000 logon screen (<code>--greeter</code>)
     </td>
   </tr>
   <tr>
@@ -175,7 +211,7 @@ With a Windows 7 ISO, it can also run **Windows 7's shell** (the Windows 7 Basic
 ## Caution
 
 > [!WARNING]
-> - **Obtain the Windows XP (and Windows 7) ISO yourself.** Neither this repository nor its scripts download any Microsoft files.
+> - **Obtain the Windows XP (and Windows 7, Windows 2000) ISO yourself.** Neither this repository nor its scripts download any Microsoft files.
 >   Follow Microsoft's license terms for the ISO and the files extracted from it.
 > - **Use at your own risk.** The author is not responsible for data loss or any other problems.
 > - This is an unofficial project, not affiliated with Microsoft or the Wine project.
@@ -215,11 +251,12 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
   support, `xp.sh` and more.
 - [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in Wine 0094).
 - [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
+- [yuyukkuri](https://github.com/yuyukkuri): the Windows 2000 shell (PR #14, the base of its extraction, prefix, Wine patches, logon screen and more).
 - [chrisnew](https://github.com/chrisnew) (Christian R.; [LunaticOS](https://github.com/chrisnew/LunaticOS)): the WM in C (`bridge-wm/wm.c`), ghost windows and End Program for programs that do not answer, frames for Linux dialogs, full screen, Alt+Tab's order, Wine fixes (marked "LunaticOS" in docs/patches.md), USB sticks and disc images, network drives and sharing, user accounts and access rights, printers, screen savers and the lock screen, and more.
 
 ## License
 
 [LGPL-2.1-or-later](../../LICENSE), the same as Wine. It covers only the code and patches in this repository,
 except `wayland/patches/labwc/` (GPL-2.0-only, as labwc) and `wayland/patches/wlroots/` (MIT, as wlroots).
-The Windows XP and Windows 7 files, and the XP and Windows 7 screens in the screenshots, are copyrighted by Microsoft.
+The Windows XP, Windows 7 and Windows 2000 files, and their screens in the screenshots, are copyrighted by Microsoft.
 The ReactOS files that the ReactOS shell uses are under ReactOS's licenses (GPL-2.0-or-later; most of its DLLs LGPL-2.1-or-later).
