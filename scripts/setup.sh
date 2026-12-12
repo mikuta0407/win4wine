@@ -221,17 +221,16 @@ arch_packages() {
         cabextract xorg-server-xvfb xorg-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
         # Mouse Properties' settings (xinput)
-        xorg-server xorg-xsetroot xorg-setxkbmap xorg-xinput xterm python python-xlib
-        python-gobject glib2 gdk-pixbuf2 librsvg
-        # the WM, the tray bridge and the lock screen (bridge-wm/wm.c, tray.c,
-        # greeter/xp-lock.c; libxcb, glib2, gdk-pixbuf2, pango and cairo have
-        # their headers)
-        libxcb pango cairo
+        xorg-server xorg-xsetroot xorg-setxkbmap xorg-xinput xterm
+        # the WM, the tray bridge, the session's programs, the lock screens, the
+        # logon screens and the permission prompt, all in C (bridge-wm/*.c,
+        # session/*.c, greeter/*.c; these packages have their headers)
+        libxcb glib2 gdk-pixbuf2 librsvg pango cairo
+        # prefix creation and media extraction (prefix/, extract/; the wallpaper
+        # is converted with GdkPixbuf)
+        python python-gobject
         # My Network Places: mDNS (session/network-places.c; enable avahi-daemon.service)
         avahi
-        # the password prompt for administrator rights (greeter/permission.c),
-        # which polkit's agent (session/polkit-agent.c) shows
-        python-cairo gtk3 pango
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c)
         udisks2 polkit
         # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
@@ -257,7 +256,8 @@ arch_packages() {
         packages+=(noto-fonts-cjk)
     fi
     if [[ $greeter == yes ]]; then
-        packages+=(lightdm lightdm-gtk-greeter gtk3 python-cairo)
+        # (Arch's lightdm has the liblightdm-gobject the logon screens load)
+        packages+=(lightdm lightdm-gtk-greeter)
     elif [[ -z $(arch_display_manager) ]]; then
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
@@ -296,17 +296,17 @@ else
         cabextract p7zip-full xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
         # Mouse Properties' settings (xinput)
-        xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm python3 python3-xlib
-        # the WM, the tray bridge, the session's watches and the lock screen
-        # (bridge-wm/wm.c, tray.c, session/*.c, greeter/xp-lock.c)
+        xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm
+        # the WM, the tray bridge, the session's programs, the lock screens, the
+        # logon screens and the permission prompt, all in C (bridge-wm/*.c,
+        # session/*.c, greeter/*.c)
         libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev libxcb-randr0-dev
-        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev
-        python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
+        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev librsvg2-common
+        # prefix creation and media extraction (prefix/, extract/; the wallpaper
+        # is converted with GdkPixbuf)
+        python3 python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0
         # My Network Places: mDNS (session/network-places.c)
         avahi-daemon
-        # the password prompt for administrator rights (greeter/permission.c),
-        # which polkit's agent (session/polkit-agent.c) shows
-        python3-cairo python3-gi-cairo gir1.2-pango-1.0 gir1.2-gtk-3.0
         # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c),
         # without a password in the session
         udisks2 polkitd pkexec libpam-systemd
@@ -339,7 +339,8 @@ else
         packages+=(fonts-noto-cjk)
     fi
     if [[ $greeter == yes ]]; then
-        packages+=(lightdm lightdm-gtk-greeter gir1.2-lightdm-1 gir1.2-gtk-3.0 python3-gi-cairo)
+        # (the logon screens load liblightdm-gobject; lightdm-gtk-greeter is their fallback)
+        packages+=(lightdm lightdm-gtk-greeter liblightdm-gobject-1-0)
     elif [[ ! -e /etc/X11/default-display-manager ]]; then
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)

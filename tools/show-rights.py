@@ -15,7 +15,7 @@ import pwd
 import stat
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'session'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tests' / 'lib'))
 import posix_acl  # noqa: E402
 import wine_dacl  # noqa: E402
 
