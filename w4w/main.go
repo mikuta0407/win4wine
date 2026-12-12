@@ -1,0 +1,69 @@
+// Command w4w runs win4wine's tools: one subcommand for each Python script
+// it replaces, with the same arguments and results.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"win4wine/w4w/internal/create"
+	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/extract"
+	"win4wine/w4w/internal/extractreactos"
+	"win4wine/w4w/internal/extractwin2k"
+	"win4wine/w4w/internal/extractwin7"
+	"win4wine/w4w/internal/extras"
+	"win4wine/w4w/internal/migrate"
+	"win4wine/w4w/internal/pins"
+	"win4wine/w4w/internal/reactos"
+	"win4wine/w4w/internal/stage"
+	"win4wine/w4w/internal/win2k"
+	"win4wine/w4w/internal/win7"
+	"win4wine/w4w/internal/xpprefix"
+)
+
+type command struct {
+	name   string
+	script string
+	main   func([]string) int
+}
+
+var commands = []command{
+	{"extract", "extract/extract.py", extract.Main},
+	{"extract-win7", "extract/win7.py", extractwin7.Main},
+	{"extract-win2k", "extract/win2k.py", extractwin2k.Main},
+	{"extract-reactos", "extract/reactos.py", extractreactos.Main},
+	{"create", "prefix/create.py", create.Main},
+	{"stage", "prefix/stage.py", stage.Main},
+	{"extras", "prefix/extras.py", extras.Main},
+	{"migrate", "prefix/migrate.py", migrate.Main},
+	{"win7", "prefix/win7.py", win7.Main},
+	{"reactos", "prefix/reactos.py", reactos.Main},
+	{"win2k", "prefix/win2k.py", win2k.Main},
+	{"xp-prefix", "xp-explorer/scripts/prefix.py", xpprefix.Main},
+	{"pins", "xp-explorer/scripts/pins.py", pins.Main},
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: w4w COMMAND [ARG...]")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "Commands (each replaces the script shown):")
+	for _, c := range commands {
+		fmt.Fprintf(os.Stderr, "  %-16s %s\n", c.name, c.script)
+	}
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	for _, c := range commands {
+		if c.name == os.Args[1] {
+			os.Exit(exit.Run("w4w "+c.name, func() int { return c.main(os.Args[2:]) }))
+		}
+	}
+	fmt.Fprintf(os.Stderr, "w4w: unknown command %q\n\n", os.Args[1])
+	usage()
+	os.Exit(2)
+}

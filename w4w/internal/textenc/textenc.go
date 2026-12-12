@@ -1,0 +1,299 @@
+// Package textenc decodes and encodes text as Python's codecs do: latin-1,
+// cp1252 and cp932 (with errors='replace'), UTF-16 with or without its byte
+// order mark, and UTF-8 with errors='replace'. Decoded text is a Go string
+// (UTF-8) of the same code points as Python's str.
+package textenc
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+// Latin1 is bytes.decode('latin-1').
+func Latin1(data []byte) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, c := range data {
+		b.WriteRune(rune(c))
+	}
+	return b.String()
+}
+
+// CP1252 is bytes.decode('cp1252', 'replace').
+func CP1252(data []byte) string {
+	var b strings.Builder
+	for _, c := range data {
+		if r := cp1252Table[c]; r >= 0 {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune(utf8.RuneError)
+		}
+	}
+	return b.String()
+}
+
+var cp932Row [256]int
+
+func init() {
+	for i := range cp932Row {
+		cp932Row[i] = -1
+	}
+	for i, c := range cp932Leads {
+		cp932Row[c] = i
+	}
+}
+
+// CP932 is bytes.decode('cp932', 'replace'): a byte that does not start a
+// character is replaced, and the decoding goes on at the next byte.
+func CP932(data []byte) string {
+	var b strings.Builder
+	for i := 0; i < len(data); {
+		c := data[i]
+		if r := cp932Single[c]; r >= 0 {
+			b.WriteRune(r)
+			i++
+			continue
+		}
+		if row := cp932Row[c]; row >= 0 && i+1 < len(data) {
+			t := data[i+1]
+			if t >= 0x40 && t <= 0xfc {
+				if r := cp932Pairs[row][t-0x40]; r != 0 {
+					b.WriteRune(rune(r))
+					i += 2
+					continue
+				}
+			}
+		}
+		b.WriteRune(utf8.RuneError)
+		i++
+	}
+	return b.String()
+}
+
+// Decode decodes DATA with one of Python's codec names used by win4wine:
+// latin-1, cp1252, cp932 (errors='replace' for the last two).
+func Decode(data []byte, encoding string) (string, error) {
+	switch strings.ToLower(strings.ReplaceAll(encoding, "_", "-")) {
+	case "latin-1", "latin1", "iso-8859-1", "iso8859-1":
+		return Latin1(data), nil
+	case "cp1252", "windows-1252":
+		return CP1252(data), nil
+	case "cp932", "ms932", "windows-31j", "mskanji":
+		return CP932(data), nil
+	case "utf-8", "utf8":
+		return UTF8Replace(data), nil
+	}
+	return "", fmt.Errorf("unknown encoding: %s", encoding)
+}
+
+// DecodeError is Python's UnicodeDecodeError. The strict decoders panic
+// with one, as Python raises it; exit.Run reports it with status 1.
+type DecodeError struct {
+	Codec  string
+	Start  int
+	End    int
+	Reason string
+}
+
+func (e *DecodeError) Error() string {
+	if e.End-e.Start == 1 {
+		return fmt.Sprintf("'%s' codec can't decode byte at position %d: %s", e.Codec, e.Start, e.Reason)
+	}
+	return fmt.Sprintf("'%s' codec can't decode bytes in position %d-%d: %s", e.Codec, e.Start, e.End-1, e.Reason)
+}
+
+// UTF16LE is bytes.decode('utf-16-le'), strict: a lone surrogate or a
+// trailing odd byte panics with a *DecodeError.
+func UTF16LE(data []byte) string {
+	return utf16Strict(data, false, 0, "utf-16-le")
+}
+
+// UTF16LEReplace is bytes.decode('utf-16-le', 'replace'): a lone surrogate
+// and a trailing odd byte become U+FFFD.
+func UTF16LEReplace(data []byte) string {
+	return utf16Decode(data, false)
+}
+
+func unit(data []byte, i int, big bool) uint16 {
+	if big {
+		return uint16(data[2*i])<<8 | uint16(data[2*i+1])
+	}
+	return uint16(data[2*i]) | uint16(data[2*i+1])<<8
+}
+
+func utf16Decode(data []byte, big bool) string {
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = unit(data, i, big)
+	}
+	s := string(utf16.Decode(units))
+	if len(data)%2 == 1 {
+		s += string(utf8.RuneError)
+	}
+	return s
+}
+
+// utf16Strict decodes as Python's strict UTF-16 codecs; OFFSET is where
+// DATA starts in the bytes Python was given (after a byte order mark).
+func utf16Strict(data []byte, big bool, offset int, codec string) string {
+	n := len(data) / 2
+	units := make([]uint16, n)
+	for i := range units {
+		units[i] = unit(data, i, big)
+	}
+	for i := 0; i < n; i++ {
+		u := units[i]
+		switch {
+		case u >= 0xd800 && u < 0xdc00:
+			if i+1 >= n {
+				if len(data)%2 == 1 {
+					panic(&DecodeError{codec, offset + 2*i, offset + len(data), "unexpected end of data"})
+				}
+				panic(&DecodeError{codec, offset + 2*i, offset + 2*i + 2, "unexpected end of data"})
+			}
+			if v := units[i+1]; v < 0xdc00 || v >= 0xe000 {
+				panic(&DecodeError{codec, offset + 2*i, offset + 2*i + 2, "illegal UTF-16 surrogate"})
+			}
+			i++
+		case u >= 0xdc00 && u < 0xe000:
+			panic(&DecodeError{codec, offset + 2*i, offset + 2*i + 2, "illegal encoding"})
+		}
+	}
+	if len(data)%2 == 1 {
+		panic(&DecodeError{codec, offset + len(data) - 1, offset + len(data), "truncated data"})
+	}
+	return string(utf16.Decode(units))
+}
+
+// UTF16 is bytes.decode('utf-16'), strict: the byte order mark, when there
+// is one, gives the byte order and is dropped; without one the text is
+// little-endian.
+func UTF16(data []byte) string {
+	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) {
+		return utf16Strict(data[2:], false, 2, "utf-16")
+	}
+	if bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+		return utf16Strict(data[2:], true, 2, "utf-16")
+	}
+	return utf16Strict(data, false, 0, "utf-16")
+}
+
+// UTF16Replace is bytes.decode('utf-16', 'replace').
+func UTF16Replace(data []byte) string {
+	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) {
+		return utf16Decode(data[2:], false)
+	}
+	if bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+		return utf16Decode(data[2:], true)
+	}
+	return utf16Decode(data, false)
+}
+
+// UTF16LEBytes is str.encode('utf-16-le').
+func UTF16LEBytes(s string) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 2*len(units))
+	for i, u := range units {
+		out[2*i] = byte(u)
+		out[2*i+1] = byte(u >> 8)
+	}
+	return out
+}
+
+// UTF16Bytes is str.encode('utf-16') on a little-endian machine: a byte
+// order mark, then UTF-16LE.
+func UTF16Bytes(s string) []byte {
+	return append([]byte{0xff, 0xfe}, UTF16LEBytes(s)...)
+}
+
+// WriteUTF16 is Path.write_text(text, encoding='utf-16').
+func WriteUTF16(path, text string) error {
+	return os.WriteFile(path, UTF16Bytes(text), 0o666)
+}
+
+// UTF8Replace is bytes.decode('utf-8', 'replace'): each maximal invalid
+// part of a sequence becomes one U+FFFD, as Python replaces them.
+func UTF8Replace(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	var b strings.Builder
+	for i := 0; i < len(data); {
+		c := data[i]
+		if c < 0x80 {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(data[i:])
+		if r != utf8.RuneError || size > 1 {
+			b.WriteRune(r)
+			i += size
+			continue
+		}
+		// Invalid: skip the longest prefix of a well-formed sequence.
+		i += invalidLength(data[i:])
+		b.WriteRune(utf8.RuneError)
+	}
+	return b.String()
+}
+
+// invalidLength is how many bytes Python's decoder replaces with one U+FFFD
+// at the start of DATA, which does not start a valid sequence.
+func invalidLength(data []byte) int {
+	c := data[0]
+	var need int
+	lo, hi := byte(0x80), byte(0xbf)
+	switch {
+	case c >= 0xc2 && c <= 0xdf:
+		need = 1
+	case c == 0xe0:
+		need, lo = 2, 0xa0
+	case c >= 0xe1 && c <= 0xec, c == 0xee, c == 0xef:
+		need = 2
+	case c == 0xed:
+		need, hi = 2, 0x9f
+	case c == 0xf0:
+		need, lo = 3, 0x90
+	case c >= 0xf1 && c <= 0xf3:
+		need = 3
+	case c == 0xf4:
+		need, hi = 3, 0x8f
+	default:
+		return 1
+	}
+	n := 1
+	for k := 0; k < need && n < len(data); k++ {
+		b := data[n]
+		if k > 0 {
+			lo, hi = 0x80, 0xbf
+		}
+		if b < lo || b > hi {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// ReadUTF8Replace is Path.read_text(errors='replace') in a UTF-8 locale,
+// without newline translation (use Universal for read_text's).
+func ReadUTF8Replace(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return UTF8Replace(data), nil
+}
+
+// Universal is the newline translation of read_text(): \r\n and \r become \n.
+func Universal(s string) string {
+	if !strings.Contains(s, "\r") {
+		return s
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
