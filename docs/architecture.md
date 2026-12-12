@@ -480,7 +480,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`extract/extract.py` が利用者の CD から次のものも取り出し、`prefix/extras.py` と
   `prefix/xp_components.py` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、
-  アクセサリとゲーム（電卓、ペイント、WordPad、ブリーフケース、ソリティアなど）と「新規作成」の項目、DirectMusic の GM の音色
+  アクセサリとゲーム（電卓、ペイント、WordPad、外字エディタ、ブリーフケース、ソリティアなど）と「新規作成」の項目、DirectMusic の GM の音色
   （`gm.dls`）。MIDI は Wine の 0266 が Drivers32 から読み込む `swsynth.dll`（`xp-explorer/helpers/swsynth.c`）がこの音色で
   鳴らします。Internet Explorer 6 の HTML のエンジンは iexplore.exe、wmplayer.exe のほか、rundll32.exe と XP の explorer でも使い、
   XP のウィザード（ネットワーク プレースの追加、写真の印刷）が開きます（ほかのプログラムでは mshtml を無効のままにします）。

@@ -48,7 +48,7 @@ import xp_schemes
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 # Bumped when apply() changes; setup.sh applies it again on existing prefixes.
-VERSION = '52'
+VERSION = '53'
 MARKER = '.xp-extras'
 # What goes from .local/bridge to C:\xp\bin.
 HELPERS = ('xptray.exe', 'autoplay.exe', 'startmenu.exe', 'iexplore.exe', 'linux-links.exe', 'linux-launch.exe',
@@ -713,6 +713,17 @@ def install_components(assets, prefix, wine):
     verbs.add(r'HKCR\MIDFile\shell\play\command', None, 'mplay32.exe /play /close "%L"')
     verbs.add(r'HKCR\MIDFile\shell\open', None, '&Open')
     verbs.add(r'HKCR\MIDFile\shell\open\command', None, 'mplay32.exe "%L"')
+    # The EUDC registration XP carries, as prefix/win2k.py plants it: the
+    # code ranges under Nls\Codepage (without them eudcedit.exe exits at
+    # startup) and the default EUDC font of each Far East code page (where
+    # the editor saves and from which text draws the user's characters).
+    eudc_range = r'HKLM\SYSTEM\CurrentControlSet\Control\Nls\Codepage\EUDCCodeRange'
+    for codepage, ranges in (('932', 'F040-F9FC'), ('936', 'AAA1-AFFE,F8A1-FEFE,A140-A7A0'),
+                             ('949', 'C9A1-C9FE,FEA1-FEFE'), ('950', 'FA40-FEFE,8E40-A0FE,8140-8DFE,C6A1-C8FE'),
+                             ('Unicode', 'E000-F8FF')):
+        verbs.add(eudc_range, codepage, ranges)
+    for codepage in ('932', '936', '949', '950'):
+        verbs.add(rf'HKCU\EUDC\{codepage}', 'SystemDefaultEUDCFont', r'C:\windows\fonts\EUDC.TTE')
     regedit(wine, prefix, verbs.text())
     copies, items = xp_components.install(assets, prefix, user(prefix), lambda text: regedit(wine, prefix, text),
                                           links, register)

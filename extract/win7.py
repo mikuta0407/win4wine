@@ -27,7 +27,7 @@ import media  # noqa: E402
 RT_GROUP_ICON = 14
 
 # Bump when the extracted files change; setup.sh then extracts again.
-EXTRACT_VERSION = 34
+EXTRACT_VERSION = 35
 # The image's language -> our language (the session's and the prefix's).
 LANGUAGES = {'ja-JP': 'ja', 'en-US': 'en'}
 # Windows 7's shell and the DLLs it uses from Windows 7 (prefix/win7.py says which
@@ -214,7 +214,8 @@ QUICK_LAUNCH = ('Shows Desktop.lnk', 'Window Switcher.lnk', 'desktop.ini')
 # of its strings in the language (FILE.mui). A component's manifest says where
 # its files go, its Start menu shortcuts and its registry entries.
 # accessories: Calculator, Character Map, Paint, WordPad, Sound Recorder,
-# Snipping Tool, Sticky Notes, the ribbon of Paint and WordPad, the Briefcase,
+# Snipping Tool, Sticky Notes, Private Character Editor (and the help pane's
+# proxy, which it creates at startup and stops without), the ribbon of Paint and WordPad, the Briefcase,
 # MFC (WordPad).
 # games: those that need no network. data: Jet 4.0, DAO and the 32-bit data
 # access components (ADO, OLE DB), for programs with a database (Windows 7
@@ -222,7 +223,7 @@ QUICK_LAUNCH = ('Shows Desktop.lnk', 'Window Switcher.lnk', 'desktop.ini')
 APPS = {
     'accessories': tuple(('amd64', name) for name in (
         'calc.exe', 'charmap.exe', 'mspaint.exe', 'wordpad.exe', 'SoundRecorder.exe', 'SnippingTool.exe',
-        'StikyNot.exe', 'UIRibbon.dll', 'syncui.dll', 'mfc42u.dll')) + (('wow64', 'UIRibbon.dll'), ('wow64', 'syncui.dll')),
+        'StikyNot.exe', 'eudcedit.exe', 'helppaneproxy.dll', 'UIRibbon.dll', 'syncui.dll', 'mfc42u.dll')) + (('wow64', 'UIRibbon.dll'), ('wow64', 'syncui.dll')),
     'games': tuple(('amd64', name) for name in (
         'Solitaire.exe', 'SpiderSolitaire.exe', 'FreeCell.exe', 'Hearts.exe', 'MineSweeper.exe', 'PurblePlace.exe',
         'Mahjong.exe', 'Chess.exe', 'CardGames.dll')),

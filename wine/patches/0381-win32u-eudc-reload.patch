@@ -1,0 +1,57 @@
+From: yuyukkuri <yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] win32u: a re-enabled EUDC font is read again
+
+Purpose: characters saved in the Private Character Editor show their
+new shapes in the editor's process (yuyukkuri's PR #14, 0203).
+Windows behavior (measured by the PR on Windows 2000): EnableEUDC(FALSE)
+drops the font and its file mapping, the editor rewrites the same file,
+and EnableEUDC(TRUE) draws the new file's glyphs.
+Wine before (0379): the load was skipped when the registered path had
+not changed, so the process kept the glyphs from before the save.
+Change: every load removes the loaded file and adds it again, and
+counts in the timestamp.
+Scope: every process with a registered EUDC font.
+---
+ dlls/win32u/font.c | 28 +++++++++++++++-------------
+ 1 file changed, 15 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index f38db28..d20a096 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6939,20 +6939,22 @@ static void eudc_load_font(void)
+         && info->Type == REG_SZ
+         && (path = get_nt_path( (WCHAR *)info->Data )))
+     {
+-        if (!eudc_loaded_file || wcscmp( eudc_loaded_file, path ))
++        /* Reload unconditionally: the caller reaches this on a
++         * disable->enable transition, and the genuine system
++         * re-reads the file there -- the editor rewrites the
++         * same path around the toggle, so a path comparison
++         * would keep the stale glyphs. */
++        if (eudc_loaded_file)
+         {
+-            if (eudc_loaded_file)
+-            {
+-                remove_font_resource( eudc_loaded_file, 0 );
+-                free( eudc_loaded_file );
+-                eudc_loaded_file = NULL;
+-            }
+-            if (add_font_resource( path, 0 ))
+-            {
+-                eudc_loaded_file = path;
+-                path = NULL;
+-                eudc_timestamp++;
+-            }
++            remove_font_resource( eudc_loaded_file, 0 );
++            free( eudc_loaded_file );
++            eudc_loaded_file = NULL;
++        }
++        if (add_font_resource( path, 0 ))
++        {
++            eudc_loaded_file = path;
++            path = NULL;
++            eudc_timestamp++;
+         }
+         free( path );
+     }

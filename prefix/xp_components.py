@@ -31,10 +31,14 @@ COMPONENTS = {
 }
 # SYSSETUP.INF's Start menu sections and the programs taken from each.
 SYSSETUP = 'syssetup.inf'
-SYSSETUP_ITEMS = {'Accessories': ('cmd.exe', 'notepad.exe'), 'Accessibility': ('magnify.exe', 'osk.exe')}
+# eudcedit.exe (Private Character Editor) is in Accessories on Japanese XP;
+# English XP's SYSSETUP.INF takes it out of the Start menu again.
+SYSSETUP_ITEMS = {'Accessories': ('cmd.exe', 'notepad.exe', 'eudcedit.exe'), 'Accessibility': ('magnify.exe', 'osk.exe')}
 # Files that XP's setup copies as part of the system, which these programs
 # need: {name: directory IDs}. Notepad is in both the Windows folder and system32.
 SYSTEM_FILES = {'notepad.exe': ('10', '11'), 'magnify.exe': ('11',), 'osk.exe': ('11',),
+                # Private Character Editor (every XP has it)
+                'eudcedit.exe': ('11',),
                 # On-Screen Keyboard's switch input library and its helper
                 'msswch.dll': ('11',), 'msswchx.exe': ('11',),
                 # Magnifier's hook
@@ -198,7 +202,7 @@ def syssetup_items(inf):
             if parts[0].lower() in files:
                 out.append({'name': inf.expand(key), 'folder': groups.get(section.lower(), section),
                             'directory': '11', 'subfolder': '', 'file': parts[1], 'working': ('', ''),
-                            'tip': parts[4]})
+                            'tip': inf.expand(parts[4])})
     return out
 
 

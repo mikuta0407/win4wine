@@ -376,3 +376,6 @@
 0376-user32-icon-color-count.patch
 0377-user32-icon-shrink-average.patch
 0378-win32u-caption-gradient-edges.patch
+0379-gdi32-eudc.patch
+0380-win32u-eudc-glyph-substitution.patch
+0381-win32u-eudc-reload.patch
