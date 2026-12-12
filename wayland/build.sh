@@ -19,16 +19,17 @@ fetch "$src" "$LABWC_URL" "$LABWC_TAG" "$LABWC_COMMIT"
 fetch "$src/subprojects/wlroots" "$WLROOTS_URL" "$WLROOTS_TAG" "$WLROOTS_COMMIT"
 fetch "$src/subprojects/libsfdo" "$LIBSFDO_URL" "$LIBSFDO_TAG" "$LIBSFDO_COMMIT"
 echo '>>> Patching'
+w4w=$("$root/w4w/build.sh" --path)
 # Like wine/build.sh: this checkout's own sources go back to upstream when
 # they were patched with another series; LABWC_SOURCE keeps its edits.
 patch() {  # patch SOURCE PATCHES
     local patches
-    patches=$(python3 "$root/wine/patch-state.py" --digest "$2")
+    patches=$("$w4w" patch-state --digest "$2")
     if [[ -z ${LABWC_SOURCE:-} && $(cat "$1/.git/win4wine-patches" 2>/dev/null) != "$patches" ]]; then
         git -C "$1" reset -q --hard
         git -C "$1" clean -q -f -d  # not the subprojects' own repositories
     fi
-    python3 "$root/wine/patch-state.py" "$1" "$2" --apply
+    "$w4w" patch-state "$1" "$2" --apply
     [[ -n ${LABWC_SOURCE:-} ]] || echo "$patches" > "$1/.git/win4wine-patches"
 }
 patch "$src" "$root/wayland/patches/labwc"
@@ -49,6 +50,6 @@ ninja -C "$build" -j"${JOBS:-6}"
 echo '>>> Installing'
 ninja -C "$build" install
 # The patches this install was built with, for scripts/setup.sh
-python3 "$root/wine/patch-state.py" --digest "$root/wayland/patches/labwc" "$root/wayland/patches/wlroots" \
+"$w4w" patch-state --digest "$root/wayland/patches/labwc" "$root/wayland/patches/wlroots" \
     > "$install/win4wine-patches"
 "$install/bin/labwc" --version

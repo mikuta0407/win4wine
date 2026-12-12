@@ -22,16 +22,21 @@ assets=$local/assets
 prefix=$(realpath -m -- "${XP_PREFIX:-$local/prefix}")
 state=$(realpath -m -- "${XP_LOG:-$local/xp-run}")
 wine=$local/wine-install/bin/wine
-packages='wine cabextract 7zip mingw-w64-gcc xorg-server-xephyr xorg-server-xvfb python-xlib python-gobject python-cairo xterm xorg-xsetroot'
+packages='wine cabextract 7zip mingw-w64-gcc xorg-server-xephyr xorg-server-xvfb go xterm xorg-xsetroot'
 
 need() {
     local tool missing=()
     for tool in "$@"; do command -v "$tool" >/dev/null || missing+=("$tool"); done
-    python3 -c 'import Xlib, gi, cairo' 2>/dev/null || missing+=(python-xlib)
     if ((${#missing[@]})); then
         printf 'Missing %s: sudo pacman -S --needed %s\n' "${missing[*]}" "$packages" >&2
         exit 1
     fi
+}
+
+# The tools in Go (w4w/), built on first use in this run
+w4w() {
+    [[ -n ${w4w_binary:-} ]] || w4w_binary=$("$root/w4w/build.sh" --path)
+    "$w4w_binary" "$@"
 }
 
 # Our nested display: the one recorded by the last run while its Xephyr is alive.
@@ -50,27 +55,27 @@ stop_prefix() {
 # Files that XP Explorer's additions brought, for an extraction made before them.
 add_media_files() {
     local added
-    read -r -a added <<< "$(python3 "$root/extract/extract.py" --missing "$assets")"
+    read -r -a added <<< "$(w4w extract --missing "$assets")"
     ((${#added[@]})) || return 0
     [[ -n ${1:-} && -e ${1:-} ]] ||
         { echo "The extraction lacks ${added[*]}: run $0 setup /path/to/the.iso again" >&2; exit 1; }
     echo "Adding ${added[*]} to the extraction"
     mkdir -p "$local/tmp"
-    TMPDIR=$local/tmp python3 "$root/extract/extract.py" "${added[@]/#/--only=}" "$1" "$assets"
+    TMPDIR=$local/tmp w4w extract "${added[@]/#/--only=}" "$1" "$assets"
 }
 
-# XP Explorer's additions (prefix/extras.py), as scripts/setup.sh adds them:
+# XP Explorer's additions (w4w extras), as scripts/setup.sh adds them:
 # the notification area's icons, Display Properties, IE6, XP's sounds and so
 # on; again when they change or after a Wine build.
 add_extras() {
-    python3 "$root/prefix/extras.py" "$prefix" --check "$wine" && return 0
+    w4w extras "$prefix" --check "$wine" && return 0
     need xvfb-run
     echo "Adding the XP Explorer additions to the prefix (log: .local/prefix.log)"
     stop_prefix
     xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
-        python3 "$1/prefix/extras.py" "$2" --wine "$3" &&
+        "$1/.local/bin/w4w" extras "$2" --wine "$3" &&
         "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
-        python3 "$1/xp-explorer/scripts/pins.py" "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
+        "$1/.local/bin/w4w" pins "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
         >> "$local/prefix.log" 2>&1 ||
         { tail -20 "$local/prefix.log" >&2; echo 'The XP Explorer additions failed; see .local/prefix.log' >&2; exit 1; }
     stop_prefix
@@ -79,10 +84,10 @@ add_extras() {
 case ${1:-} in
 setup)
     media=$(realpath -e -- "${2:?usage: $0 setup /path/to/WindowsXP-SP3.iso}")
-    need cabextract 7z i686-w64-mingw32-gcc x86_64-w64-mingw32-gcc xvfb-run Xephyr
+    need go cabextract 7z i686-w64-mingw32-gcc x86_64-w64-mingw32-gcc xvfb-run Xephyr
     [[ $root != *[[:space:]]* ]] || { echo "The checkout path must not contain spaces: $root" >&2; exit 2; }
     mkdir -p "$local"
-    patches=$(python3 "$root/wine/patch-state.py" --digest "$root/wine/patches")
+    patches=$(w4w patch-state --digest "$root/wine/patches")
     if [[ -x $wine && $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]]; then
         echo "Wine: built ($("$wine" --version))"
     else
@@ -93,7 +98,7 @@ setup)
     "$root/bridge-wm/build.sh"
     if [[ ! -f $assets/manifest.json ]]; then
         mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp python3 "$root/extract/extract.py" "$media" "$assets"
+        TMPDIR=$local/tmp w4w extract "$media" "$assets"
     fi
     # run takes it again for files that a later version extracts.
     echo "$media" > "$local/media-path"
@@ -101,10 +106,10 @@ setup)
     if [[ ! -f $prefix/xp-shell.json ]]; then
         [[ ! -e $prefix ]] || { echo "$prefix exists but is incomplete; move it away and run again" >&2; exit 1; }
         theme=${XP_THEME:-luna}
-        xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/create.py" "$assets" "$prefix" \
+        xvfb-run -a -s '-screen 0 1280x800x24' "$("$root/w4w/build.sh" --path)" create "$assets" "$prefix" \
             --home "$HOME" --wine "$wine" > "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; echo 'Prefix creation failed; see .local/prefix.log' >&2; exit 1; }
-        WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' python3 "$root/prefix/display.py" \
+        WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$local/bin/w4w" display \
             --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; echo 'Setting the theme failed; see .local/prefix.log' >&2; exit 1; }
         stop_prefix
@@ -131,18 +136,9 @@ run)
     mkdir -p "$state"
     # The session's settings: the prefix's language, and Start menu > Turn Off
     # Computer ends this window's session, never the machine.
-    language=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("language", "en"))' \
-        "$prefix/xp-shell.json" 2>/dev/null || echo en)
-    python3 - "$state/session.json" "$wine" "$prefix" "$state" "$language" "${XP_WINEDEBUG:-+timestamp,fixme-all}" <<'EOF'
-import json, sys
-path, wine, prefix, state, language, debug = sys.argv[1:]
-settings = dict(wine=wine, prefix=prefix, state=state, debug=debug,
-                locale='ja_JP.UTF-8' if language == 'ja' else 'en_US.UTF-8',
-                shutdown_command=['true'], reboot_command=['true'])
-if language == 'ja':
-    settings['input_method'] = 'fcitx5'
-open(path, 'w').write(json.dumps(settings, indent=2) + '\n')
-EOF
+    language=$(w4w json-get "$prefix/xp-shell.json" language en 2>/dev/null || echo en)
+    w4w xp-session-config "$state/session.json" "$wine" "$prefix" "$state" "$language" \
+        "${XP_WINEDEBUG:-+timestamp,fixme-all}"
     echo "$display" > "$state/display"
     Xephyr "$display" -screen "$size" -dpi 96 -title "XP Shell (debug, $display)" -no-host-grab \
         -nolisten tcp > "$state/xephyr.log" 2>&1 &

@@ -4,15 +4,15 @@
 #include <string.h>
 
 const Shell SHELLS[] = {
-    { "xp", "xp-shell.json", "xp-explorer", "C:\\xp\\xp-explorer.exe", { "prefix/stage.py", NULL },
+    { "xp", "xp-shell.json", "xp-explorer", "C:\\xp\\xp-explorer.exe", { "stage", NULL },
       "xp-splash", true, NULL, NULL, "session.json" },
-    { "reactos", "reactos-shell.json", "ros-explorer", "C:\\ros\\ros-explorer.exe", { "prefix/reactos.py", "stage" },
+    { "reactos", "reactos-shell.json", "ros-explorer", "C:\\ros\\ros-explorer.exe", { "reactos", "stage" },
       NULL, true, "reactos", "reactos", "reactos-session.json" },
-    /* Experimental: Windows 7's x64 explorer (prefix/win7.py). */
-    { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "prefix/win7.py", "stage" },
+    /* Experimental: Windows 7's x64 explorer (w4w win7). */
+    { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "win7", "stage" },
       "w7-splash", true, "win7", "win7", "win7-session.json" },
-    /* Windows 2000's explorer (prefix/win2k.py), after yuyukkuri's PR #14. */
-    { "win2k", "win2k-shell.json", "w2k-explorer", "C:\\win2k\\w2k-explorer.exe", { "prefix/win2k.py", "stage" },
+    /* Windows 2000's explorer (w4w win2k), after yuyukkuri's PR #14. */
+    { "win2k", "win2k-shell.json", "w2k-explorer", "C:\\win2k\\w2k-explorer.exe", { "win2k", "stage" },
       "w2k-splash", true, "win2k", NULL, "win2k-session.json" },
 };
 const size_t SHELL_COUNT = G_N_ELEMENTS(SHELLS);

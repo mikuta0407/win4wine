@@ -50,7 +50,7 @@ if [[ ${1:-} == --update ]]; then
 fi
 if [[ ${1:-} == --win7 ]]; then
     assets=${2:?Usage: greeter/install.sh --win7 ASSETS [SESSION]}
-    ui=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ui_language"])' "$assets/media.json")
+    ui=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" ui_language)
     for f in system32/authui.dll "system32/$ui/authui.dll.mui" system32/imageres.dll branding/basebrd.dll pictures/user.bmp; do
         [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win7.py\n' "$assets/$f" >&2; exit 1; }
     done
@@ -80,7 +80,7 @@ if [[ ${1:-} == --win7 ]]; then
 fi
 if [[ ${1:-} == --win2k ]]; then
     assets=${2:?Usage: greeter/install.sh --win2k ASSETS [SESSION]}
-    lang=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("lang", "en"))' "$assets/media.json")
+    lang=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" lang en)
     fonts=(fonts/tahoma.ttf fonts/tahomabd.ttf)
     [[ $lang != ja ]] || fonts+=(fonts/msgothic.ttc)
     for f in system32/msgina.dll system32/winlogon.exe "${fonts[@]}"; do
@@ -144,7 +144,7 @@ sudo rm -rf "$share/code"
 sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"
 fonts=(fonts/msgothic.ttc fonts/arial.ttf)
-if [[ $(python3 "$root/extract/media.py" "$assets") != ja ]]; then
+if [[ $("$("$root/w4w/build.sh" --path)" media "$assets") != ja ]]; then
     # Western XP draws the screen in Arial, Tahoma and Franklin Gothic Medium with
     # their own bold and italic faces, its dialog in Microsoft Sans Serif.
     fonts+=(fonts/{arialbd,arialbi,ariali,tahoma,tahomabd,framd,framdit,micross}.ttf)

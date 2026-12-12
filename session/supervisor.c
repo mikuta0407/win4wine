@@ -58,8 +58,8 @@
 #define LOCK_PAM "/etc/pam.d/win4wine-lock"
 /* polkit's setuid helper checks the password for the permission prompt (package polkitd) */
 #define POLKIT_HELPER "/usr/lib/polkit-1/polkit-agent-helper-1"
-/* What runs the Python parts that are not in C yet */
-#define PYTHON "python3"
+/* The prefix tools, in Go (w4w/; scripts/setup.sh builds them) */
+#define W4W ".local/bin/w4w"
 
 typedef void (*Task)(void);
 typedef struct {
@@ -704,11 +704,6 @@ static Proc *restart_input_method(GArray *restarts)
 }
 
 /* Helpers started once the shell is up ----------------------------------------- */
-
-static char *python_script(const char *relative)
-{
-    return path(S.root, relative, NULL);
-}
 
 /* Once the shell is up: put the Linux applications into the Start menu and
  * follow changes. The menu keeps them between sessions, so it has them from
@@ -1559,8 +1554,8 @@ static void run(void)
     g_strfreev(input);
     g_free(settings);
     /* Install only the shell family in this dedicated prefix. Runtime overrides select them. */
-    char *stage = python_script(S.shell->stage[0]);
-    char **command = strv_new(PYTHON, stage, NULL);
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, S.shell->stage[0], NULL);
     if (S.shell->stage[1])
         strv_append(&command, S.shell->stage[1]);
     strv_append(&command, S.prefix);
@@ -1568,13 +1563,13 @@ static void run(void)
     strv_append(&command, S.wine);
     int staged = run_command(command, NULL, NULL, false, -1);
     g_strfreev(command);
-    g_free(stage);
+    g_free(w4w);
     if (staged != 0)
-        fatal("%s failed (%d)", S.shell->stage[0], staged);
+        fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
-     * it. stage.py stops any Wine it started; this is for one left from an
+     * it. The stage stops any Wine it started; this is for one left from an
      * earlier session, so that the shell starts the desktop. */
     stop_wine();
     GArray *crashes = g_array_new(FALSE, FALSE, sizeof(double));
