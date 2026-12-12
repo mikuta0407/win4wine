@@ -132,8 +132,9 @@ and Python 3.13's matching rules work as in Python.
   sign, underscores, 0x/0o/0b with base 0, Unicode decimal digits; errors
   carry Python's ValueError message. `Must` panics with it.
 - pyjson: `Object` (a dict: insertion order), `Dumps`, `DumpsIndent`,
-  `DumpsOpts(v, Options{Indent, SortKeys})` as json.dumps (ensure_ascii,
-  ", " and ": ", indent=0 newlines, Python's float repr, NaN/Infinity);
+  `DumpsOpts(v, Options{Indent, SortKeys, Unicode})` as json.dumps
+  (ensure_ascii unless Unicode, which is ensure_ascii=False; ", " and ": ",
+  indent=0 newlines, Python's float repr, NaN/Infinity);
   `Loads`/`Load`/`LoadObject` as json.loads (numbers stay json.Number,
   NaN/Infinity accepted, lone surrogates kept); `Quote`, `DecodeString`.
   Names that are not UTF-8 round-trip as \udc80-\udcff (surrogateescape).
@@ -163,6 +164,16 @@ and Python 3.13's matching rules work as in Python.
   (os.getxattr(..., follow_symlinks=...)).
 - samefile: as prefix/samefile.py, but **call `samefile.Save()` before the
   command returns** (Python saved it at exit with atexit).
+
+### The extractors
+
+The extract package has what the four extractors share: `Files(top)`
+(sorted() of rglob's files: pathlib orders paths by their parts, not as
+strings), `IterDir` (iterdir's unsorted order), `Run` (check=True,
+stdout to /dev/null), `CopyFile`, `Entry` and `Manifest` (manifest.json),
+`SetupSources` (TXTSETUP.SIF), `Compressed` (NAME.EX_) and `IsX86`.
+They take TMPDIR for their temporary folders, as Python's tempfile does
+(Windows 7's install.wim is over 2 GB: keep TMPDIR off a small tmpfs).
 
 ## Pitfalls
 
