@@ -22,13 +22,13 @@ once, as on the reference Windows 7.
 Scope: Windows 7 shell.
 ---
  dlls/win32u/message.c        |  3 +++
- dlls/win32u/sysparams.c      | 33 +++++++++++++++++++++++++++++++++
+ dlls/win32u/sysparams.c      | 35 +++++++++++++++++++++++++++++++++++
  dlls/win32u/win32u_private.h |  1 +
  include/ntuser.h             |  1 +
- 4 files changed, 38 insertions(+)
+ 4 files changed, 40 insertions(+)
 
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index 1f6f0969..7d621af6 100644
+index 1f6f096..7d621af 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -2296,6 +2296,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
@@ -42,18 +42,20 @@ index 1f6f0969..7d621af6 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index b96bd9c7..e6c96f20 100644
+index 1f63970..ae6c423 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -7511,6 +7511,20 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
+@@ -7511,6 +7511,22 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
          if (colors[i] >= 0 && colors[i] < ARRAY_SIZE( system_colors ))
              set_entry( &system_colors[colors[i]], values[i], 0, 0 );
  
 +    /* win4wine: Windows keeps one set of system colors; each Wine process
 +     * keeps the colors it read first. In the Windows 7 shell, Personalization
 +     * sets the colors of a theme from a process of its own, and the desktop
-+     * kept painting the color it read at logon (Windows 7's default, black). */
-+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++     * kept painting the color it read at logon (Windows 7's default, black).
++     * Windows 2000's Display Properties (Appearance) sets them from its own
++     * process too. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
 +    {
 +        HWND *list;
 +        if ((list = list_window_children( get_desktop_window() )))
@@ -66,7 +68,7 @@ index b96bd9c7..e6c96f20 100644
      /* Send WM_SYSCOLORCHANGE message to all windows */
      send_message_timeout( HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0,
                            SMTO_ABORTIFHUNG, 2000, FALSE );
-@@ -7519,6 +7533,25 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
+@@ -7519,6 +7535,25 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
      return TRUE;
  }
  
@@ -93,7 +95,7 @@ index b96bd9c7..e6c96f20 100644
   *	     NtUserSetProcessDpiAwarenessContext    (win32u.@)
   */
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 2026f458..2a51e10c 100644
+index 2026f45..2a51e10 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -163,6 +163,7 @@ extern LONG get_char_dimensions( HDC hdc, TEXTMETRICW *metric, int *height );
@@ -105,7 +107,7 @@ index 2026f458..2a51e10c 100644
  extern RECT get_display_rect( const WCHAR *display );
  extern UINT get_win_monitor_dpi( HWND hwnd, UINT *raw_dpi );
 diff --git a/include/ntuser.h b/include/ntuser.h
-index fe6f01b9..3e09b653 100644
+index fe6f01b..3e09b65 100644
 --- a/include/ntuser.h
 +++ b/include/ntuser.h
 @@ -694,6 +694,7 @@ enum wine_internal_message

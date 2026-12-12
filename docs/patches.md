@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 360 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 362 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -52,7 +52,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 0013 | setupapi: ドッキングステーションが無いと答える | なし |
 | 0014 | wuaueng: 終了時の更新の確認に「更新なし」と答える | なし |
 | 0015 | user32: DestroyReasons を加える | なし |
-| 0016 | user32: SetSysColorsTemp（そのプロセスだけの一時的なシステムの色とブラシ。GetSysColor・GetSysColorBrush がそれを返す）。XP の画面のプロパティが配色の見本を描くのに使う（AshesTom） | なし |
+| 0016 | user32: SetSysColorsTemp（そのプロセスだけの一時的なシステムの色とブラシ。GetSysColor・GetSysColorBrush がそれを返す）。XP の画面のプロパティが配色の見本を描くのに使う（AshesTom）。win32u が描くもの（DrawCaptionTemp など）にも届くのは 0362 | なし |
 | 0017 | winmm: PlaySound のサウンドのパスの環境変数を展開する（XP のサウンドの設定は `%SystemRoot%\media\...`）。XP の起動・ログオフ・エラーなどの音が鳴る（AshesTom）。パスの無いファイル名（Windows 2000 のサウンドの設定は `chord.wav`）は、ほかで見つからなければ Windows ディレクトリの Media から開く（Windows と同じ） | なし |
 | 0018 | kernelbase: GetGeoInfo の GEO_FRIENDLYNAME と GEO_OFFICIALNAME に国の英語名を返す。XP の「地域と言語のオプション」が開く（AshesTom） | なし |
 
@@ -103,7 +103,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 0049 | user32: 拡大の壁紙を描く（ReactOS のシェルの「合わせる」「塗りつぶす」も） | あり |
 | 0050 | win32u: 「クリック後にメニュー項目をフェードアウトする」を無効と答える（窓の不透明度を出せないので、選んだ項目がログオフの灰色の画面に残った） | あり |
 | 0051 | win32u: ほかのプロセスの窓の SetWindowPlacement（窓のスレッドに送って設定させる）。XP と Windows 7 の「デスクトップの表示」（タスクバー、右端のボタン、クイック起動、Win+D）が、最小化した窓を 2 回目に元に戻す。呼んだ側のプロセスが前面なら、戻した窓を前面にする（Windows では呼んだ側が前面の権利で戻す。Wayland のセッションでスタート ボタンが前面に残っていた）（実機で確認） | あり |
-| 0052 | user32, win32u: XP の最小化・最大化・元に戻すときのタイトルバーのアニメーション（DrawAnimatedRects の IDANI_CAPTION、タスク バンドとの間を 200 ms で動く）。SPI_GETANIMATION と SPI_SETANIMATION は WindowMetrics\MinAnimate を読み書きする（Windows と同じく既定はオン。Wine 全体）（AshesTom） | あり（XP のセッション） |
+| 0052 | user32, win32u: XP と Windows 2000 の最小化・最大化・元に戻すときのタイトルバーのアニメーション（DrawAnimatedRects の IDANI_CAPTION、タスク バンドとの間を 200 ms で動く）。SPI_GETANIMATION と SPI_SETANIMATION は WindowMetrics\MinAnimate を読み書きする（Windows と同じく既定はオン。Wine 全体）（AshesTom） | あり（XP と Windows 2000 のセッション） |
 
 ### 文字と GDI の画素（0053〜0064）
 
@@ -278,7 +278,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0154 | user32: XP のセッションで、XP の comctl32 を横に置いたプロセスは、コモン コントロールのクラス名を版つきにしない（Internet Explorer 6 のメニュー バー、ツール バー、アドレス バー、ステータス バーが作られなかった）。対象は 0153 と同じ（AshesTom、Windows のディレクトリの扱いは LunaticOS） | あり（XP のセッション） |
 | 0155 | user32: PrivateExtractIconsW で 2 つの大きさ（32 と 16、48 と 16）を一度に取るとき、それぞれの大きさのアイコンをその大きさに選んだ画像から作る（16x16 が 32x32・48x48 の縮小になり、縁のアルファが無かった。XP のクイック起動とシステムのイメージ リストのアイコン。実機と 0 画素差。Wine 全体） | なし |
 | 0156 | wineboot: 外部シェルのログオンで、Run の引用符の無いコマンド（Winamp のエージェントなど）を XP の explorer と同じく PathProcessCommand の形で解き、`C:\Program Files` の窓が開く代わりにプログラムを起動する（LunaticOS 0202） | あり |
-| 0157 | ntdll: XP のセッションで、新規作成 » ブリーフケースが作るフォルダーを、XP と同じく読み取り専用の印（desktop.ini の CLSID が効く）にして、ブリーフケースのアイコンと表示にする（LunaticOS 0215） | XP のシェル |
+| 0157 | ntdll: XP と Windows 2000 のセッションで、新規作成 » ブリーフケースが作るフォルダーを、XP と同じく読み取り専用の印（desktop.ini の CLSID が効く）にして、ブリーフケースのアイコンと表示にする（LunaticOS 0215） | XP と Windows 2000 のシェル |
 
 ### Wine 一般の修正（その 2）（0158〜0201）
 
@@ -345,7 +345,7 @@ LunaticOS の取り込みの後に加えた、Windows の挙動に合わせる�
 | 0207 | user32、win32u: LockWorkStation が、`WIN4WINE_LOCK_REQUEST` の指すファイルに書いてセッションに画面のロックを頼む（stub だった）。Win+L はシェルにもプログラムにも届けない（LunaticOS 0159） | あり（`WIN4WINE_LOCK_REQUEST` があるとき） |
 | 0208 | user32, win32u: 窓の切り替えでクラシックの枠が一瞬見えないようにする。win32u がクラシックの枠を描き、user32 がその上にテーマの枠を描く（0069）間に、同じプロセスの別のスレッドが画面に出していた。`WM_NCPAINT`・`WM_NCACTIVATE`・`WM_SETTEXT`・`WM_SETICON` では、両方を描き終わるまで（最長 300 ms）出さない（`tests/nc-activate-flash.c`）（LunaticOS 0203） | あり |
 | 0209 | win32u: XP のデスクトップを全画面のプログラムとして扱わず、カーソルを閉じ込めない。ログインのときに winex11 が見えないクリップ用の窓をデスクトップの上に出してポインタをつかみ、右クリックのメニューがそれを放した後もその窓が残って、デスクトップのクリックが届かなくなっていた。シェルの窓のスレッドの窓（Progman と Win+D の WorkerW）は対象外にする（LunaticOS 0205） | あり |
-| 0210 | ntdll: XP のセッションで、ストリームのある名前（`Thumbs.db:encryptable`）を、ストリームの無いファイル システム（FAT）と同じく無効な名前として断る。Wine では `:` が名前に使えるので、XP の shell32 が縮小版を書くたびに、空の `Thumbs.db:encryptable` が Linux のフォルダにできていた（取り込みの確認で直したもの） | あり |
+| 0210 | ntdll: XP と Windows 2000 のセッションで、ストリームのある名前（`Thumbs.db:encryptable`）を、ストリームの無いファイル システム（FAT）と同じく無効な名前として断る。Wine では `:` が名前に使えるので、XP の shell32 が縮小版を書くたびに、空の `Thumbs.db:encryptable` が Linux のフォルダにできていた（取り込みの確認で直したもの） | あり（XP と Windows 2000 のセッション） |
 | 0211 | win32u: Wine の外で変わった画面のモード（`xrandr`、Linux の画面の設定、モニタの抜き差し）を、外部シェルでは Windows と同じくすべての窓に `WM_DISPLAYCHANGE` で知らせる（Wine はデスクトップの窓だけに知らせ、ReactOS のタスクバーが前の画面の幅と位置のまま残っていた）。プログラムが変えたときは 2 度知らせることになるが、シェルの窓は 1 度と同じに扱う | `WIN4WINE_EXTERNAL_SHELL` |
 | 0212 | win32u: シェルのセッションで「標準」のスムージングを選んだときも、ClearType と同じく fontconfig と X の設定より prefix の設定を優先する（ClearType でログオンしたセッションの fontconfig はサブピクセルの並びを持ち続けるので、Windows 7 の ClearType テキスト チューナーで ClearType を切っても、後から起動したプログラムが ClearType のままだった）。スムージングを切った prefix（ReactOS）は前のまま | XP と Windows 7 のシェル、標準のスムージング |
 
@@ -381,7 +381,7 @@ XP の「ネットワーク ドライブの割り当て」「共有」タブ、�
 | 0229 | netapi32: このコンピュータのアカウントの関数（NetUserAdd など）を、登録されたアカウント プロバイダー（`linuxaccounts.dll`、Linux のユーザー）に渡す。XP の「ユーザー アカウント」が使う（LunaticOS 0179） | あり（プロバイダーがあるとき） |
 | 0230 | advapi32: プロバイダーのアカウントに LookupAccountSidW などで名前を付ける（LunaticOS 0181） | あり（プロバイダーがあるとき） |
 | 0231 | control: `control userpasswords2` で XP の「ユーザー アカウント」を開く（LunaticOS 0182） | あり |
-| 0232 | control: XP と ReactOS のシェルのセッションで、「ファイル名を指定して実行」の `control` と `control printers` が、シェルのコントロール パネルと「プリンタと FAX」を開く（`explorer.exe` にフォルダのパスを渡し、0090 でシェルの explorer に届く）。それぞれ Wine のコントロール パネルが開くか、何も開かなかった。Windows 7 の `control printers`（デバイスとプリンター）は変えない（取り込みの確認で直したもの）。XP のシェルでは `control desk.cpl` などのアプレットも、XP のシェルと同じく `C:\windows\rundll32.exe` と XP の shell32 で開く（前は Wine の 64bit の desk.cpl が開いた。LunaticOS 0210） | あり |
+| 0232 | control: XP、ReactOS、Windows 2000 のシェルのセッションで、「ファイル名を指定して実行」の `control` と `control printers` が、シェルのコントロール パネルと「プリンタと FAX」を開く（`explorer.exe` にフォルダのパスを渡し、0090 でシェルの explorer に届く）。それぞれ Wine のコントロール パネルが開くか、何も開かなかった。Windows 7 の `control printers`（デバイスとプリンター）は変えない（取り込みの確認で直したもの）。XP のシェルでは `control desk.cpl` などのアプレットも、XP のシェルと同じく `C:\windows\rundll32.exe` と XP の shell32 で開く（前は Wine の 64bit の desk.cpl が開いた。LunaticOS 0210）。Windows 2000 のシェルでは `C:\win2k\win2k-rundll32.exe` と Windows 2000 の shell32 で開く | あり |
 | 0233 | advapi32: GetInheritanceSourceW と FreeInheritedFromArray を足す。持ち主だけが開けるフォルダの「共有」タブが開けなかった（LunaticOS 0183） | なし |
 | 0234 | server: XP のセッションで、自分のフォルダの DACL に Administrators も入れる。共有をやめたフォルダをもう一度共有できなかった（LunaticOS 0184） | あり（XP のセッション） |
 | 0235 | server: XP のセッションで、ホームフォルダ（マイ ドキュメント）をほかの人に開く DACL を受け付けない（LunaticOS 0185） | あり（XP のセッション） |
@@ -531,7 +531,7 @@ Windows 7 のコントロール パネルとそのアプレット（日付と時
 | 0337 | shcore, shlwapi: `SHCreateThreadWithHandle`（shlwapi の序数 615。記載あり）。`SHCreateThread` と同じで、作ったスレッドのハンドルを呼び出し元に渡す。Windows 7 の「ウィンドウの色とデザイン」（themeui）は、寸法・フォント・アイコンの間隔・フラットなメニューをこれで作ったスレッドから `SystemParametersInfoW` で設定する（参照機で themeui のインポートの記録で確かめた）。前は序数が無く、「適用」は「お待ちください」を出してレジストリの配色だけを書き、寸法が変わらなかった | すべてのプログラム |
 | 0338 | user32, win32u: Windows 7 のシェルでは、「ウィンドウの色とデザイン」のプレビューを Windows 7 と同じに描く。`DrawMenuBarTemp` はプログラムから呼ばれると毎回項目を並べ直し、クラシックのメニュー バーをメニュー バーの色で描き、渡された四角を書き換えない（Wine の非クライアント領域の描画は前のまま）。`DrawCaptionTempW` は窓もアイコンも無いときアイコンを描かず、場所も空けない。`LoadImageW` はシステムのアイコンとカーソルを `LR_SHARED` 無しでは読まない（記載あり。エラー 1813）。どれも参照機で `tests/preview-temp.c` で確かめた。前はタイトル バーを高くするとメニュー バーがアクティブな窓のタイトル バーに重なり、メニューはテーマの灰色の項目で、タイトル バーに既定のアイコンが出ていた | Windows 7 のシェル |
 | 0339 | win32u: Windows 7 のシェルでは、`SPI_SETNONCLIENTMETRICS` で寸法が変わると、開いているすべての窓（ほかのプロセスのものも）の枠を合わせ直す。位置とクライアント領域の大きさはそのままで、窓が大きさを変える（参照機の Windows 7 と同じ。`SPIF_SENDCHANGE` が無くても、`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓も。`tests/ncm-frames.c`）。窓のスレッドは `WM_WINE_NCMETRICS` を受けて、覚えている寸法とメニューのフォントを読み直す。前は開いていた窓が前の枠のままで、起動し直すまで変わらなかった。小さいアイコン（`SM_CXSMICON`）は、XP と違って Windows 7 ではメニューのボタンが大きくなっても 16 のまま（参照機で確かめた）で、Windows 7 のシェルでは XP の決め方を使わない | Windows 7 のシェル |
-| 0340 | win32u: Windows 7 のシェルでは、`SetSysColors` で変わったシステムの色を、ほかのプロセスも読み直す（すべてのトップレベルの窓のスレッドが `WM_WINE_SYSCOLORS` で読み直してから `WM_SYSCOLORCHANGE` を受ける。変わった色のブラシとペンは消さずに新しくする）。個人設定はテーマの色を別のプロセス（explorer /factory）から設定し、前は Windows クラシックにしてもデスクトップがログオン時の色（Windows 7 のテーマの黒）のまま、ログオンし直すまで変わらなかった | Windows 7 のシェル |
+| 0340 | win32u: Windows 7 と Windows 2000 のシェルでは、`SetSysColors` で変わったシステムの色を、ほかのプロセスも読み直す（すべてのトップレベルの窓のスレッドが `WM_WINE_SYSCOLORS` で読み直してから `WM_SYSCOLORCHANGE` を受ける。変わった色のブラシとペンは消さずに新しくする）。個人設定はテーマの色を別のプロセス（explorer /factory）から設定し、前は Windows クラシックにしてもデスクトップがログオン時の色（Windows 7 のテーマの黒）のまま、ログオンし直すまで変わらなかった | Windows 7 と Windows 2000 のシェル |
 | 0341 | user32: 序数 2000（Windows 7 の user32 の名前の無いエクスポート。Windows 7 の shell32 がインポートする）。引数無しで TRUE を返す。参照機ではどのテーマでも、壁紙があっても無くても TRUE で、デスクトップのリスト ビューは透明のまま（`tests/desktop-listview.c`）。前は winebuild がこの序数を `LoadIconA` に振っていて 0 が返り、壁紙の無いテーマの後はデスクトップが単色のリスト ビューになり、壁紙のあるテーマにしても壁紙が出なかった（デスクトップのプロセスで shell32 のインポートを記録して見つけた） | すべてのプログラム（序数をインポートするのは Windows 7 の shell32 だけ） |
 | 0342 | win32u, winex11: Windows 7 のシェルでは、ほかのプロセスの窓に入れた子の窓（スクリーン セーバーの設定のプレビューで、`/p` で起動したスクリーン セーバーの窓）が描いたものを画面に出し、親が描き直しても残す。子の窓は親のトップレベルの X の窓に直接描くので、その DC を放すときにドライバーの描画を送り出し（`X11DRV_ReleaseDC`。0039 から GC を作るときには送らない）、子のプロセスは `WM_WINE_SURFACEREGION` でトップレベルに知らせて、トップレベルはそれからほかのプロセスの子の窓の場所を自分のサーフェスのクリップから除く（ピクセル形式のある子と同じ）。参照機では `WS_CLIPCHILDREN` の親が WM_PAINT でも GetDC でも子を塗りつぶさない（`tests/foreign-child.c`）。前は「ブランク」（1 度だけ黒く塗る）のプレビューに、ダイアログがプレビューの窓に描くデスクトップの絵が出ていた | Windows 7 と Windows 2000 のシェル |
 | 0343 | user32, win32u: Windows 7 のシェルでは、ポインターの配色を起動中のプログラムにもすぐ反映する。`SPI_SETCURSORS` を成功にして、フラグによらず `WM_SETTINGCHANGE`（SPI_SETCURSORS）を送る（マウスのダイアログは `SPIF_SENDCHANGE` だけを渡す）。user32 はプロセスの共有のシステム カーソルを配色のファイルでも自前のものでも 1 つのハンドルで持ち、通知を受けると値の変わったカーソルを読み、新しい絵をそのハンドルに入れ替える（`NtUserCallTwoParam_ReplaceCursor`。ドライバーは X のカーソルを作り直す）。参照機と同じく `LoadCursor(NULL, IDC_ARROW)` は前と同じハンドルで新しい絵になる（アニメーションのカーソルも。`tests/scheme-cursors.c`）。前は新しく起動したプログラムにしか届かなかった（0333） | Windows 7 と Windows 2000 のシェル |
@@ -552,7 +552,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | 0351 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | 0352 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 
-### Windows 2000 のシェル（0353〜0360）
+### Windows 2000 のシェル（0353〜0362）
 
 Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引き継いだもの）のためのものです。
 
@@ -566,6 +566,8 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0358 | win32u: Windows 2000 のシェルでは、`EnumDisplaySettingsExW` の一覧のモードに深さ・大きさ・表示のフラグ・リフレッシュ レート（不明なら 1）だけを持たせる。Windows 2000 の「画面のプロパティ」の「設定」がこれで開く | Windows 2000 のシェル |
 | 0359 | kernelbase: Windows 2000 のシェルでは、`ProcessIdToSessionId` がコンソールのセッション（Wine では 1）を 0 と答える（Vista より前はコンソールが 0）。Windows 2000 の「電源オプション」は CPL_INIT でセッション 0 でなければ止まり、コントロール パネルに出なかった。これで電源設定を一覧し、0252 の powrprof で保存し、セッションが XP と同じく Linux のモニターの電源とスタンバイに反映する（原因は PR #14 が見つけたもの） | Windows 2000 のシェル |
 | 0360 | setupapi: AddReg と DelReg が `FLG_ADDREG_64BITKEY`（0x1000）と `FLG_ADDREG_32BITKEY`（0x4000）のレジストリのビューに書く（Windows と同じ）。32 ビットのプロセスが INF を処理すると、すべて Wow6432Node に入っていた。Windows 2000 の prefix がセットアップの INF から取る既定値（IniFileMapping など）が 64 ビットのビューにも入り、「画面のプロパティ」で選んだスクリーン セーバーが system.ini でなく利用者のレジストリに入り、セッションが起動する | すべてのプログラム（フラグの無い行は今までどおり） |
+| 0361 | win32u: 1 つの文字セットを列挙するとき、フォントのシステム リンク（FontLink\SystemLink）がくれる文字セットでもそのフォントを返す（日本語の XP SP3 で測った Windows と同じ。Tahoma は日本語のコード ページを持たないが、SHIFTJIS_CHARSET を指定すると Tahoma の標準と太字が返る。DEFAULT_CHARSET では今までどおり自分の文字セットだけ）。Windows 2000 の「画面のプロパティ」が、既定の配色「Windows スタンダード」（日本語の Tahoma）を選ぶたびに「言語設定に不適切なフォント」と警告していた | すべてのプログラム（DEFAULT_CHARSET の列挙は今までどおり） |
+| 0362 | win32u, user32: SetSysColorsTemp の色（0016）を win32u にも渡し、そのプロセスで win32u が描くもの（DrawCaptionTemp、DrawEdge など）も、戻されるまでその色と、その色のブラシとペンで描く（Windows と同じ）。Windows 2000 の「画面のプロパティ」の「デザイン」の見本のタイトル バーが、選んだ配色でなく使用中の色のままだった | SetSysColorsTemp を呼ぶプログラム（画面のプロパティ） |
 
 ## 並び順の考え方
 

@@ -20,13 +20,13 @@ Scope: the XP shell's session (measured on XP; the Windows 7 and ReactOS
 sessions are not animated); elsewhere DrawAnimatedRects does nothing, as
 before. SPI_GETANIMATION answers from the registry everywhere.
 ---
- dlls/user32/nonclient.c |  76 +++++++++++++++++++++++++++++++++
- dlls/user32/uitools.c   | 109 +++++++++++++++++++++++++++++++++++++++++++++++-
- dlls/win32u/sysparams.c |  20 ++++++---
- 3 files changed, 198 insertions(+), 7 deletions(-)
+ dlls/user32/nonclient.c |  77 +++++++++++++++++++++++++++
+ dlls/user32/uitools.c   | 110 ++++++++++++++++++++++++++++++++++++++-
+ dlls/win32u/sysparams.c |  20 ++++---
+ 3 files changed, 200 insertions(+), 7 deletions(-)
 
 diff --git a/dlls/user32/nonclient.c b/dlls/user32/nonclient.c
-index d65e7c9..473c0bc 100644
+index d65e7c9..967145a 100644
 --- a/dlls/user32/nonclient.c
 +++ b/dlls/user32/nonclient.c
 @@ -21,6 +21,11 @@
@@ -41,7 +41,7 @@ index d65e7c9..473c0bc 100644
  
  
  #define SC_ABOUTWINE            (SC_SCREENSAVE+1)
-@@ -63,10 +68,81 @@ BOOL WINAPI DrawCaptionTempA (HWND hwnd, HDC hdc, const RECT *rect, HFONT hFont,
+@@ -63,10 +68,82 @@ BOOL WINAPI DrawCaptionTempA (HWND hwnd, HDC hdc, const RECT *rect, HFONT hFont,
   *
   * Handle a WM_SYSCOMMAND message. Called from DefWindowProc().
   */
@@ -63,7 +63,8 @@ index d65e7c9..473c0bc 100644
 +    RECT window, task, work;
 +    DWORD style = GetWindowLongW( hwnd, GWL_STYLE );
 +
-+    if (win4wine_shell() != WIN4WINE_SHELL_XP || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION ||
++    if ((win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K) ||
++        (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION ||
 +        !(style & WS_VISIBLE) || !GetWindowRect( hwnd, &window ) || !NtUserGetWindowPlacement( hwnd, &placement ))
 +        return FALSE;
 +    if (!(tray = FindWindowW( L"Shell_TrayWnd", NULL )) ||
@@ -124,7 +125,7 @@ index d65e7c9..473c0bc 100644
      switch (wParam & 0xfff0)
      {
 diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
-index d4b51a9..79ceaf8 100644
+index d4b51a9..af16962 100644
 --- a/dlls/user32/uitools.c
 +++ b/dlls/user32/uitools.c
 @@ -27,10 +27,15 @@
@@ -143,7 +144,7 @@ index d4b51a9..79ceaf8 100644
  WINE_DEFAULT_DEBUG_CHANNEL(graphics);
  
  /* These tables are used in:
-@@ -1518,9 +1523,111 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
+@@ -1518,9 +1523,112 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
  /**********************************************************************
   *		DrawAnimatedRects (USER32.@)
   */
@@ -230,7 +231,8 @@ index d4b51a9..79ceaf8 100644
 +    TRACE("(%p,%d,%p,%p)\n",hwnd,idAni,lprcFrom,lprcTo);
 +    /* The caption animation of XP's minimize, maximize and restore, for the
 +     * XP shell's session; Wine has none otherwise. */
-+    if (win4wine_shell() != WIN4WINE_SHELL_XP || idAni != IDANI_CAPTION || !lprcFrom || !lprcTo) return TRUE;
++    if ((win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K) ||
++        idAni != IDANI_CAPTION || !lprcFrom || !lprcTo) return TRUE;
 +    if (!SystemParametersInfoW( SPI_GETANIMATION, sizeof(info), &info, 0 ) || !info.iMinAnimate) return TRUE;
 +    /* In the program's module: user32's own is reserved for system classes. */
 +    wc.hInstance = GetModuleHandleW( NULL );

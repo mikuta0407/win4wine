@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 67
+VERSION = 69
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -944,8 +944,16 @@ COLORS = (
     ('ButtonDkShadow', (64, 64, 64)), ('ButtonLight', (212, 208, 200)), ('InfoText', (0, 0, 0)),
     ('InfoWindow', (255, 255, 225)), ('ButtonAlternateFace', (181, 181, 181)), ('HotTrackingColor', (0, 0, 255)),
     ('GradientActiveTitle', (166, 202, 240)), ('GradientInactiveTitle', (192, 192, 192)),
-    ('MenuHilight', (49, 106, 197)), ('MenuBar', (236, 233, 216)),
+    # Windows 2000 has no menu bar colour of its own (indexes 29 and 30 are
+    # XP's): its menu bars are drawn in the menu colour.
+    ('MenuHilight', (49, 106, 197)), ('MenuBar', (212, 208, 200)),
 )
+# Windows 2000's visual effects as its setup writes them (hivedef.inf's
+# UserPreferencesMask, %USER_PREF_MASK_0%=be,3e,00,80): menu, combo box and
+# tooltip animations, gradient captions, keyboard cues and hot tracking, and
+# no flat menus (bit 0x20000, XP's), which Windows 2000 has no setting for.
+USER_PREFERENCES = 'be3e0080'
+FLAT_MENU = 0x20000
 # Windows 2000's default window metrics, in the form a genuine install's
 # registry stores them (measured from the reference system's default user
 # hive): negative values are twips (pixels = -value / 15 at 96 dpi), and
@@ -1206,6 +1214,27 @@ class Prefix:
             if overwrite or not self.reg_value_present(metrics, name):
                 self.reg(metrics, name, logfont(-12 if self.lang == 'ja' else -11, weight, face), 'REG_BINARY')
 
+    def reg_binary(self, key, name):
+        """The bytes of a REG_BINARY value in the live registry, or None."""
+        result = subprocess.run([str(self.wine), 'reg', 'query', key, '/v', name], env=self.env,
+                                check=False, timeout=60, capture_output=True, text=True, errors='replace')
+        match = re.search(r'REG_BINARY\s+([0-9A-Fa-f]*)', result.stdout)
+        return bytes.fromhex(match.group(1)) if result.returncode == 0 and match else None
+
+    def visual_effects(self, overwrite=True):
+        """Windows 2000's visual effects (USER_PREFERENCES).
+
+        At creation they replace Wine's defaults. On a registrations()
+        pass only a mask with XP's flat menus is replaced: Windows 2000
+        cannot set that bit, so the mask is not the user's, and with it
+        Wine draws menu bars flat in XP's colour."""
+        desktop = r'HKCU\Control Panel\Desktop'
+        if not overwrite:
+            mask = self.reg_binary(desktop, 'UserPreferencesMask')
+            if mask is not None and not int.from_bytes(mask[:4].ljust(4, b'\0'), 'little') & FLAT_MENU:
+                return
+        self.reg(desktop, 'UserPreferencesMask', USER_PREFERENCES, 'REG_BINARY')
+
     def screen_saver(self):
         """The screen saver configuration, as a genuine install
         carries it.
@@ -1417,6 +1446,7 @@ class Prefix:
         """What a Wine update of the prefix rewrites or a locale change resets."""
         self.deactivate_theme(check=False)
         self.window_metrics(overwrite=False)
+        self.visual_effects(overwrite=False)
         win2k_defaults.install(self, assets)
         self.screen_saver()
         self.class_keys()
@@ -2557,6 +2587,7 @@ class Prefix:
         for name, (r, g, b) in COLORS:
             self.reg(r'HKCU\Control Panel\Colors', name, f'{r} {g} {b}')
         self.window_metrics()
+        self.visual_effects()
         desktop = r'HKCU\Control Panel\Desktop'
         self.reg(desktop, 'Wallpaper', '')
         self.reg(desktop, 'FontSmoothing', '0')

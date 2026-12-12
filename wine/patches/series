@@ -358,3 +358,5 @@
 0358-win32u-win2k-display-mode-fields.patch
 0359-kernelbase-win2k-console-session.patch
 0360-setupapi-addreg-view-flags.patch
+0361-win32u-enumerate-linked-charsets.patch
+0362-win32u-sys-colors-temp.patch

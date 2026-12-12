@@ -1,0 +1,154 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32: SetSysColorsTemp's colours reach what win32u draws
+
+Purpose: Windows 2000's Display Properties (Appearance) draw the captions
+of their sample windows in the colours of the scheme being chosen, not in
+the colours in use.
+Windows behavior: SetSysColorsTemp replaces the system colours and their
+brushes until it is called with NULL; DrawCaptionTemp, DrawEdge and the
+other drawing functions use them meanwhile. Windows 2000's desk.cpl sets
+the scheme's 29 colours, calls DrawCaptionTempW with DC_GRADIENT for the
+three sample captions, and restores them (+relay trace).
+Wine before (patch 0016): the colours were kept in user32 only, for
+GetSysColor and GetSysColorBrush; DrawCaptionTempW draws in win32u with
+the system's colours, so the samples' captions kept the colours in use.
+Change: user32 hands the colours to win32u too (a new
+NtUserCallTwoParam code), which uses them, with brushes and pens of their
+own, for the process until they are restored.
+Scope: programs that call SetSysColorsTemp (Display Properties).
+---
+ dlls/user32/sysparams.c |  3 ++
+ dlls/win32u/sysparams.c | 61 ++++++++++++++++++++++++++++++++++++++++
+ include/ntuser.h        |  1 +
+ 3 files changed, 65 insertions(+)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index 2943293..0180275 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -512,6 +512,8 @@ DWORD_PTR WINAPI SetSysColorsTemp( const COLORREF *pPens, const HBRUSH *pBrushes
+         }
+         memcpy( colors, pPens, n * sizeof(*colors) );
+         memcpy( brushes, pBrushes, n * sizeof(*brushes) );
++        /* and for what win32u draws (DrawCaptionTemp, DrawEdge, ...) */
++        NtUserCallTwoParam( (UINT_PTR)colors, n, NtUserCallTwoParam_SetSysColorsTemp );
+         HeapFree( GetProcessHeap(), 0, temp_colors );
+         HeapFree( GetProcessHeap(), 0, temp_brushes );
+         temp_colors = colors;
+@@ -521,6 +523,7 @@ DWORD_PTR WINAPI SetSysColorsTemp( const COLORREF *pPens, const HBRUSH *pBrushes
+     }
+     if (!pPens && !pBrushes)  /* restore the system's */
+     {
++        NtUserCallTwoParam( 0, 0, NtUserCallTwoParam_SetSysColorsTemp );
+         HeapFree( GetProcessHeap(), 0, temp_colors );
+         HeapFree( GetProcessHeap(), 0, temp_brushes );
+         temp_colors = NULL;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 1cd2d7c..a1273e1 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7449,10 +7449,66 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
+     }
+ }
+ 
++/* SetSysColorsTemp's colours for this process (user32), with brushes and pens
++ * of their own, until they are restored: Windows 2000's Display Properties
++ * draw the samples of a colour scheme (DrawCaptionTemp, DrawEdge) with them. */
++static COLORREF *temp_colors;
++static HBRUSH *temp_brushes;
++static HPEN *temp_pens;
++static UINT temp_count;
++
++static void free_sys_colors_temp(void)
++{
++    UINT i;
++
++    for (i = 0; i < temp_count; i++)
++    {
++        make_gdi_object_system( temp_brushes[i], FALSE );
++        NtGdiDeleteObjectApp( temp_brushes[i] );
++        make_gdi_object_system( temp_pens[i], FALSE );
++        NtGdiDeleteObjectApp( temp_pens[i] );
++    }
++    free( temp_colors );
++    free( temp_brushes );
++    free( temp_pens );
++    temp_colors = NULL;
++    temp_brushes = NULL;
++    temp_pens = NULL;
++    temp_count = 0;
++}
++
++static BOOL set_sys_colors_temp( const COLORREF *colors, UINT count )
++{
++    UINT i;
++
++    free_sys_colors_temp();
++    if (!colors) return TRUE;
++    count = min( count, ARRAY_SIZE( system_colors ));
++    if (!(temp_colors = malloc( count * sizeof(*temp_colors) )) ||
++        !(temp_brushes = malloc( count * sizeof(*temp_brushes) )) ||
++        !(temp_pens = malloc( count * sizeof(*temp_pens) )))
++    {
++        free_sys_colors_temp();
++        return FALSE;
++    }
++    for (i = 0; i < count; i++)
++    {
++        temp_colors[i] = colors[i];
++        temp_brushes[i] = NtGdiCreateSolidBrush( colors[i], NULL );
++        make_gdi_object_system( temp_brushes[i], TRUE );
++        temp_pens[i] = NtGdiCreatePen( PS_SOLID, 1, colors[i], NULL );
++        make_gdi_object_system( temp_pens[i], TRUE );
++    }
++    temp_count = count;
++    return TRUE;
++}
++
+ COLORREF get_sys_color( int index )
+ {
+     COLORREF ret = 0;
+ 
++    if (index >= 0 && index < temp_count) return temp_colors[index];
++
+     if (index >= 0 && index < ARRAY_SIZE( system_colors ))
+         get_entry( &system_colors[index], 0, &ret );
+     return ret;
+@@ -7482,6 +7538,7 @@ HBRUSH get_sys_color_brush( unsigned int index )
+ {
+     if (index == COLOR_55AA_BRUSH) return get_55aa_brush();
+     if (index >= ARRAY_SIZE( system_colors )) return 0;
++    if (index < temp_count) return temp_brushes[index];
+ 
+     if (!system_colors[index].brush)
+     {
+@@ -7499,6 +7556,7 @@ HBRUSH get_sys_color_brush( unsigned int index )
+ HPEN get_sys_color_pen( unsigned int index )
+ {
+     if (index >= ARRAY_SIZE( system_colors )) return 0;
++    if (index < temp_count) return temp_pens[index];
+ 
+     if (!system_colors[index].pen)
+     {
+@@ -7890,6 +7948,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
+     case NtUserCallTwoParam_ReplaceCursor:
+         return replace_cursor( UlongToHandle(arg1), UlongToHandle(arg2) );
+ 
++    case NtUserCallTwoParam_SetSysColorsTemp:
++        return set_sys_colors_temp( (const COLORREF *)arg1, arg2 );
++
+     /* temporary exports */
+     case NtUserAllocWinProc:
+         return (UINT_PTR)alloc_winproc( (WNDPROC)arg1, arg2 );
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 2e48a80..dd22484 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1268,6 +1268,7 @@ enum
+     NtUserCallTwoParam_AdjustWindowRect,
+     NtUserCallTwoParam_GetVirtualScreenRect,
+     NtUserCallTwoParam_ReplaceCursor,
++    NtUserCallTwoParam_SetSysColorsTemp,
+     /* temporary exports */
+     NtUserAllocWinProc,
+ };

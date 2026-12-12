@@ -18,20 +18,21 @@ before, Thumbs.db and Thumbs.db:encryptable; after, Thumbs.db only, and the
 thumbnails show as before.
 Scope: only the XP shell session (win4wine_shell() == XP).
 ---
- dlls/ntdll/unix/file.c | 3 +++
- 1 file changed, 3 insertions(+)
+ dlls/ntdll/unix/file.c | 4 ++++
+ 1 file changed, 4 insertions(+)
 
 diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
-index ba38ecc..0a73399 100644
+index 8604096..2ac693a 100644
 --- a/dlls/ntdll/unix/file.c
 +++ b/dlls/ntdll/unix/file.c
-@@ -3619,6 +3619,9 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
+@@ -3620,6 +3620,10 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
              if (!*ptr) return STATUS_OBJECT_NAME_INVALID;
              if (is_unix) continue;
              if (*ptr < 32 || wcschr( invalid_charsW, *ptr )) return STATUS_OBJECT_NAME_INVALID;
 +            /* In the XP session a name with a stream ("Thumbs.db:encryptable") is refused, as on a file
 +             * system without streams (FAT), instead of becoming a Linux file of that name. */
-+            if (*ptr == ':' && win4wine_shell() == WIN4WINE_SHELL_XP) return STATUS_OBJECT_NAME_INVALID;
++            if (*ptr == ':' && (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++                return STATUS_OBJECT_NAME_INVALID;
          }
      }
  

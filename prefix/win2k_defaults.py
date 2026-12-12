@@ -5,7 +5,8 @@ import tempfile
 
 
 NT_ROOT = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-USER_ROOTS = ('AppEvents', r'Control Panel\PowerCfg', r'Control Panel\Cursors')
+# Display Properties' colour schemes and the current one: Control Panel\Appearance.
+USER_ROOTS = ('AppEvents', r'Control Panel\PowerCfg', r'Control Panel\Cursors', r'Control Panel\Appearance')
 # The Mouse dialog's pointer schemes (OPTIONAL.INF, the Accessibility component).
 CURSOR_SCHEMES = (r'Software\Microsoft\Windows\CurrentVersion\Control Panel\Cursors\Schemes',)
 MACHINE_ROOTS = (
