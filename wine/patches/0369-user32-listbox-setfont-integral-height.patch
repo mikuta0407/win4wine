@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, comctl32: WM_SETFONT fits an integral height list box again
+
+Purpose: Windows 2000's Date and Time showed a white strip under the
+time: the empty AM/PM list box hung below the time's box.
+Windows behavior: a list box without LBS_NOINTEGRALHEIGHT is fitted to
+its item height again when WM_SETFONT changes it. Measured on XP: a
+list box made 26 px tall with the system font (items 18 px) is 18 px,
+and 12 px once a dialog font with 12 px items is set; one in a dialog
+template, 17 dialog units, ends at 12 px.
+Wine before: the height was fitted only on resizing, so a template's
+list box kept the system font's 18 px after the dialog font came.
+Change: WM_SETFONT runs LISTBOX_UpdateSize for a list box that is not
+owner-drawn, in user32's list box and in comctl32 version 6's copy of it
+(which Date and Time's list box is).
+Scope: list boxes whose font changes.
+---
+ dlls/comctl32_v6/listbox.c | 2 ++
+ dlls/user32/listbox.c      | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/dlls/comctl32_v6/listbox.c b/dlls/comctl32_v6/listbox.c
+index b56c846..1c57f1d 100644
+--- a/dlls/comctl32_v6/listbox.c
++++ b/dlls/comctl32_v6/listbox.c
+@@ -2978,6 +2978,8 @@ static LRESULT CALLBACK LISTBOX_WindowProc( HWND hwnd, UINT msg, WPARAM wParam,
+         return (LRESULT)descr->font;
+     case WM_SETFONT:
+         LISTBOX_SetFont( descr, (HFONT)wParam );
++        /* Windows fits an integral height list box to its new item height */
++        if (!IS_OWNERDRAW(descr)) LISTBOX_UpdateSize( descr );
+         if (lParam) InvalidateRect( descr->self, 0, TRUE );
+         return 0;
+     case WM_SETFOCUS:
+diff --git a/dlls/user32/listbox.c b/dlls/user32/listbox.c
+index 7989c2d..ebaa4f1 100644
+--- a/dlls/user32/listbox.c
++++ b/dlls/user32/listbox.c
+@@ -3098,6 +3098,8 @@ LRESULT ListBoxWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+         return (LRESULT)descr->font;
+     case WM_SETFONT:
+         LISTBOX_SetFont( descr, (HFONT)wParam );
++        /* Windows fits an integral height list box to its new item height */
++        if (!IS_OWNERDRAW(descr)) LISTBOX_UpdateSize( descr );
+         if (lParam) NtUserInvalidateRect( descr->self, 0, TRUE );
+         return 0;
+     case WM_SETFOCUS:
