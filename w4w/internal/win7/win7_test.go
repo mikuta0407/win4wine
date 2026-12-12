@@ -1,0 +1,54 @@
+package win7
+
+import (
+	"reflect"
+	"testing"
+)
+
+// The expected values are what prefix/win7.py's functions return.
+func TestMoveToC(t *testing.T) {
+	in := `"x"="@D:\\Windows\\y \"D:\\Windows\\z" D:\\Windows\\`
+	want := `"x"="@C:\\Windows\\y \"C:\\Windows\\z" D:\\Windows\\`
+	if got := moveToC(in); got != want {
+		t.Errorf("moveToC = %q, want %q", got, want)
+	}
+}
+
+func TestSplitSections(t *testing.T) {
+	got := splitSections("a\r\n[b]\nc\n[d]\r\n", true)
+	want := []string{"a", "[b]\nc", "[d]\r\n"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("splitSections = %q, want %q", got, want)
+	}
+	if got := splitSections("a\r\n[b]", false); !reflect.DeepEqual(got, []string{"a\r", "[b]"}) {
+		t.Errorf("splitSections without CR = %q", got)
+	}
+}
+
+func TestRegString(t *testing.T) {
+	cases := map[string]string{
+		` "C:\\x\\y.dll" `:                  `C:\x\y.dll`,
+		`"`:                                 "",
+		`hex(2):25,00,41,00,00,00,42,00`:    "%A",
+		`HEX(2):41,00,\` + "\n" + `  42,00`: "AB",
+		`dword:00000001`:                    "",
+	}
+	for in, want := range cases {
+		if got := regString(in); got != want {
+			t.Errorf("regString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestClassServers(t *testing.T) {
+	text := "Windows Registry Editor Version 5.00\r\n\r\n" +
+		"[HKEY_CLASSES_ROOT\\CLSID\\{1}\\InprocServer32]\r\n@=\"%SystemRoot%\\\\system32\\\\shell32.dll\"\r\n\"ThreadingModel\"=\"Both\"\r\n\r\n" +
+		"[HKEY_CLASSES_ROOT\\CLSID\\{2}\\InProcServer32]\r\n@=\"other.dll\"\r\n\r\n" +
+		"[HKEY_CLASSES_ROOT\\CLSID\\{c90250f3-4d7d-4991-9b69-a5c5bc1c2ae6}\\InProcServer32]\r\n@=\"shell32.dll\"\r\n"
+	got := classServers(text, map[string]bool{"shell32.dll": true}, []string{proxyClsid})
+	want := []string{`[HKEY_CLASSES_ROOT\CLSID\{1}\InProcServer32]`, `@="%SystemRoot%\\system32\\shell32.dll"`,
+		`"ThreadingModel"="Both"`, ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("classServers = %q, want %q", got, want)
+	}
+}
