@@ -487,7 +487,7 @@ func run(source, output string, only []string) {
 	x.renamed.Set("classic.the", "Windows Classic.theme")
 	if IsFile(source) {
 		x.media = filepath.Join(root, "media")
-		Run("7z", "x", "-y", "-o"+x.media, source)
+		ExtractISO(x.media, source, "i386")
 	} else {
 		x.media = source
 	}

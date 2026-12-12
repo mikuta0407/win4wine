@@ -1,7 +1,10 @@
 package extract
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +40,85 @@ func TestIsX86(t *testing.T) {
 	}
 	if IsX86(data[:10]) {
 		t.Error("short file taken for x86")
+	}
+}
+
+// fake7z puts a stand-in 7z first in PATH. Its ISO 9660 view of a disc has
+// ISO9660 (a slash-separated path, or nothing), its UDF view UDF (nothing:
+// not a UDF disc, 7z fails). It returns the file its arguments are logged to.
+func fake7z(t *testing.T, iso9660, udf string) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	script := `#!/bin/sh
+echo "$*" >> "` + log + `"
+want="` + iso9660 + `"
+for a in "$@"; do
+	case $a in
+	-tudf) want="` + udf + `"; [ -n "$want" ] || exit 2 ;;
+	-o*) dest=${a#-o} ;;
+	esac
+done
+mkdir -p "$dest" && echo stub > "$dest/README.TXT"
+[ -z "$want" ] || { mkdir -p "$dest/$(dirname "$want")" && echo data > "$dest/$want"; }
+`
+	if err := os.WriteFile(filepath.Join(bin, "7z"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func calls(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// Windows 7's discs: a README.TXT stub in ISO 9660, the files in UDF.
+func TestExtractISOFromUDF(t *testing.T) {
+	log := fake7z(t, "", "sources/install.wim")
+	dest := filepath.Join(t.TempDir(), "media")
+	ExtractISO(dest, "disc.iso", "sources/install.wim", "sources/install.wim")
+	if !IsFile(filepath.Join(dest, "sources/install.wim")) {
+		t.Error("install.wim not extracted from UDF")
+	}
+	if got := calls(t, log); len(got) != 2 || !strings.HasPrefix(got[1], "x -tudf -y -o") ||
+		!strings.HasSuffix(got[1], " disc.iso sources/install.wim") {
+		t.Errorf("7z calls %q", got)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(dest)); len(entries) != 1 {
+		t.Errorf("left beside the destination: %v", entries)
+	}
+}
+
+// XP's discs: the files in ISO 9660, read once as before; I386 and i386 match.
+func TestExtractISOFromISO9660(t *testing.T) {
+	log := fake7z(t, "I386/SHELL32.DL_", "I386/SHELL32.DL_")
+	dest := filepath.Join(t.TempDir(), "media")
+	ExtractISO(dest, "xp.iso", "i386")
+	if got := calls(t, log); len(got) != 1 || strings.Contains(got[0], "-tudf") {
+		t.Errorf("7z calls %q", got)
+	}
+	if !HasPath(dest, "i386/shell32.dl_") {
+		t.Error("I386 not found without case")
+	}
+}
+
+// Neither view has the files: the first extraction stays for the caller to report.
+func TestExtractISOWithoutWanted(t *testing.T) {
+	for _, udf := range []string{"", "OTHER/FILE"} {
+		fake7z(t, "", udf)
+		dest := filepath.Join(t.TempDir(), "media")
+		ExtractISO(dest, "other.iso", "i386")
+		if !IsFile(filepath.Join(dest, "README.TXT")) || HasPath(dest, "i386") || HasPath(dest, "other") {
+			t.Errorf("udf %q: not the first extraction", udf)
+		}
+		if entries, _ := os.ReadDir(filepath.Dir(dest)); len(entries) != 1 {
+			t.Errorf("udf %q: left beside the destination: %v", udf, entries)
+		}
 	}
 }

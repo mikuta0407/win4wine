@@ -948,7 +948,7 @@ func run(source, output string) {
 	x := &extractor{root: root}
 	if extract.IsFile(source) {
 		x.media = filepath.Join(root, "media")
-		extract.Run("7z", "x", "-y", "-o"+x.media, source)
+		extract.ExtractISO(x.media, source, "i386")
 	} else {
 		x.media = source
 	}
