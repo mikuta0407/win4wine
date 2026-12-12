@@ -2,7 +2,7 @@
 """XP's accessories and games, installed from XP's own INFs.
 
 XP's setup installs them as optional components: ACCESSOR.INF (Calculator,
-Character Map, Paint, the New menu's templates, wallpapers), GAMES.INF,
+Character Map, Paint, the New menu's templates, wallpapers, pointer schemes), GAMES.INF,
 PINBALL.INF, MULTIMED.INF, WORDPAD.INF and COMMUNIC.INF. Each component names
 the files it copies (CopyFiles, to the folders of [DestinationDirs]), its
 registry (AddReg) and its Start menu items (ProfileItems). SYSSETUP.INF lists
@@ -22,7 +22,8 @@ import sys
 
 # INF: the components installed from it.
 COMPONENTS = {
-    'accessor.inf': ('Calc', 'CharMap', 'Paint', 'Templates', 'Deskpaper'),
+    # MousePoint: the Mouse dialog's pointer schemes and their cursors (C:\windows\Cursors)
+    'accessor.inf': ('Calc', 'CharMap', 'Paint', 'Templates', 'Deskpaper', 'MousePoint'),
     'games.inf': ('Games', 'Freecell', 'Hearts', 'Minesweeper', 'Solitaire', 'Spider'),
     'pinball.inf': ('Pinball',),
     'multimed.inf': ('MPlay', 'Rec', 'Vol'),

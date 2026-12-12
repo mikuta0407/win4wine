@@ -298,6 +298,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ 0251）が設定の補助に
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
+  「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
+  起動中のプログラムのポインタもすぐ変わります（パッチ 0333、0343。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
+  ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。
   「ハードウェア」タブには Linux のマウスとキーボード（`/proc/bus/input/devices`）が、Windows と同じハードウェア ID の
   デバイスとして出ます（パッチ 0318。PS/2 なら「PS/2 互換マウス」、USB なら「HID 準拠マウス」）。ドライバの名前や日付は
   シェル自身の msmouse.inf・keyboard.inf・input.inf から読みます（prefix は `C:\windows\inf\win4wine` に置き、Wine 自身の

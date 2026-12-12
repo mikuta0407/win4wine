@@ -218,7 +218,7 @@ def missing_groups(output):
               'fonts': tuple(f'fonts/{name}' for name in language_files(output)),
               'data': ('data/msado15.dll', 'data/msjet40.dll', 'data/msjetoledb40.dll'),
               'accessories': ('accessories/accessor.inf', 'accessories/mspaint.exe', 'accessories/appwiz.cpl',
-                              'accessories/eudcedit.exe'),
+                              'accessories/eudcedit.exe', 'accessories/banana.ani'),
               'midi': 'midi/gm.dls'}
     return [group for group in ADDED_GROUPS if not has(checks[group])]
 

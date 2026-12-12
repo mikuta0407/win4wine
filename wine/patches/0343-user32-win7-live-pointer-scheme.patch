@@ -28,22 +28,22 @@ and its border) and the dialog at once, and back.
 Windows 2000: tests/scheme-cursors.c failed in its session too and passes
 with it; choosing "Windows Black" in its Mouse dialog turns the pointer
 over the desktop black at once.
-Scope: only in the Windows 7 and Windows 2000 sessions.
+Scope: the Windows 7, XP, ReactOS and Windows 2000 sessions.
 ---
  dlls/user32/cursoricon.c     | 148 +++++++++++++++++++++++++---------
  dlls/user32/user_private.h   |   1 +
  dlls/user32/winproc.c        |   3 +
  dlls/win32u/cursoricon.c     |  42 ++++++++++
- dlls/win32u/sysparams.c      |  21 ++++-
+ dlls/win32u/sysparams.c      |  22 ++++-
  dlls/win32u/win32u_private.h |   1 +
  include/ntuser.h             |   1 +
- 7 files changed, 176 insertions(+), 41 deletions(-)
+ 7 files changed, 177 insertions(+), 41 deletions(-)
 
 diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
-index cf4a6b8..ef1e44e 100644
+index a9e9a4d..886428b 100644
 --- a/dlls/user32/cursoricon.c
 +++ b/dlls/user32/cursoricon.c
-@@ -1430,66 +1430,133 @@ static BOOL scheme_shell(void)
+@@ -1434,66 +1434,133 @@ static BOOL scheme_shell(void)
  /* Windows 7's system cursors follow the user's pointer scheme, the files in
   * HKCU\Control Panel\Cursors (the Mouse dialog writes them). Its own scheme,
   * Windows Aero, stays with user32's cursors, which the session's X cursor
@@ -217,7 +217,7 @@ index cf4a6b8..ef1e44e 100644
  /**********************************************************************
   *          CURSORICON_Load
   *
-@@ -1519,6 +1586,7 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
+@@ -1523,6 +1590,7 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
          return hIcon;
      if (!hInstance && fCursor && (hIcon = scheme_system_cursor( name, width, height, depth, loadflags )))
          return hIcon;
@@ -252,7 +252,7 @@ index 14ad331..93f9f7f 100644
      {
          if (params->procW == WINPROC_PROC16)
 diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
-index 217ac59..d2bc300 100644
+index 217ac59..7211053 100644
 --- a/dlls/win32u/cursoricon.c
 +++ b/dlls/win32u/cursoricon.c
 @@ -636,6 +636,48 @@ BOOL WINAPI NtUserSetCursorIconData( HCURSOR cursor, UNICODE_STRING *module, UNI
@@ -266,7 +266,7 @@ index 217ac59..d2bc300 100644
 +{
 +    struct cursoricon_object *dst, *src, tmp;
 +
-+    if ((win4wine_shell() != WIN4WINE_SHELL_WIN7 && win4wine_shell() != WIN4WINE_SHELL_WIN2K) ||
++    if (win4wine_shell() == WIN4WINE_SHELL_NONE || win4wine_shell() == WIN4WINE_SHELL_OTHER ||
 +        target == source) return FALSE;
 +    if (!(dst = get_icon_ptr( target ))) return FALSE;
 +    if (!(src = get_icon_ptr( source )))
@@ -305,10 +305,10 @@ index 217ac59..d2bc300 100644
   *	     NtUserFindExistingCursorIcon (win32u.@)
   */
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 1f32304..e125dca 100644
+index ae6c423..3034a4b 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -6692,7 +6692,23 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6692,7 +6692,24 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
          ret = set_entry( &entry_POWEROFFACTIVE, val, ptr, winini );
          break;
  
@@ -317,8 +317,9 @@ index 1f32304..e125dca 100644
 +        /* win4wine: Windows 7's session reloads the system cursors from the
 +         * user's pointer scheme; each process does so for its own when the
 +         * broadcast reaches it (user32). Windows changes them in all programs
-+         * whatever the flags (the Mouse dialog passes only SPIF_SENDCHANGE). */
-+        if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++         * whatever the flags (the Mouse dialog passes only SPIF_SENDCHANGE).
++         * XP's, ReactOS's and Windows 2000's sessions too. */
++        if (win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
 +        {
 +            static const WCHAR emptyW[1];
 +            send_message_timeout( HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETCURSORS, (LPARAM)emptyW,
@@ -333,7 +334,7 @@ index 1f32304..e125dca 100644
      WINE_SPI_FIXME(SPI_SETICONS);
  
      case SPI_GETDEFAULTINPUTLANG:
-@@ -7858,6 +7874,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
+@@ -7860,6 +7877,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
          *(RECT *)arg1 = get_virtual_screen_rect( 0, arg2 );
          return 1;
  
