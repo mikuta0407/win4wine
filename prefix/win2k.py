@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKER = 'win2k-shell.json'
 WEBVIEW_DLLS = ('urlmon', 'wininet', 'mshtmled', 'jscript', 'vbscript', 'msls31', 'mlang')
 # Bump when the registry settings below change; stage then applies them again.
-VERSION = 73
+VERSION = 75
 # Loaded natively by w2k-explorer.exe only; Wine has builtin modules of these names.
 SHELL_DLLS = ('shell32', 'browseui', 'shdocvw', 'shlwapi', 'comctl32', 'shdoclc')
 # Windows 2000-only modules (no Wine builtin of the name): the shell loads them by name.
@@ -468,6 +468,9 @@ NETMAN_CLASSES = ('{BA126AD1-2166-11D1-B1D0-00805FC1270E}', '{BA126AE5-2166-11D1
 # The network INFs Windows 2000's setup installs the default components
 # from (extract/win2k.py's 'setup' group; prefix/xp_network.py).
 NETWORK_INFS = ('nettcpip.inf', 'netmscli.inf', 'netserv.inf')
+# The account provider and its helper (.local/bridge, bridge-wm/build.sh).
+ACCOUNT_HELPERS = (('linuxaccounts.dll', 'linuxaccounts.dll'), ('account', 'account'))
+ACCOUNT_PROVIDER = r'C:\win2k\bin\linuxaccounts.dll'
 # The INFs that Wine (patch 0318) matches the Linux mice and keyboards
 # against for the Mouse and Keyboard applets' Hardware tab.
 INPUT_INFS = ('msmouse.inf', 'keyboard.inf', 'input.inf')
@@ -1161,6 +1164,15 @@ class Prefix:
         bridge = Path(__file__).resolve().parents[1] / '.local/bridge'
         if (bridge / 'xptray.exe').is_file():
             self.place(bridge / 'xptray.exe', win2k / 'xptray.exe')
+        # Users and Passwords over the Linux users, as XP's User Accounts:
+        # Wine's netapi32 passes them to the provider (Wine patch 0229),
+        # which asks the "account" helper beside it. The applet runs in
+        # the 32-bit rundll32, so the provider is the 32-bit build.
+        for source, name in ACCOUNT_HELPERS:
+            if (bridge / source).is_file():
+                self.place(bridge / source, win2k / 'bin' / name)
+        if (win2k / 'bin/account').is_file():
+            (win2k / 'bin/account').chmod(0o755)
         # Not hosted on its own any more: rundll32 runs the applets in
         # win2k-rundll32.exe (Wine patch 0313).
         (win2k / 'win2k-system.exe').unlink(missing_ok=True)
@@ -2079,6 +2091,8 @@ class Prefix:
                  '{E6FB5E20-DE35-11CF-9C87-00AA005127ED}', view=32)
         self.network_connections(assets)
         self.input_devices(assets)
+        for view in (32, 64):
+            self.reg(r'HKLM\Software\win4wine', 'AccountProvider', ACCOUNT_PROVIDER, view=view)
         self.profile_layout()
         self.windows_skeleton()
         self.font_keys()
