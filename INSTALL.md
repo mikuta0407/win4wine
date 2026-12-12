@@ -3,7 +3,7 @@
 **日本語** · [English](.github/readme/INSTALL.en.md)
 
 > [!WARNING]
-> - Windows XP の ISO はご自身で入手してください。利用は自己責任でお願いします（[README の注意](README.md#注意)）。
+> - Windows XP（と Windows 7、Windows 2000）の ISO はご自身で入手してください。利用は自己責任でお願いします（[README の注意](README.md#注意)）。
 > - 実験的なプロジェクトです。確かめているのは、**新しくインストールした Debian 13** に `scripts/setup.sh` で入れた場合だけです。
 >   すでに使っている環境への導入は試していません。導入スクリプトはパッケージを入れ、LightDM の設定を変えることがあります
 >   （下の「2. スクリプトがすること」）。仮想マシンや試験用のマシンで試すことをおすすめします。
@@ -38,7 +38,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 | オプション | 意味 |
 |---|---|
-| `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO |
+| `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO、`--shell win2k` では Windows 2000 SP4 の ISO |
 | `--greeter` | ログイン画面を XP のようこそ画面にします（LightDM をディスプレイマネージャにします） |
 | `--no-greeter` | 今のログイン画面のままにします（既定）。XP のカーソルだけ入れます |
 | `--theme luna\|classic` | 見た目です。`luna`（既定。XP の「Windows XP」のテーマ、XP 形式のスタートメニュー、壁紙 Bliss）か `classic`（XP の「Windows クラシック」のテーマ、クラシック形式のスタートメニュー、壁紙なし）。ReactOS のシェルでは `classic`（既定）、`lautus`、`lunar`、`mizu`。Windows 7 のシェルでは `basic`（既定。Windows 7 ベーシック）か `classic`（Windows 7 の「Windows クラシック」） |
@@ -49,6 +49,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--no-shadowfb` | 仮想マシンで、X の描き方を変えません（下の「2. スクリプトがすること」の 8） |
 | `--shell reactos` | XP のシェルの代わりに ReactOS のシェルを入れます（`--media` は要りません。下の「ReactOS のシェル」） |
 | `--shell win7` | Windows 7 のシェル（実験的）を入れます。`--media` に Windows 7 の ISO を渡します（下の「Windows 7 のシェル」） |
+| `--shell win2k` | Windows 2000 のシェルを入れます。`--media` に Windows 2000 の ISO を渡します（下の「Windows 2000 のシェル」） |
 | `--lang ja\|en` | ReactOS のシェルの言語です（既定は今のロケールが日本語なら `ja`、ほかは `en`）。作った prefix はその言語のままなので、変えるときは `.local/prefix-reactos` を移してから実行します |
 
 途中で失敗しても、そのまま実行し直せば、済んだ段階は飛ばします。ビルドしたものはすべて、このチェックアウトの `.local/` に入ります。
@@ -152,6 +153,23 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
   実行し直すか `.local/bin/w4w win7 theme .local/prefix-win7 basic|classic` で切り替えられます。`--dpi` も使えます。
 - 確かめたのは日本語版の Windows 7 Professional SP1 です。英語版は、日本語版のメディアの文字（MUI）を英語の言語パック（KB2483139）のものに入れ替えて確かめました（英語版のメディアそのものはまだ試していません）。言語はメディアから判断し、英語版では英語のロケール（`en_US.UTF-8`）で入れます。詳しくは [docs/windows7.md](docs/windows7.md) にあります。
 
+## Windows 2000 のシェル
+
+Windows 2000 Professional SP4 の ISO（SP4 を統合したもの）があれば、Windows 2000 のシェルを入れられます。
+
+```sh
+scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
+```
+
+- ISO の `I386` から、シェルが使うファイルだけを `.local/assets-win2k` に取り出します。言語はメディアで決まります（日本語と英語）。
+  非公式の拡張カーネルを統合したメディアは使えません（[docs/win2k.md](docs/win2k.md) の「メディア」）。
+- prefix は `.local/prefix-win2k`、設定は `~/.config/win4wine/win2k-session.json`、セッションは「**Windows 2000 Shell (Wine, X11)**」です。
+  ほかのシェルと並べて入れられます（Wine と bridge は共通です）。
+- Windows 2000 のカーソルを入れます。`--greeter` を付けると、ログイン画面も Windows 2000 のログオン画面になります。
+- `--wayland` を付けると、Wayland のセッション「Windows 2000 Shell (Wine, Wayland)」も入れます（X11 のセッション以上に実験的です）。
+  `--dpi` も使えます。`--theme` はありません（見た目は Windows 2000 の「デザイン」で変えます）。
+- yuyukkuri さんの PR #14 を元にしています。できることと制限は [docs/win2k.md](docs/win2k.md) にあります。
+
 ## ARM64 のマシン（Box64、実験的）
 
 ARM64 の Linux では、x86-64 用にビルドした Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。
@@ -220,7 +238,7 @@ labwc（`wayland/build.sh`）と `w4w`（Go。`w4w/build.sh`）は、その ARM6
 | `cursor_theme` | `win4wine-xp` | カーソルのテーマ。`null` で使いません |
 | `shutdown_command`, `reboot_command` | `systemctl --no-ask-password poweroff` / `reboot` | 終了オプションで実行するコマンド |
 | `outputs` | （無し） | Wayland のセッションの、出力ごとの設定。例: `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}`（`mode` も書けます。出力の名前は `wlr-randr` で見られます） |
-| `shell` | `xp` | `reactos` で ReactOS のシェル（`reactos-session.json` に setup.sh が書きます）、`win7` で Windows 7 のシェル（`win7-session.json`） |
+| `shell` | `xp` | `reactos` で ReactOS のシェル（`reactos-session.json` に setup.sh が書きます）、`win7` で Windows 7 のシェル（`win7-session.json`）、`win2k` で Windows 2000 のシェル（`win2k-session.json`） |
 | `primary` | 一番左の出力 | Wayland のセッションで Win32 の主モニターにする出力の名前。XP のデスクトップとタスクバーはここに出ます |
 | `composite` | `true` | Wine の窓の中身を X サーバーに覚えさせます（Composite の自動リダイレクト）。窓を動かしたり閉じたりしたとき、下の Wine の窓が描き直すまで黒く見えることがなくなります。`false` で使いません |
 | `removable` | `true` | USB メモリとメモリーカードを挿したときにマウントし、マイ コンピュータに出します（`udisks2` が要ります。どのシェルでも）。XP のシェルでは、LUKS で暗号化したものはパスワードを聞きます。`false` でマウントしません。`{"forget_autoplay": true}` で、自動再生の「常に選択した動作を実行する」の記憶をログオンのたびに消します |
