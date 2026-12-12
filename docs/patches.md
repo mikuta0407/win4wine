@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 365 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 366 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `wine/patch-state.py` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -552,7 +552,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | 0351 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | 0352 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 
-### Windows 2000 のシェル（0353〜0365）
+### Windows 2000 のシェル（0353〜0366）
 
 Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引き継いだもの）のためのものです。
 
@@ -571,6 +571,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0363 | setupapi: Windows 2000 のシェルでは、Linux のインターフェイスの接続の名前を Windows 2000 の netshell.dll の「ローカル エリア接続」（文字列 16022。無線も同じ）にし、Windows と同じく 2 つ目から番号を付ける。XP と Windows 7 の文字列（1811、1813）は Windows 2000 の netshell.dll に無く、英語の名前になっていた | Windows 2000 のシェル |
 | 0364 | ndis.sys: Windows 2000 の接続の「状態」が使う `IOCTL_NDIS_QUERY_SELECTED_STATS` に、0281 の `IOCTL_NDIS_RESERVED7` と同じ形（ntddndis.h の `NDIS_STATISTICS_VALUE` を並べたもの）で答える。聞く OID は XP と同じ 14 個（トレースで確かめた）。前は失敗して「状態」のウィンドウが出なかった | なし |
 | 0365 | netcfgx: `NetClassInstaller`（すべての要求を SetupAPI の既定の処理に任せる `ERROR_DI_DO_DEFAULT`）と `NetPropPageProvider`（ページを足さない）。Windows 2000 の prefix はネットワークのクラスのインストーラにこの名前を書き（Windows と同じ）、64 ビットのプロセスが Linux のインターフェイスのデバイスのためにそれを呼ぶと、Wine のスタブで止まり、prefix の更新も止まっていた | なし |
+| 0366 | user32: `LoadImage` の `LR_LOADTRANSPARENT` が、ランレングス圧縮（BI_RLE8、BI_RLE4）のビットマップの最初の画素を、最初のランの色（絶対モードならその最初の画素）として読む（Windows と同じ）。前はビットの最初のバイト（ランの長さ）を画素として読み、ほかのパレットの色を置き換えていた。Windows 2000 の「システムのプロパティ」の「全般」のコンピュータの絵（RLE4、背景はマゼンタ。`LR_LOADTRANSPARENT` と `LR_LOADMAP3DCOLORS` で読む）が、マゼンタの四角の上に出ていた | なし |
 
 ## 並び順の考え方
 
