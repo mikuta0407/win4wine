@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"win4wine/w4w/internal/create"
+	"win4wine/w4w/internal/display"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/extract"
 	"win4wine/w4w/internal/extractreactos"
@@ -22,9 +23,12 @@ import (
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/win2k"
 	"win4wine/w4w/internal/win7"
+	"win4wine/w4w/internal/xpcomponents"
 	"win4wine/w4w/internal/xpmedia"
+	"win4wine/w4w/internal/xpnetwork"
 	"win4wine/w4w/internal/xpprefix"
 	"win4wine/w4w/internal/xpreg"
+	"win4wine/w4w/internal/xpschemes"
 )
 
 type command struct {
@@ -43,11 +47,15 @@ var commands = []command{
 	{"create", "prefix/create.py", create.Main},
 	{"stage", "prefix/stage.py", stage.Main},
 	{"extras", "prefix/extras.py", extras.Main},
+	{"display", "prefix/display.py", display.Main},
 	{"migrate", "prefix/migrate.py", migrate.Main},
 	{"hive-to-reg", "prefix/hive-to-reg.py", hivetoreg.Main},
 	{"win7", "prefix/win7.py", win7.Main},
 	{"reactos", "prefix/reactos.py", reactos.Main},
 	{"win2k", "prefix/win2k.py", win2k.Main},
+	{"xp-components", "prefix/xp_components.py", xpcomponents.Main},
+	{"xp-network", "prefix/xp_network.py", xpnetwork.Main},
+	{"xp-schemes", "prefix/xp_schemes.py", xpschemes.Main},
 	{"xp-prefix", "xp-explorer/scripts/prefix.py", xpprefix.Main},
 	{"pins", "xp-explorer/scripts/pins.py", pins.Main},
 	{"xp-media", "xp-explorer/scripts/media.py", xpmedia.Main},
