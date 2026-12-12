@@ -59,6 +59,8 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
   一覧の画面はありません（Windows 2000 の mprui.dll に、Wine から呼べる形の関数がありません）
 - マイ ネットワーク: LAN の Web ページ・プリンタ・SSH・共有のあるコンピュータのショートカットを置き（XP と同じ
   `network-places`。Avahi と UPnP）、Web ページは Linux のブラウザで開きます
+- Web 表示: フォルダの窓の左の欄（説明、関連項目、ドライブの容量の円グラフ）を Windows 2000 の mshtml.dll で出します
+  （w2k-explorer.exe だけがメディアの HTML エンジンを読み、ほかのプログラムには mshtml がありません）
 - 自動再生: CD とディスク イメージの autorun.inf を Windows 2000 と同じく実行します（ダイアログはありません。
   Shift で飛ばせ、NoDriveTypeAutoRun の CD-ROM のビットと Cdrom サービスの Autorun に従います。
   `autoplay.exe --watch`。Windows 2000 の Explorer は Wine のドライブからは AutoRun を取りません）
@@ -101,6 +103,6 @@ Windows のセキュリティ、ログオフの各ダイアログは PR の Pyth
 ## まだ無いもの
 
 - PR の細かな見た目の修正（アイコンの縮小、キャプションのグラデーション、
-  メニュー バー、文字の描画など）、Web 表示、EUDC
+  メニュー バー、文字の描画など）、EUDC
 
 PR の X11 全体の改良と root で動く部分（Plymouth、音声の権限、設定の補助）は、この取り込みには含めていません。
