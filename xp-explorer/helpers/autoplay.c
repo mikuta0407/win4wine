@@ -17,7 +17,16 @@
  * both. Otherwise the drive's files are looked at, two folders deep, and XP's
  * dialog offers what fits; a disc with nothing it knows opens in a window. What
  * "Always do the selected action" keeps is in XP's own place for it,
- * UserChosenExecuteHandlers. Public Win32 APIs only. */
+ * UserChosenExecuteHandlers. Public Win32 APIs only.
+ *
+ *   autoplay.exe --watch        Windows 2000's AutoRun: stays, and runs the
+ *                               AutoRun of each CD or disc image that arrives
+ *
+ * Windows 2000 had no AutoPlay dialog: its Explorer ran a CD's autorun.inf and
+ * did nothing else. Its own Explorer does not here (it hears the drive arrive,
+ * but takes no AutoRun from Wine's drives), so the session (session/supervisor.c)
+ * starts this for the Windows 2000 shell. It keeps to Windows 2000's switches:
+ * NoDriveTypeAutoRun's CD-ROM bit and the Cdrom service's Autorun value. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -546,6 +555,73 @@ static int ask(void)
     return chosen;
 }
 
+/* ---- Windows 2000's AutoRun ----------------------------------------------- */
+
+#define WATCH_CLASS L"Win4WineAutoRun"   /* session/linux-launch.c looks for it */
+#define POLICIES L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"
+
+/* Whether Windows 2000 would run a CD's AutoRun: not when NoDriveTypeAutoRun
+ * has the CD-ROM bit (the user's value first, then the machine's) or the Cdrom
+ * service's Autorun is 0. */
+static BOOL autorun_allowed(void)
+{
+    DWORD value, size = sizeof(value);
+    if (!RegGetValueW(HKEY_CURRENT_USER, POLICIES, L"NoDriveTypeAutoRun", RRF_RT_REG_DWORD | RRF_RT_REG_BINARY,
+                      NULL, &value, &size) ||
+        (size = sizeof(value), !RegGetValueW(HKEY_LOCAL_MACHINE, POLICIES, L"NoDriveTypeAutoRun",
+                                             RRF_RT_REG_DWORD | RRF_RT_REG_BINARY, NULL, &value, &size)))
+        if (value & (1 << DRIVE_CDROM)) return FALSE;
+    size = sizeof(value);
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Services\\Cdrom", L"Autorun",
+                      RRF_RT_REG_DWORD, NULL, &value, &size) && !value)
+        return FALSE;
+    return TRUE;
+}
+
+static LRESULT CALLBACK watch_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    const DEV_BROADCAST_VOLUME *volume = (const DEV_BROADCAST_VOLUME *)lparam;
+
+    if (message == WM_DEVICECHANGE && wparam == DBT_DEVICEARRIVAL && volume &&
+        volume->dbcv_devicetype == DBT_DEVTYP_VOLUME)
+    {
+        /* Once the drive settles; arriving again restarts the wait. */
+        for (int i = 0; i < 26; i++)
+            if (volume->dbcv_unitmask & (1u << i)) SetTimer(window, i + 1, 1500, NULL);
+        return TRUE;
+    }
+    if (message == WM_TIMER && wparam >= 1 && wparam <= 26)
+    {
+        KillTimer(window, wparam);
+        drive = (int)wparam - 1;
+        swprintf(root, MAX_PATH, L"%c:\\", L'A' + drive);
+        /* Shift held as the disc arrives skips it, as on Windows 2000. */
+        if (GetDriveTypeW(root) == DRIVE_CDROM && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+            autorun_allowed() && !removable_medium())
+            autorun();
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static int watch(HINSTANCE instance)
+{
+    WNDCLASSW class = {.lpfnWndProc = watch_proc, .hInstance = instance, .lpszClassName = WATCH_CLASS};
+    MSG message;
+
+    if (FindWindowW(WATCH_CLASS, NULL)) return 0;   /* one for the session */
+    if (!RegisterClassW(&class)) return 1;
+    /* A top-level window, hidden: drive broadcasts go to those. */
+    if (!CreateWindowExW(WS_EX_TOOLWINDOW, WATCH_CLASS, L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL))
+        return 1;
+    while (GetMessageW(&message, NULL, 0, 0) > 0)
+    {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int show)
 {
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
@@ -553,12 +629,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int s
     WCHAR **argv, kept[64] = L"";
     DWORD size = sizeof(kept);
     int argc, action = -1;
-    (void)instance; (void)previous; (void)unused; (void)show;
+    (void)previous; (void)unused; (void)show;
 
     started = GetTickCount64();
     argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv || argc < 2 || wcslen(argv[1]) >= MAX_PATH - 2) return 2;
     SetErrorMode(SEM_FAILCRITICALERRORS);
+    if (!wcscmp(argv[1], L"--watch")) return watch(instance);
     if (wcslen(argv[1]) <= 3 && argv[1][1] == L':')
     {
         drive = (argv[1][0] | 0x20) - L'a';

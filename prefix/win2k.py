@@ -482,7 +482,10 @@ NETWORK_HELPERS = (('linuxnp.dll', 'linuxnp.dll'), ('smb-connect', 'smb-connect'
                    # Shared folders: Wine's netapi32 passes the shares to
                    # this provider (patch 0226), which asks smb-share
                    # beside it.
-                   ('linuxshare.dll', 'linuxshare.dll'), ('smb-share', 'smb-share'))
+                   ('linuxshare.dll', 'linuxshare.dll'), ('smb-share', 'smb-share'),
+                   # Windows 2000's AutoRun of the CDs that arrive: the
+                   # session runs "autoplay.exe --watch".
+                   ('autoplay.exe', 'autoplay.exe'))
 # ntshrui.dll's Sharing tab and its copy hook, as Windows 2000's setup registers them.
 SHARING_PAGE = '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}'
 SHARING_COPY_HOOK = '{40dd6e20-7c17-11ce-a804-00aa003ca9f6}'

@@ -820,6 +820,19 @@ static void reconnect_drives(void)
     g_free(provider);
 }
 
+/* Once the shell is up: Windows 2000's AutoRun of the CDs that arrive, which
+ * its own Explorer does not take from Wine's drives (autoplay.exe --watch). */
+static void start_autorun(void)
+{
+    char *program = path(S.prefix, "drive_c/win2k/bin/autoplay.exe", NULL);
+    if (S.win2k && is_file(program)) {
+        char **command = strv_new(S.wine, "C:\\win2k\\bin\\autoplay.exe", "--watch", NULL);
+        spawn(command, "autorun");
+        g_strfreev(command);
+    }
+    g_free(program);
+}
+
 /* Once the shell is up: network drives (linuxnp.dll) whose computer does not
  * answer are disconnected until it does. The XP and Windows 2000 shells. */
 static void start_drive_watch(void)
@@ -1605,7 +1618,7 @@ static void run(void)
                 start_removable();
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
-                                { 10, start_drive_watch },
+                                { 10, start_drive_watch }, { 11, start_autorun },
                                 { 12, start_shares }, { 15, start_network_places }, { 30, pin_recent } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
