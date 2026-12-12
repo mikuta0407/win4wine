@@ -13,12 +13,16 @@ import (
 	"win4wine/w4w/internal/extractwin2k"
 	"win4wine/w4w/internal/extractwin7"
 	"win4wine/w4w/internal/extras"
+	"win4wine/w4w/internal/hivetoreg"
+	"win4wine/w4w/internal/manifests"
+	"win4wine/w4w/internal/media"
 	"win4wine/w4w/internal/migrate"
 	"win4wine/w4w/internal/pins"
 	"win4wine/w4w/internal/reactos"
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/win2k"
 	"win4wine/w4w/internal/win7"
+	"win4wine/w4w/internal/xpmedia"
 	"win4wine/w4w/internal/xpprefix"
 	"win4wine/w4w/internal/xpreg"
 )
@@ -34,15 +38,19 @@ var commands = []command{
 	{"extract-win7", "extract/win7.py", extractwin7.Main},
 	{"extract-win2k", "extract/win2k.py", extractwin2k.Main},
 	{"extract-reactos", "extract/reactos.py", extractreactos.Main},
+	{"media", "extract/media.py", media.Main},
+	{"manifests", "extract/manifests.py", manifests.Main},
 	{"create", "prefix/create.py", create.Main},
 	{"stage", "prefix/stage.py", stage.Main},
 	{"extras", "prefix/extras.py", extras.Main},
 	{"migrate", "prefix/migrate.py", migrate.Main},
+	{"hive-to-reg", "prefix/hive-to-reg.py", hivetoreg.Main},
 	{"win7", "prefix/win7.py", win7.Main},
 	{"reactos", "prefix/reactos.py", reactos.Main},
 	{"win2k", "prefix/win2k.py", win2k.Main},
 	{"xp-prefix", "xp-explorer/scripts/prefix.py", xpprefix.Main},
 	{"pins", "xp-explorer/scripts/pins.py", pins.Main},
+	{"xp-media", "xp-explorer/scripts/media.py", xpmedia.Main},
 	{"xpreg", "xp-explorer/scripts/xpreg.py", xpreg.Main},
 }
 
