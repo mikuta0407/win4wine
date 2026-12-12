@@ -503,6 +503,7 @@ wine_release() {
     rm -rf "$local/wine-install"
     mv "$unpack/$name" "$local/wine-install"
     rm -rf "$unpack" "$local/release-wine"
+    wine_downloaded=yes
 }
 # The patches of this checkout; a build records those it was made with.
 patches=$("$w4w" patch-state --digest "$root/wine/patches")
@@ -517,7 +518,11 @@ elif [[ -x $wine && -f $local/wine-install/lib/wine/x86_64-windows/win4wine-cont
         $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
     # Kept whatever its kind: a rebuild takes hours on a slow machine.
     kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
-    printf 'Built: %s (%s build)\n' "$("$wine" --version)" "$kind"
+    if [[ -n ${wine_downloaded:-} ]]; then
+        printf 'Downloaded: %s (the %s release'"'"'s build)\n' "$("$wine" --version)" "$release_tag"
+    else
+        printf 'Built: %s (%s build)\n' "$("$wine" --version)" "$kind"
+    fi
     [[ $kind == release ]] ||
         printf 'For a release, smaller and faster to start, delete .local/wine-install and run this again\n'
 else
