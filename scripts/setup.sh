@@ -9,7 +9,7 @@
 #                    [--wayland] [--wine-install DIR | --jobs N]
 #   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
 #                    [--wine-install DIR | --jobs N]
-#   scripts/setup.sh --shell win2k --media ISO [--dpi N] [--wayland]
+#   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wayland]
 #                    [--wine-install DIR | --jobs N]
 #
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
@@ -20,7 +20,7 @@
 #                  is needed. win7 (experimental): Windows 7's shell (Windows 7 Basic)
 #                  from the user's Windows 7 ISO, in the language of its media.
 #                  win2k (experimental): Windows 2000's shell from the user's
-#                  Windows 2000 media, in its language (no logon screen of its own yet).
+#                  Windows 2000 media, in its language.
 #                  Each is registered as its own session ("ReactOS Shell (Wine, X11)",
 #                  "Windows 7 Shell (Wine, X11)", "Windows 2000 Shell (Wine, X11)"),
 #                  beside the others that are set up
@@ -31,7 +31,7 @@
 #                  of XP's Welcome screen
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
-#                  Windows 7's logon screen
+#                  Windows 7's logon screen; with --shell win2k, Windows 2000's
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -105,7 +105,6 @@ if [[ $shell == win2k ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 2000 ISO with --media (see --help)\n' >&2; exit 2; }
     [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 2000 shell follows its media\n' >&2; exit 2; }
     [[ $theme_given == no ]] || { printf -- '--theme is not available for the Windows 2000 shell\n' >&2; exit 2; }
-    [[ $greeter == no ]] || { printf -- '--greeter: the Windows 2000 shell has no logon screen yet\n' >&2; exit 2; }
     [[ -z $smoothing ]] || { printf -- '--font-smoothing is for the XP shell\n' >&2; exit 2; }
 elif [[ $shell == win7 ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 7 ISO with --media (see --help)\n' >&2; exit 2; }
@@ -827,7 +826,13 @@ elif [[ $shell == win2k ]]; then
     sudo cp -r "$theme/win4wine-win2k" /usr/share/icons/
     sudo chmod -R a+rX /usr/share/icons/win4wine-win2k
     rm -rf "$theme"
-    printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
+    if [[ $greeter == yes ]]; then
+        printf 'Installed Windows 2000 cursors\n'
+        "$root/greeter/install.sh" --win2k "$assets" \
+            "$([[ $wayland == yes ]] && echo win2k-shell-wayland || echo win2k-shell)"
+    else
+        printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
+    fi
 elif [[ $shell == reactos ]]; then
     if [[ $greeter == yes ]]; then
         "$root/greeter/install.sh" --reactos "$assets" "$lang" \
@@ -873,6 +878,8 @@ elif [[ $shell == win7 && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the Windows 7 logon screen logs in to the Windows 7 shell.\n'
 elif [[ $shell == win7 ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 7 Shell (Wine, X11)" at the login screen.\n'
+elif [[ $shell == win2k && $greeter == yes ]]; then
+    printf 'Restart the display manager (or reboot): the Windows 2000 logon screen logs in to the Windows 2000 shell.\n'
 elif [[ $shell == win2k ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
 elif [[ $greeter == yes ]]; then

@@ -9,10 +9,12 @@ yuyukkuri さんの PR #14（Windows 2000 のシェル）を引き継ぎ、今�
 （`prefix/win2k.py`、`prefix/win2k_defaults.py`、`prefix/win2k-defaults.c`）と Wine のパッチの多くは、PR のものを元にしています。
 
 ```sh
-scripts/setup.sh --shell win2k --media <Windows 2000 SP4 の ISO かインストール済みの WINNT フォルダ> [--wayland]
+scripts/setup.sh --shell win2k --media <Windows 2000 SP4 の ISO かインストール済みの WINNT フォルダ> [--greeter] [--wayland]
 ```
 
 ログイン画面でセッション「**Windows 2000 Shell (Wine, X11)**」を選びます。ほかのシェルも入れてあれば、セッションが並びます。
+`--greeter` を付けると、LightDM のログイン画面が Windows 2000 のログオン画面になり、そのまま Windows 2000 のシェルに
+ログインします（下の「ログオン画面とロック」）。
 
 ## メディア
 
@@ -32,10 +34,34 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
 - 起動と終了の音（Windows 2000 の「Windows の起動」と「Windows の終了」。ログオフでも「Windows の終了」）、入力言語
   （Wine 0043）、Linux のアプリのスタート メニュー、セッションの外からの `win4wine-wine`
 
+## ログオン画面とロック
+
+どれも Windows 2000 の `msgina.dll` のダイアログ（テンプレート、バナーのビットマップ、文字列）と `winlogon.exe` の
+文字列を実行時に読んで、C で描きます（`greeter/w2kdialog.c`）。並べ方とフォントは、yuyukkuri さんが PR #14 で本物の
+Windows 2000 で測った規則（`greeter/w2kdialog.py`）を移したもので、ログオン、シャットダウン、お待ちください、
+Windows のセキュリティ、ログオフの各ダイアログは PR の Python の絵と 1 ピクセルまで同じです。
+
+- **ログオン画面**（`greeter/win2k-greeter.c`、`greeter/install.sh --win2k`）: 「Windows へログオン」のダイアログが
+  最初から出て、最後のユーザーの名前が入り、パスワードの欄に入力できます。「オプション」で広がり、「シャットダウン」で
+  シャットダウン、再起動、スタンバイ（休止状態）を選べます。パスワードが違うと msgina のメッセージが出ます。
+  `/etc/win4wine/win2k-greeter.json` の `"ctrl_alt_del": true` で、先に「Ctrl+Alt+Del キーを押してログオンしてください」
+  を出します（既定は出さない。DisableCAD の Windows 2000 と同じ）。
+- **起動と終了の画面**（`greeter/w2k-splash.c`）: 「お待ちください...」のダイアログで、帯が流れ、「個人設定を適用しています...」
+  「ログオフ スクリプトを実行しています...」「設定を保存しています...」「Windows をシャットダウンしています...」を出します。
+- **画面のロック**（`greeter/shell-lock.c --shell win2k`）: Win+L、スクリーン セーバー、スリープからの復帰で
+  「コンピュータのロック」、Ctrl+Alt+Del で「コンピュータのロックの解除」になります。パスワードは Linux のものです。
+- **Ctrl+Alt+Del**（`greeter/win2k-security.c`）: セッションの中では「Windows のセキュリティ」が出ます。
+  コンピュータのロック、ログオフ、シャットダウン（ログオフ、シャットダウン、再起動）、パスワードの変更（端末で `passwd`）、
+  タスク マネージャ（Wine のもの）。X11 のセッションだけで、Wayland のセッションでは今までどおりタスク マネージャです。
+- **管理者の許可**（`greeter/permission-w2k.c`）: Windows 2000 にこのダイアログは無いので、msgina の帯と
+  Windows 2000 のクラシックの見た目で作った独自の配置です。
+
+ロック中の 2 つのダイアログ（コンピュータのロック、ロックの解除）と許可のダイアログは、手元に Windows 2000 が無いので
+測っていません。msgina のテンプレートと PR の規則から推した配置です（ロックの解除はドメインと「オプション」を除いた
+畳んだ形）。英語のメディアは手元に無いので、英語の絵は確かめていません。
+
 ## まだ無いもの
 
-- ログオン画面、起動の画面、画面のロック、管理者の許可を求めるダイアログ（それぞれ Windows 2000 の見た目のものがまだ
-  ありません。ロックと許可は今は働きません）
 - 通知領域の音量・電源・ネットワークのアイコン、PR の細かな見た目の修正（アイコンの縮小、キャプションのグラデーション、
   メニュー バー、文字の描画など）、Web 表示、EUDC
 
