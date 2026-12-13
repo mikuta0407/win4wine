@@ -425,6 +425,8 @@ else
             libxcb-errors-dev libxcb-ewmh-dev libxcb-icccm4-dev libxcb-present-dev libxcb-randr0-dev
             libxcb-render0-dev libxcb-render-util0-dev libxcb-res0-dev libxcb-shm0-dev
             libxcb-xfixes0-dev libxcb-xinput-dev xwayland wlr-randr
+            # (libseat built into labwc where the system's is too old: Debian 12)
+            libsystemd-dev
         )
     fi
     if [[ $shell == reactos && $lang == ja ]]; then
