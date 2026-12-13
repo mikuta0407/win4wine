@@ -136,10 +136,10 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 ログインして使う利用者で、次の順に進めます。
 
-**1. 取得する**（`v0.18.0` は最新のリリースです）
+**1. 取得する**（`v0.19.0` は最新のリリースです）
 
 ```sh
-git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.19.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 

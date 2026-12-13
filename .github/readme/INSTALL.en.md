@@ -29,12 +29,12 @@
 ## 1. Set everything up
 
 Run it as the user who will use the XP shell (not as root). It uses sudo for packages and system files.
-`--branch` picks the release tag to install (`v0.18.0` is the latest release; the list is on the
+`--branch` picks the release tag to install (`v0.19.0` is the latest release; the list is on the
 [Releases](https://github.com/mikuta0407/win4wine/releases) page). master is work in progress and may not work
 (`setup.sh` warns about it).
 
 ```sh
-git clone --branch v0.18.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.19.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
@@ -305,7 +305,7 @@ crisp on every output; set the DPI to the scale of the output you mostly use (14
 ```sh
 cd ~/win4wine
 git fetch --tags
-git checkout v0.18.0   # the release tag to install (from the Releases page)
+git checkout v0.19.0   # the release tag to install (from the Releases page)
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you used the first time
 ```
 
