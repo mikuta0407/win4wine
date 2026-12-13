@@ -21,7 +21,7 @@
 
 ## What it is
 
-It gives the Linux desktop Windows' own **taskbar, Start menu, desktop and Explorer**.
+**It gives the Linux desktop a Windows shell** (taskbar, Start menu, desktop and Explorer).
 Windows' real `explorer.exe` runs on a patched Wine. Linux applications work from the taskbar and the Start menu just as
 Windows applications do.
 
@@ -111,9 +111,9 @@ Every shell works with Japanese and English media.
 - Themes and colors from Control Panel's Personalization or Display Properties
 
 **Working with Linux**
-- Linux applications get the shell's frames and work from the taskbar, Alt+Tab and the Start menu
-- Tray icons in the notification area, with network, volume and battery icons
-- Control Panel sets Linux: date and time, display, sound, mouse, keyboard, power, network, user accounts and more
+- Linux applications get Windows' window design and work from the taskbar, Alt+Tab and the Start menu
+- Tray icons show in the notification area, with network, volume and battery icons
+- Control Panel configures Linux: date and time, display, sound, mouse, keyboard, power, network, user accounts and more
 - USB drives mounted with drive letters, .iso images, network drives and shared folders, printers (CUPS)
 - Japanese input (fcitx5 + Mozc), window snapping, larger text (DPI)
 
@@ -129,8 +129,8 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 ### What you need
 
-- Debian 13 or similar (tested on Debian 13; others untested)
-- The ISO of the shell (see [the table above](#what-it-is); none for ReactOS)
+- Debian 13 or similar (tested on Debian 13; others untested; Ubuntu, Arch and Fedora TBD)
+- The ISO for the shell (see [the table above](#what-it-is); not needed for ReactOS)
 
 ### Steps
 
@@ -153,7 +153,7 @@ cd ~/win4wine
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
 `--greeter` makes the login screen the shell's own too (without it, the current login screen stays).
-From a release's tag, Wine is downloaded already built (elsewhere, master for example, Wine is built: about 90 minutes on 4 cores).
+From a release's tag, Wine is downloaded already built (installing from master builds Wine, which needs the disk space and time for it).
 
 **3. Reboot**
 
