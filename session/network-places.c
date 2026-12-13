@@ -701,9 +701,21 @@ static int compare_keys(gconstpointer a, gconstpointer b)
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+/* The table's keys, as g_hash_table_get_keys_as_ptr_array (GLib 2.76's; Debian 12 has 2.74). */
+static GPtrArray *keys_of(GHashTable *table)
+{
+    GPtrArray *keys = g_ptr_array_sized_new(g_hash_table_size(table));
+    GHashTableIter it;
+    gpointer key;
+    g_hash_table_iter_init(&it, table);
+    while (g_hash_table_iter_next(&it, &key, NULL))
+        g_ptr_array_add(keys, key);
+    return keys;
+}
+
 static gboolean on_write(gpointer data)
 {
-    GPtrArray *keys = g_hash_table_get_keys_as_ptr_array(services);
+    GPtrArray *keys = keys_of(services);
     GString *input = g_string_new(NULL);
 
     write_timer = 0;

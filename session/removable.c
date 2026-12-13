@@ -211,6 +211,13 @@ static char *identity(const char *path)
     return out;
 }
 
+/* strcmp on the elements of a GPtrArray of strings (g_ptr_array_sort_values
+ * is GLib 2.76's; Debian 12 has 2.74). */
+static int compare_strings(gconstpointer a, gconstpointer b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
 /* The block devices' object paths, sorted. */
 static GPtrArray *blocks(void)
 {
@@ -223,7 +230,7 @@ static GPtrArray *blocks(void)
             g_ptr_array_add(out, g_strdup(path));
     }
     g_list_free_full(objects, g_object_unref);
-    g_ptr_array_sort_values(out, (GCompareFunc)strcmp);
+    g_ptr_array_sort(out, compare_strings);
     return out;
 }
 

@@ -633,6 +633,13 @@ wine_release() {
         rm -rf "$unpack"
         return 1
     fi
+    # Built on Debian 13: an older system's C library (Debian 12's glibc 2.36)
+    # cannot run it, and Wine is built here instead.
+    if ! "$unpack/$name/bin/wine" --version >/dev/null 2>&1; then
+        printf 'The release'"'"'s Wine does not run on this system (it needs glibc %s or newer); building it here\n' 2.38 >&2
+        rm -rf "$unpack"
+        return 1
+    fi
     rm -rf "$local/wine-install"
     mv "$unpack/$name" "$local/wine-install"
     rm -rf "$unpack" "$local/release-wine"
