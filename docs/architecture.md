@@ -9,10 +9,11 @@ win4wine がどの部品でできていて、どうつながっているかの�
  └─ session/supervisor.c ……………… セッションの起動と見張り
       ├─ bridge-wm/wm.c ……………… X11 のウィンドウマネージャー（WM）
       ├─ bridge-wm/tray.c ……………… Linux のトレイアイコンの仲介
+      ├─ session/notify.c ……………… Linux の通知（libnotify）の仲介
       ├─ fcitx5 …………………………… 日本語入力
       ├─ proxy.exe（Wine の上）……… Linux のウィンドウの代理と、XP の枠
       └─ xp-explorer.exe（Wine の上）… XP のシェル（ISO から取り出した explorer.exe）
-                    ↑ ↓  IPC ディレクトリのファイル（WM ⇄ proxy ⇄ tray）
+                    ↑ ↓  IPC ディレクトリのファイル（WM ⇄ proxy ⇄ tray・notify）
 ```
 
 準備の段階では、次のものを作ります。
@@ -129,9 +130,12 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
 | `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`（Shift を押していれば VK に 100 を足す）、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
-| `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv` | tray → proxy | トレイアイコン（下の「トレイアイコン」） |
+| `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv`、`tray-ids.tsv` | tray → proxy | トレイアイコンと、通知を対応させるアプリの PID・Id・IconName（下の「トレイアイコン」） |
 | `*.tray` | proxy → tray | トレイアイコンのクリックとメニューの選択 |
+| `notify.tsv`、`notify-ID.argb`、`notify-ID-image.argb`、`notify-ID.actions` | notify → proxy | Linux の通知（下の「通知」） |
+| `*.notify` | proxy → notify | 通知のクリック、操作の選択、バルーンの終わり |
 | `proxy.lock` | proxy | proxy が動いている間、先頭 1 バイトを LockFile で押さえます。WM は F_GETLK で proxy の生存を確かめます |
+| `supervisor.pid` | supervisor → tray | そのセッションの supervisor の PID。終わったセッションの tray が watcher を持ったままなら、次のセッションの tray が名前を引き継ぎます（下の「トレイアイコン」） |
 
 ## Linux の窓の XP の枠
 
@@ -250,21 +254,49 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 
 
 - **StatusNotifierItem**: セッションバスで `org.kde.StatusNotifierWatcher` を所有し、登録されたアイコンを `tray.tsv` と
-  `tray-ID.argb` に書きます。右クリックのメニューは `com.canonical.dbusmenu` から読んで `menu-ID.tsv` に書きます。
-  ほかに watcher がいれば何もしません。
+  `tray-ID.argb` に書きます。libappindicator のアプリはオブジェクトのパス（`/org/ayatana/NotificationItem/...`）で登録するので、
+  その場合は送り主の一意な名前とパスを使います。右クリックのメニューは `com.canonical.dbusmenu` から読んで `menu-ID.tsv` に書きます。
+  通知をそのアプリのトレイアイコンに付けるため、アプリのプロセス（`GetConnectionUnixProcessID`）と、SNI の `Id`・`IconName` を
+  `tray-ids.tsv` にも書きます。
+  ほかに watcher がいれば、それが終わったセッションの win4wine の tray（`proxy.lock` を誰も押さえず、`supervisor.pid` の
+  プロセスもいない）なら名前を引き継ぎ、登録されていた項目を登録し直します。デスクトップの watcher や、まだ動いている
+  win4wine のセッションの tray なら何もしません。`tests/tray_takeover.py` が確かめます。tray 自身も、`proxy.lock` を押さえる
+  proxy も `supervisor.pid` の supervisor もいないまま 30 秒たつと終了し、終わったセッションの watcher を残しません。
 - **XEmbed**: ほかに X のトレイが無ければ `_NET_SYSTEM_TRAY_S0` を所有し、アイコンの窓を画面に出さない枠に入れて、
   Composite で画像を読みます。クリックは XTest で本物の押下を入れます。
 - proxy は `Shell_NotifyIconW` で XP の通知領域にアイコンを出します。XP の Explorer が読める形式で届くのは、パッチ 0034 によります。
 
+## 通知（`session/notify.c`）
+
+セッションバスで `org.freedesktop.Notifications`（libnotify）を所有する常駐のプログラムで、`.local/bridge/notify` に
+ビルドされます。Linux のアプリの通知を、シェルの通知領域のバルーンで出します。`tests/notifications.py` が確かめます。
+
+- **通知**: `Notify` のアプリ名、題、本文、アイコン、操作、緊急度、timeout を `notify.tsv` と `notify-ID.argb`、
+  `notify-ID-image.argb`、`notify-ID.actions` に書きます。本文の markup は文字にし、タブと改行は 1 つの空白にします。
+  アイコンはアプリのもの（`app_icon`、`desktop-entry`）と通知の画像（`image-data`・`image-path`）に分け、32x32 の W4I1 にします。
+  `desktop-entry` と送り主の PID も書きます。`replaces_id` は同じ ID のまま新しい番号にします。
+- **バルーン**: proxy は通知を 1 つずつ出します。送り主の PID（無ければ `desktop-entry`、`Id`、`IconName`、ツールチップ）が
+  一致するトレイアイコンがあれば、そのアプリのアイコンにバルーンを付けます。無ければ通知領域に一時的なアイコンを作り、
+  アプリのアイコンをそのアイコンにします。緊急度はバルーンのアイコン（情報・なし・エラー）にし、ほかに通知が来たら前の
+  バルーンが終わってから出します。Windows 7 では `NIIF_USER|NIIF_LARGE_ICON` と `hBalloonIcon` で、通知の画像を
+  バルーンの大きいアイコンにします。右クリックで操作のメニュー（一時的なアイコンのとき）、左クリックで最初の操作です。
+- **終わり**: timeout は 1〜30 秒のバルーンにします。timeout の 0 は閉じるまで通知を残し（バルーンは 30 秒）、
+  バルーンのクリックと終わりは `*.notify` で返し、`ActionInvoked` と `NotificationClosed`（理由 1 は timeout、
+  2 はクリックか閉じた、3 は `CloseNotification`）をセッションバスに流します。
+- ほかに通知の daemon がいるデスクトップ（`xp.sh run` の外側など）では、何もしません。トレイの仲介と同じです。
+  `proxy.lock` を押さえる proxy も `supervisor.pid` の supervisor もいないまま 30 秒たつと終了し、終わったセッションの
+  通知の名前を残しません。
+
 ## セッション（`session/supervisor.c`）
 
-- 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`w4w stage`）→ proxy → XP のシェル。
+- 起動の順: XP のログオン画面 → WM → tray → notify → fcitx5 → prefix の更新（`w4w stage`）→ proxy → XP のシェル。
   fcitx5 の前に、Ubuntu のログイン（im-config）が起動した IBus を止めます。fcitx5 が後で止めますが、それまで CPU を取り合い、
   fcitx5 は IBus が XIM の名前を手放すのを待ちます。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、
   マイ ネットワーク）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
 - supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が
-  `.local/bridge` にビルドします）。supervisor は数 MB で、終わった子プロセスはすぐに回収します。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
+  `.local/bridge` にビルドします）。supervisor は数 MB で、終わった子プロセスはすぐに回収します。Linux の通知（`notify.c`）、
+  USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
   （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、
   logind のロックとスリープ（`logind-watch.c`）で、どれも数 MB です。いつでもすぐ出せるように待っているロック画面も
   C です（`greeter/xp-lock.c`。ログオン画面と同じ `greeter/welcome.c` で描きます）。ログオン画面、ロック画面、

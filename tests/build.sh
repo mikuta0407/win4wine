@@ -66,6 +66,7 @@ compile "$out/midi-synth-test.exe" "$root/tests/midi-synth.c" -lwinmm
 compile "$out/alpha-blend-test.exe" "$root/tests/alpha-blend.c" -lgdi32
 compile "$out/part-black-test.exe" "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
 compile "$out/notify-icon-test.exe" "$root/tests/notify-icon.c" -luxtheme -lshell32 -lgdi32 -luser32
+compile "$out/notification-balloon-test.exe" "$root/tests/notification-balloon.c" -lshell32 -luser32
 compile "$out/theme-threads-test.exe" "$root/tests/theme-threads.c" -luxtheme -lgdi32 -luser32
 compile "$out/menu-layout-test.exe" "$root/tests/menu-layout.c" -luser32 -lgdi32
 compile "$out/menu-separator-test.exe" "$root/tests/menu-separator.c" -luser32

@@ -1768,6 +1768,16 @@ static void run(void)
     } else
         say("No tray bridge at %s: run bridge-wm/build.sh (scripts/setup.sh does)", tray_bridge);
     g_free(tray_bridge);
+    /* Linux applications' notifications (libnotify) show as the shell's own
+     * balloons, through the proxy. */
+    char *notify_bridge = bridge("notify");
+    if (is_executable(notify_bridge)) {
+        char **command = strv_new(notify_bridge, "--ipc", S.ipc, NULL);
+        spawn(command, "notify");
+        g_strfreev(command);
+    } else
+        say("No notification bridge at %s: run bridge-wm/build.sh (scripts/setup.sh does)", notify_bridge);
+    g_free(notify_bridge);
     Proc *im = start_input_method();
     GArray *im_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     /* The keyboard layout is set meanwhile; Wine reads it when it starts. */
@@ -2050,6 +2060,15 @@ static void setup(const char *config_path)
         if (!mkdtemp(template))
             fatal("%s: %s", template, strerror(errno));
         S.ipc = template;
+    }
+    /* The tray bridge tells its own stale host (a session that ended without
+     * taking it down) from a live one: this process is still here. */
+    {
+        char *pid = path(S.ipc, "supervisor.pid", NULL);
+        char *text = g_strdup_printf("%d\n", (int)getpid());
+        g_file_set_contents(pid, text, -1, NULL);
+        g_free(text);
+        g_free(pid);
     }
     /* Wine's errors, with the time, but not its fixmes: every program of the
      * session inherits this and writes to the shell's or the proxy's log.
