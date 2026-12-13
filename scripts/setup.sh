@@ -1,6 +1,7 @@
 #!/bin/bash
 # Set up the XP shell session on this Debian 13 machine, from a fresh install
-# (Arch Linux and its derivatives such as CachyOS: the packages come from pacman).
+# (Arch Linux and its derivatives such as CachyOS: the packages come from pacman;
+# Fedora: from dnf).
 #
 #   scripts/setup.sh --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
@@ -173,9 +174,18 @@ if command -v git >/dev/null && git -C "$root" rev-parse --git-dir >/dev/null 2>
     fi
 fi
 # Debian 13 is the tested system; Arch Linux and its derivatives (CachyOS,
-# EndeavourOS, ...) get their packages from pacman instead of apt.
+# EndeavourOS, ...) get their packages from pacman instead of apt, Fedora
+# from dnf. Image-based systems (Fedora Silverblue, Kinoite, Bazzite, ...)
+# cannot take the session's files in /usr.
+if [[ -e /run/ostree-booted ]]; then
+    printf 'This is an image-based system (%s): /usr is read-only, so the session cannot be installed here.\n' \
+        "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
+    exit 2
+fi
 if command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
     distro=arch
+elif command -v dnf >/dev/null && ! command -v apt-get >/dev/null; then
+    distro=fedora
 else
     distro=debian
     if ! grep -q '^VERSION_CODENAME=trixie' /etc/os-release; then
@@ -190,6 +200,8 @@ install_input_method() {
     if [[ $distro == arch ]]; then
         mapfile -t missing < <(pacman -T fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool || true)
         ((${#missing[@]} == 0)) || sudo pacman -S --needed --noconfirm "${missing[@]}"
+    elif [[ $distro == fedora ]]; then
+        fedora_install fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 fcitx5-configtool
     else
         missing=()
         for package in fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
@@ -274,9 +286,91 @@ arch_packages() {
     fi
 }
 
+# The same packages on Fedora (dnf), whose display manager is also the target
+# of display-manager.service.
+fedora_install() {
+    local package missing=()
+    for package in "$@"; do
+        rpm -q --whatprovides "$package" >/dev/null 2>&1 || missing+=("$package")
+    done
+    if ((${#missing[@]})); then
+        sudo dnf install -y --setopt=install_weak_deps=False "${missing[@]}"
+    else
+        printf 'All installed\n'
+    fi
+}
+fedora_packages() {
+    packages=(
+        # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
+        gcc gcc-c++ make flex bison pkgconf-pkg-config git ca-certificates gettext
+        libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel
+        libXinerama-devel libXcomposite-devel
+        # (pulseaudio-libs: Wine plays through PipeWire or PulseAudio and sets the system volume)
+        freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel
+        dbus-devel systemd-devel cups-devel libunwind
+        # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
+        gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-good
+        gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
+        mingw32-gcc mingw64-gcc
+        # extraction, prefix creation
+        cabextract xorg-x11-server-Xvfb xorg-x11-xauth
+        # the session: X, the WM and tray bridge, recovery terminal, root cursor,
+        # Mouse Properties' settings (xinput)
+        xorg-x11-server-Xorg xorg-x11-drv-libinput xsetroot setxkbmap xinput xterm
+        # the WM, the tray bridge, the session's programs, the lock screens, the
+        # logon screens and the permission prompt, all in C (bridge-wm/*.c,
+        # session/*.c, greeter/*.c)
+        libxcb-devel glib2-devel gdk-pixbuf2-devel librsvg2 pango-devel cairo-devel
+        # w4w (w4w/: prefix creation and media extraction): a release's binary,
+        # or built with Go (installed only then)
+        curl xz
+        # My Network Places: mDNS (session/network-places.c)
+        avahi nss-mdns
+        # "Mount" on .iso files (session/iso-mount.c) and USB sticks (session/removable.c)
+        udisks2 polkit
+        # Network drives over SMB and sftp (gvfs), the Sharing tab (Samba's usershares)
+        # (the keyring holds their saved passwords)
+        gvfs gvfs-smb gvfs-fuse samba-client samba samba-usershares gnome-keyring gnome-keyring-pam
+        # XP's printers are CUPS's, with a printer that makes PDFs and the Linux
+        # program that adds printers.
+        cups cups-pdf system-config-printer
+    )
+    command -v 7z >/dev/null || packages+=(7zip)
+    if [[ $wayland == yes ]]; then
+        packages+=(
+            # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
+            meson ninja-build wayland-protocols-devel wayland-devel libxkbcommon-devel libxml2-devel
+            libinput-devel pixman-devel libpng-devel librsvg2-devel libdrm-devel
+            mesa-libgbm-devel mesa-libEGL-devel mesa-libGLES-devel libseat-devel libdisplay-info-devel
+            libliftoff-devel lcms2-devel hwdata hwdata-devel
+            xcb-util-errors-devel xcb-util-wm-devel xcb-util-renderutil-devel
+            xorg-x11-server-Xwayland wlr-randr
+        )
+    fi
+    if [[ $shell == reactos && $lang == ja ]]; then
+        packages+=(google-noto-sans-cjk-fonts)
+    fi
+    if [[ $greeter == yes ]]; then
+        # (the logon screens load liblightdm-gobject; lightdm-gtk is their fallback)
+        packages+=(lightdm lightdm-gtk lightdm-gobject)
+    elif [[ -z $(arch_display_manager) ]]; then
+        # No display manager yet: LightDM with its usual login screen.
+        packages+=(lightdm lightdm-gtk)
+    fi
+    fedora_install "${packages[@]}"
+    if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
+        printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
+        sudo systemctl enable --force lightdm.service
+    fi
+    # A server install starts in text mode.
+    [[ $(systemctl get-default) == graphical.target ]] || sudo systemctl set-default graphical.target
+}
+
 step 'Packages'
 if [[ $distro == arch ]]; then
     arch_packages
+elif [[ $distro == fedora ]]; then
+    fedora_packages
 else
     packages=(
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
@@ -367,24 +461,33 @@ else
     fi
 fi
 
-# Sharing a folder is a Samba usershare, which needs this group (from the
-# next logon). Debian's samba makes it; on Arch Linux usershares are not set
-# up, and the Sharing tab says that sharing is unavailable. Sharing is the XP
-# and Windows 2000 shells' (w4w extras and w4w win2k register its
-# provider): the other shells leave Samba's configuration alone.
-if [[ $shell == xp || $shell == win2k ]] && getent group sambashare >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx sambashare; then
-    sudo usermod -aG sambashare "$(id -un)"
+# Sharing a folder is a Samba usershare, which needs the group of their
+# folder (from the next logon): Debian's sambashare, Fedora's usershares
+# (samba-usershares). On Arch Linux usershares are not set up, and the
+# Sharing tab says that sharing is unavailable. Sharing is the XP and
+# Windows 2000 shells' (w4w extras and w4w win2k register its provider): the
+# other shells leave Samba's configuration alone.
+usershares=$(stat -c %G /var/lib/samba/usershares 2>/dev/null) || usershares=
+if [[ ( $shell == xp || $shell == win2k ) && -n $usershares && $usershares != root ]] &&
+        ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx "$usershares"; then
+    sudo usermod -aG "$usershares" "$(id -un)"
+fi
+# SELinux (Fedora) keeps Samba out of home folders, where XP's shared folders are.
+if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && command -v getsebool >/dev/null &&
+        selinuxenabled 2>/dev/null && getsebool samba_enable_home_dirs 2>/dev/null | grep -q -- '--> off$'; then
+    printf 'SELinux: letting Samba share folders in home folders (samba_enable_home_dirs)\n'
+    sudo setsebool -P samba_enable_home_dirs on
 fi
 # Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
 # then no password (from the next logon).
 printers=lpadmin
-[[ $distro != arch ]] || printers=sys
+[[ $distro == debian ]] || printers=sys
 if getent group $printers >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx $printers; then
     sudo usermod -aG $printers "$(id -un)"
 fi
 # A PDF printer, the default when there is none; Debian makes it only while
 # CUPS runs. Printing is not worth stopping the setup for.
-if [[ $distro == arch ]]; then
+if [[ $distro != debian ]]; then
     pdf_model=(-P /usr/share/cups/model/CUPS-PDF_opt.ppd)
 else
     pdf_model=(-m lsb/usr/cups-pdf/CUPS-PDF_opt.ppd)
@@ -415,7 +518,10 @@ make_locale() {
     esac
     [[ $lang != ja ]] || install_input_method
     step "Locale $locale"
-    if ! locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
+    if [[ $distro == fedora ]]; then
+        # Fedora has no locale-gen: each language's locales are a glibc langpack.
+        fedora_install "glibc-langpack-${locale%%_*}"
+    elif ! locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
         sudo sed -i "s/^# *\\($locale UTF-8\\)/\\1/" /etc/locale.gen
         grep -q "^$locale UTF-8" /etc/locale.gen || echo "$locale UTF-8" | sudo tee -a /etc/locale.gen >/dev/null
         sudo locale-gen
@@ -473,6 +579,8 @@ if ! w4w_release; then
         printf 'Installing Go to build w4w\n'
         if [[ $distro == arch ]]; then
             sudo pacman -S --needed --noconfirm go
+        elif [[ $distro == fedora ]]; then
+            sudo dnf install -y golang
         else
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends golang-go
         fi

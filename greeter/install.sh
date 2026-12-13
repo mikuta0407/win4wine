@@ -25,6 +25,17 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 share=/usr/local/share/win4wine/greeter
 seat=/etc/lightdm/lightdm.conf.d/95-xp-greeter.conf
 sudo() { if [[ $EUID -eq 0 ]]; then "$@"; else command sudo "$@"; fi; }
+# The lock screens' PAM service: Debian's common-auth, or the system-auth of
+# Arch Linux and Fedora.
+install_lock_pam() {
+    if [[ -e /etc/pam.d/common-auth ]]; then
+        sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    else
+        sed -e 's/^@include common-auth$/auth include system-auth/' \
+            -e 's/^@include common-account$/account include system-auth/' "$root/greeter/win4wine-lock.pam" |
+            sudo install -Dm644 /dev/stdin /etc/pam.d/win4wine-lock
+    fi
+}
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
@@ -44,7 +55,7 @@ if [[ ${1:-} == --update ]]; then
         printf 'Updated %s to the C greeter\n' "$desktop"
     done
     # The lock screens of all the shells check the password with it now.
-    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    install_lock_pam
     sudo rm -rf "$share/code"
     exit 0
 fi
@@ -62,7 +73,7 @@ if [[ ${1:-} == --win7 ]]; then
     sudo install -Dm755 "$root/.local/bridge/win7-greeter" /usr/local/libexec/win4wine-win7-greeter
     sudo rm -rf "$share/code"
     # The session's lock screen checks the password with this.
-    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    install_lock_pam
     sudo install -m644 "$assets"/system32/{authui,imageres}.dll "$assets/branding/basebrd.dll" "$assets/pictures/user.bmp" \
         "$share/win7/"
     sudo install -m644 "$assets/system32/$ui/authui.dll.mui" "$share/win7/$ui/"
@@ -93,7 +104,7 @@ if [[ ${1:-} == --win2k ]]; then
     # The greeter itself, where LightDM's user can run it.
     sudo install -Dm755 "$root/.local/bridge/win2k-greeter" /usr/local/libexec/win4wine-win2k-greeter
     sudo rm -rf "$share/code"
-    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    install_lock_pam
     # msgina's dialogs and winlogon's status lines.
     sudo install -m644 "$assets"/system32/{msgina.dll,winlogon.exe} "$share/win2k/system32/"
     for f in "${fonts[@]}"; do sudo install -m644 "$assets/$f" "$share/win2k/fonts/"; done
@@ -117,7 +128,7 @@ if [[ ${1:-} == --reactos ]]; then
     # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
     sudo install -Dm755 "$root/.local/bridge/reactos-greeter" /usr/local/libexec/win4wine-reactos-greeter
     sudo rm -rf "$share/code"
-    sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+    install_lock_pam
     sudo install -m644 "$assets/system32/msgina.dll" "$share/reactos/system32/"
     sudo install -m644 "$assets/wallpaper/Nebula.bmp" "$share/reactos/wallpaper/"
     sudo install -m644 "$assets"/fonts/{tahoma.ttf,tahomabd.ttf,DroidSansFallback.ttf} "$share/reactos/fonts/"
@@ -141,7 +152,7 @@ sudo install -d -m755 "$share/assets/system32" "$share/assets/fonts" "$share/ass
 sudo install -Dm755 "$root/.local/bridge/xp-greeter" /usr/local/libexec/win4wine-xp-greeter
 sudo rm -rf "$share/code"
 # The session's lock screen (greeter/xp-lock.c) checks the password with this.
-sudo install -Dm644 "$root/greeter/win4wine-lock.pam" /etc/pam.d/win4wine-lock
+install_lock_pam
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"
 fonts=(fonts/msgothic.ttc fonts/arial.ttf)
 if [[ $("$("$root/w4w/build.sh" --path)" media "$assets") != ja ]]; then

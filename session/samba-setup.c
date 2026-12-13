@@ -193,6 +193,17 @@ static char *configure(const char *text)
     return result;
 }
 
+/* Samba's services: Debian's smbd and nmbd, smb and nmb on Arch Linux and Fedora. */
+static const char *samba_unit(bool nmb)
+{
+    static const char *const debian[] = { "/usr/lib/systemd/system/smbd.service", "/lib/systemd/system/smbd.service",
+                                          "/etc/systemd/system/smbd.service" };
+    for (size_t i = 0; i < sizeof(debian) / sizeof(*debian); i++)
+        if (access(debian[i], F_OK) == 0)
+            return nmb ? "nmbd.service" : "smbd.service";
+    return nmb ? "nmb.service" : "smb.service";
+}
+
 static char *polkit_rule(const char *user)
 {
     return g_strdup_printf(
@@ -200,12 +211,12 @@ static char *polkit_rule(const char *user)
         "// something is shared, and stops it after.\n"
         "polkit.addRule(function(action, subject) {\n"
         "    if (action.id == \"org.freedesktop.systemd1.manage-units\" &&\n"
-        "        (action.lookup(\"unit\") == \"smbd.service\" || action.lookup(\"unit\") == \"nmbd.service\") &&\n"
+        "        (action.lookup(\"unit\") == \"%s\" || action.lookup(\"unit\") == \"%s\") &&\n"
         "        (action.lookup(\"verb\") == \"start\" || action.lookup(\"verb\") == \"stop\") &&\n"
         "        subject.user == \"%s\" && subject.local && subject.active) {\n"
         "        return polkit.Result.YES;\n"
         "    }\n"
-        "});\n", user);
+        "});\n", samba_unit(false), samba_unit(true), user);
 }
 
 /* NAME, the user who logs on: one that exists and is not root. */
@@ -476,8 +487,8 @@ int main(int argc, char **argv)
     char *systemctl = g_find_program_in_path("systemctl"), *net = g_find_program_in_path("net");
     if (system && systemctl) {
         /* Not at boot; a running one takes the new settings. */
-        char *disable[] = { systemctl, "disable", "smbd.service", "nmbd.service", NULL };
-        char *restart[] = { systemctl, "try-restart", "smbd.service", "nmbd.service", NULL };
+        char *disable[] = { systemctl, "disable", (char *)samba_unit(false), (char *)samba_unit(true), NULL };
+        char *restart[] = { systemctl, "try-restart", (char *)samba_unit(false), (char *)samba_unit(true), NULL };
         run(disable);
         run(restart);
     }
