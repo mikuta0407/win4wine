@@ -129,7 +129,7 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 ### What you need
 
-- Debian 13 or similar (tested on Debian 13; others untested; Ubuntu, Arch and Fedora TBD)
+- Debian 13 or similar (mainly tested on Debian 13; Debian 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux up to the XP logon)
 - The ISO for the shell (see [the table above](#what-it-is); not needed for ReactOS)
 
 ### Steps

@@ -11,8 +11,13 @@
 ## Requirements
 
 - A **Debian 13 (trixie) amd64** machine (real or virtual). No desktop environment is needed.
-  On Arch Linux and its derivatives (CachyOS, ...), `scripts/setup.sh` installs the same packages with pacman
-  and keeps the display manager in use (untested beyond the package step). The checkout path must not contain spaces.
+  The XP shell has also been set up and logged in to on these (2026-12, virtual machines):
+  - Debian 12: the released Wine needs glibc 2.38 or newer, so `scripts/setup.sh` builds Wine there (about 20 minutes on 4 cores).
+  - Ubuntu 24.04 and 26.04
+  - Fedora 45: packages come from dnf. Image-based systems such as Silverblue are not supported.
+  - Arch Linux and its derivatives (CachyOS, ...): packages come from pacman.
+
+  On Arch Linux and Fedora the display manager in use stays unless `--greeter` is given. The checkout path must not contain spaces.
   For an ARM64 machine, see "ARM64 machines (Box64, experimental)" below.
 - A **Windows XP Professional SP3 (x86) ISO** (or an XP Windows directory), **Japanese or English**; which one is
   detected from the ISO.
@@ -89,13 +94,14 @@ machine's settings:
   `/etc/samba/smb.conf` and lets visitors in as `win4wine-net`, a system account without a login that it makes when missing
   (the file as it was is kept as `smb.conf.win4wine-orig`), and a
   polkit rule (`/etc/polkit-1/rules.d/50-win4wine-samba.rules`) lets this user start and stop `smbd` and `nmbd`. The
-  user joins `sambashare`, which shares need (from the next login). Arch Linux has no `smb.conf`: sharing is off there.
+  user joins the group that shares need (`sambashare` on Debian, `usershares` on Fedora; from the next login). On Fedora,
+  SELinux's `samba_enable_home_dirs` is turned on (for folders in the home folder). Arch Linux has no `smb.conf`: sharing is off there.
 - **User accounts (XP shell)**: a root helper (`/usr/local/libexec/win4wine-account`) through which XP's User Accounts changes Linux
   accounts, and a polkit action that runs it only after an administrator's password
   (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `.local/bridge/account-setup` of `session/account-setup.c`). The accounts made are for
   sharing and stay off the login screen.
 - **Printers**: CUPS is enabled and the user joins the printer administrators' group (`lpadmin` on Debian, `sys` on Arch
-  Linux). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
+  Linux and Fedora). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
   Linux's Print Settings (`system-config-printer`); XP's Add Printer is hidden, as Windows drivers cannot print here.
 
 ## English XP

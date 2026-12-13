@@ -11,7 +11,13 @@
 ## 必要なもの
 
 - **Debian 13（trixie）amd64** のマシン（実機または仮想マシン）。デスクトップ環境は要りません。
-  Arch Linux とその派生（CachyOS など）では、`scripts/setup.sh` が同じパッケージを pacman で入れ、今のディスプレイマネージャのままにします（パッケージの段階より先は未確認）。チェックアウトのパスに空白は使えません。
+  ほかに、XP のシェルを入れてログインできるところまで次で確かめています（2026-12、仮想マシン）。
+  - Debian 12: 配布している Wine は glibc 2.38 以上が要るので、`scripts/setup.sh` がここで Wine をビルドします（4 コアで 20 分ほど）。
+  - Ubuntu 24.04・26.04
+  - Fedora 45: パッケージは dnf で入れます。Silverblue などのイメージ型のシステムには入れられません。
+  - Arch Linux とその派生（CachyOS など）: パッケージは pacman で入れます。
+
+  Arch Linux と Fedora では、`--greeter` が無ければ今のディスプレイマネージャのままにします。チェックアウトのパスに空白は使えません。
   ARM64 のマシンは、下の「ARM64 のマシン（Box64、実験的）」を見てください。
 - **Windows XP Professional SP3（x86）の ISO**（または XP の Windows ディレクトリ）。**日本語版か英語版**です。
   どちらかは ISO から自動で判断します。
@@ -85,12 +91,13 @@ USB メモリ、ネットワーク ドライブと共有、ユーザー アカ�
   フォルダがある間だけ動かします）。`.local/bridge/samba-setup`（`session/samba-setup.c`）が `/etc/samba/smb.conf` の `[homes]`・`[printers]`・`[print$]` を
   無効にし、共有を見に来た人を、ログインできないシステム アカウント `win4wine-net` として扱う設定を足します（アカウントが無ければ作ります。元のファイルは `smb.conf.win4wine-orig` に残ります）。この利用者が
   `smbd` と `nmbd` を起動・停止できる polkit の規則（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）も置きます。
-  共有に要る `sambashare` グループにこの利用者を入れます（次のログインから）。Arch Linux では `smb.conf` が無いので、共有は使えません。
+  共有に要るグループ（Debian は `sambashare`、Fedora は `usershares`）にこの利用者を入れます（次のログインから）。Fedora では SELinux の
+  `samba_enable_home_dirs` を有効にします（ホームの中のフォルダを共有するため）。Arch Linux では `smb.conf` が無いので、共有は使えません。
 - **ユーザー アカウント（XP と Windows 7 のシェル）**: XP と Windows 7 の「ユーザー アカウント」が Linux のアカウントを変えるための root の補助プログラム
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
   （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account-setup.c` の `.local/bridge/account-setup`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。
-- **プリンタ**: CUPS を有効にし、プリンタを管理するグループ（Debian は `lpadmin`、Arch Linux は `sys`）にこの利用者を入れます。
+- **プリンタ**: CUPS を有効にし、プリンタを管理するグループ（Debian は `lpadmin`、Arch Linux と Fedora は `sys`）にこの利用者を入れます。
   プリンタが無ければ、PDF を作るプリンタ「PDF」を作って既定にします。プリンタは Linux の「プリンタの設定」
   （`system-config-printer`）で足します。XP の「プリンタの追加」は、Windows のドライバーでは印刷できないので出しません。
 
