@@ -198,10 +198,11 @@ helper settings session/settings.c glib-2.0 -I"$root/session" "$root/session/w4w
 # win4wine-wine (session/wine.c): "wine" as the session runs it, from outside
 # the session; session/install.sh puts it into ~/.local/bin.
 helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/shells.c" "$root/session/w4w.c" -lm
-# The screen savers' idle time (session/idle-watch.c), a native program too.
+# The screen savers' idle time (session/idle-watch.c), a native program too;
+# not -Werror, as the WM (GCC 15 with glibc 2.43's fortified read() warns).
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
     temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")
-    if gcc -std=gnu11 -O2 -Wall -Wextra -Werror -o "$temporary" "$root/session/idle-watch.c" -lXext -lX11; then
+    if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/session/idle-watch.c" -lXext -lX11; then
         chmod 755 "$temporary"
         mv -f -- "$temporary" "$root/.local/bridge/idle-watch"
     else
