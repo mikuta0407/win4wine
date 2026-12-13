@@ -344,7 +344,7 @@ fedora_packages() {
             mesa-libgbm-devel mesa-libEGL-devel mesa-libGLES-devel libseat-devel libdisplay-info-devel
             libliftoff-devel lcms2-devel hwdata hwdata-devel
             xcb-util-errors-devel xcb-util-wm-devel xcb-util-renderutil-devel
-            xorg-x11-server-Xwayland wlr-randr
+            xorg-x11-server-Xwayland xorg-x11-server-Xwayland-devel wlr-randr
         )
     fi
     if [[ $shell == reactos && $lang == ja ]]; then
@@ -439,8 +439,13 @@ else
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    # wlroots' optional xcb-errors (Ubuntu 24.04 has no package of it)
+    if [[ " ${packages[*]} " == *' libxcb-errors-dev '* ]] && ! apt-cache show libxcb-errors-dev >/dev/null 2>&1; then
+        packages=("${packages[@]/libxcb-errors-dev}")
+    fi
     missing=()
     for package in "${packages[@]}"; do
+        [[ -n $package ]] || continue
         dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || missing+=("$package")
     done
     if ((${#missing[@]})); then
