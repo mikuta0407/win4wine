@@ -1067,6 +1067,12 @@ var appFolders = map[string][][2]string{"ja": {{"Accessories", "アクセサリ"
 // Those that Wine has too: Windows 7's, where they are.
 var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
 
+// appDefaults: settings of those programs (AppDefaults\PROGRAM, subkey,
+// name, value). Command Prompt's banner and ver show the Windows version,
+// Windows 7's rather than the prefix's (Windows 10), and its copyright line
+// comes from Windows 7's winbrand.dll (Wine's leaves %WINDOWS_COPYRIGHT%).
+var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}}}
+
 // Windows 7's GM collection and the synth driver.
 var midiDrivers = [][3]string{{"swsynth64.dll", `C:\w7\bin\swsynth.dll`, "/reg:64"},
 	{"swsynth.dll", `C:\w7\bin\wow64\swsynth.dll`, "/reg:32"}}
@@ -1135,6 +1141,25 @@ func apps(p *prefix, assets string) {
 					all = append(all, readFile(t)...)
 				}
 			}
+			unique := map[string]bool{}
+			var sorted []string
+			for _, name := range overrides {
+				if !unique[name] {
+					unique[name] = true
+					sorted = append(sorted, name)
+				}
+			}
+			sort.Strings(sorted)
+			// The programs made native count too: a group that gains one
+			// (Command Prompt) but no registry is installed again.
+			if len(sorted) > 0 {
+				all = append(all, "\nnative: "+strings.Join(sorted, " ")...)
+			}
+			for _, name := range sorted {
+				for _, d := range appDefaults[name] {
+					all = append(all, "\n"+name+d[0]+": "+d[1]+"="+d[2]...)
+				}
+			}
 			digest := sha256Hex(all)
 			if shellprefix.IsFile(markerPath) {
 				if f := pystr.Fields(shellprefix.ReadText(markerPath)); len(f) > 0 && f[0] == digest {
@@ -1152,17 +1177,11 @@ func apps(p *prefix, assets string) {
 				for _, name := range appOverrides[group] {
 					p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native,builtin")
 				}
-				unique := map[string]bool{}
-				var sorted []string
-				for _, name := range overrides {
-					if !unique[name] {
-						unique[name] = true
-						sorted = append(sorted, name)
-					}
-				}
-				sort.Strings(sorted)
 				for _, name := range sorted {
 					p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native")
+					for _, d := range appDefaults[name] {
+						p.reg(`HKCU\Software\Wine\AppDefaults\`+name+d[0], d[1], d[2])
+					}
 				}
 				if !shellprefix.IsFile(markerPath) {
 					shortcuts, ok := item(data, "shortcuts").([]any)
