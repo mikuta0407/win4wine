@@ -46,6 +46,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--wayland` | Wayland のセッション「XP Shell (Wine, Wayland)」も入れます（labwc と wlroots をビルドします）。モニターごとの倍率、125%・150% などの倍率が使え、Wayland のアプリにも XP の枠が付きます。`--greeter` と一緒なら、ようこそ画面の既定のセッションになります。**X11 のセッション以上に実験的です**（確かめた範囲が狭く、既知の制限があります。[docs/wayland.md](docs/wayland.md)） |
 | `--wine-install DIR` | 別の Debian 13 マシンでビルドした Wine（その `.local/wine-install` を写したもの）を使い、ここではビルドしません |
 | `--build-wine` | リリースのタグからでも、ビルド済みの Wine を取得せずにここでビルドします |
+| `--box64-libs DIR` | ARM64 で、Box64 に渡す x86-64 のライブラリ（下の「ARM64 のマシン」） |
 | `--jobs N` | Wine のビルドの並列数です（既定は CPU の数） |
 | `--no-shadowfb` | 仮想マシンで、X の描き方を変えません（下の「2. スクリプトがすること」の 8） |
 | `--shell reactos` | XP のシェルの代わりに ReactOS のシェルを入れます（`--media` は要りません。下の「ReactOS のシェル」） |
@@ -59,7 +60,8 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 1. パッケージを入れます（Wine のビルドの依存、Xorg、fcitx5 + Mozc など）。ディスプレイマネージャが無ければ LightDM も入れます。
 2. Wine を用意します（`.local/wine-install`）。リリースのタグを取得したときは、そのリリースに添付したビルド済みの Wine と
-   w4w（x86_64 のマシン。w4w は i386 と ARM64 も）を取得し、リリースの SHA256SUMS で確かめます。master などでは、Wine 11.0 を
+   w4w を取得し、リリースの SHA256SUMS で確かめます。Wine は x86_64 用（ARM64 では Box64 で動かします。下の
+   「ARM64 のマシン」）と i386 用（未テスト）です。master などでは、Wine 11.0 を
    取得してパッチを当ててビルドします（4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
 3. bridge（ウィンドウマネージャー、トレイの仲介、代理ウィンドウ）をビルドします。ウィンドウマネージャー（`bridge-wm/wm.c`）と
    トレイの仲介（`bridge-wm/tray.c`）には、gcc と libxcb・GLib・GdkPixbuf のヘッダーが要ります（setup.sh が入れます）。
@@ -185,7 +187,17 @@ labwc（`wayland/build.sh`）と `w4w`（Go。`w4w/build.sh`）は、その ARM6
 - FEX では、同じ Wine で作った prefix に 32 ビットの DLL（`syswow64`）が揃わず、32 ビットのシェルが動きませんでした
   （[docs/history/investigations.md](docs/history/investigations.md) の「ARM64 の Box64 と FEX」）。
 
+リリースのタグからなら、`setup.sh` がリリースの x86-64 の Wine を取得し、Box64 を通すディレクトリ（`.local/wine-box64`）を
+作ってそれを使います（未テスト）。Box64 を入れ（下の 3.）、x86-64 のライブラリ（下の 2.）を `--box64-libs` で渡します。
+
+```sh
+scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-linux-gnu
+```
+
+手作業で用意するときは、次のとおりです。
+
 1. x86-64 の Debian 13 のマシン（またはそこで `scripts/debian.sh` の chroot）で Wine をビルドします（`./wine/build.sh`）。
+   リリースの `win4wine-wine-…-linux-amd64.tar.xz` を展開したものでも構いません。
 2. その `.local/wine-install` と、x86-64 の Debian 13 のファイルシステム（chroot なら `.local/debian`）を ARM64 のマシンに写します。
    Box64 が自分の ARM64 のものに置き換えないライブラリ（`libgcc_s.so.1` など）は、そこから読みます。
 3. Box64 を入れます（[Box64 のビルドの手引き](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)）。

@@ -4,7 +4,7 @@
 #
 #   scripts/setup.sh --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
-#                    [--wine-install DIR | --build-wine] [--jobs N]
+#                    [--wine-install DIR | --build-wine] [--jobs N] [--box64-libs DIR]
 #   scripts/setup.sh --shell reactos [--lang ja|en] [--theme T] [--greeter] [--dpi N]
 #                    [--wayland] [--wine-install DIR | --build-wine] [--jobs N]
 #   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
@@ -59,6 +59,10 @@
 #   --build-wine   build Wine here even from a release's tag, whose release
 #                  has it built (downloaded otherwise; about 1.5 hours on 4 cores)
 #   --jobs N       parallel jobs for the Wine build (default: the number of CPUs)
+#   --box64-libs DIR
+#                  on ARM64 (experimental), x86-64 libraries for Box64, which runs
+#                  the release's x86-64 Wine there: for example the
+#                  usr/lib/x86_64-linux-gnu of an x86-64 Debian 13 (see INSTALL.md)
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
@@ -83,6 +87,7 @@ smoothing=
 wayland=no
 prebuilt=
 build_wine=no
+box64_libs=
 shadowfb=yes
 while (($#)); do
     case $1 in
@@ -98,6 +103,7 @@ while (($#)); do
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
         --build-wine) build_wine=yes; shift ;;
+        --box64-libs) box64_libs=$(realpath -e -- "${2:?--box64-libs needs a directory}"); shift 2 ;;
         --wine-install) prebuilt=$(realpath -e -- "${2:?--wine-install needs a directory}"); shift 2 ;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) printf 'Unknown option %s (see --help)\n' "$1" >&2; exit 2 ;;
@@ -420,7 +426,8 @@ make_locale() {
 
 step 'Tools'
 # A release checkout (its tag, with w4w/ and wine/ as tagged) takes the
-# release's own builds: w4w for this machine and, on x86_64, Wine, which
+# release's own builds: w4w and Wine for this machine (ARM64: x86_64's Wine,
+# run under Box64), which
 # .github/workflows/wine.yml attaches to the release with their SHA256SUMS.
 # Anything else, or a failed download, builds them here.
 w4w=$local/bin/w4w
@@ -482,20 +489,32 @@ fi
 
 step 'Wine'
 wine=$local/wine-install/bin/wine
+# The Wine for this machine: amd64 on x86_64, and on ARM64 under Box64
+# (scripts/box64-wine.sh); 386 on i386 (untested)
+case $(uname -m) in
+    x86_64|aarch64|arm64) wine_arch=amd64 ;;
+    i?86) wine_arch=386 ;;
+    *) wine_arch= ;;
+esac
+# wine_built DIR: DIR is a Wine install made by wine/build.sh
+wine_built() {
+    [[ -x $1/bin/wine ]] && [[ -f $1/lib/wine/x86_64-windows/win4wine-controls.dll ||
+                               -f $1/lib/wine/i386-windows/win4wine-controls.dll ]]
+}
 # The release's Wine, built with this checkout's patches, as .local/wine-install
 wine_release() {
     local name=win4wine-wine-$release_tag archive unpack
-    [[ -n $release_tag && $build_wine == no && $(uname -m) == x86_64 ]] || return 1
+    [[ -n $release_tag && $build_wine == no && -n $wine_arch ]] || return 1
     git -C "$root" diff --quiet HEAD -- wine || return 1
-    archive=$local/release-wine/$name-linux-amd64.tar.xz
+    archive=$local/release-wine/$name-linux-$wine_arch.tar.xz
     printf 'Downloading the %s release'"'"'s Wine\n' "$release_tag"
-    release_asset "$name-linux-amd64.tar.xz" "$archive" || return 1
+    release_asset "$name-linux-$wine_arch.tar.xz" "$archive" || return 1
     unpack=$local/wine-install.unpack
     rm -rf "$unpack"
     mkdir -p "$unpack"
     tar -C "$unpack" -xJf "$archive" || { rm -rf "$unpack"; return 1; }
-    if [[ ! -f $unpack/$name/lib/wine/x86_64-windows/win4wine-controls.dll ||
-          $(cat "$unpack/$name/win4wine-patches" 2>/dev/null) != "$patches" ]]; then
+    if ! wine_built "$unpack/$name" ||
+          [[ $(cat "$unpack/$name/win4wine-patches" 2>/dev/null) != "$patches" ]]; then
         printf 'The release'"'"'s Wine was not built with the patches of this checkout\n' >&2
         rm -rf "$unpack"
         return 1
@@ -507,17 +526,29 @@ wine_release() {
 }
 # The patches of this checkout; a build records those it was made with.
 patches=$("$w4w" patch-state --digest "$root/wine/patches")
+# On ARM64, .local/wine-box64 runs the x86-64 Wine in .local/wine-install
+# under Box64 (scripts/box64-wine.sh), and becomes the session's Wine.
+box64_wine() {
+    [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] || return 0
+    command -v box64 >/dev/null ||
+        { printf 'Box64 runs Wine on ARM64: install box64 (see INSTALL.md) and run this again\n' >&2; exit 1; }
+    rm -rf "$local/wine-box64"
+    "$root/scripts/box64-wine.sh" "$local/wine-install" "$local/wine-box64" \
+        ${box64_libs:+--libs "$box64_libs"}
+    wine=$local/wine-box64/bin/wine
+}
 if [[ -n $prebuilt ]]; then
-    [[ -f $prebuilt/lib/wine/x86_64-windows/win4wine-controls.dll && -x $prebuilt/bin/wine ]] ||
+    wine_built "$prebuilt" ||
         { printf '%s is not a Wine install built by wine/build.sh\n' "$prebuilt" >&2; exit 1; }
     wine=$prebuilt/bin/wine
     printf 'Using %s: %s\n' "$prebuilt" "$("$wine" --version)"
     [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) == "$patches" ]] ||
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
-elif [[ -x $wine && -f $local/wine-install/lib/wine/x86_64-windows/win4wine-controls.dll &&
-        $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
+elif wine_built "$local/wine-install" &&
+        [[ $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
     # Kept whatever its kind: a rebuild takes hours on a slow machine.
     kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
+    box64_wine
     if [[ -n ${wine_downloaded:-} ]]; then
         printf 'Downloaded: %s (the %s release'"'"'s build)\n' "$("$wine" --version)" "$release_tag"
     else
@@ -526,6 +557,11 @@ elif [[ -x $wine && -f $local/wine-install/lib/wine/x86_64-windows/win4wine-cont
     [[ $kind == release ]] ||
         printf 'For a release, smaller and faster to start, delete .local/wine-install and run this again\n'
 else
+    if [[ $wine_arch == amd64 && $(uname -m) != x86_64 ]]; then
+        printf 'Wine for ARM64 is the x86-64 build of a release'"'"'s tag (git checkout of a tag),\n' >&2
+        printf 'or one given with --wine-install (see INSTALL.md)\n' >&2
+        exit 1
+    fi
     if [[ -x $wine ]]; then
         printf 'The patches changed since the last build; rebuilding what they touch\n'
     fi
