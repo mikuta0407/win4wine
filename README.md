@@ -112,9 +112,10 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 **Linux との統合**
 - Linux のアプリが Windows のウィンドウデザインと統合され、タスクバー、Alt+Tab、スタートメニューから使えます
-- トレイアイコンは通知領域に表示されます。ネットワーク、音量、バッテリーのアイコンも出ます
-- コントロールパネルで Linux の設定が可能です（日付と時刻、画面、サウンド、マウス、キーボード、電源、ネットワーク、ユーザーアカウントなど）
-- USB メモリの自動マウント、.iso のマウント、ネットワークドライブと共有フォルダ、プリンタ（CUPS）
+- トレイアイコン（libappindicator の StatusNotifierItem と XEmbed）は通知領域に表示されます。ネットワーク、音量、バッテリーのアイコンも出ます
+- Linux のアプリの通知（libnotify）は、そのアプリのトレイアイコン（無ければアプリのアイコン）のバルーンで表示されます
+- コントロール パネルで Linux の設定が可能です（日付と時刻、画面、サウンド、マウス、キーボード、電源、ネットワーク、ユーザー アカウントなど）
+- USB メモリの自動マウント、.iso のマウント、ネットワーク ドライブと共有フォルダ、プリンタ（CUPS）
 - 日本語入力（fcitx5 + Mozc）、ウィンドウのスナップ、画面の拡大（DPI）
 
 **Windows のアプリ**
@@ -184,7 +185,7 @@ LightDM ─ ログオン画面 (greeter/)
         │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
-        └─ fcitx5 + Mozc, トレイの仲介 (bridge-wm/tray.c)
+        └─ fcitx5 + Mozc, トレイと通知の仲介 (bridge-wm/tray.c, session/notify.c)
 ```
 
 仕組みや設計の詳しい説明は [docs/](docs/README.md) にまとめています。

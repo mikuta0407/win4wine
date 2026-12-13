@@ -69,6 +69,9 @@ helper() {
 }
 # logind's Lock signal and sleep, for the lock screen.
 helper logind-watch session/logind-watch.c gio-unix-2.0
+# Linux applications' notifications (libnotify), shown by the proxy in the
+# shell's notification area; GIO and GdkPixbuf, as the tray bridge.
+helper notify session/notify.c "gio-2.0 gdk-pixbuf-2.0"
 # XP's network drives taken off line while their server is away.
 helper netdrive-watch session/netdrive-watch.c glib-2.0
 # The Start menu's Linux applications (session/linux-apps.c), and the watch
