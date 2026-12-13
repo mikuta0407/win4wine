@@ -1062,16 +1062,29 @@ func shellOnlyFiles(p *prefix, assets string) bool {
 
 // Windows 7's own programs: the Start menu folders their components name.
 var appFolders = map[string][][2]string{"ja": {{"Accessories", "アクセサリ"}, {`Accessories\System Tools`, `アクセサリ\システム ツール`},
+	{`Accessories\Accessibility`, `アクセサリ\Accessibility`},
 	{"Games", "ゲーム"}}, "en": {}}
+
+// appFolderNames: Start menu folders of those programs that show another
+// name, in their desktop.ini as on Windows 7 (Accessories\Accessibility is
+// "Ease of Access").
+var appFolderNames = map[string]string{"Accessibility": `@%SystemRoot%\system32\shell32.dll,-21760`}
 
 // Those that Wine has too: Windows 7's, where they are.
 var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
 
-// appDefaults: settings of those programs (AppDefaults\PROGRAM, subkey,
-// name, value). Command Prompt's banner and ver show the Windows version,
-// Windows 7's rather than the prefix's (Windows 10), and its copyright line
-// comes from Windows 7's winbrand.dll (Wine's leaves %WINDOWS_COPYRIGHT%).
-var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}}}
+// appDefaults: settings of Windows 7's programs (AppDefaults\PROGRAM,
+// subkey, name, value). Command Prompt's banner and ver show the Windows
+// version, Windows 7's rather than the prefix's (Windows 10), and its
+// copyright line comes from Windows 7's winbrand.dll (Wine's leaves
+// %WINDOWS_COPYRIGHT%). Magnifier: with Windows 10's version Wine's dwmapi
+// reports desktop composition, and Magnifier opens in full screen, which
+// needs the desktop's own magnification (user32's
+// SetMagnificationDesktopMagnification, which Wine does not have); with
+// Windows 7's, it has no composition and docks at the top of the screen,
+// as on Windows 7 with the Basic or Classic theme.
+var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}},
+	"magnify.exe": {{"", "Version", "win7"}}}
 
 // Windows 7's GM collection and the synth driver.
 var midiDrivers = [][3]string{{"swsynth64.dll", `C:\w7\bin\swsynth.dll`, "/reg:64"},
@@ -1114,7 +1127,7 @@ func apps(p *prefix, assets string) {
 		for _, info := range appInfos(assets) {
 			group := stem(info)
 			data := loadObject(info)
-			var overrides []string
+			var overrides, programs []string
 			files, ok := item(data, "files").([]any)
 			if !ok {
 				panic(fmt.Errorf("TypeError: files is not a list"))
@@ -1124,6 +1137,7 @@ func apps(p *prefix, assets string) {
 				target := cPath(p, str(it, "target"))
 				name := pystr.Lower(pypath.Name(target))
 				if strings.HasSuffix(name, ".exe") {
+					programs = append(programs, name)
 					for _, arch := range []string{"x86_64", "i386"} {
 						if shellprefix.IsFile(filepath.Join(p.WineRoot(), "lib/wine", arch+"-windows", name)) {
 							overrides = append(overrides, name)
@@ -1155,7 +1169,17 @@ func apps(p *prefix, assets string) {
 			if len(sorted) > 0 {
 				all = append(all, "\nnative: "+strings.Join(sorted, " ")...)
 			}
-			for _, name := range sorted {
+			// Settings go to every program of the group with some, those
+			// Wine has too (Command Prompt) and the others (Magnifier).
+			var defaulted []string
+			for _, name := range programs {
+				if _, ok := appDefaults[name]; ok && !unique["defaults:"+name] {
+					unique["defaults:"+name] = true
+					defaulted = append(defaulted, name)
+				}
+			}
+			sort.Strings(defaulted)
+			for _, name := range defaulted {
 				for _, d := range appDefaults[name] {
 					all = append(all, "\n"+name+d[0]+": "+d[1]+"="+d[2]...)
 				}
@@ -1179,6 +1203,8 @@ func apps(p *prefix, assets string) {
 				}
 				for _, name := range sorted {
 					p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native")
+				}
+				for _, name := range defaulted {
 					for _, d := range appDefaults[name] {
 						p.reg(`HKCU\Software\Wine\AppDefaults\`+name+d[0], d[1], d[2])
 					}
@@ -1384,6 +1410,12 @@ func links(p *prefix, shortcuts []any) {
 		text := ""
 		if shellprefix.IsFile(ini) {
 			text = textenc.Universal(textenc.UTF16(readFile(ini)))
+		}
+		if res, ok := appFolderNames[folder[strings.LastIndex(folder, `\`)+1:]]; ok && !strings.Contains(text, "LocalizedResourceName=") {
+			if text != "" {
+				text = "\r\n" + text
+			}
+			text = "[.ShellClassInfo]\r\nLocalizedResourceName=" + res + "\r\n" + text
 		}
 		if !strings.Contains(text, "[LocalizedFileNames]") {
 			sep := ""

@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 37
+const ExtractVersion = 38
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -288,7 +288,9 @@ type appGroup struct {
 // Snipping Tool, Sticky Notes, Private Character Editor (and the help
 // pane's proxy, which it creates at startup and stops without), the ribbon
 // of Paint and WordPad, the Briefcase, MFC (WordPad), Command Prompt (64-bit
-// and 32-bit: a 32-bit program's batch files run in syswow64's).
+// and 32-bit: a 32-bit program's batch files run in syswow64's), Magnifier
+// (with Wine's magnification.dll: Windows 7's draws through win32k calls
+// that Wine's user32 does not have).
 // games: those that need no network. data: Jet 4.0, DAO and the 32-bit
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
@@ -299,7 +301,8 @@ type appGroup struct {
 var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
-		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe"),
+		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe",
+		"Magnify.exe"),
 		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"})},
 	{"games", archApps("amd64",
 		"Solitaire.exe", "SpiderSolitaire.exe", "FreeCell.exe", "Hearts.exe", "MineSweeper.exe", "PurblePlace.exe",
