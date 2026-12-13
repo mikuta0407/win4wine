@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 36
+const ExtractVersion = 37
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -287,19 +287,20 @@ type appGroup struct {
 // accessories: Calculator, Character Map, Paint, WordPad, Sound Recorder,
 // Snipping Tool, Sticky Notes, Private Character Editor (and the help
 // pane's proxy, which it creates at startup and stops without), the ribbon
-// of Paint and WordPad, the Briefcase, MFC (WordPad).
+// of Paint and WordPad, the Briefcase, MFC (WordPad), Command Prompt (64-bit
+// and 32-bit: a 32-bit program's batch files run in syswow64's).
 // games: those that need no network. data: Jet 4.0, DAO and the 32-bit
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
 // or x86_).
-// shortcuts: only the Start menu items of these components (Notepad, Command
-// Prompt in Accessories), which open Wine's own programs of the same name:
+// shortcuts: only the Start menu items of these components (Notepad in
+// Accessories), which open Wine's own program of the same name:
 // none of their files or registry entries (shortcutsGroup).
 var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
-		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll"),
-		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"})},
+		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe"),
+		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"})},
 	{"games", archApps("amd64",
 		"Solitaire.exe", "SpiderSolitaire.exe", "FreeCell.exe", "Hearts.exe", "MineSweeper.exe", "PurblePlace.exe",
 		"Mahjong.exe", "Chess.exe", "CardGames.dll")},
@@ -310,7 +311,7 @@ var apps = []appGroup{
 		"msjetoledb40.dll", "msjint40.dll", "msjter40.dll", "msjtes40.dll", "mswstr10.dll", "mswdat10.dll",
 		"msrd2x40.dll", "msrd3x40.dll", "msrepl40.dll", "msexch40.dll", "msexcl40.dll", "msltus40.dll",
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
-	{shortcutsGroup, archApps("amd64", "notepad.exe", "cmd.exe")},
+	{shortcutsGroup, archApps("amd64", "notepad.exe")},
 }
 
 // shortcutsGroup is the group of apps whose components give their Start menu
