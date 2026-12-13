@@ -528,6 +528,12 @@ make_locale() {
     else
         printf '%s exists\n' "$locale"
     fi
+    # Wine names files in the locale's character set: without UTF-8 (ssh to a
+    # machine without LANG, as Arch Linux's sshd starts commands) the media's
+    # Japanese folder names cannot be made.
+    if [[ $(locale charmap 2>/dev/null) != UTF-8 ]]; then
+        export LC_ALL=$locale
+    fi
 }
 
 step 'Tools'
