@@ -11,8 +11,11 @@
 ## Requirements
 
 - A **Debian 13 (trixie) amd64** machine (real or virtual). No desktop environment is needed.
-  The XP shell has also been set up and logged in to on these (2026-12, virtual machines):
+  The XP, Windows 2000 and Windows 7 shells (from their logon screens) and the ReactOS shell's Wayland session have also
+  been tested on these (2026-12, virtual machines):
   - Debian 12: the released Wine needs glibc 2.38 or newer, so `scripts/setup.sh` builds Wine there (about 20 minutes on 4 cores).
+    For the Wayland session, newer wayland, libdrm and libseat than the system's are built into labwc. On QEMU's standard VGA
+    (bochs), the 6.1 kernel cannot open the Wayland session (tested with bookworm-backports' 6.12).
   - Ubuntu 24.04 and 26.04
   - Fedora 45: packages come from dnf. Image-based systems such as Silverblue are not supported.
   - Arch Linux and its derivatives (CachyOS, ...): packages come from pacman.

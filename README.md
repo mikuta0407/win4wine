@@ -129,7 +129,7 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 ### 用意するもの
 
-- Debian 13 など（主に確かめているのは Debian 13。Debian 12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux も XP のログインまで確認）
+- Debian 13 など（主に確かめているのは Debian 13。Debian 12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux でも各シェルのログインまで確認）
 - 使うシェル用の ISO（[上の表](#これは何)のもの。ReactOS を利用する場合は不要）
 
 ### 入れ方

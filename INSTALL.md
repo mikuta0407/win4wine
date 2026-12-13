@@ -11,8 +11,11 @@
 ## 必要なもの
 
 - **Debian 13（trixie）amd64** のマシン（実機または仮想マシン）。デスクトップ環境は要りません。
-  ほかに、XP のシェルを入れてログインできるところまで次で確かめています（2026-12、仮想マシン）。
+  ほかに次の環境で、XP・Windows 2000・Windows 7 のシェル（ログオン画面から）と、ReactOS のシェルの Wayland のセッションまで
+  確かめています（2026-12、仮想マシン）。
   - Debian 12: 配布している Wine は glibc 2.38 以上が要るので、`scripts/setup.sh` がここで Wine をビルドします（4 コアで 20 分ほど）。
+    Wayland のセッションには、システムより新しい wayland・libdrm・libseat を labwc に組み込みます。QEMU の標準 VGA（bochs）では、
+    6.1 のカーネルは Wayland のセッションを開けません（bookworm-backports の 6.12 で確認）。
   - Ubuntu 24.04・26.04
   - Fedora 45: パッケージは dnf で入れます。Silverblue などのイメージ型のシステムには入れられません。
   - Arch Linux とその派生（CachyOS など）: パッケージは pacman で入れます。
