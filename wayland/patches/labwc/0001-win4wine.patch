@@ -86,11 +86,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2373 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2389 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  318 ++++--
- 27 files changed, 3729 insertions(+), 119 deletions(-)
+ 27 files changed, 3745 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1225,10 +1225,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..1d64d6a
+index 0000000..ece77b3
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2373 @@
+@@ -0,0 +1,2389 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -2174,6 +2174,13 @@ index 0000000..1d64d6a
 +	return false;
 +}
 +
++/* A mapped view that is not shown: minimized, or a frame whose window is not */
++static bool
++hidden(struct view *view)
++{
++	return view->minimized || !view->scene_tree->node.enabled;
++}
++
 +static void
 +append_x_windows(struct wlr_scene_tree *tree, xcb_window_t **ids, size_t *count)
 +{
@@ -2184,7 +2191,7 @@ index 0000000..1d64d6a
 +			continue;
 +		}
 +		struct view *view = desc->data;
-+		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && !view->minimized) {
++		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && !hidden(view)) {
 +			*ids = xrealloc(*ids, (*count + 1) * sizeof(**ids));
 +			(*ids)[(*count)++] = xwayland_surface_from_view(view)->window_id;
 +		}
@@ -2197,10 +2204,11 @@ index 0000000..1d64d6a
 + * window (to the top, whatever its layer).
 + *
 + * A minimized X window stays mapped (Wine keeps it so, and labwc only
-+ * hides it): it goes below everything, the desktop too. Above the desktop
-+ * it took the clicks on the desktop's icons where it had been, when the
-+ * shell minimized it (Show Desktop, Win+D) and a click on the desktop then
-+ * raised the desktop.
++ * hides it), and so does the XP frame (proxy.exe) of a minimized native
++ * window: they go below everything, the desktop too. Above the desktop
++ * they took the clicks on the desktop's icons where they had been, when the
++ * shell minimized their windows (Show Desktop, Win+D) and a click on the
++ * desktop then raised the desktop.
 + */
 +static void
 +sync_x_stacking(void)
@@ -2209,7 +2217,7 @@ index 0000000..1d64d6a
 +	size_t count = 0;
 +	struct view *view;
 +	wl_list_for_each(view, &w.server->views, link) {
-+		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && view->minimized) {
++		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && hidden(view)) {
 +			wlr_xwayland_surface_restack(xwayland_surface_from_view(view), NULL,
 +				XCB_STACK_MODE_BELOW);
 +		}
@@ -2697,6 +2705,7 @@ index 0000000..1d64d6a
 +		}
 +	}
 +	/* Frames show only with their window */
++	bool changed = false;
 +	wl_list_for_each(view, &w.server->views, link) {
 +		if (win4wine_kind(view) != WIN4WINE_FRAME) {
 +			continue;
@@ -2704,7 +2713,14 @@ index 0000000..1d64d6a
 +		struct view *native = native_of_frame(view);
 +		struct win4wine_view *ndata = data_of(native);
 +		bool shown = native && native->mapped && !native->minimized && ndata->frame_ready;
-+		wlr_scene_node_set_enabled(&view->scene_tree->node, view->mapped && shown);
++		bool enabled = view->mapped && shown;
++		if (view->scene_tree->node.enabled != enabled) {
++			wlr_scene_node_set_enabled(&view->scene_tree->node, enabled);
++			changed = true;
++		}
++	}
++	if (changed) {
++		sync_x_stacking();
 +	}
 +}
 +
