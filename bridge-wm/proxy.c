@@ -614,6 +614,13 @@ static void shell_events(void)
     for (i = 0; i < MAX_CLIENTS; ++i)
         if (clients[i].xid && clients[i].active && contains(current, current_count, clients[i].hwnd))
             foreground = clients[i].hwnd;
+    /* ReactOS: a click on the taskbar gives the tray the focus (the Wayland
+     * compositor focuses the dock) before the button acts on it. Reported as
+     * no active task, the click on the active window's button restored it
+     * instead of minimizing it; the task that was active stays so. */
+    if (foreground && shell_named(L"reactos") && foreground == FindWindowW(L"Shell_TrayWnd", NULL) &&
+        contains(current, current_count, last_foreground))
+        foreground = last_foreground;
     if (foreground && !contains(current, current_count, foreground))
     {
         /* An activation can create an XP task too. Only activate identities
