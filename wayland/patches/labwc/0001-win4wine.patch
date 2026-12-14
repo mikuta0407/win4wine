@@ -86,11 +86,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2514 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2570 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  339 ++++--
- 27 files changed, 3897 insertions(+), 119 deletions(-)
+ 27 files changed, 3953 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1231,10 +1231,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..943310b
+index 0000000..8e7a930
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2514 @@
+@@ -0,0 +1,2570 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1319,6 +1319,7 @@ index 0000000..943310b
 +	unsigned int pending;       /* outstanding property replies */
 +	bool no_activation;         /* _NET_WM_USER_TIME 0: Wine shows it without activating it */
 +	bool activate_on_map;       /* Wine asked to activate it before it was mapped */
++	bool show_without_focus;    /* restored by the proxy's "show": mapped without the focus */
 +	/* native windows */
 +	uint32_t frame_hwnd;        /* their frame's HWND from frames.tsv */
 +	struct view *frame;         /* the frame's view, once both are known */
@@ -2923,6 +2924,16 @@ index 0000000..943310b
 +			return;
 +		}
 +		desktop_focus_view(view, /*raise*/ true);
++	} else if (!strcmp(op, "show")) {
++		/*
++		 * Restored in Win32 without activation (Show Desktop's second
++		 * press): shown again where it was; Win32 activates the frame
++		 * of the one to be active ("activate").
++		 */
++		if (view->minimized) {
++			data_of(view)->show_without_focus = true;
++			view_minimize(view, false);
++		}
 +	} else if (!strcmp(op, "minimize")) {
 +		view_minimize(view, true);
 +	} else if (!strcmp(op, "close")) {
@@ -2950,6 +2961,34 @@ index 0000000..943310b
 +		} else {
 +			view_move_resize(view, geo);
 +		}
++	}
++}
++
++/*
++ * The proxy's "stack ID...": the shown windows in Win32's Z order, top first,
++ * after windows were restored (Show Desktop's second press restores them one
++ * process after another, each shown as its process got to it).
++ */
++static void
++restack_as(char *ids)
++{
++	struct view *list[256];
++	int count = 0;
++	for (char *p = ids, *end; *p && count < 256; p = end) {
++		unsigned long id = strtoul(p, &end, 16);
++		if (end == p) {
++			break;
++		}
++		struct view *view = view_for_id((uint32_t)id);
++		if (view && view->mapped && !view->minimized) {
++			list[count++] = view;
++		}
++	}
++	for (int i = count - 1; i >= 0; i--) {
++		view_move_to_front(list[i]);
++	}
++	if (count) {
++		win4wine_changed();
 +	}
 +}
 +
@@ -2990,12 +3029,21 @@ index 0000000..943310b
 +			when = st.st_mtim;
 +		}
 +		FILE *f = fopen(path, "r");
-+		int fields = f ? fscanf(f, "%31s %x %d %d %d %d %d", op, &id, &args[0], &args[1],
-+			&args[2], &args[3], &args[4]) : 0;
++		char line[4096] = "";
 +		if (f) {
++			if (!fgets(line, sizeof(line), f)) {
++				line[0] = 0;
++			}
 +			fclose(f);
 +		}
 +		unlink(path);
++		if (!strncmp(line, "stack ", 6)) {
++			restack_as(line + 6);
++			free(names[i]);
++			continue;
++		}
++		int fields = sscanf(line, "%31s %x %d %d %d %d %d", op, &id, &args[0], &args[1],
++			&args[2], &args[3], &args[4]);
 +		if (fields >= 2) {
 +			run_command(op, id, fields - 2, args, &when);
 +		}
@@ -3375,11 +3423,19 @@ index 0000000..943310b
 +		 */
 +		bool asked = data->activate_on_map;
 +		data->activate_on_map = false;
++		data->show_without_focus = false;
 +		return (!data->no_activation || view->been_mapped || asked)
 +			&& !(xsurface->fullscreen && xsurface->above);
 +	}
-+	default:
++	default: {
++		/* A native window that the proxy's "show" restored */
++		struct win4wine_view *data = data_of(view);
++		if (data && data->show_without_focus) {
++			data->show_without_focus = false;
++			return false;
++		}
 +		return true;
++	}
 +	}
 +}
 +

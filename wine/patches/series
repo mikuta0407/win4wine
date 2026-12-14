@@ -381,3 +381,4 @@
 0381-winex11-external-minimized-no-net-active.patch
 0382-server-external-starting-program-foreground-lock.patch
 0383-win32u-external-minimize-activates-next.patch
+0384-win32u-external-show-desktop-restore-foreground.patch

@@ -27,6 +27,8 @@ struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; 
 static struct client clients[MAX_CLIENTS];
 /* WM_TIMER of a frame whose caption is painted again after an activation change. */
 #define CAPTION_REPAINT_TIMER 0x574e
+/* WM_TIMER of a frame whose activation is reported to the WM (WM_ACTIVATE). */
+#define ACTIVATE_TIMER 0x574f
 static HWND previous[MAX_CLIENTS];
 static unsigned previous_count;
 static WCHAR previous_titles[MAX_CLIENTS][512];
@@ -272,7 +274,19 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * with its client (follow_native), and already has it. */
         if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving) && !frame_at_client(c))
             geometry_command(hwnd, xid);
-        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd)) command("activate", xid);
+        /* Reported a moment later, if the frame is still the foreground
+         * window: Show Desktop's second press activates each window it
+         * restores, from the bottom up, and only the last one, active again,
+         * is to be raised; reported at once, every client it restored was
+         * raised in turn over the Wine windows above it. */
+        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd))
+            SetTimer(hwnd, ACTIVATE_TIMER, 80, NULL);
+        if (msg == WM_TIMER && wp == ACTIVATE_TIMER)
+        {
+            KillTimer(hwnd, ACTIVATE_TIMER);
+            if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) command("activate", xid);
+            return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1101,7 +1115,11 @@ static void snapshot(void)
             if (wcscmp(old, title)) { SetWindowTextW(c->hwnd, title); notify(HSHELL_REDRAW, c->hwnd); }
             if (hidden == c->hidden && !!IsIconic(c->hwnd) != c->hidden)
             {
-                command(IsIconic(c->hwnd) ? "minimize" : "activate", xid);
+                /* Restored in Win32: shown again where it was, activated only
+                 * when Win32 activates the frame (WM_ACTIVATE). Show Desktop
+                 * restores windows without activation; activated, each
+                 * client it restored was raised over the others. */
+                command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
             }
             c->hidden = hidden;
@@ -2696,12 +2714,49 @@ static void snap_start(void)
         fprintf(stderr, "snap: Win+Home is taken: %lu\n", GetLastError());
 }
 
+/* After windows are restored (Show Desktop's second press restores all it
+ * minimized, each in its own process), the WM stacks them as Win32 has them:
+ * each was mapped and raised when its process got to it, which mixed them.
+ * The X windows of the visible top-level windows, top first: a frame's
+ * native client for a frame, Wine's own X window for the others. */
+static UINT_PTR stacking_timer;
+
+static BOOL CALLBACK stacking_window(HWND hwnd, LPARAM lparam)
+{
+    char *data = (char *)lparam;
+    size_t length = strlen(data);
+    unsigned long id = 0;
+    unsigned i;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) return TRUE;
+    for (i = 0; i < MAX_CLIENTS; ++i) if (clients[i].xid && clients[i].hwnd == hwnd) id = clients[i].xid;
+    if (!id) id = (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window");
+    if (id && length + 12 < 2048) snprintf(data + length, 2048 - length, " %lx", id);
+    return TRUE;
+}
+
+static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    char data[2048] = "stack";
+    (void)hwnd; (void)msg; (void)id; (void)time;
+    KillTimer(NULL, stacking_timer);
+    stacking_timer = 0;
+    EnumWindows(stacking_window, (LPARAM)data);
+    strcat(data, "\n");
+    write_command(data);
+}
+
 /* Out-of-context WinEvents arrive as messages for this thread. Only top-level
  * windows can be tasks; a destroyed one is matched against the last list. */
 static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child,
                                DWORD thread, DWORD time)
 {
     (void)hook; (void)thread; (void)time;
+    if (event == EVENT_SYSTEM_MINIMIZEEND && object == OBJID_WINDOW && hwnd &&
+        GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
+    {
+        if (stacking_timer) KillTimer(NULL, stacking_timer);
+        stacking_timer = SetTimer(NULL, 0, 400, stacking_timer_proc);
+    }
     if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
