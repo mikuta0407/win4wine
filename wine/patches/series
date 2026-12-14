@@ -384,3 +384,4 @@
 0384-win32u-external-show-desktop-restore-foreground.patch
 0385-win32u-external-activation-dated-at-change.patch
 0386-server-external-hotkey-user-input.patch
+0387-winex11-external-foreign-active-window.patch
