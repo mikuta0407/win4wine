@@ -18,6 +18,7 @@
 
 #define MAX_CLIENTS 2048
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+    DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
     ATOM app_id;
@@ -76,6 +77,10 @@ static void write_command(const char *data)
 void command(const char *op, unsigned long xid)
 {
     char data[80];
+    unsigned i;
+    if (!strcmp(op, "activate"))
+        for (i = 0; i < MAX_CLIENTS; ++i)
+            if (clients[i].xid == xid) clients[i].asked_activate = GetTickCount() | 1;
     snprintf(data, sizeof(data), "%s %lx\n", op, xid);
     write_command(data);
 }
@@ -1072,6 +1077,7 @@ static void snapshot(void)
             if (!c->xid)
             {
                 c->xid = xid;
+                c->asked_activate = 0;
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
@@ -1134,7 +1140,15 @@ static void snapshot(void)
          * waits for them, while XP Explorer adds the new taskbar button. */
         struct client *c = activated[i];
         if (!c->xid) continue; /* gone in this pass */
-        if (c->active) make_foreground(c->hwnd);
+        /* Not when the WM only answers a Win32 activation of the frame
+         * that Win32 has since given to another window: Show Desktop
+         * restores and activates each window in turn, and the late answer
+         * took the foreground from the ones after it (the window active
+         * before Win+D was not the active one again, and the next Win+D
+         * restored the Linux window over the Wine ones). */
+        if (c->active && !(c->asked_activate && GetTickCount() - c->asked_activate < 2000 &&
+                           GetForegroundWindow() != c->hwnd))
+            make_foreground(c->hwnd);
         SendMessageW(c->hwnd, WM_NCACTIVATE, c->active, 0);
         /* Activations of other processes' windows around this one
          * sometimes leave its caption painted in the previous state,

@@ -86,11 +86,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2508 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2514 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  339 ++++--
- 27 files changed, 3891 insertions(+), 119 deletions(-)
+ 27 files changed, 3897 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1231,10 +1231,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..21af2f2
+index 0000000..943310b
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2508 @@
+@@ -0,0 +1,2514 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -3367,9 +3367,15 @@ index 0000000..21af2f2
 +			return true;
 +		}
 +		struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
++		/*
++		 * A window mapped again (Wine withdraws a minimized window that
++		 * it restores) is activated as under the X11 session's WM: Show
++		 * Desktop restores the window that was active last, without
++		 * the foreground, and it is to be the active one again.
++		 */
 +		bool asked = data->activate_on_map;
 +		data->activate_on_map = false;
-+		return (!data->no_activation || asked)
++		return (!data->no_activation || view->been_mapped || asked)
 +			&& !(xsurface->fullscreen && xsurface->above);
 +	}
 +	default:
