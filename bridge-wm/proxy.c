@@ -2721,6 +2721,45 @@ static void snap_start(void)
  * native client for a frame, Wine's own X window for the others. */
 static UINT_PTR stacking_timer;
 
+/* The order of the windows when a run of minimizations began (Show Desktop's
+ * first press minimizes them all), top first, and the restores since the
+ * last "stack". Show Desktop's second press restores them bottom up, each
+ * placed at the top in turn, but their threads and the activations that come
+ * with them (the WM's answers, Wine's own for the X focus) raised some again
+ * later: the windows came back in another order, Linux ones among themselves
+ * mostly. XP has them as they were. */
+static HWND minimized_order[64];
+static unsigned minimized_count, restores;
+static DWORD last_minimize;
+
+static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
+{
+    (void)lparam;
+    if (minimized_count >= ARRAYSIZE(minimized_order)) return FALSE;
+    if (IsWindowVisible(hwnd) && !(GetWindowLongW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) &&
+        (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetWindow(hwnd, GW_OWNER))
+        minimized_order[minimized_count++] = hwnd;
+    return TRUE;
+}
+
+/* After two or more windows came back at once: put them back in the order
+ * they had, each below the one above it (the first, the window that was
+ * active, is the top one). Not for one window that the taskbar restored, which
+ * comes to the top. */
+static void restore_order(void)
+{
+    HWND list[ARRAYSIZE(minimized_order)];
+    unsigned i, count = 0;
+    for (i = 0; i < minimized_count; ++i)
+        if (IsWindow(minimized_order[i]) && IsWindowVisible(minimized_order[i]) && !IsIconic(minimized_order[i]))
+            list[count++] = minimized_order[i];
+    for (i = 1; i < count; ++i)
+    {
+        if (IsHungAppWindow(list[i])) continue;
+        SetWindowPos(list[i], list[i - 1], 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
 static BOOL CALLBACK stacking_window(HWND hwnd, LPARAM lparam)
 {
     char *data = (char *)lparam;
@@ -2740,6 +2779,9 @@ static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
     (void)hwnd; (void)msg; (void)id; (void)time;
     KillTimer(NULL, stacking_timer);
     stacking_timer = 0;
+    if (restores >= 2) restore_order();
+    restores = 0;
+    minimized_count = 0;
     EnumWindows(stacking_window, (LPARAM)data);
     strcat(data, "\n");
     write_command(data);
@@ -2751,9 +2793,22 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
                                DWORD thread, DWORD time)
 {
     (void)hook; (void)thread; (void)time;
+    if (event == EVENT_SYSTEM_MINIMIZESTART && object == OBJID_WINDOW && hwnd &&
+        GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
+    {
+        /* Minimizing does not change the order: the first of a run sees it. */
+        if (GetTickCount() - last_minimize > 1500)
+        {
+            minimized_count = 0;
+            EnumWindows(order_window, 0);
+        }
+        last_minimize = GetTickCount();
+        restores = 0;
+    }
     if (event == EVENT_SYSTEM_MINIMIZEEND && object == OBJID_WINDOW && hwnd &&
         GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
     {
+        ++restores;
         if (stacking_timer) KillTimer(NULL, stacking_timer);
         stacking_timer = SetTimer(NULL, 0, 400, stacking_timer_proc);
     }
