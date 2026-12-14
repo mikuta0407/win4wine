@@ -86,11 +86,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2389 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2398 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  318 ++++--
- 27 files changed, 3745 insertions(+), 119 deletions(-)
+ 27 files changed, 3754 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1225,10 +1225,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..ece77b3
+index 0000000..1f2e0ed
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2389 @@
+@@ -0,0 +1,2398 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -2174,11 +2174,23 @@ index 0000000..ece77b3
 +	return false;
 +}
 +
-+/* A mapped view that is not shown: minimized, or a frame whose window is not */
++/* A frame shows only with its window */
++static bool
++frame_shown(struct view *frame)
++{
++	struct view *native = native_of_frame(frame);
++	return native && native->mapped && !native->minimized && data_of(native)->frame_ready;
++}
++
++/*
++ * A mapped view that is not shown: minimized, or a frame whose window is
++ * not (by the window's state: a view being mapped is not enabled yet)
++ */
 +static bool
 +hidden(struct view *view)
 +{
-+	return view->minimized || !view->scene_tree->node.enabled;
++	return view->minimized
++		|| (win4wine_kind(view) == WIN4WINE_FRAME && !frame_shown(view));
 +}
 +
 +static void
@@ -2710,10 +2722,7 @@ index 0000000..ece77b3
 +		if (win4wine_kind(view) != WIN4WINE_FRAME) {
 +			continue;
 +		}
-+		struct view *native = native_of_frame(view);
-+		struct win4wine_view *ndata = data_of(native);
-+		bool shown = native && native->mapped && !native->minimized && ndata->frame_ready;
-+		bool enabled = view->mapped && shown;
++		bool enabled = view->mapped && frame_shown(view);
 +		if (view->scene_tree->node.enabled != enabled) {
 +			wlr_scene_node_set_enabled(&view->scene_tree->node, enabled);
 +			changed = true;
