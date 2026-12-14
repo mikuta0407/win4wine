@@ -4,7 +4,8 @@
 #   w4w/build.sh          build, and say so
 #   w4w/build.sh --path   build quietly and print the binary's path, for the
 #                         scripts that run it (w4w="$(w4w/build.sh --path)");
-#                         without Go, an earlier build is used as it is
+#                         without Go, or with a Go too old to build it, an
+#                         earlier build (or the release's) is used as it is
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
@@ -21,7 +22,14 @@ mkdir -p "$root/.local/bin"
 temp="$root/.local/bin/.w4w.$$"
 trap 'rm -f "$temp"' EXIT
 cd "$here"
-GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -o "$temp" .
+if ! GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -o "$temp" .; then
+    if [ "${1:-}" = --path ] && [ -x "$binary" ]; then
+        echo "w4w/build.sh: using the earlier $binary" >&2
+        echo "$binary"
+        exit 0
+    fi
+    exit 1
+fi
 mv -f "$temp" "$binary"
 trap - EXIT
 if [ "${1:-}" = --path ]; then
