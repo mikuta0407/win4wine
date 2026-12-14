@@ -66,7 +66,7 @@ As bridge-wm does, also for Windows 7's shell:
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  131 +++
+ include/win4wine.h         |  134 +++
  include/xwayland-scale.h   |   79 ++
  include/xwayland.h         |   15 +
  meson.build                |    4 +
@@ -86,11 +86,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2481 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2508 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  339 ++++--
- 27 files changed, 3861 insertions(+), 119 deletions(-)
+ 27 files changed, 3891 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -146,10 +146,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..e3dcd21
+index 0000000..8613a14
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,134 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -219,6 +219,8 @@ index 0000000..e3dcd21
 +bool win4wine_activates_next(struct view *view);
 +/* Whether Wine's request to activate frame VIEW came too late (focus moved on) */
 +bool win4wine_late_activation(struct view *view);
++/* Whether Wine's request to activate VIEW came before it mapped (kept for its map) */
++bool win4wine_activation_before_map(struct view *view);
 +/* Whether map should focus the view (not frames, the desktop or the taskbar) */
 +bool win4wine_focus_on_map(struct view *view);
 +/* Whether a Wine window keeps the keyboard when Wine maps an unmanaged window */
@@ -270,6 +272,7 @@ index 0000000..e3dcd21
 +static inline struct view *win4wine_focus_target(struct view *view) { return view; }
 +static inline bool win4wine_focus_on_map(struct view *view) { return true; }
 +static inline bool win4wine_late_activation(struct view *view) { return false; }
++static inline bool win4wine_activation_before_map(struct view *view) { return false; }
 +static inline bool win4wine_unmanaged_keeps_keyboard(struct wlr_xwayland_surface *xsurface) { return false; }
 +static inline bool win4wine_activates_next(struct view *view) { return false; }
 +static inline bool win4wine_margin(struct view *view, struct border *margin) { return false; }
@@ -1228,10 +1231,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..445d275
+index 0000000..21af2f2
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2481 @@
+@@ -0,0 +1,2508 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1315,6 +1318,7 @@ index 0000000..445d275
 +	char wclass[32];
 +	unsigned int pending;       /* outstanding property replies */
 +	bool no_activation;         /* _NET_WM_USER_TIME 0: Wine shows it without activating it */
++	bool activate_on_map;       /* Wine asked to activate it before it was mapped */
 +	/* native windows */
 +	uint32_t frame_hwnd;        /* their frame's HWND from frames.tsv */
 +	struct view *frame;         /* the frame's view, once both are known */
@@ -2814,6 +2818,29 @@ index 0000000..445d275
 +	return false;
 +}
 +
++/*
++ * Wine asks to activate a window that it shows without activation once
++ * it gets the foreground (a starting program's window: Wine 0382), and
++ * may do so after X mapped it but before the view maps (its first
++ * buffer); the request then activates it as it maps.
++ */
++bool
++win4wine_activation_before_map(struct view *view)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!w.ipc || !data || view->mapped) {
++		return false;
++	}
++	switch (data->kind) {
++	case WIN4WINE_WINE:
++	case WIN4WINE_POPUP:
++		data->activate_on_map = true;
++		return true;
++	default:
++		return false;
++	}
++}
++
 +bool
 +win4wine_late_activation(struct view *view)
 +{
@@ -3340,7 +3367,10 @@ index 0000000..445d275
 +			return true;
 +		}
 +		struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
-+		return !data->no_activation && !(xsurface->fullscreen && xsurface->above);
++		bool asked = data->activate_on_map;
++		data->activate_on_map = false;
++		return (!data->no_activation || asked)
++			&& !(xsurface->fullscreen && xsurface->above);
 +	}
 +	default:
 +		return true;
@@ -4381,7 +4411,7 @@ index 38d3c31..80a9273 100644
  	/*
  	 * Mark the node as gone so a racing configure event
 diff --git a/src/xwayland.c b/src/xwayland.c
-index 1eb9c1a..f9b3ea4 100644
+index 1eb9c1a..e5d6a3a 100644
 --- a/src/xwayland.c
 +++ b/src/xwayland.c
 @@ -2,6 +2,7 @@
@@ -4610,7 +4640,7 @@ index 1eb9c1a..f9b3ea4 100644
  		wlr_log(WLR_INFO, "Preventing focus request while in window switcher");
  		return;
  	}
-+	if (win4wine_late_activation(view)) {
++	if (win4wine_late_activation(view) || win4wine_activation_before_map(view)) {
 +		return;
 +	}
  

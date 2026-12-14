@@ -141,7 +141,7 @@ struct client
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
-    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK)
+    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) X_(_NET_WM_USER_TIME)
 
 static struct
 {
@@ -449,6 +449,35 @@ static xcb_get_property_reply_t *prop32(xcb_window_t w, xcb_atom_t atom, uint32_
         *count = xcb_get_property_value_length(r) / 4;
     }
     return r;
+}
+
+/* The Wine windows (X window and HWND: X reuses the ids of a program that
+ * ended) mapped before: Wine withdraws a minimized window that it restores
+ * and maps the same X window again. */
+static struct { xcb_window_t id; uint32_t hwnd; } mapped_before[256];
+static unsigned mapped_before_next;
+
+/* A Wine window mapped for the first time with _NET_WM_USER_TIME 0 is not
+ * to be focused (EWMH): Wine sets it when the window does not have the
+ * foreground, and asks for the focus (_NET_ACTIVE_WINDOW) once it gets it.
+ * A program's first window, shown after the user clicked elsewhere (the
+ * Start button) since the program started, does not get the foreground, as
+ * on Windows; the focus closed the Start menu. A restored window is focused
+ * as before (Show Desktop restores the active window last). */
+static int shown_without_focus(const struct client *c)
+{
+    uint32_t *values;
+    int count, zero;
+    xcb_get_property_reply_t *r;
+    if (!c->hwnd) return 0;
+    for (unsigned i = 0; i < sizeof(mapped_before) / sizeof(*mapped_before); i++)
+        if (mapped_before[i].id == c->id && mapped_before[i].hwnd == c->hwnd) return 0;
+    mapped_before[mapped_before_next % (sizeof(mapped_before) / sizeof(*mapped_before))].id = c->id;
+    mapped_before[mapped_before_next++ % (sizeof(mapped_before) / sizeof(*mapped_before))].hwnd = c->hwnd;
+    r = prop32(c->id, A._NET_WM_USER_TIME, &values, &count);
+    zero = count == 1 && !values[0];
+    free(r);
+    return zero;
 }
 
 static int has_atom(xcb_window_t w, xcb_atom_t property, xcb_atom_t wanted)
@@ -2102,7 +2131,7 @@ static void manage_window(xcb_window_t w, int iconic)
     if (has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN)) set_fullscreen(client, 1);
     set_wm_state(w, 1);
     xcb_map_window(conn, w);
-    if (client->kind == KIND_NORMAL || client->kind == KIND_POPUP) focus(w);
+    if (client->kind == KIND_POPUP || (client->kind == KIND_NORMAL && !shown_without_focus(client))) focus(w);
     restack();
     workarea();
 }

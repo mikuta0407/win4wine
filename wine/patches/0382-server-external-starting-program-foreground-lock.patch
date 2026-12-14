@@ -1,0 +1,187 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server, winex11.drv: a starting program takes no foreground from a later click elsewhere
+
+Purpose: in the XP shell's sessions a click on the Start button right
+after starting a program opens the Start menu.
+Windows behavior: a process may take the foreground when it is the
+foreground process or was started by it, unless the user has given
+input to another process since (the foreground lock); a program whose
+window comes up after the Start button was clicked opens it behind the
+Start menu, which stays open.
+Wine before: a process's first SetForegroundWindow always succeeded
+(set_foreground was per window and only checked from the second call),
+and winex11 asked the window manager to activate the window as it
+mapped. The window took the X focus from the Start menu and Wine's
+FocusOut sent WM_CANCELMODE, which closed the menu (Start clicked 0.3 s
+after starting Notepad: the menu closed 6 times in 6 in the XP Wayland
+session and 7 in 7 in the XP X11 session).
+Change: in external shell sessions wineserver records the last key or
+mouse button press and its process; a process that has not had the
+foreground yet, in its first 30 seconds, may not take it when the last
+press went to another process after it was created. winex11 maps such a
+window without activation (_NET_WM_USER_TIME 0) while the foreground
+belongs to another process and none of its windows had the foreground.
+Evidence: in the Fedora test VM, Start clicked 0.3 s after starting
+Notepad: the menu stayed open 6 times in 6 (Wayland) and 11 in 11
+(X11), Notepad opening below it; 1 s after: 6 in 6 and 9 in 9; a
+program started without a click is still activated (3 in 3).
+Scope: external shell sessions.
+---
+ server/process.c          |    2 ++
+ server/process.h          |    2 ++
+ server/queue.c            |   37 +++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c |   22 ++++++++++++++++++++++
+ 4 files changed, 63 insertions(+)
+
+diff --git a/server/process.c b/server/process.c
+--- a/server/process.c
++++ b/server/process.c
+@@ -683,6 +683,8 @@ struct process *create_process( int fd,
+     process->debug_children  = 1;
+     process->is_terminating  = 0;
+     process->set_foreground  = 0;
++    process->had_foreground  = 0;
++    process->create_time     = monotonic_time;
+     process->imagelen        = 0;
+     process->image           = NULL;
+     process->job             = NULL;
+diff --git a/server/process.h b/server/process.h
+--- a/server/process.h
++++ b/server/process.h
+@@ -54,6 +54,7 @@ struct process
+     int                  exit_code;       /* process exit code */
+     int                  running_threads; /* number of threads running in this process */
+     timeout_t            start_time;      /* absolute time at process start */
++    timeout_t            create_time;     /* monotonic time at creation (win4wine) */
+     timeout_t            end_time;        /* absolute time at process end */
+     affinity_t           affinity;        /* process affinity mask */
+     int                  priority;        /* priority class */
+@@ -64,6 +65,7 @@ struct process
+     unsigned int         debug_children:1;/* also debug all child processes */
+     unsigned int         is_terminating:1;/* is process terminating? */
+     unsigned int         set_foreground:1;/* has process called set_foreground_window */
++    unsigned int         had_foreground:1;/* has a window of the process had the foreground (win4wine) */
+     data_size_t          imagelen;        /* length of image path in bytes */
+     WCHAR               *image;           /* main exe image full path */
+     struct job          *job;             /* job object associated with this process */
+diff --git a/server/queue.c b/server/queue.c
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -45,6 +45,7 @@
+ #include "process.h"
+ #include "request.h"
+ #include "user.h"
++#include "wine/win4wine.h"
+ 
+ #define QS_DRIVER       0x80000000
+ #define QS_HARDWARE     0x40000000
+@@ -662,6 +663,34 @@ void set_clip_rectangle( struct desktop
+         queue_cursor_message( desktop, 0, WM_WINE_CLIPCURSOR, flags, reset );
+ }
+ 
++/* win4wine: the last key or mouse button press, and the process that got it */
++static timeout_t last_press_time;
++static process_id_t last_press_process;
++
++static void note_press( struct process *process, unsigned int msg )
++{
++    switch (msg)
++    {
++    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN:
++    case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
++        last_press_time = monotonic_time;
++        last_press_process = process->id;
++        break;
++    }
++}
++
++/* win4wine: as on Windows, a program that is starting (in its first 30
++ * seconds, without a window that had the foreground yet) may not take the
++ * foreground when the user has since pressed a key or a button in another
++ * process: a click on the Start button while the program started had its
++ * first window close the menu. */
++static int pressed_elsewhere_since_start( struct process *process )
++{
++    return win4wine_external_shell() && !process->had_foreground && last_press_process &&
++           last_press_process != process->id && last_press_time > process->create_time &&
++           monotonic_time - process->create_time < 30 * TICKS_PER_SEC;
++}
++
+ /* change the foreground input and reset the cursor clip rect */
+ static void set_foreground_input( struct desktop *desktop, struct thread_input *input )
+ {
+@@ -1943,6 +1972,7 @@ static void queue_hardware_message( stru
+     if (thread) input = thread->queue->input;
+     if (input && (get_hardware_msg_bit( msg->msg ) & (QS_KEY | QS_MOUSEBUTTON)))
+         input->user_time = monotonic_time;
++    if (thread) note_press( thread->process, msg->msg );
+ 
+     if (!win || !thread || (flags & RIDEV_NOLEGACY))
+     {
+@@ -3838,6 +3868,12 @@ DECL_HANDLER(set_foreground_window)
+         goto done;
+     }
+ 
++    if (!req->internal && !is_current_process_foreground( desktop ) && desktop->foreground_input &&
++        pressed_elsewhere_since_start( current->process ))
++    {
++        set_error( STATUS_ACCESS_DENIED );
++        goto done;
++    }
+     if (set_foreground && !req->internal)
+     {
+         if (!current->process->set_foreground) current->process->set_foreground = 1;
+@@ -3852,6 +3888,7 @@ DECL_HANDLER(set_foreground_window)
+     reply->previous = desktop->foreground_input ? desktop->foreground_input->shared->active : 0;
+     reply->send_msg_old = (reply->previous && desktop->foreground_input != queue->input);
+     set_foreground_input( desktop, req->internal || !is_desktop ? thread->queue->input : NULL );
++    if (!is_desktop) thread->process->had_foreground = 1;
+     reply->send_msg_new = (desktop->foreground_input != queue->input);
+ 
+ done:
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1923,6 +1923,17 @@ static void set_xembed_flags( struct x11
+                      x11drv_atom(_XEMBED_INFO), 32, PropModeReplace, (unsigned char*)info, 2 );
+ }
+ 
++/* win4wine: whether a window of this process has had the foreground */
++static BOOL had_foreground;
++
++/* win4wine: whether HWND belongs to this process */
++static BOOL foreground_is_ours( HWND hwnd )
++{
++    DWORD pid = 0;
++    NtUserGetWindowThread( hwnd, &pid );
++    return pid == HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess );
++}
++
+ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
+ {
+     UINT old_state = data->pending_state.wm_state;
+@@ -1969,6 +1980,16 @@ static void window_set_wm_state( struct
+     {
+         /* try forcing activation if the window is supposed to be foreground or if it is fullscreen */
+         if (data->hwnd == foreground || data->is_fullscreen) activate = TRUE;
++        else if (activate && win4wine_external_shell() && !had_foreground && foreground &&
++                 !foreground_is_ours( foreground ))
++        {
++            /* win4wine: a starting program's window gets the X focus when
++             * it gets the foreground (_NET_ACTIVE_WINDOW), which the server
++             * refuses to a program that started before the user's last
++             * press in another one (a click on the Start button while it
++             * started: the WM gave it the focus at once, closing the menu). */
++            activate = FALSE;
++        }
+         window_set_user_time( data, activate ? -1 : 0, TRUE );
+     }
+ 
+@@ -2397,6 +2418,7 @@ void set_net_active_window( HWND hwnd, H
+     Window window;
+     XEvent xev;
+ 
++    had_foreground = TRUE;
+     if (!is_net_supported( x11drv_atom(_NET_ACTIVE_WINDOW) )) return;
+     if (!(window = X11DRV_get_whole_window( hwnd ))) return;
+     /* win4wine: a window minimized in Win32 stays minimized when it is
