@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 379 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 380 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -585,6 +585,14 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0377 | setupapi: Windows 2000 のシェルでは、Linux のインターフェイスの接続の名前を Windows 2000 の netshell.dll の「ローカル エリア接続」（文字列 16022。無線も同じ）にし、Windows と同じく 2 つ目から番号を付ける。XP と Windows 7 の文字列（1811、1813）は Windows 2000 の netshell.dll に無く、英語の名前になっていた | Windows 2000 のシェル |
 | 0378 | ntdll: Windows 2000 のシェルでは、w2k-explorer.exe が色深度を指定せずに作るイメージ リスト（`ImageList_Create`）を 24 ビットにする。Windows 2000 の comctl32 では 4 ビットになり、今の Linux のプログラムの通知領域のアイコン（入力メソッドのキーボードなど）が黒い四角になっていた。yuyukkuri さんの PR #14 から | Windows 2000 のシェル |
 | 0379 | win32u: Windows 2000 のシェルでは、メニュー バーの項目をバーの上端から並べ（余りの 1 行は下。XP と同じ）、バーの文字を DT_VCENTER より 1 ピクセル上に描く。yuyukkuri さんの PR #14（Windows 2000 で測った） | Windows 2000 のシェル |
+
+### 後から足したもの（0380）
+
+次の整理でまとまりの位置に移すものです。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0380 | win32u: Windows キーと Ctrl+Esc のタスク リスト（0029）がフォアグラウンドを渡す先を、シェル フックの窓のうち表示されているトップレベル（タスクバー）にする。ReactOS の通知領域（stobject）の隠れた窓 SystemTray_Main が先に登録されていて、それがフォアグラウンドになり、Esc でスタート メニューを閉じた後の Ctrl+Esc がクリックするまでどの窓にも届かなかった | 外部シェルのセッション |
 
 ## 並び順の考え方
 

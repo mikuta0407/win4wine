@@ -377,3 +377,4 @@
 0377-setupapi-win2k-connection-name.patch
 0378-ntdll-win2k-explorer-image-list-depth.patch
 0379-win32u-win2k-menu-bar-layout.patch
+0380-win32u-external-task-list-shown-foreground.patch
