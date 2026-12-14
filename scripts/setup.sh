@@ -196,16 +196,20 @@ step() { printf '\n=== %s\n' "$*"; }
 # Japanese input (session.json "input_method": "fcitx5"), only for a Japanese
 # shell: the packages also start fcitx5 in the other desktops of the machine
 # (its autostart entry), where its own layout (us) replaces the desktop's.
+# Also a system Japanese font: Linux applications use the shell's fonts in the
+# prefix, but sandboxed ones (Ubuntu's Firefox snap, Flatpak) cannot read them,
+# and ReactOS's own fonts lack Japanese in places (the folder window's address bar).
 install_input_method() {
     if [[ $distro == arch ]]; then
-        mapfile -t missing < <(pacman -T fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool || true)
+        mapfile -t missing < <(pacman -T fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool noto-fonts-cjk || true)
         ((${#missing[@]} == 0)) || sudo pacman -S --needed --noconfirm "${missing[@]}"
     elif [[ $distro == fedora ]]; then
-        fedora_install fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 fcitx5-configtool
+        fedora_install fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 fcitx5-configtool \
+            google-noto-sans-cjk-fonts
     else
         missing=()
         for package in fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
-                fcitx5-frontend-qt5 fcitx5-frontend-qt6 fcitx5-config-qt; do
+                fcitx5-frontend-qt5 fcitx5-frontend-qt6 fcitx5-config-qt fonts-noto-cjk; do
             dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || missing+=("$package")
         done
         ((${#missing[@]} == 0)) ||
@@ -263,9 +267,6 @@ arch_packages() {
             libliftoff lcms2 hwdata libxcb xcb-util-errors xcb-util-wm xcb-util-renderutil
             xorg-xwayland wlr-randr
         )
-    fi
-    if [[ $shell == reactos && $lang == ja ]]; then
-        packages+=(noto-fonts-cjk)
     fi
     if [[ $greeter == yes ]]; then
         # (Arch's lightdm has the liblightdm-gobject the logon screens load)
@@ -347,9 +348,6 @@ fedora_packages() {
             xorg-x11-server-Xwayland xorg-x11-server-Xwayland-devel wlr-randr
         )
     fi
-    if [[ $shell == reactos && $lang == ja ]]; then
-        packages+=(google-noto-sans-cjk-fonts)
-    fi
     if [[ $greeter == yes ]]; then
         # (the logon screens load liblightdm-gobject; lightdm-gtk is their fallback)
         packages+=(lightdm lightdm-gtk lightdm-gobject)
@@ -428,11 +426,6 @@ else
             # (libseat built into labwc where the system's is too old: Debian 12)
             libsystemd-dev
         )
-    fi
-    if [[ $shell == reactos && $lang == ja ]]; then
-        # Japanese text where ReactOS's DroidSansFallback is not linked in (the folder
-        # window's address bar, Linux applications); the XP shell has XP's MS Gothic
-        packages+=(fonts-noto-cjk)
     fi
     if [[ $greeter == yes ]]; then
         # (the logon screens load liblightdm-gobject; lightdm-gtk-greeter is their fallback)
