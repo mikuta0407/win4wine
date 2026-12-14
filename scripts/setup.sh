@@ -258,6 +258,9 @@ arch_packages() {
     )
     # 7z: 7zip, unless p7zip (which conflicts with it) already gives one
     command -v 7z >/dev/null || packages+=(7zip)
+    # A sound server for Wine and the session's sounds and volume, where a minimal system has none
+    command -v pipewire-pulse >/dev/null || command -v pulseaudio >/dev/null ||
+        packages+=(pipewire pipewire-pulse wireplumber)
     if [[ $wayland == yes ]]; then
         packages+=(
             # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
@@ -337,6 +340,9 @@ fedora_packages() {
         cups cups-pdf system-config-printer
     )
     command -v 7z >/dev/null || packages+=(7zip)
+    # A sound server for Wine and the session's sounds and volume, where a minimal system has none
+    command -v pipewire-pulse >/dev/null || command -v pulseaudio >/dev/null ||
+        packages+=(pipewire pipewire-pulseaudio wireplumber)
     if [[ $wayland == yes ]]; then
         packages+=(
             # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
@@ -434,6 +440,10 @@ else
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    # A sound server for Wine and the session's sounds and volume, where a
+    # minimal system (a server or cloud image) has none
+    command -v pipewire-pulse >/dev/null || command -v pulseaudio >/dev/null ||
+        packages+=(pipewire pipewire-pulse wireplumber)
     # wlroots' optional xcb-errors (Ubuntu 24.04 has no package of it)
     if [[ " ${packages[*]} " == *' libxcb-errors-dev '* ]] && ! apt-cache show libxcb-errors-dev >/dev/null 2>&1; then
         packages=("${packages[@]/libxcb-errors-dev}")
@@ -459,6 +469,13 @@ else
         echo /usr/sbin/lightdm | sudo tee /etc/X11/default-display-manager >/dev/null
         sudo systemctl enable --force lightdm.service
     fi
+fi
+
+# A sound server installed above starts with the next logon; the user's
+# systemd may outlive it (another session, lingering), so start it now when
+# nothing answers yet.
+if [[ -n ${XDG_RUNTIME_DIR:-} && ! -S $XDG_RUNTIME_DIR/pulse/native ]] && command -v pipewire-pulse >/dev/null; then
+    systemctl --user start pipewire.socket pipewire-pulse.socket 2>/dev/null || true
 fi
 
 # Sharing a folder is a Samba usershare, which needs the group of their
