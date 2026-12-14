@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11.drv: a window minimized in Win32 is not activated in X
+
+Purpose: in the XP shell's X11 session Win+D restores every window it
+minimized.
+Windows behavior: Show Desktop minimizes the windows with
+SW_SHOWMINNOACTIVE, which leaves the active window active (and
+minimized); a second Win+D restores all of them.
+Wine before: Wine later activated the minimized active window again in
+Win32 (the foreground stays on it); set_net_active_window then sent
+_NET_ACTIVE_WINDOW for its iconic X window, and the window manager
+restored it as EWMH says. One window stayed restored after the first
+Win+D, and the next Win+D minimized it instead of restoring the others
+(Win+D failed to restore all windows in 2 of 5 cycles in a fresh
+session).
+Change: in external shell sessions no _NET_ACTIVE_WINDOW is sent for a
+window that is minimized in Win32.
+Evidence: WM_STATE of every window after each Win+D in the Fedora test
+VM's XP X11 session: 13 failed cycles in 153 before (fresh sessions,
+2/5, 3/10, 4/10, 2/10, 2/15, 1/25, 1/30), 0 in 50 with the change (two
+fresh sessions, 25 cycles each).
+Scope: external shell sessions.
+---
+ dlls/winex11.drv/window.c |    4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2399,6 +2399,10 @@ void set_net_active_window( HWND hwnd, H
+ 
+     if (!is_net_supported( x11drv_atom(_NET_ACTIVE_WINDOW) )) return;
+     if (!(window = X11DRV_get_whole_window( hwnd ))) return;
++    /* win4wine: a window minimized in Win32 stays minimized when it is
++     * activated (SW_SHOWMINNOACTIVE leaves the active window active); asking
++     * the WM to activate its X window would restore it (EWMH). */
++    if (win4wine_external_shell() && (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE)) return;
+     if (data->pending_state.net_active_window == window) return;
+     if (window_set_pending_activate( hwnd, &withdrawn )) return;
+ 
