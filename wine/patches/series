@@ -383,3 +383,4 @@
 0383-win32u-external-minimize-activates-next.patch
 0384-win32u-external-show-desktop-restore-foreground.patch
 0385-win32u-external-activation-dated-at-change.patch
+0386-server-external-hotkey-user-input.patch
