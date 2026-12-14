@@ -3415,8 +3415,18 @@ static void handle_event(xcb_generic_event_t *ev)
         xcb_configure_request_event_t *e = (void *)ev;
         struct values values = {0};
         struct client *c = find_client(e->window);
-        if (e->value_mask & XCB_CONFIG_WINDOW_X) set_value(&values, XCB_CONFIG_WINDOW_X, e->x);
-        if (e->value_mask & XCB_CONFIG_WINDOW_Y) set_value(&values, XCB_CONFIG_WINDOW_Y, e->y);
+        int x = e->x, y = e->y;
+        if (c && c->kind == KIND_NORMAL && !c->hwnd && c->framed && c->has_extents)
+        {
+            /* A Linux window in an XP frame keeps its caption on the screen
+             * when it moves itself, as when it was placed: Firefox and
+             * Mousepad move to a saved 0,0 after they are mapped, which put
+             * the frame above the screen. */
+            if (x < area[0] + c->extents[0]) x = area[0] + c->extents[0];
+            if (y < area[1] + c->extents[2]) y = area[1] + c->extents[2];
+        }
+        if (e->value_mask & XCB_CONFIG_WINDOW_X) set_value(&values, XCB_CONFIG_WINDOW_X, x);
+        if (e->value_mask & XCB_CONFIG_WINDOW_Y) set_value(&values, XCB_CONFIG_WINDOW_Y, y);
         if (e->value_mask & XCB_CONFIG_WINDOW_WIDTH) set_value(&values, XCB_CONFIG_WINDOW_WIDTH, e->width);
         if (e->value_mask & XCB_CONFIG_WINDOW_HEIGHT) set_value(&values, XCB_CONFIG_WINDOW_HEIGHT, e->height);
         if (e->value_mask & XCB_CONFIG_WINDOW_BORDER_WIDTH)
