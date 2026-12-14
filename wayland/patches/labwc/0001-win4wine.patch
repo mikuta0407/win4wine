@@ -86,11 +86,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2446 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2481 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  339 ++++--
- 27 files changed, 3826 insertions(+), 119 deletions(-)
+ 27 files changed, 3861 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1228,10 +1228,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..45a613d
+index 0000000..445d275
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2446 @@
+@@ -0,0 +1,2481 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1288,6 +1288,7 @@ index 0000000..45a613d
 +#include <xcb/xcbext.h>
 +#include "buffer.h"
 +#include "common/mem.h"
++#include "common/macros.h"
 +#include "config.h"
 +#if HAVE_LIBSFDO
 +#include "desktop-entry.h"
@@ -1362,8 +1363,8 @@ index 0000000..45a613d
 +	xcb_randr_output_t randr_primary;
 +	struct timespec focus_time; /* when the keyboard last went to another surface */
 +	struct view *active_frame;  /* the frame named active for its window */
-+	uint32_t named_id;          /* that window, until the proxy reports its frame's activation */
-+	struct timespec named_time; /* when its frame was named */
++	/* windows that labwc made Wine's foreground lately (late_answer) */
++	struct named { uint32_t id; struct timespec time; } named[4];
 +	xcb_window_t x_focus;       /* the Wine window given X's focus */
 +	struct wlr_surface *focused;
 +	struct wlr_box *workareas;  /* _GTK_WORKAREAS_D0, in X space */
@@ -2762,44 +2763,78 @@ index 0000000..45a613d
 +}
 +
 +/*
-+ * Whether an activation of native VIEW's frame from the Win32 side, at
-+ * WHEN, only answers labwc's naming of that frame (activate_frame) and the
-+ * keyboard has moved on since. Wine makes the named frame its foreground
-+ * window some 30-70 ms later, and then asks for it (_NET_ACTIVE_WINDOW) or
-+ * the proxy reports it ("activate"); a window that took the keyboard in
-+ * between lost it again. Mousepad's main window, mapped just after its
-+ * restore dialog closed and the window below took the keyboard, lost it
-+ * to that window (Firefox). Taken once, and only within 500 ms: a later
++ * labwc makes a window Wine's foreground window: a Wine window by giving it
++ * X's focus (focus_wine_window), a native window by naming its frame in
++ * _NET_ACTIVE_WINDOW (activate_frame). Wine follows some 30-70 ms later,
++ * and then asks for that window (_NET_ACTIVE_WINDOW), or the proxy reports
++ * the frame's activation ("activate"). The keyboard may have gone to
++ * another window in between, and lost it again to the answer:
++ *  - Mousepad's main window, mapped just after its restore dialog closed
++ *    and the window below it took the keyboard, to that window (Firefox);
++ *  - XP's Start menu, opened by a click on the Start button that focused
++ *    the taskbar first, to the taskbar: the menu closed at once.
++ */
++static void
++named(uint32_t id)
++{
++	if (!id) {
++		return;
++	}
++	memmove(&w.named[1], &w.named[0], sizeof(w.named) - sizeof(w.named[0]));
++	w.named[0].id = id;
++	clock_gettime(CLOCK_REALTIME, &w.named[0].time);
++}
++
++/*
++ * Whether the activation of VIEW at WHEN is such an answer, come after
++ * the keyboard moved on. Taken once, and only within 500 ms: a later
 + * activation is the user's (the taskbar).
 + */
 +static bool
 +late_answer(struct view *view, const struct timespec *when)
 +{
 +	struct win4wine_view *data = data_of(view);
-+	if (!data || !w.named_id || data->id != w.named_id) {
++	if (!data || w.server->active_view == view) {
 +		return false;
 +	}
-+	long ms = (when->tv_sec - w.named_time.tv_sec) * 1000
-+		+ (when->tv_nsec - w.named_time.tv_nsec) / 1000000;
-+	if (w.server->active_view == view || !before_focus_change(&w.named_time)
-+			|| ms > 500) {
-+		return false;
++	for (size_t i = 0; i < ARRAY_SIZE(w.named); i++) {
++		struct named *n = &w.named[i];
++		if (!n->id || n->id != data->id) {
++			continue;
++		}
++		long ms = (when->tv_sec - n->time.tv_sec) * 1000
++			+ (when->tv_nsec - n->time.tv_nsec) / 1000000;
++		if (!before_focus_change(&n->time) || ms > 500) {
++			return false;
++		}
++		n->id = 0;
++		wlr_log(WLR_DEBUG, "win4wine: activation of %x after %ld ms: too late", data->id, ms);
++		return true;
 +	}
-+	w.named_id = 0;
-+	wlr_log(WLR_DEBUG, "win4wine: activation of %x after %ld ms: too late", data->id, ms);
-+	return true;
++	return false;
 +}
 +
 +bool
 +win4wine_late_activation(struct view *view)
 +{
-+	if (!w.ipc || win4wine_kind(view) != WIN4WINE_FRAME) {
++	if (!w.ipc) {
 +		return false;
 +	}
-+	struct view *native = native_of_frame(view);
 +	struct timespec now;
 +	clock_gettime(CLOCK_REALTIME, &now);
-+	return native && late_answer(native, &now);
++	switch (win4wine_kind(view)) {
++	case WIN4WINE_FRAME: {
++		struct view *native = native_of_frame(view);
++		return native && late_answer(native, &now);
++	}
++	case WIN4WINE_WINE:
++	case WIN4WINE_POPUP:
++	case WIN4WINE_DESKTOP:
++	case WIN4WINE_DOCK:
++		return late_answer(view, &now);
++	default:
++		return false;
++	}
 +}
 +
 +/* Commands from the proxy: OP ID [X Y WIDTH HEIGHT], written at WHEN */
@@ -2988,6 +3023,7 @@ index 0000000..45a613d
 +	if (window && w.x) {
 +		xcb_set_input_focus(w.x, XCB_INPUT_FOCUS_POINTER_ROOT, window, XCB_CURRENT_TIME);
 +		xcb_flush(w.x);
++		named(window);
 +	}
 +}
 +
@@ -3011,8 +3047,7 @@ index 0000000..45a613d
 +	w.active_frame = frame;
 +	if (frame) {
 +		set_net_active_window(xwayland_surface_from_view(frame)->window_id);
-+		w.named_id = data->id;
-+		clock_gettime(CLOCK_REALTIME, &w.named_time);
++		named(data->id);
 +	}
 +}
 +
