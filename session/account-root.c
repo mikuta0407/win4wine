@@ -13,7 +13,8 @@
  * .local/bridge/win4wine-account (session/account-setup.c makes it). It runs
  * only from there, as pkexec's caller: it refuses to run otherwise, so that no
  * file the user can write ever runs as root. The caller (PKEXEC_UID) must be
- * in the group sudo.
+ * an administrator: in the group sudo, or wheel where there is no sudo (Arch,
+ * Fedora). "sudo" in the commands names that group either way.
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
  * or nologin's. A new one gets nologin's: it is for sharing only. It opens the
@@ -53,7 +54,6 @@
 #include <unistd.h>
 
 #define INSTALLED "/usr/local/libexec/win4wine-account"
-#define ADMIN_GROUP "sudo"
 #define FIRST_UID 1000
 #define LAST_UID 59999
 /* The shell of an account for sharing only. LightDM hides it from the logon
@@ -268,6 +268,19 @@ static bool in_group(const User *user, const char *group)
     return false;
 }
 
+/* The administrators' group: sudo (Debian, Ubuntu), else wheel (Arch, Fedora).
+ * (No load: it looks at what was loaded.) */
+static const char *admin_group(void)
+{
+    bool wheel = false;
+    for (size_t i = 0; i < group_count; i++) {
+        if (!strcmp(groups[i].name, "sudo"))
+            return "sudo";
+        wheel |= !strcmp(groups[i].name, "wheel");
+    }
+    return wheel ? "wheel" : "sudo";
+}
+
 /* Whether nobody else could administer the computer without USER: an
  * administrator who cannot log on does not count. */
 static bool is_last_admin(const User *user)
@@ -275,7 +288,7 @@ static bool is_last_admin(const User *user)
     size_t admins = 0;
     bool among = false;
     for (size_t i = 0; i < user_count; i++)
-        if (is_account(&users[i]) && in_group(&users[i], ADMIN_GROUP) && logs_on(&users[i])) {
+        if (is_account(&users[i]) && in_group(&users[i], admin_group()) && logs_on(&users[i])) {
             admins++;
             among |= &users[i] == user;
         }
@@ -562,6 +575,8 @@ static bool group(const char *action, const char *group_name, const char *name)
         return refuse(INVALID_PARAMETER, "Not a group win4wine manages: %s", group_name);
     if (!(account = account_of(name)))
         return false;
+    if (!strcmp(group_name, "sudo"))
+        group_name = admin_group();
     if (!strcmp(action, "add")) {
         if (in_group(account, group_name))
             return refuse(MEMBER_IN_ALIAS, "%s is in %s already", name, group_name);
@@ -570,7 +585,7 @@ static bool group(const char *action, const char *group_name, const char *name)
     if (!strcmp(action, "remove")) {
         if (!in_group(account, group_name))
             return refuse(MEMBER_NOT_IN_ALIAS, "%s is not in %s", name, group_name);
-        if (!strcmp(group_name, ADMIN_GROUP) && is_last_admin(account))
+        if (!strcmp(group_name, admin_group()) && is_last_admin(account))
             return refuse(LAST_ADMIN, "The last administrator cannot be removed");
         return command(NULL, GPASSWD, "-d", name, group_name, NULL);
     }
@@ -580,10 +595,10 @@ static bool group(const char *action, const char *group_name, const char *name)
 /* Run the operation in ARGV (without the program's name), with what was on stdin. */
 static bool operate(uid_t caller_uid, int argc, char **argv, char *input)
 {
-    /* The account that asks: it must be in sudo. */
+    /* The account that asks: it must be an administrator. */
     const User *caller = account_by_uid(caller_uid);
-    if (!caller || !in_group(caller, ADMIN_GROUP))
-        return refuse(ACCESS_DENIED, "Only members of sudo may change accounts");
+    if (!caller || !in_group(caller, admin_group()))
+        return refuse(ACCESS_DENIED, "Only members of %s may change accounts", admin_group());
     const char *op = argc ? argv[0] : "";
     /* A password is the one line on stdin, and nothing may follow it. */
     char *line_end = strchr(input, '\n');

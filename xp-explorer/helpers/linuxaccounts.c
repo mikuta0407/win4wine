@@ -12,7 +12,8 @@
  * rule). Its SID is S-1-5-21-0-0-0-UID, Wine's
  * computer SID with the uid; the session's user is always -1000, as Wine's
  * token says, and a Linux user with uid 1000 who is not the session's is left
- * out. Administrators are the members of sudo, and Power Users the other
+ * out. Administrators are the members of sudo (wheel where there is no sudo,
+ * as on Arch and Fedora; "sudo" in the requests names it), and Power Users the other
  * members of users; Users lists nobody (XP's "Standard user" is Power Users).
  * In Windows 7's shell (WIN4WINE_SHELL=win7) every account is in Users, as on
  * Windows, and Power Users lists nobody: its "Standard user" is anyone not in
@@ -258,7 +259,9 @@ static struct account *load_accounts(DWORD *count)
         HeapFree(GetProcessHeap(), 0, accounts);
         return NULL;
     }
-    group_line(group, "sudo", &sudo_gid, sudo_members);
+    /* The administrators' group: sudo, or wheel where there is none (Arch, Fedora). */
+    if (!group_line(group, "sudo", &sudo_gid, sudo_members))
+        group_line(group, "wheel", &sudo_gid, sudo_members);
     group_line(group, "users", &users_gid, users_members);
     if (GetUserNameW(user, &size)) WideCharToMultiByte(CP_UTF8, 0, user, -1, session, sizeof(session), NULL, NULL);
 

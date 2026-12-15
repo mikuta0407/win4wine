@@ -168,7 +168,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux のアカウントを扱います: `w4w win7 stage` が 64bit のアカウント プロバイダー（`bridge-wm/build.sh` の
   `linuxaccounts64.dll` を `C:\w7\bin\linuxaccounts.dll` に）と補助プログラム `account` を置き、`HKLM\Software\win4wine` の
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
-  人、「管理者」は sudo の人です。アカウントの一覧（Wine の 0363）、パスワードの有無（0364）、自分と他の人のパスワードの変更と
+  人、「管理者」は sudo の人です（sudo のグループが無い Arch や Fedora では wheel）。アカウントの一覧（Wine の 0363）、パスワードの有無（0364）、自分と他の人のパスワードの変更と
   ヒント、名前、画像（shacct.dll の SAM、0366。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
   作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（0367〜0369。ホームは残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
