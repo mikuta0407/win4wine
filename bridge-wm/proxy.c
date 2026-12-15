@@ -20,6 +20,7 @@
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
+    DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
     ATOM app_id;
@@ -1033,6 +1034,12 @@ static BOOL CALLBACK next_active_candidate(HWND hwnd, LPARAM param)
     return FALSE;
 }
 
+static BOOL taskbar_window(HWND hwnd)
+{
+    WCHAR cls[32];
+    return GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) && !wcscmp(cls, L"Shell_TrayWnd");
+}
+
 static BOOL minimized_frame(HWND hwnd)
 {
     unsigned i;
@@ -1058,19 +1065,23 @@ static BOOL minimized_frame(HWND hwnd)
  * window): as on Windows, and as Wine 0383 does for Wine windows, the next
  * window in the Z order becomes active. The minimized frame stayed the
  * foreground window and took the keys. Not for a frame that is minimized
- * already: the taskbar activates it first to restore it. */
+ * already: the taskbar activates it first to restore it. On Wayland the
+ * click gives the taskbar the foreground before the WM minimizes the
+ * client; the taskbar kept it, and the next window stayed inactive. */
 static void pass_foreground(HWND minimized_now)
 {
     struct next_active next = {0};
     HWND foreground = GetForegroundWindow();
-    BOOL minimized;
+    BOOL minimized, from_taskbar;
     if (!foreground) return;
     minimized = minimized_frame(foreground);
-    if (!minimized && !closing_frame(foreground)) return;
+    from_taskbar = minimized_now && taskbar_window(foreground);
+    if (!minimized && !from_taskbar && !closing_frame(foreground)) return;
     EnumWindows(next_active_candidate, (LPARAM)&next);
     if (next.found && minimized && foreground != minimized_now) return;
     if (!next.found) next.found = FindWindowW(L"Progman", NULL);
-    if (next.found) SetForegroundWindow(next.found);
+    if (next.found && from_taskbar) make_foreground(next.found);
+    else if (next.found) SetForegroundWindow(next.found);
 }
 
 static void snapshot(void)
@@ -1150,13 +1161,18 @@ static void snapshot(void)
             c->hidden = hidden;
             if (hidden && !IsIconic(c->hwnd))
             {
-                if (GetForegroundWindow() == c->hwnd) minimized_now = c->hwnd;
+                HWND foreground = GetForegroundWindow();
+                /* Or it had the X focus until the taskbar took it, just now */
+                if (foreground == c->hwnd || (taskbar_window(foreground) &&
+                    (c->active || (c->deactivated && GetTickCount() - c->deactivated < 1500))))
+                    minimized_now = c->hwnd;
                 ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
             }
             else if (!hidden && IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
             if (active != c->active)
             {
                 c->active = active; /* before WM_NCACTIVATE, which proxy_proc checks */
+                if (!active) c->deactivated = GetTickCount();
                 activated[activations++] = c;
             }
         }
@@ -2758,7 +2774,7 @@ static UINT_PTR stacking_timer;
  * with them (the WM's answers, Wine's own for the X focus) raised some again
  * later: the windows came back in another order, Linux ones among themselves
  * mostly. XP has them as they were. */
-static HWND minimized_order[64];
+static HWND minimized_order[64], minimized_foreground;
 static unsigned minimized_count, restores;
 static DWORD last_minimize;
 
@@ -2775,7 +2791,13 @@ static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
 /* After two or more windows came back at once: put them back in the order
  * they had, each below the one above it (the first, the window that was
  * active, is the top one). Not for one window that the taskbar restored, which
- * comes to the top. */
+ * comes to the top.
+ *
+ * And the window that was active is the active one again. Windows 7's
+ * taskbar restores each window from its own thread, without waiting: a
+ * window restored before the active one sometimes activated itself after
+ * it (Control Panel instead of Mousepad), and the next Show Desktop
+ * restored that one on top. */
 static void restore_order(void)
 {
     HWND list[ARRAYSIZE(minimized_order)];
@@ -2783,6 +2805,9 @@ static void restore_order(void)
     for (i = 0; i < minimized_count; ++i)
         if (IsWindow(minimized_order[i]) && IsWindowVisible(minimized_order[i]) && !IsIconic(minimized_order[i]))
             list[count++] = minimized_order[i];
+    if (count && list[0] == minimized_foreground && GetForegroundWindow() != list[0] &&
+        !IsHungAppWindow(list[0]))
+        make_foreground(list[0]);
     for (i = 1; i < count; ++i)
     {
         if (IsHungAppWindow(list[i])) continue;
@@ -2830,6 +2855,7 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
         if (GetTickCount() - last_minimize > 1500)
         {
             minimized_count = 0;
+            minimized_foreground = GetForegroundWindow();
             EnumWindows(order_window, 0);
         }
         last_minimize = GetTickCount();
