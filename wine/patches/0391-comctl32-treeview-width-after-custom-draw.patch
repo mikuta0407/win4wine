@@ -1,0 +1,36 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: a tree item's text width after its custom draw
+
+Purpose: Windows 2000's management console (MMC 1.2, from stock SP4
+media) shows the names in its tree pane.
+Windows behavior: an item's text is drawn whole when the custom draw
+handler asks for the item's callback text during CDDS_ITEMPREPAINT.
+Wine before: asking for callback text (TVM_GETITEM with TVIF_TEXT)
+resets the item's text width so it is measured again, but the draw had
+already measured it before the CDDS_ITEMPREPAINT notification. MMC 1.2
+asks for the text there, so the text was drawn into a 4-pixel rectangle:
+Computer Management and Event Viewer showed icons without names.
+Change: after the CDDS_ITEMPREPAINT notification the width is measured
+again when it was reset, as it already is for CDRF_NEWFONT.
+Evidence: a Windows 2000 prefix from stock Japanese SP4 media,
+compmgmt.msc and eventvwr.msc: every tree item's name shown; before,
+none.
+Scope: all programs.
+---
+ dlls/comctl32/treeview.c |    4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/comctl32/treeview.c b/dlls/comctl32/treeview.c
+--- a/dlls/comctl32/treeview.c
++++ b/dlls/comctl32/treeview.c
+@@ -2620,7 +2620,9 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *i
+ 	}
+     }
+ 
+-    if (cditem & CDRF_NEWFONT)
++    /* The handler may have asked for the item's text again (callback
++     * text), which forgets its width. */
++    if ((cditem & CDRF_NEWFONT) || !item->textWidth)
+ 	TREEVIEW_ComputeTextWidth(infoPtr, item, hdc);
+ 
+     if (TREEVIEW_IsFullRowSelect(infoPtr))
