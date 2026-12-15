@@ -386,3 +386,4 @@
 0386-server-external-hotkey-user-input.patch
 0387-winex11-external-foreign-active-window.patch
 0388-win32u-external-win-key-alone-until-other-event.patch
+0389-win32u-external-xp-start-menu-win-key-closes.patch
