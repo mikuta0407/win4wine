@@ -19,6 +19,7 @@
 #define MAX_CLIENTS 2048
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
+    DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
     ATOM app_id;
@@ -280,7 +281,16 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * is to be raised; reported at once, every client it restored was
          * raised in turn over the Wine windows above it. */
         if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd))
+        {
+            /* Wine asks the WM to activate the frame too (_NET_ACTIVE_WINDOW
+             * on it): the WM's answer for it is not the user's choice either.
+             * Show Desktop's second press activated two Linux windows in
+             * turn, the WM's late answers for them were taken for the user
+             * switching to them, and the foreground went back to them from
+             * the window that was active before Win+D. */
+            if (c) c->frame_activated = GetTickCount() | 1;
             SetTimer(hwnd, ACTIVATE_TIMER, 80, NULL);
+        }
         if (msg == WM_TIMER && wp == ACTIVATE_TIMER)
         {
             KillTimer(hwnd, ACTIVATE_TIMER);
@@ -1099,6 +1109,7 @@ static void snapshot(void)
             {
                 c->xid = xid;
                 c->asked_activate = 0;
+                c->frame_activated = 0;
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
@@ -1171,7 +1182,8 @@ static void snapshot(void)
          * took the foreground from the ones after it (the window active
          * before Win+D was not the active one again, and the next Win+D
          * restored the Linux window over the Wine ones). */
-        if (c->active && !(c->asked_activate && GetTickCount() - c->asked_activate < 2000 &&
+        if (c->active && !(((c->asked_activate && GetTickCount() - c->asked_activate < 2000) ||
+                            (c->frame_activated && GetTickCount() - c->frame_activated < 1000)) &&
                            GetForegroundWindow() != c->hwnd))
             make_foreground(c->hwnd);
         SendMessageW(c->hwnd, WM_NCACTIVATE, c->active, 0);
