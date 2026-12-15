@@ -85,7 +85,14 @@ var fontFiles = []string{"app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf"
 // directory (`w4w extract-win2k`'s 'system32' group), with the card
 // library the two card games share and the management console's
 // snap-in libraries.
-var appFiles = []string{"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "DfrgRes.dll", "dfrgsnap.dll", "dfrgui.dll", "dfrgfat.exe", "dfrgntfs.exe", "els.dll", "eudcedit.exe", "eventvwr.msc", "filemgmt.dll", "freecell.exe", "magnify.exe", "mmc.exe", "mmcbase.dll", "mmcndmgr.dll", "mobsync.exe", "mspaint.exe", "mycomput.dll", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "perfmon.msc", "secpol.msc", "services.msc", "sndrec32.exe", "sndvol32.exe", "sol.exe", "sysmon.ocx", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wsecedit.dll", "wupdmgr.exe", "gpedit.dll", "gptext.dll", "fdeploy.dll", "appmgmts.dll", "scesrv.dll", "gpedit.msc", "catsrv.dll", "catsrvut.dll", "catsrvps.dll", "mfcsubs.dll", "comsnap.dll", "clbcatq.dll", "clbcatex.dll", "colbact.dll", "comrepl.dll", "mtxex.dll", "mtxlegih.dll", "comuid.dll", "mtxclu.dll", "msdtcui.dll", "msdtclog.dll", "msdtcprx.dll", "mfc42.dll", "inetcomm.dll", "msident.dll", "msidntld.dll", "icfgnt5.dll", "dataclen.dll", "occache.dll", "internat.exe", "indicdll.dll", "stobject.dll", "webcheck.dll"}
+var appFiles = []string{"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "DfrgRes.dll", "dfrgsnap.dll", "dfrgui.dll", "dfrgfat.exe", "dfrgntfs.exe", "els.dll", "eudcedit.exe", "eventvwr.msc", "filemgmt.dll", "freecell.exe", "magnify.exe", "mmc.exe", "mmcndmgr.dll", "mobsync.exe", "mspaint.exe", "mycomput.dll", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "perfmon.msc", "secpol.msc", "services.msc", "sndrec32.exe", "sndvol32.exe", "sol.exe", "sysmon.ocx", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wsecedit.dll", "wupdmgr.exe", "gpedit.dll", "gptext.dll", "fdeploy.dll", "appmgmts.dll", "scesrv.dll", "gpedit.msc", "catsrv.dll", "catsrvut.dll", "catsrvps.dll", "mfcsubs.dll", "comsnap.dll", "clbcatq.dll", "clbcatex.dll", "colbact.dll", "comrepl.dll", "mtxex.dll", "mtxlegih.dll", "comuid.dll", "mtxclu.dll", "msdtcui.dll", "msdtclog.dll", "msdtcprx.dll", "mfc42.dll", "inetcomm.dll", "msident.dll", "msidntld.dll", "icfgnt5.dll", "dataclen.dll", "occache.dll", "internat.exe", "indicdll.dll", "stobject.dll", "webcheck.dll"}
+
+// OPTIONAL_APP_FILES.
+//
+// Placed with APP_FILES when the media has them, never required.
+// mmcbase.dll comes with MMC 2.0 and later (an update to Windows 2000);
+// stock SP4 media has MMC 1.2, whose mmc.exe does not load it.
+var optionalAppFiles = []string{"mmcbase.dll"}
 
 // WMP_FILES.
 //

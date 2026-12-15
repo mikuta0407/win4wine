@@ -129,7 +129,7 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 ### What you need
 
-- Debian 13 or similar (tested on Debian 13; others untested; Ubuntu, Arch and Fedora TBD)
+- Debian 13 or similar (mainly tested on Debian 13; Debian 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux up to each shell's logon)
 - The ISO for the shell (see [the table above](#what-it-is); not needed for ReactOS)
 
 ### Steps
@@ -180,7 +180,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 ```text
 LightDM ─ logon screen (greeter/)
    └─ the shell's session (session/supervisor.c)
-        ├─ Wine 11.0 + 379 patches (wine/patches/)
+        ├─ Wine 11.0 + 391 patches (wine/patches/)
         │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)

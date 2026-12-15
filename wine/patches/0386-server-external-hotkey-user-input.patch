@@ -1,0 +1,53 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: the thread that gets a hotkey gets the user's input
+
+Purpose: in the ReactOS shell's sessions Show Desktop (Win+D) brings the
+windows back on its second press after a program was activated from
+the taskbar.
+Windows behavior: the thread that receives a hotkey (WM_HOTKEY) counts
+as having received the user's last input and may set the foreground
+window; ReactOS's explorer gives the foreground to the desktop after it
+minimized the windows (MinimizeAll).
+Wine before: the Win key and the hotkey went to the foreground thread's
+input; explorer was not the foreground process and its input was older,
+so wineserver refused its SetForegroundWindow. The minimized program
+stayed the foreground window with no X window focused, and the second
+Win+D reached no program (10 times in 10 after Notepad++ was activated
+from the taskbar, XP shell unaffected: its Show Desktop sets no
+foreground).
+Change: in external shell sessions wineserver gives the input of the
+thread that gets a hotkey the time of the key and records the press as
+its process's.
+Evidence: in the Fedora test VM, ReactOS Wayland session, Notepad++
+activated from the taskbar, then Win+D twice: all Wine windows
+minimized and restored 10 times in 10.
+Scope: external shell sessions.
+---
+ server/queue.c |   15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/server/queue.c b/server/queue.c
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -1836,6 +1836,21 @@ found:
+     msg->data      = NULL;
+     msg->data_size = 0;
+ 
++    /* win4wine: as on Windows, the thread that gets a hotkey gets the user's
++     * input and may take the foreground: ReactOS's Show Desktop (Win+D)
++     * gives it to the desktop, and the Win key went to the foreground
++     * thread, as did a click on another program's taskbar button */
++    if (win4wine_external_shell() && hotkey->queue->input)
++    {
++        struct thread *thread = get_window_thread( hotkey->win );
++        hotkey->queue->input->user_time = monotonic_time;
++        if (thread)
++        {
++            note_press( thread->process, WM_KEYDOWN );
++            release_object( thread );
++        }
++    }
++
+     list_add_tail( &hotkey->queue->msg_list[POST_MESSAGE], &msg->entry );
+     set_queue_bits( hotkey->queue, QS_POSTMESSAGE|QS_ALLPOSTMESSAGE|QS_HOTKEY );
+     hotkey->queue->hotkey_count++;

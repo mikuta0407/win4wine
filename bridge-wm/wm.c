@@ -141,7 +141,7 @@ struct client
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
-    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK)
+    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) X_(_NET_WM_USER_TIME)
 
 static struct
 {
@@ -449,6 +449,28 @@ static xcb_get_property_reply_t *prop32(xcb_window_t w, xcb_atom_t atom, uint32_
         *count = xcb_get_property_value_length(r) / 4;
     }
     return r;
+}
+
+/* A Wine window mapped with _NET_WM_USER_TIME 0 is not to be focused
+ * (EWMH): Wine sets it when the window does not have the foreground, and
+ * asks for the focus (_NET_ACTIVE_WINDOW) once it gets it. A program's
+ * first window, shown after the user clicked elsewhere (the Start button)
+ * since the program started, does not get the foreground, as on Windows;
+ * the focus closed the Start menu. Nor does a window that Show Desktop
+ * restores (SW_SHOWNOACTIVATE; Wine withdraws a minimized window that it
+ * restores and maps it again): focused, each was raised and activated in
+ * the order of the restores, which mixed the windows' order; Wine asks for
+ * the focus of the one that was active. */
+static int shown_without_focus(const struct client *c)
+{
+    uint32_t *values;
+    int count, zero;
+    xcb_get_property_reply_t *r;
+    if (!c->hwnd) return 0;
+    r = prop32(c->id, A._NET_WM_USER_TIME, &values, &count);
+    zero = count == 1 && !values[0];
+    free(r);
+    return zero;
 }
 
 static int has_atom(xcb_window_t w, xcb_atom_t property, xcb_atom_t wanted)
@@ -1648,6 +1670,53 @@ static void lock_gone(void)
     else focus_visible();
 }
 
+/* The proxy's "stack ID...": the shown normal clients in Win32's Z order, top
+ * first, after windows were restored (Show Desktop's second press restores
+ * them one process after another, each mapped and raised as its process got
+ * to it). */
+static void restack_as(char *ids)
+{
+    xcb_window_t list[256];
+    int count = 0;
+    for (char *p = ids, *end; *p && count < 256; p = end)
+    {
+        unsigned long id = strtoul(p, &end, 16);
+        if (end == p) break;
+        struct client *c = find_client((xcb_window_t)id);
+        if (c && c->kind == KIND_NORMAL && !c->hidden) list[count++] = c->id;
+    }
+    for (int i = count - 1; i >= 0; i--)
+    {
+        configure_stack(list[i], XCB_STACK_MODE_ABOVE);
+        raise_owned(list[i], NULL, 0);
+    }
+    if (count) restack();
+}
+
+/* Stack the native client W just above its frame, where Wine put the frame. */
+static void native_over_frame(xcb_window_t w)
+{
+    for (int i = 0; i < frame_count; i++)
+        if (frames[i].native == w && find_client(frames[i].frame))
+        {
+            uint32_t list[2] = {frames[i].frame, XCB_STACK_MODE_ABOVE};
+            xcb_configure_window(conn, w, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+            return;
+        }
+}
+
+/* Show the hidden client C again without the focus, where it was in the
+ * stacking or where Wine has since put its frame. */
+static void unhide(struct client *c)
+{
+    native_over_frame(c->id);
+    c->hidden = 0;
+    xcb_map_window(conn, c->id);
+    set_wm_state(c->id, 1);
+    edit_net_wm_state(c->id, &A._NET_WM_STATE_HIDDEN, 1, NULL, 0);
+    restack();
+}
+
 static void minimize(xcb_window_t w)
 {
     struct client *c = find_client(w);
@@ -2034,10 +2103,14 @@ static void manage_window(xcb_window_t w, int iconic)
             /* Wine maps a frame again after withdrawing it (below). From
              * Iconic the frame was restored in Win32 (the taskbar and
              * Alt+Tab restore the frame itself): its client comes back with
-             * it, as a frame minimized in Win32 takes its client along. */
+             * it, as a frame minimized in Win32 takes its client along, at
+             * its place in the stacking. Wine activates the frame when it
+             * is to be active (the taskbar, the window that was active
+             * before Show Desktop); focused here, every client that Show
+             * Desktop restored was raised and activated. */
             struct client *native = find_client(frame_native(w));
             client->frame_withdrawn = 0;
-            if (client->frame_state == 3 && native && native->hidden) focus(native->id);
+            if (client->frame_state == 3 && native && native->hidden) unhide(native);
             if (native) client->frame_state = native->hidden ? 3 : 1;
             if (client->frame_state == 1) xcb_map_window(conn, w);
             frame_state(client, client->frame_state, 1);
@@ -2102,7 +2175,7 @@ static void manage_window(xcb_window_t w, int iconic)
     if (has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN)) set_fullscreen(client, 1);
     set_wm_state(w, 1);
     xcb_map_window(conn, w);
-    if (client->kind == KIND_NORMAL || client->kind == KIND_POPUP) focus(w);
+    if (client->kind == KIND_POPUP || (client->kind == KIND_NORMAL && !shown_without_focus(client))) focus(w);
     restack();
     workarea();
 }
@@ -3273,6 +3346,12 @@ static void commands(void)
         if (!text) continue;
         for (char *p = text; *p; p++)
             if (*p == '\n') *p = ' ';
+        if (!strncmp(text, "stack ", 6))
+        {
+            restack_as(text + 6);
+            free(text);
+            continue;
+        }
         int n = split(text, fields, 8);
         long long value;
         if (n < 2 || !parse_int(fields[1], 16, &value))
@@ -3311,6 +3390,7 @@ static void commands(void)
             }
             else if (!strcmp(op, "restore")) maximize(c->id, 1);
             else if (!strcmp(op, "activate")) focus(c->id);
+            else if (!strcmp(op, "show")) { if (c->hidden) unhide(c); }
             else if (!strcmp(op, "minimize")) minimize(c->id);
             else if (!strcmp(op, "close")) close_window(c->id);
             else if (!strcmp(op, "maximize")) maximize(c->id, 0);
@@ -3415,8 +3495,18 @@ static void handle_event(xcb_generic_event_t *ev)
         xcb_configure_request_event_t *e = (void *)ev;
         struct values values = {0};
         struct client *c = find_client(e->window);
-        if (e->value_mask & XCB_CONFIG_WINDOW_X) set_value(&values, XCB_CONFIG_WINDOW_X, e->x);
-        if (e->value_mask & XCB_CONFIG_WINDOW_Y) set_value(&values, XCB_CONFIG_WINDOW_Y, e->y);
+        int x = e->x, y = e->y;
+        if (c && c->kind == KIND_NORMAL && !c->hwnd && c->framed && c->has_extents)
+        {
+            /* A Linux window in an XP frame keeps its caption on the screen
+             * when it moves itself, as when it was placed: Firefox and
+             * Mousepad move to a saved 0,0 after they are mapped, which put
+             * the frame above the screen. */
+            if (x < area[0] + c->extents[0]) x = area[0] + c->extents[0];
+            if (y < area[1] + c->extents[2]) y = area[1] + c->extents[2];
+        }
+        if (e->value_mask & XCB_CONFIG_WINDOW_X) set_value(&values, XCB_CONFIG_WINDOW_X, x);
+        if (e->value_mask & XCB_CONFIG_WINDOW_Y) set_value(&values, XCB_CONFIG_WINDOW_Y, y);
         if (e->value_mask & XCB_CONFIG_WINDOW_WIDTH) set_value(&values, XCB_CONFIG_WINDOW_WIDTH, e->width);
         if (e->value_mask & XCB_CONFIG_WINDOW_HEIGHT) set_value(&values, XCB_CONFIG_WINDOW_HEIGHT, e->height);
         if (e->value_mask & XCB_CONFIG_WINDOW_BORDER_WIDTH)
@@ -3443,6 +3533,13 @@ static void handle_event(xcb_generic_event_t *ev)
             if (moves && c->kind == KIND_NORMAL && !c->hwnd) follow_native(e->window);
         }
         else configure_window(e->window, &values);
+        if ((e->value_mask & XCB_CONFIG_WINDOW_STACK_MODE) && is_frame(e->window))
+        {
+            /* Wine raises a frame that comes to the top of Win32's Z order:
+             * its client goes with it (restack keeps the frame below it), as
+             * Wine's windows do in the order Show Desktop restores them. */
+            native_over_frame(frame_native(e->window));
+        }
         if (e->value_mask & (XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE)) restack();
         if (c && (c = find_client(e->window)) && c->kind == KIND_DOCK) workarea();
         break;

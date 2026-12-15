@@ -1,0 +1,48 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11.drv: a Linux window activated by the WM leaves the foreground to its frame
+
+Purpose: in the Windows 7 shell's X11 session the taskbar button of an
+active Linux window (Mousepad) minimizes it.
+Windows behavior: the active window is the foreground window, and a
+click on its taskbar button minimizes it.
+Wine before: when the window manager activated a window that is not
+Wine's, winex11 found no HWND for it and handed the foreground to the
+desktop window. The session's proxy makes the Win32 frame of the Linux
+window the foreground; when it came first, Wine took the foreground
+from the frame again (desktop window #32769 foreground, no active
+window), and the taskbar restored the window instead of minimizing it.
+Change: in external shell sessions an _NET_ACTIVE_WINDOW that is no
+Wine window and not the root window leaves the Win32 foreground as it
+is.
+Evidence: in the Fedora test VM, Windows 7 X11 session, another task
+then Mousepad activated from the taskbar and its button clicked again:
+Mousepad minimized 1 time in 12 before, 12 in 12 with the change (Win32
+foreground on Mousepad's frame every time).
+Scope: external shell sessions.
+---
+ dlls/winex11.drv/window.c |   12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2177,8 +2177,18 @@ BOOL X11DRV_GetWindowStateUpdates( HWND
+         !window_has_pending_wm_state( old_foreground, NormalState ) && !window_is_reparenting( old_foreground ) &&
+         !thread_data->net_active_window_serial)
+     {
+-        *foreground = hwnd_from_window( thread_data->display, thread_data->current_state.net_active_window );
++        Window active = thread_data->current_state.net_active_window;
++        *foreground = hwnd_from_window( thread_data->display, active );
+         if (*foreground == old_foreground) *foreground = 0;
++        /* win4wine: the WM activated a window that is not Wine's (a Linux
++         * window, for which the session's proxy has a frame); the proxy makes
++         * that frame the foreground window. Handing the foreground to the
++         * desktop took it from the frame again when the proxy had been first:
++         * no window was active in Win32, and the taskbar did not minimize the
++         * Linux window. */
++        if (win4wine_external_shell() && *foreground == NtUserGetDesktopWindow() && active != root_window &&
++            active != X11DRV_get_whole_window( *foreground ))
++            *foreground = 0;
+     }
+ 
+     if ((data = get_win_data( hwnd )))

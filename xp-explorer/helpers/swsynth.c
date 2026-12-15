@@ -20,6 +20,12 @@
 #include <dmusicc.h>
 #include <dmusici.h>
 
+#if defined(__MINGW64_VERSION_MAJOR) && __MINGW64_VERSION_MAJOR < 11
+/* winmm's, declared in mmddk.h from MinGW-w64 11 (Debian 12 has 10). */
+BOOL WINAPI DriverCallback(DWORD_PTR callback, DWORD flags, HDRVR device, DWORD msg, DWORD_PTR user,
+                           DWORD_PTR param1, DWORD_PTR param2);
+#endif
+
 #define DEVICE_NAME L"GS Wavetable SW Synth"
 #define MAX_DOWNLOADS 512
 

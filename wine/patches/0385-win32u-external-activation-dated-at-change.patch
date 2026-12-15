@@ -1,0 +1,51 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: an activation from another thread is dated when the foreground changed
+
+Purpose: in the XP shell's Wayland session the Start menu opens when the
+Start button is clicked right after a window is closed with Alt+F4.
+Windows behavior: the Start menu opens and stays open.
+Wine before: the X focus moving to the taskbar made a thread of another
+window give the taskbar the foreground; it deactivated its own window
+first and only then sent the taskbar's thread WM_WINE_SETACTIVEWINDOW,
+dated when it sent it (the date of 0089). Meanwhile the click had opened
+the Start menu and activated it; the message looked newer than that
+activation, activated the taskbar again, and the menu closed itself
+(Start clicked 0.3 s after Alt+F4 on Notepad: open 20 times in 32).
+Change: in external shell sessions set_foreground_window dates the
+message, and the thread's own foreground change, before the change.
+Evidence: in the Fedora test VM, XP Wayland session after 8 Show Desktop
+cycles, Start clicked 0.3 s after Alt+F4 on Notepad: open 12 times in
+12, traces showed the late WM_WINE_SETACTIVEWINDOW no more.
+Scope: external shell sessions.
+---
+ dlls/win32u/input.c |    7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2326,6 +2326,9 @@ BOOL set_foreground_window( HWND hwnd, B
+     BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
+     DWORD new_thread_id;
+     HWND previous = 0;
++    /* win4wine: when the foreground window changed; the old window's
++     * deactivation (below) may take a while */
++    DWORD changed = NtGetTickCount() | 1;
+ 
+     if (mouse) hwnd = get_full_window_handle( hwnd );
+     new_thread_id = get_window_thread( hwnd, NULL );
+@@ -2356,12 +2359,12 @@ BOOL set_foreground_window( HWND hwnd, B
+         /* win4wine: the message carries when it was sent (see WM_WINE_SETACTIVEWINDOW) */
+         if (send_msg_new)  /* new window belongs to other thread */
+             NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd,
+-                               win4wine_external_shell() ? NtGetTickCount() | 1 : 0,
++                               win4wine_external_shell() ? changed : 0,
+                                0, NtUserSendNotifyMessage, FALSE );
+         else  /* new window belongs to us */
+         {
+             ret = set_active_window( hwnd, NULL, mouse, TRUE, 0 );
+-            get_user_thread_info()->foreground_time = NtGetTickCount() | 1;
++            get_user_thread_info()->foreground_time = changed;
+         }
+     }
+     return ret;

@@ -224,7 +224,7 @@ int main(void)
             }
             used = strlen(start);
             memmove(input, start, used);
-            if (used == sizeof(input) - 1) used = 0;  /* no command is that long */
+            if (used >= sizeof(input) - 1) used = 0;  /* no command is that long */
         }
     }
 }

@@ -18,6 +18,9 @@
 
 #define MAX_CLIENTS 2048
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+    DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
+    DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
+    DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
     ATOM app_id;
@@ -26,6 +29,8 @@ struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; 
 static struct client clients[MAX_CLIENTS];
 /* WM_TIMER of a frame whose caption is painted again after an activation change. */
 #define CAPTION_REPAINT_TIMER 0x574e
+/* WM_TIMER of a frame whose activation is reported to the WM (WM_ACTIVATE). */
+#define ACTIVATE_TIMER 0x574f
 static HWND previous[MAX_CLIENTS];
 static unsigned previous_count;
 static WCHAR previous_titles[MAX_CLIENTS][512];
@@ -76,6 +81,10 @@ static void write_command(const char *data)
 void command(const char *op, unsigned long xid)
 {
     char data[80];
+    unsigned i;
+    if (!strcmp(op, "activate"))
+        for (i = 0; i < MAX_CLIENTS; ++i)
+            if (clients[i].xid == xid) clients[i].asked_activate = GetTickCount() | 1;
     snprintf(data, sizeof(data), "%s %lx\n", op, xid);
     write_command(data);
 }
@@ -267,7 +276,28 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * with its client (follow_native), and already has it. */
         if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving) && !frame_at_client(c))
             geometry_command(hwnd, xid);
-        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd)) command("activate", xid);
+        /* Reported a moment later, if the frame is still the foreground
+         * window: Show Desktop's second press activates each window it
+         * restores, from the bottom up, and only the last one, active again,
+         * is to be raised; reported at once, every client it restored was
+         * raised in turn over the Wine windows above it. */
+        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd))
+        {
+            /* Wine asks the WM to activate the frame too (_NET_ACTIVE_WINDOW
+             * on it): the WM's answer for it is not the user's choice either.
+             * Show Desktop's second press activated two Linux windows in
+             * turn, the WM's late answers for them were taken for the user
+             * switching to them, and the foreground went back to them from
+             * the window that was active before Win+D. */
+            if (c) c->frame_activated = GetTickCount() | 1;
+            SetTimer(hwnd, ACTIVATE_TIMER, 80, NULL);
+        }
+        if (msg == WM_TIMER && wp == ACTIVATE_TIMER)
+        {
+            KillTimer(hwnd, ACTIVATE_TIMER);
+            if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) command("activate", xid);
+            return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -595,6 +625,13 @@ static void shell_events(void)
     for (i = 0; i < MAX_CLIENTS; ++i)
         if (clients[i].xid && clients[i].active && contains(current, current_count, clients[i].hwnd))
             foreground = clients[i].hwnd;
+    /* ReactOS: a click on the taskbar gives the tray the focus (the Wayland
+     * compositor focuses the dock) before the button acts on it. Reported as
+     * no active task, the click on the active window's button restored it
+     * instead of minimizing it; the task that was active stays so. */
+    if (foreground && shell_named(L"reactos") && foreground == FindWindowW(L"Shell_TrayWnd", NULL) &&
+        contains(current, current_count, last_foreground))
+        foreground = last_foreground;
     if (foreground && !contains(current, current_count, foreground))
     {
         /* An activation can create an XP task too. Only activate identities
@@ -997,6 +1034,12 @@ static BOOL CALLBACK next_active_candidate(HWND hwnd, LPARAM param)
     return FALSE;
 }
 
+static BOOL taskbar_window(HWND hwnd)
+{
+    WCHAR cls[32];
+    return GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) && !wcscmp(cls, L"Shell_TrayWnd");
+}
+
 static BOOL minimized_frame(HWND hwnd)
 {
     unsigned i;
@@ -1015,20 +1058,30 @@ static BOOL minimized_frame(HWND hwnd)
  * desktop the X focus and names it in _NET_ACTIVE_WINDOW, but the frame's
  * thread, busy with the click on its minimize button, does not follow, and
  * the frame stayed the foreground window: the Windows key opened no Start
- * menu. The proxy owns the foreground, so Wine lets it pass it on. With
- * other windows shown, the WM's choice is left to stand. */
-static void pass_foreground(void)
+ * menu. The proxy owns the foreground, so Wine lets it pass it on.
+ *
+ * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
+ * taskbar button, which gave the taskbar the X focus, so the WM chose no
+ * window): as on Windows, and as Wine 0383 does for Wine windows, the next
+ * window in the Z order becomes active. The minimized frame stayed the
+ * foreground window and took the keys. Not for a frame that is minimized
+ * already: the taskbar activates it first to restore it. On Wayland the
+ * click gives the taskbar the foreground before the WM minimizes the
+ * client; the taskbar kept it, and the next window stayed inactive. */
+static void pass_foreground(HWND minimized_now)
 {
     struct next_active next = {0};
     HWND foreground = GetForegroundWindow();
-    BOOL minimized;
+    BOOL minimized, from_taskbar;
     if (!foreground) return;
     minimized = minimized_frame(foreground);
-    if (!minimized && !closing_frame(foreground)) return;
+    from_taskbar = minimized_now && taskbar_window(foreground);
+    if (!minimized && !from_taskbar && !closing_frame(foreground)) return;
     EnumWindows(next_active_candidate, (LPARAM)&next);
-    if (next.found && minimized) return;
+    if (next.found && minimized && foreground != minimized_now) return;
     if (!next.found) next.found = FindWindowW(L"Progman", NULL);
-    if (next.found) SetForegroundWindow(next.found);
+    if (next.found && from_taskbar) make_foreground(next.found);
+    else if (next.found) SetForegroundWindow(next.found);
 }
 
 static void snapshot(void)
@@ -1038,6 +1091,7 @@ static void snapshot(void)
     FILE *file;
     unsigned i, pass, activations = 0;
     struct client *activated[MAX_CLIENTS];
+    HWND minimized_now = NULL;
     swprintf(path, MAX_PATH + 32, L"%ls\\windows.tsv", directory);
     file = _wfopen(path, L"rb");
     if (!file) return; /* A missing snapshot is not an empty client list. */
@@ -1072,6 +1126,8 @@ static void snapshot(void)
             if (!c->xid)
             {
                 c->xid = xid;
+                c->asked_activate = 0;
+                c->frame_activated = 0;
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
@@ -1095,21 +1151,34 @@ static void snapshot(void)
             if (wcscmp(old, title)) { SetWindowTextW(c->hwnd, title); notify(HSHELL_REDRAW, c->hwnd); }
             if (hidden == c->hidden && !!IsIconic(c->hwnd) != c->hidden)
             {
-                command(IsIconic(c->hwnd) ? "minimize" : "activate", xid);
+                /* Restored in Win32: shown again where it was, activated only
+                 * when Win32 activates the frame (WM_ACTIVATE). Show Desktop
+                 * restores windows without activation; activated, each
+                 * client it restored was raised over the others. */
+                command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
             }
             c->hidden = hidden;
-            if (hidden && !IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
+            if (hidden && !IsIconic(c->hwnd))
+            {
+                HWND foreground = GetForegroundWindow();
+                /* Or it had the X focus until the taskbar took it, just now */
+                if (foreground == c->hwnd || (taskbar_window(foreground) &&
+                    (c->active || (c->deactivated && GetTickCount() - c->deactivated < 1500))))
+                    minimized_now = c->hwnd;
+                ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
+            }
             else if (!hidden && IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
             if (active != c->active)
             {
                 c->active = active; /* before WM_NCACTIVATE, which proxy_proc checks */
+                if (!active) c->deactivated = GetTickCount();
                 activated[activations++] = c;
             }
         }
     }
     fclose(file);
-    pass_foreground();
+    pass_foreground(minimized_now);
     for (i = 0; i < MAX_CLIENTS; ++i)
         if (clients[i].xid && !clients[i].seen)
         {
@@ -1134,7 +1203,16 @@ static void snapshot(void)
          * waits for them, while XP Explorer adds the new taskbar button. */
         struct client *c = activated[i];
         if (!c->xid) continue; /* gone in this pass */
-        if (c->active) make_foreground(c->hwnd);
+        /* Not when the WM only answers a Win32 activation of the frame
+         * that Win32 has since given to another window: Show Desktop
+         * restores and activates each window in turn, and the late answer
+         * took the foreground from the ones after it (the window active
+         * before Win+D was not the active one again, and the next Win+D
+         * restored the Linux window over the Wine ones). */
+        if (c->active && !(((c->asked_activate && GetTickCount() - c->asked_activate < 2000) ||
+                            (c->frame_activated && GetTickCount() - c->frame_activated < 1000)) &&
+                           GetForegroundWindow() != c->hwnd))
+            make_foreground(c->hwnd);
         SendMessageW(c->hwnd, WM_NCACTIVATE, c->active, 0);
         /* Activations of other processes' windows around this one
          * sometimes leave its caption painted in the previous state,
@@ -2682,12 +2760,114 @@ static void snap_start(void)
         fprintf(stderr, "snap: Win+Home is taken: %lu\n", GetLastError());
 }
 
+/* After windows are restored (Show Desktop's second press restores all it
+ * minimized, each in its own process), the WM stacks them as Win32 has them:
+ * each was mapped and raised when its process got to it, which mixed them.
+ * The X windows of the visible top-level windows, top first: a frame's
+ * native client for a frame, Wine's own X window for the others. */
+static UINT_PTR stacking_timer;
+
+/* The order of the windows when a run of minimizations began (Show Desktop's
+ * first press minimizes them all), top first, and the restores since the
+ * last "stack". Show Desktop's second press restores them bottom up, each
+ * placed at the top in turn, but their threads and the activations that come
+ * with them (the WM's answers, Wine's own for the X focus) raised some again
+ * later: the windows came back in another order, Linux ones among themselves
+ * mostly. XP has them as they were. */
+static HWND minimized_order[64], minimized_foreground;
+static unsigned minimized_count, restores;
+static DWORD last_minimize;
+
+static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
+{
+    (void)lparam;
+    if (minimized_count >= ARRAYSIZE(minimized_order)) return FALSE;
+    if (IsWindowVisible(hwnd) && !(GetWindowLongW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) &&
+        (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetWindow(hwnd, GW_OWNER))
+        minimized_order[minimized_count++] = hwnd;
+    return TRUE;
+}
+
+/* After two or more windows came back at once: put them back in the order
+ * they had, each below the one above it (the first, the window that was
+ * active, is the top one). Not for one window that the taskbar restored, which
+ * comes to the top.
+ *
+ * And the window that was active is the active one again. Windows 7's
+ * taskbar restores each window from its own thread, without waiting: a
+ * window restored before the active one sometimes activated itself after
+ * it (Control Panel instead of Mousepad), and the next Show Desktop
+ * restored that one on top. */
+static void restore_order(void)
+{
+    HWND list[ARRAYSIZE(minimized_order)];
+    unsigned i, count = 0;
+    for (i = 0; i < minimized_count; ++i)
+        if (IsWindow(minimized_order[i]) && IsWindowVisible(minimized_order[i]) && !IsIconic(minimized_order[i]))
+            list[count++] = minimized_order[i];
+    if (count && list[0] == minimized_foreground && GetForegroundWindow() != list[0] &&
+        !IsHungAppWindow(list[0]))
+        make_foreground(list[0]);
+    for (i = 1; i < count; ++i)
+    {
+        if (IsHungAppWindow(list[i])) continue;
+        SetWindowPos(list[i], list[i - 1], 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+static BOOL CALLBACK stacking_window(HWND hwnd, LPARAM lparam)
+{
+    char *data = (char *)lparam;
+    size_t length = strlen(data);
+    unsigned long id = 0;
+    unsigned i;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) return TRUE;
+    for (i = 0; i < MAX_CLIENTS; ++i) if (clients[i].xid && clients[i].hwnd == hwnd) id = clients[i].xid;
+    if (!id) id = (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window");
+    if (id && length + 12 < 2048) snprintf(data + length, 2048 - length, " %lx", id);
+    return TRUE;
+}
+
+static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    char data[2048] = "stack";
+    (void)hwnd; (void)msg; (void)id; (void)time;
+    KillTimer(NULL, stacking_timer);
+    stacking_timer = 0;
+    if (restores >= 2) restore_order();
+    restores = 0;
+    minimized_count = 0;
+    EnumWindows(stacking_window, (LPARAM)data);
+    strcat(data, "\n");
+    write_command(data);
+}
+
 /* Out-of-context WinEvents arrive as messages for this thread. Only top-level
  * windows can be tasks; a destroyed one is matched against the last list. */
 static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child,
                                DWORD thread, DWORD time)
 {
     (void)hook; (void)thread; (void)time;
+    if (event == EVENT_SYSTEM_MINIMIZESTART && object == OBJID_WINDOW && hwnd &&
+        GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
+    {
+        /* Minimizing does not change the order: the first of a run sees it. */
+        if (GetTickCount() - last_minimize > 1500)
+        {
+            minimized_count = 0;
+            minimized_foreground = GetForegroundWindow();
+            EnumWindows(order_window, 0);
+        }
+        last_minimize = GetTickCount();
+        restores = 0;
+    }
+    if (event == EVENT_SYSTEM_MINIMIZEEND && object == OBJID_WINDOW && hwnd &&
+        GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
+    {
+        ++restores;
+        if (stacking_timer) KillTimer(NULL, stacking_timer);
+        stacking_timer = SetTimer(NULL, 0, 400, stacking_timer_proc);
+    }
     if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;

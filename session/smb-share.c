@@ -539,6 +539,17 @@ static bool net(Refusal *why, ...)
     return ok;
 }
 
+/* Samba's services: Debian's smbd and nmbd, smb and nmb on Arch Linux and Fedora. */
+static const char *samba_unit(bool nmb)
+{
+    static const char *const debian[] = { "/usr/lib/systemd/system/smbd.service", "/lib/systemd/system/smbd.service",
+                                          "/etc/systemd/system/smbd.service" };
+    for (size_t i = 0; i < sizeof(debian) / sizeof(*debian); i++)
+        if (access(debian[i], F_OK) == 0)
+            return nmb ? "nmbd.service" : "smbd.service";
+    return nmb ? "nmb.service" : "smb.service";
+}
+
 /* systemctl VERB UNITS; NULL, or what failed. */
 static char *services(const char *verb, bool block, const char *unit, const char *other)
 {
@@ -570,7 +581,7 @@ static char *services(const char *verb, bool block, const char *unit, const char
 
 static bool samba_start(Refusal *why)
 {
-    char *failure = services("start", true, "smbd.service", NULL);
+    char *failure = services("start", true, samba_unit(false), NULL);
     if (failure) {
         refuse(why, SERVER_NOT_STARTED, "Samba does not start (session/samba-setup.c): %s", failure);
         g_free(failure);
@@ -578,7 +589,7 @@ static bool samba_start(Refusal *why)
     }
     /* Windows computers find this one by name through nmbd, which waits for a
      * network before it counts as started. */
-    failure = services("start", false, "nmbd.service", NULL);
+    failure = services("start", false, samba_unit(true), NULL);
     if (failure)
         fprintf(stderr, "nmbd: %s\n", failure);
     g_free(failure);
@@ -587,7 +598,7 @@ static bool samba_start(Refusal *why)
 
 static void samba_stop(void)
 {
-    char *failure = services("stop", true, "smbd.service", "nmbd.service");
+    char *failure = services("stop", true, samba_unit(false), samba_unit(true));
     if (failure)
         fprintf(stderr, "Samba stays on: %s\n", failure);
     g_free(failure);

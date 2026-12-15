@@ -246,6 +246,13 @@ static int preload_order(const void *a, const void *b)
     return (nx > ny) - (nx < ny);
 }
 
+/* strcmp on the elements of a GPtrArray of strings (g_ptr_array_sort_values
+ * is GLib 2.76's; Debian 12 has 2.74). */
+static int compare_strings(gconstpointer a, gconstpointer b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
 /* The prefix's input languages (Substitutes applied, lower case) and its switching key. */
 static GPtrArray *preload(const char *prefix, char **toggle)
 {
@@ -268,7 +275,7 @@ static GPtrArray *preload(const char *prefix, char **toggle)
             if (((RegValue *)value)->type == REG_STRING_V)
                 g_ptr_array_add(names, name);
         /* As Python's stable sort over the file's order would; equal numbers do not occur. */
-        g_ptr_array_sort_values(names, (GCompareFunc)strcmp);
+        g_ptr_array_sort(names, compare_strings);
         qsort(names->pdata, names->len, sizeof(gpointer), preload_order);
         for (guint i = 0; i < names->len; i++) {
             const char *klid = ((RegValue *)g_hash_table_lookup(order->values, names->pdata[i]))->string;
