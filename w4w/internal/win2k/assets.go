@@ -345,7 +345,7 @@ func stageComponents(dest, assets string) {
 	stageFonts(dest, assets, root)
 	type job struct{ source, target string }
 	var jobs []job
-	for _, group := range [][]string{appFiles, wmpFiles, companionFiles} {
+	for _, group := range [][]string{appFiles, optionalAppFiles, wmpFiles, companionFiles} {
 		for _, name := range group {
 			jobs = append(jobs, job{assets + "/system32/" + name, root + "/windows/syswow64/" + name})
 		}
