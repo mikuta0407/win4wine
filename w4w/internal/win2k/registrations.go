@@ -190,6 +190,7 @@ func (p *prefix) registrations(assets string) {
 	for _, name := range mmcRegister {
 		p.regsvr(`C:\windows\system32\` + name)
 	}
+	p.consoleDocuments()
 	// Outlook Express's servers (OE_REGISTER).
 	for _, path := range oeRegister {
 		p.regsvr(path)
@@ -774,4 +775,24 @@ func (p *prefix) networkConnections(assets string) {
 	reg := filepath.Join(temp, "network.reg")
 	must(textenc.WriteUTF16(reg, text))
 	p.run(`C:\windows\syswow64\regedit.exe`, "/S", winerun.WindowsPath(reg))
+}
+
+// consoleDocuments opens .msc files in the management console, as
+// Windows 2000's HIVECLS.INF has it. MMC 1.2, on stock SP4 media, gets
+// this from setup alone; the later MMC updates' node manager writes it
+// when registered, so on their media this only rewrites the same keys.
+func (p *prefix) consoleDocuments() {
+	label, open := "Microsoft Common Console Document", "&Open"
+	if p.lang == "ja" {
+		label, open = "Microsoft Common Console ドキュメント", "開く(&O)"
+	}
+	mmc := `%SystemRoot%\system32\MMC.exe`
+	p.sz32(`HKCR\.msc`, ve, "MSCFile")
+	p.sz32(`HKCR\MSCFile`, ve, label)
+	p.regView(`HKCR\MSCFile`, "EditFlags", dec(0x100000), "REG_DWORD", 32)
+	p.regView(`HKCR\MSCFile\DefaultIcon`, ve, mmc+",1", "REG_EXPAND_SZ", 32)
+	p.regView(`HKCR\MSCFile\Shell\Author\Command`, ve, mmc+` /a "%1" %*`, "REG_EXPAND_SZ", 32)
+	p.sz32(`HKCR\MSCFile\Shell\Open`, ve, open)
+	p.regView(`HKCR\MSCFile\Shell\Open\Command`, ve, mmc+` "%1" %*`, "REG_EXPAND_SZ", 32)
+	p.regView(`HKCR\MSCFile\Shell\RunAs\Command`, ve, mmc+` "%1" %*`, "REG_EXPAND_SZ", 32)
 }
