@@ -304,7 +304,10 @@ char **screen_agent_command(const char *agent, const char *helper, const char *a
 {
     GPtrArray *needed = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(needed, g_strdup(agent));
-    g_ptr_array_add(needed, g_strdup(helper));
+    /* polkit 126 and later start the helper for the prompt through this
+     * socket (greeter/permission.c); the file need not be there then. */
+    if (access("/run/polkit/agent-helper.socket", F_OK))
+        g_ptr_array_add(needed, g_strdup(helper));
     char *manifest = g_build_filename(assets, "manifest.json", NULL);
     if (shell && !strcmp(shell, "win2k")) {
         /* Windows 2000's look (greeter/permission-w2k.c): msgina's banner, its fonts. */
