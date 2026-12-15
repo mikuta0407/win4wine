@@ -1051,9 +1051,15 @@ static BOOL minimized_frame(HWND hwnd)
  * desktop the X focus and names it in _NET_ACTIVE_WINDOW, but the frame's
  * thread, busy with the click on its minimize button, does not follow, and
  * the frame stayed the foreground window: the Windows key opened no Start
- * menu. The proxy owns the foreground, so Wine lets it pass it on. With
- * other windows shown, the WM's choice is left to stand. */
-static void pass_foreground(void)
+ * menu. The proxy owns the foreground, so Wine lets it pass it on.
+ *
+ * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
+ * taskbar button, which gave the taskbar the X focus, so the WM chose no
+ * window): as on Windows, and as Wine 0383 does for Wine windows, the next
+ * window in the Z order becomes active. The minimized frame stayed the
+ * foreground window and took the keys. Not for a frame that is minimized
+ * already: the taskbar activates it first to restore it. */
+static void pass_foreground(HWND minimized_now)
 {
     struct next_active next = {0};
     HWND foreground = GetForegroundWindow();
@@ -1062,7 +1068,7 @@ static void pass_foreground(void)
     minimized = minimized_frame(foreground);
     if (!minimized && !closing_frame(foreground)) return;
     EnumWindows(next_active_candidate, (LPARAM)&next);
-    if (next.found && minimized) return;
+    if (next.found && minimized && foreground != minimized_now) return;
     if (!next.found) next.found = FindWindowW(L"Progman", NULL);
     if (next.found) SetForegroundWindow(next.found);
 }
@@ -1074,6 +1080,7 @@ static void snapshot(void)
     FILE *file;
     unsigned i, pass, activations = 0;
     struct client *activated[MAX_CLIENTS];
+    HWND minimized_now = NULL;
     swprintf(path, MAX_PATH + 32, L"%ls\\windows.tsv", directory);
     file = _wfopen(path, L"rb");
     if (!file) return; /* A missing snapshot is not an empty client list. */
@@ -1141,7 +1148,11 @@ static void snapshot(void)
                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
             }
             c->hidden = hidden;
-            if (hidden && !IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
+            if (hidden && !IsIconic(c->hwnd))
+            {
+                if (GetForegroundWindow() == c->hwnd) minimized_now = c->hwnd;
+                ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
+            }
             else if (!hidden && IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
             if (active != c->active)
             {
@@ -1151,7 +1162,7 @@ static void snapshot(void)
         }
     }
     fclose(file);
-    pass_foreground();
+    pass_foreground(minimized_now);
     for (i = 0; i < MAX_CLIENTS; ++i)
         if (clients[i].xid && !clients[i].seen)
         {
