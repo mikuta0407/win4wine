@@ -40,14 +40,14 @@ func Run(args ...string) {
 // with another tool can do the same with older Windows. When neither has
 // WANT, DEST keeps what the first extraction gave and the caller reports it.
 func ExtractISO(dest, iso, want string, paths ...string) {
-	args := append([]string{"7z", "x", "-y", "-o" + dest, iso}, paths...)
+	args := append([]string{"7z", "x", "-y", "-ssc-", "-o" + dest, iso}, paths...)
 	Run(args...)
 	if HasPath(dest, want) {
 		return
 	}
 	udf := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".udf")
 	Must(os.RemoveAll(udf))
-	args = append([]string{"7z", "x", "-tudf", "-y", "-o" + udf, iso}, paths...)
+	args = append([]string{"7z", "x", "-tudf", "-y", "-ssc-", "-o" + udf, iso}, paths...)
 	// Not UDF at all: 7z fails, and the first extraction stays.
 	status, err := winerun.Run(winerun.Opts{Quiet: true}, args...)
 	if err == nil && status == 0 && HasPath(udf, want) {
@@ -59,13 +59,20 @@ func ExtractISO(dest, iso, want string, paths ...string) {
 }
 
 // HasPath reports whether ROOT has the slash-separated PATH, each part
-// compared without case (installation media spell I386 and i386 both ways).
+// matched without regard to case.
 func HasPath(root, path string) bool {
+	return FindPath(root, path) != ""
+}
+
+// FindPath is ROOT joined with the slash-separated PATH as it is named on
+// disk, each part matched without regard to case, or "" when ROOT has no
+// such path. UDF media may name sources/install.wim in upper case.
+func FindPath(root, path string) string {
 	dir := root
 	for _, part := range strings.Split(path, "/") {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return false
+			return ""
 		}
 		found := ""
 		for _, e := range entries {
@@ -75,11 +82,11 @@ func HasPath(root, path string) bool {
 			}
 		}
 		if found == "" {
-			return false
+			return ""
 		}
 		dir = filepath.Join(dir, found)
 	}
-	return true
+	return dir
 }
 
 // IsFile is Path.is_file(): a regular file, symbolic links followed.

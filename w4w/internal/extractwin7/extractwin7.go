@@ -1197,7 +1197,7 @@ func run(iso, output string) {
 	extract.Must(err)
 	defer os.RemoveAll(temp)
 	extract.ExtractISO(temp, iso, "sources/install.wim", "sources/install.wim")
-	wimPath := filepath.Join(temp, "sources/install.wim")
+	wimPath := extract.FindPath(temp, "sources/install.wim")
 	if !extract.IsFile(wimPath) {
 		panic(exit.Fail("%s: no sources/install.wim (not Windows 7 installation media)", iso))
 	}

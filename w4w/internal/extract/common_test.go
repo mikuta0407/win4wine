@@ -86,7 +86,7 @@ func TestExtractISOFromUDF(t *testing.T) {
 	if !IsFile(filepath.Join(dest, "sources/install.wim")) {
 		t.Error("install.wim not extracted from UDF")
 	}
-	if got := calls(t, log); len(got) != 2 || !strings.HasPrefix(got[1], "x -tudf -y -o") ||
+	if got := calls(t, log); len(got) != 2 || !strings.HasPrefix(got[1], "x -tudf -y -ssc- -o") ||
 		!strings.HasSuffix(got[1], " disc.iso sources/install.wim") {
 		t.Errorf("7z calls %q", got)
 	}
@@ -120,5 +120,19 @@ func TestExtractISOWithoutWanted(t *testing.T) {
 		if entries, _ := os.ReadDir(filepath.Dir(dest)); len(entries) != 1 {
 			t.Errorf("udf %q: left beside the destination: %v", udf, entries)
 		}
+	}
+}
+
+// UDF media may name the path in upper case: FindPath gives the name on disk.
+func TestExtractISOFromUDFUpperCase(t *testing.T) {
+	fake7z(t, "", "SOURCES/INSTALL.WIM")
+	dest := filepath.Join(t.TempDir(), "media")
+	ExtractISO(dest, "disc.iso", "sources/install.wim", "sources/install.wim")
+	got := FindPath(dest, "sources/install.wim")
+	if got != filepath.Join(dest, "SOURCES/INSTALL.WIM") || !IsFile(got) {
+		t.Errorf("FindPath %q", got)
+	}
+	if FindPath(dest, "sources/boot.wim") != "" {
+		t.Error("missing path found")
 	}
 }
