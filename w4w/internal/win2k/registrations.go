@@ -421,6 +421,22 @@ func (p *prefix) applicationRegistrations(assets string) {
 		p.sz32(key, ve, c[1])
 		p.sz32(key, "ThreadingModel", "Apartment")
 	}
+	// Shell command files, as shell32 registers them (the XP prefix's entries
+	// in w4w/internal/registry): Quick Launch's Show Desktop. Its icon comes
+	// from its IconFile through the icon handler (CmdFileIcon, a
+	// CLASS_SERVERS class); without the entries it is an unknown file's
+	// icon. The running shell's DDE server runs the command.
+	cmd := `HKCR\SHCmdFile`
+	p.sz32(`HKCR\.scf`, ve, "SHCmdFile")
+	p.sz32(cmd, ve, "Windows Explorer Command")
+	p.sz32(cmd, "NeverShowExt", "")
+	p.sz32(cmd+`\CLSID`, ve, "{57651662-CE3E-11D0-8D77-00C04FC99D61}")
+	p.sz32(cmd+`\shellex\IconHandler`, ve, "{57651662-CE3E-11D0-8D77-00C04FC99D61}")
+	p.sz32(cmd+`\shell\open\command`, ve, `C:\win2k\w2k-explorer.exe`)
+	p.sz32(cmd+`\shell\open\ddeexec`, ve, `[ShellFile("%1","%1",%S)]`)
+	p.sz32(cmd+`\shell\open\ddeexec`, "NoActivateHandler", "")
+	p.sz32(cmd+`\shell\open\ddeexec\Application`, ve, "Folders")
+	p.sz32(cmd+`\shell\open\ddeexec\Topic`, ve, "AppProperties")
 	for _, d := range displayPages {
 		p.sz32(`HKLM\Software\Microsoft\Windows\CurrentVersion\Controls Folder`+`\`+d[0]+
 			`\shellex\PropertySheetHandlers`+`\`+d[1], ve, d[2])

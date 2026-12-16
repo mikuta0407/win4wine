@@ -51,9 +51,20 @@ type shortcutDef struct {
 }
 
 // showDesktopSCF is SHOW_DESKTOP_SCF: show the desktop using Explorer's
-// .scf shell command format.
-var showDesktopSCF = []byte("[Shell]\r\nCommand=2\r\nIconFile=explorer.exe,3\r\n" +
+// .scf shell command format. Windows 2000's file names explorer.exe's icon
+// 3; the prefix's explorer.exe is Wine's, so it names Windows 2000's
+// Explorer by its path. showDesktopSCFBefore is the line earlier versions
+// planted, replaced on update.
+var showDesktopSCF = []byte("[Shell]\r\nCommand=2\r\nIconFile=C:\\win2k\\w2k-explorer.exe,3\r\n" +
 	"[Taskbar]\r\nCommand=ToggleDesktop\r\n")
+
+const showDesktopSCFBefore = "IconFile=explorer.exe,3"
+
+// ieIcon is the icon of the Internet Explorer shortcuts. Their target,
+// iexplore.exe, is Wine's in the prefix; Windows 2000's shows Internet
+// Explorer's own icon, which the media's mshtml.dll also has as its first
+// (the desktop's Internet Explorer uses it too).
+const ieIcon = `C:\win2k\res\mshtml-win2k.dll`
 
 // ansi is TEXT.encode('cp932') for the shortcuts' paths, which are ASCII.
 func ansi(text string) []byte {
