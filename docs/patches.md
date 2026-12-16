@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 394 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 387 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -13,7 +13,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 
 - 判定は 0019 が加える `include/wine/win4wine.h` の `win4wine_external_shell()` に 1 つにまとめています。
   ntdll は Rtl の関数で、wow64.dll（0023）は ntdll の関数で同じ変数を読みます。
-- opt-in なしで効くのは、文書化された Win32 の挙動の修正（0001〜0018、0084、0085、0086、0091、0148〜0150、0391、0394）、普通のアプリの見た目と動作を変えない 0025・0026、
+- opt-in なしで効くのは、文書化された Win32 の挙動の修正（0001〜0018、0084、0085、0086、0091、0148〜0150、0221、0222）、普通のアプリの見た目と動作を変えない 0025・0026、
   Windows 7 のシェルが呼ぶ API と Wine の修正（0094〜0112）の多くと、版 4 のスタイルでだけ効くテーマの修正（0113〜0119）です。
 - 0024 は `WIN4WINE_SESSION_REQUEST` があるときだけ効きます。
 - 0090 は、さらに `WIN4WINE_FOLDER_SHELL` があるときだけ効きます（ReactOS のシェルのセッションだけが設定します）。
@@ -52,7 +52,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 0013 | setupapi: ドッキングステーションが無いと答える | なし |
 | 0014 | wuaueng: 終了時の更新の確認に「更新なし」と答える | なし |
 | 0015 | user32: DestroyReasons を加える | なし |
-| 0016 | user32: SetSysColorsTemp（そのプロセスだけの一時的なシステムの色とブラシ。GetSysColor・GetSysColorBrush がそれを返す）。XP の画面のプロパティが配色の見本を描くのに使う（AshesTom）。win32u が描くもの（DrawCaptionTemp など）にも届くのは 0376 | なし |
+| 0016 | user32: SetSysColorsTemp（そのプロセスだけの一時的なシステムの色とブラシ。GetSysColor・GetSysColorBrush がそれを返す）。XP の画面のプロパティが配色の見本を描くのに使う（AshesTom）。win32u が描くもの（DrawCaptionTemp など）にも届くのは 0383 | なし |
 | 0017 | winmm: PlaySound のサウンドのパスの環境変数を展開する（XP のサウンドの設定は `%SystemRoot%\media\...`）。XP の起動・ログオフ・エラーなどの音が鳴る（AshesTom）。パスの無いファイル名（Windows 2000 のサウンドの設定は `chord.wav`）は、ほかで見つからなければ Windows ディレクトリの Media から開く（Windows と同じ） | なし |
 | 0018 | kernelbase: GetGeoInfo の GEO_FRIENDLYNAME と GEO_OFFICIALNAME に国の英語名を返す。XP の「地域と言語のオプション」が開く（AshesTom） | なし |
 
@@ -102,7 +102,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 0048 | user32: ReBar の既定の配置を明示する | あり |
 | 0049 | user32: 拡大の壁紙を描く（ReactOS のシェルの「合わせる」「塗りつぶす」も） | あり |
 | 0050 | win32u: 「クリック後にメニュー項目をフェードアウトする」を無効と答える（窓の不透明度を出せないので、選んだ項目がログオフの灰色の画面に残った） | あり |
-| 0051 | win32u: ほかのプロセスの窓の SetWindowPlacement（窓のスレッドに送って設定させる）。XP と Windows 7 の「デスクトップの表示」（タスクバー、右端のボタン、クイック起動、Win+D）が、最小化した窓を 2 回目に元に戻す。呼んだ側のプロセスが前面なら、戻した窓を前面にする（Windows では呼んだ側が前面の権利で戻す。Wayland のセッションでスタート ボタンが前面に残っていた）（実機で確認） | あり |
+| 0051 | win32u: ほかのプロセスの窓の SetWindowPlacement（窓のスレッドに送って設定させる）。XP と Windows 7 の「デスクトップの表示」（タスクバー、右端のボタン、クイック起動、Win+D）が、最小化した窓を 2 回目に元に戻す。呼んだ側のプロセスが前面なら、戻した窓を前面にする（Windows では呼んだ側が前面の権利で戻す。Wayland のセッションでスタート ボタンが前面に残っていた）（実機で確認）。フォアグラウンドを持っていたプロセスは、SetWindowPlacement が続く間（2 秒）フォアグラウンドを渡す権利を保ち、自分の窓を最小化から戻すときもその窓をフォアグラウンドにする。Show Desktop の 2 回目は下から順に窓を戻してそれぞれアクティブにするが、最初に戻った別プロセスの窓がフォアグラウンドを取ると、残りはアクティブにならずに戻り、重なり順が入れ替わっていた | あり |
 | 0052 | user32, win32u: XP と Windows 2000 の最小化・最大化・元に戻すときのタイトルバーのアニメーション（DrawAnimatedRects の IDANI_CAPTION、タスク バンドとの間を 200 ms で動く）。SPI_GETANIMATION と SPI_SETANIMATION は WindowMetrics\MinAnimate を読み書きする（Windows と同じく既定はオン。Wine 全体）（AshesTom） | あり（XP と Windows 2000 のセッション） |
 
 ### 文字と GDI の画素（0053〜0064）
@@ -160,7 +160,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 番号 | 内容 | opt-in |
 |---|---|---|
 | 0088 | winex11: rootless の X サーバー（Xwayland）では、画面の読み取りを各窓の中身から作る（ログオフの灰色の画面） | あり |
-| 0089 | win32u: 別のスレッドが前面にした窓を、受け取ったスレッドがその後に自分の窓を前面にしていたら活性化しない（送った時刻を付ける）。Wayland のセッションで、タスクバーのクリックに続けて出したジャンプリストや XP のスタートメニューが、遅れて届いたタスクバーの活性化ですぐ非活性になっていた | あり |
+| 0089 | win32u: 別のスレッドが前面にした窓を、受け取ったスレッドがその後に自分の窓を前面にしていたら活性化しない（送った時刻を付ける）。Wayland のセッションで、タスクバーのクリックに続けて出したジャンプリストや XP のスタートメニューが、遅れて届いたタスクバーの活性化ですぐ非活性になっていた。別のスレッドへのこのメッセージ（WM_WINE_SETACTIVEWINDOW）と、自分のスレッドのフォアグラウンドの変更の時刻を、変更の前に取る。古い窓を非アクティブにしてから時刻を取っていたので、その間にクリックで開いたスタート メニューより新しく見え、タスクバーがまたアクティブになってメニューが閉じた（Wayland のセッションで Alt+F4 の直後のスタート）。同じスレッドの別の窓にフォアグラウンドが移ったときは、古い窓を非アクティブにするメッセージを無視する（新しい窓のアクティブ化が古い窓を非アクティブにする）。Linux の窓の枠はすべてプロキシの 1 つのスレッドにあり、タスクバーが枠から枠へフォアグラウンドを移すと、スレッドが先に新しい枠を自分でアクティブにした後で遅れて届いた非アクティブ化がそれを打ち消し、アクティブな窓が無くなった（WM は Linux の窓にフォーカスを渡さず、戻した窓にキーボードが届かず、Ctrl+Esc でスタート メニューが開かなかった） | あり |
 
 labwc と wlroots のパッチは `wayland/patches/` にあります（[wayland.md](wayland.md)）。書式は Wine のパッチと同じです。
 
@@ -280,7 +280,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0156 | wineboot: 外部シェルのログオンで、Run の引用符の無いコマンド（Winamp のエージェントなど）を XP の explorer と同じく PathProcessCommand の形で解き、`C:\Program Files` の窓が開く代わりにプログラムを起動する（LunaticOS 0202） | あり |
 | 0157 | ntdll: XP と Windows 2000 のセッションで、新規作成 » ブリーフケースが作るフォルダーを、XP と同じく読み取り専用の印（desktop.ini の CLSID が効く）にして、ブリーフケースのアイコンと表示にする（LunaticOS 0215） | XP と Windows 2000 のシェル |
 
-### Wine 一般の修正（その 2）（0158〜0220）
+### Wine 一般の修正（その 2）（0158〜0222）
 
 LunaticOS の取り込みの後や Windows 2000 のシェルのために加えた、Windows の挙動に合わせる修正や足りない関数（外字を含む）で、どのシェルにも使うものです。
 
@@ -349,264 +349,250 @@ LunaticOS の取り込みの後や Windows 2000 のシェルのために加え�
 | 0218 | win32u: クラシックのタイトル バーのグラデーションを、アイコンの後ろの単色をバーの高さの幅にし、ボタンの手前 2 ピクセルまで伸ばす（XP で SetWindowTheme で測り、PR #14 の 0177 の Windows 2000 の測定とも一致）。前は両端が 2 ピクセル左だった | 常に（Windows と同じ動き） |
 | 0219 | gdi32、win32u、wow64win: EnableEUDC で、そのプロセスの ANSI コード ページに登録された外字のフォント（HKCU\EUDC、SystemDefaultEUDCFont）を読み込む。無効にして有効にすると、同じファイルでも読み直す（外字エディタで保存した形がそのプロセスに出る。PR #14 の 0203）。GetEUDCTimeStamp(ExW) を足す。前は EnableEUDC が FALSE を返すだけで、外字エディタが保存で「EnableEUDC() Error」になった（yuyukkuri さんの PR #14 の 0185） | 常に（登録された外字のフォントがあるときだけ働く） |
 | 0220 | win32u: U+E000〜U+F8FF の文字を外字のフォントで描く（基のフォントのセルの高さに合わせ、外字の無い点は基のフォントのまま）。描画、幅、ABC 幅、文字列の幅が同じ置き換えを通る。初期化は pthread_once（PR #14 の 0190） | 常に（同上） |
+| 0221 | comctl32: ツリー ビューの項目のカスタム描画（CDDS_ITEMPREPAINT）の後、文字の幅が測り直しのために消されていれば測り直す。Windows 2000 の素の SP4 の管理コンソール（MMC 1.2）はそこで項目のコールバックの文字を求め、Wine はそれで幅を消すので、文字が 4 ピクセルの枠に描かれ、コンピュータの管理とイベント ビューアのツリーに名前が出なかった | — |
+| 0222 | win32u: DrawCaptionTemp の DC_INBUTTON と DC_ACTIVE（押されたボタン）を、DC の文字色と背景色によらず、ボタンの面とハイライトの色の市松で塗る。Windows 2000 のタスク バーはタブ コントロールのオーナー描画で、作業中のボタンをこれで描くが、DC にはタブ コントロールの面の色と黒が入っていて、Wine では無地の灰色になっていた（Windows 2000 SP4 の VM で、DC の色を 4 通りに変えても同じ市松になることを確かめた） | — |
 
-### 外部シェルの窓、ゴースト、画面のロック（0221〜0233）
+### 外部シェルの窓、ゴースト、画面のロック（0223〜0240）
 
 外部シェルのセッションでの窓の表示と切り替え、応答しないプログラム、スクリーン セーバーと画面のロックです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0221 | win32u: 表示したばかりのトップレベルの窓を、描き終わるまで（最長 300 ms）画面に出さない。XP のスタートメニューが白い四角のあとで描かれていた（Atom N550 で 44〜148 ms 白かった）。その間、表示中のポップアップの X の背景を黒にせず、下の画面を見せる（winex11）。Win+D で画面が一瞬（約 35 ms）黒くなっていた。ほかのトップレベルの窓にも X の背景を付けず、Win+D やタスクバーで元に戻した窓の位置が一瞬黒くならない（取り込みの確認で広げた）（LunaticOS 0152） | あり |
-| 0222 | win32u: 壁紙や模様を設定したプロセスが、外部シェルのデスクトップ（Progman）に描き直しを頼む。画面のプロパティでテーマを変えても、次のログオンまでデスクトップの壁紙が変わらなかった。シェルの窓には WM_SETTINGCHANGE（SPI_SETDESKWALLPAPER）も送る（XP のデスクトップは、壁紙の無い状態からはこれを受けて初めて壁紙を描く）。同じ絵で位置（WallpaperStyle）だけを変えたときも、win32u の数え直しで PaintDesktop が読み直し、すぐ変わる（LunaticOS 0153） | あり |
-| 0223 | user32: `%SystemRoot%\explorer.exe` のアイコンを XP の explorer（`C:\xp\xp-explorer.exe`）から読む。テーマを適用するとマイ コンピュータのアイコンが Wine の explorer の白紙のアイコンになっていた（LunaticOS 0154） | あり（XP のセッション） |
-| 0224 | user32: 応答しないプログラムで XP のタスクバーが止まらないようにする。opt-in のとき、ほかのスレッドの窓への SwitchToThisWindow は待たずに頼み、200 ms 以内に WM_NULL に答えないスレッドは proxy（`Win4WineHungWindows`）に知らせる（Alt+Tab としての呼び出しでは前面の決まりによらず前面にする）。EndTask を実装する（stub で、タスクバーのボタンの「閉じる」で XP の explorer が落ちていた。opt-in のときは proxy が「プログラムの終了」を出す）。Wine のタスク マネージャーは EndTask で終わらせ、proxy のゴースト窓を項目にせず、アイコンを SMTO_ABORTIFHUNG で聞く（LunaticOS 0200） | SwitchToThisWindow はあり、EndTask は Wine 全体 |
-| 0225 | winex11: XP と Windows 7 のセッションでは、スクリーンセーバーを使うかどうかと待ち時間を X サーバーではなくレジストリに置く。画面のプロパティの「スクリーン セーバー」タブ（Windows 7 ではスクリーン セーバーの設定）で選んだものが X の画面の消灯と混ざっていた。スクリーンセーバーはセッションが起動する（LunaticOS 0158） | あり（XP、Windows 7 と Windows 2000 のセッション） |
-| 0226 | user32、win32u: LockWorkStation が、`WIN4WINE_LOCK_REQUEST` の指すファイルに書いてセッションに画面のロックを頼む（stub だった）。Win+L はシェルにもプログラムにも届けない（LunaticOS 0159） | あり（`WIN4WINE_LOCK_REQUEST` があるとき） |
-| 0227 | user32, win32u: 窓の切り替えでクラシックの枠が一瞬見えないようにする。win32u がクラシックの枠を描き、user32 がその上にテーマの枠を描く（0069）間に、同じプロセスの別のスレッドが画面に出していた。`WM_NCPAINT`・`WM_NCACTIVATE`・`WM_SETTEXT`・`WM_SETICON` では、両方を描き終わるまで（最長 300 ms）出さない（`tests/nc-activate-flash.c`）（LunaticOS 0203） | あり |
-| 0228 | win32u: XP のデスクトップを全画面のプログラムとして扱わず、カーソルを閉じ込めない。ログインのときに winex11 が見えないクリップ用の窓をデスクトップの上に出してポインタをつかみ、右クリックのメニューがそれを放した後もその窓が残って、デスクトップのクリックが届かなくなっていた。シェルの窓のスレッドの窓（Progman と Win+D の WorkerW）は対象外にする（LunaticOS 0205） | あり |
-| 0229 | ntdll: XP と Windows 2000 のセッションで、ストリームのある名前（`Thumbs.db:encryptable`）を、ストリームの無いファイル システム（FAT）と同じく無効な名前として断る。Wine では `:` が名前に使えるので、XP の shell32 が縮小版を書くたびに、空の `Thumbs.db:encryptable` が Linux のフォルダにできていた（取り込みの確認で直したもの） | あり（XP と Windows 2000 のセッション） |
-| 0230 | win32u: Wine の外で変わった画面のモード（`xrandr`、Linux の画面の設定、モニタの抜き差し）を、外部シェルでは Windows と同じくすべての窓に `WM_DISPLAYCHANGE` で知らせる（Wine はデスクトップの窓だけに知らせ、ReactOS のタスクバーが前の画面の幅と位置のまま残っていた）。プログラムが変えたときは 2 度知らせることになるが、シェルの窓は 1 度と同じに扱う | `WIN4WINE_EXTERNAL_SHELL` |
-| 0231 | win32u: シェルのセッションで「標準」のスムージングを選んだときも、ClearType と同じく fontconfig と X の設定より prefix の設定を優先する（ClearType でログオンしたセッションの fontconfig はサブピクセルの並びを持ち続けるので、Windows 7 の ClearType テキスト チューナーで ClearType を切っても、後から起動したプログラムが ClearType のままだった）。スムージングを切った prefix（ReactOS）は前のまま | XP と Windows 7 のシェル、標準のスムージング |
-| 0232 | winex11: 外部シェルのセッションで、別のプロセスの窓の子窓（スクリーン セーバーの設定のプレビュー。`.scr /p`）を、Wine が描く枠の分ずらして置く。前はプレビューがモニターの絵から枠の分だけ左上にずれていた | 外部シェルのセッション |
-| 0233 | user32: シェルが自分のプロセスで描くデスクトップ（PaintDesktop）が、ほかのプロセスが設定した模様も使う（壁紙は前から読み直していた）。Windows 2000 の「画面のプロパティ」で選んだ模様が見本にしか出なかった。yuyukkuri さんの PR #14 の 0212 が見つけた問題 | 外部シェル |
+| 0223 | win32u: 表示したばかりのトップレベルの窓を、描き終わるまで（最長 300 ms）画面に出さない。XP のスタートメニューが白い四角のあとで描かれていた（Atom N550 で 44〜148 ms 白かった）。その間、表示中のポップアップの X の背景を黒にせず、下の画面を見せる（winex11）。Win+D で画面が一瞬（約 35 ms）黒くなっていた。ほかのトップレベルの窓にも X の背景を付けず、Win+D やタスクバーで元に戻した窓の位置が一瞬黒くならない（取り込みの確認で広げた）（LunaticOS 0152） | あり |
+| 0224 | win32u: 壁紙や模様を設定したプロセスが、外部シェルのデスクトップ（Progman）に描き直しを頼む。画面のプロパティでテーマを変えても、次のログオンまでデスクトップの壁紙が変わらなかった。シェルの窓には WM_SETTINGCHANGE（SPI_SETDESKWALLPAPER）も送る（XP のデスクトップは、壁紙の無い状態からはこれを受けて初めて壁紙を描く）。同じ絵で位置（WallpaperStyle）だけを変えたときも、win32u の数え直しで PaintDesktop が読み直し、すぐ変わる（LunaticOS 0153） | あり |
+| 0225 | user32: `%SystemRoot%\explorer.exe` のアイコンを XP の explorer（`C:\xp\xp-explorer.exe`）から読む。テーマを適用するとマイ コンピュータのアイコンが Wine の explorer の白紙のアイコンになっていた（LunaticOS 0154） | あり（XP のセッション） |
+| 0226 | user32: 応答しないプログラムで XP のタスクバーが止まらないようにする。opt-in のとき、ほかのスレッドの窓への SwitchToThisWindow は待たずに頼み、200 ms 以内に WM_NULL に答えないスレッドは proxy（`Win4WineHungWindows`）に知らせる（Alt+Tab としての呼び出しでは前面の決まりによらず前面にする）。EndTask を実装する（stub で、タスクバーのボタンの「閉じる」で XP の explorer が落ちていた。opt-in のときは proxy が「プログラムの終了」を出す）。Wine のタスク マネージャーは EndTask で終わらせ、proxy のゴースト窓を項目にせず、アイコンを SMTO_ABORTIFHUNG で聞く（LunaticOS 0200） | SwitchToThisWindow はあり、EndTask は Wine 全体 |
+| 0227 | winex11: XP と Windows 7 のセッションでは、スクリーンセーバーを使うかどうかと待ち時間を X サーバーではなくレジストリに置く。画面のプロパティの「スクリーン セーバー」タブ（Windows 7 ではスクリーン セーバーの設定）で選んだものが X の画面の消灯と混ざっていた。スクリーンセーバーはセッションが起動する（LunaticOS 0158） | あり（XP、Windows 7 と Windows 2000 のセッション） |
+| 0228 | user32、win32u: LockWorkStation が、`WIN4WINE_LOCK_REQUEST` の指すファイルに書いてセッションに画面のロックを頼む（stub だった）。Win+L はシェルにもプログラムにも届けない（LunaticOS 0159） | あり（`WIN4WINE_LOCK_REQUEST` があるとき） |
+| 0229 | user32, win32u: 窓の切り替えでクラシックの枠が一瞬見えないようにする。win32u がクラシックの枠を描き、user32 がその上にテーマの枠を描く（0069）間に、同じプロセスの別のスレッドが画面に出していた。`WM_NCPAINT`・`WM_NCACTIVATE`・`WM_SETTEXT`・`WM_SETICON` では、両方を描き終わるまで（最長 300 ms）出さない（`tests/nc-activate-flash.c`）（LunaticOS 0203） | あり |
+| 0230 | win32u: XP のデスクトップを全画面のプログラムとして扱わず、カーソルを閉じ込めない。ログインのときに winex11 が見えないクリップ用の窓をデスクトップの上に出してポインタをつかみ、右クリックのメニューがそれを放した後もその窓が残って、デスクトップのクリックが届かなくなっていた。シェルの窓のスレッドの窓（Progman と Win+D の WorkerW）は対象外にする（LunaticOS 0205） | あり |
+| 0231 | ntdll: XP と Windows 2000 のセッションで、ストリームのある名前（`Thumbs.db:encryptable`）を、ストリームの無いファイル システム（FAT）と同じく無効な名前として断る。Wine では `:` が名前に使えるので、XP の shell32 が縮小版を書くたびに、空の `Thumbs.db:encryptable` が Linux のフォルダにできていた（取り込みの確認で直したもの） | あり（XP と Windows 2000 のセッション） |
+| 0232 | win32u: Wine の外で変わった画面のモード（`xrandr`、Linux の画面の設定、モニタの抜き差し）を、外部シェルでは Windows と同じくすべての窓に `WM_DISPLAYCHANGE` で知らせる（Wine はデスクトップの窓だけに知らせ、ReactOS のタスクバーが前の画面の幅と位置のまま残っていた）。プログラムが変えたときは 2 度知らせることになるが、シェルの窓は 1 度と同じに扱う | `WIN4WINE_EXTERNAL_SHELL` |
+| 0233 | win32u: シェルのセッションで「標準」のスムージングを選んだときも、ClearType と同じく fontconfig と X の設定より prefix の設定を優先する（ClearType でログオンしたセッションの fontconfig はサブピクセルの並びを持ち続けるので、Windows 7 の ClearType テキスト チューナーで ClearType を切っても、後から起動したプログラムが ClearType のままだった）。prefix のフォントの縁の平滑化が切ってあれば（FontSmoothing 0。Windows 2000 の既定）、fontconfig が何を選んでいても、品質を指定しない文字を平滑化せずに描く（MS UI Gothic の埋め込みビットマップの大きさはそれを使う）。前は切ったときは fontconfig のままだったので、Windows 2000 のタスク バーや題名バーの文字が灰色の縁の付いた平滑化で描かれていた。ReactOS の prefix は切ってあるが、今までどおり fontconfig に任せる | XP、Windows 7、Windows 2000 のシェル（標準のスムージングか、切ったとき） |
+| 0234 | winex11: 外部シェルのセッションで、別のプロセスの窓の子窓（スクリーン セーバーの設定のプレビュー。`.scr /p`）を、Wine が描く枠の分ずらして置く。前はプレビューがモニターの絵から枠の分だけ左上にずれていた | 外部シェルのセッション |
+| 0235 | user32: シェルが自分のプロセスで描くデスクトップ（PaintDesktop）が、ほかのプロセスが設定した模様も使う（壁紙は前から読み直していた）。Windows 2000 の「画面のプロパティ」で選んだ模様が見本にしか出なかった。yuyukkuri さんの PR #14 の 0212 が見つけた問題 | 外部シェル |
+| 0236 | winex11.drv: Win32 で最小化されている窓には _NET_ACTIVE_WINDOW を送らない。Win+D（SW_SHOWMINNOACTIVE）で最小化されたアクティブな窓を Wine が後でまたアクティブにすると、WM が EWMH どおり元に戻し、次の Win+D で全部が戻らなかった | 外部シェルのセッション |
+| 0237 | server, winex11.drv: 起動中のプログラム（作られてから 30 秒以内で、まだフォアグラウンドを持ったことがないもの）は、作られた後にユーザーが別のプロセスでキーかボタンを押していたら、フォアグラウンドを取れない（Windows のフォアグラウンド ロック）。winex11 はそういう窓をアクティブにせずにマップする。起動直後にスタート ボタンを押すと、プログラムの最初の窓が X のフォーカスを取ってスタート メニューを閉じていた | 外部シェルのセッション |
+| 0238 | win32u: アクティブな窓を最小化したら Z オーダーの次の窓をアクティブにする。タスクバーがフォアグラウンドを持っているとき（Wayland のセッションではボタンのクリックで compositor がタスクバーにフォーカスを渡す）は、一番上の窓の最小化でそうし、フォアグラウンドを内部の変更として渡す。最小化した窓がアクティブのまま残り（X11）、またはタスクバーに残って（Wayland）、どの窓にもキーボードが届かなかった | 外部シェルのセッション |
+| 0239 | server: ホットキー（WM_HOTKEY）を受け取るスレッドに、そのキーの時刻のユーザー入力を与え、押下をそのプロセスのものとして記録する（Windows ではホットキーを受け取ったプロセスはフォアグラウンドを設定できる）。ReactOS の Show Desktop（Win+D）は最小化の後でデスクトップにフォアグラウンドを渡すが、タスクバーからプログラムをアクティブにした後は wineserver が拒否し、最小化したプログラムがフォアグラウンドに残ってどの X の窓にもフォーカスが無く、2 回目の Win+D がどこにも届かなかった | 外部シェルのセッション |
+| 0240 | winex11.drv: ウィンドウマネージャが Wine のものでない窓（Linux の窓）をアクティブにしたとき、Win32 のフォアグラウンドをデスクトップ窓に渡さない。Windows 7 の X11 セッションで、プロキシが Linux の窓の枠をフォアグラウンドにした後に Wine がそれを取り上げ（フォアグラウンドがデスクトップ窓 #32769 でアクティブな窓が無い）、アクティブな Mousepad のタスクバーボタンを押しても最小化されなかった | 外部シェルのセッション |
 
-### ドライブとリムーバブル メディア（0234〜0243）
+### ドライブとリムーバブル メディア（0241〜0250）
 
 mountmgr.sys が UDisks2 に従ってドライブを作り、取り出せるようにするものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0234 | mountmgr: D-Bus の PropertiesChanged を UDisks2 のものだけ受け取る。ほかのサービスのシグナルのたびに CPU を使っていた（LunaticOS 0162） | なし |
-| 0235 | mountmgr: ボリュームの到着はマウントされたときに 1 回、取り外しも知らせる。UDisks2 の変化のたびに DBT_DEVICEARRIVAL を送り、ディスクの窓が何度も開いていた（LunaticOS 0163） | なし |
-| 0236 | mountmgr: マウントしたディスク イメージ（ループデバイスの CD・DVD）を「取り出し」でアンマウントする（LunaticOS 0164） | なし |
-| 0237 | mountmgr: USB メモリとメモリーカードを、1 つのドライブ文字の「リムーバブル ディスク」にする。パーティションの無いハイブリッドの USB メモリのディスク全体や、暗号化した USB メモリの外側にはドライブを作らない（LunaticOS 0168） | なし |
-| 0238 | mountmgr: USB メモリの「取り出し」と「ハードウェアの安全な取り外し」で、アンマウントして電源を切る（暗号化したものは先にロックする）（LunaticOS 0169） | なし |
-| 0239 | mountmgr: 外したドライブの文字を空ける。Wine を止めている間に抜いたものの残りも起動時に消す（LunaticOS 0170） | なし |
-| 0240 | ntdll: つながらないネットワーク ドライブがあっても、そのドライブ以外の処理を待たせない。Unix のパスを Windows のパスにするたびに全ドライブを stat していた（LunaticOS 0174） | なし |
-| 0241 | ntdll・mountmgr: ReactOS のシェルの「取り出し」で、マウントしたディスク イメージ（と USB メモリ）を取り出す。ReactOS は `\\.\E:` を開いて、ロック、`FSCTL_DISMOUNT_VOLUME`、取り出しの許可、`IOCTL_STORAGE_EJECT_MEDIA` を送るが、Wine はドライブの Unix のデバイス（ループ デバイスなど、root と disk のグループしか開けない）を開いてアクセス拒否になっていた。ユーザーが Unix のデバイスを開けないドライブは、DOS 名がリンクする mountmgr のデバイスを開き、mountmgr はディスク イメージと USB メモリへのディスマウントと取り出しの許可に応える（XP は mountmgr のボリュームを開くので前から動いていた。取り込みの確認で直したもの） | なし |
-| 0242 | mountmgr: ディスク イメージ（ループ デバイスの CD ドライブ）の `STORAGE_DEVICE_DESCRIPTOR` の BusType を `BusTypeFileBackedVirtual` にする（Windows でマウントした ISO と同じ。`ntddstor.h` に `BusTypeVirtual` と `BusTypeFileBackedVirtual` を足す）。XP の「ハードウェアの安全な取り外し」が、コンピュータ自身の CD ドライブを「ディスク イメージ」として出していた（取り込みの確認で直したもの） | なし |
-| 0243 | kernelbase: `GetDriveTypeW` がボリュームの GUID のパス（`\\?\Volume{...}\`）を受け付け、そのボリュームの種類を返す（最初のマウント ポイントに置き換える）。Windows 2000 の shell32 はドライブの種類をこのパスで聞き、DRIVE_UNKNOWN だとマイ コンピュータのドライブ名が化けていた。参照機の Windows 7 では `C:\` と同じ 3（`tests/expand-paths.c`） | すべてのプログラム |
+| 0241 | mountmgr: D-Bus の PropertiesChanged を UDisks2 のものだけ受け取る。ほかのサービスのシグナルのたびに CPU を使っていた（LunaticOS 0162） | なし |
+| 0242 | mountmgr: ボリュームの到着はマウントされたときに 1 回、取り外しも知らせる。UDisks2 の変化のたびに DBT_DEVICEARRIVAL を送り、ディスクの窓が何度も開いていた（LunaticOS 0163） | なし |
+| 0243 | mountmgr: マウントしたディスク イメージ（ループデバイスの CD・DVD）を「取り出し」でアンマウントする（LunaticOS 0164） | なし |
+| 0244 | mountmgr: USB メモリとメモリーカードを、1 つのドライブ文字の「リムーバブル ディスク」にする。パーティションの無いハイブリッドの USB メモリのディスク全体や、暗号化した USB メモリの外側にはドライブを作らない（LunaticOS 0168） | なし |
+| 0245 | mountmgr: USB メモリの「取り出し」と「ハードウェアの安全な取り外し」で、アンマウントして電源を切る（暗号化したものは先にロックする）（LunaticOS 0169） | なし |
+| 0246 | mountmgr: 外したドライブの文字を空ける。Wine を止めている間に抜いたものの残りも起動時に消す（LunaticOS 0170） | なし |
+| 0247 | ntdll: つながらないネットワーク ドライブがあっても、そのドライブ以外の処理を待たせない。Unix のパスを Windows のパスにするたびに全ドライブを stat していた（LunaticOS 0174） | なし |
+| 0248 | ntdll・mountmgr: ReactOS のシェルの「取り出し」で、マウントしたディスク イメージ（と USB メモリ）を取り出す。ReactOS は `\\.\E:` を開いて、ロック、`FSCTL_DISMOUNT_VOLUME`、取り出しの許可、`IOCTL_STORAGE_EJECT_MEDIA` を送るが、Wine はドライブの Unix のデバイス（ループ デバイスなど、root と disk のグループしか開けない）を開いてアクセス拒否になっていた。ユーザーが Unix のデバイスを開けないドライブは、DOS 名がリンクする mountmgr のデバイスを開き、mountmgr はディスク イメージと USB メモリへのディスマウントと取り出しの許可に応える（XP は mountmgr のボリュームを開くので前から動いていた。取り込みの確認で直したもの） | なし |
+| 0249 | mountmgr: ディスク イメージ（ループ デバイスの CD ドライブ）の `STORAGE_DEVICE_DESCRIPTOR` の BusType を `BusTypeFileBackedVirtual` にする（Windows でマウントした ISO と同じ。`ntddstor.h` に `BusTypeVirtual` と `BusTypeFileBackedVirtual` を足す）。XP の「ハードウェアの安全な取り外し」が、コンピュータ自身の CD ドライブを「ディスク イメージ」として出していた（取り込みの確認で直したもの） | なし |
+| 0250 | kernelbase: `GetDriveTypeW` がボリュームの GUID のパス（`\\?\Volume{...}\`）を受け付け、そのボリュームの種類を返す（最初のマウント ポイントに置き換える）。Windows 2000 の shell32 はドライブの種類をこのパスで聞き、DRIVE_UNKNOWN だとマイ コンピュータのドライブ名が化けていた。参照機の Windows 7 では `C:\` と同じ 3（`tests/expand-paths.c`） | すべてのプログラム |
 
-### ネットワーク ドライブ、共有、アカウント、アクセス権（0244〜0262）
+### ネットワーク ドライブ、共有、アカウント、アクセス権（0251〜0269）
 
 XP の「ネットワーク ドライブの割り当て」「共有」タブ、「ユーザー アカウント」を Linux（Samba とアカウント）につなぎ、ファイルのアクセス権を Linux の権限と合わせるものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0244 | mpr: 覚えたネットワーク ドライブを再接続し、UNC 名を答える。CONNECT_INTERACTIVE の接続もネットワーク プロバイダーに渡す（LunaticOS 0171） | なし |
-| 0245 | mpr: 「ネットワーク ドライブの割り当て」と「切断」で、XP の mprui.dll のダイアログを出す（stub で何も起きなかった）。Windows 2000 の mprui.dll の接頭辞の無い名前も使う（LunaticOS 0172） | あり |
-| 0246 | credui: CredUIInitControls が資格情報のコントロール（ユーザー名とパスワードの欄）を登録する。「別のユーザー名で接続」が開けなかった（LunaticOS 0173） | なし |
-| 0247 | mpr: ネットワーク プロバイダーのコンピュータと共有フォルダを XP のシェルがたどれるようにする（WNetGetProviderTypeW など）。「ワークグループのコンピュータを表示する」が開けなかった（LunaticOS 0175） | なし |
-| 0248 | netapi32: このコンピュータの共有の関数（NetShareAdd など）を、登録された共有プロバイダー（`linuxshare.dll`、Samba の usershare）に渡す。XP の「共有」タブでフォルダを共有できる（LunaticOS 0176） | あり（プロバイダーがあるとき） |
-| 0249 | hnetcfg: Wine にはファイアウォールが無いので、どのサービスも有効と答える。「共有」タブの項目がすべて灰色だった（LunaticOS 0177） | なし |
-| 0250 | advapi32: GetEffectiveRightsFromAclW を実装する（stub だった）。「ネットワーク ユーザーによるファイルの変更を許可する」の状態が分かるようにする（LunaticOS 0178） | なし |
-| 0251 | netapi32: このコンピュータのアカウントの関数（NetUserAdd など）を、登録されたアカウント プロバイダー（`linuxaccounts.dll`、Linux のユーザー）に渡す。XP の「ユーザー アカウント」が使う（LunaticOS 0179） | あり（プロバイダーがあるとき） |
-| 0252 | advapi32: プロバイダーのアカウントに LookupAccountSidW などで名前を付ける（LunaticOS 0181） | あり（プロバイダーがあるとき） |
-| 0253 | control: `control userpasswords2` で XP の「ユーザー アカウント」を開く（LunaticOS 0182） | あり |
-| 0254 | control: XP、ReactOS、Windows 2000 のシェルのセッションで、「ファイル名を指定して実行」の `control` と `control printers` が、シェルのコントロール パネルと「プリンタと FAX」を開く（`explorer.exe` にフォルダのパスを渡し、0090 でシェルの explorer に届く）。それぞれ Wine のコントロール パネルが開くか、何も開かなかった。Windows 7 の `control printers`（デバイスとプリンター）は変えない（取り込みの確認で直したもの）。XP のシェルでは `control desk.cpl` などのアプレットも、XP のシェルと同じく `C:\windows\rundll32.exe` と XP の shell32 で開く（前は Wine の 64bit の desk.cpl が開いた。LunaticOS 0210）。Windows 2000 のシェルでは `C:\win2k\win2k-rundll32.exe` と Windows 2000 の shell32 で開く | あり |
-| 0255 | advapi32: GetInheritanceSourceW と FreeInheritedFromArray を足す。持ち主だけが開けるフォルダの「共有」タブが開けなかった（LunaticOS 0183） | なし |
-| 0256 | server: XP のセッションで、自分のフォルダの DACL に Administrators も入れる。共有をやめたフォルダをもう一度共有できなかった（LunaticOS 0184） | あり（XP のセッション） |
-| 0257 | server: XP のセッションで、ホームフォルダ（マイ ドキュメント）をほかの人に開く DACL を受け付けない（LunaticOS 0185） | あり（XP のセッション） |
-| 0258 | advapi32: SetSecurityInfo で保護した DACL を保護したままにし、継承のエントリを重ねない（LunaticOS 0186） | なし |
-| 0259 | server: XP のセッションで、XP のアクセス権（DACL）を Linux の POSIX ACL とモードに反映し、Linux 側の権限から XP の DACL を作る。「共有」タブの文言どおりのことが Linux のプログラムにも効く（LunaticOS 0187） | あり（XP のセッション） |
-| 0260 | advapi32: TreeResetNamedSecurityInfoW を実装する（成功を返すだけの stub だった）。「このフォルダをプライベートにする」が中のファイルまで届く（LunaticOS 0188） | なし |
-| 0261 | server: XP のセッションで、保存した DACL は Linux の権限と合っている間だけ見せる。`chmod` の後も古い DACL が見えていた（LunaticOS 0189） | あり（XP のセッション） |
-| 0262 | advapi32: XP のセッションで、フォルダの新しい権限を中のファイルとフォルダにも反映する（LunaticOS 0190） | あり（XP のセッション） |
+| 0251 | mpr: 覚えたネットワーク ドライブを再接続し、UNC 名を答える。CONNECT_INTERACTIVE の接続もネットワーク プロバイダーに渡す（LunaticOS 0171） | なし |
+| 0252 | mpr: 「ネットワーク ドライブの割り当て」と「切断」で、XP の mprui.dll のダイアログを出す（stub で何も起きなかった）。Windows 2000 の mprui.dll の接頭辞の無い名前も使う（LunaticOS 0172） | あり |
+| 0253 | credui: CredUIInitControls が資格情報のコントロール（ユーザー名とパスワードの欄）を登録する。「別のユーザー名で接続」が開けなかった（LunaticOS 0173） | なし |
+| 0254 | mpr: ネットワーク プロバイダーのコンピュータと共有フォルダを XP のシェルがたどれるようにする（WNetGetProviderTypeW など）。「ワークグループのコンピュータを表示する」が開けなかった（LunaticOS 0175） | なし |
+| 0255 | netapi32: このコンピュータの共有の関数（NetShareAdd など）を、登録された共有プロバイダー（`linuxshare.dll`、Samba の usershare）に渡す。XP の「共有」タブでフォルダを共有できる（LunaticOS 0176） | あり（プロバイダーがあるとき） |
+| 0256 | hnetcfg: Wine にはファイアウォールが無いので、どのサービスも有効と答える。「共有」タブの項目がすべて灰色だった（LunaticOS 0177） | なし |
+| 0257 | advapi32: GetEffectiveRightsFromAclW を実装する（stub だった）。「ネットワーク ユーザーによるファイルの変更を許可する」の状態が分かるようにする（LunaticOS 0178） | なし |
+| 0258 | netapi32: このコンピュータのアカウントの関数（NetUserAdd など）を、登録されたアカウント プロバイダー（`linuxaccounts.dll`、Linux のユーザー）に渡す。XP の「ユーザー アカウント」が使う（LunaticOS 0179） | あり（プロバイダーがあるとき） |
+| 0259 | advapi32: プロバイダーのアカウントに LookupAccountSidW などで名前を付ける（LunaticOS 0181） | あり（プロバイダーがあるとき） |
+| 0260 | control: `control userpasswords2` で XP の「ユーザー アカウント」を開く（LunaticOS 0182） | あり |
+| 0261 | control: XP、ReactOS、Windows 2000 のシェルのセッションで、「ファイル名を指定して実行」の `control` と `control printers` が、シェルのコントロール パネルと「プリンタと FAX」を開く（`explorer.exe` にフォルダのパスを渡し、0090 でシェルの explorer に届く）。それぞれ Wine のコントロール パネルが開くか、何も開かなかった。Windows 7 の `control printers`（デバイスとプリンター）は変えない（取り込みの確認で直したもの）。XP のシェルでは `control desk.cpl` などのアプレットも、XP のシェルと同じく `C:\windows\rundll32.exe` と XP の shell32 で開く（前は Wine の 64bit の desk.cpl が開いた。LunaticOS 0210）。Windows 2000 のシェルでは `C:\win2k\win2k-rundll32.exe` と Windows 2000 の shell32 で開く | あり |
+| 0262 | advapi32: GetInheritanceSourceW と FreeInheritedFromArray を足す。持ち主だけが開けるフォルダの「共有」タブが開けなかった（LunaticOS 0183） | なし |
+| 0263 | server: XP のセッションで、自分のフォルダの DACL に Administrators も入れる。共有をやめたフォルダをもう一度共有できなかった（LunaticOS 0184） | あり（XP のセッション） |
+| 0264 | server: XP のセッションで、ホームフォルダ（マイ ドキュメント）をほかの人に開く DACL を受け付けない（LunaticOS 0185） | あり（XP のセッション） |
+| 0265 | advapi32: SetSecurityInfo で保護した DACL を保護したままにし、継承のエントリを重ねない（LunaticOS 0186） | なし |
+| 0266 | server: XP のセッションで、XP のアクセス権（DACL）を Linux の POSIX ACL とモードに反映し、Linux 側の権限から XP の DACL を作る。「共有」タブの文言どおりのことが Linux のプログラムにも効く（LunaticOS 0187） | あり（XP のセッション） |
+| 0267 | advapi32: TreeResetNamedSecurityInfoW を実装する（成功を返すだけの stub だった）。「このフォルダをプライベートにする」が中のファイルまで届く（LunaticOS 0188） | なし |
+| 0268 | server: XP のセッションで、保存した DACL は Linux の権限と合っている間だけ見せる。`chmod` の後も古い DACL が見えていた（LunaticOS 0189） | あり（XP のセッション） |
+| 0269 | advapi32: XP のセッションで、フォルダの新しい権限を中のファイルとフォルダにも反映する（LunaticOS 0190） | あり（XP のセッション） |
 
-### 印刷（0263〜0270）
+### 印刷（0270〜0277）
 
 winspool を CUPS のキュー、ジョブ、設定に合わせるものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0263 | winspool: FindFirstPrinterChangeNotification などを実装し、CUPS のプリンタの追加・変更・削除に追いつく。「プリンタと FAX」が CUPS のプリンタを表示する。PPD の取得は 2 秒で諦める（LunaticOS 0193） | なし |
-| 0264 | winspool: DevicePropertySheets と DocumentPropertySheets を足す。プリンタの「プロパティ」と「印刷設定」が開く（LunaticOS 0194） | なし |
-| 0265 | wineps: プロパティ ページで OK を押したときの選択を残す（LunaticOS 0195） | なし |
-| 0266 | winspool: EnumJobs で CUPS の印刷ジョブを返す。XP のキューの窓にジョブが出る（LunaticOS 0196） | なし |
-| 0267 | winspool: XP からのプリンタの一時停止とジョブの取り消しを CUPS に伝える（LunaticOS 0197） | なし |
-| 0268 | winspool: 「通常使うプリンタに設定」を CUPS の既定のプリンタにする（LunaticOS 0198） | あり |
-| 0269 | winspool: XP でプリンタを削除すると CUPS のキューも削除する（LunaticOS 0199） | CUPS への要求はあり |
-| 0270 | localspl: CUPS の印刷ジョブに、ASCII でない題名も全部渡す（変換先の大きさを len + 3 + 1 と渡していて、XP のテスト ページ「テスト ページ」が「テスト 」になっていた）。cups-pdf のファイル名は既定では PostScript の %%Title（wineps が ANSI のコード ページで書く）から付くので、`scripts/setup.sh` が PDF のプリンタの TitlePref を 1 にし、ジョブの題名から付けます（「テスト_ページ-job_23.pdf」。取り込みの確認で直したもの） | なし |
+| 0270 | winspool: FindFirstPrinterChangeNotification などを実装し、CUPS のプリンタの追加・変更・削除に追いつく。「プリンタと FAX」が CUPS のプリンタを表示する。PPD の取得は 2 秒で諦める（LunaticOS 0193） | なし |
+| 0271 | winspool: DevicePropertySheets と DocumentPropertySheets を足す。プリンタの「プロパティ」と「印刷設定」が開く（LunaticOS 0194） | なし |
+| 0272 | wineps: プロパティ ページで OK を押したときの選択を残す（LunaticOS 0195） | なし |
+| 0273 | winspool: EnumJobs で CUPS の印刷ジョブを返す。XP のキューの窓にジョブが出る（LunaticOS 0196） | なし |
+| 0274 | winspool: XP からのプリンタの一時停止とジョブの取り消しを CUPS に伝える（LunaticOS 0197） | なし |
+| 0275 | winspool: 「通常使うプリンタに設定」を CUPS の既定のプリンタにする（LunaticOS 0198） | あり |
+| 0276 | winspool: XP でプリンタを削除すると CUPS のキューも削除する（LunaticOS 0199） | CUPS への要求はあり |
+| 0277 | localspl: CUPS の印刷ジョブに、ASCII でない題名も全部渡す（変換先の大きさを len + 3 + 1 と渡していて、XP のテスト ページ「テスト ページ」が「テスト 」になっていた）。cups-pdf のファイル名は既定では PostScript の %%Title（wineps が ANSI のコード ページで書く）から付くので、`scripts/setup.sh` が PDF のプリンタの TitlePref を 1 にし、ジョブの題名から付けます（「テスト_ページ-job_23.pdf」。取り込みの確認で直したもの） | なし |
 
-### シェルの設定を Linux へ（0271〜0280）
+### シェルの設定を Linux へ（0278〜0287）
 
 シェルの設定のダイアログでの変更を、`WIN4WINE_SETTINGS` の補助（session/settings.c）を通して Linux に反映するものと、Windows のサービスの代わりです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0271 | ntdll・kernelbase・wineserver: XP の「日付と時刻」で、Linux の時計とタイムゾーンを変える。`SetLocalTime` などの時刻の変更（2 秒以上）とタイムゾーンの変更を、セッションの設定の補助（`session/settings.c`。systemd-timedated と polkit）に渡す。`SetDynamicTimeZoneInformation` も実装。動いている Wine も `/etc/localtime` の変化に気づく。XP と ReactOS のシェルでは、夏時間のないゾーンの夏時間の差を 0、夏時間の名前を標準時の名前にする（XP の実機と同じ。「東京 (夏時間)」と出ていた） | `WIN4WINE_SETTINGS`（XP の値は XP、ReactOS と Windows 2000 のシェル） |
-| 0272 | ntdll: Linux が NTP で同期しているときに手で時刻を設定すると、設定の補助（`settings time`）が先に同期を切ってから設定し（終了コード 2）、NtSetSystemTime が W32Time の `Parameters\Type` を NoSync にする。「インターネット時刻」は次に開いたとき同期がオフと出る。前は systemd-timedated が断り、「変更を保存できませんでした」になっていた | `WIN4WINE_SETTINGS` |
-| 0273 | user32・win32u: XP の「マウス」と「キーボード」で、Linux のポインタの速さ・加速・左右のボタンの入れ替えとキーのリピートを変える。`SystemParametersInfo` のこれらの値が変わると、5 つの値と順番の番号をセッションの設定の補助（`session/settings.c`）に渡す（X は xinput と xset、Wayland は labwc の rc.xml）。左右の入れ替えは X が行うので、Wine のキーの状態では入れ替えない。`SPI_SETMOUSESPEED` は Windows と同じく pvParam の速さを使う（uiParam が 0 のとき。XP の画面で速さが 0 になっていた） | `WIN4WINE_SETTINGS`（pvParam の速さはすべて） |
-| 0274 | powrprof・ntdll: XP の「電源オプション」で電源設定を一覧・変更・保存・削除し、選んだ設定のとおりにモニタを消してスタンバイにする。電源設定を XP と同じくレジストリに読み書きする（`HKCU\Control Panel\PowerCfg` と `HKLM\...\Controls Folder\PowerCfg`。Wine はスタブで、空の画面になっていた）。`ValidatePowerPolicies` を足し、`IsPwrSuspendAllowed` は S1〜S3 のどれかで可とする。`SystemPowerCapabilities` は Linux のできること（`/sys/power/state` の mem と disk、スワップ、ふた、電池）を返し、`SetSuspendState`（XP の「コンピュータの電源を切る」のスタンバイ）はセッションの設定の補助で logind にスタンバイ・休止状態を頼む。モニタとスタンバイの時間はセッション（`session/screen.c`）が読む | `WIN4WINE_SETTINGS`（レジストリの読み書きは、電源設定があるときすべて） |
-| 0275 | winepulse・mmdevapi・winmm: XP の「サウンドとオーディオ デバイス」と「ボリューム コントロール」で、Linux の音量とミュートを変え、ほかで変えた音量（キー、パネル、pavucontrol）にもついていく。音声ドライバに 2 つの呼び出し（音量とミュートの読み書き `endpoint_volume`、変化を待つ `wait_endpoint_change`）を足し、winepulse ではデバイスの PulseAudio・PipeWire のシンク・ソース（既定のデバイスは既定のもの）で行う（ほかのドライバは未実装のまま）。`IAudioEndpointVolume` はそれを使い、コールバックに変化を伝える（Wine は自分だけの値で、何も変えなかった）。XP と ReactOS のシェルでは、winmm のミキサーのマスターがその音量になり（XP と同じ。Wine はプロセスの音量）、1 チャンネルでソースのラインを持たず、`MM_MIXM_CONTROL_CHANGE` を送る。`MIXER_GETLINECONTROLSF_ONEBYID` はコントロールからラインを決める（ボリューム コントロールがコントロールを見つけられず、つまみが上に張り付いていた） | `WIN4WINE_SETTINGS`（ミキサーは XP、ReactOS と Windows 2000 のシェル） |
-| 0276 | user32・win32u: XP の「画面のプロパティ」（設定）で選んで残した解像度を、次のログオンでも使う。`CDS_UPDATEREGISTRY` で残したモードを当てたとき（`CDS_NORESET` で入れてから NULL で当てたときも）、セッションの設定ヘルパー（`display`）が X サーバーの出力のモードを記録し、次のログオンで当て直す（Wine はレジストリのモードを揮発性のキーに置き、セッションが終わると消えていた）。プログラムが自分のために変えたモードは記録しない。外部シェルでは、`SPI_SETWORKAREA` で決めた作業領域を、主モニターの矩形が変わったら捨てる（Windows と同じ。画面を小さくして戻すと、XP のデスクトップが小さい作業領域の大きさのまま残り、壁紙の右と下が描き直されなかった） | `WIN4WINE_SETTINGS`（作業領域は `WIN4WINE_EXTERNAL_SHELL`） |
-| 0277 | netapi32・dnsapi・kernelbase・advapi32・services・srvsvc・wineboot ほか: XP の「システムのプロパティ」（sysdm.cpl と、「コンピュータ名」タブの netid.dll）で、Linux のホスト名と説明を変える。コンピュータ名の変更（`SetComputerNameExW`）をセッションの設定ヘルパー（`hostname`。systemd-hostnamed と polkit）に渡し、Linux が受け付けない名前は `ERROR_INVALID_COMPUTERNAME`、断られたら `ERROR_ACCESS_DENIED` にする。「コンピュータの説明」（`NetServerGetInfo`・`NetServerSetInfo` の 101 のコメント）は Linux の pretty host name（`/etc/machine-info`、ヘルパーの `description`）。名前の確認（`I_NetNameValidate`、`NetValidateName`、`DnsNameCompareEx_W`、`DnsStatusString`。XP で測った答えのとおり。`DnsValidateName` は制御文字も不正な文字にする）、ワークグループ（`NetJoinDomain` がレジストリに残し、`LsaQueryInformationPolicy`・`NetGetJoinInformation`・`DsRoleGetPrimaryDomainInformation` がそれを返す。既定は XP と同じ WORKGROUP）を足す。「変更」が使えるよう、srvsvc が Workstation サービス（LanmanWorkstation）も動かし、wineboot が `Tcpip\Linkage` をアダプタごとに書く。services.exe は、共有プロセスのサービスを同じバイナリの動いているプロセス（svchost.exe）で始める（Wine はサービスごとに svchost.exe を起こしていた）。「詳細設定」の「起動と回復」と「ユーザー プロファイル」のために、`Rtl*BootStatusData`（bootstat.dat の無いときの答え）、`pSetupDoesUserHavePrivilege`、`DeleteProfile`（断る）、netid.dll のために msvcp60 の `char_traits::assign` を足す。ワークグループは Samba には渡さない | `WIN4WINE_SETTINGS`（Linux への変更だけ） |
-| 0278 | kernelbase・srvsvc・services: ReactOS の「システムのプロパティ」で、Linux のホスト名と説明を見て変える。`SetComputerNameExW` は Windows と同じく次の起動の名前（`NV Hostname`、`NV Domain`）も書く（ReactOS の netid.dll はそれを読み、フル コンピュータ名が「.」だった）。セッションでは services.exe がサービスに `WIN4WINE_SETTINGS` を渡し、Server と Workstation のサービスのプロセスがレジストリの説明（`srvcomment`。ReactOS は `NetServerSetInfo` を使わずここに書く）を見張って、初めは Linux の説明にし、変わったら `NetServerSetInfo`（パッチ 0277）で Linux に渡す（断られたら Linux の説明に戻す） | NV の値はすべて、ほかは `WIN4WINE_SETTINGS` |
-| 0279 | audiosrv: 「Windows Audio」サービス（AudioSrv）。動いていると報告するだけ（Wine の音声は各プロセスの中で動く）。Windows 7 の通知領域の音量アイコンはこのサービスが止まっていると × を付ける | すべて（wine.inf） |
-| 0280 | w32time: Windows Time サービス（W32Time）と w32time.dll を足し、Linux の NTP クライアントの代わりにする。セッションでは起動のたびに Linux の設定（同期するか、サーバー、前回の同期）をレジストリに写し、「日付と時刻」の「インターネット時刻」（XP・ReactOS・Windows 7）でのオン・オフを Linux に渡す（`session/settings.c ntp`、polkit）。パスワードが入らず Linux が変わらなかったときは、止められてもサービスは動き続け、自動で起動する設定に戻る（Windows 7 の「日付と時刻」は同期を切るときサービスを無効にして止め、動いているかで同期を表示するため）。「今すぐ更新」は systemd-timesyncd を再起動する。状態の関数（MS-W32T の `W32TimeQueryStatus` ほか）と設定の関数は Windows 7 で測った戻り値どおり。別のサーバーは Linux に渡さない（Linux のサーバーに戻る） | すべての prefix（Linux への反映はセッションだけ） |
+| 0278 | ntdll・kernelbase・wineserver: XP の「日付と時刻」で、Linux の時計とタイムゾーンを変える。`SetLocalTime` などの時刻の変更（2 秒以上）とタイムゾーンの変更を、セッションの設定の補助（`session/settings.c`。systemd-timedated と polkit）に渡す。`SetDynamicTimeZoneInformation` も実装。動いている Wine も `/etc/localtime` の変化に気づく。XP と ReactOS のシェルでは、夏時間のないゾーンの夏時間の差を 0、夏時間の名前を標準時の名前にする（XP の実機と同じ。「東京 (夏時間)」と出ていた） | `WIN4WINE_SETTINGS`（XP の値は XP、ReactOS と Windows 2000 のシェル） |
+| 0279 | ntdll: Linux が NTP で同期しているときに手で時刻を設定すると、設定の補助（`settings time`）が先に同期を切ってから設定し（終了コード 2）、NtSetSystemTime が W32Time の `Parameters\Type` を NoSync にする。「インターネット時刻」は次に開いたとき同期がオフと出る。前は systemd-timedated が断り、「変更を保存できませんでした」になっていた | `WIN4WINE_SETTINGS` |
+| 0280 | user32・win32u: XP の「マウス」と「キーボード」で、Linux のポインタの速さ・加速・左右のボタンの入れ替えとキーのリピートを変える。`SystemParametersInfo` のこれらの値が変わると、5 つの値と順番の番号をセッションの設定の補助（`session/settings.c`）に渡す（X は xinput と xset、Wayland は labwc の rc.xml）。左右の入れ替えは X が行うので、Wine のキーの状態では入れ替えない。`SPI_SETMOUSESPEED` は Windows と同じく pvParam の速さを使う（uiParam が 0 のとき。XP の画面で速さが 0 になっていた） | `WIN4WINE_SETTINGS`（pvParam の速さはすべて） |
+| 0281 | powrprof・ntdll: XP の「電源オプション」で電源設定を一覧・変更・保存・削除し、選んだ設定のとおりにモニタを消してスタンバイにする。電源設定を XP と同じくレジストリに読み書きする（`HKCU\Control Panel\PowerCfg` と `HKLM\...\Controls Folder\PowerCfg`。Wine はスタブで、空の画面になっていた）。`ValidatePowerPolicies` を足し、`IsPwrSuspendAllowed` は S1〜S3 のどれかで可とする。`SystemPowerCapabilities` は Linux のできること（`/sys/power/state` の mem と disk、スワップ、ふた、電池）を返し、`SetSuspendState`（XP の「コンピュータの電源を切る」のスタンバイ）はセッションの設定の補助で logind にスタンバイ・休止状態を頼む。モニタとスタンバイの時間はセッション（`session/screen.c`）が読む | `WIN4WINE_SETTINGS`（レジストリの読み書きは、電源設定があるときすべて） |
+| 0282 | winepulse・mmdevapi・winmm: XP の「サウンドとオーディオ デバイス」と「ボリューム コントロール」で、Linux の音量とミュートを変え、ほかで変えた音量（キー、パネル、pavucontrol）にもついていく。音声ドライバに 2 つの呼び出し（音量とミュートの読み書き `endpoint_volume`、変化を待つ `wait_endpoint_change`）を足し、winepulse ではデバイスの PulseAudio・PipeWire のシンク・ソース（既定のデバイスは既定のもの）で行う（ほかのドライバは未実装のまま）。`IAudioEndpointVolume` はそれを使い、コールバックに変化を伝える（Wine は自分だけの値で、何も変えなかった）。XP と ReactOS のシェルでは、winmm のミキサーのマスターがその音量になり（XP と同じ。Wine はプロセスの音量）、1 チャンネルでソースのラインを持たず、`MM_MIXM_CONTROL_CHANGE` を送る。`MIXER_GETLINECONTROLSF_ONEBYID` はコントロールからラインを決める（ボリューム コントロールがコントロールを見つけられず、つまみが上に張り付いていた） | `WIN4WINE_SETTINGS`（ミキサーは XP、ReactOS と Windows 2000 のシェル） |
+| 0283 | user32・win32u: XP の「画面のプロパティ」（設定）で選んで残した解像度を、次のログオンでも使う。`CDS_UPDATEREGISTRY` で残したモードを当てたとき（`CDS_NORESET` で入れてから NULL で当てたときも）、セッションの設定ヘルパー（`display`）が X サーバーの出力のモードを記録し、次のログオンで当て直す（Wine はレジストリのモードを揮発性のキーに置き、セッションが終わると消えていた）。プログラムが自分のために変えたモードは記録しない。外部シェルでは、`SPI_SETWORKAREA` で決めた作業領域を、主モニターの矩形が変わったら捨てる（Windows と同じ。画面を小さくして戻すと、XP のデスクトップが小さい作業領域の大きさのまま残り、壁紙の右と下が描き直されなかった） | `WIN4WINE_SETTINGS`（作業領域は `WIN4WINE_EXTERNAL_SHELL`） |
+| 0284 | netapi32・dnsapi・kernelbase・advapi32・services・srvsvc・wineboot ほか: XP の「システムのプロパティ」（sysdm.cpl と、「コンピュータ名」タブの netid.dll）で、Linux のホスト名と説明を変える。コンピュータ名の変更（`SetComputerNameExW`）をセッションの設定ヘルパー（`hostname`。systemd-hostnamed と polkit）に渡し、Linux が受け付けない名前は `ERROR_INVALID_COMPUTERNAME`、断られたら `ERROR_ACCESS_DENIED` にする。「コンピュータの説明」（`NetServerGetInfo`・`NetServerSetInfo` の 101 のコメント）は Linux の pretty host name（`/etc/machine-info`、ヘルパーの `description`）。名前の確認（`I_NetNameValidate`、`NetValidateName`、`DnsNameCompareEx_W`、`DnsStatusString`。XP で測った答えのとおり。`DnsValidateName` は制御文字も不正な文字にする）、ワークグループ（`NetJoinDomain` がレジストリに残し、`LsaQueryInformationPolicy`・`NetGetJoinInformation`・`DsRoleGetPrimaryDomainInformation` がそれを返す。既定は XP と同じ WORKGROUP）を足す。「変更」が使えるよう、srvsvc が Workstation サービス（LanmanWorkstation）も動かし、wineboot が `Tcpip\Linkage` をアダプタごとに書く。services.exe は、共有プロセスのサービスを同じバイナリの動いているプロセス（svchost.exe）で始める（Wine はサービスごとに svchost.exe を起こしていた）。「詳細設定」の「起動と回復」と「ユーザー プロファイル」のために、`Rtl*BootStatusData`（bootstat.dat の無いときの答え）、`pSetupDoesUserHavePrivilege`、`DeleteProfile`（断る）、netid.dll のために msvcp60 の `char_traits::assign` を足す。ワークグループは Samba には渡さない | `WIN4WINE_SETTINGS`（Linux への変更だけ） |
+| 0285 | kernelbase・srvsvc・services: ReactOS の「システムのプロパティ」で、Linux のホスト名と説明を見て変える。`SetComputerNameExW` は Windows と同じく次の起動の名前（`NV Hostname`、`NV Domain`）も書く（ReactOS の netid.dll はそれを読み、フル コンピュータ名が「.」だった）。セッションでは services.exe がサービスに `WIN4WINE_SETTINGS` を渡し、Server と Workstation のサービスのプロセスがレジストリの説明（`srvcomment`。ReactOS は `NetServerSetInfo` を使わずここに書く）を見張って、初めは Linux の説明にし、変わったら `NetServerSetInfo`（パッチ 0284）で Linux に渡す（断られたら Linux の説明に戻す） | NV の値はすべて、ほかは `WIN4WINE_SETTINGS` |
+| 0286 | audiosrv: 「Windows Audio」サービス（AudioSrv）。動いていると報告するだけ（Wine の音声は各プロセスの中で動く）。Windows 7 の通知領域の音量アイコンはこのサービスが止まっていると × を付ける | すべて（wine.inf） |
+| 0287 | w32time: Windows Time サービス（W32Time）と w32time.dll を足し、Linux の NTP クライアントの代わりにする。セッションでは起動のたびに Linux の設定（同期するか、サーバー、前回の同期）をレジストリに写し、「日付と時刻」の「インターネット時刻」（XP・ReactOS・Windows 7）でのオン・オフを Linux に渡す（`session/settings.c ntp`、polkit）。パスワードが入らず Linux が変わらなかったときは、止められてもサービスは動き続け、自動で起動する設定に戻る（Windows 7 の「日付と時刻」は同期を切るときサービスを無効にして止め、動いているかで同期を表示するため）。「今すぐ更新」は systemd-timesyncd を再起動する。状態の関数（MS-W32T の `W32TimeQueryStatus` ほか）と設定の関数は Windows 7 で測った戻り値どおり。別のサーバーは Linux に渡さない（Linux のサーバーに戻る） | すべての prefix（Linux への反映はセッションだけ） |
 
-### ReactOS の設定（0281〜0282）
+### ReactOS の設定（0288〜0289）
 
 ReactOS のシェルの設定のアプレットのためのものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0281 | setupapi・winmm: ReactOS のシェルのタスクバーに ReactOS の音量と電源のアイコン（stobject.dll）を出す。stobject.dll が読み込めるよう `CM_Request_Device_Eject_ExA`・`ExW` を足す（スタブ）。ReactOS のシェルでは、ミキサーのマスターのミュートをコントロール 0、音量を 1 にする（ReactOS の音量アイコンはミュートのコントロールを探す前に戻り、コントロール 0 をミュートとして読むので、音量が 0 でない限りミュートの絵になっていた）。ReactOS のボリューム コントロールとサウンドは種類でコントロールを探す | エクスポートはすべて、番号は ReactOS のシェル |
-| 0282 | uxtheme: ReactOS のシェルの時計は、パッチ 0080（XP の時計の窓のサブクラス）を使わず自分で描く。0080 は背景を通知領域への `WM_PRINTCLIENT` で描くが、ReactOS の通知領域はそれを扱わないので、1 分ごとの時刻が前の時刻に重なっていた | ReactOS のシェル |
+| 0288 | setupapi・winmm: ReactOS のシェルのタスクバーに ReactOS の音量と電源のアイコン（stobject.dll）を出す。stobject.dll が読み込めるよう `CM_Request_Device_Eject_ExA`・`ExW` を足す（スタブ）。ReactOS のシェルでは、ミキサーのマスターのミュートをコントロール 0、音量を 1 にする（ReactOS の音量アイコンはミュートのコントロールを探す前に戻り、コントロール 0 をミュートとして読むので、音量が 0 でない限りミュートの絵になっていた）。ReactOS のボリューム コントロールとサウンドは種類でコントロールを探す | エクスポートはすべて、番号は ReactOS のシェル |
+| 0289 | uxtheme: ReactOS のシェルの時計は、パッチ 0080（XP の時計の窓のサブクラス）を使わず自分で描く。0080 は背景を通知領域への `WM_PRINTCLIENT` で描くが、ReactOS の通知領域はそれを扱わないので、1 分ごとの時刻が前の時刻に重なっていた | ReactOS のシェル |
 
-### 音量とサウンド（0283〜0289）
+### 音量とサウンド（0290〜0296）
 
 通知領域の音量と、サウンドのダイアログ、サウンド スキームの音のためのものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0283 | mmdevapi: `EnumAudioEndpoints` のマスクを Windows 7 と同じく調べる（状態のビットも 28〜30 ビットも無いときだけ `E_INVALIDARG`、ほかのビットは無視）。Windows 7 の「サウンド」（mmsys.cpl）は 0x1000000f を渡す。テストつき | すべて |
-| 0284 | mmdevapi: オーディオ エンドポイントに Windows 7 と同じアイコンのプロパティ（mmres.dll の形状ごとのアイコン）を持たせる。Windows 7 の音量ミキサーはアイコンの無い装置を出さず、通知領域の音量アイコンは「オーディオ出力デバイスがインストールされていません」になる | すべて |
-| 0285 | mmdevapi, winepulse.drv: 装置の `IAudioMeterInformation`（ピーク メーター）。winepulse は出力先のモニター ソースからピークを読む。ほかのドライバーは未実装を返し、メーターは無音になる | すべて（メーターが動くのは PulseAudio のみ） |
-| 0286 | mmdevapi: Windows 7 のセッションの 64bit のプログラムで、装置が Windows 7 の「サウンド」（mmsys.cpl）の求める文書の無いインターフェース `{ed899cbb-…}` を返す。5 番目と 9 番目のメソッドでデバイスの状態を渡し（Windows 7 で測った形）、ほかは呼び出し側のデータを変えずに成功する。無いと「オーディオ デバイスがインストールされていません」と出ていた。「準備完了」「既定のデバイス」、既定のデバイスの印、レベル メーターが出て、無いデバイスは出ない | Windows 7 のシェル（64bit） |
-| 0287 | win32u・user32: MessageBeep が Windows と同じくサウンド スキームの音を鳴らす（MB_OK と 0xffffffff は「一般の警告音」`.Default`、MB_ICONHAND は `SystemHand`、MB_ICONQUESTION は `SystemQuestion`、MB_ICONEXCLAMATION は `SystemExclamation`、MB_ICONASTERISK は `SystemAsterisk`。音の無いイベントは鳴らさない）。user32 のコールバック（NtUserSoundEvent。WoW64 の変換つき）が winmm の PlaySoundW で鳴らし、失敗したときだけ X のベル。メッセージ ボックスは出たときにアイコンの音を鳴らす。前は X のベルだけで、メッセージ ボックスは鳴らなかった | XP、Windows 7 と Windows 2000 のシェル（ReactOS はスキームが無いのでベルのまま） |
-| 0288 | winmm: Windows と同じく、Drivers32 の `midi` と `midi1`〜`midi9` の MIDI ドライバーを読み込み、マッパーより前に自分の番号を持たせる。XP のセッションはここに DirectMusic のシンセのドライバー（`swsynth.dll`、XP の gm.dls）を置き、MIDI がソフト シンセで鳴る（LunaticOS 0207） | すべて（値が無ければ変わらない） |
-| 0289 | winmm: `waveOutMessage`・`waveInMessage` の `DRVM_MAPPER_PREFERRED_GET` が、先にデバイスを一覧してから既定のデバイスを答える（Windows はプロセスの最初の呼び出しでも既定のデバイスを返す）。前はプロセスで最初の winmm の呼び出しだと -1（デバイス無し）を返し、Windows 2000 の stobject.dll が続く `mixerGetID` に失敗して、通知領域の音量のアイコンを出さなかった | なし |
+| 0290 | mmdevapi: `EnumAudioEndpoints` のマスクを Windows 7 と同じく調べる（状態のビットも 28〜30 ビットも無いときだけ `E_INVALIDARG`、ほかのビットは無視）。Windows 7 の「サウンド」（mmsys.cpl）は 0x1000000f を渡す。テストつき | すべて |
+| 0291 | mmdevapi: オーディオ エンドポイントに Windows 7 と同じアイコンのプロパティ（mmres.dll の形状ごとのアイコン）を持たせる。Windows 7 の音量ミキサーはアイコンの無い装置を出さず、通知領域の音量アイコンは「オーディオ出力デバイスがインストールされていません」になる | すべて |
+| 0292 | mmdevapi, winepulse.drv: 装置の `IAudioMeterInformation`（ピーク メーター）。winepulse は出力先のモニター ソースからピークを読む。ほかのドライバーは未実装を返し、メーターは無音になる | すべて（メーターが動くのは PulseAudio のみ） |
+| 0293 | mmdevapi: Windows 7 のセッションの 64bit のプログラムで、装置が Windows 7 の「サウンド」（mmsys.cpl）の求める文書の無いインターフェース `{ed899cbb-…}` を返す。5 番目と 9 番目のメソッドでデバイスの状態を渡し（Windows 7 で測った形）、ほかは呼び出し側のデータを変えずに成功する。無いと「オーディオ デバイスがインストールされていません」と出ていた。「準備完了」「既定のデバイス」、既定のデバイスの印、レベル メーターが出て、無いデバイスは出ない | Windows 7 のシェル（64bit） |
+| 0294 | win32u・user32: MessageBeep が Windows と同じくサウンド スキームの音を鳴らす（MB_OK と 0xffffffff は「一般の警告音」`.Default`、MB_ICONHAND は `SystemHand`、MB_ICONQUESTION は `SystemQuestion`、MB_ICONEXCLAMATION は `SystemExclamation`、MB_ICONASTERISK は `SystemAsterisk`。音の無いイベントは鳴らさない）。user32 のコールバック（NtUserSoundEvent。WoW64 の変換つき）が winmm の PlaySoundW で鳴らし、失敗したときだけ X のベル。メッセージ ボックスは出たときにアイコンの音を鳴らす。前は X のベルだけで、メッセージ ボックスは鳴らなかった | XP、Windows 7 と Windows 2000 のシェル（ReactOS はスキームが無いのでベルのまま） |
+| 0295 | winmm: Windows と同じく、Drivers32 の `midi` と `midi1`〜`midi9` の MIDI ドライバーを読み込み、マッパーより前に自分の番号を持たせる。XP のセッションはここに DirectMusic のシンセのドライバー（`swsynth.dll`、XP の gm.dls）を置き、MIDI がソフト シンセで鳴る（LunaticOS 0207） | すべて（値が無ければ変わらない） |
+| 0296 | winmm: `waveOutMessage`・`waveInMessage` の `DRVM_MAPPER_PREFERRED_GET` が、先にデバイスを一覧してから既定のデバイスを答える（Windows はプロセスの最初の呼び出しでも既定のデバイスを返す）。前はプロセスで最初の winmm の呼び出しだと -1（デバイス無し）を返し、Windows 2000 の stobject.dll が続く `mixerGetID` に失敗して、通知領域の音量のアイコンを出さなかった | なし |
 
-### ネットワーク接続（0290〜0315）
+### ネットワーク接続（0297〜0322）
 
 XP、ReactOS と Windows 7 の「ネットワーク接続」と TCP/IP の設定を、Linux のインターフェースにつなぐものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0290 | iphlpapi: GetAdaptersInfo の DhcpEnabled を、Windows と同じくアダプタの TCP/IP の設定（`Tcpip\Parameters\Interfaces\{GUID}` の `EnableDHCP`）から答える（値が無ければ前と同じく TRUE）。前はいつも TRUE で、ReactOS の TCP/IP の画面がいつも「自動的に取得する」だった | 値のある prefix（ReactOS のシェルの prefix）だけ変わる |
-| 0291 | setupapi: ReactOS のシェルのセッションで、ネットワーク アダプタのクラス（すべてのクラス）を数えるとき、Linux の Ethernet と無線のインターフェイスを Windows のクラス インストーラと同じ形のデバイスにする（`Enum\Root\NET`、ドライバのキーの `NetCfgInstanceId`、接続の名前、TCP/IP の設定。設定の補助の `adapters` から）。TCP/IP の設定の変更を待ち、変わったアダプタの設定を NetworkManager のプロファイルに渡す（`ipv4-set`）。前は ReactOS のネットワーク接続が空だった | ReactOS のシェル、設定の補助のあるセッション |
-| 0292 | setupapi: `pSetupLoadIndirectString`（`@inf,%str%;既定` は `DriverStore\<言語>\<inf>_loc` の訳から、`@module,-id` はモジュールの文字列から。戻り値とエラーは Windows 7 で測ったとおり）、デバイスのクラスのイメージ リストとアイコン（`IconPath` から）、`SetupDiGetDeviceInfoListClass` などを持つ。Windows 7 のセッションでは 0291 のアダプタのドライバのキーに Windows 7 と同じ値（`ComponentId`、インターフェイスの種類、バインド）を書き、アダプタが変わったらバインド（`Control\Network\Config`）を消して netcfgx.dll に作り直させる。読み直す前に待っている設定を NetworkManager に渡す。前は接続のプロパティにコンポーネントが無く、TCP/IP のプロパティが開かなかった | 新しい関数はすべて、アダプタのキーは ReactOS と Windows 7 のシェル、バインドは Windows 7 のシェル |
-| 0293 | setupapi: XP のシェルのセッションでも 0291 のネットワーク アダプタのデバイスを書き、XP の netcfgx.dll が読むドライバのキーの値（`Linkage` の `Export`、上のバインドは TCP/IP だけ。Windows 2000 も同じ）を書く。接続の名前は XP の「ローカル エリア接続」。デバイスの `ConfigFlags` を残し、無効にした接続はプロファイルが有効になるまで無効のまま。設定の補助が一覧を出せなかったときはデバイスを消さない | XP、ReactOS、Windows 7 と Windows 2000 のシェル |
-| 0294 | rasdlg: `RasUserGetManualDial`（手動ダイヤルしない。管理者と同じ）、`RasUserEnableManualDial`、`RasUserPrefsDlg` を持つ（Windows 7 のネットワーク接続の netshell.dll が import して、前は開くと止まった） | すべて（新しい関数だけ） |
-| 0295 | combase: `InprocServer32` に `LocalServerInProcess` のあるクラスは、ローカル サーバーとして求められたときもプロセスの中に作る（Windows 7 のネットワーク接続はサービスの接続マネージャーを求め、prefix にそのサービスは無い） | その値のあるクラス（Windows 7 の prefix の netman.dll のクラス） |
-| 0296 | netman: 接続マネージャーと LAN の接続マネージャーが、ネットワーク アダプタ（0292 の Linux のインターフェイス）の LAN 接続を数え、`INetConnection`（名前、状態、プロパティ）と `INetLanConnection`（デバイスの GUID）、LAN 接続の作成を持つ。netcon.idl にそのインターフェイス。前は netman.dll がクラスを持たず、Windows 7 のネットワーク接続が空だった | netman.dll を使うもの（Windows 7 のネットワーク接続） |
-| 0297 | iphlpapi: Windows 7 の tcpipcfg.dll が使う `Internal*` の関数（ストア: 0 保存した設定、1 今の設定、2 両方。Windows 7 で測ったとおり）と `Initialize*Entry`、`ConvertIpv4MaskToLength` を持つ。保存した設定はアダプタのレジストリの TCP/IP の設定で、0292 が NetworkManager に渡す。前は TCP/IP のプロパティが開くと止まった | すべて（新しい関数だけ） |
-| 0298 | dnsapi、dhcpcsvc、mswsock: TCP/IP のプロパティが「OK」で呼ぶ `DnsQueryConfigDword`、`DnsSetConfigDword`、`DnsResolverOp`、`DhcpHandlePnPEvent`、`MigrateWinsockConfiguration` が成功を返す（設定そのものはレジストリから 0297 で渡る） | すべて（新しい関数だけ） |
-| 0299 | rpcrt4: `RpcMgmtInqServerPrincName(A/W)` が `RPC_S_BINDING_HAS_NO_AUTH` を返す（Windows 7 の接続の「状態」が NLA のサーバーに聞いて、前は止まった） | すべて（新しい関数だけ） |
-| 0300 | netman: LAN 接続の「名前の変更」が名前を `Control\Network\{クラス}\{GUID}\Connection` の `Name` に書く（Windows と同じ場所。前は何もしなかった） | netman.dll の LAN 接続 |
-| 0301 | rtutils: トレースの API の残り（`TraceDeregister*`、`TracePrintf*`、`TraceVprintfEx*`、`TracePutsEx*`）が成功を返し、rtutils のチャンネルに出す（XP の netshell.dll と 802.1X の DLL が import して、前は読み込めなかった） | すべて（新しい関数だけ） |
-| 0302 | mprapi: `MprAdminServerConnect` が `RPC_S_UNKNOWN_IF` を返す（ルーティングとリモート アクセスのサービスが無いときの XP の値。XP で測った）。`MprAdminServerDisconnect`、`MprConfigServerDisconnect`、`MprConfigBufferFree` も持つ（XP の TCP/IP のプロパティが「OK」で呼ぶ） | すべて（新しい関数だけ） |
-| 0303 | netman: XP のネットワーク接続のためのグループ ポリシーのクラス（`{BA126AD8-...}`、どの変更も許す）、XP の形の `INetLanConnection` の情報（通知領域のアイコンと接続が限られたときの通知のチェック。接続のキーに残す）、アイコンを出す接続の特性 0x10、接続マネージャーの接続ポイント（`INetConnectionNotifySink` に、状態、アドレス、名前、プロパティの変化を XP で測った順で知らせる。Windows 2000 のシェルではプロパティの変化を `NETCON_PROPERTIES` の形で渡す。リンクは `MediaConnectState` で見る）、「無効にする」「有効にする」（Linux のインターフェイスを設定の補助で切断・接続し、デバイスを無効の印にする） | netman.dll の LAN 接続（XP の形と特性は XP と Windows 2000 のシェルだけ） |
-| 0304 | ndis.sys: XP の接続の「状態」が使う `IOCTL_NDIS_RESERVED7`（OID の一覧を受け取り、{OID, 大きさ, 値} を並べて返す。XP で測った形）で、カウンター、リンクの速度、メディアの状態、接続している秒数を返す。どちらの ioctl もインターフェイスの今の値を読む（nsiproxy.sys と同じプロセスなので、要求を保留して別のスレッドで答える） | ndis.sys |
-| 0305 | nsiproxy.sys: インターフェイスのリンクの速度を `/sys/class/net/<名前>/speed` から読む（前は Linux では速度が無かった） | Linux |
-| 0306 | ndis.sys: インターフェイスごとに NetBIOS over TCP/IP のデバイス（`\Device\NetBT_Tcpip_{GUID}`）を作り、XP の「修復」が送る名前のキャッシュの消去（0x210078）と名前の解放・再登録（0x2100cc）に成功を返す（Wine は NetBIOS の名前を持たないので、することは無い。前はデバイスが無く「NetBT の消去」で止まった） | ndis.sys |
-| 0307 | iphlpapi: シェルのセッションで、`FlushIpNetTable` が設定の補助（`settings neigh-flush`）で Linux のインターフェイスの IPv4 の近隣を消す（root の補助を polkit が管理者のパスワードの後に動かす。断られたら `ERROR_ACCESS_DENIED`。前はスタブで、XP の「修復」が「ARP キャッシュの消去」で止まった） | シェルのセッションの `FlushIpNetTable` |
-| 0308 | dhcpcsvc: `DhcpAcquireParameters(ByBroadcast)` がリースを取り直す（設定の補助の `device 名前 renew` で NetworkManager のデバイスを接続し直す）、`DhcpStaticRefreshParams` が成功を返す（Linux は DNS に名前を動的に登録しない。前は XP の「修復」がこれらのスタブを呼んでシェルが終わった） | dhcpcsvc.dll |
-| 0309 | dhcpcsvc: `DhcpNotifyConfigChange(Ex)` と `DhcpFallbackRefreshParams` が成功を返す（XP の TCP/IP のプロパティが新しいアドレスを適用するときに DHCP に知らせる。アドレスは NetworkManager が自分で取る。前はスタブで、呼び出しが止まり XP が再起動を求めた） | dhcpcsvc.dll |
-| 0310 | tcpip.sys: 何もしない TCP/IP のドライバを Tcpip サービス（自動開始、NDIS・nsiproxy と同じ winedevice）として入れる（Wine の TCP/IP はホストのもの。XP の TCP/IP のプロパティは、これが動いていないと新しいアドレスに再起動を求めた） | 全 prefix の Tcpip サービス |
-| 0311 | dnsrslvr: DNS Client サービス（Dnscache。自動開始、W32Time などと同じ svchost）。動いて STOP・PARAMCHANGE を受けるだけ（名前はホストが引く。XP の TCP/IP のプロパティは、これが無いと新しいアドレスに再起動を求めた。XP SP3 で DNS Client を止めても再起動は求めないことを確かめた） | 全 prefix の Dnscache サービス |
-| 0312 | netprofm: Windows 7 の非公開の Network List Manager（{A47979D2-...}、`_INetworkListManager`。クラス・インターフェイス・メソッド名は Microsoft の公開シンボルから、値は Windows 7 で測った）をプロセス内で持つ。Linux のインターフェイスからネットワークを作り（ゲートウェイの MAC と DNS サフィックスで識別、「ネットワーク」「識別されていないネットワーク」）、Windows と同じく NetworkList のプロファイルに残し、3 秒ごとに見てイベントを送り、変わったら開いているネットワークと共有センターを F5 と同じく更新させる。アイコン（pnidui.dll のベンチなど）とプロパティ バッグも同じ形。公開のネットワークにもプロパティ バッグを付け、`GetNetwork` は失敗時に NULL を返す。ネットワークと共有センターの地図とネットワーク、通知領域のネットワーク アイコンが出る | クラスの登録は Windows 7 のシェルのみ（公開側の修正は全シェル） |
-| 0313 | netman: 接続ポイント コンテナ・接続ポイント・列挙子にも `IClientSecurity` を付ける（プロセス内なので何も変えない）。ネットワークのフライアウト（VAN.dll）の RasMM.dll がこれで止まっていた | Windows 7 のシェル（クラスの登録は Windows 7 のみ） |
-| 0314 | ndis.sys: Windows 2000 の接続の「状態」が使う `IOCTL_NDIS_QUERY_SELECTED_STATS` に、0304 の `IOCTL_NDIS_RESERVED7` と同じ形（ntddndis.h の `NDIS_STATISTICS_VALUE` を並べたもの）で答える。聞く OID は XP と同じ 14 個（トレースで確かめた）。前は失敗して「状態」のウィンドウが出なかった | なし |
-| 0315 | netcfgx: `NetClassInstaller`（すべての要求を SetupAPI の既定の処理に任せる `ERROR_DI_DO_DEFAULT`）と `NetPropPageProvider`（ページを足さない）。Windows 2000 の prefix はネットワークのクラスのインストーラにこの名前を書き（Windows と同じ）、64 ビットのプロセスが Linux のインターフェイスのデバイスのためにそれを呼ぶと、Wine のスタブで止まり、prefix の更新も止まっていた | なし |
+| 0297 | iphlpapi: GetAdaptersInfo の DhcpEnabled を、Windows と同じくアダプタの TCP/IP の設定（`Tcpip\Parameters\Interfaces\{GUID}` の `EnableDHCP`）から答える（値が無ければ前と同じく TRUE）。前はいつも TRUE で、ReactOS の TCP/IP の画面がいつも「自動的に取得する」だった | 値のある prefix（ReactOS のシェルの prefix）だけ変わる |
+| 0298 | setupapi: ReactOS のシェルのセッションで、ネットワーク アダプタのクラス（すべてのクラス）を数えるとき、Linux の Ethernet と無線のインターフェイスを Windows のクラス インストーラと同じ形のデバイスにする（`Enum\Root\NET`、ドライバのキーの `NetCfgInstanceId`、接続の名前、TCP/IP の設定。設定の補助の `adapters` から）。TCP/IP の設定の変更を待ち、変わったアダプタの設定を NetworkManager のプロファイルに渡す（`ipv4-set`）。前は ReactOS のネットワーク接続が空だった | ReactOS のシェル、設定の補助のあるセッション |
+| 0299 | setupapi: `pSetupLoadIndirectString`（`@inf,%str%;既定` は `DriverStore\<言語>\<inf>_loc` の訳から、`@module,-id` はモジュールの文字列から。戻り値とエラーは Windows 7 で測ったとおり）、デバイスのクラスのイメージ リストとアイコン（`IconPath` から）、`SetupDiGetDeviceInfoListClass` などを持つ。Windows 7 のセッションでは 0298 のアダプタのドライバのキーに Windows 7 と同じ値（`ComponentId`、インターフェイスの種類、バインド）を書き、アダプタが変わったらバインド（`Control\Network\Config`）を消して netcfgx.dll に作り直させる。読み直す前に待っている設定を NetworkManager に渡す。前は接続のプロパティにコンポーネントが無く、TCP/IP のプロパティが開かなかった | 新しい関数はすべて、アダプタのキーは ReactOS と Windows 7 のシェル、バインドは Windows 7 のシェル |
+| 0300 | setupapi: XP のシェルのセッションでも 0298 のネットワーク アダプタのデバイスを書き、XP の netcfgx.dll が読むドライバのキーの値（`Linkage` の `Export`、上のバインドは TCP/IP だけ。Windows 2000 も同じ）を書く。接続の名前は XP の「ローカル エリア接続」。デバイスの `ConfigFlags` を残し、無効にした接続はプロファイルが有効になるまで無効のまま。設定の補助が一覧を出せなかったときはデバイスを消さない | XP、ReactOS、Windows 7 と Windows 2000 のシェル |
+| 0301 | rasdlg: `RasUserGetManualDial`（手動ダイヤルしない。管理者と同じ）、`RasUserEnableManualDial`、`RasUserPrefsDlg` を持つ（Windows 7 のネットワーク接続の netshell.dll が import して、前は開くと止まった） | すべて（新しい関数だけ） |
+| 0302 | combase: `InprocServer32` に `LocalServerInProcess` のあるクラスは、ローカル サーバーとして求められたときもプロセスの中に作る（Windows 7 のネットワーク接続はサービスの接続マネージャーを求め、prefix にそのサービスは無い） | その値のあるクラス（Windows 7 の prefix の netman.dll のクラス） |
+| 0303 | netman: 接続マネージャーと LAN の接続マネージャーが、ネットワーク アダプタ（0299 の Linux のインターフェイス）の LAN 接続を数え、`INetConnection`（名前、状態、プロパティ）と `INetLanConnection`（デバイスの GUID）、LAN 接続の作成を持つ。netcon.idl にそのインターフェイス。前は netman.dll がクラスを持たず、Windows 7 のネットワーク接続が空だった | netman.dll を使うもの（Windows 7 のネットワーク接続） |
+| 0304 | iphlpapi: Windows 7 の tcpipcfg.dll が使う `Internal*` の関数（ストア: 0 保存した設定、1 今の設定、2 両方。Windows 7 で測ったとおり）と `Initialize*Entry`、`ConvertIpv4MaskToLength` を持つ。保存した設定はアダプタのレジストリの TCP/IP の設定で、0299 が NetworkManager に渡す。前は TCP/IP のプロパティが開くと止まった | すべて（新しい関数だけ） |
+| 0305 | dnsapi、dhcpcsvc、mswsock: TCP/IP のプロパティが「OK」で呼ぶ `DnsQueryConfigDword`、`DnsSetConfigDword`、`DnsResolverOp`、`DhcpHandlePnPEvent`、`MigrateWinsockConfiguration` が成功を返す（設定そのものはレジストリから 0304 で渡る） | すべて（新しい関数だけ） |
+| 0306 | rpcrt4: `RpcMgmtInqServerPrincName(A/W)` が `RPC_S_BINDING_HAS_NO_AUTH` を返す（Windows 7 の接続の「状態」が NLA のサーバーに聞いて、前は止まった） | すべて（新しい関数だけ） |
+| 0307 | netman: LAN 接続の「名前の変更」が名前を `Control\Network\{クラス}\{GUID}\Connection` の `Name` に書く（Windows と同じ場所。前は何もしなかった） | netman.dll の LAN 接続 |
+| 0308 | rtutils: トレースの API の残り（`TraceDeregister*`、`TracePrintf*`、`TraceVprintfEx*`、`TracePutsEx*`）が成功を返し、rtutils のチャンネルに出す（XP の netshell.dll と 802.1X の DLL が import して、前は読み込めなかった） | すべて（新しい関数だけ） |
+| 0309 | mprapi: `MprAdminServerConnect` が `RPC_S_UNKNOWN_IF` を返す（ルーティングとリモート アクセスのサービスが無いときの XP の値。XP で測った）。`MprAdminServerDisconnect`、`MprConfigServerDisconnect`、`MprConfigBufferFree` も持つ（XP の TCP/IP のプロパティが「OK」で呼ぶ） | すべて（新しい関数だけ） |
+| 0310 | netman: XP のネットワーク接続のためのグループ ポリシーのクラス（`{BA126AD8-...}`、どの変更も許す）、XP の形の `INetLanConnection` の情報（通知領域のアイコンと接続が限られたときの通知のチェック。接続のキーに残す）、アイコンを出す接続の特性 0x10、接続マネージャーの接続ポイント（`INetConnectionNotifySink` に、状態、アドレス、名前、プロパティの変化を XP で測った順で知らせる。Windows 2000 のシェルではプロパティの変化を `NETCON_PROPERTIES` の形で渡す。リンクは `MediaConnectState` で見る）、「無効にする」「有効にする」（Linux のインターフェイスを設定の補助で切断・接続し、デバイスを無効の印にする） | netman.dll の LAN 接続（XP の形と特性は XP と Windows 2000 のシェルだけ） |
+| 0311 | ndis.sys: XP の接続の「状態」が使う `IOCTL_NDIS_RESERVED7`（OID の一覧を受け取り、{OID, 大きさ, 値} を並べて返す。XP で測った形）で、カウンター、リンクの速度、メディアの状態、接続している秒数を返す。どちらの ioctl もインターフェイスの今の値を読む（nsiproxy.sys と同じプロセスなので、要求を保留して別のスレッドで答える） | ndis.sys |
+| 0312 | nsiproxy.sys: インターフェイスのリンクの速度を `/sys/class/net/<名前>/speed` から読む（前は Linux では速度が無かった） | Linux |
+| 0313 | ndis.sys: インターフェイスごとに NetBIOS over TCP/IP のデバイス（`\Device\NetBT_Tcpip_{GUID}`）を作り、XP の「修復」が送る名前のキャッシュの消去（0x210078）と名前の解放・再登録（0x2100cc）に成功を返す（Wine は NetBIOS の名前を持たないので、することは無い。前はデバイスが無く「NetBT の消去」で止まった） | ndis.sys |
+| 0314 | iphlpapi: シェルのセッションで、`FlushIpNetTable` が設定の補助（`settings neigh-flush`）で Linux のインターフェイスの IPv4 の近隣を消す（root の補助を polkit が管理者のパスワードの後に動かす。断られたら `ERROR_ACCESS_DENIED`。前はスタブで、XP の「修復」が「ARP キャッシュの消去」で止まった） | シェルのセッションの `FlushIpNetTable` |
+| 0315 | dhcpcsvc: `DhcpAcquireParameters(ByBroadcast)` がリースを取り直す（設定の補助の `device 名前 renew` で NetworkManager のデバイスを接続し直す）、`DhcpStaticRefreshParams` が成功を返す（Linux は DNS に名前を動的に登録しない。前は XP の「修復」がこれらのスタブを呼んでシェルが終わった） | dhcpcsvc.dll |
+| 0316 | dhcpcsvc: `DhcpNotifyConfigChange(Ex)` と `DhcpFallbackRefreshParams` が成功を返す（XP の TCP/IP のプロパティが新しいアドレスを適用するときに DHCP に知らせる。アドレスは NetworkManager が自分で取る。前はスタブで、呼び出しが止まり XP が再起動を求めた） | dhcpcsvc.dll |
+| 0317 | tcpip.sys: 何もしない TCP/IP のドライバを Tcpip サービス（自動開始、NDIS・nsiproxy と同じ winedevice）として入れる（Wine の TCP/IP はホストのもの。XP の TCP/IP のプロパティは、これが動いていないと新しいアドレスに再起動を求めた） | 全 prefix の Tcpip サービス |
+| 0318 | dnsrslvr: DNS Client サービス（Dnscache。自動開始、W32Time などと同じ svchost）。動いて STOP・PARAMCHANGE を受けるだけ（名前はホストが引く。XP の TCP/IP のプロパティは、これが無いと新しいアドレスに再起動を求めた。XP SP3 で DNS Client を止めても再起動は求めないことを確かめた） | 全 prefix の Dnscache サービス |
+| 0319 | netprofm: Windows 7 の非公開の Network List Manager（{A47979D2-...}、`_INetworkListManager`。クラス・インターフェイス・メソッド名は Microsoft の公開シンボルから、値は Windows 7 で測った）をプロセス内で持つ。Linux のインターフェイスからネットワークを作り（ゲートウェイの MAC と DNS サフィックスで識別、「ネットワーク」「識別されていないネットワーク」）、Windows と同じく NetworkList のプロファイルに残し、3 秒ごとに見てイベントを送り、変わったら開いているネットワークと共有センターを F5 と同じく更新させる。アイコン（pnidui.dll のベンチなど）とプロパティ バッグも同じ形。公開のネットワークにもプロパティ バッグを付け、`GetNetwork` は失敗時に NULL を返す。ネットワークと共有センターの地図とネットワーク、通知領域のネットワーク アイコンが出る | クラスの登録は Windows 7 のシェルのみ（公開側の修正は全シェル） |
+| 0320 | netman: 接続ポイント コンテナ・接続ポイント・列挙子にも `IClientSecurity` を付ける（プロセス内なので何も変えない）。ネットワークのフライアウト（VAN.dll）の RasMM.dll がこれで止まっていた | Windows 7 のシェル（クラスの登録は Windows 7 のみ） |
+| 0321 | ndis.sys: Windows 2000 の接続の「状態」が使う `IOCTL_NDIS_QUERY_SELECTED_STATS` に、0311 の `IOCTL_NDIS_RESERVED7` と同じ形（ntddndis.h の `NDIS_STATISTICS_VALUE` を並べたもの）で答える。聞く OID は XP と同じ 14 個（トレースで確かめた）。前は失敗して「状態」のウィンドウが出なかった | なし |
+| 0322 | netcfgx: `NetClassInstaller`（すべての要求を SetupAPI の既定の処理に任せる `ERROR_DI_DO_DEFAULT`）と `NetPropPageProvider`（ページを足さない）。Windows 2000 の prefix はネットワークのクラスのインストーラにこの名前を書き（Windows と同じ）、64 ビットのプロセスが Linux のインターフェイスのデバイスのためにそれを呼ぶと、Wine のスタブで止まり、prefix の更新も止まっていた | なし |
 
-### Windows 7 のコントロール パネル（0316〜0361）
+### Windows 7 のコントロール パネル（0323〜0368）
 
 Windows 7 のコントロール パネルとそのアプレット（日付と時刻、電源オプション、システム、画面、デバイス マネージャー、地域と言語、フォント、インターネット オプションなど）のためのものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0316 | comctl32・win32u: Windows 7 のシェルで、Windows キー（と Ctrl+Esc）が毎回スタートメニューを開き、開いていれば閉じる。タスクバーはスタート ボタンを押した状態にしてフォーカスを渡し、押した状態を「開いている」と見なす。Windows 7 ではボタンがフォーカスを失うと押した状態でなくなる（参照機でフックして確認）が、Wine のボタンは押したままで、次のキーが開いていないメニューを閉じていた（1 回おきに何も起きなかった。master でも同じ）。ボタンは WM_KILLFOCUS で押した状態を解き、開いたメニューが Windows キーを受けたときは前景を移さずにタスク リストを送る（取り込みの確認で直したもの） | あり（`WIN4WINE_SHELL=win7`） |
-| 0317 | cfgmgr32・combase・kernelbase・ntdll・ole32・rpcrt4・setupapi・winspool: Windows 7 の「デバイスとプリンター」。デバイスの木構造の根（`HTREE\ROOT\0`）と子・兄弟・親、根のプロパティ（コンピューターのコンテナー）、コンテナーの無いデバイスはコンピューターのコンテナー、デバイス ノードの状態、クラスのキーとプロパティ、プロパティ キーの一覧、private namespace（境界記述子）、CoSetProxyBlanket を受け入れる、CoDisconnectContext、CoCancelCall、WinSqmAddToStreamEx、NDR の相関式（FC_EXPR）、プリンターの変更通知の中身（全件の読み直し）、プリント サーバーのハンドルにサーバーの値（Architecture など）。参照機で根とデバイスのプロパティを確かめた（取り込みの確認で直したもの） | なし |
-| 0318 | user32: `CalculatePopupWindowPosition` を Windows 7 で測った規則（作業領域、揃えた辺を保つ寄せ方、除外矩形の避け方、`TPM_WORKAREA`、不正なフラグ）にする。Windows 7 の音量フライアウトがタスクバーに重なっていた。テストつき（測った 1260 通りすべて一致） | すべて |
-| 0319 | win32u, user32, server: Windows 7 のシェルでは、ダイアログ マネージャーが `WM_INITDIALOG` の後に最上位のダイアログへ `UIS_INITIALIZE` を送り、`DefWindowProc` は最後の入力がキーかマウスかでキーボードの手がかり（フォーカス枠、アクセス キーの下線）を出すか隠すかを決める。サーバーは最後の入力の種類を覚える | Windows 7 のシェル（サーバーの欄はすべて） |
-| 0320 | comctl32: Windows 7 のシェルでは、トラックバーのフォーカス枠を `UISF_HIDEFOCUS` に従わせる（マウスで開いた音量フライアウトに点線の枠が出ていた） | Windows 7 のシェル |
-| 0321 | kernelbase・kernel32: Windows 7 の「日付と時刻」（timedate.cpl）が使う暦の関数（`ConvertSystemTimeToCalDateTime`、`ConvertCalDateTimeToSystemTime`、`UpdateCalendarDayOfWeek`、`GetCalendarDateFormat(Ex)`、`IsTimeZoneRedirectionEnabled`）と、月のカレンダー（時計のフライアウト）が使う Vista の暦の関数（AdjustCalendarDate、GetCalendarDaysInMonth、GetCalendarWeekNumber など 9 個）。戻り値・引数の順・範囲・エラーは Windows 7 で測ったとおり。GetCalendarDateFormatEx と UpdateCalendarDayOfWeek は 1 年から。ja-JP の日付の書式（長い日付に曜日なし、短い日付 `yyyy/MM/dd`）、省略した月の名前（「1」）、元号の列挙と省略形を Windows 7 と同じにし、GetDateFormat の `gg` で元号が二度出ないようにする。無いと timedate.cpl が読み込めず、フライアウトにカレンダーが無かった。テスト付き | すべての prefix（書式は ja-JP） |
-| 0322 | wkscli・logoncli: Windows 7 が netapi32 から分けた DLL を、netapi32 への転送で足す（samcli、srvcli と同じ）。Windows 7 の「日付と時刻」が遅延読み込みする `NetGetJoinInformation` と `DsGetDcNameW` が失敗していた | すべての prefix |
-| 0323 | ntdll: Windows 7 のシェルでは、自分のマニフェストを持たない DLL が、読み込まれたときに有効なアクティベーション コンテキストを持つ（Windows 7 で測った動き）。「日付と時刻」のリンク（Common Controls 6 の SysLink）が作れなかった | Windows 7 のシェル |
-| 0324 | comctl32: Windows 7 のシェルでは、プロパティ シートの各ページを、そのページ自身のテンプレートのフォント（Common Controls 6 は `DS_SETFONT`、5 は `DS_SHELLFONT`）の単位で大きさを決める（Windows 7 で測った規則）。シートより大きなフォントのページが切れていた | Windows 7 のシェル |
-| 0325 | shell32: Windows 7 のシェルでは、`Control_RunDLL` がアプレットに送るメッセージの順を Windows 7 と同じにする（パラメータがあるときだけ `CPL_STARTWPARMSW`、0 なら `CPL_STARTWPARMSA`、どちらも開かなければ `CPL_DBLCLK`） | Windows 7 のシェル |
-| 0326 | shcore・shlwapi: Windows 7 の shlwapi の序数 630（`SHRegGetBoolValueFromHKCUHKLM`。HKCU に値があればそれだけで決め、なければ HKLM、なければ既定値。"1"/"yes"/"true" と "0"/"no"/"false"）と 631（`SHRegSetValue`）を、Windows 7 で測った動きどおりに足す。「日付と時刻」が 630 で「インターネット時刻」タブを足すかを決めていて、別の関数につながってタブが出なかった | すべての prefix |
-| 0327 | win32u, uxtheme: Windows 7 のシェルでは、キャプションのある最上位ウィンドウ（ダイアログ、メッセージ ボックス）の枠を、WS_THICKFRAME がなくてもサイズ変更枠の太さ（パディングを含めて 8 ピクセル、上は 30）にする。Windows 7 で各スタイルの窓の外形・クライアント・AdjustWindowRectEx を測ったとおり。広がった枠はサイズ変更しない（HTBORDER） | Windows 7 のシェル |
-| 0328 | shell32: Windows 7 のシェルでは、コントロール パネルのアプレットを、アプレットのアイコンを持つ隠れた「RunDLL」ウィンドウの持ち物にし、#32770 の小さいアイコンにアプレットのアイコンを入れ（キャプションに出る）、その下の最上位ウィンドウに WS_EX_APPWINDOW を付ける（タスク バーに出る）。Windows 7 の「日付と時刻」を測ったとおり | Windows 7 のシェル |
-| 0329 | powrprof: Windows 7 の電源オプションが使う電源プランの関数（`PowerEnumerate`、`PowerReadACValueIndex` などの読み書き、`PowerGetActiveScheme`・`PowerSetActiveScheme`、名前・説明・単位・範囲・選択肢、`PowerRestoreIndividualDefaultPowerScheme`）。値は Windows 7 と同じくレジストリの `Control\Power`（`PowerSettings` の既定値と `User\PowerSchemes` のプランの値）で、名前と単位は利用者の powrprof.dll.mui から読む。`PowerReadACValue`・`PowerReadDCValue` は、プランの番号が選ぶ「取りうる値」の `SettingValue` をその型で返す（プランのパーソナリティは既定のプランの GUID の REG_BINARY。電源オプションのページの「お気に入りのプラン」）。初めて変えるプランは先に `User\Default\PowerSchemes` に写し、「既定のプランの復元」はそこから戻す。前はほとんどがスタブで、詳細設定は空だった | すべて（Windows 7 の prefix だけがデータを持つ） |
-| 0330 | shell32: Windows 7 のセッションで、引数の無い「電源オプション」（`control powercfg.cpl`）は、powercpl.dll のページが登録されていればコントロール パネルの窓のページを開き、無ければ `powercfg.cpl,,3`（詳細設定）として開く。前は Windows 7 のコントロール パネルの窓のページを開こうとして何も出なかった | Windows 7 のセッション |
-| 0331 | netjoin: Windows 7 の netid.dll（システムのプロパティの「コンピューター名」タブ）が import する netjoin.dll と `NetpDomainJoinLicensingCheck`。Windows 7 Professional で測ったとおり、引数に関わらず 0 を返し、何も書かない。前は netjoin.dll が無く、タブが出なかった | すべて |
-| 0332 | netapi32: `NetpwNameValidate`。名前の種類（1〜13）ごとの使えない文字、長さの上限、空の名前、点と空白だけの名前、フラグを Windows 7 で測ったとおりに判定する（正しければ 0、正しくなければ `ERROR_INVALID_NAME`、知らない種類やフラグは `ERROR_INVALID_PARAMETER`）。前はスタブで、Windows 7 の「コンピューター名/ドメイン名の変更」の OK で落ちていた | すべて |
-| 0333 | ntdll: Windows 7 のセッションで、Windows 7 自身のプログラム（Wine のものでない .exe で、Windows のディレクトリ、`C:\w7`、Program Files の Windows NT と Microsoft Games にあるもの）も Windows 7 の Common Controls 6 を使う。システムのプロパティ（`SystemProperties*.exe`）のシートとページ（自分のマニフェストを持つ netid.dll が作るページ）を同じ Common Controls にし、prefix に入れた電卓、ペイント、WordPad、ゲームが動く。前はシートが Wine の、ページが Windows 7 の Common Controls で、Wine の PropertySheetW がページを写そうとして落ちていた。電卓は Wine の comctl32 に無い序数 392 を呼んで終わっていた | Windows 7 のセッション |
-| 0334 | ntdll: comctl32 を builtin で読むプログラム（Windows 7 のセッションの Wine のプログラム。control.exe など）は、Windows 7 の DLL が Common Controls 6 を求めても Wine の Common Controls 6 のままにする（前は 0126 が Windows 7 のものに向けて Wine の版 5 が読まれ、Edit が無くてマウスの「ハードウェア」タブが空だった） | Windows 7 のシェル |
-| 0335 | user32: Windows 7 のセッションで、`LoadImage` が 32bit のビットマップを大きさを変えて読むとき、`HALFTONE` でなく画素を繰り返して縮め、アルファを残す（Windows 7 で測ったとおり）。前はアルファが消え、Windows 7 のコントロール パネルの窓（shell32 の DirectUI）の絵が透明になって窓が空だった | Windows 7 のセッション |
-| 0336 | slc: `SLIsWindowsGenuineLocal` と、`SLGetSLIDList`・`SLGetPKeyInformation`・`SLGetProductSkuInformation`（Wine のほかのライセンスの問い合わせと同じく `SL_E_RIGHT_NOT_GRANTED`）、`SLRegisterEvent`・`SLUnregisterEvent`（成功）。型は SDK の文書のとおり。Windows 7 の「システム」のページ（systemcpl.dll）が import する。前は無いか例外を出すスタブで、ページの窓が落ちていた | すべて |
-| 0337 | control: Windows 7 のセッションで、`control system`（スタート メニューの「コンピューター」の「プロパティ」が起動する）が、Windows 7 の systemcpl.dll があれば Windows 7 と同じく「システム」のページ（`shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}`）を explorer.exe で開く。前は `Control_RunDLL` に渡して何も開かなかった | Windows 7 のセッション |
-| 0338 | rundll32: Windows 7 と ReactOS のセッションで、Wine の shell32 に無い入口（`Options_RunDLL`。コントロール パネルの「フォルダー オプション」、Windows 7 の「タスク バーと [スタート] メニュー」）を求められたら、同じコマンド ラインを、prefix が置く Wine の rundll32 の複製（シェル自身の DLL を使う名前）で動かし直す。Windows 7 は `C:\w7\w7-rundll32.exe`（64 ビット、`w4w win7 stage`）、ReactOS は `C:\ros\ros-rundll32.exe`（32 ビット、`w4w reactos stage`）。前は「入口が見つからない」で何も開かなかった。Wine の環境変数では、子プロセスが Windows 側の環境を Unix の環境に持たないので切り替えられない。Windows 2000 のセッションでは、shell32 の入口をすべて `C:\win2k\win2k-rundll32.exe`（32 ビット、`win2k.py`）で動かす（XP の rundll32 が XP の shell32 を使うのと同じ。Windows 2000 の「システム」は Wine の shell32 では落ちた） | Windows 7、ReactOS と Windows 2000 のセッション |
-| 0339 | shell32: Windows 7 のセッションで、コントロール パネルの項目の `"file.cpl",名前` の名前は applet を選ぶだけで、applet に引数として渡さない（「詳細な電源オプション」が名前を引数として受け取り、Windows 7 のコントロール パネルの窓のページを開こうとして何も開かなかった。引数なしなので 0330 の詳細設定が開く） | Windows 7 のシェル |
-| 0340 | setupapi: `pSetupIsBiDiLocalizedSystem(Ex)`（右から左に読む言語か）を持ち、FALSE を返す（Windows 7 のマウスとキーボードの「ハードウェア」タブの devmgr.dll が import して、前は起動で止まった） | すべて（新しい関数だけ） |
-| 0341 | comctl32: Windows 7 のセッションで、`LVS_EX_DOUBLEBUFFER` のリスト ビューは消去が無くても描くときに背景を塗る（前は窓の前の中身を重ね、サウンドのレベル メーターが濃い色になった） | Windows 7 のシェル |
-| 0342 | win32u, shell32: Windows 7 のセッションのコントロール パネルの項目（日付と時刻、マウスなど）を、実機と同じく既定の位置（39px 右・25px 下ずつずれ、作業領域の 1/4 を越えると戻る）に開く。前は画面の左上に開いた | Windows 7 のシェル |
-| 0343 | setupapi, cfgmgr32, newdev, advapi32, shell32: マウスとキーボードの「ハードウェア」タブに Linux のマウスとキーボードを、Windows 7 で測ったハードウェア ID とプロパティのデバイスとして出す（シェルの msmouse.inf・keyboard.inf・input.inf と照らす）。デバイス マネージャーのページが使う関数（クラスとデバイスのプロパティ、ハードウェア プロファイル、クラス インストールのパラメーター、`SetupDiLoadDeviceIcon` など）を持つ。前は一覧が空で、プロパティは未実装の関数で止まった | デバイスは XP・ReactOS・Windows 7・Windows 2000 のシェル。関数はすべて |
-| 0344 | user32, uxtheme, comctl32: Windows 7 では、親が WM_ERASEBKGND と WM_PRINTCLIENT の両方を DefWindowProc に任せたときだけ `DrawThemeParentBackground` が S_FALSE を返し、テーマ付きのチェック ボックスとラジオ ボタンはそのときだけ WM_CTLCOLORSTATIC のブラシで塗る（Windows 7 で測った）。前はいつも塗り、電源オプションのプランの行に灰色の帯が出た。DefWindowProc から uxtheme への新しいフックで判定する | Windows 7 のシェル |
-| 0345 | shell32: Windows 7 では `Control_RunDLL` の「file.cpl,アプレット,パラメーター」を位置で読む（`desk.cpl,Advanced,@Advanced` の 3 番目は @ で始まってもアプレットに渡す。Windows 7 で測った）。前は @ をアプレット番号と読み、画面の解像度ページが開いていた | Windows 7 のシェル |
-| 0346 | shell32: Windows 7 の themeui が使う「Display Control Panel HTML Extensions」クラス（{3FC0B520-...}、IBasePropPage と IObjectWithSite。メソッドの順は公開シンボルから）を追加。ページは出さない。前はクラスがなく、ウィンドウの色とデザインが開かなかった | Windows 7 のシェル |
-| 0347 | shell32: Windows 7 では Open Control Panel オブジェクト（{06622D85-...}、`IOpenControlPanel`。SDK に記載あり）を持ち、名前（System.ApplicationName）の項目を「すべてのコントロール パネル項目」の下にシェルの窓で開く（desk.cpl の `,,2` → 個人設定）。`Control_RunDLL` は引数なしと 3・4 の desk.cpl をディスプレイの「画面の解像度」にする（Windows 7 で測った。desk.cpl そのものはウィンドウの色とデザインを開く） | Windows 7 のシェル |
-| 0348 | control: Windows 7 のシェルでは `control /name 名前 [/page ページ]` を Open Control Panel オブジェクト（0347）で開く（Windows の記載どおり）。フライアウトの「ネットワークと共有センターを開く」が使う | Windows 7 のシェル |
-| 0349 | kernelbase: Windows 7 の「地域と言語」（intl.cpl）が kernel32 に求める関数。ポリシーの確認（NlsCheckPolicy は `Software\Policies\Microsoft\Control Panel\International` の値を HKCU、HKLM の順に読む）、変更の通知（何もせず成功）、言語の属性（GetUILanguageInfo/RtlGetUILanguageInfo） | すべてのプログラム |
-| 0350 | shcore, shlwapi: `SHCreateThreadWithHandle`（shlwapi の序数 615。記載あり）。`SHCreateThread` と同じで、作ったスレッドのハンドルを呼び出し元に渡す。Windows 7 の「ウィンドウの色とデザイン」（themeui）は、寸法・フォント・アイコンの間隔・フラットなメニューをこれで作ったスレッドから `SystemParametersInfoW` で設定する（参照機で themeui のインポートの記録で確かめた）。前は序数が無く、「適用」は「お待ちください」を出してレジストリの配色だけを書き、寸法が変わらなかった | すべてのプログラム |
-| 0351 | dwmapi: 64bit の DwmpRestartComposition（序数 103）と DwmpSetAssessmentUsage（序数 120）を S_OK に（デスクトップ ウィンドウ マネージャーが無いので、することはない。引数は読まない）。Windows 7 の個人設定がテーマを当てるときに呼び、stub で閉じていた | 64bit のプログラム（Windows 7 の themeui.dll） |
-| 0352 | shell32: Windows 7 の `IOpenControlPanel::Open`（0347）で、クラスに `Shell\Open\Command` のある項目（サウンド、マウス、キーボード、地域と言語、日付と時刻）はそのコマンドを、ページがあれば後ろに「 ,ページ」を付けて動かす（参照機の Windows 7 で調べた動き）。前はどれもコントロール パネルの窓で開き、個人設定の「サウンド」と「マウス ポインターの変更」が警告の印の窓になっていた | Windows 7 のシェル |
-| 0353 | shell32: Windows 7 の「デスクトップ アイコンの設定」（個人設定の「デスクトップ アイコンの変更」。desk.cpl が 0346 のオブジェクトに `IShellPropSheetExt` を求めて足すページ）。テンプレートと文字列は Windows 7 の shell32.dll.mui から。表示の切り替え（`HideDesktopIcons\NewStartPanel` と `ClassicStartMenu`）、アイコンの変更と既定値に戻す（HKCU の `Explorer\CLSID\{CLSID}\DefaultIcon`、ごみ箱は Full・Empty）、テーマによる変更の許可を参照機と同じ値で書き、デスクトップを F5 で更新する | Windows 7 のシェル |
-| 0354 | shell32: Windows 7 のシェルの `PickIconDlg`（記載あり）で、Windows 7 の「アイコンの変更」（shell32.dll.mui のダイアログ 1060）を出す。ファイルのアイコンの一覧（今のものを選ぶ。負の番号はリソースの ID）、参照（フィルターは文字列 9020）、アイコンの無いファイルの知らせ（8721）。「既定値に戻す」は出さない（参照機の「デスクトップ アイコンの設定」から開いたときと同じ）。前は stub で何も出なかった | Windows 7 のシェル（ほかは stub のまま） |
-| 0355 | win32u, uxtheme: Windows 7 のシェルでは、ウィンドウの寸法を Windows 7 と同じ形で返す。サブシステムの版が 6 以上のプログラムには `SPI_GETNONCLIENTMETRICS` の全体の構造体で枠とパディングの枠を分けて（Windows 7 ベーシックで 1 と 4）、古いプログラムには合計を枠に（参照機で 6.1 と 5.2 のプローブで確かめた）。`SPI_SET*` で設定したフォントは、名前の後ろのバイトも含めてそのまま返す。個人設定はテーマの設定する値とこれらをバイトごとに比べ、Windows 7 ベーシックとハイ コントラストのテーマが、当てた直後に開き直すと（再ログインの後も）「未保存のテーマ」になっていた。uxtheme の保存した寸法の戻しは両方の形を受ける。`GetSystemMetrics` の SM_CXFRAME は今までどおりすべてのプログラムにパディングを含めて返す | Windows 7 のシェル |
-| 0356 | comctl32: Windows 7 のシェルでは、コモン コントロール 6 のプロパティ シートのコールバックに、押したボタンを `PSCB_BUTTONPRESSED`（3。記載あり）で知らせる。OK と適用は表のページが `PSN_KILLACTIVE` を受け入れた後、`PSN_APPLY` の前、キャンセルのボタンは `PSN_QUERYCANCEL` の後、`PSN_RESET` の前（参照機でメッセージのフックと `tests/sheet-button-pressed.c` で確かめた順）。Windows 7 の「スクリーン セーバーの設定」はここで設定を書き、前は OK と適用を押しても何も保存されなかった。prsht.h に `PSCB_BUTTONPRESSED` を足す | Windows 7 のシェル |
-| 0357 | user32, win32u: Windows 7 のシェルでは、「ウィンドウの色とデザイン」のプレビューを Windows 7 と同じに描く。`DrawMenuBarTemp` はプログラムから呼ばれると毎回項目を並べ直し、クラシックのメニュー バーをメニュー バーの色で描き、渡された四角を書き換えない（Wine の非クライアント領域の描画は前のまま）。`DrawCaptionTempW` は窓もアイコンも無いときアイコンを描かず、場所も空けない。`LoadImageW` はシステムのアイコンとカーソルを `LR_SHARED` 無しでは読まない（記載あり。エラー 1813）。どれも参照機で `tests/preview-temp.c` で確かめた。前はタイトル バーを高くするとメニュー バーがアクティブな窓のタイトル バーに重なり、メニューはテーマの灰色の項目で、タイトル バーに既定のアイコンが出ていた | Windows 7 のシェル |
-| 0358 | win32u: Windows 7 のシェルでは、`SPI_SETNONCLIENTMETRICS` で寸法が変わると、開いているすべての窓（ほかのプロセスのものも）の枠を合わせ直す。位置とクライアント領域の大きさはそのままで、窓が大きさを変える（参照機の Windows 7 と同じ。`SPIF_SENDCHANGE` が無くても、`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓も。`tests/ncm-frames.c`）。窓のスレッドは `WM_WINE_NCMETRICS` を受けて、覚えている寸法とメニューのフォントを読み直す。前は開いていた窓が前の枠のままで、起動し直すまで変わらなかった。小さいアイコン（`SM_CXSMICON`）は、XP と違って Windows 7 ではメニューのボタンが大きくなっても 16 のまま（参照機で確かめた）で、Windows 7 のシェルでは XP の決め方を使わない | Windows 7 のシェル |
-| 0359 | win32u: Windows 7 と Windows 2000 のシェルでは、`SetSysColors` で変わったシステムの色を、ほかのプロセスも読み直す（すべてのトップレベルの窓のスレッドが `WM_WINE_SYSCOLORS` で読み直してから `WM_SYSCOLORCHANGE` を受ける。変わった色のブラシとペンは消さずに新しくする）。個人設定はテーマの色を別のプロセス（explorer /factory）から設定し、前は Windows クラシックにしてもデスクトップがログオン時の色（Windows 7 のテーマの黒）のまま、ログオンし直すまで変わらなかった | Windows 7、XP、ReactOS、Windows 2000 のシェル |
-| 0360 | win32u, winex11: Windows 7 のシェルでは、ほかのプロセスの窓に入れた子の窓（スクリーン セーバーの設定のプレビューで、`/p` で起動したスクリーン セーバーの窓）が描いたものを画面に出し、親が描き直しても残す。子の窓は親のトップレベルの X の窓に直接描くので、その DC を放すときにドライバーの描画を送り出し（`X11DRV_ReleaseDC`。0039 から GC を作るときには送らない）、子のプロセスは `WM_WINE_SURFACEREGION` でトップレベルに知らせて、トップレベルはそれからほかのプロセスの子の窓の場所を自分のサーフェスのクリップから除く（ピクセル形式のある子と同じ）。参照機では `WS_CLIPCHILDREN` の親が WM_PAINT でも GetDC でも子を塗りつぶさない（`tests/foreign-child.c`）。前は「ブランク」（1 度だけ黒く塗る）のプレビューに、ダイアログがプレビューの窓に描くデスクトップの絵が出ていた | Windows 7 と Windows 2000 のシェル |
-| 0361 | user32, win32u: Windows 7 のシェルでは、システムのカーソル（`LoadCursor(NULL, IDC_ARROW)` など）を `HKCU\Control Panel\Cursors` の配色のファイル（.cur と .ani）から読む（プロセスごとに 1 回）。Aero のファイルと空の値は今までどおり user32 のカーソル（セッションの X のカーソルのテーマ）。「マウスのプロパティ」やテーマで選んだ配色が保存されるだけで出ていなかった。配色が変わると起動中のプログラムにもすぐ反映する: `SPI_SETCURSORS` を成功にして、フラグによらず `WM_SETTINGCHANGE`（SPI_SETCURSORS）を送る（マウスのダイアログは `SPIF_SENDCHANGE` だけを渡す）。user32 はプロセスの共有のシステム カーソルを配色のファイルでも自前のものでも 1 つのハンドルで持ち、通知を受けると値の変わったカーソルを読み、新しい絵をそのハンドルに入れ替える（`NtUserCallTwoParam_ReplaceCursor`。ドライバーは X のカーソルを作り直す）。参照機と同じく `LoadCursor(NULL, IDC_ARROW)` は前と同じハンドルで新しい絵になる（アニメーションのカーソルも。`tests/scheme-cursors.c`）。 | Windows 7、XP、ReactOS、Windows 2000 のシェル |
+| 0323 | comctl32・win32u: Windows 7 のシェルで、Windows キー（と Ctrl+Esc）が毎回スタートメニューを開き、開いていれば閉じる。タスクバーはスタート ボタンを押した状態にしてフォーカスを渡し、押した状態を「開いている」と見なす。Windows 7 ではボタンがフォーカスを失うと押した状態でなくなる（参照機でフックして確認）が、Wine のボタンは押したままで、次のキーが開いていないメニューを閉じていた（1 回おきに何も起きなかった。master でも同じ）。ボタンは WM_KILLFOCUS で押した状態を解き、開いたメニューが Windows キーを受けたときは前景を移さずにタスク リストを送る（取り込みの確認で直したもの）。どのシェルでも、Windows キーと Ctrl+Esc のタスク リスト（0029）がフォアグラウンドを渡す先を、シェル フックの窓のうち表示されているトップレベル（タスクバー）にする。ReactOS の通知領域（stobject）の隠れた窓 SystemTray_Main が先に登録されていて、それがフォアグラウンドになり、Esc でスタート メニューを閉じた後の Ctrl+Esc がクリックするまでどの窓にも届かなかった。Windows キーを単独で押したとみなすのは、押下から離しまでにデスクトップでほかのキーとボタンの出来事が無いときだけにする（サーバーが数えるデスクトップの keystate_serial を押下と一緒に覚える）。Win+D で別のプロセスの窓がアクティブになると離しはそちらに行き、押下だけが最初のプロセスに残って、後でそこに来た離しが（D を 2 回押してほかのキーの反転ビットが元に戻っていたので）単独の Windows キーに見え、スタート メニューが開いた。XP のスタート メニュー（DV2ControlHost）の中で離した Windows キーは、Windows 7 と同じくフォアグラウンドを取らずにタスク リストを送る。タスクバーにフォアグラウンドを渡すとメニューがまず閉じ、タスクバーがまた開いて、2 回目の Windows キーでメニューが閉じなかった | 外部シェルのセッション（ボタンの押した状態は `WIN4WINE_SHELL=win7`） |
+| 0324 | cfgmgr32・combase・kernelbase・ntdll・ole32・rpcrt4・setupapi・winspool: Windows 7 の「デバイスとプリンター」。デバイスの木構造の根（`HTREE\ROOT\0`）と子・兄弟・親、根のプロパティ（コンピューターのコンテナー）、コンテナーの無いデバイスはコンピューターのコンテナー、デバイス ノードの状態、クラスのキーとプロパティ、プロパティ キーの一覧、private namespace（境界記述子）、CoSetProxyBlanket を受け入れる、CoDisconnectContext、CoCancelCall、WinSqmAddToStreamEx、NDR の相関式（FC_EXPR）、プリンターの変更通知の中身（全件の読み直し）、プリント サーバーのハンドルにサーバーの値（Architecture など）。参照機で根とデバイスのプロパティを確かめた（取り込みの確認で直したもの） | なし |
+| 0325 | user32: `CalculatePopupWindowPosition` を Windows 7 で測った規則（作業領域、揃えた辺を保つ寄せ方、除外矩形の避け方、`TPM_WORKAREA`、不正なフラグ）にする。Windows 7 の音量フライアウトがタスクバーに重なっていた。テストつき（測った 1260 通りすべて一致） | すべて |
+| 0326 | win32u, user32, server: Windows 7 のシェルでは、ダイアログ マネージャーが `WM_INITDIALOG` の後に最上位のダイアログへ `UIS_INITIALIZE` を送り、`DefWindowProc` は最後の入力がキーかマウスかでキーボードの手がかり（フォーカス枠、アクセス キーの下線）を出すか隠すかを決める。サーバーは最後の入力の種類を覚える | Windows 7 のシェル（サーバーの欄はすべて） |
+| 0327 | comctl32: Windows 7 のシェルでは、トラックバーのフォーカス枠を `UISF_HIDEFOCUS` に従わせる（マウスで開いた音量フライアウトに点線の枠が出ていた） | Windows 7 のシェル |
+| 0328 | kernelbase・kernel32: Windows 7 の「日付と時刻」（timedate.cpl）が使う暦の関数（`ConvertSystemTimeToCalDateTime`、`ConvertCalDateTimeToSystemTime`、`UpdateCalendarDayOfWeek`、`GetCalendarDateFormat(Ex)`、`IsTimeZoneRedirectionEnabled`）と、月のカレンダー（時計のフライアウト）が使う Vista の暦の関数（AdjustCalendarDate、GetCalendarDaysInMonth、GetCalendarWeekNumber など 9 個）。戻り値・引数の順・範囲・エラーは Windows 7 で測ったとおり。GetCalendarDateFormatEx と UpdateCalendarDayOfWeek は 1 年から。ja-JP の日付の書式（長い日付に曜日なし、短い日付 `yyyy/MM/dd`）、省略した月の名前（「1」）、元号の列挙と省略形を Windows 7 と同じにし、GetDateFormat の `gg` で元号が二度出ないようにする。無いと timedate.cpl が読み込めず、フライアウトにカレンダーが無かった。テスト付き | すべての prefix（書式は ja-JP） |
+| 0329 | wkscli・logoncli: Windows 7 が netapi32 から分けた DLL を、netapi32 への転送で足す（samcli、srvcli と同じ）。Windows 7 の「日付と時刻」が遅延読み込みする `NetGetJoinInformation` と `DsGetDcNameW` が失敗していた | すべての prefix |
+| 0330 | ntdll: Windows 7 のシェルでは、自分のマニフェストを持たない DLL が、読み込まれたときに有効なアクティベーション コンテキストを持つ（Windows 7 で測った動き）。「日付と時刻」のリンク（Common Controls 6 の SysLink）が作れなかった | Windows 7 のシェル |
+| 0331 | comctl32: Windows 7 のシェルでは、プロパティ シートの各ページを、そのページ自身のテンプレートのフォント（Common Controls 6 は `DS_SETFONT`、5 は `DS_SHELLFONT`）の単位で大きさを決める（Windows 7 で測った規則）。シートより大きなフォントのページが切れていた | Windows 7 のシェル |
+| 0332 | shell32: Windows 7 のシェルでは、`Control_RunDLL` がアプレットに送るメッセージの順を Windows 7 と同じにする（パラメータがあるときだけ `CPL_STARTWPARMSW`、0 なら `CPL_STARTWPARMSA`、どちらも開かなければ `CPL_DBLCLK`） | Windows 7 のシェル |
+| 0333 | shcore・shlwapi: Windows 7 の shlwapi の序数 630（`SHRegGetBoolValueFromHKCUHKLM`。HKCU に値があればそれだけで決め、なければ HKLM、なければ既定値。"1"/"yes"/"true" と "0"/"no"/"false"）と 631（`SHRegSetValue`）を、Windows 7 で測った動きどおりに足す。「日付と時刻」が 630 で「インターネット時刻」タブを足すかを決めていて、別の関数につながってタブが出なかった | すべての prefix |
+| 0334 | win32u, uxtheme: Windows 7 のシェルでは、キャプションのある最上位ウィンドウ（ダイアログ、メッセージ ボックス）の枠を、WS_THICKFRAME がなくてもサイズ変更枠の太さ（パディングを含めて 8 ピクセル、上は 30）にする。Windows 7 で各スタイルの窓の外形・クライアント・AdjustWindowRectEx を測ったとおり。広がった枠はサイズ変更しない（HTBORDER） | Windows 7 のシェル |
+| 0335 | shell32: Windows 7 のシェルでは、コントロール パネルのアプレットを、アプレットのアイコンを持つ隠れた「RunDLL」ウィンドウの持ち物にし、#32770 の小さいアイコンにアプレットのアイコンを入れ（キャプションに出る）、その下の最上位ウィンドウに WS_EX_APPWINDOW を付ける（タスク バーに出る）。Windows 7 の「日付と時刻」を測ったとおり | Windows 7 のシェル |
+| 0336 | powrprof: Windows 7 の電源オプションが使う電源プランの関数（`PowerEnumerate`、`PowerReadACValueIndex` などの読み書き、`PowerGetActiveScheme`・`PowerSetActiveScheme`、名前・説明・単位・範囲・選択肢、`PowerRestoreIndividualDefaultPowerScheme`）。値は Windows 7 と同じくレジストリの `Control\Power`（`PowerSettings` の既定値と `User\PowerSchemes` のプランの値）で、名前と単位は利用者の powrprof.dll.mui から読む。`PowerReadACValue`・`PowerReadDCValue` は、プランの番号が選ぶ「取りうる値」の `SettingValue` をその型で返す（プランのパーソナリティは既定のプランの GUID の REG_BINARY。電源オプションのページの「お気に入りのプラン」）。初めて変えるプランは先に `User\Default\PowerSchemes` に写し、「既定のプランの復元」はそこから戻す。前はほとんどがスタブで、詳細設定は空だった | すべて（Windows 7 の prefix だけがデータを持つ） |
+| 0337 | shell32: Windows 7 のセッションで、引数の無い「電源オプション」（`control powercfg.cpl`）は、powercpl.dll のページが登録されていればコントロール パネルの窓のページを開き、無ければ `powercfg.cpl,,3`（詳細設定）として開く。前は Windows 7 のコントロール パネルの窓のページを開こうとして何も出なかった | Windows 7 のセッション |
+| 0338 | netjoin: Windows 7 の netid.dll（システムのプロパティの「コンピューター名」タブ）が import する netjoin.dll と `NetpDomainJoinLicensingCheck`。Windows 7 Professional で測ったとおり、引数に関わらず 0 を返し、何も書かない。前は netjoin.dll が無く、タブが出なかった | すべて |
+| 0339 | netapi32: `NetpwNameValidate`。名前の種類（1〜13）ごとの使えない文字、長さの上限、空の名前、点と空白だけの名前、フラグを Windows 7 で測ったとおりに判定する（正しければ 0、正しくなければ `ERROR_INVALID_NAME`、知らない種類やフラグは `ERROR_INVALID_PARAMETER`）。前はスタブで、Windows 7 の「コンピューター名/ドメイン名の変更」の OK で落ちていた | すべて |
+| 0340 | ntdll: Windows 7 のセッションで、Windows 7 自身のプログラム（Wine のものでない .exe で、Windows のディレクトリ、`C:\w7`、Program Files の Windows NT と Microsoft Games にあるもの）も Windows 7 の Common Controls 6 を使う。システムのプロパティ（`SystemProperties*.exe`）のシートとページ（自分のマニフェストを持つ netid.dll が作るページ）を同じ Common Controls にし、prefix に入れた電卓、ペイント、WordPad、ゲームが動く。前はシートが Wine の、ページが Windows 7 の Common Controls で、Wine の PropertySheetW がページを写そうとして落ちていた。電卓は Wine の comctl32 に無い序数 392 を呼んで終わっていた | Windows 7 のセッション |
+| 0341 | ntdll: comctl32 を builtin で読むプログラム（Windows 7 のセッションの Wine のプログラム。control.exe など）は、Windows 7 の DLL が Common Controls 6 を求めても Wine の Common Controls 6 のままにする（前は 0126 が Windows 7 のものに向けて Wine の版 5 が読まれ、Edit が無くてマウスの「ハードウェア」タブが空だった） | Windows 7 のシェル |
+| 0342 | user32: Windows 7 のセッションで、`LoadImage` が 32bit のビットマップを大きさを変えて読むとき、`HALFTONE` でなく画素を繰り返して縮め、アルファを残す（Windows 7 で測ったとおり）。前はアルファが消え、Windows 7 のコントロール パネルの窓（shell32 の DirectUI）の絵が透明になって窓が空だった | Windows 7 のセッション |
+| 0343 | slc: `SLIsWindowsGenuineLocal` と、`SLGetSLIDList`・`SLGetPKeyInformation`・`SLGetProductSkuInformation`（Wine のほかのライセンスの問い合わせと同じく `SL_E_RIGHT_NOT_GRANTED`）、`SLRegisterEvent`・`SLUnregisterEvent`（成功）。型は SDK の文書のとおり。Windows 7 の「システム」のページ（systemcpl.dll）が import する。前は無いか例外を出すスタブで、ページの窓が落ちていた | すべて |
+| 0344 | control: Windows 7 のセッションで、`control system`（スタート メニューの「コンピューター」の「プロパティ」が起動する）が、Windows 7 の systemcpl.dll があれば Windows 7 と同じく「システム」のページ（`shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}`）を explorer.exe で開く。前は `Control_RunDLL` に渡して何も開かなかった | Windows 7 のセッション |
+| 0345 | rundll32: Windows 7 と ReactOS のセッションで、Wine の shell32 に無い入口（`Options_RunDLL`。コントロール パネルの「フォルダー オプション」、Windows 7 の「タスク バーと [スタート] メニュー」）を求められたら、同じコマンド ラインを、prefix が置く Wine の rundll32 の複製（シェル自身の DLL を使う名前）で動かし直す。Windows 7 は `C:\w7\w7-rundll32.exe`（64 ビット、`w4w win7 stage`）、ReactOS は `C:\ros\ros-rundll32.exe`（32 ビット、`w4w reactos stage`）。前は「入口が見つからない」で何も開かなかった。Wine の環境変数では、子プロセスが Windows 側の環境を Unix の環境に持たないので切り替えられない。Windows 2000 のセッションでは、shell32 の入口をすべて `C:\win2k\win2k-rundll32.exe`（32 ビット、`win2k.py`）で動かす（XP の rundll32 が XP の shell32 を使うのと同じ。Windows 2000 の「システム」は Wine の shell32 では落ちた） | Windows 7、ReactOS と Windows 2000 のセッション |
+| 0346 | shell32: Windows 7 のセッションで、コントロール パネルの項目の `"file.cpl",名前` の名前は applet を選ぶだけで、applet に引数として渡さない（「詳細な電源オプション」が名前を引数として受け取り、Windows 7 のコントロール パネルの窓のページを開こうとして何も開かなかった。引数なしなので 0337 の詳細設定が開く） | Windows 7 のシェル |
+| 0347 | setupapi: `pSetupIsBiDiLocalizedSystem(Ex)`（右から左に読む言語か）を持ち、FALSE を返す（Windows 7 のマウスとキーボードの「ハードウェア」タブの devmgr.dll が import して、前は起動で止まった） | すべて（新しい関数だけ） |
+| 0348 | comctl32: Windows 7 のセッションで、`LVS_EX_DOUBLEBUFFER` のリスト ビューは消去が無くても描くときに背景を塗る（前は窓の前の中身を重ね、サウンドのレベル メーターが濃い色になった） | Windows 7 のシェル |
+| 0349 | win32u, shell32: Windows 7 のセッションのコントロール パネルの項目（日付と時刻、マウスなど）を、実機と同じく既定の位置（39px 右・25px 下ずつずれ、作業領域の 1/4 を越えると戻る）に開く。前は画面の左上に開いた | Windows 7 のシェル |
+| 0350 | setupapi, cfgmgr32, newdev, advapi32, shell32: マウスとキーボードの「ハードウェア」タブに Linux のマウスとキーボードを、Windows 7 で測ったハードウェア ID とプロパティのデバイスとして出す（シェルの msmouse.inf・keyboard.inf・input.inf と照らす）。デバイス マネージャーのページが使う関数（クラスとデバイスのプロパティ、ハードウェア プロファイル、クラス インストールのパラメーター、`SetupDiLoadDeviceIcon` など）を持つ。前は一覧が空で、プロパティは未実装の関数で止まった | デバイスは XP・ReactOS・Windows 7・Windows 2000 のシェル。関数はすべて |
+| 0351 | user32, uxtheme, comctl32: Windows 7 では、親が WM_ERASEBKGND と WM_PRINTCLIENT の両方を DefWindowProc に任せたときだけ `DrawThemeParentBackground` が S_FALSE を返し、テーマ付きのチェック ボックスとラジオ ボタンはそのときだけ WM_CTLCOLORSTATIC のブラシで塗る（Windows 7 で測った）。前はいつも塗り、電源オプションのプランの行に灰色の帯が出た。DefWindowProc から uxtheme への新しいフックで判定する | Windows 7 のシェル |
+| 0352 | shell32: Windows 7 では `Control_RunDLL` の「file.cpl,アプレット,パラメーター」を位置で読む（`desk.cpl,Advanced,@Advanced` の 3 番目は @ で始まってもアプレットに渡す。Windows 7 で測った）。前は @ をアプレット番号と読み、画面の解像度ページが開いていた | Windows 7 のシェル |
+| 0353 | shell32: Windows 7 の themeui が使う「Display Control Panel HTML Extensions」クラス（{3FC0B520-...}、IBasePropPage と IObjectWithSite。メソッドの順は公開シンボルから）を追加。ページは出さない。前はクラスがなく、ウィンドウの色とデザインが開かなかった | Windows 7 のシェル |
+| 0354 | shell32: Windows 7 では Open Control Panel オブジェクト（{06622D85-...}、`IOpenControlPanel`。SDK に記載あり）を持ち、名前（System.ApplicationName）の項目を「すべてのコントロール パネル項目」の下にシェルの窓で開く（desk.cpl の `,,2` → 個人設定）。`Control_RunDLL` は引数なしと 3・4 の desk.cpl をディスプレイの「画面の解像度」にする（Windows 7 で測った。desk.cpl そのものはウィンドウの色とデザインを開く） | Windows 7 のシェル |
+| 0355 | control: Windows 7 のシェルでは `control /name 名前 [/page ページ]` を Open Control Panel オブジェクト（0354）で開く（Windows の記載どおり）。フライアウトの「ネットワークと共有センターを開く」が使う | Windows 7 のシェル |
+| 0356 | kernelbase: Windows 7 の「地域と言語」（intl.cpl）が kernel32 に求める関数。ポリシーの確認（NlsCheckPolicy は `Software\Policies\Microsoft\Control Panel\International` の値を HKCU、HKLM の順に読む）、変更の通知（何もせず成功）、言語の属性（GetUILanguageInfo/RtlGetUILanguageInfo） | すべてのプログラム |
+| 0357 | shcore, shlwapi: `SHCreateThreadWithHandle`（shlwapi の序数 615。記載あり）。`SHCreateThread` と同じで、作ったスレッドのハンドルを呼び出し元に渡す。Windows 7 の「ウィンドウの色とデザイン」（themeui）は、寸法・フォント・アイコンの間隔・フラットなメニューをこれで作ったスレッドから `SystemParametersInfoW` で設定する（参照機で themeui のインポートの記録で確かめた）。前は序数が無く、「適用」は「お待ちください」を出してレジストリの配色だけを書き、寸法が変わらなかった | すべてのプログラム |
+| 0358 | dwmapi: 64bit の DwmpRestartComposition（序数 103）と DwmpSetAssessmentUsage（序数 120）を S_OK に（デスクトップ ウィンドウ マネージャーが無いので、することはない。引数は読まない）。Windows 7 の個人設定がテーマを当てるときに呼び、stub で閉じていた | 64bit のプログラム（Windows 7 の themeui.dll） |
+| 0359 | shell32: Windows 7 の `IOpenControlPanel::Open`（0354）で、クラスに `Shell\Open\Command` のある項目（サウンド、マウス、キーボード、地域と言語、日付と時刻）はそのコマンドを、ページがあれば後ろに「 ,ページ」を付けて動かす（参照機の Windows 7 で調べた動き）。前はどれもコントロール パネルの窓で開き、個人設定の「サウンド」と「マウス ポインターの変更」が警告の印の窓になっていた | Windows 7 のシェル |
+| 0360 | shell32: Windows 7 の「デスクトップ アイコンの設定」（個人設定の「デスクトップ アイコンの変更」。desk.cpl が 0353 のオブジェクトに `IShellPropSheetExt` を求めて足すページ）。テンプレートと文字列は Windows 7 の shell32.dll.mui から。表示の切り替え（`HideDesktopIcons\NewStartPanel` と `ClassicStartMenu`）、アイコンの変更と既定値に戻す（HKCU の `Explorer\CLSID\{CLSID}\DefaultIcon`、ごみ箱は Full・Empty）、テーマによる変更の許可を参照機と同じ値で書き、デスクトップを F5 で更新する | Windows 7 のシェル |
+| 0361 | shell32: Windows 7 のシェルの `PickIconDlg`（記載あり）で、Windows 7 の「アイコンの変更」（shell32.dll.mui のダイアログ 1060）を出す。ファイルのアイコンの一覧（今のものを選ぶ。負の番号はリソースの ID）、参照（フィルターは文字列 9020）、アイコンの無いファイルの知らせ（8721）。「既定値に戻す」は出さない（参照機の「デスクトップ アイコンの設定」から開いたときと同じ）。前は stub で何も出なかった | Windows 7 のシェル（ほかは stub のまま） |
+| 0362 | win32u, uxtheme: Windows 7 のシェルでは、ウィンドウの寸法を Windows 7 と同じ形で返す。サブシステムの版が 6 以上のプログラムには `SPI_GETNONCLIENTMETRICS` の全体の構造体で枠とパディングの枠を分けて（Windows 7 ベーシックで 1 と 4）、古いプログラムには合計を枠に（参照機で 6.1 と 5.2 のプローブで確かめた）。`SPI_SET*` で設定したフォントは、名前の後ろのバイトも含めてそのまま返す。個人設定はテーマの設定する値とこれらをバイトごとに比べ、Windows 7 ベーシックとハイ コントラストのテーマが、当てた直後に開き直すと（再ログインの後も）「未保存のテーマ」になっていた。uxtheme の保存した寸法の戻しは両方の形を受ける。`GetSystemMetrics` の SM_CXFRAME は今までどおりすべてのプログラムにパディングを含めて返す | Windows 7 のシェル |
+| 0363 | comctl32: Windows 7 のシェルでは、コモン コントロール 6 のプロパティ シートのコールバックに、押したボタンを `PSCB_BUTTONPRESSED`（3。記載あり）で知らせる。OK と適用は表のページが `PSN_KILLACTIVE` を受け入れた後、`PSN_APPLY` の前、キャンセルのボタンは `PSN_QUERYCANCEL` の後、`PSN_RESET` の前（参照機でメッセージのフックと `tests/sheet-button-pressed.c` で確かめた順）。Windows 7 の「スクリーン セーバーの設定」はここで設定を書き、前は OK と適用を押しても何も保存されなかった。prsht.h に `PSCB_BUTTONPRESSED` を足す | Windows 7 のシェル |
+| 0364 | user32, win32u: Windows 7 のシェルでは、「ウィンドウの色とデザイン」のプレビューを Windows 7 と同じに描く。`DrawMenuBarTemp` はプログラムから呼ばれると毎回項目を並べ直し、クラシックのメニュー バーをメニュー バーの色で描き、渡された四角を書き換えない（Wine の非クライアント領域の描画は前のまま）。`DrawCaptionTempW` は窓もアイコンも無いときアイコンを描かず、場所も空けない。`LoadImageW` はシステムのアイコンとカーソルを `LR_SHARED` 無しでは読まない（記載あり。エラー 1813）。どれも参照機で `tests/preview-temp.c` で確かめた。前はタイトル バーを高くするとメニュー バーがアクティブな窓のタイトル バーに重なり、メニューはテーマの灰色の項目で、タイトル バーに既定のアイコンが出ていた | Windows 7 のシェル |
+| 0365 | win32u: Windows 7 のシェルでは、`SPI_SETNONCLIENTMETRICS` で寸法が変わると、開いているすべての窓（ほかのプロセスのものも）の枠を合わせ直す。位置とクライアント領域の大きさはそのままで、窓が大きさを変える（参照機の Windows 7 と同じ。`SPIF_SENDCHANGE` が無くても、`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓も。`tests/ncm-frames.c`）。窓のスレッドは `WM_WINE_NCMETRICS` を受けて、覚えている寸法とメニューのフォントを読み直す。前は開いていた窓が前の枠のままで、起動し直すまで変わらなかった。小さいアイコン（`SM_CXSMICON`）は、XP と違って Windows 7 ではメニューのボタンが大きくなっても 16 のまま（参照機で確かめた）で、Windows 7 のシェルでは XP の決め方を使わない | Windows 7 のシェル |
+| 0366 | win32u: Windows 7 と Windows 2000 のシェルでは、`SetSysColors` で変わったシステムの色を、ほかのプロセスも読み直す（すべてのトップレベルの窓のスレッドが `WM_WINE_SYSCOLORS` で読み直してから `WM_SYSCOLORCHANGE` を受ける。変わった色のブラシとペンは消さずに新しくする）。個人設定はテーマの色を別のプロセス（explorer /factory）から設定し、前は Windows クラシックにしてもデスクトップがログオン時の色（Windows 7 のテーマの黒）のまま、ログオンし直すまで変わらなかった | Windows 7、XP、ReactOS、Windows 2000 のシェル |
+| 0367 | win32u, winex11: Windows 7 のシェルでは、ほかのプロセスの窓に入れた子の窓（スクリーン セーバーの設定のプレビューで、`/p` で起動したスクリーン セーバーの窓）が描いたものを画面に出し、親が描き直しても残す。子の窓は親のトップレベルの X の窓に直接描くので、その DC を放すときにドライバーの描画を送り出し（`X11DRV_ReleaseDC`。0039 から GC を作るときには送らない）、子のプロセスは `WM_WINE_SURFACEREGION` でトップレベルに知らせて、トップレベルはそれからほかのプロセスの子の窓の場所を自分のサーフェスのクリップから除く（ピクセル形式のある子と同じ）。参照機では `WS_CLIPCHILDREN` の親が WM_PAINT でも GetDC でも子を塗りつぶさない（`tests/foreign-child.c`）。前は「ブランク」（1 度だけ黒く塗る）のプレビューに、ダイアログがプレビューの窓に描くデスクトップの絵が出ていた | Windows 7 と Windows 2000 のシェル |
+| 0368 | user32, win32u: Windows 7 のシェルでは、システムのカーソル（`LoadCursor(NULL, IDC_ARROW)` など）を `HKCU\Control Panel\Cursors` の配色のファイル（.cur と .ani）から読む（プロセスごとに 1 回）。Aero のファイルと空の値は今までどおり user32 のカーソル（セッションの X のカーソルのテーマ）。「マウスのプロパティ」やテーマで選んだ配色が保存されるだけで出ていなかった。配色が変わると起動中のプログラムにもすぐ反映する: `SPI_SETCURSORS` を成功にして、フラグによらず `WM_SETTINGCHANGE`（SPI_SETCURSORS）を送る（マウスのダイアログは `SPIF_SENDCHANGE` だけを渡す）。user32 はプロセスの共有のシステム カーソルを配色のファイルでも自前のものでも 1 つのハンドルで持ち、通知を受けると値の変わったカーソルを読み、新しい絵をそのハンドルに入れ替える（`NtUserCallTwoParam_ReplaceCursor`。ドライバーは X のカーソルを作り直す）。参照機と同じく `LoadCursor(NULL, IDC_ARROW)` は前と同じハンドルで新しい絵になる（アニメーションのカーソルも。`tests/scheme-cursors.c`）。 | Windows 7、XP、ReactOS、Windows 2000 のシェル |
 
-### Windows 7 のユーザー アカウント（0362〜0370）
+### Windows 7 のユーザー アカウント（0369〜0377）
 
 Windows 7 の「ユーザー アカウント」とユーザーの切り替えを、Linux のアカウントにつなぐものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0362 | ntdll, wineboot, winsta: Windows 7 のスタート メニューの「ユーザーの切り替え」。ワークステーションの版に VER_SUITE_SINGLEUSERTS、共有データに VER_SUITE_TERMINAL とコンソールのセッション 1 を持たせ（実機で測った値）、`WinStationDisconnect` で画面をロックしてログオン画面に切り替える | Windows 7 のシェル（`WinStationDisconnect` は外部シェルのセッション） |
-| 0363 | netapi32: Windows 7 のシェルでは、`NetQueryDisplayInformation` のレベル 1（名前順）をアカウント プロバイダー（0251）から返し、`NetUserChangePassword` は古いパスワードをプロバイダーの `AccountProviderLogonUser`（セッションの利用者の PAM）で確かめてレベル 1003 で新しいものにする。`NetUserModalsGet` のレベル 0 は Windows の既定（最小の長さ 0、最長 42 日、履歴なし）を返す。Windows 7 の「ユーザー アカウント」の「別のアカウントの管理」とパスワードの変更が使う | 一覧とパスワードの変更は Windows 7 のシェル（プロバイダーがあるとき）、レベル 0 はすべてのプログラム |
-| 0364 | advapi32: Windows 7 のシェルでは、ローカルのアカウントの `LogonUserW` をアカウント プロバイダーで確かめる（空のパスワードは `ERROR_ACCOUNT_RESTRICTION`、違えば `ERROR_LOGON_FAILURE`）。「ユーザー アカウント」は空のパスワードを試して、パスワードがあるかを見る。前はスタブで常に成功し、どのアカウントもパスワードなしと出た | Windows 7 のシェル（プロバイダーがあるとき） |
-| 0365 | ole32: Windows 7 のシェルでは、昇格のモニカー「Elevation:Administrator!new:{CLSID}」（CoCreateInstanceAsAdmin、記載あり）でクラスをプロセス内に作る。シェル以外のプロセスは、マニフェストで昇格を求めたプログラムと同じくローダーの方法でトークンを昇格したものにする（「ユーザー アカウント制御の設定」がそれを確かめる）。管理者のパスワードは Linux 側（polkit）が聞く。前は MK_E_SYNTAX で、盾の付いたリンクが何もしなかった | Windows 7 のシェル |
-| 0366 | samlib: Windows 7 のシェルでプロバイダーがあるとき、shacct.dll が使う SAM（接続、ドメイン、名前と RID の対応、クラス 21・28・29 の問い合わせとクラス 28 の設定。構造体は phnt の ntsam.h）を、LookupAccountName/Sid と NetUserGetInfo の上に持つ。パスワードのヒントと画像は `HKLM\Software\win4wine\SAM\<RID>` に置く。使わない関数は中止せず STATUS_NOT_IMPLEMENTED | Windows 7 のシェル（プロバイダーがあるとき） |
-| 0367 | userenv: Windows 7 のシェルでは `DeleteProfileW` を成功にする（ホームは消さない。アカウントの削除もホームを残す）。「ユーザー アカウント」はアカウントの前にプロファイルを消し、失敗するとそこで止まっていた | Windows 7 のシェル |
-| 0368 | winsta: Windows 7 のシェルでは、セッションの利用者の「Console」のセッション 1 つを `WinStationEnumerateW` と `WinStationQueryInformationW`（WinStationInformation。構造体は phnt の winsta.h）で返す。`WinStationFreeMemory` を実装。「ユーザー アカウント」がアカウントの削除の前にログオン中かを見る | セッションは Windows 7 のシェル、FreeMemory はすべてのプログラム |
-| 0369 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
-| 0370 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
+| 0369 | ntdll, wineboot, winsta: Windows 7 のスタート メニューの「ユーザーの切り替え」。ワークステーションの版に VER_SUITE_SINGLEUSERTS、共有データに VER_SUITE_TERMINAL とコンソールのセッション 1 を持たせ（実機で測った値）、`WinStationDisconnect` で画面をロックしてログオン画面に切り替える | Windows 7 のシェル（`WinStationDisconnect` は外部シェルのセッション） |
+| 0370 | netapi32: Windows 7 のシェルでは、`NetQueryDisplayInformation` のレベル 1（名前順）をアカウント プロバイダー（0258）から返し、`NetUserChangePassword` は古いパスワードをプロバイダーの `AccountProviderLogonUser`（セッションの利用者の PAM）で確かめてレベル 1003 で新しいものにする。`NetUserModalsGet` のレベル 0 は Windows の既定（最小の長さ 0、最長 42 日、履歴なし）を返す。Windows 7 の「ユーザー アカウント」の「別のアカウントの管理」とパスワードの変更が使う | 一覧とパスワードの変更は Windows 7 のシェル（プロバイダーがあるとき）、レベル 0 はすべてのプログラム |
+| 0371 | advapi32: Windows 7 のシェルでは、ローカルのアカウントの `LogonUserW` をアカウント プロバイダーで確かめる（空のパスワードは `ERROR_ACCOUNT_RESTRICTION`、違えば `ERROR_LOGON_FAILURE`）。「ユーザー アカウント」は空のパスワードを試して、パスワードがあるかを見る。前はスタブで常に成功し、どのアカウントもパスワードなしと出た | Windows 7 のシェル（プロバイダーがあるとき） |
+| 0372 | ole32: Windows 7 のシェルでは、昇格のモニカー「Elevation:Administrator!new:{CLSID}」（CoCreateInstanceAsAdmin、記載あり）でクラスをプロセス内に作る。シェル以外のプロセスは、マニフェストで昇格を求めたプログラムと同じくローダーの方法でトークンを昇格したものにする（「ユーザー アカウント制御の設定」がそれを確かめる）。管理者のパスワードは Linux 側（polkit）が聞く。前は MK_E_SYNTAX で、盾の付いたリンクが何もしなかった | Windows 7 のシェル |
+| 0373 | samlib: Windows 7 のシェルでプロバイダーがあるとき、shacct.dll が使う SAM（接続、ドメイン、名前と RID の対応、クラス 21・28・29 の問い合わせとクラス 28 の設定。構造体は phnt の ntsam.h）を、LookupAccountName/Sid と NetUserGetInfo の上に持つ。パスワードのヒントと画像は `HKLM\Software\win4wine\SAM\<RID>` に置く。使わない関数は中止せず STATUS_NOT_IMPLEMENTED | Windows 7 のシェル（プロバイダーがあるとき） |
+| 0374 | userenv: Windows 7 のシェルでは `DeleteProfileW` を成功にする（ホームは消さない。アカウントの削除もホームを残す）。「ユーザー アカウント」はアカウントの前にプロファイルを消し、失敗するとそこで止まっていた | Windows 7 のシェル |
+| 0375 | winsta: Windows 7 のシェルでは、セッションの利用者の「Console」のセッション 1 つを `WinStationEnumerateW` と `WinStationQueryInformationW`（WinStationInformation。構造体は phnt の winsta.h）で返す。`WinStationFreeMemory` を実装。「ユーザー アカウント」がアカウントの削除の前にログオン中かを見る | セッションは Windows 7 のシェル、FreeMemory はすべてのプログラム |
+| 0376 | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
+| 0377 | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 
-### Windows 2000 のシェル（0371〜0379）
+### Windows 2000 のシェル（0378〜0387）
 
 Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引き継いだもの）のためのものです。
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
-| 0371 | user32: Windows 2000 のシェルでは、システムのアイコンを Windows 2000 の user32.dll（データとして `C:\win2k\res\user32-win2k.dll`）から読み、モジュール無しの番号 100〜105 もそのアイコンにする（explorer はスタート ボタンの旗を `LoadImageW(NULL, 105)` で読む） | Windows 2000 のシェル |
-| 0372 | shell32: Windows 2000 のシェルでは、`_SHRegisterFolders` が既定の英語のパスでなく登録されたフォルダを作る。日本語の prefix で空の「Programs」がスタート メニューの項目として出ていた | Windows 2000 のシェル |
-| 0373 | shell32, wineboot: Windows 2000 のシェルでは、Windows 2000 のプロファイルの配置にする。`%ALLUSERSPROFILE%`・`%PUBLIC%`・`%ProgramData%` は Documents and Settings\All Users、User Shell Folders に無いフォルダ（管理ツール）は Shell Folders から読み、セッションの環境は ALLUSERSPROFILE と HOMEPATH `\` を持ち LOCALAPPDATA を持たない。スタート メニューに All Users の項目と管理ツールが出る | Windows 2000 のシェル |
-| 0374 | win32u: Windows 2000 のシェルでは、`EnumDisplaySettingsExW` の一覧のモードに深さ・大きさ・表示のフラグ・リフレッシュ レート（不明なら 1）だけを持たせる。Windows 2000 の「画面のプロパティ」の「設定」がこれで開く | Windows 2000 のシェル |
-| 0375 | kernelbase: Windows 2000 のシェルでは、`ProcessIdToSessionId` がコンソールのセッション（Wine では 1）を 0 と答える（Vista より前はコンソールが 0）。Windows 2000 の「電源オプション」は CPL_INIT でセッション 0 でなければ止まり、コントロール パネルに出なかった。これで電源設定を一覧し、0274 の powrprof で保存し、セッションが XP と同じく Linux のモニターの電源とスタンバイに反映する（原因は PR #14 が見つけたもの） | Windows 2000 のシェル |
-| 0376 | win32u, user32: SetSysColorsTemp の色（0016）を win32u にも渡し、そのプロセスで win32u が描くもの（DrawCaptionTemp、DrawEdge など）も、戻されるまでその色と、その色のブラシとペンで描く（Windows と同じ）。Windows 2000 の「画面のプロパティ」の「デザイン」の見本のタイトル バーが、選んだ配色でなく使用中の色のままだった | SetSysColorsTemp を呼ぶプログラム（画面のプロパティ） |
-| 0377 | setupapi: Windows 2000 のシェルでは、Linux のインターフェイスの接続の名前を Windows 2000 の netshell.dll の「ローカル エリア接続」（文字列 16022。無線も同じ）にし、Windows と同じく 2 つ目から番号を付ける。XP と Windows 7 の文字列（1811、1813）は Windows 2000 の netshell.dll に無く、英語の名前になっていた | Windows 2000 のシェル |
-| 0378 | ntdll: Windows 2000 のシェルでは、w2k-explorer.exe が色深度を指定せずに作るイメージ リスト（`ImageList_Create`）を 24 ビットにする。Windows 2000 の comctl32 では 4 ビットになり、今の Linux のプログラムの通知領域のアイコン（入力メソッドのキーボードなど）が黒い四角になっていた。yuyukkuri さんの PR #14 から | Windows 2000 のシェル |
-| 0379 | win32u: Windows 2000 のシェルでは、メニュー バーの項目をバーの上端から並べ（余りの 1 行は下。XP と同じ）、バーの文字を DT_VCENTER より 1 ピクセル上に描く。yuyukkuri さんの PR #14（Windows 2000 で測った） | Windows 2000 のシェル |
-
-### 後から足したもの（0380〜0394）
-
-次の整理でまとまりの位置に移すものです。
-
-| 番号 | 内容 | opt-in |
-|---|---|---|
-| 0380 | win32u: Windows キーと Ctrl+Esc のタスク リスト（0029）がフォアグラウンドを渡す先を、シェル フックの窓のうち表示されているトップレベル（タスクバー）にする。ReactOS の通知領域（stobject）の隠れた窓 SystemTray_Main が先に登録されていて、それがフォアグラウンドになり、Esc でスタート メニューを閉じた後の Ctrl+Esc がクリックするまでどの窓にも届かなかった | 外部シェルのセッション |
-| 0381 | winex11.drv: Win32 で最小化されている窓には _NET_ACTIVE_WINDOW を送らない。Win+D（SW_SHOWMINNOACTIVE）で最小化されたアクティブな窓を Wine が後でまたアクティブにすると、WM が EWMH どおり元に戻し、次の Win+D で全部が戻らなかった | 外部シェルのセッション |
-| 0382 | server, winex11.drv: 起動中のプログラム（作られてから 30 秒以内で、まだフォアグラウンドを持ったことがないもの）は、作られた後にユーザーが別のプロセスでキーかボタンを押していたら、フォアグラウンドを取れない（Windows のフォアグラウンド ロック）。winex11 はそういう窓をアクティブにせずにマップする。起動直後にスタート ボタンを押すと、プログラムの最初の窓が X のフォーカスを取ってスタート メニューを閉じていた | 外部シェルのセッション |
-| 0383 | win32u: アクティブな窓を最小化したら Z オーダーの次の窓をアクティブにする。タスクバーがフォアグラウンドを持っているとき（Wayland のセッションではボタンのクリックで compositor がタスクバーにフォーカスを渡す）は、一番上の窓の最小化でそうし、フォアグラウンドを内部の変更として渡す。最小化した窓がアクティブのまま残り（X11）、またはタスクバーに残って（Wayland）、どの窓にもキーボードが届かなかった | 外部シェルのセッション |
-| 0384 | win32u: フォアグラウンドを持っていたプロセスは、SetWindowPlacement が続く間（2 秒）フォアグラウンドを渡す権利を保ち、自分の窓を最小化から戻すときもその窓をフォアグラウンドにする。Show Desktop の 2 回目は下から順に窓を戻してそれぞれアクティブにするが、最初に戻った別プロセスの窓がフォアグラウンドを取ると、残りはアクティブにならずに戻り、重なり順が入れ替わっていた | 外部シェルのセッション |
-| 0385 | win32u: 別のスレッドへの WM_WINE_SETACTIVEWINDOW（0089）と、自分のスレッドのフォアグラウンドの変更の時刻を、変更の前に取る。古い窓を非アクティブにしてから時刻を取っていたので、その間にクリックで開いたスタート メニューより新しく見え、タスクバーがまたアクティブになってメニューが閉じた（Wayland のセッションで Alt+F4 の直後のスタート） | 外部シェルのセッション |
-| 0386 | server: ホットキー（WM_HOTKEY）を受け取るスレッドに、そのキーの時刻のユーザー入力を与え、押下をそのプロセスのものとして記録する（Windows ではホットキーを受け取ったプロセスはフォアグラウンドを設定できる）。ReactOS の Show Desktop（Win+D）は最小化の後でデスクトップにフォアグラウンドを渡すが、タスクバーからプログラムをアクティブにした後は wineserver が拒否し、最小化したプログラムがフォアグラウンドに残ってどの X の窓にもフォーカスが無く、2 回目の Win+D がどこにも届かなかった | 外部シェルのセッション |
-| 0387 | winex11.drv: ウィンドウマネージャが Wine のものでない窓（Linux の窓）をアクティブにしたとき、Win32 のフォアグラウンドをデスクトップ窓に渡さない。Windows 7 の X11 セッションで、プロキシが Linux の窓の枠をフォアグラウンドにした後に Wine がそれを取り上げ（フォアグラウンドがデスクトップ窓 #32769 でアクティブな窓が無い）、アクティブな Mousepad のタスクバーボタンを押しても最小化されなかった | 外部シェルのセッション |
-| 0388 | win32u: Windows キーを単独で押したとみなすのは、押下から離しまでにデスクトップでほかのキーとボタンの出来事が無いときだけにする（サーバーが数えるデスクトップの keystate_serial を押下と一緒に覚える）。Win+D で別のプロセスの窓がアクティブになると離しはそちらに行き、押下だけが最初のプロセスに残って、後でそこに来た離しが（D を 2 回押してほかのキーの反転ビットが元に戻っていたので）単独の Windows キーに見え、スタート メニューが開いた | 外部シェルのセッション |
-| 0389 | win32u: XP のスタート メニュー（DV2ControlHost）の中で離した Windows キーは、Windows 7 と同じくフォアグラウンドを取らずにタスク リストを送る。タスクバーにフォアグラウンドを渡すとメニューがまず閉じ、タスクバーがまた開いて、2 回目の Windows キーでメニューが閉じなかった | XP と Windows 7 のシェル |
-| 0390 | win32u: 同じスレッドの別の窓にフォアグラウンドが移ったときは、古い窓を非アクティブにするメッセージを無視する（新しい窓のアクティブ化が古い窓を非アクティブにする）。Linux の窓の枠はすべてプロキシの 1 つのスレッドにあり、タスクバーが枠から枠へフォアグラウンドを移すと、スレッドが先に新しい枠を自分でアクティブにした後で遅れて届いた非アクティブ化がそれを打ち消し、アクティブな窓が無くなった（WM は Linux の窓にフォーカスを渡さず、戻した窓にキーボードが届かず、Ctrl+Esc でスタート メニューが開かなかった） | 外部シェルのセッション |
-| 0391 | comctl32: ツリー ビューの項目のカスタム描画（CDDS_ITEMPREPAINT）の後、文字の幅が測り直しのために消されていれば測り直す。Windows 2000 の素の SP4 の管理コンソール（MMC 1.2）はそこで項目のコールバックの文字を求め、Wine はそれで幅を消すので、文字が 4 ピクセルの枠に描かれ、コンピュータの管理とイベント ビューアのツリーに名前が出なかった | — |
-| 0392 | win32u: Win4WineIcon・Win4WineIconSm の窓のプロパティで、窓のアイコン（WM_SETICON）を所有者がサーバーに置き、別のプロセスの窓の題名の描画（DrawCaptionTemp の DC_ICON）がそれを使う。Windows 2000 のタスク バーは各ボタンを DrawCaptionTemp（DC_NOSENDMSG）で描き、WM_GETICON を送らないので、WM_SETICON だけでアイコンを付ける Linux のアプリ（プロキシの窓）のボタンが Windows のロゴになっていた。描くアイコンは 0028 の他のプロセスのアイコン。トップレベルの窓のアイコンが変わると、Windows と同じく RegisterShellHookWindow の窓（0026）に HSHELL_REDRAW を送り、ボタンが描き直される（表示の後で WM_SETICON する Wine のプログラム） | 外部シェルのセッション |
-| 0393 | win32u: シェルのセッションで、prefix のフォントの縁の平滑化が切ってあれば（FontSmoothing 0。Windows 2000 の既定）、fontconfig が何を選んでいても、品質を指定しない文字を平滑化せずに描く（MS UI Gothic の埋め込みビットマップの大きさはそれを使う）。0231 は標準と ClearType だけを prefix に従わせていて、切ったときは fontconfig のままだったので、Windows 2000 のタスク バーや題名バーの文字が灰色の縁の付いた平滑化で描かれていた。ReactOS の prefix は切ってあるが、今までどおり fontconfig に任せる | 外部シェルのセッション |
-| 0394 | win32u: DrawCaptionTemp の DC_INBUTTON と DC_ACTIVE（押されたボタン）を、DC の文字色と背景色によらず、ボタンの面とハイライトの色の市松で塗る。Windows 2000 のタスク バーはタブ コントロールのオーナー描画で、作業中のボタンをこれで描くが、DC にはタブ コントロールの面の色と黒が入っていて、Wine では無地の灰色になっていた（Windows 2000 SP4 の VM で、DC の色を 4 通りに変えても同じ市松になることを確かめた） | — |
+| 0378 | user32: Windows 2000 のシェルでは、システムのアイコンを Windows 2000 の user32.dll（データとして `C:\win2k\res\user32-win2k.dll`）から読み、モジュール無しの番号 100〜105 もそのアイコンにする（explorer はスタート ボタンの旗を `LoadImageW(NULL, 105)` で読む） | Windows 2000 のシェル |
+| 0379 | shell32: Windows 2000 のシェルでは、`_SHRegisterFolders` が既定の英語のパスでなく登録されたフォルダを作る。日本語の prefix で空の「Programs」がスタート メニューの項目として出ていた | Windows 2000 のシェル |
+| 0380 | shell32, wineboot: Windows 2000 のシェルでは、Windows 2000 のプロファイルの配置にする。`%ALLUSERSPROFILE%`・`%PUBLIC%`・`%ProgramData%` は Documents and Settings\All Users、User Shell Folders に無いフォルダ（管理ツール）は Shell Folders から読み、セッションの環境は ALLUSERSPROFILE と HOMEPATH `\` を持ち LOCALAPPDATA を持たない。スタート メニューに All Users の項目と管理ツールが出る | Windows 2000 のシェル |
+| 0381 | win32u: Windows 2000 のシェルでは、`EnumDisplaySettingsExW` の一覧のモードに深さ・大きさ・表示のフラグ・リフレッシュ レート（不明なら 1）だけを持たせる。Windows 2000 の「画面のプロパティ」の「設定」がこれで開く | Windows 2000 のシェル |
+| 0382 | kernelbase: Windows 2000 のシェルでは、`ProcessIdToSessionId` がコンソールのセッション（Wine では 1）を 0 と答える（Vista より前はコンソールが 0）。Windows 2000 の「電源オプション」は CPL_INIT でセッション 0 でなければ止まり、コントロール パネルに出なかった。これで電源設定を一覧し、0281 の powrprof で保存し、セッションが XP と同じく Linux のモニターの電源とスタンバイに反映する（原因は PR #14 が見つけたもの） | Windows 2000 のシェル |
+| 0383 | win32u, user32: SetSysColorsTemp の色（0016）を win32u にも渡し、そのプロセスで win32u が描くもの（DrawCaptionTemp、DrawEdge など）も、戻されるまでその色と、その色のブラシとペンで描く（Windows と同じ）。Windows 2000 の「画面のプロパティ」の「デザイン」の見本のタイトル バーが、選んだ配色でなく使用中の色のままだった | SetSysColorsTemp を呼ぶプログラム（画面のプロパティ） |
+| 0384 | setupapi: Windows 2000 のシェルでは、Linux のインターフェイスの接続の名前を Windows 2000 の netshell.dll の「ローカル エリア接続」（文字列 16022。無線も同じ）にし、Windows と同じく 2 つ目から番号を付ける。XP と Windows 7 の文字列（1811、1813）は Windows 2000 の netshell.dll に無く、英語の名前になっていた | Windows 2000 のシェル |
+| 0385 | ntdll: Windows 2000 のシェルでは、w2k-explorer.exe が色深度を指定せずに作るイメージ リスト（`ImageList_Create`）を 24 ビットにする。Windows 2000 の comctl32 では 4 ビットになり、今の Linux のプログラムの通知領域のアイコン（入力メソッドのキーボードなど）が黒い四角になっていた。yuyukkuri さんの PR #14 から | Windows 2000 のシェル |
+| 0386 | win32u: Windows 2000 のシェルでは、メニュー バーの項目をバーの上端から並べ（余りの 1 行は下。XP と同じ）、バーの文字を DT_VCENTER より 1 ピクセル上に描く。yuyukkuri さんの PR #14（Windows 2000 で測った） | Windows 2000 のシェル |
+| 0387 | win32u: Win4WineIcon・Win4WineIconSm の窓のプロパティで、窓のアイコン（WM_SETICON）を所有者がサーバーに置き、別のプロセスの窓の題名の描画（DrawCaptionTemp の DC_ICON）がそれを使う。Windows 2000 のタスク バーは各ボタンを DrawCaptionTemp（DC_NOSENDMSG）で描き、WM_GETICON を送らないので、WM_SETICON だけでアイコンを付ける Linux のアプリ（プロキシの窓）のボタンが Windows のロゴになっていた。描くアイコンは 0028 の他のプロセスのアイコン。トップレベルの窓のアイコンが変わると、Windows と同じく RegisterShellHookWindow の窓（0026）に HSHELL_REDRAW を送り、ボタンが描き直される（表示の後で WM_SETICON する Wine のプログラム） | 外部シェルのセッション |
 
 ## 並び順の考え方
 
