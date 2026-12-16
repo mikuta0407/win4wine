@@ -24,7 +24,12 @@ another, wineserver sent that thread the old window's deactivation and
 the new window's activation as two messages; the thread had often
 activated the new window itself first (its frame's WM_ACTIVATE), and
 the late deactivation then left no window active (no keyboard for a
-restored window, Ctrl+Esc opened no Start menu).
+restored window, Ctrl+Esc opened no Start menu). And SetFocus in a
+thread without an active window made the window's top-level window the
+foreground window even when it was hidden: ReactOS's tray thread focuses
+its hidden "General" dialog at startup, which took the foreground from
+the desktop, and the Windows key and Ctrl+Esc did nothing until the
+first click (ReactOS session, X11 and Wayland).
 Change: in win4wine's sessions the message carries the time it was sent,
 and a thread records when it last made one of its own windows the
 foreground window; the message does nothing when the thread did so after
@@ -38,7 +43,9 @@ then made it look newer than the Start menu's activation by a click in
 between (Start clicked 0.3 s after Alt+F4: open 20 times in 32). A
 thread ignores the deactivation of one of its windows when the
 foreground went to another window of the same thread; that window's
-activation deactivates the old one.
+activation deactivates the old one. SetFocus does not make a hidden
+top-level window the foreground window; it activates it in its thread
+only, as on Windows.
 Evidence: right-clicking a taskbar button after the desktop's and the
 taskbar's context menus opened a black jump list in 3 of 4 fresh nested
 sessions; with the change 4 of 4 showed it. The XP shell's Start menu
@@ -48,15 +55,20 @@ Wayland session in the Fedora test VM). Firefox's then Mousepad's
 taskbar button, Mousepad's again twice (minimize, restore): the
 foreground and the X focus on Mousepad 6 times in 6 in the Windows 7 and
 the XP X11 sessions (no foreground 2 to 5 times in 6 before). The XP and
-ReactOS X11 scenes are unchanged.
+ReactOS X11 scenes are unchanged. Right after logon to the ReactOS
+session (Arch VM), the foreground was the hidden dialog and the Windows
+key and Ctrl+Esc opened no Start menu (Wayland 0 of 2, X11 0 of 1); with
+the change the desktop has the foreground and both open it (Wayland 3 of
+3 logons, X11 1 of 1).
 Scope: win4wine's sessions (win4wine_external_shell).
 ---
- dlls/win32u/input.c          | 11 ++++++++++-
+ dlls/win32u/input.c          | 18 ++++++++++++++++--
  dlls/win32u/message.c        | 21 ++++++++++++++++++++-
  dlls/win32u/ntuser_private.h |  1 +
- 3 files changed, 31 insertions(+), 2 deletions(-)
+ 3 files changed, 37 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 925cd10..726081f 100644
 --- a/dlls/win32u/input.c
 +++ b/dlls/win32u/input.c
 @@ -37,6 +37,7 @@
@@ -67,7 +79,21 @@ diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
  
  WINE_DEFAULT_DEBUG_CHANNEL(win);
  WINE_DECLARE_DEBUG_CHANNEL(keyboard);
-@@ -2304,6 +2305,9 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+@@ -2268,7 +2269,12 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
+         if (call_hooks( WH_CBT, HCBT_SETFOCUS, (WPARAM)hwnd, (LPARAM)previous, 0 )) return 0;
+ 
+         /* activate hwndTop if needed. */
+-        if (!(active = get_active_window()) && !set_foreground_window( hwndTop, FALSE, FALSE )) return 0;
++        /* win4wine: a hidden window does not take the foreground: Windows
++         * activates it in its own thread only. ReactOS's tray thread focused
++         * its hidden dialog at startup and took the keyboard from the desktop. */
++        if (!(active = get_active_window()) &&
++            !(win4wine_external_shell() && !(get_window_long( hwndTop, GWL_STYLE ) & WS_VISIBLE)) &&
++            !set_foreground_window( hwndTop, FALSE, FALSE )) return 0;
+         if (hwndTop != active)
+         {
+             if (!set_active_window( hwndTop, NULL, FALSE, FALSE, 0 )) return 0;
+@@ -2304,6 +2310,9 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
      BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
      DWORD new_thread_id;
      HWND previous = 0;
@@ -77,7 +103,7 @@ diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
  
      if (mouse) hwnd = get_full_window_handle( hwnd );
      new_thread_id = get_window_thread( hwnd, NULL );
-@@ -2331,11 +2335,16 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+@@ -2331,11 +2340,16 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
          else if (send_msg_new)  /* old window belongs to us but new one to other thread */
              ret = set_active_window( 0, NULL, mouse, TRUE, new_thread_id );
  
@@ -96,6 +122,7 @@ diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
      return ret;
  }
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index d34c965..723e8fc 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -2211,7 +2211,26 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
@@ -127,6 +154,7 @@ diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
      }
      case WM_WINE_KEYBOARD_LL_HOOK:
 diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 77480ae..b05f7ab 100644
 --- a/dlls/win32u/ntuser_private.h
 +++ b/dlls/win32u/ntuser_private.h
 @@ -128,6 +128,7 @@ struct user_thread_info
