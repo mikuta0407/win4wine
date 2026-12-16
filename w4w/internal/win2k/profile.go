@@ -451,7 +451,7 @@ func (p *prefix) shortcuts(assets string) {
 		jobs = append(jobs, job{pypath.Join(dest, entry[0]), shortcutBytes(spec, description, hasDescription), spec.Replaces})
 	}
 	if scf, ok := showDesktopNames[p.lang]; ok {
-		jobs = append(jobs, job{pypath.Join(folders["ql"], scf), showDesktopSCF, ""})
+		jobs = append(jobs, job{pypath.Join(folders["ql"], scf), showDesktopSCF, showDesktopSCFBefore})
 	}
 	record := filepath.Join(p.path, ".w2k-seeded-shortcuts")
 	seeded := map[string]bool{}

@@ -13,8 +13,9 @@
  * computer SID with the uid; the session's user is always -1000, as Wine's
  * token says, and a Linux user with uid 1000 who is not the session's is left
  * out. Administrators are the members of sudo (wheel where there is no sudo,
- * as on Arch and Fedora; "sudo" in the requests names it), and Power Users the other
- * members of users; Users lists nobody (XP's "Standard user" is Power Users).
+ * as on Arch and Fedora; "sudo" in the requests names it), and Power Users every
+ * other account, whether or not it is in the group users (Fedora's and Arch's
+ * users are not); Users lists nobody (XP's "Standard user" is Power Users).
  * In Windows 7's shell (WIN4WINE_SHELL=win7) every account is in Users, as on
  * Windows, and Power Users lists nobody: its "Standard user" is anyone not in
  * sudo, and adding to or removing from Users or Power Users changes nothing
@@ -245,8 +246,8 @@ static struct account *load_accounts(DWORD *count)
     char *passwd = read_file(PASSWD_FILE), *group = read_file(GROUP_FILE);
     struct account *accounts = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, MAX_ACCOUNTS * sizeof(*accounts));
     const char *position;
-    char sudo_members[LINE_CHARS], users_members[LINE_CHARS];
-    unsigned long sudo_gid, users_gid;
+    char sudo_members[LINE_CHARS];
+    unsigned long sudo_gid;
     WCHAR user[256];
     char session[LOGIN_CHARS] = "", line[LINE_CHARS];
     DWORD size = sizeof(user) / sizeof(user[0]);
@@ -262,7 +263,6 @@ static struct account *load_accounts(DWORD *count)
     /* The administrators' group: sudo, or wheel where there is none (Arch, Fedora). */
     if (!group_line(group, "sudo", &sudo_gid, sudo_members))
         group_line(group, "wheel", &sudo_gid, sudo_members);
-    group_line(group, "users", &users_gid, users_members);
     if (GetUserNameW(user, &size)) WideCharToMultiByte(CP_UTF8, 0, user, -1, session, sizeof(session), NULL, NULL);
 
     position = passwd;
@@ -291,8 +291,7 @@ static struct account *load_accounts(DWORD *count)
         account->uid = uid;
         account->gid = gid;
         account->admin = listed(sudo_members, account->login) || (sudo_gid && gid == sudo_gid);
-        account->standard = !account->admin && (listed(users_members, account->login) ||
-                                                (users_gid && gid == users_gid));
+        account->standard = !account->admin;
         (*count)++;
     }
     HeapFree(GetProcessHeap(), 0, passwd);
