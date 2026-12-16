@@ -1,0 +1,129 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: other processes draw a window's own icon in captions
+
+Purpose: Windows 2000's taskbar shows each application's own icon on its
+button: Linux applications' and Wine programs' that set their icon with
+WM_SETICON, also after the button is there.
+Windows behavior: the kernel keeps a window's icons (WM_SETICON), and
+DrawCaptionTemp with DC_ICON draws them for any process's window.
+Windows 2000's taskbar draws every button that way, with DC_NOSENDMSG,
+so it never sends WM_GETICON. When a top-level window's icon changes,
+the shell hooks get HSHELL_REDRAW and the taskbar draws the button again.
+Wine before: a window's icons live in its own process. For another
+process's window the caption code found only class icons (shared by
+0028) and otherwise drew IDI_WINLOGO. The proxy windows of Linux
+applications set their icons with WM_SETICON only, so every Linux
+application's button showed Wine's default window icon; so did any Wine
+program that sets its icon with WM_SETICON rather than in its class. A
+changed icon was not announced to the shell hooks.
+Change: with an external shell, a window's owner also keeps its icons
+in two window properties on the server when they change
+(Win4WineIcon, Win4WineIconSm), and the caption code reads them for
+another process's window before the class icons; the handles are drawn
+through 0028's foreign icons. When a top-level window's icons change,
+the windows registered with RegisterShellHookWindow (0026) get
+HSHELL_REDRAW.
+Evidence: Windows 2000's explorer under Xvfb with the proxy and probe
+windows whose 32-bit ARGB icons are made as the proxy makes them, one
+setting them before it shows and one 2 s after: both buttons showed the
+default icon before, their own icons after; Notepad (class icon)
+unchanged. A Windows 2000 session from stock SP4 media: Mousepad, the
+terminal and Firefox show their icons (X11 and Wayland); XP's and
+Windows 7's taskbars unchanged.
+Scope: only with WIN4WINE_EXTERNAL_SHELL.
+---
+ dlls/win32u/defwnd.c          | 28 ++++++++++++++++++++++++++++
+ dlls/win32u/message.c         | 13 +++++++++++++
+ dlls/win32u/win32u_private.h  |  1 +
+ 3 files changed, 42 insertions(+)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -385,6 +385,11 @@
+     return ret;
+ }
+ 
++/* The window properties that share a window's icons with other processes
++ * (external shell; set_window_icon, get_nc_icon_for_window). */
++static const WCHAR win4wine_iconW[] = {'W','i','n','4','W','i','n','e','I','c','o','n',0};
++static const WCHAR win4wine_icon_smW[] = {'W','i','n','4','W','i','n','e','I','c','o','n','S','m',0};
++
+ static HICON set_window_icon( HWND hwnd, WPARAM type, HICON icon )
+ {
+     HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
+@@ -435,6 +440,25 @@
+     win->has_icons = !is_child;
+     release_win_ptr( win );
+ 
++    /* With an external shell, other processes draw this window's icon in
++     * their captions, as Windows 2000's taskbar does for each button
++     * (DrawCaptionTemp with DC_ICON and DC_NOSENDMSG, so no WM_GETICON).
++     * Windows keeps a window's icons in the kernel; here they are window
++     * properties on the server, whose handles other processes can draw
++     * (foreign icons). */
++    if (win4wine_external_shell())
++    {
++        BOOL changed = NtUserGetProp( hwnd, win4wine_iconW ) != icon ||
++                       NtUserGetProp( hwnd, win4wine_icon_smW ) != icon_small;
++        if (icon) NtUserSetProp( hwnd, win4wine_iconW, icon );
++        else NtUserRemoveProp( hwnd, win4wine_iconW );
++        if (icon_small) NtUserSetProp( hwnd, win4wine_icon_smW, icon_small );
++        else NtUserRemoveProp( hwnd, win4wine_icon_smW );
++        /* As Windows does, a top-level window's new icon is news for the
++         * shell hooks (HSHELL_REDRAW), and the taskbar draws its button again. */
++        if (changed && !is_child) post_shell_redraw( hwnd );
++    }
++
+     if (!is_child && (icon = get_window_icon_info( hwnd, ICON_BIG, icon, &ii )))
+     {
+         icon_small = get_window_icon_info( hwnd, ICON_SMALL, icon_small, &ii_small );
+@@ -1268,6 +1292,12 @@
+         if (!icon) icon = win->hIcon;
+         release_win_ptr( win );
+     }
++    /* Another process's window: the icons its owner shared (set_window_icon). */
++    else if (win == WND_OTHER_PROCESS && win4wine_external_shell())
++    {
++        icon = NtUserGetProp( hwnd, win4wine_icon_smW );
++        if (!icon) icon = NtUserGetProp( hwnd, win4wine_iconW );
++    }
+     if (!icon) icon = (HICON) get_class_long_ptr( hwnd, GCLP_HICONSM, FALSE );
+     if (!icon) icon = (HICON) get_class_long_ptr( hwnd, GCLP_HICON, FALSE );
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2581,6 +2581,21 @@
+     return n;
+ }
+ 
++/* Windows tells the shell hooks when a top-level window's icon changes, and
++ * the taskbar draws the button again: Windows 2000's taskbar takes the icon
++ * only when it draws a button (set_window_icon). */
++void post_shell_redraw( HWND hwnd )
++{
++    static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
++    UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
++    UINT message = NtUserRegisterWindowMessage( &name );
++    HWND hooks[8];
++    unsigned int i, count;
++
++    if (!message || !(count = find_shell_hooks( get_desktop_window(), hooks, ARRAY_SIZE(hooks) ))) return;
++    for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_REDRAW, (LPARAM)hwnd );
++}
++
+ static void post_task_list( BOOL foreground )
+ {
+     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -129,6 +129,7 @@
+ extern void track_menu_bar_hot_item( HWND hwnd, const POINT *pt );
+ 
+ /* message.c */
++extern void post_shell_redraw( HWND hwnd );
+ extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
+ extern LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid, UINT msg, WPARAM wparam,
+                                               LPARAM lparam, UINT flags, UINT timeout,

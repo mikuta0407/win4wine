@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 391 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 392 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -586,7 +586,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0378 | ntdll: Windows 2000 のシェルでは、w2k-explorer.exe が色深度を指定せずに作るイメージ リスト（`ImageList_Create`）を 24 ビットにする。Windows 2000 の comctl32 では 4 ビットになり、今の Linux のプログラムの通知領域のアイコン（入力メソッドのキーボードなど）が黒い四角になっていた。yuyukkuri さんの PR #14 から | Windows 2000 のシェル |
 | 0379 | win32u: Windows 2000 のシェルでは、メニュー バーの項目をバーの上端から並べ（余りの 1 行は下。XP と同じ）、バーの文字を DT_VCENTER より 1 ピクセル上に描く。yuyukkuri さんの PR #14（Windows 2000 で測った） | Windows 2000 のシェル |
 
-### 後から足したもの（0380〜0391）
+### 後から足したもの（0380〜0392）
 
 次の整理でまとまりの位置に移すものです。
 
@@ -604,6 +604,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0389 | win32u: XP のスタート メニュー（DV2ControlHost）の中で離した Windows キーは、Windows 7 と同じくフォアグラウンドを取らずにタスク リストを送る。タスクバーにフォアグラウンドを渡すとメニューがまず閉じ、タスクバーがまた開いて、2 回目の Windows キーでメニューが閉じなかった | XP と Windows 7 のシェル |
 | 0390 | win32u: 同じスレッドの別の窓にフォアグラウンドが移ったときは、古い窓を非アクティブにするメッセージを無視する（新しい窓のアクティブ化が古い窓を非アクティブにする）。Linux の窓の枠はすべてプロキシの 1 つのスレッドにあり、タスクバーが枠から枠へフォアグラウンドを移すと、スレッドが先に新しい枠を自分でアクティブにした後で遅れて届いた非アクティブ化がそれを打ち消し、アクティブな窓が無くなった（WM は Linux の窓にフォーカスを渡さず、戻した窓にキーボードが届かず、Ctrl+Esc でスタート メニューが開かなかった） | 外部シェルのセッション |
 | 0391 | comctl32: ツリー ビューの項目のカスタム描画（CDDS_ITEMPREPAINT）の後、文字の幅が測り直しのために消されていれば測り直す。Windows 2000 の素の SP4 の管理コンソール（MMC 1.2）はそこで項目のコールバックの文字を求め、Wine はそれで幅を消すので、文字が 4 ピクセルの枠に描かれ、コンピュータの管理とイベント ビューアのツリーに名前が出なかった | — |
+| 0392 | win32u: Win4WineIcon・Win4WineIconSm の窓のプロパティで、窓のアイコン（WM_SETICON）を所有者がサーバーに置き、別のプロセスの窓の題名の描画（DrawCaptionTemp の DC_ICON）がそれを使う。Windows 2000 のタスク バーは各ボタンを DrawCaptionTemp（DC_NOSENDMSG）で描き、WM_GETICON を送らないので、WM_SETICON だけでアイコンを付ける Linux のアプリ（プロキシの窓）のボタンが Windows のロゴになっていた。描くアイコンは 0028 の他のプロセスのアイコン。トップレベルの窓のアイコンが変わると、Windows と同じく RegisterShellHookWindow の窓（0026）に HSHELL_REDRAW を送り、ボタンが描き直される（表示の後で WM_SETICON する Wine のプログラム） | 外部シェルのセッション |
 
 ## 並び順の考え方
 
