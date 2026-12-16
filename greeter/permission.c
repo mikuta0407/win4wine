@@ -58,7 +58,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <X11/Xatom.h>
@@ -72,6 +74,9 @@
 
 #define NAME "xp-permission"
 #define HELPER "/usr/lib/polkit-1/polkit-agent-helper-1"
+/* polkit 126 and later: the helper is no longer setuid, systemd starts it as
+ * root for each connection here (polkit-agent-helper@.service). */
+#define HELPER_SOCKET "/run/polkit/agent-helper.socket"
 #define CARET_BLINK 0.530   /* s, Windows' default */
 #define LONGEST 127         /* characters of a password, as XP's box takes */
 #define ATTEMPTS 3          /* wrong passwords until the prompt gives up */
@@ -236,8 +241,10 @@ static Request *request_parse(const char *line, const char **problem)
  * stderr is discarded. */
 struct Helper {
     char **command;
-    char *cookie, *password;
+    char *user, *cookie, *password;
+    gboolean use_socket;
     pid_t pid;
+    int sock;       /* the socket's helper, -1 for none */
     gboolean stopped;
     pthread_mutex_t lock;
     pthread_t thread;
@@ -289,14 +296,52 @@ static char *read_line_of(int fd)
     return g_string_free(line, FALSE);
 }
 
+/* polkit's socket, when it has one and takes us; -1: the setuid helper. */
+static int helper_socket(void)
+{
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (access(HELPER_SOCKET, F_OK))
+        return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    g_strlcpy(address.sun_path, HELPER_SOCKET, sizeof(address.sun_path));
+    if (fd >= 0 && connect(fd, (struct sockaddr *)&address, sizeof(address))) {
+        permission_log("polkit's helper socket takes no connection (%s); the setuid helper instead", g_strerror(errno));
+        close(fd);
+        fd = -1;
+    }
+    return fd;
+}
+
 static void *attempt(void *data)
 {
     Helper *h = data;
     int in[2], out[2];
     char kind = 'E';
 
+    int sock = h->use_socket ? helper_socket() : -1;
     pthread_mutex_lock(&h->lock);
-    if (h->stopped || pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC)) {
+    if (h->stopped) {
+        pthread_mutex_unlock(&h->lock);
+        if (sock >= 0)
+            close(sock);
+        news(h, 'E', NULL);
+        return NULL;
+    }
+    if (sock >= 0) {
+        /* The same lines over one socket, the user's name first (the
+         * setuid helper takes it as an argument). */
+        h->sock = sock;
+        pthread_mutex_unlock(&h->lock);
+        in[0] = out[1] = -1;
+        in[1] = sock;
+        out[0] = dup(sock);
+        if (out[0] < 0 || !write_line(sock, h->user)) {
+            permission_log("cannot ask the helper (its socket took no name)");
+            goto end;
+        }
+        goto ask;
+    }
+    if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC)) {
         pthread_mutex_unlock(&h->lock);
         news(h, 'E', NULL);
         return NULL;
@@ -315,6 +360,7 @@ static void *attempt(void *data)
     pthread_mutex_unlock(&h->lock);
     close(in[0]);
     close(out[1]);
+ask:
     if (h->pid < 0) {
         permission_log("cannot ask the helper (%s)", g_strerror(errno));
     } else if (!write_line(in[1], h->cookie)) {
@@ -351,7 +397,11 @@ static void *attempt(void *data)
             g_free(line);
         }
     }
+end:
     /* The end: its closed stdin ends it; it runs as root, so a kill may not. */
+    pthread_mutex_lock(&h->lock);
+    h->sock = -1;
+    pthread_mutex_unlock(&h->lock);
     close(in[1]);
     if (h->pid > 0) {
         int status;
@@ -370,7 +420,8 @@ static void *attempt(void *data)
                 permission_log("the helper does not end");
         }
     }
-    close(out[0]);
+    if (out[0] >= 0)
+        close(out[0]);
     memset(h->password, 0, strlen(h->password));
     news(h, kind, NULL);
     return NULL;
@@ -383,6 +434,8 @@ static void helper_stop(Helper *h)
     h->stopped = TRUE;
     if (h->pid > 0)
         kill(h->pid, SIGKILL);
+    if (h->sock >= 0)
+        shutdown(h->sock, SHUT_RDWR);
     pthread_mutex_unlock(&h->lock);
 }
 
@@ -391,6 +444,7 @@ static void helper_stop(Helper *h)
 static Prompt prompt;
 static Dialog *dialog;
 static char **helper_command;
+static gboolean helper_given;   /* --helper: never polkit's socket */
 static double idle_at, grab_by = -1, blink_at = -1;   /* < 0: not set */
 static gboolean driven;
 static double driven_now = 1000;
@@ -502,7 +556,10 @@ static void submit(void)
     prompt.said = g_strdup("");
     Helper *h = g_new0(Helper, 1);
     h->command = g_strdupv(helper_command);
-    strv_append(&h->command, prompt_name(&prompt));
+    h->user = g_strdup(prompt_name(&prompt));
+    strv_append(&h->command, h->user);
+    h->use_socket = !helper_given;
+    h->sock = -1;
     h->cookie = g_strdup(prompt.request->cookie);
     h->password = g_strdup(prompt.password->str);
     pthread_mutex_init(&h->lock, NULL);
@@ -1321,6 +1378,7 @@ int main(int argc, char **argv)
             say("failed");
             return 0;
         }
+        helper_given = TRUE;
     } else
         helper_command = strv_new(HELPER, NULL);
     idle_at = now() + IDLE;

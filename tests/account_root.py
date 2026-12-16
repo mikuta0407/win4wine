@@ -267,6 +267,18 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'visitor'])[:2],
                          ['error', str(MEMBER_NOT_IN_ALIAS)])
 
+    def test_wheel_where_no_sudo(self):
+        # Arch and Fedora: the administrators are wheel's, and "sudo" names it.
+        group = self.machine.dir / 'group'
+        group.write_text(group.read_text().replace('sudo:', 'wheel:'))
+        self.assertEqual(self.answer(['group', 'add', 'sudo', 'visitor']), ['ok', ''])
+        self.assertIn('visitor', self.machine.members('wheel'))
+        self.assertEqual(self.answer(['fullname', 'visitor', 'Visitor Two'], uid=1001), ['ok', ''])
+        self.assertEqual(self.answer(['group', 'remove', 'sudo', 'visitor']), ['ok', ''])
+        self.assertEqual(self.answer(['group', 'remove', 'sudo', 'tester'], uid=1000)[:2],
+                         ['error', str(LAST_ADMIN)])
+        self.assertEqual(self.answer(['fullname', 'tester', 'x'], uid=1001)[:2], ['error', str(ACCESS_DENIED)])
+
     def test_last_admin(self):
         self.assertEqual(self.answer(['group', 'remove', 'sudo', 'tester'], uid=1000)[:2],
                          ['error', str(LAST_ADMIN)])

@@ -32,6 +32,63 @@ func Run(args ...string) {
 	Must(err)
 }
 
+// ExtractISO is "7z x -y -oDEST ISO [PATHS...]" for installation media, with
+// the files read from the disc's UDF file system when its ISO 9660 one lacks
+// WANT (a slash-separated path under DEST, compared without case). Windows
+// Vista and later discs keep only a stub (README.TXT) in ISO 9660 and their
+// files in UDF, and 7z opens the ISO 9660 one; an image remastered or copied
+// with another tool can do the same with older Windows. When neither has
+// WANT, DEST keeps what the first extraction gave and the caller reports it.
+func ExtractISO(dest, iso, want string, paths ...string) {
+	args := append([]string{"7z", "x", "-y", "-ssc-", "-o" + dest, iso}, paths...)
+	Run(args...)
+	if HasPath(dest, want) {
+		return
+	}
+	udf := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".udf")
+	Must(os.RemoveAll(udf))
+	args = append([]string{"7z", "x", "-tudf", "-y", "-ssc-", "-o" + udf, iso}, paths...)
+	// Not UDF at all: 7z fails, and the first extraction stays.
+	status, err := winerun.Run(winerun.Opts{Quiet: true}, args...)
+	if err == nil && status == 0 && HasPath(udf, want) {
+		Must(os.RemoveAll(dest))
+		Must(os.Rename(udf, dest))
+		return
+	}
+	Must(os.RemoveAll(udf))
+}
+
+// HasPath reports whether ROOT has the slash-separated PATH, each part
+// matched without regard to case.
+func HasPath(root, path string) bool {
+	return FindPath(root, path) != ""
+}
+
+// FindPath is ROOT joined with the slash-separated PATH as it is named on
+// disk, each part matched without regard to case, or "" when ROOT has no
+// such path. UDF media may name sources/install.wim in upper case.
+func FindPath(root, path string) string {
+	dir := root
+	for _, part := range strings.Split(path, "/") {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return ""
+		}
+		found := ""
+		for _, e := range entries {
+			if strings.EqualFold(e.Name(), part) {
+				found = e.Name()
+				break
+			}
+		}
+		if found == "" {
+			return ""
+		}
+		dir = filepath.Join(dir, found)
+	}
+	return dir
+}
+
 // IsFile is Path.is_file(): a regular file, symbolic links followed.
 func IsFile(p string) bool {
 	info, err := os.Stat(p)

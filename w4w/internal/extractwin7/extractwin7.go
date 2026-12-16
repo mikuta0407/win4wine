@@ -1196,8 +1196,8 @@ func run(iso, output string) {
 	temp, err := os.MkdirTemp("", "win7-extract-")
 	extract.Must(err)
 	defer os.RemoveAll(temp)
-	runQuiet("7z", "x", "-y", "-o"+temp, iso, "sources/install.wim")
-	wimPath := filepath.Join(temp, "sources/install.wim")
+	extract.ExtractISO(temp, iso, "sources/install.wim", "sources/install.wim")
+	wimPath := extract.FindPath(temp, "sources/install.wim")
 	if !extract.IsFile(wimPath) {
 		panic(exit.Fail("%s: no sources/install.wim (not Windows 7 installation media)", iso))
 	}
