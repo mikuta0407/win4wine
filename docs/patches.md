@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 393 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 394 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -13,7 +13,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 
 - 判定は 0019 が加える `include/wine/win4wine.h` の `win4wine_external_shell()` に 1 つにまとめています。
   ntdll は Rtl の関数で、wow64.dll（0023）は ntdll の関数で同じ変数を読みます。
-- opt-in なしで効くのは、文書化された Win32 の挙動の修正（0001〜0018、0084、0085、0086、0091、0148〜0150、0391）、普通のアプリの見た目と動作を変えない 0025・0026、
+- opt-in なしで効くのは、文書化された Win32 の挙動の修正（0001〜0018、0084、0085、0086、0091、0148〜0150、0391、0394）、普通のアプリの見た目と動作を変えない 0025・0026、
   Windows 7 のシェルが呼ぶ API と Wine の修正（0094〜0112）の多くと、版 4 のスタイルでだけ効くテーマの修正（0113〜0119）です。
 - 0024 は `WIN4WINE_SESSION_REQUEST` があるときだけ効きます。
 - 0090 は、さらに `WIN4WINE_FOLDER_SHELL` があるときだけ効きます（ReactOS のシェルのセッションだけが設定します）。
@@ -586,7 +586,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0378 | ntdll: Windows 2000 のシェルでは、w2k-explorer.exe が色深度を指定せずに作るイメージ リスト（`ImageList_Create`）を 24 ビットにする。Windows 2000 の comctl32 では 4 ビットになり、今の Linux のプログラムの通知領域のアイコン（入力メソッドのキーボードなど）が黒い四角になっていた。yuyukkuri さんの PR #14 から | Windows 2000 のシェル |
 | 0379 | win32u: Windows 2000 のシェルでは、メニュー バーの項目をバーの上端から並べ（余りの 1 行は下。XP と同じ）、バーの文字を DT_VCENTER より 1 ピクセル上に描く。yuyukkuri さんの PR #14（Windows 2000 で測った） | Windows 2000 のシェル |
 
-### 後から足したもの（0380〜0393）
+### 後から足したもの（0380〜0394）
 
 次の整理でまとまりの位置に移すものです。
 
@@ -606,6 +606,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0391 | comctl32: ツリー ビューの項目のカスタム描画（CDDS_ITEMPREPAINT）の後、文字の幅が測り直しのために消されていれば測り直す。Windows 2000 の素の SP4 の管理コンソール（MMC 1.2）はそこで項目のコールバックの文字を求め、Wine はそれで幅を消すので、文字が 4 ピクセルの枠に描かれ、コンピュータの管理とイベント ビューアのツリーに名前が出なかった | — |
 | 0392 | win32u: Win4WineIcon・Win4WineIconSm の窓のプロパティで、窓のアイコン（WM_SETICON）を所有者がサーバーに置き、別のプロセスの窓の題名の描画（DrawCaptionTemp の DC_ICON）がそれを使う。Windows 2000 のタスク バーは各ボタンを DrawCaptionTemp（DC_NOSENDMSG）で描き、WM_GETICON を送らないので、WM_SETICON だけでアイコンを付ける Linux のアプリ（プロキシの窓）のボタンが Windows のロゴになっていた。描くアイコンは 0028 の他のプロセスのアイコン。トップレベルの窓のアイコンが変わると、Windows と同じく RegisterShellHookWindow の窓（0026）に HSHELL_REDRAW を送り、ボタンが描き直される（表示の後で WM_SETICON する Wine のプログラム） | 外部シェルのセッション |
 | 0393 | win32u: シェルのセッションで、prefix のフォントの縁の平滑化が切ってあれば（FontSmoothing 0。Windows 2000 の既定）、fontconfig が何を選んでいても、品質を指定しない文字を平滑化せずに描く（MS UI Gothic の埋め込みビットマップの大きさはそれを使う）。0231 は標準と ClearType だけを prefix に従わせていて、切ったときは fontconfig のままだったので、Windows 2000 のタスク バーや題名バーの文字が灰色の縁の付いた平滑化で描かれていた。ReactOS の prefix は切ってあるが、今までどおり fontconfig に任せる | 外部シェルのセッション |
+| 0394 | win32u: DrawCaptionTemp の DC_INBUTTON と DC_ACTIVE（押されたボタン）を、DC の文字色と背景色によらず、ボタンの面とハイライトの色の市松で塗る。Windows 2000 のタスク バーはタブ コントロールのオーナー描画で、作業中のボタンをこれで描くが、DC にはタブ コントロールの面の色と黒が入っていて、Wine では無地の灰色になっていた（Windows 2000 SP4 の VM で、DC の色を 4 通りに変えても同じ市松になることを確かめた） | — |
 
 ## 並び順の考え方
 

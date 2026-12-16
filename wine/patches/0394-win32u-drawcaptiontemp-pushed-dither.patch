@@ -1,0 +1,52 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: DrawCaptionTemp's pushed button is dithered in the highlight colour whatever the DC's colours.
+
+Purpose: the active task's button on Windows 2000's taskbar shows the
+checkered pushed look, as on Windows 2000.
+Windows behavior: DrawCaptionTemp with DC_INBUTTON and DC_ACTIVE fills
+the rectangle with the button face dithered with the button highlight
+(white and grey checks), whatever text and background colours the DC
+has. Windows 2000's taskbar is a tab control with owner-drawn buttons;
+for each button its explorer calls DrawCaptionTemp (DC_INBUTTON, and
+DC_ACTIVE for the active task) on the tab control's DC, which holds the
+button face as its background colour and black as its text colour.
+Wine before: the 55AA pattern brush was OR-ed onto the face with the
+DC's own colours, so with the tab control's face and black it left the
+face unchanged: the active task's button was plain grey.
+Change: around the PatBlt, the DC's text colour is black and its
+background colour COLOR_3DHILIGHT, then both are restored.
+Evidence: the user's Windows 2000 Professional SP4 (Japanese) in a
+virtual machine: a probe calling DrawCaptionTemp(DC_INBUTTON|DC_ACTIVE)
+after setting four pairs of DC colours (black on face, black on white,
+red on blue, blue on green) gets the same white and grey checks every
+time, in the same phase as Wine after the change; its taskbar with two
+Notepads, the second active, matches the session after the change with
+no differing pixel.
+Scope: every program (plain Win32 behaviour). In the shells' sessions
+only Windows 2000's taskbar draws buttons this way (XP's, Windows 7's
+and ReactOS's taskbars are toolbars); Wine's own explorer taskbar does
+too.
+---
+ dlls/win32u/defwnd.c |    8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1810,8 +1810,16 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND
+ 
+         if (flags & DC_ACTIVE)
+         {
++            /* The pushed look is the face dithered with the highlight colour,
++             * whatever colours the DC has (Windows 2000's taskbar leaves its
++             * tab control's face and black text colours in it). */
+             HBRUSH hbr = NtGdiSelectBrush( hdc, get_55aa_brush() );
++            DWORD text, bk;
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, RGB( 0, 0, 0 ), &text );
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_3DHILIGHT ), &bk );
+             NtGdiPatBlt( hdc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, 0xfa0089 );
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, bk, NULL );
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, text, NULL );
+             NtGdiSelectBrush( hdc, hbr );
+         }
+     }
