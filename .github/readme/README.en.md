@@ -136,10 +136,10 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 As the user who will log in:
 
-**1. Get it** (`v0.19.0` is the latest release)
+**1. Get it** (`v0.20.0` is the latest release)
 
 ```sh
-git clone --branch v0.19.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.20.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 

@@ -37,11 +37,11 @@
 ## 1. まとめて入れる
 
 XP のシェルを使うユーザーで（root ではなく）実行してください。パッケージとシステムのファイルには sudo を使います。
-`--branch` で入れるリリースのタグを選びます（`v0.19.0` は最新のリリース。一覧は
+`--branch` で入れるリリースのタグを選びます（`v0.20.0` は最新のリリース。一覧は
 [Releases](https://github.com/mikuta0407/win4wine/releases)）。master は開発中で、動かないことがあります（`setup.sh` が警告します）。
 
 ```sh
-git clone --branch v0.19.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.20.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
@@ -312,7 +312,7 @@ Wayland のセッションでは、Linux のアプリは出力ごとの倍率（
 ```sh
 cd ~/win4wine
 git fetch --tags
-git checkout v0.19.0   # 入れたいリリースのタグ（Releases の一覧から）
+git checkout v0.20.0   # 入れたいリリースのタグ（Releases の一覧から）
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じオプションで
 ```
 
