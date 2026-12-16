@@ -728,6 +728,14 @@ fi
 if [[ $shell == xp || $shell == win7 || $shell == win2k ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/account-setup" --user "$(id -un)"
 fi
+# polkit 126 and later (Arch Linux) have no setuid helper; the permission prompt
+# (greeter/permission.c) asks the helper through polkit's socket instead. The
+# socket comes up at boot, so when polkit was installed just now, every password
+# would fail until a reboot.
+if [[ ! -u /usr/lib/polkit-1/polkit-agent-helper-1 ]] && systemctl cat polkit-agent-helper.socket >/dev/null 2>&1 &&
+        ! systemctl is-active -q polkit-agent-helper.socket; then
+    sudo systemctl start polkit-agent-helper.socket
+fi
 
 labwc=$local/labwc-install/bin/labwc
 if [[ $wayland == yes ]]; then
