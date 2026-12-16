@@ -16,7 +16,7 @@
 </p>
 
 > [!IMPORTANT]
-> A personal project. It is tested on a **freshly installed Debian 13** set up with the installation script.
+> A personal project. It is tested on **freshly installed Debian 13 and 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux** set up with the installation script.
 > A virtual machine or a spare machine is recommended.
 
 ## What it is
@@ -129,7 +129,7 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 ### What you need
 
-- Debian 13 or similar (mainly tested on Debian 13; Debian 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux up to each shell's logon)
+- Debian 13 or 12, Ubuntu 24.04 or 26.04, Fedora 45, or Arch Linux (mainly tested on Debian 13; on the others, each shell's install, logon, Start menu and starting applications are tested)
 - The ISO for the shell (see [the table above](#what-it-is); not needed for ReactOS)
 
 ### Steps

@@ -4,15 +4,16 @@
 
 > [!WARNING]
 > - Obtain the Windows XP (and Windows 7, Windows 2000) ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
-> - This is an experimental project. It has only been tested on a **freshly installed Debian 13** set up with `scripts/setup.sh`;
+> - This is an experimental project. It has only been tested on **freshly installed Debian 13 and 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux** set up with `scripts/setup.sh`;
 >   installing it on a system already in use has not been tried. The script installs packages and may change LightDM's
 >   settings (see "2. What the script does"). A virtual machine or a spare machine is recommended.
 
 ## Requirements
 
-- A **Debian 13 (trixie) amd64** machine (real or virtual). No desktop environment is needed.
-  The XP, Windows 2000 and Windows 7 shells (from their logon screens) and the ReactOS shell's Wayland session have also
-  been tested on these (2026-12, virtual machines):
+- A machine (real or virtual) with one of these distributions. No desktop environment is needed.
+  Mainly tested on **Debian 13 (trixie) amd64**; on the others, every shell's install, logon, Start menu and starting
+  applications have been tested (2026-12, virtual machines).
+  - Debian 13
   - Debian 12: the released Wine needs glibc 2.38 or newer, so `scripts/setup.sh` builds Wine there (about 20 minutes on 4 cores).
     For the Wayland session, newer wayland, libdrm and libseat than the system's are built into labwc. On QEMU's standard VGA
     (bochs), the 6.1 kernel cannot open the Wayland session (tested with bookworm-backports' 6.12).
