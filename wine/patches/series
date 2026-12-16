@@ -385,3 +385,6 @@
 0385-ntdll-win2k-explorer-image-list-depth.patch
 0386-win32u-win2k-menu-bar-layout.patch
 0387-win32u-external-shared-window-icons.patch
+0388-user32-win2k-icon-scaling.patch
+0389-user32-win2k-focus-rectangle.patch
+0390-comctl32-win2k-start-button-bitmap.patch

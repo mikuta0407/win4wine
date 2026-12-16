@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Windows 2000's Start button bitmap as on Windows
+
+Purpose: the flag and "Start" of Windows 2000's Start button where
+Windows 2000 draws them.
+Windows behavior: Windows 2000's Start button (BS_BITMAP | BS_LEFT)
+draws its bitmap 2 pixels further right than XP Classic's, clipped to the
+inside of the frame; pressed, the bitmap moves a pixel right and down and
+the focus rectangle is 3 pixels inside the edge.
+Wine before: the bitmap started at the frame's inner edge (2 pixels left
+of Windows 2000's), did not move when pressed, and the focus rectangle was
+2 pixels inside the edge.
+Change: for the Windows 2000 Start button (Win4WineStartButton), a
+2-pixel left margin for the bitmap, the label clipped to the frame's
+inside, and the pressed offset and focus rectangle as on Windows 2000.
+Evidence: the Start button at 1024x768 against the reference VM,
+released and pressed (with 0389): identical apart from the reference's
+mouse pointer.
+Scope: only Windows 2000's Start button (WIN4WINE_SHELL=win2k).
+---
+ dlls/comctl32_v6/button.c |   24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -1794,8 +1794,14 @@
+    /* Show image only */
+    if (show_image_only(infoPtr))
+    {
++       /* Windows 2000's Start bitmap (BS_LEFT) starts 2 pixels further
++        * right than XP Classic's (compared with screenshots) */
++       RECT win2k_start_margin = {2, 0, 0, 0};
++
+        BUTTON_PositionRect(style, labelRc, &imageRect,
+-                           infoPtr->imagelist.himl ? &infoPtr->imagelist.margin : &emptyMargin);
++                           infoPtr->imagelist.himl ? &infoPtr->imagelist.margin
++                           : infoPtr->start_button && win4wine_shell() == WIN4WINE_SHELL_WIN2K ? &win2k_start_margin
++                           : &emptyMargin);
+        labelRect = imageRect;
+        SetRectEmpty(&textRect);
+    }
+@@ -2103,6 +2109,22 @@
+ 
+         if (dtFlags != (UINT)-1L)
+         {
++            /* Windows 2000's Start bitmap, further right, stays inside the
++             * frame (cleanup restores the clip region) */
++            if (infoPtr->start_button && win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                IntersectClipRect( hDC, rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2 );
++                /* pressed, the bitmap a pixel right and down and the focus
++                 * rectangle 3 pixels inside the edge */
++                if (pushedState)
++                {
++                    OffsetRect(&imageRect, 1, 1);
++                    OffsetRect(&textRect, 1, 1);
++                    win7_focus = TRUE;
++                    focusRect = rc;
++                    InflateRect(&focusRect, -3, -3);
++                }
++            }
+             if (pushedState) OffsetRect(&labelRect, 1, 1);
+             /* Windows 7's Classic Start button: the text a pixel higher than
+              * centred, the focus rectangle around the text only */

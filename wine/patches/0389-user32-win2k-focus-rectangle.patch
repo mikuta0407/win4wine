@@ -1,0 +1,33 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Windows 2000's focus rectangle as on Windows
+
+Purpose: the dots of Windows 2000's focus rectangles (the pressed Start
+button's, dialogs').
+Windows behavior: Windows 2000 SP4 XORs a gray pattern aligned to the
+DC's brush origin onto the edges, as Windows 7 does: on the pressed Start
+button the dots fall on the pixels whose client x + y is odd.
+Wine before: Wine's dotted pen starts at the rectangle's corner, so every
+dot was a pixel off.
+Change: the Windows 2000 shell draws the focus rectangle with Windows 7's
+pattern.
+Evidence: the pressed Start button with the Start menu open, against the
+reference VM: identical.
+Scope: only with WIN4WINE_SHELL=win2k (XP and Windows 7 unchanged).
+---
+ dlls/user32/uitools.c |    4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -1560,7 +1560,9 @@
+     LOGBRUSH lb;
+     enum win4wine_shell shell = win4wine_shell();
+ 
+-    if (shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP)
++    /* Windows 2000 SP4 draws it as Windows 7 does (the pressed Start
++     * button's dots, compared with screenshots) */
++    if (shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN2K)
+     {
+         draw_focus_pattern( hdc, rc, shell == WIN4WINE_SHELL_XP );
+         return TRUE;
