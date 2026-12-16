@@ -1,0 +1,80 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: fill parts whose sizing margins cover the whole image
+
+Purpose: no black strip across the title bar of maximized windows in
+Luna's Silver scheme at more than 96 DPI (issue #43).
+XP behavior: not measured; the rows added here are a choice (see Change).
+Wine before: Silver's FrameMaximized.bmp has two images of 26 rows, and
+WP_MAXCAPTION's sizing margins are 9 and 17, so no rows are left for the
+middle (the Blue and Olive Green images have 29). At 120 DPI the caption
+is 36 rows high, and UXTHEME_SizedBlt draws nothing from an empty source:
+rows 9 to 18 stayed unpainted. GetThemeBackgroundRegion takes unpainted
+rows for transparent ones, so the caption's region (0070) left them out of
+the window too.
+Change: when a part is higher than its margins and they leave no source
+rows, the last row of the top margin is repeated in the middle. Its colour
+is within 3 of the row below the gap in Silver's caption.
+Evidence: on an ARM64 handheld at 120 DPI (Wayland session, under Box64),
+maximized Notepad in Silver: rows 9 to 18 of its window were 00000000
+before and have the caption's colour now; no black strip on the screen.
+Scope: only with WIN4WINE_EXTERNAL_SHELL.
+---
+ dlls/uxtheme/draw.c | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -1001,7 +1001,7 @@
+                                     int iStateId, RECT *pRect,
+                                     const DTBGOPTS *pOptions)
+ {
+-    int destCenterWidth, srcCenterWidth, destCenterHeight, srcCenterHeight;
++    int destCenterWidth, srcCenterWidth, destCenterHeight, srcCenterHeight, srcCenterTop;
+     HRESULT hr = S_OK;
+     HBITMAP bmpSrc;
+     HGDIOBJ oldSrc;
+@@ -1165,6 +1165,16 @@
+         srcCenterWidth   = srcSize.x - (sm.cxLeftWidth + sm.cxRightWidth);
+         destCenterHeight = dstSize.y - (sm.cyTopHeight + sm.cyBottomHeight);
+         srcCenterHeight  = srcSize.y - (sm.cyTopHeight + sm.cyBottomHeight);
++        srcCenterTop     = rcSrc.top + sm.cyTopHeight;
++
++        /* Sizing margins that cover the image's whole height leave no rows to
++         * fill a taller part with, and its middle stayed unpainted. Repeat the
++         * last row of the top margin there. */
++        if (destCenterHeight > 0 && srcCenterHeight <= 0 && sm.cyTopHeight > 0 && win4wine_external_shell())
++        {
++            srcCenterTop--;
++            srcCenterHeight = 1;
++        }
+ 
+         if(destCenterWidth > 0) {
+             /* Center top */
+@@ -1190,7 +1200,7 @@
+             /* Left center */
+             if(!UXTHEME_SizedBlt (hdcDst, 0, sm.cyTopHeight,
+                                   sm.cxLeftWidth, destCenterHeight,
+-                                  hdcSrc, rcSrc.left, rcSrc.top+sm.cyTopHeight,
++                                  hdcSrc, rcSrc.left, srcCenterTop,
+                                   sm.cxLeftWidth, srcCenterHeight,
+                                   sizingtype,
+                                   transparent, transparentcolor)) {
+@@ -1200,7 +1210,7 @@
+             /* Right center */
+             if(!UXTHEME_SizedBlt (hdcDst, dstSize.x-sm.cxRightWidth, sm.cyTopHeight,
+                                   sm.cxRightWidth, destCenterHeight,
+-                                  hdcSrc, rcSrc.right-sm.cxRightWidth, rcSrc.top+sm.cyTopHeight,
++                                  hdcSrc, rcSrc.right-sm.cxRightWidth, srcCenterTop,
+                                   sm.cxRightWidth, srcCenterHeight,
+                                   sizingtype, transparent, transparentcolor)) {
+                 hr = HRESULT_FROM_WIN32(GetLastError());
+@@ -1214,7 +1224,7 @@
+                 /* Center */
+                 if(!UXTHEME_SizedBlt (hdcDst, sm.cxLeftWidth, sm.cyTopHeight,
+                                       destCenterWidth, destCenterHeight,
+-                                      hdcSrc, rcSrc.left+sm.cxLeftWidth, rcSrc.top+sm.cyTopHeight,
++                                      hdcSrc, rcSrc.left+sm.cxLeftWidth, srcCenterTop,
+                                       srcCenterWidth, srcCenterHeight,
+                                       sizingtype, transparent, transparentcolor)) {
+                     hr = HRESULT_FROM_WIN32(GetLastError());
