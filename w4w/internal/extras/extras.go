@@ -173,7 +173,7 @@ var (
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
 		"sndvol32.exe", "sysdm.cpl", "netid.dll"}
-	// The INFs of the mouse and keyboard devices that Wine patch 0343 makes of the
+	// The INFs of the mouse and keyboard devices that Wine patch 0350 makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 	// XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -313,7 +313,7 @@ func registry(language string) *xpprefix.Reg {
 	// extraction without it leaves XP Explorer with Wine's too.
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "actxprxy", "builtin")
 	// The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-	// patch 0343; extras() places it).
+	// patch 0350; extras() places it).
 	r.Add(`HKLM\Software\Wine\Setupapi`, "ClassIcons", `C:\xp\res\setupapi.dll`)
 	r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, "actxprxy", "native,builtin")
 	for _, t := range trayInterfaces {
@@ -608,13 +608,13 @@ func sharingRegistry() *xpprefix.Reg {
 	r.Add(`HKLM\System\CurrentControlSet\Control\Lsa`, "ForceGuest", "1", "REG_DWORD")
 	r.Add(`HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity`, "SrvsvcDefaultShareInfo",
 		hex.EncodeToString(readOnlyShare), "REG_BINARY")
-	// Wine's netapi32 passes the shares to ours (patch 0248).
+	// Wine's netapi32 passes the shares to ours (patch 0255).
 	r.Add(`HKLM\Software\win4wine`, "ShareProvider", `C:\xp\bin\linuxshare.dll`)
 	return r
 }
 
 // accountsRegistry: Wine's netapi32 passes XP's User Accounts over the Linux
-// users to ours (patch 0251): linuxaccounts.dll, which the account helper
+// users to ours (patch 0258): linuxaccounts.dll, which the account helper
 // of session/account.c serves.
 func accountsRegistry() *xpprefix.Reg {
 	r := xpprefix.NewReg()

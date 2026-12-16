@@ -2,14 +2,18 @@ From: Codex <codex@localhost>
 Subject: [PATCH] win32u: set the placement of another process's window
 
 Purpose: Show Desktop (the taskbar's command, Quick Launch's Show Desktop,
-Win+D) gives the windows it minimized back when it is used again.
+Win+D) gives the windows it minimized back when it is used again, in the
+order they were stacked, with the one that was active active again.
 Windows behavior: SetWindowPlacement sets the placement of a window of
 another process too. XP's and Windows 7's explorer read each window's
 placement (GetWindowPlacement), minimize it, and give it back with
 SetWindowPlacement (SW_SHOWNOACTIVATE); measured with a probe that runs the
 shell's ToggleDesktop twice on the reference machines (IShellDispatch4):
 the windows are minimized, then shown again, and the last active one is
-the foreground window.
+the foreground window. XP's Show Desktop restores them from the bottom up,
+each activated, so that the top one is again on top and active; explorer
+keeps the right to set the foreground window through the restores (it got
+the user's last input).
 Wine before: SetWindowPlacement failed for another process's window
 (WND_OTHER_PROCESS); the windows stayed minimized (relay trace of XP's
 explorer: SetWindowPlacement returned 0).
@@ -21,25 +25,34 @@ foreground window; the window's thread has an older input time than the
 shell's (the click on the taskbar), so its own activation was refused and
 the taskbar kept the foreground (the Start button had the keyboard in the
 Wayland session, where nothing else activates the window). When the caller's
-process has the foreground window, the message says so
+process has the foreground window, or had it and its SetWindowPlacement
+calls follow each other (within 2 seconds), the message says so
 (PLACE_FOREGROUND), and the thread makes a window it brought back from
-minimized the foreground window.
+minimized the foreground window; a window of the caller's own process that
+it restores from minimized is made the foreground window too. (Passing the
+right on only while the caller had the foreground stopped after the first
+restored window of another process took it: the other windows came back
+inactive, stacked in the order their processes got to them, and
+explorer's own folder windows were not activated at all.)
 Evidence: XP's and Windows 7's Show Desktop (Quick Launch's, the taskbar's
 button at the right end, Win+D) give Notepad back at its place in the X11
 sessions and Windows 7's Wayland session, with Notepad the foreground
 window as on the reference machines (relay trace of Windows 7's explorer:
-no AllowSetForegroundWindow or SetForegroundWindow for the window).
+no AllowSetForegroundWindow or SetForegroundWindow for the window). With 6
+windows (3 Wine programs, 3 Linux programs), Win+D twice in the Fedora
+test VM: Win32 and X stacking as before and the same window active 12
+times in 12 in the XP X11 session (8 in 10 differed before), 9 in 12 in
+the XP Wayland session.
 Scope: the external shell sessions; SetWindowPlacement of the caller's own
 process is unchanged.
 ---
- dlls/win32u/message.c        | 19 +++++++++++++++++++
+ dlls/win32u/message.c        | 19 ++++++++++++++++++
  dlls/win32u/win32u_private.h |  3 +++
- dlls/win32u/window.c         | 16 +++++++++++++++-
+ dlls/win32u/window.c         | 37 +++++++++++++++++++++++++++++++++++-
  include/ntuser.h             |  1 +
- 4 files changed, 38 insertions(+), 1 deletion(-)
+ 4 files changed, 59 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index 00cceac..d34c965 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -648,6 +648,9 @@ static BOOL unpack_message( HWND hwnd, UINT message, WPARAM *wparam, LPARAM *lpa
@@ -83,7 +96,6 @@ index 00cceac..d34c965 100644
          set_window_pixel_format( hwnd, wparam, lparam );
          return 0;
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 9c2b2b4..31fe40e 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
 @@ -298,6 +298,9 @@ extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
@@ -97,19 +109,35 @@ index 9c2b2b4..31fe40e 100644
  extern HWND get_shell_window(void);
  extern HWND get_progman_window(void);
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index 51d5084..6a3ac3a 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
-@@ -3008,7 +3008,7 @@ static void make_point_onscreen( POINT *pt )
+@@ -3008,7 +3008,24 @@ static void make_point_onscreen( POINT *pt )
      pt->y = rect.top;
  }
  
 -static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags )
++/* win4wine: whether this process may give the foreground to the windows that it
++ * restores with SetWindowPlacement. XP's Show Desktop restores the windows it
++ * minimized from the bottom up, each activated, so that the one that was on top
++ * and active is again; Windows lets it, as the process that got the user's last
++ * input (Win+D), while Wine let only the foreground process, which explorer is
++ * no more after the first window: the others stayed inactive, and only the first
++ * was raised. The right lasts while the restores follow each other. */
++static BOOL placement_foreground_right(void)
++{
++    static DWORD right_until;
++    DWORD pid = 0, now = NtGetTickCount();
++
++    get_window_thread( NtUserGetForegroundWindow(), &pid );
++    if (pid == GetCurrentProcessId()) right_until = now + 2000;
++    return right_until && (int)(right_until - now) > 0;
++}
++
 +BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags )
  {
      WND *win = get_win_ptr( hwnd );
      WINDOWPLACEMENT wp = *wndpl;
-@@ -3026,6 +3026,20 @@ static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT
+@@ -3026,6 +3043,17 @@ static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT
             wp.ptMaxPosition.x, wp.ptMaxPosition.y,
             wine_dbgstr_rect(&wp.rcNormalPosition) );
  
@@ -118,20 +146,30 @@ index 51d5084..6a3ac3a 100644
 +     * it minimized with their placements). */
 +    if (win == WND_OTHER_PROCESS && win4wine_external_shell())
 +    {
-+        DWORD pid = 0;
-+
 +        /* Windows activates a window that this restores with the caller's right to
 +         * set the foreground window (Show Desktop's second press brings back the
 +         * window that was active): pass it on when this process has it. */
-+        get_window_thread( NtUserGetForegroundWindow(), &pid );
-+        if (pid == GetCurrentProcessId()) flags |= PLACE_FOREGROUND;
++        if (placement_foreground_right()) flags |= PLACE_FOREGROUND;
 +        return send_message( hwnd, WM_WINE_SETWINDOWPLACEMENT, flags, (LPARAM)wndpl );
 +    }
      if (!win || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return FALSE;
  
      if (flags & PLACE_MIN) win->min_pos = point_thread_to_win_dpi( hwnd, wp.ptMinPosition );
+@@ -3062,6 +3090,13 @@ static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT
+ 
+     NtUserShowWindow( hwnd, wndpl->showCmd );
+ 
++    /* win4wine: a window of this process that Show Desktop restores is activated
++     * with the same right as those of the other processes (above) */
++    if (win4wine_external_shell() && (style & WS_MINIMIZE) && !is_iconic( hwnd ) &&
++        (wndpl->showCmd == SW_SHOWNORMAL || wndpl->showCmd == SW_RESTORE || wndpl->showCmd == SW_SHOW) &&
++        is_window_visible( hwnd ) && NtUserGetForegroundWindow() != hwnd && placement_foreground_right())
++        set_foreground_window( hwnd, FALSE, TRUE );
++
+     if (is_iconic( hwnd ))
+     {
+         if (wndpl->flags & WPF_RESTORETOMAXIMIZED)
 diff --git a/include/ntuser.h b/include/ntuser.h
-index aed152e..825f501 100644
 --- a/include/ntuser.h
 +++ b/include/ntuser.h
 @@ -651,6 +651,7 @@ enum wine_internal_message

@@ -180,7 +180,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 ```text
 LightDM ─ logon screen (greeter/)
    └─ the shell's session (session/supervisor.c)
-        ├─ Wine 11.0 + 391 patches (wine/patches/)
+        ├─ Wine 11.0 + 387 patches (wine/patches/)
         │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)

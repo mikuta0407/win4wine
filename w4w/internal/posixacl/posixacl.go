@@ -1,6 +1,6 @@
 // Package posixacl is the part of tests/lib/posix_acl.py the tools use:
 // reading Linux's POSIX access and default ACLs (the format of
-// session/smb-share.c and of Wine's server, patch 0259).
+// session/smb-share.c and of Wine's server, patch 0266).
 package posixacl
 
 import (

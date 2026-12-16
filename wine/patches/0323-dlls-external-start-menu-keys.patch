@@ -1,0 +1,205 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32, win32u: the Start menu at every Windows key
+
+Purpose: in the Windows 7 shell's session the Windows key (and Ctrl+Esc)
+opens the Start menu every time, and closes it when it is open; in XP's a
+second Windows key closes the Start menu too; in ReactOS's Ctrl+Esc opens
+the Start menu again after Escape closed it; and Show Desktop (Win+D)
+never opens the Start menu.
+Windows behavior: traced on the Windows 7 reference machine with a
+WH_CALLWNDPROC/WH_GETMESSAGE hook on the Start button: the taskbar pushes
+its Start button (BM_SETSTATE TRUE) and gives it the focus as the menu
+opens; the button is no longer pushed once it has lost the focus
+(BM_SETSTATE FALSE after WM_KILLFOCUS). Windows key, Escape, Windows key,
+Windows key opened, closed, opened and closed the menu; XP's Windows key
+also opens the menu and the next one closes it. Ctrl+Esc opens the Start
+menu whatever window has the foreground; closing the menu with Escape
+leaves the taskbar active. The Start menu opens for a Windows key pressed
+and released with no other key or button between them, whatever windows
+got the press and the release.
+Wine before: the Start button (Wine's themed button, 0066) stayed pushed,
+and the taskbar, which takes a pushed button for an open menu, closed the
+menu that was not open at the next Windows key: every other press did
+nothing (also on master). When the menu was open, the task list of
+0029 took the foreground for the taskbar first, which closed the menu,
+and the taskbar then opened it again. 0029 handed the foreground to the
+top-level window of the first window registered with
+RegisterShellHookWindow; ReactOS's tray icons (stobject, SystemTray_Main)
+register a hidden window before the taskbar's task switcher, so after
+Escape closed the menu the hidden window kept the foreground and
+Ctrl+Esc reached no window until a click. And 0029 kept the Windows key's
+press in the process that got it: when Win+D activated another process's
+window the release went there, and a later release in the first process
+found the other keys' toggles as they were (D pressed twice since) and
+opened the Start menu.
+Change: Win4WineStartButton leaves its pushed state at WM_KILLFOCUS in the
+Windows 7 shell's session. A Windows key that reaches the open Start menu
+(DV2ControlHost, XP's or Windows 7's) posts the task list without taking
+the foreground: the taskbar closes the menu itself. The foreground goes to
+the first shell hook window whose top-level window is shown (the
+taskbar), the first one's otherwise. The server's count of the desktop's
+key and button events (keystate_serial in the desktop's shared memory) is
+kept with the Windows key's press; a press after other events is a new
+one, and a release counts as the key pressed alone only with no other
+event since the press.
+Evidence: Windows 7 session in the test VM, Notepad or mousepad active:
+the Windows key opened the menu 4 times in 4 after Escape or a click
+closed it (2 in 4 before), and a second press closed it 3 times in 3;
+Win+E and Win+R unchanged. In the Fedora test VM: a second Windows key
+closed XP's menu 12 times in 12 (X11) and 6 in 6 (Wayland), 0 in 12
+before; ReactOS's Ctrl+Esc, Escape, Ctrl+Esc opened the menu the second
+time 5 times in 5 in both sessions (0 before); Win+D twice with the
+Windows key held 1.5 s opened the Start menu 0 times in 12 (7 in 12
+Wayland, 1 in 12 X11 before), and a Windows key tap still opens it.
+Scope: the external shell sessions' Windows key and Ctrl+Esc; the Start
+button's pushed state only with WIN4WINE_SHELL=win7.
+---
+ dlls/comctl32_v6/button.c |  7 ++++
+ dlls/win32u/message.c     | 68 +++++++++++++++++++++++++++++++++++----
+ 2 files changed, 68 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -928,6 +928,13 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
+ 
+         if ((infoPtr->state & BUTTON_BTNPRESSED) && GetCapture() == hWnd)
+             ReleaseCapture();
++        /* Windows 7's taskbar pushes its Start button and gives it the focus
++         * as the Start menu opens, and later takes a pushed button for an
++         * open menu. On Windows 7 the button is no longer pushed once it has
++         * lost the focus (BM_SETSTATE FALSE after WM_KILLFOCUS); a button left
++         * pushed made the next Windows key close a menu that was not open. */
++        else if (infoPtr->start_button && (infoPtr->state & BST_PUSHED) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            SendMessageW( hWnd, BM_SETSTATE, FALSE, 0 );
+         if (style & BS_NOTIFY)
+             BUTTON_NOTIFY_PARENT(hWnd, BN_KILLFOCUS);
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2533,6 +2533,26 @@ static DWORD win_key_time;
+  * key messages may reach other threads of the process later than the
+  * Windows key's release (XP's Run dialog opening for Win+R). */
+ static BYTE win_key_toggles[256];
++/* The desktop's count of key and button events when this process last saw
++ * the Windows key go down. The release may go to another process (the
++ * window that a hotkey such as Win+D activated); the press seen here then
++ * stays, and a later release here, after the other keys' toggles flipped
++ * back, looked like a Windows key pressed alone. */
++static UINT64 win_key_serial;
++
++/* The desktop's count of key and button events, which the server counts as
++ * it gets them, in whatever process they end. */
++static UINT64 desktop_key_serial(void)
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const desktop_shm_t *desktop_shm;
++    UINT64 serial = 0;
++    NTSTATUS status;
++
++    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
++        serial = desktop_shm->keystate_serial;
++    return status ? 0 : serial;
++}
+ 
+ /* The windows with the shell hook property under PARENT, at most COUNT. */
+ static unsigned int find_shell_hooks( HWND parent, HWND *found, unsigned int count )
+@@ -2552,19 +2572,28 @@ static unsigned int find_shell_hooks( HWND parent, HWND *found, unsigned int cou
+     return n;
+ }
+ 
+-static void post_task_list(void)
++static void post_task_list( BOOL foreground )
+ {
+     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
+     UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
+     UINT message = NtUserRegisterWindowMessage( &name );
+-    HWND hooks[8];
++    HWND hooks[8], root;
+     unsigned int i, count;
+ 
+     if (!message || !(count = find_shell_hooks( get_desktop_window(), hooks, ARRAY_SIZE(hooks) ))) return;
++    /* The foreground goes to a shown window: ReactOS's tray icons register a
++     * hidden window first, which kept the foreground after the Start menu
++     * closed, and the keys then reached no window. */
++    root = NtUserGetAncestor( hooks[0], GA_ROOT );
++    for (i = 0; i < count; i++)
++    {
++        HWND top = NtUserGetAncestor( hooks[i], GA_ROOT );
++        if (is_window_visible( top )) { root = top; break; }
++    }
+     /* Windows lets the shell take the foreground for these keys. This process
+      * has the input, so it may hand the foreground over; the shell's own
+      * SetForegroundWindow for its Start menu would be refused otherwise. */
+-    i = NtUserSetForegroundWindow( NtUserGetAncestor( hooks[0], GA_ROOT ));
++    i = foreground && NtUserSetForegroundWindow( root );
+     TRACE_(key)( "task list for %u shell hook windows, foreground %u\n", count, i );
+     for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_TASKMAN, 0 );
+ }
+@@ -2591,6 +2620,23 @@ static BOOL other_key_used(void)
+     return FALSE;
+ }
+ 
++/* Whether HWND is in XP's or Windows 7's Start menu. The shell has the
++ * foreground then, and its taskbar closes the menu for the task list;
++ * taking the foreground for the taskbar first would close the menu before
++ * that, and the taskbar would open it again (a second Windows key left the
++ * menu open). */
++static BOOL in_start_menu( HWND hwnd )
++{
++    static const WCHAR start_menuW[] = {'D','V','2','C','o','n','t','r','o','l','H','o','s','t',0};
++    WCHAR buffer[32];
++    UNICODE_STRING name = { 0, sizeof(buffer), buffer };
++    INT len;
++
++    if ((win4wine_shell() != WIN4WINE_SHELL_WIN7 && win4wine_shell() != WIN4WINE_SHELL_XP) || !hwnd) return FALSE;
++    len = NtUserGetClassName( NtUserGetAncestor( hwnd, GA_ROOT ), FALSE, &name );
++    return len == ARRAY_SIZE(start_menuW) - 1 && !memcmp( buffer, start_menuW, sizeof(start_menuW) - sizeof(WCHAR) );
++}
++
+ /* Whether the key message is the shell's, and not to be delivered. */
+ static BOOL task_list_key( const MSG *msg )
+ {
+@@ -2603,16 +2649,20 @@ static BOOL task_list_key( const MSG *msg )
+     case WM_SYSKEYDOWN:
+         if (win)
+         {
++            UINT64 serial = desktop_key_serial();
++
+             /* Not KF_REPEAT: a press that a window manager replays after its
+              * grab arrives with the key already down in Wine's state. A press
+              * long after the last one is new too: the release may have gone to
+-             * another process, while auto-repeat comes at least every second. */
+-            if (!win_key_down || msg->time - win_key_time > 1000)
++             * another process, while auto-repeat comes at least every second;
++             * and so is a press after other key events on the desktop. */
++            if (!win_key_down || msg->time - win_key_time > 1000 || serial - win_key_serial > 1)
+             {
+                 win_key_down = win_key_alone = TRUE;
+                 save_key_toggles();
+             }
+             win_key_time = msg->time;
++            win_key_serial = serial;
+             return FALSE;
+         }
+         win_key_alone = FALSE;
+@@ -2629,12 +2679,16 @@ static BOOL task_list_key( const MSG *msg )
+         if (msg->wParam != VK_ESCAPE || !(NtUserGetKeyState( VK_CONTROL ) & 0x8000) ||
+             (NtUserGetKeyState( VK_SHIFT ) & 0x8000) || (NtUserGetKeyState( VK_MENU ) & 0x8000))
+             return FALSE;
+-        post_task_list();
++        post_task_list( TRUE );
+         return TRUE;
+     case WM_KEYUP:
+     case WM_SYSKEYUP:
+         if (win) TRACE_(key)( "windows key up, alone %u\n", win_key_alone );
+-        if (win && win_key_alone && !other_key_used()) post_task_list();
++        /* Alone: no key or button event on the desktop between the press
++         * that this process saw and this release (the press may have been
++         * handled after the release was queued). */
++        if (win && win_key_alone && desktop_key_serial() - win_key_serial <= 1 && !other_key_used())
++            post_task_list( !in_start_menu( msg->hwnd ));
+         if (win) win_key_down = FALSE;
+         win_key_alone = FALSE;
+         return FALSE;

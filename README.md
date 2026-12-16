@@ -180,7 +180,7 @@ cd ~/win4wine
 ```text
 LightDM ─ ログオン画面 (greeter/)
    └─ シェルのセッション (session/supervisor.c)
-        ├─ Wine 11.0 + 391 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 387 本のパッチ (wine/patches/)
         │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）

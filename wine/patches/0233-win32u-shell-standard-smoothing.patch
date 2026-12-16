@@ -1,0 +1,94 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: The shell session's font smoothing setting applies whatever fontconfig chooses.
+
+Purpose: after a logon with ClearType, turning ClearType off (Windows 7's
+ClearType Text Tuner, XP's Display Properties) left programs started
+afterwards drawing ClearType: the session's fontconfig keeps ClearType's
+subpixel order until the next logon, and Wine took the font's fontconfig
+setting over the prefix's standard smoothing. And the Windows 2000 shell
+draws its text, such as the taskbar buttons, the Start button and title
+bars, without smoothing, as Windows 2000 does by default.
+Windows behavior: the smoothing chosen in the settings applies to text drawn
+afterwards (FontSmoothing and FontSmoothingType 1, standard). With "Smooth
+edges of screen fonts" off (FontSmoothing 0, Windows 2000's default), text
+in default quality is drawn without smoothing; at sizes with embedded
+bitmaps, such as MS UI Gothic 9 points at 96 DPI, the bitmaps are used.
+Wine before: patch 0062 made the prefix's ClearType win over fontconfig; with
+standard smoothing each font's fontconfig rgba still chose subpixel
+rendering, and with smoothing off fontconfig, which smooths on usual Linux
+systems, still chose: every text in the Windows 2000 session was drawn
+smoothed in grey and without MS UI Gothic's embedded bitmaps.
+Change: in the shell's session (win4wine_external_shell()), standard
+smoothing chosen in the prefix applies like ClearType does, whatever
+fontconfig and the X resources choose, and so does smoothing turned off:
+text whose font asks for no particular quality is drawn without
+smoothing. ANTIALIASED_QUALITY and the ClearType qualities still smooth,
+as on Windows. The ReactOS prefix turns smoothing off as well, but keeps
+fontconfig's choice. Programs that are running keep the setting they
+started with, as before.
+Evidence: the user's Windows 2000 Professional SP4 (Japanese) in a
+virtual machine, taskbar with two windows: MS UI Gothic 9 points from
+its embedded bitmaps, no grey pixels; the session before: smoothed;
+after: the same as the reference.
+Scope: XP, Windows 7 and Windows 2000 shell sessions with standard
+smoothing or smoothing turned off (off is only Windows 2000's default).
+---
+ dlls/win32u/font.c | 22 +++++++++++++++++++---
+ 1 file changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -196,6 +196,14 @@ static const WCHAR font_assoc_keyW[] =
+ static UINT font_smoothing = GGO_BITMAP;
+ static UINT subpixel_orientation = GGO_GRAY4_BITMAP;
+ static BOOL external_cleartype;
++/* Standard smoothing chosen in the shell's session: it applies, as ClearType
++   does, whatever fontconfig chooses (the session's fontconfig keeps the
++   subpixel order of a ClearType logon until the next one). */
++static BOOL external_standard;
++/* Smoothing turned off in the shell's session (Windows 2000's default): text
++   is drawn without it, as Windows does, whatever fontconfig chooses. The
++   ReactOS prefix turns it off too but keeps fontconfig's choice. */
++static BOOL external_off;
+ 
+ /* Whether XP's ClearType setting is on in the shell's session. */
+ BOOL font_external_cleartype(void)
+@@ -4748,11 +4756,14 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
+ 
+         if (font)
+         {
+-            /* XP's ClearType setting applies to the shell's session, whatever
+-               fontconfig and the X resources choose for Linux applications. */
+-            if (external_cleartype && lf.lfQuality != NONANTIALIASED_QUALITY &&
++            /* The shell's ClearType or standard smoothing applies to its session,
++               whatever fontconfig and the X resources choose for Linux applications. */
++            if ((external_cleartype || external_standard) && lf.lfQuality != NONANTIALIASED_QUALITY &&
+                 lf.lfQuality != ANTIALIASED_QUALITY && *aa_flags != GGO_BITMAP)
+                 *aa_flags = font_smoothing;
++            if (external_off && !*aa_flags && lf.lfQuality != CLEARTYPE_QUALITY &&
++                lf.lfQuality != CLEARTYPE_NATURAL_QUALITY)
++                *aa_flags = GGO_BITMAP;
+             if (!*aa_flags) *aa_flags = font->aa_flags;
+             if (!*aa_flags)
+             {
+@@ -4910,6 +4921,8 @@ static UINT init_font_options(void)
+                 break;
+             }
+         }
++        if (get_key_value( key, "FontSmoothing", &val ) && !val)
++            external_off = win4wine_external_shell() && win4wine_shell() != WIN4WINE_SHELL_REACTOS;
+         if (get_key_value( key, "FontSmoothing", &val ) && val /* enabled */)
+         {
+             if (get_key_value( key, "FontSmoothingType", &val ) && val == 2 /* FE_FONTSMOOTHINGCLEARTYPE */)
+@@ -4918,7 +4931,10 @@ static UINT init_font_options(void)
+                 external_cleartype = win4wine_external_shell() && font_smoothing != GGO_GRAY4_BITMAP;
+             }
+             else
++            {
+                 font_smoothing = GGO_GRAY4_BITMAP;
++                external_standard = win4wine_external_shell();
++            }
+         }
+         if (get_key_value( key, "FontSmoothingGamma", &val ) && val)
+         {

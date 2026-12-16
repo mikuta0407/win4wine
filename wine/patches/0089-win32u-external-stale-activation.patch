@@ -3,9 +3,12 @@ Subject: [PATCH] win32u: a window that is no longer the foreground window is not
 
 Purpose: a window shown and made the foreground window right after a
 click on the taskbar stays active (Windows 7's jump list, XP's Start menu
-under the Wayland session).
+under the Wayland session, also when Start is clicked right after Alt+F4
+closed a window), and a Linux window activated or restored from the
+taskbar stays the foreground window.
 Windows behavior: the foreground window is the one last made so; a window
-activated by an earlier change does not take it back.
+activated by an earlier change does not take it back, and the window that
+the taskbar activates is the foreground window and gets the keyboard.
 Wine before: when a thread makes a window of another thread the
 foreground window, it sends that thread WM_WINE_SETACTIVEWINDOW, which
 activates the window when the thread gets to the message. A click on the
@@ -15,6 +18,13 @@ the taskbar's thread the message, which the shell's thread, busy showing
 the jump list (or the Start menu), handled only after it had made the
 jump list the foreground window: the taskbar was activated again, and
 the jump list, deactivated, stayed black (the Start menu closed).
+And the session's proxy has the frames of all Linux windows in one
+thread: when the taskbar moved the foreground from one of them to
+another, wineserver sent that thread the old window's deactivation and
+the new window's activation as two messages; the thread had often
+activated the new window itself first (its frame's WM_ACTIVATE), and
+the late deactivation then left no window active (no keyboard for a
+restored window, Ctrl+Esc opened no Start menu).
 Change: in win4wine's sessions the message carries the time it was sent,
 and a thread records when it last made one of its own windows the
 foreground window; the message does nothing when the thread did so after
@@ -22,21 +32,31 @@ it was sent. (The foreground window alone cannot tell: until the thread
 handles the message, GetForegroundWindow is still its earlier active
 window, so comparing with it stopped every activation from another
 thread, as of Notepad from the window manager in the XP shell's X11
-session.)
+session.) set_foreground_window takes both times before the change: a
+thread that deactivated its own window first and dated the message only
+then made it look newer than the Start menu's activation by a click in
+between (Start clicked 0.3 s after Alt+F4: open 20 times in 32). A
+thread ignores the deactivation of one of its windows when the
+foreground went to another window of the same thread; that window's
+activation deactivates the old one.
 Evidence: right-clicking a taskbar button after the desktop's and the
 taskbar's context menus opened a black jump list in 3 of 4 fresh nested
 sessions; with the change 4 of 4 showed it. The XP shell's Start menu
 stays open with a folder window open (3 of 3; it closed every time) and
-over other windows. The XP and ReactOS X11 scenes are unchanged.
+over other windows, and when clicked 0.3 s after Alt+F4 (12 in 12, XP
+Wayland session in the Fedora test VM). Firefox's then Mousepad's
+taskbar button, Mousepad's again twice (minimize, restore): the
+foreground and the X focus on Mousepad 6 times in 6 in the Windows 7 and
+the XP X11 sessions (no foreground 2 to 5 times in 6 before). The XP and
+ReactOS X11 scenes are unchanged.
 Scope: win4wine's sessions (win4wine_external_shell).
 ---
- dlls/win32u/input.c          |  8 +++++++-
- dlls/win32u/message.c        | 12 +++++++++++-
+ dlls/win32u/input.c          | 11 ++++++++++-
+ dlls/win32u/message.c        | 21 ++++++++++++++++++++-
  dlls/win32u/ntuser_private.h |  1 +
- 3 files changed, 19 insertions(+), 2 deletions(-)
+ 3 files changed, 31 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
-index 8f33498..6587692 100644
 --- a/dlls/win32u/input.c
 +++ b/dlls/win32u/input.c
 @@ -37,6 +37,7 @@
@@ -47,7 +67,17 @@ index 8f33498..6587692 100644
  
  WINE_DEFAULT_DEBUG_CHANNEL(win);
  WINE_DECLARE_DEBUG_CHANNEL(keyboard);
-@@ -2331,11 +2332,16 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+@@ -2304,6 +2305,9 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+     BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
+     DWORD new_thread_id;
+     HWND previous = 0;
++    /* win4wine: when the foreground window changed; the old window's
++     * deactivation (below) may take a while */
++    DWORD changed = NtGetTickCount() | 1;
+ 
+     if (mouse) hwnd = get_full_window_handle( hwnd );
+     new_thread_id = get_window_thread( hwnd, NULL );
+@@ -2331,11 +2335,16 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
          else if (send_msg_new)  /* old window belongs to us but new one to other thread */
              ret = set_active_window( 0, NULL, mouse, TRUE, new_thread_id );
  
@@ -55,25 +85,33 @@ index 8f33498..6587692 100644
          if (send_msg_new)  /* new window belongs to other thread */
 -            NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd, 0,
 +            NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd,
-+                               win4wine_external_shell() ? NtGetTickCount() | 1 : 0,
++                               win4wine_external_shell() ? changed : 0,
                                 0, NtUserSendNotifyMessage, FALSE );
          else  /* new window belongs to us */
 +        {
              ret = set_active_window( hwnd, NULL, mouse, TRUE, 0 );
-+            get_user_thread_info()->foreground_time = NtGetTickCount() | 1;
++            get_user_thread_info()->foreground_time = changed;
 +        }
      }
      return ret;
  }
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index d34c965..16779fc 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
-@@ -2211,7 +2211,17 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+@@ -2211,7 +2211,26 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
          HWND prev;
  
          if (!wparam && NtUserGetForegroundWindow() == hwnd) return 0;
 -        if (!set_active_window( (HWND)wparam, &prev, FALSE, TRUE, lparam )) return 0;
++        /* win4wine: the window lost the foreground to another window of this thread
++         * (the session's proxy has the frames of all Linux windows): this thread
++         * activates that one itself, and it may have done so before it got to this
++         * message, which then deactivated it and left no window active. */
++        if (!wparam && lparam == GetCurrentThreadId() && win4wine_external_shell())
++        {
++            TRACE( "%p: the foreground went to another window of this thread\n", hwnd );
++            return 0;
++        }
 +        /* win4wine: another thread made the window the foreground window (at the time in
 +         * lparam), but this thread got to the message only after it had made one of its
 +         * own windows the foreground window (as Windows 7's jump list, shown meanwhile);
@@ -89,7 +127,6 @@ index d34c965..16779fc 100644
      }
      case WM_WINE_KEYBOARD_LL_HOOK:
 diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
-index 77480ae..b05f7ab 100644
 --- a/dlls/win32u/ntuser_private.h
 +++ b/dlls/win32u/ntuser_private.h
 @@ -128,6 +128,7 @@ struct user_thread_info
