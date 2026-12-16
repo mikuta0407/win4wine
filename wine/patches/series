@@ -390,3 +390,4 @@
 0390-win32u-external-same-thread-deactivation.patch
 0391-comctl32-treeview-width-after-custom-draw.patch
 0392-win32u-external-shared-window-icons.patch
+0393-win32u-external-smoothing-off.patch
