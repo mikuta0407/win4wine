@@ -16,13 +16,13 @@
 </p>
 
 > [!IMPORTANT]
-> 個人のプロジェクトです。動作を確かめているのは、**新しくインストールした Debian 13** に導入スクリプトで入れた場合です。
+> 個人のプロジェクトです。動作を確認しているのは、**新しくインストールした Debian 13・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux** に導入スクリプトで入れた場合です。
 > 試すときは、仮想マシンや試験用のマシンをおすすめします。
 
 ## これは何？
 
-**Linux のデスクトップで、Windows の シェル** (タスクバー、スタートメニュー、デスクトップ、エクスプローラー)をそのまま使えるようにします。
-Windows 本物の `explorer.exe` を、パッチを当てた Wine の上で動かしています。Linux のアプリも、Windows のアプリと同じように
+**Linux のデスクトップで、Windows のシェル** (タスクバー、スタートメニュー、デスクトップ、エクスプローラー)をそのまま使えるようにします。
+本物の Windows の `explorer.exe` を、パッチを当てた Wine の上で動かしています。Linux のアプリも、Windows のアプリと同じように
 タスクバーやスタートメニューから使えます。
 
 対応しているシェルは次の 4 つです。並べて入れて、ログイン画面で選べます。
@@ -48,8 +48,8 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-settings-win2k.png" alt="Windows 2000 のコントロール パネルと画面のプロパティ、同じ解像度を示す Linux の端末" width="400" /><br />
-      Windows 2000 のモニタ設定
+      <img src="docs/images/screenshot-settings-win2k.png" alt="Windows 2000 のコントロールパネルと画面のプロパティ、同じ解像度を示す Linux の端末" width="400" /><br />
+      Windows 2000 のモニター設定
     </td>
     <td align="center" width="50%">
       <img src="docs/images/screenshot-win2k-logon.png" alt="Windows 2000 のログオン画面" width="400" /><br />
@@ -63,7 +63,7 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
     </td>
     <td align="center" width="50%">
       <img src="docs/images/screenshot-settings-xp.png" alt="XP の日付と時刻と画面のプロパティ、同じ値を示す Linux の端末" width="400" /><br />
-      Windows XP の時計とモニタ設定
+      Windows XP の時計とモニター設定
     </td>
   </tr>
   <tr>
@@ -88,8 +88,8 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-settings-win7.png" alt="Windows 7 のコントロール パネル、ネットワークと共有センター、ユーザー アカウント" width="400" /><br />
-      Windows 7 のネットワークとユーザー アカウント
+      <img src="docs/images/screenshot-settings-win7.png" alt="Windows 7 のコントロールパネル、ネットワークと共有センター、ユーザーアカウント" width="400" /><br />
+      Windows 7 のネットワークとユーザーアカウント
     </td>
     <td align="center" width="50%">
       <img src="docs/images/screenshot-win7-logon.png" alt="Windows 7 のログオン画面で利用者を選ぶところ" width="400" /><br />
@@ -108,13 +108,13 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 **見た目**
 - ログオン画面、ロック画面、スクリーンセーバーもそれぞれの Windows のもの（ログオン画面は任意）
-- コントロール パネルの個人設定や画面のプロパティで、テーマや配色を変えられます
+- コントロールパネルの個人設定や画面のプロパティで、テーマや配色を変えられます
 
 **Linux との統合**
 - Linux のアプリが Windows のウィンドウデザインと統合され、タスクバー、Alt+Tab、スタートメニューから使えます
 - トレイアイコンは通知領域に表示されます。ネットワーク、音量、バッテリーのアイコンも出ます
-- コントロール パネルで Linux の設定が可能です（日付と時刻、画面、サウンド、マウス、キーボード、電源、ネットワーク、ユーザー アカウントなど）
-- USB メモリの自動マウント、.iso のマウント、ネットワーク ドライブと共有フォルダ、プリンタ（CUPS）
+- コントロールパネルで Linux の設定が可能です（日付と時刻、画面、サウンド、マウス、キーボード、電源、ネットワーク、ユーザーアカウントなど）
+- USB メモリの自動マウント、.iso のマウント、ネットワークドライブと共有フォルダ、プリンタ（CUPS）
 - 日本語入力（fcitx5 + Mozc）、ウィンドウのスナップ、画面の拡大（DPI）
 
 **Windows のアプリ**
@@ -129,12 +129,12 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 ### 用意するもの
 
-- Debian 13 など（主に確かめているのは Debian 13。Debian 12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux でも各シェルのログインまで確認）
+- Debian 13・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux のいずれか（主に確認しているのは Debian 13。ほかのディストリビューションでも、各シェルのインストール、ログイン、スタートメニューやアプリの起動まで確認）
 - 使うシェル用の ISO（[上の表](#これは何)のもの。ReactOS を利用する場合は不要）
 
 ### 入れ方
 
-ログインして使う利用者で、次の順に進めます。
+ログインして使うユーザーで、次の順に進めます。
 
 **1. 取得する**（`v0.19.0` は最新のリリースです）
 
@@ -173,7 +173,7 @@ cd ~/win4wine
 >   ISO と取り出したファイルの扱いは、Microsoft の使用許諾に従ってください。
 > - **利用は自己責任でお願いします。** データの損失や不具合について、作者は責任を負いません。
 > - Microsoft とも Wine プロジェクトとも関係のない、非公式のプロジェクトです。
-> - 確かめているのは日本語版と英語版のメディアだけです。ほかの言語のメディアは英語版と同じ設定で入れます（`setup.sh` は警告を出して続けます）。
+> - 確認しているのは日本語版と英語版のメディアだけです。ほかの言語のメディアは英語版と同じ設定で入れます（`setup.sh` は警告を出して続けます）。
 
 ## 仕組み
 
@@ -192,7 +192,7 @@ LightDM ─ ログオン画面 (greeter/)
 ## 似たプロジェクト
 
 - [loss32](https://loss32.org/): Wine の上の Win32 のソフトウェアだけでデスクトップを作る Linux ディストリビューションの計画です。
-  ReactOS の部品も使います。win4wine が Windows 本物のシェルを Debian の上で動かすのに対し、loss32 は自由なソフトウェアだけで作ります。
+  ReactOS の部品も使います。win4wine が 本物の Windows のシェルを Debian の上で動かすのに対し、loss32 は自由なソフトウェアだけで作ります。
 
 ## 守っていること
 
@@ -208,7 +208,7 @@ LightDM ─ ログオン画面 (greeter/)
 - [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine 0094 の NdrStubCall3）。
 - [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
 - [yuyukkuri](https://github.com/yuyukkuri) さん: Windows 2000 のシェル（PR #14。取り出し、prefix、Wine のパッチ、ログオン画面などの元になりました）。
-- [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストの窓と「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスク イメージ、ネットワーク ドライブと共有、ユーザー アカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
+- [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストウィンドウと「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスクイメージ、ネットワークドライブと共有、ユーザーアカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
 
 ## ライセンス
 
