@@ -172,6 +172,7 @@ native.set_wm_name('XP native frame integration')
 native.set_wm_protocols([atom('WM_DELETE_WINDOW')])
 native.map()
 d.flush()
+bare = None
 try:
     frame = wait(lambda: frame_for(native), 'genuine Wine proxy frame is mapped')
     wait(paired, 'frame encloses native pixels')
@@ -342,9 +343,24 @@ try:
     # The frame found first may still be the orphan one, replaced right after.
     frame = wait(lambda: (f := frame_for(native)) and paired(f) and f, 'remapped native client has matching frame')
     wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [native.id], 'queued orphan activation does not break WM')
+    # A window that asks for no decorations (_MOTIF_WM_HINTS) keeps its
+    # taskbar identity but gets a frame without the XP title bar.
+    bare = root.create_window(500, 100, 240, 160, 0, X.CopyFromParent,
+                              X.InputOutput, X.CopyFromParent,
+                              background_pixel=0x402080, event_mask=X.StructureNotifyMask)
+    bare.set_wm_name('XP native without decorations')
+    bare.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
+    bare.map()
+    d.flush()
+    bare_frame = wait(lambda: frame_for(bare), 'undecorated native window has its task frame')
+    wait(lambda: prop(bare, '_NET_FRAME_EXTENTS') == [0, 0, 0, 0], 'no XP frame around a window that asks for none')
+    wait(lambda: geometry(bare_frame) == geometry(bare), 'the task frame is exactly the window')
+    bare.destroy()
+    d.flush()
     print('PASS: genuine Wine frame, single task identity, stacking, caption drag, resize, maximize/restore, minimize, close, withdrawal/remap')
+    print('PASS: _MOTIF_WM_HINTS without decorations keeps the task but no XP frame')
 except Exception:
-    for label, window in [('native', native), ('frame', locals().get('frame'))]:
+    for label, window in [('native', native), ('bare', bare), ('frame', locals().get('frame'))]:
         if window:
             try:
                 print(label, 'map=', window.get_attributes().map_state,
@@ -357,5 +373,7 @@ except Exception:
     raise
 finally:
     native.destroy()
+    if bare:
+        bare.destroy()
     d.flush()
     d.close()

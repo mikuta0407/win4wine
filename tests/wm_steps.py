@@ -414,6 +414,27 @@ try:
     dump('ghost gone')
     thread.close()
     dump('hung thread gone')
+
+    # Closing the active window gives the focus back to the window focused
+    # before it, not to the newest one still open (which was opened after it).
+    older = make('focus-older', 40, 60, 200, 120)
+    newer = make('focus-newer', 260, 60, 200, 120)
+    closing = make('focus-closing', 480, 60, 200, 120)
+    message(older, '_NET_ACTIVE_WINDOW', [1])
+    settle()
+    message(closing, '_NET_ACTIVE_WINDOW', [1])
+    dump('older focused, then the newest window')
+    closing.destroy()
+    dump('closed: the one focused before it gets the focus')
+
+    # _MOTIF_WM_HINTS: no decorations asks the proxy for no XP frame (0 in
+    # windows.tsv), and asking again brings it back.
+    plain = make('no-decorations', 40, 200, 240, 140, mapped=False)
+    plain.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
+    plain.map()
+    dump('a window asks for no decorations')
+    plain.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 1, 0, 0])
+    dump('and asks for them again')
 finally:
     wm.terminate()
     wm.wait()

@@ -17,7 +17,7 @@
 #include "hung.h"
 
 #define MAX_CLIENTS 2048
-struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int decorated; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
     DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
@@ -1084,6 +1084,29 @@ static void pass_foreground(HWND minimized_now)
     else if (next.found) SetForegroundWindow(next.found);
 }
 
+/* A frame's style around its Linux window: XP's title bar and borders, or
+ * none for an application that draws its own (such as GTK's header bar) or
+ * asks for no decoration. The frame stays a task: it is the window's
+ * identity on XP's taskbar and in its Alt+Tab window. */
+static LONG frame_style(HWND owner, int decorated)
+{
+    if (decorated) return owner ? WS_CAPTION | WS_SYSMENU | WS_THICKFRAME : WS_OVERLAPPEDWINDOW;
+    return WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+}
+
+static void set_frame_decorations(struct client *c, int decorated)
+{
+    LONG style, kept;
+    if (c->decorated == decorated) return;
+    c->decorated = decorated;
+    style = GetWindowLongW(c->hwnd, GWL_STYLE);
+    kept = style & (WS_VISIBLE | WS_DISABLED | WS_MINIMIZE | WS_MAXIMIZE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
+    SetWindowLongW(c->hwnd, GWL_STYLE, frame_style(GetWindow(c->hwnd, GW_OWNER), decorated) | kept);
+    SetWindowPos(c->hwnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(c->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
+}
+
 static void snapshot(void)
 {
     WCHAR path[MAX_PATH + 32];
@@ -1107,10 +1130,19 @@ static void snapshot(void)
         while (fgets(line, sizeof(line), file))
         {
             unsigned long xid, owner;
-            int hidden, active, offset = 0;
+            int hidden, active, decorated = 1, offset = 0, tabs = 0;
             WCHAR title[1024];
             struct client *c = NULL, *owner_frame;
-            if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
+            /* windows.tsv has gained the decoration flag before the title;
+             * a compositor that predates it writes the old four fields. */
+            for (const char *p = line; *p && *p != '\r' && *p != '\n'; ++p) tabs += *p == '\t';
+            if (tabs >= 4)
+            {
+                if (sscanf(line, "%lx\t%d\t%d\t%d\t%n", &xid, &hidden, &active, &decorated, &offset) != 4 ||
+                    !offset) continue;
+                decorated = decorated != 0;
+            }
+            else if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
             owner = owner_of(xid);
             if (!pass != !owner) continue;
             owner_frame = owner ? find_client(owner) : NULL;
@@ -1128,13 +1160,14 @@ static void snapshot(void)
                 c->xid = xid;
                 c->asked_activate = 0;
                 c->frame_activated = 0;
+                c->decorated = decorated;
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
-                    c->hwnd = CreateWindowExW(0, L"Win4WineProxy", title, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+                    c->hwnd = CreateWindowExW(0, L"Win4WineProxy", title, frame_style(owner_frame->hwnd, decorated),
                         -32000, -32000, 1, 1, owner_frame->hwnd, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 else
-                    c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title, WS_OVERLAPPEDWINDOW,
+                    c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title, frame_style(NULL, decorated),
                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 if (!c->hwnd) { c->xid = 0; continue; }
                 client_app_id(c);
@@ -1144,6 +1177,7 @@ static void snapshot(void)
                 place_new_frame(c);
                 ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
             }
+            else if (c->decorated != decorated) set_frame_decorations(c, decorated);
             c->seen = 1;
             client_icon(c);
             WCHAR old[1024];
