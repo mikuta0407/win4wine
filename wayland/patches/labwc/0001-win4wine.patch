@@ -27,7 +27,9 @@ and the taskbar, the Start menu and topmost windows above; X's stacking
 following the scene; Alt+Tab with XP's switch window, the Windows key and
 Ctrl+Esc under Linux windows; the taskbar's edge of the work area; Wine
 choosing the window to activate when one of its windows goes, and
-mapped windows activated as Wine marks them (_NET_WM_USER_TIME); the active
+mapped windows activated as Wine marks them (_NET_WM_USER_TIME), and Wine's
+request to activate a window that has not mapped yet (Windows 2000's desktop)
+kept for its map; the active
 Linux window's frame shown active through _NET_ACTIVE_WINDOW only; Wine's
 unmanaged windows (the ReactOS Start menu, tooltips) taking no keyboard
 when they map, and X's focus given back to the Wine window that has the
@@ -86,11 +88,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   35 +-
- src/win4wine.c             | 2570 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2604 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  339 ++++--
- 27 files changed, 3953 insertions(+), 119 deletions(-)
+ 27 files changed, 3987 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1231,10 +1233,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..730153a
+index 0000000..9ed4333
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2570 @@
+@@ -0,0 +1,2604 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -2823,18 +2825,44 @@ index 0000000..730153a
 + * Wine asks to activate a window that it shows without activation once
 + * it gets the foreground (a starting program's window: Wine 0237), and
 + * may do so after X mapped it but before the view maps (its first
-+ * buffer); the request then activates it as it maps.
++ * buffer); the request then activates it as it maps. The desktop and the
++ * taskbar too: Windows 2000's desktop (Progman) maps after its taskbar,
++ * and Wine asks for it while its identity is still unknown; dropped, the
++ * taskbar kept the keyboard while Win32's foreground was the desktop, and
++ * the Windows key and Ctrl+Esc did nothing until the first click. Only
++ * the last request counts.
 + */
++static void
++forget_activations_before_map(void)
++{
++	struct view *view;
++	wl_list_for_each(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (data) {
++			data->activate_on_map = false;
++		}
++	}
++}
++
 +bool
 +win4wine_activation_before_map(struct view *view)
 +{
-+	struct win4wine_view *data = data_of(view);
-+	if (!w.ipc || !data || view->mapped) {
++	if (!w.ipc || !w.server) {
 +		return false;
 +	}
++	if (view->mapped) {
++		forget_activations_before_map();
++		return false;
++	}
++	/* Before its first map, the view may have no data yet */
++	struct win4wine_view *data = ensure_data(view);
 +	switch (data->kind) {
++	case WIN4WINE_UNKNOWN:
 +	case WIN4WINE_WINE:
 +	case WIN4WINE_POPUP:
++	case WIN4WINE_DESKTOP:
++	case WIN4WINE_DOCK:
++		forget_activations_before_map();
 +		data->activate_on_map = true;
 +		return true;
 +	default:
@@ -3398,9 +3426,17 @@ index 0000000..730153a
 +{
 +	switch (win4wine_kind(view)) {
 +	case WIN4WINE_FRAME:
-+	case WIN4WINE_DESKTOP:
-+	case WIN4WINE_DOCK:
 +		return false;
++	case WIN4WINE_DESKTOP:
++	case WIN4WINE_DOCK: {
++		/* Only if Wine asked for it before it mapped */
++		struct win4wine_view *data = data_of(view);
++		bool asked = data && data->activate_on_map;
++		if (data) {
++			data->activate_on_map = false;
++		}
++		return asked;
++	}
 +	case WIN4WINE_WINE:
 +	case WIN4WINE_POPUP: {
 +		/*
