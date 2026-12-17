@@ -1,0 +1,61 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: CompareString's NORM_STOP_ON_NULL as on Windows
+
+Purpose: compare strings as Windows does when the caller passes
+NORM_STOP_ON_NULL (0x10000000), as the shlwapi of XP and Windows 7 does
+for StrIsIntlEqual (XP's Start menu checks its UserAssist value names
+with it).
+Windows behavior: each string ends at its first null within its given
+length, and what follows in the buffer is not compared: "ABC\0XYZ" equals
+"ABC\0QQQ" and is less than "ABCD\0QQ". Measured with csn.exe (11 string
+pairs, 5 flag sets, StrIsIntlEqualW) on the reference XP SP3 and Windows 7
+SP1 machines, which give the same results.
+Wine before: the flag was accepted and ignored, so the comparison ran on
+past the null: equal strings followed by different bytes compared
+unequal.
+Change: with the flag, CompareStringEx ends each string at its first null
+within its length.
+Evidence: csn.exe's 60 results under Wine equal the reference machines'
+(14 differed before).
+Scope: all programs.
+---
+ dlls/kernelbase/locale.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index 853cdae..53914e1 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -4739,6 +4739,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH Internal_EnumUILanguages( UILANGUAGE_ENUMPROCW pro
+ }
+ 
+ 
++/* CompareString flag: each string ends at its first null within its length */
++#define NORM_STOP_ON_NULL 0x10000000
++
+ /******************************************************************************
+  *	CompareStringEx   (kernelbase.@)
+  */
+@@ -4751,8 +4754,7 @@ INT WINAPI CompareStringEx( const WCHAR *locale, DWORD flags, const WCHAR *str1,
+                                   SORT_STRINGSORT | NORM_IGNOREKANATYPE | NORM_IGNOREWIDTH |
+                                   NORM_LINGUISTIC_CASING | LINGUISTIC_IGNORECASE |
+                                   LINGUISTIC_IGNOREDIACRITIC | SORT_DIGITSASNUMBERS |
+-                                  0x10000000 | LOCALE_USE_CP_ACP;
+-    /* 0x10000000 is related to diacritics in Arabic, Japanese, and Hebrew */
++                                  NORM_STOP_ON_NULL | LOCALE_USE_CP_ACP;
+     int ret;
+ 
+     if (version) FIXME( "unexpected version parameter\n" );
+@@ -4775,6 +4777,12 @@ INT WINAPI CompareStringEx( const WCHAR *locale, DWORD flags, const WCHAR *str1,
+ 
+     if (len1 < 0) len1 = lstrlenW(str1);
+     if (len2 < 0) len2 = lstrlenW(str2);
++    if (flags & NORM_STOP_ON_NULL)
++    {
++        len1 = wcsnlen( str1, len1 );
++        len2 = wcsnlen( str2, len2 );
++        flags &= ~NORM_STOP_ON_NULL;
++    }
+ 
+     ret = compare_string( sortid, flags, str1, len1, str2, len2 );
+     if (ret < 0) return CSTR_LESS_THAN;

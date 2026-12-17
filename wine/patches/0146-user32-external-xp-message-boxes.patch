@@ -16,23 +16,28 @@ its face; a selected tree view label's orange and black dots). Windows 7
 SP1 XORs the DC's text colour on the pixels of (0, 0)'s colour and its
 background colour on the others, aligned to the DC's brush origin (on
 white with text green and background red, (19, 3) becomes magenta and
-(20, 3) cyan: focuscol.exe on the reference Windows 7 machine).
+(20, 3) cyan: focuscol.exe on the reference Windows 7 machine). Windows
+2000 SP4 draws it as Windows 7 does: on its pressed Start button the dots
+fall on the pixels whose client x + y is odd.
 Wine before: Wine's own layout (other margins, 48x24 buttons, wrapping at
 about a third of the screen); the focus rectangle's dots inverted.
 Change: MSGBOX_XPLayout for the XP shell session, beside 0133's Windows 7
 layout, and DrawFocusRect with a checkerboard pattern brush (PATINVERT)
 aligned to the rectangle; the Windows 7 shell session's focus rectangle
-keeps the DC's colours on the brush origin's checkerboard.
+keeps the DC's colours on the brush origin's checkerboard, and so does
+the Windows 2000 shell's.
 Evidence: the 30 boxes' window, client, text and button rectangles equal
 XP's; xpcmp.exe's message box is pixel-identical apart from its position
 (Wine centres it on the work area). The Windows Classic Start button's
-focus dots on Windows 7 are black, as on the reference machine.
+focus dots on Windows 7 are black, as on the reference machine; Windows
+2000's pressed Start button with the Start menu open is identical to the
+reference VM's.
 Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL);
-the focus rectangle also the Windows 7 shell's session.
+the focus rectangle also the Windows 7 and Windows 2000 shells' sessions.
 ---
  dlls/user32/msgbox.c  | 75 +++++++++++++++++++++++++++++++++++++++++++++++++++
- dlls/user32/uitools.c | 36 ++++++++++++++++---------
- 2 files changed, 98 insertions(+), 13 deletions(-)
+ dlls/user32/uitools.c | 38 +++++++++++++++++---------
+ 2 files changed, 100 insertions(+), 13 deletions(-)
 
 diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
 index 5e0a2de..e69b2ee 100644
@@ -128,7 +133,7 @@ index 5e0a2de..e69b2ee 100644
      /* Position everything */
      GetWindowRect(hwnd, &rect);
 diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
-index 2942ded..6d20be7 100644
+index e16fa06..4810269 100644
 --- a/dlls/user32/uitools.c
 +++ b/dlls/user32/uitools.c
 @@ -1500,17 +1500,24 @@ INT WINAPI FrameRect( HDC hdc, const RECT *rect, HBRUSH hbrush )
@@ -191,14 +196,16 @@ index 2942ded..6d20be7 100644
  }
  
  /***********************************************************************
-@@ -1549,10 +1558,11 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
+@@ -1549,10 +1558,13 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
      HPEN hOldPen, hNewPen;
      INT oldDrawMode, oldBkMode;
      LOGBRUSH lb;
 +    enum win4wine_shell shell = win4wine_shell();
  
 -    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
-+    if (shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP)
++    /* Windows 2000 SP4 draws it as Windows 7 does (the pressed Start
++     * button's dots, compared with screenshots) */
++    if (shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN2K)
      {
 -        draw_focus_pattern( hdc, rc );
 +        draw_focus_pattern( hdc, rc, shell == WIN4WINE_SHELL_XP );

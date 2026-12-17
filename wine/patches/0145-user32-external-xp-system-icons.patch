@@ -6,20 +6,25 @@ icons in the XP shell session, as patch 0132 does for Windows 7.
 Windows behavior: XP's user32.dll holds them as icon groups 100 to 105; a
 class's small icon made from IDI_APPLICATION is its 32x32 image scaled
 down by picking pixels (compared with xpcmp.exe's caption on the reference
-XP machine).
+XP machine). Windows 2000 SP4 scales it down the same way (the reference
+VM's probe window, 16-bit colour).
 Wine before: Wine's own icons, scaled down by blending.
 Change: in the XP shell session, the system icons come from XP's
 user32.dll, which the prefix keeps as data in C:\xp\res\user32-xp.dll
-(prefix/stage.py), and icons are scaled down as 0132 does.
+(prefix/stage.py), and icons are scaled down as 0132 does; the Windows
+2000 shell scales them down the same way.
 Evidence: xpcmp.exe's caption icon is pixel-identical to XP's; message
-boxes show XP's icons.
-Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL).
+boxes show XP's icons. On Windows 2000, a probe window's title bars and
+taskbar buttons are pixel-identical to the reference VM's after the 16-bit
+quantisation (they differed in 38 pixels each).
+Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL);
+the scaling also the Windows 2000 shell (WIN4WINE_SHELL=win2k).
 ---
  dlls/user32/cursoricon.c | 68 +++++++++++++++++++++++++-----------------------
  1 file changed, 36 insertions(+), 32 deletions(-)
 
 diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
-index 7ee1c47..6ffa92d 100644
+index 7ee1c47..fc9969a 100644
 --- a/dlls/user32/cursoricon.c
 +++ b/dlls/user32/cursoricon.c
 @@ -1369,18 +1369,18 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
@@ -121,10 +126,10 @@ index 7ee1c47..6ffa92d 100644
 -     * from the bottom (a class's small icon from IDI_APPLICATION, compared
 -     * with a screenshot) */
 -    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && src_width >= dst_width && src_height >= dst_height)
-+    /* Windows 7 SP1 and XP SP3 pick pixels when they scale an icon down,
-+     * counting rows from the bottom (a class's small icon from
++    /* Windows 7 SP1, XP SP3 and Windows 2000 SP4 pick pixels when they scale
++     * an icon down, counting rows from the bottom (a class's small icon from
 +     * IDI_APPLICATION, compared with screenshots) */
-+    if ((shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP) &&
++    if ((shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN2K) &&
 +        src_width >= dst_width && src_height >= dst_height)
      {
          SetStretchBltMode( dst_dc, COLORONCOLOR );

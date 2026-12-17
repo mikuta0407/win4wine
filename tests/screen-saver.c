@@ -1,8 +1,8 @@
 /* What Display Properties' Screen Saver tab and the session rely on: whether a
- * screen saver is active is the user's setting (Wine patch 0227), the chosen
+ * screen saver is active is the user's setting (Wine patch 0228), the chosen
  * screen saver written to system.ini's [boot] reaches the registry
  * (IniFileMapping, w4w extras), and LockWorkStation succeeds when the
- * session can lock the screen (0228). The settings are put back.
+ * session can lock the screen (0229). The settings are put back.
  * Usage: screen-saver [lock]   ("lock" also calls LockWorkStation, which locks)
  * Exit status 0 when all of it holds. */
 #ifndef UNICODE

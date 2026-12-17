@@ -1,4 +1,4 @@
-/* MIDI through a software synth (Wine patch 0295).
+/* MIDI through a software synth (Wine patch 0296).
  *
  * Lists the MIDI output devices, looks for a software synth (MOD_SWSYNTH: on
  * XP "Microsoft GS Wavetable SW Synth", here the driver swsynth.dll that
