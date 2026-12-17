@@ -1,22 +1,30 @@
 From: Codex <codex@localhost>
-Subject: [PATCH] kernelbase: resolve explorer.exe to the renamed XP shell module
+Subject: [PATCH] kernelbase: resolve explorer.exe to the renamed shell modules
 
-Purpose: let the renamed XP shell find its own executable module.
+Purpose: let the renamed XP and Windows 7 shells pass as explorer.exe.
 XP behavior: shell components call GetModuleHandleW("explorer.exe") to get
 the shell module. Our executable is named xp-explorer.exe so that its native
 DLL overrides stay apart from Wine's desktop manager and recovery shell, and
 execution logs showed the original name failing with DLL_NOT_FOUND.
+Windows 7 behavior: Windows 7's shell32 compares the name of the process
+(GetModuleFileNameW(NULL)) with EXPLORER.EXE and only in explorer.exe fills
+the Start menu's list of frequently used programs (it never reads
+UserAssist otherwise), so the list stayed empty in w7-explorer.exe.
 Change: in a process with the opt-in, resolve the bare name explorer.exe to
-the main module, keeping the normal reference count and flags.
+the main module, keeping the normal reference count and flags; and report
+the main module C:\w7\w7-explorer.exe as C:\w7\explorer\explorer.exe, a copy
+that `w4w win7` keeps in a folder of its own (no search path looks there,
+so programs started from the shell still find Wine's explorer.exe; the
+shell's own resources still come from the loaded module).
 Scope: only with WIN4WINE_EXTERNAL_SHELL; project-specific, not a general
 Wine fix.
 Old patches: 0007.
 ---
- dlls/kernelbase/loader.c | 14 ++++++++++++++
- 1 file changed, 14 insertions(+)
+ dlls/kernelbase/loader.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
 
 diff --git a/dlls/kernelbase/loader.c b/dlls/kernelbase/loader.c
-index f6347c1..d00acff 100644
+index f6347c1..903d0ae 100644
 --- a/dlls/kernelbase/loader.c
 +++ b/dlls/kernelbase/loader.c
 @@ -34,6 +34,7 @@
@@ -27,7 +35,23 @@ index f6347c1..d00acff 100644
  
  WINE_DEFAULT_DEBUG_CHANNEL(module);
  
-@@ -395,6 +396,19 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetModuleHandleExW( DWORD flags, LPCWSTR name, HMO
+@@ -313,6 +314,15 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
+     name.MaximumLength = min( size, UNICODE_STRING_MAX_CHARS ) * sizeof(WCHAR);
+     status = LdrGetDllFullName( module, &name );
+     if (!status || status == STATUS_BUFFER_TOO_SMALL) len = name.Length / sizeof(WCHAR);
++    /* Windows 7's shell runs its Start menu's list of most used programs only
++     * in EXPLORER.EXE: name the renamed shell after its copy explorer\explorer.exe. */
++    if (!module && !status && len >= 16 && len + 6 < size
++        && !wcsnicmp( filename + len - 16, L"\\w7-explorer.exe", 16 )
++        && win4wine_external_shell())
++    {
++        wcscpy( filename + len - 15, L"explorer\\explorer.exe" );
++        len += 6;
++    }
+     SetLastError( RtlNtStatusToDosError( status ));
+ done:
+     TRACE( "%s\n", debugstr_wn(filename, len) );
+@@ -395,6 +405,19 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetModuleHandleExW( DWORD flags, LPCWSTR name, HMO
          return FALSE;
      }
  

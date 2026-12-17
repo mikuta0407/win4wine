@@ -62,7 +62,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 |---|---|---|
 | 0019 | include: opt-in と、セッションのシェルの種類（XP・Windows 7・ReactOS・Windows 2000）の判定を加える | — |
 | 0020 | explorer: シェルのウィンドウと endpoint を外部のシェルに任せる | あり |
-| 0021 | kernelbase: explorer.exe の名前を、名前を変えた XP のシェルに解決する | あり |
+| 0021 | kernelbase: explorer.exe の名前を、名前を変えた XP のシェルに解決する。Windows 7 のシェルには自分の名前を explorer.exe と答える（スタートメニューのよく使うプログラムの一覧は explorer.exe でしか出ない） | あり |
 | 0022 | ntdll: comctl32 を実行ファイルの隣から読ませる | あり |
 | 0023 | wow64: XP のシェルに WOW64 で動いていることを知らせない | あり（XP の explorer だけ） |
 | 0024 | user32: ログオフ・終了の要求をセッションに知らせる | `WIN4WINE_SESSION_REQUEST` |
