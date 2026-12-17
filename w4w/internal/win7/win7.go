@@ -329,6 +329,7 @@ func stage(dest, wine string) {
 	assetsValue, _ := config.Get("assets")
 	haveAssets := truthy(assetsValue)
 	assets := ""
+	englishFolders(p)
 	if haveAssets {
 		assets = pypath.Clean(asString(assetsValue))
 		systemIcons(dest, assets)
@@ -408,6 +409,15 @@ func stage(dest, wine string) {
 		func() {
 			defer p.stop()
 			markFolders(p, winerun.LoginName())
+		}()
+	}
+	if numbered && number < 27 {
+		// Once: Windows 7 seeds the list of frequently used programs at
+		// the next logon, now that it finds them (englishFolders) and
+		// shows the list (Wine patch 0021).
+		func() {
+			defer p.stop()
+			p.Try("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "/v", "StartMenuInit", "/f")
 		}()
 	}
 	current = ""

@@ -1060,9 +1060,119 @@ func shellOnlyFiles(p *prefix, assets string) bool {
 	return missing
 }
 
-// Windows 7's own programs: the Start menu folders their components name.
-var appFolders = map[string][][2]string{"ja": {{"Accessories", "アクセサリ"}, {`Accessories\System Tools`, `アクセサリ\システム ツール`},
-	{"Games", "ゲーム"}}, "en": {}}
+// programFolders: Windows 7's own Start menu folders (under Programs), their
+// Japanese names in prefixes before VERSION 27 (the last part) and the
+// translated names that their desktop.ini gives them, as on Windows. Windows
+// 7 keeps these English names on disk in every language: its first logon
+// seeds the list of frequently used programs with Accessories\Calculator.lnk
+// and others, by these paths.
+var programFolders = [][3]string{
+	{"Accessories", "アクセサリ", `@%SystemRoot%\system32\shell32.dll,-21761`},
+	{`Accessories\System Tools`, "システム ツール", `@%SystemRoot%\system32\shell32.dll,-21788`},
+	{"Games", "ゲーム", `@%SystemRoot%\system32\shell32.dll,-21773`},
+}
+
+// englishFolders moves the Start menu items of the Japanese folders that
+// earlier versions made into programFolders and gives those their
+// desktop.ini name.
+func englishFolders(p *prefix) {
+	programs := filepath.Join(p.Path, "drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs")
+	if !shellprefix.IsDir(programs) {
+		return
+	}
+	var marks []string
+	for _, f := range programFolders {
+		folder := filepath.Join(programs, filepath.FromSlash(strings.ReplaceAll(f[0], `\`, "/")))
+		mergeFolder(filepath.Join(filepath.Dir(folder), f[1]), folder)
+		shellprefix.Must(os.MkdirAll(folder, 0o777))
+		ini := filepath.Join(folder, "desktop.ini")
+		text := ""
+		if shellprefix.IsFile(ini) {
+			text = iniText(ini)
+		}
+		if strings.Contains(text, "LocalizedResourceName=") {
+			continue
+		}
+		name := "LocalizedResourceName=" + f[2] + "\r\n"
+		if i := strings.Index(text, "[.ShellClassInfo]\r\n"); i >= 0 {
+			i += len("[.ShellClassInfo]\r\n")
+			text = text[:i] + name + text[i:]
+		} else {
+			text = "[.ShellClassInfo]\r\n" + name + text
+		}
+		shellprefix.Must(textenc.WriteUTF16(ini, text))
+		marks = append(marks, shellprefix.WindowsC(folder, p.driveC()))
+	}
+	if len(marks) > 0 {
+		defer p.stop()
+		for _, folder := range marks {
+			p.markSystem(folder)
+		}
+	}
+}
+
+// iniText is the text of the desktop.ini at PATH, UTF-16 or ANSI.
+func iniText(path string) string {
+	data := readFile(path)
+	if len(data) >= 2 && data[0] == 0xff && data[1] == 0xfe {
+		return textenc.Universal(textenc.UTF16(data))
+	}
+	return textenc.Universal(string(data))
+}
+
+// mergeFolder moves what the folder OLD holds into NEW (the names of
+// desktop.ini's [LocalizedFileNames] too) and removes OLD; items that NEW
+// already has stay NEW's.
+func mergeFolder(old, new string) {
+	if !shellprefix.IsDir(old) {
+		return
+	}
+	if !shellprefix.Exists(new) {
+		shellprefix.Must(os.Rename(old, new))
+		return
+	}
+	for _, entry := range shellprefix.IterDir(old) {
+		target := filepath.Join(new, filepath.Base(entry))
+		switch {
+		case pystr.Lower(filepath.Base(entry)) == "desktop.ini" && shellprefix.IsFile(target):
+			mergeNames(entry, target)
+		case !shellprefix.Exists(target):
+			shellprefix.Must(os.Rename(entry, target))
+		case shellprefix.IsDir(entry) && shellprefix.IsDir(target):
+			mergeFolder(entry, target)
+		}
+	}
+	shellprefix.Must(os.RemoveAll(old))
+}
+
+// mergeNames adds the [LocalizedFileNames] lines of the desktop.ini OLD that
+// the desktop.ini NEW lacks to NEW.
+func mergeNames(old, new string) {
+	text, theirs := iniText(new), iniText(old)
+	i := strings.Index(theirs, "[LocalizedFileNames]")
+	if i < 0 {
+		return
+	}
+	changed := false
+	for _, line := range strings.Split(theirs[i+len("[LocalizedFileNames]"):], "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, "[") {
+			break
+		}
+		key, _, ok := strings.Cut(line, "=")
+		if !ok || regexp.MustCompile(`(?mi)^`+regexp.QuoteMeta(key)+`=`).MatchString(text) {
+			continue
+		}
+		if !strings.Contains(text, "[LocalizedFileNames]") {
+			text = strings.TrimRight(text, "\r\n") + "\r\n\r\n[LocalizedFileNames]\r\n"
+		}
+		text = strings.TrimRight(text, "\r\n") + "\r\n" + line + "\r\n"
+		changed = true
+	}
+	if changed {
+		shellprefix.Must(textenc.WriteUTF16(new, text))
+	}
+}
 
 // Those that Wine has too: Windows 7's, where they are.
 var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
@@ -1287,7 +1397,7 @@ func eudc(p *prefix) {
 	}
 }
 
-// linkPath is the Windows path of the Start menu item IT, in the folders appFolders names; false for none.
+// linkPath is the Windows path of the Start menu item IT, in Windows 7's folders (programFolders); false for none.
 func linkPath(p *prefix, it *pyjson.Object) (string, bool) {
 	programs := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
 	folder := strings.TrimRight(str(it, "destinationPath"), `\`)
@@ -1295,12 +1405,6 @@ func linkPath(p *prefix, it *pyjson.Object) (string, bool) {
 		if strings.HasPrefix(pystr.Lower(folder), pystr.Lower(root)+`\`) {
 			runes := []rune(folder)
 			sub := string(runes[min(len([]rune(root))+1, len(runes)):])
-			for _, kv := range appFolders[p.Lang] {
-				if kv[0] == sub {
-					sub = kv[1]
-					break
-				}
-			}
 			return programs + `\` + sub + `\` + str(it, "destinationName"), true
 		}
 	}

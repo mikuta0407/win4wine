@@ -44,23 +44,25 @@
 static const int ICON_SIZES[] = { 16, 32, 48 };
 
 /* XDG main categories to Start menu folders, as on XP where one exists
- * (Japanese, other languages). The first category of an entry that is listed
- * here decides; TerminalEmulator goes with XP's command prompt. */
-static const char *const FOLDERS[][3] = {
-    { "TerminalEmulator", "アクセサリ", "Accessories" },
-    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
-    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
-    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment" },
-    { "Development", "開発", "Development" },
-    { "Education", "教育", "Education" },
-    { "Game", "ゲーム", "Games" },
-    { "Graphics", "グラフィックス", "Graphics" },
-    { "Network", "インターネット", "Internet" },
-    { "Office", "オフィス", "Office" },
-    { "Science", "科学", "Science" },
-    { "Settings", "設定", "Settings" },
-    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools" },
-    { "Utility", "アクセサリ", "Accessories" },
+ * (Japanese, other languages, Japanese in Windows 7). Windows 7 keeps its own
+ * folders under their English names, which desktop.ini translates (`w4w
+ * win7`). The first category of an entry that is listed here decides;
+ * TerminalEmulator goes with XP's command prompt. */
+static const char *const FOLDERS[][4] = {
+    { "TerminalEmulator", "アクセサリ", "Accessories", "Accessories" },
+    { "AudioVideo", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント" },
+    { "Audio", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント" },
+    { "Video", "アクセサリ\\エンターテイメント", "Accessories\\Entertainment", "Accessories\\エンターテイメント" },
+    { "Development", "開発", "Development", "開発" },
+    { "Education", "教育", "Education", "教育" },
+    { "Game", "ゲーム", "Games", "Games" },
+    { "Graphics", "グラフィックス", "Graphics", "グラフィックス" },
+    { "Network", "インターネット", "Internet", "インターネット" },
+    { "Office", "オフィス", "Office", "オフィス" },
+    { "Science", "科学", "Science", "科学" },
+    { "Settings", "設定", "Settings", "設定" },
+    { "System", "アクセサリ\\システム ツール", "Accessories\\System Tools", "Accessories\\System Tools" },
+    { "Utility", "アクセサリ", "Accessories", "Accessories" },
 };
 
 /* Desktop entries ------------------------------------------------------------ */
@@ -389,13 +391,15 @@ static char **command(GHashTable *entry, const char *path)
     return args;
 }
 
+static bool WIN7;
+
 static const char *folder(GHashTable *entry, bool japanese)
 {
     char **categories = strings(entry, "Categories");
     const char *result = "";
     for (size_t i = 0; i < G_N_ELEMENTS(FOLDERS) && !*result; i++)
         if (g_strv_contains((const char *const *)categories, FOLDERS[i][0]))
-            result = FOLDERS[i][japanese ? 1 : 2];
+            result = FOLDERS[i][japanese ? (WIN7 ? 3 : 1) : 2];
     g_strfreev(categories);
     return result;
 }
@@ -1638,6 +1642,8 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < G_N_ELEMENTS(markers); i++) {
         char *marker = g_build_filename(real, markers[i], NULL);
         marked |= is_file(marker);
+        if (!strcmp(markers[i], "win7-shell.json"))
+            WIN7 = is_file(marker);
         g_free(marker);
     }
     if (!marked) {
