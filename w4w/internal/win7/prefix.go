@@ -21,7 +21,7 @@ import (
 const (
 	marker = "win7-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 26
+	VERSION = 27
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 	sxs        = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
 	tempPrefix = ".w7-stage-"
@@ -182,6 +182,17 @@ func (p *prefix) placeFiles() {
 		}
 		for _, source := range shellprefix.Glob(nativeDir, "*/*.mui") {
 			p.place(source, filepath.Join(system, filepath.Base(filepath.Dir(source)), filepath.Base(source)))
+		}
+	}
+	// The name that the shell gets for itself (Wine patch 0021): Windows 7's
+	// Start menu lists frequently used programs only in explorer.exe. A
+	// folder of its own, so that no program finds it instead of Wine's.
+	shell := filepath.Join(p.Path, "drive_c/w7/w7-explorer.exe")
+	if shellprefix.IsFile(shell) {
+		alias := filepath.Join(p.Path, "drive_c/w7/explorer")
+		p.place(shell, filepath.Join(alias, "explorer.exe"))
+		for _, mui := range shellprefix.Glob(filepath.Join(p.Path, "drive_c/w7"), "*/w7-explorer.exe.mui") {
+			p.place(mui, filepath.Join(alias, filepath.Base(filepath.Dir(mui)), "explorer.exe.mui"))
 		}
 	}
 	rundll32 := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/rundll32.exe")
