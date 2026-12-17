@@ -48,7 +48,7 @@ var wineCpls = []string{"appwiz", "joy"}
 //
 // DLLs the applets import, staged beside them: intl needs syssetup
 // (which itself needs sfcfiles), main and mmsys need devmgr, powercfg
-// needs batmeter (and powrprof: Wine's builtin, with Wine patch 0281).
+// needs batmeter (and powrprof: Wine's builtin, with Wine patch 0282).
 // inetcplc is inetcpl's MUI satellite (its dialog templates live
 // there), gcdef and vjoy are joy's support files; the applets load
 // all three by name from the system directory.
@@ -211,7 +211,7 @@ var classDlls = []string{"batt", "mdminst", "netcfgx", "sti_ci", "msports"}
 //
 // Network drives and sharing (`w4w extract-win2k` since EXTRACT_VERSION 43):
 // mprui.dll's Map Network Drive and Disconnect dialogs, which Wine's mpr.dll
-// shows (patch 0252), the LAN Manager libraries they load, and the Sharing
+// shows (patch 0253), the LAN Manager libraries they load, and the Sharing
 // tab (ntshrui.dll). Optional: older extractions lack them.
 var networkDlls = []string{"mprui", "netui0", "netui1", "netui2", "netrap", "ntshrui"}
 
@@ -225,7 +225,7 @@ var screenSavers = []string{"scrnsave.scr", "ss3dfo.scr", "ssbezier.scr", "ssflw
 // NETMAN_CLASSES.
 //
 // Wine's netman.dll serves the connections in the process (Wine patches
-// 0302, 0303 and 0310), as Windows 2000's Network Connections service
+// 0303, 0304 and 0311), as Windows 2000's Network Connections service
 // does: the connection manager, its LAN class manager, the LAN
 // connection and the group policies.
 var netmanClasses = []string{"{BA126AD1-2166-11D1-B1D0-00805FC1270E}", "{BA126AE5-2166-11D1-B1D0-00805FC1270E}", "{BA126ADB-2166-11D1-B1D0-00805FC1270E}", "{BA126AD8-2166-11D1-B1D0-00805FC1270E}"}
@@ -238,7 +238,7 @@ var networkInfs = []string{"nettcpip.inf", "netmscli.inf", "netserv.inf"}
 
 // INPUT_INFS.
 //
-// The INFs that Wine (patch 0350) matches the Linux mice and keyboards
+// The INFs that Wine (patch 0351) matches the Linux mice and keyboards
 // against for the Mouse and Keyboard applets' Hardware tab.
 var inputInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 
