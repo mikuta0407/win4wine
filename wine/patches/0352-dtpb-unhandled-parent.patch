@@ -88,7 +88,7 @@ index 4727d36..6bb0977 100644
  static struct user_api_hook hooked_user_api;
  struct user_api_hook *user_api = &original_user_api;
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index c27b62f..11f3e51 100644
+index 1dce5ae..791099d 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
 @@ -150,8 +150,32 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli
@@ -183,10 +183,10 @@ index 211b6e3..b8f238a 100644
      }
      return TRUE;
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 71819f9..7bc46f8 100644
+index d247c5b..1850a77 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
-@@ -1916,6 +1916,7 @@ BOOL WINAPI ThemeHooksInstall(void)
+@@ -2009,6 +2009,7 @@ BOOL WINAPI ThemeHooksInstall(void)
      hooks.pNonClientButtonDraw = UXTHEME_NonClientButtonDraw;
      hooks.pScrollBarDraw = UXTHEME_ScrollBarDraw;
      hooks.pScrollBarWndProc = UXTHEME_ScrollbarWndProc;
@@ -208,10 +208,10 @@ index e10a34a..3eb561e 100644
                                          BOOL unicode);
  
 diff --git a/include/winuser.h b/include/winuser.h
-index b3749af..c5cd726 100644
+index faa71d2..fffa552 100644
 --- a/include/winuser.h
 +++ b/include/winuser.h
-@@ -4876,6 +4876,7 @@ struct user_api_hook
+@@ -4878,6 +4878,7 @@ struct user_api_hook
                                    const struct SCROLL_TRACKING_INFO *, BOOL, BOOL, RECT *, UINT,
                                    INT, INT, INT, BOOL);
      LRESULT (WINAPI *pScrollBarWndProc)(HWND, UINT, WPARAM, LPARAM, BOOL);

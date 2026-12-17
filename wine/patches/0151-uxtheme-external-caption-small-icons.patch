@@ -18,10 +18,10 @@ Scope: windows with a big icon and no small one.
  2 files changed, 6 insertions(+), 4 deletions(-)
 
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index 695ba82..a19e7f1 100644
+index 9b75d5a..d2a0f6a 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
-@@ -553,9 +553,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -567,9 +567,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      text.left += border_x + 2;
      text.right -= border_x + 2;
      options = (DWORD)(DWORD_PTR)GetPropW(hwnd, L"Win4WineNonClientOptions");

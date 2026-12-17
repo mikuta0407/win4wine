@@ -31,7 +31,7 @@ Old patches: 0016.
  1 file changed, 57 insertions(+)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index c04f166..df5595e 100644
+index ba0f764..743f361 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
 @@ -95,6 +95,59 @@ BOOL WINAPI IsThemeDialogTextureEnabled(HWND hwnd)
@@ -102,7 +102,7 @@ index c04f166..df5595e 100644
      hParent = GetParent(hwnd);
      if(!hParent)
          hParent = hwnd;
-@@ -2482,6 +2536,9 @@ BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME hTheme, int iPartId,
+@@ -2503,6 +2557,9 @@ BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME hTheme, int iPartId,
  
      GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_BGTYPE, &bgtype);
  

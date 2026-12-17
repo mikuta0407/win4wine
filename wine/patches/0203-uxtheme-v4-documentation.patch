@@ -30,7 +30,7 @@ Scope: all programs that read a format 4 theme's documentation.
  3 files changed, 73 insertions(+)
 
 diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
-index 90815254..3c9b58d6 100644
+index 9081525..3c9b58d 100644
 --- a/dlls/uxtheme/msstyles.c
 +++ b/dlls/uxtheme/msstyles.c
 @@ -2209,6 +2209,53 @@ static BOOL format_v4_value(PTHEME_FILE tf, const struct v4_record *rec, const B
@@ -88,7 +88,7 @@ index 90815254..3c9b58d6 100644
  {
      const BYTE *cmap, *variant, *bcmap, *p, *end;
 diff --git a/dlls/uxtheme/msstyles.h b/dlls/uxtheme/msstyles.h
-index ff1a2dc8..1a3fc1bc 100644
+index ff1a2dc..1a3fc1b 100644
 --- a/dlls/uxtheme/msstyles.h
 +++ b/dlls/uxtheme/msstyles.h
 @@ -129,6 +129,7 @@ BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue);
@@ -100,7 +100,7 @@ index ff1a2dc8..1a3fc1bc 100644
  PTHEME_CLASS MSSTYLES_GetActiveThemeClass(HTHEME theme);
  BOOL UXTHEME_GetExternalFont(HTHEME theme, HDC dc, int id, LOGFONTW *font);
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 7bc46f8e..8750c764 100644
+index 6701228..d247c5b 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
 @@ -998,6 +998,31 @@ HRESULT WINAPI GetThemeDocumentationProperty(LPCWSTR pszThemeName,

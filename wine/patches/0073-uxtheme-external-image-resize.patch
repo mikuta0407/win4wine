@@ -15,6 +15,10 @@ XP behavior:
   grows them the same way to fill a larger destination (Luna Silver's
   maximized caption, 26 rows with margins of 9 and 17, is drawn 30 high
   with Large Fonts as 10 and 20 rows);
+- when a destination pixel's centre falls between two source columns, it
+  takes the right one (between two rows, the upper one): Luna's window
+  frame, 5 columns with margins of 2 and 2, keeps columns 1, 3 and 4 in a
+  dialog's 3 pixel frame;
 - size-selected glyphs are chosen and centred inside the content margins
   (a 21x21 Luna caption button uses its 13x13 glyph), on the difference
   between the rectangle and the glyph.
@@ -28,23 +32,25 @@ window's caption had a see-through band (tslmy's PR #46 and #43).
 Change: the same as XP. A resized part is copied once in 32 bpp and picked
 pixel by pixel from that copy.
 Evidence: tests/margin-shrink.c prints XP's pixels for Luna's separators and
-gripper at widths 1 to 12; the folder window's separators, the Start button
+gripper at widths 1 to 12, and tests/part-shrink.c equals XP's output for
+Luna's frames, push button, separators, grippers and scroll bar parts at
+every size up to 14; the folder window's separators, the Start button
 background, the address bar's drop-down button and an active close button
 equal XP's on screen. The background of Notepad's maximized caption in
 Silver with Large Fonts is pixel-identical to the reference XP machine's
 (with 0144).
-Scope: only with WIN4WINE_EXTERNAL_SHELL; growing the margins only in the
-XP shell session.
+Scope: only with WIN4WINE_EXTERNAL_SHELL; growing the margins and taking the
+right column on a boundary only in the XP shell session.
 Old patches: 0046, 0061, 0063.
 ---
- dlls/uxtheme/draw.c | 145 ++++++++++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 142 insertions(+), 3 deletions(-)
+ dlls/uxtheme/draw.c | 156 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 153 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index e205736..d532f3c 100644
+index e205736..2b02696 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -336,14 +336,72 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
+@@ -336,14 +336,83 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
      return S_OK;
  }
  
@@ -59,6 +65,17 @@ index e205736..d532f3c 100644
 +static int xp_stretch_source(int d, int src, int dst)
 +{
 +    return (int)(((2LL * d + 1) * src + 2LL * dst - 1) / (2LL * dst)) - 1;
++}
++
++/* Across, XP's theme manager takes the right one of two source columns on a
++ * boundary: the later one in memory, as the upper row is in its bottom-up
++ * bitmaps. Luna's window frame, 2 by 2 margins of 5 columns drawn 3 wide for
++ * a dialog, keeps columns 1, 3 and 4, and its push button narrower than its
++ * margins the same way (tests/part-shrink.c on the reference XP machine). */
++static int xp_stretch_column(int d, int src, int dst)
++{
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return xp_stretch_source(d, src, dst);
++    return (int)(((2LL * d + 1) * src) / (2LL * dst));
 +}
 +
 +static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
@@ -88,7 +105,7 @@ index e205736..d532f3c 100644
 +    old_rows = SelectObject(rows, row_bitmap);
 +    if (!BitBlt(source, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
 +    GdiFlush();
-+    for (i = 0; i < width; i++) columns[i] = xp_stretch_source(i, src_width, width);
++    for (i = 0; i < width; i++) columns[i] = xp_stretch_column(i, src_width, width);
 +    for (j = 0; j < height; j++)
 +    {
 +        const DWORD *line = source_bits + xp_stretch_source(j, src_height, height) * src_width;
@@ -120,7 +137,7 @@ index e205736..d532f3c 100644
  {
      static const BLENDFUNCTION blendFunc = 
      {
-@@ -357,6 +415,11 @@ static inline BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginD
+@@ -357,6 +426,11 @@ static inline BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginD
      int old_stretch_mode;
      POINT old_brush_org;
  
@@ -132,7 +149,7 @@ index e205736..d532f3c 100644
      old_stretch_mode = SetStretchBltMode(hdcDst, HALFTONE);
      SetBrushOrgEx(hdcDst, nXOriginDst, nYOriginDst, &old_brush_org);
  
-@@ -594,6 +657,21 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
+@@ -594,6 +668,21 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
      POINT srcSize;
      POINT topleft;
      BOOL hasAlpha, hasDefaultTransparentColour;
@@ -154,7 +171,7 @@ index e205736..d532f3c 100644
  
      hr = UXTHEME_LoadImage(hTheme, iPartId, iStateId, pRect, TRUE, &bmpSrc, &rcSrc, &hasAlpha,
                             &hasDefaultTransparentColour, NULL);
-@@ -622,6 +700,13 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
+@@ -622,6 +711,13 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
      else if(halign == HA_RIGHT)  topleft.x += dstSize.x-srcSize.x;
      if(valign == VA_CENTER)      topleft.y += (dstSize.y/2)-(srcSize.y/2);
      else if(valign == VA_BOTTOM) topleft.y += dstSize.y-srcSize.y;
@@ -168,7 +185,7 @@ index e205736..d532f3c 100644
  
      if(!UXTHEME_Blt(hdc, topleft.x, topleft.y, srcSize.x, srcSize.y,
                      hdcSrc, rcSrc.left, rcSrc.top,
-@@ -829,12 +914,65 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+@@ -829,12 +925,65 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
          HDC hdcDst = NULL;
          MARGINS sm;
          POINT org;
@@ -234,7 +251,7 @@ index e205736..d532f3c 100644
          /* Resize sizing margins if destination is smaller */
          if (sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || sm.cxLeftWidth + sm.cxRightWidth > dstSize.x) {
              if (sm.cyTopHeight + sm.cyBottomHeight > dstSize.y) {
-@@ -948,6 +1086,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+@@ -948,6 +1097,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
  draw_error:
          SetViewportOrgEx (hdcDst, org.x, org.y, NULL);
      }

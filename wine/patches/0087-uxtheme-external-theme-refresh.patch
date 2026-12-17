@@ -54,7 +54,7 @@ index 9095c57..b1204db 100644
          external_shell_paint_nonclient( hwnd, (HRGN)wparam );
          break;
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index efaeca3..5344272 100644
+index dbc9970..7db83af 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
 @@ -55,6 +55,9 @@ static BOOL bThemeActive = FALSE;
@@ -230,7 +230,7 @@ index efaeca3..5344272 100644
      TRACE("(%p,%s, %lx)\n", hwnd, debugstr_w(pszClassList), flags);
  
      if(!pszClassList)
-@@ -1217,6 +1327,7 @@ HRESULT WINAPI ApplyTheme(HTHEMEFILE hThemeFile, char *unknown, HWND hWnd)
+@@ -1285,6 +1395,7 @@ HRESULT WINAPI ApplyTheme(HTHEMEFILE hThemeFile, char *unknown, HWND hWnd)
      HRESULT hr;
      TRACE("(%p,%s,%p)\n", hThemeFile, unknown, hWnd);
      hr = UXTHEME_SetActiveTheme(hThemeFile);

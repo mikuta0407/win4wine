@@ -26,7 +26,7 @@ Scope: all applications (documented behavior).
  1 file changed, 5 insertions(+), 10 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index 7be01a1..e6772da 100644
+index c02622f..ce04d15 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
 @@ -153,8 +153,7 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli
