@@ -73,8 +73,6 @@ Linux の窓（`_NET_FRAME_EXTENTS` がある）は、置き直しません。1 
   上げた窓が持つ窓（`WM_TRANSIENT_FOR`。モーダルのダイアログなど）は、Windows と同じくその上に保ちます。
 - Linux の窓の枠（proxy の窓）をその窓のすぐ下に置き、一緒に動かします（下の「Linux の窓の XP の枠」）。
 - Alt+Tab、Windows キー、Ctrl+Esc を受け取り、XP のシェルに渡します（下の「キー操作」）。
-- `Gtk/DecorationLayout` を `:` にする XSETTINGS を出し、GTK のヘッダーバーの閉じるボタンなどを隠します（ほかの settings
-  daemon が無いときだけ）。
 - Wine の窓（proxy の枠を除く）を Composite で自動リダイレクトし、中身を X サーバーに覚えさせます（`session.json` の
   `composite`、既定は `true`）。窓を動かしたり閉じたりして下の Wine の窓が見えたとき、X サーバーがその中身をそのまま出すので、
   その窓のプロセスが描き直すまで黒く見えることがありません（Wine は自分の X の窓の背景を黒にしています）。Linux の窓は自分で
@@ -95,7 +93,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 
 - XP のタスクバーは、代理を普通の Win32 の窓として扱います（題名、最小化の状態、アイコン、shell hook の通知）。
 - 代理の窓は `WS_OVERLAPPEDWINDOW` を持ち、Wine が XP（Luna）の枠を描きます。WM はこの窓を Linux の窓のすぐ下に重ねるので、
-  Linux の窓に XP の枠が付いて見えます。
+  Linux の窓に XP の枠が付いて見えます。Linux の窓が枠を要らないと決めているとき（`windows.tsv` の枠が 0）は、題名バーの無い
+  `WS_POPUP` の窓にして、枠を付けません。
 - 枠のボタンやタスクバーでの操作（最小化、最大化、閉じる、移動）は、コマンドのファイルで WM に伝えます。
 - shell hook（HSHELL_WINDOWCREATED など）は、Wine のパッチ 0026 が記録した登録先に proxy が送ります。
 - 周期的には起きません。IPC ディレクトリの変更通知と、Win32 の WinEvent（前面化、最小化、窓の生成・破棄、題名の変更）で起きます。
@@ -108,7 +107,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 
 | ファイル | 書く側 → 読む側 | 中身 |
 |---|---|---|
-| `windows.tsv` | WM → proxy | Linux の窓の一覧。1 行に `XID(16進) TAB 最小化(0/1) TAB 有効(0/1) TAB 題名` |
+| `windows.tsv` | WM → proxy | Linux の窓の一覧。1 行に `XID(16進) TAB 最小化(0/1) TAB 有効(0/1) TAB 枠(0/1) TAB 題名`。枠が 0 の窓には XP の枠を付けません（下の「Linux の窓の XP の枠」）。Wayland の labwc はまだ枠の欄の無い 4 つの欄で書き、proxy は両方を受け付けます |
 | `hung.tsv` | WM → proxy | ping に 1 秒答えていない Wine の窓。`XID TAB HWND TAB 閉じる途中か TAB 有効か`（下の「応答しないプログラム」） |
 | `ghosts.tsv` | proxy → WM | ゴーストの窓と、それが代わりをする窓。`ゴーストの HWND と窓の HWND`（16 進）。ゴーストを出す前に書きます |
 | `owners.tsv` | WM → proxy | `windows.tsv` の持ち主のある（transient の）Linux の窓の持ち主。`XID TAB 持ち主の XID`。`windows.tsv` より先に書きます |
@@ -149,6 +148,9 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
   タスクバーのボタンと Alt+Tab の項目は無く、ボタンは閉じるだけです。proxy は持ち主の枠の後に作ります（`owners.tsv`）。
   持ち主に枠が無いものには普通の枠を付けます。重ね配置はせず、現れた位置に置きます。作業領域より大きいもの（小さい画面での GTK の
   ファイルを選ぶダイアログ）は作業領域に収まるように縮め、位置を指定しないもの（GTK 4）は親の窓の中央に置きます。
+- アプリが `_MOTIF_WM_HINTS` で枠を要らないと決めた窓（GTK のヘッダーバーのように自分で装飾を描く窓や、枠の無いゲーム）には、
+  XP の枠を付けません。proxy の枠は題名バーの無い窓になり、タスクバーのボタンと Alt+Tab の項目はそのまま残ります。
+  WM は `Gtk/DecorationLayout` を変えないので、アプリは自分のボタンをそのまま描きます。
 
 ## 応答しないプログラム（`bridge-wm/hung.c`）
 
