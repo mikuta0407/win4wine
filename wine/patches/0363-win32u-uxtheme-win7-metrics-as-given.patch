@@ -61,7 +61,7 @@ index 1850a77..4d5c66d 100644
          SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, metrics->non_client_metrics.cbSize,
                                &metrics->non_client_metrics, SPIF_UPDATEINIFILE);
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index cf74cba..a7f5593 100644
+index 03788e9..2785ebe 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
 @@ -5379,6 +5379,18 @@ DWORD get_dialog_base_units(void)
@@ -83,7 +83,7 @@ index cf74cba..a7f5593 100644
  /* adjust some of the raw values found in the registry */
  static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
  {
-@@ -5453,9 +5465,13 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+@@ -5476,9 +5488,13 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
      WCHAR *ptr;
  
      memcpy( &font, ptr_param, sizeof(font) );
@@ -97,9 +97,9 @@ index cf74cba..a7f5593 100644
 -    if (ptr < font.lfFaceName + LF_FACESIZE)
 +    if (ptr < font.lfFaceName + LF_FACESIZE && win4wine_shell() != WIN4WINE_SHELL_WIN7)
          memset( ptr, 0, (font.lfFaceName + LF_FACESIZE - ptr) * sizeof(WCHAR) );
-     if (font.lfHeight < 0) font.lfHeight = map_from_system_dpi( font.lfHeight );
+     if (font.lfHeight < 0) font.lfHeight = font_height_to_store( font.lfHeight );
  
-@@ -6262,8 +6278,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6285,8 +6301,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
                get_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont );
          if (ret)
          {
