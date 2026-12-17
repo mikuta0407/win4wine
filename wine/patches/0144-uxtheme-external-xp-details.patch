@@ -1,26 +1,38 @@
 From: Codex <codex@localhost>
-Subject: [PATCH] uxtheme: XP's minimum part size and caption text without an icon
+Subject: [PATCH] uxtheme: XP's minimum part size and caption details
 
-Purpose: match two details of XP's uxtheme and caption in the XP shell
+Purpose: match details of XP's uxtheme and caption in the XP shell
 session.
 Windows behavior: GetThemePartSize with TS_MIN gives the part's content
 margins, at least 1 (Luna's header item: 3x1 with hh.exe), as Windows 7
 does; a caption without an icon starts its text two pixels further in (a
-message box on the reference XP machine).
+message box on the reference XP machine). A maximized window's caption
+image is drawn inside the frame, which is off the screen, so its edges
+are the screen's, and the title moves by the difference between
+MAXCAPTION's and CAPTION's caption margins (Luna Silver's 10 and 4: six
+pixels further in).
 Wine before: TS_MIN gave the image's size; the text started at the
-frame and two pixels.
+frame and two pixels; a maximized caption's image started at the
+window's edges, off the screen, 4 rows and columns away from XP's, and
+its title was six pixels left of XP's in Silver.
 Change: the version 4 rule for TS_MIN also for XP's styles in the XP
-shell session; two more pixels before the title without an icon.
+shell session; two more pixels before the title without an icon; a
+maximized window's caption drawn and shaped inside the frame, and its
+title moved by the caption margins' difference.
 Evidence: hh.exe gives XP's sizes; xpcmp.exe's message box caption is
-pixel-identical.
+pixel-identical; Notepad's maximized caption in Blue and in Silver is
+pixel-identical to the reference XP machine's at 96 DPI (Silver's centre
+stretched over another screen width differs by one in a colour channel),
+and with Large Fonts apart from the caption buttons, which sit 2 rows
+higher than XP's in every window with Large Fonts.
 Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL).
 ---
- dlls/uxtheme/draw.c   | 5 +++--
- dlls/uxtheme/window.c | 4 ++++
- 2 files changed, 7 insertions(+), 2 deletions(-)
+ dlls/uxtheme/draw.c   |  5 +++--
+ dlls/uxtheme/window.c | 30 +++++++++++++++++++++++++++---
+ 2 files changed, 30 insertions(+), 5 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index 5aa00b3..c27b62f 100644
+index f8145d7..ecab0b9 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
 @@ -935,8 +935,9 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
@@ -36,10 +48,44 @@ index 5aa00b3..c27b62f 100644
                  MARGINS margins = {0};
                  GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins);
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index 914cb80..695ba82 100644
+index 914cb80..cdfc939 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
-@@ -571,6 +571,10 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -461,7 +461,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     HTHEME theme;
+     HDC dc;
+     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+-    RECT window, client, caption, part, text, buttons[3];
++    RECT window, client, caption, background, part, text, buttons[3];
+     POINT origin;
+     BOOL active, maximized, caption_visible;
+     int saved, border_x, border_y, caption_height, state;
+@@ -534,12 +534,22 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+      * stretches the caption image over the whole SM_CYCAPTION, including the
+      * row that would otherwise stay in the window colour above the client. */
+     caption.bottom = max(caption.bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
+-    if (!target) caption_region_update(hwnd, theme, &caption, maximized);
++    /* XP draws a maximized window's caption inside its frame, which is off
++     * the screen, so the image's edges are the screen's (Luna's Blue and
++     * Silver on the reference XP machine). */
++    background = caption;
++    if (maximized && win4wine_shell() == WIN4WINE_SHELL_XP)
++    {
++        background.top = border_y;
++        background.left = border_x;
++        background.right = window.right - border_x;
++    }
++    if (!target) caption_region_update(hwnd, theme, &background, maximized);
+     if (!paint) goto done;
+     /* A target clipped to the borders skips the caption, the costly part. */
+     caption_visible = RectVisible(dc, &caption);
+     if (caption_visible)
+-        DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &caption, NULL);
++        DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &background, NULL);
+     part = window; part.top = caption.bottom; part.right = border_x;
+     DrawThemeBackground(theme, dc, WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
+     part = window; part.top = caption.bottom; part.left = window.right - border_x;
+@@ -571,6 +581,20 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
                     icon, width, height, 0, NULL, DI_NORMAL);
          text.left += width + 4;
      }
@@ -47,6 +93,16 @@ index 914cb80..695ba82 100644
 +     * box's, compared with the reference XP machine) */
 +    else if (win4wine_shell() == WIN4WINE_SHELL_XP)
 +        text.left += 2;
++    /* A maximized window's title moves by the difference between the two
++     * parts' caption margins (Luna Silver's 10 and 4: six pixels further in
++     * on the reference XP machine) */
++    if (maximized && win4wine_shell() == WIN4WINE_SHELL_XP)
++    {
++        MARGINS max_margins, margins;
++        if (SUCCEEDED(GetThemeMargins(theme, dc, WP_MAXCAPTION, state, TMT_CAPTIONMARGINS, NULL, &max_margins))
++            && SUCCEEDED(GetThemeMargins(theme, dc, WP_CAPTION, state, TMT_CAPTIONMARGINS, NULL, &margins)))
++            text.left += max_margins.cxLeftWidth - margins.cxLeftWidth;
++    }
      if (style & WS_SYSMENU)
      {
          POINT cursor;

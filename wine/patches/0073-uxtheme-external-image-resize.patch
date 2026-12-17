@@ -11,6 +11,10 @@ XP behavior:
   TransparentBlt does);
 - when a destination is smaller than both sizing margins, it shrinks them
   in proportion to each other and scales the source margins into them;
+  when the margins leave no source rows (or columns) between them, it
+  grows them the same way to fill a larger destination (Luna Silver's
+  maximized caption, 26 rows with margins of 9 and 17, is drawn 30 high
+  with Large Fonts as 10 and 20 rows);
 - size-selected glyphs are chosen and centred inside the content margins
   (a 21x21 Luna caption button uses its 13x13 glyph), on the difference
   between the rectangle and the glyph.
@@ -18,21 +22,26 @@ Wine before: stretched with HALFTONE, divided the margins by the whole image
 width and cropped the corners (a 6 pixel toolbar separator had its line one
 pixel right, narrower ones lost it), chose glyphs by the outer rectangle
 (19x19) and centred each size separately (an odd glyph in an even rectangle
-sat one pixel lower).
+sat one pixel lower), and left the middle of such a larger destination
+unpainted: with Silver at 120 DPI or with Large Fonts, a maximized
+window's caption had a see-through band (tslmy's PR #46 and #43).
 Change: the same as XP. A resized part is copied once in 32 bpp and picked
 pixel by pixel from that copy.
 Evidence: tests/margin-shrink.c prints XP's pixels for Luna's separators and
 gripper at widths 1 to 12; the folder window's separators, the Start button
 background, the address bar's drop-down button and an active close button
-equal XP's on screen.
-Scope: only with WIN4WINE_EXTERNAL_SHELL.
+equal XP's on screen. The background of Notepad's maximized caption in
+Silver with Large Fonts is pixel-identical to the reference XP machine's
+(with 0144).
+Scope: only with WIN4WINE_EXTERNAL_SHELL; growing the margins only in the
+XP shell session.
 Old patches: 0046, 0061, 0063.
 ---
- dlls/uxtheme/draw.c | 135 ++++++++++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 132 insertions(+), 3 deletions(-)
+ dlls/uxtheme/draw.c | 145 ++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 142 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index e205736..40c4480 100644
+index e205736..d532f3c 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
 @@ -336,14 +336,72 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
@@ -159,17 +168,33 @@ index e205736..40c4480 100644
  
      if(!UXTHEME_Blt(hdc, topleft.x, topleft.y, srcSize.x, srcSize.y,
                      hdcSrc, rcSrc.left, rcSrc.top,
-@@ -835,6 +920,49 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+@@ -829,12 +914,65 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+         HDC hdcDst = NULL;
+         MARGINS sm;
+         POINT org;
++        BOOL fill_x, fill_y;
+ 
+         dstSize.x = abs(dstSize.x);
+         dstSize.y = abs(dstSize.y);
  
          GetThemeMargins(hTheme, hdc, iPartId, iStateId, TMT_SIZINGMARGINS, NULL, &sm);
  
 +        /* XP shrinks the margins in proportion to each other when the destination
 +         * is smaller than both of them, and scales the source margins into them;
-+         * measured with Luna's toolbar separator, which XP draws narrower than 7. */
-+        if ((sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || sm.cxLeftWidth + sm.cxRightWidth > dstSize.x)
-+            && win4wine_external_shell()) {
-+            BOOL shrink_x = sm.cxLeftWidth + sm.cxRightWidth > dstSize.x;
-+            BOOL shrink_y = sm.cyTopHeight + sm.cyBottomHeight > dstSize.y;
++         * measured with Luna's toolbar separator, which XP draws narrower than 7.
++         * When the margins leave no source rows (or columns) between them, it
++         * grows them the same way to fill a larger destination: Luna Silver's
++         * maximized caption, 26 rows with margins of 9 and 17, is 10 and 20 rows
++         * drawn 30 high (Large Fonts on the reference XP machine). */
++        fill_x = sm.cxLeftWidth + sm.cxRightWidth >= srcSize.x && dstSize.x > sm.cxLeftWidth + sm.cxRightWidth
++                 && win4wine_shell() == WIN4WINE_SHELL_XP;
++        fill_y = sm.cyTopHeight + sm.cyBottomHeight >= srcSize.y && dstSize.y > sm.cyTopHeight + sm.cyBottomHeight
++                 && win4wine_shell() == WIN4WINE_SHELL_XP;
++
++        if ((sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || sm.cxLeftWidth + sm.cxRightWidth > dstSize.x
++             || fill_x || fill_y) && win4wine_external_shell()) {
++            BOOL shrink_x = sm.cxLeftWidth + sm.cxRightWidth > dstSize.x || fill_x;
++            BOOL shrink_y = sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || fill_y;
 +            BOOL borderonly = FALSE;
 +            int src_x[4], src_y[4], dst_x[4], dst_y[4], i, j;
 +
@@ -209,7 +234,7 @@ index e205736..40c4480 100644
          /* Resize sizing margins if destination is smaller */
          if (sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || sm.cxLeftWidth + sm.cxRightWidth > dstSize.x) {
              if (sm.cyTopHeight + sm.cyBottomHeight > dstSize.y) {
-@@ -948,6 +1076,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+@@ -948,6 +1086,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
  draw_error:
          SetViewportOrgEx (hdcDst, org.x, org.y, NULL);
      }
