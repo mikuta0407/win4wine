@@ -1830,7 +1830,7 @@ static void setup(const char *config_path)
         }
     }
     /* Linux applications take the XP shell's DPI (LogPixels) and ClearType too. */
-    S.dpi = dpi_prefix(S.prefix);
+    S.dpi = dpi_prefix(S.prefix, !strcmp(S.shell->key, "xp") || !strcmp(S.shell->key, "win2k"));
     S.cleartype = dpi_prefix_cleartype(S.prefix);
     S.env = dpi_environment(S.env, S.dpi, S.compositor);
     /* Wayland: each output's scale, and the one Win32 takes as its primary monitor. */

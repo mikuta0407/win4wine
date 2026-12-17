@@ -3,7 +3,7 @@
 the mouse pointer schemes the Mouse dialog lists: registry-cursors.reg gives
 Windows 7's 12 schemes under HKLM's Control Panel\\Cursors\\Schemes, and every
 file they name is in cursors/ (`w4w win7` puts them in C:\\windows\\Cursors,
-where Wine 0369 loads the chosen scheme's)."""
+where Wine 0372 loads the chosen scheme's)."""
 from pathlib import Path
 import re
 import sys

@@ -1,6 +1,6 @@
 /*
  * Two paths Windows takes in a form other than the plain one, which Windows
- * 2000's shell relies on (Wine 0251 and 0207):
+ * 2000's shell relies on (Wine 0254 and 0207):
  *
  *  - GetDriveTypeW on the volume GUID path of C:\ (\\?\Volume{...}\) gives the
  *    same type as on "C:\".

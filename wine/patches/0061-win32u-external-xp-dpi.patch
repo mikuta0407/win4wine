@@ -32,16 +32,328 @@ sizes at 120 DPI and its right column equals XP's pixels.
 tests/window-metrics-dpi.c on both at 96 and 120 DPI, after w4w display
 --dpi and after Display Properties' DPI setting; Notepad's caption and
 menu and the Display Properties sample at 120 DPI equal XP's pixels.
-Scope: only with WIN4WINE_EXTERNAL_SHELL.
+Windows 2000 and XP keep one DPI for the machine (the Hardware Profiles
+key's LogPixels, which their font.inf changes); it comes first in their
+sessions. They store the window metrics as twips of the DPI they are set
+at (18 pixels: -270 at 96 DPI, 23: -276 at 120 DPI), and Windows 2000
+keeps its fonts at the system DPI as XP does (-15 at 120 DPI for its -12
+fonts). Their small icons follow the stored caption button width, or the
+caption height when lower (10, 16, 18, 22 and 28 for widths 12, 18, 20,
+25 and 30). At 120 DPI their stock fonts are the 120 DPI bitmap fonts,
+scaled in width too (System, Terminal and FixedSys 22x10 on the Japanese
+reference machines; with the width of 96 DPI kept they came out squeezed),
+the device default font with them; the Japanese stock fonts have the
+reference machines' LOGFONTs (OEM_FIXED and SYSTEM_FIXED Terminal and
+FixedSys 18x8, DEFAULT_GUI MS UI Gothic -12), and the ANSI ones their
+precisions, quality and pitch. Wine rewrote the FONTS.FON, FIXEDFON.FON
+and OEMFONT.FON keys to the 96 DPI files whenever the DPI changed; at
+120 DPI the 120 DPI files (8514*.fon, j8514*.fon, courf, seriff, smallf)
+are used when the prefix has them.
+Evidence for these: after Display Properties' font size change and
+restart, nm.exe's metrics and fonts and sf.exe's stock fonts equal the
+Windows 2000 and XP reference machines' at 96 and 120 DPI, and so do
+Windows 2000's stored values (tests/stock-fonts-dpi.c for the Japanese
+stock fonts).
+Scope: only with WIN4WINE_EXTERNAL_SHELL; the stored metrics, the
+machine's DPI and the stock fonts in the Windows 2000 and XP shell
+sessions.
 ---
- dlls/win32u/sysparams.c | 74 +++++++++++++++++++++++++++++++++++++++++++++----
- 1 file changed, 68 insertions(+), 6 deletions(-)
+ dlls/gdi32/objects.c    |   7 ++++
+ dlls/win32u/font.c      |  54 ++++++++++++++++++++++---
+ dlls/win32u/gdiobj.c    | 105 +++++++++++++++++++++++++++++++++++++++++-------
+ dlls/win32u/sysparams.c | 101 ++++++++++++++++++++++++++++++++++++++++++----
+ 4 files changed, 239 insertions(+), 28 deletions(-)
 
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+index 0c7eaca..b640b1b 100644
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -33,6 +33,7 @@
+ 
+ #include "wine/rbtree.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(gdi);
+ 
+@@ -437,6 +438,12 @@ HGDIOBJ WINAPI DECLSPEC_HOTPATCH GetStockObject( INT obj )
+     case DEFAULT_GUI_FONT:
+         if (GetDpiForSystem() != 96) obj = STOCK_LAST + 4;
+         break;
++    case DEVICE_DEFAULT_FONT:
++        /* win4wine: scaled as the system font in Windows 2000's and XP's shells */
++        if (GetDpiForSystem() != 96 && (win4wine_shell() == WIN4WINE_SHELL_XP ||
++                                        win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++            obj = STOCK_LAST + 5;
++        break;
+     }
+ 
+     return entry_to_handle( handle_entry( ULongToHandle( obj + FIRST_GDI_HANDLE )));
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 37403eb..3489d36 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -2904,14 +2904,48 @@ static void release_gdi_font( struct gdi_font *font )
+     pthread_mutex_unlock( &font_lock );
+ }
+ 
++/* win4wine: the bitmap fonts of 120 DPI. In the XP and Windows 2000 shells
++ * their font.inf (Font.CP932.120 and the like) sets these for Large Fonts,
++ * and the Fonts folder holds both sizes, as on Windows (from the user's
++ * medium); Wine wrote the 96 DPI ones back whatever the DPI. A Fonts folder
++ * without them (an XP extraction made before they were taken) keeps those. */
++static const char *font_file_for_dpi( const char *file, int dpi )
++{
++    static const char * const large[][2] =
++    {
++        { "vgaoem.fon", "8514oem.fon" }, { "vgafix.fon", "8514fix.fon" }, { "vgasys.fon", "8514sys.fon" },
++        { "vga932.fon", "j8514oem.fon" }, { "jvgafix.fon", "j8514fix.fon" }, { "jvgasys.fon", "j8514sys.fon" },
++        { "coure.fon", "courf.fon" }, { "serife.fon", "seriff.fon" },
++        { "smalle.fon", "smallf.fon" }, { "jsmalle.fon", "jsmallf.fon" },
++    };
++    WCHAR name[32], path[MAX_PATH];
++    UNICODE_STRING str;
++    OBJECT_ATTRIBUTES attr;
++    FILE_BASIC_INFORMATION info;
++    UINT i;
++
++    if (dpi <= 108 || !file) return file;
++    if (win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K) return file;
++    for (i = 0; i < ARRAY_SIZE(large); i++)
++    {
++        if (strcmp( file, large[i][0] )) continue;
++        asciiz_to_unicode( name, large[i][1] );
++        get_fonts_win_dir_path( name, path );
++        RtlInitUnicodeString( &str, path );
++        InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE, 0, NULL );
++        return NtQueryAttributesFile( &attr, &info ) ? file : large[i][1];
++    }
++    return file;
++}
++
+ static void add_font_list(HKEY hkey, const struct nls_update_font_list *fl, int dpi)
+ {
+     const char *sserif = (dpi <= 108) ? fl->sserif_96 : fl->sserif_120;
+ 
+-    set_reg_ascii_value( hkey, "Courier", fl->courier );
+-    set_reg_ascii_value( hkey, "MS Serif", fl->serif );
++    set_reg_ascii_value( hkey, "Courier", font_file_for_dpi( fl->courier, dpi ) );
++    set_reg_ascii_value( hkey, "MS Serif", font_file_for_dpi( fl->serif, dpi ) );
+     set_reg_ascii_value( hkey, "MS Sans Serif", sserif );
+-    set_reg_ascii_value( hkey, "Small Fonts", fl->small );
++    set_reg_ascii_value( hkey, "Small Fonts", font_file_for_dpi( fl->small, dpi ) );
+ }
+ 
+ static void set_value_key(HKEY hkey, const char *name, const char *value)
+@@ -3086,9 +3120,9 @@ static void update_codepage( UINT screen_dpi )
+                 NtClose( software_hkey );
+                 if (hkey)
+                 {
+-                    set_reg_ascii_value( hkey, "OEMFONT.FON", nls_update_font_list[i].oem );
+-                    set_reg_ascii_value( hkey, "FIXEDFON.FON", nls_update_font_list[i].fixed );
+-                    set_reg_ascii_value( hkey, "FONTS.FON", nls_update_font_list[i].system );
++                    set_reg_ascii_value( hkey, "OEMFONT.FON", font_file_for_dpi( nls_update_font_list[i].oem, screen_dpi ) );
++                    set_reg_ascii_value( hkey, "FIXEDFON.FON", font_file_for_dpi( nls_update_font_list[i].fixed, screen_dpi ) );
++                    set_reg_ascii_value( hkey, "FONTS.FON", font_file_for_dpi( nls_update_font_list[i].system, screen_dpi ) );
+                     NtClose( hkey );
+                 }
+             }
+@@ -4759,6 +4793,14 @@ static UINT init_font_options(void)
+         if (get_key_value( key, "LogPixels", &val )) dpi = val;
+         NtClose( key );
+     }
++    /* win4wine: the machine's DPI first in the XP and Windows 2000 shells,
++     * as win32u's sysparams.c reads it */
++    if (dpi && (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K) &&
++        (key = reg_open_key( NULL, fonts_config_keyW, sizeof(fonts_config_keyW) )))
++    {
++        if (get_key_value( key, "LogPixels", &val ) && val) dpi = val;
++        NtClose( key );
++    }
+ 
+     /* Calibrating the difference between the registry value and the Wine gamma value.
+        This looks roughly similar to Windows Native with the same registry value.
+diff --git a/dlls/win32u/gdiobj.c b/dlls/win32u/gdiobj.c
+index ff354a0..f5f4979 100644
+--- a/dlls/win32u/gdiobj.c
++++ b/dlls/win32u/gdiobj.c
+@@ -39,6 +39,7 @@
+ #include "ntgdi_private.h"
+ #include "wine/debug.h"
+ #include "wine/unixlib.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(gdi);
+ 
+@@ -557,7 +558,17 @@ static HFONT create_scaled_font( const LOGFONTW *deffont, unsigned int dpi )
+     LOGFONTW lf;
+ 
+     lf = *deffont;
+-    lf.lfHeight = muldiv( lf.lfHeight, dpi, 96 );
++    /* win4wine: Windows 2000's and XP's stock fonts at 120 DPI are scaled in
++     * width too, rounded down (System, Terminal, FixedSys: 18x8 at 96 DPI,
++     * 22x10 at 120 on the Japanese reference machines, from j8514sys.fon and
++     * the like); with the width of 96 DPI kept, they came out squeezed
++     * (average width 8). */
++    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        lf.lfHeight = lf.lfHeight * (int)dpi / 96;
++        lf.lfWidth = lf.lfWidth * (int)dpi / 96;
++    }
++    else lf.lfHeight = muldiv( lf.lfHeight, dpi, 96 );
+     return create_font( &lf );
+ }
+ 
+@@ -604,14 +615,59 @@ HGDIOBJ WINAPI GetStockObject( INT obj )
+     case DEFAULT_GUI_FONT:
+         if (get_system_dpi() != 96) obj = STOCK_LAST + 4;
+         break;
++    case DEVICE_DEFAULT_FONT:
++        if (get_system_dpi() != 96 && (win4wine_shell() == WIN4WINE_SHELL_XP ||
++                                       win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++            obj = STOCK_LAST + 5;
++        break;
+     }
+ 
+     return entry_to_handle( handle_entry( ULongToHandle( obj + FIRST_GDI_HANDLE )));
+ }
+ 
++/* win4wine: Japanese Windows 2000's and XP's stock fonts (GetObject on the
++ * reference machines): the OEM and system fixed fonts are its Terminal and FixedSys
++ * bitmap fonts (vga932.fon, jvgafix.fon; j8514oem.fon, j8514fix.fon at 120
++ * DPI) in SHIFTJIS_CHARSET, and DEFAULT_GUI_FONT is MS UI Gothic. */
++static const LOGFONTW JapaneseOEMFixedFont =
++{ 18, 8, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, SHIFTJIS_CHARSET,
++  OUT_STRING_PRECIS, CLIP_STROKE_PRECIS, PROOF_QUALITY, FIXED_PITCH,
++  {'T','e','r','m','i','n','a','l'} };
++
++static const LOGFONTW JapaneseSystemFixedFont =
++{ 18, 8, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, SHIFTJIS_CHARSET,
++  OUT_STRING_PRECIS, CLIP_STROKE_PRECIS, PROOF_QUALITY, FIXED_PITCH,
++  {'F','i','x','e','d','S','y','s'} };
++
++static const LOGFONTW JapaneseSystemFont =
++{ 18, 8, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, SHIFTJIS_CHARSET,
++  OUT_STRING_PRECIS, CLIP_STROKE_PRECIS, PROOF_QUALITY, VARIABLE_PITCH,
++  {'S','y','s','t','e','m'} };
++
++/* win4wine: Windows 2000's and XP's ANSI stock fonts (the same face and
++ * height, the precisions, quality and pitch as GetObject gives them on the
++ * reference machines; their width of 9 is left out: Wine would stretch the
++ * bitmap fonts to it, Windows does not) */
++static const LOGFONTW XPAnsiFixedFont =
++{ 12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, ANSI_CHARSET,
++  0, CLIP_STROKE_PRECIS, PROOF_QUALITY, FIXED_PITCH,
++  {'C','o','u','r','i','e','r'} };
++
++static const LOGFONTW XPAnsiVarFont =
++{ 12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, ANSI_CHARSET,
++  0, CLIP_STROKE_PRECIS, PROOF_QUALITY, VARIABLE_PITCH,
++  {'M','S',' ','S','a','n','s',' ','S','e','r','i','f'} };
++
++static const LOGFONTW JapaneseDefaultGuiFont =
++{ -12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, SHIFTJIS_CHARSET,
++  0, 0, DEFAULT_QUALITY, 0,
++  {'M','S',' ','U','I',' ','G','o','t','h','i','c'} };
++
+ static void init_stock_objects( unsigned int dpi )
+ {
+     const struct DefaultFontInfo *deffonts;
++    const LOGFONTW *oem_fixed = &OEMFixedFont, *ansi_fixed = &AnsiFixedFont, *ansi_var = &AnsiVarFont;
++    const LOGFONTW *system, *device_default, *system_fixed, *default_gui;
+     unsigned int i;
+     HGDIOBJ obj;
+ 
+@@ -629,23 +685,40 @@ static void init_stock_objects( unsigned int dpi )
+     create_pen( PS_SOLID, 0, RGB(0,0,0) );
+     create_pen( PS_NULL,  0, RGB(0,0,0) );
+ 
++    deffonts = get_default_fonts();
++    system = &deffonts->SystemFont;
++    device_default = &deffonts->DeviceDefaultFont;
++    system_fixed = &deffonts->SystemFixedFont;
++    default_gui = &deffonts->DefaultGuiFont;
++    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        ansi_fixed = &XPAnsiFixedFont;
++        ansi_var = &XPAnsiVarFont;
++        if (deffonts->charset == SHIFTJIS_CHARSET)
++        {
++            oem_fixed = &JapaneseOEMFixedFont;
++            system = device_default = &JapaneseSystemFont;
++            system_fixed = &JapaneseSystemFixedFont;
++            default_gui = &JapaneseDefaultGuiFont;
++        }
++    }
++
+     /* slot 9 is not used for non-scaled stock objects */
+-    create_scaled_font( &OEMFixedFont, dpi );
++    create_scaled_font( oem_fixed, dpi );
+ 
+     /* language-independent stock fonts */
+-    create_font( &OEMFixedFont );
+-    create_font( &AnsiFixedFont );
+-    create_font( &AnsiVarFont );
++    create_font( oem_fixed );
++    create_font( ansi_fixed );
++    create_font( ansi_var );
+ 
+     /* language-dependent stock fonts */
+-    deffonts = get_default_fonts();
+-    create_font( &deffonts->SystemFont );
+-    create_font( &deffonts->DeviceDefaultFont );
++    create_font( system );
++    create_font( device_default );
+ 
+     PALETTE_Init();
+ 
+-    create_font( &deffonts->SystemFixedFont );
+-    create_font( &deffonts->DefaultGuiFont );
++    create_font( system_fixed );
++    create_font( default_gui );
+ 
+     create_brush( &DCBrush );
+     NtGdiCreatePen( PS_SOLID, 0, RGB(0,0,0), NULL );
+@@ -654,12 +727,16 @@ static void init_stock_objects( unsigned int dpi )
+ 
+     assert( (HandleToULong( obj ) & 0xffff) == FIRST_GDI_HANDLE + DEFAULT_BITMAP );
+ 
+-    create_scaled_font( &deffonts->SystemFont, dpi );
+-    create_scaled_font( &deffonts->SystemFixedFont, dpi );
+-    create_scaled_font( &deffonts->DefaultGuiFont, dpi );
++    create_scaled_font( system, dpi );
++    create_scaled_font( system_fixed, dpi );
++    create_scaled_font( default_gui, dpi );
++    /* win4wine: Windows 2000 and XP scale the device default font as the
++     * system font (22x10 at 120 DPI on the reference machines); GetStockObject
++     * gives it in their shells only */
++    create_scaled_font( device_default, dpi );
+ 
+     /* clear the NOSYSTEM bit on all stock objects*/
+-    for (i = 0; i < STOCK_LAST + 5; i++)
++    for (i = 0; i < STOCK_LAST + 6; i++)
+     {
+         GDI_HANDLE_ENTRY *entry = &gdi_shared->Handles[FIRST_GDI_HANDLE + i];
+         entry_obj( entry )->system = TRUE;
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 3fab1a2..5fa8766 100644
+index 3fab1a2..d4e675b 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -5399,6 +5399,27 @@ static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
+@@ -5031,7 +5031,12 @@ static BOOL get_twips_entry( union sysparam_all_entry *entry, UINT int_param, vo
+ static BOOL set_twips_entry( union sysparam_all_entry *entry, UINT int_param, void *ptr_param, UINT flags )
+ {
+     int val = int_param;
+-    if (val > 0) val = map_from_system_dpi( val );
++    /* win4wine: Windows 2000 and XP store them as twips of the DPI they are
++     * set at (18 pixels: -270 at 96 DPI, 23: -276 at 120 DPI, on the
++     * Windows 2000 reference machine), not as pixels of 96 DPI */
++    if (val > 0 && (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++        val = -muldiv( val, 1440, get_system_dpi() );
++    else if (val > 0) val = map_from_system_dpi( val );
+     return set_int_entry( entry, val, ptr_param, flags );
+ }
+ 
+@@ -5399,6 +5404,29 @@ static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
      release_display_dc( hdc );
  }
  
@@ -54,10 +366,12 @@ index 3fab1a2..5fa8766 100644
 + * scales them to the system DPI; with XP's themeui.dll in the XP shell
 + * session they were scaled twice (-20 at 120 DPI, -10 back at 96). Here
 + * they are kept for the system DPI; a DPI unaware thread still gives and
-+ * takes them for 96 DPI. */
++ * takes them for 96 DPI. Windows 2000 does the same (AppliedDPI too): after
++ * its Large Fonts switch the reference machine stores and gives -15 for its
++ * -12 fonts at 120 DPI. */
 +static BOOL fonts_at_system_dpi(void)
 +{
-+    return win4wine_shell() == WIN4WINE_SHELL_XP;
++    return win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K;
 +}
 +
 +/* a font height of a thread's system DPI (96 when DPI unaware) as stored */
@@ -69,7 +383,7 @@ index 3fab1a2..5fa8766 100644
  /* load a font (binary) parameter from the registry */
  static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, void *ptr_param, UINT dpi )
  {
-@@ -5413,14 +5434,15 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+@@ -5413,14 +5441,15 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
          case sizeof(font):
              font.lfCharSet = DEFAULT_CHARSET;
              if (font.lfHeight > 0) /* positive height value means points ( inch/72 ) */
@@ -87,7 +401,7 @@ index 3fab1a2..5fa8766 100644
              break;
          default:
              WARN( "Unknown format in key %s value %s\n",
-@@ -5430,7 +5452,7 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+@@ -5430,7 +5459,7 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
          case 0: /* use the default GUI font */
              NtGdiExtGetObjectW( GetStockObject( DEFAULT_GUI_FONT ), sizeof(font), &font );
              font.lfCharSet = DEFAULT_CHARSET;
@@ -96,7 +410,7 @@ index 3fab1a2..5fa8766 100644
              font.lfWeight = entry->font.weight;
              entry->font.val = font;
              break;
-@@ -5439,7 +5461,8 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+@@ -5439,7 +5468,8 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
          entry->hdr.loaded = TRUE;
      }
      font = entry->font.val;
@@ -106,7 +420,7 @@ index 3fab1a2..5fa8766 100644
      lstrcpyW( font.lfFaceName, entry->font.fullname );
      *(LOGFONTW *)ptr_param = font;
      return TRUE;
-@@ -5456,7 +5479,7 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+@@ -5456,7 +5486,7 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
      for (ptr = font.lfFaceName; ptr < font.lfFaceName + LF_FACESIZE && *ptr; ptr++);
      if (ptr < font.lfFaceName + LF_FACESIZE)
          memset( ptr, 0, (font.lfFaceName + LF_FACESIZE - ptr) * sizeof(WCHAR) );
@@ -115,7 +429,7 @@ index 3fab1a2..5fa8766 100644
  
      if (!save_entry( &entry->hdr, &font, sizeof(font), REG_BINARY, flags )) return FALSE;
      entry->font.val = font;
-@@ -5470,7 +5493,7 @@ static BOOL init_font_entry( union sysparam_all_entry *entry )
+@@ -5470,7 +5500,7 @@ static BOOL init_font_entry( union sysparam_all_entry *entry )
  {
      NtGdiExtGetObjectW( GetStockObject( DEFAULT_GUI_FONT ), sizeof(entry->font.val), &entry->font.val );
      entry->font.val.lfCharSet = DEFAULT_CHARSET;
@@ -124,7 +438,28 @@ index 3fab1a2..5fa8766 100644
      entry->font.val.lfWeight = entry->font.weight;
      get_real_fontname( &entry->font.val, entry->font.fullname );
      return init_entry( &entry->hdr, &entry->font.val, sizeof(entry->font.val), REG_BINARY );
-@@ -5960,6 +5983,10 @@ void sysparams_init(void)
+@@ -5885,7 +5915,11 @@ void sysparams_init(void)
+ 
+     config_key = reg_create_ascii_key( NULL, config_keyA, 0, NULL );
+ 
+-    get_dword_entry( (union sysparam_all_entry *)&entry_LOGPIXELS, 0, &system_dpi, 0 );
++    /* win4wine: Windows 2000 and XP keep one DPI for the machine, the
++     * Hardware Profiles key's; Display Properties' font size (font.inf)
++     * changes only that one, so it comes first in their sessions */
++    if (win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        get_dword_entry( (union sysparam_all_entry *)&entry_LOGPIXELS, 0, &system_dpi, 0 );
+     if (!system_dpi)  /* check fallback key */
+     {
+         if ((hkey = reg_open_ascii_key( config_key, "Software\\Fonts" )))
+@@ -5898,6 +5932,7 @@ void sysparams_init(void)
+             NtClose( hkey );
+         }
+     }
++    if (!system_dpi) get_dword_entry( (union sysparam_all_entry *)&entry_LOGPIXELS, 0, &system_dpi, 0 );
+     if (!system_dpi) system_dpi = USER_DEFAULT_SCREEN_DPI;
+ 
+     /* FIXME: what do the DpiScalingVer flags mean? */
+@@ -5960,6 +5995,10 @@ void sysparams_init(void)
          if (strstr( app_compat_flags, "DPIUNAWARE" )) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_UNAWARE, 0 );
      }
      free( app_compat_flags );
@@ -135,14 +470,15 @@ index 3fab1a2..5fa8766 100644
  }
  
  static BOOL update_desktop_wallpaper(void)
-@@ -6905,6 +6932,35 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6905,6 +6944,46 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
  #undef WINE_SPI_WARN
  }
  
 +/* Icon and cursor sizes of XP for the external shell, measured on XP with
 + * GetSystemMetrics at 96, 108, 120, 132, 144, 168, 192 and 216 DPI: XP keeps
-+ * 32x32 icons at every DPI, its small icons are the menu button's width less
-+ * two, rounded down to even, and its cursors double above 144 DPI. */
++ * 32x32 icons at every DPI, its small icons are the caption button's width
++ * (the menu button's for ReactOS) less two, rounded down to even, and its
++ * cursors double above 144 DPI. */
 +static BOOL xp_dpi_metric( int index, UINT dpi, int *ret )
 +{
 +    if (!win4wine_external_shell()) return FALSE;
@@ -155,8 +491,18 @@ index 3fab1a2..5fa8766 100644
 +    case SM_CXSMICON:
 +    case SM_CYSMICON:
 +    {
-+        UINT width;
++        UINT width, height;
 +        get_entry_dpi( &entry_MENUWIDTH, 0, &width, dpi );
++        /* XP's and Windows 2000's follow the stored caption button width, or
++         * the caption height when lower: 10, 16, 18, 22 and 28 for widths 12,
++         * 18, 20, 25 and 30 (heights 25 and 31 on XP, 18 on Windows 2000; the
++         * menu buttons stayed 18 and 23) */
++        if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++        {
++            get_entry_dpi( &entry_CAPTIONWIDTH, 0, &width, dpi );
++            get_entry_dpi( &entry_CAPTIONHEIGHT, 0, &height, dpi );
++            width = min( width, height );
++        }
 +        *ret = max( (int)width - 2, 2 ) & ~1;
 +        return TRUE;
 +    }
@@ -171,7 +517,7 @@ index 3fab1a2..5fa8766 100644
  int get_system_metrics( int index )
  {
      NONCLIENTMETRICSW ncm;
-@@ -6913,6 +6969,9 @@ int get_system_metrics( int index )
+@@ -6913,6 +6992,9 @@ int get_system_metrics( int index )
      RECT rect;
      UINT ret;
      HDC hdc;
@@ -181,7 +527,7 @@ index 3fab1a2..5fa8766 100644
  
      /* some metrics are dynamic */
      switch (index)
-@@ -7157,6 +7216,9 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
+@@ -7157,6 +7239,9 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
      ICONMETRICSW im;
      UINT ret;
      HDC hdc;

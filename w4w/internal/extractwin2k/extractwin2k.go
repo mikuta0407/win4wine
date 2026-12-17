@@ -39,7 +39,7 @@ downloaded; the ISO and the extracted files stay on this machine.
 
 // The power component: the Power Options applet and the battery meter it
 // takes its battery page from. The power profile library stays Wine's
-// builtin powrprof (Wine patch 0282 gives it the schemes).
+// builtin powrprof (Wine patch 0285 gives it the schemes).
 const (
 	powerApplet  = "powercfg.cpl"
 	powerBattery = "batmeter.dll"
@@ -47,7 +47,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 45
+const ExtractVersion = 46
 
 type bitmap struct{ stem, ja, en string }
 
@@ -120,7 +120,7 @@ var files = concat(
 		// needs syssetup (which itself needs sfcfiles),
 		// main.cpl and mmsys.cpl need devmgr, powercfg.cpl
 		// needs batmeter (and powrprof, Wine's builtin with
-		// patch 0282). Without the
+		// patch 0285). Without the
 		// files the loader refuses the applet and the
 		// panel silently shows no item for it (measured
 		// in the shell log).
@@ -157,7 +157,7 @@ var files = concat(
 		"printui.dll", "ntprint.dll",
 		// Network drives: Wine's mpr.dll shows mprui.dll's
 		// Map Network Drive and Disconnect dialogs (patch
-		// 0253), which load the LAN Manager libraries.
+		// 0256), which load the LAN Manager libraries.
 		"mprui.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		// The Sharing tab of folders and drives.
 		"ntshrui.dll",
@@ -209,6 +209,11 @@ var files = concat(
 		// (measured 2026-11-17). `w4w win2k` installs
 		// both into the INF directory, like mplayer2.inf.
 		"intl.inf", "layout.inf",
+		// Display Properties' Font Size list (Settings,
+		// Advanced, General) reads its Small Fonts and
+		// Large Fonts entries from font.inf [Font Sizes];
+		// without it the list holds only Other.
+		"font.inf",
 		// Companions the staged programs import from
 		// the system directory (an import sweep over
 		// every staged binary found these; without them
@@ -311,10 +316,14 @@ var files = concat(
 	// The full font set of a genuine install: every file its Fonts
 	// registry key names (measured in the reference install's own
 	// export), plus marlett.ttf and app932.fon, which the system
-	// loads by file name with no registry entry. Anything the
+	// loads by file name with no registry entry, and the bitmap
+	// fonts of both font sizes that its Fonts folder holds
+	// unregistered: switching between Small and Large Fonts
+	// copies them from font.inf unless they are already there,
+	// and asks for the CD when they are not. Anything the
 	// shell or an application names that is missing here renders
 	// in a host substitute with different glyphs.
-	fromKeys(keys("app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf", "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "coure.fon", "couri.ttf", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf", "jsmalle.fon", "l_10646.ttf", "lucon.ttf", "marlett.ttf", "micross.ttf", "modern.fon", "msgothic.ttc", "msmincho.ttc", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "roman.fon", "script.fon", "serife.fon", "sserife.fon", "symbol.ttf", "symbole.fon", "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf", "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "webdings.ttf", "wingding.ttf"), "fonts"),
+	fromKeys(keys("8514fix.fon", "8514oem.fon", "8514sys.fon", "app850.fon", "app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf", "cga40850.fon", "cga40woa.fon", "cga80850.fon", "cga80woa.fon", "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "coure.fon", "courf.fon", "couri.ttf", "dosapp.fon", "ega40850.fon", "ega40woa.fon", "ega80850.fon", "ega80woa.fon", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf", "j8514fix.fon", "j8514oem.fon", "j8514sys.fon", "jsmalle.fon", "jsmallf.fon", "jvgafix.fon", "jvgasys.fon", "l_10646.ttf", "lucon.ttf", "marlett.ttf", "micross.ttf", "modern.fon", "msgothic.ttc", "msmincho.ttc", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "roman.fon", "script.fon", "serife.fon", "seriff.fon", "smalle.fon", "smallf.fon", "sserife.fon", "sseriff.fon", "symbol.ttf", "symbole.fon", "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf", "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "vga850.fon", "vga860.fon", "vga863.fon", "vga865.fon", "vga932.fon", "vgafix.fon", "vgaoem.fon", "vgasys.fon", "webdings.ttf", "wingding.ttf"), "fonts"),
 	// Only the cursors are read from user32.dll (greeter/cursors.py); it is kept out of
 	// system32, whose DLLs `w4w win2k` copies into the prefix.
 	group("resources", "user32.dll"),

@@ -76,7 +76,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "55"
+const Version = "56"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -173,7 +173,7 @@ var (
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
 		"sndvol32.exe", "sysdm.cpl", "netid.dll"}
-	// The INFs of the mouse and keyboard devices that Wine patch 0351 makes of the
+	// The INFs of the mouse and keyboard devices that Wine patch 0354 makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 	// XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -313,7 +313,7 @@ func registry(language string) *xpprefix.Reg {
 	// extraction without it leaves XP Explorer with Wine's too.
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "actxprxy", "builtin")
 	// The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-	// patch 0351; extras() places it).
+	// patch 0354; extras() places it).
 	r.Add(`HKLM\Software\Wine\Setupapi`, "ClassIcons", `C:\xp\res\setupapi.dll`)
 	r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, "actxprxy", "native,builtin")
 	for _, t := range trayInterfaces {
@@ -608,13 +608,13 @@ func sharingRegistry() *xpprefix.Reg {
 	r.Add(`HKLM\System\CurrentControlSet\Control\Lsa`, "ForceGuest", "1", "REG_DWORD")
 	r.Add(`HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity`, "SrvsvcDefaultShareInfo",
 		hex.EncodeToString(readOnlyShare), "REG_BINARY")
-	// Wine's netapi32 passes the shares to ours (patch 0256).
+	// Wine's netapi32 passes the shares to ours (patch 0259).
 	r.Add(`HKLM\Software\win4wine`, "ShareProvider", `C:\xp\bin\linuxshare.dll`)
 	return r
 }
 
 // accountsRegistry: Wine's netapi32 passes XP's User Accounts over the Linux
-// users to ours (patch 0259): linuxaccounts.dll, which the account helper
+// users to ours (patch 0262): linuxaccounts.dll, which the account helper
 // of session/account.c serves.
 func accountsRegistry() *xpprefix.Reg {
 	r := xpprefix.NewReg()
@@ -1313,7 +1313,7 @@ func copyFiles(assets, prefix string) {
 			}
 		}
 	}
-	writeInfs(windows)
+	writeInfs(assets, windows)
 	for _, name := range deviceInfs {
 		if pyshutil.IsFile(filepath.Join(assets, "settings", name)) {
 			must(os.MkdirAll(filepath.Join(windows, "inf/win4wine"), 0o777))
@@ -1348,11 +1348,14 @@ func mkdirExistOK(path string) {
 
 // Display Properties' DPI setting (Settings, Advanced) lists the sizes of
 // C:\windows\inf\font.inf's [Font Sizes] and installs its section
-// Font.CP<OEM code page>.<DPI>, with the source disks of its LayoutFile.
-// Ours have neither files nor disks: Wine chooses its system fonts by the DPI
-// itself. Display Properties keeps the DPI where XP does (HKLM's hardware
-// profile, Wine's fallback); the section drops the user's own value, which
-// Wine and session/dpi.c would read first.
+// Font.CP<OEM code page>.<DPI>, with the source disks of its LayoutFile: XP's
+// own (FONT.INF, LAYOUT.INF), which copy the bitmap fonts of the size (in
+// the Fonts folder already, from the user's medium: setupapi asks whether
+// to keep them, as XP's does) and switch the system fonts and LogPixels in
+// HKLM's hardware profile, where XP and Wine's XP shell read the DPI. An
+// extraction made before it took them gets ours, without files or disks:
+// the section only drops the user's own value, which Wine would otherwise
+// read first.
 var (
 	fontSizes = []int{96, 120}
 	codePages = []int{437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 862, 863, 864, 865, 866, 869, 874, 932, 936, 949,
@@ -1373,9 +1376,15 @@ func fontInf() string {
 
 const layoutInf = "[Version]\r\nSignature=\"$Windows NT$\"\r\n\r\n[SourceDisksNames]\r\n1=win4wine\r\n"
 
-func writeInfs(windows string) {
+func writeInfs(assets, windows string) {
 	inf := filepath.Join(windows, "inf")
 	mkdirExistOK(inf)
+	font, layout := filepath.Join(assets, "inf/font.inf"), filepath.Join(assets, "inf/layout.inf")
+	if pyshutil.IsFile(font) && pyshutil.IsFile(layout) {
+		must(pyshutil.CopyFile(font, filepath.Join(inf, "font.inf")))
+		must(pyshutil.CopyFile(layout, filepath.Join(inf, "layout.inf")))
+		return
+	}
 	must(os.WriteFile(filepath.Join(inf, "font.inf"), []byte(fontInf()), 0o666))
 	must(os.WriteFile(filepath.Join(inf, "layout.inf"), []byte(layoutInf), 0o666))
 }

@@ -32,18 +32,21 @@ XP's; xpcmp.exe's message box is pixel-identical apart from its position
 focus dots on Windows 7 are black, as on the reference machine; Windows
 2000's pressed Start button with the Start menu open is identical to the
 reference VM's.
-Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL);
-the focus rectangle also the Windows 7 and Windows 2000 shells' sessions.
+Windows 2000 lays its message boxes out the same: mbx.exe on the
+Windows 2000 reference machine gives every client area and control the
+same as XP's.
+Scope: the XP and Windows 2000 shell sessions; the focus rectangle also
+the Windows 7 shell's session.
 ---
- dlls/user32/msgbox.c  | 75 +++++++++++++++++++++++++++++++++++++++++++++++++++
- dlls/user32/uitools.c | 38 +++++++++++++++++---------
- 2 files changed, 100 insertions(+), 13 deletions(-)
+ dlls/user32/msgbox.c  | 77 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/user32/uitools.c | 38 ++++++++++++++++---------
+ 2 files changed, 102 insertions(+), 13 deletions(-)
 
 diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
-index 5e0a2de..e69b2ee 100644
+index 5e0a2de..6283fca 100644
 --- a/dlls/user32/msgbox.c
 +++ b/dlls/user32/msgbox.c
-@@ -192,6 +192,75 @@ static void MSGBOX_Win7Layout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR
+@@ -192,6 +192,77 @@ static void MSGBOX_Win7Layout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR
      SetPropW( hwnd, WIN7_BAND_PROP, ULongToHandle( top - 12 ));
  }
  
@@ -55,7 +58,9 @@ index 5e0a2de..e69b2ee 100644
 + * two pixels taller than its lines and reaching 5 pixels before the edge;
 + * the box 6 pixels wider than the text, or 12 pixels around the buttons;
 + * 50x14 unit buttons 4 units apart, centered, 14 pixels below the text or
-+ * the icon and 11 above the bottom. */
++ * the icon and 11 above the bottom. Windows 2000 lays its boxes out the
++ * same (the same mbx.exe on the Windows 2000 reference: every client area
++ * and control identical). */
 +static void MSGBOX_XPLayout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR *text )
 +{
 +    HWND buttons[10];
@@ -119,11 +124,11 @@ index 5e0a2de..e69b2ee 100644
  static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
  {
      HFONT hPrevFont;
-@@ -348,6 +417,12 @@ static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
+@@ -348,6 +419,12 @@ static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
          HeapFree( GetProcessHeap(), 0, buffer );
          return;
      }
-+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
++    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
 +    {
 +        MSGBOX_XPLayout( hwnd, lpmb, lpszText );
 +        HeapFree( GetProcessHeap(), 0, buffer );

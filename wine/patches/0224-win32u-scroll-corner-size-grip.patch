@@ -1,0 +1,342 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32, uxtheme: the scroll bar corner's size grip
+
+Purpose: a window with both scroll bars at the bottom right corner of a
+sizable window shows Windows' size grip there and sizes the window from
+it (Notepad, the Windows 2000 and XP folder windows, regedit).
+Windows behavior (sg.exe, sgd.exe and grip.exe on the Windows 2000, XP
+and 7 reference machines): the whole corner between the scroll bars is
+filled, with a size grip in it when it is the bottom corner of a sizable
+window that is not maximized; a child's when it reaches its parent's
+client corner, the parent's then counting. Its hit test is HTBOTTOMRIGHT
+(HTSIZE without the grip: a fixed size window, a child one pixel short of
+the corner), and pressing a child's grip sizes the top level window.
+With WS_EX_LEFTSCROLLBAR the grip is mirrored at the bottom left; its
+hit test is HTBOTTOMLEFT on Windows 7, HTHSCROLL on Windows 2000 and XP,
+whose visual styles draw no grip there. DrawFrameControl's grip
+(DFCS_SCROLLSIZEGRIP) is the same on all three: diagonal bands of shadow
+and highlight counted from the bottom right pixel, in a square of the
+rectangle's smaller side, whose widths and gaps grow in steps with the
+size (4 to 48 pixels measured).
+Wine before: the corner was filled a pixel short at the top and the side,
+without a grip; its hit test was HTSIZE, which sizes nothing. Wine's
+DrawFrameControl grip had other band positions (at 16 pixels, the first
+band a pixel further in).
+Change: win32u's nc_paint draws the corner through the scroll bar
+callback as SB_BOTH (arrows set for the grip, vertical for the left
+corner); user32 draws it with DrawFrameControl (mirrored on the left),
+uxtheme with the style's SIZEBOX part. The hit tests are Windows', and a
+child's grip sizes its top level window. DrawFrameControl draws the
+measured grip from 4 to 48 pixels.
+Evidence: sg.exe's 10 hit tests equal the reference machines' in each
+shell's session; the windows' corners in the Windows 2000 session equal
+the reference machine's pixels; grip.exe's 47 sizes equal Windows' in the
+Windows 2000 and Windows 7 sessions; sgd.exe's drag sizes the top level
+window by the same amount as on the Windows 7 machine (there the top
+level window receives WM_NCLBUTTONDOWN, here the child, which passes the
+size on). tests/size-grip.c checks the grip's bands and the hit tests in
+the three sessions.
+Scope: the XP, Windows 7 and Windows 2000 shell sessions.
+
+---
+ dlls/user32/scroll.c         | 30 +++++++++++++++++
+ dlls/user32/uitools.c        | 45 ++++++++++++++++++++++++++
+ dlls/uxtheme/scrollbar.c     | 14 ++++++++
+ dlls/win32u/defwnd.c         | 76 +++++++++++++++++++++++++++++++++++++++++++-
+ dlls/win32u/scroll.c         | 20 ++++++++++++
+ dlls/win32u/win32u_private.h |  1 +
+ 6 files changed, 185 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/scroll.c b/dlls/user32/scroll.c
+index 02693dd..155aaba 100644
+--- a/dlls/user32/scroll.c
++++ b/dlls/user32/scroll.c
+@@ -171,6 +171,36 @@ void WINAPI USER_ScrollBarDraw( HWND hwnd, HDC hdc, INT nBar, enum SCROLL_HITTES
+                                 BOOL interior, RECT *rect, UINT enable_flags, INT arrowSize,
+                                 INT thumbPos, INT thumbSize, BOOL vertical )
+ {
++    /* win4wine: the corner between the scroll bars, with a size grip when
++     * arrows is set, mirrored when vertical is (see win32u's nc_paint) */
++    if (nBar == SB_BOTH)
++    {
++        int width = rect->right - rect->left, height = rect->bottom - rect->top;
++        HDC mem;
++        HBITMAP bitmap, old;
++        RECT box = { 0, 0, width, height };
++
++        FillRect( hdc, rect, GetSysColorBrush( COLOR_BTNFACE ) );
++        if (!arrows) return;
++        if (!vertical)
++        {
++            DrawFrameControl( hdc, rect, DFC_SCROLL, DFCS_SCROLLSIZEGRIP );
++            return;
++        }
++        if (!(mem = CreateCompatibleDC( hdc ))) return;
++        if ((bitmap = CreateCompatibleBitmap( hdc, width, height )))
++        {
++            old = SelectObject( mem, bitmap );
++            FillRect( mem, &box, GetSysColorBrush( COLOR_BTNFACE ) );
++            DrawFrameControl( mem, &box, DFC_SCROLL, DFCS_SCROLLSIZEGRIP );
++            StretchBlt( hdc, rect->right - 1, rect->top, -width, height, mem, 0, 0, width, height, SRCCOPY );
++            SelectObject( mem, old );
++            DeleteObject( bitmap );
++        }
++        DeleteDC( mem );
++        return;
++    }
++
+     if (nBar == SB_CTL)
+     {
+         DWORD style = GetWindowLongW( hwnd, GWL_STYLE );
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+index 4810269..26679ce 100644
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -992,6 +992,50 @@ static BOOL UITOOLS95_DrawFrameCaption(HDC dc, LPRECT r, UINT uFlags)
+  *
+  * Draw a scroll-bar control coming from DrawFrameControl()
+  */
++/* win4wine: Windows' size grip (Windows 2000, XP and 7 alike: grip.exe on
++ * the reference machines, 4 to 48 pixels): diagonal bands of the shadow and
++ * then the highlight colour, counted from the bottom right pixel (x + y
++ * from there): the blank ones first, then three bands each of so many
++ * shadow and highlight diagonals with blanks between them, in a square of
++ * the rectangle's smaller side at its bottom right. */
++static BOOL UITOOLS_DrawWindowsSizeGrip( HDC dc, const RECT *r )
++{
++    static const struct { BYTE lead, gap, shadow, light, count; } grips[] =
++    {
++        {0,0,2,1,1}, {0,0,3,1,1}, {0,0,1,1,3}, {0,0,1,1,3}, {0,0,1,1,3}, {0,0,1,1,3}, /* 4 to 9 */
++        {1,1,1,1,3}, {1,1,1,1,3}, {0,0,2,1,3}, {0,0,2,1,3}, {1,1,2,1,3}, {1,1,2,1,3}, /* 10 to 15 */
++        {1,1,2,1,3}, {1,1,2,1,3}, {1,2,2,1,3}, {2,2,2,1,3}, {1,1,3,1,3}, {1,1,3,1,3}, /* 16 to 21 */
++        {1,2,3,1,3}, {2,2,3,1,3}, {2,1,3,2,3}, {2,1,3,2,3}, {2,2,3,2,3}, {2,2,3,2,3}, /* 22 to 27 */
++        {2,1,4,2,3}, {2,1,4,2,3}, {2,2,4,2,3}, {2,2,4,2,3}, {3,2,4,2,3}, {3,2,4,2,3}, /* 28 to 33 */
++        {3,3,4,2,3}, {3,3,4,2,3}, {2,2,5,2,3}, {3,2,5,2,3}, {3,3,5,2,3}, {3,3,5,2,3}, /* 34 to 39 */
++        {3,2,5,3,3}, {3,2,5,3,3}, {4,3,5,3,3}, {4,3,5,3,3}, {3,2,6,3,3}, {3,2,6,3,3}, /* 40 to 45 */
++        {4,3,6,3,3}, {4,3,6,3,3}, {4,3,6,3,3},                                        /* 46 to 48 */
++    };
++    enum win4wine_shell shell = win4wine_shell();
++    int size = min( r->right - r->left, r->bottom - r->top ), d, band, i;
++    HPEN old;
++
++    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_WIN7 && shell != WIN4WINE_SHELL_WIN2K)
++        return FALSE;
++    if (size < 4 || size >= 4 + (int)ARRAY_SIZE(grips)) return FALSE;
++    UITOOLS95_DrawRectEdge( dc, (RECT *)r, EDGE_BUMP, BF_MIDDLE, 1 );
++    old = SelectObject( dc, SYSCOLOR_GetPen( COLOR_BTNSHADOW ));
++    d = grips[size - 4].lead;
++    for (band = 0; band < grips[size - 4].count; band++)
++    {
++        for (i = 0; i < grips[size - 4].shadow + grips[size - 4].light; i++, d++)
++        {
++            SelectObject( dc, SYSCOLOR_GetPen( i < grips[size - 4].shadow ? COLOR_BTNSHADOW : COLOR_BTNHIGHLIGHT ));
++            /* the pixels whose distance from the bottom right one is d */
++            MoveToEx( dc, r->right - 1 - d, r->bottom - 1, NULL );
++            LineTo( dc, r->right, r->bottom - 2 - d );
++        }
++        d += grips[size - 4].gap;
++    }
++    SelectObject( dc, old );
++    return TRUE;
++}
++
+ static BOOL UITOOLS95_DrawFrameScroll(HDC dc, LPRECT r, UINT uFlags)
+ {
+     POINT Line[4];
+@@ -1046,6 +1090,7 @@ static BOOL UITOOLS95_DrawFrameScroll(HDC dc, LPRECT r, UINT uFlags)
+         break;
+ 
+     case DFCS_SCROLLSIZEGRIP:
++        if (!(uFlags & (DFCS_MONO|DFCS_FLAT)) && UITOOLS_DrawWindowsSizeGrip( dc, r )) return TRUE;
+         /* This one breaks the flow... */
+         UITOOLS95_DrawRectEdge(dc, r, EDGE_BUMP, BF_MIDDLE | ((uFlags&(DFCS_MONO|DFCS_FLAT)) ? BF_MONO : 0), 1);
+         hpsave = SelectObject(dc, GetStockObject(NULL_PEN));
+diff --git a/dlls/uxtheme/scrollbar.c b/dlls/uxtheme/scrollbar.c
+index e752b55..7a39aab 100644
+--- a/dlls/uxtheme/scrollbar.c
++++ b/dlls/uxtheme/scrollbar.c
+@@ -29,6 +29,7 @@
+ #include "uxthemedll.h"
+ #include "vssym32.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(theme_scroll);
+ 
+@@ -53,6 +54,19 @@ void WINAPI UXTHEME_ScrollBarDraw(HWND hwnd, HDC dc, INT bar, enum SCROLL_HITTES
+         return;
+     }
+ 
++    /* win4wine: the corner between the scroll bars, with a size grip when
++     * draw_arrows is set, on the left when vertical is (see win32u's
++     * nc_paint); XP's visual styles draw none on the left (the reference XP
++     * machine leaves that corner unpainted) */
++    if (bar == SB_BOTH)
++    {
++        FillRect(dc, rect, GetSysColorBrush(COLOR_BTNFACE));
++        if (draw_arrows && !(vertical && win4wine_shell() == WIN4WINE_SHELL_XP))
++            DrawThemeBackground(theme, dc, SBP_SIZEBOX, vertical ? SZB_LEFTALIGN : SZB_RIGHTALIGN, rect, NULL);
++        CloseThemeData(theme);
++        return;
++    }
++
+     style = GetWindowLongW(hwnd, GWL_STYLE);
+     if (bar == SB_CTL && (style & SBS_SIZEBOX || style & SBS_SIZEGRIP)) {
+         int state;
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 66783b0..018d1d9 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1852,6 +1852,49 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+ }
+ 
+ /* Paint the non-client area for windows */
++/* win4wine: Windows fills the whole corner between the scroll bars (Wine
++ * left a pixel above it and on its left) and draws a size grip in it when it
++ * is the bottom corner of a sizable window that is not maximized; a child's
++ * when it reaches its parent's client corner, the parent's then counting.
++ * The grip's hit test is HTBOTTOMRIGHT, and a child's sizes the top level
++ * window (Windows 2000, XP and 7 reference machines: a child one pixel short
++ * of the corner, or in a fixed size parent, has none, and its hit test stays
++ * HTSIZE). With WS_EX_LEFTSCROLLBAR the grip is drawn mirrored on the
++ * left; its hit test is HTBOTTOMLEFT on Windows 7, HTHSCROLL on Windows
++ * 2000 and XP (whose visual styles draw no grip there). */
++static BOOL scroll_corner_shell(void)
++{
++    enum win4wine_shell shell = win4wine_shell();
++    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_WIN2K;
++}
++
++static BOOL size_grip_visible( HWND hwnd )
++{
++    static const WCHAR maximizedW[] = {'W','i','n','4','W','i','n','e','M','a','x','i','m','i','z','e','d',0};
++    struct window_rects rects;
++    RECT client;
++    HWND parent;
++    DWORD style, ex_style;
++    UINT dpi = get_thread_dpi();
++
++    for (;;)
++    {
++        style = get_window_long( hwnd, GWL_STYLE );
++        ex_style = get_window_long( hwnd, GWL_EXSTYLE );
++        if (!(style & WS_CHILD))
++            return (style & WS_THICKFRAME) && !(style & WS_MAXIMIZE) &&
++                   !NtUserGetProp( hwnd, maximizedW );
++        if (!(parent = get_parent( hwnd )) || parent == get_desktop_window()) return FALSE;
++        if (!get_window_rects( hwnd, COORDS_SCREEN, &rects, dpi )) return FALSE;
++        if (!get_client_rect_rel( parent, COORDS_SCREEN, &client, dpi )) return FALSE;
++        if (rects.window.bottom != client.bottom) return FALSE;
++        if ((ex_style & WS_EX_LEFTSCROLLBAR) ? rects.window.left != client.left
++                                             : rects.window.right != client.right)
++            return FALSE;
++        hwnd = parent;
++    }
++}
++
+ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+ {
+     HDC hdc;
+@@ -1959,12 +2002,23 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+     if ((style & WS_VSCROLL) && (style & WS_HSCROLL))
+     {
+         RECT r = rect;
++        if (scroll_corner_shell())
++        {
++            BOOL left = (ex_style & WS_EX_LEFTSCROLLBAR) != 0;
++            if (left) r.right = r.left + get_system_metrics( SM_CXVSCROLL );
++            else r.left = r.right - get_system_metrics( SM_CXVSCROLL );
++            r.top = r.bottom - get_system_metrics( SM_CYHSCROLL );
++            draw_scroll_corner( hwnd, hdc, &r, size_grip_visible( hwnd ), left );
++        }
++        else
++        {
+         if ((ex_style & WS_EX_LEFTSCROLLBAR) != 0)
+             r.right = r.left + get_system_metrics( SM_CXVSCROLL ) + 1;
+         else
+             r.left = r.right - get_system_metrics( SM_CXVSCROLL ) + 1;
+         r.top  = r.bottom - get_system_metrics( SM_CYHSCROLL ) + 1;
+         fill_rect( hdc, &r, get_sys_color_brush( COLOR_BTNFACE ) );
++        }
+     }
+ 
+     if (target) NtGdiRestoreDC( hdc, saved );
+@@ -2229,7 +2283,15 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+                 ((ex_style & WS_EX_LEFTSCROLLBAR)
+                  ? (pt.x <= rects.client.left + get_system_metrics( SM_CXVSCROLL ))
+                  : (pt.x >= rects.client.right - get_system_metrics( SM_CXVSCROLL ))))
+-                return HTSIZE;
++            {
++                /* Windows 2000 and XP have no size box on the left: the
++                 * corner is part of the horizontal scroll bar there;
++                 * Windows 7's is HTBOTTOMLEFT with its grip */
++                if (!scroll_corner_shell()) return HTSIZE;
++                if (!(ex_style & WS_EX_LEFTSCROLLBAR)) return size_grip_visible( hwnd ) ? HTBOTTOMRIGHT : HTSIZE;
++                if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return HTHSCROLL;
++                return size_grip_visible( hwnd ) ? HTBOTTOMLEFT : HTSIZE;
++            }
+             return HTHSCROLL;
+         }
+     }
+@@ -2401,6 +2463,18 @@ static LRESULT handle_nc_lbutton_down( HWND hwnd, WPARAM wparam, LPARAM lparam )
+     case HTBOTTOM:
+     case HTBOTTOMLEFT:
+     case HTBOTTOMRIGHT:
++        /* a child's size grip sizes its top level window (see size_grip_visible) */
++        if ((wparam == HTBOTTOMRIGHT || wparam == HTBOTTOMLEFT) && scroll_corner_shell() &&
++            (get_window_long( hwnd, GWL_STYLE ) & WS_CHILD) && size_grip_visible( hwnd ))
++        {
++            struct window_rects rects;
++            POINT pt = { (short)LOWORD( lparam ), (short)HIWORD( lparam ) };
++            BOOL left = (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LEFTSCROLLBAR) != 0;
++            if (wparam == (left ? HTBOTTOMLEFT : HTBOTTOMRIGHT) &&
++                get_window_rects( hwnd, COORDS_SCREEN, &rects, get_thread_dpi() ) &&
++                (left ? pt.x < rects.client.left : pt.x >= rects.client.right) && pt.y >= rects.client.bottom)
++                hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
++        }
+         send_message( hwnd, WM_SYSCOMMAND, SC_SIZE + wparam - (HTLEFT - WMSZ_LEFT), lparam );
+         break;
+ 
+diff --git a/dlls/win32u/scroll.c b/dlls/win32u/scroll.c
+index 719cd5b..717e0de 100644
+--- a/dlls/win32u/scroll.c
++++ b/dlls/win32u/scroll.c
+@@ -368,6 +368,26 @@ static void draw_scroll_bar( HWND hwnd, HDC hdc, int bar, enum SCROLL_HITTEST hi
+     }
+ }
+ 
++/* win4wine: the corner between the scroll bars (see nc_paint), drawn by
++ * user32 or the theme as a scroll bar of its own: SB_BOTH, arrows set for a
++ * size grip and vertical for the corner on the left. */
++void draw_scroll_corner( HWND hwnd, HDC hdc, const RECT *rect, BOOL grip, BOOL left )
++{
++    struct draw_scroll_bar_params params = {0};
++    void *ret_ptr;
++    ULONG ret_len;
++
++    params.hwnd = hwnd;
++    params.hdc = hdc;
++    params.bar = SB_BOTH;
++    params.hit_test = SCROLL_NOWHERE;
++    params.tracking_info = g_tracking_info;
++    params.arrows = grip;
++    params.rect = *rect;
++    params.vertical = left;
++    KeUserModeCallback( NtUserDrawScrollBar, &params, sizeof(params), &ret_ptr, &ret_len );
++}
++
+ void draw_nc_scrollbar( HWND hwnd, HDC hdc, BOOL draw_horizontal, BOOL draw_vertical )
+ {
+     if (draw_horizontal)
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 15ff7b2..051d70f 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -142,6 +142,7 @@ extern BOOL process_rawinput_message( MSG *msg, UINT hw_id, const struct hardwar
+ 
+ /* scroll.c */
+ extern void draw_nc_scrollbar( HWND hwnd, HDC hdc, BOOL draw_horizontal, BOOL draw_vertical );
++extern void draw_scroll_corner( HWND hwnd, HDC hdc, const RECT *rect, BOOL grip, BOOL left );
+ extern BOOL get_scroll_info( HWND hwnd, INT bar, SCROLLINFO *info );
+ extern void handle_scroll_event( HWND hwnd, INT bar, UINT msg, POINT pt );
+ extern LRESULT scroll_bar_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,

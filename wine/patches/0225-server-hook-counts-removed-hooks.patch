@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: count a removed hook off once
+
+Purpose: wineserver aborted at the end of a session (on the assertion
+hooks_count[index] >= 0 in add_queue_hook_count) and lost the registry
+changes it had not saved yet: Display Properties' font size, chosen just
+before restarting, was gone after the restart.
+Wine before: a hook removed while its chain runs stays listed with proc 0
+until the chain is released, already counted off the thread's and the
+desktop's counts. When its thread ends, remove_thread_hooks removed it
+again and counted it off a second time; the thread's count went below
+zero. add_desktop_hook_count also counted such removed hooks.
+Change: remove_hook returns for a hook whose proc is already 0, and the
+desktop's count skips them.
+Evidence: the Windows 2000 and XP sessions in the test VM log off and
+restart without the abort; a value written just before logging off is
+in the registry after the next logon.
+Scope: every program.
+
+---
+ server/hook.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/server/hook.c b/server/hook.c
+index fe3c045..931218b 100644
+--- a/server/hook.c
++++ b/server/hook.c
+@@ -311,6 +311,12 @@ static void remove_hook( struct hook *hook )
+     int global = hook->table == desktop->global_hooks;
+     struct thread *thread;
+ 
++    /* win4wine: removed already, while its chain ran (see below); the hooks of
++     * an ending thread are removed again, and counted off twice a thread's
++     * count went below zero: wineserver aborted on the assert, at the end of
++     * a session, and lost the registry changes it had not saved yet. */
++    if (!hook->proc) return;
++
+     if (!global)
+         add_queue_hook_count( hook->thread, hook->index, -1 );
+     else LIST_FOR_EACH_ENTRY( thread, &desktop->threads, struct thread, desktop_entry )
+@@ -338,6 +344,9 @@ void add_desktop_hook_count( struct desktop *desktop, struct thread *thread, int
+     {
+         LIST_FOR_EACH_ENTRY( hook, &table->hooks[index], struct hook, chain )
+         {
++            /* win4wine: a hook removed while its chain runs stays listed
++             * (proc 0) until the chain is released, off the counts */
++            if (!hook->proc) continue;
+             if (!run_hook_in_thread( hook, thread )) continue;
+             add_queue_hook_count( thread, hook->index, count );
+         }

@@ -15,13 +15,19 @@ Wine before: both flags were ignored; a 32-bit process wrote everything
 under Wow6432Node.
 Change: the key is opened or created with KEY_WOW64_64KEY or
 KEY_WOW64_32KEY when the entry has the flag.
+Windows also deletes every DelReg entry whatever its other flags (on
+Windows 2000, 0x10003, 0x10001, 0x2 and none all deleted the value;
+0x10003 is no FLG_DELREG_MULTI_SZ_DELSTRING there); Wine skipped those
+without FLG_ADDREG_DELREG_BIT. Windows 2000's and XP's font.inf delete the
+other font size's LogPixels this way before adding theirs with
+FLG_ADDREG_NOCLOBBER, so Wine kept the old DPI (tests/setupapi-delreg.c).
 Scope: every program; INF entries without the flags are unchanged.
 ---
- dlls/setupapi/install.c | 11 ++++++++---
- 1 file changed, 8 insertions(+), 3 deletions(-)
+ dlls/setupapi/install.c | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/dlls/setupapi/install.c b/dlls/setupapi/install.c
-index 8fcfc8b..651b145 100644
+index 8fcfc8b..c6c4b35 100644
 --- a/dlls/setupapi/install.c
 +++ b/dlls/setupapi/install.c
 @@ -483,6 +483,7 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
@@ -32,7 +38,21 @@ index 8fcfc8b..651b145 100644
          INT flags;
  
          /* get root */
-@@ -509,19 +510,23 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
+@@ -504,24 +505,36 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
+         }
+         else
+         {
++            /* win4wine: Windows deletes every DelReg entry, whatever its
++             * flags (Windows 2000: 0x10003, 0x10001, 0x2 and none all
++             * deleted the value; 0x10003 is no FLG_DELREG_MULTI_SZ_DELSTRING
++             * there). Windows 2000's and XP's font.inf delete the other
++             * font size's LogPixels this way before adding theirs with
++             * FLG_ADDREG_NOCLOBBER. */
+             if (!flags) flags = FLG_ADDREG_DELREG_BIT;
+-            else if (!(flags & FLG_ADDREG_DELREG_BIT)) continue;  /* ignore this entry */
++            else if (!(flags & FLG_ADDREG_DELREG_BIT))
++                flags = FLG_ADDREG_DELVAL | (flags & (FLG_DELREG_KEYONLY_COMMON | FLG_ADDREG_64BITKEY |
++                                                      FLG_ADDREG_32BITKEY));
          }
          /* Wine extension: magic support for symlinks */
          if (flags >> 16 == REG_LINK) options = REG_OPTION_OPEN_LINK | REG_OPTION_CREATE_LINK;

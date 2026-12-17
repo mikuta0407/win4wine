@@ -154,7 +154,7 @@ func unique(items []string) []string {
 	return out
 }
 
-var appInfs = []string{"mplayer2.inf", "intl.inf", "layout.inf"}
+var appInfs = []string{"mplayer2.inf", "intl.inf", "layout.inf", "font.inf"}
 
 // requiredAssetPaths is required_asset_paths: every asset the product names
 // as its own (H59): the shell and applet modules, the component lists the

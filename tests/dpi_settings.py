@@ -16,7 +16,7 @@ import ctypes  # noqa: E402
 lib = build(['dpi.c'], ('glib-2.0', 'xcb'))
 if isinstance(lib, str):
     raise unittest.SkipTest(f'session/dpi.c needs {lib} to build')
-lib.dpi_prefix.argtypes = [ctypes.c_char_p]
+lib.dpi_prefix.argtypes = [ctypes.c_char_p, ctypes.c_bool]
 lib.dpi_prefix_cleartype.argtypes = [ctypes.c_char_p]
 lib.dpi_prefix_cleartype.restype = ctypes.c_bool
 lib.dpi_environment.restype = ctypes.POINTER(ctypes.c_char_p)
@@ -28,8 +28,8 @@ class dpi:
     """session/dpi.c with the names of the Python module it replaced."""
 
     @staticmethod
-    def prefix_dpi(prefix):
-        return lib.dpi_prefix(os.fsencode(prefix))
+    def prefix_dpi(prefix, machine_first=False):
+        return lib.dpi_prefix(os.fsencode(prefix), machine_first)
 
     @staticmethod
     def prefix_cleartype(prefix):
@@ -97,6 +97,14 @@ class PrefixDpi(unittest.TestCase):
     def test_hardware_profile_fallback(self):
         # A value under another key (WindowMetrics) is not Wine's.
         self.assertEqual(dpi.prefix_dpi(self.prefix('', '"LogPixels"=dword:00000090')), 144)
+
+    def test_machine_first(self):
+        # The XP and Windows 2000 shells: Display Properties' font size
+        # (font.inf) changes only the hardware profile's value.
+        both = self.prefix('"LogPixels"=dword:00000060\n', '"LogPixels"=dword:00000078')
+        self.assertEqual(dpi.prefix_dpi(both, True), 120)
+        self.assertEqual(dpi.prefix_dpi(self.prefix('"LogPixels"=dword:00000078\n', ''), True), 120)
+        self.assertEqual(dpi.prefix_dpi(self.prefix('', ''), True), 96)
 
     def test_default(self):
         self.assertEqual(dpi.prefix_dpi(self.prefix('', '')), 96)

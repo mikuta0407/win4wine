@@ -25,17 +25,22 @@ static const RegValue *value(GPtrArray **keys, const char *prefix, const char *h
     return reg_find(*keys, key, name);
 }
 
-int dpi_prefix(const char *prefix)
+static long dword(const char *prefix, const char *hive, const char *key)
 {
     GPtrArray *keys;
-    const RegValue *v = value(&keys, prefix, "user.reg", DESKTOP, "LogPixels");
+    const RegValue *v = value(&keys, prefix, hive, key, "LogPixels");
     long dpi = v && v->type == REG_DWORD_V ? (long)v->dword : 0;
     reg_keys_free(keys);
-    if (!dpi) {
-        v = value(&keys, prefix, "system.reg", FONTS, "LogPixels");
-        dpi = v && v->type == REG_DWORD_V ? (long)v->dword : 0;
-        reg_keys_free(keys);
-    }
+    return dpi;
+}
+
+int dpi_prefix(const char *prefix, bool machine_first)
+{
+    long dpi = machine_first ? dword(prefix, "system.reg", FONTS) : 0;
+    if (!dpi)
+        dpi = dword(prefix, "user.reg", DESKTOP);
+    if (!dpi && !machine_first)
+        dpi = dword(prefix, "system.reg", FONTS);
     return dpi > 0 && dpi <= 960 ? (int)dpi : DPI_DEFAULT;
 }
 
