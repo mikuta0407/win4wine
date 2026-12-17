@@ -10,32 +10,35 @@ message box on the reference XP machine). A maximized window's caption
 image is drawn inside the frame, which is off the screen, so its edges
 are the screen's, and the title moves by the difference between
 MAXCAPTION's and CAPTION's caption margins (Luna Silver's 10 and 4: six
-pixels further in).
+pixels further in). The caption is SM_CYCAPTION high also when the style's
+caption image is lower, so its buttons stay two pixels below the frame
+(Luna's 29 rows with Large Fonts, where SM_CYCAPTION is 30).
 Wine before: TS_MIN gave the image's size; the text started at the
 frame and two pixels; a maximized caption's image started at the
 window's edges, off the screen, 4 rows and columns away from XP's, and
-its title was six pixels left of XP's in Silver.
+its title was six pixels left of XP's in Silver; with Large Fonts the
+caption buttons were four pixels higher than XP's.
 Change: the version 4 rule for TS_MIN also for XP's styles in the XP
 shell session; two more pixels before the title without an icon; a
 maximized window's caption drawn and shaped inside the frame, and its
-title moved by the caption margins' difference.
+title moved by the caption margins' difference; no limit of the caption's
+height to the image's.
 Evidence: hh.exe gives XP's sizes; xpcmp.exe's message box caption is
 pixel-identical; Notepad's maximized caption in Blue and in Silver is
 pixel-identical to the reference XP machine's at 96 DPI (Silver's centre
 stretched over another screen width differs by one in a colour channel),
-and with Large Fonts apart from the caption buttons, which sit 2 rows
-higher than XP's in every window with Large Fonts.
+and with Large Fonts, also restored (the caption buttons too).
 Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL).
 ---
  dlls/uxtheme/draw.c   |  5 +++--
- dlls/uxtheme/window.c | 30 +++++++++++++++++++++++++++---
- 2 files changed, 30 insertions(+), 5 deletions(-)
+ dlls/uxtheme/window.c | 36 ++++++++++++++++++++++++++++++++----
+ 2 files changed, 35 insertions(+), 6 deletions(-)
 
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
-index f8145d7..ecab0b9 100644
+index 5ba632a..1dce5ae 100644
 --- a/dlls/uxtheme/draw.c
 +++ b/dlls/uxtheme/draw.c
-@@ -935,8 +935,9 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
+@@ -946,8 +946,9 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
          }
          case TS_MIN:
              /* Windows 7 (a version 4 style): the content margins, at least 1
@@ -48,10 +51,23 @@ index f8145d7..ecab0b9 100644
                  MARGINS margins = {0};
                  GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins);
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index 914cb80..cdfc939 100644
+index 914cb80..9b75d5a 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
-@@ -461,7 +461,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -353,7 +353,11 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+     *caption = window;
+     caption->bottom = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME)
+         + GetSystemMetrics(SM_CYCAPTION) - 1;
+-    if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
++    /* XP's caption is SM_CYCAPTION high also when the style's image is lower,
++     * and its buttons are two pixels below the frame: Luna's 29 rows with
++     * Large Fonts (SM_CYCAPTION 30) on the reference XP machine. */
++    if (win4wine_shell() != WIN4WINE_SHELL_XP
++        && SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
+         caption->bottom = min(caption->bottom, MulDiv(image.cy, dpi, 96));
+     /* The buttons are square, 4px less than SM_CYSIZE: the assets' 21x21 at
+      * 96 DPI, 27x27 at 120 DPI (measured on XP). Windows 7's are 4px less
+@@ -461,7 +465,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      HTHEME theme;
      HDC dc;
      DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -60,7 +76,7 @@ index 914cb80..cdfc939 100644
      POINT origin;
      BOOL active, maximized, caption_visible;
      int saved, border_x, border_y, caption_height, state;
-@@ -534,12 +534,22 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -534,12 +538,22 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
       * stretches the caption image over the whole SM_CYCAPTION, including the
       * row that would otherwise stay in the window colour above the client. */
      caption.bottom = max(caption.bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
@@ -85,7 +101,7 @@ index 914cb80..cdfc939 100644
      part = window; part.top = caption.bottom; part.right = border_x;
      DrawThemeBackground(theme, dc, WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
      part = window; part.top = caption.bottom; part.left = window.right - border_x;
-@@ -571,6 +581,20 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -571,6 +585,20 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
                     icon, width, height, 0, NULL, DI_NORMAL);
          text.left += width + 4;
      }

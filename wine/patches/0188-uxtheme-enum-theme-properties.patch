@@ -125,7 +125,7 @@ index ef935a8..ff1a2dc 100644
  PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE theme, LPCWSTR pszAppName, LPCWSTR pszClassList, UINT dpi);
  HRESULT MSSTYLES_CloseThemeClass(PTHEME_CLASS tc);
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 1f5501d..71819f9 100644
+index 4299af1..6701228 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
 @@ -19,6 +19,7 @@
@@ -136,7 +136,7 @@ index 1f5501d..71819f9 100644
  #include <stdio.h>
  
  #include "windef.h"
-@@ -1623,6 +1624,240 @@ HRESULT WINAPI EnumThemeSizes(LPWSTR pszThemeFileName, LPWSTR pszColorName,
+@@ -1691,6 +1692,240 @@ HRESULT WINAPI EnumThemeSizes(LPWSTR pszThemeFileName, LPWSTR pszColorName,
      return hr;
  }
  

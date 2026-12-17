@@ -183,7 +183,7 @@ index 078cf64..99caa0c 100644
  
  extern HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT version, IWICImagingFactory **factory);
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 92779f2..2fafbe4 100644
+index 0801cec..478de19 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
 @@ -505,8 +505,24 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_

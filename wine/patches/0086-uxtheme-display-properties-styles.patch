@@ -5,22 +5,37 @@ Purpose: let XP's Display Properties (themeui.dll) preview and apply visual
 styles: Luna in its colours, other .msstyles files, and Windows Classic.
 XP behavior: themeui opens classes of a theme file that is not active yet
 (OpenThemeDataFromFile), draws its samples with DrawNCPreview and applies
-the choice with SetSystemVisualStyle.
+the choice with SetSystemVisualStyle. DrawNCPreview's flags choose the
+windows (1 inactive, 2 active, 4 message box; the Themes page asks for the
+active one only), which it places in pixels whatever the DPI and the font
+size: from the given rectangle, the inactive window less 17 and 20 at the
+right and bottom, the active one 10 and 22 in, both with a vertical scroll
+bar, and a 150 by 100 message box in the middle and 22 lower with an 80 by
+30 OK button. Their frames and captions follow the given NONCLIENTMETRICS
+(the border plus three, a dialog's fixed three, the caption height and
+font); the texts are 8 points of the message box face, also with large
+fonts; without a style file the active style draws.
 Wine before: the first two were unimplemented stubs, which abort the
 program, and ordinal 65 did not exist.
 Change: open a class from any opened theme file (its classes are read
 without touching the system metrics); SetSystemVisualStyle opens and
-applies the file, or the classic look without one; DrawNCPreview draws an
-inactive window, an active window and a message box with the style's WINDOW
-and BUTTON classes, or classic frames; GetThemeParseErrorInfo reports no
+applies the file, or the classic look without one; DrawNCPreview draws the
+windows XP draws, as XP places and sizes them, with the style's WINDOW,
+BUTTON and SCROLLBAR classes, or classic frames; GetThemeParseErrorInfo reports no
 details instead of aborting.
+Evidence: tests/nc-preview.c gives the reference XP machine's pixels for
+17 of its 18 pictures (the last, a 24 pixel caption font, differs in the
+glyphs); the Appearance page's sample is pixel-identical to XP's at 96 DPI
+with normal and large fonts, and at 120 DPI apart from the caption glyphs.
+Before, the message box was wider and lower than XP's and the windows'
+frames, text and scroll bars differed (a user's report).
 Scope: every Wine application (these were stubs or missing).
 ---
- dlls/uxtheme/msstyles.c   |  35 +++++--
+ dlls/uxtheme/msstyles.c   |  35 +++--
  dlls/uxtheme/msstyles.h   |   1 +
- dlls/uxtheme/system.c     | 257 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/uxtheme/system.c     | 325 ++++++++++++++++++++++++++++++++++++++++++++++
  dlls/uxtheme/uxtheme.spec |   7 +-
- 4 files changed, 287 insertions(+), 13 deletions(-)
+ 4 files changed, 355 insertions(+), 13 deletions(-)
 
 diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
 index 601b3d2..1b469c2 100644
@@ -107,10 +122,10 @@ index e0916bd..264014d 100644
  BOOL MSSTYLES_LookupProperty(LPCWSTR pszPropertyName, int *dwPrimitive, int *dwId);
  BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue);
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 4eb7f9b..efaeca3 100644
+index 4eb7f9b..dbc9970 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
-@@ -891,6 +891,246 @@ HRESULT WINAPI GetThemeDocumentationProperty(LPCWSTR pszThemeName,
+@@ -891,6 +891,314 @@ HRESULT WINAPI GetThemeDocumentationProperty(LPCWSTR pszThemeName,
   *      Undocumented functions
   */
  
@@ -171,8 +186,9 @@ index 4eb7f9b..efaeca3 100644
 +/* One window of the Display Properties preview, drawn with the theme's
 + * WINDOW class (or the classic look without one). CLIENT receives the
 + * client area. */
-+static void preview_window(HDC hdc, HTHEME theme, const RECT *window, const WCHAR *title, BOOL active,
-+                           BOOL dialog, int client_color, RECT *client)
++static void preview_window(HDC hdc, HTHEME theme, HTHEME scroll, const NONCLIENTMETRICSW *metrics,
++                           const RECT *window, const WCHAR *title, BOOL active, BOOL dialog, int client_color,
++                           RECT *client)
 +{
 +    int caption = GetSystemMetrics(SM_CYCAPTION), border = GetSystemMetrics(SM_CXFRAME), button;
 +    RECT rect, text;
@@ -182,10 +198,13 @@ index 4eb7f9b..efaeca3 100644
 +
 +    if (theme)
 +    {
-+        SIZE part;
-+        if (SUCCEEDED(GetThemePartSize(theme, hdc, WP_FRAMELEFT, FS_ACTIVE, NULL, TS_TRUE, &part)) && part.cx > 0)
-+            border = part.cx;
-+        caption = GetThemeSysSize(theme, SM_CYSIZE) + border + 1;
++        /* XP's sizes: a window's sizing frame, or a dialog's fixed one of
++         * 3 pixels, and the caption's height and a pixel over the frame (4,
++         * 3 and 30 with Luna's normal fonts at 96 DPI) */
++        if (dialog) border = GetSystemMetrics(SM_CXFIXEDFRAME);
++        else if (metrics) border = metrics->iBorderWidth + 3;
++        else border = GetThemeSysSize(theme, SM_CXFRAME) + 3;
++        caption = (metrics ? metrics->iCaptionHeight : GetThemeSysSize(theme, SM_CYSIZE)) + border + 1;
 +        if (caption < border + 8) caption = GetSystemMetrics(SM_CYCAPTION) + border;
 +    }
 +    else caption += border;
@@ -213,12 +232,21 @@ index 4eb7f9b..efaeca3 100644
 +                         DC_GRADIENT | (active ? DC_ACTIVE : 0));
 +    }
 +
-+    /* Caption buttons: close, and maximize and minimize for a window. */
-+    SetRect(&rect, window->right - border - 2 - button, window->top + (caption - button) / 2 + 1,
-+            window->right - border - 2, window->top + (caption - button) / 2 + 1 + button);
++    /* Caption buttons: close, and maximize and minimize for a window; XP's
++     * are two pixels below the frame. */
++    if (theme)
++        SetRect(&rect, window->right - border - 2 - button, window->top + border + 2,
++                window->right - border - 2, window->top + border + 2 + button);
++    else
++        SetRect(&rect, window->right - border - 2 - button, window->top + (caption - button) / 2 + 1,
++                window->right - border - 2, window->top + (caption - button) / 2 + 1 + button);
 +    if (theme)
 +    {
-+        int state = active ? 1 : 4; /* normal, or the inactive look */
++        int state = 1, count;
++        /* An inactive window's buttons: Luna's inactive group after the
++         * four standard images, as in window.c */
++        if (!active && SUCCEEDED(GetThemeInt(theme, WP_CLOSEBUTTON, 1, TMT_IMAGECOUNT, &count)) && count >= 8)
++            state = 5;
 +        DrawThemeBackground(theme, hdc, WP_CLOSEBUTTON, state, &rect, NULL);
 +        if (!dialog)
 +        {
@@ -240,10 +268,16 @@ index 4eb7f9b..efaeca3 100644
 +        }
 +    }
 +
-+    /* Title. */
-+    SetRect(&text, window->left + border + 4, window->top, rect.left - 4, window->top + caption);
-+    if ((theme && SUCCEEDED(GetThemeSysFont(theme, TMT_CAPTIONFONT, &font)))
-+        || SystemParametersInfoW(SPI_GETICONTITLELOGFONT, sizeof(font), &font, 0))
++    /* Title, centred in the caption below the frame (XP's), in the given
++     * caption font. */
++    SetRect(&text, window->left + border + 4, window->top + (theme ? border : 0), rect.left - 4, window->top + caption);
++    if (theme && metrics)
++    {
++        hfont = CreateFontIndirectW(&metrics->lfCaptionFont);
++        old_font = SelectObject(hdc, hfont);
++    }
++    else if ((theme && SUCCEEDED(GetThemeSysFont(theme, TMT_CAPTIONFONT, &font)))
++             || SystemParametersInfoW(SPI_GETICONTITLELOGFONT, sizeof(font), &font, 0))
 +    {
 +        if (!theme) font.lfWeight = FW_BOLD;
 +        hfont = CreateFontIndirectW(&font);
@@ -272,6 +306,27 @@ index 4eb7f9b..efaeca3 100644
 +    brush = CreateSolidBrush(theme ? GetThemeSysColor(theme, client_color) : GetSysColor(client_color));
 +    FillRect(hdc, client, brush);
 +    DeleteObject(brush);
++
++    /* A window's vertical scroll bar: its arrows, and a thumb as long as an
++     * arrow at the top */
++    if (scroll && !dialog)
++    {
++        int cx = metrics ? metrics->iScrollWidth : GetSystemMetrics(SM_CXVSCROLL);
++        int cy = metrics ? metrics->iScrollHeight : GetSystemMetrics(SM_CYVSCROLL);
++        RECT bar;
++
++        SetRect(&bar, client->right - cx, client->top, client->right, client->bottom);
++        client->right = bar.left;
++        SetRect(&rect, bar.left, bar.top + 2 * cy, bar.right, bar.bottom - cy);
++        DrawThemeBackground(scroll, hdc, SBP_LOWERTRACKVERT, SCRBS_NORMAL, &rect, NULL);
++        SetRect(&rect, bar.left, bar.top, bar.right, bar.top + cy);
++        DrawThemeBackground(scroll, hdc, SBP_ARROWBTN, ABS_UPNORMAL, &rect, NULL);
++        OffsetRect(&rect, 0, cy);
++        DrawThemeBackground(scroll, hdc, SBP_THUMBBTNVERT, SCRBS_NORMAL, &rect, NULL);
++        DrawThemeBackground(scroll, hdc, SBP_GRIPPERVERT, SCRBS_NORMAL, &rect, NULL);
++        SetRect(&rect, bar.left, bar.bottom - cy, bar.right, bar.bottom);
++        DrawThemeBackground(scroll, hdc, SBP_ARROWBTN, ABS_DOWNNORMAL, &rect, NULL);
++    }
 +}
 +
 +/* The sample's texts are the ones themeui.dll, its caller, has for its classic
@@ -294,7 +349,7 @@ index 4eb7f9b..efaeca3 100644
 +                             LPCWSTR size, NONCLIENTMETRICSW *metrics, COLORREF *colors)
 +{
 +    HTHEMEFILE theme_file = NULL;
-+    HTHEME window = NULL, button = NULL;
++    HTHEME window = NULL, button = NULL, scroll = NULL;
 +    RECT rect, client;
 +    int width, height, saved;
 +    LOGFONTW font;
@@ -309,45 +364,73 @@ index 4eb7f9b..efaeca3 100644
 +    {
 +        window = OpenThemeDataFromFile(theme_file, NULL, L"WINDOW", 0);
 +        button = OpenThemeDataFromFile(theme_file, NULL, L"BUTTON", 0);
++        scroll = OpenThemeDataFromFile(theme_file, NULL, L"SCROLLBAR", 0);
++    }
++    else if (!file || !*file)
++    {
++        /* No style given: XP draws with the active one, if any */
++        window = OpenThemeData(NULL, L"WINDOW");
++        button = OpenThemeData(NULL, L"BUTTON");
++        scroll = OpenThemeData(NULL, L"SCROLLBAR");
 +    }
 +    saved = SaveDC(hdc);
 +    width = preview->right - preview->left;
 +    height = preview->bottom - preview->top;
 +
-+    /* Inactive window, then the active one over it. */
-+    SetRect(&rect, preview->left, preview->top, preview->right - width / 12, preview->bottom - height / 6);
-+    preview_window(hdc, window, &rect, preview_text(1451, L"Inactive Window", text, ARRAY_SIZE(text)), FALSE, FALSE, COLOR_WINDOW, &client);
-+    SetRect(&rect, preview->left + width / 24, preview->top + height / 6, preview->right, preview->bottom);
-+    preview_window(hdc, window, &rect, preview_text(1450, L"Active Window", text, ARRAY_SIZE(text)), TRUE, FALSE, COLOR_WINDOW, &client);
-+
-+    if ((window && SUCCEEDED(GetThemeSysFont(window, TMT_MSGBOXFONT, &font)))
++    /* The texts in 8 points of the message box font's face, whatever the
++     * font size (XP's Display Properties with normal and large fonts, at 96
++     * and 120 DPI) */
++    if ((metrics && (font = metrics->lfMessageFont, TRUE))
++        || (window && SUCCEEDED(GetThemeSysFont(window, TMT_MSGBOXFONT, &font)))
 +        || SystemParametersInfoW(SPI_GETICONTITLELOGFONT, sizeof(font), &font, 0))
 +    {
++        if (window) font.lfHeight = -MulDiv(8, GetDeviceCaps(hdc, LOGPIXELSY), 72);
 +        hfont = CreateFontIndirectW(&font);
-+        old_font = SelectObject(hdc, hfont);
 +    }
-+    SetBkMode(hdc, TRANSPARENT);
-+    SetTextColor(hdc, window ? GetThemeSysColor(window, COLOR_WINDOWTEXT) : GetSysColor(COLOR_WINDOWTEXT));
-+    InflateRect(&client, -6, -4);
-+    DrawTextW(hdc, preview_text(1460, L"Window Text", text, ARRAY_SIZE(text)), -1, &client, DT_LEFT | DT_TOP | DT_SINGLELINE);
 +
-+    /* Message box with its OK button, in the middle. */
-+    SetRect(&rect, preview->left + width / 2 - width / 4, preview->top + height / 2,
-+            preview->left + width / 2 + width / 4, preview->top + height / 2 + height / 3);
-+    preview_window(hdc, window, &rect, preview_text(1457, L"Message Box", text, ARRAY_SIZE(text)), TRUE, TRUE, COLOR_BTNFACE, &client);
-+    SetRect(&rect, (client.left + client.right) / 2 - 38, (client.top + client.bottom) / 2 - 12,
-+            (client.left + client.right) / 2 + 38, (client.top + client.bottom) / 2 + 11);
-+    if (button) DrawThemeBackground(button, hdc, BP_PUSHBUTTON, PBS_DEFAULTED, &rect, NULL);
-+    else DrawFrameControl(hdc, &rect, DFC_BUTTON, DFCS_BUTTONPUSH);
-+    SetTextColor(hdc, window ? GetThemeSysColor(window, COLOR_BTNTEXT) : GetSysColor(COLOR_BTNTEXT));
-+    DrawTextW(hdc, preview_text(1458, L"OK", text, ARRAY_SIZE(text)), -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-+
-+    if (hfont)
++    /* FLAGS chooses the windows: 1 the inactive one, 2 the active one, 4 the
++     * message box (XP's Themes page draws only the active one). They are
++     * placed in pixels, whatever the DPI and the font size. */
++    if (flags & 1)
 +    {
-+        SelectObject(hdc, old_font);
-+        DeleteObject(hfont);
++        SetRect(&rect, preview->left, preview->top, preview->right - 17, preview->bottom - 20);
++        preview_window(hdc, window, scroll, metrics, &rect, preview_text(1451, L"Inactive Window", text, ARRAY_SIZE(text)),
++                       FALSE, FALSE, COLOR_WINDOW, &client);
 +    }
++    if (flags & 2)
++    {
++        SetRect(&rect, preview->left + 10, preview->top + 22, preview->right, preview->bottom);
++        preview_window(hdc, window, scroll, metrics, &rect, preview_text(1450, L"Active Window", text, ARRAY_SIZE(text)),
++                       TRUE, FALSE, COLOR_WINDOW, &client);
++        if (hfont) old_font = SelectObject(hdc, hfont);
++        SetBkMode(hdc, TRANSPARENT);
++        SetTextColor(hdc, window ? GetThemeSysColor(window, COLOR_WINDOWTEXT) : GetSysColor(COLOR_WINDOWTEXT));
++        DrawTextW(hdc, preview_text(1460, L"Window Text", text, ARRAY_SIZE(text)), -1, &client, DT_LEFT | DT_TOP | DT_SINGLELINE);
++        if (hfont) SelectObject(hdc, old_font);
++    }
++
++    /* Message box, 150 by 100 pixels, in the middle and 22 pixels lower, with
++     * its 80 by 30 OK button in the middle of the client area. */
++    if (flags & 4)
++    {
++        SetRect(&rect, preview->left + (width - 150) / 2, preview->top + (height - 100) / 2 + 22,
++                preview->left + (width - 150) / 2 + 150, preview->top + (height - 100) / 2 + 122);
++        preview_window(hdc, window, scroll, metrics, &rect, preview_text(1457, L"Message Box", text, ARRAY_SIZE(text)),
++                       TRUE, TRUE, COLOR_BTNFACE, &client);
++        SetRect(&rect, (client.left + client.right) / 2 - 40, (client.top + client.bottom) / 2 - 15,
++                (client.left + client.right) / 2 + 40, (client.top + client.bottom) / 2 + 15);
++        if (button) DrawThemeBackground(button, hdc, BP_PUSHBUTTON, PBS_DEFAULTED, &rect, NULL);
++        else DrawFrameControl(hdc, &rect, DFC_BUTTON, DFCS_BUTTONPUSH);
++        if (hfont) old_font = SelectObject(hdc, hfont);
++        SetBkMode(hdc, TRANSPARENT);
++        SetTextColor(hdc, window ? GetThemeSysColor(window, COLOR_BTNTEXT) : GetSysColor(COLOR_BTNTEXT));
++        DrawTextW(hdc, preview_text(1458, L"OK", text, ARRAY_SIZE(text)), -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
++        if (hfont) SelectObject(hdc, old_font);
++    }
++
++    if (hfont) DeleteObject(hfont);
 +    RestoreDC(hdc, saved);
++    if (scroll) CloseThemeData(scroll);
 +    if (button) CloseThemeData(button);
 +    if (window) CloseThemeData(window);
 +    if (theme_file) CloseThemeFile(theme_file);
@@ -357,7 +440,7 @@ index 4eb7f9b..efaeca3 100644
  /**********************************************************************
   *      QueryThemeServices                                 (UXTHEME.1)
   *
-@@ -1032,6 +1272,22 @@ HRESULT WINAPI GetThemeDefaults(LPCWSTR pszThemeFileName, LPWSTR pszColorName,
+@@ -1032,6 +1340,22 @@ HRESULT WINAPI GetThemeDefaults(LPCWSTR pszThemeFileName, LPWSTR pszColorName,
   *     Success: S_OK
   *     Failure: HRESULT error-code
   */
@@ -380,7 +463,7 @@ index 4eb7f9b..efaeca3 100644
  HRESULT WINAPI EnumThemes(LPCWSTR pszThemePath, EnumThemeProc callback,
                            LPVOID lpData)
  {
-@@ -1067,6 +1323,7 @@ HRESULT WINAPI EnumThemes(LPCWSTR pszThemePath, EnumThemeProc callback,
+@@ -1067,6 +1391,7 @@ HRESULT WINAPI EnumThemes(LPCWSTR pszThemePath, EnumThemeProc callback,
              if(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY
                 && !(wfd.cFileName[0] == '.' && ((wfd.cFileName[1] == '.' && wfd.cFileName[2] == 0) || wfd.cFileName[1] == 0))) {
                  wsprintfW(szPath, L"%s%s\\%s.msstyles", szDir, wfd.cFileName, wfd.cFileName);

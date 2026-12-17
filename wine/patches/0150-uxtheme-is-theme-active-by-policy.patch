@@ -18,10 +18,10 @@ Scope: callers of uxtheme ordinal 73; BufferedPaintClear keeps its name.
  2 files changed, 24 insertions(+)
 
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 2fafbe4..1f5501d 100644
+index 478de19..4299af1 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
-@@ -1271,6 +1271,29 @@ HRESULT WINAPI DrawNCPreview(HDC hdc, DWORD flags, RECT *preview, LPCWSTR file,
+@@ -1339,6 +1339,29 @@ HRESULT WINAPI DrawNCPreview(HDC hdc, DWORD flags, RECT *preview, LPCWSTR file,
      return S_OK;
  }
  
