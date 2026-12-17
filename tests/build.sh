@@ -100,6 +100,8 @@ compile "$out/dpi-metrics-test.exe" -s "$root/tests/dpi-metrics.c" -luxtheme -lc
 compile "$out/char-widths-dpi-test.exe" -s "$root/tests/char-widths-dpi.c" -lgdi32 -luser32
 compile "$out/text-bits-dpi-test.exe" -s "$root/tests/text-bits-dpi.c" -lgdi32 -luser32
 compile "$out/caption-glyph-dpi-test.exe" -s "$root/tests/caption-glyph-dpi.c" -luxtheme -lgdi32 -luser32
+compile "$out/theme-sys96-test.exe" -s "$root/tests/theme-sys96.c" -luxtheme -lgdi32 -luser32
+compile "$out/window-metrics-dpi-test.exe" -s "$root/tests/window-metrics-dpi.c" -ladvapi32 -lgdi32 -luser32
 
 for name in start-button start-sizing start-metrics theme-font theme-text-shadow theme-metrics classic-fonts font-profile taskbar-background clock-theme scrollbar-theme rebar-theme rebar-gripper rebar-tail reference-metrics shell-layout caption-text nonclient-caption caption-icons gradient-clip halftone-clip clock-metrics clock-pixels taskbar-text theme-part-pixels window-theme-empty theme-props resource-languages theme-parent-background; do
     compile "$out/$name-test.exe" -municode "$root/tests/$name.c" -luxtheme -lgdi32

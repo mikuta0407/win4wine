@@ -117,7 +117,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
 | 0058 | user32: アイコンのアルファの乗算を XP に合わせる | あり |
 | 0059 | conhost: 2 バイトの文字に 2 升を使う | あり |
 | 0060 | win32u: まだ描かれていない最上位の窓から下の画面を見せる | あり |
-| 0061 | win32u: system DPI で描き、アイコンの大きさを XP に合わせる | あり |
+| 0061 | win32u: system DPI で描き、アイコンの大きさを XP に合わせる。XP のシェルでは WindowMetrics のフォントを system DPI のピクセルで持つ（XP と同じ。DPI を変えると XP の themeui.dll が直すので、96 DPI で持つと二重に広がり、120 DPI で題名のフォントが -20 になっていた）。`tests/window-metrics-dpi.c` | あり |
 | 0062 | win32u: XP の ClearType（`FontSmoothingType` が 2）を、XP と同じく描いて測る。fontconfig と X の設定より prefix の設定を優先する、埋め込みビットマップのある大きさ（MS UI Gothic の 22 ピクセルまで）は標準と同じに描く、ほかは横を 6 倍にして白黒で描き、サブピクセルごとに 6 つのサンプルを数える（7 段階。ガンマ 2.2）、字幅は標準と同じ白黒の字幅（ClearType にしても行の長さが変わらない） | あり |
 | 0063 | win32u: XP と Windows 2000 のセッションで、埋め込みビットマップのある大きさ（MS UI Gothic 9pt など）の文字の黒い部分（ABC 幅）をビットマップの点から求める（送り幅はアウトラインのまま）。XP と同じ ABC 幅になり、エディットの余白も XP と同じになる（Windows 2000 も同じ測り方。yuyukkuri さんの PR #14 の 0178） | あり（XP と Windows 2000 のセッション） |
 | 0064 | win32u: XP のセッションの擬似太字（太字の無いフォント）を XP と同じく右に 1 画素太くする（コントロール パネルの「作業する分野を選びます」、スタートメニューの利用者名、ようこそ画面）（AshesTom） | あり（XP のセッション） |
@@ -300,7 +300,7 @@ LunaticOS の取り込みの後や Windows 2000 のシェルのために加え�
 | 0169 | ntdll: NtQueryInformationByName と FileStatLxInformation を足し、ファイルの Unix のモード・所有者・グループを答える（Windows 10 の API）。エクスプローラーの「Linux の列」が使う（LunaticOS 0160） | なし（無かったものを足すだけ） |
 | 0170 | ntdll: RtlRunEncodeUnicodeString と RtlRunDecodeUnicodeString を実装する（stub で、アカウントの追加ウィザードが落ちていた）（LunaticOS 0180） | なし |
 | 0171 | shcore: `IsOS` が版を製品の種類とスイートのマスクから答える。どの NT でも Datacenter・Server・Professional などすべてに TRUE を返し、XP のロゴのスクリーンセーバーが残り物の「Whistler Data Center」の絵を出していた（`tests/os-edition.c`）（LunaticOS 0204） | なし |
-| 0172 | uxtheme: `GetThemeSysColor` などの `GetThemeSys*` が、ハンドルの属するテーマ ファイルの値を読む（Windows と同じ）。XP の画面のプロパティは、これから当てるビジュアル スタイルを `OpenThemeDataFromFile` で開いてその 31 色を読み、`SetSystemVisualStyle` の後に `SetSysColors` と Control Panel\Colors に書く。Wine は当たっているテーマの値を返していたので、「Windows クラシック」から「Windows XP」に戻すとクラシックの色が書かれ、Luna でもダイアログやメニューが灰色のままだった | なし |
+| 0172 | uxtheme: `GetThemeSysColor` などの `GetThemeSys*` が、ハンドルの属するテーマ ファイルの値を読む（Windows と同じ）。XP の画面のプロパティは、これから当てるビジュアル スタイルを `OpenThemeDataFromFile` で開いてその 31 色を読み、`SetSystemVisualStyle` の後に `SetSysColors` と Control Panel\Colors に書く。Wine は当たっているテーマの値を返していたので、「Windows クラシック」から「Windows XP」に戻すとクラシックの色が書かれ、Luna でもダイアログやメニューが灰色のままだった。XP のシェルでは、DPI が 96 以外のときも XP と同じ値にする: `GetThemeSysFont96`・`GetThemeSysSize96`（序数 19・18）は 96 DPI の値（前は普通の関数に回していて、120 DPI で「Windows XP」を当てると題名のフォントが -21 になっていた）、`GetThemeSysFont` はスタイルのポイントをまず 96 DPI のピクセルにしてから広げ、`GetThemeSysSize` は DPI に合わせて広げる。スタイルの [SysMetrics] に無い寸法は、セッションの値ではなく XP の決まった値（サイズ変更の枠 1、ボタンの幅 18、メニュー バーの高さ 19）。`tests/theme-sys96.c` | なし（DPI は XP のシェル） |
 | 0173 | gdi32: ExtTextOutW の言語処理で、双方向の書式制御文字（LRM、RLM、埋め込み、分離）を描かない。Windows の LPK と同じ。Windows 7 の月のカレンダーが数字の前に入れる LRM が、Meiryo などの見える字形で出ていた | すべて |
 | 0174 | comctl32: タスク ダイアログの題名を文字列リソースから取るとき、LoadStringW の数えた長さだけ写す（文字列表の文字列は null で終わらない）。Windows 7 の「日付と時刻」のエラーの題名に、続く文字列がつながって出ていた | すべて |
 | 0175 | comctl32: list view のタイル表示（`LV_VIEW_TILE`）。大きいアイコンの右にラベルと、項目の列（`LVIF_COLUMNS`、`LVM_SETTILEINFO`）の副項目を灰色で `cLines` 行。`LVM_[GS]ETTILEVIEWINFO` の大きさ・行数・余白、Explorer テーマの選択と hot。位置は Windows 7 の「サウンド」で測ったとおり。前は `LVM_SETVIEW` が失敗し、「サウンド」の一覧が欠けたアイコンだけだった | すべて |
