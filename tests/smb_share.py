@@ -18,6 +18,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARE = os.environ.get('WIN4WINE_SMB_SHARE', str(ROOT / '.local/bridge/smb-share'))
+# Samba's services as the helper names them on this machine: Debian's smbd and
+# nmbd when their unit is installed, smb and nmb (Arch Linux, Fedora) otherwise.
+DEBIAN = any(Path(d, 'smbd.service').exists()
+             for d in ('/usr/lib/systemd/system', '/lib/systemd/system', '/etc/systemd/system'))
+SMB, NMB = ('smbd.service', 'nmbd.service') if DEBIAN else ('smb.service', 'nmb.service')
 
 
 def load(name):
@@ -174,7 +179,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(reply[:2], ['ok', str(self.folder)])
         self.assertEqual(self.calls[0], ['net', 'usershare', 'add', '--', 'Photos', str(self.folder),
                                                   '-my photos', 'S-1-1-0:R', 'guest_ok=y'])
-        self.assertEqual(self.active, {'smbd.service', 'nmbd.service'})
+        self.assertEqual(self.active, {SMB, NMB})
         self.share(writable='1')
         self.assertIn('S-1-1-0:F', (self.usershares / 'photos').read_text())
 
@@ -241,7 +246,7 @@ class Sharing(unittest.TestCase):
         self.share('Photos')
         self.share('Music')
         self.assertEqual(self.answer(op='delete', name='photos')[0], 'ok')
-        self.assertIn('smbd.service', self.active)
+        self.assertIn(SMB, self.active)
         self.assertEqual(self.answer(op='delete', name='Music')[0], 'ok')
         self.assertEqual(self.active, set())
         self.assertEqual(self.answer(op='delete', name='Music')[1], str(NAME_NOT_FOUND))
@@ -255,7 +260,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(self.calls, [])
         (self.usershares / 'photos').write_text('')
         self.start()
-        self.assertEqual(self.active, {'smbd.service', 'nmbd.service'})
+        self.assertEqual(self.active, {SMB, NMB})
 
     def test_request_file(self):
         reply = self.answer(op='nothing', name='Photos')
