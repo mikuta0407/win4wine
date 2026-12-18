@@ -106,6 +106,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/title-bar-info.c` | Windows 7 のセッション（96 DPI、既定の寸法）で、`WM_GETTITLEBARINFOEX` と `GetTitleBarInfo` のタイトル バー・状態・ボタンの四角が実機と同じか（0339。Windows 7 ベーシックとクラシックの両方。PASS/FAIL） |
 | `tests/tool-window-caption.c` | XP（Luna）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、ツール ウィンドウの閉じるボタンの当たり判定、キャプションの当たり判定、四角い角が実機と同じか（0226。PASS/FAIL） |
 | `tests/frame-hit-test.c` | XP（Luna ブルー）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、8 種類の窓の当たり判定の地図（全部の画素）と `GetTitleBarInfo` のタイトル バーが実機と同じか（0340。PASS/FAIL。1 分ほどかかる） |
+| `tests/frame-metrics.c` | どのセッションでも（96 DPI、既定の寸法）、プログラムの読む枠の寸法（SM_CXFRAME、SM_CXPADDEDBORDER、`NONCLIENTMETRICS` の枠）と窓の枠の太さ。Windows 7 では 4.0 向け（`frame-metrics4-test.exe`）と 6.1 向け（`frame-metrics6-test.exe`）で実機と同じ値か、ベーシックとクラシックで（0368。PASS/FAIL） |
 | `tests/propsheet-actctx.c` | PSP_USEFUSIONCONTEXT のページを、その activation context の中で作る（0178。PASS/FAIL） |
 | `tests/gs-base.c [回数]` | %gs に null のセレクタを読み込んだ後もシステム コールが動く（0193。FSGSBASE の無い CPU で意味があります。PASS/FAIL） |
 | `tests/wallpaper-style.c [X Y]` | 画面のプロパティと同じく壁紙の位置だけを変え、画面の画素ですぐ変わったかを見る（0228。XP のセッションで、画面より小さい壁紙のとき。PASS/FAIL） |

@@ -40,6 +40,10 @@ compile "$out/tool-window-caption-test.exe" "$root/tests/tool-window-caption.c" 
     -Wl,--major-subsystem-version,4,--minor-subsystem-version,0
 compile "$out/frame-hit-test-test.exe" "$root/tests/frame-hit-test.c" -luxtheme -lgdi32 -luser32 \
     -Wl,--major-subsystem-version,4,--minor-subsystem-version,0
+compile "$out/frame-metrics4-test.exe" "$root/tests/frame-metrics.c" -luxtheme -luser32 -lgdi32 \
+    -Wl,--major-subsystem-version,4,--minor-subsystem-version,0
+compile "$out/frame-metrics6-test.exe" "$root/tests/frame-metrics.c" -luxtheme -luser32 -lgdi32 \
+    -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
 compile "$out/title-bar-info-test.exe" "$root/tests/title-bar-info.c" -luxtheme -luser32 \
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
 compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
