@@ -103,14 +103,14 @@ var files = concat(
 	// keyboard layouts (`w4w extras`).
 	fromKeys(keys("intl.cpl", "input.dll", "syssetup.dll", "sfcfiles.dll", "intl.inf", "hivesys.inf"), "intl"),
 	// XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
-	// Wine's mpr.dll asks mprui.dll for (patch 0256), and what mprui loads that
+	// Wine's mpr.dll asks mprui.dll for (patch 0258), and what mprui loads that
 	// Wine does not have; and XP's Sharing tab, ntshrui.dll (`w4w extras`).
 	fromKeys(keys("mprui.dll", "netplwiz.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		"ntshrui.dll"), "network"),
 	// XP's own settings dialogs for the Control Panel, whose changes reach the
-	// Linux system through Wine patch 0282 and session/settings.c (`w4w extras`).
+	// Linux system through Wine patch 0284 and session/settings.c (`w4w extras`).
 	// Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-	// whose devices Wine patch 0354 matches against msmouse.inf and
+	// whose devices Wine patch 0358 matches against msmouse.inf and
 	// keyboard.inf, under input.inf's USB input device; their class icons are
 	// XP's setupapi.dll's, which the prefix keeps apart from Wine's);
 	// Sounds and Audio Devices, which reads its devices' list from mmdriver.inf

@@ -278,7 +278,7 @@ func StageMedia(prefix, wine string) {
 		}
 	}
 	// XP's system icons (IDI_APPLICATION and the message box icons) are read
-	// from XP's user32.dll as data (Wine 0145), under a name that is not taken
+	// from XP's user32.dll as data (Wine 0146), under a name that is not taken
 	// for the loaded user32.
 	source, target := filepath.Join(assets, "resources/user32.dll"), filepath.Join(prefix, "drive_c/xp/res/user32-xp.dll")
 	if pyshutil.IsFile(source) && !samefile.Same(source, target) {

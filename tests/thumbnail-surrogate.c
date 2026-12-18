@@ -1,4 +1,4 @@
-/* Pictures' thumbnails from Windows 7's thumbnail cache, several at once (Wine 0200).
+/* Pictures' thumbnails from Windows 7's thumbnail cache, several at once (Wine 0201).
  *
  * Windows 7's Personalization asks thumbcache.dll (IThumbnailCache) for each
  * theme's picture. The cache extracts it in a DLL surrogate (dllhost.exe) with

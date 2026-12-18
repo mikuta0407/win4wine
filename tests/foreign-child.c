@@ -9,7 +9,7 @@
  * child after the child painted, after the parent repainted
  * (InvalidateRect, RedrawWindow) and after the parent drew through GetDC.
  * Measured on the reference Windows 7: green each time. Run it in a
- * Windows 7 session (0373). PASS/FAIL.
+ * Windows 7 session (0375). PASS/FAIL.
  */
 #include <windows.h>
 #include <stdio.h>

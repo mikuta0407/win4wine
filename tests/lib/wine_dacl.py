@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Wine's stored access list: the extended attribute user.wine.dacl (patch 0120).
+"""Wine's stored access list: the extended attribute user.wine.dacl (patch 0121).
 
-Format (Wine patch 0120): 4 bytes of control flags (little-endian), then the ACL as
+Format (Wine patch 0121): 4 bytes of control flags (little-endian), then the ACL as
 Windows has it, for the tests of what reads it (session/smb-share.c, Wine's server). Nothing runs
 from the command line; tests/wine_dacl.py checks it.
 

@@ -1,4 +1,4 @@
-/* A carriage return or line feed in one-line DrawText (Wine 0138).
+/* A carriage return or line feed in one-line DrawText (Wine 0139).
  *
  * Windows 7 (Japanese, SP1, measured with this probe) neither draws nor
  * measures a carriage return or line feed in text drawn with DT_SINGLELINE:

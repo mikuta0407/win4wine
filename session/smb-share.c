@@ -33,8 +33,8 @@
  * no entry, and loses its entry at logon.
  *
  * The POSIX ACLs are the extended attribute system.posix_acl_access, in the
- * format Wine's server reads and writes too (patch 0270), and a folder's stored
- * Windows list is user.wine.dacl (patch 0120); tests/lib has both in Python.
+ * format Wine's server reads and writes too (patch 0272), and a folder's stored
+ * Windows list is user.wine.dacl (patch 0121); tests/lib has both in Python.
  *
  * For tests: WIN4WINE_USERSHARES is the folder of the usershares,
  * WIN4WINE_SHARE_HOME the home folder, WIN4WINE_SHARE_UID the user's ID and

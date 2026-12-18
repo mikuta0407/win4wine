@@ -1802,7 +1802,7 @@ static void setup(const char *config_path)
     S.env = env_set(S.env, "WINEDEBUG", json_str(S.config, "debug", "+timestamp,fixme-all"));
     S.env = environment(S.env);
     /* Under the compositor, layered windows' translucent pixels are blended by
-     * it; Wine leaves them as they are (Windows 7's Start button, patch 0123). */
+     * it; Wine leaves them as they are (Windows 7's Start button, patch 0124). */
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an

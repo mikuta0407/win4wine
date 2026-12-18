@@ -38,7 +38,7 @@ every size up to 14; the folder window's separators, the Start button
 background, the address bar's drop-down button and an active close button
 equal XP's on screen. The background of Notepad's maximized caption in
 Silver with Large Fonts is pixel-identical to the reference XP machine's
-(with 0144).
+(with 0145).
 Scope: only with WIN4WINE_EXTERNAL_SHELL; growing the margins and taking the
 right column on a boundary only in the XP shell session.
 Old patches: 0046, 0061, 0063.

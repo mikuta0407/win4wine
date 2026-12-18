@@ -1,0 +1,112 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: the shell's desktop shows the pattern set in another process
+
+Purpose: a pattern chosen in Windows 2000's Display Properties showed in
+its preview but not on the desktop (found by yuyukkuri's PR #14, patch
+0212).
+Windows behavior: the desktop has one pattern, as it has one wallpaper:
+SPI_SETDESKPATTERN from any program repaints the desktop with it.
+Wine before: with the external shell, the shell paints the desktop in
+its own process (PaintDesktop). That process already reloads the
+wallpaper when another process sets it (win32u's serial), but kept the
+pattern brush of its own, which it never made, so the desktop stayed
+plain.
+Change: PaintDesktop in the external shell also rebuilds the pattern
+brush, first and whenever the wallpaper serial changes.
+Scope: the external shell's desktop (all shells); only Windows 2000's
+Display Properties offers patterns.
+---
+ dlls/user32/desktop.c | 60 ++++++++++++++++++++++++++----------------
+ 1 file changed, 37 insertions(+), 23 deletions(-)
+
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+index e057bc4..3928929 100644
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -38,6 +38,35 @@ static BOOL fTileWallPaper;
+ static int scaled_wallpaper;
+ static WCHAR loaded_wallpaper[MAX_PATH];
+ static LONG loaded_wallpaper_serial;
++static LONG loaded_pattern_serial = -1;
++
++/* The desktop's pattern brush from its "b1 b2 ... b8" text. */
++static void set_pattern( const WCHAR *pattern )
++{
++    int pat[8];
++
++    if (hbrushPattern) DeleteObject( hbrushPattern );
++    hbrushPattern = 0;
++    memset( pat, 0, sizeof(pat) );
++    if (pattern)
++    {
++        char buffer[64];
++        WideCharToMultiByte( CP_ACP, 0, pattern, -1, buffer, sizeof(buffer), NULL, NULL );
++        if (sscanf( buffer, " %d %d %d %d %d %d %d %d",
++                    &pat[0], &pat[1], &pat[2], &pat[3],
++                    &pat[4], &pat[5], &pat[6], &pat[7] ))
++        {
++            WORD ptrn[8];
++            HBITMAP hbitmap;
++            int i;
++
++            for (i = 0; i < 8; i++) ptrn[i] = pat[i] & 0xffff;
++            hbitmap = CreateBitmap( 8, 8, 1, 1, ptrn );
++            hbrushPattern = CreatePatternBrush( hbitmap );
++            DeleteObject( hbitmap );
++        }
++    }
++}
+ 
+ 
+ /***********************************************************************
+@@ -211,12 +240,19 @@ BOOL paint_desktop_area( HDC hdc, const RECT *area )
+             /* A new WallpaperStyle comes with the same picture: win32u's serial
+              * says that the wallpaper was set again. */
+             LONG serial = NtUserCallNoParam( NtUserCallNoParam_GetDeskWallpaperSerial );
++            WCHAR pattern[256];
+             if (SystemParametersInfoW( SPI_GETDESKWALLPAPER, MAX_PATH, wallpaper, 0 ) &&
+                 (wcscmp( wallpaper, loaded_wallpaper ) || serial != loaded_wallpaper_serial))
+             {
+                 init_wallpaper( wallpaper );
+                 loaded_wallpaper_serial = serial;
+             }
++            /* The pattern too, which Windows 2000's Display Properties sets */
++            if (serial != loaded_pattern_serial)
++            {
++                set_pattern( NtUserCallOneParam( (ULONG_PTR)pattern, NtUserGetDeskPattern ) ? pattern : NULL );
++                loaded_pattern_serial = serial;
++            }
+         }
+ 
+         /* Paint desktop pattern (only if wall paper does not cover everything) */
+@@ -325,29 +361,7 @@ BOOL WINAPI SetDeskWallpaper( const char *filename )
+  */
+ BOOL update_wallpaper( const WCHAR *wallpaper, const WCHAR *pattern )
+ {
+-    int pat[8];
+-
+-    if (hbrushPattern) DeleteObject( hbrushPattern );
+-    hbrushPattern = 0;
+-    memset( pat, 0, sizeof(pat) );
+-    if (pattern)
+-    {
+-        char buffer[64];
+-        WideCharToMultiByte( CP_ACP, 0, pattern, -1, buffer, sizeof(buffer), NULL, NULL );
+-        if (sscanf( buffer, " %d %d %d %d %d %d %d %d",
+-                    &pat[0], &pat[1], &pat[2], &pat[3],
+-                    &pat[4], &pat[5], &pat[6], &pat[7] ))
+-        {
+-            WORD ptrn[8];
+-            HBITMAP hbitmap;
+-            int i;
+-
+-            for (i = 0; i < 8; i++) ptrn[i] = pat[i] & 0xffff;
+-            hbitmap = CreateBitmap( 8, 8, 1, 1, ptrn );
+-            hbrushPattern = CreatePatternBrush( hbitmap );
+-            DeleteObject( hbitmap );
+-        }
+-    }
++    set_pattern( pattern );
+     init_wallpaper( wallpaper );
+     NtUserRedrawWindow( GetDesktopWindow(), 0, 0, RDW_INVALIDATE | RDW_ERASE | RDW_NOCHILDREN );
+     return TRUE;

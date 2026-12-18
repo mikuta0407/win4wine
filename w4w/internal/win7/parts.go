@@ -1061,7 +1061,8 @@ func shellOnlyFiles(p *prefix, assets string) bool {
 }
 
 // programFolders: Windows 7's own Start menu folders (under Programs), their
-// Japanese names in prefixes before VERSION 27 (the last part) and the
+// Japanese names in prefixes before VERSION 27 (the last part; empty for a
+// folder that those versions did not make) and the
 // translated names that their desktop.ini gives them, as on Windows. Windows
 // 7 keeps these English names on disk in every language: its first logon
 // seeds the list of frequently used programs with Accessories\Calculator.lnk
@@ -1069,6 +1070,7 @@ func shellOnlyFiles(p *prefix, assets string) bool {
 var programFolders = [][3]string{
 	{"Accessories", "アクセサリ", `@%SystemRoot%\system32\shell32.dll,-21761`},
 	{`Accessories\System Tools`, "システム ツール", `@%SystemRoot%\system32\shell32.dll,-21788`},
+	{`Accessories\Accessibility`, "", `@%SystemRoot%\system32\shell32.dll,-21760`},
 	{"Games", "ゲーム", `@%SystemRoot%\system32\shell32.dll,-21773`},
 }
 
@@ -1083,7 +1085,9 @@ func englishFolders(p *prefix) {
 	var marks []string
 	for _, f := range programFolders {
 		folder := filepath.Join(programs, filepath.FromSlash(strings.ReplaceAll(f[0], `\`, "/")))
-		mergeFolder(filepath.Join(filepath.Dir(folder), f[1]), folder)
+		if f[1] != "" {
+			mergeFolder(filepath.Join(filepath.Dir(folder), f[1]), folder)
+		}
 		shellprefix.Must(os.MkdirAll(folder, 0o777))
 		ini := filepath.Join(folder, "desktop.ini")
 		text := ""
@@ -1177,11 +1181,18 @@ func mergeNames(old, new string) {
 // Those that Wine has too: Windows 7's, where they are.
 var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
 
-// appDefaults: settings of those programs (AppDefaults\PROGRAM, subkey,
-// name, value). Command Prompt's banner and ver show the Windows version,
-// Windows 7's rather than the prefix's (Windows 10), and its copyright line
-// comes from Windows 7's winbrand.dll (Wine's leaves %WINDOWS_COPYRIGHT%).
-var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}}}
+// appDefaults: settings of Windows 7's programs (AppDefaults\PROGRAM,
+// subkey, name, value). Command Prompt's banner and ver show the Windows
+// version, Windows 7's rather than the prefix's (Windows 10), and its
+// copyright line comes from Windows 7's winbrand.dll (Wine's leaves
+// %WINDOWS_COPYRIGHT%). Magnifier: with Windows 10's version Wine's dwmapi
+// reports desktop composition, and Magnifier opens in full screen, which
+// needs the desktop's own magnification (user32's
+// SetMagnificationDesktopMagnification, which Wine does not have); with
+// Windows 7's, it has no composition and docks at the top of the screen,
+// as on Windows 7 with the Basic or Classic theme.
+var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}},
+	"magnify.exe": {{"", "Version", "win7"}}}
 
 // Windows 7's GM collection and the synth driver.
 var midiDrivers = [][3]string{{"swsynth64.dll", `C:\w7\bin\swsynth.dll`, "/reg:64"},
@@ -1224,7 +1235,7 @@ func apps(p *prefix, assets string) {
 		for _, info := range appInfos(assets) {
 			group := stem(info)
 			data := loadObject(info)
-			var overrides []string
+			var overrides, programs []string
 			files, ok := item(data, "files").([]any)
 			if !ok {
 				panic(fmt.Errorf("TypeError: files is not a list"))
@@ -1234,6 +1245,7 @@ func apps(p *prefix, assets string) {
 				target := cPath(p, str(it, "target"))
 				name := pystr.Lower(pypath.Name(target))
 				if strings.HasSuffix(name, ".exe") {
+					programs = append(programs, name)
 					for _, arch := range []string{"x86_64", "i386"} {
 						if shellprefix.IsFile(filepath.Join(p.WineRoot(), "lib/wine", arch+"-windows", name)) {
 							overrides = append(overrides, name)
@@ -1265,7 +1277,17 @@ func apps(p *prefix, assets string) {
 			if len(sorted) > 0 {
 				all = append(all, "\nnative: "+strings.Join(sorted, " ")...)
 			}
-			for _, name := range sorted {
+			// Settings go to every program of the group with some, those
+			// Wine has too (Command Prompt) and the others (Magnifier).
+			var defaulted []string
+			for _, name := range programs {
+				if _, ok := appDefaults[name]; ok && !unique["defaults:"+name] {
+					unique["defaults:"+name] = true
+					defaulted = append(defaulted, name)
+				}
+			}
+			sort.Strings(defaulted)
+			for _, name := range defaulted {
 				for _, d := range appDefaults[name] {
 					all = append(all, "\n"+name+d[0]+": "+d[1]+"="+d[2]...)
 				}
@@ -1289,6 +1311,8 @@ func apps(p *prefix, assets string) {
 				}
 				for _, name := range sorted {
 					p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native")
+				}
+				for _, name := range defaulted {
 					for _, d := range appDefaults[name] {
 						p.reg(`HKCU\Software\Wine\AppDefaults\`+name+d[0], d[1], d[2])
 					}

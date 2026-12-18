@@ -1265,7 +1265,7 @@ index 0000000..9ed4333
 + *
 + * Native windows are xdg-shell toplevels (ids from 0x7f000000, which X never
 + * gives) and X11 windows that are not Wine's (their X window id). Wine's
-+ * windows carry _WIN4WINE_CLASS and _WIN4WINE_HWND (Wine patch 0022); this
++ * windows carry _WIN4WINE_CLASS and _WIN4WINE_HWND (Wine patch 0025); this
 + * reads them over an X connection of its own, without blocking on replies.
 + */
 +#include <assert.h>
@@ -2823,7 +2823,7 @@ index 0000000..9ed4333
 +
 +/*
 + * Wine asks to activate a window that it shows without activation once
-+ * it gets the foreground (a starting program's window: Wine 0241), and
++ * it gets the foreground (a starting program's window: Wine 0242), and
 + * may do so after X mapped it but before the view maps (its first
 + * buffer); the request then activates it as it maps. The desktop and the
 + * taskbar too: Windows 2000's desktop (Progman) maps after its taskbar,
