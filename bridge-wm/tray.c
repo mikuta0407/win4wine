@@ -2086,7 +2086,7 @@ int main(int argc, char **argv)
         pid_t stale = 0;
         char *stale_ipc = NULL;
         host_state previous = previous_host(&harvested, &stale, &stale_ipc);
-        GBusNameOwnerFlags flags = G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE | G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT;
+        GBusNameOwnerFlags flags = G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE;
         if (previous == HOST_OTHER || previous == HOST_ACTIVE)
         {
             if (harvested) g_ptr_array_free(harvested, TRUE);
@@ -2095,7 +2095,7 @@ int main(int argc, char **argv)
         }
         if (previous == HOST_STALE)
         {
-            /* The current owner does not allow replacement (it predates
+            /* The current owner may not allow replacement (it predates
              * ALLOW_REPLACEMENT): end it, then queue for the name it releases.
              * The old host handles SIGTERM; a version that did not would be
              * ended by the signal's default action. */
@@ -2109,7 +2109,8 @@ int main(int argc, char **argv)
                 g_timeout_add(3000, kill_stale, NULL);
             }
             g_timeout_add(6000, stop_waiting, NULL);
-            flags = G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT;
+            /* Queue for the name, but do not make this host replaceable. */
+            flags = G_BUS_NAME_OWNER_FLAGS_NONE;
         }
         else g_free(stale_ipc);
         host.harvested = harvested;
