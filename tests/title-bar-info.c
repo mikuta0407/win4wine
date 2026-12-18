@@ -121,7 +121,7 @@ int main(void)
         printf("SKIP: not the Windows 7 shell session at 96 DPI\n");
         return 0;
     }
-    if (IsThemeActive() && GetSystemMetrics(SM_CYCAPTION) == 22 && GetSystemMetrics(SM_CXFRAME) == 8)
+    if (IsThemeActive() && GetSystemMetrics(SM_CYCAPTION) == 22 && GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) == 8)
         list = basic, count = sizeof(basic) / sizeof(basic[0]);
     else if (!IsThemeActive() && GetSystemMetrics(SM_CYCAPTION) == 19 && GetSystemMetrics(SM_CXFRAME) == 4)
         list = classic, count = sizeof(classic) / sizeof(classic[0]);

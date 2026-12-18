@@ -11,32 +11,42 @@ the reference Windows 7: a program linked for subsystem 6 or later gets
 the full NONCLIENTMETRICS with the border and the padded border apart
 (1 and 4 with Windows 7 Basic), an older one their sum in the border and
 0 padded; the fonts come back as they were set, bytes after the face
-name's end included.
+name's end included. GetSystemMetrics follows the same split: SM_CXFRAME
+and SM_CYFRAME 4 and SM_CXPADDEDBORDER 4 for the former, 8 and 0 for the
+latter (Windows Classic: 4 and 0 for both); the frames themselves stay 8
+pixels (AdjustWindowRectEx) for both.
 Wine before: the padded border was always summed into the border, and
 SPI_SET* zeroed the face name's tail; the two differences were the only
 ones left in the compared bytes (Basic: border 5/0 against 1/4; high
-contrast: the scheme fonts' tails).
+contrast: the scheme fonts' tails). GetSystemMetrics gave every program
+SM_CXFRAME 8 and SM_CXPADDEDBORDER 0.
 Change: in the Windows 7 shell's session, SPI_GETNONCLIENTMETRICS gives
 programs of subsystem 6 or later the full structure's padded border
 apart, and SPI_SET* keeps a font's bytes. uxtheme's saved metrics, read
-back for restoring, accept either form.
+back for restoring, accept either form. GetSystemMetrics(ForDpi) gives
+those programs SM_CXFRAME and SM_CYFRAME without the padded border and
+SM_CXPADDEDBORDER with it; win32u's own frames keep the sum, and uxtheme's
+themed frames add the two back.
 Evidence: Windows 7 Basic, the high contrast themes, Windows Classic and
 Windows 7 stay selected in a new Personalization window and after
 logging in again, as on the reference; the reference's probe linked for
 6.1 sees 1/4, one linked for 5.2 sees 5/0, the same as here.
+tests/frame-metrics.c checks the metrics and the frames, linked for 4.0
+and 6.1, with Windows 7 Basic and Windows Classic, as the reference gives
+them.
 Scope: Windows 7 shell only; other sessions keep the sum and the zeroed
-tail. GetSystemMetrics still gives SM_CXFRAME with the padded border to
-all programs.
+tail.
 ---
- dlls/uxtheme/system.c   |  9 ++++++---
- dlls/win32u/sysparams.c | 29 +++++++++++++++++++++++++----
- 2 files changed, 31 insertions(+), 7 deletions(-)
+ dlls/uxtheme/system.c   |  9 +++++---
+ dlls/uxtheme/window.c   |  5 +++--
+ dlls/win32u/sysparams.c | 57 +++++++++++++++++++++++++++++++++++++++++++------
+ 3 files changed, 60 insertions(+), 11 deletions(-)
 
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 1850a77..4d5c66d 100644
+index 00ef244..1ff1ff9 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
-@@ -508,17 +508,20 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_
+@@ -509,17 +509,20 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_
  
      if (bThemeActive && MSSTYLES_AppliedPaddedBorder() >= 0)
      {
@@ -60,11 +70,33 @@ index 1850a77..4d5c66d 100644
          metrics->non_client_metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
          SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, metrics->non_client_metrics.cbSize,
                                &metrics->non_client_metrics, SPIF_UPDATEINIFILE);
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 3b7c262..7d28a17 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -357,14 +357,15 @@ static BOOL themed_tool_window(DWORD exstyle)
+ /* The frame around a captioned window: the sizing frame's, or the dialog
+  * frame's without WS_THICKFRAME, except in Windows 7, which gives every
+  * top-level captioned window of a program made for Windows Vista and later
+- * (subsystem version 6 or more) the sizing frame's (as win32u does). */
++ * (subsystem version 6 or more) the sizing frame's (as win32u does). Such a
++ * program's SM_CXFRAME leaves out the padded border, as on Windows 7. */
+ static int frame_width(DWORD style, BOOL vertical)
+ {
+     static int wide = -1;
+ 
+     if (wide < 0) wide = win4wine_shell() == WIN4WINE_SHELL_WIN7 && HIWORD(GetProcessVersion(0)) >= 6;
+     if ((style & WS_THICKFRAME) || wide)
+-        return GetSystemMetrics(vertical ? SM_CYFRAME : SM_CXFRAME);
++        return GetSystemMetrics(vertical ? SM_CYFRAME : SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+     return GetSystemMetrics(vertical ? SM_CYDLGFRAME : SM_CXDLGFRAME);
+ }
+ 
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 03788e9..2785ebe 100644
+index 94c495b..c1ff569 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -5379,6 +5379,18 @@ DWORD get_dialog_base_units(void)
+@@ -5384,6 +5384,18 @@ DWORD get_dialog_base_units(void)
                       muldiv( cy, get_system_dpi(), USER_DEFAULT_SCREEN_DPI ));
  }
  
@@ -83,7 +115,7 @@ index 03788e9..2785ebe 100644
  /* adjust some of the raw values found in the registry */
  static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
  {
-@@ -5476,9 +5488,13 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
+@@ -5483,9 +5495,13 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
      WCHAR *ptr;
  
      memcpy( &font, ptr_param, sizeof(font) );
@@ -99,7 +131,7 @@ index 03788e9..2785ebe 100644
          memset( ptr, 0, (font.lfFaceName + LF_FACESIZE - ptr) * sizeof(WCHAR) );
      if (font.lfHeight < 0) font.lfHeight = font_height_to_store( font.lfHeight );
  
-@@ -6285,8 +6301,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+@@ -6297,8 +6313,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
                get_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont );
          if (ret)
          {
@@ -115,3 +147,52 @@ index 03788e9..2785ebe 100644
          }
          normalize_nonclientmetrics( nm );
          break;
+@@ -7699,6 +7720,30 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+     }
+ }
+ 
++/* win4wine: the frame metrics a program reads. Windows 7 gives programs made
++ * for Windows Vista and later (subsystem version 6 or more) the padded
++ * border apart, as in their NONCLIENTMETRICS: SM_CXFRAME without it (4 with
++ * Windows 7 Basic) and SM_CXPADDEDBORDER (4); older programs the sum (8)
++ * and 0. win32u's own frames keep the sum. DPI 0: the thread's. */
++static int program_system_metrics( int index, unsigned int dpi )
++{
++    int padded = 0;
++
++    switch (index)
++    {
++    case SM_CXFRAME:
++    case SM_CYFRAME:
++    case SM_CXPADDEDBORDER:
++        if (!padded_border_apart()) break;
++        if (dpi) get_entry_dpi( &entry_PADDEDBORDERWIDTH, 0, &padded, dpi );
++        else get_entry( &entry_PADDEDBORDERWIDTH, 0, &padded );
++        padded = max( padded, 0 );
++        if (index == SM_CXPADDEDBORDER) return padded;
++        return (dpi ? get_system_metrics_for_dpi( index, dpi ) : get_system_metrics( index )) - padded;
++    }
++    return dpi ? get_system_metrics_for_dpi( index, dpi ) : get_system_metrics( index );
++}
++
+ /***********************************************************************
+  *	     NtUserCallOneParam    (win32u.@)
+  */
+@@ -7736,7 +7781,7 @@ ULONG_PTR WINAPI NtUserCallOneParam( ULONG_PTR arg, ULONG code )
+         return HandleToUlong( get_sys_color_pen(arg) );
+ 
+     case NtUserCallOneParam_GetSystemMetrics:
+-        return get_system_metrics( arg );
++        return program_system_metrics( arg, 0 );
+ 
+     case NtUserCallOneParam_SetKeyboardAutoRepeat:
+         return set_keyboard_auto_repeat( arg );
+@@ -7777,7 +7822,7 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code
+         return get_monitor_info( UlongToHandle(arg1), (MONITORINFO *)arg2, get_thread_dpi() );
+ 
+     case NtUserCallTwoParam_GetSystemMetricsForDpi:
+-        return get_system_metrics_for_dpi( arg1, arg2 );
++        return program_system_metrics( arg1, arg2 );
+ 
+     case NtUserCallTwoParam_MonitorFromRect:
+         return HandleToUlong( monitor_from_rect( (const RECT *)arg1, arg2, get_thread_dpi() ));
