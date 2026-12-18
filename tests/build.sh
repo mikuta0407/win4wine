@@ -34,7 +34,7 @@ compile "$out/stretch-centres-test.exe" "$root/tests/stretch-centres.c" -lgdi32
 compile "$out/size-grip-test.exe" "$root/tests/size-grip.c" -luser32 -lgdi32
 compile "$out/setupapi-delreg-test.exe" "$root/tests/setupapi-delreg.c" -lsetupapi -luser32 -ladvapi32
 compile "$out/stock-fonts-dpi-test.exe" "$root/tests/stock-fonts-dpi.c" -lgdi32 -luser32
-compile "$out/xp-caption-widths-test.exe" "$root/tests/xp-caption-widths.c" -luxtheme -lgdi32 -luser32
+compile "$out/caption-button-widths-test.exe" "$root/tests/caption-button-widths.c" -luxtheme -lgdi32 -luser32
 compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/part-shrink-test.exe" "$root/tests/part-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32

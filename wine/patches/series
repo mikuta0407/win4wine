@@ -223,7 +223,7 @@
 0223-kernelbase-compare-string-stop-on-null.patch
 0224-win32u-scroll-corner-size-grip.patch
 0225-server-hook-counts-removed-hooks.patch
-0226-user32-xp-style-caption-button-widths.patch
+0226-user32-themed-caption-button-widths.patch
 0227-win32u-external-hold-unpainted-surface.patch
 0228-win32u-external-shell-wallpaper-change.patch
 0229-user32-external-xp-shell-icon-file.patch

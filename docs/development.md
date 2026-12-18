@@ -102,7 +102,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/size-grip.c [win2k\|xp\|win7]` | DrawFrameControl のサイズ グリップ（4〜48 ピクセル）の帯と、スクロール バーの角の当たり判定（大きさを変えられる窓・変えられない窓・最大化した窓・子の窓・左のスクロール バー）が実機と同じか（0224。XP・Windows 7・Windows 2000 のセッションで。PASS/FAIL） |
 | `tests/setupapi-delreg.c` | INF の DelReg の行がフラグによらず値を消すか（0208）。Windows 2000 と XP のセッションでは、元に無いファイルを、持ち主が隠れていれば聞かずに飛ばすか（0393。A 版の既定のコールバックで。PASS/FAIL） |
 | `tests/stock-fonts-dpi.c` | 日本語の Windows 2000 と XP のセッションのストック フォント（Terminal・FixedSys・System・MS UI Gothic）の LOGFONT と描く大きさが、96 と 120 DPI で実機と同じか（0061。フォント サイズを変えて再起動した後に。PASS/FAIL） |
-| `tests/xp-caption-widths.c` | Luna の XP のセッションで、SM_CXSIZE・SM_CXSMSIZE・iCaptionWidth が XP の実機と同じ（96 DPI で 25・17・25、120 DPI で 31・21・31）か（0226。PASS/FAIL） |
+| `tests/caption-button-widths.c` | ビジュアル スタイルが有効な XP と Windows 7 のセッションで、SM_CXSIZE・SM_CXSMSIZE・iCaptionWidth が実機と同じか（0226）。XP は 96 DPI で 25・17・25、120 DPI で 31・21・31。Windows 7 はボタンの幅を 21・12・50 にしても、キャプションの高さとスタイルの閉じるボタンの画像から 35・20・35（iSmCaptionWidth は保存した値）。寸法は元に戻します（PASS/FAIL） |
 | `tests/propsheet-actctx.c` | PSP_USEFUSIONCONTEXT のページを、その activation context の中で作る（0178。PASS/FAIL） |
 | `tests/gs-base.c [回数]` | %gs に null のセレクタを読み込んだ後もシステム コールが動く（0193。FSGSBASE の無い CPU で意味があります。PASS/FAIL） |
 | `tests/wallpaper-style.c [X Y]` | 画面のプロパティと同じく壁紙の位置だけを変え、画面の画素ですぐ変わったかを見る（0228。XP のセッションで、画面より小さい壁紙のとき。PASS/FAIL） |

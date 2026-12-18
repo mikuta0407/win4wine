@@ -131,7 +131,7 @@
 | 0001〜0223 | 同じ | （0056、0061、0142、0146、0208 に直しを含めた） |
 | 0224 | （新しい） | `win32u-scroll-corner-size-grip` |
 | 0225 | （新しい） | `server-hook-counts-removed-hooks` |
-| 0226 | （新しい） | `user32-xp-style-caption-button-widths` |
+| 0226 | （新しい） | `user32-themed-caption-button-widths` |
 | 0227〜0392 | 0224〜0389 | （順は同じ） |
 | 0393 | （新しい） | `setupapi-win2k-disk-prompts` |
 

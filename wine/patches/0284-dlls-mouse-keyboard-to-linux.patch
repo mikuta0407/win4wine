@@ -32,10 +32,10 @@ every caller that passes 0 in uiParam, as on Windows.
  3 files changed, 47 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
-index d35a827..4f9cc5e 100644
+index a410895..83945f8 100644
 --- a/dlls/user32/sysparams.c
 +++ b/dlls/user32/sysparams.c
-@@ -281,6 +281,46 @@ static BOOL xp_theme_button_width( BOOL is_small, int *width )
+@@ -303,6 +303,46 @@ static BOOL theme_button_width( BOOL is_small, int height, int *width )
  /***********************************************************************
   *		SystemParametersInfoW (USER32.@)
   */
@@ -82,8 +82,8 @@ index d35a827..4f9cc5e 100644
  BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini )
  {
      BOOL ret = NtUserSystemParametersInfo( action, val, ptr, winini );
-@@ -288,6 +328,7 @@ BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini
-         xp_theme_button_width( FALSE, &((NONCLIENTMETRICSW *)ptr)->iCaptionWidth );
+@@ -313,6 +353,7 @@ BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini
+     }
      if (ret && (action == SPI_SETDESKWALLPAPER || action == SPI_SETDESKPATTERN))
          ret = update_desktop_wallpaper();
 +    if (ret) linux_input_settings( action );
