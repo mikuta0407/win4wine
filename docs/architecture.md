@@ -299,10 +299,10 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
-  起動中のプログラムのポインタもすぐ変わります（パッチ 0373、0373。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
+  起動中のプログラムのポインタもすぐ変わります（パッチ 0374。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
   ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。
   「ハードウェア」タブには Linux のマウスとキーボード（`/proc/bus/input/devices`）が、Windows と同じハードウェア ID の
-  デバイスとして出ます（パッチ 0355。PS/2 なら「PS/2 互換マウス」、USB なら「HID 準拠マウス」）。ドライバの名前や日付は
+  デバイスとして出ます（パッチ 0356。PS/2 なら「PS/2 互換マウス」、USB なら「HID 準拠マウス」）。ドライバの名前や日付は
   シェル自身の msmouse.inf・keyboard.inf・input.inf から読みます（prefix は `C:\windows\inf\win4wine` に置き、Wine 自身の
   ドライバの検索には入れません）。クラスのアイコンはシェル自身の setupapi.dll のもの（XP は `C:\xp\res`、ReactOS は
   `C:\reactos\res`、Windows 7 は `C:\w7\res`）です。ReactOS と Windows 7 のシェルでも同じです。実機との違い: デバイスは
@@ -344,7 +344,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   （`w4w extract` が取り出します）を置きます。XP と Windows 2000 のシェルでは、Wine も Windows と同じく HKLM の値を
   先に読みます（パッチ 0061）。「大きいフォント」にすると、font.inf が前の値を消して（0208）、その大きさのビットマップ
   フォント（8514*.fon など。取り出しで Fonts に入っています）とシステムのフォントを設定し、ファイルが既にあれば Windows と
-  同じく「既存のファイルを使いますか?」と聞きます（0394）。それより前の取り出しには、ファイルを持たない win4wine 自身の
+  同じく「既存のファイルを使いますか?」と聞きます（0395）。それより前の取り出しには、ファイルを持たない win4wine 自身の
   font.inf を置き、利用者ごとの値（HKCU）だけを消します。`w4w display --dpi` は HKCU と HKLM の両方に書きます。ウィンドウの寸法は
   Windows と同じく設定したときの DPI の twip で持つので、DPI を変えた後のタイトル バーやメニューの高さ、フォント、
   ストック フォントは、96 と 120 DPI で XP と Windows 2000 の実機と同じになります。
@@ -364,7 +364,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Wine（パッチ 0283）がサービスの `Type` を NoSync にするので、「インターネット時刻」は次に開いたときから同期がオフと出ます。
   polkit は同期のオフと時刻の設定で 2 回パスワードを聞きます（別の操作のため）。
 - 電源オプション（Windows 7 の powercfg.cpl の詳細設定）: 電源プランは Windows 7 と同じくレジストリの `Control\Power` に
-  あり（パッチ 0341）、`session/screen.c` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
+  あり（パッチ 0342）、`session/screen.c` は Windows 7 のセッションでは XP の電源設定の代わりに使用中のプランの
   「ディスプレイの電源を切る」を DPMS に、「スリープ」（無ければ「休止状態」）を logind のスリープ・休止状態にします
   （電源と電池のどちらの値かは XP と同じく今の電源で決めます）。prefix の system.reg を見張るので、変えると 30 秒ほどで効きます。
   idle-watch はスクリーン セーバーの待ち時間も XP と同じく見ます。
@@ -442,7 +442,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - XP の「ユーザー アカウント」（netplwiz.dll）は netapi32（0170、0262〜0264）を通して `linuxaccounts.dll` にアカウントを頼み、
   `account`（`session/account.c`）が polkit（`pkexec`）で root の補助プログラム（`session/account-root.c` の `win4wine-account` のコピー）を動かして、
   Linux と Samba のアカウントを変えます。Windows 7 の「ユーザー アカウント」（usercpl.dll）も同じプロバイダーの 64bit 版
-  （`C:\w7\bin`）を使い、Wine の 0189、0375〜0381（一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
+  （`C:\w7\bin`）を使い、Wine の 0189、0376〜0382（一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
   （windows7.md）。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
@@ -462,7 +462,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`greeter/shell-lock.c`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
   Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.c` で
   描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
-  スタート メニューのシャットダウンの横のメニューにも「ユーザーの切り替え」があり（0374。Windows 7 の shlwapi が見る
+  スタート メニューのシャットダウンの横のメニューにも「ユーザーの切り替え」があり（0375。Windows 7 の shlwapi が見る
   suite mask と、prefix の複数セッションのライセンスの値）、`WinStationDisconnect` が `lock-request` に `switch` と書き、
   セッションはロックしてから同じくログオン画面を出します。ログオン画面で同じ利用者が入り直すと、LightDM が logind の
   `UnlockSession` を呼び、`logind-watch` がそれを伝えてロック画面を閉じます（パスワードを 2 度聞きません。どのシェルでも）。
@@ -499,7 +499,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - Windows 7 と ReactOS の同じ部品: Windows 7 のセッションでは、`w4w extract-win7` が同じくメディアから Windows 7 自身の
   アクセサリとゲーム、Jet 4.0 と DAO と 32bit の ADO、`gm.dls` を取り出し、`w4w win7` の `apps` と `midi` が入れます
   （[windows7.md](windows7.md)）。MIDI は同じ `swsynth.dll` の 64bit と 32bit を Drivers32 のそれぞれの側に登録します。
-  Windows 7 のプログラムは Windows 7 の Common Controls 6 を使います（Wine の 0345）。ReactOS のセッションでは、ReactOS 自身の
+  Windows 7 のプログラムは Windows 7 の Common Controls 6 を使います（Wine の 0346）。ReactOS のセッションでは、ReactOS 自身の
   アクセサリとゲーム（電卓、ペイント、WordPad、ソリティアなど）を `C:\reactos\apps` に入れます。Microsoft のメディアから取る部品
   （Jet、`gm.dls`、Internet Explorer 6、Windows Media Player）は ReactOS には無いので入りません（[reactos.md](reactos.md)）。
 - タイム ゾーン: 日付と時刻のプロパティで選んだタイム ゾーンが今の Linux のものと同じ時刻になるときは（`Etc/UTC` と `UTC` など）、

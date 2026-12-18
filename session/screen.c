@@ -17,7 +17,7 @@
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch 0340).
+ *    Control\Power in system.reg, Wine patch 0342).
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
  *    screen is unlocked.
