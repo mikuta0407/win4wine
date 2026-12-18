@@ -104,6 +104,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/stock-fonts-dpi.c` | 日本語の Windows 2000 と XP のセッションのストック フォント（Terminal・FixedSys・System・MS UI Gothic）の LOGFONT と描く大きさが、96 と 120 DPI で実機と同じか（0061。フォント サイズを変えて再起動した後に。PASS/FAIL） |
 | `tests/caption-button-widths.c` | ビジュアル スタイルが有効な XP と Windows 7 のセッションで、SM_CXSIZE・SM_CXSMSIZE・iCaptionWidth が実機と同じか（0226）。XP は 96 DPI で 25・17・25、120 DPI で 31・21・31。Windows 7 はボタンの幅を 21・12・50 にしても、キャプションの高さとスタイルの閉じるボタンの画像から 35・20・35（iSmCaptionWidth は保存した値）。寸法は元に戻します（キャプションの幅は保存した値で。Windows 7 向けにリンクするので、パディングを枠に足しません。PASS/FAIL） |
 | `tests/title-bar-info.c` | Windows 7 のセッション（96 DPI、既定の寸法）で、`WM_GETTITLEBARINFOEX` と `GetTitleBarInfo` のタイトル バー・状態・ボタンの四角が実機と同じか（0339。Windows 7 ベーシックとクラシックの両方。PASS/FAIL） |
+| `tests/tool-window-caption.c` | XP（Luna）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、ツール ウィンドウの閉じるボタンの当たり判定、キャプションの当たり判定、四角い角が実機と同じか（0226。PASS/FAIL） |
 | `tests/propsheet-actctx.c` | PSP_USEFUSIONCONTEXT のページを、その activation context の中で作る（0178。PASS/FAIL） |
 | `tests/gs-base.c [回数]` | %gs に null のセレクタを読み込んだ後もシステム コールが動く（0193。FSGSBASE の無い CPU で意味があります。PASS/FAIL） |
 | `tests/wallpaper-style.c [X Y]` | 画面のプロパティと同じく壁紙の位置だけを変え、画面の画素ですぐ変わったかを見る（0228。XP のセッションで、画面より小さい壁紙のとき。PASS/FAIL） |

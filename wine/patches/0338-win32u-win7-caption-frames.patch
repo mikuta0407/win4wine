@@ -35,11 +35,11 @@ unchanged.
  2 files changed, 74 insertions(+), 15 deletions(-)
 
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index ce3e865..5573a20 100644
+index 3ecef3e..63a3e28 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
-@@ -347,6 +347,20 @@ static BOOL themed_tool_window(DWORD exstyle)
-     return (exstyle & WS_EX_TOOLWINDOW) && MSSTYLES_ActiveThemeFormat4();
+@@ -354,6 +354,20 @@ static BOOL themed_tool_window(DWORD exstyle)
+         && (MSSTYLES_ActiveThemeFormat4() || win4wine_shell() == WIN4WINE_SHELL_XP);
  }
  
 +/* The frame around a captioned window: the sizing frame's, or the dialog
@@ -59,7 +59,7 @@ index ce3e865..5573a20 100644
  /* Caption button assets are independent of the classic SM_CXSIZE values.
   * Share their true geometry between painting and hit testing. */
  static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
-@@ -355,7 +369,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+@@ -362,7 +376,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
      SIZE image;
      UINT dpi = GetDpiForWindow(hwnd);
      DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -68,7 +68,7 @@ index ce3e865..5573a20 100644
      /* XP keeps 2px between the buttons and to the frame at every DPI. */
      int gap = 2, padding = 2;
      int width = GetSystemMetrics(SM_CXSIZE), height = GetSystemMetrics(SM_CYSIZE) - 2;
-@@ -363,7 +377,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+@@ -370,7 +384,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
      GetWindowRect(hwnd, &window);
      OffsetRect(&window, -window.left, -window.top);
      *caption = window;
@@ -77,9 +77,9 @@ index ce3e865..5573a20 100644
          + GetSystemMetrics(SM_CYCAPTION) - 1;
      /* XP's caption is SM_CYCAPTION high also when the style's image is lower,
       * and its buttons are two pixels below the frame: Luna's 29 rows with
-@@ -386,8 +400,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
-      * 7 SP1) */
-     if (MSSTYLES_ActiveThemeFormat4() && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
+@@ -393,8 +407,7 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+      * 13x13 for 17x17 on the reference XP machine) */
+     if (themed_tool_window(GetWindowLongW(hwnd, GWL_EXSTYLE)))
      {
 -        caption->bottom = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME)
 -            + GetSystemMetrics(SM_CYSMCAPTION) - 1;
@@ -87,7 +87,7 @@ index ce3e865..5573a20 100644
          width = GetSystemMetrics(SM_CXSMSIZE) - 4;
          height = GetSystemMetrics(SM_CYSMSIZE) - 4;
      }
-@@ -418,8 +431,8 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+@@ -427,8 +440,8 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
      CloseThemeData(theme);
      GetWindowRect(hwnd, &window);
      point.x -= window.left; point.y -= window.top;
@@ -98,7 +98,7 @@ index ce3e865..5573a20 100644
      if (original == HTSYSMENU && point.x >= border_x + GetSystemMetrics(SM_CXSMICON)
          + MulDiv(3, GetDpiForWindow(hwnd), 96)) return HTCAPTION;
      /* XP's public NC hit regions include caption padding around the images.
-@@ -473,7 +486,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+@@ -486,7 +499,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
      GetClientRect(hwnd, &client);
      ClientToScreen(hwnd, &origin);
      OffsetRect(&client, origin.x - window.left, origin.y - window.top);
@@ -107,7 +107,7 @@ index ce3e865..5573a20 100644
      themed_caption_geometry(hwnd, theme, band, buttons);
      /* As draw_non_client stretches the caption image. */
      band->bottom = max(band->bottom, min(border_y + GetSystemMetrics(themed_tool_window(exstyle) ? SM_CYSMCAPTION
-@@ -519,8 +532,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -532,8 +545,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
          saved = SaveDC(dc);
          GetWindowRect(hwnd, &part);
          OffsetRect(&part, -part.left, -part.top);
@@ -118,7 +118,7 @@ index ce3e865..5573a20 100644
          part.right -= border_x + GetSystemMetrics(SM_CXSIZE);
          part.left = part.right - GetSystemMetrics(SM_CXSIZE);
          part.top = border_y + 2;
-@@ -555,8 +568,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -568,8 +581,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      active = caption_active(hwnd);
      maximized = IsZoomed(hwnd) || !!GetPropW(hwnd, L"Win4WineMaximized");
      state = active ? CS_ACTIVE : CS_INACTIVE;

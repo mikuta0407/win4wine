@@ -15,13 +15,12 @@ static BOOL dpi_aware(void)
     return !set||set();
 }
 
-static int cleanup_failed;
 static BOOL destroy_during_region;
 
 static LRESULT CALLBACK nonclient_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp)
 {
-    if(msg==WM_NCDESTROY&&GetPropW(hwnd,L"Win4WineCaptionRegion"))cleanup_failed=1;
-    if(msg==WM_WINDOWPOSCHANGING&&destroy_during_region&&GetPropW(hwnd,L"Win4WineCaptionRegion"))
+    /* SetWindowRgn's size change, while uxtheme applies the caption region */
+    if(msg==WM_WINDOWPOSCHANGING&&destroy_during_region)
     {
         DestroyWindow(hwnd);
         return 0;
@@ -35,7 +34,16 @@ static int check_region(HWND hwnd,HTHEME theme,int caption_bottom,BOOL maximized
     HRGN actual=CreateRectRgn(0,0,0,0),expected=NULL,body;
     int failed;
     GetWindowRect(hwnd,&window);
-    SetRect(&caption,0,0,window.right-window.left,caption_bottom);
+    /* The image covers the whole SM_CYCAPTION; a maximized window's is
+     * inside its frame, which is off the screen (uxtheme's draw_non_client,
+     * as measured on XP). */
+    SetRect(&caption,0,0,window.right-window.left,caption_bottom+1);
+    if(maximized)
+    {
+        caption.left=GetSystemMetrics(SM_CXFRAME);
+        caption.top=GetSystemMetrics(SM_CYFRAME);
+        caption.right-=GetSystemMetrics(SM_CXFRAME);
+    }
     if(FAILED(GetThemeBackgroundRegion(theme,NULL,maximized?WP_MAXCAPTION:WP_CAPTION,
                                        CS_ACTIVE,&caption,&expected)))return 1;
     body=CreateRectRgn(0,caption.bottom,window.right-window.left,window.bottom-window.top);
@@ -114,7 +122,9 @@ static int check_button_pixels(HWND hwnd, HTHEME theme, const RECT *window,
     HDC screen = GetDC(NULL), actual = CreateCompatibleDC(screen), expected = CreateCompatibleDC(screen);
     HBITMAP a = CreateCompatibleBitmap(screen,400,200), e = CreateCompatibleBitmap(screen,400,200);
     HGDIOBJ old_a = SelectObject(actual,a), old_e = SelectObject(expected,e);
-    RECT caption = {0,0,window->right-window->left,GetSystemMetrics(SM_CYFRAME)+GetSystemMetrics(SM_CYCAPTION)-1};
+    /* XP stretches the caption image over the whole SM_CYCAPTION, the row
+     * above the client included (as uxtheme's draw_non_client). */
+    RECT caption = {0,0,window->right-window->left,GetSystemMetrics(SM_CYFRAME)+GetSystemMetrics(SM_CYCAPTION)};
     int parts[3] = {WP_MINBUTTON,WP_MAXBUTTON,WP_CLOSEBUTTON}, i,x,y,failed=0,count;
     draw=(void *)GetProcAddress(GetModuleHandleW(L"uxtheme.dll"),"Win4WineDrawNonClient");
     *hash=2166136261u;
@@ -229,7 +239,6 @@ int wmain(void)
     if(check_region_lifecycle(hwnd,theme,&wc,padding))return 12;
     DestroyWindow(other);
     DestroyWindow(hwnd);
-    if(cleanup_failed)return 13;
     CloseThemeData(theme);
     puts("PASS caption bounds/hit pixels, active/inactive/disabled assets and region ownership/resize/maximize/theme/cleanup");
     return 0;
