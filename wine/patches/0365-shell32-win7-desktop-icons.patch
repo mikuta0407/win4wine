@@ -3,7 +3,7 @@ Subject: [PATCH] shell32: Add the Desktop Icon Settings page of Windows 7's Disp
 
 Purpose: Personalization's Change desktop icons link did nothing.
 Windows behavior: the link runs "desk.cpl,Web,0"; desk.cpl asks the
-Display Control Panel HTML Extensions object (0357) for
+Display Control Panel HTML Extensions object (0358) for
 IShellPropSheetExt and shows the pages its AddPages adds: Desktop Icons,
 dialog 29952 of Windows 7's shell32.dll.mui. Observed on the reference
 Windows 7: the five boxes show and hide Computer, the user's files,
