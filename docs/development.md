@@ -88,23 +88,24 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/msxml-dtd-defaults.c` | DTD が既定値を宣言する属性を、`getAttribute`・`getAttributeNode`・`getQualifiedItem` で取れるか（0197。項目ごとに PASS/FAIL） |
 | `tests/thumbnail-surrogate.c 画像...` | Windows 7 のサムネイルのキャッシュ（thumbcache.dll）に、渡した画像の縮小版を同時に求める（0200。代理プロセスの dllhost.exe で作られる）。それぞれ黒くないか、新しい dllhost.exe が 1 つ以下か（PASS/FAIL）。Windows 7 の prefix で、64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）で動かします |
 | `tests/theme-documentation.c テーマ` | `GetThemeDocumentationProperty` の名前ごとの答え（0203）。Windows 7 の Aero.msstyles では参照機と同じく ThemeName「Aero」、DisplayName「Aero style」、ToolTip「Aero Visual Style」、author「MSX」で、ほかは 0x80070648。Windows でも動きます |
-| `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（0368。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
-| `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（0369。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
-| `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（0370。参照機の Windows 7 と同じ。Windows 7 のセッションで。終わりに元の高さに戻す。PASS/FAIL） |
+| `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（0369。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
+| `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（0370。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（0371。参照機の Windows 7 と同じ。Windows 7 のセッションで。終わりに元の高さに戻す。PASS/FAIL） |
 | `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（0206。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
-| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（0372。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
-| `tests/scheme-cursors.c` | ポインターの配色（`HKCU\Control Panel\Cursors`）を変えて `SPI_SETCURSORS` を送ると、起動中のプログラムの `LoadCursor(NULL, IDC_ARROW)` と `IDC_WAIT` が同じハンドルのまま新しい絵になり、戻すと元の絵になるか（0373。参照機の Windows 7 と同じ。値は元に戻す。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（0373。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/scheme-cursors.c` | ポインターの配色（`HKCU\Control Panel\Cursors`）を変えて `SPI_SETCURSORS` を送ると、起動中のプログラムの `LoadCursor(NULL, IDC_ARROW)` と `IDC_WAIT` が同じハンドルのまま新しい絵になり、戻すと元の絵になるか（0374。参照機の Windows 7 と同じ。値は元に戻す。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/expand-paths.c` | `GetDriveTypeW` がボリュームの GUID のパスでも `C:\` と同じ種類を返し、`ExtractIconExW` と `PrivateExtractIconsW` が `%SystemRoot%` のままのファイル名でアイコンを返すか（0254、0207。参照機の Windows 7 と同じ。どこでも。引数のファイルにも書く。PASS/FAIL） |
 | `tests/listview-positions.c` | 最初に描く前に `LVM_SETITEMPOSITION` で置いたリスト ビューの項目の位置が、描いた後も同じか（0201。参照機の Windows 7 と同じ。PASS/FAIL）。Windows でも動きます |
 | `tests/text-line-feed.c` | DT_SINGLELINE の DrawText が改行文字（CR・LF）を描かず幅にも数えないか（0138。Windows 7 のセッションで。フォントと項目ごとに PASS/FAIL） |
 | `tests/unc-zone.c` | UNC のパスのセキュリティ ゾーン（0199。XP でも動きます。終了コード 0 で PASS） |
 | `tests/stretch-centres.c` | DIB の StretchBlt が、拡大でも縮小でも各画素の中心の下の元の画素を取るか（0056。16 から 12・20・22・24・28、32 から 20・24・40 の縦横。Windows 2000・XP・7 の実機と同じ。XP・Windows 7・Windows 2000 のセッションで。PASS/FAIL） |
 | `tests/size-grip.c [win2k\|xp\|win7]` | DrawFrameControl のサイズ グリップ（4〜48 ピクセル）の帯と、スクロール バーの角の当たり判定（大きさを変えられる窓・変えられない窓・最大化した窓・子の窓・左のスクロール バー）が実機と同じか（0224。XP・Windows 7・Windows 2000 のセッションで。PASS/FAIL） |
-| `tests/setupapi-delreg.c` | INF の DelReg の行がフラグによらず値を消すか（0208）。Windows 2000 と XP のセッションでは、元に無いファイルを、持ち主が隠れていれば聞かずに飛ばすか（0394。A 版の既定のコールバックで。PASS/FAIL） |
+| `tests/setupapi-delreg.c` | INF の DelReg の行がフラグによらず値を消すか（0208）。Windows 2000 と XP のセッションでは、元に無いファイルを、持ち主が隠れていれば聞かずに飛ばすか（0395。A 版の既定のコールバックで。PASS/FAIL） |
 | `tests/stock-fonts-dpi.c` | 日本語の Windows 2000 と XP のセッションのストック フォント（Terminal・FixedSys・System・MS UI Gothic）の LOGFONT と描く大きさが、96 と 120 DPI で実機と同じか（0061。フォント サイズを変えて再起動した後に。PASS/FAIL） |
 | `tests/caption-button-widths.c` | ビジュアル スタイルが有効な XP と Windows 7 のセッションで、SM_CXSIZE・SM_CXSMSIZE・iCaptionWidth が実機と同じか（0226）。XP は 96 DPI で 25・17・25、120 DPI で 31・21・31。Windows 7 はボタンの幅を 21・12・50 にしても、キャプションの高さとスタイルの閉じるボタンの画像から 35・20・35（iSmCaptionWidth は保存した値）。寸法は元に戻します（キャプションの幅は保存した値で。Windows 7 向けにリンクするので、パディングを枠に足しません。PASS/FAIL） |
 | `tests/title-bar-info.c` | Windows 7 のセッション（96 DPI、既定の寸法）で、`WM_GETTITLEBARINFOEX` と `GetTitleBarInfo` のタイトル バー・状態・ボタンの四角が実機と同じか（0339。Windows 7 ベーシックとクラシックの両方。PASS/FAIL） |
 | `tests/tool-window-caption.c` | XP（Luna）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、ツール ウィンドウの閉じるボタンの当たり判定、キャプションの当たり判定、四角い角が実機と同じか（0226。PASS/FAIL） |
+| `tests/frame-hit-test.c` | XP（Luna ブルー）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、8 種類の窓の当たり判定の地図（全部の画素）と `GetTitleBarInfo` のタイトル バーが実機と同じか（0340。PASS/FAIL。1 分ほどかかる） |
 | `tests/propsheet-actctx.c` | PSP_USEFUSIONCONTEXT のページを、その activation context の中で作る（0178。PASS/FAIL） |
 | `tests/gs-base.c [回数]` | %gs に null のセレクタを読み込んだ後もシステム コールが動く（0193。FSGSBASE の無い CPU で意味があります。PASS/FAIL） |
 | `tests/wallpaper-style.c [X Y]` | 画面のプロパティと同じく壁紙の位置だけを変え、画面の画素ですぐ変わったかを見る（0228。XP のセッションで、画面より小さい壁紙のとき。PASS/FAIL） |
