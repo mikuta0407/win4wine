@@ -1,0 +1,79 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a layered window at alpha 0 shows nothing in an external shell session
+
+Purpose: Windows 7's Magnifier collapses its toolbar to the magnifying
+glass a few seconds after another window becomes active; the glass
+appeared, but the toolbar stayed behind it.
+Windows behavior: Magnify.exe fades the toolbar (a layered window) with
+SetLayeredWindowAttributes(LWA_ALPHA), alpha 255 down to 0 in steps, and
+leaves it at 0 without hiding it (traced with +relay). A layered window
+shows nothing where its alpha is 0, and mouse input there goes to the
+windows beneath (Microsoft's documentation of layered windows).
+Wine before: winex11 sets the alpha as _NET_WM_WINDOW_OPACITY, which the
+X11 session's window manager (Composite's automatic redirection) and
+win4wine's labwc do not show (as in patch 0050), so the toolbar stayed
+opaque at alpha 0.
+Change: with WIN4WINE_EXTERNAL_SHELL, a WS_EX_LAYERED window whose
+constant alpha is 0 gets an empty surface shape, so its X window shows
+nothing and gets no input (an X window's input region is within its
+bounding shape); a later alpha above 0 gives it its own shape again.
+Alphas from 1 to 254 still show the window opaque: a fade ends in one
+step at its end.
+Evidence: on an X server (Xvfb) with WIN4WINE_EXTERNAL_SHELL, after
+Notepad became active, Magnifier's toolbar is gone and only the glass
+shows; before the change both showed.
+Scope: only with WIN4WINE_EXTERNAL_SHELL, only layered windows at alpha 0.
+---
+ dlls/win32u/window.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index fd0f12b..c93b507 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2045,11 +2045,31 @@ static NTSTATUS get_window_region( HWND hwnd, BOOL surface, HRGN *region, RECT *
+     return status;
+ }
+ 
++/* win4wine: a layered window whose constant alpha is 0 (SetLayeredWindowAttributes
++ * with LWA_ALPHA) shows nothing on Windows, and mouse input goes through it. winex11
++ * gives that alpha to the window manager as _NET_WM_WINDOW_OPACITY, which the
++ * sessions' window managers do not show, so the window stayed opaque (Windows 7's
++ * Magnifier fades its toolbar to 0 and leaves it there). Such a window gets an empty
++ * shape: nothing is drawn and X sends it no input. Alphas between 1 and 254 stay
++ * opaque. */
++static BOOL alpha_zero_window( HWND hwnd )
++{
++    COLORREF key;
++    DWORD flags;
++    BYTE alpha;
++
++    if (!win4wine_external_shell()) return FALSE;
++    if (!(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED)) return FALSE;
++    if (!NtUserGetLayeredWindowAttributes( hwnd, &key, &alpha, &flags )) return FALSE;
++    return (flags & LWA_ALPHA) && !alpha;
++}
++
+ /***********************************************************************
+  *           update_surface_region
+  */
+ static void update_surface_region( HWND hwnd )
+ {
++    BOOL transparent = alpha_zero_window( hwnd );
+     WND *win = get_win_ptr( hwnd );
+     HRGN region, shape = 0;
+     RECT visible;
+@@ -2057,6 +2077,13 @@ static void update_surface_region( HWND hwnd )
+     if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+     if (!win->surface) goto done;
+ 
++    if (transparent)
++    {
++        shape = NtGdiCreateRectRgn( 0, 0, 0, 0 );
++        window_surface_set_shape( win->surface, shape );
++        NtGdiDeleteObjectApp( shape );
++        goto done;
++    }
+     if (get_window_region( hwnd, FALSE, &shape, &visible )) goto done;
+     if (shape)
+     {

@@ -1,4 +1,4 @@
-/* The property sheet callback's PSCB_BUTTONPRESSED (Wine 0369).
+/* The property sheet callback's PSCB_BUTTONPRESSED (Wine 0371).
  *
  * Common Controls 6 tells a sheet's callback (PSH_USECALLBACK) which button
  * was pressed: PSCB_BUTTONPRESSED (3) with PSBTN_OK, PSBTN_APPLYNOW or

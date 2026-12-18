@@ -1,10 +1,10 @@
-/* Times reading the security of every entry of a folder, which Wine 0120 makes
+/* Times reading the security of every entry of a folder, which Wine 0121 makes
  * read an extended attribute as well.
  *
  *   security-time-test.exe [DIR [ROUNDS]]     DIR defaults to C:\windows\system32
  *
  * Prints the entries and the best round's time in total and per entry. Compare
- * a wineserver started with WIN4WINE_EXTERNAL_SHELL=1 (0120 acts) with one
+ * a wineserver started with WIN4WINE_EXTERNAL_SHELL=1 (0121 acts) with one
  * started without it. */
 #include <windows.h>
 #include <stdio.h>

@@ -8,7 +8,7 @@
  * in Windows Aero) with busy_r.cur, Windows Black's. Each value is put back
  * afterwards, with another SPI_SETCURSORS.
  * Measured on the reference Windows 7. Run it in a Windows 7 session
- * (0374). PASS/FAIL.
+ * (0376). PASS/FAIL.
  */
 #include <windows.h>
 #include <stdio.h>
