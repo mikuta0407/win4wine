@@ -36,6 +36,8 @@ compile "$out/setupapi-delreg-test.exe" "$root/tests/setupapi-delreg.c" -lsetupa
 compile "$out/stock-fonts-dpi-test.exe" "$root/tests/stock-fonts-dpi.c" -lgdi32 -luser32
 compile "$out/caption-button-widths-test.exe" "$root/tests/caption-button-widths.c" -luxtheme -lgdi32 -luser32 -ladvapi32 \
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
+compile "$out/tool-window-caption-test.exe" "$root/tests/tool-window-caption.c" -luxtheme -lgdi32 -luser32 \
+    -Wl,--major-subsystem-version,4,--minor-subsystem-version,0
 compile "$out/title-bar-info-test.exe" "$root/tests/title-bar-info.c" -luxtheme -luser32 \
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
 compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32

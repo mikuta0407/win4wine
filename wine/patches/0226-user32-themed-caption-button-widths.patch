@@ -20,25 +20,33 @@ SPI_SETNONCLIENTMETRICS set (21, 12 or 50; they are stored as set), and
 iSmCaptionWidth is the stored width (17). The caption buttons are those
 widths less 4 (31x17), and a tool window's close button is SM_CXSMSIZE
 and SM_CYSMSIZE less 4 (16x16), two pixels from the frame and from the
-small caption's bottom. Windows 7's styles draw tool windows too: the
-small caption, frame and close button parts, no icon, the title in the
-small caption font a pixel past the frame; other windows without an
-icon start their title two pixels further in (a popup with a caption).
+small caption's bottom. XP's and Windows 7's styles draw tool windows
+too: the small caption, frame and close button parts (Luna's close
+button 13x13 for SM_CXSMSIZE 17 on the reference XP machine), square
+corners, no icon, the title in the small caption font at the frame on
+XP and a pixel past it on Windows 7; WM_NCHITTEST gives HTCLOSE around
+that button (a pixel to its left, to the frame on its right, from the
+frame to the caption's bottom) and HTCAPTION for the rest of the
+caption, its bottom row included. Other windows without an icon start
+their title two pixels further in (a popup with a caption).
 Wine before: the stored widths, 18 at 96 DPI and 23 at 120 DPI on XP.
 On Windows 7 uxtheme computed the widths only when it applied the style;
 Personalization's themes then set 21, which made the buttons square
 (17x17), a tool window's close button was drawn at the caption
-buttons' size, and tool windows kept the classic caption (a grey
-gradient) and frame.
+buttons' size. Tool windows kept the classic caption (a gradient) and
+frame in both, XP's with the big close button's image on it, and the
+classic hit regions (a 25 pixel wide close button, the caption's bottom
+row HTNOWHERE).
 Change: uxtheme notes XP's CaptionBarHeight and SmCaptionBarWidth
 (Win4WineCaptionButtonWidth, Win4WineSmCaptionButtonWidth) and Windows
 7's close button image sizes (Win4WineCaptionButtonImage,
 Win4WineSmCaptionButtonImage, MAKELONG(cx, cy)) in the theme manager's
 key while a style is active; user32's GetSystemMetrics and
 SystemParametersInfoW give the widths from them. Applying a Windows 7
-style no longer stores the small caption width. uxtheme draws a Windows
-7 tool window's caption and frame with the small caption parts, its
-close button with the small caption button's size and image.
+style no longer stores the small caption width. uxtheme draws an XP or
+Windows 7 tool window's caption and frame with the small caption parts,
+its region from the small caption, its close button with the small
+caption button's size and image, and hit tests its caption.
 uxtheme's Classic functions and its own reads call win32u
 directly.
 Evidence: nm.exe's SM_CXSIZE, SM_CXSMSIZE and iCaptionWidth equal the
@@ -46,7 +54,10 @@ reference XP machine's at 96 and 120 DPI with Luna; cbset.exe's values
 and cb.exe's buttons (TITLEBARINFOEX, pixels) equal the reference
 Windows 7's with Windows 7 Basic, also after Personalization applied
 it; fr4.exe's and fr6.exe's tool windows and titles equal the
-reference's pixels; tests/caption-button-widths.c checks both.
+reference's pixels; tw.exe's six tool windows equal the reference XP
+machine's pixels, and tw2.exe's close buttons hit as on the reference
+XP and Windows 7 machines; tests/caption-button-widths.c and
+tests/tool-window-caption.c check both.
 Scope: the XP and Windows 7 shell sessions with a visual style.
 
 ---
@@ -56,8 +67,8 @@ Scope: the XP and Windows 7 shell sessions with a visual style.
  dlls/uxtheme/msstyles.c     |  32 ++++++-------
  dlls/uxtheme/system.c       | 108 +++++++++++++++++++++++++++++++++++++++++++-
  dlls/uxtheme/uxtheme.spec   |   6 +--
- dlls/uxtheme/window.c       |  74 +++++++++++++++++++++---------
- 7 files changed, 247 insertions(+), 46 deletions(-)
+ dlls/uxtheme/window.c       | 102 +++++++++++++++++++++++++++++------------
+ 7 files changed, 268 insertions(+), 53 deletions(-)
 
 diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
 index 8e99a2c..a410895 100644
@@ -437,45 +448,79 @@ index 2d0237c..d40d7bf 100644
  47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
  48 stdcall -noname GetThemeParseErrorInfo(ptr)
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index d2a0f6a..ce3e865 100644
+index d2a0f6a..3ecef3e 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
-@@ -308,7 +308,12 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+@@ -30,6 +30,7 @@
+ #include "wine/win4wine.h"
+ 
+ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3]);
++static BOOL themed_tool_window(DWORD exstyle);
+ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target);
+ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint);
+ 
+@@ -127,7 +128,7 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption,
+     HRGN current, shape = NULL, body = NULL, copy = NULL;
+     RECT window;
+     DWORD process;
+-    int kind;
++    int kind, part;
+     BOOL applied;
+ 
+     GetWindowThreadProcessId(hwnd, &process);
+@@ -163,8 +164,13 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption,
+     }
+ 
+     GetWindowRect(hwnd, &window);
+-    if (FAILED(GetThemeBackgroundRegion(theme, NULL, maximized ? WP_MAXCAPTION : WP_CAPTION,
+-                                        CS_ACTIVE, caption, &shape))) goto done;
++    /* A tool window's shape is its small caption's: Luna's has square corners
++     * (on the reference XP machine). */
++    if (themed_tool_window(GetWindowLongW(hwnd, GWL_EXSTYLE)))
++        part = maximized ? WP_SMALLMAXCAPTION : WP_SMALLCAPTION;
++    else
++        part = maximized ? WP_MAXCAPTION : WP_CAPTION;
++    if (FAILED(GetThemeBackgroundRegion(theme, NULL, part, CS_ACTIVE, caption, &shape))) goto done;
+     body = CreateRectRgn(0, caption->bottom, window.right - window.left, window.bottom - window.top);
+     if (!body || CombineRgn(shape, shape, body, RGN_OR) == ERROR) goto done;
+     if (region && region->managed && EqualRgn(current, shape)) goto done;
+@@ -308,7 +314,11 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
              break;
          }
          themed_caption_geometry(hwnd, theme, &caption, buttons);
 -        if (type == CAPTION_CLOSE_BUTTON) { part = WP_CLOSEBUTTON; expected = HTCLOSE; index = 0; }
 +        if (type == CAPTION_CLOSE_BUTTON)
 +        {
-+            part = MSSTYLES_ActiveThemeFormat4() && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
-+                ? WP_SMALLCLOSEBUTTON : WP_CLOSEBUTTON;
++            part = themed_tool_window(GetWindowLongW(hwnd, GWL_EXSTYLE)) ? WP_SMALLCLOSEBUTTON : WP_CLOSEBUTTON;
 +            expected = HTCLOSE; index = 0;
 +        }
          else if (type == CAPTION_MIN_BUTTON) { part = WP_MINBUTTON; expected = HTMINBUTTON; index = 2; }
          else
          {
-@@ -335,6 +340,13 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+@@ -335,6 +345,15 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
      CloseThemeData(theme);
  }
  
-+/* Windows 7's styles draw tool windows too: the small caption and frame
-+ * parts, only the small close button, no icon, the small caption font. */
++/* XP's and Windows 7's styles draw tool windows too: the small caption and
++ * frame parts, only the small close button, no icon, the small caption font
++ * (Luna's on the reference XP machine). */
 +static BOOL themed_tool_window(DWORD exstyle)
 +{
-+    return (exstyle & WS_EX_TOOLWINDOW) && MSSTYLES_ActiveThemeFormat4();
++    return (exstyle & WS_EX_TOOLWINDOW)
++        && (MSSTYLES_ActiveThemeFormat4() || win4wine_shell() == WIN4WINE_SHELL_XP);
 +}
 +
  /* Caption button assets are independent of the classic SM_CXSIZE values.
   * Share their true geometry between painting and hit testing. */
  static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
-@@ -369,6 +381,16 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+@@ -369,6 +388,16 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
          width = height = GetSystemMetrics(SM_CYSIZE) - 4;
          if (MSSTYLES_ActiveThemeFormat4()) width = GetSystemMetrics(SM_CXSIZE) - 4;
      }
-+    /* Windows 7's tool windows: the small caption, its button 4px less than
-+     * SM_CXSMSIZE by SM_CYSMSIZE (16x16 for 20x20, TITLEBARINFOEX on Windows
-+     * 7 SP1) */
-+    if (MSSTYLES_ActiveThemeFormat4() && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
++    /* Tool windows: the small caption, its button 4px less than SM_CXSMSIZE
++     * by SM_CYSMSIZE (16x16 for 20x20, TITLEBARINFOEX on Windows 7 SP1; Luna's
++     * 13x13 for 17x17 on the reference XP machine) */
++    if (themed_tool_window(GetWindowLongW(hwnd, GWL_EXSTYLE)))
 +    {
 +        caption->bottom = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME)
 +            + GetSystemMetrics(SM_CYSMCAPTION) - 1;
@@ -485,7 +530,39 @@ index d2a0f6a..ce3e865 100644
      buttons[0].right = window.right - border_x - 2;
      buttons[0].left = buttons[0].right - width;
      buttons[0].bottom = caption->bottom - padding;
-@@ -444,7 +466,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+@@ -387,9 +416,11 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+     POINT point = {(short)LOWORD(coordinates), (short)HIWORD(coordinates)};
+     HTHEME theme;
+     int border_x, border_y, left, margin;
++    BOOL tool;
+     if (!win4wine_external_shell() || !IsThemeActive()
+         || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU)
+-        || (style & WS_CHILD) || (exstyle & WS_EX_TOOLWINDOW)) return original;
++        || (style & WS_CHILD) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle))) return original;
++    tool = themed_tool_window(exstyle);
+     theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
+     if (!theme) return original;
+     themed_caption_geometry(hwnd, theme, &caption, buttons);
+@@ -409,11 +440,15 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+     buttons[2].left -= margin;
+     buttons[0].top = buttons[1].top = buttons[2].top = border_y;
+     buttons[0].bottom = buttons[1].bottom = buttons[2].bottom = caption.bottom;
+-    left = style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) ? buttons[2].left
++    /* A tool window has only the close button (XP's hit regions are the
++     * same around Luna's small one), and the rest of its caption is the
++     * caption, also where the classic close button would be. */
++    left = tool ? border_x : style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) ? buttons[2].left
+         : exstyle & WS_EX_CONTEXTHELP ? buttons[1].left : buttons[0].left;
+-    if (point.x < left || point.x >= window.right - window.left - border_x
+-        || point.y < border_y || point.y >= border_y + GetSystemMetrics(SM_CYCAPTION)) return original;
++    if (point.x < left || point.x >= window.right - window.left - border_x || point.y < border_y
++        || point.y >= border_y + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION)) return original;
+     if (PtInRect(&buttons[0], point)) return HTCLOSE;
++    if (tool) return HTCAPTION;
+     if (!(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) && (exstyle & WS_EX_CONTEXTHELP))
+         return PtInRect(&buttons[1], point) ? HTHELP : HTCAPTION;
+     if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
+@@ -444,7 +479,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
      int border_y;
  
      if (!win4wine_external_shell() || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) ||
@@ -494,7 +571,7 @@ index d2a0f6a..ce3e865 100644
          return FALSE;
      if (!(theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd)))) return FALSE;
      GetWindowRect(hwnd, &window);
-@@ -454,7 +476,9 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+@@ -454,7 +489,9 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
      border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
      themed_caption_geometry(hwnd, theme, band, buttons);
      /* As draw_non_client stretches the caption image. */
@@ -505,7 +582,7 @@ index d2a0f6a..ce3e865 100644
      CloseThemeData(theme);
      return TRUE;
  }
-@@ -467,7 +491,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -467,7 +504,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
      RECT window, client, caption, background, part, text, buttons[3];
      POINT origin;
@@ -514,7 +591,7 @@ index d2a0f6a..ce3e865 100644
      int saved, border_x, border_y, caption_height, state;
      LOGFONTW lf;
      HFONT font = NULL;
-@@ -477,11 +501,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -477,11 +514,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
  
      if (!win4wine_external_shell()
          || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
@@ -528,7 +605,7 @@ index d2a0f6a..ce3e865 100644
      if (!IsThemeActive())
      {
          UINT flags = DFCS_CAPTIONRESTORE;
-@@ -532,12 +557,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -532,12 +570,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      state = active ? CS_ACTIVE : CS_INACTIVE;
      border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
      border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
@@ -543,7 +620,7 @@ index d2a0f6a..ce3e865 100644
      /* XP draws a maximized window's caption inside its frame, which is off
       * the screen, so the image's edges are the screen's (Luna's Blue and
       * Silver on the reference XP machine). */
-@@ -553,13 +578,16 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -553,13 +591,16 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      /* A target clipped to the borders skips the caption, the costly part. */
      caption_visible = RectVisible(dc, &caption);
      if (caption_visible)
@@ -564,7 +641,7 @@ index d2a0f6a..ce3e865 100644
      if (!caption_visible) goto done;
  
      text = caption;
-@@ -579,7 +607,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -579,7 +620,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
                           GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
                           LR_DEFAULTCOLOR | LR_SHARED);
      /* SetWindowThemeAttribute: Windows 7's folder windows draw neither */
@@ -573,7 +650,7 @@ index d2a0f6a..ce3e865 100644
      if (icon && (style & WS_SYSMENU))
      {
          int width = GetSystemMetrics(SM_CXSMICON), height = GetSystemMetrics(SM_CYSMICON);
-@@ -587,9 +615,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -587,9 +628,13 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
                     icon, width, height, 0, NULL, DI_NORMAL);
          text.left += width + 4;
      }
@@ -582,14 +659,15 @@ index d2a0f6a..ce3e865 100644
 -    else if (win4wine_shell() == WIN4WINE_SHELL_XP)
 +    /* XP and Windows 7 start the title two pixels further in without an icon
 +     * (a message box's on the reference XP machine, a popup's with a caption
-+     * on Windows 7); Windows 7's tool windows a pixel past the frame */
++     * on Windows 7); tool windows' at the frame on XP, a pixel past it on
++     * Windows 7 */
 +    else if (tool)
-+        text.left -= 1;
++        text.left -= win4wine_shell() == WIN4WINE_SHELL_XP ? 2 : 1;
 +    else if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
          text.left += 2;
      /* A maximized window's title moves by the difference between the two
       * parts' caption margins (Luna Silver's 10 and 4: six pixels further in
-@@ -613,10 +644,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -613,10 +658,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
          part = buttons[0];
          button_state = (close_state == (UINT)-1 || (close_state & (MF_DISABLED | MF_GRAYED)))
              ? CBS_DISABLED : hit == HTCLOSE ? (GetKeyState(VK_LBUTTON) < 0 ? CBS_PUSHED : CBS_HOT) : CBS_NORMAL;
@@ -604,7 +682,7 @@ index d2a0f6a..ce3e865 100644
          {
              part = buttons[1];
              button_state = !(style & WS_MAXIMIZEBOX) ? MAXBS_DISABLED
-@@ -646,7 +678,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -646,7 +692,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      {
          NONCLIENTMETRICSW ncm = {sizeof(ncm)};
          if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
@@ -613,7 +691,7 @@ index d2a0f6a..ce3e865 100644
          else if (SUCCEEDED(GetThemeSysFont(theme, TMT_CAPTIONFONT, &lf)))
              font = CreateFontIndirectW(&lf);
      }
-@@ -655,8 +687,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+@@ -655,8 +701,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      title[0] = 0;
      if (!(options & WTNCA_NODRAWCAPTION)) GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
      SetTextColor(dc, GetThemeSysColor(theme, active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT));
