@@ -21,7 +21,7 @@ Program Files' Windows NT and Microsoft Games, also under Program Files
 Programs installed elsewhere keep Wine's.
 Evidence: +loaddll shows only C:\w7\comctl32.dll in System Properties; the
 Computer Name tab and its Change dialog work, and a new name reaches the
-Linux host name through patch 0286. Windows 7's Calculator opens with its
+Linux host name through patch 0290. Windows 7's Calculator opens with its
 buttons.
 Scope: the Windows 7 session (WIN4WINE_SHELL=win7), only those programs.
 ---

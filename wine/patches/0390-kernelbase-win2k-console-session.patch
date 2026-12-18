@@ -3,7 +3,7 @@ Subject: [PATCH] kernelbase: Windows 2000's console session is session 0
 
 Purpose: Windows 2000's Power Options (powercfg.cpl from the user's
 media) did not start and was missing from the Control Panel
-(yuyukkuri's PR #14 found the cause; its 0160 numbered every pre-Vista
+(yuyukkuri's PR #14 found the cause; its 0159 numbered every pre-Vista
 prefix's sessions from 0 in the server).
 Windows behavior: up to Windows XP and Server 2003 the console session is
 session 0; Windows Vista reserves session 0 for services and gives the

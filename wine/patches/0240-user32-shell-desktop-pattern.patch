@@ -3,7 +3,7 @@ Subject: [PATCH] user32: the shell's desktop shows the pattern set in another pr
 
 Purpose: a pattern chosen in Windows 2000's Display Properties showed in
 its preview but not on the desktop (found by yuyukkuri's PR #14, patch
-0238).
+0212).
 Windows behavior: the desktop has one pattern, as it has one wallpaper:
 SPI_SETDESKPATTERN from any program repaints the desktop with it.
 Wine before: with the external shell, the shell paints the desktop in

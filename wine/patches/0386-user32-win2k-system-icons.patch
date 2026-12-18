@@ -8,7 +8,7 @@ Windows 2000's explorer loads the Start button's flag as
 LoadImageW(NULL, MAKEINTRESOURCE(105), IMAGE_ICON, ...).
 Wine before: Wine's own icons; a load by number 100 to 105 without a
 module found nothing, and the Start button had no flag.
-Change: as for XP and Windows 7 (0146/0134), in the Windows 2000 shell's
+Change: as for XP and Windows 7 (0146/0133), in the Windows 2000 shell's
 session the system icons come from Windows 2000's user32.dll, kept as
 data in C:\win2k\res\user32-win2k.dll; numbers 100 to 105 without a module
 load those icons too.

@@ -3,7 +3,7 @@ Subject: [PATCH] kernelbase, srvsvc, services: ReactOS's System Properties names
 
 Purpose: ReactOS's own System Properties (sysdm.cpl, netid.dll, from the
 ReactOS ISO) shows and sets the Linux system's name and description, as
-XP's does with patch 0264.
+XP's does with patch 0290.
 Windows behavior: Tcpip\Parameters keeps the host name and DNS domain in
 use (Hostname, Domain) and the ones for the next start (NV Hostname,
 NV Domain), which SetComputerNameEx sets. The Server service keeps the

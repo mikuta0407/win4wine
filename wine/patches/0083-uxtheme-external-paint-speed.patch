@@ -3,7 +3,7 @@ Subject: [PATCH] uxtheme, user32: paint Luna frames and theme parts with fewer b
 
 Purpose: let the XP shell's windows (Luna) and the bridge's frames resize
 smoothly, also in virtual machines without a GPU.
-Wine before (with 0069-0069): each step of a resize painted the frame
+Wine before (with 0069-0073): each step of a resize painted the frame
 twice: on WM_NCPAINT, then all of it again when 0070 updated the caption
 region on WM_WINDOWPOSCHANGED. DefWindowProc drew the classic caption, with
 themed buttons, under the Luna caption that covered it right after. Every

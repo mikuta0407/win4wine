@@ -3,7 +3,7 @@ Subject: [PATCH] user32: average the source pixels when shrinking an icon
 
 Purpose: programs whose icons hold only a 32x32 image (FreeCell,
 Minesweeper) showed black silhouettes as small icons in menus
-(yuyukkuri's PR #14, patch 0176).
+(yuyukkuri's PR #14, patch 0175).
 Windows behavior: measured on XP with a self-written probe (32x32 icons
 of 4 and 24 bpp with random pixels, made at 16x16 and 20x20 with
 CreateIconFromResourceEx): at 16x16 the color plane is the 2x2 box

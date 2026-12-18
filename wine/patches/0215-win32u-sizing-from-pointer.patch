@@ -2,7 +2,7 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u: size windows from the pointer; the taskbar's pointer may leave the work area
 
 Purpose: Windows 2000's taskbar could not be made taller by a slow drag,
-nor smaller at all (found by yuyukkuri's PR #14, whose patch 0215 did
+nor smaller at all (found by yuyukkuri's PR #14, whose patch 0214 did
 the first part for the Windows 2000 taskbar).
 Windows behavior, measured on XP with self-written probes:
 - A window whose WM_SIZING snaps its height to 50 pixels, its bottom

@@ -2,7 +2,7 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u: the classic caption's gradient where Windows puts it
 
 Purpose: a classic caption's gradient started and ended 2 pixels too far
-left (found by yuyukkuri's PR #14, patch 0178, on Windows 2000's
+left (found by yuyukkuri's PR #14, patch 0177, on Windows 2000's
 Minesweeper and Solitaire).
 Windows behavior: measured on XP with a self-written probe, the caption
 of 400 and 250 pixel wide windows drawn classic through SetWindowTheme

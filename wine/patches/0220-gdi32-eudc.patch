@@ -2,8 +2,8 @@ From: yuyukkuri <yuyukkuri@users.noreply.github.com>
 Subject: [PATCH] gdi32: EnableEUDC loads the user's EUDC font
 
 Purpose: the Private Character Editor (eudcedit.exe) saves the
-characters the user draws (yuyukkuri's PR #14, 0186), and they show
-their new shapes in its process after a save (PR #14, 0204).
+characters the user draws (yuyukkuri's PR #14, 0185), and they show
+their new shapes in its process after a save (PR #14, 0203).
 Windows behavior: EnableEUDC(TRUE) loads the EUDC font registered for
 the process's ANSI code page (HKCU\EUDC\<code page>,
 SystemDefaultEUDCFont); a disable and enable reloads it, which is how

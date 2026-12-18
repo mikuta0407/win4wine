@@ -2,8 +2,8 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u: step rectangle gradients as Windows does
 
 Purpose: gradients, Windows 2000's caption among them, were a unit too
-bright at some points (found by yuyukkuri's PR #14, patches 0181 and
-0202, on Windows 2000's caption).
+bright at some points (found by yuyukkuri's PR #14, patches 0180 and
+0201, on Windows 2000's caption).
 Windows behavior: measured on XP with a self-written probe, GradientFill
 with GRADIENT_FILL_RECT_H and _V into a 32 bpp DIB, six runs of 37 to
 700 pixels with 8-bit and 16-bit vertex colours, rising and falling: each

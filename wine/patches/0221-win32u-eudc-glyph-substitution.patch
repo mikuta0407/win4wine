@@ -2,7 +2,7 @@ From: yuyukkuri <yuyukkuri@users.noreply.github.com>
 Subject: [PATCH] win32u: text draws the user's EUDC characters
 
 Purpose: characters made in the Private Character Editor show in
-ordinary text (yuyukkuri's PR #14, 0191).
+ordinary text (yuyukkuri's PR #14, 0190).
 Windows behavior (measured by the PR on Windows 2000, MS UI Gothic and
 a registered EUDC font): a process substitutes EUDC glyphs without
 calling EnableEUDC when a default EUDC font is registered;

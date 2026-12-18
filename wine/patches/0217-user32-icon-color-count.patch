@@ -3,7 +3,7 @@ Subject: [PATCH] user32: of images as deep, choose the icon with more colors
 
 Purpose: FreeCell's icon showed its 8-color image instead of its
 16-color one, its greys too dark (found by yuyukkuri's PR #14, patch
-0177).
+0176).
 Windows behavior: measured on XP with hand-built icon directories passed
 to LookupIconIdFromDirectoryEx (6 groups, sizes 16, 32 and 48, color and
 LR_MONOCHROME): of the images nearest in size, the one nearest the

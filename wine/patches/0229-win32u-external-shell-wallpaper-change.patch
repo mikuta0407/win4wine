@@ -30,7 +30,7 @@ path changed: Center to Stretch showed from the next login. win32u counts
 each wallpaper it is told of in a process (a Wine-private
 NtUserCallNoParam code returns the count), and PaintDesktop loads the
 wallpaper and its style again when the count has changed: one call per
-paint, with no registry read (from LunaticOS, its 0155).
+paint, with no registry read (from LunaticOS, its 0154).
 Scope: external shell opt-in only.
 ---
  dlls/user32/desktop.c        |  9 ++++++++-
