@@ -35,7 +35,7 @@ Windows 7's x64 explorer runs as C:\w7\w7-explorer.exe, a 64-bit process.
 Its shell DLLs are kept in C:\w7\native and placed in system32, each with
 its MUI file in the language's folder (system32\ja-JP\shell32.dll.mui), as
 Windows 7 keeps them; Wine reads MUI files (patch 0102). Windows 7's Common
-Controls 6 is C:\w7\comctl32.dll, beside the shell (patch 0126); Wine's own
+Controls 6 is C:\w7\comctl32.dll, beside the shell (patch 0127); Wine's own
 assembly stays every other program's. The files are placed as they are on
 the media, under the names the prefix uses. Every program of the prefix gets
 the DLLs that a file dialog needs (DllOverrides native,builtin: Windows

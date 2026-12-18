@@ -173,7 +173,7 @@ var (
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
 		"sndvol32.exe", "sysdm.cpl", "netid.dll"}
-	// The INFs of the mouse and keyboard devices that Wine patch 0354 makes of the
+	// The INFs of the mouse and keyboard devices that Wine patch 0358 makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 	// XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -313,7 +313,7 @@ func registry(language string) *xpprefix.Reg {
 	// extraction without it leaves XP Explorer with Wine's too.
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "actxprxy", "builtin")
 	// The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-	// patch 0354; extras() places it).
+	// patch 0358; extras() places it).
 	r.Add(`HKLM\Software\Wine\Setupapi`, "ClassIcons", `C:\xp\res\setupapi.dll`)
 	r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, "actxprxy", "native,builtin")
 	for _, t := range trayInterfaces {
@@ -359,7 +359,7 @@ func registry(language string) *xpprefix.Reg {
 	r.AddMulti(associations, "CutList", []string{"Application File", "MFC Application"})
 	// A Control Panel item opened by its file (Run's desk.cpl, a shortcut) runs
 	// where XP's Control Panel and desktop run it: C:\windows\rundll32.exe,
-	// beside XP's common controls 6 (Wine patch 0153).
+	// beside XP's common controls 6 (Wine patch 0154).
 	r.Add(`HKCR\cplfile\shell\cplopen\command`, def, `C:\windows\rundll32.exe shell32.dll,Control_RunDLL "%1",%*`)
 	// XP's .theme files name their visual style with %ResourceDir%.
 	r.Add(`HKLM\System\CurrentControlSet\Control\Session Manager\Environment`, "ResourceDir",
@@ -421,7 +421,7 @@ func registry(language string) *xpprefix.Reg {
 	if language == "ja" {
 		// Japanese text in a font without it (Notepad's FixedSys): Windows
 		// takes the characters from MS Gothic; Wine's Uniscribe, which edit
-		// controls draw with, from SimSun, which the prefix lacks (Wine 0185
+		// controls draw with, from SimSun, which the prefix lacks (Wine 0186
 		// puts the text on the line's baseline). The scripts' tags: hani, kana.
 		for _, tag := range []string{"696e6168", "616e616b"} {
 			r.Add(`HKCU\Software\Wine\Uniscribe\Fallback`, tag, "MS Gothic")
@@ -608,13 +608,13 @@ func sharingRegistry() *xpprefix.Reg {
 	r.Add(`HKLM\System\CurrentControlSet\Control\Lsa`, "ForceGuest", "1", "REG_DWORD")
 	r.Add(`HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity`, "SrvsvcDefaultShareInfo",
 		hex.EncodeToString(readOnlyShare), "REG_BINARY")
-	// Wine's netapi32 passes the shares to ours (patch 0259).
+	// Wine's netapi32 passes the shares to ours (patch 0261).
 	r.Add(`HKLM\Software\win4wine`, "ShareProvider", `C:\xp\bin\linuxshare.dll`)
 	return r
 }
 
 // accountsRegistry: Wine's netapi32 passes XP's User Accounts over the Linux
-// users to ours (patch 0262): linuxaccounts.dll, which the account helper
+// users to ours (patch 0264): linuxaccounts.dll, which the account helper
 // of session/account.c serves.
 func accountsRegistry() *xpprefix.Reg {
 	r := xpprefix.NewReg()
@@ -1336,7 +1336,7 @@ func copyFiles(assets, prefix string) {
 		must(pyshutil.CopyTree(filepath.Join(assets, "data"), filepath.Join(xp, "data"), true))
 	}
 	// Ours, so that XP Explorer's stage() keeps the common controls 6 assembly
-	// in winsxs and puts XP's comctl32 beside rundll32 (Wine patch 0153).
+	// in winsxs and puts XP's comctl32 beside rundll32 (Wine patch 0154).
 	must(xputil.WriteText(filepath.Join(prefix, ".patched-wine"), "1\n"))
 }
 

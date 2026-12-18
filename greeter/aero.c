@@ -1,6 +1,6 @@
 /* Windows 7's aero.msstyles for cairo (aero.h).
  *
- * A format 4 theme has no ini text (Wine patch 0113 reads the same): VMAP
+ * A format 4 theme has no ini text (Wine patch 0114 reads the same): VMAP
  * names the variants, CMAP the classes, and a VARIANT resource holds the
  * properties as records of property id, type, class (an index into CMAP),
  * part, state, a resource id and the size of the data that follows, padded to

@@ -1,6 +1,6 @@
 // Package winedacl is the part of tests/lib/wine_dacl.py the tools use:
 // Wine's stored access list, the extended attribute user.wine.dacl (patch
-// 0120): 4 bytes of control flags (little-endian), then the ACL as Windows
+// 0121): 4 bytes of control flags (little-endian), then the ACL as Windows
 // has it.
 package winedacl
 
