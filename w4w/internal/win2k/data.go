@@ -48,7 +48,7 @@ var wineCpls = []string{"appwiz", "joy"}
 //
 // DLLs the applets import, staged beside them: intl needs syssetup
 // (which itself needs sfcfiles), main and mmsys need devmgr, powercfg
-// needs batmeter (and powrprof: Wine's builtin, with Wine patch 0282).
+// needs batmeter (and powrprof: Wine's builtin, with Wine patch 0285).
 // inetcplc is inetcpl's MUI satellite (its dialog templates live
 // there), gcdef and vjoy are joy's support files; the applets load
 // all three by name from the system directory.
@@ -77,7 +77,7 @@ var menuResourceDlls = []string{"sp3res.dll"}
 // the Fonts folder by stage_components(); a face the shell or an
 // application names that is missing renders in a host substitute
 // with different glyphs.
-var fontFiles = []string{"app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf", "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "coure.fon", "couri.ttf", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf", "jsmalle.fon", "l_10646.ttf", "lucon.ttf", "marlett.ttf", "micross.ttf", "modern.fon", "msgothic.ttc", "msmincho.ttc", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "roman.fon", "script.fon", "serife.fon", "sserife.fon", "symbol.ttf", "symbole.fon", "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf", "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "webdings.ttf", "wingding.ttf"}
+var fontFiles = []string{"8514fix.fon", "8514oem.fon", "8514sys.fon", "app850.fon", "app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf", "cga40850.fon", "cga40woa.fon", "cga80850.fon", "cga80woa.fon", "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "coure.fon", "courf.fon", "couri.ttf", "dosapp.fon", "ega40850.fon", "ega40woa.fon", "ega80850.fon", "ega80woa.fon", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf", "j8514fix.fon", "j8514oem.fon", "j8514sys.fon", "jsmalle.fon", "jsmallf.fon", "jvgafix.fon", "jvgasys.fon", "l_10646.ttf", "lucon.ttf", "marlett.ttf", "micross.ttf", "modern.fon", "msgothic.ttc", "msmincho.ttc", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "roman.fon", "script.fon", "serife.fon", "seriff.fon", "smalle.fon", "smallf.fon", "sserife.fon", "sseriff.fon", "symbol.ttf", "symbole.fon", "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf", "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "vga850.fon", "vga860.fon", "vga863.fon", "vga865.fon", "vga932.fon", "vgafix.fon", "vgaoem.fon", "vgasys.fon", "webdings.ttf", "wingding.ttf"}
 
 // APP_FILES.
 //
@@ -211,7 +211,7 @@ var classDlls = []string{"batt", "mdminst", "netcfgx", "sti_ci", "msports"}
 //
 // Network drives and sharing (`w4w extract-win2k` since EXTRACT_VERSION 43):
 // mprui.dll's Map Network Drive and Disconnect dialogs, which Wine's mpr.dll
-// shows (patch 0253), the LAN Manager libraries they load, and the Sharing
+// shows (patch 0256), the LAN Manager libraries they load, and the Sharing
 // tab (ntshrui.dll). Optional: older extractions lack them.
 var networkDlls = []string{"mprui", "netui0", "netui1", "netui2", "netrap", "ntshrui"}
 
@@ -225,7 +225,7 @@ var screenSavers = []string{"scrnsave.scr", "ss3dfo.scr", "ssbezier.scr", "ssflw
 // NETMAN_CLASSES.
 //
 // Wine's netman.dll serves the connections in the process (Wine patches
-// 0303, 0304 and 0311), as Windows 2000's Network Connections service
+// 0306, 0307 and 0314), as Windows 2000's Network Connections service
 // does: the connection manager, its LAN class manager, the LAN
 // connection and the group policies.
 var netmanClasses = []string{"{BA126AD1-2166-11D1-B1D0-00805FC1270E}", "{BA126AE5-2166-11D1-B1D0-00805FC1270E}", "{BA126ADB-2166-11D1-B1D0-00805FC1270E}", "{BA126AD8-2166-11D1-B1D0-00805FC1270E}"}
@@ -238,7 +238,7 @@ var networkInfs = []string{"nettcpip.inf", "netmscli.inf", "netserv.inf"}
 
 // INPUT_INFS.
 //
-// The INFs that Wine (patch 0351) matches the Linux mice and keyboards
+// The INFs that Wine (patch 0354) matches the Linux mice and keyboards
 // against for the Mouse and Keyboard applets' Hardware tab.
 var inputInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 
@@ -251,7 +251,7 @@ var linkedFonts = []string{"Tahoma", "MS Shell Dlg", "MS Shell Dlg 2"}
 var hiddenDesktopItems = []string{"{871C5380-42A0-1069-A2EA-08002B30309D}", "{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"}
 
 // JAPANESE_FONTS
-var japaneseFonts = []string{"app932.fon", "msgothic.ttc", "msmincho.ttc"}
+var japaneseFonts = []string{"app932.fon", "j8514fix.fon", "j8514oem.fon", "j8514sys.fon", "jsmallf.fon", "jvgafix.fon", "jvgasys.fon", "msgothic.ttc", "msmincho.ttc", "vga932.fon"}
 
 // PF_FILES: the folder below Program Files, and its files.
 //

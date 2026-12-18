@@ -1,0 +1,211 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, uxtheme, win32u: Answer WM_GETTITLEBARINFOEX in the Windows 7 shell
+
+Purpose: programs that ask DefWindowProc where the caption buttons are
+(accessibility tools, programs that draw over the caption) get Windows
+7's answer.
+Windows 7 behavior: measured on Windows 7 SP1 at 96 DPI with a probe
+(linked for 6.1 and for 4.0) that sends WM_GETTITLEBARINFOEX to windows
+of each caption style and calls GetTitleBarInfo. With Windows 7 Basic:
+it returns 1; the title bar runs from the small icon's right (the
+frame's inside without WS_SYSMENU) to the frame and is a pixel less
+high than the caption; the minimize, maximize, help and close
+rectangles are the buttons as drawn (31x17 for a 230x150 window, at
+123, 156 and 189 from its left; a tool window's close 16x16), zeros for
+the title bar itself, the system menu and buttons not shown; the
+states are 0x8 (STATE_SYSTEM_PRESSED) for a button shown, 0x1
+(STATE_SYSTEM_UNAVAILABLE) for a disabled one (maximize without
+WS_MAXIMIZEBOX, close with CS_NOCLOSE) and 0x8000 for one not shown,
+and 0 for the title bar. With Windows Classic: GetTitleBarInfo's title
+bar and states, and for each button not invisible its SM_CXSIZE by
+SM_CYSIZE place from the frame (close, maximize or help, minimize; a
+tool window's small places, minimize and maximize included), a pixel
+larger on each side. GetTitleBarInfo's title bar starts at the frame
+without WS_SYSMENU.
+Wine before: DefWindowProc did not answer (zeros); GetTitleBarInfo
+left room for a system menu also without one.
+Change: in the Windows 7 shell user32's DefWindowProc asks uxtheme
+(Win4WineTitleBarInfoEx), which computes both from the caption geometry
+it draws with; win32u's GetTitleBarInfo leaves the system menu's place
+out without WS_SYSMENU there. winuser.h gets TITLEBARINFOEX.
+Evidence: tb.exe's output in Wine equals the reference's line for line
+with Windows 7 Basic and Windows Classic, for both subsystem versions;
+tests/title-bar-info.c checks both looks.
+Scope: the Windows 7 shell only; XP has no such message and keeps
+GetTitleBarInfo as it was.
+
+---
+ dlls/user32/defwnd.c      | 13 ++++++++
+ dlls/uxtheme/uxtheme.spec |  1 +
+ dlls/uxtheme/window.c     | 82 +++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/win32u/defwnd.c      |  4 ++-
+ include/winuser.h         |  7 ++++
+ 5 files changed, 106 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/defwnd.c b/dlls/user32/defwnd.c
+index df15cd1..d617c83 100644
+--- a/dlls/user32/defwnd.c
++++ b/dlls/user32/defwnd.c
+@@ -182,6 +182,17 @@ static LRESULT external_shell_nonclient_hit( HWND hwnd, LPARAM point, LRESULT or
+     return hit ? hit( hwnd, point, original ) : original;
+ }
+ 
++/* WM_GETTITLEBARINFOEX, which Windows 7 answers and XP does not */
++static LRESULT external_shell_title_bar_info( HWND hwnd, TITLEBARINFOEX *info, LRESULT original )
++{
++    HMODULE theme;
++    BOOL (WINAPI *get)(HWND, TITLEBARINFOEX *);
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return original;
++    if (!(theme = GetModuleHandleW( L"uxtheme.dll" ))) theme = LoadLibraryW( L"uxtheme.dll" );
++    get = theme ? (void *)GetProcAddress( theme, "Win4WineTitleBarInfoEx" ) : NULL;
++    return get && get( hwnd, info ) ? TRUE : original;
++}
++
+ static void external_shell_nonclient_mouse( HWND hwnd, UINT msg )
+ {
+     POINT point;
+@@ -405,6 +416,8 @@ static LRESULT external_shell_defwnd( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
+         break;
+     case WM_NCHITTEST:
+         return external_shell_nonclient_hit( hwnd, lparam, result );
++    case WM_GETTITLEBARINFOEX:
++        return external_shell_title_bar_info( hwnd, (TITLEBARINFOEX *)lparam, result );
+     case WM_NCLBUTTONDOWN:
+         if (wparam == HTHELP) external_shell_track_help( hwnd );
+         break;
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index d40d7bf..1efb3a5 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -128,4 +128,5 @@
+ @ stdcall Win4WineDrawNonClient(ptr ptr)
+ @ stdcall Win4WineCaptionBand(ptr ptr)
+ @ stdcall Win4WineNcHitTest(ptr long long)
++@ stdcall Win4WineTitleBarInfoEx(ptr ptr)
+ @ stdcall Win4WineMenuTheme(long ptr ptr long long ptr ptr)
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 5573a20..02e7b34 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -459,6 +459,88 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+     return HTCAPTION;
+ }
+ 
++/* WM_GETTITLEBARINFOEX in the Windows 7 shell (measured on Windows 7 SP1;
++ * XP has no such message).
++ *
++ * With a visual style: the title bar from the icon's right to the frame,
++ * one pixel less high than the caption; each button's rectangle as drawn,
++ * zeros for the title bar itself and the system menu; states of
++ * STATE_SYSTEM_PRESSED for the buttons shown, STATE_SYSTEM_UNAVAILABLE for
++ * a disabled one, STATE_SYSTEM_INVISIBLE for those not shown.
++ *
++ * The classic look: GetTitleBarInfo's title bar and states, and for each
++ * button not invisible its place in the row of SM_CXSIZE by SM_CYSIZE
++ * places from the frame (close, then maximize or help, then minimize; the
++ * small sizes in a tool window, which keeps minimize and maximize), a pixel
++ * larger on each side. */
++BOOL WINAPI Win4WineTitleBarInfoEx(HWND hwnd, TITLEBARINFOEX *info)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
++    BOOL tool = (exstyle & WS_EX_TOOLWINDOW) != 0;
++    RECT window, caption, buttons[3];
++    HTHEME theme = NULL;
++    int border_x, border_y, i;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !info || info->cbSize != sizeof(*info)) return FALSE;
++    memset(&info->rcTitleBar, 0, sizeof(*info) - FIELD_OFFSET(TITLEBARINFOEX, rcTitleBar));
++    if (IsThemeActive() && !(style & WS_CHILD) && (style & WS_CAPTION) == WS_CAPTION)
++        theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
++    if (!theme)
++    {
++        TITLEBARINFO classic = {sizeof(classic)};
++        int width = GetSystemMetrics(tool ? SM_CXSMSIZE : SM_CXSIZE);
++        int height = GetSystemMetrics(tool ? SM_CYSMSIZE : SM_CYSIZE);
++        static const int slots[] = {0, 0, 2, 1, 1, 0};
++
++        if (!GetTitleBarInfo(hwnd, &classic)) return FALSE;
++        info->rcTitleBar = classic.rcTitleBar;
++        memcpy(info->rgstate, classic.rgstate, sizeof(classic.rgstate));
++        for (i = 2; i <= CCHILDREN_TITLEBAR; i++)
++        {
++            if (info->rgstate[i] & STATE_SYSTEM_INVISIBLE) continue;
++            SetRect(&info->rgrect[i], classic.rcTitleBar.right - (slots[i] + 1) * width, classic.rcTitleBar.top,
++                    classic.rcTitleBar.right - slots[i] * width, classic.rcTitleBar.top + height);
++            InflateRect(&info->rgrect[i], 1, 1);
++        }
++        return TRUE;
++    }
++
++    GetWindowRect(hwnd, &window);
++    border_x = frame_width(style, FALSE);
++    border_y = frame_width(style, TRUE);
++    info->rcTitleBar.left = window.left + border_x;
++    info->rcTitleBar.top = window.top + border_y;
++    info->rcTitleBar.right = window.right - border_x;
++    info->rcTitleBar.bottom = info->rcTitleBar.top + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION) - 1;
++    if ((style & WS_SYSMENU) && !tool) info->rcTitleBar.left += GetSystemMetrics(SM_CXSMICON);
++    for (i = 1; i <= CCHILDREN_TITLEBAR; i++) info->rgstate[i] = STATE_SYSTEM_INVISIBLE;
++    if (!(style & WS_SYSMENU))
++    {
++        CloseThemeData(theme);
++        return TRUE;
++    }
++    themed_caption_geometry(hwnd, theme, &caption, buttons);
++    CloseThemeData(theme);
++    for (i = 0; i < 3; i++) OffsetRect(&buttons[i], window.left, window.top);
++
++    info->rgrect[5] = buttons[0];
++    info->rgstate[5] = (GetClassLongW(hwnd, GCL_STYLE) & CS_NOCLOSE) ? STATE_SYSTEM_UNAVAILABLE : STATE_SYSTEM_PRESSED;
++    if (tool) return TRUE;
++    if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
++    {
++        info->rgrect[3] = buttons[1];
++        info->rgrect[2] = buttons[2];
++        info->rgstate[3] = (style & WS_MAXIMIZEBOX) ? STATE_SYSTEM_PRESSED : STATE_SYSTEM_UNAVAILABLE;
++        info->rgstate[2] = (style & WS_MINIMIZEBOX) ? STATE_SYSTEM_PRESSED : STATE_SYSTEM_UNAVAILABLE;
++    }
++    else if (exstyle & WS_EX_CONTEXTHELP)
++    {
++        info->rgrect[4] = buttons[1];
++        info->rgstate[4] = STATE_SYSTEM_PRESSED;
++    }
++    return TRUE;
++}
++
+ /* Render the user's active Window theme while retaining user32's non-client
+  * geometry and hit testing. This is only enabled for the external XP shell. */
+ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target)
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 82fe0ca..d960dc6 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -3529,7 +3529,9 @@ BOOL WINAPI NtUserGetTitleBarInfo( HWND hwnd, TITLEBARINFO *info )
+     else
+     {
+         info->rcTitleBar.bottom += get_system_metrics( SM_CYCAPTION );
+-        info->rcTitleBar.left += get_system_metrics( SM_CXSIZE );
++        /* Windows 7 leaves the system menu's place out only when there is one */
++        if ((style & WS_SYSMENU) || win4wine_shell() != WIN4WINE_SHELL_WIN7)
++            info->rcTitleBar.left += get_system_metrics( SM_CXSIZE );
+     }
+ 
+     memset( info->rgstate, 0, sizeof(info->rgstate) );
+diff --git a/include/winuser.h b/include/winuser.h
+index fffa552..bfb31c0 100644
+--- a/include/winuser.h
++++ b/include/winuser.h
+@@ -3199,6 +3199,13 @@ typedef struct tagTITLEBARINFO {
+     DWORD rgstate[CCHILDREN_TITLEBAR+1];
+ } TITLEBARINFO, *PTITLEBARINFO, *LPTITLEBARINFO;
+ 
++typedef struct tagTITLEBARINFOEX {
++    DWORD cbSize;
++    RECT  rcTitleBar;
++    DWORD rgstate[CCHILDREN_TITLEBAR+1];
++    RECT  rgrect[CCHILDREN_TITLEBAR+1];
++} TITLEBARINFOEX, *PTITLEBARINFOEX, *LPTITLEBARINFOEX;
++
+ /* used by GetLastInputInfo */
+ typedef struct tagLASTINPUTINFO {
+     UINT cbSize;

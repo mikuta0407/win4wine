@@ -1,0 +1,626 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, uxtheme: XP's and Windows 7's visual styles' caption button widths
+
+Purpose: programs that lay out their own caption buttons from
+SM_CXSIZE or NONCLIENTMETRICS (Display Properties' sample) get the
+widths XP and Windows 7 give them while a visual style is on, and
+Windows 7 Basic's caption buttons stay as wide as Windows 7's.
+Windows behavior: on the reference XP machine with Luna applied,
+SM_CXSIZE and SPI_GETNONCLIENTMETRICS' iCaptionWidth are the style's
+caption bar height and SM_CXSMSIZE its small caption button width, scaled
+to the DPI, whatever was set: 25 and 17 at 96 DPI, 31 and 21 at 120 DPI,
+also after SPI_SETNONCLIENTMETRICS set a width of 12 or 30. The stored
+widths stay as they were (18 and 17); Windows itself and uxtheme's
+Classic functions (ordinals 43 to 45) give those. On the reference
+Windows 7 SP1 with Windows 7 Basic, SM_CXSIZE and iCaptionWidth are as
+wide for the caption height as the style's close button image (28x17:
+35 for 21, 49 for 30) and SM_CXSMSIZE for the small caption height as
+its small close button image (13x13: 20 for 20), whatever widths
+SPI_SETNONCLIENTMETRICS set (21, 12 or 50; they are stored as set), and
+iSmCaptionWidth is the stored width (17). The caption buttons are those
+widths less 4 (31x17), and a tool window's close button is SM_CXSMSIZE
+and SM_CYSMSIZE less 4 (16x16), two pixels from the frame and from the
+small caption's bottom. Windows 7's styles draw tool windows too: the
+small caption, frame and close button parts, no icon, the title in the
+small caption font a pixel past the frame; other windows without an
+icon start their title two pixels further in (a popup with a caption).
+Wine before: the stored widths, 18 at 96 DPI and 23 at 120 DPI on XP.
+On Windows 7 uxtheme computed the widths only when it applied the style;
+Personalization's themes then set 21, which made the buttons square
+(17x17), a tool window's close button was drawn at the caption
+buttons' size, and tool windows kept the classic caption (a grey
+gradient) and frame.
+Change: uxtheme notes XP's CaptionBarHeight and SmCaptionBarWidth
+(Win4WineCaptionButtonWidth, Win4WineSmCaptionButtonWidth) and Windows
+7's close button image sizes (Win4WineCaptionButtonImage,
+Win4WineSmCaptionButtonImage, MAKELONG(cx, cy)) in the theme manager's
+key while a style is active; user32's GetSystemMetrics and
+SystemParametersInfoW give the widths from them. Applying a Windows 7
+style no longer stores the small caption width. uxtheme draws a Windows
+7 tool window's caption and frame with the small caption parts, its
+close button with the small caption button's size and image.
+uxtheme's Classic functions and its own reads call win32u
+directly.
+Evidence: nm.exe's SM_CXSIZE, SM_CXSMSIZE and iCaptionWidth equal the
+reference XP machine's at 96 and 120 DPI with Luna; cbset.exe's values
+and cb.exe's buttons (TITLEBARINFOEX, pixels) equal the reference
+Windows 7's with Windows 7 Basic, also after Personalization applied
+it; fr4.exe's and fr6.exe's tool windows and titles equal the
+reference's pixels; tests/caption-button-widths.c checks both.
+Scope: the XP and Windows 7 shell sessions with a visual style.
+
+---
+ dlls/user32/sysparams.c     |  68 ++++++++++++++++++++++++++++
+ dlls/uxtheme/Makefile.in    |   2 +-
+ dlls/uxtheme/font-profile.c |   3 +-
+ dlls/uxtheme/msstyles.c     |  32 ++++++-------
+ dlls/uxtheme/system.c       | 108 +++++++++++++++++++++++++++++++++++++++++++-
+ dlls/uxtheme/uxtheme.spec   |   6 +--
+ dlls/uxtheme/window.c       |  74 +++++++++++++++++++++---------
+ 7 files changed, 247 insertions(+), 46 deletions(-)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index 8e99a2c..a410895 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -24,6 +24,7 @@
+ #include "controls.h"
+ #include "wine/asm.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(system);
+ 
+@@ -243,12 +244,73 @@ BOOL WINAPI SystemParametersInfoForDpi( UINT action, UINT val, PVOID ptr, UINT w
+ }
+ 
+ 
++/* win4wine: XP's and Windows 7's visual styles hook GetSystemMetrics and
++ * SystemParametersInfo for programs, and the buttons drawn and hit tested
++ * with them follow.
++ * XP with Luna: SM_CXSIZE and SPI_GETNONCLIENTMETRICS' iCaptionWidth are the
++ * style's caption bar height and SM_CXSMSIZE its small caption button width,
++ * scaled to the DPI, whatever was set: 25 and 17 at 96 DPI and 31 and 21 at
++ * 120 DPI, 29 and 19 with Large Fonts, also after SPI_SETNONCLIENTMETRICS
++ * set a width of 12 or 30 (the reference XP machine).
++ * Windows 7 with Aero or Windows 7 Basic: SM_CXSIZE and iCaptionWidth are as
++ * wide for the caption height as the style's close button image (28x17: 35
++ * for 21, 49 for 30), and SM_CXSMSIZE for the small caption height as its
++ * small close button image (13x13: 20 for 20); iSmCaptionWidth stays the
++ * stored one (17), also after SPI_SETNONCLIENTMETRICS set widths of 12, 21
++ * or 50 (cbset.exe on the reference Windows 7 SP1). Personalization's themes
++ * set 21, which made the buttons square.
++ * The stored widths stay as they were, and uxtheme's Classic functions use
++ * those. uxtheme notes the style's sizes in the theme manager's key. */
++static BOOL theme_button_width( BOOL is_small, int height, int *width )
++{
++    static const WCHAR key_name[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager";
++    static const WCHAR *names[4] =
++    {
++        L"Win4WineCaptionButtonWidth", L"Win4WineSmCaptionButtonWidth",     /* XP's widths at 96 DPI */
++        L"Win4WineCaptionButtonImage", L"Win4WineSmCaptionButtonImage",     /* Windows 7's MAKELONG(cx, cy) */
++    };
++    static DWORD read_tick, values[4];
++    static BOOL read;
++    DWORD now = GetTickCount(), value;
++    enum win4wine_shell shell = win4wine_shell();
++    int i;
++
++    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_WIN7) return FALSE;
++    /* the style can change in another process */
++    if (!read || now - read_tick > 500)
++    {
++        for (i = 0; i < 4; i++)
++        {
++            DWORD size = sizeof(values[i]);
++            if (RegGetValueW( HKEY_CURRENT_USER, key_name, names[i], RRF_RT_REG_DWORD, NULL, &values[i], &size ))
++                values[i] = 0;
++        }
++        read_tick = now;
++        read = TRUE;
++    }
++    if (shell == WIN4WINE_SHELL_XP)
++    {
++        if (!values[0] || !values[1]) return FALSE;
++        *width = MulDiv( values[is_small], GetDpiForSystem(), USER_DEFAULT_SCREEN_DPI );
++        return TRUE;
++    }
++    value = values[2 + is_small];
++    if (!LOWORD(value) || !HIWORD(value) || height <= 0) return FALSE;
++    *width = MulDiv( height, LOWORD(value), HIWORD(value) );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *		SystemParametersInfoW (USER32.@)
+  */
+ BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini )
+ {
+     BOOL ret = NtUserSystemParametersInfo( action, val, ptr, winini );
++    if (ret && action == SPI_GETNONCLIENTMETRICS && ptr)
++    {
++        NONCLIENTMETRICSW *metrics = ptr;
++        theme_button_width( FALSE, metrics->iCaptionHeight, &metrics->iCaptionWidth );
++    }
+     if (ret && (action == SPI_SETDESKWALLPAPER || action == SPI_SETDESKPATTERN))
+         ret = update_desktop_wallpaper();
+     return ret;
+@@ -399,6 +461,12 @@ BOOL WINAPI SystemParametersInfoA( UINT uiAction, UINT uiParam,
+  */
+ INT WINAPI GetSystemMetrics( INT index )
+ {
++    int width;
++
++    if ((index == SM_CXSIZE || index == SM_CXSMSIZE) &&
++        theme_button_width( index == SM_CXSMSIZE, NtUserGetSystemMetrics( index == SM_CXSMSIZE ? SM_CYSMSIZE : SM_CYSIZE ),
++                            &width ))
++        return width;
+     return NtUserGetSystemMetrics( index );
+ }
+ 
+diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
+index b78a482..341b341 100644
+--- a/dlls/uxtheme/Makefile.in
++++ b/dlls/uxtheme/Makefile.in
+@@ -1,7 +1,7 @@
+ EXTRADEFS = -D_UXTHEME_
+ MODULE    = uxtheme.dll
+ IMPORTLIB = uxtheme
+-IMPORTS   = user32 gdi32 advapi32
++IMPORTS   = user32 gdi32 advapi32 win32u
+ DELAYIMPORTS = msimg32 windowscodecs
+ 
+ SOURCES = \
+diff --git a/dlls/uxtheme/font-profile.c b/dlls/uxtheme/font-profile.c
+index 8b0d896..68b773d 100644
+--- a/dlls/uxtheme/font-profile.c
++++ b/dlls/uxtheme/font-profile.c
+@@ -17,6 +17,7 @@
+ #include "uxtheme.h"
+ #include "vssym32.h"
+ #include "msstyles.h"
++#include "ntuser.h"
+ #include "wine/win4wine.h"
+ 
+ static BOOL read_dword(HKEY key, const WCHAR *name, DWORD *value)
+@@ -157,7 +158,7 @@ void UXTHEME_ApplyExternalFonts(PTHEME_FILE file)
+     previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+     /* The structure without iPaddedBorderWidth keeps the padded border on SET */
+     metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
+-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0))
++    if (NtUserSystemParametersInfo(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0))
+     {
+         dirty |= read_font(key, L"CaptionFont", 96, &metrics.lfCaptionFont);
+         dirty |= read_font(key, L"SmallCaptionFont", 96, &metrics.lfSmCaptionFont);
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index cbd41bd..fda2f0a 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -38,6 +38,7 @@
+ #include "wine/exception.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++#include "ntuser.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
+ 
+@@ -896,7 +897,7 @@ struct PARSENONCLIENTSTATE
+     NONCLIENTMETRICSW metrics;
+     BOOL metricsDirty;
+     LOGFONTW iconTitleFont;
+-    SIZE captionButton, smallCaptionButton;   /* format 4: the close buttons' image sizes */
++    SIZE captionButton;   /* format 4: the close button's image size */
+ };
+ 
+ static inline void parse_init_nonclient (struct PARSENONCLIENTSTATE* state)
+@@ -907,7 +908,7 @@ static inline void parse_init_nonclient (struct PARSENONCLIENTSTATE* state)
+ 
+     memset (state, 0, sizeof (*state));
+     state->metrics.cbSize = sizeof (NONCLIENTMETRICSW);
+-    SystemParametersInfoW (SPI_GETNONCLIENTMETRICS, sizeof (NONCLIENTMETRICSW),
++    NtUserSystemParametersInfo (SPI_GETNONCLIENTMETRICS, sizeof (NONCLIENTMETRICSW),
+         &state->metrics, 0);
+     SystemParametersInfoW (SPI_GETICONTITLELOGFONT, sizeof (LOGFONTW),
+         &state->iconTitleFont, 0);
+@@ -1025,9 +1026,11 @@ static BOOL parse_handle_nonclient_size (struct PARSENONCLIENTSTATE* state,
+ 
+ /* Windows 7 sizes the caption buttons by its visual style: a button is as
+  * high as the caption and as wide as the close button's image is for that
+- * height (Aero's 28x17 gives 35 for the 21 pixel caption, its small close
+- * button 13x13 a square), whatever width the metrics give (measured with
+- * SPI_SETNONCLIENTMETRICS and GetSystemMetrics on Windows 7 SP1). */
++ * height (Aero's 28x17 gives 35 for the 21 pixel caption), whatever width
++ * the metrics give (measured with SPI_SETNONCLIENTMETRICS and
++ * GetSystemMetrics on Windows 7 SP1). user32 gives programs that width (see
++ * UXTHEME_NoteButtonWidths); the stored width follows it here for Wine's own
++ * uses. The small caption width stays the stored one, as on Windows 7. */
+ static void caption_button_widths(struct PARSENONCLIENTSTATE *state)
+ {
+     PTHEME_CLASS window;
+@@ -1037,10 +1040,7 @@ static void caption_button_widths(struct PARSENONCLIENTSTATE *state)
+     if (SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, WP_CLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &size)) &&
+         size.cy > 0)
+         state->captionButton = size;
+-    if (SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, WP_SMALLCLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &size)) &&
+-        size.cy > 0)
+-        state->smallCaptionButton = size;
+-    if (state->captionButton.cy || state->smallCaptionButton.cy) state->metricsDirty = TRUE;
++    if (state->captionButton.cy) state->metricsDirty = TRUE;
+     MSSTYLES_CloseThemeClass(window);
+ }
+ 
+@@ -1054,17 +1054,13 @@ static void parse_apply_nonclient (struct PARSENONCLIENTSTATE* state)
+         SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, sizeof (state->metrics),
+             &state->metrics, 0);
+         applied_padded_border = state->metrics.iPaddedBorderWidth;
+-        if (state->captionButton.cy || state->smallCaptionButton.cy)
++        if (state->captionButton.cy)
+         {
+-            /* the caption heights as the fonts raised them (Meiryo's small caption is 20, not 17) */
++            /* the caption height as the fonts raised it */
+             NONCLIENTMETRICSW metrics = {sizeof(metrics)};
+-            SystemParametersInfoW (SPI_GETNONCLIENTMETRICS, sizeof (metrics), &metrics, 0);
+-            if (state->captionButton.cy)
+-                state->metrics.iCaptionWidth = MulDiv (metrics.iCaptionHeight, state->captionButton.cx,
+-                                                       state->captionButton.cy);
+-            if (state->smallCaptionButton.cy)
+-                state->metrics.iSmCaptionWidth = MulDiv (metrics.iSmCaptionHeight, state->smallCaptionButton.cx,
+-                                                         state->smallCaptionButton.cy);
++            NtUserSystemParametersInfo (SPI_GETNONCLIENTMETRICS, sizeof (metrics), &metrics, 0);
++            state->metrics.iCaptionWidth = MulDiv (metrics.iCaptionHeight, state->captionButton.cx,
++                                                   state->captionButton.cy);
+             SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, sizeof (state->metrics), &state->metrics, 0);
+         }
+         SystemParametersInfoW (SPI_SETICONTITLELOGFONT, sizeof (state->iconTitleFont),
+diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
+index d247c5b..880779c 100644
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -36,6 +36,7 @@
+ 
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++#include "ntuser.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
+ 
+@@ -364,7 +365,7 @@ static BOOL UXTHEME_GetSystemMetrics(struct system_metrics *metrics)
+ 
+     memset(&metrics->non_client_metrics, 0, sizeof(metrics->non_client_metrics));
+     metrics->non_client_metrics.cbSize = sizeof(metrics->non_client_metrics);
+-    if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics->non_client_metrics),
++    if (!NtUserSystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(metrics->non_client_metrics),
+                                &metrics->non_client_metrics, 0))
+         goto done;
+     memset(&metrics->icon_title_font, 0, sizeof(metrics->icon_title_font));
+@@ -534,6 +535,104 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_
+     SetThreadDpiAwarenessContext(old_context);
+ }
+ 
++/* XP's and Windows 7's visual styles make SM_CXSIZE, SM_CXSMSIZE and
++ * iCaptionWidth the style's for programs (see user32's GetSystemMetrics):
++ * note XP's caption bar height and small caption button width for 96 DPI,
++ * and Windows 7's close button images (MAKELONG(cx, cy)), while a style is
++ * active */
++static void UXTHEME_NoteButtonWidths(void)
++{
++    static const struct { int id; const WCHAR *name; } widths[] =
++    {
++        {TMT_CAPTIONBARHEIGHT, L"Win4WineCaptionButtonWidth"},
++        {TMT_SMCAPTIONBARWIDTH, L"Win4WineSmCaptionButtonWidth"},
++    };
++    static const struct { int part; const WCHAR *name; } images[] =
++    {
++        {WP_CLOSEBUTTON, L"Win4WineCaptionButtonImage"},
++        {WP_SMALLCLOSEBUTTON, L"Win4WineSmCaptionButtonImage"},
++    };
++    PTHEME_PROPERTY tp;
++    PTHEME_CLASS window = NULL;
++    unsigned int i;
++    HKEY key;
++
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        if (RegCreateKeyW(HKEY_CURRENT_USER, szThemeManager, &key)) return;
++        if (bThemeActive && MSSTYLES_ActiveThemeFormat4()) window = MSSTYLES_OpenThemeClass(NULL, L"Window", 96);
++        for (i = 0; i < ARRAY_SIZE(images); i++)
++        {
++            DWORD value = 0, old = 0, size = sizeof(old);
++            SIZE image;
++
++            if (window && SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, images[i].part, CBS_NORMAL, NULL,
++                                                     TS_TRUE, &image)) && image.cx > 0 && image.cy > 0)
++                value = MAKELONG(image.cx, image.cy);
++            if (!value) RegDeleteValueW(key, images[i].name);
++            else if (RegQueryValueExW(key, images[i].name, NULL, NULL, (BYTE *)&old, &size) || old != value)
++                RegSetValueExW(key, images[i].name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
++        }
++        if (window) MSSTYLES_CloseThemeClass(window);
++        RegCloseKey(key);
++        return;
++    }
++    if (win4wine_shell() != WIN4WINE_SHELL_XP || RegCreateKeyW(HKEY_CURRENT_USER, szThemeManager, &key)) return;
++    for (i = 0; i < ARRAY_SIZE(widths); i++)
++    {
++        DWORD value = 0, old = 0, size = sizeof(old);
++        int width;
++
++        if (bThemeActive && (tp = MSSTYLES_FindMetric(TMT_SIZE, widths[i].id))
++            && SUCCEEDED(MSSTYLES_GetPropertyInt(tp, &width)) && width > 0)
++            value = width;
++        if (!value) RegDeleteValueW(key, widths[i].name);
++        else if (RegQueryValueExW(key, widths[i].name, NULL, NULL, (BYTE *)&old, &size) || old != value)
++            RegSetValueExW(key, widths[i].name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
++    }
++    RegCloseKey(key);
++}
++
++/***********************************************************************
++ *      ClassicGetSystemMetrics                            (UXTHEME.43)
++ *
++ * GetSystemMetrics without the visual style's values.
++ */
++INT WINAPI ClassicGetSystemMetrics(INT index)
++{
++    return NtUserGetSystemMetrics(index);
++}
++
++/***********************************************************************
++ *      ClassicSystemParametersInfoW                       (UXTHEME.45)
++ *
++ * SystemParametersInfoW without the visual style's values (see
++ * UXTHEME_NoteButtonWidths).
++ */
++BOOL WINAPI ClassicSystemParametersInfoW(UINT action, UINT param, void *ptr, UINT winini)
++{
++    if (action == SPI_GETNONCLIENTMETRICS) return NtUserSystemParametersInfo(action, param, ptr, winini);
++    return SystemParametersInfoW(action, param, ptr, winini);
++}
++
++/***********************************************************************
++ *      ClassicSystemParametersInfoA                       (UXTHEME.44)
++ */
++BOOL WINAPI ClassicSystemParametersInfoA(UINT action, UINT param, void *ptr, UINT winini)
++{
++    BOOL ret = SystemParametersInfoA(action, param, ptr, winini);
++
++    if (ret && action == SPI_GETNONCLIENTMETRICS && ptr)
++    {
++        NONCLIENTMETRICSW metrics;
++
++        metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
++        if (NtUserSystemParametersInfo(action, metrics.cbSize, &metrics, 0))
++            ((NONCLIENTMETRICSA *)ptr)->iCaptionWidth = metrics.iCaptionWidth;
++    }
++    return ret;
++}
++
+ /***********************************************************************
+  *      UXTHEME_SetActiveTheme
+  *
+@@ -570,7 +669,11 @@ HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
+             RegCloseKey(hKey);
+         }
+         if (loaded_before && same_theme)
+-            return MSSTYLES_SetActiveTheme(tf, FALSE);
++        {
++            hr = MSSTYLES_SetActiveTheme(tf, FALSE);
++            UXTHEME_NoteButtonWidths();
++            return hr;
++        }
+ 
+         if (!loaded_before && ret)
+             UXTHEME_SaveUnthemedSystemMetrics(&metrics);
+@@ -608,6 +711,7 @@ HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
+         TRACE("Failed to open theme registry key\n");
+ 
+     hr = MSSTYLES_SetActiveTheme(tf, TRUE);
++    UXTHEME_NoteButtonWidths();
+     if (bThemeActive)
+     {
+         if (SUCCEEDED(hr)) UXTHEME_ApplyExternalFonts(tf);
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index 2d0237c..d40d7bf 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -32,9 +32,9 @@
+ 34 stdcall -noname ThemeHooksInstall()
+ 35 stdcall -noname ThemeHooksRemove()
+ 36 stub -noname RefreshThemeForTS
+-43 stdcall -noname ClassicGetSystemMetrics(long) user32.GetSystemMetrics
+-44 stdcall -noname ClassicSystemParametersInfoA(long long ptr long) user32.SystemParametersInfoA
+-45 stdcall -noname ClassicSystemParametersInfoW(long long ptr long) user32.SystemParametersInfoW
++43 stdcall -noname ClassicGetSystemMetrics(long)
++44 stdcall -noname ClassicSystemParametersInfoA(long long ptr long)
++45 stdcall -noname ClassicSystemParametersInfoW(long long ptr long)
+ 46 stdcall -noname ClassicAdjustWindowRectEx(ptr long long long) user32.AdjustWindowRectEx
+ 47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
+ 48 stdcall -noname GetThemeParseErrorInfo(ptr)
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index d2a0f6a..ce3e865 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -308,7 +308,12 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+             break;
+         }
+         themed_caption_geometry(hwnd, theme, &caption, buttons);
+-        if (type == CAPTION_CLOSE_BUTTON) { part = WP_CLOSEBUTTON; expected = HTCLOSE; index = 0; }
++        if (type == CAPTION_CLOSE_BUTTON)
++        {
++            part = MSSTYLES_ActiveThemeFormat4() && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
++                ? WP_SMALLCLOSEBUTTON : WP_CLOSEBUTTON;
++            expected = HTCLOSE; index = 0;
++        }
+         else if (type == CAPTION_MIN_BUTTON) { part = WP_MINBUTTON; expected = HTMINBUTTON; index = 2; }
+         else
+         {
+@@ -335,6 +340,13 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+     CloseThemeData(theme);
+ }
+ 
++/* Windows 7's styles draw tool windows too: the small caption and frame
++ * parts, only the small close button, no icon, the small caption font. */
++static BOOL themed_tool_window(DWORD exstyle)
++{
++    return (exstyle & WS_EX_TOOLWINDOW) && MSSTYLES_ActiveThemeFormat4();
++}
++
+ /* Caption button assets are independent of the classic SM_CXSIZE values.
+  * Share their true geometry between painting and hit testing. */
+ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
+@@ -369,6 +381,16 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+         width = height = GetSystemMetrics(SM_CYSIZE) - 4;
+         if (MSSTYLES_ActiveThemeFormat4()) width = GetSystemMetrics(SM_CXSIZE) - 4;
+     }
++    /* Windows 7's tool windows: the small caption, its button 4px less than
++     * SM_CXSMSIZE by SM_CYSMSIZE (16x16 for 20x20, TITLEBARINFOEX on Windows
++     * 7 SP1) */
++    if (MSSTYLES_ActiveThemeFormat4() && (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
++    {
++        caption->bottom = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME)
++            + GetSystemMetrics(SM_CYSMCAPTION) - 1;
++        width = GetSystemMetrics(SM_CXSMSIZE) - 4;
++        height = GetSystemMetrics(SM_CYSMSIZE) - 4;
++    }
+     buttons[0].right = window.right - border_x - 2;
+     buttons[0].left = buttons[0].right - width;
+     buttons[0].bottom = caption->bottom - padding;
+@@ -444,7 +466,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+     int border_y;
+ 
+     if (!win4wine_external_shell() || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) ||
+-        (exstyle & WS_EX_TOOLWINDOW) || !IsThemeActive())
++        !IsThemeActive() || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle)))
+         return FALSE;
+     if (!(theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd)))) return FALSE;
+     GetWindowRect(hwnd, &window);
+@@ -454,7 +476,9 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+     border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
+     themed_caption_geometry(hwnd, theme, band, buttons);
+     /* As draw_non_client stretches the caption image. */
+-    band->bottom = max(band->bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
++    band->bottom = max(band->bottom, min(border_y + GetSystemMetrics(themed_tool_window(exstyle) ? SM_CYSMCAPTION
++                                                                                               : SM_CYCAPTION),
++                                         client.top));
+     CloseThemeData(theme);
+     return TRUE;
+ }
+@@ -467,7 +491,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+     RECT window, client, caption, background, part, text, buttons[3];
+     POINT origin;
+-    BOOL active, maximized, caption_visible;
++    BOOL active, maximized, caption_visible, tool;
+     int saved, border_x, border_y, caption_height, state;
+     LOGFONTW lf;
+     HFONT font = NULL;
+@@ -477,11 +501,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+ 
+     if (!win4wine_external_shell()
+         || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
+-        || (exstyle & WS_EX_TOOLWINDOW))
++        || ((exstyle & WS_EX_TOOLWINDOW) && (!IsThemeActive() || !themed_tool_window(exstyle))))
+     {
+         if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
+         return FALSE;
+     }
++    tool = themed_tool_window(exstyle);
+     if (!IsThemeActive())
+     {
+         UINT flags = DFCS_CAPTIONRESTORE;
+@@ -532,12 +557,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     state = active ? CS_ACTIVE : CS_INACTIVE;
+     border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
+     border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
+-    caption_height = GetSystemMetrics(SM_CYCAPTION) - 1;
++    caption_height = GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION) - 1;
+     themed_caption_geometry(hwnd, theme, &caption, buttons);
+     /* The buttons and title are placed against the raw caption height, but XP
+      * stretches the caption image over the whole SM_CYCAPTION, including the
+      * row that would otherwise stay in the window colour above the client. */
+-    caption.bottom = max(caption.bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
++    caption.bottom = max(caption.bottom, min(border_y + caption_height + 1, client.top));
+     /* XP draws a maximized window's caption inside its frame, which is off
+      * the screen, so the image's edges are the screen's (Luna's Blue and
+      * Silver on the reference XP machine). */
+@@ -553,13 +578,16 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     /* A target clipped to the borders skips the caption, the costly part. */
+     caption_visible = RectVisible(dc, &caption);
+     if (caption_visible)
+-        DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &background, NULL);
++        DrawThemeBackground(theme, dc, tool ? (maximized ? WP_SMALLMAXCAPTION : WP_SMALLCAPTION)
++                            : maximized ? WP_MAXCAPTION : WP_CAPTION, state, &background, NULL);
+     part = window; part.top = caption.bottom; part.right = border_x;
+-    DrawThemeBackground(theme, dc, WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
++    DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMELEFT : WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
+     part = window; part.top = caption.bottom; part.left = window.right - border_x;
+-    DrawThemeBackground(theme, dc, WP_FRAMERIGHT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
++    DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMERIGHT : WP_FRAMERIGHT, active ? FS_ACTIVE : FS_INACTIVE, &part,
++                        NULL);
+     part = window; part.top = window.bottom - border_y;
+-    DrawThemeBackground(theme, dc, WP_FRAMEBOTTOM, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
++    DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMEBOTTOM : WP_FRAMEBOTTOM, active ? FS_ACTIVE : FS_INACTIVE, &part,
++                        NULL);
+     if (!caption_visible) goto done;
+ 
+     text = caption;
+@@ -579,7 +607,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                          LR_DEFAULTCOLOR | LR_SHARED);
+     /* SetWindowThemeAttribute: Windows 7's folder windows draw neither */
+-    if (options & WTNCA_NODRAWICON) icon = NULL;
++    if ((options & WTNCA_NODRAWICON) || tool) icon = NULL;
+     if (icon && (style & WS_SYSMENU))
+     {
+         int width = GetSystemMetrics(SM_CXSMICON), height = GetSystemMetrics(SM_CYSMICON);
+@@ -587,9 +615,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+                    icon, width, height, 0, NULL, DI_NORMAL);
+         text.left += width + 4;
+     }
+-    /* XP starts the title two pixels further in without an icon (a message
+-     * box's, compared with the reference XP machine) */
+-    else if (win4wine_shell() == WIN4WINE_SHELL_XP)
++    /* XP and Windows 7 start the title two pixels further in without an icon
++     * (a message box's on the reference XP machine, a popup's with a caption
++     * on Windows 7); Windows 7's tool windows a pixel past the frame */
++    else if (tool)
++        text.left -= 1;
++    else if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
+         text.left += 2;
+     /* A maximized window's title moves by the difference between the two
+      * parts' caption margins (Luna Silver's 10 and 4: six pixels further in
+@@ -613,10 +644,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+         part = buttons[0];
+         button_state = (close_state == (UINT)-1 || (close_state & (MF_DISABLED | MF_GRAYED)))
+             ? CBS_DISABLED : hit == HTCLOSE ? (GetKeyState(VK_LBUTTON) < 0 ? CBS_PUSHED : CBS_HOT) : CBS_NORMAL;
+-        button_state = caption_button_state(hwnd, theme, WP_CLOSEBUTTON, button_state);
+-        DrawThemeBackground(theme, dc, WP_CLOSEBUTTON, button_state, &part, NULL);
++        button_state = caption_button_state(hwnd, theme, tool ? WP_SMALLCLOSEBUTTON : WP_CLOSEBUTTON, button_state);
++        DrawThemeBackground(theme, dc, tool ? WP_SMALLCLOSEBUTTON : WP_CLOSEBUTTON, button_state, &part, NULL);
+         text.right = part.left - 2;
+-        if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
++        if (tool) ;
++        else if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
+         {
+             part = buttons[1];
+             button_state = !(style & WS_MAXIMIZEBOX) ? MAXBS_DISABLED
+@@ -646,7 +678,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     {
+         NONCLIENTMETRICSW ncm = {sizeof(ncm)};
+         if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+-            font = CreateFontIndirectW(&ncm.lfCaptionFont);
++            font = CreateFontIndirectW(tool ? &ncm.lfSmCaptionFont : &ncm.lfCaptionFont);
+         else if (SUCCEEDED(GetThemeSysFont(theme, TMT_CAPTIONFONT, &lf)))
+             font = CreateFontIndirectW(&lf);
+     }
+@@ -655,8 +687,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     title[0] = 0;
+     if (!(options & WTNCA_NODRAWCAPTION)) GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
+     SetTextColor(dc, GetThemeSysColor(theme, active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT));
+-    text.bottom = text.top + GetSystemMetrics(SM_CYCAPTION);
+-    DrawThemeText(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, title, -1,
++    text.bottom = text.top + caption_height + 1;
++    DrawThemeText(theme, dc, tool ? WP_SMALLCAPTION : maximized ? WP_MAXCAPTION : WP_CAPTION, state, title, -1,
+                   DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS, 0, &text);
+ done:
+     RestoreDC(dc, saved);

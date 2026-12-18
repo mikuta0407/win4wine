@@ -1,0 +1,204 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi: Windows 2000's and XP's prompts for installed and missing files
+
+Purpose: Display Properties' font size (Windows 2000's and XP's font.inf)
+asks as Windows does, and never hangs.
+Windows behavior (the Windows 2000 and XP reference machines): when every
+file the queue copies is already there, SetupScanFileQueue with
+SPQ_SCAN_INFORM_USER asks with the owner's caption whether to use them
+(message 0xEA68 of setupapi.dll; Yes keeps them). A file that is not on
+its source is asked for with SetupPromptForDisk.
+Wine before: the scan always copied, and the default queue callback
+answered SPFILENOTIFY_NEEDMEDIA with the same folder; the queue calls
+back again after every failed copy, so a missing font looped forever and
+Display Properties hung.
+Change: the scan asks with the shell's setupapi.dll message (HKLM\Software
+\Wine\Setupapi ClassIcons) when every target is there; the default
+callback keeps the source when the file or the tag file is there, asks
+for the disk when the owner is visible, and skips the file when it is
+hidden (wineboot installs wine.inf through rundll32's hidden window).
+SetupDefaultQueueCallbackA does the same through the W callback.
+Evidence: the Large Fonts switch in both sessions shows the reference
+machines' prompts in their order; needmedia.exe asks with a visible
+owner, skips with a hidden one, and aborts on Cancel;
+tests/setupapi-delreg.c skips with a hidden owner through the A callback.
+Scope: the scan's prompt where the prefix names a shell's setupapi.dll
+with the message (ClassIcons: the shells' prefixes); the default
+callback's in the Windows 2000 and XP shell sessions.
+
+---
+ dlls/setupapi/queue.c | 132 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 130 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/setupapi/queue.c b/dlls/setupapi/queue.c
+index bea6817..c70223e 100644
+--- a/dlls/setupapi/queue.c
++++ b/dlls/setupapi/queue.c
+@@ -33,6 +33,7 @@
+ #include "setupapi_private.h"
+ #include "winver.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
+ 
+@@ -1596,6 +1597,60 @@ BOOL WINAPI SetupScanFileQueueA( HSPFILEQ handle, DWORD flags, HWND window,
+ /***********************************************************************
+  *            SetupScanFileQueueW   (SETUPAPI.@)
+  */
++/* win4wine: the shells' own setupapi.dll (HKLM\Software\Wine\Setupapi
++ * ClassIcons, in either view), whose messages Wine's doesn't have */
++static HMODULE load_shell_setupapi(void)
++{
++    WCHAR path[MAX_PATH], expanded[MAX_PATH];
++    DWORD len = sizeof(path);
++
++    if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Wine\\Setupapi", L"ClassIcons",
++                      RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, path, &len ) &&
++        (len = sizeof(path),
++         RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Wine\\Setupapi", L"ClassIcons",
++                       RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL, path, &len )))
++        return NULL;
++    if (!ExpandEnvironmentStringsW( path, expanded, ARRAY_SIZE(expanded) )) return NULL;
++    return LoadLibraryExW( expanded, NULL, LOAD_LIBRARY_AS_DATAFILE );
++}
++
++/* win4wine: SPQ_SCAN_FILE_PRESENCE and SPQ_SCAN_FILE_VALIDITY with
++ * SPQ_SCAN_INFORM_USER, as Windows does it for Windows 2000's Large Fonts
++ * switch (measured on the reference machine): when every target file is
++ * there, ask with the owner's caption whether to use the files that are
++ * already installed (Yes, the default) or copy them again. The text is
++ * message 0xEA68 of the shell's setupapi.dll; without it (other prefixes)
++ * the scan keeps Wine's answer, copy everything. */
++static BOOL scan_use_existing( struct file_queue *queue, DWORD flags, HWND window )
++{
++    WCHAR caption[256], *text = NULL;
++    struct file_op *op;
++    FILEPATHS_W paths;
++    HMODULE module;
++    BOOL present = TRUE;
++    int ret;
++
++    if (!(flags & SPQ_SCAN_INFORM_USER) || !(flags & (SPQ_SCAN_FILE_PRESENCE | SPQ_SCAN_FILE_VALIDITY)))
++        return FALSE;
++    paths.Source = paths.Target = NULL;
++    for (op = queue->copy_queue.head; op && present; op = op->next)
++    {
++        build_filepathsW( op, &paths );
++        present = GetFileAttributesW( paths.Target ) != INVALID_FILE_ATTRIBUTES;
++    }
++    HeapFree( GetProcessHeap(), 0, (void *)paths.Source );
++    HeapFree( GetProcessHeap(), 0, (void *)paths.Target );
++    if (!present || !(module = load_shell_setupapi())) return FALSE;
++    FormatMessageW( FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_ALLOCATE_BUFFER, module, 0xea68, 0,
++                    (WCHAR *)&text, 0, NULL );
++    FreeLibrary( module );
++    if (!text) return FALSE;
++    if (!window || !GetWindowTextW( window, caption, ARRAY_SIZE(caption) )) caption[0] = 0;
++    ret = MessageBoxW( window, text, caption, MB_YESNO | MB_ICONINFORMATION );
++    LocalFree( text );
++    return ret == IDYES;
++}
++
+ BOOL WINAPI SetupScanFileQueueW( HSPFILEQ handle, DWORD flags, HWND window,
+                                  PSP_FILE_CALLBACK_W handler, PVOID context, PDWORD result )
+ {
+@@ -1617,6 +1672,12 @@ BOOL WINAPI SetupScanFileQueueW( HSPFILEQ handle, DWORD flags, HWND window,
+         FIXME("flags %lx not fully implemented\n", flags);
+     }
+ 
++    if (!notification && scan_use_existing( queue, flags, window ))
++    {
++        if (result) *result = 1;
++        return TRUE;
++    }
++
+     paths.Source = paths.Target = NULL;
+ 
+     for (op = queue->copy_queue.head; op; op = op->next)
+@@ -1805,6 +1866,28 @@ UINT WINAPI SetupDefaultQueueCallbackA( PVOID context, UINT notification,
+     {
+         const SOURCE_MEDIA_A *media = (const SOURCE_MEDIA_A *)param1;
+         TRACE( "need media %s %s\n", debugstr_a(media->SourcePath), debugstr_a(media->SourceFile) );
++        /* win4wine: as SetupDefaultQueueCallbackW in the Windows 2000 and XP shells */
++        if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++        {
++            SOURCE_MEDIA_W mediaW;
++            WCHAR pathW[MAX_PATH] = {0};
++            UINT ret;
++
++            mediaW.Reserved = NULL;
++            mediaW.Tagfile = strdupAtoW( media->Tagfile );
++            mediaW.Description = strdupAtoW( media->Description );
++            mediaW.SourcePath = strdupAtoW( media->SourcePath );
++            mediaW.SourceFile = strdupAtoW( media->SourceFile );
++            mediaW.Flags = media->Flags;
++            ret = SetupDefaultQueueCallbackW( context, notification, (UINT_PTR)&mediaW, (UINT_PTR)pathW );
++            if (!WideCharToMultiByte( CP_ACP, 0, pathW, -1, (char *)param2, MAX_PATH, NULL, NULL ))
++                ((char *)param2)[0] = 0;
++            free( (WCHAR *)mediaW.Tagfile );
++            free( (WCHAR *)mediaW.Description );
++            free( (WCHAR *)mediaW.SourcePath );
++            free( (WCHAR *)mediaW.SourceFile );
++            return ret;
++        }
+         strcpy( (char *)param2, media->SourcePath );
+         return FILEOP_DOIT;
+     }
+@@ -1873,9 +1956,54 @@ UINT WINAPI SetupDefaultQueueCallbackW( PVOID context, UINT notification,
+     case SPFILENOTIFY_NEEDMEDIA:
+     {
+         const SOURCE_MEDIA_W *media = (const SOURCE_MEDIA_W *)param1;
++        WCHAR path[MAX_PATH];
++        DWORD style = IDF_CHECKFIRST;
++        UINT ret;
++
+         TRACE( "need media %s %s\n", debugstr_w(media->SourcePath), debugstr_w(media->SourceFile) );
+-        lstrcpyW( (WCHAR *)param2, media->SourcePath );
+-        return FILEOP_DOIT;
++        /* win4wine: Windows asks for the disk when the file is not there
++         * (Windows 2000's Large Fonts switch over a missing font); the
++         * queue calls back again after every failed copy, so answering
++         * with the same folder looped forever. In the Windows 2000 and XP
++         * shells, a file or tag file (a cabinet) that is there keeps the
++         * old answer; a missing one is asked for, or skipped when the owner
++         * is hidden (wineboot installs wine.inf through rundll32's hidden
++         * window). The other shells keep Wine's answer. */
++        if (win4wine_shell() != WIN4WINE_SHELL_XP && win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        {
++            lstrcpyW( (WCHAR *)param2, media->SourcePath );
++            return FILEOP_DOIT;
++        }
++        if (media->SourcePath && media->SourceFile &&
++            lstrlenW( media->SourcePath ) + 1 + lstrlenW( media->SourceFile ) < ARRAY_SIZE(path))
++        {
++            swprintf( path, ARRAY_SIZE(path), L"%s\\%s", media->SourcePath, media->SourceFile );
++            if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES)
++            {
++                lstrcpyW( (WCHAR *)param2, media->SourcePath );
++                return FILEOP_DOIT;
++            }
++        }
++        if (media->Tagfile && *media->Tagfile && media->SourcePath &&
++            lstrlenW( media->SourcePath ) + 1 + lstrlenW( media->Tagfile ) < ARRAY_SIZE(path))
++        {
++            swprintf( path, ARRAY_SIZE(path), L"%s\\%s", media->SourcePath, media->Tagfile );
++            if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES)
++            {
++                lstrcpyW( (WCHAR *)param2, media->SourcePath );
++                return FILEOP_DOIT;
++            }
++        }
++        if (!ctx->owner || !IsWindowVisible( ctx->owner )) return FILEOP_SKIP;
++        if (media->Flags & SP_COPY_NOBROWSE) style |= IDF_NOBROWSE;
++        if (media->Flags & SP_COPY_NOSKIP) style |= IDF_NOSKIP;
++        if (media->Flags & SP_COPY_WARNIFSKIP) style |= IDF_WARNIFSKIP;
++        ret = SetupPromptForDiskW( ctx->owner, NULL, media->Description, media->SourcePath,
++                                   media->SourceFile, media->Tagfile, style, path, ARRAY_SIZE(path), NULL );
++        if (ret == DPROMPT_SKIPFILE) return FILEOP_SKIP;
++        if (ret != DPROMPT_SUCCESS) return FILEOP_ABORT;
++        lstrcpyW( (WCHAR *)param2, path );
++        return wcsicmp( path, media->SourcePath ) ? FILEOP_NEWPATH : FILEOP_DOIT;
+     }
+     default:
+         FIXME( "notification %d params %Ix,%Ix\n", notification, param1, param2 );

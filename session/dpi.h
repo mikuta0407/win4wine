@@ -9,8 +9,10 @@
 
 #define DPI_DEFAULT 96
 
-/* LogPixels as Wine reads it: the user's, then the hardware profile's, else 96. */
-int dpi_prefix(const char *prefix);
+/* LogPixels as Wine reads it: the user's, then the hardware profile's, else
+ * 96; MACHINE_FIRST (the XP and Windows 2000 shells, whose Display
+ * Properties change only the machine's) the hardware profile's first. */
+int dpi_prefix(const char *prefix, bool machine_first);
 /* Whether XP's font smoothing is ClearType (Display Properties, Effects) in the prefix. */
 bool dpi_prefix_cleartype(const char *prefix);
 /* XP's SM_CXCURSOR: 32 up to 144 DPI, 64 above (measured at 144 and 168 DPI). */

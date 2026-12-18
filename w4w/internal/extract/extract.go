@@ -103,14 +103,14 @@ var files = concat(
 	// keyboard layouts (`w4w extras`).
 	fromKeys(keys("intl.cpl", "input.dll", "syssetup.dll", "sfcfiles.dll", "intl.inf", "hivesys.inf"), "intl"),
 	// XP's "Map Network Drive" and "Disconnect Network Drives" dialogs, which
-	// Wine's mpr.dll asks mprui.dll for (patch 0253), and what mprui loads that
+	// Wine's mpr.dll asks mprui.dll for (patch 0256), and what mprui loads that
 	// Wine does not have; and XP's Sharing tab, ntshrui.dll (`w4w extras`).
 	fromKeys(keys("mprui.dll", "netplwiz.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		"ntshrui.dll"), "network"),
 	// XP's own settings dialogs for the Control Panel, whose changes reach the
-	// Linux system through Wine patch 0279 and session/settings.c (`w4w extras`).
+	// Linux system through Wine patch 0282 and session/settings.c (`w4w extras`).
 	// Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
-	// whose devices Wine patch 0351 matches against msmouse.inf and
+	// whose devices Wine patch 0354 matches against msmouse.inf and
 	// keyboard.inf, under input.inf's USB input device; their class icons are
 	// XP's setupapi.dll's, which the prefix keeps apart from Wine's);
 	// Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
@@ -132,6 +132,10 @@ var files = concat(
 	// XP's registry defaults (sounds, Explorer settings, file types and their
 	// icons), read by `w4w extras`.
 	fromKeys(keys("hivedef.inf", "hivesft.inf", "hivecls.inf"), "inf"),
+	// Display Properties' DPI setting (Settings, Advanced) installs FONT.INF's
+	// section for the size (Font.CP932.120 and the like), which copies the
+	// bitmap fonts of that size from LAYOUT.INF's disks (`w4w extras`).
+	fromKeys(keys("font.inf", "layout.inf"), "inf"),
 	// XP's proxies for the shell's COM interfaces. Taskbar Properties' Customize
 	// Notifications reaches the notification area through two that Wine's lacks.
 	group("com", "actxprxy.dll"),
@@ -189,16 +193,26 @@ func filesMap() *omap.Map[string, string] {
 // Luna theme's Franklin Gothic Medium (Start panel), the Welcome screen's
 // Arial with its bold and italic faces, Microsoft Sans Serif behind MS Shell
 // Dlg, and the console's raster Terminal fonts, which Wine does not have.
+// With them, the bitmap fonts that font.inf installs for the code page
+// (Font.CP437.96 and .120): Display Properties' Large size (120 DPI)
+// switches the system, fixed and OEM fonts to the 120 DPI ones.
 var westernFonts = group("fonts", "framd.ttf", "framdit.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf",
-	"micross.ttf", "vgaoem.fon")
+	"micross.ttf", "vgaoem.fon", "vgafix.fon", "vgasys.fon", "8514oem.fon", "8514fix.fon", "8514sys.fon",
+	"coure.fon", "courf.fon", "serife.fon", "seriff.fon", "smalle.fon", "smallf.fon", "sserife.fon",
+	"sseriff.fon", "dosapp.fon", "cga40woa.fon", "cga80woa.fon", "ega40woa.fon", "ega80woa.fon")
 
 // languageFiles is LANGUAGE_FILES. Japanese XP's MS Mincho (MS 明朝), which
 // Japanese programs and documents ask for; without it Wine gave them a font
-// without Japanese.
+// without Japanese. The bitmap fonts that font.inf installs for its code
+// page (Font.CP932.96 and .120), among them the stock fonts' System,
+// FixedSys and Terminal.
 var languageFiles = map[string][]file{
 	"en": westernFonts,
 	"de": concat(westernFonts, group("fonts", "vga850.fon")),
-	"ja": group("fonts", "msmincho.ttc"),
+	"ja": group("fonts", "msmincho.ttc", "vga932.fon", "jvgafix.fon", "jvgasys.fon", "j8514oem.fon",
+		"j8514fix.fon", "j8514sys.fon", "coure.fon", "courf.fon", "serife.fon", "seriff.fon",
+		"jsmalle.fon", "jsmallf.fon", "sserife.fon", "sseriff.fon", "app932.fon", "cga40woa.fon",
+		"cga80woa.fon", "ega40woa.fon", "ega80woa.fon"),
 }
 
 // serviceCab is SERVICE_PACK_CAB: the service pack's cabinet, which holds
@@ -301,7 +315,7 @@ func missingGroups(output string) []string {
 	checks := map[string][]string{
 		"cpl":  {"cpl/desk.cpl"},
 		"tray": {"tray/hotplug.dll", "tray/winsrv.dll", "tray/win32k.sys", "tray/netcfgx.dll", "tray/nettcpip.inf"},
-		"ie":   {"ie/iexplore.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf"},
+		"ie":   {"ie/iexplore.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf", "inf/font.inf"},
 		"shell": {"shell/shimgvw.dll", "shell/photowiz.dll"},
 		"media": {"media"}, "duser": {"system32/duser.dll"}, "intl": {"intl/input.dll"},
 		"themes": {"themes/Windows Classic.theme"}, "screensavers": {"screensavers/ssstars.scr"},
