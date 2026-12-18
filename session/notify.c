@@ -23,12 +23,14 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <gio/gio.h>
@@ -114,6 +116,9 @@ static struct
     guint next_id, next_seq;
     int changes;
     int owned;
+    int taking_over;
+    pid_t stale_pid;
+    char *stale_ipc;
     GBytes *tsv; /* last written notify.tsv */
     GPtrArray *icon_dirs;
     GHashTable *icon_paths; /* name: path, or "" when none */
@@ -499,6 +504,14 @@ static const char *theme_path(const char *name)
     return cached && *cached ? cached : NULL;
 }
 
+static GdkPixbuf *load_picture_file(const char *path, int size)
+{
+    struct stat st;
+    if (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
+    if (stat(path, &st) == 0 && st.st_size > 4 * 1024 * 1024) return NULL;
+    return gdk_pixbuf_new_from_file_at_size(path, size, size, NULL);
+}
+
 static GdkPixbuf *load_picture(const char *source, int size)
 {
     if (!source || !*source) return NULL;
@@ -506,17 +519,16 @@ static GdkPixbuf *load_picture(const char *source, int size)
     {
         GFile *file = g_file_new_for_uri(source);
         char *path = g_file_get_path(file);
-        GdkPixbuf *pixbuf = path ? gdk_pixbuf_new_from_file_at_size(path, size, size, NULL) : NULL;
+        GdkPixbuf *pixbuf = load_picture_file(path, size);
         g_free(path);
         g_object_unref(file);
         return pixbuf;
     }
-    if (strchr(source, '/') || g_str_has_suffix(source, ".png") || g_str_has_suffix(source, ".svg") ||
-        g_str_has_suffix(source, ".xpm"))
-        return gdk_pixbuf_new_from_file_at_size(source, size, size, NULL);
+    if (strchr(source, '/'))
+        return load_picture_file(source, size);
     {
         const char *path = theme_path(source);
-        return path ? gdk_pixbuf_new_from_file_at_size(path, size, size, NULL) : NULL;
+        return path ? load_picture_file(path, size) : NULL;
     }
 }
 
@@ -715,16 +727,30 @@ static gboolean expire(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static void schedule_timeout(struct notification *notification)
+static void schedule_timeout(struct notification *notification, guint timeout)
 {
     if (notification->timer)
     {
         g_source_remove(notification->timer);
         notification->timer = 0;
     }
-    if (notification->timeout)
-        notification->timer = g_timeout_add(MIN(notification->timeout, (guint)G_MAXUINT), expire,
-                                            GUINT_TO_POINTER(notification->id));
+    if (timeout)
+        notification->timer = g_timeout_add(timeout, expire, GUINT_TO_POINTER(notification->id));
+}
+
+static void schedule_fallback(struct notification *notification)
+{
+    /* The proxy ends a shown balloon with "closed ... 1". Keep a long fallback
+     * so a notification that is never shown (or a dead proxy) does not stay
+     * forever. */
+    schedule_timeout(notification, notification->timeout ? 120000 : 0);
+}
+
+static void schedule_expiry(struct notification *notification)
+{
+    /* Start the real timeout when the proxy shows the balloon. The proxy may
+     * also send "closed ... 1" on NIN_BALLOONTIMEOUT; either is fine. */
+    schedule_timeout(notification, notification->timeout);
 }
 
 static void add_action(struct notification *notification, const char *id, const char *label)
@@ -875,7 +901,7 @@ static guint notify(const char *sender, const char *app, guint replaces, const c
         g_object_unref(image_picture_value);
     }
     write_notification(notification);
-    schedule_timeout(notification);
+    schedule_fallback(notification);
     return id;
 }
 
@@ -890,6 +916,18 @@ static void invoke_action(struct notification *notification, int index)
     remove_notification(id, CLOSED_DISMISSED);
 }
 
+static void invoke_default_action(struct notification *notification)
+{
+    for (int i = 0; i < notification->action_count; i++)
+        if (g_strcmp0(notification->actions[i].id, "default") == 0)
+        {
+            invoke_action(notification, i);
+            return;
+        }
+    /* No "default" action: the click only dismisses the notification. */
+    remove_notification(notification->id, CLOSED_DISMISSED);
+}
+
 static void process_command(const char *name)
 {
     char *path = ipc_path(name), *text = NULL;
@@ -898,13 +936,14 @@ static void process_command(const char *name)
     if (g_file_get_contents(path, &text, NULL, NULL))
     {
         if (sscanf(text, "click %u %u", &id, &seq) == 2 || sscanf(text, "action %u %u %u", &id, &seq, &index) == 3 ||
-            sscanf(text, "closed %u %u %u", &id, &seq, &reason) == 3)
+            sscanf(text, "closed %u %u %u", &id, &seq, &reason) == 3 || sscanf(text, "shown %u %u", &id, &seq) == 2)
         {
             notification = find_notification(id);
             if (notification && notification->seq == seq)
             {
-                if (!strncmp(text, "click", 5)) invoke_action(notification, 0);
+                if (!strncmp(text, "click", 5)) invoke_default_action(notification);
                 else if (!strncmp(text, "action", 6)) invoke_action(notification, (int)index);
+                else if (!strncmp(text, "shown", 5)) schedule_expiry(notification);
                 else remove_notification(id, reason == CLOSED_EXPIRED ? CLOSED_EXPIRED : CLOSED_DISMISSED);
             }
         }
@@ -996,6 +1035,11 @@ static void bus_acquired(GDBusConnection *bus, const char *name, gpointer data)
 static void name_lost(GDBusConnection *bus, const char *name, gpointer data)
 {
     (void)bus, (void)name, (void)data;
+    if (host.taking_over)
+    {
+        fprintf(stderr, "waiting for the stale notification host to release the name\n");
+        return;
+    }
     if (host.bus)
         fprintf(stderr, "another notification daemon owns %s; exiting\n", NOTIFICATIONS);
     else
@@ -1024,6 +1068,9 @@ static void cleanup(void)
 static void name_acquired(GDBusConnection *bus, const char *name, gpointer data)
 {
     (void)bus, (void)name, (void)data;
+    host.taking_over = 0;
+    host.stale_pid = 0;
+    g_clear_pointer(&host.stale_ipc, g_free);
     host.owned = 1;
     cleanup();
     write_tsv();
@@ -1075,6 +1122,112 @@ static gboolean supervisor_alive(const char *ipc)
 }
 
 /* Do not leave the notification bus name to a session that has ended. */
+static char *proc_link(pid_t pid, const char *name)
+{
+    char path[64], target[PATH_MAX];
+    ssize_t length;
+    snprintf(path, sizeof(path), "/proc/%d/%s", (int)pid, name);
+    length = readlink(path, target, sizeof(target) - 1);
+    if (length < 0) return NULL;
+    target[length] = 0;
+    return g_strdup(target);
+}
+
+static void strip_deleted(char *path)
+{
+    size_t length = strlen(path), deleted = strlen(" (deleted)");
+    if (length > deleted && !strcmp(path + length - deleted, " (deleted)")) path[length - deleted] = 0;
+}
+
+static char *process_ipc(pid_t pid)
+{
+    char path[64], buffer[4096];
+    ssize_t length;
+    int fd;
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
+    if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) return NULL;
+    length = read(fd, buffer, sizeof(buffer) - 1);
+    close(fd);
+    if (length <= 0) return NULL;
+    buffer[length] = 0;
+    for (char *p = buffer; p < buffer + length; p += strlen(p) + 1)
+    {
+        if (!strcmp(p, "--ipc") && p + strlen(p) + 1 < buffer + length) return g_strdup(p + strlen(p) + 1);
+        if (!strncmp(p, "--ipc=", 6)) return g_strdup(p + 6);
+    }
+    return NULL;
+}
+
+typedef enum { HOST_NONE, HOST_OTHER, HOST_ACTIVE, HOST_STALE } host_state;
+
+static host_state previous_notify_host(pid_t *owner, char **owner_ipc)
+{
+    GError *error = NULL;
+    GVariant *reply = g_dbus_connection_call_sync(host.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                                  "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+                                                  g_variant_new("(s)", NOTIFICATIONS), G_VARIANT_TYPE("(u)"),
+                                                  G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
+    guint32 pid;
+    char *exe, *self, *ipc;
+    *owner = 0;
+    *owner_ipc = NULL;
+    if (!reply) { if (error) g_error_free(error); return HOST_NONE; }
+    g_variant_get(reply, "(u)", &pid);
+    g_variant_unref(reply);
+    if (!pid) return HOST_OTHER;
+    if (!(exe = proc_link((pid_t)pid, "exe"))) return HOST_OTHER;
+    if (!(self = proc_link(getpid(), "exe"))) { g_free(exe); return HOST_OTHER; }
+    strip_deleted(exe);
+    strip_deleted(self);
+    if (strcmp(exe, self))
+    {
+        fprintf(stderr, "another notification daemon (%s) owns the name; exiting\n", exe);
+        g_free(exe); g_free(self);
+        return HOST_OTHER;
+    }
+    g_free(exe); g_free(self);
+    if (!(ipc = process_ipc((pid_t)pid))) return HOST_OTHER;
+    if (proxy_running(ipc) || supervisor_alive(ipc))
+    {
+        fprintf(stderr, "another notification daemon (this login's host %d) owns the name; exiting\n", (int)pid);
+        g_free(ipc);
+        return HOST_ACTIVE;
+    }
+    fprintf(stderr, "taking over the stale notification host %d (%s)\n", (int)pid, ipc);
+    *owner = (pid_t)pid;
+    *owner_ipc = ipc;
+    return HOST_STALE;
+}
+
+static gboolean stop_waiting(gpointer data)
+{
+    (void)data;
+    if (host.taking_over)
+    {
+        fprintf(stderr, "could not take over the stale notification host's name; exiting\n");
+        g_main_loop_quit(host.loop);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean kill_stale(gpointer data)
+{
+    (void)data;
+    if (host.taking_over && host.stale_pid > 0)
+    {
+        char *ipc = process_ipc(host.stale_pid);
+        if (ipc && host.stale_ipc && !strcmp(ipc, host.stale_ipc))
+        {
+            fprintf(stderr, "the stale notification host %d did not stop; killing it\n", (int)host.stale_pid);
+            kill(host.stale_pid, SIGKILL);
+        }
+        g_free(ipc);
+        host.stale_pid = 0;
+        g_timeout_add(2000, stop_waiting, NULL);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean session_still_there(gpointer data)
 {
     (void)data;
@@ -1096,7 +1249,7 @@ int main(int argc, char **argv)
                               {NULL}};
     GError *error = NULL;
     GOptionContext *context = g_option_context_new(NULL);
-    guint owner;
+    guint owner = 0;
     g_option_context_add_main_entries(context, entries, NULL);
     if (!g_option_context_parse(context, &argc, &argv, &error) || !ipc)
     {
@@ -1113,8 +1266,43 @@ int main(int argc, char **argv)
     host.notifications = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, notification_free);
     host.icon_paths = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     host.loop = g_main_loop_new(NULL, FALSE);
-    owner = g_bus_own_name(G_BUS_TYPE_SESSION, NOTIFICATIONS, G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE, bus_acquired,
-                           name_acquired, name_lost, NULL, NULL);
+    {
+        pid_t stale = 0;
+        char *stale_ipc = NULL;
+        host_state previous = previous_notify_host(&stale, &stale_ipc);
+        GBusNameOwnerFlags flags = G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE;
+        if (previous == HOST_OTHER || previous == HOST_ACTIVE)
+        {
+            g_free(stale_ipc);
+            if (host.tsv) g_bytes_unref(host.tsv);
+            if (host.changes >= 0) close(host.changes);
+            if (host.bus) g_object_unref(host.bus);
+            g_hash_table_destroy(host.notifications);
+            g_hash_table_destroy(host.icon_paths);
+            if (host.icon_dirs) g_ptr_array_free(host.icon_dirs, TRUE);
+            g_main_loop_unref(host.loop);
+            g_free(host.ipc);
+            return 0;
+        }
+        if (previous == HOST_STALE)
+        {
+            fprintf(stderr, "stopping the stale notification host %d\n", (int)stale);
+            host.taking_over = 1;
+            host.stale_pid = stale;
+            host.stale_ipc = stale_ipc;
+            if (stale > 0)
+            {
+                kill(stale, SIGTERM);
+                g_timeout_add(3000, kill_stale, NULL);
+            }
+            g_timeout_add(6000, stop_waiting, NULL);
+            /* Queue for the name, but do not make this host replaceable. */
+            flags = G_BUS_NAME_OWNER_FLAGS_NONE;
+        }
+        else g_free(stale_ipc);
+        owner = g_bus_own_name(G_BUS_TYPE_SESSION, NOTIFICATIONS, flags, bus_acquired, name_acquired, name_lost,
+                               NULL, NULL);
+    }
     g_unix_signal_add(SIGTERM, quit, NULL);
     g_unix_signal_add(SIGINT, quit, NULL);
     g_timeout_add_seconds(5, session_still_there, NULL);
@@ -1122,7 +1310,7 @@ int main(int argc, char **argv)
     if (host.owned) cleanup();
     if (host.tsv) g_bytes_unref(host.tsv);
     if (host.changes >= 0) close(host.changes);
-    g_bus_unown_name(owner);
+    if (owner) g_bus_unown_name(owner);
     if (host.bus) g_object_unref(host.bus);
     g_hash_table_destroy(host.notifications);
     g_hash_table_destroy(host.icon_paths);

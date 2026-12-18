@@ -126,6 +126,26 @@ static struct client *find_client(unsigned long xid)
     return NULL;
 }
 
+static void utf8_to_wchar(const char *src, WCHAR *dst, int dst_len)
+{
+    WCHAR *tmp;
+    int n, len;
+    if (dst_len <= 0) return;
+    src = src ? src : "";
+    n = MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, dst_len);
+    if (n > 0) return;
+    len = (int)strlen(src) + 1;
+    tmp = (WCHAR *)malloc(len * sizeof(WCHAR));
+    if (!tmp) { dst[0] = 0; return; }
+    n = MultiByteToWideChar(CP_UTF8, 0, src, -1, tmp, len);
+    if (n <= 0) { free(tmp); dst[0] = 0; return; }
+    if (n > dst_len) n = dst_len;
+    memcpy(dst, tmp, (n - 1) * sizeof(WCHAR));
+    dst[n - 1] = 0;
+    if (n > 1 && dst[n - 2] >= 0xD800 && dst[n - 2] <= 0xDBFF) dst[n - 2] = 0;
+    free(tmp);
+}
+
 static void geometry_command(HWND hwnd, unsigned long xid)
 {
     RECT r;
@@ -2030,7 +2050,7 @@ static void tray_menu(struct tray_icon *t)
         line[strcspn(line, "\r\n")] = 0;
         if (sscanf(line, "%d\t%d\t%7s\t%n", &depth, &item, flags, &offset) != 3 || depth < 0 || depth > 7) continue;
         if (!offset) offset = strlen(line);
-        if (!MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, label, ARRAYSIZE(label))) label[0] = 0;
+        utf8_to_wchar(line + offset, label, ARRAYSIZE(label));
         while (depth > 0 && !stack[depth]) --depth;
         if (strchr(flags, 's')) { AppendMenuW(stack[depth], MF_SEPARATOR, 0, NULL); continue; }
         if (strchr(flags, 'd')) mf |= MF_GRAYED;
@@ -2098,9 +2118,8 @@ static void tray_metadata(void)
             if (tray_icons[i].id == id)
             {
                 tray_icons[i].pid = pid;
-                MultiByteToWideChar(CP_UTF8, 0, rest, -1, tray_icons[i].app_id, ARRAYSIZE(tray_icons[i].app_id));
-                MultiByteToWideChar(CP_UTF8, 0, tab + 1, -1, tray_icons[i].icon_name,
-                                    ARRAYSIZE(tray_icons[i].icon_name));
+                utf8_to_wchar(rest, tray_icons[i].app_id, ARRAYSIZE(tray_icons[i].app_id));
+                utf8_to_wchar(tab + 1, tray_icons[i].icon_name, ARRAYSIZE(tray_icons[i].icon_name));
                 break;
             }
     }
@@ -2128,7 +2147,7 @@ static void tray_sync(void)
             line[strcspn(line, "\r\n")] = 0;
             if (sscanf(line, "%u\t%c\t%n", &id, &status, &offset) != 2 || !id) continue;
             if (!offset) offset = strlen(line);
-            if (!MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, tip, ARRAYSIZE(tip))) tip[0] = 0;
+            utf8_to_wchar(line + offset, tip, ARRAYSIZE(tip));
             for (i = 0; i < MAX_TRAY && !t; ++i) if (tray_icons[i].id == id) t = &tray_icons[i];
             for (i = 0; i < MAX_TRAY && !t; ++i) if (!tray_icons[i].id) { t = &tray_icons[i]; t->id = id; }
             if (!t) continue;
@@ -2271,7 +2290,7 @@ struct notice
     UINT owner_id;
     unsigned action_seq, action_count;
     struct notice_action actions[MAX_NOTICE_ACTIONS];
-    WCHAR app[64], title[64], body[256], tip[128], desktop[128];
+    WCHAR app[128], title[128], body[256], tip[256], desktop[128];
 };
 
 static struct notice notices[MAX_NOTICES];
@@ -2366,7 +2385,7 @@ static void notice_actions(struct notice *notice)
         line[strcspn(line, "\r\n")] = 0;
         if (sscanf(line, "%u\t%n", &index, &offset) != 1) continue;
         if (!offset) offset = strlen(line);
-        if (!MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, raw, ARRAYSIZE(raw))) continue;
+        utf8_to_wchar(line + offset, raw, ARRAYSIZE(raw)); if (!raw[0] && line[offset]) continue;
         /* '&' is a mnemonic in a Win32 menu. */
         while (raw[i] && j < (int)ARRAYSIZE(escaped) - 1)
         {
@@ -2574,6 +2593,12 @@ static void notice_show(struct notice *notice)
     notice->done = 0;
     notice->shown_seq = notice->seq;
     {
+        char cmd[80];
+        /* Tell the notification host when the real timeout starts. */
+        snprintf(cmd, sizeof(cmd), "shown %u %u\n", notice->id, notice->seq);
+        write_file_command(cmd, L"notify");
+    }
+    {
         /* The shell should end the balloon itself; this timer keeps a missing
          * callback from stopping the queue. */
         UINT timeout = notice->timeout ? (notice->timeout < 10000 ? 10000 :
@@ -2729,11 +2754,10 @@ static void notice_sync(void)
                 if (strchr(field[3], 'e')) notice->flags |= NOTICE_ERROR;
                 if (strchr(field[3], 'l')) notice->flags |= NOTICE_LOW;
                 if (strchr(field[3], 's')) notice->flags |= NOTICE_SILENT;
-                notice->app[0] = notice->title[0] = notice->body[0] = notice->desktop[0] = 0;
-                MultiByteToWideChar(CP_UTF8, 0, field[5], -1, notice->app, ARRAYSIZE(notice->app));
-                MultiByteToWideChar(CP_UTF8, 0, field[6], -1, notice->title, ARRAYSIZE(notice->title));
-                MultiByteToWideChar(CP_UTF8, 0, field[7], -1, notice->body, ARRAYSIZE(notice->body));
-                MultiByteToWideChar(CP_UTF8, 0, field[8], -1, notice->desktop, ARRAYSIZE(notice->desktop));
+                utf8_to_wchar(field[5], notice->app, ARRAYSIZE(notice->app));
+                utf8_to_wchar(field[6], notice->title, ARRAYSIZE(notice->title));
+                utf8_to_wchar(field[7], notice->body, ARRAYSIZE(notice->body));
+                utf8_to_wchar(field[8], notice->desktop, ARRAYSIZE(notice->desktop));
                 notice->action_seq = 0;
                 notice->icon_size = 0;
                 notice->image_size = 0;
@@ -3970,7 +3994,10 @@ int wmain(int argc, WCHAR **argv)
                      * nothing here. */
                     if ((n > 4 && (!_wcsicmp(name + n - 4, L".cmd") || !_wcsicmp(name + n - 4, L".tmp"))) ||
                         (n > 5 && !_wcsicmp(name + n - 5, L".tray")) ||
-                        (n > 7 && !_wcsicmp(name + n - 7, L".notify")) || !_wcsicmp(name, L"frames.tsv") ||
+                        (n > 7 && !_wcsicmp(name + n - 7, L".notify")) ||
+                        (n > 9 && !_wcsicmp(name + n - 9, L".tmp-tray")) ||
+                        (n > 11 && !_wcsicmp(name + n - 11, L".tmp-notify")) ||
+                        !_wcsicmp(name, L"frames.tsv") ||
                         !_wcsicmp(name, L"proxy.lock") || !_wcsicmp(name, L"ghosts.tsv")) {}
                     else if (!_wcsicmp(name, L"hung.tsv")) hung_changed();
                     else if (!_wcsicmp(name, L"geometry.tsv")) geometry_dirty = TRUE;

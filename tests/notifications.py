@@ -168,8 +168,9 @@ def main():
         check(wait(lambda: lines(ipc) and lines(ipc)[0].startswith('1\t2\t1000\t')),
               'replacement has a new sequence and no actions: %r' % lines(ipc))
         check(not actions.exists(), 'actions of the replaced notification removed')
+        command(ipc, f'shown {second} 2')
         check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (first, 1), 3.0),
-              'timeout closes the notification (reason 1)')
+              'shown notification timeout closes it (reason 1)')
         check(wait(lambda: not lines(ipc)), 'expired notification removed')
 
         third = notify(bus, summary='Close me', timeout=0)
@@ -177,7 +178,7 @@ def main():
         check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (third, 3)),
               'CloseNotification closes it (reason 3)')
 
-        fourth = notify(bus, summary='Click me', actions=('default', 'Open', 'reply', 'Reply'), timeout=0)
+        fourth = notify(bus, summary='Click me', actions=('reply', 'Reply', 'default', 'Open'), timeout=0)
         check(wait(lambda: lines(ipc) and lines(ipc)[0].split('\t')[0] == str(fourth)),
               'fourth notification is active')
         sequence = int(lines(ipc)[0].split('\t')[1])
@@ -197,12 +198,24 @@ def main():
         check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (fifth, 2)),
               'action command closes the notification')
 
-        sixth = notify(bus, summary='Stale', timeout=0)
+        sixth = notify(bus, summary='No default', actions=('reply', 'Reply'), timeout=0)
         check(wait(lambda: lines(ipc) and lines(ipc)[0].split('\t')[0] == str(sixth)),
               'sixth notification is active')
         before = len(signals)
-        command(ipc, f'click {sixth} 0')
-        command(ipc, f'closed {sixth} 0 2')
+        sequence = int(lines(ipc)[0].split('\t')[1])
+        command(ipc, f'click {sixth} {sequence}')
+        check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (sixth, 2)),
+              'click without default action only dismisses')
+        time.sleep(0.2)
+        check(not any(name == 'ActionInvoked' and args[0] == sixth for name, args in signals[before:]),
+              'click without default action does not invoke an action')
+
+        seventh = notify(bus, summary='Stale', timeout=0)
+        check(wait(lambda: lines(ipc) and lines(ipc)[0].split('\t')[0] == str(seventh)),
+              'seventh notification is active')
+        before = len(signals)
+        command(ipc, f'click {seventh} 0')
+        command(ipc, f'closed {seventh} 0 2')
         time.sleep(0.3)
         check(len(signals) == before, 'stale commands are ignored')
 
@@ -210,8 +223,8 @@ def main():
         # with alpha last.
         pixels = bytes((255, 0, 0, 255)) * 16
         image = GLib.Variant('(iiibiiay)', (4, 4, 16, True, 8, 4, pixels))
-        seventh = notify(bus, summary='Pixmap', hints={'image-data': image}, timeout=0)
-        icon = ipc / f'notify-{seventh}.argb'
+        eighth = notify(bus, summary='Pixmap', hints={'image-data': image}, timeout=0)
+        icon = ipc / f'notify-{eighth}.argb'
         check(wait(icon.exists), 'image-data icon written')
         if icon.exists():
             check(argb(icon)[3][16 * 32 + 16] == 0xffff0000,
