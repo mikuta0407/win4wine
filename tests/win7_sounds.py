@@ -28,7 +28,7 @@ def sound(event):
     return value.strip('"')
 
 
-# The session's events (session/supervisor.c) and MessageBeep's (Wine 0300)
+# The session's events (session/supervisor.c) and MessageBeep's (Wine 0301)
 for event in ('WindowsLogon', 'WindowsLogoff', 'SystemExit', '.Default',
               'SystemHand', 'SystemExclamation', 'SystemAsterisk'):
     path = sound(event)

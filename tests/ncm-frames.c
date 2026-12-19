@@ -3,12 +3,13 @@
  * One window keeps WM_SETTINGCHANGE from DefWindowProc, one passes it on, a
  * third belongs to a child process (this program with "child").
  * Prints the window and client rectangles, then PASS/FAIL against the
- * reference Windows 7 (frames follow; the client size stays). The caption
- * height is restored at the end. */
+ * reference Windows 7, XP and Windows 2000 (frames follow; the client size
+ * stays). The caption height is restored at the end. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <stddef.h>
 
 static LRESULT CALLBACK swallow_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -86,24 +87,25 @@ int wmain(int argc, WCHAR **argv)
                         500, 50, 400, 200, NULL, NULL, NULL, NULL);
     pump();
 
+    /* XP and Windows 2000 take the structure without iPaddedBorderWidth. */
     memset(&ncm, 0, sizeof(ncm));
-    ncm.cbSize = sizeof(ncm);
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+    ncm.cbSize = LOBYTE(LOWORD(GetVersion())) >= 6 ? sizeof(ncm) : offsetof(NONCLIENTMETRICSW, iPaddedBorderWidth);
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0);
     bigger = ncm;
     bigger.iCaptionHeight += 9;
     show("before", a, b, &client0, &window0, &other0);
 
-    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(bigger), &bigger, 0);
+    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, bigger.cbSize, &bigger, 0);
     pump();
     show("taller, no SPIF_SENDCHANGE", a, b, &client1, &window1, &other1);
 
-    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0);
     pump();
-    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(bigger), &bigger, SPIF_SENDCHANGE);
+    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, bigger.cbSize, &bigger, SPIF_SENDCHANGE);
     pump();
     show("taller, SPIF_SENDCHANGE", a, b, &client2, &window2, NULL);
 
-    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(ncm), &ncm, SPIF_SENDCHANGE);
+    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, ncm.cbSize, &ncm, SPIF_SENDCHANGE);
     pump();
     show("restored", a, b, NULL, NULL, NULL);
 

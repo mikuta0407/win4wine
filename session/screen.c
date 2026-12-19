@@ -11,13 +11,13 @@
  *    watched with inotify; the wineserver writes it within half a minute of a
  *    change).
  *  - The screen saver is the .scr the user chose, run with /s as Windows runs it.
- *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0287)
+ *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0288)
  *    says when the monitor goes off (DPMS, which the X server then does) and
  *    when the system goes to standby or hibernates (systemd, through logind,
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch 0344).
+ *    Control\Power in system.reg, Wine patch 0345).
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
  *    screen is unlocked.

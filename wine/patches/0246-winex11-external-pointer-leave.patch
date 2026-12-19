@@ -1,0 +1,103 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] TODO winex11-external-pointer-leave.patch
+
+---
+ dlls/winex11.drv/event.c  |  2 +-
+ dlls/winex11.drv/mouse.c  | 36 ++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c |  3 +++
+ dlls/winex11.drv/x11drv.h |  1 +
+ 4 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index daa43b3..7cc6579 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -104,7 +104,7 @@ static x11drv_event_handler handlers[MAX_EVENT_HANDLERS] =
+     X11DRV_ButtonRelease,     /*  5 ButtonRelease */
+     X11DRV_MotionNotify,      /*  6 MotionNotify */
+     X11DRV_EnterNotify,       /*  7 EnterNotify */
+-    NULL,                     /*  8 LeaveNotify */
++    X11DRV_LeaveNotify,       /*  8 LeaveNotify */
+     X11DRV_FocusIn,           /*  9 FocusIn */
+     X11DRV_FocusOut,          /* 10 FocusOut */
+     X11DRV_KeymapNotify,      /* 11 KeymapNotify */
+diff --git a/dlls/winex11.drv/mouse.c b/dlls/winex11.drv/mouse.c
+index 1ddd302..2951452 100644
+--- a/dlls/winex11.drv/mouse.c
++++ b/dlls/winex11.drv/mouse.c
+@@ -53,6 +53,7 @@ MAKE_FUNCPTR(XcursorLibraryLoadCursor);
+ #include "x11drv.h"
+ #include "winreg.h"
+ #include "wine/server.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(cursor);
+@@ -1647,6 +1648,41 @@ BOOL X11DRV_EnterNotify( HWND hwnd, XEvent *xev )
+     return TRUE;
+ }
+ 
++/***********************************************************************
++ *           X11DRV_LeaveNotify
++ *
++ * win4wine: in an external shell session the pointer can leave a Wine
++ * window for a Linux window, which sends Wine no motion. Windows sends the
++ * mouse move to the window the cursor is over now, so the window left gets
++ * WM_MOUSELEAVE and its tooltips close; without the move Wine kept the
++ * cursor on the window left, and a toolbar's tooltip stayed open (and even
++ * opened later) over the Linux window. */
++BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
++{
++    XCrossingEvent *event = &xev->xcrossing;
++    INPUT input;
++
++    if (win4wine_shell() == WIN4WINE_SHELL_NONE) return FALSE;
++
++    TRACE( "hwnd %p/%lx pos %d,%d mode %d detail %d\n", hwnd, event->window,
++           event->x, event->y, event->mode, event->detail );
++
++    if (event->mode != NotifyNormal || event->detail == NotifyInferior) return FALSE;
++    if (hwnd == x11drv_thread_data()->grab_hwnd) return FALSE;
++    if (is_old_motion_event( event->serial )) return FALSE;
++
++    input.mi.dx          = event->x;
++    input.mi.dy          = event->y;
++    input.mi.mouseData   = 0;
++    input.mi.dwFlags     = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
++    input.mi.time        = EVENT_x11_time_to_win32_time( event->time );
++    input.mi.dwExtraInfo = 0;
++
++    map_event_coords( hwnd, event->window, event->root, event->x_root, event->y_root, &input );
++    send_mouse_input( hwnd, event->window, event->state, &input );
++    return TRUE;
++}
++
+ #ifdef HAVE_X11_EXTENSIONS_XINPUT2_H
+ 
+ /***********************************************************************
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 1e21d1f..bab34d4 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -553,6 +553,9 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
+     /* for transparent windows, exclude mouse events to allow mouse pass-through */
+     if (!(ex_style & WS_EX_TRANSPARENT)) attr->event_mask |= (PointerMotionMask | ButtonPressMask |
+                                                               ButtonReleaseMask | EnterWindowMask);
++    /* win4wine: the pointer leaving for a Linux window (X11DRV_LeaveNotify) */
++    if (!(ex_style & WS_EX_TRANSPARENT) && win4wine_shell() != WIN4WINE_SHELL_NONE)
++        attr->event_mask |= LeaveWindowMask;
+ 
+     return (CWSaveUnder | CWColormap | CWBorderPixel |
+             (data->preserve_no_redraw || data->show_through ? CWBackPixmap : CWBackPixel) |
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 7e3bf6a..f5519fb 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -593,6 +593,7 @@ extern BOOL X11DRV_ButtonPress( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_ButtonRelease( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_MotionNotify( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_EnterNotify( HWND hwnd, XEvent *event );
++extern BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_KeymapNotify( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_DestroyNotify( HWND hwnd, XEvent *event );

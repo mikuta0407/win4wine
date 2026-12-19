@@ -735,7 +735,7 @@ func (p *prefix) panelRegistrations() {
 }
 
 // inputDevices is input_devices: the Hardware tab's mice and keyboards
-// (Wine 0358), as in XP.
+// (Wine 0359), as in XP.
 func (p *prefix) inputDevices(assets string) {
 	setup := pypath.Join(assets, "setup")
 	for _, name := range inputInfs {
