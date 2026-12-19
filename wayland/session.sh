@@ -23,6 +23,7 @@ done
 rc=$ipc/rc.xml
 cp "$root/wayland/labwc/rc.xml" "$rc"
 supervisor=$root/.local/bridge/supervisor
+sed -i "s|@BRIDGE@|${root//|/\\|}/.local/bridge|g" "$rc"
 if "$supervisor" --config "$config" --value window_snap >/dev/null 2>&1; then
     sed -i -e 's|<range>0</range>|<range>1</range>|' -e 's|<topMaximize>no</topMaximize>|<topMaximize>yes</topMaximize>|' "$rc"
 fi

@@ -68,6 +68,11 @@ Linux の窓（`_NET_FRAME_EXTENTS` がある）は、置き直しません。1 
   デスクトップ（Progman）に WM_CLOSE を送って「コンピュータの電源を切る」を開きます（XP と同じ）。
 - キーボードの音量キー（XF86AudioRaiseVolume・LowerVolume・Mute）で、既定の出力の音量を変えます（PipeWire の `wpctl`、無ければ
   PulseAudio の `pactl`）。
+- **Print Screen と Alt+Print Screen**: 画面全体、Alt 付きはアクティブな窓（Linux の窓は XP の枠ごと）をクリップボードに
+  コピーします（Windows と同じ）。WM がキーをつかんで `screenshot`（`session/screenshot.c`）を起動し、キーはそのまま
+  フォーカスのある窓へ渡します。`screenshot` は画像を `image/png` と `image/bmp`（Wine は CF_DIB にします）で出し、ほかの
+  プログラムがクリップボードを取るまで持ちます。Wayland のセッションでは labwc の `rc.xml` が起動し、画面は
+  コンポジターから（wlr-screencopy）取って、Xwayland の同じ名前のモニターの位置に並べます。
 - タスクバーの位置から作業領域（`_NET_WORKAREA`）を作ります。
 - クリックでウィンドウを有効にします。デスクトップとタスクバーをクリックすると、そこにキーボードを渡します。
   上げた窓が持つ窓（`WM_TRANSIENT_FOR`。モーダルのダイアログなど）は、Windows と同じくその上に保ちます。

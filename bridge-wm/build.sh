@@ -157,6 +157,20 @@ helper win2k-greeter greeter/win2k-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-
 helper w2k-splash greeter/w2k-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
     "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/session/w4w.c" -ldl -lm
+# Print Screen and Alt+Print Screen: the picture on the clipboard (the WM, or
+# labwc, runs it). With wayland-client, it takes the Wayland session's picture
+# from the compositor (wlr-screencopy, wayland/protocols).
+if pkg-config --exists wayland-client xrandr && command -v wayland-scanner >/dev/null; then
+    protocol=$(mktemp -d "$root/.local/bridge/screencopy.XXXXXX")
+    xml=$root/wayland/protocols/wlr-screencopy-unstable-v1.xml
+    wayland-scanner client-header "$xml" "$protocol/wlr-screencopy-unstable-v1-client-protocol.h"
+    wayland-scanner private-code "$xml" "$protocol/wlr-screencopy-unstable-v1-protocol.c"
+    helper screenshot session/screenshot.c "x11 xrandr gdk-pixbuf-2.0 wayland-client" -DSCREENCOPY \
+        -I"$protocol" "$protocol/wlr-screencopy-unstable-v1-protocol.c"
+    rm -rf -- "$protocol"
+else
+    helper screenshot session/screenshot.c "x11 gdk-pixbuf-2.0"
+fi
 # Windows 2000's Ctrl+Alt+Delete dialog (the WM runs it in the Windows 2000 session).
 helper win2k-security greeter/win2k-security.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
     -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
