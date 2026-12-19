@@ -73,8 +73,9 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
    w4w を取得し、リリースの SHA256SUMS で確認します。Wine は x86_64 用（ARM64 では Box64 で動かします。下の
    「ARM64 のマシン」）と i386 用（未テスト）です。master などでは、Wine 11.0 を
    取得してパッチを当ててビルドします（4 コアで 1 時間半ほど。ログは `.local/wine-build.log`）。ビルドの間は、段階、コンパイルしたファイルの数と割合、残りの目安の時間、出力の最後の数行だけを画面に出します。
-3. bridge（ウィンドウマネージャー、トレイの仲介、代理ウィンドウ）をビルドします。ウィンドウマネージャー（`bridge-wm/wm.c`）と
-   トレイの仲介（`bridge-wm/tray.c`）には、gcc と libxcb・GLib・GdkPixbuf のヘッダーが必要です（setup.sh が入れます）。
+3. bridge（ウィンドウマネージャー、トレイと通知の仲介、代理ウィンドウ）をビルドします。ウィンドウマネージャー（`bridge-wm/wm.c`）と
+   トレイの仲介（`bridge-wm/tray.c`）には、gcc と libxcb・GLib・GdkPixbuf のヘッダーが要ります（setup.sh が入れます）。
+   通知の仲介（`session/notify.c`）も GLib と GdkPixbuf を使います。
    ビルドできないときは、ここで止まります。
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
