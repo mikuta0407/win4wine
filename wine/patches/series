@@ -370,7 +370,7 @@
 0370-win32u-uxtheme-win7-metrics-as-given.patch
 0371-comctl32-win7-sheet-button-pressed.patch
 0372-dlls-win7-window-color-preview.patch
-0373-win32u-win7-refit-frames.patch
+0373-win32u-refit-frames.patch
 0374-win32u-win7-reload-sys-colors.patch
 0375-win32u-win7-other-process-children.patch
 0376-user32-win7-pointer-scheme.patch
