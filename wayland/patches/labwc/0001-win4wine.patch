@@ -64,6 +64,12 @@ As bridge-wm does, also for Windows 7's shell:
   buffer Xwayland commits at map; the scene's hidden surface still gets
   frame events, so that Xwayland goes on committing. Windows 7's folder
   windows and Start menu showed one or two black frames as they opened.
+- XP's desktop and Wine's maximized and fullscreen windows keep the X
+  geometry Wine gave them when they first map. With outputs that are not
+  side by side in the layout (a handheld's screens, one above the other)
+  the desktop's size did not survive layout coordinates and back, and
+  labwc moved the desktop to, and fitted maximized windows to, the output
+  with the cursor; only a later layout change put them right.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
@@ -87,12 +93,12 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/resize-indicator.c |    2 +-
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
- src/view.c                 |   35 +-
+ src/view.c                 |   40 +-
  src/win4wine.c             | 2604 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
- src/xwayland.c             |  339 ++++--
- 27 files changed, 3987 insertions(+), 119 deletions(-)
+ src/xwayland.c             |  358 ++++--
+ 27 files changed, 4011 insertions(+), 119 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1074,7 +1080,7 @@ index 0731122..d933554 100644
  		server->last_raised_view = NULL;
  	}
 diff --git a/src/view.c b/src/view.c
-index cc5af20..d595cdb 100644
+index cc5af20..5e66b61 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -23,6 +23,7 @@
@@ -1128,7 +1134,17 @@ index cc5af20..d595cdb 100644
  	struct wlr_box usable = output_usable_area_in_layout_coords(view->output);
  	int width = w + margin.left + margin.right;
  	int height = h + margin.top + margin.bottom;
-@@ -884,7 +889,7 @@ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
+@@ -879,12 +884,17 @@ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
+ 		return false;
+ 	}
+ 
++	/* win4wine: XP's desktop covers every output, and Wine sizes it */
++	if (win4wine_kind(view) == WIN4WINE_DESKTOP) {
++		return false;
++	}
++
+ 	bool adjusted = false;
+ 	bool onscreen = false;
  	if (wlr_output_layout_intersects(view->server->output_layout,
  			view->output->wlr_output, geometry)) {
  		/* Always make sure the titlebar starts within the usable area */
@@ -1137,7 +1153,7 @@ index cc5af20..d595cdb 100644
  		struct wlr_box usable =
  			output_usable_area_in_layout_coords(view->output);
  
-@@ -996,7 +1001,7 @@ view_cascade(struct view *view)
+@@ -996,7 +1006,7 @@ view_cascade(struct view *view)
  	struct wlr_box center = view->pending;
  	view_compute_centered_position(view, NULL,
  		center.width, center.height, &center.x, &center.y);
@@ -1146,7 +1162,7 @@ index cc5af20..d595cdb 100644
  	center.x -= margin.left;
  	center.y -= margin.top;
  	center.width += margin.left + margin.right;
-@@ -1103,7 +1108,7 @@ view_constrain_size_to_that_of_usable_area(struct view *view)
+@@ -1103,7 +1113,7 @@ view_constrain_size_to_that_of_usable_area(struct view *view)
  
  	struct wlr_box usable_area =
  			output_usable_area_in_layout_coords(view->output);
@@ -1155,7 +1171,7 @@ index cc5af20..d595cdb 100644
  
  	int available_width = usable_area.width - margin.left - margin.right;
  	int available_height = usable_area.height - margin.top - margin.bottom;
-@@ -1215,7 +1220,7 @@ view_apply_region_geometry(struct view *view)
+@@ -1215,7 +1225,7 @@ view_apply_region_geometry(struct view *view)
  	}
  
  	/* And adjust for current view */
@@ -1164,7 +1180,7 @@ index cc5af20..d595cdb 100644
  	geo.x += margin.left;
  	geo.y += margin.top;
  	geo.width -= margin.left + margin.right;
-@@ -1285,7 +1290,8 @@ view_apply_maximized_geometry(struct view *view)
+@@ -1285,7 +1295,8 @@ view_apply_maximized_geometry(struct view *view)
  			&natural.x, &natural.y);
  	}
  
@@ -1174,7 +1190,7 @@ index cc5af20..d595cdb 100644
  		struct border border = ssd_thickness(view);
  		box.x += border.left;
  		box.y += border.top;
-@@ -1640,6 +1646,15 @@ view_get_ssd_mode(struct view *view)
+@@ -1640,6 +1651,15 @@ view_get_ssd_mode(struct view *view)
  	}
  }
  
@@ -1190,7 +1206,7 @@ index cc5af20..d595cdb 100644
  void
  view_set_ssd_mode(struct view *view, enum ssd_mode mode)
  {
-@@ -1957,7 +1972,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
+@@ -1957,7 +1977,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
  
  	/* When jumping to next output, attach to edge nearest the motion */
  	struct wlr_box usable = output_usable_area_in_layout_coords(output);
@@ -1199,7 +1215,7 @@ index cc5af20..d595cdb 100644
  
  	/* Bounds of the possible placement zone in this output */
  	int left = usable.x + rc.gap + margin.left;
-@@ -2289,6 +2304,7 @@ view_move_to_front(struct view *view)
+@@ -2289,6 +2309,7 @@ view_move_to_front(struct view *view)
  	if (view != root) {
  		move_to_front(view);
  	}
@@ -1207,7 +1223,7 @@ index cc5af20..d595cdb 100644
  
  	cursor_update_focus(view->server);
  	desktop_update_top_layer_visibility(view->server);
-@@ -2354,6 +2370,7 @@ view_update_title(struct view *view)
+@@ -2354,6 +2375,7 @@ view_update_title(struct view *view)
  	assert(view);
  	ssd_update_title(view->ssd);
  	wl_signal_emit_mutable(&view->events.new_title, NULL);
@@ -1215,7 +1231,7 @@ index cc5af20..d595cdb 100644
  }
  
  void
-@@ -2364,6 +2381,7 @@ view_update_app_id(struct view *view)
+@@ -2364,6 +2386,7 @@ view_update_app_id(struct view *view)
  		ssd_update_window_icon(view->ssd);
  	}
  	wl_signal_emit_mutable(&view->events.new_app_id, NULL);
@@ -1223,7 +1239,7 @@ index cc5af20..d595cdb 100644
  }
  
  void
-@@ -2502,6 +2520,7 @@ view_destroy(struct view *view)
+@@ -2502,6 +2525,7 @@ view_destroy(struct view *view)
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
@@ -4509,7 +4525,7 @@ index 38d3c31..80a9273 100644
  	/*
  	 * Mark the node as gone so a racing configure event
 diff --git a/src/xwayland.c b/src/xwayland.c
-index 1eb9c1a..e5d6a3a 100644
+index 1eb9c1a..beef158 100644
 --- a/src/xwayland.c
 +++ b/src/xwayland.c
 @@ -2,6 +2,7 @@
@@ -4551,7 +4567,7 @@ index 1eb9c1a..e5d6a3a 100644
  	};
  }
  
-@@ -166,10 +171,9 @@ ensure_initial_geometry_and_output(struct view *view)
+@@ -166,10 +171,17 @@ ensure_initial_geometry_and_output(struct view *view)
  	if (wlr_box_empty(&view->current)) {
  		struct wlr_xwayland_surface *xwayland_surface =
  			xwayland_surface_from_view(view);
@@ -4562,10 +4578,18 @@ index 1eb9c1a..e5d6a3a 100644
 +		struct wlr_box xbox = {xwayland_surface->x, xwayland_surface->y,
 +			xwayland_surface->width, xwayland_surface->height};
 +		xwayland_scale_from_x(view->server, &xbox, &view->current);
++		/*
++		 * win4wine: remember the client's exact X geometry. A window
++		 * over outputs that are not side by side (XP's desktop) does
++		 * not survive the way to layout coordinates and back.
++		 */
++		struct xwayland_view *xview = xwayland_view_from_view(view);
++		xview->requested_xbox = xbox;
++		xview->requested_box = view->current;
  		/*
  		 * If there is no pending move/resize yet, then set
  		 * current values (used in map()).
-@@ -206,6 +210,29 @@ want_deco(struct wlr_xwayland_surface *xwayland_surface)
+@@ -206,6 +218,29 @@ want_deco(struct wlr_xwayland_surface *xwayland_surface)
  		WLR_XWAYLAND_SURFACE_DECORATIONS_ALL;
  }
  
@@ -4595,7 +4619,7 @@ index 1eb9c1a..e5d6a3a 100644
  static void
  handle_commit(struct wl_listener *listener, void *data)
  {
-@@ -215,6 +242,12 @@ handle_commit(struct wl_listener *listener, void *data)
+@@ -215,6 +250,12 @@ handle_commit(struct wl_listener *listener, void *data)
  	/* Must receive commit signal before accessing surface->current* */
  	struct wlr_surface_state *state = &view->surface->current;
  	struct wlr_box *current = &view->current;
@@ -4608,7 +4632,7 @@ index 1eb9c1a..e5d6a3a 100644
  
  	/*
  	 * If there is a pending move/resize, wait until the surface
-@@ -222,9 +255,10 @@ handle_commit(struct wl_listener *listener, void *data)
+@@ -222,9 +263,10 @@ handle_commit(struct wl_listener *listener, void *data)
  	 * the position and the size of the view at the same time,
  	 * reducing visual glitches.
  	 */
@@ -4621,7 +4645,7 @@ index 1eb9c1a..e5d6a3a 100644
  }
  
  static void
-@@ -240,7 +274,9 @@ handle_request_move(struct wl_listener *listener, void *data)
+@@ -240,7 +282,9 @@ handle_request_move(struct wl_listener *listener, void *data)
  	 */
  	struct view *view = wl_container_of(listener, view, request_move);
  	if (view == view->server->seat.pressed.view) {
@@ -4632,7 +4656,7 @@ index 1eb9c1a..e5d6a3a 100644
  	}
  }
  
-@@ -258,7 +294,8 @@ handle_request_resize(struct wl_listener *listener, void *data)
+@@ -258,7 +302,8 @@ handle_request_resize(struct wl_listener *listener, void *data)
  	struct wlr_xwayland_resize_event *event = data;
  	struct view *view = wl_container_of(listener, view, request_resize);
  	if (view == view->server->seat.pressed.view) {
@@ -4642,7 +4666,7 @@ index 1eb9c1a..e5d6a3a 100644
  	}
  }
  
-@@ -292,6 +329,7 @@ handle_surface_destroy(struct wl_listener *listener, void *data)
+@@ -292,6 +337,7 @@ handle_surface_destroy(struct wl_listener *listener, void *data)
  	assert(data && data == view->surface);
  
  	view->surface = NULL;
@@ -4650,7 +4674,7 @@ index 1eb9c1a..e5d6a3a 100644
  	wl_list_remove(&view->surface_destroy.link);
  }
  
-@@ -325,6 +363,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+@@ -325,6 +371,7 @@ handle_destroy(struct wl_listener *listener, void *data)
  	wl_list_remove(&xwayland_view->associate.link);
  	wl_list_remove(&xwayland_view->dissociate.link);
  	wl_list_remove(&xwayland_view->request_activate.link);
@@ -4658,7 +4682,7 @@ index 1eb9c1a..e5d6a3a 100644
  	wl_list_remove(&xwayland_view->request_configure.link);
  	wl_list_remove(&xwayland_view->set_class.link);
  	wl_list_remove(&xwayland_view->set_decorations.link);
-@@ -340,9 +379,15 @@ static void
+@@ -340,9 +387,15 @@ static void
  xwayland_view_configure(struct view *view, struct wlr_box geo)
  {
  	view->pending = geo;
@@ -4676,7 +4700,7 @@ index 1eb9c1a..e5d6a3a 100644
  	/*
  	 * For unknown reasons, XWayland surfaces that are completely
  	 * offscreen seem not to generate commit events. In rare cases,
-@@ -354,13 +399,43 @@ xwayland_view_configure(struct view *view, struct wlr_box geo)
+@@ -354,15 +407,45 @@ xwayland_view_configure(struct view *view, struct wlr_box geo)
  		!wlr_output_layout_intersects(view->server->output_layout, NULL,
  			&view->current);
  
@@ -4699,9 +4723,9 @@ index 1eb9c1a..e5d6a3a 100644
  		view->current.y = geo.y;
  		view_moved(view);
 +		update_slices(view);
-+	}
-+}
-+
+ 	}
+ }
+ 
 +/* win4wine: place a view at an exact X geometry (an XP frame around its window) */
 +void
 +xwayland_view_configure_x(struct view *view, const struct wlr_box *xbox)
@@ -4711,16 +4735,18 @@ index 1eb9c1a..e5d6a3a 100644
 +	if (xsurface->x == xbox->x && xsurface->y == xbox->y
 +			&& xsurface->width == xbox->width && xsurface->height == xbox->height) {
 +		return;
- 	}
++	}
 +	struct wlr_box box;
 +	xwayland_scale_from_x(view->server, xbox, &box);
 +	xview->requested_xbox = *xbox;
 +	xview->requested_box = box;
 +	xwayland_view_configure(view, box);
- }
- 
++}
++
  static void
-@@ -375,8 +450,12 @@ handle_request_configure(struct wl_listener *listener, void *data)
+ handle_request_configure(struct wl_listener *listener, void *data)
+ {
+@@ -375,8 +458,12 @@ handle_request_configure(struct wl_listener *listener, void *data)
  
  	if (view_is_floating(view) && !ignore_configure_requests) {
  		/* Honor client configure requests for floating views */
@@ -4734,7 +4760,7 @@ index 1eb9c1a..e5d6a3a 100644
  		view_adjust_size(view, &box.width, &box.height);
  		xwayland_view_configure(view, box);
  	} else {
-@@ -406,22 +485,53 @@ handle_request_activate(struct wl_listener *listener, void *data)
+@@ -406,22 +493,53 @@ handle_request_activate(struct wl_listener *listener, void *data)
  		wlr_log(WLR_INFO, "Preventing focus request while in window switcher");
  		return;
  	}
@@ -4789,7 +4815,7 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!view->mapped) {
  		ensure_initial_geometry_and_output(view);
  		/*
-@@ -442,6 +552,10 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
+@@ -442,6 +560,10 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
  {
  	struct view *view = wl_container_of(listener, view, request_fullscreen);
  	bool fullscreen = xwayland_surface_from_view(view)->fullscreen;
@@ -4800,7 +4826,7 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!view->mapped) {
  		ensure_initial_geometry_and_output(view);
  	}
-@@ -589,7 +703,9 @@ handle_map_request(struct wl_listener *listener, void *data)
+@@ -589,7 +711,9 @@ handle_map_request(struct wl_listener *listener, void *data)
  	 *   2. set decorations (depends on fullscreen state)
  	 *   3. set maximized (geometry depends on decorations)
  	 */
@@ -4811,7 +4837,7 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!view->been_mapped) {
  		if (want_deco(xsurface)) {
  			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
-@@ -604,7 +720,9 @@ handle_map_request(struct wl_listener *listener, void *data)
+@@ -604,7 +728,9 @@ handle_map_request(struct wl_listener *listener, void *data)
  	if (xsurface->maximized_vert) {
  		axis |= VIEW_AXIS_VERTICAL;
  	}
@@ -4822,7 +4848,25 @@ index 1eb9c1a..e5d6a3a 100644
  	/*
  	 * We could also call set_initial_position() here, but it's not
  	 * really necessary until the view is actually mapped (and at
-@@ -695,6 +813,8 @@ xwayland_view_map(struct view *view)
+@@ -639,6 +765,17 @@ set_initial_position(struct view *view,
+ 			XCB_ICCCM_SIZE_HINT_US_POSITION |
+ 			XCB_ICCCM_SIZE_HINT_P_POSITION));
+ 
++	/*
++	 * win4wine: Wine has sized its desktop, maximized and fullscreen
++	 * windows itself. They are floating to labwc, which fitted them to
++	 * the output with the cursor instead.
++	 */
++	if (win4wine_client_maximizes(view) && (win4wine_kind(view) == WIN4WINE_DESKTOP
++			|| xwayland_surface->fullscreen
++			|| (xwayland_surface->maximized_horz && xwayland_surface->maximized_vert))) {
++		has_position = true;
++	}
++
+ 	if (!has_position) {
+ 		view_constrain_size_to_that_of_usable_area(view);
+ 
+@@ -695,6 +832,8 @@ xwayland_view_map(struct view *view)
  	if (view->mapped) {
  		return;
  	}
@@ -4831,7 +4875,7 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!xwayland_surface->surface) {
  		/*
  		 * We may get here if a user minimizes an xwayland dialog at the
-@@ -715,7 +835,13 @@ xwayland_view_map(struct view *view)
+@@ -715,7 +854,13 @@ xwayland_view_map(struct view *view)
  	handle_map_request(&xwayland_view->map_request, NULL);
  
  	view->mapped = true;
@@ -4846,7 +4890,7 @@ index 1eb9c1a..e5d6a3a 100644
  
  	if (view->surface != xwayland_surface->surface) {
  		if (view->surface) {
-@@ -727,15 +853,25 @@ xwayland_view_map(struct view *view)
+@@ -727,15 +872,25 @@ xwayland_view_map(struct view *view)
  		view->surface_destroy.notify = handle_surface_destroy;
  		wl_signal_add(&view->surface->events.destroy, &view->surface_destroy);
  
@@ -4875,7 +4919,7 @@ index 1eb9c1a..e5d6a3a 100644
  	}
  
  	/*
-@@ -780,12 +916,33 @@ xwayland_view_map(struct view *view)
+@@ -780,12 +935,33 @@ xwayland_view_map(struct view *view)
  static void
  xwayland_view_unmap(struct view *view, bool client_request)
  {
@@ -4909,7 +4953,7 @@ index 1eb9c1a..e5d6a3a 100644
  	view_impl_unmap(view);
  
  	/* Update usable area to account for XWayland "struts" (panels) */
-@@ -1005,6 +1162,7 @@ xwayland_view_create(struct server *server,
+@@ -1005,6 +1181,7 @@ xwayland_view_create(struct server *server,
  	CONNECT_SIGNAL(xsurface, xwayland_view, associate);
  	CONNECT_SIGNAL(xsurface, xwayland_view, dissociate);
  	CONNECT_SIGNAL(xsurface, xwayland_view, request_activate);
@@ -4917,7 +4961,7 @@ index 1eb9c1a..e5d6a3a 100644
  	CONNECT_SIGNAL(xsurface, xwayland_view, request_configure);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_class);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_decorations);
-@@ -1096,6 +1254,9 @@ handle_server_ready(struct wl_listener *listener, void *data)
+@@ -1096,6 +1273,9 @@ handle_server_ready(struct wl_listener *listener, void *data)
  	sync_atoms(xcb_conn);
  	wlr_log(WLR_DEBUG, "Disconnecting from xwayland");
  	xcb_disconnect(xcb_conn);
@@ -4927,7 +4971,7 @@ index 1eb9c1a..e5d6a3a 100644
  }
  
  static void
-@@ -1166,6 +1327,26 @@ xwayland_server_init(struct server *server, struct wlr_compositor *compositor)
+@@ -1166,6 +1346,26 @@ xwayland_server_init(struct server *server, struct wlr_compositor *compositor)
   * - start scrolling
   * - all scroll events should end up on the maximized window on the other workspace
   */
@@ -4954,7 +4998,7 @@ index 1eb9c1a..e5d6a3a 100644
  void
  xwayland_adjust_stacking_order(struct server *server)
  {
-@@ -1349,65 +1530,87 @@ xwayland_update_workarea(struct server *server)
+@@ -1349,65 +1549,87 @@ xwayland_update_workarea(struct server *server)
  		return;
  	}
  
@@ -5085,7 +5129,7 @@ index 1eb9c1a..e5d6a3a 100644
  	struct wlr_box workarea = {
  		.x = workarea_left,
  		.y = workarea_top,
-@@ -1415,4 +1618,6 @@ xwayland_update_workarea(struct server *server)
+@@ -1415,4 +1637,6 @@ xwayland_update_workarea(struct server *server)
  		.height = workarea_bottom - workarea_top,
  	};
  	wlr_xwayland_set_workareas(server->xwayland, &workarea, 1);
