@@ -250,6 +250,8 @@ rm -f "$root/.local/bridge/linux-launch.res"
 # The icon of .iso files (w4w extras).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
+# Windows 7's default taskbar pin (w4w win7, once from RunOnce).
+compile "$root/.local/bridge/taskbar-pin.exe" "$root/session/taskbar-pin.c" -lole32 -lshell32
 # XP's logon and log off sounds (session/supervisor.c).
 compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the

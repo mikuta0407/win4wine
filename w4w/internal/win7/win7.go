@@ -349,6 +349,7 @@ func stage(dest, wine string) {
 		branding(p, assets)
 		classicStyle(p, assets)
 		themeFiles(dest, assets)
+		taskbarPins(p)
 		countryTheme(p, assets)
 		if !shellprefix.Exists(filepath.Join(dest, ".w7-quick-launch")) && shellprefix.IsDir(pypath.Join(assets, "quicklaunch")) {
 			func() {

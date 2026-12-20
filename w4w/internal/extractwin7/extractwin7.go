@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 39
+const ExtractVersion = 40
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -299,9 +299,12 @@ type appGroup struct {
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
 // or x86_).
-// shortcuts: only the Start menu items of these components (Notepad in
-// Accessories), which open Wine's own program of the same name:
-// none of their files or registry entries (shortcutsGroup).
+// shortcuts: only the Start menu items of these components that open
+// these programs (Notepad and Windows Explorer in Accessories), which are
+// Wine's own program of the same name or the session's shell: none of
+// their files or registry entries (shortcutsGroup). The shell's component
+// has other items too (Run, Help, Control Panel), which open shell
+// objects; they are left out.
 var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
@@ -318,12 +321,28 @@ var apps = []appGroup{
 		"msjetoledb40.dll", "msjint40.dll", "msjter40.dll", "msjtes40.dll", "mswstr10.dll", "mswdat10.dll",
 		"msrd2x40.dll", "msrd3x40.dll", "msrepl40.dll", "msexch40.dll", "msexcl40.dll", "msltus40.dll",
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
-	{shortcutsGroup, archApps("amd64", "notepad.exe")},
+	{shortcutsGroup, archApps("amd64", "notepad.exe", "explorer.exe")},
 }
 
 // shortcutsGroup is the group of apps whose components give their Start menu
 // items only.
 const shortcutsGroup = "shortcuts"
+
+// shortcutProgram: TARGET is one of shortcutsGroup's programs.
+func shortcutProgram(target string) bool {
+	name := pystr.Lower(target[strings.LastIndex(target, `\`)+1:])
+	for _, g := range apps {
+		if g.group != shortcutsGroup {
+			continue
+		}
+		for _, f := range g.files {
+			if pystr.Lower(f.name) == name {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // appSkip: files of these components that are not installed: their licenses.
 const appSkip = ".xrm-ms"
@@ -983,6 +1002,9 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 					}
 				}
 				if values["destinationPath"] == "" || values["destinationName"] == "" || values["targetPath"] == "" {
+					continue
+				}
+				if group == shortcutsGroup && !shortcutProgram(values["targetPath"]) {
 					continue
 				}
 				if !known["displayResource"] {
