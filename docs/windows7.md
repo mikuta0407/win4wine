@@ -421,6 +421,13 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - メッセージ ボックスは Windows 7 の形（白地に下のボタン帯、右寄せのボタン）で、既定のボタンの脈動とプログレス バーの光も
   Windows 7 と同じです（Wine の 0134）。
 - スタートメニューの右の列の文字は実機と同じく 1 回だけ描きます（Wine の 0128）。
+- スタートメニューの検索ボックス: 入力するとプログラムとコントロール パネルの項目を名前で探し、Enter や項目のクリックで開きます。
+  ボックスは `HKLM\Software\Microsoft\Windows Search` の `CurrentVersion` で出ます（Windows Search のサービスは入れません。
+  w4w が値だけ書きます）。`search:` と `search-ms:` のプロトコルと、それを開く explorerframe のオブジェクトは
+  `microsoft-windows-search-explorer` のコンポーネントの登録（`registry-settings.reg`）です。
+- URL（http、mailto、search-ms: など）は、ShellExecute、「ファイル名を指定して実行」、リンクのどこからでも、Windows 7 と同じく
+  デスクトップの「インターネット」のフォルダ（CLSID_Internet）を通して開きます。http は winebrowser で Linux のブラウザを開きます。
+  フォルダは Wine の ieframe が Windows 7 のセッションでだけ出します（Wine の 0097。前はどの URL も「見つかりません」）。
 - Windows のアプリのコントロール（Wine の Common Controls 6）は、ドロップダウン リスト、ステータス バー、タブ、プログレス バー、
   エディットの枠、トラック バー、リスト ビュー（詳細表示、Explorer テーマの選択と列の線）、フォーカスの点線、文字の位置を Windows 7 に合わせています（Wine の
   0131、0132）。
@@ -475,5 +482,8 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0137 で
   無いと止まります）。ソリティアなどのカード ゲームと上海、マインスイーパは、窓の中の子窓に Direct3D で描くので、Wine が
   XComposite と組んでビルドされている必要があります（同じく `scripts/setup.sh` が入れ、`wine/build.sh` は無いと止まります）。
 - スタートメニューの「スリープ」「休止状態」は何もしません（「ロック」はロック画面を出します）。
+- スタートメニューの検索の「検索結果の続きを表示」は、検索ウィンドウが開いてすぐ閉じます。`search-ms:` を検索語付きで新しい窓に
+  開くと、シェル（w7-explorer）が落ちます（Windows 7 の explorerframe の中で、まだ無い文字列を比べます）。どちらも原因は未特定です。
+  検索語の無い `search-ms:`、フォルダーウィンドウの検索欄、アドレス バーに入れた `search-ms:` は動きます。
 - Wine は利用者を管理者として動かすので、管理者かどうかを題名に出すアプリ（Notepad++ の「[Administrator]」など）はそう表示します
   （Windows Vista 以降として動く prefix の Wine で同じです。Windows 7 の DLL によるものではありません）。

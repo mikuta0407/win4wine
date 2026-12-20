@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 38
+const ExtractVersion = 39
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -177,7 +177,11 @@ var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windo
 	"microsoft-windows-intl", "microsoft-windows-fontext", "microsoft-windows-main",
 	// The pictures' thumbnails (Personalization's themes, Explorer's views)
 	// and the search folder (the Desktop Background page's pictures)
-	"microsoft-windows-photometadatahandler", "microsoft-windows-searchfolder"}
+	"microsoft-windows-photometadatahandler", "microsoft-windows-searchfolder",
+	// The search: and search-ms: protocols and the object that runs them
+	// (explorerframe.dll), which the Start menu's "See more results" and
+	// search-ms: links run
+	"microsoft-windows-search-explorer"}
 
 // network: Windows 7's Network Connections (ncpa.cpl opens the folder,
 // netshell.dll, which loads nlaapi.dll and wlanutil.dll), a connection's
