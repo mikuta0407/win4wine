@@ -20,6 +20,8 @@ import (
 
 const (
 	marker = "win7-shell.json"
+	// shellPath: the session's shell, Windows 7's explorer.exe.
+	shellPath = `C:\w7\w7-explorer.exe`
 	// VERSION: bump when the registry settings below change; stage then applies them again.
 	VERSION = 28
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).

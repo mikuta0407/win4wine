@@ -315,6 +315,32 @@ func startMenu(p *prefix, assets, user string) {
 	}
 }
 
+// explorerLink is Windows Explorer's Start menu item (apps/shortcuts.json).
+const explorerLink = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Windows Explorer.lnk`
+
+// taskbarPins pins Windows Explorer to the taskbar at the next logon, once.
+// Windows 7 pins it at a user's first logon (with Internet Explorer and
+// Windows Media Player, which the prefix does not have); w4w's helper runs
+// the item's "Pin to Taskbar" verb from RunOnce, once the shell is up.
+func taskbarPins(p *prefix) {
+	markerPath := filepath.Join(p.Path, ".w7-taskbar-pins")
+	helper := pypath.Join(winerun.Root(), ".local/bridge/taskbar-pin.exe")
+	if shellprefix.Exists(markerPath) || !shellprefix.IsFile(cPath(p, explorerLink)) {
+		return
+	}
+	if !shellprefix.IsFile(helper) {
+		fmt.Printf("Skipping the taskbar's Windows Explorer pin: missing %s (run bridge-wm/build.sh)\n", helper)
+		return
+	}
+	p.place(helper, filepath.Join(p.Path, "drive_c/w7/taskbar-pin.exe"))
+	func() {
+		defer p.stop()
+		p.reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`, "win4wine taskbar pins",
+			`C:\w7\taskbar-pin.exe "`+explorerLink+`"`)
+	}()
+	shellprefix.WriteText(markerPath, "1\n")
+}
+
 // quickLaunch copies the default user's Quick Launch items, once.
 func quickLaunch(p *prefix, assets, user string) {
 	source := pypath.Join(assets, "quicklaunch")
@@ -1449,6 +1475,15 @@ func links(p *prefix, shortcuts []any) {
 		folder := link[:strings.LastIndex(link, `\`)]
 		target, arguments := str(it, "targetPath"), str(it, "arguments")
 		icon := str(it, "iconPath")
+		// Windows Explorer's item opens the shell itself, so that its
+		// windows group under the item's taskbar pin as on Windows 7
+		// (C:\windows\explorer.exe is Wine's).
+		if pystr.Lower(target) == `c:\windows\explorer.exe` {
+			target = shellPath
+			if strings.HasPrefix(pystr.Lower(icon), `c:\windows\explorer.exe`) {
+				icon = shellPath + icon[len(`c:\windows\explorer.exe`):]
+			}
+		}
 		if strings.HasPrefix(pystr.Lower(target), "shell:") {
 			target = icon
 			if i := strings.LastIndex(icon, ","); i >= 0 {

@@ -385,7 +385,11 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   戻ります（Wine の 0051）。フォルダの選択のダイアログは実機と同じ「フォルダー:」と「フォルダーの選択」で、入力した `%APPDATA%`
   などを展開し、入力したフォルダを受け付けます（Wine の 0105、0138）。
 - ピン留め: タスクバーのボタンを右クリックして「タスク バーにこのプログラムを表示する」で、Windows のアプリも Linux のアプリも
-  タスクバーに残り、そこから起動できます（ログオフ後も残ります）。実機の既定のピン留め（Internet Explorer など）は置きません。
+  タスクバーに残り、そこから起動できます（ログオフ後も残ります）。既定のピン留めはエクスプローラーです（実機の Internet Explorer と
+  Windows Media Player は prefix に無いので置きません）。実機は最初のログオンで付けるので、`w4w win7 stage` が 1 回だけ RunOnce に
+  `C:\w7\taskbar-pin.exe`（`session/taskbar-pin.c`。「タスク バーに表示する」の動詞 `taskbarpin` を実行）を入れ、次のログオンで
+  付けます。開くとライブラリの窓で、窓はピンのボタンにまとまります。スタートメニューの「アクセサリ」の「エクスプローラー」も
+  実機と同じくあり（`apps/shortcuts.json`）、どちらもシェル（`C:\w7\w7-explorer.exe`）を開きます。
 - タスク一覧の空いた所の明るい光（大きいアイコンのとき）は実機と同じです（Windows 7 の TaskBand2 の部品。小さいアイコンでは
   出ません）。
 - フォルダーは、Windows のアプリからも、Wine 自身のプログラム（`wine explorer C:\パス`、`wine start C:\パス`）からも Windows 7 の
