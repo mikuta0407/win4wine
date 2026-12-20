@@ -11,11 +11,18 @@ Wine before: control.exe passed "/name ..." to Control_RunDLL as a file.
 Change: in the Windows 7 shell's session, "/name NAME [/page PAGE]" opens
 the item with the Open Control Panel object (IOpenControlPanel::Open,
 Wine patch 0363).
+Applets with Windows 7's shell32: "control /applet INDEX "FILE"
+PARAMETERS" (private to Wine patch 0368) runs a Control Panel applet in
+this process, as Control_RunDLL runs it on Windows 7 (CPL_STARTWPARMSW,
+CPL_STARTWPARMSA, then CPL_DBLCLK). 0368 runs it in the prefix's copy
+C:\w7\w7-control.exe, which gets Windows 7's DLLs: Windows 7's own
+Control_RunDLL loads no applet in Wine (it returns after reading the
+token's elevation type).
 Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7).
 ---
- programs/control/Makefile.in |  2 +-
- programs/control/control.c   | 54 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 55 insertions(+), 1 deletion(-)
+ programs/control/Makefile.in |   2 +-
+ programs/control/control.c   | 111 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 112 insertions(+), 1 deletion(-)
 
 diff --git a/programs/control/Makefile.in b/programs/control/Makefile.in
 index 52979d1..8962a65 100644
@@ -29,10 +36,10 @@ index 52979d1..8962a65 100644
  EXTRADLLFLAGS = -mwindows -municode
  
 diff --git a/programs/control/control.c b/programs/control/control.c
-index 7c3bd8e..f44ac66 100644
+index b51c370..ac767e2 100644
 --- a/programs/control/control.c
 +++ b/programs/control/control.c
-@@ -23,7 +23,9 @@
+@@ -23,9 +23,12 @@
  
  #include <stdio.h>
  #include <string.h>
@@ -41,8 +48,11 @@ index 7c3bd8e..f44ac66 100644
 +#include <objbase.h>
  #include <commctrl.h>
  #include <shellapi.h>
++#include <cpl.h>
  #include "wine/win4wine.h"
-@@ -125,6 +127,55 @@ static void launch_system_page(void)
+ 
+ 
+@@ -131,16 +134,124 @@ static void launch_system_page(void)
      launch_folder(L"shell:::{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}");
  }
  
@@ -95,10 +105,69 @@ index 7c3bd8e..f44ac66 100644
 +    LocalFree(argv);
 +}
 +
++/* In the Windows 7 shell's session, Wine's shell32 hands an applet that needs
++ * Windows 7's shell32 to "control /applet INDEX "FILE" PARAMETERS" in the copy
++ * of this program that gets Windows 7's DLLs (C:\\w7\\w7-control.exe):
++ * desk.cpl opening a .theme or .themepack file, whose themeui.dll creates
++ * classes that only Windows 7's shell32 has. The applet runs here as
++ * Control_RunDLL runs it in Windows 7 (CPL_STARTWPARMSW, CPL_STARTWPARMSA,
++ * then CPL_DBLCLK); Windows 7's own Control_RunDLL loads no applet in Wine. */
++static void launch_applet(const WCHAR *cmdline)
++{
++    APPLET_PROC proc;
++    WCHAR file[MAX_PATH];
++    const WCHAR *p = cmdline + 7, *end;
++    CPLINFO info = { 0 };
++    HMODULE module;
++    BOOL handled = FALSE;
++    int index, count;
++
++    index = wcstol(p, (WCHAR **)&p, 10);
++    while (*p == ' ') p++;
++    if (*p++ != '"' || !(end = wcschr(p, '"')) || end - p >= MAX_PATH) ExitProcess(1);
++    memcpy(file, p, (end - p) * sizeof(WCHAR));
++    file[end - p] = 0;
++    for (p = end + 1; *p == ' '; p++);
++
++    if (!(module = LoadLibraryW(file)) || !(proc = (APPLET_PROC)GetProcAddress(module, "CPlApplet")))
++        ExitProcess(1);
++    if (!proc(NULL, CPL_INIT, 0, 0)) ExitProcess(1);
++    count = proc(NULL, CPL_GETCOUNT, 0, 0);
++    if (index < 0 || index >= count) index = 0;
++    proc(NULL, CPL_INQUIRE, index, (LPARAM)&info);
++    if (*p)
++    {
++        handled = proc(NULL, CPL_STARTWPARMSW, index, (LPARAM)p);
++        if (!handled)
++        {
++            int len = WideCharToMultiByte(CP_ACP, 0, p, -1, NULL, 0, NULL, NULL);
++            char *params = malloc(len);
++
++            if (params)
++            {
++                WideCharToMultiByte(CP_ACP, 0, p, -1, params, len, NULL, NULL);
++                handled = proc(NULL, CPL_STARTWPARMSA, index, (LPARAM)params);
++                free(params);
++            }
++        }
++    }
++    if (!handled) proc(NULL, CPL_DBLCLK, index, info.lData);
++    proc(NULL, CPL_STOP, index, info.lData);
++    proc(NULL, CPL_EXIT, 0, 0);
++    FreeLibrary(module);
++    ExitProcess(0);
++}
++
  int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nCmdShow)
  {
      InitCommonControls();
-@@ -135,6 +186,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsnicmp(lpszCmdLine, L"/applet ", 8))
++        launch_applet(lpszCmdLine);
++
+     /* no parameters - pop up whole "Control Panel" by default */
+     if (!*lpszCmdLine) {
+         if (shell_folders()) launch_folder(CONTROL_PANEL);
          launch(lpszCmdLine);
      }
  

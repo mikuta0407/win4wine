@@ -195,9 +195,14 @@ func (p *prefix) placeFiles() {
 			p.place(mui, filepath.Join(alias, filepath.Base(filepath.Dir(mui)), "explorer.exe.mui"))
 		}
 	}
-	rundll32 := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/rundll32.exe")
-	if shellprefix.IsFile(rundll32) {
-		p.place(rundll32, filepath.Join(p.Path, "drive_c/w7/w7-rundll32.exe"))
+	// Copies of Wine's rundll32 and control that get Windows 7's DLLs (Wine
+	// patches 0354 and 0368): its rundll32 entry points, and its Control
+	// Panel pages that Wine's shell32 cannot open (a .theme file's).
+	for _, program := range []string{"rundll32", "control"} {
+		source := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows", program+".exe")
+		if shellprefix.IsFile(source) {
+			p.place(source, filepath.Join(p.Path, "drive_c/w7/w7-"+program+".exe"))
+		}
 	}
 	wineControls := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/comctl32_v6.dll")
 	assembly := filepath.Join(p.Path, "drive_c/windows/winsxs", sxs, "comctl32.dll")
