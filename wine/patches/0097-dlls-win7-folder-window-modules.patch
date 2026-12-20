@@ -1,7 +1,8 @@
 From: Codex <codex@localhost>
-Subject: [PATCH] ieframe, dsrole, samcli, ntshrui: what Windows 7's folder windows need
+Subject: [PATCH] ieframe, dsrole, samcli, ntshrui: what Windows 7's folder windows and URLs need
 
-Purpose: show Windows 7's folder windows (Win+E, Computer).
+Purpose: show Windows 7's folder windows (Win+E, Computer) and let its
+shell open URLs.
 Windows 7 behavior: its shdocvw.dll keeps shdocvw's ordinals and forwards
 most of them to ieframe.dll with the same ordinal, among them 158 and 159
 (SHRestricted2A and SHRestricted2W), which explorerframe calls while it
@@ -10,35 +11,58 @@ builds a folder window. Its shell32.dll delay-loads dsrole.dll
 workgroup shown in the details pane), samcli.dll (the Net* user and group
 functions that netapi32 also exports) and ntshrui.dll (IsPathSharedW,
 GetNetResourceFromLocalPathW and GetLocalPathFromNetResourceW, which
-linkinfo.dll delay-loads too).
+linkinfo.dll delay-loads too). Its shell32 runs a URL (ShellExecuteEx,
+the Run box, a search: or search-ms: link) through the desktop item whose
+ShellFolder key has WantsParseDisplayName: the Internet folder
+(CLSID_Internet). That folder parses the URL into an item, and the
+shell takes the item's context menu (the protocol's shell\open verb),
+data object and display name from it.
 Wine before: ieframe had no ordinals 158 and 159; Wine had no dsrole,
 samcli and ntshrui. Each call ended in Wine's delay load failure stub, and
-the shell then called a null pointer.
+the shell then called a null pointer. ieframe had no CLSID_Internet, so
+Windows 7's ShellExecuteEx failed with ERROR_FILE_NOT_FOUND for every
+URL (http, mailto, search-ms and the rest).
 Change: ieframe exports 158 and 159 as SHRestricted2A and SHRestricted2W,
 which return 0 (no restriction), as Wine's shdocvw ones do. New builtin
 dsrole.dll and samcli.dll forward to netapi32's functions. New builtin
 ntshrui.dll answers that no path is shared and no network resource names
 a local path (Wine shares no folders); its class factory has no sharing
-pages. configure and configure.ac add the three libraries.
+pages. configure and configure.ac add the three libraries. ieframe gets
+an Internet folder: ParseDisplayName takes any URL (UrlIsW) into a one
+item ID list; GetUIObjectOf gives the shell's default context menu over
+the protocol's key (SHCreateDefaultContextMenu), SHCreateDataObject and
+an IUri; GetDisplayNameOf gives the URL back. ieframe serves the class
+only in win4wine's Windows 7 session.
 Evidence: Windows 7 SP1 x64 shdocvw.dll, shell32.dll and linkinfo.dll
 import and export tables. With this change Win+E shows the Computer
 folder with its navigation pane, drives and details pane (workgroup,
-memory and processor).
+memory and processor). Traced with a 32-bit ShellExecuteEx probe under
++snoop: Windows 7's shell32 reads the scheme key's ShellFolder value,
+enumerates the desktop's items and calls the Internet folder's
+ParseDisplayName, GetUIObjectOf (IContextMenu, IDataObject, IUri) and
+GetDisplayNameOf. With this change ShellExecuteEx succeeds for http and
+mailto (http opens the Linux browser through winebrowser), and a
+search-ms: location opens a search window.
 Scope: new exports and new libraries; programs that did not find them
-before now get these answers.
+before now get these answers. The Internet folder only when
+win4wine_shell() is the Windows 7 one: the XP and Windows 2000 sessions
+register CLSID_Internet to shdocvw.dll, and ReactOS's shell32 does
+not use it.
 ---
- configure                   |  6 ++++
- configure.ac                |  3 ++
- dlls/dsrole/Makefile.in     |  1 +
- dlls/dsrole/dsrole.spec     | 14 ++++++++
- dlls/ieframe/ieframe.spec   |  2 ++
- dlls/ieframe/ieframe_main.c | 20 +++++++++++
- dlls/ntshrui/Makefile.in    |  4 +++
- dlls/ntshrui/main.c         | 83 +++++++++++++++++++++++++++++++++++++++++++++
- dlls/ntshrui/ntshrui.spec   | 15 ++++++++
- dlls/samcli/Makefile.in     |  1 +
- dlls/samcli/samcli.spec     | 35 +++++++++++++++++++
- 11 files changed, 184 insertions(+)
+ configure                   |   6 +
+ configure.ac                |   3 +
+ dlls/dsrole/Makefile.in     |   1 +
+ dlls/dsrole/dsrole.spec     |  14 ++
+ dlls/ieframe/ieframe.h      |   1 +
+ dlls/ieframe/ieframe.spec   |   2 +
+ dlls/ieframe/ieframe_main.c |  36 +++++
+ dlls/ieframe/intshcut.c     | 376 ++++++++++++++++++++++++++++++++++++++++++++
+ dlls/ntshrui/Makefile.in    |   4 +
+ dlls/ntshrui/main.c         |  83 ++++++++++
+ dlls/ntshrui/ntshrui.spec   |  15 ++
+ dlls/samcli/Makefile.in     |   1 +
+ dlls/samcli/samcli.spec     |  35 +++++
+ 13 files changed, 577 insertions(+)
  create mode 100644 dlls/dsrole/Makefile.in
  create mode 100644 dlls/dsrole/dsrole.spec
  create mode 100644 dlls/ntshrui/Makefile.in
@@ -154,6 +178,18 @@ index 0000000..5966390
 +@ stub DsRoleIfmHandleFree
 +@ stub DsRoleServerSaveStateForUpgrade
 +@ stub DsRoleUpgradeDownlevelServer
+diff --git a/dlls/ieframe/ieframe.h b/dlls/ieframe/ieframe.h
+index 602bb1c..780a8f7 100644
+--- a/dlls/ieframe/ieframe.h
++++ b/dlls/ieframe/ieframe.h
+@@ -323,6 +323,7 @@ HRESULT get_typeinfo(tid_t,ITypeInfo**);
+ HRESULT WINAPI CUrlHistory_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI InternetExplorer_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI InternetShortcut_Create(IClassFactory*,IUnknown*,REFIID,void**);
++HRESULT WINAPI InternetFolder_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI WebBrowser_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI WebBrowserV1_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI InternetExplorerManager_Create(IClassFactory*,IUnknown*,REFIID,void**);
 diff --git a/dlls/ieframe/ieframe.spec b/dlls/ieframe/ieframe.spec
 index 8205ea5..107e734 100644
 --- a/dlls/ieframe/ieframe.spec
@@ -167,10 +203,47 @@ index 8205ea5..107e734 100644
  @ stdcall -private DllCanUnloadNow()
  @ stdcall -private DllGetClassObject(ptr ptr ptr)
 diff --git a/dlls/ieframe/ieframe_main.c b/dlls/ieframe/ieframe_main.c
-index 8775e24..8af51fb 100644
+index 8775e24..e0e625a 100644
 --- a/dlls/ieframe/ieframe_main.c
 +++ b/dlls/ieframe/ieframe_main.c
-@@ -268,6 +268,26 @@ HRESULT WINAPI IEGetWriteableHKCU(HKEY *pkey)
+@@ -25,6 +25,7 @@
+ #include "ieautomation.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ieframe);
+ 
+@@ -178,6 +179,16 @@ static const IClassFactoryVtbl CUrlHistoryFactoryVtbl = {
+ 
+ static IClassFactory CUrlHistoryFactory = { &CUrlHistoryFactoryVtbl };
+ 
++static const IClassFactoryVtbl InternetFolderFactoryVtbl = {
++    ClassFactory_QueryInterface,
++    ClassFactory_AddRef,
++    ClassFactory_Release,
++    InternetFolder_Create,
++    ClassFactory_LockServer
++};
++
++static IClassFactory InternetFolderFactory = { &InternetFolderFactoryVtbl };
++
+ /******************************************************************
+  *              DllMain (ieframe.@)
+  */
+@@ -226,6 +237,11 @@ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)
+         return IClassFactory_QueryInterface(&CUrlHistoryFactory, riid, ppv);
+     }
+ 
++    if(IsEqualGUID(&CLSID_Internet, rclsid) && win4wine_shell() == WIN4WINE_SHELL_WIN7) {
++        TRACE("(CLSID_Internet %s %p)\n", debugstr_guid(riid), ppv);
++        return IClassFactory_QueryInterface(&InternetFolderFactory, riid, ppv);
++    }
++
+     FIXME("%s %s %p\n", debugstr_guid(rclsid), debugstr_guid(riid), ppv);
+     return CLASS_E_CLASSNOTAVAILABLE;
+ }
+@@ -268,6 +284,26 @@ HRESULT WINAPI IEGetWriteableHKCU(HKEY *pkey)
      return E_NOTIMPL;
  }
  
@@ -197,6 +270,397 @@ index 8775e24..8af51fb 100644
  /***********************************************************************
   *          SetQueryNetSessionCount (ieframe.@)
   */
+diff --git a/dlls/ieframe/intshcut.c b/dlls/ieframe/intshcut.c
+index fd28d8d..270ab62 100644
+--- a/dlls/ieframe/intshcut.c
++++ b/dlls/ieframe/intshcut.c
+@@ -38,6 +38,7 @@
+ #include "winreg.h"
+ #include "shlwapi.h"
+ #include "shlguid.h"
++#include "wininet.h"
+ 
+ #include "wine/debug.h"
+ 
+@@ -875,3 +876,378 @@ void WINAPI OpenURL(HWND hWnd, HINSTANCE hInst, LPCSTR lpcstrUrl, int nShowCmd)
+     free(urlfilepath);
+     Unknown_Release(shortcut);
+ }
++
++/*
++ * The Internet folder (CLSID_Internet), the desktop's item for URLs.
++ *
++ * Windows 7's shell32 parses a URL ("http:", "mailto:", "search-ms:") with
++ * the desktop item that wants it (its ShellFolder key's
++ * WantsParseDisplayName, as Windows 7 registers it) and runs the item's
++ * default verb from the item's context menu: ShellExecuteEx fails with
++ * ERROR_FILE_NOT_FOUND for every URL when the folder is missing. The items
++ * hold the URL; their context menu is the shell's default one over the
++ * protocol's key, so the shell runs the verb (its command line or its
++ * DelegateExecute object) itself. Only in win4wine's Windows 7 session:
++ * Wine's own shell32 opens URLs without it.
++ */
++
++typedef struct
++{
++    IShellFolder2 IShellFolder2_iface;
++    IPersistFolder2 IPersistFolder2_iface;
++    LONG ref;
++    LPITEMIDLIST pidl;
++} InternetFolder;
++
++typedef struct
++{
++    WORD cb;
++    BYTE type;
++    BYTE reserved;
++    WCHAR url[1];
++} url_item;
++
++#define URL_ITEM_TYPE 0x61
++
++static const WCHAR *item_url(LPCITEMIDLIST pidl)
++{
++    const url_item *item = (const url_item *)pidl;
++
++    if (!pidl || item->cb < FIELD_OFFSET(url_item, url) + sizeof(WCHAR) || item->type != URL_ITEM_TYPE)
++        return NULL;
++    return item->url;
++}
++
++static inline InternetFolder *folder_from_IShellFolder2(IShellFolder2 *iface)
++{
++    return CONTAINING_RECORD(iface, InternetFolder, IShellFolder2_iface);
++}
++
++static inline InternetFolder *folder_from_IPersistFolder2(IPersistFolder2 *iface)
++{
++    return CONTAINING_RECORD(iface, InternetFolder, IPersistFolder2_iface);
++}
++
++static HRESULT WINAPI InternetFolder_QueryInterface(IShellFolder2 *iface, REFIID riid, void **ppv)
++{
++    InternetFolder *This = folder_from_IShellFolder2(iface);
++
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IShellFolder) || IsEqualGUID(riid, &IID_IShellFolder2))
++        *ppv = &This->IShellFolder2_iface;
++    else if (IsEqualGUID(riid, &IID_IPersist) || IsEqualGUID(riid, &IID_IPersistFolder) || IsEqualGUID(riid, &IID_IPersistFolder2))
++        *ppv = &This->IPersistFolder2_iface;
++    else
++    {
++        TRACE("(%p)->(%s): no interface\n", This, debugstr_guid(riid));
++        *ppv = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef((IUnknown *)*ppv);
++    return S_OK;
++}
++
++static ULONG WINAPI InternetFolder_AddRef(IShellFolder2 *iface)
++{
++    InternetFolder *This = folder_from_IShellFolder2(iface);
++    return InterlockedIncrement(&This->ref);
++}
++
++static ULONG WINAPI InternetFolder_Release(IShellFolder2 *iface)
++{
++    InternetFolder *This = folder_from_IShellFolder2(iface);
++    ULONG ref = InterlockedDecrement(&This->ref);
++
++    if (!ref)
++    {
++        ILFree(This->pidl);
++        free(This);
++        unlock_module();
++    }
++    return ref;
++}
++
++static HRESULT WINAPI InternetFolder_ParseDisplayName(IShellFolder2 *iface, HWND hwnd, IBindCtx *pbc,
++        LPWSTR name, ULONG *eaten, LPITEMIDLIST *pidl, ULONG *attributes)
++{
++    size_t len, size;
++    url_item *item;
++
++    TRACE("(%p)->(%s)\n", iface, debugstr_w(name));
++
++    if (!pidl) return E_INVALIDARG;
++    *pidl = NULL;
++    if (!name || !UrlIsW(name, URLIS_URL)) return E_INVALIDARG;
++    len = wcslen(name);
++    size = FIELD_OFFSET(url_item, url) + (len + 1) * sizeof(WCHAR);
++    if (size > 0xffff - sizeof(WORD)) return E_INVALIDARG;
++    if (!(item = CoTaskMemAlloc(size + sizeof(WORD)))) return E_OUTOFMEMORY;
++    item->cb = size;
++    item->type = URL_ITEM_TYPE;
++    item->reserved = 0;
++    memcpy(item->url, name, (len + 1) * sizeof(WCHAR));
++    *(WORD *)((BYTE *)item + size) = 0;
++    *pidl = (LPITEMIDLIST)item;
++    if (eaten) *eaten = len;
++    if (attributes) *attributes &= SFGAO_CANLINK;
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolder_EnumObjects(IShellFolder2 *iface, HWND hwnd, SHCONTF flags, IEnumIDList **ret)
++{
++    TRACE("(%p)->(%#lx)\n", iface, flags);
++    *ret = NULL;
++    return S_FALSE;
++}
++
++static HRESULT WINAPI InternetFolder_BindToObject(IShellFolder2 *iface, LPCITEMIDLIST pidl, IBindCtx *pbc,
++        REFIID riid, void **ppv)
++{
++    TRACE("(%p)->(%s %s)\n", iface, debugstr_w(item_url(pidl)), debugstr_guid(riid));
++    *ppv = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_BindToStorage(IShellFolder2 *iface, LPCITEMIDLIST pidl, IBindCtx *pbc,
++        REFIID riid, void **ppv)
++{
++    *ppv = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_CompareIDs(IShellFolder2 *iface, LPARAM lparam, LPCITEMIDLIST pidl1,
++        LPCITEMIDLIST pidl2)
++{
++    const WCHAR *url1 = item_url(pidl1), *url2 = item_url(pidl2);
++    int ret;
++
++    if (!url1 || !url2) return E_INVALIDARG;
++    ret = wcsicmp(url1, url2);
++    return MAKE_HRESULT(SEVERITY_SUCCESS, 0, (USHORT)(ret < 0 ? -1 : ret > 0));
++}
++
++static HRESULT WINAPI InternetFolder_CreateViewObject(IShellFolder2 *iface, HWND hwnd, REFIID riid, void **ppv)
++{
++    *ppv = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetAttributesOf(IShellFolder2 *iface, UINT count, LPCITEMIDLIST *pidls,
++        SFGAOF *attributes)
++{
++    TRACE("(%p)->(%u %#lx)\n", iface, count, *attributes);
++    *attributes &= SFGAO_CANLINK;
++    return S_OK;
++}
++
++/* The protocol's key: its ProgID where the user chose one (UrlAssociations), as the shell looks it up. */
++static HKEY protocol_key(const WCHAR *url)
++{
++    WCHAR scheme[INTERNET_MAX_SCHEME_LENGTH];
++    DWORD len = ARRAY_SIZE(scheme);
++    HKEY key;
++
++    if (FAILED(UrlGetPartW(url, scheme, &len, URL_PART_SCHEME, 0)) || !len) return NULL;
++    if (SUCCEEDED(AssocQueryKeyW(0, ASSOCKEY_CLASS, scheme, NULL, &key))) return key;
++    if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, scheme, 0, KEY_READ, &key)) return key;
++    return NULL;
++}
++
++static HRESULT WINAPI InternetFolder_GetUIObjectOf(IShellFolder2 *iface, HWND hwnd, UINT count, LPCITEMIDLIST *pidls,
++        REFIID riid, UINT *reserved, void **ppv)
++{
++    InternetFolder *This = folder_from_IShellFolder2(iface);
++    HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
++    const WCHAR *url;
++    HRESULT hr;
++
++    TRACE("(%p)->(%u %s %s)\n", This, count, count ? debugstr_w(item_url(pidls[0])) : "", debugstr_guid(riid));
++
++    *ppv = NULL;
++    if (count != 1 || !(url = item_url(pidls[0]))) return E_INVALIDARG;
++
++    if (IsEqualGUID(riid, &IID_IContextMenu) || IsEqualGUID(riid, &IID_IContextMenu2) ||
++        IsEqualGUID(riid, &IID_IContextMenu3))
++    {
++        HRESULT (WINAPI *create_menu)(const DEFCONTEXTMENU *, REFIID, void **);
++        DEFCONTEXTMENU dcm;
++        HKEY key;
++
++        if (!(create_menu = (void *)GetProcAddress(shell32, "SHCreateDefaultContextMenu"))) return E_NOTIMPL;
++        if (!(key = protocol_key(url))) return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
++        memset(&dcm, 0, sizeof(dcm));
++        dcm.hwnd = hwnd;
++        dcm.pidlFolder = This->pidl;
++        dcm.psf = (IShellFolder *)&This->IShellFolder2_iface;
++        dcm.cidl = 1;
++        dcm.apidl = pidls;
++        dcm.cKeys = 1;
++        dcm.aKeys = &key;
++        hr = create_menu(&dcm, riid, ppv);
++        RegCloseKey(key);
++        return hr;
++    }
++    if (IsEqualGUID(riid, &IID_IDataObject))
++    {
++        HRESULT (WINAPI *create_data)(LPCITEMIDLIST, UINT, LPCITEMIDLIST *, IDataObject *, REFIID, void **);
++
++        if (!(create_data = (void *)GetProcAddress(shell32, "SHCreateDataObject"))) return E_NOTIMPL;
++        return create_data(This->pidl, count, pidls, NULL, riid, ppv);
++    }
++    if (IsEqualGUID(riid, &IID_IUri))
++        return CreateUri(url, Uri_CREATE_ALLOW_RELATIVE, 0, (IUri **)ppv);
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI InternetFolder_GetDisplayNameOf(IShellFolder2 *iface, LPCITEMIDLIST pidl, SHGDNF flags,
++        STRRET *name)
++{
++    const WCHAR *url = item_url(pidl);
++
++    TRACE("(%p)->(%s %#lx)\n", iface, debugstr_w(url), flags);
++
++    if (!url) return E_INVALIDARG;
++    name->uType = STRRET_WSTR;
++    return SHStrDupW(url, &name->pOleStr);
++}
++
++static HRESULT WINAPI InternetFolder_SetNameOf(IShellFolder2 *iface, HWND hwnd, LPCITEMIDLIST pidl, LPCWSTR name,
++        SHGDNF flags, LPITEMIDLIST *out)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDefaultSearchGUID(IShellFolder2 *iface, GUID *guid)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_EnumSearches(IShellFolder2 *iface, IEnumExtraSearch **ret)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDefaultColumn(IShellFolder2 *iface, DWORD reserved, ULONG *sort, ULONG *display)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDefaultColumnState(IShellFolder2 *iface, UINT column, SHCOLSTATEF *flags)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDetailsEx(IShellFolder2 *iface, LPCITEMIDLIST pidl, const SHCOLUMNID *scid,
++        VARIANT *v)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDetailsOf(IShellFolder2 *iface, LPCITEMIDLIST pidl, UINT column,
++        SHELLDETAILS *details)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_MapColumnToSCID(IShellFolder2 *iface, UINT column, SHCOLUMNID *scid)
++{
++    return E_NOTIMPL;
++}
++
++static const IShellFolder2Vtbl InternetFolderVtbl = {
++    InternetFolder_QueryInterface,
++    InternetFolder_AddRef,
++    InternetFolder_Release,
++    InternetFolder_ParseDisplayName,
++    InternetFolder_EnumObjects,
++    InternetFolder_BindToObject,
++    InternetFolder_BindToStorage,
++    InternetFolder_CompareIDs,
++    InternetFolder_CreateViewObject,
++    InternetFolder_GetAttributesOf,
++    InternetFolder_GetUIObjectOf,
++    InternetFolder_GetDisplayNameOf,
++    InternetFolder_SetNameOf,
++    InternetFolder_GetDefaultSearchGUID,
++    InternetFolder_EnumSearches,
++    InternetFolder_GetDefaultColumn,
++    InternetFolder_GetDefaultColumnState,
++    InternetFolder_GetDetailsEx,
++    InternetFolder_GetDetailsOf,
++    InternetFolder_MapColumnToSCID
++};
++
++static HRESULT WINAPI InternetFolder_Persist_QueryInterface(IPersistFolder2 *iface, REFIID riid, void **ppv)
++{
++    InternetFolder *This = folder_from_IPersistFolder2(iface);
++    return IShellFolder2_QueryInterface(&This->IShellFolder2_iface, riid, ppv);
++}
++
++static ULONG WINAPI InternetFolder_Persist_AddRef(IPersistFolder2 *iface)
++{
++    InternetFolder *This = folder_from_IPersistFolder2(iface);
++    return IShellFolder2_AddRef(&This->IShellFolder2_iface);
++}
++
++static ULONG WINAPI InternetFolder_Persist_Release(IPersistFolder2 *iface)
++{
++    InternetFolder *This = folder_from_IPersistFolder2(iface);
++    return IShellFolder2_Release(&This->IShellFolder2_iface);
++}
++
++static HRESULT WINAPI InternetFolder_GetClassID(IPersistFolder2 *iface, CLSID *clsid)
++{
++    *clsid = CLSID_Internet;
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolder_Initialize(IPersistFolder2 *iface, LPCITEMIDLIST pidl)
++{
++    InternetFolder *This = folder_from_IPersistFolder2(iface);
++    LPITEMIDLIST copy = NULL;
++
++    if (pidl && !(copy = ILClone(pidl))) return E_OUTOFMEMORY;
++    ILFree(This->pidl);
++    This->pidl = copy;
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolder_GetCurFolder(IPersistFolder2 *iface, LPITEMIDLIST *pidl)
++{
++    InternetFolder *This = folder_from_IPersistFolder2(iface);
++
++    if (!This->pidl)
++    {
++        *pidl = NULL;
++        return S_FALSE;
++    }
++    *pidl = ILClone(This->pidl);
++    return *pidl ? S_OK : E_OUTOFMEMORY;
++}
++
++static const IPersistFolder2Vtbl InternetFolderPersistVtbl = {
++    InternetFolder_Persist_QueryInterface,
++    InternetFolder_Persist_AddRef,
++    InternetFolder_Persist_Release,
++    InternetFolder_GetClassID,
++    InternetFolder_Initialize,
++    InternetFolder_GetCurFolder
++};
++
++HRESULT WINAPI InternetFolder_Create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **ppv)
++{
++    InternetFolder *This;
++    HRESULT hr;
++
++    TRACE("(%p %s %p)\n", outer, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    if (!(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
++    This->IShellFolder2_iface.lpVtbl = &InternetFolderVtbl;
++    This->IPersistFolder2_iface.lpVtbl = &InternetFolderPersistVtbl;
++    This->ref = 1;
++    lock_module();
++    hr = IShellFolder2_QueryInterface(&This->IShellFolder2_iface, riid, ppv);
++    IShellFolder2_Release(&This->IShellFolder2_iface);
++    return hr;
++}
 diff --git a/dlls/ntshrui/Makefile.in b/dlls/ntshrui/Makefile.in
 new file mode 100644
 index 0000000..e3ea372

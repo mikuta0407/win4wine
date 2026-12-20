@@ -21,7 +21,7 @@ import (
 const (
 	marker = "win7-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 27
+	VERSION = 28
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 	sxs        = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
 	tempPrefix = ".w7-stage-"
@@ -372,6 +372,22 @@ func (p *prefix) registrations() {
 	for _, clsid := range hiddenDesktopItems {
 		p.regDword(icons, clsid, 1)
 	}
+	// The desktop's Internet item, which parses URLs for Windows 7's shell32
+	// (Wine patch 0097): Windows 7's registration in both views. Wine's
+	// (iexplore.inf) has the attributes as the key's default value and no
+	// WantsParseDisplayName, so ShellExecute found no URL.
+	internet := `HKCR\CLSID\{871C5380-42A0-1069-A2EA-08002B30309D}\ShellFolder`
+	for _, view := range []string{"/reg:64", "/reg:32"} {
+		p.Try("reg", "delete", internet, "/ve", "/f", view)
+		p.Run("reg", "add", internet, "/v", "Attributes", "/t", "REG_DWORD", "/d", "36", "/f", view)
+		for _, name := range []string{"HideAsDeletePerUser", "HideFolderVerbs", "WantsParseDisplayName", "HideOnDesktopPerUser"} {
+			p.Run("reg", "add", internet, "/v", name, "/t", "REG_SZ", "/d", "", "/f", view)
+		}
+	}
+	// Windows Search's version, which the Start menu reads before it shows
+	// its search box (Windows 7 SP1's; its indexer is not part of the prefix,
+	// Explorer searches the folders themselves).
+	p.reg(`HKLM\Software\Microsoft\Windows Search`, "CurrentVersion", "6.1.7601.17514")
 	p.wallpaper()
 }
 
