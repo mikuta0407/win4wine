@@ -219,8 +219,9 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.run_settings('display').returncode, 0)
         saved = json.loads((self.dir / 'state/win4wine/displays.json').read_text())
         self.assertEqual(saved, {
-            'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True},
-            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False}})
+            'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True, 'rotation': 'normal'},
+            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False,
+                       'rotation': 'normal'}})
         # Set again as recorded: nothing to do but the probe.
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         self.assertEqual(self.calls(), ['xrandr'])
@@ -235,7 +236,51 @@ class Settings(unittest.TestCase):
             'VGA-1': {'mode': '640x480', 'rate': '60.00', 'position': '0,0', 'primary': False}}))
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         # Unchanged HDMI-1, disconnected DP-1 and VGA-1 without the mode are left alone.
-        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 '
+                                                  '--rotate normal --primary'])
+
+    def test_display_rotation(self):
+        # HDMI-1 turned to portrait: its mode keeps its name, the place shows it turned.
+        (self.dir / 'screen').write_text(SCREEN.replace('HDMI-1 connected 1280x720+1024+0 (',
+                                                        'HDMI-1 connected 720x1280+1024+0 left ('))
+        self.assertEqual(self.run_settings('display').returncode, 0)
+        path = self.dir / 'state/win4wine/displays.json'
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['HDMI-1'], {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0',
+                                           'primary': False, 'rotation': 'left'})
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual(self.calls(), ['xrandr'])
+        # Turned back at logon.
+        (self.dir / 'screen').write_text(SCREEN)
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output HDMI-1 --mode 1280x720 --pos 1024x0 --rate 60.00 '
+                                                  '--rotate left'])
+
+    def test_display_logoff(self):
+        path = self.dir / 'state/win4wine/displays.json'
+        path.parent.mkdir(parents=True)
+        recorded = {
+            'eDP-1': {'mode': '1280x800', 'rate': '74.99', 'position': '0,0', 'primary': True},
+            'DP-1': {'mode': '1920x1080', 'rate': '60.00', 'position': '1024,0', 'primary': False}}
+        path.write_text(json.dumps(recorded))
+        # Nothing turned: a mode that a program set and did not keep is not recorded.
+        (self.dir / 'screen').write_text(SCREEN)
+        self.assertEqual(self.run_settings('display-logoff').returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), recorded)
+        # Turned from Linux: the rotation and the places, not the mode; disconnected DP-1 kept.
+        (self.dir / 'screen').write_text(SCREEN.replace('eDP-1 connected primary 1024x768+0+0 (',
+                                                        'eDP-1 connected primary 768x1024+0+0 right (')
+                                               .replace('HDMI-1 connected 1280x720+1024+0 (',
+                                                        'HDMI-1 connected 720x1280+768+0 inverted ('))
+        self.assertEqual(self.run_settings('display-logoff').returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), {
+            'eDP-1': {'mode': '1280x800', 'rate': '74.99', 'position': '0,0', 'primary': True, 'rotation': 'right'},
+            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '768,0', 'primary': False,
+                       'rotation': 'inverted'},
+            'DP-1': {'mode': '1920x1080', 'rate': '60.00', 'position': '1024,0', 'primary': False,
+                     'rotation': 'normal'}})
+        self.assertEqual(self.calls(), [])
 
     def test_display_none(self):
         # The outputs are probed (their EDID for Wine) also when nothing was recorded.

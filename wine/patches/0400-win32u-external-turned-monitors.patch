@@ -1,0 +1,93 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: turned monitors in the shells
+
+Purpose: a monitor turned to portrait from Windows 7's Screen Resolution
+(Orientation), and the shells' desktops drawn again for a turned or moved
+monitor.
+Windows behavior: Windows 7's Screen Resolution turns a monitor and sets
+it with ChangeDisplaySettingsEx. A display change shows each monitor's
+wallpaper where the monitor is now.
+Wine before:
+- Windows 7's Screen Resolution asks for the size the monitor shows before
+  the change with the new orientation: 1024x768 at DMDO_90 for a 1024x768
+  monitor turned to portrait, 768x1024 at DMDO_DEFAULT to turn it back.
+  Wine's modes have the size the rotation gives (768x1024 at DMDO_90), so
+  the test failed with DISP_CHANGE_BADMODE and the page said that the
+  display settings could not be saved.
+- After a display change the desktop window kept what it had drawn where
+  the monitors overlapped before: with the primary monitor turned, XP's
+  desktop showed the old landscape wallpaper until something drew it again.
+Change:
+- find_display_mode: in the external shell, when no mode has the asked
+  size with the asked orientation, the size the other way round is tried.
+- display_mode_changed: in the external shell, the shell window is
+  invalidated whole after WM_DISPLAYCHANGE went to the windows.
+Evidence: vm-fresh, two outputs (1280x800 and 1024x768), X11. +system trace
+of Windows 7's Screen Resolution: CDS_TEST with 1024x768 at orientation 1
+returned -2 for \\.\DISPLAY2. After the change: Portrait and back to
+Landscape from that page, the output turned in xrandr; the screen read
+back through GDI shows the wallpaper fitted to 768x1024. Primary turned
+with xrandr --rotate left: XP's and Windows 7's desktops show each monitor's
+wallpaper and the taskbar at the portrait monitor's bottom; ReactOS
+unchanged otherwise.
+Scope: the external shell (win4wine_external_shell()).
+
+---
+ dlls/win32u/sysparams.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 9d79f0b..75f191e 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -3995,9 +3995,11 @@ static void trace_devmode( const DEVMODEW *devmode )
+ static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmode )
+ {
+     const DEVMODEW *mode;
++    BOOL turned = FALSE;
+ 
+     if (is_detached_mode( devmode )) return devmode;
+ 
++again:
+     for (mode = modes; mode && mode->dmSize; mode = NEXT_DEVMODEW(mode))
+     {
+         if ((mode->dmFields & DM_DISPLAYFLAGS) && (mode->dmDisplayFlags & WINE_DM_UNSUPPORTED))
+@@ -4023,6 +4025,26 @@ static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmo
+         return mode;
+     }
+ 
++    /* win4wine: Windows 7's Screen Resolution turns a monitor with the size
++     * it shows before: 1024x768 at DMDO_90 for portrait, 768x1024 at
++     * DMDO_DEFAULT back. Wine's modes have the size the rotation gives
++     * (768x1024 at DMDO_90); the other way round is the same mode. */
++    if (!turned && win4wine_external_shell() && (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++        (devmode->dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) == (DM_PELSWIDTH | DM_PELSHEIGHT))
++    {
++        DWORD width = devmode->dmPelsWidth;
++        devmode->dmPelsWidth = devmode->dmPelsHeight;
++        devmode->dmPelsHeight = width;
++        turned = TRUE;
++        goto again;
++    }
++    if (turned)
++    {
++        DWORD width = devmode->dmPelsWidth;
++        devmode->dmPelsWidth = devmode->dmPelsHeight;
++        devmode->dmPelsHeight = width;
++    }
++
+     return NULL;
+ }
+ 
+@@ -4357,6 +4379,11 @@ static void display_mode_changed( BOOL broadcast )
+                               SMTO_ABORTIFHUNG, 2000, FALSE );
+         /* post clip_fullscreen_window request to the foreground window */
+         NtUserPostMessage( NtUserGetForegroundWindow(), WM_WINE_CLIPCURSOR, SET_CURSOR_FSCLIP, 0 );
++        /* win4wine: the desktop is painted again whole, each monitor's
++         * wallpaper where the monitor is now: what the desktop kept where
++         * it was before (a turned monitor, one that moved) is not its place. */
++        if (win4wine_external_shell() && get_shell_window())
++            NtUserRedrawWindow( get_shell_window(), NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
+     }
+ }
+ 

@@ -7,6 +7,7 @@
  *   settings sleep ACTION        suspend or hibernate the system now
  *   settings display             record the outputs' modes, as Windows keeps them
  *   settings display-restore     probe the outputs, set the recorded modes again (at logon)
+ *   settings display-logoff      record the outputs' rotations (at log off)
  *   settings hostname NAME       rename the computer
  *   settings description TEXT    describe it (its "pretty" host name)
  *   settings ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
@@ -51,7 +52,9 @@
  * outputs: after its reset at logon an output has no EDID until a probe, and
  * Wine named the monitor without it), as Windows starts with its saved mode.
  * Outputs that are not connected then, or no longer offer the mode, keep
- * theirs.
+ * theirs. The rotation (Windows 7's Orientation, DM_DISPLAYORIENTATION, which
+ * Wine sets as the CRTC's rotation) is recorded with the mode; one made from
+ * Linux is recorded at the log off ("display-logoff").
  *
  * System Properties' Computer Name (SetComputerNameEx; Wine patch 0291) renames
  * the Linux system through systemd-hostnamed, its static host name, which a
@@ -142,6 +145,7 @@ static const char USAGE[] =
     "  settings sleep ACTION        suspend or hibernate the system now\n"
     "  settings display             record the outputs' modes, as Windows keeps them\n"
     "  settings display-restore     probe the outputs, set the recorded modes again (at logon)\n"
+    "  settings display-logoff      record the outputs' rotations (at log off)\n"
     "  settings hostname NAME       rename the computer\n"
     "  settings description TEXT    describe it (its \"pretty\" host name)\n"
     "  settings ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line\n"
@@ -953,6 +957,7 @@ typedef struct {
     GHashTable *modes;     /* set */
     bool active;
     char *mode, *rate;
+    char *rotation;        /* xrandr's --rotate: normal, left, inverted or right */
 } Output;
 
 static void output_free(Output *o)
@@ -962,6 +967,7 @@ static void output_free(Output *o)
     g_hash_table_destroy(o->modes);
     g_free(o->mode);
     g_free(o->rate);
+    g_free(o->rotation);
     g_free(o);
 }
 
@@ -998,8 +1004,20 @@ static Output *connected(const char *line)
     }
     int w, h, x, y, used = 0;
     if (*p == ' ' && sscanf(p + 1, "%dx%d+%d+%d%n", &w, &h, &x, &y, &used) == 4 && used && w >= 0 && h >= 0 &&
-        g_ascii_isdigit(p[1]))
+        g_ascii_isdigit(p[1])) {
         o->position = g_strdup_printf("%d,%d", x, y);
+        p += 1 + used;
+    }
+    /* The rotation follows the place, when it is not "normal" (a reflection, which Windows does not have, after it). */
+    static const char *const rotations[] = { "left", "inverted", "right" };
+    o->rotation = g_strdup("normal");
+    for (int i = 0; o->position && i < 3; i++) {
+        size_t length = strlen(rotations[i]);
+        if (*p == ' ' && !strncmp(p + 1, rotations[i], length) && (!p[1 + length] || p[1 + length] == ' ')) {
+            g_free(o->rotation);
+            o->rotation = g_strdup(rotations[i]);
+        }
+    }
     return o;
 }
 
@@ -1061,8 +1079,45 @@ static int compare_names(const void *a, const void *b)
     return strcmp((*(Output *const *)a)->name, (*(Output *const *)b)->name);
 }
 
-/* Record the outputs as Wine has just set them, for the next logon. */
-static bool save_display(void)
+static const char *json_string_or(const Json *object, const char *key, const char *fallback)
+{
+    Json *v = object ? json_get(object, key) : NULL;
+    return v && v->type == J_STRING ? v->string : fallback;
+}
+
+static bool rotation_word(const char *word)
+{
+    return !strcmp(word, "normal") || !strcmp(word, "left") || !strcmp(word, "inverted") || !strcmp(word, "right");
+}
+
+/* An output as displays.json keeps it. */
+static Output *recorded(const char *name, const Json *mode)
+{
+    Json *m = json_get(mode, "mode");
+    if (mode->type != J_OBJECT || !m || m->type != J_STRING)
+        return NULL;
+    Output *o = g_new0(Output, 1);
+    o->name = g_strdup(name);
+    o->modes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    o->active = true;
+    o->mode = g_strdup(m->string);
+    o->rate = g_strdup(json_string_or(mode, "rate", ""));
+    o->position = g_strdup(json_string_or(mode, "position", "0,0"));
+    o->primary = json_truthy(mode, "primary", false);
+    const char *rotation = json_string_or(mode, "rotation", "normal");
+    o->rotation = g_strdup(rotation_word(rotation) ? rotation : "normal");
+    return o;
+}
+
+/* Record the outputs as Wine has just set them, for the next logon; with
+ * LOGOFF, at a log off, only the rotations the outputs have now (from Linux:
+ * XP, Windows 2000 and ReactOS have no setting for it), and the whole mode of
+ * a turned output that was not recorded. A mode that a program set for itself
+ * and did not keep is not recorded then, as Windows starts with the kept one.
+ *
+ * The outputs that are not connected keep their records, as Windows keeps
+ * a monitor's settings until it is there again. */
+static bool save_display(bool logoff)
 {
     if (g_getenv("WIN4WINE_LABWC_RC") && *g_getenv("WIN4WINE_LABWC_RC")) {
         log_("display: not recorded on Wayland");
@@ -1079,15 +1134,79 @@ static bool save_display(void)
     bool ok = false;
     GPtrArray *outputs = x_outputs(false);
     if (outputs) {
-        GPtrArray *active = g_ptr_array_new();
-        for (guint i = 0; i < outputs->len; i++)
-            if (((Output *)outputs->pdata[i])->active)
-                g_ptr_array_add(active, outputs->pdata[i]);
-        qsort(active->pdata, active->len, sizeof(gpointer), compare_names);
-        if (active->len) {
+        GPtrArray *records = g_ptr_array_new_with_free_func((GDestroyNotify)output_free);
+        char *text = read_text(path);
+        Json *saved = text ? json_parse(text, NULL) : NULL;
+        g_free(text);
+        bool changed = !logoff, primary = false;
+        for (guint i = 0; i < outputs->len; i++) {
+            Output *o = outputs->pdata[i];
+            if (!o->active)
+                continue;
+            Json *entry = saved && saved->type == J_OBJECT ? json_get(saved, o->name) : NULL;
+            Output *r = logoff && entry ? recorded(o->name, entry) : NULL;
+            if (r) {
+                if (strcmp(r->rotation, o->rotation)) {
+                    g_free(r->rotation);
+                    r->rotation = g_strdup(o->rotation);
+                    changed = true;
+                }
+            } else if (!logoff || strcmp(o->rotation, "normal")) {
+                r = g_new0(Output, 1);
+                r->name = g_strdup(o->name);
+                r->modes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+                r->active = true;
+                r->primary = o->primary;
+                r->position = g_strdup(o->position);
+                r->mode = g_strdup(o->mode);
+                r->rate = g_strdup(o->rate);
+                r->rotation = g_strdup(o->rotation);
+                changed = true;
+            }
+            if (r) {
+                primary = primary || r->primary;
+                g_ptr_array_add(records, r);
+            }
+        }
+        /* A turned output is wider or taller than it was: the places that go with it too. */
+        for (guint i = 0; logoff && changed && i < records->len; i++) {
+            Output *r = records->pdata[i];
+            for (guint k = 0; k < outputs->len; k++) {
+                Output *o = outputs->pdata[k];
+                if (o->active && !strcmp(o->name, r->name) && strcmp(o->position, r->position)) {
+                    g_free(r->position);
+                    r->position = g_strdup(o->position);
+                }
+            }
+        }
+        /* The other recorded outputs as they were: not connected (or, at a log off, not changed). */
+        for (guint i = 0; saved && saved->type == J_OBJECT && i < saved->keys->len; i++) {
+            const char *name = saved->keys->pdata[i];
+            bool kept = false;
+            for (guint k = 0; k < records->len && !kept; k++)
+                kept = !strcmp(((Output *)records->pdata[k])->name, name);
+            for (guint k = 0; k < outputs->len && !kept && !logoff; k++)
+                kept = !strcmp(((Output *)outputs->pdata[k])->name, name);
+            Output *r = kept ? NULL : recorded(name, saved->items->pdata[i]);
+            if (r)
+                g_ptr_array_add(records, r);
+        }
+        for (guint i = 0; i < records->len && primary && !logoff; i++) {
+            Output *r = records->pdata[i];
+            bool connected_now = false;
+            for (guint k = 0; k < outputs->len; k++)
+                connected_now = connected_now || !strcmp(((Output *)outputs->pdata[k])->name, r->name);
+            if (!connected_now)
+                r->primary = false; /* the primary is one of those there now */
+        }
+        json_free(saved);
+        qsort(records->pdata, records->len, sizeof(gpointer), compare_names);
+        if (!changed)
+            ok = true;
+        else if (records->len) {
             GString *text = g_string_new("{\n"), *shown = g_string_new("{");
-            for (guint i = 0; i < active->len; i++) {
-                Output *o = active->pdata[i];
+            for (guint i = 0; i < records->len; i++) {
+                Output *o = records->pdata[i];
                 g_string_append(text, "  ");
                 json_quote(text, o->name);
                 g_string_append(text, ": {\n    \"mode\": ");
@@ -1096,10 +1215,12 @@ static bool save_display(void)
                 json_quote(text, o->position);
                 g_string_append_printf(text, ",\n    \"primary\": %s,\n    \"rate\": ", o->primary ? "true" : "false");
                 json_quote(text, o->rate);
-                g_string_append_printf(text, "\n  }%s\n", i + 1 < active->len ? "," : "");
+                g_string_append(text, ",\n    \"rotation\": ");
+                json_quote(text, o->rotation);
+                g_string_append_printf(text, "\n  }%s\n", i + 1 < records->len ? "," : "");
                 g_string_append_printf(shown, "%s'%s': {'mode': '%s', 'rate': '%s', 'position': '%s', "
-                                       "'primary': %s}", i ? ", " : "", o->name, o->mode, o->rate, o->position,
-                                       o->primary ? "True" : "False");
+                                       "'primary': %s, 'rotation': '%s'}", i ? ", " : "", o->name, o->mode, o->rate,
+                                       o->position, o->primary ? "True" : "False", o->rotation);
             }
             g_string_append(text, "}\n");
             g_string_append_c(shown, '}');
@@ -1111,7 +1232,7 @@ static bool save_display(void)
             g_string_free(text, TRUE);
             g_string_free(shown, TRUE);
         }
-        g_ptr_array_free(active, TRUE);
+        g_ptr_array_free(records, TRUE);
         g_ptr_array_free(outputs, TRUE);
     }
     if (lock >= 0)
@@ -1129,10 +1250,14 @@ static char *json_text(const Json *v)
 /* Whether the recorded MODE is what OUTPUT has now (Python's dict equality). */
 static bool same_mode(const Output *o, const Json *mode)
 {
-    if (!o->active || mode->keys->len != 4)
+    if (!o->active || mode->keys->len < 4 || mode->keys->len > 5)
         return false;
     Json *m = json_get(mode, "mode"), *r = json_get(mode, "rate"), *p = json_get(mode, "position"),
          *primary = json_get(mode, "primary");
+    if (mode->keys->len == 5 && !json_get(mode, "rotation"))
+        return false;
+    if (strcmp(json_string_or(mode, "rotation", "normal"), o->rotation))
+        return false;
     return m && m->type == J_STRING && !strcmp(m->string, o->mode) && r && r->type == J_STRING &&
            !strcmp(r->string, o->rate) && p && p->type == J_STRING && !strcmp(p->string, o->position) && primary &&
            (primary->type == J_BOOL || primary->type == J_NUMBER) && json_is_true(primary) == o->primary;
@@ -1201,6 +1326,11 @@ static bool restore_display(void)
             strv_append(&command, "--rate");
             strv_append(&command, r);
             g_free(r);
+        }
+        const char *rotation = json_string_or(mode, "rotation", "normal");
+        if (rotation_word(rotation)) {
+            strv_append(&command, "--rotate");
+            strv_append(&command, rotation);
         }
         if (json_truthy(mode, "primary", false))
             strv_append(&command, "--primary");
@@ -1833,7 +1963,9 @@ int main(int argc, char **argv)
     if (n == 1 && !strcmp(a[0], "ntp-sync"))
         return ntp_sync() ? 0 : 1;
     if (n == 1 && !strcmp(a[0], "display"))
-        return save_display() ? 0 : 1;
+        return save_display(false) ? 0 : 1;
+    if (n == 1 && !strcmp(a[0], "display-logoff"))
+        return save_display(true) ? 0 : 1;
     if (n == 1 && !strcmp(a[0], "display-restore"))
         return restore_display() ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "input-prefix")) {
