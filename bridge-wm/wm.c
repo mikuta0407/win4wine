@@ -144,7 +144,7 @@ struct client
 /* Atoms the WM uses, interned at once at startup. */
 #define ATOMS(X_) \
     X_(_NET_SUPPORTING_WM_CHECK) X_(_NET_WM_NAME) X_(UTF8_STRING) X_(_NET_SUPPORTED) X_(_NET_CLIENT_LIST) \
-    X_(_NET_CLIENT_LIST_STACKING) X_(_NET_ACTIVE_WINDOW) X_(_NET_WORKAREA) X_(_NET_NUMBER_OF_DESKTOPS) \
+    X_(_NET_CLIENT_LIST_STACKING) X_(_NET_ACTIVE_WINDOW) X_(_NET_WORKAREA) X_(_GTK_WORKAREAS_D0) X_(_NET_NUMBER_OF_DESKTOPS) \
     X_(_NET_CURRENT_DESKTOP) X_(_NET_WM_STATE) X_(_NET_WM_STATE_HIDDEN) X_(_NET_WM_STATE_MAXIMIZED_VERT) \
     X_(_NET_WM_STATE_MAXIMIZED_HORZ) X_(_NET_WM_STATE_ABOVE) X_(_NET_WM_STATE_FULLSCREEN) X_(_NET_WM_WINDOW_TYPE) \
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
@@ -1969,6 +1969,103 @@ static void restack(void)
     free(ids);
 }
 
+/* Each monitor's work area in _GTK_WORKAREAS_D0 (x, y, width, height per
+ * monitor), which Wine reads before _NET_WORKAREA: on Windows the taskbar
+ * takes room on its own monitor only, while _NET_WORKAREA is one rectangle
+ * for the whole screen (the primary monitor's taskbar cut the bottom off a
+ * shorter monitor beside it). A dock's struts, or without them the edge of
+ * the monitor it lies along, as for _NET_WORKAREA. */
+static void monitor_workareas(int gw, int gh)
+{
+    const xcb_query_extension_reply_t *randr = xcb_get_extension_data(conn, &xcb_randr_id);
+    xcb_randr_get_monitors_reply_t *monitors = NULL;
+    uint32_t *data = NULL;
+    int n = 0;
+    if (randr && randr->present)
+        monitors = xcb_randr_get_monitors_reply(conn, xcb_randr_get_monitors(conn, root, 1), NULL);
+    if (!monitors || !(data = calloc(xcb_randr_get_monitors_monitors_length(monitors) * 4 + 4, sizeof(*data))))
+    {
+        free(monitors);
+        xcb_delete_property(conn, root, A._GTK_WORKAREAS_D0);
+        return;
+    }
+    for (xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(monitors); it.rem;
+         xcb_randr_monitor_info_next(&it))
+    {
+        const xcb_randr_monitor_info_t *m = it.data;
+        int mx = m->x, my = m->y, mw = m->width, mh = m->height;
+        int left = 0, top = 0, right = 0, bottom = 0;
+        for (int i = 0; i < client_count; i++)
+        {
+            struct client *c = clients[i];
+            uint32_t *strut;
+            int count, band[4][4], bands = 0;
+            if (c->kind != KIND_DOCK || c->hidden) continue;
+            xcb_get_property_reply_t *r = prop32(c->id, A._NET_WM_STRUT_PARTIAL, &strut, &count);
+            if (count < 12)
+            {
+                free(r);
+                r = prop32(c->id, A._NET_WM_STRUT, &strut, &count);
+                if (count >= 4) count = 4;
+            }
+            if (count >= 4)
+            {
+                /* the bands the struts reserve: left, right, top, bottom */
+                int full = count < 12;
+                int span[4][2] = {{full ? 0 : (int)strut[4], full ? gh : (int)strut[5] + 1},
+                                  {full ? 0 : (int)strut[6], full ? gh : (int)strut[7] + 1},
+                                  {full ? 0 : (int)strut[8], full ? gw : (int)strut[9] + 1},
+                                  {full ? 0 : (int)strut[10], full ? gw : (int)strut[11] + 1}};
+                int rects[4][4] = {{0, span[0][0], (int)strut[0], span[0][1]},
+                                   {gw - (int)strut[1], span[1][0], gw, span[1][1]},
+                                   {span[2][0], 0, span[2][1], (int)strut[2]},
+                                   {span[3][0], gh - (int)strut[3], span[3][1], gh}};
+                for (int k = 0; k < 4; k++)
+                    if ((int)strut[k] > 0)
+                        memcpy(band[bands++], rects[k], sizeof(rects[k]));
+            }
+            else
+            {
+                int x = c->geometry[0], y = c->geometry[1], width = c->geometry[2], height = c->geometry[3];
+                int rect[4] = {x, y, x + width, y + height};
+                memcpy(band[bands++], rect, sizeof(rect));
+            }
+            free(r);
+            for (int k = 0; k < bands; k++)
+            {
+                int x0 = band[k][0] > mx ? band[k][0] : mx, y0 = band[k][1] > my ? band[k][1] : my;
+                int x1 = band[k][2] < mx + mw ? band[k][2] : mx + mw, y1 = band[k][3] < my + mh ? band[k][3] : my + mh;
+                if (x0 >= x1 || y0 >= y1) continue;
+                if (x1 - x0 >= mw / 2)
+                {
+                    if (y0 - my >= mh / 2) bottom = bottom > my + mh - y0 ? bottom : my + mh - y0;
+                    else top = top > y1 - my ? top : y1 - my;
+                }
+                else if (x0 - mx >= mw / 2) right = right > mx + mw - x0 ? right : mx + mw - x0;
+                else left = left > x1 - mx ? left : x1 - mx;
+            }
+        }
+        data[n++] = mx + left;
+        data[n++] = my + top;
+        data[n++] = mw - left - right > 1 ? mw - left - right : 1;
+        data[n++] = mh - top - bottom > 1 ? mh - top - bottom : 1;
+    }
+    free(monitors);
+    {
+        uint32_t *values;
+        int count, same;
+        xcb_get_property_reply_t *r = prop32(root, A._GTK_WORKAREAS_D0, &values, &count);
+        same = count == n && !memcmp(values, data, n * sizeof(*data));
+        free(r);
+        if (!same)
+        {
+            if (n) set_property(root, A._GTK_WORKAREAS_D0, XCB_ATOM_CARDINAL, data, n);
+            else xcb_delete_property(conn, root, A._GTK_WORKAREAS_D0);
+        }
+    }
+    free(data);
+}
+
 static void workarea(void)
 {
     xcb_get_geometry_reply_t *g = get_geometry(root);
@@ -2027,6 +2124,7 @@ static void workarea(void)
             set_property(root, A._NET_WORKAREA, XCB_ATOM_CARDINAL, data, 4);
         }
     }
+    monitor_workareas(gw, gh);
 }
 
 /* WM_NORMAL_HINTS as python-xlib reads them (exactly 18 values), or NULL */

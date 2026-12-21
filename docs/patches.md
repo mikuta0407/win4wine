@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 398 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 399 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -605,13 +605,19 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0397 | comctl32: Windows 2000 のスタート ボタン（Win4WineStartButton）のビットマップを XP クラシックより 2 ピクセル右に描き、枠の内側で切る。押したときはビットマップを 1 ピクセル右下に動かし、フォーカスの四角形を縁から 3 ピクセル内側に描く（実機と同じ） | Windows 2000 のシェル |
 | 0398 | setupapi: Windows 2000 と XP の「画面のプロパティ」のフォント サイズ（font.inf）が、Windows と同じく聞く。キューのファイルがすべてあれば、`SetupScanFileQueue` が `SPQ_SCAN_INFORM_USER` でシェルの setupapi.dll のメッセージ（0xEA68）で今のファイルを使うか聞く。既定のコールバックは、元にファイルが無いと `SetupPromptForDisk` で聞く（持ち主が隠れていれば飛ばす。wineboot は rundll32 の隠れた窓で wine.inf を入れる）。前は同じフォルダを答え続け、フォントが無いと「画面のプロパティ」が固まっていた | Windows 2000 と XP のセッション（スキャンの確認はシェルの setupapi.dll を名指す prefix） |
 
+### 複数モニター（0399）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0399 | dlls: シェルのデスクトップと窓をモニター 2 台で。`PaintDesktop` はモニターごとにそのモニターの壁紙を描く（並べて表示は全体にまたがる。前は XP と Windows 2000 の 2 台目が白かった）。`PaintMonitor` はスクリーン座標で描く（主モニターの左に置くと Windows 7 の壁紙がずれた）。モニターのハンドルは配置から作り、配置が変わると変わる（Windows 7 のデスクトップが前の配置の壁紙を出していた）。winex11 は仮想スクリーンの角がルートで動くと窓を置き直す（タスクバーや窓が別のモニターに出ていた） | あり |
+
 ## 並び順の考え方
 
 まとまりは「opt-in の要らない修正 → XP の部品が呼ぶ API → 外部シェルの基盤 → bridge との連携 → ウィンドウ → 文字と画素 →
 コントロール → uxtheme → Wayland のセッション → ReactOS のシェル → Windows 7 のシェル（API と Wine の修正 → 版 4 のテーマ →
 セッション → 見た目 → Windows クラシック）→ Windows 7 のための仕組みを使う XP と ReactOS の細部」の順です。その後に、シェルを Linux の機能につなぐもの
 （Wine 一般の修正（その 2）→ 外部シェルの窓 → ドライブ → ネットワーク ドライブと共有 → 印刷 → 設定を Linux へ → ReactOS の設定 →
-音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル）を置いています。
+音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル → 複数モニター）を置いています。
 同じまとまりの中では、後のパッチが前のパッチのコードを使う順にしてあります
 （例: 0070〜0072 は 0069 の枠の描画を前提にしています）。新しいパッチもまとまりに合う位置に入れ、末尾に溜めません。
 LunaticOS から取り込んだものは、表の最後の括弧に向こうの番号を書いています。

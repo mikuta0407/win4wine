@@ -70,6 +70,10 @@ As bridge-wm does, also for Windows 7's shell:
   the desktop's size did not survive layout coordinates and back, and
   labwc moved the desktop to, and fitted maximized windows to, the output
   with the cursor; only a later layout change put them right.
+- An output configuration places every enabled output where it says, also
+  one already there: an output left in the automatic layout moved right of
+  the others when another one was placed (session.json's "outputs" with
+  0,0 above 0,800 put the first output at 1024,800).
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
@@ -84,7 +88,7 @@ As bridge-wm does, also for Windows 7's shell:
  src/input/cursor.c         |   20 +-
  src/input/keyboard.c       |   13 +
  src/meson.build            |    2 +
- src/output.c               |  128 ++-
+ src/output.c               |  151 ++-
  src/overlay.c              |    7 +
  src/placement.c            |    6 +-
  src/resize-outlines.c      |    2 +-
@@ -98,7 +102,7 @@ As bridge-wm does, also for Windows 7's shell:
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 ++++--
- 27 files changed, 4011 insertions(+), 119 deletions(-)
+ 27 files changed, 4023 insertions(+), 130 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -655,7 +659,7 @@ index 40cf0f6..9864bf4 100644
  endif
  
 diff --git a/src/output.c b/src/output.c
-index 2d0368a..479454e 100644
+index 2d0368a..3b1e9af 100644
 --- a/src/output.c
 +++ b/src/output.c
 @@ -23,6 +23,8 @@
@@ -823,7 +827,37 @@ index 2d0368a..479454e 100644
  	session_lock_update_for_layout_change(server);
  
  	/*
-@@ -1006,6 +1095,7 @@ update_usable_area(struct output *output)
+@@ -648,17 +737,18 @@ output_config_apply(struct server *server,
+ 				add_output_to_layout(server, output);
+ 			}
+ 
+-			struct wlr_box pos = {0};
+-			wlr_output_layout_get_box(server->output_layout, o, &pos);
+-			if (pos.x != head->state.x || pos.y != head->state.y) {
+-				/*
+-				 * This overrides the automatic layout
+-				 *
+-				 * wlr_output_layout_add() in fact means _move()
+-				 */
+-				wlr_output_layout_add(server->output_layout, o,
+-					head->state.x, head->state.y);
+-			}
++			/*
++			 * This overrides the automatic layout
++			 *
++			 * wlr_output_layout_add() in fact means _move()
++			 *
++			 * win4wine: also for an output already at its place: an
++			 * output left in the automatic layout moves to the right
++			 * of the others when another one is placed (0,0 above
++			 * 0,800 put the first output right of the second).
++			 */
++			wlr_output_layout_add(server->output_layout, o,
++				head->state.x, head->state.y);
+ 		} else if (was_in_layout) {
+ 			regions_evacuate_output(output);
+ 
+@@ -1006,6 +1096,7 @@ update_usable_area(struct output *output)
  				output->wlr_output, &output->usable_area);
  		}
  	}
@@ -1249,7 +1283,7 @@ index cc5af20..5e66b61 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..9ed4333
+index 0000000..d8a5fba
 --- /dev/null
 +++ b/src/win4wine.c
 @@ -0,0 +1,2604 @@
