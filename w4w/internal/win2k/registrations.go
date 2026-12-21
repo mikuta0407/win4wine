@@ -421,6 +421,13 @@ func (p *prefix) applicationRegistrations(assets string) {
 		p.sz32(key, ve, c[1])
 		p.sz32(key, "ThreadingModel", "Apartment")
 	}
+	// The handlers of shortcuts, as shell32 registers them (the XP prefix's in
+	// xpprefix.XPRegistrations, where XP's Start menu needs them). Windows
+	// 2000's fourth, its thumbnail extractor, is not registered here.
+	for _, iid := range []string{"{000214EE-0000-0000-C000-000000000046}", "{000214F9-0000-0000-C000-000000000046}",
+		"{00021500-0000-0000-C000-000000000046}"} {
+		p.sz32(`HKCR\.lnk\ShellEx\`+iid, ve, "{00021401-0000-0000-C000-000000000046}")
+	}
 	// Shell command files, as shell32 registers them (the XP prefix's entries
 	// in w4w/internal/registry): Quick Launch's Show Desktop. Its icon comes
 	// from its IconFile through the icon handler (CmdFileIcon, a

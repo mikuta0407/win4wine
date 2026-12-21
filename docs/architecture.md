@@ -247,8 +247,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 ## セッション（`session/supervisor.c`）
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`w4w stage`）→ proxy → XP のシェル。
-  デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
-  スタートメニューのピン留め）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
+  デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、
+  マイ ネットワーク）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
 - supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が
   `.local/bridge` にビルドします）。supervisor は数 MB で、終わった子プロセスはすぐに回収します。USB メモリ（`removable.c`）、マイ ネットワーク（`network-places.c`）、ネットワーク ドライブ
   （`netdrive-watch.c`）、Linux のアプリ（`linux-apps-watch.c`）、polkit のエージェント（`polkit-agent.c`）、

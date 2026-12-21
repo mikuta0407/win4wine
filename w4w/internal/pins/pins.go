@@ -5,6 +5,7 @@
 package pins
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,13 +31,11 @@ Menu Internet Applications registered under Software\Clients\StartMenuInternet
 and Software\Clients\Mail (https://learn.microsoft.com/windows/win32/shell/start-menu-reg).
 They are registered here as the Linux desktop's web browser (xdg-settings) and
 mailto handler (xdg-mime), started through linux-launch.exe with their own
-icons. Below them, as on XP, come the most used programs: XP Explorer leaves
-its own list empty under Wine, so startmenu.exe recent (run by xpstart.exe at
-each logon) keeps them pinned, counted from XP's usage data. Until programs
-have been used, a few KDE essentials fill the list. To pin programs of your
-own instead, list desktop file IDs in pins.txt (one per line, at the project
-root); the most used programs then follow them. The Start menu keeps the
-height of its right column, which has XP's full set of items.
+icons. Below them, as on XP, come the most used programs, XP's own list: a
+new user's starts with a few KDE essentials, recorded as used once in XP's
+usage data. To pin programs of your own, list desktop file IDs in pins.txt
+(one per line, at the project root). The Start menu keeps the height of its
+right column, which has XP's full set of items.
 Run with the session stopped.
 `
 
@@ -47,15 +46,21 @@ const (
 	programs = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
 	state    = `C:\xp\linux-apps`
 	launch   = state + `\linux-launch.exe`
-	recent   = `HKEY_CURRENT_USER\Software\XP Explorer\Recent`
-	icons    = `C:\xp\linux-apps\icons`
+	// Where startmenu.exe recent kept the programs it pinned in place of XP's
+	// most used programs, which XP Explorer left empty before version 57 of
+	// w4w extras.
+	recent = `HKEY_CURRENT_USER\Software\XP Explorer\Recent`
+	// XP's usage data, whose names are ROT13 coded.
+	userAssist = `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\` +
+		`{75048700-EF1F-11D0-9888-006097DEACF9}\Count`
+	icons = `C:\xp\linux-apps\icons`
 	// Our stand-in (helpers/iexplore.c), which opens the Linux browser; the real
 	// Internet Explorer 6 stays in Program Files for the desktop's Internet icon.
 	iexplore = `C:\xp\bin\iexplore.exe`
 )
 
 var (
-	// The seeds of the most used programs: file manager, terminal, text editor, settings.
+	// A new user's most used programs: file manager, terminal, text editor, settings.
 	defaults = [][]string{
 		{"org.kde.dolphin.desktop", "org.gnome.Nautilus.desktop", "thunar.desktop"},
 		{"org.kde.konsole.desktop", "org.gnome.Console.desktop", "xterm.desktop"},
@@ -221,13 +226,10 @@ func registerClients(base []string, prefix, wine string, links *pyjson.Object) (
 		}
 		lines = append(lines, clientKeys(clients+`\Mail`, key, e, mailer, command)...)
 	}
-	// Room for two most used programs under the pins (XP: 6), and XP's full
-	// right column, so the menu is no taller than on XP.
+	// XP's full right column. StartMenuInit: XP's first logon would clear the
+	// usage data and the pins.
 	advanced := `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
-	// No empty rows for XP's own list of most used programs, which stays empty
-	// (our pins stand in for it), and XP's full right column. StartMenuInit:
-	// XP's first logon would clear the usage data and the pins.
-	lines = append(lines, "["+advanced+"]", `"Start_MinMFU"=dword:00000000`, `"Start_ShowNetPlaces"=dword:00000001`,
+	lines = append(lines, "["+advanced+"]", `"Start_ShowNetPlaces"=dword:00000001`,
 		`"StartMenuInit"=dword:00000002`, "")
 	// The user's choice wins over the machine's on XP: leave none behind.
 	lines = append(lines, `[-HKEY_CURRENT_USER\Software\Clients\StartMenuInternet]`, "",
@@ -314,17 +316,16 @@ func Run(args []string, base []string) int {
 			own = append(own, programs+`\`+field(entry(links, i), "link"))
 		}
 	}
-	// Earlier versions pinned the KDE essentials; they are seeds now.
-	if !pyshutil.IsFile(filepath.Join(root(), "pins.txt")) {
-		var old []string
-		for _, p := range seeds {
-			if strings.Contains(current, pystr.Lower(p)) && !managed(env, wine, p) {
-				old = append(old, p)
-			}
+	// What startmenu.exe recent pinned goes, unless pins.txt lists it.
+	old, stood := recentPins(env, wine)
+	var stale []string
+	for _, p := range old {
+		if strings.Contains(current, pystr.Lower(p)) && !containsFold(own, p) && !containsFold(stale, p) {
+			stale = append(stale, p)
 		}
-		if old != nil {
-			xputil.Run(env, false, 0, append([]string{wine, `C:\xp\bin\startmenu.exe`, "unpin"}, old...)...)
-		}
+	}
+	if stale != nil {
+		xputil.Run(env, false, 0, append([]string{wine, `C:\xp\bin\startmenu.exe`, "unpin"}, stale...)...)
 	}
 	// XP's own Internet and E-mail items stay first; the others follow them.
 	var missing []string
@@ -336,28 +337,103 @@ func Run(args []string, base []string) int {
 	if missing != nil {
 		xputil.Run(env, false, 0, append([]string{wine, `C:\xp\bin\startmenu.exe`, "pin"}, missing...)...)
 	}
-	writeSeeds(env, wine, seeds)
+	if stood {
+		// Its settings, and the room it left for XP's list (none).
+		advanced := `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+		xputil.Regedit(wine, env, "recent.reg", nil, "Windows Registry Editor Version 5.00\r\n\r\n[-"+recent+
+			"]\r\n\r\n["+advanced+"]\r\n\"Start_MinMFU\"=-\r\n\r\n")
+	}
+	seed(env, wine, seeds)
 	return 0
 }
 
-// managed is whether startmenu.exe recent pinned PATH (its Pins list).
-func managed(env []string, wine, path string) bool {
-	out, _, _ := xputil.Capture(env, 0, nil, false, wine, "reg", "query",
-		strings.Replace(recent, "HKEY_CURRENT_USER", "HKCU", -1), "/v", "Pins")
-	return strings.Contains(pystr.Lower(out), pystr.Lower(path))
+func containsFold(list []string, s string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
 }
 
-// writeSeeds writes the shortcuts that fill the most used programs until
-// programs are used.
-func writeSeeds(env []string, wine string, seeds []string) {
-	var b strings.Builder
-	for _, s := range seeds {
-		b.WriteString(s + "\x00")
+// recentPins is what startmenu.exe recent pinned (its Pins list), and
+// whether it ran in this prefix. From regedit's export: reg query writes
+// the console's code page.
+func recentPins(env []string, wine string) ([]string, bool) {
+	temp, err := os.MkdirTemp("", "tmp")
+	must(err)
+	defer os.RemoveAll(temp)
+	export := filepath.Join(temp, "recent.reg")
+	xputil.Run(env, false, 0, wine, `C:\windows\syswow64\regedit.exe`, "/E", winerun.WindowsPath(export), recent)
+	data, err := os.ReadFile(export)
+	if err != nil {
+		return nil, false
 	}
-	data := append(textenc.UTF16LEBytes(b.String()), 0, 0)
-	lines := []string{"Windows Registry Editor Version 5.00", "", "[" + recent + "]",
-		`"Seeds"=hex(7):` + winerun.HexBytes(data), ""}
-	xputil.Regedit(wine, env, "seeds.reg", nil, strings.Join(lines, "\r\n")+"\r\n")
+	text := strings.TrimPrefix(textenc.UTF16LEReplace(data), "\ufeff")
+	if !strings.Contains(text, "["+recent+"]") {
+		return nil, false
+	}
+	var pins []string
+	if _, after, ok := strings.Cut(text, `"Pins"=hex(7):`); ok {
+		var hex strings.Builder
+		for _, line := range pystr.SplitLines(after) {
+			line = pystr.Strip(line)
+			hex.WriteString(strings.TrimSuffix(line, `\`))
+			if !strings.HasSuffix(line, `\`) {
+				break
+			}
+		}
+		var raw []byte
+		for _, h := range strings.Split(hex.String(), ",") {
+			var b byte
+			if _, err := fmt.Sscanf(h, "%02x", &b); err == nil {
+				raw = append(raw, b)
+			}
+		}
+		for _, p := range strings.Split(textenc.UTF16LEReplace(raw), "\x00") {
+			if p != "" {
+				pins = append(pins, p)
+			}
+		}
+	}
+	return pins, true
+}
+
+func rot13(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return 'a' + (r-'a'+13)%26
+		case r >= 'A' && r <= 'Z':
+			return 'A' + (r-'A'+13)%26
+		}
+		return r
+	}, s)
+}
+
+// seed records the shortcuts SEEDS as used once in XP's usage data, where
+// XP's list of most used programs comes from, while no shortcut has been used
+// yet: a new user's list is not empty, and the programs the user runs soon
+// take its place.
+func seed(env []string, wine string, seeds []string) {
+	out, _, _ := xputil.Capture(env, 0, nil, false, wine, "reg", "query",
+		strings.Replace(userAssist, "HKEY_CURRENT_USER", "HKCU", 1))
+	if strings.Contains(out, rot13("UEME_RUNPIDL:")) || seeds == nil {
+		return
+	}
+	// The session, the uses plus 5 (XP's count), the time of the last use.
+	data := make([]byte, 16)
+	binary.LittleEndian.PutUint32(data[4:], 6)
+	binary.LittleEndian.PutUint64(data[8:], uint64(time.Now().Unix()+11644473600)*10000000)
+	// Without its version XP Explorer starts the data over.
+	lines := []string{"Windows Registry Editor Version 5.00", "", "[" + strings.TrimSuffix(userAssist, `\Count`) + "]",
+		`"Version"=dword:00000003`, "", "[" + userAssist + "]"}
+	for _, p := range seeds {
+		// XP names a shortcut of the common Programs folder after the user's (CSIDL_PROGRAMS).
+		name := rot13(`UEME_RUNPIDL:%csidl2%\` + strings.TrimPrefix(p, programs+`\`))
+		lines = append(lines, `"`+strings.ReplaceAll(name, `\`, `\\`)+`"=hex:`+winerun.HexBytes(data))
+	}
+	xputil.Regedit(wine, env, "seeds.reg", nil, strings.Join(lines, "\r\n")+"\r\n\r\n")
 }
 
 // Main runs `w4w pins ARGS...` and returns the exit status.

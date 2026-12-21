@@ -84,7 +84,7 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *pinned, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
     bool composite;
     GArray *wm_starts;
@@ -909,23 +909,6 @@ static Proc *keyboard(void)
     return p;
 }
 
-/* Pin the most used programs in the Start menu's left column.
- *
- * XP's own list of them stays empty under Wine; XP Explorer's startmenu.exe
- * (w4w extras) counts them from XP's usage data. It runs in the
- * shell's Wine, a while after the shell is up: before the shell it had to
- * start Wine and stop it again, which took 10 s of each login on an Atom N550. */
-static void pin_recent(void)
-{
-    char *helper = path(S.prefix, "drive_c/xp/bin/startmenu.exe", NULL);
-    if (!S.pinned && S.xp && is_file(helper)) {
-        char **command = strv_new(S.wine, "C:\\xp\\bin\\startmenu.exe", "recent", NULL);
-        S.pinned = spawn(command, "startmenu");
-        g_strfreev(command);
-    }
-    g_free(helper);
-}
-
 /* Welcome screen -------------------------------------------------------------- */
 
 static void hide_welcome(void)
@@ -1614,7 +1597,7 @@ static void run(void)
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },
-                                { 12, start_shares }, { 15, start_network_places }, { 30, pin_recent } };
+                                { 12, start_shares }, { 15, start_network_places } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
             if (ready && has_tray)

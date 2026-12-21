@@ -279,10 +279,7 @@ func registry() *Reg {
 	r.Add(advanced, "WebView", "1", "REG_DWORD")
 	r.Add(advanced, "Start_ShowRun", "1", "REG_DWORD")
 	r.Add(advanced, "Start_ShowNetPlaces", "1", "REG_DWORD")
-	// XP's own list of most used programs stays empty under Wine; the pins of
-	// startmenu.exe recent stand in for it (`w4w pins`), without empty rows.
 	// StartMenuInit: XP's first logon would clear the usage data and the pins.
-	r.Add(advanced, "Start_MinMFU", "0", "REG_DWORD")
 	r.Add(advanced, "StartMenuInit", "2", "REG_DWORD")
 	r.Add(cu+`Policies\Explorer`, "NoSimpleStartMenu", "0", "REG_DWORD")
 	r.Add(cu+"Explorer", "Logon User Name", User())
@@ -387,6 +384,13 @@ func XPRegistrations(assets string) string {
 	// The association element behind them, which XP's shell32 registers itself.
 	lines = append(lines, `[HKEY_CLASSES_ROOT\CLSID\{3c81e7fa-1f3b-464a-a350-114a25beb2a2}\InProcServer32]`,
 		`@="shell32.dll"`, `"ThreadingModel"="Apartment"`, "")
+	// The handlers of shortcuts, which XP's shell32 registers itself. XP
+	// Explorer's Start menu reads a shortcut's target through them: without
+	// them its list of most used programs stays empty.
+	for _, iid := range []string{"{000214EE-0000-0000-C000-000000000046}", "{000214F9-0000-0000-C000-000000000046}",
+		"{00021500-0000-0000-C000-000000000046}", "{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}"} {
+		lines = append(lines, `[HKEY_CLASSES_ROOT\.lnk\ShellEx\`+iid+`]`, `@="{00021401-0000-0000-C000-000000000046}"`, "")
+	}
 	return strings.Join(lines, "\r\n") + "\r\n"
 }
 
