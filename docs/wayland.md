@@ -22,8 +22,8 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
   Wayland のセッションを登録します。`--greeter` と一緒なら、ログオン画面の既定のセッションも Wayland になります。
 - 出力の倍率と位置は `session.json` の `"outputs"`、Win32 の主モニターは `"primary"`（出力の名前）で決めます。
   例: `"outputs": {"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}, "primary": "HDMI-A-1"`。
-  `mode`（`wlr-randr --mode` の値）も書けます。出力の名前は `wlr-randr` で見られます。
-  XP の「画面のプロパティ」で変えた解像度は、Wayland では Wine の中で真似るだけで、出力は変わらず次のログオンにも残りません
+  `mode`（`wlr-randr --mode` の値）と `transform`（向き。`90` で縦など、`wlr-randr --transform` の値）も書けます。出力の名前は `wlr-randr` で見られます。
+  XP の「画面のプロパティ」で変えた解像度や Windows 7 の「画面の解像度」で変えた向きは、Wayland では Wine の中で真似るだけで、出力は変わらず次のログオンにも残りません
   （X11 のセッションでは出力を変えて残します。[architecture.md](architecture.md)）。
 
 ## 部品

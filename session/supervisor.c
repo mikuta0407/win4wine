@@ -1359,8 +1359,9 @@ static void configure_outputs(void)
         strv_append(&command, "--output");
         strv_append(&command, name);
         const char *options[][2] = { { "mode", "--mode" }, { "custom_mode", "--custom-mode" },
-                                     { "position", "--pos" }, { "scale", "--scale" } };
-        for (int k = 0; k < 4; k++) {
+                                     { "position", "--pos" }, { "scale", "--scale" },
+                                     { "transform", "--transform" } };
+        for (int k = 0; k < 5; k++) {
             Json *v = json_get(settings, options[k][0]);
             if (!v)
                 continue;
@@ -1435,6 +1436,14 @@ static bool end_requested(Proc *shell)
     status_write("ending", extra);
     g_free(extra);
     tell_welcome("saving");
+    if (!S.compositor) {
+        /* A rotation made from Linux, for the next logon (session/settings.c). */
+        char *helper = bridge("settings");
+        char **record = strv_new(helper, "display-logoff", NULL);
+        run_command(record, S.env, NULL, false, 10);
+        g_strfreev(record);
+        g_free(helper);
+    }
     S.stopping = true;
     char **command = !strcmp(request, "shutdown") ? S.shutdown_command
                    : !strcmp(request, "reboot")   ? S.reboot_command : NULL;
