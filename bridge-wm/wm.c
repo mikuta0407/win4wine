@@ -63,6 +63,12 @@
 #define ICON_PIXMAP_HINT 4
 #define ICON_MASK_HINT 32
 
+/* _MOTIF_WM_HINTS: flags and the decorations it can ask for */
+#define MWM_HINTS_DECORATIONS (1L << 1)
+#define MWM_DECOR_ALL (1L << 0)
+#define MWM_DECOR_BORDER (1L << 1)
+#define MWM_DECOR_TITLE (1L << 3)
+
 #define REVERT_TO_POINTER_ROOT 1
 #define NOTIFY_NORMAL 0
 #define NOTIFY_POINTER 5
@@ -131,6 +137,8 @@ struct client
     unsigned closes;
     xcb_window_t ghost;
     int ghost_active; /* the ghost took the place of the active window */
+    uint64_t focus_order; /* when it last became the active task (focus_visible) */
+    int decorated; /* the application wants a title bar and border (_MOTIF_WM_HINTS) */
 };
 
 /* Atoms the WM uses, interned at once at startup. */
@@ -142,7 +150,8 @@ struct client
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
-    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) X_(_NET_WM_USER_TIME)
+    X_(_MOTIF_WM_HINTS) X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) \
+    X_(_NET_WM_USER_TIME)
 
 static struct
 {
@@ -163,6 +172,7 @@ static int redirect;
 static struct client **clients;
 static int client_count, client_capacity;
 static xcb_window_t active;
+static uint64_t focus_serial; /* the last value given to a client's focus_order */
 static int area[4];
 static int area_known;
 static char *previous_snapshot, *previous_geometry, *previous_classes, *previous_owners, *previous_hung;
@@ -777,6 +787,20 @@ static void update_redirect(struct client *c)
     }
 }
 
+/* Whether the application asks for a title bar and border. GTK's client-side
+ * decorated windows (a header bar) say no through _MOTIF_WM_HINTS, as do
+ * games and other windows that draw or need no frame. */
+static int wants_decorations(xcb_window_t w)
+{
+    uint32_t *values;
+    int count, decorated = 1;
+    xcb_get_property_reply_t *r = prop32(w, A._MOTIF_WM_HINTS, &values, &count);
+    if (r && count >= 3 && values[0] & MWM_HINTS_DECORATIONS)
+        decorated = (values[2] & (MWM_DECOR_ALL | MWM_DECOR_BORDER | MWM_DECOR_TITLE)) != 0;
+    free(r);
+    return decorated;
+}
+
 /* Cache the client properties that every bridge pass reads.
  *
  * Right after a native window moves, the X server is busy repainting
@@ -845,6 +869,7 @@ static void refresh(struct client *c, xcb_atom_t atom)
                    *(uint32_t *)xcb_get_property_value(r) : XCB_NONE;
         free(r);
     }
+    if (!atom || atom == A._MOTIF_WM_HINTS) c->decorated = wants_decorations(c->id);
 }
 
 /* Configure values in X's order: x, y, width, height, border width, sibling, stack mode */
@@ -1061,7 +1086,11 @@ static void redraw_native(xcb_window_t w)
 
 static void set_active(xcb_window_t w)
 {
+    struct client *c = find_client(w);
     active = w;
+    /* For focus_visible: the window used before the active one, not the
+     * newest one, gets the keyboard when the active one goes. */
+    if (c) c->focus_order = ++focus_serial;
     set_one(root, A._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, w);
 }
 
@@ -1639,18 +1668,29 @@ static void focus(xcb_window_t w)
     redraw_native(w);
 }
 
-/* Focus the most recently managed client that is shown, or else XP's
- * desktop, or nothing. On the root window no Wine thread gets a key, so
- * the Windows key would open no Start menu until the desktop was clicked
+/* Focus the most recently focused client that is shown, or else XP's
+ * desktop, or nothing. The newest window in the client list is not what
+ * went before the active one: after switching back to an older window,
+ * closing it would bring up a window opened after the one the user had
+ * used before. On the root window no Wine thread gets a key, so the
+ * Windows key would open no Start menu until the desktop was clicked
  * (after minimizing or closing the only window). */
 static void focus_visible(void)
 {
-    for (int i = client_count - 1; i >= 0; i--)
-        if (clients[i]->kind == KIND_NORMAL && !clients[i]->hidden)
-        {
-            focus(clients[i]->id);
-            return;
-        }
+    struct client *recent = NULL;
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *c = clients[i];
+        if (c->kind != KIND_NORMAL || c->hidden) continue;
+        /* Clients that never had the focus keep the old newest-first
+         * choice (0): the last of them in the client list. */
+        if (!recent || c->focus_order >= recent->focus_order) recent = c;
+    }
+    if (recent)
+    {
+        focus(recent->id);
+        return;
+    }
     for (int i = 0; i < client_count; i++)
         if (clients[i]->kind == KIND_DESKTOP)
         {
@@ -2989,7 +3029,8 @@ static void snapshot(void)
             update_icons(c);
             c->icon_dirty = 0;
         }
-        text_printf(&lines, "%x\t%d\t%d\t%s\n", c->id, c->hidden, c->id == active && c->id == focused_id, c->title);
+        text_printf(&lines, "%x\t%d\t%d\t%d\t%s\n", c->id, c->hidden, c->id == active && c->id == focused_id,
+                    c->decorated, c->title);
         text_printf(&classes, "%x\t%s\n", c->id, c->wm_class);
     }
     if (!same_text(classes.data, previous_classes))
@@ -3893,56 +3934,6 @@ static void handle_event(xcb_generic_event_t *ev)
 
 /* ---- Startup and the main loop ------------------------------------------ */
 
-/* Hide GTK header-bar window buttons; the Win32 frame already has them.
- *
- * Only claims an unowned XSETTINGS selection, so an existing settings
- * daemon keeps control. GTK falls back to its defaults for other keys. */
-static void own_xsettings(void)
-{
-    char name[32];
-    xcb_atom_t selection;
-    xcb_get_selection_owner_reply_t *owner;
-    static const uint8_t settings[] = {
-        0, 0, 0, 0,                   /* byte order (LSB first), padding */
-        0, 0, 0, 0,                   /* serial */
-        1, 0, 0, 0,                   /* one setting */
-        1, 0, 20, 0,                  /* a string named ... (20 bytes) */
-        'G', 't', 'k', '/', 'D', 'e', 'c', 'o', 'r', 'a', 't', 'i', 'o', 'n', 'L', 'a', 'y', 'o', 'u', 't',
-        0, 0, 0, 0,                   /* its serial */
-        1, 0, 0, 0,                   /* value length */
-        ':', 0, 0, 0,
-    };
-    snprintf(name, sizeof(name), "_XSETTINGS_S%d", screen_number);
-    selection = intern(name);
-    owner = REPLY(get_selection_owner, xcb_get_selection_owner(conn, selection));
-    if (!owner || owner->owner != XCB_NONE)
-    {
-        free(owner);
-        return;
-    }
-    free(owner);
-    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, support, A._XSETTINGS_SETTINGS, A._XSETTINGS_SETTINGS, 8,
-                        sizeof(settings), settings);
-    xcb_set_selection_owner(conn, support, selection, XCB_CURRENT_TIME);
-    owner = REPLY(get_selection_owner, xcb_get_selection_owner(conn, selection));
-    if (!owner || owner->owner != support)
-    {
-        free(owner);
-        return;
-    }
-    free(owner);
-    xcb_client_message_event_t e = {0};
-    e.response_type = XCB_CLIENT_MESSAGE;
-    e.format = 32;
-    e.window = root;
-    e.type = A.MANAGER;
-    e.data.data32[0] = XCB_CURRENT_TIME;
-    e.data.data32[1] = selection;
-    e.data.data32[2] = support;
-    send_event(root, XCB_EVENT_MASK_STRUCTURE_NOTIFY, &e, sizeof(e));
-    xcb_flush(conn);
-}
-
 static void fail(const char *message)
 {
     fprintf(stderr, "%s\n", message);
@@ -4017,7 +4008,6 @@ static void setup_wm(void)
     }
     set_one(root, A._NET_NUMBER_OF_DESKTOPS, XCB_ATOM_CARDINAL, 1);
     set_one(root, A._NET_CURRENT_DESKTOP, XCB_ATOM_CARDINAL, 0);
-    own_xsettings();
     load_keymap();
     tab_code = keysym_to_keycode(XK_Tab);
     escape_code = keysym_to_keycode(XK_Escape);
