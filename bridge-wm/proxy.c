@@ -199,6 +199,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
     }
+    if (msg == WM_NCCALCSIZE && xid)
+    {
+        struct client *c = find_client(xid);
+        if (c && !c->decorated) return 0; /* the client area is the whole frame */
+    }
     if (msg == WM_GETMINMAXINFO && xid)
     {
         unsigned i;
@@ -212,9 +217,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* The borders come from the style, not GetWindowInfo: a
                  * minimized frame restored to maximized asks while it still
                  * has its minimized rectangles, whose empty client area gave
-                 * borders of 0 and 31 (the caption ended up off screen). */
-                if (!AdjustWindowRectEx(&borders, GetWindowLongW(hwnd, GWL_STYLE) & ~(WS_MINIMIZE | WS_MAXIMIZE),
-                                        FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE)) ||
+                 * borders of 0 and 31 (the caption ended up off screen). A
+                 * frame without decorations has none. */
+                if ((clients[i].decorated &&
+                     !AdjustWindowRectEx(&borders, GetWindowLongW(hwnd, GWL_STYLE) & ~(WS_MINIMIZE | WS_MAXIMIZE),
+                                         FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE))) ||
                     !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor)) return result;
                 limits->ptMaxPosition.x = area.left - monitor.rcMonitor.left + borders.left;
                 limits->ptMaxPosition.y = area.top - monitor.rcMonitor.top - borders.bottom;
@@ -1084,24 +1091,15 @@ static void pass_foreground(HWND minimized_now)
     else if (next.found) SetForegroundWindow(next.found);
 }
 
-/* A frame's style around its Linux window: XP's title bar and borders, or
- * none for an application that draws its own (such as GTK's header bar) or
- * asks for no decoration. The frame stays a task: it is the window's
- * identity on XP's taskbar and in its Alt+Tab window. */
-static LONG frame_style(HWND owner, int decorated)
-{
-    if (decorated) return owner ? WS_CAPTION | WS_SYSMENU | WS_THICKFRAME : WS_OVERLAPPEDWINDOW;
-    return WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-}
-
+/* A frame around a Linux window that asks for no decoration (such as GTK's
+ * header bar, which draws its own) keeps XP's frame style, but has no
+ * non-client area (WM_NCCALCSIZE): nothing of XP's title bar or borders
+ * shows, and it stays a task as before, which the taskbar can minimize and
+ * Win+D, window snapping and Alt+Tab treat as any other window. */
 static void set_frame_decorations(struct client *c, int decorated)
 {
-    LONG style, kept;
     if (c->decorated == decorated) return;
     c->decorated = decorated;
-    style = GetWindowLongW(c->hwnd, GWL_STYLE);
-    kept = style & (WS_VISIBLE | WS_DISABLED | WS_MINIMIZE | WS_MAXIMIZE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
-    SetWindowLongW(c->hwnd, GWL_STYLE, frame_style(GetWindow(c->hwnd, GW_OWNER), decorated) | kept);
     SetWindowPos(c->hwnd, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     RedrawWindow(c->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
@@ -1164,10 +1162,10 @@ static void snapshot(void)
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
-                    c->hwnd = CreateWindowExW(0, L"Win4WineProxy", title, frame_style(owner_frame->hwnd, decorated),
+                    c->hwnd = CreateWindowExW(0, L"Win4WineProxy", title, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
                         -32000, -32000, 1, 1, owner_frame->hwnd, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 else
-                    c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title, frame_style(NULL, decorated),
+                    c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title, WS_OVERLAPPEDWINDOW,
                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 if (!c->hwnd) { c->xid = 0; continue; }
                 client_app_id(c);

@@ -150,7 +150,7 @@ struct client
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
-    X_(_MOTIF_WM_HINTS) X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) \
+    X_(_MOTIF_WM_HINTS) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) \
     X_(_NET_WM_USER_TIME)
 
 static struct
@@ -416,14 +416,6 @@ static char *field_text(const uint8_t *data, size_t length, int utf8, const char
         xcb_##name##_reply_t *reply_ = xcb_##name##_reply(conn, cookie, &error_); \
         if (error_) { xerror = 1; free(error_); } \
         reply_; })
-
-static xcb_atom_t intern(const char *name)
-{
-    xcb_intern_atom_reply_t *r = REPLY(intern_atom, xcb_intern_atom(conn, 0, strlen(name), name));
-    xcb_atom_t atom = r ? r->atom : XCB_ATOM_NONE;
-    free(r);
-    return atom;
-}
 
 static void intern_atoms(void)
 {
