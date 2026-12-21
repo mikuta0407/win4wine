@@ -396,3 +396,4 @@
 0396-win32u-external-shared-window-icons.patch
 0397-comctl32-win2k-start-button-bitmap.patch
 0398-setupapi-win2k-disk-prompts.patch
+0399-dlls-external-multi-monitor-desktop.patch

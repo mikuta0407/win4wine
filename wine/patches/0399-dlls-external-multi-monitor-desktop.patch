@@ -1,0 +1,283 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dlls: the shells' desktops on more than one monitor
+
+Purpose: the XP, Windows 2000 and Windows 7 shells' desktops and windows
+on two monitors, also when the monitors are arranged again while the
+session runs (an output moved left of the primary one).
+Windows behavior: with more than one monitor, a centered, stretched or
+fitted wallpaper is drawn on each monitor; a tiled one goes on across
+them (The Old New Thing, 2007-09-24:
+https://devblogs.microsoft.com/oldnewthing/20070924-00/?p=25003). Windows keep their places on their
+monitors when the virtual screen's corner moves. A display change brings
+new monitor handles.
+Wine before:
+- PaintDesktop drew one wallpaper over the whole virtual screen: XP's and
+  Windows 2000's second monitor stayed white (XP's Progman paints with
+  PaintDesktop).
+- PaintMonitor drew at the monitor's place less the virtual screen's
+  corner, but Windows 7's desktop gives it a DC in screen coordinates:
+  with a monitor left of the primary one only the left part of the
+  primary monitor's wallpaper showed, at its right edge.
+- Monitor handles were 1, 2, ... after every display change: Windows 7's
+  desktop kept the wallpaper it had drawn for each monitor and showed the
+  old arrangement.
+- winex11 skipped a window whose Win32 rectangle did not change: when the
+  virtual screen's corner moved in the root (an output placed left of the
+  primary one), the taskbar and the shell's windows stayed where they were
+  in X and appeared on the wrong monitor.
+Change:
+- user32: in the external shell, PaintDesktop with more than one monitor
+  paints each monitor's own wallpaper (not a tiled one, which spans); the
+  shell's wallpaper is loaded by a helper paint_desktop_area shares.
+  PaintMonitor paints at the monitor's place in screen coordinates.
+- win32u: in the external shell, monitor handles carry a value made from
+  the monitors' places and sizes, the same in every process and for as
+  long as the arrangement lasts (the registry is written twice for one
+  change, so its time would give two sets of handles).
+- winex11: a window keeps the virtual screen's corner in the root of its
+  last configure request and moves again when it changed.
+Evidence: vm-fresh with two outputs (1280x800 and 1024x768), X11: XP,
+Windows 2000, Windows 7 and ReactOS logged on with the second output on
+either side, then xrandr --left-of / --right-of while logged on: the
+wallpaper on each monitor, the taskbar and Notepad on their monitors,
+Windows 7's desktop drawn again for the new arrangement. Single output:
+the four shells unchanged.
+Scope: the external shell (win4wine_external_shell()).
+
+---
+ dlls/user32/desktop.c     | 68 ++++++++++++++++++++++++++++++++---------------
+ dlls/user32/misc.c        |  7 ++---
+ dlls/win32u/sysparams.c   | 28 +++++++++++++++++++
+ dlls/winex11.drv/window.c | 13 +++++++--
+ dlls/winex11.drv/x11drv.h |  1 +
+ 5 files changed, 90 insertions(+), 27 deletions(-)
+
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+index 3928929..e6cb691 100644
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -216,6 +216,31 @@ LRESULT WINAPI DesktopWndProcW( HWND hwnd, UINT message, WPARAM wParam, LPARAM l
+     }
+ }
+ 
++/* The XP shell paints its desktop in its own process, where the desktop
++ * thread's wallpaper bitmap is not loaded. */
++static void load_shell_wallpaper(void)
++{
++    WCHAR wallpaper[MAX_PATH], pattern[256];
++    LONG serial;
++
++    if (!win4wine_external_shell()) return;
++    /* A new WallpaperStyle comes with the same picture: win32u's serial
++     * says that the wallpaper was set again. */
++    serial = NtUserCallNoParam( NtUserCallNoParam_GetDeskWallpaperSerial );
++    if (SystemParametersInfoW( SPI_GETDESKWALLPAPER, MAX_PATH, wallpaper, 0 ) &&
++        (wcscmp( wallpaper, loaded_wallpaper ) || serial != loaded_wallpaper_serial))
++    {
++        init_wallpaper( wallpaper );
++        loaded_wallpaper_serial = serial;
++    }
++    /* The pattern too, which Windows 2000's Display Properties sets */
++    if (serial != loaded_pattern_serial)
++    {
++        set_pattern( NtUserCallOneParam( (ULONG_PTR)pattern, NtUserGetDeskPattern ) ? pattern : NULL );
++        loaded_pattern_serial = serial;
++    }
++}
++
+ /***********************************************************************
+  *           paint_desktop_area
+  *
+@@ -232,28 +257,7 @@ BOOL paint_desktop_area( HDC hdc, const RECT *area )
+         RECT rect = *area;
+         int width = rect.right - rect.left, height = rect.bottom - rect.top;
+ 
+-        /* The XP shell paints its desktop in its own process, where the
+-         * desktop thread's wallpaper bitmap is not loaded. */
+-        if (win4wine_external_shell())
+-        {
+-            WCHAR wallpaper[MAX_PATH];
+-            /* A new WallpaperStyle comes with the same picture: win32u's serial
+-             * says that the wallpaper was set again. */
+-            LONG serial = NtUserCallNoParam( NtUserCallNoParam_GetDeskWallpaperSerial );
+-            WCHAR pattern[256];
+-            if (SystemParametersInfoW( SPI_GETDESKWALLPAPER, MAX_PATH, wallpaper, 0 ) &&
+-                (wcscmp( wallpaper, loaded_wallpaper ) || serial != loaded_wallpaper_serial))
+-            {
+-                init_wallpaper( wallpaper );
+-                loaded_wallpaper_serial = serial;
+-            }
+-            /* The pattern too, which Windows 2000's Display Properties sets */
+-            if (serial != loaded_pattern_serial)
+-            {
+-                set_pattern( NtUserCallOneParam( (ULONG_PTR)pattern, NtUserGetDeskPattern ) ? pattern : NULL );
+-                loaded_pattern_serial = serial;
+-            }
+-        }
++        load_shell_wallpaper();
+ 
+         /* Paint desktop pattern (only if wall paper does not cover everything) */
+ 
+@@ -336,6 +340,19 @@ BOOL paint_desktop_area( HDC hdc, const RECT *area )
+     return TRUE;
+ }
+ 
++static BOOL CALLBACK paint_monitor_proc( HMONITOR monitor, HDC unused, RECT *rect, LPARAM hdc )
++{
++    RECT area = *rect;
++    int saved = SaveDC( (HDC)hdc );
++
++    /* the desktop's coordinates start at the virtual screen's corner */
++    OffsetRect( &area, -GetSystemMetrics( SM_XVIRTUALSCREEN ), -GetSystemMetrics( SM_YVIRTUALSCREEN ) );
++    IntersectClipRect( (HDC)hdc, area.left, area.top, area.right, area.bottom );
++    paint_desktop_area( (HDC)hdc, &area );
++    RestoreDC( (HDC)hdc, saved );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           PaintDesktop   (USER32.@)
+  *
+@@ -345,6 +362,13 @@ BOOL WINAPI PaintDesktop(HDC hdc)
+     RECT rect;
+ 
+     GetClientRect( GetDesktopWindow(), &rect );
++    /* win4wine: as Windows does with more than one monitor, the shell's
++     * desktop has a centered, stretched or fitted wallpaper on each
++     * monitor; a tiled one goes on across them. */
++    load_shell_wallpaper();
++    if (win4wine_external_shell() && !(hbitmapWallPaper && fTileWallPaper && !scaled_wallpaper) &&
++        GetSystemMetrics( SM_CMONITORS ) > 1)
++        return NtUserEnumDisplayMonitors( NULL, NULL, paint_monitor_proc, (LPARAM)hdc );
+     return paint_desktop_area( hdc, &rect );
+ }
+ 
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+index df8ff12..82c5e84 100644
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -743,7 +743,7 @@ BOOL WINAPI CalculatePopupWindowPosition( const POINT *anchor, const SIZE *size,
+  *
+  * Windows 7's desktop calls it for each monitor when it has a wallpaper.
+  * There is no public description; traces show a monitor, a memory DC and a
+- * rectangle in the desktop's coordinates, such as (0,0)-(1024,728) on a
++ * rectangle in screen coordinates, such as (0,0)-(1024,728) on a
+  * 1024x768 monitor and (1280,0)-(2560,800) on a second monitor right of a
+  * 1280x800 one, so the monitor's own wallpaper (fitted to that monitor, as
+  * Windows does on each) is drawn there, within the rectangle. Exported on
+@@ -760,9 +760,10 @@ BOOL WINAPI PaintMonitor( HMONITOR monitor, HDC hdc, const RECT *rect )
+ 
+     if (!GetMonitorInfoW( monitor, &info ) || !(saved = SaveDC( hdc ))) return FALSE;
+     if (rect) IntersectClipRect( hdc, rect->left, rect->top, rect->right, rect->bottom );
+-    /* the desktop's coordinates start at the virtual screen's corner */
++    /* in screen coordinates: with a monitor left of or above the primary
++     * one, Windows 7's desktop draws the left part of the primary monitor's
++     * wallpaper where the virtual screen's corner was taken off */
+     area = info.rcMonitor;
+-    OffsetRect( &area, -GetSystemMetrics( SM_XVIRTUALSCREEN ), -GetSystemMetrics( SM_YVIRTUALSCREEN ) );
+     ret = paint_desktop_area( hdc, &area );
+     RestoreDC( hdc, saved );
+     return ret;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 53aa09d..9d79f0b 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -2599,6 +2599,34 @@ static BOOL update_display_cache_from_registry( UINT64 serial )
+         NtClose( hkey );
+     }
+ 
++    /* win4wine: as on Windows, a display change brings new monitor handles.
++     * Windows 7's desktop keeps the wallpaper it drew for each monitor while
++     * the handles stay the same, and showed the old arrangement when the
++     * monitors were arranged again. The handles come from the arrangement,
++     * the same in every process and for as long as it lasts. */
++    if (win4wine_external_shell() && monitor_count < 0x20)
++    {
++        UINT hash = 2166136261u;
++
++        LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++        {
++            DEVMODEW mode = {.dmSize = sizeof(mode)};
++            INT values[4] = {0};
++
++            if (monitor->source && source_get_current_settings( monitor->source, &mode ))
++            {
++                values[0] = mode.dmPosition.x;
++                values[1] = mode.dmPosition.y;
++                values[2] = mode.dmPelsWidth;
++                values[3] = mode.dmPelsHeight;
++            }
++            for (UINT i = 0; i < sizeof(values); i++) hash = (hash ^ ((BYTE *)values)[i]) * 16777619u;
++        }
++        LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++            if (monitor->handle)
++                monitor->handle = UlongToHandle( ((hash % 0x7ff) + 1) << 5 | HandleToUlong( monitor->handle ) );
++    }
++
+     if ((ret = !list_empty( &sources ) && !list_empty( &monitors )))
+         last_query_display_time = key.LastWriteTime.QuadPart;
+ 
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index f39717c..fc4f3a3 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1757,6 +1757,13 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     BOOL old_above = data->pending_state.above;
+     XWindowChanges changes;
+     RECT *new_rect = &rect;
++    POINT origin = virtual_screen_to_root( 0, 0 );
++    /* win4wine: when the outputs are arranged again, the virtual screen's
++     * corner moves in the root while the windows keep their places on their
++     * monitors: the shell's windows (the taskbar on the primary monitor) go
++     * with them. */
++    BOOL moved = win4wine_external_shell() && data->whole_window != root_window && !data->embedded &&
++                 (origin.x != data->config_origin.x || origin.y != data->config_origin.y);
+ 
+     /* The companion WM delegates maximized geometry to the Wine owner thread.
+      * Other WMs retain the usual managed-window resize policy. */
+@@ -1774,7 +1781,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     data->desired_state.rect = *new_rect;
+     data->desired_state.above = above;
+     if (!data->whole_window) return; /* no window, nothing to update */
+-    if (EqualRect( old_rect, new_rect ) && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
++    if (EqualRect( old_rect, new_rect ) && !moved && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
+     /* a shadow copies what was under the window where it was shown */
+     if (!EqualRect( old_rect, new_rect )) destroy_drop_shadow( data );
+     if (window_needs_config_change_delay( data ))
+@@ -1800,7 +1807,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+         new_rect->bottom = new_rect->top + old_rect->bottom - old_rect->top;
+     }
+ 
+-    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top)
++    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top || moved)
+     {
+         POINT pt = virtual_screen_to_root( new_rect->left, new_rect->top );
+         changes.x = pt.x;
+@@ -1820,6 +1827,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+ 
+     data->pending_state.rect = *new_rect;
+     data->pending_state.above = above;
++    data->config_origin = origin;
+     data->configure_serial = NextRequest( data->display );
+     TRACE( "window %p/%lx, requesting config %s mask %#x above %u, serial %lu\n", data->hwnd, data->whole_window,
+            wine_dbgstr_rect(new_rect), mask, above, data->configure_serial );
+@@ -2831,6 +2839,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+     else if (cy > 65535) cy = 65535;
+ 
+     pos = virtual_screen_to_root( data->rects.visible.left, data->rects.visible.top );
++    data->config_origin = virtual_screen_to_root( 0, 0 );
+     data->whole_window = XCreateWindow( data->display, root_window, pos.x, pos.y,
+                                         cx, cy, 0, data->vis.depth, InputOutput,
+                                         data->vis.visual, mask, &attr );
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index f5519fb..d19ed02 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -696,6 +696,7 @@ struct x11drv_win_data
+     unsigned long mwm_hints_serial;    /* serial of last pending _MOTIF_WM_HINTS request */
+     unsigned long wm_normal_hints_serial;/* serial of last pending WM_NORMAL_HINTS request */
+     unsigned long configure_serial;    /* serial of last pending configure request */
++    POINT          config_origin;      /* win4wine: the virtual screen's corner in the root at the last request */
+     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
+     BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
+     BOOL show_through;                /* opt-in popup: no X background */

@@ -116,6 +116,8 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
   今後の候補です。
 - フォルダの窓の「フォルダ」の一覧には、Wine の Unix のルート（`/`）も出ます（デスクトップには出しません）。
 - Linux のアプリは、`.desktop` に作業ディレクトリ（`Path`）が無いと prefix の `C:\windows` から始まります（XP のシェルと同じ）。
+- モニターが 2 台以上あると、デスクトップは主モニターだけを覆い、ほかのモニターは黒いままです。ReactOS の explorer が
+  複数モニターに対応していないためです（`CDesktopBrowser.cpp` の `MULTIMONITOR_SUPPORT` が無効）。
 - Wayland のセッション（`--wayland`、「ReactOS Shell (Wine, Wayland)」）は XP のシェルの Wayland のセッションと同じ labwc で動きます。
   XP のシェルと同じく、X11 のセッションより実験的です（[wayland.md](wayland.md)）。
 
