@@ -33,15 +33,17 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
      * No winemenubuilder: for each link an installer saves on the desktop it
      * writes a Linux launcher (NAME.desktop) beside it, into the prefix's
      * Desktop folder, which the shell shows as a desktop item of its own.
-     * No Mono and no Gecko. In XP's prefix the registry disables mshtml (for
+     * mscoree stays Wine's: .NET 5 and later bring their own runtime, but Wine
+     * loads its IL-only assemblies through it. Only creating and updating a
+     * prefix run without it (w4w), as registering it offers Wine Mono.
+     * No Gecko. In XP's prefix the registry disables mshtml (for
      * every program but iexplore.exe, which gets XP's): an override here would
      * beat it and leave Internet Explorer 6 without its HTML engine. Windows
      * 2000's prefix does the same for w2k-explorer.exe, whose Web view needs
      * its HTML engine (w4w win2k). */
-    const char *disabled = !strcmp(shell->module, "xp-explorer") || !strcmp(shell->module, "w2k-explorer") ?
-                           "mscoree" : "mscoree,mshtml";
-    char *overrides = g_strdup_printf("explorer=b;%s=n;%s=;uxtheme=b;winemenubuilder.exe=d", shell->module,
-                                      disabled);
+    bool registry = !strcmp(shell->module, "xp-explorer") || !strcmp(shell->module, "w2k-explorer");
+    char *overrides = g_strdup_printf("explorer=b;%s=n;%suxtheme=b;winemenubuilder.exe=d", shell->module,
+                                      registry ? "" : "mshtml=;");
     env = g_environ_setenv(env, "WINEPREFIX", prefix, TRUE);
     env = g_environ_setenv(env, "WIN4WINE_EXTERNAL_SHELL", "1", TRUE);
     env = g_environ_setenv(env, "WINEDLLOVERRIDES", overrides, TRUE);

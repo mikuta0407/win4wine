@@ -78,8 +78,9 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 - Windows 7 のシェルの DLL は `C:\w7\native`（64bit）と `C:\w7\wow64`（32bit）に置き、`system32` と `syswow64` に写します。
   どのプログラムがどれを使うかは、下の「どのプログラムが Windows 7 の DLL を使うか」のとおりです。
 - Windows 7 の Common Controls 6 は `C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`）に置きます。Windows 7 のシェルの
-  セッションでは、シェル（`w7-explorer.exe`）と、ほかのプログラムの中の Windows 7 の DLL がこれを使い、プログラム自身は Wine の
-  Common Controls 6 のままです（Wine のパッチ 0127。Windows 7 の comctl32 をプログラムに使わせると Wine のアプリが壊れるため）。
+  セッションでは、シェル（`w7-explorer.exe`）と、ほかのプログラムの中の Windows 7 の DLL（Windows のフォルダーなど、Windows 7 の
+  置き場所にあるもの。0349）がこれを使い、プログラム自身とその DLL は Wine の Common Controls 6 のままです
+  （Wine のパッチ 0127。Windows 7 の comctl32 をプログラムに使わせると Wine のアプリが壊れるため）。
   サムネイルを作る `dllhost.exe` は、Wine の Common Controls 6 のままにします。
 - `HKLM\...\Winlogon` の `Shell` を `w7-explorer.exe` にします。
 - 利用者のフォルダー（ドキュメント・ピクチャ・ミュージック・ビデオなど）とライブラリは Windows 7 と同じ日本語の名前で出ます

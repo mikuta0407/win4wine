@@ -183,9 +183,7 @@ func Create(assets, dest, home, wine string) error {
 		must(run("reg", "add", key, "/v", name, "/t", k, "/d", value, "/f"))
 	}
 	reg(`HKCU\Software\Wine`, "Version", "winxp")
-	for _, dll := range []string{"mscoree", "mshtml"} {
-		reg(`HKCU\Software\Wine\DllOverrides`, dll, "")
-	}
+	reg(`HKCU\Software\Wine\DllOverrides`, "mshtml", "")
 	for _, dll := range []string{"shell32", "shdocvw", "browseui", "shlwapi", "comctl32", "linkinfo", "browselc", "shdoclc"} {
 		reg(`HKCU\Software\Wine\DllOverrides`, dll, "builtin")
 		reg(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, dll, "native")
