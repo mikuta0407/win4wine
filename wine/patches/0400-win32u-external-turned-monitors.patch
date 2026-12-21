@@ -2,45 +2,130 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u: turned monitors in the shells
 
 Purpose: a monitor turned to portrait from Windows 7's Screen Resolution
-(Orientation), and the shells' desktops drawn again for a turned or moved
-monitor.
-Windows behavior: Windows 7's Screen Resolution turns a monitor and sets
-it with ChangeDisplaySettingsEx. A display change shows each monitor's
-wallpaper where the monitor is now.
+(Orientation), the page showing a turned monitor as Windows does, and the
+shells' desktops drawn again for a turned or moved monitor.
+Windows behavior:
+- Windows 7's Screen Resolution turns a monitor and sets it with
+  ChangeDisplaySettingsEx, asking for the unturned size with the new
+  orientation (1024x768 at DMDO_90).
+- EnumDisplaySettingsEx with EDS_ROTATEDMODE lists a mode turned by 90 or
+  270 degrees at the unturned size: 800x600 at orientation 1, next to
+  800x600 at orientation 0.
+- For a turned monitor the page shows the turned size ("768 x 1024"),
+  Portrait, a tall monitor tile and no warning about a resolution lower
+  than 768 x 1024. It turns the source mode's size itself for a path
+  rotated by 90 or 270 degrees, so QueryDisplayConfig gives the source and
+  target at the unturned size; the turn is in the path's rotation.
+- A display change shows each monitor's wallpaper where the monitor is now.
 Wine before:
-- Windows 7's Screen Resolution asks for the size the monitor shows before
-  the change with the new orientation: 1024x768 at DMDO_90 for a 1024x768
-  monitor turned to portrait, 768x1024 at DMDO_DEFAULT to turn it back.
-  Wine's modes have the size the rotation gives (768x1024 at DMDO_90), so
-  the test failed with DISP_CHANGE_BADMODE and the page said that the
-  display settings could not be saved.
+- Wine's modes have the size the rotation gives (768x1024 at DMDO_90), so
+  the page's CDS_TEST failed with DISP_CHANGE_BADMODE and the page said
+  that the display settings could not be saved.
+- QueryDisplayConfig gave a turned monitor's source and target at the
+  turned size, and EDS_ROTATEDMODE listed the turned size: the page showed
+  a portrait monitor as a landscape tile, "1280 x 800 (Recommended)" or
+  "1024 x 768" with the warning.
 - After a display change the desktop window kept what it had drawn where
   the monitors overlapped before: with the primary monitor turned, XP's
   desktop showed the old landscape wallpaper until something drew it again.
 Change:
 - find_display_mode: in the external shell, when no mode has the asked
   size with the asked orientation, the size the other way round is tried.
+- source_enum_display_settings: in the external shell, with
+  EDS_ROTATEDMODE, a mode at DMDO_90 or DMDO_270 is given at the unturned
+  size. Without the flag the modes keep the turned size, which matches the
+  current settings (XP's Display Properties finds the current mode there).
+- set_mode_source_info, set_mode_target_info: in the external shell, a
+  source or target at DMDO_90 or DMDO_270 is given at the unturned size.
 - display_mode_changed: in the external shell, the shell window is
   invalidated whole after WM_DISPLAYCHANGE went to the windows.
-Evidence: vm-fresh, two outputs (1280x800 and 1024x768), X11. +system trace
-of Windows 7's Screen Resolution: CDS_TEST with 1024x768 at orientation 1
-returned -2 for \\.\DISPLAY2. After the change: Portrait and back to
-Landscape from that page, the output turned in xrandr; the screen read
-back through GDI shows the wallpaper fitted to 768x1024. Primary turned
-with xrandr --rotate left: XP's and Windows 7's desktops show each monitor's
-wallpaper and the taskbar at the portrait monitor's bottom; ReactOS
-unchanged otherwise.
+Evidence:
+- Windows 7 SP1 (ja) in QEMU with the QXL display driver (XPDM; it lists
+  the orientations but cannot turn): own probe, EnumDisplaySettingsEx flags
+  6 at 800x600 listed "800x600 orientation 0" and "800x600 orientation 1"
+  for each size. Choosing Portrait on the page showed "480 x 640" for
+  640x480 with the warning, and "768 x 1024" for 1024x768 without it.
+- vm-fresh, two outputs (1280x800 and 1024x768), X11. +system trace of the
+  page: CDS_TEST with 1024x768 at orientation 1 returned -2 for
+  \\.\DISPLAY2. After the change, with the second output turned left: the
+  page shows "768 x 1024", Portrait, a tall tile, no warning, and lists the
+  sizes turned ("600 x 800", "768 x 1024"); Landscape and Portrait from the
+  page, kept, turn the output in xrandr. XP's Display Properties shows the
+  turned monitor at 768 x 1024 with a tall tile. Primary turned with xrandr
+  --rotate left: XP's and Windows 7's desktops show each monitor's
+  wallpaper and the taskbar at the portrait monitor's bottom; ReactOS
+  unchanged otherwise.
 Scope: the external shell (win4wine_external_shell()).
 
 ---
- dlls/win32u/sysparams.c | 27 +++++++++++++++++++++++++++
- 1 file changed, 27 insertions(+)
+ dlls/win32u/sysparams.c | 68 ++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 62 insertions(+), 6 deletions(-)
 
 diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
-index 9d79f0b..75f191e 100644
+index 9d79f0b..26bb932 100644
 --- a/dlls/win32u/sysparams.c
 +++ b/dlls/win32u/sysparams.c
-@@ -3995,9 +3995,11 @@ static void trace_devmode( const DEVMODEW *devmode )
+@@ -3483,19 +3483,29 @@ static void set_mode_target_info( DISPLAYCONFIG_MODE_INFO *info, const LUID *gpu
+                                   UINT32 flags, const DEVMODEW *devmode )
+ {
+     DISPLAYCONFIG_TARGET_MODE *mode = &info->targetMode;
++    DWORD width = devmode->dmPelsWidth, height = devmode->dmPelsHeight;
+ 
+     info->infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET;
+     info->adapterId = *gpu_luid;
+     info->id = target_id;
+ 
++    /* The target is the monitor's signal, which a turned desktop does not
++     * turn: 1024x768 for a 768x1024 desktop at DMDO_90. */
++    if (win4wine_external_shell() && (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++        (devmode->dmDisplayOrientation == DMDO_90 || devmode->dmDisplayOrientation == DMDO_270))
++    {
++        width = devmode->dmPelsHeight;
++        height = devmode->dmPelsWidth;
++    }
++
+     /* FIXME: Populate pixelRate/hSyncFreq/totalSize with real data */
+-    mode->targetVideoSignalInfo.pixelRate = devmode->dmDisplayFrequency * devmode->dmPelsWidth * devmode->dmPelsHeight;
+-    mode->targetVideoSignalInfo.hSyncFreq.Numerator = devmode->dmDisplayFrequency * devmode->dmPelsWidth;
++    mode->targetVideoSignalInfo.pixelRate = devmode->dmDisplayFrequency * width * height;
++    mode->targetVideoSignalInfo.hSyncFreq.Numerator = devmode->dmDisplayFrequency * width;
+     mode->targetVideoSignalInfo.hSyncFreq.Denominator = 1;
+     mode->targetVideoSignalInfo.vSyncFreq.Numerator = devmode->dmDisplayFrequency;
+     mode->targetVideoSignalInfo.vSyncFreq.Denominator = 1;
+-    mode->targetVideoSignalInfo.activeSize.cx = devmode->dmPelsWidth;
+-    mode->targetVideoSignalInfo.activeSize.cy = devmode->dmPelsHeight;
++    mode->targetVideoSignalInfo.activeSize.cx = width;
++    mode->targetVideoSignalInfo.activeSize.cy = height;
+     if (flags & QDC_DATABASE_CURRENT)
+     {
+         mode->targetVideoSignalInfo.totalSize.cx = 0;
+@@ -3503,8 +3513,8 @@ static void set_mode_target_info( DISPLAYCONFIG_MODE_INFO *info, const LUID *gpu
+     }
+     else
+     {
+-        mode->targetVideoSignalInfo.totalSize.cx = devmode->dmPelsWidth;
+-        mode->targetVideoSignalInfo.totalSize.cy = devmode->dmPelsHeight;
++        mode->targetVideoSignalInfo.totalSize.cx = width;
++        mode->targetVideoSignalInfo.totalSize.cy = height;
+     }
+     mode->targetVideoSignalInfo.videoStandard = D3DKMDT_VSS_OTHER;
+     mode->targetVideoSignalInfo.scanLineOrdering = get_dc_scanline_ordering( devmode );
+@@ -3543,6 +3553,14 @@ static void set_mode_source_info( DISPLAYCONFIG_MODE_INFO *info, const LUID *gpu
+ 
+     mode->width = devmode->dmPelsWidth;
+     mode->height = devmode->dmPelsHeight;
++    /* Windows gives a turned source at its unturned size, with the turn in
++     * the path's rotation: Windows 7's Screen Resolution turns it back. */
++    if (win4wine_external_shell() && (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++        (devmode->dmDisplayOrientation == DMDO_90 || devmode->dmDisplayOrientation == DMDO_270))
++    {
++        mode->width = devmode->dmPelsHeight;
++        mode->height = devmode->dmPelsWidth;
++    }
+     mode->pixelFormat = get_dc_pixelformat( devmode->dmBitsPerPel );
+     if (devmode->dmFields & DM_POSITION)
+     {
+@@ -3995,9 +4013,11 @@ static void trace_devmode( const DEVMODEW *devmode )
  static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmode )
  {
      const DEVMODEW *mode;
@@ -52,7 +137,7 @@ index 9d79f0b..75f191e 100644
      for (mode = modes; mode && mode->dmSize; mode = NEXT_DEVMODEW(mode))
      {
          if ((mode->dmFields & DM_DISPLAYFLAGS) && (mode->dmDisplayFlags & WINE_DM_UNSUPPORTED))
-@@ -4023,6 +4025,26 @@ static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmo
+@@ -4023,6 +4043,26 @@ static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmo
          return mode;
      }
  
@@ -79,7 +164,7 @@ index 9d79f0b..75f191e 100644
      return NULL;
  }
  
-@@ -4357,6 +4379,11 @@ static void display_mode_changed( BOOL broadcast )
+@@ -4357,6 +4397,11 @@ static void display_mode_changed( BOOL broadcast )
                                SMTO_ABORTIFHUNG, 2000, FALSE );
          /* post clip_fullscreen_window request to the foreground window */
          NtUserPostMessage( NtUserGetForegroundWindow(), WM_WINE_CLIPCURSOR, SET_CURSOR_FSCLIP, 0 );
@@ -91,3 +176,21 @@ index 9d79f0b..75f191e 100644
      }
  }
  
+@@ -4480,6 +4525,17 @@ static BOOL source_enum_display_settings( const struct source *source, UINT inde
+         {
+             memcpy( &devmode->dmFields, &source_mode->dmFields, offsetof(DEVMODEW, dmICMMethod) - FIELD_OFFSET(DEVMODEW, dmFields) );
+             devmode->dmDisplayFlags &= ~WINE_DM_UNSUPPORTED;
++            /* With EDS_ROTATEDMODE, Windows lists a mode turned by 90 or 270
++             * degrees at the size of the unturned mode: 800x600 at DMDO_90,
++             * not 600x800. */
++            if (win4wine_external_shell() && (flags & EDS_ROTATEDMODE) &&
++                (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++                (devmode->dmDisplayOrientation == DMDO_90 || devmode->dmDisplayOrientation == DMDO_270))
++            {
++                DWORD width = devmode->dmPelsWidth;
++                devmode->dmPelsWidth = devmode->dmPelsHeight;
++                devmode->dmPelsHeight = width;
++            }
+             /* Windows 2000 gives a listed mode's depth, size, flags and refresh
+              * rate, 1 (the adapter's default) where the rate is not known: its
+              * Display Properties needs the rate to list the modes. */
