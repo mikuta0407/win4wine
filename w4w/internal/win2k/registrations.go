@@ -32,6 +32,7 @@ func labelValue(labels *pyjson.Object, key string) (string, bool) {
 // currentValue is registrations()'s current_value: a REG_SZ value as
 // Wine's reg tool shows it, or ok false (None).
 func (p *prefix) currentValue(key, name string, view int) (string, bool) {
+	p.flush()
 	out, status, err := winerun.Output(winerun.Opts{Env: p.env, Timeout: 60 * time.Second, Stderr: winerun.Discard},
 		p.wine, "reg", "query", key, "/v", name, fmt.Sprintf("/reg:%d", view))
 	must(err)
