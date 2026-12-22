@@ -1,0 +1,110 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: A mode set outside Wine is the saved display setting
+
+Purpose: Windows 2000's taskbar follows a resolution set with xrandr or the
+Linux display settings, and a game's end returns to that resolution.
+Windows behavior: ChangeDisplaySettings without CDS_UPDATEREGISTRY is a
+program's temporary change, and ChangeDisplaySettings( NULL ) returns to
+the mode in the registry. Windows 2000's taskbar moves only when the new
+mode is the registry's: on Windows 2000 SP4 at 1024x768, a change to
+800x600 with flags 0 leaves it at 735, below the screen's bottom, and one
+with CDS_UPDATEREGISTRY takes it to 567 (own probe).
+Wine before: the registry's mode was written once, when the session began.
+After xrandr, Windows 2000's taskbar stayed where it was, and in every
+shell a game that restored the display went back to the mode of the
+session's start.
+Change: in the external shells, when the driver reports a change, the
+desktop's thread writes the modes that differ from those it saw last to
+the registry. A program's own change is reported by the driver as well;
+the program notes the time on the desktop window, and reports less than
+3 seconds after it are not taken for a change made outside.
+Scope: the external shells only (WIN4WINE_EXTERNAL_SHELL).
+---
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -4368,6 +4368,55 @@
+     return ret;
+ }
+ 
++/* win4wine: when a program last changed the display settings, on the desktop window */
++static const WCHAR settings_changedW[] = {'_','_','w','i','n','4','w','i','n','e','_','d','i','s','p','l','a','y','_',
++                                          's','e','t','t','i','n','g','s','_','c','h','a','n','g','e','d',0};
++
++static void mark_program_change(void)
++{
++    if (win4wine_external_shell())
++        NtUserSetProp( get_desktop_window(), settings_changedW, ULongToHandle( NtGetTickCount() | 1 ) );
++}
++
++/* Whether the driver's reports may come from a program's change: it can send
++ * several, some while the change is under way. */
++static BOOL is_program_change(void)
++{
++    ULONG time = HandleToULong( NtUserGetProp( get_desktop_window(), settings_changedW ) );
++    return time && NtGetTickCount() - time < 3000;
++}
++
++/* The modes the desktop's thread saw last. A mode set outside Wine (xrandr, the
++ * Linux display settings) is the user's setting, as one from Display Properties:
++ * it goes to the registry's settings, which ChangeDisplaySettings( NULL ) returns
++ * to and Windows 2000's taskbar compares the current mode with. */
++static void keep_host_modes( BOOL store )
++{
++    static DEVMODEW seen[16]; /* by the source's id */
++    struct source *source;
++
++    if (is_virtual_desktop() || emulate_modeset) return;
++    if (!lock_display_devices( FALSE )) return;
++    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
++    {
++        DEVMODEW mode = {.dmSize = sizeof(mode)}, *last;
++
++        if (source->id >= ARRAY_SIZE(seen)) continue;
++        last = &seen[source->id];
++        source_get_current_settings( source, &mode );
++        if (store && (last->dmPelsWidth != mode.dmPelsWidth || last->dmPelsHeight != mode.dmPelsHeight ||
++                      last->dmPosition.x != mode.dmPosition.x || last->dmPosition.y != mode.dmPosition.y ||
++                      last->dmDisplayOrientation != mode.dmDisplayOrientation ||
++                      last->dmDisplayFrequency != mode.dmDisplayFrequency))
++        {
++            TRACE( "source %u: %ux%u set outside Wine\n", source->id, mode.dmPelsWidth, mode.dmPelsHeight );
++            source_set_registry_settings( source, &mode );
++        }
++        *last = mode;
++    }
++    unlock_display_devices();
++}
++
+ static void display_mode_changed( BOOL broadcast )
+ {
+     DEVMODEW current_mode = {.dmSize = sizeof(DEVMODEW)};
+@@ -4555,7 +4604,12 @@
+ 
+     /* use the default implementation in virtual desktop mode */
+     if (is_virtual_desktop() || emulate_modeset) ret = DISP_CHANGE_SUCCESSFUL;
+-    else ret = user_driver->pChangeDisplaySettings( displays, primary_name, hwnd, flags, lparam );
++    else
++    {
++        mark_program_change();
++        ret = user_driver->pChangeDisplaySettings( displays, primary_name, hwnd, flags, lparam );
++        mark_program_change();
++    }
+ 
+     if (ret == DISP_CHANGE_SUCCESSFUL)
+     {
+@@ -8053,8 +8107,13 @@
+             static struct monitor_places places;
+             struct monitor_places before;
+ 
+-            if (!places.count) get_monitor_places( &places );
++            if (!places.count)
++            {
++                get_monitor_places( &places );
++                keep_host_modes( FALSE );
++            }
+             before = places;
++            if (update_display_cache( TRUE )) keep_host_modes( !is_program_change() );
+             display_mode_changed( TRUE );
+             move_windows_to_monitors( &before );
+             get_monitor_places( &places );
