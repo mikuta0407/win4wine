@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"win4wine/w4w/internal/pystr"
-	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpreg"
 )
@@ -24,12 +23,7 @@ func codepage(lang string) string {
 
 // importReg imports TEXT, a .reg file's, into the 32-bit view.
 func (p *prefix) importReg(text string) {
-	temp, err := os.MkdirTemp("", "tmp")
-	must(err)
-	defer os.RemoveAll(temp)
-	reg := filepath.Join(temp, "win2k.reg")
-	must(textenc.WriteUTF16(reg, text))
-	p.run(`C:\windows\syswow64\regedit.exe`, "/S", winerun.WindowsPath(reg))
+	p.regedit(`C:\windows\syswow64\regedit.exe`, strings.TrimPrefix(text, regHeader))
 }
 
 // searchClasses are the classes of the Search bar, by the DLL that serves them
