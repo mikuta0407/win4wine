@@ -1263,6 +1263,61 @@ static bool same_mode(const Output *o, const Json *mode)
            (primary->type == J_BOOL || primary->type == J_NUMBER) && json_is_true(primary) == o->primary;
 }
 
+typedef struct {
+    int x, y, width, height;
+} Place;
+
+/* Where an output of MODE ("WxH") at POSITION ("X,Y"), turned by ROTATION, shows. */
+static bool place_of(const char *mode, const char *position, const char *rotation, Place *place)
+{
+    if (!mode || !position || sscanf(mode, "%dx%d", &place->width, &place->height) != 2 ||
+        sscanf(position, "%d,%d", &place->x, &place->y) != 2)
+        return false;
+    if (rotation && (!strcmp(rotation, "left") || !strcmp(rotation, "right"))) {
+        int width = place->width;
+        place->width = place->height;
+        place->height = width;
+    }
+    return true;
+}
+
+/* Whether two outputs show parts of each other: not side by side, and not the same (duplicated). */
+static bool partly_over(const Place *a, const Place *b)
+{
+    return memcmp(a, b, sizeof(*a)) && a->x < b->x + b->width && b->x < a->x + a->width &&
+           a->y < b->y + b->height && b->y < a->y + a->height;
+}
+
+/* Put the outputs without a record (a new monitor) beside the recorded ones,
+ * where these, set again, would show only a part of them.
+ *
+ * The X server starts with one mode common to all outputs, duplicated. With
+ * the recorded mode on one of them they are no duplicate any more, but lay
+ * over each other at 0,0. Windows only knows duplicated or extended monitors;
+ * a duplicate that still is one stays. PLACES holds each output's place once
+ * set, FIXED whether it is recorded. */
+static void extend_new_outputs(char ***command, GPtrArray *outputs, const Place *places, const bool *fixed)
+{
+    int last = -1; /* the recorded output furthest to the right */
+    for (guint i = 0; i < outputs->len; i++)
+        if (fixed[i] && (last < 0 || places[i].x + places[i].width > places[last].x + places[last].width))
+            last = i;
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        bool over = false;
+        for (guint k = 0; k < outputs->len && !fixed[i] && o->active; k++)
+            over |= fixed[k] && partly_over(&places[i], &places[k]);
+        if (!over)
+            continue;
+        strv_append(command, "--output");
+        strv_append(command, o->name);
+        strv_append(command, "--auto");
+        strv_append(command, "--right-of");
+        strv_append(command, ((Output *)outputs->pdata[last])->name);
+        last = i;
+    }
+}
+
 /* Set the recorded outputs' modes again (X); true when nothing was to be done.
  *
  * The outputs are probed first, also when nothing was recorded: after the X
@@ -1295,21 +1350,32 @@ static bool restore_display(void)
         return false;
     }
     char **command = strv_new("xrandr", NULL);
+    Place *places = g_new0(Place, outputs->len);
+    bool *fixed = g_new0(bool, outputs->len);
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        if (o->active)
+            place_of(o->mode, o->position, o->rotation, &places[i]);
+    }
     for (guint i = 0; i < saved->keys->len; i++) {
         const char *name = saved->keys->pdata[i];
         Json *mode = saved->items->pdata[i];
         Output *o = NULL;
+        guint index = 0;
         for (guint k = 0; k < outputs->len && !o; k++)
             if (!strcmp(((Output *)outputs->pdata[k])->name, name))
-                o = outputs->pdata[k];
+                o = outputs->pdata[index = k];
         Json *wanted = json_get(mode, "mode");
         if (!mode || mode->type != J_OBJECT || !o || !wanted || wanted->type != J_STRING ||
             !g_hash_table_contains(o->modes, wanted->string))
             continue;
-        if (same_mode(o, mode))
-            continue;
         Json *position = json_get(mode, "position");
         char *place = position ? json_text(position) : g_strdup("0,0");
+        fixed[index] = place_of(wanted->string, place, json_string_or(mode, "rotation", "normal"), &places[index]);
+        if (same_mode(o, mode)) {
+            g_free(place);
+            continue;
+        }
         for (char *c = place; *c; c++)
             if (*c == ',')
                 *c = 'x';
@@ -1335,6 +1401,9 @@ static bool restore_display(void)
         if (json_truthy(mode, "primary", false))
             strv_append(&command, "--primary");
     }
+    extend_new_outputs(&command, outputs, places, fixed);
+    g_free(places);
+    g_free(fixed);
     json_free(saved);
     g_ptr_array_free(outputs, TRUE);
     if (g_strv_length(command) == 1) {
