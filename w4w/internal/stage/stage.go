@@ -15,6 +15,7 @@ import (
 	"win4wine/w4w/internal/argparse"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/extras"
+	"win4wine/w4w/internal/fontreg"
 	"win4wine/w4w/internal/pyint"
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
@@ -251,6 +252,26 @@ func ThemeWallpaper(assets string) string {
 		return name
 	}
 	return "Bliss.bmp"
+}
+
+// StageFonts lists XP's fonts in the registry (package fontreg).
+func StageFonts(prefix, wine string) {
+	missing := fontreg.Missing(prefix)
+	if len(missing) == 0 {
+		return
+	}
+	env := winerun.Unset(winerun.Env(nil, "WINEPREFIX="+prefix, "WINEDLLOVERRIDES=mscoree,mshtml=",
+		"WINEDEBUG="+getenv("WINEDEBUG", "-all")), "WINEARCH")
+	server := filepath.Join(filepath.Dir(wine), "wineserver")
+	defer func() {
+		xputil.Run(env, true, 15*time.Second, server, "-k")
+		xputil.Run(env, true, 15*time.Second, server, "-w")
+	}()
+	for _, font := range missing {
+		_, err := winerun.Run(winerun.Opts{Env: env, Check: true, Timeout: 120 * time.Second, Stdout: winerun.Discard},
+			wine, "reg", "add", fontreg.Key, "/v", font.Name, "/t", "REG_SZ", "/d", font.File, "/f")
+		must(err)
+	}
 }
 
 // StageMedia copies XP's default wallpaper and user picture from the local
@@ -544,6 +565,9 @@ func Main(args []string) int {
 		extras.Stage(prefix)
 	}
 	StageMedia(prefix, wine)
+	if wine != "" {
+		StageFonts(prefix, wine)
+	}
 	StageQuickLaunch(prefix)
 	if wine != "" {
 		StageFolders(prefix, wine)
