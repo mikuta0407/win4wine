@@ -6,7 +6,7 @@ with one output at scale 1.5, then checks with X windows that carry Wine's
 identity (_WIN4WINE_CLASS, _WIN4WINE_HWND) and plain X windows (Linux
 applications):
 - the X space: the output in pixels, the taskbar's edge in the work area
-- the IPC: windows.tsv, geometry.tsv, commands, frames paired from frames.tsv
+- the IPC: windows.tsv (with whether a window wants a frame), geometry.tsv, commands, frames paired from frames.tsv
 - stacking: the desktop at the bottom, the taskbar above windows, a frame right
   below its window, in the scene and in X's order (Xwayland picks by it)
 - maximizing a framed window into the work area less its frame
@@ -94,7 +94,8 @@ def run(d, ipc):
         p = w.get_full_property(atom(name), X.AnyPropertyType)
         return list(p.value) if p else []
 
-    def make(title, x, y, width, height, cls=None, hwnd=None, pixel=0x406080, positioned=True, override=False):
+    def make(title, x, y, width, height, cls=None, hwnd=None, pixel=0x406080, positioned=True, override=False,
+             mapped=True):
         w = root.create_window(x, y, width, height, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
                                background_pixel=pixel, override_redirect=override)
         w.set_wm_name(title)
@@ -106,7 +107,8 @@ def run(d, ipc):
             w.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
             w.change_property(atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, cls.encode())
             w.change_property(atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [hwnd or w.id])
-        w.map()
+        if mapped:
+            w.map()
         d.flush()
         return w
 
@@ -165,6 +167,27 @@ def run(d, ipc):
     command(f'geometry {native.id:x} 100 120 500 250')
     wait(lambda: geometry(native) == (100, 120, 500, 250), 'geometry command')
     wait(lambda: geometry(frame) == (95, 76, 510, 299), 'the frame follows')
+
+    # A window that asks for no decorations (a GTK header bar) says so to the
+    # proxy and shows without a frame; one that wants them again has it back.
+    x, y = 97, 200  # on the frame's left border
+    wait(lambda: f'{native.id:x}\t0\t1\t1\tnative' in read('windows.tsv')
+         or f'{native.id:x}\t0\t0\t1\tnative' in read('windows.tsv'), 'a frame wanted',
+         show=lambda: read('windows.tsv'))
+    frame.change_attributes(background_pixel=0x20c020)
+    frame.clear_area()
+    d.flush()
+    wait(lambda: shown(x, y) == 0x20c020, 'the frame shows', show=lambda: hex(shown(x, y)))
+    motif = atom('_MOTIF_WM_HINTS')
+    for decorations, wanted, pixel in ((0, 0, 0x406080), (1, 1, 0x20c020), (2, 1, 0x20c020)):
+        native.change_property(motif, motif, 32, [2, 0, decorations, 0, 0])
+        d.flush()
+        wait(lambda: any(line.split('\t')[0::3][:2] == [f'{native.id:x}', str(wanted)]
+                         for line in read('windows.tsv').splitlines()), f'decorations {decorations}: {wanted}',
+             show=lambda: read('windows.tsv'))
+        wait(lambda: shown(x, y) == pixel, f'decorations {decorations}: the frame shown or not',
+             show=lambda: hex(shown(x, y)))
+        assert geometry(native) == (100, 120, 500, 250), ('the window stays', geometry(native))
 
     command(f'maximize {native.id:x}')
     # The work area less the frame, whose outer border goes past it when maximized (5 5 hidden)
@@ -227,6 +250,21 @@ def run(d, ipc):
     # layout: 22 right and 29 down from the work area, inside the frame's borders
     wait(lambda: geometry(placed)[:2] == (int((22 + 4) * SCALE + .5), int((29 + 30) * SCALE + .5)),
          'the first default-window slot', show=lambda: geometry(placed))
+
+    # One without decorations takes the next slot, as far on as a framed one.
+    bare = make('bare', 0, 0, 300, 200, positioned=False, mapped=False)
+    bare.change_property(motif, motif, 32, [2, 0, 0, 0, 0])
+    bare.map()
+    d.flush()
+    wait(lambda: f'{bare.id:x}\t0\t' in read('windows.tsv'), 'a window without decorations')
+    (ipc / 'frames.tmp').write_text(f'{frame_hwnd:x} {native.id:x} 5 5 44 5 0 0 5 5\n'
+                                    f'{frame_hwnd + 4:x} {placed.id:x} 6 6 45 6 0 0 6 6\n'
+                                    f'{frame_hwnd + 8:x} {bare.id:x} 0 0 0 0 0 0 0 0\n')
+    (ipc / 'frames.tmp').replace(ipc / 'frames.tsv')
+    make('frame3', -32000, -32000, 1, 1, 'Win4WineProxy', frame_hwnd + 8)
+    wait(lambda: geometry(bare)[:2] == (int(44 * SCALE + .5), int(58 * SCALE + .5)),
+         'the second default-window slot', show=lambda: geometry(bare))
+    bare.unmap()
 
     # Wine's window regions: only the shape shows (the desktop shows around
     # it), at its exact pixel on the scale 1.5 output (101 is between two

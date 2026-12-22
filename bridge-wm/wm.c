@@ -2179,12 +2179,20 @@ static void fit(struct client *c, int frame_width, int frame_height, int *width,
  * and restarts after a quarter of the work area. */
 static void cascade(int left, int top, int *out_x, int *out_y)
 {
+    /* A window without decorations takes the last frame's steps (XP's at
+     * first): its own borders, all 0, would leave it on the window before. */
+    static int steps[2] = {4, 30};
+    if (top > 1)
+    {
+        steps[0] = left;
+        steps[1] = top;
+    }
     int x = area[0], y = area[1], width = area[2], height = area[3];
     /* Python's round(22 * max(left, 1) / 4): halves to even */
-    int numerator = 22 * (left > 1 ? left : 1), step_x = numerator / 4, rest = numerator % 4;
+    int numerator = 22 * (steps[0] > 1 ? steps[0] : 1), step_x = numerator / 4, rest = numerator % 4;
     if (rest * 2 > 4 || (rest * 2 == 4 && step_x % 2)) step_x++;
     if (step_x < 1) step_x = 1;
-    int step_y = top - 1 > 1 ? top - 1 : 1;
+    int step_y = steps[1] - 1 > 1 ? steps[1] - 1 : 1;
     int slot = cascade_slot + 1;
     if (slot * step_x > width / 4 || slot * step_y > height / 4) slot = 1;
     cascade_slot = slot;
