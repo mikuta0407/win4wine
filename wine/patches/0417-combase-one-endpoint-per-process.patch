@@ -1,0 +1,33 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: Use one RPC endpoint for all apartments of a process
+
+Purpose: Explorer goes on opening folders, however many were opened before.
+Windows behavior: a process has one endpoint for COM.
+Wine before: each apartment that marshalled an interface registered an
+endpoint of its own. An endpoint cannot be removed, and the server thread waits
+for all of them with WaitForMultipleObjects, for 64 objects at most. XP's
+Explorer has a thread for each folder window: from the 63rd on none opened any
+more ("wait failed with error 87"), until the next login.
+Change: the endpoint is named by the process alone. The IPID of a call tells
+which apartment it is for, as before.
+Evidence: 200 folder windows in a row, where 62 opened before.
+tests/many-apartments.c: 150 threads in turn and twelve at once, each with an
+object that another process calls.
+Scope: every program.
+---
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -76,7 +76,11 @@ struct registered_if
+ static inline void get_rpc_endpoint(LPWSTR endpoint, const OXID *oxid)
+ {
+     /* FIXME: should get endpoint from rpcss */
+-    wsprintfW(endpoint, L"\\pipe\\OLE_%016I64x", *oxid);
++    /* win4wine: one for all apartments of the process; the IPID tells which one
++     * is meant. An endpoint is never removed, and the server thread can wait for
++     * no more than 63: XP's Explorer has a thread for each folder window, and
++     * after that many no folder opened any more. */
++    wsprintfW(endpoint, L"\\pipe\\OLE_%08x", (UINT)(*oxid >> 32));
+ }
+ 
+ typedef struct

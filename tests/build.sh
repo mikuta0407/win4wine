@@ -50,6 +50,8 @@ compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -l
 compile "$out/part-shrink-test.exe" "$root/tests/part-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/theme-part-clip-test.exe" "$root/tests/theme-part-clip.c" -luxtheme -lgdi32 -luser32
 compile "$out/cached-queries-test.exe" "$root/tests/cached-queries.c" -luser32 -lgdi32
+compile "$out/remembered-answers-test.exe" "$root/tests/remembered-answers.c" -luser32 -ladvapi32
+compile "$out/many-apartments-test.exe" "$root/tests/many-apartments.c" -lole32 -luuid
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32

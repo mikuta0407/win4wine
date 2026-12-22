@@ -1,0 +1,138 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Remember the fonts of the theme profile
+
+Purpose: as 0413.
+Wine before: XP's taskbar asks for the font of its buttons some twenty times
+when a window opens; each time the profile's settings were read from the
+registry.
+Change: an answer stands while no key or value of the registry changed (the
+counts of 0413), for the same theme, colours, size and resolution.
+Scope: the external shells only.
+---
+diff --git a/dlls/uxtheme/font-profile.c b/dlls/uxtheme/font-profile.c
+--- a/dlls/uxtheme/font-profile.c
++++ b/dlls/uxtheme/font-profile.c
+@@ -9,15 +9,20 @@
+  */
+ 
+ #include <stdarg.h>
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winbase.h"
+ #include "wingdi.h"
+ #include "winuser.h"
+ #include "winreg.h"
++#include "winternl.h"
++#include "ddk/wdm.h"
+ #include "uxtheme.h"
+ #include "vssym32.h"
+ #include "msstyles.h"
+ #include "ntuser.h"
++#include "wine/shared_changes.h"
+ #include "wine/win4wine.h"
+ 
+ static BOOL read_dword(HKEY key, const WCHAR *name, DWORD *value)
+@@ -116,10 +121,75 @@ static BOOL profile_font(PTHEME_FILE file, HDC dc, const WCHAR *name, LOGFONTW *
+     return ret;
+ }
+ 
++/* The taskbar asks for its buttons' font again and again. An answer stands
++ * while no registry value or key anywhere changed, for the same theme. */
++struct known_font
++{
++    LONG keys, values;
++    const WCHAR *name;       /* one of the literals here */
++    UINT dpi;
++    BOOL ret;
++    LOGFONTW font;
++    WCHAR path[MAX_PATH], color[64], size[64];
++};
++
++static BOOL is_same_theme(const struct known_font *known, PTHEME_FILE file)
++{
++    return !wcscmp(known->path, file->szThemeFile) && !wcscmp(known->color, file->pszSelectedColor)
++        && !wcscmp(known->size, file->pszSelectedSize);
++}
++
++static BOOL known_profile_font(PTHEME_FILE file, HDC dc, const WCHAR *name, LOGFONTW *font)
++{
++    static SRWLOCK lock = SRWLOCK_INIT;
++    static struct known_font fonts[8];
++    static unsigned int next;
++    volatile struct shared_changes *changes = get_shared_changes((void *)0x7ffe0000);
++    LONG keys = ReadAcquire(&changes->registry_keys), values = ReadAcquire(&changes->registry_values);
++    struct known_font *known;
++    HDC screen = NULL;
++    unsigned int i;
++    UINT dpi;
++    BOOL ret;
++
++    if (!name || !file || !win4wine_external_shell() || !IsThemeActive()) return FALSE;
++    if (wcslen(file->pszSelectedColor) >= ARRAY_SIZE(fonts->color)
++        || wcslen(file->pszSelectedSize) >= ARRAY_SIZE(fonts->size)) return profile_font(file, dc, name, font);
++    if (!dc) dc = screen = GetDC(NULL);
++    dpi = GetDeviceCaps(dc, LOGPIXELSY);
++
++    AcquireSRWLockExclusive(&lock);
++    for (i = 0; i < ARRAY_SIZE(fonts); i++)
++        if (fonts[i].name == name && fonts[i].dpi == dpi && is_same_theme(&fonts[i], file)) break;
++    if (i < ARRAY_SIZE(fonts) && fonts[i].keys == keys && fonts[i].values == values)
++    {
++        ret = fonts[i].ret;
++        if (ret) *font = fonts[i].font;
++    }
++    else
++    {
++        known = &fonts[i < ARRAY_SIZE(fonts) ? i : next++ % ARRAY_SIZE(fonts)];
++        known->name = NULL;
++        ret = profile_font(file, dc, name, font);
++        known->keys = keys;
++        known->values = values;
++        known->dpi = dpi;
++        known->ret = ret;
++        if (ret) known->font = *font;
++        wcscpy(known->path, file->szThemeFile);
++        wcscpy(known->color, file->pszSelectedColor);
++        wcscpy(known->size, file->pszSelectedSize);
++        known->name = name;
++    }
++    ReleaseSRWLockExclusive(&lock);
++    if (screen) ReleaseDC(NULL, screen);
++    return ret;
++}
++
+ BOOL UXTHEME_GetExternalFont(HTHEME theme, HDC dc, int id, LOGFONTW *font)
+ {
+     PTHEME_CLASS cls = MSSTYLES_GetActiveThemeClass(theme);
+-    return cls && profile_font(cls->tf, dc, font_name(id), font);
++    return cls && known_profile_font(cls->tf, dc, font_name(id), font);
+ }
+ 
+ BOOL UXTHEME_GetExternalPartFont(HTHEME theme, HDC dc, int part, int state,
+@@ -129,20 +199,20 @@ BOOL UXTHEME_GetExternalPartFont(HTHEME theme, HDC dc, int part, int state,
+     if (!cls || property != TMT_FONT) return FALSE;
+     if (!lstrcmpiW(cls->szAppName, L"Start") && !lstrcmpiW(cls->szClassName, L"Button")
+         && part == BP_PUSHBUTTON && state >= 0 && state <= PBS_DEFAULTED)
+-        return profile_font(cls->tf, dc, L"StartFont", font);
++        return known_profile_font(cls->tf, dc, L"StartFont", font);
+     if (!lstrcmpiW(cls->szAppName, L"TrayNotify") && !lstrcmpiW(cls->szClassName, L"Clock")
+         && part == CLP_TIME && state == CLS_NORMAL)
+-        return profile_font(cls->tf, dc, L"ClockFont", font);
++        return known_profile_font(cls->tf, dc, L"ClockFont", font);
+     if (!lstrcmpiW(cls->szAppName, L"TaskBand") && !lstrcmpiW(cls->szClassName, L"Toolbar")
+         && ((!part && state >= 0 && state <= TS_OTHERSIDEHOT)
+             || (part == TP_BUTTON && state >= TS_NORMAL && state <= TS_OTHERSIDEHOT)))
+-        return profile_font(cls->tf, dc, L"TaskFont", font);
++        return known_profile_font(cls->tf, dc, L"TaskFont", font);
+     /* The Start panel's user name and All Programs labels (public
+      * GetThemeFont on the Japanese XP reference: MS UI Gothic bold). */
+     if (!cls->szAppName[0] && !lstrcmpiW(cls->szClassName, L"StartPanel") && !state)
+     {
+-        if (part == SPP_USERPANE) return profile_font(cls->tf, dc, L"StartUserFont", font);
+-        if (part == SPP_MOREPROGRAMS) return profile_font(cls->tf, dc, L"StartProgramsFont", font);
++        if (part == SPP_USERPANE) return known_profile_font(cls->tf, dc, L"StartUserFont", font);
++        if (part == SPP_MOREPROGRAMS) return known_profile_font(cls->tf, dc, L"StartProgramsFont", font);
+     }
+     return FALSE;
+ }
