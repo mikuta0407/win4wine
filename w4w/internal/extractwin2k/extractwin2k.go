@@ -47,7 +47,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 46
+const ExtractVersion = 47
 
 type bitmap struct{ stem, ja, en string }
 
@@ -93,6 +93,8 @@ func concat(lists ...[]file) []file {
 // files is FILES: each file and the group (folder) it goes to, in order.
 var files = concat(
 	group("setup", "hivedef.inf"), group("setup", "hivesft.inf"), group("setup", "hivesys.inf"),
+	// The file types (`w4w win2k`).
+	group("setup", "hivecls.inf"),
 	group("setup", "syssetup.inf"), group("setup", "inseng.dll"),
 	// The Accessibility component, installed by default: the mouse
 	// pointer schemes and their cursor files (cursor_files()).
@@ -331,6 +333,8 @@ var files = concat(
 	group("resources", "setupapi.dll"),
 	// The desktop's browser icon is read from the local module as data.
 	group("resources", "mshtml.dll"),
+	// The icons of pages, pictures, sounds and videos.
+	group("resources", "iexplore.exe"), group("resources", "quartz.dll"),
 	// The screen savers a Windows 2000 Professional setup installs (its
 	// LAYOUT.INF), besides logon.scr in the cpl group. `w4w win2k`
 	// puts them where the Screen Saver tab looks, as the XP shell does.
