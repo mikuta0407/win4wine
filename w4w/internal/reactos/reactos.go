@@ -50,7 +50,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 15
+	VERSION = 16
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -410,6 +410,60 @@ func (p *prefix) folderOptions(assets string) {
 	p.regeditAll("folder.reg", []string{xpreg.HiveEntries(text, "HKLM", []string{key}, xpreg.Options{})})
 }
 
+// fileTypes are ReactOS's file types that Wine does not register, as far as
+// this prefix has the programs that open them.
+var fileTypes = []struct {
+	class      string
+	extensions []string
+}{
+	{"txtfile", []string{".txt", ".log", ".c", ".cpp", ".h", ".hpp"}},
+	{"batfile", []string{".bat"}}, {"cmdfile", []string{".cmd"}}, {"regfile", []string{".reg"}},
+	{"bmpfile", []string{".bmp", ".dib"}}, {"jpegfile", []string{".jpg", ".jpeg", ".jpe", ".jfif"}},
+	{"pngfile", []string{".png"}}, {"giffile", []string{".gif"}}, {"TIFImage.Document", []string{".tif", ".tiff"}},
+	{"dllfile", []string{".dll"}}, {"sysfile", []string{".sys"}}, {"drvfile", []string{".drv"}},
+	{"ocxfile", []string{".ocx"}}, {"tlbfile", []string{".tlb"}}, {"nlsfile", []string{".nls"}},
+	{"vxdfile", []string{".vxd", ".386"}}, {"dbfile", []string{".db"}},
+	{"curfile", []string{".cur"}}, {"anifile", []string{".ani"}},
+}
+
+// registerFileTypes registers fileTypes from ReactOS's own registry.inf. An
+// extension that the prefix has, of a program installed since, stays.
+func (p *prefix) registerFileTypes(assets string) {
+	inf := pypath.Join(assets, "inf/registry.inf")
+	if !shellprefix.IsFile(inf) {
+		return
+	}
+	text, ok := firstContaining(infTexts(inf), `HKCR,".txt"`)
+	if !ok {
+		return
+	}
+	present := ""
+	for _, hive := range []string{"system.reg", "user.reg"} {
+		present += pystr.Lower(shellprefix.ReadTextReplace(filepath.Join(p.Path, hive)))
+	}
+	var keys []string
+	for _, t := range fileTypes {
+		var missing []string
+		for _, extension := range t.extensions {
+			if !strings.Contains(present, `[software\\classes\\`+extension+"]") {
+				missing = append(missing, extension)
+			}
+		}
+		if len(missing) > 0 {
+			keys = append(append(keys, missing...), t.class)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	paint := `C:\reactos\apps\mspaint.exe`
+	p.regeditAll("types.reg", []string{xpreg.HiveEntries(text, "HKCR", keys, xpreg.Options{Renames: []xpreg.Rename{
+		// The image viewer is not extracted: Paint opens the pictures.
+		{Old: `rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1`, New: paint + ` "%1"`},
+		{Old: `%SystemRoot%\system32\mspaint.exe`, New: paint},
+	}})})
+}
+
 func (p *prefix) network(assets string) {
 	settings, inf := pypath.Join(assets, "settings"), pypath.Join(assets, "inf/nettcpip.inf")
 	if !shellprefix.IsFile(filepath.Join(settings, "netshell.dll")) || !shellprefix.IsFile(inf) {
@@ -501,6 +555,9 @@ func (p *prefix) registrations() {
 	}()
 	p.regDefault(`HKCR\Folder\shell\open\command`, `C:\ros\ros-explorer.exe "%1"`, 0)
 	p.regDefault(`HKCR\Folder\shell\explore\command`, `C:\ros\ros-explorer.exe /e,"%1"`, 0)
+	// Only the commands, as in ReactOS's hivecls.inf: through the ddeexec of
+	// Wine's wine.inf a folder typed in the Run dialog did not open.
+	p.Try("reg", "delete", `HKCR\Folder\shell\open\ddeexec`, "/f")
 	for _, extension := range []string{".exe", ".com"} {
 		p.regDefault(`HKCR\`+extension, "exefile", 0)
 	}
@@ -823,6 +880,7 @@ func create(assets, dest, home, wine, lang, themeName string) {
 		p.powerSchemes(assets)
 		p.pointerSchemes(assets)
 		p.folderOptions(assets)
+		p.registerFileTypes(assets)
 		p.network(assets)
 		p.volumeLines()
 		p.appearance(themeName)
@@ -947,6 +1005,7 @@ func stage(dest, wine string) {
 	p.powerSchemes(configString(config, "assets"))
 	p.pointerSchemes(configString(config, "assets"))
 	p.folderOptions(configString(config, "assets"))
+	p.registerFileTypes(configString(config, "assets"))
 	p.network(configString(config, "assets"))
 	p.volumeLines()
 	p.apps(configString(config, "assets"))

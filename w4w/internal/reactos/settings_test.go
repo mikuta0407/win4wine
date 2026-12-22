@@ -250,6 +250,28 @@ func TestPowerSchemesKept(t *testing.T) {
 	}
 }
 
+// ReactOS's file types are added where the prefix has none of its own.
+func TestFileTypes(t *testing.T) {
+	p, wine := fakePrefix(t, "en")
+	assets := t.TempDir()
+	inf := "[AddReg]\r\nHKCR,\".txt\",\"\",0x00000000,\"txtfile\"\r\nHKCR,\".bat\",\"\",0x00000000,\"batfile\"\r\n" +
+		"HKCR,\"batfile\",\"\",0x00000000,\"ReactOS Batch File\"\r\nHKCR,\".bmp\",\"\",0x00000000,\"bmpfile\"\r\n" +
+		"HKCR,\"bmpfile\\shell\\open\\command\",\"\",0x00000000,\"rundll32.exe %SystemRoot%\\system32\\shimgvw.dll,ImageView_Fullscreen %1\"\r\n"
+	if err := os.MkdirAll(filepath.Join(assets, "inf"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := textenc.WriteUTF16(filepath.Join(assets, "inf/registry.inf"), inf); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, filepath.Join(p.Path, "system.reg"), "\n[Software\\\\Classes\\\\.bat] 1\n")
+	p.registerFileTypes(assets)
+	regs := imported(t, wine)
+	if len(regs) != 1 || !strings.Contains(regs[0], `CLASSES_ROOT\.txt]`) || strings.Contains(regs[0], "batfile") ||
+		!strings.Contains(regs[0], `@="C:\\reactos\\apps\\mspaint.exe \"%1\""`) {
+		t.Errorf("%q", regs)
+	}
+}
+
 func sha(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
