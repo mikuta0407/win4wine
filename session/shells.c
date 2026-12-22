@@ -25,6 +25,20 @@ const Shell *shell_find(const char *key)
     return NULL;
 }
 
+char **session_variables(char **env)
+{
+    env = g_environ_unsetenv(env, "WIN4WINE_SESSION_VARIABLES");
+    GString *names = g_string_new(NULL);
+    for (size_t i = 0; env[i]; i++) {
+        const char *end = strchr(env[i], '=');
+        if (end && end != env[i])
+            g_string_append_printf(names, "%s%.*s", names->len ? ";" : "", (int)(end - env[i]), env[i]);
+    }
+    env = g_environ_setenv(env, "WIN4WINE_SESSION_VARIABLES", names->str, TRUE);
+    g_string_free(names, TRUE);
+    return env;
+}
+
 char **shell_environment(char **env, const Shell *shell, const char *wine, const char *prefix, const char *locale,
                          const char *settings)
 {
@@ -78,5 +92,5 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
         env = g_environ_setenv(env, "LANG", locale, TRUE);
         env = g_environ_setenv(env, "LC_ALL", locale, TRUE);
     }
-    return env;
+    return session_variables(env);
 }

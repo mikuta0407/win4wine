@@ -1950,9 +1950,10 @@ static void setup(const char *config_path)
     if (S.linux_font) {
         char *fonts = font_config();
         S.env = env_set(S.env, "FONTCONFIG_FILE", fonts);
-        S.wine_envs->pdata[0] = S.env;
         g_free(fonts);
     }
+    S.env = session_variables(S.env);
+    S.wine_envs->pdata[0] = S.env;
     status("starting");
 }
 
