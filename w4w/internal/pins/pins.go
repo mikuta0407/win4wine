@@ -360,6 +360,10 @@ func containsFold(list []string, s string) bool {
 // whether it ran in this prefix. From regedit's export: reg query writes
 // the console's code page.
 func recentPins(env []string, wine string) ([]string, bool) {
+	// Not in a new prefix: regedit would show an error there and wait for its OK.
+	if !hasKey(env, wine, recent) {
+		return nil, false
+	}
 	temp, err := os.MkdirTemp("", "tmp")
 	must(err)
 	defer os.RemoveAll(temp)
@@ -409,6 +413,13 @@ func rot13(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// hasKey is whether the key KEY of HKEY_CURRENT_USER is there.
+func hasKey(env []string, wine, key string) bool {
+	status, err := winerun.Run(winerun.Opts{Env: env, Stdout: winerun.Discard, Stderr: winerun.Discard}, wine,
+		"reg", "query", strings.Replace(key, "HKEY_CURRENT_USER", "HKCU", 1))
+	return err == nil && status == 0
 }
 
 // used is whether XP's usage data has a shortcut. reg query writes the
