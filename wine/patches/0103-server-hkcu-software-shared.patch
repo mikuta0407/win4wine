@@ -1,5 +1,5 @@
 From: Codex <codex@localhost>
-Subject: [PATCH] server: share HKCU\Software between the 32-bit and 64-bit views
+Subject: [PATCH] server, kernelbase: share HKCU\Software between the 32-bit and 64-bit views
 
 Purpose: keep 32-bit programs on the user's settings (Wine's X11 driver
 settings and the active visual style among them) after 64-bit software
@@ -13,17 +13,54 @@ parent, so once Windows 7's explorer had made HKCU\Software\Wow6432Node,
 32-bit programs saw an empty HKCU\Software: the session's proxy windows
 lost Wine's "Decorated"="N" (their frames shrank on every move) and the
 visual style (classic caption buttons), and Wine set up its font links
-again from the 32-bit view.
+again from the 32-bit view. kernelbase looks for the views itself when it
+creates several levels at once: Software\A\B went to Software\Wow6432Node\A\B,
+and opening Software\A\B did not find it.
 Change: a Wow6432Node directly in HKCU\Software does not redirect;
-HKCU\Software\Classes and HKLM keep their views.
+HKCU\Software\Classes and HKLM keep their views. kernelbase does the same.
 Evidence: in a Windows 7 shell prefix whose HKCU\Software\Wow6432Node
 exists, the proxy windows of Linux applications keep their size and the
-themed caption buttons in later sessions.
+themed caption buttons in later sessions. tests/hkcu-software.c, 32 and 64 bit.
 Scope: prefixes with HKCU\Software\Wow6432Node; others behave as before.
 ---
- server/registry.c | 15 ++++++++++++++-
- 1 file changed, 14 insertions(+), 1 deletion(-)
-
+diff --git a/dlls/kernelbase/registry.c b/dlls/kernelbase/registry.c
+--- a/dlls/kernelbase/registry.c
++++ b/dlls/kernelbase/registry.c
+@@ -151,6 +151,22 @@
+     return ret;
+ }
+ 
++/* Software of a user, \Registry\User\SID\Software: both views share it, and a
++ * Wow6432Node in it is an ordinary key (server/registry.c does the same) */
++static BOOL is_user_software( HANDLE key )
++{
++    static const WCHAR user[] = L"\\Registry\\User\\", software[] = L"\\Software";
++    char buffer[512];
++    KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)buffer;
++    DWORD len, i, user_len = ARRAY_SIZE(user) - 1, software_len = ARRAY_SIZE(software) - 1;
++
++    if (NtQueryKey( key, KeyNameInformation, info, sizeof(buffer), &len )) return FALSE;
++    len = info->NameLength / sizeof(WCHAR);
++    if (len <= user_len + software_len || wcsnicmp( info->Name, user, user_len )) return FALSE;
++    for (i = user_len; i < len && info->Name[i] != '\\'; i++) /* the SID */;
++    return len - i == software_len && !wcsnicmp( info->Name + i, software, software_len );
++}
++
+ /* Open the Wow6432Node subkey of the specified key */
+ static HANDLE open_wow6432node( HANDLE key )
+ {
+@@ -160,6 +176,11 @@
+ 
+     InitializeObjectAttributes( &attr, &nameW, 0, key, NULL );
+     if (NtOpenKeyEx( &ret, MAXIMUM_ALLOWED | KEY_WOW64_64KEY, &attr, 0 )) return key;
++    if (is_user_software( key ))
++    {
++        NtClose( ret );
++        return key;
++    }
+     return ret;
+ }
+ 
 diff --git a/server/registry.c b/server/registry.c
 index bb7897e..5dd507c 100644
 --- a/server/registry.c
