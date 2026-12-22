@@ -67,6 +67,8 @@ helper() {
         exit 1
     fi
 }
+# Whole pictures on the monitor, no tearing (the supervisor runs it where a graphics card draws).
+helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-render xcb-shape xcb-xfixes"
 # logind's Lock signal and sleep, for the lock screen.
 helper logind-watch session/logind-watch.c gio-unix-2.0
 # XP's network drives taken off line while their server is away.

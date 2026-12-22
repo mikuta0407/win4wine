@@ -88,6 +88,7 @@ static struct {
     Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
     bool composite;
+    bool tear_free;
     GArray *wm_starts;
     char **shutdown_command, **reboot_command;
     Screen *guard;
@@ -1009,6 +1010,74 @@ static void start_wm(void)
     g_free(wm);
 }
 
+/* Whether a graphics card draws the screen, not a virtual machine's card or a
+ * plain framebuffer: one with a render node and none of these drivers. */
+static bool real_gpu(void)
+{
+    static const char *const virtual[] = { "virtio_gpu", "virtio-pci", "vmwgfx", "vboxvideo", "qxl", "bochs-drm", "cirrus",
+                                           "cirrus-qemu", "hyperv_drm", "simple-framebuffer", "vkms", "vgem", NULL };
+    bool found = false;
+    glob_t g;
+    if (glob("/sys/class/drm/renderD*/device/driver", 0, NULL, &g) != 0)
+        return false;
+    for (size_t i = 0; i < g.gl_pathc && !found; i++) {
+        char *driver = realpath(g.gl_pathv[i], NULL);
+        if (driver) {
+            char *name = g_path_get_basename(driver);
+            found = !g_strv_contains(virtual, name);
+            g_free(name);
+        }
+        free(driver);
+    }
+    globfree(&g);
+    return found;
+}
+
+/* session.json "tear_free": by default where a graphics card does the work. */
+static bool tear_free(Json *config)
+{
+    Json *value = json_get(config, "tear_free");
+    return value && value->type != J_NULL ? json_truthy(config, "tear_free", false) : real_gpu();
+}
+
+/* X draws straight into the picture that the monitor is showing, so a moving
+ * window's edges are out of line between two parts of the screen (tearing).
+ * bridge-wm/frames.c shows whole pictures in step with the monitor. */
+static Proc *start_frames(void)
+{
+    if (!S.tear_free || S.compositor)
+        return NULL;
+    char *program = bridge("frames");
+    Proc *p = NULL;
+    if (is_executable(program)) {
+        char **command = strv_new(program, NULL);
+        p = spawn(command, "frames");
+        g_strfreev(command);
+    } else
+        say("No %s: run bridge-wm/build.sh (scripts/setup.sh does)", program);
+    g_free(program);
+    return p;
+}
+
+/* Again when it ended, at most three times in two minutes; X then draws by
+ * itself. Not when it cannot work here (3), as with a compositing manager. */
+static Proc *restart_frames(Proc *ended, GArray *restarts)
+{
+    if (ended->status == 3) {
+        say("whole pictures are not available here; see frames.log");
+        return NULL;
+    }
+    double now = monotonic();
+    g_array_append_val(restarts, now);
+    while (restarts->len && now - g_array_index(restarts, double, 0) > 120)
+        g_array_remove_index(restarts, 0);
+    if (restarts->len > 3) {
+        say("frames keeps exiting; see frames.log");
+        return NULL;
+    }
+    return start_frames();
+}
+
 /* Wait until the WM manages the screen (_NET_SUPPORTING_WM_CHECK), or has
  * ended (check_wm then decides). */
 static void wait_wm(double timeout)
@@ -1599,12 +1668,14 @@ static void run(void)
         g_free(helper);
         watch_monitors();
     }
+    Proc *frames = start_frames();
     show_welcome("logon");
     if (!S.compositor) {
         start_wm();
         wait_wm(3);
         check_wm("at its start");
     }
+    GArray *frames_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     if (S.cursor_theme && !S.compositor) {
         char *xsetroot = which("xsetroot");
         if (xsetroot) {
@@ -1683,6 +1754,8 @@ static void run(void)
             check_wm("during the session");
             if (im && proc_poll(im))
                 im = restart_input_method(im_restarts);
+            if (frames && proc_poll(frames))
+                frames = restart_frames(frames, frames_restarts);
             bool has_tray = tray();
             if (has_tray && !ready) {
                 ready = true;
@@ -1715,8 +1788,8 @@ static void run(void)
             /* While the shell starts, its taskbar may get its class or size
              * without an event this client sees; check every second. */
             double next_due = run_due();
-            Proc *procs[] = { S.wm, im, proxy, shell };
-            wait_for(procs, 4, ready && missing < 0 ? next_due : 1);
+            Proc *procs[] = { S.wm, im, frames, proxy, shell };
+            wait_for(procs, 5, ready && missing < 0 ? next_due : 1);
         }
         if (S.stopping)
             break;
@@ -1742,6 +1815,7 @@ static void run(void)
     }
     g_array_free(crashes, TRUE);
     g_array_free(im_restarts, TRUE);
+    g_array_free(frames_restarts, TRUE);
 }
 
 static void close_session(void)
@@ -1892,6 +1966,7 @@ static void setup(const char *config_path)
      * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
     if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
+    S.tear_free = tear_free(S.config);
     Json *im = json_get(S.config, "input_method");
     if (im && im->type != J_NULL && !(im->type == J_STRING && !strcmp(im->string, "fcitx5")))
         fatal("Unsupported input_method");
