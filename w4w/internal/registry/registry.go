@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the profile's version: a prefix that has another is updated.
-const Version = 29
+const Version = 30
 
 // FontProfile is the key of our opt-in Japanese XP Luna font profile.
 const FontProfile = `HKCU\Software\Win4Wine\ThemeProfiles\JapaneseXPLuna`

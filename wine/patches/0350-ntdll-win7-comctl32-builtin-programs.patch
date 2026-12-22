@@ -15,13 +15,13 @@ Change: such a program (AppDefaults\<exe>\DllOverrides, else DllOverrides,
 comctl32 = builtin) keeps Wine's Common Controls 6 for the DLLs too.
 Scope: Windows 7 shell session only (patch 0127's redirection).
 ---
- dlls/ntdll/loader.c | 61 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/ntdll/loader.c | 61 ++++++++++++++++++++++++++++++++++++++++--
  1 file changed, 59 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c
-@@ -3314,6 +3314,60 @@
+@@ -3362,6 +3362,60 @@
      return ret;
  }
  
@@ -82,7 +82,7 @@ diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
  /***********************************************************************
   *	shell_comctl32
   *
-@@ -3323,7 +3377,9 @@
+@@ -3371,7 +3425,9 @@
   * DLLs (its shell32 and explorerframe in their file dialogs) take it from
   * C:\w7 (C:\w7\wow64 for 32-bit programs) when they ask for it in their own
   * manifest's context; the programs themselves keep Wine's assembly. A copy
@@ -92,8 +92,8 @@ diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
 + * assembly for its DLLs too.
   */
  /* win4wine: whether the process is one of Windows 7's own programs: an .exe
-  * that is not a Wine builtin, where Windows 7 keeps its programs (the Windows
-@@ -3374,7 +3430,8 @@
+  * that is not a Wine builtin, where Windows 7 keeps its programs
+@@ -3410,7 +3466,8 @@
          memcpy( path, image->Buffer, dir * sizeof(WCHAR) );
          wcscpy( path + dir, L"comctl32.dll" );
      }

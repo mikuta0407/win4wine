@@ -22,6 +22,7 @@ import (
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/registry"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xattr"
 	"win4wine/w4w/internal/xpschemes"
@@ -139,6 +140,9 @@ func Prepare(prefix, wine string) {
 		// again; on a slow or busy machine it takes minutes.
 		must(runT(600*time.Second, "wineboot", "-u"))
 	}
+	if disablesMscoree(prefix) {
+		must(run("reg", "delete", `HKCU\Software\Wine\DllOverrides`, "/v", "mscoree", "/f"))
+	}
 	must(registry.Install(run, exists, Language(prefix)))
 	current = ""
 	if pyshutil.IsFile(timestamp) {
@@ -147,6 +151,14 @@ func Prepare(prefix, wine string) {
 	temp := version + ".tmp"
 	must(xputil.WriteText(temp, fmt.Sprintf("%d %s\n", registry.Version, current)))
 	must(os.Rename(temp, version))
+}
+
+// disablesMscoree tells whether the prefix still disables mscoree for every
+// program, as registry profiles before 30 did: .NET 5 and later need Wine's.
+// Another value ("native") is the user's own.
+func disablesMscoree(prefix string) bool {
+	overrides := shellprefix.RegistryValues(filepath.Join(prefix, "user.reg"), `Software\\Wine\\DllOverrides`)
+	return overrides["mscoree"] == `""`
 }
 
 func getenv(name, def string) string {

@@ -32,4 +32,10 @@ const Shell *shell_find(const char *key);
 char **shell_environment(char **env, const Shell *shell, const char *wine, const char *prefix, const char *locale,
                          const char *settings);
 
+/* ENV (consumed) with the names of its variables in WIN4WINE_SESSION_VARIABLES:
+ * the shell makes its environment anew from the registry when an installer
+ * changes PATH, and Wine's ntdll keeps these (Wine patch 0401). For the
+ * finished environment; shell_environment() has done it for its own. */
+char **session_variables(char **env);
+
 #endif

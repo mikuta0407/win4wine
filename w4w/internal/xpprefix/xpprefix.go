@@ -253,9 +253,7 @@ func registry() *Reg {
 	r.Add(`HKCU\Software\Wine`, "Version", "winxp")
 	r.Add(`HKCU\Software\Wine\Drivers`, "Graphics", "x11")
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "win4wine-controls", "builtin")
-	for _, dll := range []string{"mscoree", "mshtml"} {
-		r.Add(`HKCU\Software\Wine\DllOverrides`, dll, "")
-	}
+	r.Add(`HKCU\Software\Wine\DllOverrides`, "mshtml", "")
 	// XP's Internet Explorer 6 (and our Linux browser stand-in, helpers/iexplore.c,
 	// also named iexplore.exe) instead of Wine's; IE6's engine is native in it only.
 	IERegistry(r)

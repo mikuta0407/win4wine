@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 400 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 401 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -540,7 +540,7 @@ Windows 7 のコントロール パネルとそのアプレット（日付と時
 | 0346 | shell32: Windows 7 のセッションで、引数の無い「電源オプション」（`control powercfg.cpl`）は、powercpl.dll のページが登録されていればコントロール パネルの窓のページを開き、無ければ `powercfg.cpl,,3`（詳細設定）として開く。前は Windows 7 のコントロール パネルの窓のページを開こうとして何も出なかった | Windows 7 のセッション |
 | 0347 | netjoin: Windows 7 の netid.dll（システムのプロパティの「コンピューター名」タブ）が import する netjoin.dll と `NetpDomainJoinLicensingCheck`。Windows 7 Professional で測ったとおり、引数に関わらず 0 を返し、何も書かない。前は netjoin.dll が無く、タブが出なかった | すべて |
 | 0348 | netapi32: `NetpwNameValidate`。名前の種類（1〜13）ごとの使えない文字、長さの上限、空の名前、点と空白だけの名前、フラグを Windows 7 で測ったとおりに判定する（正しければ 0、正しくなければ `ERROR_INVALID_NAME`、知らない種類やフラグは `ERROR_INVALID_PARAMETER`）。前はスタブで、Windows 7 の「コンピューター名/ドメイン名の変更」の OK で落ちていた | すべて |
-| 0349 | ntdll: Windows 7 のセッションで、Windows 7 自身のプログラム（Wine のものでない .exe で、Windows のディレクトリ、`C:\w7`、Program Files の Windows NT と Microsoft Games にあるもの）も Windows 7 の Common Controls 6 を使う。システムのプロパティ（`SystemProperties*.exe`）のシートとページ（自分のマニフェストを持つ netid.dll が作るページ）を同じ Common Controls にし、prefix に入れた電卓、ペイント、WordPad、ゲームが動く。前はシートが Wine の、ページが Windows 7 の Common Controls で、Wine の PropertySheetW がページを写そうとして落ちていた。電卓は Wine の comctl32 に無い序数 392 を呼んで終わっていた | Windows 7 のセッション |
+| 0349 | ntdll: Windows 7 のセッションで、Windows 7 自身のプログラム（Wine のものでない .exe で、Windows のディレクトリ、`C:\w7`、Program Files の Windows NT と Microsoft Games にあるもの）も Windows 7 の Common Controls 6 を使う。0127 の「Windows 7 の DLL」も同じ場所と Common Files の System にあるものに限る（.NET の Windows フォームは自分の DLL のマニフェストをプログラム全体に使うので、Windows 7 の Common Controls でボタンを作って落ちていた）。システムのプロパティ（`SystemProperties*.exe`）のシートとページ（自分のマニフェストを持つ netid.dll が作るページ）を同じ Common Controls にし、prefix に入れた電卓、ペイント、WordPad、ゲームが動く。前はシートが Wine の、ページが Windows 7 の Common Controls で、Wine の PropertySheetW がページを写そうとして落ちていた。電卓は Wine の comctl32 に無い序数 392 を呼んで終わっていた | Windows 7 のセッション |
 | 0350 | ntdll: comctl32 を builtin で読むプログラム（Windows 7 のセッションの Wine のプログラム。control.exe など）は、Windows 7 の DLL が Common Controls 6 を求めても Wine の Common Controls 6 のままにする（前は 0127 が Windows 7 のものに向けて Wine の版 5 が読まれ、Edit が無くてマウスの「ハードウェア」タブが空だった） | Windows 7 のシェル |
 | 0351 | user32: Windows 7 のセッションで、`LoadImage` が 32bit のビットマップを大きさを変えて読むとき、`HALFTONE` でなく画素を繰り返して縮め、アルファを残す（Windows 7 で測ったとおり）。前はアルファが消え、Windows 7 のコントロール パネルの窓（shell32 の DirectUI）の絵が透明になって窓が空だった | Windows 7 のセッション |
 | 0352 | slc: `SLIsWindowsGenuineLocal` と、`SLGetSLIDList`・`SLGetPKeyInformation`・`SLGetProductSkuInformation`（Wine のほかのライセンスの問い合わせと同じく `SL_E_RIGHT_NOT_GRANTED`）、`SLRegisterEvent`・`SLUnregisterEvent`（成功）。型は SDK の文書のとおり。Windows 7 の「システム」のページ（systemcpl.dll）が import する。前は無いか例外を出すスタブで、ページの窓が落ちていた | すべて |
@@ -611,6 +611,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0399 | dlls: シェルのデスクトップと窓をモニター 2 台で。`PaintDesktop` はモニターごとにそのモニターの壁紙を描く（並べて表示は全体にまたがる。前は XP と Windows 2000 の 2 台目が白かった）。`PaintMonitor` はスクリーン座標で描く（主モニターの左に置くと Windows 7 の壁紙がずれた）。モニターのハンドルは配置から作り、配置が変わると変わる（Windows 7 のデスクトップが前の配置の壁紙を出していた）。winex11 は仮想スクリーンの角がルートで動くと窓を置き直す（タスクバーや窓が別のモニターに出ていた） | あり |
 | 0400 | win32u: 回したモニター。Windows 7 の「画面の解像度」の「向き」は、回す前の大きさと新しい向き（縦なら 1024x768 と DMDO_90）で頼むので、モードが見つからないときは幅と高さを入れ替えて探す（前は「ディスプレイの設定を保存できません」）。縦にしたモニターは、全部の向きを返すモード一覧（EDS_ROTATEDMODE）と QueryDisplayConfig のソース・ターゲットで回す前の大きさにする（Windows と同じ。前はこのページで縦のモニターが横長の絵と「1280 × 800 (推奨)」になっていた）。画面が変わったら、シェルの窓を全体に描き直す（主モニターを縦にすると XP の壁紙が前の横向きのまま残っていた） | あり |
+
+### 環境変数の作り直し（0401）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0401 | ntdll: シェルが環境変数を作り直しても（インストーラーが PATH を変えて `WM_SETTINGCHANGE "Environment"` を送ったとき）、セッションの変数（`WINE*`、`WIN4WINE_*`、supervisor が `WIN4WINE_SESSION_VARIABLES` に並べた Linux の変数、XP と 2000 のシェルが知らない `ProgramFiles(x86)` など）を残す。前は次のログオンまで、XP の通知領域のアイコンの背景が黒くなり、「ファイル名を指定して実行」からプログラムが起動しなかった。レジストリから消した変数は消える | あり |
 
 ## 並び順の考え方
 
