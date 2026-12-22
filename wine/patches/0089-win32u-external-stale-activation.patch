@@ -45,7 +45,9 @@ thread ignores the deactivation of one of its windows when the
 foreground went to another window of the same thread; that window's
 activation deactivates the old one. SetFocus does not make a hidden
 top-level window the foreground window; it activates it in its thread
-only, as on Windows.
+only, as on Windows. Such a window has got WM_NCACTIVATE with FALSE; when
+it becomes the foreground window later, it gets it with TRUE (ReactOS's
+Run dialog had the title bar of an inactive window).
 Evidence: right-clicking a taskbar button after the desktop's and the
 taskbar's context menus opened a black jump list in 3 of 4 fresh nested
 sessions; with the change 4 of 4 showed it. The XP shell's Start menu
@@ -79,7 +81,19 @@ index 925cd10..726081f 100644
  
  WINE_DEFAULT_DEBUG_CHANNEL(win);
  WINE_DECLARE_DEBUG_CHANNEL(keyboard);
-@@ -2268,7 +2269,12 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
+@@ -2098,6 +2099,11 @@
+     if (previous == hwnd)
+     {
+         if (prev) *prev = hwnd;
++        /* win4wine: activated before it had the foreground (a hidden window,
++         * see NtUserSetFocus), it has painted itself inactive */
++        if (hwnd && win4wine_external_shell() && !(win_get_flags( hwnd ) & WIN_NCACTIVATED) &&
++            hwnd == NtUserGetForegroundWindow())
++            send_message( hwnd, WM_NCACTIVATE, TRUE, 0 );
+         goto done;
+     }
+ 
+@@ -2268,7 +2274,12 @@
          if (call_hooks( WH_CBT, HCBT_SETFOCUS, (WPARAM)hwnd, (LPARAM)previous, 0 )) return 0;
  
          /* activate hwndTop if needed. */
@@ -93,7 +107,7 @@ index 925cd10..726081f 100644
          if (hwndTop != active)
          {
              if (!set_active_window( hwndTop, NULL, FALSE, FALSE, 0 )) return 0;
-@@ -2304,6 +2310,9 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+@@ -2304,6 +2315,9 @@
      BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
      DWORD new_thread_id;
      HWND previous = 0;
@@ -103,7 +117,7 @@ index 925cd10..726081f 100644
  
      if (mouse) hwnd = get_full_window_handle( hwnd );
      new_thread_id = get_window_thread( hwnd, NULL );
-@@ -2331,11 +2340,16 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+@@ -2331,11 +2345,16 @@
          else if (send_msg_new)  /* old window belongs to us but new one to other thread */
              ret = set_active_window( 0, NULL, mouse, TRUE, new_thread_id );
  
