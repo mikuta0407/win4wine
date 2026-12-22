@@ -61,6 +61,10 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
   `CDefView::OnChangeNotify` はそれを自分の項目として足すため、ドライブが増えると開いているフォルダの窓に「E:\」の項目が
   出ていました。マスク `SHCNE_GLOBALEVENTS` からこのビットを外し、マイ コンピュータの窓とフォルダのツリーにだけ届けます。
   取り出したファイル（`w4w extract-reactos`）はそのままで、prefix の `C:\ros\native` の写しを直します。
+- ファイルの種類: `.txt`、`.bat`、`.reg`、`.bmp`、`.png`、`.dll` など、Wine が登録しない拡張子を、ReactOS の `registry.inf` から
+  登録します（prefix にある拡張子は変えません）。画像はペイントで開きます（ReactOS の画像ビューア shimgvw.dll は取り出しません）。
+  フォルダの「開く」は ReactOS と同じくコマンドだけにし、Wine の `wine.inf` の `ddeexec` は消します（「Run」に入れた
+  フォルダが開きませんでした）。
 - `w4w reactos stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録を入れ直します。
 
 ## セッション
