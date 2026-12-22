@@ -21,7 +21,7 @@ SHA-256 を確かめて、ISO から次のものだけを `.local/assets-reactos
 | `explorer.exe` | `C:\ros\ros-explorer.exe` として置くシェル |
 | `shell32`、`browseui`、`shdocvw`、`shlwapi`、`comctl32`（5 と 6）、`zipfldr` | ros-explorer.exe だけが使う DLL |
 | `msgina` | 「シャットダウン」と「ログオフ」のダイアログ |
-| `tahoma`、`tahomabd`、`Marlett`、`DroidSansFallback` | ReactOS の自由なフォント（日本語の字は DroidSansFallback） |
+| `tahoma`、`tahomabd`、`Marlett`、`DroidSansFallback` | ReactOS の自由なフォント（日本語の字は DroidSansFallback。.NET の WPF はこのフォントを探さないので、WPF のプログラムの日本語は□になる） |
 | `user32.dll` | カーソルだけを読み、X のカーソルテーマ `win4wine-reactos` を作ります |
 | `Nebula.bmp` | ReactOS の既定の壁紙 |
 | `lautus`、`lunar`、`mizu` の `.msstyles` | 任意のテーマ（既定はクラシック） |

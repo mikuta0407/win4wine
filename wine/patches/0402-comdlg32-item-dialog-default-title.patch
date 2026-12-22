@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comdlg32: Give file dialogs their default title for an empty one
+
+Purpose: the file dialogs of Windows Forms programs have a title.
+Windows behavior: "If the title is an empty string, the system uses a
+default title, which is either "Save As" or "Open"" (Microsoft's
+documentation of FileDialog.Title). Windows Forms passes its Title to
+IFileDialog::SetTitle also when the program sets none.
+Wine before: SetTitle("") left the title bar empty, and a save dialog whose
+program sets no title was "Save".
+Change: an empty title is the default one: the dialog template's "Open",
+"Save As" or, for folders, "Select Folder".
+Evidence: OpenFileDialog, SaveFileDialog and FolderBrowserDialog of a .NET 10
+program, 64-bit and 32-bit, in the Windows 7 and XP sessions.
+Scope: every program.
+---
+ dlls/comdlg32/itemdlg.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -2997,13 +2997,25 @@
+     return *pszName ? S_OK : E_FAIL;
+ }
+ 
++/* The title of a dialog whose program gives none, or NULL for the template's ("Open"). */
++static WCHAR *default_title( const FileDialogImpl *This )
++{
++    WCHAR buf[64];
++    UINT id;
++
++    if (This->options & FOS_PICKFOLDERS) id = IDS_SELECT_FOLDER;
++    else if (This->dlg_type == ITEMDLG_TYPE_SAVE) id = IDS_SAVE_AS;
++    else return NULL;
++    return LoadStringW(COMDLG32_hInstance, id, buf, ARRAY_SIZE(buf)) ? StrDupW(buf) : NULL;
++}
++
+ static HRESULT WINAPI IFileDialog2_fnSetTitle(IFileDialog2 *iface, LPCWSTR pszTitle)
+ {
+     FileDialogImpl *This = impl_from_IFileDialog2(iface);
+     TRACE("%p (%s)\n", This, debugstr_w(pszTitle));
+ 
+     LocalFree(This->custom_title);
+-    This->custom_title = StrDupW(pszTitle);
++    This->custom_title = pszTitle && *pszTitle ? StrDupW(pszTitle) : default_title(This);
+     update_control_text(This);
+ 
+     return S_OK;
+@@ -5046,7 +5058,7 @@
+         fdimpl->options = FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+ 
+         LoadStringW(COMDLG32_hInstance, IDS_SAVE, buf, ARRAY_SIZE(buf));
+-        fdimpl->custom_title = StrDupW(buf);
++        fdimpl->custom_title = default_title(fdimpl);
+         fdimpl->custom_okbutton = StrDupW(buf);
+     }
+ 
