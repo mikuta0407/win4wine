@@ -2914,7 +2914,7 @@ index 0000000..cb2c115
 +
 +/*
 + * Wine asks to activate a window that it shows without activation once
-+ * it gets the foreground (a starting program's window: Wine 0242), and
++ * it gets the foreground (a starting program's window: Wine 0248), and
 + * may do so after X mapped it but before the view maps (its first
 + * buffer); the request then activates it as it maps. The desktop and the
 + * taskbar too: Windows 2000's desktop (Progman) maps after its taskbar,

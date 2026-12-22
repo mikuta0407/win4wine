@@ -1006,7 +1006,7 @@ static unsigned long owner_of(unsigned long xid)
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0231). Never share the
+ * not refused and waits for no other thread (Wine 0237). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
@@ -1072,7 +1072,7 @@ static BOOL minimized_frame(HWND hwnd)
  *
  * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
  * taskbar button, which gave the taskbar the X focus, so the WM chose no
- * window): as on Windows, and as Wine 0243 does for Wine windows, the next
+ * window): as on Windows, and as Wine 0249 does for Wine windows, the next
  * window in the Z order becomes active. The minimized frame stayed the
  * foreground window and took the keys. Not for a frame that is minimized
  * already: the taskbar activates it first to restore it. On Wayland the

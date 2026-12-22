@@ -358,7 +358,7 @@ var xpClasses = []struct {
 		"{95ce8412-7027-11d1-b879-006008059382}", "{7febaf7c-18cf-11d2-993f-00a0c91f3880}"}},
 	// Search: its toolbar button and Start menu item, its pane, and the
 	// completion of what is typed into it, which Wine registers to its shell32
-	// (Wine 0404 gives it to other programs from its browseui).
+	// (Wine 0230 gives it to other programs from its browseui).
 	{"browseui.dll", []string{"{169a0691-8df9-11d1-a1c4-00c04fd75d13}", "{21569614-b795-46b1-85f4-e737a8dc09ad}",
 		"{00bb2763-6a77-11d0-a535-00c04fd7d062}", "{00bb2764-6a77-11d0-a535-00c04fd7d062}",
 		"{00bb2765-6a77-11d0-a535-00c04fd7d062}", "{03c036f1-a186-11d0-824a-00aa005b4383}",

@@ -1,0 +1,134 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a maximized window shows on its own monitor only
+
+Purpose: with two monitors, nothing of a window maximized on one is on the
+other.
+Windows behavior: a maximized window's borders lie outside its monitor.
+Since Vista, the Desktop Window Manager does not show them on the monitor
+beside it; before, on Windows 2000 and XP, they were a sliver there (The Old
+New Thing, 2012-03-26:
+https://devblogs.microsoft.com/oldnewthing/20120326-00/?p=8003). Every shell
+gets the later behavior here: the window's rectangle, which programs may
+rely on, stays the same.
+Wine before: the borders showed on it, 8 pixels wide with Windows 7's frame,
+for Wine's windows and for the frames of Linux windows.
+Change: the shape that win32u gives a maximized top-level window's surface
+is cut to its monitor. GetWindowRgn does not tell of it. When the monitors
+change, WM_WINE_SURFACEREGION (wparam 1) has the maximized windows' shapes
+made again.
+Evidence: vm-fresh, X11, 1280x800 and 1024x768 side by side: with Notepad
+and Mousepad maximized on either, no pixel of the 12 columns beside it
+changed, in the XP, Windows 2000, Windows 7 and ReactOS shells; nor when
+the second monitor was plugged in after Notepad had been maximized (XP,
+Windows 2000, ReactOS).
+Scope: win4wine_external_shell(), more than one monitor.
+---
+ dlls/win32u/message.c        |  2 +-
+ dlls/win32u/sysparams.c      |  2 ++
+ dlls/win32u/win32u_private.h |  2 +-
+ dlls/win32u/window.c         | 35 ++++++++++++++++++++++++++++++++---
+ 4 files changed, 36 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 2aeccbeb..4a5a0564 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2309,7 +2309,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+         reload_sys_colors();
+         return 0;
+     case WM_WINE_SURFACEREGION:
+-        update_window_surface_region( hwnd );
++        update_window_surface_region( hwnd, !wparam );
+         return 0;
+     case WM_WINE_SETPIXELFORMAT:
+         set_window_pixel_format( hwnd, wparam, lparam );
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 23d58705..473172f3 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -4481,6 +4481,8 @@ static void move_windows_to_monitors( const struct monitor_places *before )
+         int width, height, len;
+ 
+         if (!(style & WS_VISIBLE) || (style & WS_MINIMIZE)) continue;
++        /* its borders are cut off at its monitor's edges (clip_to_monitor) */
++        if (style & WS_MAXIMIZE) send_notify_message( list[i], WM_WINE_SURFACEREGION, 1, 0, FALSE );
+         if (!get_window_rect( list[i], &rect, get_thread_dpi() )) continue;
+         if (!(old = find_monitor_place( before, &rect )) || find_monitor_place( &now, &rect )) continue;
+         /* the frames of Linux windows follow them, which the window manager moves */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 3919a50e..ca572c02 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -166,7 +166,7 @@ extern HBITMAP get_display_bitmap(void);
+ extern void reload_desk_wallpaper( HWND hwnd );
+ extern void reload_nc_metrics( HWND hwnd );
+ extern void reload_sys_colors(void);
+-extern void update_window_surface_region( HWND hwnd );
++extern void update_window_surface_region( HWND hwnd, BOOL child );
+ extern BOOL replace_cursor( HCURSOR target, HCURSOR source );
+ extern INT get_display_depth( UNICODE_STRING *name );
+ extern RECT get_display_rect( const WCHAR *display );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index bed404c1..b798c327 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2096,6 +2096,33 @@ static BOOL alpha_zero_window( HWND hwnd )
+     return (flags & LWA_ALPHA) && !alpha;
+ }
+ 
++/* win4wine: with more than one monitor, Windows (since Vista) does not show the
++ * borders of a maximized window, which lie outside its monitor, on the one beside
++ * it. GetWindowRgn does not tell of it. SHAPE may be 0, for the whole window. */
++static void clip_to_monitor( HWND hwnd, const WND *win, HRGN *shape )
++{
++    MONITORINFO info;
++    HRGN region;
++    RECT rect;
++
++    if (!win4wine_external_shell() || win->parent != get_desktop_window()) return;
++    if ((win->dwStyle & (WS_MAXIMIZE | WS_MINIMIZE)) != WS_MAXIMIZE) return;
++    if (get_system_metrics( SM_CMONITORS ) < 2) return;
++
++    info = monitor_info_from_rect( win->rects.window, get_dpi_for_window( hwnd ) );
++    if (!intersect_rect( &rect, &info.rcMonitor, &win->rects.visible )) return;
++    if (EqualRect( &rect, &win->rects.visible )) return;
++    /* the shape is relative to the visible rectangle */
++    OffsetRect( &rect, -win->rects.visible.left, -win->rects.visible.top );
++    region = NtGdiCreateRectRgn( rect.left, rect.top, rect.right, rect.bottom );
++    if (*shape)
++    {
++        NtGdiCombineRgn( *shape, *shape, region, RGN_AND );
++        NtGdiDeleteObjectApp( region );
++    }
++    else *shape = region;
++}
++
+ /***********************************************************************
+  *           update_surface_region
+  */
+@@ -2124,6 +2151,7 @@ static void update_surface_region( HWND hwnd )
+         if (win->dwExStyle & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
+         NtGdiDeleteObjectApp( region );
+     }
++    clip_to_monitor( hwnd, win, &shape );
+     window_surface_set_shape( win->surface, shape );
+ 
+     if (get_window_region( hwnd, TRUE, &region, &visible )) goto done;
+@@ -2164,13 +2192,14 @@ done:
+     release_win_ptr( win );
+ }
+ 
+-/* WM_WINE_SURFACEREGION (win4wine), in the toplevel's thread */
+-void update_window_surface_region( HWND hwnd )
++/* WM_WINE_SURFACEREGION (win4wine), in the toplevel's thread; CHILD: for a
++ * child of another process, else for a change of the monitors */
++void update_window_surface_region( HWND hwnd, BOOL child )
+ {
+     WND *win = get_win_ptr( hwnd );
+ 
+     if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+-    win->flags |= WIN_OTHER_PROCESS_CHILD;
++    if (child) win->flags |= WIN_OTHER_PROCESS_CHILD;
+     release_win_ptr( win );
+     update_surface_region( hwnd );
+ }
