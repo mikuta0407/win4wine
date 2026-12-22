@@ -360,6 +360,10 @@ func containsFold(list []string, s string) bool {
 // whether it ran in this prefix. From regedit's export: reg query writes
 // the console's code page.
 func recentPins(env []string, wine string) ([]string, bool) {
+	// Not in a new prefix: regedit would show an error there and wait for its OK.
+	if !hasKey(env, wine, recent) {
+		return nil, false
+	}
 	temp, err := os.MkdirTemp("", "tmp")
 	must(err)
 	defer os.RemoveAll(temp)
@@ -411,14 +415,29 @@ func rot13(s string) string {
 	}, s)
 }
 
+// hasKey is whether the key KEY of HKEY_CURRENT_USER is there.
+func hasKey(env []string, wine, key string) bool {
+	status, err := winerun.Run(winerun.Opts{Env: env, Stdout: winerun.Discard, Stderr: winerun.Discard}, wine,
+		"reg", "query", strings.Replace(key, "HKEY_CURRENT_USER", "HKCU", 1))
+	return err == nil && status == 0
+}
+
+// used is whether XP's usage data has a shortcut. reg query writes the
+// console's code page (a Japanese program's name in Shift_JIS), so its
+// output is searched as it is, not decoded.
+func used(env []string, wine string) bool {
+	var out strings.Builder
+	winerun.Run(winerun.Opts{Env: env, Stdout: &out, Stderr: winerun.Discard}, wine, "reg", "query",
+		strings.Replace(userAssist, "HKEY_CURRENT_USER", "HKCU", 1))
+	return strings.Contains(out.String(), rot13("UEME_RUNPIDL:"))
+}
+
 // seed records the shortcuts SEEDS as used once in XP's usage data, where
 // XP's list of most used programs comes from, while no shortcut has been used
 // yet: a new user's list is not empty, and the programs the user runs soon
 // take its place.
 func seed(env []string, wine string, seeds []string) {
-	out, _, _ := xputil.Capture(env, 0, nil, false, wine, "reg", "query",
-		strings.Replace(userAssist, "HKEY_CURRENT_USER", "HKCU", 1))
-	if strings.Contains(out, rot13("UEME_RUNPIDL:")) || seeds == nil {
+	if seeds == nil || used(env, wine) {
 		return
 	}
 	// The session, the uses plus 5 (XP's count), the time of the last use.

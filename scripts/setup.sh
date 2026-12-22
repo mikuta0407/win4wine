@@ -399,6 +399,7 @@ else
         # logon screens and the permission prompt, all in C (bridge-wm/*.c,
         # session/*.c, greeter/*.c)
         libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev libxcb-randr0-dev
+        libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev
         libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev librsvg2-common
         # w4w (w4w/: prefix creation and media extraction): a release's binary,
         # or built with Go (installed only then)
