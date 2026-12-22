@@ -272,6 +272,9 @@ compile "$root/.local/bridge/iexplore.exe" -std=gnu11 "$helpers/iexplore.c" -mwi
 # XP Explorer's Linux columns and "Open in Linux Terminal", in-process shell extensions.
 compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
+# ReactOS's list of file names while typing, one call at a time (w4w reactos puts it in C:\ros).
+compile "$root/.local/bridge/roscomplete.dll" -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
+    -Wl,--kill-at -static-libgcc -lole32 -luuid
 # XP's network drives: a network provider that mounts SMB shares with gvfs, and
 # its helper beside it (smb-connect, below).
 compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
