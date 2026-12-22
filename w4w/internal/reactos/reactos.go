@@ -50,7 +50,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 16
+	VERSION = 17
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -507,6 +507,11 @@ func (p *prefix) volumeLines() {
 	p.regKind(`HKCU\`+key, "LineStates", hex.EncodeToString(state), "REG_BINARY")
 }
 
+// completionHelper is our DLL in front of ReactOS's list of file names.
+func completionHelper() string {
+	return pypath.Join(winerun.Root(), ".local/bridge/roscomplete.dll")
+}
+
 func (p *prefix) placeFiles() {
 	native := filepath.Join(p.Path, "drive_c/ros/native")
 	fixDLLs(native)
@@ -514,6 +519,9 @@ func (p *prefix) placeFiles() {
 		p.place(filepath.Join(native, name+".dll"), filepath.Join(p.system(), name+".dll"))
 	}
 	p.place(filepath.Join(native, "sxs/comctl32.dll"), filepath.Join(p.Path, "drive_c/ros/comctl32.dll"))
+	if helper := completionHelper(); shellprefix.IsFile(helper) {
+		p.place(helper, filepath.Join(p.Path, "drive_c/ros/roscomplete.dll"))
+	}
 	rundll32 := filepath.Join(p.WineRoot(), "lib/wine/i386-windows/rundll32.exe")
 	if shellprefix.IsFile(rundll32) {
 		p.place(rundll32, filepath.Join(p.Path, "drive_c/ros/ros-rundll32.exe"))
@@ -553,6 +561,11 @@ func (p *prefix) registrations() {
 			p.Run(`C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\system32\stobject.dll`)
 		}
 	}()
+	// The file names offered while typing: ReactOS's list crashes when it is
+	// started again while a thread reads it (xp-explorer/helpers/roscomplete.c).
+	if shellprefix.IsFile(filepath.Join(p.Path, "drive_c/ros/roscomplete.dll")) {
+		p.regDefault(`HKCR\CLSID\{03C036F1-A186-11D0-824A-00AA005B4383}\InprocServer32`, `C:\ros\roscomplete.dll`, 32)
+	}
 	p.regDefault(`HKCR\Folder\shell\open\command`, `C:\ros\ros-explorer.exe "%1"`, 0)
 	p.regDefault(`HKCR\Folder\shell\explore\command`, `C:\ros\ros-explorer.exe /e,"%1"`, 0)
 	// Only the commands, as in ReactOS's hivecls.inf: through the ddeexec of
