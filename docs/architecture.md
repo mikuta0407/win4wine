@@ -509,6 +509,12 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   CD に無い部品の入り口（ネットワーク セットアップ ウィザード、ワイヤレス ネットワークのセットアップ、「このファイルを電子メールで
   送信する」、写真の印刷のウィザードが無いとき）は、`xp-explorer/helpers/notimpl.c` の代わりの DLL が「この機能はまだ実装されて
   いません」と答えます。Web への発行とオンラインの写真の注文はポリシーで隠します。
+- XP の検索: `w4w extras` が XP の自己登録の情報から検索のクラスとフォルダーを登録し、検索コンパニオン（srchasst。犬の Rover など）、
+  その絵を動かす Microsoft エージェント（msagent）、画面を読む msxml3.dll、ファイルの中身を読む query.dll とフィルター
+  （nlhtml.dll、offfilt.dll、mimefilt.dll）を入れます。msxml3.dll と query.dll は xp-explorer.exe だけが XP のものを使います。
+  これらを取り出していない prefix では、コンパニオンなしのクラシックな検索ペインになり、含まれる文字列での検索はできません。
+  含まれる文字列での検索は XP と同じく、フィルターの登録がある種類のファイルだけが対象です（拡張子のないファイルなどは
+  見つかりません）。「インターネットを検索する」の先の Microsoft のサービスは終了しています。
 - Windows 7 と ReactOS の同じ部品: Windows 7 のセッションでは、`w4w extract-win7` が同じくメディアから Windows 7 自身の
   アクセサリとゲーム、Jet 4.0 と DAO と 32bit の ADO、`gm.dls` を取り出し、`w4w win7` の `apps` と `midi` が入れます
   （[windows7.md](windows7.md)）。MIDI は同じ `swsynth.dll` の 64bit と 32bit を Drivers32 のそれぞれの側に登録します。

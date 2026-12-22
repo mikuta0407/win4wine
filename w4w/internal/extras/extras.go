@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -76,7 +77,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "57"
+const Version = "58"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -716,6 +717,94 @@ func installData(prefix, wine string) {
 	}
 }
 
+// searchNative are XP's own in XP Explorer only: the parser of the Search
+// Companion's pages, written for IE5's XSL, which Wine's msxml3 does not have,
+// and the text filter of the search for a word in the files, a stub in Wine.
+var searchNative = []string{"msxml3.dll", "msxml3r.dll", "query.dll"}
+
+// searchFilters are the filters of HTML, Office and mail files, which Wine
+// does not have.
+var searchFilters = []string{"nlhtml.dll", "offfilt.dll", "mimefilt.dll"}
+
+var searchSystem = concat(searchNative, searchFilters)
+
+func hasSearch(assets string) bool {
+	for _, name := range append([]string{"srchasst.inf", "srchui.dll", "agentsvr.exe"}, searchSystem...) {
+		if !pyshutil.IsFile(filepath.Join(assets, "search", name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// searchTarget is the folder below %SystemRoot% that XP's setup puts NAME of
+// the search group in, LCID being the Companion's language ("" none).
+func searchTarget(name, lcid string) string {
+	switch ext := filepath.Ext(name); {
+	case name == "merlin.acs":
+		return "msagent/chars"
+	case ext == ".acs":
+		return "srchasst/chars"
+	case ext == ".xml" || ext == ".xsl":
+		return "srchasst/mui/" + lcid
+	case agentLanguage.MatchString(name):
+		return "msagent/intl"
+	case strings.HasPrefix(name, "ag") || name == "mslwvtts.dll":
+		return "msagent"
+	case ext == ".inf" || slices.Contains(searchSystem, name):
+		return ""
+	}
+	return "srchasst"
+}
+
+var (
+	agentLanguage = regexp.MustCompile(`^agt[0-9a-f]{4}\.dll$`)
+	searchLCID    = regexp.MustCompile(`(?m)^LCID\s*=\s*"([0-9A-Fa-f]{4})"`)
+)
+
+// searchRegistry has XP's search pane show the Companion (srchui.dll), as
+// XP's setup does for a new user.
+func searchRegistry() *xpprefix.Reg {
+	r := xpprefix.NewReg()
+	for _, name := range searchNative {
+		dll := strings.TrimSuffix(name, ".dll")
+		r.Add(`HKCU\Software\Wine\DllOverrides`, dll, "builtin")
+		r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, dll, "native")
+	}
+	explorer := `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`
+	r.Add(explorer, "FileFindBandHook", "{FFAC7A18-EDF9-40de-BA3F-49FC2269855E}")
+	r.Add(explorer, "WebFindBandHook", "{68F2D3FC-8366-4a46-8224-58EFA2749425}")
+	return r
+}
+
+// installSearch puts the Search Companion and Microsoft Agent in place and
+// registers them.
+func installSearch(assets, prefix, wine string) {
+	inf, err := xpreg.ReadINF(filepath.Join(assets, "search/srchasst.inf"))
+	must(err)
+	lcid := "0409"
+	if m := searchLCID.FindStringSubmatch(inf); m != nil {
+		lcid = m[1]
+	}
+	windows := filepath.Join(prefix, "drive_c/windows")
+	for _, source := range pyshutil.Glob(filepath.Join(assets, "search"), "*") {
+		if folder := searchTarget(filepath.Base(source), lcid); folder != "" {
+			must(os.MkdirAll(filepath.Join(windows, folder), 0o777))
+			must(pyshutil.CopyFile(source, filepath.Join(windows, folder, filepath.Base(source))))
+		}
+	}
+	regedit(wine, prefix, searchRegistry().Text())
+	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=;query=n")
+	for _, dll := range []string{`system32\query.dll`, `system32\nlhtml.dll`, `system32\offfilt.dll`,
+		`system32\mimefilt.dll`, `srchasst\srchui.dll`, `msagent\agentdp2.dll`, `msagent\agentdpv.dll`,
+		`msagent\agentmpx.dll`, `msagent\agentpsh.dll`, `msagent\agentsr.dll`, `msagent\mslwvtts.dll`} {
+		if code := xputil.Run(e, false, 0, wine, `C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\`+dll); code != 0 {
+			fmt.Printf("* %s did not register (regsvr32 returned %d)\n", dll, code)
+		}
+	}
+	xputil.Run(e, false, 0, wine, `C:\windows\msagent\agentsvr.exe`, "/regserver")
+}
+
 var regSZ = regexp.MustCompile(`REG_(?:EXPAND_)?SZ[ \t]+(.*)`)
 
 // isoClass makes .iso files ISO_CLASS's, unless a program has given them a
@@ -1293,6 +1382,11 @@ func copyFiles(assets, prefix string) {
 			copyIf(filepath.Join(assets, "print", name), filepath.Join(native, name))
 		}
 	}
+	if hasSearch(assets) {
+		for _, name := range searchSystem {
+			copyIf(filepath.Join(assets, "search", name), filepath.Join(native, name))
+		}
+	}
 	if pyshutil.IsFile(filepath.Join(assets, "tray", sp2Strings)) {
 		copyIf(filepath.Join(assets, "tray", sp2Strings), filepath.Join(native, sp2Strings))
 	}
@@ -1449,7 +1543,7 @@ func Stage(prefix string) {
 			must(os.Rename(temporary, target))
 		}
 	}
-	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, []string{sharing, sp2Strings, photoWizard}) {
+	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, searchSystem, []string{sharing, sp2Strings, photoWizard}) {
 		source, target := filepath.Join(prefix, "drive_c/xp/native", name), filepath.Join(system, name)
 		if pyshutil.IsFile(source) && !samefile.Same(source, target) {
 			temporary := filepath.Join(system, "."+name+".xp")
@@ -1585,6 +1679,13 @@ func apply(prefix, wine string) error {
 		stop(wine, prefix)
 	} else {
 		fmt.Println("* Left out: XP's accessories and games, which were not extracted")
+	}
+	if hasSearch(assets) {
+		fmt.Println("* XP's Search Companion")
+		installSearch(assets, prefix, wine)
+		stop(wine, prefix)
+	} else {
+		fmt.Println("* Left out: XP's Search Companion, which was not extracted; Search has its classic pane")
 	}
 	// After everything that registers file types of its own.
 	fmt.Println("* XP's file types and their icons")
