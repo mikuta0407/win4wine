@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 401 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 402 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -617,6 +617,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 番号 | 内容 | opt-in |
 |---|---|---|
 | 0401 | ntdll: シェルが環境変数を作り直しても（インストーラーが PATH を変えて `WM_SETTINGCHANGE "Environment"` を送ったとき）、セッションの変数（`WINE*`、`WIN4WINE_*`、supervisor が `WIN4WINE_SESSION_VARIABLES` に並べた Linux の変数、XP と 2000 のシェルが知らない `ProgramFiles(x86)` など）を残す。前は次のログオンまで、XP の通知領域のアイコンの背景が黒くなり、「ファイル名を指定して実行」からプログラムが起動しなかった。レジストリから消した変数は消える | あり |
+
+### ファイルのダイアログの題名（0402）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0402 | comdlg32: `IFileDialog::SetTitle` に空の題名を渡されたら、既定の題名（「開く」「名前を付けて保存」「フォルダーの選択」）にする。.NET の Windows フォームは題名を決めないプログラムでも空の題名を渡すので、タイトルバーが空だった。題名を決めない保存のダイアログも「保存」ではなく「名前を付けて保存」 | なし |
 
 ## 並び順の考え方
 

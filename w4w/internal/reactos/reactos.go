@@ -17,6 +17,7 @@ import (
 
 	"win4wine/w4w/internal/argparse"
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/fontreg"
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
@@ -49,7 +50,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 14
+	VERSION = 15
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -505,6 +506,9 @@ func (p *prefix) registrations() {
 	}
 	p.regDword(`HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoSMHelp", 1)
 	p.menuFolders()
+	for _, font := range fontreg.Missing(p.Path) {
+		p.reg(fontreg.Key, font.Name, font.File)
+	}
 	if p.Lang == "ja" {
 		for _, face := range linkedFonts {
 			for _, view := range []int{32, 64} {
