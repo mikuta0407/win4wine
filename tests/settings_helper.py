@@ -239,6 +239,31 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 '
                                                   '--rotate normal --primary'])
 
+    def test_display_new_monitor(self):
+        # The X server duplicates the outputs it has no places for, at one common mode.
+        (self.dir / 'screen').write_text('''Screen 0: minimum 320 x 200, current 1280 x 800, maximum 8192 x 8192
+eDP-1 connected primary 1280x800+0+0 (normal left inverted right x axis y axis) 300mm x 190mm
+   1280x800      59.91 +  74.99*
+   1024x768      60.00    75.03
+HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x 290mm
+   1920x1080     60.00 +  50.00
+   1280x800      74.99*
+''')
+        path = self.dir / 'state/win4wine/displays.json'
+        path.parent.mkdir(parents=True)
+        record = {'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True}}
+        path.write_text(json.dumps(record))
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        # Beside the recorded one, not partly under it.
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1024x768 --pos 0x0 --rate 60.00 '
+                                                  '--rotate normal --primary --output HDMI-1 --auto --right-of eDP-1'])
+        # Still a duplicate with the recorded mode: left so.
+        record['eDP-1'].update(mode='1280x800', rate='74.99')
+        path.write_text(json.dumps(record))
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertFalse(any('HDMI-1' in call for call in self.calls()), self.calls())
+
     def test_display_rotation(self):
         # HDMI-1 turned to portrait: its mode keeps its name, the place shows it turned.
         (self.dir / 'screen').write_text(SCREEN.replace('HDMI-1 connected 1280x720+1024+0 (',
