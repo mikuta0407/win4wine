@@ -104,8 +104,13 @@ def root_image(left, top, width, height):
     return result
 
 def caption_image():
-    f, n = frame.get_geometry(), native.get_geometry()
-    return root_image(f.x, f.y, min(64, f.width), n.y-f.y)
+    for attempt in range(20):
+        f, n = frame.get_geometry(), native.get_geometry()
+        try:
+            return root_image(f.x, f.y, min(64, f.width), n.y-f.y)
+        except error.BadMatch:
+            time.sleep(.1)  # moved outside the screen between the two requests, or not placed yet
+    raise AssertionError('the frame is not on the screen')
 
 def visible_task_icon(pixels):
     for child in root.query_tree().children:
@@ -323,6 +328,25 @@ try:
     wait(lambda: native.get_attributes().map_state == X.IsViewable and frame.get_attributes().map_state == X.IsViewable,
          'restore maps native and frame together')
     wait(paired, 'restored frame encloses native client')
+    # The proxy follows each change in Win32, and Wine reports what it did to
+    # the WM later: by then the user may have asked for the opposite.
+    failures = []
+    for first, second, viewable in (('minimize', 'activate', True), ('activate', 'minimize', False)):
+        for delay in (0, .02, .05, .1, .2, .4):
+            command('activate' if first == 'minimize' else 'minimize')
+            time.sleep(.8)
+            command(first)
+            time.sleep(delay)
+            command(second)
+            time.sleep(1)
+            shown = [w.get_attributes().map_state == X.IsViewable for w in (native, frame)]
+            if shown != [viewable, viewable]: failures.append((first, second, delay, shown))
+    assert not failures, failures
+    command('activate')
+    wait(lambda: native.get_attributes().map_state == X.IsViewable and frame.get_attributes().map_state == X.IsViewable,
+         'shown again after quick changes')
+    wait(paired, 'frame encloses native client after quick changes')
+    print('PASS the last of two quick changes stays', flush=True)
     f, n = frame.get_geometry(), native.get_geometry()
     pointer('mousemove', f.x+f.width-12, f.y+(n.y-f.y)//2, 'click', 1)
     def closed():
