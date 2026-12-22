@@ -1,0 +1,322 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Paint a window's themed frame once for each resize
+
+Purpose: resizing, maximizing and restoring windows is smooth on a slow or
+power-saving processor too.
+Wine before: with our themed frame, one step of a resize made the caption's
+region three times (once in WM_NCPAINT, once in the WM_NCPAINT that the new
+region causes, once in WM_WINDOWPOSCHANGED) and painted caption, borders,
+buttons and title twice. Each stretched part made and mapped two bitmaps and
+threw them away: some 75 DIB sections a step.
+Change: a window's region is made again only when the caption's part or
+rectangle, the window's size or the theme changed. The region is set before
+the frame is painted, and the WM_NCPAINT that it causes leaves the themed
+frame to the painting that follows (the menu bar and scroll bars are painted
+in it as before). The bitmaps for stretching are kept, up to 512K pixels each.
+Evidence: together with the kept answer of win4wine_shell() (0019), a resize
+step of a 700x480 window takes 15 ms instead of 32 in a virtual machine. The
+frame's pixels are the same before and after in 69 states of five kinds of
+windows (resized, maximized, restored, inactive, title changed) with Luna.
+Scope: the external shells only (WIN4WINE_EXTERNAL_SHELL).
+---
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -485,40 +485,86 @@
+            GetMapMode(hdc) == MM_TEXT && GetGraphicsMode(hdc) == GM_COMPATIBLE && !GetLayout(hdc);
+ }
+ 
++/* The bitmaps xp_stretch works in, kept: a window's frame takes some ten
++ * stretches, and making and mapping two bitmaps for each cost more than the
++ * drawing. */
++struct scratch
++{
++    HDC dc;
++    HBITMAP bitmap, old;
++    DWORD *bits;
++    int width, height;
++};
++
++#define MAX_KEPT_SCRATCH (512 * 1024) /* pixels */
++
++static CRITICAL_SECTION scratch_section;
++static CRITICAL_SECTION_DEBUG scratch_section_debug =
++{
++    0, 0, &scratch_section,
++    { &scratch_section_debug.ProcessLocksList, &scratch_section_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": scratch_section") }
++};
++static CRITICAL_SECTION scratch_section = { &scratch_section_debug, -1, 0, 0, 0, 0 };
++
++static void free_scratch(struct scratch *scratch)
++{
++    if (scratch->bitmap)
++    {
++        SelectObject(scratch->dc, scratch->old);
++        DeleteObject(scratch->bitmap);
++    }
++    if (scratch->dc) DeleteDC(scratch->dc);
++    memset(scratch, 0, sizeof(*scratch));
++}
++
++/* at least WIDTH by HEIGHT pixels, 32 bpp and top-down */
++static BOOL get_scratch(struct scratch *scratch, int width, int height)
++{
++    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER)}};
++
++    if (scratch->bitmap && scratch->width >= width && scratch->height >= height) return TRUE;
++    width = max((width + 63) & ~63, scratch->width);
++    height = max((height + 31) & ~31, scratch->height);
++    free_scratch(scratch);
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    info.bmiHeader.biWidth = width;
++    info.bmiHeader.biHeight = -height;
++    if (!(scratch->dc = CreateCompatibleDC(NULL)) ||
++        !(scratch->bitmap = CreateDIBSection(scratch->dc, &info, DIB_RGB_COLORS, (void **)&scratch->bits, NULL, 0)))
++    {
++        free_scratch(scratch);
++        return FALSE;
++    }
++    scratch->old = SelectObject(scratch->dc, scratch->bitmap);
++    scratch->width = width;
++    scratch->height = height;
++    return TRUE;
++}
++
+ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
+                        int src_width, int src_height, INT transparent, COLORREF transcolor)
+ {
+-    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER)}};
+-    HDC source = CreateCompatibleDC(hdcSrc), rows = CreateCompatibleDC(hdcSrc);
+-    HBITMAP source_bitmap = NULL, row_bitmap = NULL;
+-    HGDIOBJ old_source = NULL, old_rows = NULL;
+-    DWORD *source_bits, *row_bits;
+-    int *columns = NULL, i, j;
++    static struct scratch source, rows;
++    int *columns, i, j;
+     BOOL ret = FALSE;
+ 
+     /* The part is copied once in 32 bpp, which converts it as each of the
+      * columns and rows copied from it would be, and then picked pixel by
+      * pixel: the copies of single columns of an enlarged part took as many
+      * blits as the frame is wide. */
+-    info.bmiHeader.biPlanes = 1;
+-    info.bmiHeader.biBitCount = 32;
+-    info.bmiHeader.biWidth = src_width;
+-    info.bmiHeader.biHeight = -src_height;
+-    if (!source || !rows || !(columns = malloc(width * sizeof(*columns))) ||
+-        !(source_bitmap = CreateDIBSection(source, &info, DIB_RGB_COLORS, (void **)&source_bits, NULL, 0)))
+-        goto done;
+-    info.bmiHeader.biWidth = width;
+-    info.bmiHeader.biHeight = -height;
+-    if (!(row_bitmap = CreateDIBSection(rows, &info, DIB_RGB_COLORS, (void **)&row_bits, NULL, 0))) goto done;
+-    old_source = SelectObject(source, source_bitmap);
+-    old_rows = SelectObject(rows, row_bitmap);
+-    if (!BitBlt(source, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
++    if (!(columns = malloc(width * sizeof(*columns)))) return FALSE;
++    EnterCriticalSection(&scratch_section);
++    if (!get_scratch(&source, src_width, src_height) || !get_scratch(&rows, width, height)) goto done;
++    if (!BitBlt(source.dc, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
+     GdiFlush();
+     for (i = 0; i < width; i++) columns[i] = xp_stretch_column(i, src_width, width);
+     for (j = 0; j < height; j++)
+     {
+-        const DWORD *line = source_bits + xp_stretch_source(j, src_height, height) * src_width;
+-        for (i = 0; i < width; i++) row_bits[j * width + i] = line[columns[i]];
++        const DWORD *line = source.bits + xp_stretch_source(j, src_height, height) * source.width;
++        DWORD *row = rows.bits + j * rows.width;
++        for (i = 0; i < width; i++) row[i] = line[columns[i]];
+     }
+     if (transparent == ALPHABLEND_BINARY && keyed_blend_target(hdcDst))
+     {
+@@ -527,20 +573,21 @@
+          * the target's, the others are copied. */
+         static const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+         DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
+-        for (i = 0; i < width * height; i++)
+-            row_bits[i] = (row_bits[i] & 0xffffff) == key ? 0 : row_bits[i] | 0xff000000;
+-        ret = GdiAlphaBlend(hdcDst, x, y, width, height, rows, 0, 0, width, height, blend);
++        for (j = 0; j < height; j++)
++        {
++            DWORD *row = rows.bits + j * rows.width;
++            for (i = 0; i < width; i++) row[i] = (row[i] & 0xffffff) == key ? 0 : row[i] | 0xff000000;
++        }
++        ret = GdiAlphaBlend(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, blend);
+     }
+     else
+-        ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows, 0, 0, width, height, transparent, transcolor);
++        ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, transparent, transcolor);
++    GdiFlush();
+ done:
++    if (source.width * source.height > MAX_KEPT_SCRATCH) free_scratch(&source);
++    if (rows.width * rows.height > MAX_KEPT_SCRATCH) free_scratch(&rows);
++    LeaveCriticalSection(&scratch_section);
+     free(columns);
+-    if (old_source) SelectObject(source, old_source);
+-    if (old_rows) SelectObject(rows, old_rows);
+-    if (source_bitmap) DeleteObject(source_bitmap);
+-    if (row_bitmap) DeleteObject(row_bitmap);
+-    if (source) DeleteDC(source);
+-    if (rows) DeleteDC(rows);
+     return ret;
+ }
+ 
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -41,6 +41,10 @@
+     WNDPROC original;
+     HRGN managed;
+     BOOL updating, abandoned;
++    BOOL painting;      /* draw_non_client paints the whole frame once the region is set */
++    int shape_part;     /* what managed was made for: the caption's part (0: make it anew), */
++    RECT shape_caption; /* its rectangle and the window's size */
++    SIZE shape_window;
+ };
+ 
+ /* The windows shaped here, kept in the process: the subclass looks its
+@@ -114,6 +118,7 @@
+         return CallWindowProcW(original, hwnd, msg, wparam, lparam);
+     }
+ 
++    if (msg == WM_THEMECHANGED) region->shape_part = 0;
+     result = CallWindowProcW(original, hwnd, msg, wparam, lparam);
+     if ((msg == WM_WINDOWPOSCHANGED || msg == WM_STYLECHANGED || msg == WM_DPICHANGED ||
+          msg == WM_THEMECHANGED) && find_region(hwnd) == region && !region->updating &&
+@@ -122,7 +127,16 @@
+     return result;
+ }
+ 
+-static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, BOOL maximized)
++static void caption_region_made(struct caption_region *region, int part, const RECT *caption, const RECT *window)
++{
++    region->shape_part = part;
++    region->shape_caption = *caption;
++    region->shape_window.cx = window->right - window->left;
++    region->shape_window.cy = window->bottom - window->top;
++}
++
++/* PAINT: the caller paints the whole frame afterwards. */
++static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, BOOL maximized, BOOL paint)
+ {
+     struct caption_region *region;
+     HRGN current, shape = NULL, body = NULL, copy = NULL;
+@@ -170,10 +184,20 @@
+         part = maximized ? WP_SMALLMAXCAPTION : WP_SMALLCAPTION;
+     else
+         part = maximized ? WP_MAXCAPTION : WP_CAPTION;
++    /* A resize comes here for each WM_NCPAINT and for WM_WINDOWPOSCHANGED, and
++     * the shape is made from the caption's image each time. */
++    if (region && region->managed && region->shape_part == part && EqualRect(&region->shape_caption, caption) &&
++        region->shape_window.cx == window.right - window.left &&
++        region->shape_window.cy == window.bottom - window.top)
++        goto done;
+     if (FAILED(GetThemeBackgroundRegion(theme, NULL, part, CS_ACTIVE, caption, &shape))) goto done;
+     body = CreateRectRgn(0, caption->bottom, window.right - window.left, window.bottom - window.top);
+     if (!body || CombineRgn(shape, shape, body, RGN_OR) == ERROR) goto done;
+-    if (region && region->managed && EqualRgn(current, shape)) goto done;
++    if (region && region->managed && EqualRgn(current, shape))
++    {
++        caption_region_made(region, part, caption, &window);
++        goto done;
++    }
+     copy = CreateRectRgn(0, 0, 0, 0);
+     if (!copy || CombineRgn(copy, shape, NULL, RGN_COPY) == ERROR) goto done;
+ 
+@@ -202,6 +226,7 @@
+         if (region->managed) DeleteObject(region->managed);
+         region->managed = copy;
+         copy = NULL;
++        caption_region_made(region, part, caption, &window);
+         /* The previous region clipped any frame painting done before this
+          * resize finished, and SetWindowRgn(..., FALSE) does not repaint.
+          * Repaint the non-client part that the larger region now shows,
+@@ -216,7 +241,10 @@
+             if (area && CombineRgn(area, current, NULL, RGN_COPY) != ERROR)
+             {
+                 OffsetRgn(area, window.left - origin.x, window.top - origin.y);
++                /* only the menu bar and the like: the caller paints the themed frame */
++                region->painting = paint;
+                 RedrawWindow(hwnd, NULL, area, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_ERASENOW);
++                if (find_region(hwnd) == region) region->painting = FALSE;
+             }
+             if (area) DeleteObject(area);
+         }
+@@ -716,6 +744,7 @@
+ /* Without PAINT, only the window's region follows its caption (TARGET NULL). */
+ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+ {
++    struct caption_region *region;
+     HTHEME theme;
+     HDC dc;
+     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+@@ -733,7 +762,7 @@
+         || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
+         || ((exstyle & WS_EX_TOOLWINDOW) && (!IsThemeActive() || !themed_tool_window(exstyle))))
+     {
+-        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
++        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE, FALSE);
+         return FALSE;
+     }
+     tool = themed_tool_window(exstyle);
+@@ -742,7 +771,7 @@
+         UINT flags = DFCS_CAPTIONRESTORE;
+         POINT cursor;
+         int hit;
+-        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
++        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE, FALSE);
+         if (!paint || !GetPropW(hwnd, L"Win4WineMaximized") || !(style & WS_MAXIMIZEBOX)) return FALSE;
+         dc = target ? target : GetWindowDC(hwnd);
+         if (!dc) return FALSE;
+@@ -764,24 +793,15 @@
+         if (!target) ReleaseDC(hwnd, dc);
+         return TRUE;
+     }
++    if (paint && (region = find_region(hwnd)) && region->painting) return TRUE;
+     theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
+     if (!theme) return FALSE;
+-    dc = target ? target : GetWindowDC(hwnd);
+-    if (!dc) { CloseThemeData(theme); return FALSE; }
+-    saved = SaveDC(dc);
+-    if (!saved)
+-    {
+-        if (!target) ReleaseDC(hwnd, dc);
+-        CloseThemeData(theme);
+-        return FALSE;
+-    }
+     GetWindowRect(hwnd, &window);
+     GetClientRect(hwnd, &client);
+     origin.x = origin.y = 0;
+     ClientToScreen(hwnd, &origin);
+     OffsetRect(&client, origin.x - window.left, origin.y - window.top);
+     OffsetRect(&window, -window.left, -window.top);
+-    ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+     active = caption_active(hwnd);
+     maximized = IsZoomed(hwnd) || !!GetPropW(hwnd, L"Win4WineMaximized");
+     state = active ? CS_ACTIVE : CS_INACTIVE;
+@@ -803,8 +823,22 @@
+         background.left = border_x;
+         background.right = window.right - border_x;
+     }
+-    if (!target) caption_region_update(hwnd, theme, &background, maximized);
+-    if (!paint) goto done;
++    if (!target) caption_region_update(hwnd, theme, &background, maximized, paint);
++    if (!paint)
++    {
++        CloseThemeData(theme);
++        return TRUE;
++    }
++    dc = target ? target : GetWindowDC(hwnd);
++    if (!dc) { CloseThemeData(theme); return FALSE; }
++    saved = SaveDC(dc);
++    if (!saved)
++    {
++        if (!target) ReleaseDC(hwnd, dc);
++        CloseThemeData(theme);
++        return FALSE;
++    }
++    ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+     /* A target clipped to the borders skips the caption, the costly part. */
+     caption_visible = RectVisible(dc, &caption);
+     if (caption_visible)

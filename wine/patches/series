@@ -408,3 +408,4 @@
 0408-win32u-external-unplugged-monitor-windows.patch
 0409-win32u-external-maximized-on-one-monitor.patch
 0410-win32u-external-host-modes-saved.patch
+0411-uxtheme-external-frame-painted-once.patch
