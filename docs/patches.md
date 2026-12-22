@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 405 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 408 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -631,6 +631,14 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0403 | oleacc: `CreateStdAccessibleProxyA/W`（窓のクラスの代わりに、渡されたクラスの標準のアクセシブル オブジェクトを作る）。前はスタブで、検索コンパニオンの吹き出しを描く srchctls.dll が呼ぶと XP Explorer が落ちた | なし |
 | 0404 | browseui: オートコンプリートのクラスを頼まれたら shell32 のものを渡す。XP Explorer の prefix は、このクラスを XP と同じく browseui.dll に登録する（XP の検索の入力欄が使う）。ほかのプログラムは今までどおり Wine のオートコンプリートになる | そのように登録した prefix |
 | 0405 | ntdll: `RtlQueryRegistryValues` の表を、名前が何でも、関数がなく SUBKEY・DIRECT のフラグもない項目で終える（XP で測った）。XP の query.dll は最後の項目の名前を入れないので、含まれる文字列での検索が例外で終わり、何も見つからなかった | なし |
+
+### モニターの抜き差し（0406〜0408）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0406 | win32u: 既にあるレジストリのリンクを付け替えるとき、リンク先ではなくリンクそのものを開く。前は主モニターを抜くと、残ったモニターの位置と大きさとして抜いたモニターのものを読み、タスクバーが元の位置に残った | なし |
+| 0407 | winex11: 抜かれたモニターの CRTC（消されるまで残る）を主モニターと見なさない。前はモニターの一覧を読めず、`WM_DISPLAYCHANGE` も届かなかった | なし |
+| 0408 | win32u: モニターが無くなったら、その上にあった窓を残ったモニターの同じ位置へ移す（最大化した窓はその作業領域へ）。最小化した窓は、元に戻すときに移す。Linux の窓は bridge-wm が移す | 外部シェル |
 
 ## 並び順の考え方
 

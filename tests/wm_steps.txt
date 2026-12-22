@@ -1206,7 +1206,7 @@ Super_L+l lock request lock
 Super_L+Shift_L+l lock request None shell keys None
 Super_L+l lock request lock
  shell keys None
-Super_L+Shift_L+l lock request None shell keys '1 windows 4c\n'
+Super_L+Shift_L+l lock request None shell keys '1 windows 14c\n'
 == more commands
 root active ['native-b'] workarea [0, 0, 1024, 560]
 root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'wine-window']
@@ -1231,7 +1231,7 @@ windows.tsv 'native-a\t0\t0\t1\tNew title\nnative-b\t0\t1\t1\tLatin é name\nown
 classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 icon icon-native-a-small.argb 16 16 d358fd1601dd
 icon icon-native-a.argb 48 48 0f7a792e9e38
@@ -1263,7 +1263,7 @@ windows.tsv 'native-b\t0\t1\t1\tLatin é name\nowned-c\t0\t0\t1\t\n'
 classes.tsv 'native-b\t\nowned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'native-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 icon icon-native-b-small.argb 16 16 8dbbc0440d5b
 icon icon-native-b.argb 32 32 52a24a562316
@@ -1293,7 +1293,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1324,7 +1324,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t0\t0\n'
 commands left []
 received []
@@ -1355,7 +1355,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t0\n'
 commands left []
 received []
@@ -1387,7 +1387,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t1\n'
 commands left []
 received [('ghost', 'WM_PROTOCOLS', '_NET_WM_PING')]
@@ -1419,7 +1419,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t1\n'
 commands left []
 received [('ghost', 350, 310, 200, 120)]
@@ -1451,7 +1451,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nghost\t90\t0\t0\n'
 commands left []
 received []
@@ -1483,7 +1483,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1515,7 +1515,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\n'
 classes.tsv 'owned-c\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1549,7 +1549,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\
 classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nfocus-closing\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nfocus-closing 480 60 200 120 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1583,7 +1583,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t1\t1\t\nfocus-newer\t0\t0\t1\t\
 classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1617,7 +1617,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\
 classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1651,7 +1651,7 @@ windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\
 classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 4c\n'
+shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []

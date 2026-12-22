@@ -174,6 +174,9 @@ static int client_count, client_capacity;
 static xcb_window_t active;
 static uint64_t focus_serial; /* the last value given to a client's focus_order */
 static int area[4];
+/* With more than one monitor: their rectangles and work areas, and the primary one's index */
+#define MONITORS 16
+static int area_monitors[MONITORS][4], area_of[MONITORS][4], area_count, area_primary;
 static int area_known;
 static char *previous_snapshot, *previous_geometry, *previous_classes, *previous_owners, *previous_hung;
 
@@ -975,6 +978,97 @@ static int monitor_of(const int r[4], int out[4])
         free(g);
         return 1;
     }
+}
+
+static int monitors_now[MONITORS][4], monitors_count;
+static uint8_t randr_event; /* RandR's first event; 0: not present */
+
+static long overlap(const int a[4], const int b[4])
+{
+    long w = (a[0] + a[2] < b[0] + b[2] ? a[0] + a[2] : b[0] + b[2]) - (a[0] > b[0] ? a[0] : b[0]);
+    long h = (a[1] + a[3] < b[1] + b[3] ? a[1] + a[3] : b[1] + b[3]) - (a[1] > b[1] ? a[1] : b[1]);
+    return w > 0 && h > 0 ? w * h : 0;
+}
+
+/* Rectangle R of a window with these frame borders, from monitor FROM to TO:
+ * at the same place on it, with the frame inside where it fits. */
+static void change_monitor(int r[4], const int from[4], const int to[4], const int extents[4])
+{
+    for (int k = 0; k < 2; k++)
+    {
+        int first = to[k] + extents[k * 2], last = to[k] + to[2 + k] - extents[k * 2 + 1] - r[2 + k];
+        int place = to[k] + r[k] - from[k];
+        if (place > last) place = last;
+        r[k] = place > first ? place : first;
+    }
+}
+
+/* The monitors changed: Linux windows on one that is gone go to the nearest
+ * that is there, as on Windows; X leaves them where nothing shows them. Wine
+ * moves its own (win32u, patch 0408). One that was on no monitor stays. */
+static void rescue_windows(void)
+{
+    int before[MONITORS][4], count = monitors_count;
+    xcb_randr_get_monitors_reply_t *monitors;
+    if (!randr_event) return;
+    memcpy(before, monitors_now, sizeof(before));
+    monitors = xcb_randr_get_monitors_reply(conn, xcb_randr_get_monitors(conn, root, 1), NULL);
+    if (!monitors) return;
+    /* (None while the outputs are being set: the next change tells.) */
+    if (!xcb_randr_get_monitors_monitors_length(monitors))
+    {
+        free(monitors);
+        return;
+    }
+    monitors_count = 0;
+    for (xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(monitors);
+         it.rem && monitors_count < MONITORS; xcb_randr_monitor_info_next(&it))
+    {
+        int *m = monitors_now[monitors_count++];
+        m[0] = it.data->x, m[1] = it.data->y, m[2] = it.data->width, m[3] = it.data->height;
+    }
+    free(monitors);
+    if (count == monitors_count && !memcmp(before, monitors_now, count * sizeof(before[0]))) return;
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *c = clients[i];
+        static const int none[4];
+        const int *extents = c->has_extents ? c->extents : none;
+        int from = -1, shown = 0, to[4], g[4];
+        long most = 0;
+        /* (a full screen window's place without it; fit_fullscreen follows) */
+        int *place = c->fullscreen ? c->fullscreen_restore : c->geometry;
+        if (c->kind != KIND_NORMAL || c->hwnd) continue;
+        memcpy(g, place, sizeof(g));
+        for (int k = 0; k < count; k++)
+            if (overlap(g, before[k]) > most) most = overlap(g, before[k]), from = k;
+        for (int k = 0; k < monitors_count; k++) shown |= overlap(g, monitors_now[k]) > 0;
+        if (from < 0 || shown || !monitor_of(g, to)) continue;
+        change_monitor(g, before[from], to, extents);
+        if (c->has_restore) change_monitor(c->restore, before[from], to, extents);
+        if (c->fullscreen) memcpy(place, g, sizeof(g));
+        else configure_rect(c, g[0], g[1], g[2], g[3]);
+    }
+}
+
+/* The work area of the monitor that shows most of R, or is the nearest to it;
+ * without R (a window that has no place yet), of the primary one. */
+static void area_at(const int *r, int out[4])
+{
+    int found = area_primary, m[4];
+    memcpy(out, area, sizeof(area));
+    if (area_count < 2) return;
+    if (r && monitor_of(r, m))
+        for (int i = 0; i < area_count; i++)
+            if (!memcmp(area_monitors[i], m, sizeof(m))) found = i;
+    memcpy(out, area_of[found], sizeof(area));
+}
+
+/* The work area native client C is maximized in: that of the monitor it was
+ * on before, as on Windows. */
+static void area_for(const struct client *c, int out[4])
+{
+    area_at(c->has_restore ? c->restore : c->fullscreen ? c->fullscreen_restore : c->geometry, out);
 }
 
 /* Cover the monitor native client C was on before full screen, without a
@@ -1981,6 +2075,7 @@ static void monitor_workareas(int gw, int gh)
     xcb_randr_get_monitors_reply_t *monitors = NULL;
     uint32_t *data = NULL;
     int n = 0;
+    area_count = area_primary = 0;
     if (randr && randr->present)
         monitors = xcb_randr_get_monitors_reply(conn, xcb_randr_get_monitors(conn, root, 1), NULL);
     if (!monitors || !(data = calloc(xcb_randr_get_monitors_monitors_length(monitors) * 4 + 4, sizeof(*data))))
@@ -2049,6 +2144,14 @@ static void monitor_workareas(int gw, int gh)
         data[n++] = my + top;
         data[n++] = mw - left - right > 1 ? mw - left - right : 1;
         data[n++] = mh - top - bottom > 1 ? mh - top - bottom : 1;
+        if (area_count < MONITORS)
+        {
+            int rect[4] = {mx, my, mw, mh};
+            memcpy(area_monitors[area_count], rect, sizeof(rect));
+            for (int k = 0; k < 4; k++) area_of[area_count][k] = (int)data[n - 4 + k];
+            if (m->primary) area_primary = area_count;
+            area_count++;
+        }
     }
     free(monitors);
     {
@@ -2163,9 +2266,10 @@ static void fit(struct client *c, int frame_width, int frame_height, int *width,
 {
     const uint32_t *hints;
     xcb_get_property_reply_t *r = normal_hints(c->id, &hints);
-    int min_width = 1, min_height = 1, w, h;
+    int min_width = 1, min_height = 1, w, h, area[4];
     if (hints && hints[0] & P_MIN_SIZE) min_width = (int32_t)hints[5], min_height = (int32_t)hints[6];
     free(r);
+    area_at(positioned(c) ? c->geometry : NULL, area);
     w = max3(area[2] - frame_width, min_width, 1);
     h = max3(area[3] - frame_height, min_height, 1);
     *width = c->geometry[2] < w ? c->geometry[2] : w;
@@ -2187,6 +2291,8 @@ static void cascade(int left, int top, int *out_x, int *out_y)
         steps[0] = left;
         steps[1] = top;
     }
+    int area[4];
+    area_at(NULL, area);
     int x = area[0], y = area[1], width = area[2], height = area[3];
     /* Python's round(22 * max(left, 1) / 4): halves to even */
     int numerator = 22 * (steps[0] > 1 ? steps[0] : 1), step_x = numerator / 4, rest = numerator % 4;
@@ -2298,6 +2404,8 @@ static void manage_window(xcb_window_t w, int iconic)
             if ((owner->geometry[2] - width) % 2 && owner->geometry[2] - width < 0) x--;
             if ((owner->geometry[3] - height) % 2 && owner->geometry[3] - height < 0) y--;
         }
+        int place[4] = {x, y, width, height}, area[4];
+        area_at(place, area);
         int high_x = area[0] + area[2] - width, high_y = area[1] + area[3] - height;
         x = x < high_x ? x : high_x;
         y = y < high_y ? y : high_y;
@@ -2411,6 +2519,8 @@ static void maximize(xcb_window_t w, int restore)
             memcpy(c->restore, c->geometry, sizeof(c->restore));
             c->has_restore = 1;
         }
+        int area[4];
+        area_for(c, area);
         x = area[0], y = area[1], width = area[2], height = area[3];
         if (frame && c->has_extents)
         {
@@ -2598,7 +2708,9 @@ static void shell_key(xcb_key_press_event_t *e)
     xcb_allow_events(conn, mode, e->time);
 }
 
-/* A key while the WM holds the keyboard for the Windows key. */
+/* A key while the WM holds the keyboard for the Windows key. With Shift
+ * (Win+Shift+arrows) it is marked so for the proxy. */
+#define SHELL_KEY_SHIFT 0x100
 static void shell_combo_event(uint8_t type, xcb_keycode_t detail, uint16_t state)
 {
     if (type == XCB_KEY_PRESS && is_lock_key(detail, state))
@@ -2615,6 +2727,7 @@ static void shell_combo_event(uint8_t type, xcb_keycode_t detail, uint16_t state
         if (vk < 0 && keysym >= XK_a && keysym <= XK_z) vk = keysym - 32;
         if (vk < 0 && keysym >= XK_0 && keysym <= XK_9) vk = keysym;
         if (vk < 0 && keysym >= XK_F1 && keysym <= XK_F24) vk = 0x70 + keysym - XK_F1;
+        if (vk >= 0 && state & XCB_MOD_MASK_SHIFT) vk |= SHELL_KEY_SHIFT;
         if (vk >= 0 && shell_combo_count < (int)ARRAY_SIZE(shell_combo)) shell_combo[shell_combo_count++] = vk;
     }
     else if (type == XCB_KEY_RELEASE && is_super(detail))
@@ -2733,9 +2846,11 @@ static void write_geometry(void)
         struct client *c = clients[i];
         /* In full screen, where its frame stays: the rectangle without it. */
         const int *g = c->fullscreen ? c->fullscreen_restore : c->geometry;
-        if (c->kind == KIND_NORMAL && !c->hwnd)
-            text_printf(&t, "%x %d %d %d %d %d %d %d %d %d\n", c->id, g[0], g[1], g[2], g[3], c->has_restore, area[0],
-                        area[1], area[2], area[3]);
+        int area[4];
+        if (c->kind != KIND_NORMAL || c->hwnd) continue;
+        area_for(c, area);
+        text_printf(&t, "%x %d %d %d %d %d %d %d %d %d\n", c->id, g[0], g[1], g[2], g[3], c->has_restore, area[0],
+                    area[1], area[2], area[3]);
     }
     if (!same_text(t.data, previous_geometry))
     {
@@ -3310,7 +3425,8 @@ static void sync_frames(void)
                 if (!native->framed)
                 {
                     int nx = native->geometry[0], ny = native->geometry[1];
-                    int nwidth = native->geometry[2], nheight = native->geometry[3], width, height, x, y;
+                    int nwidth = native->geometry[2], nheight = native->geometry[3], width, height, x, y, area[4];
+                    area_at(native->owner || positioned(native) ? native->geometry : NULL, area);
                     fit(native, left + right, top + bottom, &width, &height);
                     if (width != nwidth || height != nheight)
                     {
@@ -3350,6 +3466,8 @@ static void sync_frames(void)
                 {
                     const struct frame_line *clip = frame_by_native(lines, line_count, native->id, 2);
                     int bx = clip ? clip->clip[0] : 0, by = clip ? clip->clip[1] : 0;
+                    int area[4];
+                    area_for(native, area);
                     int wanted[4] = {area[0] + left - bx, area[1] + top - by,
                                      area[2] - left - right + 2 * bx, area[3] - top - bottom + 2 * by};
                     if (wanted[2] < 1) wanted[2] = 1;
@@ -3618,10 +3736,24 @@ static int changes_bridge(xcb_generic_event_t *e)
     return 2;
 }
 
+static void screen_changed(void)
+{
+    workarea();
+    rescue_windows();
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->fullscreen) fit_fullscreen(clients[i]);
+}
+
 static void handle_event(xcb_generic_event_t *ev)
 {
     uint8_t type = ev->response_type & 0x7f;
     int send_event = ev->response_type & 0x80;
+    /* Monitors can change without the size of the whole screen */
+    if (randr_event && type == randr_event + XCB_RANDR_SCREEN_CHANGE_NOTIFY)
+    {
+        screen_changed();
+        return;
+    }
     switch (type)
     {
     case XCB_MAP_REQUEST:
@@ -3918,9 +4050,7 @@ static void handle_event(xcb_generic_event_t *ev)
         struct client *c;
         if (e->window == root)
         {
-            workarea();
-            for (int i = 0; i < client_count; i++)
-                if (clients[i]->fullscreen) fit_fullscreen(clients[i]);
+            screen_changed();
         }
         else if (!send_event && (c = find_client(e->window)))
         {
@@ -4202,6 +4332,15 @@ static void setup_wm(void)
         else if (n == 0) free(tree);
     }
     workarea();
+    {
+        const xcb_query_extension_reply_t *randr = xcb_get_extension_data(conn, &xcb_randr_id);
+        if (randr && randr->present)
+        {
+            randr_event = randr->first_event;
+            xcb_randr_select_input(conn, root, XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
+            rescue_windows(); /* notes the monitors there are */
+        }
+    }
 }
 
 static void on_signal(int number)

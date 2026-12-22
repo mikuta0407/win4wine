@@ -120,7 +120,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
 | `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`。WM はプロセスごとに番号の順に読みます |
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
-| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`、`番号 ctrl-escape` または `番号 alt-f4` |
+| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`（Shift を押していれば VK に 100 を足す）、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
 | `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv` | tray → proxy | トレイアイコン（下の「トレイアイコン」） |
 | `*.tray` | proxy → tray | トレイアイコンのクリックとメニューの選択 |
@@ -349,6 +349,12 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   ほかの出力と同じモードで複製しています。記録のモードを当てて大きさが違ってしまうときは、右に並べて拡張します（一部だけが
   重なる状態は Windows にはありません）。画面を小さくしてから戻しても、XP のデスクトップが
   画面いっぱいに戻るよう、モードが変わったらそれまでの作業領域を捨てます（Windows と同じ）。
+  セッション中のモニターの抜き差し（X11）は、supervisor が RandR の通知で受けて、1 秒落ち着いてから
+  `settings display-hotplug` を呼びます。つないだモニターは点けて、抜く前の配置、`displays.json` の記録、ほかのモニターの右、の順で
+  最初に当てはまる場所に置きます（X サーバーは知らせるだけで、点けません）。抜いたモニターは消し、残りを左上に詰め、主モニターが
+  無くなれば残ったものを主モニターにします。最後の 1 台は消しません。抜く前の配置は IPC の `displays-before.json` にあります。
+  抜いたモニターの上の窓は、Windows と同じく残ったモニターへ移ります（Wine の窓はパッチ 0408、Linux の窓は bridge-wm）。
+  Linux の窓の最大化と最初の配置は、その窓のあるモニターの作業領域に合わせます。
   `xrandr` や Linux の画面の設定、モニタの抜き差しで変わったときも、Windows と同じくすべての窓に知らせ（パッチ 0237）、
   シェルのタスクバーとデスクトップがついていきます。モニターが 2 台以上なら、Windows と同じくモニターごとにその大きさに合わせた
   壁紙を描き（並べて表示はモニターをまたいで続きます）、出力を並べ替えても窓はそれぞれのモニターに残ります（パッチ 0399）。

@@ -54,7 +54,8 @@
  * Outputs that are not connected then, or no longer offer the mode, keep
  * theirs. The rotation (Windows 7's Orientation, DM_DISPLAYORIENTATION, which
  * Wine sets as the CRTC's rotation) is recorded with the mode; one made from
- * Linux is recorded at the log off ("display-logoff").
+ * Linux is recorded at the log off ("display-logoff"). Monitors plugged in or
+ * out during the session are set as Windows does ("display-hotplug").
  *
  * System Properties' Computer Name (SetComputerNameEx; Wine patch 0291) renames
  * the Linux system through systemd-hostnamed, its static host name, which a
@@ -123,6 +124,7 @@
 #include "w4w.h"
 #include "windows-zones.h"
 
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -145,6 +147,7 @@ static const char USAGE[] =
     "  settings sleep ACTION        suspend or hibernate the system now\n"
     "  settings display             record the outputs' modes, as Windows keeps them\n"
     "  settings display-restore     probe the outputs, set the recorded modes again (at logon)\n"
+    "  settings display-hotplug LAYOUT [OUTPUT...]  light the outputs just connected, leave those gone\n"
     "  settings display-logoff      record the outputs' rotations (at log off)\n"
     "  settings hostname NAME       rename the computer\n"
     "  settings description TEXT    describe it (its \"pretty\" host name)\n"
@@ -1109,6 +1112,39 @@ static Output *recorded(const char *name, const Json *mode)
     return o;
 }
 
+/* Write outputs as recorded() reads them. */
+static bool write_records(const char *path, const GPtrArray *records)
+{
+    GString *text = g_string_new("{\n"), *shown = g_string_new("{");
+    for (guint i = 0; i < records->len; i++) {
+        Output *o = records->pdata[i];
+        g_string_append(text, "  ");
+        json_quote(text, o->name);
+        g_string_append(text, ": {\n    \"mode\": ");
+        json_quote(text, o->mode);
+        g_string_append(text, ",\n    \"position\": ");
+        json_quote(text, o->position);
+        g_string_append_printf(text, ",\n    \"primary\": %s,\n    \"rate\": ", o->primary ? "true" : "false");
+        json_quote(text, o->rate);
+        g_string_append(text, ",\n    \"rotation\": ");
+        json_quote(text, o->rotation);
+        g_string_append_printf(text, "\n  }%s\n", i + 1 < records->len ? "," : "");
+        g_string_append_printf(shown, "%s'%s': {'mode': '%s', 'rate': '%s', 'position': '%s', "
+                               "'primary': %s, 'rotation': '%s'}", i ? ", " : "", o->name, o->mode, o->rate,
+                               o->position, o->primary ? "True" : "False", o->rotation);
+    }
+    g_string_append(text, "}\n");
+    g_string_append_c(shown, '}');
+    char *temporary = g_strconcat(path, ".tmp", NULL);
+    bool ok = write_atomic(path, text->str, temporary);
+    g_free(temporary);
+    if (ok)
+        log_("display: %s", shown->str);
+    g_string_free(text, TRUE);
+    g_string_free(shown, TRUE);
+    return ok;
+}
+
 /* Record the outputs as Wine has just set them, for the next logon; with
  * LOGOFF, at a log off, only the rotations the outputs have now (from Linux:
  * XP, Windows 2000 and ReactOS have no setting for it), and the whole mode of
@@ -1203,35 +1239,8 @@ static bool save_display(bool logoff)
         qsort(records->pdata, records->len, sizeof(gpointer), compare_names);
         if (!changed)
             ok = true;
-        else if (records->len) {
-            GString *text = g_string_new("{\n"), *shown = g_string_new("{");
-            for (guint i = 0; i < records->len; i++) {
-                Output *o = records->pdata[i];
-                g_string_append(text, "  ");
-                json_quote(text, o->name);
-                g_string_append(text, ": {\n    \"mode\": ");
-                json_quote(text, o->mode);
-                g_string_append(text, ",\n    \"position\": ");
-                json_quote(text, o->position);
-                g_string_append_printf(text, ",\n    \"primary\": %s,\n    \"rate\": ", o->primary ? "true" : "false");
-                json_quote(text, o->rate);
-                g_string_append(text, ",\n    \"rotation\": ");
-                json_quote(text, o->rotation);
-                g_string_append_printf(text, "\n  }%s\n", i + 1 < records->len ? "," : "");
-                g_string_append_printf(shown, "%s'%s': {'mode': '%s', 'rate': '%s', 'position': '%s', "
-                                       "'primary': %s, 'rotation': '%s'}", i ? ", " : "", o->name, o->mode, o->rate,
-                                       o->position, o->primary ? "True" : "False", o->rotation);
-            }
-            g_string_append(text, "}\n");
-            g_string_append_c(shown, '}');
-            char *temporary = g_strconcat(path, ".tmp", NULL);
-            ok = write_atomic(path, text->str, temporary);
-            g_free(temporary);
-            if (ok)
-                log_("display: %s", shown->str);
-            g_string_free(text, TRUE);
-            g_string_free(shown, TRUE);
-        }
+        else if (records->len)
+            ok = write_records(path, records);
         g_ptr_array_free(records, TRUE);
         g_ptr_array_free(outputs, TRUE);
     }
@@ -1245,22 +1254,6 @@ static bool save_display(bool logoff)
 static char *json_text(const Json *v)
 {
     return v->type == J_STRING ? g_strdup(v->string) : json_dump(v);
-}
-
-/* Whether the recorded MODE is what OUTPUT has now (Python's dict equality). */
-static bool same_mode(const Output *o, const Json *mode)
-{
-    if (!o->active || mode->keys->len < 4 || mode->keys->len > 5)
-        return false;
-    Json *m = json_get(mode, "mode"), *r = json_get(mode, "rate"), *p = json_get(mode, "position"),
-         *primary = json_get(mode, "primary");
-    if (mode->keys->len == 5 && !json_get(mode, "rotation"))
-        return false;
-    if (strcmp(json_string_or(mode, "rotation", "normal"), o->rotation))
-        return false;
-    return m && m->type == J_STRING && !strcmp(m->string, o->mode) && r && r->type == J_STRING &&
-           !strcmp(r->string, o->rate) && p && p->type == J_STRING && !strcmp(p->string, o->position) && primary &&
-           (primary->type == J_BOOL || primary->type == J_NUMBER) && json_is_true(primary) == o->primary;
 }
 
 typedef struct {
@@ -1281,6 +1274,24 @@ static bool place_of(const char *mode, const char *position, const char *rotatio
     return true;
 }
 
+/* Whether the recorded MODE, at PLACE, is what OUTPUT has now. */
+static bool same_mode(const Output *o, const Json *mode, const Place *place)
+{
+    int x, y;
+    if (!o->active || mode->keys->len < 4 || mode->keys->len > 5)
+        return false;
+    Json *m = json_get(mode, "mode"), *r = json_get(mode, "rate"), *p = json_get(mode, "position"),
+         *primary = json_get(mode, "primary");
+    if (mode->keys->len == 5 && !json_get(mode, "rotation"))
+        return false;
+    if (strcmp(json_string_or(mode, "rotation", "normal"), o->rotation))
+        return false;
+    return m && m->type == J_STRING && !strcmp(m->string, o->mode) && r && r->type == J_STRING &&
+           !strcmp(r->string, o->rate) && p && p->type == J_STRING && sscanf(o->position, "%d,%d", &x, &y) == 2 &&
+           x == place->x && y == place->y && primary &&
+           (primary->type == J_BOOL || primary->type == J_NUMBER) && json_is_true(primary) == o->primary;
+}
+
 /* Whether two outputs show parts of each other: not side by side, and not the same (duplicated). */
 static bool partly_over(const Place *a, const Place *b)
 {
@@ -1288,101 +1299,82 @@ static bool partly_over(const Place *a, const Place *b)
            a->y < b->y + b->height && b->y < a->y + a->height;
 }
 
-/* Put the outputs without a record (a new monitor) beside the recorded ones,
- * where these, set again, would show only a part of them.
- *
- * The X server starts with one mode common to all outputs, duplicated. With
- * the recorded mode on one of them they are no duplicate any more, but lay
- * over each other at 0,0. Windows only knows duplicated or extended monitors;
- * a duplicate that still is one stays. PLACES holds each output's place once
- * set, FIXED whether it is recorded. */
-static void extend_new_outputs(char ***command, GPtrArray *outputs, const Place *places, const bool *fixed)
+static bool named(const char *name, char *const *names)
 {
-    int last = -1; /* the recorded output furthest to the right */
-    for (guint i = 0; i < outputs->len; i++)
-        if (fixed[i] && (last < 0 || places[i].x + places[i].width > places[last].x + places[last].width))
-            last = i;
-    for (guint i = 0; i < outputs->len; i++) {
-        Output *o = outputs->pdata[i];
-        bool over = false;
-        for (guint k = 0; k < outputs->len && !fixed[i] && o->active; k++)
-            over |= fixed[k] && partly_over(&places[i], &places[k]);
-        if (!over)
-            continue;
-        strv_append(command, "--output");
-        strv_append(command, o->name);
-        strv_append(command, "--auto");
-        strv_append(command, "--right-of");
-        strv_append(command, ((Output *)outputs->pdata[last])->name);
-        last = i;
-    }
+    for (; names && *names; names++)
+        if (!strcmp(*names, name))
+            return true;
+    return false;
 }
 
-/* Set the recorded outputs' modes again (X); true when nothing was to be done.
- *
- * The outputs are probed first, also when nothing was recorded: after the X
- * server's reset at logon an output has no EDID property until a probe, and
- * Wine, which does not probe, took the monitor for one without EDID
- * ("Display1", a Generic Non-PnP Monitor) until the next mode change. */
-static bool restore_display(void)
+/* The connected output NAME in OUTPUTS, or -1. */
+static int output_index(const GPtrArray *outputs, const char *name)
 {
-    GPtrArray *outputs = x_outputs(true);
-    if (!outputs)
-        return false;
-    char *path = displays_file();
-    char *text = read_text(path);
-    g_free(path);
-    if (!text) {
-        bool missing = errno == ENOENT;
-        if (!missing)
-            log_("display-restore: %s", strerror(errno));
-        g_ptr_array_free(outputs, TRUE);
-        return missing;
-    }
-    char *problem = NULL;
-    Json *saved = json_parse(text, &problem);
-    g_free(text);
-    if (!saved || saved->type != J_OBJECT) {
-        log_("display-restore: %s", problem ? problem : "not an object");
-        g_free(problem);
-        json_free(saved);
-        g_ptr_array_free(outputs, TRUE);
-        return false;
-    }
+    for (guint i = 0; i < outputs->len; i++)
+        if (!strcmp(((Output *)outputs->pdata[i])->name, name))
+            return i;
+    return -1;
+}
+
+/* Whether the record MODE can be set on OUTPUT. */
+static bool usable(const Output *o, const Json *mode)
+{
+    Json *wanted = mode && mode->type == J_OBJECT ? json_get(mode, "mode") : NULL;
+    return wanted && wanted->type == J_STRING && g_hash_table_contains(o->modes, wanted->string);
+}
+
+/* The xrandr options that set the connected outputs as SAVED (NULL: nothing)
+ * has them. PLUGGED, when not NULL, names the outputs just connected: other
+ * ones that are off stay off, and those without a record are lit as well.
+ *
+ * With one of the recorded outputs missing, the others move to the top left:
+ * X's screen starts there, also where no output shows it.
+ *
+ * An output without a record (a new monitor) goes to the right of the others
+ * when it is off, or where the recorded modes would show only a part of it:
+ * the X server starts with one mode common to all outputs, duplicated. With
+ * the recorded mode on one of them they are no duplicate any more, but lay
+ * over each other at 0,0. Windows only knows duplicated or extended monitors;
+ * a duplicate that still is one stays. */
+static char **arrange(const GPtrArray *outputs, const Json *saved, char *const *plugged)
+{
     char **command = strv_new("xrandr", NULL);
-    Place *places = g_new0(Place, outputs->len);
-    bool *fixed = g_new0(bool, outputs->len);
+    Place *places = g_new0(Place, outputs->len + 1);
+    bool *fixed = g_new0(bool, outputs->len + 1), *moved = g_new0(bool, outputs->len + 1);
+    int left = INT_MAX, top = INT_MAX;
     for (guint i = 0; i < outputs->len; i++) {
         Output *o = outputs->pdata[i];
+        Json *mode = saved ? json_get(saved, o->name) : NULL;
         if (o->active)
             place_of(o->mode, o->position, o->rotation, &places[i]);
-    }
-    for (guint i = 0; i < saved->keys->len; i++) {
-        const char *name = saved->keys->pdata[i];
-        Json *mode = saved->items->pdata[i];
-        Output *o = NULL;
-        guint index = 0;
-        for (guint k = 0; k < outputs->len && !o; k++)
-            if (!strcmp(((Output *)outputs->pdata[k])->name, name))
-                o = outputs->pdata[index = k];
-        Json *wanted = json_get(mode, "mode");
-        if (!mode || mode->type != J_OBJECT || !o || !wanted || wanted->type != J_STRING ||
-            !g_hash_table_contains(o->modes, wanted->string))
+        if (!usable(o, mode) || (plugged && !o->active && !named(o->name, plugged)))
             continue;
         Json *position = json_get(mode, "position");
         char *place = position ? json_text(position) : g_strdup("0,0");
-        fixed[index] = place_of(wanted->string, place, json_string_or(mode, "rotation", "normal"), &places[index]);
-        if (same_mode(o, mode)) {
-            g_free(place);
-            continue;
+        if (place_of(json_get(mode, "mode")->string, place, json_string_or(mode, "rotation", "normal"), &places[i])) {
+            fixed[i] = true;
+            left = MIN(left, places[i].x);
+            top = MIN(top, places[i].y);
         }
-        for (char *c = place; *c; c++)
-            if (*c == ',')
-                *c = 'x';
+        g_free(place);
+    }
+    for (guint i = 0; i < outputs->len; i++) {
+        if (fixed[i]) {
+            places[i].x -= left;
+            places[i].y -= top;
+        }
+    }
+    for (guint i = 0; saved && i < saved->keys->len; i++) {
+        const char *name = saved->keys->pdata[i];
+        Json *mode = saved->items->pdata[i];
+        int index = output_index(outputs, name);
+        if (index < 0 || !fixed[index] || same_mode(outputs->pdata[index], mode, &places[index]))
+            continue;
+        char *place = g_strdup_printf("%dx%d", places[index].x, places[index].y);
         strv_append(&command, "--output");
         strv_append(&command, name);
         strv_append(&command, "--mode");
-        strv_append(&command, wanted->string);
+        strv_append(&command, json_get(mode, "mode")->string);
         strv_append(&command, "--pos");
         strv_append(&command, place);
         g_free(place);
@@ -1401,25 +1393,235 @@ static bool restore_display(void)
         if (json_truthy(mode, "primary", false))
             strv_append(&command, "--primary");
     }
-    extend_new_outputs(&command, outputs, places, fixed);
+    int last = -1; /* the output furthest to the right */
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        moved[i] = !fixed[i] && !o->active && named(o->name, plugged);
+        for (guint k = 0; k < outputs->len && !fixed[i] && o->active; k++)
+            moved[i] |= fixed[k] && partly_over(&places[i], &places[k]);
+        if (!moved[i] && (fixed[i] || o->active) &&
+            (last < 0 || places[i].x + places[i].width > places[last].x + places[last].width))
+            last = i;
+    }
+    for (guint i = 0; i < outputs->len; i++) {
+        if (!moved[i])
+            continue;
+        strv_append(&command, "--output");
+        strv_append(&command, ((Output *)outputs->pdata[i])->name);
+        strv_append(&command, "--auto");
+        if (last >= 0) {
+            strv_append(&command, "--right-of");
+            strv_append(&command, ((Output *)outputs->pdata[last])->name);
+        }
+        last = i;
+    }
     g_free(places);
     g_free(fixed);
-    json_free(saved);
-    g_ptr_array_free(outputs, TRUE);
-    if (g_strv_length(command) == 1) {
-        g_strfreev(command);
-        return true;
+    g_free(moved);
+    return command;
+}
+
+/* Run COMMAND, unless it is xrandr without options, and free it. */
+static bool run_xrandr(char **command, const char *what)
+{
+    int status = 0;
+    if (g_strv_length(command) > 1) {
+        char *err;
+        status = capture(command, NULL, &err);
+        if (status) {
+            char *joined = g_strjoinv(" ", command);
+            log_("%s: %s: %s", what, joined, err ? g_strstrip(err) : "");
+            g_free(joined);
+        }
+        g_free(err);
     }
-    char *err;
-    int status = capture(command, NULL, &err);
-    if (status) {
-        char *joined = g_strjoinv(" ", command);
-        log_("display-restore: %s: %s", joined, err ? g_strstrip(err) : "");
-        g_free(joined);
-    }
-    g_free(err);
     g_strfreev(command);
     return status == 0;
+}
+
+/* The records in the file at PATH; NULL with *MISSING when there is none. */
+static Json *read_records(const char *path, const char *what, bool *missing)
+{
+    char *text = read_text(path);
+    *missing = !text && errno == ENOENT;
+    if (!text) {
+        if (!*missing)
+            log_("%s: %s", what, strerror(errno));
+        return NULL;
+    }
+    char *problem = NULL;
+    Json *saved = json_parse(text, &problem);
+    g_free(text);
+    if (!saved || saved->type != J_OBJECT) {
+        log_("%s: %s", what, problem ? problem : "not an object");
+        json_free(saved);
+        saved = NULL;
+    }
+    g_free(problem);
+    return saved;
+}
+
+/* Set the recorded outputs' modes again (X); true when nothing was to be done.
+ *
+ * The outputs are probed first, also when nothing was recorded: after the X
+ * server's reset at logon an output has no EDID property until a probe, and
+ * Wine, which does not probe, took the monitor for one without EDID
+ * ("Display1", a Generic Non-PnP Monitor) until the next mode change. */
+static bool restore_display(void)
+{
+    GPtrArray *outputs = x_outputs(true);
+    if (!outputs)
+        return false;
+    char *path = displays_file();
+    bool missing;
+    Json *saved = read_records(path, "display-restore", &missing);
+    g_free(path);
+    bool ok = missing;
+    if (saved)
+        ok = run_xrandr(arrange(outputs, saved, NULL), "display-restore");
+    json_free(saved);
+    g_ptr_array_free(outputs, TRUE);
+    return ok;
+}
+
+/* The outputs that are not connected any more but still have their part of the screen. */
+static GPtrArray *unplugged_outputs(void)
+{
+    GPtrArray *gone = g_ptr_array_new_with_free_func((GDestroyNotify)output_free);
+    char *out = NULL;
+    if (capture_v(&out, NULL, "xrandr", "--current", NULL) < 0)
+        return gone;
+    char **lines = g_strsplit(out ? out : "", "\n", -1);
+    g_free(out);
+    for (char **l = lines; *l; l++) {
+        size_t n = strcspn(*l, " \t");
+        if (!n || strncmp(*l + n, " disconnected", 13))
+            continue;
+        char *line = g_strdup_printf("%.*s connected%s", (int)n, *l, *l + n + 13);
+        Output *o = connected(line);
+        g_free(line);
+        int width, height;
+        const char *size = strstr(*l + n + 13, o->primary ? " primary " : " ");
+        size = size ? size + (o->primary ? 9 : 1) : "";
+        if (!o->position || sscanf(size, "%dx%d", &width, &height) != 2) {
+            output_free(o);
+            continue;
+        }
+        bool turned = !strcmp(o->rotation, "left") || !strcmp(o->rotation, "right");
+        o->active = true;
+        o->mode = g_strdup_printf("%dx%d", turned ? height : width, turned ? width : height);
+        o->rate = g_strdup(""); /* the server has forgotten its modes */
+        g_ptr_array_add(gone, o);
+    }
+    g_strfreev(lines);
+    return gone;
+}
+
+/* A monitor was plugged in or out (X; the supervisor names the outputs just
+ * connected). X only notes it: a new monitor stayed dark, and one that is
+ * gone kept its part of the desktop, with the windows on it. As on Windows, a
+ * new one is lit: where it was before it was pulled out (LAYOUT, a file of
+ * this session), as recorded, or to the right of the others. One that is gone
+ * leaves the desktop, unless it is the last: a monitor may disconnect only
+ * because it is switched off. */
+static bool hotplug_display(const char *layout, char *const *plugged)
+{
+    char *path = displays_file();
+    char *directory = g_path_get_dirname(path);
+    g_mkdir_with_parents(directory, 0755);
+    char *lock_path = g_build_filename(directory, "displays.lock", NULL);
+    int lock = open(lock_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    g_free(lock_path);
+    g_free(directory);
+    if (lock >= 0)
+        flock(lock, LOCK_EX);
+    bool ok = true, missing;
+    GPtrArray *outputs = x_outputs(false);
+    Json *before = read_records(layout, "display-hotplug", &missing);
+    bool dark = false; /* one of the plugged outputs is off (another program may have lit it) */
+    for (guint i = 0; outputs && i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        dark |= !o->active && named(o->name, plugged);
+    }
+    if (dark) {
+        Json *recorded_modes = read_records(path, "display-hotplug", &missing), *saved = NULL;
+        for (guint i = 0; i < outputs->len; i++) {
+            Output *o = outputs->pdata[i];
+            if (o->active || !named(o->name, plugged))
+                continue;
+            if (before && usable(o, json_get(before, o->name)))
+                saved = before;
+            else if (!saved && recorded_modes && usable(o, json_get(recorded_modes, o->name)))
+                saved = recorded_modes;
+        }
+        ok = run_xrandr(arrange(outputs, saved, plugged), "display-hotplug");
+        json_free(recorded_modes);
+        bool complete = before != NULL;
+        for (guint i = 0; before && i < before->keys->len; i++)
+            complete = complete && output_index(outputs, before->keys->pdata[i]) >= 0;
+        if (complete)
+            unlink(layout);
+        g_ptr_array_free(outputs, TRUE);
+        outputs = x_outputs(false);
+    }
+    GPtrArray *gone = unplugged_outputs(), *shown = g_ptr_array_new();
+    bool primary = false, known = before != NULL;
+    int left = INT_MAX, top = INT_MAX;
+    Output *first = NULL;
+    for (guint i = 0; outputs && i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        int x, y;
+        if (!o->active || sscanf(o->position, "%d,%d", &x, &y) != 2)
+            continue;
+        g_ptr_array_add(shown, o);
+        if (x < left)
+            first = o;
+        left = MIN(left, x);
+        top = MIN(top, y);
+        primary |= o->primary;
+        known = known && json_get(before, o->name);
+    }
+    for (guint i = 0; i < gone->len; i++)
+        known = known && json_get(before, ((Output *)gone->pdata[i])->name);
+    if (gone->len && shown->len) {
+        char **command = strv_new("xrandr", NULL);
+        for (guint i = 0; i < gone->len; i++) {
+            strv_append(&command, "--output");
+            strv_append(&command, ((Output *)gone->pdata[i])->name);
+            strv_append(&command, "--off");
+        }
+        for (guint i = 0; i < shown->len; i++) {
+            Output *o = shown->pdata[i];
+            int x = 0, y = 0;
+            sscanf(o->position, "%d,%d", &x, &y);
+            bool leads = !primary && o == first;
+            if (!left && !top && !leads)
+                continue;
+            char *place = g_strdup_printf("%dx%d", x - left, y - top);
+            strv_append(&command, "--output");
+            strv_append(&command, o->name);
+            strv_append(&command, "--pos");
+            strv_append(&command, place);
+            if (leads)
+                strv_append(&command, "--primary");
+            g_free(place);
+        }
+        if (!known) {
+            for (guint i = 0; i < gone->len; i++)
+                g_ptr_array_add(shown, gone->pdata[i]);
+            write_records(layout, shown);
+        }
+        ok = run_xrandr(command, "display-hotplug") && ok;
+    }
+    g_ptr_array_free(shown, TRUE);
+    g_ptr_array_free(gone, TRUE);
+    if (outputs)
+        g_ptr_array_free(outputs, TRUE);
+    json_free(before);
+    g_free(path);
+    if (lock >= 0)
+        close(lock);
+    return ok;
 }
 
 /* Host name --------------------------------------------------------------------- */
@@ -2035,6 +2237,8 @@ int main(int argc, char **argv)
         return save_display(false) ? 0 : 1;
     if (n == 1 && !strcmp(a[0], "display-logoff"))
         return save_display(true) ? 0 : 1;
+    if (n >= 2 && !strcmp(a[0], "display-hotplug"))
+        return hotplug_display(a[1], a + 2) ? 0 : 1;
     if (n == 1 && !strcmp(a[0], "display-restore"))
         return restore_display() ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "input-prefix")) {

@@ -264,6 +264,50 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         self.assertFalse(any('HDMI-1' in call for call in self.calls()), self.calls())
 
+    def hotplug(self, screen, *plugged):
+        """The xrandr commands of display-hotplug with these outputs."""
+        (self.dir / 'screen').write_text(screen)
+        (self.dir / 'calls').unlink(missing_ok=True)
+        done = self.run_settings('display-hotplug', str(self.dir / 'before.json'), *plugged)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return self.calls()
+
+    def test_display_hotplug(self):
+        rest = ' (normal left inverted right x axis y axis) 300mm x 190mm\n'
+        panel, off = '   1366x768      60.00*+\n', '   1366x768      60.00 +\n'
+        monitor, dark = '   1920x1080     60.00*+  50.00\n', '   1920x1080     60.00 +  50.00\n'
+        alone = 'eDP-1 connected primary 1366x768+0+0' + rest + panel
+        # New: lit to the right of the others.
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark, 'HDMI-1'),
+                         ['xrandr --output HDMI-1 --auto --right-of eDP-1'])
+        # Off, but not just connected (switched off by the user), or lit by another program: left alone.
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark), [])
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected 1920x1080+0+0' + rest + monitor, 'HDMI-1'), [])
+        # The primary monitor, on the left, pulled out: the panel moves to 0,0 and is the primary one.
+        gone = ('eDP-1 connected 1366x768+1920+0' + rest + panel +
+                'HDMI-1 disconnected primary 1920x1080+0+0' + rest)
+        self.assertEqual(self.hotplug(gone), ['xrandr --output HDMI-1 --off --output eDP-1 --pos 0x0 --primary'])
+        # Back in: as it was before.
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark, 'HDMI-1'),
+                         ['xrandr --output eDP-1 --mode 1366x768 --pos 1920x0 --rate 60.00 --rotate normal '
+                          '--output HDMI-1 --mode 1920x1080 --pos 0x0 --rotate normal --primary'])
+        self.assertFalse((self.dir / 'before.json').exists())
+        # The only one (a monitor switched off may say so): kept.
+        self.assertEqual(self.hotplug('HDMI-1 disconnected primary 1920x1080+0+0' + rest), [])
+        # Recorded: as recorded.
+        path = self.dir / 'state/win4wine/displays.json'
+        path.write_text(json.dumps({
+            'HDMI-1': {'mode': '1920x1080', 'rate': '50.00', 'position': '0,0', 'primary': False},
+            'eDP-1': {'mode': '1366x768', 'rate': '60.00', 'position': '0,1080', 'primary': True}}))
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark, 'HDMI-1'),
+                         ['xrandr --output HDMI-1 --mode 1920x1080 --pos 0x0 --rate 50.00 --rotate normal '
+                          '--output eDP-1 --mode 1366x768 --pos 0x1080 --rate 60.00 --rotate normal --primary'])
+        # At logon without it, the panel starts at the top left.
+        (self.dir / 'screen').write_text('eDP-1 connected primary 1366x768+0+0' + rest + off.replace('60.00 ', '60.00*'))
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual([c for c in self.calls() if '1080' in c], [])
+
     def test_display_rotation(self):
         # HDMI-1 turned to portrait: its mode keeps its name, the place shows it turned.
         (self.dir / 'screen').write_text(SCREEN.replace('HDMI-1 connected 1280x720+1024+0 (',
