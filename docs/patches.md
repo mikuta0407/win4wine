@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 402 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 405 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -623,6 +623,14 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 番号 | 内容 | opt-in |
 |---|---|---|
 | 0402 | comdlg32: `IFileDialog::SetTitle` に空の題名を渡されたら、既定の題名（「開く」「名前を付けて保存」「フォルダーの選択」）にする。.NET の Windows フォームは題名を決めないプログラムでも空の題名を渡すので、タイトルバーが空だった。題名を決めない保存のダイアログも「保存」ではなく「名前を付けて保存」 | なし |
+
+### XP の検索（0403〜0405）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0403 | oleacc: `CreateStdAccessibleProxyA/W`（窓のクラスの代わりに、渡されたクラスの標準のアクセシブル オブジェクトを作る）。前はスタブで、検索コンパニオンの吹き出しを描く srchctls.dll が呼ぶと XP Explorer が落ちた | なし |
+| 0404 | browseui: オートコンプリートのクラスを頼まれたら shell32 のものを渡す。XP Explorer の prefix は、このクラスを XP と同じく browseui.dll に登録する（XP の検索の入力欄が使う）。ほかのプログラムは今までどおり Wine のオートコンプリートになる | そのように登録した prefix |
+| 0405 | ntdll: `RtlQueryRegistryValues` の表を、名前が何でも、関数がなく SUBKEY・DIRECT のフラグもない項目で終える（XP で測った）。XP の query.dll は最後の項目の名前を入れないので、含まれる文字列での検索が例外で終わり、何も見つからなかった | なし |
 
 ## 並び順の考え方
 

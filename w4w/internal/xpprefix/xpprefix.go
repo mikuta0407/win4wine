@@ -356,9 +356,18 @@ var xpClasses = []struct {
 		// ShellTreeWalker, which folder windows ask for, and the history of
 		// a folder view, saved when a window navigates back or closes.
 		"{95ce8412-7027-11d1-b879-006008059382}", "{7febaf7c-18cf-11d2-993f-00a0c91f3880}"}},
+	// Search: its toolbar button and Start menu item, its pane, and the
+	// completion of what is typed into it, which Wine registers to its shell32
+	// (Wine 0404 gives it to other programs from its browseui).
+	{"browseui.dll", []string{"{169a0691-8df9-11d1-a1c4-00c04fd75d13}", "{21569614-b795-46b1-85f4-e737a8dc09ad}",
+		"{00bb2763-6a77-11d0-a535-00c04fd7d062}", "{00bb2764-6a77-11d0-a535-00c04fd7d062}",
+		"{00bb2765-6a77-11d0-a535-00c04fd7d062}", "{03c036f1-a186-11d0-824a-00aa005b4383}",
+		"{6935db93-21e8-4ccc-beb9-9fe3c77a297a}"}},
 	// The desktop's Internet icon (it opens Internet Explorer 6) and ShellWindows,
 	// which IE6 asks for; Wine registers both to its own ieframe.dll.
-	{"shdocvw.dll", []string{"{871c5380-42a0-1069-a2ea-08002b30309d}", "{9ba05972-f6a8-11cf-a442-00a0c90a8f39}"}},
+	{"shdocvw.dll", []string{"{871c5380-42a0-1069-a2ea-08002b30309d}", "{9ba05972-f6a8-11cf-a442-00a0c90a8f39}",
+		// The Search pane's control.
+		"{2e71fd0f-aab1-42c0-9146-6d2c4edcf07d}", "{9461b922-3c5a-11d2-bf8b-00c04fb93661}"}},
 }
 
 // XPRegistrations is xp_registrations(assets): XP's own registry entries
@@ -389,7 +398,33 @@ func XPRegistrations(assets string) string {
 		"{00021500-0000-0000-C000-000000000046}", "{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}"} {
 		lines = append(lines, `[HKEY_CLASSES_ROOT\.lnk\ShellEx\`+iid+`]`, `@="{00021401-0000-0000-C000-000000000046}"`, "")
 	}
-	return strings.Join(lines, "\r\n") + "\r\n"
+	return strings.Join(lines, "\r\n") + "\r\n" + searchKeys(assets)
+}
+
+// searchKeys are the keys of XP's shell32 outside its classes that Search
+// needs, without a .reg file's header: the search commands, and the folders of
+// the files and computers found. Without the folders a search never started.
+func searchKeys(assets string) string {
+	encoding := "cp1252"
+	if language(assets) == "ja" {
+		encoding = "cp932"
+	}
+	commands, desktop := explorerKey+`\FindExtensions\Static\ShellSearch`, explorerKey+`\Desktop\NameSpace\`
+	text := xpreg.HiveEntries(reginst(filepath.Join(assets, "system32/shell32.dll"), encoding), "HKLM",
+		[]string{commands, desktop + "{e17d4fc0-5564-11d1-83f2-00a0c90dc849}", desktop + "{1f4de370-d627-11d1-ba4f-00a0c91eedba}"},
+		// The printers of an Active Directory.
+		xpreg.Options{Extra: module("shell32.dll"), Exclude: []string{commands + `\2`}})
+	_, keys, _ := strings.Cut(text, "\r\n\r\n")
+	// IFileSearchBand, of shell32's type library: through it a new search
+	// window shows the folder of the files found before the search starts.
+	band := NewReg()
+	key := `HKCR\Interface\{2D91EEA1-9932-11D2-BE86-00A0C9A83DA1}`
+	band.Add(key, Default, "IFileSearchBand")
+	band.Add(key+`\ProxyStubClsid32`, Default, "{00020424-0000-0000-C000-000000000046}")
+	band.Add(key+`\TypeLib`, Default, "{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}")
+	band.Add(key+`\TypeLib`, "Version", "1.0")
+	_, entry, _ := strings.Cut(band.Text(), "\r\n\r\n")
+	return keys + entry
 }
 
 func same(source, target string) bool { return samefile.Same(source, target) }

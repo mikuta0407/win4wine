@@ -175,6 +175,20 @@ var files = concat(
 	fromKeys(accessories(), "accessories"),
 	// XP's General MIDI sound set (Roland GS), for MIDI and DirectMusic.
 	group("midi", "gm.dls"),
+	// XP's Search Companion (srchasst.inf), Microsoft Agent, which shows its
+	// characters, the XML parser that reads its pages, and the filters that read
+	// the files searched for a word (`w4w extras`).
+	fromKeys(keys("srchasst.inf", "srchui.dll", "srchctls.dll", "msgr3en.dll", "nls302en.lex",
+		"rover.acs", "courtney.acs", "earl.acs", "merlin.acs", "balloon.xsl", "bar.xsl",
+		"charchsr.xml", "charctxt.xml", "error.xml", "finish.xml", "indxsvc.xml", "inetfind.xml",
+		"inetopts.xml", "inetpref.xml", "inetsrch.xml", "intents.xml", "intro.xml", "lcladv.xml",
+		"lcladvd.xml", "lcladvdf.xml", "lcladvmm.xml", "lclcomp.xml", "lcldate.xml", "lcldocs.xml",
+		"lclkwrds.xml", "lcllook.xml", "lclmm.xml", "lclmode.xml", "lclother.xml", "lclprog.xml",
+		"lclrfine.xml", "lclsize.xml", "lclsrch.xml", "lcltechy.xml",
+		"agentanm.dll", "agentctl.dll", "agentdp2.dll", "agentdpv.dll", "agentmpx.dll",
+		"agentpsh.dll", "agentsr.dll", "agentsvr.exe", "agtintl.dll", "mslwvtts.dll",
+		"agt0407.dll", "agt0409.dll", "agt0411.dll", "msxml3.dll", "msxml3r.dll",
+		"query.dll", "nlhtml.dll", "offfilt.dll", "mimefilt.dll"), "search"),
 	group("themes/Luna/Shell/NormalColor", "blue_ss.dll"),
 	group("themes/Luna/Shell/Homestead", "home_ss.dll"),
 	group("themes/Luna/Shell/Metallic", "metal_ss.dll"),
@@ -223,7 +237,7 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi"}
+	"midi", "search"}
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
@@ -330,7 +344,7 @@ func missingGroups(output string) []string {
 		"data":        {"data/msado15.dll", "data/msjet40.dll", "data/msjetoledb40.dll"},
 		"accessories": {"accessories/accessor.inf", "accessories/mspaint.exe", "accessories/appwiz.cpl",
 			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe"},
-		"midi": {"midi/gm.dls"},
+		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
 	}
 	var out []string
 	for _, g := range AddedGroups {

@@ -400,3 +400,6 @@
 0400-win32u-external-turned-monitors.patch
 0401-ntdll-external-session-environment.patch
 0402-comdlg32-item-dialog-default-title.patch
+0403-oleacc-std-accessible-proxy.patch
+0404-browseui-autocomplete-class.patch
+0405-ntdll-query-registry-table-end.patch

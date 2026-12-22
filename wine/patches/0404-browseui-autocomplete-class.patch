@@ -1,0 +1,37 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] browseui: Hand out the AutoComplete object of shell32
+
+Purpose: programs still have Wine's autocompletion in a prefix whose registry
+names browseui.dll as its server, as Windows XP's does.
+Windows behavior: CLSID_AutoComplete is in browseui.dll in Windows XP and in
+shell32.dll in later versions.
+Wine before: only shell32 has it, so Windows XP's Explorer, which needs the one
+of its own browseui.dll, and other programs, which get Wine's, could not share
+the registration.
+Change: browseui's DllGetClassObject passes the class on to shell32.
+Evidence: a program that creates the object and calls IAutoComplete2::Init,
+32-bit and 64-bit, in the XP session.
+Scope: prefixes that register the class to browseui.dll (XP Explorer's).
+---
+ dlls/browseui/browseui_main.c |  9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/dlls/browseui/browseui_main.c b/dlls/browseui/browseui_main.c
+--- a/dlls/browseui/browseui_main.c
++++ b/dlls/browseui/browseui_main.c
+@@ -194,6 +194,15 @@
+         if (IsEqualCLSID(ClassesTable[i].clsid, clsid)) {
+             return ClassFactory_Constructor(ClassesTable[i].ctor, ppvOut);
+         }
++    if (IsEqualCLSID(clsid, &CLSID_AutoComplete))
++    {
++        /* Windows XP has it here, Wine in shell32. */
++        HRESULT (WINAPI *get_class_object)(REFCLSID, REFIID, LPVOID *);
++        HMODULE shell32 = LoadLibraryW(L"shell32.dll");
++
++        if ((get_class_object = (void *)GetProcAddress(shell32, "DllGetClassObject")))
++            return get_class_object(clsid, iid, ppvOut);
++    }
+     FIXME("CLSID %s not supported\n", debugstr_guid(clsid));
+     return CLASS_E_CLASSNOTAVAILABLE;
+ }

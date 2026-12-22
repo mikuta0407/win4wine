@@ -1,0 +1,177 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] oleacc: Implement CreateStdAccessibleProxy
+
+Purpose: the balloon of Windows XP's Search Companion is shown.
+Windows behavior: "CreateStdAccessibleProxy creates an accessible object that
+has the same properties and methods as CreateStdAccessibleObject, but with the
+class name given" (Microsoft's documentation): a window of a class of its own
+has the accessible object of a standard control.
+Wine before: both functions were stubs, which end the program.
+Change: the class given takes the place of the window's own in the choice of
+the object. A class that is not a standard control's has the generic one.
+Evidence: Search in Windows XP's Explorer, whose srchctls.dll calls it for its
+controls.
+Scope: every program.
+---
+ dlls/oleacc/client.c         |  4 ++--
+ dlls/oleacc/main.c           | 47 +++++++++++++++++++++++++++--
+ dlls/oleacc/oleacc.spec      |  4 ++--
+ dlls/oleacc/oleacc_private.h |  6 +++---
+ dlls/oleacc/window.c         |  4 ++--
+ 5 files changed, 52 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/oleacc/client.c b/dlls/oleacc/client.c
+--- a/dlls/oleacc/client.c
++++ b/dlls/oleacc/client.c
+@@ -900,7 +900,7 @@
+     {NULL}
+ };
+ 
+-HRESULT create_client_object(HWND hwnd, const IID *iid, void **obj)
++HRESULT create_client_object(HWND hwnd, const WCHAR *class, const IID *iid, void **obj)
+ {
+     const struct win_class_data *data;
+     Client *client;
+@@ -913,7 +913,7 @@
+     if(!client)
+         return E_OUTOFMEMORY;
+ 
+-    data = find_class_data(hwnd, classes);
++    data = find_class_data(hwnd, class, classes);
+ 
+     client->IAccessible_iface.lpVtbl = &ClientVtbl;
+     client->IOleWindow_iface.lpVtbl = &ClientOleWindowVtbl;
+diff --git a/dlls/oleacc/main.c b/dlls/oleacc/main.c
+--- a/dlls/oleacc/main.c
++++ b/dlls/oleacc/main.c
+@@ -51,12 +51,14 @@
+     }
+ }
+ 
+-const struct win_class_data* find_class_data(HWND hwnd, const struct win_class_data *classes)
++const struct win_class_data* find_class_data(HWND hwnd, const WCHAR *class, const struct win_class_data *classes)
+ {
+     WCHAR class_name[64];
+     int i, idx;
+ 
+-    if(!RealGetWindowClassW(hwnd, class_name, ARRAY_SIZE(class_name)))
++    if(class)
++        lstrcpynW(class_name, class, ARRAY_SIZE(class_name));
++    else if(!RealGetWindowClassW(hwnd, class_name, ARRAY_SIZE(class_name)))
+         return NULL;
+     TRACE("got window class: %s\n", debugstr_w(class_name));
+ 
+@@ -68,6 +70,9 @@
+         }
+     }
+ 
++    if(class)
++        return NULL;
++
+     idx = SendMessageW(hwnd, WM_GETOBJECT, 0, OBJID_QUERYCLASSNAMEIDX);
+     if(idx) {
+         for(i=0; classes[i].name; i++) {
+@@ -92,15 +97,49 @@
+ 
+     switch(idObject) {
+     case OBJID_CLIENT:
+-        return create_client_object(hwnd, riidInterface, ppvObject);
++        return create_client_object(hwnd, NULL, riidInterface, ppvObject);
+     case OBJID_WINDOW:
+-        return create_window_object(hwnd, riidInterface, ppvObject);
++        return create_window_object(hwnd, NULL, riidInterface, ppvObject);
+     default:
+         FIXME("unhandled object id: %ld\n", idObject);
+         return E_NOTIMPL;
+     }
+ }
+ 
++/***********************************************************************
++ *           CreateStdAccessibleProxyW    (OLEACC.@)
++ */
++HRESULT WINAPI CreateStdAccessibleProxyW( HWND hwnd, const WCHAR *class, LONG idObject,
++        REFIID riid, void **ppv )
++{
++    TRACE("%p %s %ld %s %p\n", hwnd, debugstr_w(class), idObject, debugstr_guid(riid), ppv);
++
++    switch(idObject) {
++    case OBJID_CLIENT:
++        return create_client_object(hwnd, class, riid, ppv);
++    case OBJID_WINDOW:
++        return create_window_object(hwnd, class, riid, ppv);
++    default:
++        FIXME("unhandled object id: %ld\n", idObject);
++        return E_NOTIMPL;
++    }
++}
++
++/***********************************************************************
++ *           CreateStdAccessibleProxyA    (OLEACC.@)
++ */
++HRESULT WINAPI CreateStdAccessibleProxyA( HWND hwnd, const char *class, LONG idObject,
++        REFIID riid, void **ppv )
++{
++    WCHAR classW[64];
++
++    if(!class)
++        return CreateStdAccessibleProxyW(hwnd, NULL, idObject, riid, ppv);
++    if(!MultiByteToWideChar(CP_ACP, 0, class, -1, classW, ARRAY_SIZE(classW)))
++        return E_INVALIDARG;
++    return CreateStdAccessibleProxyW(hwnd, classW, idObject, riid, ppv);
++}
++
+ HRESULT WINAPI ObjectFromLresult( LRESULT result, REFIID riid, WPARAM wParam, void **ppObject )
+ {
+     WCHAR atom_str[ARRAY_SIZE(lresult_atom_prefix)+3*8+3];
+diff --git a/dlls/oleacc/oleacc.spec b/dlls/oleacc/oleacc.spec
+--- a/dlls/oleacc/oleacc.spec
++++ b/dlls/oleacc/oleacc.spec
+@@ -3,8 +3,8 @@
+ @ stdcall AccessibleObjectFromPoint(int64 ptr ptr)
+ @ stdcall AccessibleObjectFromWindow(ptr long ptr ptr)
+ @ stdcall CreateStdAccessibleObject(ptr long ptr ptr)
+-@ stub CreateStdAccessibleProxyA
+-@ stub CreateStdAccessibleProxyW
++@ stdcall CreateStdAccessibleProxyA(ptr str long ptr ptr)
++@ stdcall CreateStdAccessibleProxyW(ptr wstr long ptr ptr)
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllRegisterServer()
+ @ stdcall -private DllUnregisterServer()
+diff --git a/dlls/oleacc/oleacc_private.h b/dlls/oleacc/oleacc_private.h
+--- a/dlls/oleacc/oleacc_private.h
++++ b/dlls/oleacc/oleacc_private.h
+@@ -25,10 +25,10 @@
+     BOOL stub;
+     const void *vtbl;
+ };
+-const struct win_class_data* find_class_data(HWND, const struct win_class_data*);
++const struct win_class_data* find_class_data(HWND, const WCHAR*, const struct win_class_data*);
+ 
+-HRESULT create_client_object(HWND, const IID*, void**);
+-HRESULT create_window_object(HWND, const IID*, void**);
++HRESULT create_client_object(HWND, const WCHAR*, const IID*, void**);
++HRESULT create_window_object(HWND, const WCHAR*, const IID*, void**);
+ HRESULT get_accpropservices_factory(REFIID, void**);
+ 
+ int convert_child_id(VARIANT *v);
+diff --git a/dlls/oleacc/window.c b/dlls/oleacc/window.c
+--- a/dlls/oleacc/window.c
++++ b/dlls/oleacc/window.c
+@@ -496,7 +496,7 @@
+     {NULL}
+ };
+ 
+-HRESULT create_window_object(HWND hwnd, const IID *iid, void **obj)
++HRESULT create_window_object(HWND hwnd, const WCHAR *class, const IID *iid, void **obj)
+ {
+     Window *window;
+     HRESULT hres;
+@@ -508,7 +508,7 @@
+     if(!window)
+         return E_OUTOFMEMORY;
+ 
+-    find_class_data(hwnd, classes);
++    find_class_data(hwnd, class, classes);
+ 
+     window->IAccessible_iface.lpVtbl = &WindowVtbl;
+     window->IOleWindow_iface.lpVtbl = &WindowOleWindowVtbl;
