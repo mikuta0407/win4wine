@@ -457,7 +457,7 @@ static void shell_key_events(BOOL start)
     WCHAR path[MAX_PATH + 32];
     char kind[16] = "";
     unsigned number = 0, vk, count = 0;
-    INPUT inputs[KEYS + 2 + 2 * 16 + 2];
+    INPUT inputs[KEYS + 2 + 4 * 16 + 2];
     FILE *file;
     swprintf(path, MAX_PATH + 32, L"%ls\\shellkeys.tsv", directory);
     if (!(file = _wfopen(path, L"rb"))) return;
@@ -501,12 +501,15 @@ static void shell_key_events(BOOL start)
     }
     else if (!strcmp(kind, "windows"))
     {
-        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 2 * 16);
+        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 4 * 16);
         key_input(&inputs[count++], VK_LWIN, FALSE);
-        while (count < ARRAYSIZE(inputs) - 3 && fscanf(file, "%x", &vk) == 1 && vk && vk < 0xff)
+        while (count < ARRAYSIZE(inputs) - 5 && fscanf(file, "%x", &vk) == 1 && (vk & 0xff) && (vk & 0xff) != 0xff && vk < 0x200)
         {
-            key_input(&inputs[count++], (WORD)vk, FALSE);
-            key_input(&inputs[count++], (WORD)vk, TRUE);
+            BOOL shift = !!(vk & 0x100); /* the WM's SHELL_KEY_SHIFT */
+            if (shift) key_input(&inputs[count++], VK_SHIFT, FALSE);
+            key_input(&inputs[count++], (WORD)(vk & 0xff), FALSE);
+            key_input(&inputs[count++], (WORD)(vk & 0xff), TRUE);
+            if (shift) key_input(&inputs[count++], VK_SHIFT, TRUE);
         }
         key_input(&inputs[count++], VK_LWIN, TRUE);
     }
@@ -2370,19 +2373,16 @@ static void stretch_toggle(HWND hwnd, BOOL only_restore)
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
-/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
-static void move_to_monitor(HWND hwnd, int direction)
+/* A maximized native client on its way to another monitor: the WM restores
+ * it, its frame moves with it, and the WM maximizes it there. */
+static struct { HWND hwnd; HMONITOR from, to; BOOL moved; int tries; UINT_PTR timer; } monitor_move;
+
+static void place_on_monitor(HWND hwnd, HMONITOR monitor, HMONITOR next)
 {
     MONITORINFO from = {.cbSize = sizeof(from)}, to = {.cbSize = sizeof(to)};
-    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
-    BOOL zoomed = snap_zoomed(hwnd);
-    DWORD_PTR result;
     RECT rect;
-    if (!next) return;
     GetMonitorInfoW(monitor, &from);
     GetMonitorInfoW(next, &to);
-    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
-    snap_forget(hwnd);
     GetWindowRect(hwnd, &rect);
     OffsetRect(&rect, to.rcWork.left - from.rcWork.left, to.rcWork.top - from.rcWork.top);
     if (rect.right > to.rcWork.right) OffsetRect(&rect, to.rcWork.right - rect.right, 0);
@@ -2390,6 +2390,53 @@ static void move_to_monitor(HWND hwnd, int direction)
     if (rect.bottom > to.rcWork.bottom) OffsetRect(&rect, 0, to.rcWork.bottom - rect.bottom);
     if (rect.top < to.rcWork.top) OffsetRect(&rect, 0, to.rcWork.top - rect.top);
     SetWindowPos(hwnd, NULL, rect.left, rect.top, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+static void CALLBACK monitor_move_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    const struct client *c = NULL;
+    BOOL wait;
+    unsigned i;
+    (void)hwnd; (void)msg; (void)time;
+    if (id != monitor_move.timer) return;
+    for (i = 0; i < MAX_CLIENTS; ++i)
+        if (clients[i].xid && clients[i].hwnd == monitor_move.hwnd) c = &clients[i];
+    /* first until it is restored, then until its client has followed it */
+    wait = c && (snap_zoomed(c->hwnd) || !frame_at_client(c));
+    if (wait && ++monitor_move.tries < 40) return;
+    if (!wait && c && !monitor_move.moved)
+    {
+        place_on_monitor(c->hwnd, monitor_move.from, monitor_move.to);
+        monitor_move.moved = TRUE;
+        monitor_move.tries = 0;
+        return;
+    }
+    KillTimer(NULL, monitor_move.timer);
+    monitor_move.timer = 0;
+    if (c && monitor_move.moved) PostMessageW(c->hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+}
+
+/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
+static void move_to_monitor(HWND hwnd, int direction)
+{
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
+    BOOL zoomed = snap_zoomed(hwnd);
+    DWORD_PTR result;
+    if (!next || (monitor_move.timer && monitor_move.hwnd == hwnd)) return;
+    snap_forget(hwnd);
+    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
+    if (zoomed && snap_zoomed(hwnd))
+    {
+        if (monitor_move.timer) KillTimer(NULL, monitor_move.timer);
+        monitor_move.hwnd = hwnd;
+        monitor_move.from = monitor;
+        monitor_move.to = next;
+        monitor_move.moved = FALSE;
+        monitor_move.tries = 0;
+        monitor_move.timer = SetTimer(NULL, 0, 50, monitor_move_timer);
+        return;
+    }
+    place_on_monitor(hwnd, monitor, next);
     if (zoomed) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
 }
 

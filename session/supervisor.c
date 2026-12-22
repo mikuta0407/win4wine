@@ -38,6 +38,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <xcb/randr.h>
 #include <xcb/xcb.h>
 
 #ifndef PR_SET_THP_DISABLE
@@ -99,6 +100,10 @@ static struct {
     double readiness_timeout;
     int failures;
     xcb_connection_t *x;
+    uint8_t randr_event;      /* RandR's first event; 0: monitors are not watched */
+    GHashTable *monitors;     /* the outputs that are connected (their ids) */
+    GPtrArray *plugged;       /* the names of those connected since hotplug() last ran */
+    double hotplug_at;        /* when it runs; 0: not now */
     xcb_window_t root_window;
     int screen_number;
     xcb_atom_t class_atom;
@@ -1217,6 +1222,83 @@ static bool tray(void)
     return false;
 }
 
+/* Monitors plugged in or out on X (session/settings.c, "display-hotplug"). */
+
+/* Note whether OUTPUT is connected; its name when it just was, for the caller to free. */
+static char *note_monitor(xcb_randr_output_t output, bool *changed)
+{
+    char *name = NULL;
+    xcb_randr_get_output_info_reply_t *info = xcb_randr_get_output_info_reply(
+        S.x, xcb_randr_get_output_info(S.x, output, XCB_CURRENT_TIME), NULL);
+    if (!info)
+        return NULL;
+    bool known = g_hash_table_contains(S.monitors, GUINT_TO_POINTER(output));
+    bool connected = info->connection == XCB_RANDR_CONNECTION_CONNECTED;
+    if (connected && !known) {
+        g_hash_table_add(S.monitors, GUINT_TO_POINTER(output));
+        name = g_strndup((const char *)xcb_randr_get_output_info_name(info),
+                         xcb_randr_get_output_info_name_length(info));
+    } else if (!connected && known) {
+        g_hash_table_remove(S.monitors, GUINT_TO_POINTER(output));
+    }
+    *changed = connected != known;
+    free(info);
+    return name;
+}
+
+/* After the recorded modes are set: those outputs are there from the start. */
+static void watch_monitors(void)
+{
+    const xcb_query_extension_reply_t *randr = xcb_get_extension_data(S.x, &xcb_randr_id);
+    if (!randr || !randr->present)
+        return;
+    /* (RandR's requests need the client's version first.) */
+    free(xcb_randr_query_version_reply(S.x, xcb_randr_query_version(S.x, 1, 3), NULL));
+    S.monitors = g_hash_table_new(NULL, NULL);
+    S.plugged = g_ptr_array_new_with_free_func(g_free);
+    xcb_randr_select_input(S.x, S.root_window, XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE);
+    xcb_randr_get_screen_resources_current_reply_t *r = xcb_randr_get_screen_resources_current_reply(
+        S.x, xcb_randr_get_screen_resources_current(S.x, S.root_window), NULL);
+    if (!r)
+        return;
+    xcb_randr_output_t *outputs = xcb_randr_get_screen_resources_current_outputs(r);
+    bool changed;
+    for (int i = 0; i < xcb_randr_get_screen_resources_current_outputs_length(r); i++)
+        g_free(note_monitor(outputs[i], &changed));
+    free(r);
+    S.randr_event = randr->first_event;
+}
+
+/* An event of the X connection: a monitor's waits for the others of a docking
+ * station, and for a program of the user's that sets the outputs itself. */
+static void monitor_event(const xcb_generic_event_t *e)
+{
+    const xcb_randr_notify_event_t *notify = (const void *)e;
+    if (!S.randr_event || (e->response_type & 0x7f) != S.randr_event + XCB_RANDR_NOTIFY ||
+        notify->subCode != XCB_RANDR_NOTIFY_OUTPUT_CHANGE)
+        return;
+    bool changed = false;
+    char *name = note_monitor(notify->u.oc.output, &changed);
+    if (name)
+        g_ptr_array_add(S.plugged, name);
+    if (changed)
+        S.hotplug_at = monotonic() + 1;
+}
+
+static void hotplug(void)
+{
+    S.hotplug_at = 0;
+    char *helper = bridge("settings"), *layout = path(S.ipc, "displays-before.json", NULL);
+    char **command = strv_new(helper, "display-hotplug", layout, NULL);
+    for (guint i = 0; i < S.plugged->len; i++)
+        strv_append(&command, S.plugged->pdata[i]);
+    g_ptr_array_set_size(S.plugged, 0);
+    spawn(command, "settings");
+    g_strfreev(command);
+    g_free(layout);
+    g_free(helper);
+}
+
 static void check_x(void)
 {
     if (xcb_connection_has_error(S.x)) {
@@ -1264,7 +1346,12 @@ static void wait_for(Proc **procs, int count, double timeout)
         if (!queued && !S.stopping) {
             for (guint i = 0; i < fds->len; i++)
                 pfds[i].revents = 0;
-            int r = poll(pfds, fds->len, timeout < 0 ? -1 : (int)ceil(timeout * 1000));
+            double sleep = timeout;
+            if (S.hotplug_at) {
+                double left = fmax(0, S.hotplug_at - monotonic());
+                sleep = timeout < 0 ? left : fmin(timeout, left);
+            }
+            int r = poll(pfds, fds->len, sleep < 0 ? -1 : (int)ceil(sleep * 1000));
             if (r > 0)
                 for (guint i = 1; i < fds->len; i++)
                     other = other || pfds[i].revents;
@@ -1275,9 +1362,12 @@ static void wait_for(Proc **procs, int count, double timeout)
         bool moves = true;
         for (xcb_generic_event_t *e = queued ? queued : xcb_poll_for_event(S.x); e; e = xcb_poll_for_event(S.x)) {
             moves = (e->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && moves;
+            monitor_event(e);
             free(e);
         }
         check_x();
+        if (S.hotplug_at && monotonic() >= S.hotplug_at && !S.stopping)
+            hotplug();
         /* Without a timeout the taskbar is up: windows that only move or
          * change size (each step of a drag) need no check. */
         if (timeout >= 0 || !moves || S.stopping || other) {
@@ -1507,6 +1597,7 @@ static void run(void)
             say("display-restore did not finish");
         g_strfreev(command);
         g_free(helper);
+        watch_monitors();
     }
     show_welcome("logon");
     if (!S.compositor) {

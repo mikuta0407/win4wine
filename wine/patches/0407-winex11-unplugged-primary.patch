@@ -1,0 +1,55 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: an unplugged monitor is not the primary one
+
+Purpose: Wine keeps a list of monitors while an unplugged primary monitor's
+output has yet to be turned off.
+Wine before: X keeps the CRTC of an unplugged output until somebody turns
+it off. With the primary output disconnected, get_primary_rect took any
+CRTC at 0,0 for the primary one, that one included. No connected output had
+its place, so no display source was primary, sources were numbered from 1,
+and reading them back from 0 found none: "Failed to read display config",
+and no WM_DISPLAYCHANGE.
+Change: the fallback passes over CRTCs without a connected output.
+Evidence: vm-fresh with two outputs, the primary one unplugged: the errors
+in the session's log are gone.
+Scope: always.
+---
+ dlls/winex11.drv/xrandr.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winex11.drv/xrandr.c b/dlls/winex11.drv/xrandr.c
+index b147b952..a240d855 100644
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -624,6 +624,22 @@ static RRCrtc get_output_free_crtc( XRRScreenResources *resources, XRROutputInfo
+     return 0;
+ }
+ 
++/* A monitor that was unplugged keeps its CRTC until somebody turns it off. */
++static BOOL is_crtc_connected( XRRScreenResources *resources, const XRRCrtcInfo *crtc_info )
++{
++    XRROutputInfo *output_info;
++    BOOL connected = FALSE;
++    INT i;
++
++    for (i = 0; i < crtc_info->noutput && !connected; ++i)
++    {
++        if (!(output_info = pXRRGetOutputInfo( gdi_display, resources, crtc_info->outputs[i] ))) continue;
++        connected = output_info->connection == RR_Connected;
++        pXRRFreeOutputInfo( output_info );
++    }
++    return connected;
++}
++
+ static RECT get_primary_rect( XRRScreenResources *resources )
+ {
+     XRROutputInfo *output_info = NULL;
+@@ -666,7 +682,7 @@ fallback:
+         if (!crtc_info)
+             continue;
+ 
+-        if (!crtc_info->mode)
++        if (!crtc_info->mode || !is_crtc_connected( resources, crtc_info ))
+         {
+             pXRRFreeCrtcInfo( crtc_info );
+             continue;

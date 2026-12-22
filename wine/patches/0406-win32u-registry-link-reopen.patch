@@ -1,0 +1,45 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: open an existing registry link itself, not its target
+
+Purpose: the display settings follow when the primary monitor is unplugged.
+Wine before: win32u keeps each display source's settings under its X11
+output and links Video\{GUID}\0000, 0001, ... to them. When the links exist
+already, it opens them with REG_OPTION_OPEN_LINK to change their targets,
+but the server follows a link unless OBJ_OPENLINK is set: the new target
+was written as a value into the old target, and the link stayed. With the
+first output gone, every program read the unplugged monitor's place and
+size for the one that was left, and the taskbars stayed where that had been.
+Change: reg_create_key sets OBJ_OPENLINK for REG_OPTION_OPEN_LINK, as
+kernelbase's RegCreateKeyEx does, for the last part of the path only.
+Evidence: vm-fresh with two outputs (1280x800, primary, and 1024x768), X11:
+with the primary one unplugged, GetMonitorInfo in a new Notepad gave
+(0,0)-(1280,800), and the taskbars of the XP, Windows 2000 and ReactOS
+shells stayed at y 770; now they lie along the bottom of the 1024x768
+monitor, and go back when the primary one is plugged in again.
+Scope: always (a correction for every Wine session).
+---
+ dlls/win32u/font.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 89a3c4f4..de0dffb7 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -556,7 +556,8 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
+     attr.Length = sizeof(attr);
+     attr.RootDirectory = root;
+     attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
++    /* the server opens the link itself, not its target, only with the attribute */
++    attr.Attributes = (options & REG_OPTION_OPEN_LINK) ? OBJ_OPENLINK : 0;
+     attr.SecurityDescriptor = NULL;
+     attr.SecurityQualityOfService = NULL;
+ 
+@@ -577,6 +578,7 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
+         {
+             unsigned int subkey_options = options;
+             if (i < len) subkey_options &= ~(REG_OPTION_CREATE_LINK | REG_OPTION_OPEN_LINK);
++            attr.Attributes = (subkey_options & REG_OPTION_OPEN_LINK) ? OBJ_OPENLINK : 0;
+             nameW.Buffer = (WCHAR *)name + pos;
+             nameW.Length = (i - pos) * sizeof(WCHAR);
+             status = NtCreateKey( &ret, MAXIMUM_ALLOWED, &attr, 0, NULL, subkey_options, disposition );

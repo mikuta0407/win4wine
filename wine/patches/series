@@ -403,3 +403,6 @@
 0403-oleacc-std-accessible-proxy.patch
 0404-browseui-autocomplete-class.patch
 0405-ntdll-query-registry-table-end.patch
+0406-win32u-registry-link-reopen.patch
+0407-winex11-unplugged-primary.patch
+0408-win32u-external-unplugged-monitor-windows.patch

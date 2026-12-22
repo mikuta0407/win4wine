@@ -1,0 +1,181 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: move windows off a monitor that is gone
+
+Purpose: windows on a monitor that is unplugged stay within reach.
+Windows behavior: they move to a monitor that is there; one that was
+minimized is restored there.
+Wine before: windows kept their places. winex11 unmaps a window that no
+monitor shows, so that the window manager could not bring it back either:
+it was gone until the monitor was plugged in again.
+Change: when the driver reports a display change, the desktop's thread
+compares the monitors with those before it, once the programs have had
+WM_DISPLAYCHANGE. A visible top-level window that was on a monitor and is
+on none now moves to the nearest one, at the same place on it as far as it
+fits; a maximized one fills its work area. The frames of Linux windows
+(class Win4WineProxy) follow their windows, which bridge-wm moves. Restoring
+a minimized or maximized window to a place on no monitor moves it onto the
+nearest one.
+Evidence: vm-fresh with two outputs, X11, the second and then the primary
+one unplugged, with Notepad on it: XP, Windows 2000, Windows 7 and ReactOS;
+normal, maximized and minimized windows on Windows 7.
+Scope: win4wine_external_shell().
+---
+ dlls/win32u/sysparams.c | 123 +++++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/win32u/window.c    |   3 ++
+ 2 files changed, 125 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 26bb9325..23d58705 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -4405,6 +4405,115 @@ static void display_mode_changed( BOOL broadcast )
+     }
+ }
+ 
++/* win4wine: the places of the active monitors, for move_windows_to_monitors() */
++struct monitor_places
++{
++    UINT count;
++    RECT rects[16];
++};
++
++static void get_monitor_places( struct monitor_places *places )
++{
++    struct monitor *monitor;
++
++    places->count = 0;
++    if (!lock_display_devices( FALSE )) return;
++    LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++    {
++        RECT rect;
++
++        if (places->count == ARRAY_SIZE(places->rects)) break;
++        if (monitor->is_clone) continue;
++        rect = monitor_get_rect( monitor, get_thread_dpi(), MDT_DEFAULT );
++        if (!IsRectEmpty( &rect )) places->rects[places->count++] = rect;
++    }
++    unlock_display_devices();
++}
++
++/* the monitor that shows most of the rectangle, or NULL */
++static const RECT *find_monitor_place( const struct monitor_places *places, const RECT *rect )
++{
++    const RECT *found = NULL;
++    INT64 most = 0;
++    UINT i;
++
++    for (i = 0; i < places->count; i++)
++    {
++        INT64 size;
++        RECT part;
++
++        if (!intersect_rect( &part, &places->rects[i], rect )) continue;
++        size = (INT64)(part.right - part.left) * (part.bottom - part.top);
++        if (size > most)
++        {
++            most = size;
++            found = &places->rects[i];
++        }
++    }
++    return found;
++}
++
++/* As on Windows, the windows on a monitor that is gone move to the nearest one
++ * that is there. The driver hides a window that no monitor shows, so that the
++ * window manager could not bring it back. Windows that were on no monitor
++ * before stay where they are; minimized ones have their restored position
++ * corrected when they are restored (window_min_maximize). */
++static void move_windows_to_monitors( const struct monitor_places *before )
++{
++    static const WCHAR proxyW[] = {'W','i','n','4','W','i','n','e','P','r','o','x','y',0};
++    struct monitor_places now;
++    HWND *list;
++    int i;
++
++    get_monitor_places( &now );
++    if (!now.count || (now.count == before->count &&
++                       !memcmp( now.rects, before->rects, now.count * sizeof(*now.rects) ))) return;
++    if (!(list = list_window_children( 0 ))) return;
++
++    for (i = 0; list[i]; i++)
++    {
++        DWORD style = get_window_long( list[i], GWL_STYLE );
++        WCHAR class[32];
++        UNICODE_STRING name = {.Buffer = class, .MaximumLength = sizeof(class)};
++        const RECT *old;
++        MONITORINFO info;
++        RECT rect;
++        int width, height, len;
++
++        if (!(style & WS_VISIBLE) || (style & WS_MINIMIZE)) continue;
++        if (!get_window_rect( list[i], &rect, get_thread_dpi() )) continue;
++        if (!(old = find_monitor_place( before, &rect )) || find_monitor_place( &now, &rect )) continue;
++        /* the frames of Linux windows follow them, which the window manager moves */
++        len = NtUserGetClassName( list[i], FALSE, &name );
++        if (len == ARRAY_SIZE(proxyW) - 1 && !wcsnicmp( class, proxyW, len )) continue;
++
++        info = monitor_info_from_rect( rect, get_thread_dpi() );
++        if (style & WS_MAXIMIZE)
++        {
++            /* its borders are as far out of the new work area as they were out of the monitor */
++            int border = max( 0, old->left - rect.left );
++
++            rect = info.rcWork;
++            InflateRect( &rect, border, border );
++        }
++        else
++        {
++            width = rect.right - rect.left;
++            height = rect.bottom - rect.top;
++            rect.left = info.rcMonitor.left + rect.left - old->left;
++            rect.top = info.rcMonitor.top + rect.top - old->top;
++            rect.left = max( info.rcWork.left, min( rect.left, info.rcWork.right - width ));
++            rect.top = max( info.rcWork.top, min( rect.top, info.rcWork.bottom - height ));
++            rect.right = rect.left + width;
++            rect.bottom = rect.top + height;
++        }
++        TRACE( "%p to %s\n", list[i], wine_dbgstr_rect( &rect ));
++        NtUserSetWindowPos( list[i], 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
++                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS );
++    }
++    free( list );
++}
++
+ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmode,
+                                     HWND hwnd, DWORD flags, void *lparam )
+ {
+@@ -7936,7 +8045,19 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+         /* win4wine: in the shells, a change made outside Wine (xrandr, the
+          * Linux display settings, a monitor plugged in) reaches every window,
+          * as on Windows: the shell's taskbar and desktop refit on it. */
+-        display_mode_changed( win4wine_external_shell() );
++        if (win4wine_external_shell())
++        {
++            /* (this is the desktop's thread only) */
++            static struct monitor_places places;
++            struct monitor_places before;
++
++            if (!places.count) get_monitor_places( &places );
++            before = places;
++            display_mode_changed( TRUE );
++            move_windows_to_monitors( &before );
++            get_monitor_places( &places );
++        }
++        else display_mode_changed( FALSE );
+         return TRUE;
+ 
+     case NtUserCallNoParam_GetDeskWallpaperSerial:
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index cbef7f77..bed404c1 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5279,6 +5279,9 @@ static UINT window_min_maximize( HWND hwnd, UINT cmd, RECT *rect )
+         /* Restore to normal position */
+ 
+         *rect = wpl.rcNormalPosition;
++        /* win4wine: as on Windows, not where no monitor is any more */
++        if (win4wine_external_shell() && NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())
++            make_rect_onscreen( rect );
+         break;
+     }
+ 
