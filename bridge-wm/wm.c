@@ -114,6 +114,10 @@ struct client
     int hidden, framed, icon_dirty, placed, moving, redirected;
     int frame_state; /* a proxy frame's WM_STATE as the WM shows it (frame_state()) */
     int frame_withdrawn; /* Wine withdrew the frame; its map request is awaited */
+    /* A frame whose client the WM hid or showed: until when (ms) Wine may still
+     * report that the proxy did the same to the frame (expect_echo()) */
+    int64_t minimize_echo, restore_echo;
+    unsigned int map_sequence; /* the request that last showed a client */
     int show_desktop; /* XP's WorkerW holding the desktop's icons */
     int has_restore, restore[4];
     /* A native client in EWMH full screen, and its rectangle without it */
@@ -1338,6 +1342,7 @@ static void restack(void);
 static void workarea(void);
 static void focus(xcb_window_t w);
 static void minimize(xcb_window_t w);
+static void show_client(struct client *c);
 static void update_icons(struct client *c);
 static char *read_ipc(const char *name);
 static int split(char *text, char **fields, int max);
@@ -1428,6 +1433,39 @@ static void set_wm_state(xcb_window_t w, uint32_t state)
  * for the frame (map, iconify, withdraw) waits for a WM_STATE change. Where
  * the value differs from what Wine asked for, Wine takes the WM's: a write
  * to a withdrawn frame answers Wine's map request too, so none follows. */
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+#define ECHO_WAIT 2000 /* ms */
+
+/* The WM hid (HIDDEN) or showed the client W. The proxy does the same to its
+ * frame in Win32, and Wine reports that to the WM as it reports a frame that
+ * a program minimized or restored, whose client is to follow. When the user
+ * has restored the window again by then, that late report minimized it once
+ * more. One report of each kind is thus taken for the proxy's; if it was a
+ * program's after all, the proxy sees that the two differ and sends a command. */
+static void expect_echo(xcb_window_t w, int hidden)
+{
+    for (int i = 0; i < frame_count; i++)
+    {
+        struct client *frame = frames[i].native == w ? find_client(frames[i].frame) : NULL;
+        if (!frame) continue;
+        if (hidden) frame->minimize_echo = now_ms() + ECHO_WAIT;
+        else frame->restore_echo = now_ms() + ECHO_WAIT;
+    }
+}
+
+static int is_echo(int64_t *until)
+{
+    int echo = *until && now_ms() < *until;
+    *until = 0;
+    return echo;
+}
+
 static void frame_state(struct client *frame, int state, int answer)
 {
     if (frame->frame_state == state && !answer) return;
@@ -1475,13 +1513,6 @@ static void edit_net_wm_state(xcb_window_t w, const xcb_atom_t *remove, int remo
  * polled. One that has not answered after PING_WAIT is listed in hung.tsv
  * until it does; the proxy decides when it hangs, as Task Manager does. */
 #define PING_WAIT 1000 /* ms */
-
-static int64_t now_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
 
 /* Wine gives each thread an X connection: the windows of one thread. */
 static int same_thread(xcb_window_t a, xcb_window_t b)
@@ -1629,8 +1660,8 @@ static void end_ghost(struct client *hung)
     for (int i = 0; i < count; i++)
     {
         struct client *c = find_client(windows[i]);
-        if (c) c->hidden = 0;
-        xcb_map_window(conn, windows[i]);
+        if (c) show_client(c);
+        else xcb_map_window(conn, windows[i]);
     }
     free(windows);
     if (ghost_id == active) focus(id);
@@ -1740,8 +1771,8 @@ static void focus(xcb_window_t w)
         return;
     }
     if (!c || c->kind != KIND_NORMAL) return;
-    c->hidden = 0;
-    xcb_map_window(conn, w);
+    if (c->hidden) expect_echo(w, 0);
+    show_client(c);
     set_wm_state(w, 1);
     edit_net_wm_state(w, &A._NET_WM_STATE_HIDDEN, 1, NULL, 0);
     configure_stack(w, XCB_STACK_MODE_ABOVE);
@@ -1841,13 +1872,18 @@ static void native_over_frame(xcb_window_t w)
         }
 }
 
+static void show_client(struct client *c)
+{
+    c->hidden = 0;
+    c->map_sequence = xcb_map_window(conn, c->id).sequence;
+}
+
 /* Show the hidden client C again without the focus, where it was in the
  * stacking or where Wine has since put its frame. */
 static void unhide(struct client *c)
 {
     native_over_frame(c->id);
-    c->hidden = 0;
-    xcb_map_window(conn, c->id);
+    show_client(c);
     set_wm_state(c->id, 1);
     edit_net_wm_state(c->id, &A._NET_WM_STATE_HIDDEN, 1, NULL, 0);
     restack();
@@ -2364,7 +2400,8 @@ static void manage_window(xcb_window_t w, int iconic)
              * Desktop restored was raised and activated. */
             struct client *native = find_client(frame_native(w));
             client->frame_withdrawn = 0;
-            if (client->frame_state == 3 && native && native->hidden) unhide(native);
+            if (client->frame_state == 3 && !is_echo(&client->restore_echo) && native && native->hidden)
+                unhide(native);
             if (native) client->frame_state = native->hidden ? 3 : 1;
             if (client->frame_state == 1) xcb_map_window(conn, w);
             frame_state(client, client->frame_state, 1);
@@ -3692,7 +3729,11 @@ static void commands(void)
             else if (!strcmp(op, "restore")) maximize(c->id, 1);
             else if (!strcmp(op, "activate")) focus(c->id);
             else if (!strcmp(op, "show")) { if (c->hidden) unhide(c); }
-            else if (!strcmp(op, "minimize")) minimize(c->id);
+            else if (!strcmp(op, "minimize"))
+            {
+                if (!c->hidden) expect_echo(c->id, 1);
+                minimize(c->id);
+            }
             else if (!strcmp(op, "close")) close_window(c->id);
             else if (!strcmp(op, "maximize")) maximize(c->id, 0);
         }
@@ -3876,6 +3917,11 @@ static void handle_event(xcb_generic_event_t *ev)
         list_remove(unmanaged, &unmanaged_count, e->window);
         if (lock_window && e->window == lock_window) lock_gone();
         c = find_client(e->window);
+        /* From before the WM showed the client again: its own unmap, when the
+         * user restored the window just after minimizing it. Taken for the
+         * client's withdrawal, the window lost its frame and its task. */
+        if (c && !send_event && c->kind == KIND_NORMAL && !c->hidden &&
+            (int)(ev->full_sequence - c->map_sequence) < 0) break;
         /* A minimized client that withdraws itself sends only the synthetic
          * UnmapNotify (XWithdrawWindow); Wine 11 restores a minimized window
          * this way and maps it again once WM_STATE is gone. */
@@ -4084,7 +4130,13 @@ static void handle_event(xcb_generic_event_t *ev)
         {
             if (values[0] == A._NET_WM_PING && e->window == root) answered(values[2]);
         }
-        else if (e->type == A._NET_ACTIVE_WINDOW) focus(e->window);
+        else if (e->type == A._NET_ACTIVE_WINDOW)
+        {
+            struct client *native = c && c->kind == KIND_PROXY ? find_client(frame_native(c->id)) : NULL;
+            /* Wine asks for a frame that it has restored; the user minimized
+             * the window meanwhile, which the proxy has yet to follow. */
+            if (!native || !native->hidden || now_ms() >= c->minimize_echo) focus(e->window);
+        }
         else if (e->type == A._NET_CLOSE_WINDOW) close_window(e->window);
         else if (e->type == A.WM_CHANGE_STATE && values[0] == 3)
         {
@@ -4093,10 +4145,14 @@ static void handle_event(xcb_generic_event_t *ev)
                 /* A frame minimized in Win32 (the proxy follows its client,
                  * or a program minimized it): its client goes with it. */
                 struct client *native = find_client(frame_native(e->window));
-                if (native && !native->hidden) minimize(native->id);
+                if (!is_echo(&c->minimize_echo) && native && !native->hidden) minimize(native->id);
                 if (is_frame(e->window)) frame_state(c, 3, 1);
             }
-            else if (c) minimize(e->window);
+            else if (c)
+            {
+                if (!c->hidden) expect_echo(c->id, 1);
+                minimize(e->window);
+            }
         }
         else if (e->type == A._NET_WM_STATE && c)
         {

@@ -20,6 +20,8 @@
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int decorated; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
+    BOOL activated_iconic; /* Win32 activated the frame while it was minimized */
+    DWORD asked_iconic; /* GetTickCount when snapshot() last sent "minimize" or "show" for it (0: answered) */
     DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
@@ -87,6 +89,21 @@ void command(const char *op, unsigned long xid)
             if (clients[i].xid == xid) clients[i].asked_activate = GetTickCount() | 1;
     snprintf(data, sizeof(data), "%s %lx\n", op, xid);
     write_command(data);
+}
+
+/* Whether Wine is taking a message from the queue. Its X11 driver then turns
+ * a WM_STATE that the WM gave a frame into SC_MINIMIZE or SC_RESTORE for it:
+ * the WM's own doing, not a request to it. Sent back as one, a late report
+ * undid what the user had done since, and the two could go on for ever. */
+static BOOL taking_message;
+
+static BOOL next_message(MSG *msg)
+{
+    BOOL ret;
+    taking_message = TRUE;
+    ret = PeekMessageW(msg, NULL, 0, 0, PM_REMOVE);
+    taking_message = FALSE;
+    return ret;
 }
 
 /* The X11 WM moves a native client with its frame itself (wm.c's
@@ -255,6 +272,10 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_CLOSE) { command("close", xid); return 0; }
         if (msg == WM_SYSCOMMAND)
         {
+            /* From the driver (taking_message): snapshot() follows the client instead */
+            if (taking_message && InSendMessageEx(NULL) == ISMEX_NOSEND &&
+                ((wp & 0xfff0) == SC_MINIMIZE || ((wp & 0xfff0) == SC_RESTORE && IsIconic(hwnd))))
+            { dirty = TRUE; return 0; }
             if ((wp & 0xfff0) == SC_MINIMIZE) { command("minimize", xid); return 0; }
             if ((wp & 0xfff0) == SC_MAXIMIZE)
             { command(GetPropW(hwnd, L"Win4WineMaximized") ? "restore" : "maximize", xid); return 0; }
@@ -281,6 +302,8 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         /* Not for the rectangle the WM last reported: the WM moved the frame
          * with its client (follow_native), and already has it. */
+        /* Minimized or restored by a program: snapshot() compares it with the WM */
+        if (msg == WM_SIZE) dirty = TRUE;
         if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving) && !frame_at_client(c))
             geometry_command(hwnd, xid);
         /* Reported a moment later, if the frame is still the foreground
@@ -288,7 +311,17 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * restores, from the bottom up, and only the last one, active again,
          * is to be raised; reported at once, every client it restored was
          * raised in turn over the Wine windows above it. */
-        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd))
+        BOOL activated = msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE;
+        if (msg == WM_ACTIVATE && c) c->activated_iconic = activated && IsIconic(hwnd);
+        /* Activated while minimized and only then restored: the same, once it
+         * shows. Unreported, the desktop kept the focus after Show Desktop's
+         * second press, and the next Win+D did nothing. */
+        if (msg == WM_SIZE && wp != SIZE_MINIMIZED && c && c->activated_iconic)
+        {
+            c->activated_iconic = FALSE;
+            activated = TRUE;
+        }
+        if (activated && !IsIconic(hwnd))
         {
             /* Wine asks the WM to activate the frame too (_NET_ACTIVE_WINDOW
              * on it): the WM's answer for it is not the user's choice either.
@@ -1160,6 +1193,8 @@ static void snapshot(void)
             {
                 c->xid = xid;
                 c->asked_activate = 0;
+                c->asked_iconic = 0;
+                c->activated_iconic = FALSE;
                 c->frame_activated = 0;
                 c->decorated = decorated;
                 /* As an XP dialog: owned by its owner's frame, so without a
@@ -1190,10 +1225,15 @@ static void snapshot(void)
                  * when Win32 activates the frame (WM_ACTIVATE). Show Desktop
                  * restores windows without activation; activated, each
                  * client it restored was raised over the others. */
-                command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                if (!c->asked_iconic || GetTickCount() - c->asked_iconic > 1000)
+                {
+                    command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                    c->asked_iconic = GetTickCount() | 1;
+                }
                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
             }
             c->hidden = hidden;
+            c->asked_iconic = 0;
             if (hidden && !IsIconic(c->hwnd))
             {
                 HWND foreground = GetForegroundWindow();
@@ -3156,7 +3196,7 @@ int wmain(int argc, WCHAR **argv)
         /* Paint and other messages wait for the frames to move: a native
          * client that moved first exposes part of its frame, and repainting
          * that first would hold back the move. */
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        while (next_message(&msg))
         {
             if (msg.message == WM_QUIT)
             {

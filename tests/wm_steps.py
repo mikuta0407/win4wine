@@ -395,7 +395,9 @@ try:
     hung.change_property(atom('WM_PROTOCOLS'), Xatom.ATOM, 32, [atom('WM_DELETE_WINDOW'), atom('_NET_WM_PING')])
     hung.map()
     make('hung-dialog', 320, 330, 100, 60, 'HungWindowTest', hwnd=0x81, owner=hung, connection=thread)
+    settle() # the menu opens after the WM has stacked the two
     make('hung-menu', 310, 320, 80, 40, override=True, connection=thread)
+    settle()
     message(hung, '_NET_ACTIVE_WINDOW', [1])
     time.sleep(1.2)
     dump('hung, listed after a second')

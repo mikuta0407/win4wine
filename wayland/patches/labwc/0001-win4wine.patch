@@ -102,7 +102,7 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2644 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2660 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 ++++--
@@ -1300,7 +1300,7 @@ new file mode 100644
 index 0000000..cb2c115
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2644 @@
+@@ -0,0 +1,2660 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -2853,9 +2853,25 @@ index 0000000..cb2c115
 +	win4wine_changed();
 +}
 +
++/*
++ * Whether another window may have taken the keyboard since. Not when none has
++ * it: a Win32 window closed, and the activation awaited (win4wine_activates_next)
++ * is the one at hand. Show Desktop's second press closed the desktop's window
++ * just after Win32 had activated a Linux window's frame; that activation was
++ * dropped, and the keyboard went nowhere.
++ */
++static bool
++keyboard_taken(void)
++{
++	return w.focused || w.switching;
++}
++
 +static bool
 +before_focus_change(const struct timespec *t)
 +{
++	if (!keyboard_taken()) {
++		return false;
++	}
 +	return t->tv_sec < w.focus_time.tv_sec
 +		|| (t->tv_sec == w.focus_time.tv_sec && t->tv_nsec < w.focus_time.tv_nsec);
 +}
@@ -2892,7 +2908,7 @@ index 0000000..cb2c115
 +late_answer(struct view *view, const struct timespec *when)
 +{
 +	struct win4wine_view *data = data_of(view);
-+	if (!data || w.server->active_view == view) {
++	if (!data || w.server->active_view == view || !keyboard_taken()) {
 +		return false;
 +	}
 +	for (size_t i = 0; i < ARRAY_SIZE(w.named); i++) {
