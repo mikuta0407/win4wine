@@ -409,3 +409,4 @@
 0409-win32u-external-maximized-on-one-monitor.patch
 0410-win32u-external-host-modes-saved.patch
 0411-uxtheme-external-frame-painted-once.patch
+0412-win32u-uxtheme-external-folder-resize.patch

@@ -48,6 +48,8 @@ compile "$out/title-bar-info-test.exe" "$root/tests/title-bar-info.c" -luxtheme 
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
 compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/part-shrink-test.exe" "$root/tests/part-shrink.c" -luxtheme -lgdi32 -luser32
+compile "$out/theme-part-clip-test.exe" "$root/tests/theme-part-clip.c" -luxtheme -lgdi32 -luser32
+compile "$out/cached-queries-test.exe" "$root/tests/cached-queries.c" -luser32 -lgdi32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32
