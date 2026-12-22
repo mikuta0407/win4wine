@@ -55,6 +55,10 @@ As bridge-wm does, also for Windows 7's shell:
   an application under one taskbar button of Windows 7's and gives them
   that application's jump list title and pinning (each window had a
   button of its own).
+- A window that asks for no decorations (a GTK header bar, through the
+  xdg and KDE decoration protocols, or _MOTIF_WM_HINTS) has no XP frame;
+  it stays a task, and may ask again at any time (windows.tsv's fourth
+  field).
 - Frames with something to draw come no more often than the output
   refreshes. A display that ends page flips at once (a virtual machine's
   VGA) drew a frame for each change, as often as the CPU allowed (77 a
@@ -78,7 +82,7 @@ As bridge-wm does, also for Windows 7's shell:
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  134 +++
+ include/win4wine.h         |  138 +++
  include/xwayland-scale.h   |   79 ++
  include/xwayland.h         |   15 +
  meson.build                |    4 +
@@ -97,12 +101,12 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/resize-indicator.c |    2 +-
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
- src/view.c                 |   40 +-
- src/win4wine.c             | 2604 ++++++++++++++++++++++++++++++++++++++++++++
+ src/view.c                 |   41 +-
+ src/win4wine.c             | 2644 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 ++++--
- 27 files changed, 4023 insertions(+), 130 deletions(-)
+ 27 files changed, 4068 insertions(+), 130 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -158,10 +162,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..8613a14
+index 0000000..e18403e
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,138 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -179,6 +183,7 @@ index 0000000..8613a14
 +#include <stdint.h>
 +#include <xkbcommon/xkbcommon.h>
 +#include "config.h"
++#include "ssd.h"
 +
 +struct border;
 +struct output;
@@ -208,6 +213,8 @@ index 0000000..8613a14
 +
 +/* Something the bridge reports changed; sync on the next idle */
 +void win4wine_changed(void);
++/* The decorations a view gets when MODE is asked for: none under an XP frame */
++enum ssd_mode win4wine_ssd_mode(struct view *view, enum ssd_mode mode);
 +/* The keyboard goes to SURFACE (seat_focus) */
 +void win4wine_focus_changed(struct wlr_surface *surface);
 +void win4wine_view_map(struct view *view);
@@ -268,6 +275,7 @@ index 0000000..8613a14
 +static inline void win4wine_finish(struct server *server) {}
 +static inline bool win4wine_enabled(void) { return false; }
 +static inline void win4wine_changed(void) {}
++static inline enum ssd_mode win4wine_ssd_mode(struct view *view, enum ssd_mode mode) { return mode; }
 +static inline void win4wine_focus_changed(struct wlr_surface *surface) {}
 +static inline void win4wine_xwayland_ready(struct server *server) {}
 +static inline void win4wine_view_map(struct view *view) {}
@@ -1114,7 +1122,7 @@ index 0731122..d933554 100644
  		server->last_raised_view = NULL;
  	}
 diff --git a/src/view.c b/src/view.c
-index cc5af20..5e66b61 100644
+index cc5af20..2bc1ecb 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -23,6 +23,7 @@
@@ -1224,7 +1232,7 @@ index cc5af20..5e66b61 100644
  		struct border border = ssd_thickness(view);
  		box.x += border.left;
  		box.y += border.top;
-@@ -1640,6 +1651,15 @@ view_get_ssd_mode(struct view *view)
+@@ -1640,11 +1651,21 @@ view_get_ssd_mode(struct view *view)
  	}
  }
  
@@ -1240,7 +1248,13 @@ index cc5af20..5e66b61 100644
  void
  view_set_ssd_mode(struct view *view, enum ssd_mode mode)
  {
-@@ -1957,7 +1977,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
+ 	assert(view);
+ 
++	mode = win4wine_ssd_mode(view, mode);
+ 	if (view->shaded || view->fullscreen
+ 			|| mode == view_get_ssd_mode(view)) {
+ 		return;
+@@ -1957,7 +1978,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
  
  	/* When jumping to next output, attach to edge nearest the motion */
  	struct wlr_box usable = output_usable_area_in_layout_coords(output);
@@ -1249,7 +1263,7 @@ index cc5af20..5e66b61 100644
  
  	/* Bounds of the possible placement zone in this output */
  	int left = usable.x + rc.gap + margin.left;
-@@ -2289,6 +2309,7 @@ view_move_to_front(struct view *view)
+@@ -2289,6 +2310,7 @@ view_move_to_front(struct view *view)
  	if (view != root) {
  		move_to_front(view);
  	}
@@ -1257,7 +1271,7 @@ index cc5af20..5e66b61 100644
  
  	cursor_update_focus(view->server);
  	desktop_update_top_layer_visibility(view->server);
-@@ -2354,6 +2375,7 @@ view_update_title(struct view *view)
+@@ -2354,6 +2376,7 @@ view_update_title(struct view *view)
  	assert(view);
  	ssd_update_title(view->ssd);
  	wl_signal_emit_mutable(&view->events.new_title, NULL);
@@ -1265,7 +1279,7 @@ index cc5af20..5e66b61 100644
  }
  
  void
-@@ -2364,6 +2386,7 @@ view_update_app_id(struct view *view)
+@@ -2364,6 +2387,7 @@ view_update_app_id(struct view *view)
  		ssd_update_window_icon(view->ssd);
  	}
  	wl_signal_emit_mutable(&view->events.new_app_id, NULL);
@@ -1273,7 +1287,7 @@ index cc5af20..5e66b61 100644
  }
  
  void
-@@ -2502,6 +2525,7 @@ view_destroy(struct view *view)
+@@ -2502,6 +2526,7 @@ view_destroy(struct view *view)
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
@@ -1283,10 +1297,10 @@ index cc5af20..5e66b61 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..d8a5fba
+index 0000000..cb2c115
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2604 @@
+@@ -0,0 +1,2644 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1295,7 +1309,7 @@ index 0000000..d8a5fba
 + * on X11).
 + *
 + * Files in the IPC directory (WIN4WINE_IPC):
-+ *  - windows.tsv (written here): native top-level windows, "id hidden active title"
++ *  - windows.tsv (written here): native top-level windows, "id hidden active decorated title"
 + *  - geometry.tsv (here): their geometry and the work area, in Win32 screen
 + *    coordinates (X space less the primary output's origin, xwayland-scale.h)
 + *  - frames.tsv (proxy): each XP frame's HWND, its window's id and borders
@@ -1631,6 +1645,21 @@ index 0000000..d8a5fba
 +		return !xwayland_surface_from_view(view)->parent;
 +	}
 +	return view_get_root(view) == view;
++}
++
++/*
++ * Whether the application asks for a title bar and border, as bridge-wm: GTK's
++ * header bars, and other windows that draw their own or need none, do not.
++ */
++static bool
++wants_frame(struct view *view)
++{
++	if (view->type == LAB_XWAYLAND_VIEW) {
++		uint32_t none = WLR_XWAYLAND_SURFACE_DECORATIONS_NO_BORDER
++			| WLR_XWAYLAND_SURFACE_DECORATIONS_NO_TITLE;
++		return (xwayland_surface_from_view(view)->decorations & none) != none;
++	}
++	return view->ssd_preference != LAB_SSD_PREF_CLIENT;
 +}
 +
 +static enum win4wine_kind
@@ -2237,12 +2266,16 @@ index 0000000..d8a5fba
 +	return false;
 +}
 +
-+/* A frame shows only with its window */
++/*
++ * A frame shows only with its window, and only around one that wants it: under
++ * a window without decorations it would show through its rounded corners
++ */
 +static bool
 +frame_shown(struct view *frame)
 +{
 +	struct view *native = native_of_frame(frame);
-+	return native && native->mapped && !native->minimized && data_of(native)->frame_ready;
++	return native && native->mapped && !native->minimized && data_of(native)->frame_ready
++		&& wants_frame(native);
 +}
 +
 +/*
@@ -2548,7 +2581,7 @@ index 0000000..d8a5fba
 +		}
 +		const char *title = view_get_string_prop(view, "title");
 +		bool active = w.server->active_view == view && focused == view->surface;
-+		fprintf(f, "%x\t%d\t%d\t", data->id, view->minimized, active);
++		fprintf(f, "%x\t%d\t%d\t%d\t", data->id, view->minimized, active, wants_frame(view));
 +		int n = 0;
 +		for (const char *p = title ? title : ""; *p && n < 500; p++, n++) {
 +			fputc(*p == '\t' || *p == '\n' || *p == '\r' ? ' ' : *p, f);
@@ -2692,8 +2725,16 @@ index 0000000..d8a5fba
 +static void
 +cascade(struct wlr_box area, struct border margin, int *x, int *y)
 +{
-+	int step_x = (int)lround(22.0 * (margin.left > 1 ? margin.left : 1) / 4);
-+	int step_y = margin.top - 1;
++	/*
++	 * A window without decorations takes the last frame's steps (XP's at
++	 * first): its own borders, all 0, would leave it on the window before.
++	 */
++	static struct border steps = {.left = 4, .top = 30};
++	if (margin.top > 1) {
++		steps = margin;
++	}
++	int step_x = (int)lround(22.0 * (steps.left > 1 ? steps.left : 1) / 4);
++	int step_y = steps.top - 1;
 +	step_x = step_x > 1 ? step_x : 1;
 +	step_y = step_y > 1 ? step_y : 1;
 +	int slot = w.cascade_slot + 1;
@@ -3228,6 +3269,19 @@ index 0000000..d8a5fba
 +	if (w.ipc && !w.idle) {
 +		w.idle = wl_event_loop_add_idle(w.server->wl_event_loop, sync_now, NULL);
 +	}
++}
++
++/* An application may ask for a frame, or for none, at any time */
++enum ssd_mode
++win4wine_ssd_mode(struct view *view, enum ssd_mode mode)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!w.ipc || !data || data->kind != WIN4WINE_NATIVE) {
++		return mode;
++	}
++	win4wine_changed();
++	/* The proxy's frame, or its frame without borders, replaces labwc's */
++	return data->frame ? LAB_SSD_MODE_NONE : mode;
 +}
 +
 +/* The supervisor names Win32's primary monitor in the file "primary" */

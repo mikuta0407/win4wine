@@ -61,6 +61,11 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 - Linux の窓（Wayland の窓と、Wine 以外の X11 の窓）に XP の枠を付けます。枠は窓のすぐ下に重ね、移動・大きさの変更・最大化・
   最小化・閉じる・ドラッグを窓に結び付けます。最大化の大きさは、枠の分を除いた作業領域です。アイコンは、Wayland の窓は
   アプリの desktop エントリーから、X11 の窓は `_NET_WM_ICON` から取ります。
+- 自分でタイトルバーを描く窓（GTK4・libadwaita のヘッダーバーなど。xdg-decoration と KDE の server-decoration で
+  クライアント側の装飾を求めるか、装飾について何も言わない窓と、X11 の `_MOTIF_WM_HINTS`）には、X11 のセッションと同じく
+  枠を付けません。タスクバーのボタンは残ります。GTK は Wayland ではボタンの並びを GSettings から取り、その既定は「閉じる」
+  だけなので、`wayland/session.sh` がこのセッションの間だけ、既定を最小化・最大化・閉じるにします
+  （`GSETTINGS_SCHEMA_DIR`。利用者が設定した並びはそのまま使います）。
 - Wine の窓の種類（`_WIN4WINE_CLASS`、`_WIN4WINE_HWND`）は labwc 自身の X の接続で読みます。XP のデスクトップは一番下、
   タスクバー・スタートメニュー・最前面の窓（とその所有する窓）は上に置き、X の重なり順も合わせます（Xwayland はポインターの
   下の窓を X の重なり順で決めるためです）。
@@ -165,5 +170,4 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 - GTK のアプリの文字の間隔は、X11 のセッションと少し違います（GTK 自身の Wayland と X11 の描き方の違いです）。
 - Linux のアプリのダイアログ（親のある窓）には XP の枠が付かず、labwc の枠（XP の Luna に近い色。
   `wayland/labwc/themerc-override`）になります（X11 のセッションでは枠が付きません）。
-- GTK4 と libadwaita のアプリはクライアント側の装飾を描くので、XP の枠と二重になるはずです（まだ確かめていません）。
 - labwc のパッチは 1 つの大きなパッチ（`wayland/patches/labwc/0001`）です。Wine のパッチのように目的ごとには分けていません。
