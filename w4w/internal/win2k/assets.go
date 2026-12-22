@@ -330,8 +330,12 @@ func stageComponents(dest, assets string) {
 			}
 		}
 	}
-	if browser := assets + "/resources/mshtml.dll"; isFile(browser) {
-		place(browser, filepath.Join(root, "win2k/res/mshtml-win2k.dll"))
+	// Icons only: the programs of these names are Wine's.
+	for source, target := range map[string]string{"mshtml.dll": "mshtml-win2k.dll", "iexplore.exe": "iexplore-win2k.exe",
+		"quartz.dll": "quartz-win2k.dll"} {
+		if source = assets + "/resources/" + source; isFile(source) {
+			place(source, filepath.Join(root, "win2k/res", target))
+		}
 	}
 	// Older extracts can still start the shell. An updated extract restores
 	// the genuine class icons without replacing Wine's SetupAPI module.

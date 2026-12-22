@@ -191,6 +191,8 @@ func (p *prefix) registrations(assets string) {
 		p.regsvr(`C:\windows\system32\` + name)
 	}
 	p.consoleDocuments()
+	p.search(assets)
+	p.fileTypes(assets)
 	// Outlook Express's servers (OE_REGISTER).
 	for _, path := range oeRegister {
 		p.regsvr(path)

@@ -67,6 +67,12 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
   （w2k-explorer.exe だけがメディアの HTML エンジンを読み、ほかのプログラムには mshtml がありません）
 - エクスプローラ バー: 「フォルダ」（フォルダのツリー）、「お気に入り」、「履歴」（「今日」など）を、メディアの Internet Explorer 6 の
   shdocvw.dll で出します
+- 検索: ファイル名と含まれる文字列での検索、検索結果のフォルダ、コンピュータの検索。スタート メニューの「検索」、F3、フォルダの窓の
+  「検索」から使います。クラスとメニューの登録は、メディアの shell32.dll、browseui.dll、shdocvw.dll の登録データから入れます。
+  文字列は実機と同じくファイルの中身をそのまま探すので、UTF-16 のテキストや、タグで分かれた HTML の語は見つかりません
+- ファイルの種類: Wine が登録しない拡張子を、メディアの HIVECLS.INF と mshtml.dll の登録データから入れます（prefix にある
+  関連付けは変えません。Wine の英語の種類の名前は Windows 2000 のものにします）。画像は BMP がペイント、TIFF がイメージング、GIF・JPEG・PNG が Web ページと同じく Linux の既定の
+  アプリ、音声と動画は Windows Media Player で開きます
 - 画面のプロパティの「効果」タブ（デスクトップのアイコン、視覚効果）と、「設定」の「詳細」の「アダプタ」「モニタ」
   「トラブルシューティング」（Windows 2000 の plustab.dll、deskadp.dll、deskmon.dll、deskperf.dll）
 - 画面のプロパティの「設定」の「詳細」の「フォント サイズ」: 「小さいフォント」と「大きいフォント」（メディアの font.inf）。
@@ -114,7 +120,8 @@ Windows のセキュリティ、ログオフの各ダイアログは PR の Pyth
 
 ## まだ無いもの
 
-- 「検索」のバーは枠と上のボタンだけで、中身（検索アシスタントのページ）が出ません
+- MIDI のファイル（`.mid`）の関連付け。Windows Media Player が使う Wine の DirectShow が MIDI を読めないので、登録していません
+- フォントのファイル（`.ttf` など）を開く画面（`fontview.exe`）
 - 画面のプロパティの「Web」タブ（shell32 の DeskHtmlExt）。登録すると Windows 2000 と同じく「背景」タブが shell32 のものに
   替わりますが、その「背景」が出ないので登録していません
 - PR の文字の送り幅の Windows 2000 だけの違い（PR の 0180、0182）と擬似の太字（0064）。XP では Wine と同じ値で、

@@ -823,58 +823,8 @@ func setISOClass(wine, prefix string) {
 	}
 }
 
-// regKeys are reg_values' result: {key in lower case: (key, {value name in
-// lower case, noneName the default: its line})}, in order.
-type regKey struct {
-	key    string
-	values map[string]string
-}
-
-const noneName = "\x00none"
-
-var valueName = regexp.MustCompile(`^(@|"(?:[^"\\\n]|\\[^\n])*")=`)
-
-// regValues is reg_values(text): continuation lines are left out.
-func regValues(text string) *omap.Map[string, *regKey] {
-	keys := omap.New[string, *regKey]()
-	var values map[string]string
-	for _, line := range pystr.SplitLines(text) {
-		if strings.HasPrefix(line, "[") && !strings.HasPrefix(line, "[-") {
-			end := strings.LastIndex(line, "]")
-			if end < 0 {
-				panic(fmt.Errorf("ValueError: substring not found"))
-			}
-			key := line[1:end]
-			k, ok := keys.Get(pystr.Lower(key))
-			if !ok {
-				k = &regKey{key, map[string]string{}}
-				keys.Set(pystr.Lower(key), k)
-			}
-			values = k.values
-		} else if values != nil {
-			if m := valueName.FindStringSubmatch(line); m != nil {
-				name := noneName
-				if m[1] != "@" {
-					name = pystr.Lower(m[1][1 : len(m[1])-1])
-				}
-				values[name] = line
-			}
-		}
-	}
-	return keys
-}
-
-func lookup(keys *omap.Map[string, *regKey], key, name string) (string, bool) {
-	k, ok := keys.Get(pystr.Lower(key))
-	if !ok {
-		return "", false
-	}
-	line, ok := k.values[name]
-	return line, ok
-}
-
 func lowerName(name string) string {
-	if name == noneName || name == "" {
+	if name == xpreg.NoneName || name == "" {
 		return name
 	}
 	return pystr.Lower(name)
@@ -887,11 +837,11 @@ func lowerName(name string) string {
 // REGINST's text). Only values missing from PRESENT (an export of HKCR)
 // are added, and an extension that has another class keeps it.
 func fileTypesText(hivecls, shell32, presentText string) string {
-	present := regValues(presentText)
+	present := xpreg.RegValues(presentText)
 	const root = `HKEY_CLASSES_ROOT\`
 	added := omap.New[string, *omap.Map[string, string]]()
-	defaultOf := func(keys *omap.Map[string, *regKey], key string) string {
-		line, _ := lookup(keys, root+key, noneName)
+	defaultOf := func(keys *omap.Map[string, *xpreg.RegKey], key string) string {
+		line, _ := xpreg.Lookup(keys, root+key, xpreg.NoneName)
 		if strings.HasPrefix(line, `@="`) && len(line) >= 4 {
 			_, size := utf8.DecodeLastRuneInString(line)
 			return line[3 : len(line)-size]
@@ -899,7 +849,7 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		return ""
 	}
 	add := func(key, name, line string) {
-		old, ok := lookup(present, root+key, lowerName(name))
+		old, ok := xpreg.Lookup(present, root+key, lowerName(name))
 		if !ok || old == `@=""` {
 			values, ok := added.Get(root + key)
 			if !ok {
@@ -909,7 +859,7 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 			values.Set(name, line)
 		}
 	}
-	extensions := regValues(xpreg.HiveEntries(hivecls, "HKCR", fileTypes, xpreg.Options{}))
+	extensions := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", fileTypes, xpreg.Options{}))
 	classes := omap.New[string, string]()
 	set := map[string]bool{}
 	for _, extension := range fileTypes {
@@ -924,7 +874,7 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	xp := regValues(xpreg.HiveEntries(hivecls, "HKCR", names, xpreg.Options{}))
+	xp := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", names, xpreg.Options{}))
 	for extension, name := range classes.All() {
 		if name == "" {
 			continue
@@ -932,22 +882,22 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		if d := defaultOf(present, extension); d != "" && d != name {
 			continue
 		}
-		add(extension, noneName, `@="`+name+`"`)
-		for _, kv := range [][2]string{{name, noneName}, {name, "AlwaysShowExt"}, {name + `\DefaultIcon`, noneName}} {
-			if line, _ := lookup(xp, root+kv[0], lowerName(kv[1])); line != "" {
+		add(extension, xpreg.NoneName, `@="`+name+`"`)
+		for _, kv := range [][2]string{{name, xpreg.NoneName}, {name, "AlwaysShowExt"}, {name + `\DefaultIcon`, xpreg.NoneName}} {
+			if line, _ := xpreg.Lookup(xp, root+kv[0], lowerName(kv[1])); line != "" {
 				add(kv[0], kv[1], line)
 			}
 		}
 		if icon, ok := fileTypeIcons[name]; ok {
-			add(name+`\DefaultIcon`, noneName, "@=hex(2):"+winerun.HexBytes(textenc.UTF16LEBytes(icon+"\x00")))
+			add(name+`\DefaultIcon`, xpreg.NoneName, "@=hex(2):"+winerun.HexBytes(textenc.UTF16LEBytes(icon+"\x00")))
 		}
 	}
-	for _, k := range regValues(xpreg.HiveEntries(shell32, "HKCR", []string{""}, xpreg.Options{})).All() {
+	for _, k := range xpreg.RegValues(xpreg.HiveEntries(shell32, "HKCR", []string{""}, xpreg.Options{})).All() {
 		extension := ""
-		if len(k.key) >= len(root) {
-			extension = k.key[len(root):]
+		if len(k.Key) >= len(root) {
+			extension = k.Key[len(root):]
 		}
-		line := k.values["perceivedtype"]
+		line := k.Values["perceivedtype"]
 		_, after, _ := strings.Cut(line, "=")
 		if strings.HasPrefix(extension, ".") && !strings.Contains(extension, `\`) &&
 			contains(perceivedTypes, strings.Trim(after, `"`)) {
@@ -956,8 +906,8 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 	}
 	// XP's setup gives text files' icon; wmp.inf has given audio's and video's.
 	text := `SystemFileAssociations\text\DefaultIcon`
-	if line, ok := lookup(regValues(xpreg.HiveEntries(hivecls, "HKCR", []string{text}, xpreg.Options{})), root+text, noneName); ok && line != "" {
-		add(text, noneName, line)
+	if line, ok := xpreg.Lookup(xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", []string{text}, xpreg.Options{})), root+text, xpreg.NoneName); ok && line != "" {
+		add(text, xpreg.NoneName, line)
 	}
 	lines := []string{"Windows Registry Editor Version 5.00", ""}
 	for key, values := range added.All() {
