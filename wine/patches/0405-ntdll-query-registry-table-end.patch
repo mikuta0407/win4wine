@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: End the RtlQueryRegistryValues table at the entry without a routine
+
+Purpose: Search in Windows XP's Explorer finds the files that contain a word.
+Windows behavior: the table ends at the first entry that has no routine and
+neither the SUBKEY nor the DIRECT flag, whatever its name is, even a bad
+pointer (own test program on Windows XP).
+Wine before: the table went on to an entry without a routine and without a
+name. Windows XP's query.dll sets only the routine and the flags of the last
+entry, and Wine read the name that happened to be there: an access violation,
+which ended the search with nothing found.
+Change: the end is found as in Windows, with a conformance test.
+Evidence: the test program on Windows XP and on Wine; Wine's registry tests,
+32-bit and 64-bit; searches for a word in text and HTML files.
+Scope: every program.
+---
+ dlls/ntdll/reg.c       | 5 +++--
+ dlls/ntdll/tests/reg.c | 5 +++++
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/reg.c b/dlls/ntdll/reg.c
+--- a/dlls/ntdll/reg.c
++++ b/dlls/ntdll/reg.c
+@@ -522,8 +522,9 @@
+         handle = topkey;
+     }
+ 
+-    /* Process query table entries */
+-    for (; QueryTable->QueryRoutine != NULL || QueryTable->Name != NULL; ++QueryTable)
++    /* Process query table entries. The one at the end may have anything as its name. */
++    for (; QueryTable->QueryRoutine ||
++           (QueryTable->Flags & (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_DIRECT)); ++QueryTable)
+     {
+         if (QueryTable->Flags &
+             (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_TOPKEY))
+diff --git a/dlls/ntdll/tests/reg.c b/dlls/ntdll/tests/reg.c
+--- a/dlls/ntdll/tests/reg.c
++++ b/dlls/ntdll/tests/reg.c
+@@ -2720,6 +2720,11 @@
+         STATUS_SUCCESS, 0
+     },
+     {
++        /* the table ends without a routine, whatever the name is */
++        {{ NULL, 0, (WCHAR*)L"WindowsDrive" }, { query_routine, 0, (WCHAR*)L"WindowsDrive" }},
++        STATUS_SUCCESS, 0
++    },
++    {
+         {{ NULL, 0, (WCHAR*)L"I don't exist", NULL, REG_SZ, (WCHAR*)L"Some default" }},
+         STATUS_SUCCESS, 0
+     },
