@@ -1,0 +1,676 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server, win32u: Ask the server less while a window is resized
+
+Purpose: resizing and repainting a window with many children takes less time.
+Wine before: one resize of XP's folder window took hundreds of requests to the
+server. Many repeated a question whose answer had not changed.
+Change:
+- A DC keeps the visible region the server gave, before its own clip region is
+  applied, until a window that matters changes. Erasing, BeginPaint and
+  WM_NCPAINT asked for it each time. invalidate_dce() drops it, and changes of
+  styles, parents and destroyed windows drop all. A window of another process
+  below ours is reported by a serial in the top-level window's shared data.
+- The shared data also has the number of windows to erase, a window's own and
+  those below it. erase_now() and the check after WM_PAINT ask only when it is
+  not 0.
+- WM_NCPAINT of a window without a frame takes no DC.
+- The GetProp cache holds 512 answers instead of 32, and the answer that a name
+  is no atom.
+Evidence: about 15 % fewer requests; each kept region was compared with the
+server's during all tests in XP and Windows 7 and none differed. Resizing on a
+Core m3 laptop took 75 ms before and 71 ms with this patch.
+tests/visible-region-changes.c changes the windows around one in every way.
+Scope: external shell sessions; the GetProp cache in every session.
+---
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -45,8 +45,21 @@ struct dce
+     UINT        flags;
+     LONG        count;         /* usage count; 0 or 1 for cache DCEs, always 1 for window DCEs,
+                                   always >= 1 for class DCEs */
++    /* win4wine: the server's last answer to get_visible_region, before clip_rgn is applied */
++    HRGN        vis_rgn;       /* 0 if there is none */
++    HWND        vis_hwnd;      /* window, flags and serials it was given for */
++    DWORD       vis_flags;
++    LONG        vis_serial;
++    UINT        vis_child_serial;
++    HWND        vis_top;       /* the rest of the answer */
++    RECT        vis_win_rect;
++    RECT        vis_top_rect;
++    UINT        vis_change;    /* changed when the kept answer is dropped */
+ };
+ 
++/* changed when all kept visible regions are to be asked for again */
++static LONG vis_rgn_serial;
++
+ static struct list dce_list = LIST_INIT(dce_list);
+ 
+ static BOOL get_update_flags( HWND hwnd, HWND *child, UINT *flags );
+@@ -1028,6 +1041,28 @@ static void dump_rdw_flags(UINT flags)
+ #undef RDW_FLAGS
+ }
+ 
++/***********************************************************************
++ *           forget_visible_region
++ *
++ * The visible region kept for a DC is no longer right. Must be called with the user lock held.
++ */
++static void forget_visible_region( struct dce *dce )
++{
++    if (dce->vis_rgn) NtGdiDeleteObjectApp( dce->vis_rgn );
++    dce->vis_rgn = 0;
++    dce->vis_change++;  /* an answer being fetched by another thread is not kept either */
++}
++
++/***********************************************************************
++ *           forget_visible_regions
++ *
++ * Changes that invalidate_dce() is not called for: styles, parents, destroyed windows.
++ */
++void forget_visible_regions(void)
++{
++    InterlockedIncrement( &vis_rgn_serial );
++}
++
+ /***********************************************************************
+  *           update_visible_region
+  *
+@@ -1037,7 +1072,7 @@ static void dump_rdw_flags(UINT flags)
+ static void update_visible_region( struct dce *dce )
+ {
+     struct window_surface *surface = NULL;
+-    NTSTATUS status;
++    NTSTATUS status = STATUS_SUCCESS;
+     HRGN vis_rgn = 0;
+     HWND top_win = 0;
+     DWORD flags = dce->flags;
+@@ -1045,12 +1080,41 @@ static void update_visible_region( struct dce *dce )
+     size_t size = 256;
+     RECT win_rect, top_rect;
+     WND *win;
++    UINT serial = 0, child_serial = 0;
++    LONG all_serial = 0;
++    BOOL keep = FALSE, kept = FALSE;
++    HWND top = 0;
+ 
+     /* don't clip siblings if using parent clip region */
+     if (flags & DCX_PARENTCLIP) flags &= ~DCX_CLIPSIBLINGS;
+ 
++    /* win4wine: BeginPaint, erasing and WM_NCPAINT each take a DC with another
++     * clip region; the visible region is the same until a window changes */
++    if (win4wine_external_shell() && dce->hwnd != get_desktop_window() && is_current_process_window( dce->hwnd ))
++    {
++        top = NtUserGetAncestor( dce->hwnd, GA_ROOT );
++        all_serial = ReadAcquire( &vis_rgn_serial );
++        if ((keep = get_foreign_child_serial( top, &child_serial )))
++        {
++            user_lock();
++            if (dce->vis_rgn && dce->vis_hwnd == dce->hwnd && dce->vis_flags == flags && dce->vis_top == top &&
++                dce->vis_child_serial == child_serial && dce->vis_serial == all_serial)
++            {
++                vis_rgn = NtGdiCreateRectRgn( 0, 0, 0, 0 );
++                NtGdiCombineRgn( vis_rgn, dce->vis_rgn, 0, RGN_COPY );
++                top_win  = dce->vis_top;
++                win_rect = dce->vis_win_rect;
++                top_rect = dce->vis_top_rect;
++                kept = TRUE;
++            }
++            else forget_visible_region( dce );
++            serial = dce->vis_change;
++            user_unlock();
++        }
++    }
++
+     /* fetch the visible region from the server */
+-    do
++    if (!vis_rgn) do
+     {
+         RGNDATA *data = malloc( sizeof(*data) + size - 1 );
+         if (!data) return;
+@@ -1081,6 +1145,29 @@ static void update_visible_region( struct dce *dce )
+ 
+     if (status || !vis_rgn) return;
+ 
++    if (keep && !kept && top_win == top && !(paint_flags & SET_WINPOS_PIXEL_FORMAT))
++    {
++        HRGN copy = NtGdiCreateRectRgn( 0, 0, 0, 0 );
++
++        NtGdiCombineRgn( copy, vis_rgn, 0, RGN_COPY );
++        user_lock();
++        if (dce->vis_change == serial)
++        {
++            if (dce->vis_rgn) NtGdiDeleteObjectApp( dce->vis_rgn );
++            dce->vis_rgn          = copy;
++            dce->vis_hwnd         = dce->hwnd;
++            dce->vis_flags        = flags;
++            dce->vis_serial       = all_serial;
++            dce->vis_child_serial = child_serial;
++            dce->vis_top          = top_win;
++            dce->vis_win_rect     = win_rect;
++            dce->vis_top_rect     = top_rect;
++            copy = 0;
++        }
++        user_unlock();
++        if (copy) NtGdiDeleteObjectApp( copy );
++    }
++
+     /* Windows reads the screen through the DC of a top-level window that is not shown
+      * yet, while its empty visible region keeps drawing out. Wine read the window's own
+      * unmapped X window (black). See also copy_screen_to_new_surface. */
+@@ -1126,6 +1213,7 @@ static void release_dce( struct dce *dce )
+ {
+     if (!dce->hwnd) return;  /* already released */
+ 
++    forget_visible_region( dce );
+     set_visible_region( dce->hdc, 0, &dummy_surface.rect, &dummy_surface.rect, &dummy_surface );
+     user_driver->pReleaseDC( dce->hwnd, dce->hdc );
+ 
+@@ -1169,6 +1257,7 @@ BOOL delete_dce( struct dce *dce )
+     {
+         list_remove( &dce->entry );
+         if (dce->clip_rgn) NtGdiDeleteObjectApp( dce->clip_rgn );
++        if (dce->vis_rgn) NtGdiDeleteObjectApp( dce->vis_rgn );
+         free( dce );
+     }
+     user_unlock();
+@@ -1213,6 +1302,8 @@ static struct dce *alloc_dce(void)
+     dce->clip_rgn  = 0;
+     dce->flags     = 0;
+     dce->count     = 1;
++    dce->vis_rgn    = 0;
++    dce->vis_change = 0;
+ 
+     set_dc_dce( dce->hdc, dce );
+     return dce;
+@@ -1314,6 +1405,7 @@ void free_dce( struct dce *dce, HWND hwnd, struct list *drawables )
+ {
+     struct dce *dce_to_free = NULL;
+ 
++    forget_visible_regions();
+     user_lock();
+ 
+     if (dce)
+@@ -1389,6 +1481,7 @@ static void make_dc_dirty( struct dce *dce )
+     {
+         /* Set dirty bits in the hDC and DCE structs */
+         TRACE("fixed up %p hwnd %p\n", dce->hdc, dce->hwnd);
++        forget_visible_region( dce );
+         set_dce_flags( dce->hdc, DCHF_INVALIDATEVISRGN );
+     }
+ }
+@@ -2032,6 +2125,7 @@ void erase_now( HWND hwnd, UINT rdw_flags )
+         if (rdw_flags & RDW_NOCHILDREN) flags |= UPDATE_NOCHILDREN;
+         else if (rdw_flags & RDW_ALLCHILDREN) flags |= UPDATE_ALLCHILDREN;
+         if (need_erase) flags |= UPDATE_DELAYED_ERASE;
++        else if (!has_window_to_erase( hwnd )) break;
+ 
+         if (!(hrgn = send_ncpaint( hwnd, &child, &flags ))) break;
+         need_erase = send_erase( child, flags, hrgn, NULL, NULL );
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -2003,6 +2003,13 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+     else
+     {
+         get_client_rect_rel( hwnd, COORDS_SCREEN, &rectClient, get_thread_dpi() );
++        /* win4wine: nothing to draw for a window without a frame */
++        if (win4wine_external_shell() && !(style & (WS_HSCROLL | WS_VSCROLL)) && !has_menu( hwnd, style ))
++        {
++            get_window_rect_rel( hwnd, COORDS_SCREEN, &rect, get_thread_dpi() );
++            if (EqualRect( &rect, &rectClient )) return;
++        }
++
+         hrgn = NtGdiCreateRectRgn( rectClient.left, rectClient.top,
+                                    rectClient.right, rectClient.bottom );
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4263,7 +4263,7 @@ LRESULT WINAPI NtUserDispatchMessage( const MSG *msg )
+ 
+     spy_exit_message( SPY_RESULT_OK, msg->hwnd, msg->message, retval, msg->wParam, msg->lParam );
+ 
+-    if (msg->message == WM_PAINT)
++    if (msg->message == WM_PAINT && has_window_to_erase( msg->hwnd ))
+     {
+         /* send a WM_NCPAINT and WM_ERASEBKGND if the non-client area is still invalid */
+         HRGN hrgn = NtGdiCreateRectRgn( 0, 0, 0, 0 );
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -216,6 +216,7 @@ HICON alloc_cursoricon_handle( BOOL is_icon );
+ /* dce.c */
+ extern void free_dce( struct dce *dce, HWND hwnd, struct list *drawables );
+ extern void invalidate_dce( WND *win, const RECT *old_rect );
++extern void forget_visible_regions(void);
+ extern BOOL is_cache_dc( HDC hdc );
+ 
+ /* message.c */
+@@ -232,6 +233,8 @@ extern void release_opengl_drawables( struct list *drawables );
+ extern struct vulkan_instance *vulkan_instance_create( const struct vulkan_instance_extensions *extensions );
+ 
+ /* window.c */
++extern BOOL has_window_to_erase( HWND hwnd );
++extern BOOL get_foreign_child_serial( HWND top, UINT *serial );
+ HANDLE alloc_user_handle( void *ptr, unsigned short type );
+ void *free_user_handle( HANDLE handle, unsigned short type );
+ void *get_user_handle_ptr( HANDLE handle, unsigned short type );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -660,6 +660,7 @@ HWND WINAPI NtUserSetParent( HWND hwnd, HWND parent )
+ 
+     }
+     SERVER_END_REQ;
++    forget_visible_regions();
+     release_win_ptr( win );
+     if (!ret) return 0;
+ 
+@@ -1371,6 +1372,7 @@ UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits )
+     }
+     SERVER_END_REQ;
+ 
++    if (ok) forget_visible_regions();
+     if (ok && ((style.styleOld ^ style.styleNew) & WS_VISIBLE))
+     {
+         made_visible = (style.styleNew & WS_VISIBLE) != 0;
+@@ -1595,6 +1597,7 @@ LONG_PTR set_window_long( HWND hwnd, INT offset, UINT size, LONG_PTR newval, BOO
+     }
+     SERVER_END_REQ;
+ 
++    if (offset == GWL_STYLE || offset == GWL_EXSTYLE) forget_visible_regions();
+     if (offset == GWL_EXSTYLE && ((style.styleOld ^ style.styleNew) & WS_EX_LAYERED)) layered = TRUE;
+     if ((offset == GWL_STYLE && ((style.styleOld ^ style.styleNew) & WS_VISIBLE)) || layered)
+     {
+@@ -1661,6 +1664,7 @@ BOOL set_window_pixel_format( HWND hwnd, int format, BOOL internal )
+     release_win_ptr( win );
+ 
+     update_window_state( hwnd );
++    forget_visible_regions();
+     return TRUE;
+ }
+ 
+@@ -1684,7 +1688,8 @@ int get_window_pixel_format( HWND hwnd )
+ /* GetProp answers, valid while the window's property serial in shared memory
+  * stays the same. comctl32's subclassing reads a property for every message a
+  * subclassed control gets, and each read was a server request. */
+-#define PROP_CACHE_SIZE 32
++#define PROP_CACHE_SETS 128
++#define PROP_CACHE_WAYS 4
+ #define PROP_CACHE_NAME 64
+ 
+ struct prop_cache_entry
+@@ -1693,11 +1698,12 @@ struct prop_cache_entry
+     object_id_t id;                     /* the window's shared object, 0 if the entry is free */
+     UINT        serial;
+     ATOM        atom;                   /* an integer atom, or 0 for a string */
++    BOOL        no_name;                /* the name is not an atom: no window has the property */
+     WCHAR       name[PROP_CACHE_NAME];
+     ULONG_PTR   data;
+ };
+ 
+-static struct prop_cache_entry prop_cache[PROP_CACHE_SIZE];
++static struct prop_cache_entry prop_cache[PROP_CACHE_SETS][PROP_CACHE_WAYS];
+ static unsigned int prop_cache_next;
+ static pthread_mutex_t prop_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+@@ -1713,6 +1719,17 @@ static BOOL get_window_prop_serial( HWND hwnd, object_id_t *id, UINT *serial )
+     return !status && lock.id;
+ }
+ 
++/* the entries that can hold a window's property */
++static struct prop_cache_entry *get_prop_cache_set( HWND hwnd, const WCHAR *str, UINT len )
++{
++    UINT i, hash = HandleToUlong( hwnd ) >> 1;
++
++    if (IS_INTRESOURCE(str)) hash = hash * 31 + LOWORD(str);
++    else for (i = 0; i < len; i++) hash = hash * 31 + str[i];
++    hash ^= hash >> 7 ^ hash >> 14;
++    return prop_cache[hash % PROP_CACHE_SETS];
++}
++
+ static BOOL prop_cache_matches( const struct prop_cache_entry *entry, HWND hwnd, object_id_t id, UINT serial,
+                                 const WCHAR *str, UINT len )
+ {
+@@ -1721,6 +1738,41 @@ static BOOL prop_cache_matches( const struct prop_cache_entry *entry, HWND hwnd,
+     return !entry->atom && !memcmp( entry->name, str, (len + 1) * sizeof(WCHAR) );
+ }
+ 
++/***********************************************************************
++ *           has_window_to_erase
++ *
++ * Whether a window or one below it is to be erased or to get WM_NCPAINT.
++ */
++BOOL has_window_to_erase( HWND hwnd )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const window_shm_t *window_shm = NULL;
++    UINT count = 0;
++    NTSTATUS status;
++
++    if (!win4wine_external_shell() || hwnd == get_desktop_window()) return TRUE;
++    while ((status = get_shared_window( hwnd, &lock, &window_shm )) == STATUS_PENDING)
++        count = window_shm->erase_count;
++    return status || count;
++}
++
++/***********************************************************************
++ *           get_foreign_child_serial
++ *
++ * Serial for changes of other processes' windows below a top-level window of this process.
++ */
++BOOL get_foreign_child_serial( HWND top, UINT *serial )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const window_shm_t *window_shm = NULL;
++    NTSTATUS status;
++
++    if (!top || !is_current_process_window( top )) return FALSE;
++    while ((status = get_shared_window( top, &lock, &window_shm )) == STATUS_PENDING)
++        *serial = window_shm->child_serial;
++    return !status;
++}
++
+ /***********************************************************************
+  *           NtUserGetProp   (win32u.@)
+  *
+@@ -1731,24 +1783,28 @@ HANDLE WINAPI NtUserGetProp( HWND hwnd, const WCHAR *str )
+ {
+     ULONG_PTR ret = 0;
+     UINT len = IS_INTRESOURCE(str) ? 0 : lstrlenW( str ), serial = 0, i;
+-    struct prop_cache_entry *entry;
++    struct prop_cache_entry *entry, *set = NULL;
+     object_id_t id = 0;
+-    BOOL cacheable, found = FALSE;
++    BOOL cacheable, found = FALSE, no_name = FALSE;
++    NTSTATUS status;
+ 
+     /* the serial is read before the request: a change during it gives the entry a stale serial */
+     cacheable = (IS_INTRESOURCE(str) ? LOWORD(str) != 0 : len && len < PROP_CACHE_NAME) &&
+                 get_window_prop_serial( hwnd, &id, &serial );
+     if (cacheable)
+     {
++        set = get_prop_cache_set( hwnd, str, len );
+         pthread_mutex_lock( &prop_cache_lock );
+-        for (i = 0; i < PROP_CACHE_SIZE; i++)
++        for (i = 0; i < PROP_CACHE_WAYS; i++)
+         {
+-            if (!prop_cache_matches( &prop_cache[i], hwnd, id, serial, str, len )) continue;
+-            ret = prop_cache[i].data;
++            if (!prop_cache_matches( &set[i], hwnd, id, serial, str, len )) continue;
++            ret = set[i].data;
++            no_name = set[i].no_name;
+             found = TRUE;
+             break;
+         }
+         pthread_mutex_unlock( &prop_cache_lock );
++        if (no_name) RtlSetLastWin32Error( RtlNtStatusToDosError( STATUS_OBJECT_NAME_NOT_FOUND ));
+         if (found) return (HANDLE)ret;
+     }
+ 
+@@ -1757,7 +1813,8 @@ HANDLE WINAPI NtUserGetProp( HWND hwnd, const WCHAR *str )
+         req->window = wine_server_user_handle( hwnd );
+         if (IS_INTRESOURCE(str)) req->atom = LOWORD(str);
+         else wine_server_add_data( req, str, len * sizeof(WCHAR) );
+-        if (!wine_server_call_err( req )) ret = reply->data;
++        if (!(status = wine_server_call_err( req ))) ret = reply->data;
++        else if (status == STATUS_OBJECT_NAME_NOT_FOUND) no_name = TRUE;
+         else cacheable = FALSE;
+     }
+     SERVER_END_REQ;
+@@ -1766,21 +1823,22 @@ HANDLE WINAPI NtUserGetProp( HWND hwnd, const WCHAR *str )
+     {
+         pthread_mutex_lock( &prop_cache_lock );
+         /* replace an entry of the same window and name, or the oldest */
+-        for (i = 0; i < PROP_CACHE_SIZE; i++)
++        for (i = 0; i < PROP_CACHE_WAYS; i++)
+         {
+-            entry = &prop_cache[i];
++            entry = &set[i];
+             if (entry->hwnd != hwnd || entry->id != id) continue;
+             if (IS_INTRESOURCE(str) ? entry->atom == LOWORD(str) :
+                 !entry->atom && !memcmp( entry->name, str, (len + 1) * sizeof(WCHAR) )) break;
+         }
+-        if (i == PROP_CACHE_SIZE) i = prop_cache_next++ % PROP_CACHE_SIZE;
+-        entry = &prop_cache[i];
++        if (i == PROP_CACHE_WAYS) i = prop_cache_next++ % PROP_CACHE_WAYS;
++        entry = &set[i];
+         entry->hwnd   = hwnd;
+         entry->id     = id;
+         entry->serial = serial;
+         entry->atom   = IS_INTRESOURCE(str) ? LOWORD(str) : 0;
+         if (!entry->atom) memcpy( entry->name, str, (len + 1) * sizeof(WCHAR) );
+         entry->data   = ret;
++        entry->no_name = no_name;
+         pthread_mutex_unlock( &prop_cache_lock );
+     }
+     return (HANDLE)ret;
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1056,6 +1056,8 @@ typedef volatile struct
+     struct obj_locator   class;
+     unsigned int         dpi_context;
+     unsigned int         prop_serial;
++    unsigned int         child_serial;
++    unsigned int         erase_count;
+     user_handle_t        owner;
+     int                  __pad;
+ } window_shm_t;
+@@ -7146,6 +7148,6 @@ union generic_reply
+     struct get_shared_icon_reply get_shared_icon_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 937
++#define SERVER_PROTOCOL_VERSION 938
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/protocol.def b/server/protocol.def
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1072,6 +1072,8 @@ typedef volatile struct
+     struct obj_locator   class;            /* object locator for the window class shared object */
+     unsigned int         dpi_context;      /* DPI awareness context */
+     unsigned int         prop_serial;      /* changed with every set or removed window property */
++    unsigned int         child_serial;     /* top-level window: changed when a child of another process changes */
++    unsigned int         erase_count;      /* windows to be erased or to get WM_NCPAINT, this one and all below it */
+     user_handle_t        owner;            /* owner window */
+     int                  __pad;
+ } window_shm_t;
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -81,6 +81,8 @@ struct window
+     unsigned int     is_linked : 1;   /* is it linked into the parent z-order list? */
+     unsigned int     is_layered : 1;  /* has layered info been set? */
+     unsigned int     is_orphan : 1;   /* is window orphaned */
++    unsigned int     needs_erase : 1; /* is the window counted in erase_count? */
++    unsigned int     erase_count;     /* number of windows with needs_erase, this one and all below it */
+     unsigned int     set_foreground : 1;/* has window been foreground once */
+     unsigned int     color_key;       /* color key for a layered window */
+     unsigned int     alpha;           /* alpha value for a layered window */
+@@ -408,6 +410,50 @@ static int link_window( struct window *win, struct window *previous )
+     return old_prev != win->entry.prev;
+ }
+ 
++/* add to the number of windows to erase of a window and all its parents */
++static void add_erase_count( struct window *win, int count )
++{
++    if (!count) return;
++    for ( ; win; win = win->parent)
++    {
++        win->erase_count += count;
++        if (!win->shared) continue;
++        SHARED_WRITE_BEGIN( win->shared, window_shm_t )
++        {
++            shared->erase_count = win->erase_count;
++        }
++        SHARED_WRITE_END;
++    }
++}
++
++/* to be called when the update region or PAINT_ERASE or PAINT_NONCLIENT may have changed:
++ * clients don't ask for windows to erase while the count is 0 */
++static void update_needs_erase( struct window *win )
++{
++    int needs_erase = win->update_region && (win->paint_flags & (PAINT_ERASE | PAINT_NONCLIENT));
++
++    if (win->needs_erase == needs_erase) return;
++    win->needs_erase = needs_erase;
++    add_erase_count( win, needs_erase ? 1 : -1 );
++}
++
++/* tell the process of a top-level window, which keeps the visible regions of its
++ * windows, that a window of another process below it changed */
++static void foreign_child_changed( struct window *win )
++{
++    struct window *top = win;
++
++    while (top->parent && !is_desktop_window( top->parent )) top = top->parent;
++    if (top == win || !top->thread || !top->shared) return;
++    if (win->thread && win->thread->process == top->thread->process) return;
++
++    SHARED_WRITE_BEGIN( top->shared, window_shm_t )
++    {
++        shared->child_serial++;
++    }
++    SHARED_WRITE_END;
++}
++
+ /* change the parent of a window (or unlink the window if the new parent is NULL) */
+ static int set_parent_window( struct window *win, struct window *parent )
+ {
+@@ -425,9 +471,16 @@ static int set_parent_window( struct window *win, struct window *parent )
+ 
+     if (parent)
+     {
+-        if (win->parent) release_object( win->parent );
++        if (win->parent)
++        {
++            foreign_child_changed( win );
++            add_erase_count( win->parent, -win->erase_count );
++            release_object( win->parent );
++        }
+         win->parent = (struct window *)grab_object( parent );
+         link_window( win, WINPTR_TOP );
++        foreign_child_changed( win );
++        add_erase_count( win->parent, win->erase_count );
+ 
+         if (!is_desktop_window( parent ))
+         {
+@@ -693,6 +746,8 @@ static struct window *create_window( struct window *parent, struct window *owner
+     win->text           = NULL;
+     win->text_len       = 0;
+     win->paint_flags    = 0;
++    win->needs_erase    = 0;
++    win->erase_count    = 0;
+     win->prop_inuse     = 0;
+     win->prop_alloc     = 0;
+     win->properties     = NULL;
+@@ -709,6 +764,8 @@ static struct window *create_window( struct window *parent, struct window *owner
+         shared->class       = class_locator;
+         shared->dpi_context = NTUSER_DPI_PER_MONITOR_AWARE;
+         shared->prop_serial = 0;
++        shared->child_serial = 0;
++        shared->erase_count = 0;
+         shared->owner       = win->owner;
+     }
+     SHARED_WRITE_END;
+@@ -1525,6 +1582,7 @@ static void set_update_region( struct window *win, struct region *region )
+         win->update_region = NULL;
+         if (region) free_region( region );
+     }
++    update_needs_erase( win );
+ }
+ 
+ 
+@@ -1603,6 +1661,7 @@ static void validate_non_client( struct window *win )
+             free_region( tmp );
+     }
+     win->paint_flags &= ~PAINT_NONCLIENT;
++    update_needs_erase( win );
+ }
+ 
+ 
+@@ -1686,6 +1745,7 @@ static void redraw_window( struct window *win, struct region *region, unsigned i
+ 
+         if (flags & RDW_FRAME) win->paint_flags |= PAINT_NONCLIENT;
+         if (flags & RDW_ERASE) win->paint_flags |= PAINT_ERASE;
++        update_needs_erase( win );
+     }
+     else if (flags & RDW_VALIDATE)
+     {
+@@ -1707,6 +1767,7 @@ static void redraw_window( struct window *win, struct region *region, unsigned i
+             }
+             if (flags & RDW_NOFRAME) validate_non_client( win );
+             if (flags & RDW_NOERASE) win->paint_flags &= ~(PAINT_ERASE | PAINT_DELAYED_ERASE);
++            update_needs_erase( win );
+         }
+     }
+ 
+@@ -1970,6 +2031,8 @@ static void set_window_pos( struct window *win, struct window *previous,
+ 
+     if (visible && !(old_vis_rgn = get_visible_region( win, DCX_WINDOW ))) return;
+ 
++    foreign_child_changed( win );
++
+     /* set the new window info before invalidating anything */
+ 
+     win->window_rect  = *window_rect;
+@@ -2134,6 +2197,7 @@ static void set_window_region( struct window *win, struct region *region, int re
+ 
+     if (win->win_region) free_region( win->win_region );
+     win->win_region = region;
++    foreign_child_changed( win );
+ 
+     /* expose anything revealed by the change */
+     if (old_vis_rgn && ((exposed_rgn = expose_window( win, &win->window_rect, old_vis_rgn, 0 ))))
+@@ -2153,6 +2217,7 @@ void free_window_handle( struct window *win )
+     struct window *child, *next;
+ 
+     assert( win->handle );
++    foreign_child_changed( win );
+ 
+     /* hide the window */
+     if (is_visible(win))
+@@ -2207,6 +2272,7 @@ void free_window_handle( struct window *win )
+         post_message( win->parent->handle, WM_PARENTNOTIFY, WM_DESTROY, win->handle );
+     }
+ 
++    set_update_region( win, NULL );
+     detach_window_thread( win );
+ 
+     if (win->parent) set_parent_window( win, NULL );
+@@ -2446,6 +2512,7 @@ DECL_HANDLER(init_window_info)
+ 
+     /* changing window style triggers a non-client paint */
+     win->paint_flags |= PAINT_NONCLIENT;
++    update_needs_erase( win );
+ }
+ 
+ 
+@@ -2467,12 +2534,15 @@ DECL_HANDLER(set_window_info)
+         reply->old_info = win->style;
+         win->style = req->new_info;
+         fix_window_ex_style( win );
++        foreign_child_changed( win );
+         /* changing window style triggers a non-client paint */
+         win->paint_flags |= PAINT_NONCLIENT;
++        update_needs_erase( win );
+         break;
+     case GWL_EXSTYLE:
+         reply->old_info = win->ex_style;
+         set_window_ex_style( win, req->new_info );
++        foreign_child_changed( win );
+         break;
+     case GWLP_ID:
+         reply->old_info = win->id;
+@@ -3043,6 +3113,7 @@ DECL_HANDLER(get_update_region)
+         if (reply->flags & UPDATE_ERASE)
+         {
+             win->paint_flags &= ~(PAINT_ERASE | PAINT_DELAYED_ERASE);
++            update_needs_erase( win );
+             /* desktop window only gets erased, not repainted */
+             if (is_desktop_window(win)) validate_whole_window( win );
+         }
