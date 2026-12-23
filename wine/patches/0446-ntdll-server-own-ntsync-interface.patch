@@ -1,0 +1,123 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, server: Use ntsync whatever kernel headers Wine is built with
+
+Purpose: programs that synchronize threads a lot run faster, with Wine from a
+release too.
+Wine before: ntsync (events, mutexes and semaphores in the Linux kernel) is
+compiled in only if linux/ntsync.h of the building system is new enough.
+Releases are built on Debian 13, whose header lacks most of it, so they never
+used it; Wine built on a newer system did.
+Change: the interface comes with Wine. As before, /dev/ntsync is tried at run
+time, and without it the server does the work.
+Evidence: setting an event and taking it takes 0.7 rather than 41 us, a round
+trip to another thread 19 rather than 41 us (test machine).
+The values are those of linux/ntsync.h in Linux 7.0. Wine's tests of
+threads, synchronization, objects, processes, pipes, debuggers, input and
+messages give the same results with and without the driver, but for one: a
+thread that waits for a mutex is not woken when the owner is terminated after
+the last handle of the mutex was closed. The code for this in Wine 11.0 is the
+same (read, not run).
+Scope: every program, on a system that has loaded ntsync.
+---
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -60,8 +60,8 @@
+ #ifdef HAVE_KQUEUE
+ # include <sys/event.h>
+ #endif
+-#ifdef HAVE_LINUX_NTSYNC_H
+-# include <linux/ntsync.h>
++#ifdef __linux__
++# include "wine/ntsync.h"
+ #endif
+ 
+ #include "ntstatus.h"
+diff --git a/include/wine/ntsync.h b/include/wine/ntsync.h
+new file mode 100644
+--- /dev/null
++++ b/include/wine/ntsync.h
+@@ -0,0 +1,69 @@
++/*
++ * Interface of the Linux ntsync driver (/dev/ntsync)
++ *
++ * The same as <linux/ntsync.h> since Linux 6.14. The header is not taken from
++ * the system: distributions with an older kernel (Debian 13) ship one with a
++ * part of the interface only, and Wine built there would do without ntsync on
++ * every machine. Whether the driver is there is found out at run time.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#ifndef __WINE_WINE_NTSYNC_H
++#define __WINE_WINE_NTSYNC_H
++
++#include <stdint.h>
++#include <sys/ioctl.h>
++
++struct ntsync_sem_args
++{
++    uint32_t count;
++    uint32_t max;
++};
++
++struct ntsync_mutex_args
++{
++    uint32_t owner;
++    uint32_t count;
++};
++
++struct ntsync_event_args
++{
++    uint32_t manual;
++    uint32_t signaled;
++};
++
++struct ntsync_wait_args
++{
++    uint64_t timeout;
++    uint64_t objs;
++    uint32_t count;
++    uint32_t index;
++    uint32_t flags;
++    uint32_t owner;
++    uint32_t alert;
++    uint32_t pad;
++};
++
++#define NTSYNC_WAIT_REALTIME    0x1
++#define NTSYNC_MAX_WAIT_COUNT   64
++
++#define NTSYNC_IOC_CREATE_SEM   _IOW ( 'N', 0x80, struct ntsync_sem_args )
++#define NTSYNC_IOC_SEM_RELEASE  _IOWR( 'N', 0x81, uint32_t )
++#define NTSYNC_IOC_WAIT_ANY     _IOWR( 'N', 0x82, struct ntsync_wait_args )
++#define NTSYNC_IOC_WAIT_ALL     _IOWR( 'N', 0x83, struct ntsync_wait_args )
++#define NTSYNC_IOC_CREATE_MUTEX _IOW ( 'N', 0x84, struct ntsync_mutex_args )
++#define NTSYNC_IOC_MUTEX_UNLOCK _IOWR( 'N', 0x85, struct ntsync_mutex_args )
++#define NTSYNC_IOC_MUTEX_KILL   _IOW ( 'N', 0x86, uint32_t )
++#define NTSYNC_IOC_CREATE_EVENT _IOW ( 'N', 0x87, struct ntsync_event_args )
++#define NTSYNC_IOC_EVENT_SET    _IOR ( 'N', 0x88, uint32_t )
++#define NTSYNC_IOC_EVENT_RESET  _IOR ( 'N', 0x89, uint32_t )
++#define NTSYNC_IOC_EVENT_PULSE  _IOR ( 'N', 0x8a, uint32_t )
++#define NTSYNC_IOC_SEM_READ     _IOR ( 'N', 0x8b, struct ntsync_sem_args )
++#define NTSYNC_IOC_MUTEX_READ   _IOR ( 'N', 0x8c, struct ntsync_mutex_args )
++#define NTSYNC_IOC_EVENT_READ   _IOR ( 'N', 0x8d, struct ntsync_event_args )
++
++#endif /* __WINE_WINE_NTSYNC_H */
+diff --git a/server/inproc_sync.c b/server/inproc_sync.c
+--- a/server/inproc_sync.c
++++ b/server/inproc_sync.c
+@@ -34,8 +34,8 @@
+ #include "thread.h"
+ #include "user.h"
+ 
+-#ifdef HAVE_LINUX_NTSYNC_H
+-# include <linux/ntsync.h>
++#ifdef __linux__
++# include "wine/ntsync.h"
+ #endif
+ 
+ #ifdef NTSYNC_IOC_EVENT_READ

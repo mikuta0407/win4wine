@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 445 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 446 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -658,7 +658,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0426 | conhost・kernelbase・shell32: ショートカットから開いたコンソールのタイトルを、ショートカットの表示名（Windows 7 の「Command Prompt.lnk」は desktop.ini の「コマンド プロンプト」）に、アイコンをショートカットの指定か、起動したプログラムのものにする（XP と Windows 7 で実測）。前は .lnk のパスがタイトルで、アイコンはどれも同じだった（`tests/console-link.c`） | 常に（32bit のシェルで system32 のアイコンを syswow64 から先に探すのは外部シェル） |
 
-### 描画と窓の動きの速さ（0427〜0445）
+### 描画と窓の動きの速さ（0427〜0446）
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
@@ -681,6 +681,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0443 | ntdll: wineserver への要求のたびにシグナルを止めて戻す 2 回のシステムコールを、スレッドごとの印に替える（x86_64）。要求中に来た SIGUSR1（一時停止、APC）と SIGINT は、要求の後で送り直す。`tests/suspend-while-calling.c` | なし |
 | 0444 | win32u: フォントの一覧を `PREFIX/.fonts-*.list` に記録し、次に起動するプログラムはそれを読む。元のフォント、フォルダー、fontconfig の設定のどれかの大きさ・時刻・inode が変わっていれば作り直す。前は起動のたびに全フォントを開いていた（632 書体、省電力のノート PC で約 0.2 秒） | なし |
 | 0445 | uxtheme: テーマの中の名前を、ASCII だけなら言語の並び順の表を使わずに比べる（結果は同じ）。テーマの読み込みの大半を占めていた（同じ PC で起動ごとに約 60 ms） | なし |
+| 0446 | ntdll・wineserver: ntsync（Linux のカーネルの中のイベント・ミューテックス・セマフォ）を、ビルドする環境のヘッダーに関係なく使えるようにする。Debian 13 で作るリリースには今まで入っていなかった。`/dev/ntsync` が無ければ今までどおり wineserver が行う。イベントの設定と待ちが 41 → 0.7 µs、別のスレッドとの往復が 41 → 19 µs | なし（`ntsync` モジュールを読み込んだ Linux 6.14 以降） |
 
 ## 並び順の考え方
 
