@@ -90,7 +90,9 @@ int main(void)
                            NULL, NULL, NULL, NULL);
     SetForegroundWindow(window);
     pump(300);
-    SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, on_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+    /* In context, at once: the session's proxy removes the property when it hears of the end. */
+    SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, GetModuleHandleW(NULL), on_event,
+                    GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT);
 
     /* A click on the caption: a loop that did not move. */
     GetWindowRect(window, &before);

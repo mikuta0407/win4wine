@@ -1,0 +1,93 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] iphlpapi, nsiproxy.sys: Give connection names and the speed of wireless links
+
+Purpose: the Networking page of the Task Managers of Windows XP and 7.
+Change: NhGetInterfaceNameFromDeviceGuid gives the connection's name in the
+Network Connections folder, and a wireless interface its bit rate; Linux has
+no speed in /sys for those.
+Wine before: XP's Task Manager crashed on the missing function.
+Scope: every session.
+---
+diff --git a/dlls/iphlpapi/iphlpapi.spec b/dlls/iphlpapi/iphlpapi.spec
+--- a/dlls/iphlpapi/iphlpapi.spec
++++ b/dlls/iphlpapi/iphlpapi.spec
+@@ -230,7 +230,7 @@
+ #@ stub LookupPersistentUdpPortReservation
+ @ stub NhGetGuidFromInterfaceName
+ #@ stub NhGetInterfaceDescriptionFromGuid
+-#@ stub NhGetInterfaceNameFromDeviceGuid
++@ stdcall NhGetInterfaceNameFromDeviceGuid(ptr ptr ptr long long)
+ @ stub NhGetInterfaceNameFromGuid
+ @ stub NhpAllocateAndGetInterfaceInfoFromStack
+ @ stub NhpGetInterfaceIndexFromStack
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -4378,6 +4378,42 @@ DWORD WINAPI ConvertInterfaceLuidToAlias( const NET_LUID *luid, WCHAR *alias, SI
+     return err;
+ }
+ 
++/******************************************************************
++ *    NhGetInterfaceNameFromDeviceGuid (IPHLPAPI.@)
++ *
++ * The connection's name in the Network Connections folder; XP's Task Manager
++ * names its graphs by it. SIZE is in bytes.
++ */
++DWORD WINAPI NhGetInterfaceNameFromDeviceGuid( const GUID *guid, WCHAR *name, ULONG *size, BOOL cache, BOOL refresh )
++{
++    static const WCHAR formatW[] = L"System\\CurrentControlSet\\Control\\Network\\"
++                                   L"{4D36E972-E325-11CE-BFC1-08002BE10318}\\%s\\Connection";
++    WCHAR guid_str[CHARS_IN_GUID], key[256], buffer[IF_MAX_STRING_SIZE + 1];
++    DWORD err, len = sizeof(buffer);
++    NET_LUID luid;
++
++    TRACE( "(%s %p %p %d %d)\n", debugstr_guid(guid), name, size, cache, refresh );
++
++    if (!guid || !size) return ERROR_INVALID_PARAMETER;
++
++    ConvertGuidToStringW( guid, guid_str, ARRAY_SIZE(guid_str) );
++    swprintf( key, ARRAY_SIZE(key), formatW, guid_str );
++    if (RegGetValueW( HKEY_LOCAL_MACHINE, key, L"Name", RRF_RT_REG_SZ, NULL, buffer, &len ))
++    {
++        if ((err = ConvertInterfaceGuidToLuid( guid, &luid ))) return err;
++        if ((err = ConvertInterfaceLuidToAlias( &luid, buffer, ARRAY_SIZE(buffer) ))) return err;
++    }
++    len = (wcslen( buffer ) + 1) * sizeof(WCHAR);
++    if (!name || *size < len)
++    {
++        *size = len;
++        return ERROR_INSUFFICIENT_BUFFER;
++    }
++    memcpy( name, buffer, len );
++    *size = len;
++    return ERROR_SUCCESS;
++}
++
+ /******************************************************************
+  *    ConvertInterfaceLuidToGuid (IPHLPAPI.@)
+  */
+diff --git a/dlls/nsiproxy.sys/ndis.c b/dlls/nsiproxy.sys/ndis.c
+--- a/dlls/nsiproxy.sys/ndis.c
++++ b/dlls/nsiproxy.sys/ndis.c
+@@ -424,6 +424,21 @@ static void ifinfo_fill_dynamic( struct if_entry *entry, struct nsi_ndis_ifinfo_
+                     data->rcv_speed = data->xmit_speed = mbps * 1000000;
+                 fclose( fp );
+             }
++#ifdef SIOCGIWRATE
++            /* a wireless one tells its rate in another way */
++            if (data->xmit_speed == 1000000)
++            {
++                struct iwreq iwr;
++                int fd = socket( PF_INET, SOCK_DGRAM, 0 );
++
++                memset( &iwr, 0, sizeof(iwr) );
++                memcpy( iwr.ifr_name, entry->if_unix_name,
++                        min( strlen( entry->if_unix_name ), sizeof(iwr.ifr_name) - 1 ));
++                if (fd != -1 && !ioctl( fd, SIOCGIWRATE, &iwr ) && iwr.u.bitrate.value > 0)
++                    data->rcv_speed = data->xmit_speed = iwr.u.bitrate.value;
++                if (fd != -1) close( fd );
++            }
++#endif
+         }
+     }
+ #elif defined(HAVE_SYS_SYSCTL_H) && defined(NET_RT_IFLIST)

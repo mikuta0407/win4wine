@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 40
+const ExtractVersion = 41
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -309,8 +309,8 @@ var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
 		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe",
-		"Magnify.exe"),
-		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"})},
+		"Magnify.exe", "taskmgr.exe"),
+		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"}, app{"wow64", "taskmgr.exe"})},
 	{"games", archApps("amd64",
 		"Solitaire.exe", "SpiderSolitaire.exe", "FreeCell.exe", "Hearts.exe", "MineSweeper.exe", "PurblePlace.exe",
 		"Mahjong.exe", "Chess.exe", "CardGames.dll")},

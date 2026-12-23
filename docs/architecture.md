@@ -217,7 +217,9 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   開き、Win+R などのホットキーも Wine が処理します）。Linux の窓にフォーカスがあるときは、WM が Windows キーを離すまでの
   キーを受け取って `shellkeys.tsv` に書き、proxy が `SendInput` で Wine に入れます。
 - **Ctrl+Alt+Del と Ctrl+Shift+Esc**: WM が両方をつかみ、`shellkeys.tsv` に `task-manager` を書きます。proxy が
-  タスク マネージャー（`taskmgr.exe`）を起動し、もう開いていれば前に出します。Wayland のセッションでは labwc の `rc.xml` の
+  タスク マネージャー（`taskmgr.exe`）を起動し、もう開いていれば前に出します。XP・Windows 7・Windows 2000 では
+  利用者のメディアの本物（Windows 7 は 64bit のもの）、ReactOS では Wine のものです。どれもプロセスの一覧に Linux のプロセスが
+  並び、そこから終了できます（パッチ 0419〜0421）。Wayland のセッションでは labwc の `rc.xml` の
   キーの割り当てが同じ行を書きます。最小化で有効な窓が無くなったときは、WM がデスクトップにフォーカスを渡し、キーボードが
   どこにも届かない状態を残しません（LunaticOS から）。
 - **窓の寄せ（`window_snap`。既定でオン）**: proxy が Win+←/→/↑/↓、Win+Shift+矢印、Win+Home を
@@ -514,7 +516,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`w4w extract` が利用者の CD から次のものも取り出し、`w4w extras` と
   `w4w xp-components` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、
-  アクセサリとゲーム（電卓、ペイント、WordPad、外字エディタ、メモ帳とコマンド プロンプト、ブリーフケース、ソリティアなど）と「新規作成」の項目、DirectMusic の GM の音色
+  アクセサリとゲーム（電卓、ペイント、WordPad、外字エディタ、メモ帳とコマンド プロンプト、タスク マネージャ、ブリーフケース、ソリティアなど）と「新規作成」の項目、DirectMusic の GM の音色
   （`gm.dls`）。MIDI は Wine の 0309 が Drivers32 から読み込む `swsynth.dll`（`xp-explorer/helpers/swsynth.c`）がこの音色で
   鳴らします。Internet Explorer 6 の HTML のエンジンは iexplore.exe、wmplayer.exe のほか、rundll32.exe と XP の explorer でも使い、
   XP のウィザード（ネットワーク プレースの追加、写真の印刷）が開きます（ほかのプログラムでは mshtml を無効のままにします）。

@@ -1,0 +1,330 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winsta, utildll, wtsapi32: Name the users of processes and sessions
+
+Purpose: the user names of the Processes and Users pages in the Task Managers
+of Windows XP and 7, and their Disconnect and Log Off buttons.
+Change: WinStationGetProcessSid gives the user of a process (a Linux one: the
+session's user, SYSTEM for root, else the account or LOCAL SERVICE), and
+utildll finds the name of a user. Disconnecting a session locks it and logging
+it off ends it, as the session's own menus do.
+Wine before: stubs, and the user names were empty.
+Scope: WTSDisconnectSession and WTSLogoffSession act in the external shells
+only.
+---
+diff --git a/dlls/utildll/Makefile.in b/dlls/utildll/Makefile.in
+--- a/dlls/utildll/Makefile.in
++++ b/dlls/utildll/Makefile.in
+@@ -1,3 +1,7 @@
+ MODULE    = utildll.dll
++IMPORTS   = advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
++
++SOURCES = \
++	main.c
+diff --git a/dlls/utildll/main.c b/dlls/utildll/main.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/utildll/main.c
+@@ -0,0 +1,78 @@
++/*
++ * Terminal Services helpers (win4wine)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(utildll);
++
++/***********************************************************************
++ *           GetUserFromSid   (UTILDLL.@)
++ *
++ * The name of a user, without the domain; COUNT is in characters. An unknown
++ * one gets an empty name.
++ */
++void WINAPI GetUserFromSid( PSID sid, WCHAR *name, ULONG count )
++{
++    WCHAR user[256], domain[256];
++    DWORD user_len = ARRAY_SIZE(user), domain_len = ARRAY_SIZE(domain);
++    SID_NAME_USE use;
++
++    TRACE( "%p %p %lu\n", sid, name, count );
++
++    if (!name || !count) return;
++    if (!sid || !LookupAccountSidW( NULL, sid, user, &user_len, domain, &domain_len, &use )) user[0] = 0;
++    lstrcpynW( name, user, count );
++}
++
++/***********************************************************************
++ *           CachedGetUserFromSid   (UTILDLL.@)
++ *
++ * Task Manager's: the same, and the last names are remembered. COUNT returns
++ * the length.
++ */
++void WINAPI CachedGetUserFromSid( PSID sid, WCHAR *name, ULONG *count )
++{
++    static CRITICAL_SECTION section = { NULL, -1, 0, 0, 0, 0 };
++    static struct { BYTE sid[SECURITY_MAX_SID_SIZE]; WCHAR name[64]; } cache[16];
++    static unsigned int used, next;
++    unsigned int i;
++
++    TRACE( "%p %p %p\n", sid, name, count );
++
++    if (!name || !count || !*count) return;
++    name[0] = 0;
++    if (sid && IsValidSid( sid ) && GetLengthSid( sid ) <= SECURITY_MAX_SID_SIZE)
++    {
++        EnterCriticalSection( &section );
++        for (i = 0; i < used; i++) if (EqualSid( sid, cache[i].sid )) break;
++        if (i == used)
++        {
++            if (used < ARRAY_SIZE(cache)) used++;
++            else i = next++ % ARRAY_SIZE(cache);
++            CopySid( sizeof(cache[i].sid), cache[i].sid, sid );
++            GetUserFromSid( sid, cache[i].name, ARRAY_SIZE(cache[i].name) );
++        }
++        lstrcpynW( name, cache[i].name, *count );
++        LeaveCriticalSection( &section );
++    }
++    *count = lstrlenW( name );
++}
+diff --git a/dlls/utildll/utildll.spec b/dlls/utildll/utildll.spec
+--- a/dlls/utildll/utildll.spec
++++ b/dlls/utildll/utildll.spec
+@@ -1,5 +1,5 @@
+ @ stub AsyncDeviceEnumerate
+-@ stub CachedGetUserFromSid
++@ stdcall CachedGetUserFromSid(ptr ptr ptr)
+ @ stub CalculateDiffTime
+ @ stub CalculateElapsedTime
+ @ stub CompareElapsedTime
+@@ -14,7 +14,7 @@
+ @ stub GetSystemMessageA
+ @ stub GetSystemMessageW
+ @ stub GetUnknownString
+-@ stub GetUserFromSid
++@ stdcall GetUserFromSid(ptr ptr long)
+ @ stub HaveAnonymousUsersChanged
+ @ stub InitializeAnonymousUserCompareList
+ @ stub InstallModem
+diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
+--- a/dlls/winsta/main.c
++++ b/dlls/winsta/main.c
+@@ -19,6 +19,8 @@
+  */
+ #include <stdarg.h>
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winbase.h"
+ #include "winternl.h"
+@@ -123,14 +125,104 @@ BOOLEAN WINAPI WinStationGetAllProcesses( HANDLE server, ULONG level,
+     return FALSE;
+ }
+ 
++/* win4wine: the user of a Linux process, which Task Manager has among the others
++ * (ntdll adds them for it). Those of the system without an account here run as
++ * Windows' services do: root is SYSTEM, the others LOCAL SERVICE. */
++static BOOL get_unix_process_user( ULONG id, TOKEN_USER *user, DWORD size )
++{
++    static CRITICAL_SECTION section = { NULL, -1, 0, 0, 0, 0 };
++    static SYSTEM_WINE_UNIX_PROCESS *processes;
++    static ULONG count, last_tick;
++    SYSTEM_WINE_UNIX_PROCESS process = { 0 };
++    ULONG i, len = 0x10000;
++    NTSTATUS status;
++    HANDLE token;
++    DWORD domain_len, sid_len = size - sizeof(*user);
++    SID_NAME_USE use;
++    WCHAR domain[256];
++    BOOL ret;
++
++    if (!win4wine_external_shell()) return FALSE;
++    if (id >= 0x40000000) id -= 0x40000000; /* where a Windows process has the same */
++
++    EnterCriticalSection( &section );
++    /* it asks for one after the other */
++    if (!processes || GetTickCount() - last_tick > 500)
++    {
++        count = 0;
++        do
++        {
++            HeapFree( GetProcessHeap(), 0, processes );
++            len *= 2;
++            if (!(processes = HeapAlloc( GetProcessHeap(), 0, len ))) break;
++            status = NtQuerySystemInformation( SystemWineUnixProcessInformation, processes, len, &i );
++            if (!status) count = i / sizeof(*processes);
++        } while (status == STATUS_INFO_LENGTH_MISMATCH && len < 0x4000000);
++        last_tick = GetTickCount();
++    }
++    for (i = 0; i < count; i++) if (processes[i].ProcessId == id) process = processes[i];
++    LeaveCriticalSection( &section );
++    if (!process.ProcessId) return FALSE;
++
++    if (process.OwnUser)
++    {
++        if (!OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token )) return FALSE;
++        ret = GetTokenInformation( token, TokenUser, user, size, &len );
++        CloseHandle( token );
++        return ret;
++    }
++    user->User.Sid = user + 1;
++    domain_len = ARRAY_SIZE(domain);
++    if (!wcscmp( process.UserName, L"root" ))
++        return CreateWellKnownSid( WinLocalSystemSid, NULL, user->User.Sid, &sid_len );
++    if (LookupAccountNameW( NULL, process.UserName, user->User.Sid, &sid_len, domain, &domain_len, &use ) &&
++        use == SidTypeUser)
++        return TRUE;
++    sid_len = size - sizeof(*user);
++    return CreateWellKnownSid( WinLocalServiceSid, NULL, user->User.Sid, &sid_len );
++}
++
+ BOOLEAN WINAPI WinStationGetProcessSid( HANDLE server, ULONG process_id, FILETIME process_start_time,
+                                         PVOID process_user_sid, PULONG sid_size )
+ {
+-    FIXME( "(%p, %ld, %I64x, %p, %p): stub\n", server, process_id,
++    char buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    TOKEN_USER *user = (TOKEN_USER *)buffer;
++    HANDLE process, token;
++    DWORD len, size = 0;
++    BOOL ret = FALSE;
++
++    TRACE( "(%p, %ld, %I64x, %p, %p)\n", server, process_id,
+            ((UINT64)process_start_time.dwHighDateTime << 32) | process_start_time.dwLowDateTime,
+            process_user_sid, sid_size);
+-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+-    return FALSE;
++
++    if (server)
++    {
++        SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
++        return FALSE;
++    }
++    if ((process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id )))
++    {
++        if (OpenProcessToken( process, TOKEN_QUERY, &token ))
++        {
++            ret = GetTokenInformation( token, TokenUser, buffer, sizeof(buffer), &len );
++            CloseHandle( token );
++        }
++        CloseHandle( process );
++    }
++    if (!ret && !get_unix_process_user( process_id, user, sizeof(buffer) ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    size = GetLengthSid( user->User.Sid );
++    len = sid_size ? *sid_size : 0;
++    if (sid_size) *sid_size = size;
++    if (!process_user_sid || len < size)
++    {
++        SetLastError( ERROR_INSUFFICIENT_BUFFER );
++        return FALSE;
++    }
++    return CopySid( len, process_user_sid, user->User.Sid );
+ }
+ 
+ BOOL WINAPI WinStationVirtualOpen( PVOID a, PVOID b, PVOID c )
+diff --git a/dlls/wtsapi32/Makefile.in b/dlls/wtsapi32/Makefile.in
+--- a/dlls/wtsapi32/Makefile.in
++++ b/dlls/wtsapi32/Makefile.in
+@@ -1,6 +1,7 @@
+ MODULE    = wtsapi32.dll
+ IMPORTLIB = wtsapi32
+ IMPORTS   = advapi32
++DELAYIMPORTS = user32
+ 
+ SOURCES = \
+ 	wtsapi32.c
+diff --git a/dlls/wtsapi32/wtsapi32.c b/dlls/wtsapi32/wtsapi32.c
+--- a/dlls/wtsapi32/wtsapi32.c
++++ b/dlls/wtsapi32/wtsapi32.c
+@@ -22,13 +22,22 @@
+ #include "windef.h"
+ #include "winbase.h"
+ #include "winternl.h"
++#include "wingdi.h"
++#include "winuser.h"
+ #include "winnls.h"
+ #include "lmcons.h"
+ #include "wtsapi32.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
+ 
++static BOOL is_current_session(DWORD id)
++{
++    DWORD current;
++    return id == WTS_CURRENT_SESSION || (ProcessIdToSessionId(GetCurrentProcessId(), &current) && id == current);
++}
++
+ 
+ /************************************************************
+  *                WTSCloseServer  (WTSAPI32.@)
+@@ -61,6 +70,19 @@ BOOL WINAPI WTSConnectSessionW(ULONG LogonId, ULONG TargetLogonId, PWSTR pPasswo
+  */
+ BOOL WINAPI WTSDisconnectSession(HANDLE hServer, DWORD SessionId, BOOL bWait)
+ {
++    HMODULE winsta;
++    BOOLEAN (WINAPI *disconnect)(HANDLE,ULONG,BOOLEAN);
++    BOOL ret = FALSE;
++
++    if (win4wine_external_shell() && !hServer && is_current_session(SessionId) &&
++        (winsta = LoadLibraryW(L"winsta.dll")))
++    {
++        /* locks the screen and shows the logon screen, as "Switch User" does */
++        if ((disconnect = (void *)GetProcAddress(winsta, "WinStationDisconnect")))
++            ret = disconnect(NULL, WTS_CURRENT_SESSION, bWait);
++        FreeLibrary(winsta);
++        return ret;
++    }
+     FIXME("Stub %p 0x%08lx %d\n", hServer, SessionId, bWait);
+     return TRUE;
+ }
+@@ -406,6 +428,8 @@ BOOL WINAPI WTSFreeMemoryExW(WTS_TYPE_CLASS type, void *ptr, ULONG nmemb)
+  */
+ BOOL WINAPI WTSLogoffSession(HANDLE hserver, DWORD session_id, BOOL bwait)
+ {
++    if (win4wine_external_shell() && !hserver && is_current_session(session_id))
++        return ExitWindowsEx(EWX_LOGOFF, 0);
+     FIXME("(%p, 0x%lx, %d): stub\n", hserver, session_id, bwait);
+     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+     return FALSE;
+@@ -566,6 +590,17 @@ BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session_id, WTS_INF
+         return TRUE;
+     }
+ 
++    if (class == WTSClientName)
++    {
++        /* the console's session has no client */
++        WCHAR *name;
++
++        if (!(name = calloc(1, sizeof(*name)))) return FALSE;
++        *buffer = name;
++        *count = sizeof(*name);
++        return TRUE;
++    }
++
+     if (class == WTSClientProtocolType)
+     {
+         USHORT *protocol;

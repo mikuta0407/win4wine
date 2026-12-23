@@ -443,9 +443,11 @@ static BOOL CALLBACK find_task_manager(HWND window, LPARAM found)
     return !ours;
 }
 
+static BOOL windows7_shell(void);
+
 /* Ctrl+Alt+Del (as XP with the classic logon) and Ctrl+Shift+Esc: Task
  * Manager, the running one brought forward if there is one (Wine's does not
- * keep to one instance). */
+ * keep to one instance). Windows 7's is the 64-bit one. */
 static void task_manager(void)
 {
     WCHAR path[MAX_PATH + 16];
@@ -461,8 +463,13 @@ static void task_manager(void)
         SwitchToThisWindow(window, TRUE);
         return;
     }
-    length = GetSystemDirectoryW(path, MAX_PATH);
-    if (!length || length >= MAX_PATH) return;
+    if (windows7_shell() && (length = GetWindowsDirectoryW(path, MAX_PATH)) && length < MAX_PATH - 10)
+        wcscat(path, L"\\sysnative");
+    if (!windows7_shell() || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+    {
+        length = GetSystemDirectoryW(path, MAX_PATH);
+        if (!length || length >= MAX_PATH) return;
+    }
     wcscat(path, L"\\taskmgr.exe");
     memset(&startup, 0, sizeof(startup));
     startup.cb = sizeof(startup);

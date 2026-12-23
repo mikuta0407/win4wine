@@ -1,0 +1,381 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] pcwum: Add the performance counters that Windows 7 Task Manager reads
+
+Purpose: Windows 7's Task Manager starts, and shows the use of each CPU.
+Windows behavior: the queries and the layout of the answers were recorded on
+Windows 7 SP1 with a DLL that passes the calls on: the counters of the set
+"Processor Information", one instance for each CPU and the totals.
+Wine before: there was no pcwum.dll.
+Scope: the DLL is loaded by programs of Windows only.
+---
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -1380,6 +1380,7 @@ enable_opcservices
+ enable_opencl
+ enable_opengl32
+ enable_packager
++enable_pcwum
+ enable_pdh
+ enable_photometadatahandler
+ enable_pidgen
+@@ -22952,6 +22953,7 @@ wine_fn_config_makefile dlls/opengl32 enable_opengl32
+ wine_fn_config_makefile dlls/opengl32/tests enable_tests
+ wine_fn_config_makefile dlls/packager enable_packager
+ wine_fn_config_makefile dlls/packager/tests enable_tests
++wine_fn_config_makefile dlls/pcwum enable_pcwum
+ wine_fn_config_makefile dlls/pdh enable_pdh
+ wine_fn_config_makefile dlls/pdh/tests enable_tests
+ wine_fn_config_makefile dlls/photometadatahandler enable_photometadatahandler
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -3082,6 +3082,7 @@ WINE_CONFIG_MAKEFILE(dlls/opengl32)
+ WINE_CONFIG_MAKEFILE(dlls/opengl32/tests)
+ WINE_CONFIG_MAKEFILE(dlls/packager)
+ WINE_CONFIG_MAKEFILE(dlls/packager/tests)
++WINE_CONFIG_MAKEFILE(dlls/pcwum)
+ WINE_CONFIG_MAKEFILE(dlls/pdh)
+ WINE_CONFIG_MAKEFILE(dlls/pdh/tests)
+ WINE_CONFIG_MAKEFILE(dlls/photometadatahandler)
+diff --git a/dlls/pcwum/Makefile.in b/dlls/pcwum/Makefile.in
+new file mode 100644
+--- /dev/null
++++ b/dlls/pcwum/Makefile.in
+@@ -0,0 +1,5 @@
++MODULE    = pcwum.dll
++IMPORTS   = ntdll
++
++SOURCES = \
++	main.c
+diff --git a/dlls/pcwum/main.c b/dlls/pcwum/main.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/pcwum/main.c
+@@ -0,0 +1,293 @@
++/*
++ * Performance counters of the kernel (win4wine)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows 7's Task Manager takes the use of the processors from here. Its calls
++ * and what they return were recorded on Windows 7 SP1. There is one counter set,
++ * "Processor Information", with the counters that count 100 ns of a processor. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(pcwum);
++
++enum { COUNTER_IDLE, COUNTER_USER, COUNTER_PRIVILEGED, COUNTER_COUNT };
++
++struct query
++{
++    HANDLE    handle;
++    ULONG     counters;  /* a bit for each; 0 if nothing was added yet */
++    ULONG     user_data;
++    struct query *next;
++};
++
++/* what PcwCollectData() returns: items, their instances, and their counters,
++ * each with its size and that of its header */
++struct data_header     { ULONG size, header_size, item_count, reserved; };
++struct item_header     { ULONG size, header_size, instance_count, id; ULONGLONG counters; ULONG user_data, reserved; };
++struct instance_header { ULONG size, id, header_size, counter_count; WCHAR name[1]; };
++struct counter         { ULONG size; USHORT id, value_size; ULONGLONG value; };
++
++C_ASSERT( sizeof(struct data_header) == 0x10 );
++C_ASSERT( sizeof(struct item_header) == 0x20 );
++C_ASSERT( sizeof(struct counter) == 0x10 );
++
++static CRITICAL_SECTION query_section = { NULL, -1, 0, 0, 0, 0 };
++static struct query *queries;
++
++/* The query of a handle. One whose handle was closed since goes when its value
++ * is given out again. */
++static struct query *find_query( HANDLE handle )
++{
++    struct query *query;
++    for (query = queries; query; query = query->next) if (query->handle == handle) return query;
++    return NULL;
++}
++
++/***********************************************************************
++ *           PcwCreateQuery   (PCWUM.@)
++ */
++NTSTATUS WINAPI PcwCreateQuery( HANDLE *handle, ULONG flags )
++{
++    struct query *query;
++    HANDLE event;
++
++    TRACE( "%p %#lx\n", handle, flags );
++
++    /* the caller closes it with CloseHandle() */
++    if (!(event = CreateEventW( NULL, FALSE, FALSE, NULL ))) return STATUS_NO_MEMORY;
++    EnterCriticalSection( &query_section );
++    if (!(query = find_query( event )) && (query = malloc( sizeof(*query) )))
++    {
++        query->next = queries;
++        queries = query;
++    }
++    if (query)
++    {
++        query->handle = event;
++        query->counters = query->user_data = 0;
++    }
++    LeaveCriticalSection( &query_section );
++    if (!query)
++    {
++        CloseHandle( event );
++        return STATUS_NO_MEMORY;
++    }
++    *handle = event;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PcwAddQueryItem   (PCWUM.@)
++ */
++NTSTATUS WINAPI PcwAddQueryItem( ULONG *id, HANDLE handle, BOOLEAN any_instance, const UNICODE_STRING *set,
++                                 const UNICODE_STRING *instance, ULONG instance_id, ULONG counters, ULONG user_data )
++{
++    static const UNICODE_STRING processor = RTL_CONSTANT_STRING( L"Processor Information" );
++    static const UNICODE_STRING all = RTL_CONSTANT_STRING( L"*" );
++    NTSTATUS status = STATUS_SUCCESS;
++    struct query *query;
++
++    TRACE( "%p %p %d %s %s %#lx %#lx %#lx\n", id, handle, any_instance, debugstr_w(set ? set->Buffer : NULL), debugstr_w(instance ? instance->Buffer : NULL),
++           instance_id, counters, user_data );
++
++    EnterCriticalSection( &query_section );
++    if (!(query = find_query( handle ))) status = STATUS_INVALID_HANDLE;
++    else if (!set || !RtlEqualUnicodeString( set, &processor, TRUE )) status = STATUS_OBJECT_NAME_NOT_FOUND;
++    else if (query->counters || !(counters & ((1 << COUNTER_COUNT) - 1)) ||
++             (instance && !RtlEqualUnicodeString( instance, &all, TRUE )))
++        status = STATUS_NOT_SUPPORTED;
++    else
++    {
++        query->counters = counters & ((1 << COUNTER_COUNT) - 1);
++        query->user_data = user_data;
++        *id = 1;
++    }
++    LeaveCriticalSection( &query_section );
++    if (status) FIXME( "%s %s, counters %#lx: not supported\n", debugstr_w(set ? set->Buffer : NULL), debugstr_w(instance ? instance->Buffer : NULL), counters );
++    return status;
++}
++
++/***********************************************************************
++ *           PcwRemoveQueryItem   (PCWUM.@)
++ */
++NTSTATUS WINAPI PcwRemoveQueryItem( HANDLE handle, ULONG id )
++{
++    NTSTATUS status = STATUS_INVALID_HANDLE;
++    struct query *query;
++
++    TRACE( "%p %lu\n", handle, id );
++
++    EnterCriticalSection( &query_section );
++    if ((query = find_query( handle )))
++    {
++        status = query->counters && id == 1 ? STATUS_SUCCESS : STATUS_NOT_FOUND;
++        query->counters = 0;
++    }
++    LeaveCriticalSection( &query_section );
++    return status;
++}
++
++struct writer
++{
++    char *buffer;
++    ULONG size, pos;
++    ULONG counters, instances;
++};
++
++static void add_instance( struct writer *writer, const WCHAR *name, const ULONGLONG values[COUNTER_COUNT], ULONG count )
++{
++    ULONG header_size = FIELD_OFFSET( struct instance_header, name[wcslen( name ) + 1] ), size, i, n = 0;
++    struct instance_header *instance;
++    struct counter *counter;
++
++    header_size = (header_size + 7) & ~7;
++    for (i = 0; i < COUNTER_COUNT; i++) if (writer->counters & (1 << i)) n++;
++    size = header_size + n * sizeof(*counter);
++    if (writer->pos + size <= writer->size)
++    {
++        instance = (struct instance_header *)(writer->buffer + writer->pos);
++        memset( instance, 0, size );
++        instance->size = size;
++        instance->id = writer->instances;
++        instance->header_size = header_size;
++        instance->counter_count = n;
++        wcscpy( instance->name, name );
++        counter = (struct counter *)((char *)instance + header_size);
++        for (i = 0; i < COUNTER_COUNT; i++)
++        {
++            if (!(writer->counters & (1 << i))) continue;
++            counter->size = sizeof(*counter);
++            counter->id = i;
++            counter->value_size = sizeof(counter->value);
++            counter->value = values[i] / count;
++            counter++;
++        }
++    }
++    writer->instances++;
++    writer->pos += size;
++}
++
++/* Write the instances: a processor is "node,number", then "node,_Total", at last "_Total". */
++static NTSTATUS collect_processors( struct writer *writer )
++{
++    SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION *info;
++    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *nodes = NULL, *node;
++    ULONGLONG total[COUNTER_COUNT] = { 0 }, node_total[COUNTER_COUNT], values[COUNTER_COUNT];
++    ULONG count = GetActiveProcessorCount( ALL_PROCESSOR_GROUPS ), len, i, bit, processor, node_count, total_count = 0;
++    DWORD nodes_len = 0, pos;
++    NTSTATUS status;
++    WCHAR name[32];
++
++    if (!(info = calloc( count, sizeof(*info) ))) return STATUS_NO_MEMORY;
++    if ((status = NtQuerySystemInformation( SystemProcessorPerformanceInformation, info, count * sizeof(*info), &len )))
++    {
++        free( info );
++        return status;
++    }
++    count = min( count, len / sizeof(*info) );
++    GetLogicalProcessorInformationEx( RelationNumaNode, NULL, &nodes_len );
++    if (!nodes_len || !(nodes = malloc( nodes_len )) ||
++        !GetLogicalProcessorInformationEx( RelationNumaNode, nodes, &nodes_len ))
++    {
++        free( nodes );
++        free( info );
++        return STATUS_UNSUCCESSFUL;
++    }
++    for (pos = 0; pos < nodes_len; pos += node->Size)
++    {
++        node = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)((char *)nodes + pos);
++        memset( node_total, 0, sizeof(node_total) );
++        for (bit = node_count = 0; bit < 8 * sizeof(KAFFINITY); bit++)
++        {
++            processor = node->NumaNode.GroupMask.Group * 64 + bit;
++            if (!(node->NumaNode.GroupMask.Mask & ((KAFFINITY)1 << bit)) || processor >= count) continue;
++            values[COUNTER_IDLE] = info[processor].IdleTime.QuadPart;
++            values[COUNTER_USER] = info[processor].UserTime.QuadPart;
++            values[COUNTER_PRIVILEGED] = info[processor].KernelTime.QuadPart - info[processor].IdleTime.QuadPart;
++            swprintf( name, ARRAY_SIZE(name), L"%lu,%lu", node->NumaNode.NodeNumber, node_count++ );
++            add_instance( writer, name, values, 1 );
++            for (i = 0; i < COUNTER_COUNT; i++) node_total[i] += values[i];
++        }
++        if (!node_count) continue;
++        swprintf( name, ARRAY_SIZE(name), L"%lu,_Total", node->NumaNode.NodeNumber );
++        add_instance( writer, name, node_total, node_count );
++        for (i = 0; i < COUNTER_COUNT; i++) total[i] += node_total[i];
++        total_count += node_count;
++    }
++    if (total_count) add_instance( writer, L"_Total", total, total_count );
++    free( nodes );
++    free( info );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PcwCollectData   (PCWUM.@)
++ */
++NTSTATUS WINAPI PcwCollectData( HANDLE handle, void *buffer, ULONG size, ULONG *ret_size, void *reserved )
++{
++    struct writer writer = { .buffer = buffer, .size = buffer ? size : 0 };
++    struct data_header *data = buffer;
++    struct item_header *item;
++    ULONG user_data = 0;
++    struct query *query;
++    NTSTATUS status;
++
++    TRACE( "%p %p %lu %p\n", handle, buffer, size, ret_size );
++
++    EnterCriticalSection( &query_section );
++    if ((query = find_query( handle )))
++    {
++        writer.counters = query->counters;
++        user_data = query->user_data;
++    }
++    LeaveCriticalSection( &query_section );
++    if (!query) return STATUS_INVALID_HANDLE;
++
++    writer.pos = sizeof(*data);
++    if (writer.counters)
++    {
++        writer.pos += sizeof(*item);
++        if ((status = collect_processors( &writer ))) return status;
++    }
++    *ret_size = writer.pos;
++    if (writer.pos > writer.size) return STATUS_BUFFER_OVERFLOW;
++
++    memset( data, 0, sizeof(*data) );
++    data->size = writer.pos;
++    data->header_size = sizeof(*data);
++    if (writer.counters)
++    {
++        data->item_count = 1;
++        item = (struct item_header *)(data + 1);
++        memset( item, 0, sizeof(*item) );
++        item->size = writer.pos - sizeof(*data);
++        item->header_size = sizeof(*item);
++        item->instance_count = writer.instances;
++        item->counters = writer.counters;
++        item->user_data = user_data;
++    }
++    return STATUS_SUCCESS;
++}
+diff --git a/dlls/pcwum/pcwum.spec b/dlls/pcwum/pcwum.spec
+new file mode 100644
+--- /dev/null
++++ b/dlls/pcwum/pcwum.spec
+@@ -0,0 +1,28 @@
++@ stdcall PcwAddQueryItem(ptr long long ptr ptr long long long)
++@ stub PcwClearCounterSetSecurity
++@ stdcall PcwCollectData(long ptr long ptr long)
++@ stub PcwCompleteNotification
++@ stub PcwCreateNotifier
++@ stdcall PcwCreateQuery(ptr long)
++@ stub PcwDisconnectCounterSet
++@ stub PcwEnumerateInstances
++@ stub PcwIsNotifierAlive
++@ stub PcwQueryCounterSetSecurity
++@ stub PcwReadNotificationData
++@ stub PcwRegisterCounterSet
++@ stdcall PcwRemoveQueryItem(long long)
++@ stub PcwSendNotification
++@ stub PcwSendStatelessNotification
++@ stub PcwSetCounterSetSecurity
++@ stub PcwSetQueryItemUserData
++@ stdcall PerfCreateInstance(long ptr wstr long) advapi32.PerfCreateInstance
++@ stub PerfDecrementULongCounterValue
++@ stub PerfDecrementULongLongCounterValue
++@ stdcall PerfDeleteInstance(long ptr) advapi32.PerfDeleteInstance
++@ stub PerfIncrementULongCounterValue
++@ stub PerfIncrementULongLongCounterValue
++@ stub PerfQueryInstance
++@ stdcall PerfSetCounterRefValue(long ptr long ptr) advapi32.PerfSetCounterRefValue
++@ stdcall PerfSetCounterSetInfo(long ptr long) advapi32.PerfSetCounterSetInfo
++@ stdcall PerfSetULongCounterValue(long ptr long long) advapi32.PerfSetULongCounterValue
++@ stdcall PerfSetULongLongCounterValue(long ptr long int64) advapi32.PerfSetULongLongCounterValue

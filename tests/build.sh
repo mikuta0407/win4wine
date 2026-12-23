@@ -53,6 +53,9 @@ compile "$out/cached-queries-test.exe" "$root/tests/cached-queries.c" -luser32 -
 compile "$out/remembered-answers-test.exe" "$root/tests/remembered-answers.c" -luser32 -ladvapi32
 compile "$out/many-apartments-test.exe" "$root/tests/many-apartments.c" -lole32 -luuid
 compile "$out/hkcu-software-test.exe" "$root/tests/hkcu-software.c" -ladvapi32
+compile "$out/task-manager-test.exe" "$root/tests/task-manager.c" -luser32
+compile "$out/task-manager-windows-test.exe" "$root/tests/task-manager-windows.c" -luser32
+compile "$out/button-base-class-test.exe" "$root/tests/button-base-class.c" -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32

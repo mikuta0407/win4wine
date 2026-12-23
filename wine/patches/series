@@ -415,3 +415,11 @@
 0415-kernelbase-external-drive-types.patch
 0416-uxtheme-external-profile-fonts-remembered.patch
 0417-combase-one-endpoint-per-process.patch
+0418-win32u-external-maximized-popup-menu.patch
+0419-ntdll-external-linux-processes.patch
+0420-taskmgr-linux-processes-and-layout.patch
+0421-ntdll-external-windows-task-manager.patch
+0422-pcwum-processor-counters.patch
+0423-winsta-utildll-wtsapi32-users.patch
+0424-iphlpapi-nsiproxy-connection-names.patch
+0425-user32-external-win7-button-base-class.patch
