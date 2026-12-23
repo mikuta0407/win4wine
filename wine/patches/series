@@ -435,3 +435,5 @@
 0435-win32u-external-no-half-painted-window-at-setcursor.patch
 0436-server-save-registry-keys-created-by-full-path.patch
 0437-server-write-the-registry-less-often-and-faster.patch
+0438-ntdll-read-a-folder-once-for-a-missing-name.patch
+0439-combase-find-a-started-server-sooner.patch
