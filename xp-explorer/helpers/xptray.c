@@ -284,6 +284,25 @@ static struct
     ULONGLONG used;
 } open_files[OPEN_FILES];
 
+/* Files that /sys does not have (a battery tells its energy or its charge, not
+ * both; most interfaces have no "wireless") are remembered for ten seconds:
+ * the poll asks for them each second, and Wine reads the whole directory for
+ * a name that is not there. */
+static BOOL known_missing(const WCHAR *path, BOOL add)
+{
+    static struct { WCHAR path[MAX_PATH]; ULONGLONG time; } missing[32];
+    static int next;
+    ULONGLONG now = GetTickCount64();
+    if (wcsncmp(path, L"Z:\\sys\\", 7) || wcslen(path) >= MAX_PATH) return FALSE;
+    for (int i = 0; i < (int)ARRAYSIZE(missing); i++)
+        if (missing[i].path[0] && now - missing[i].time < 10000 && !wcscmp(missing[i].path, path)) return TRUE;
+    if (!add) return FALSE;
+    wcscpy(missing[next].path, path);
+    missing[next].time = now;
+    next = (next + 1) % ARRAYSIZE(missing);
+    return TRUE;
+}
+
 /* Reads all of a small file such as one of sysfs or procfs, at most SIZE - 1
  * bytes; returns FALSE if it is missing. */
 static BOOL read_file(const WCHAR *path, char *buffer, DWORD size)
@@ -305,8 +324,14 @@ static BOOL read_file(const WCHAR *path, char *buffer, DWORD size)
         DWORD done = 0;
         if (slot < 0)
         {
-            HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-            if (file == INVALID_HANDLE_VALUE) return FALSE;
+            HANDLE file;
+            if (known_missing(path, FALSE)) return FALSE;
+            file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (file == INVALID_HANDLE_VALUE)
+            {
+                if (GetLastError() == ERROR_FILE_NOT_FOUND) known_missing(path, TRUE);
+                return FALSE;
+            }
             slot = oldest;
             if (open_files[slot].file) CloseHandle(open_files[slot].file);
             wcsncpy(open_files[slot].path, path, MAX_PATH - 1);
@@ -348,7 +373,10 @@ static long long read_number(const WCHAR *directory, const WCHAR *name, long lon
 
 static BOOL exists(const WCHAR *path)
 {
-    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (known_missing(path, FALSE)) return FALSE;
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return TRUE;
+    if (GetLastError() == ERROR_FILE_NOT_FOUND) known_missing(path, TRUE);
+    return FALSE;
 }
 
 static void shell_quote_w(const WCHAR *source, WCHAR *target, size_t capacity);
@@ -451,8 +479,8 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
 /* The volume comes from a Unix helper (bash) that runs as long as xptray:
  * with PulseAudio (or pipewire-pulse) it waits on `pactl subscribe` and
  * writes "Volume: 0.62 [MUTED]" (or "none") to a state file when a sink or
- * the default sink changes; with wpctl only, it reads the volume every 2 s
- * itself. xptray reads that file each second through a handle that stays
+ * the default sink changes; with PipeWire's own tools it waits on pw-mon, and
+ * with wpctl only it reads the volume every 2 s itself. xptray reads that file each second through a handle that stays
  * open, so the volume costs it no process starts and no wineserver requests.
  * Wine starts a Unix program in a process of its own (it forks twice), so
  * the helper cannot see xptray end through its parent. Instead xptray writes
@@ -460,8 +488,17 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
  * old (xptray ended or hangs); xptray starts a new one when the state file
  * is gone. */
 static const char volume_script[] =
-    "f=$1 a=$2\n"
-    "alive() { local now t; printf -v now '%(%s)T' -1; t=$(stat -c %Y \"$a\" 2>/dev/null) || return 1; (( now - t < 30 )); }\n"
+    "set -m\n" /* a process group for each coprocess, so that all of it can be ended */
+    "f=$1 a=$2 missed=0 looked=-5\n"
+    /* What a session that was ended at once left behind. */
+    "find \"${f%/*}\" -maxdepth 1 -type f -user \"$UID\" -name 'xpv*.tmp*' -mmin +1440 -delete 2>/dev/null\n"
+    /* Looks every 5 s whether "alive" was written since the last look; no process is started for it. */
+    "alive() {\n"
+    "  [ -e \"$a\" ] || return 1\n"
+    "  (( SECONDS - looked < 5 )) && return 0\n"
+    "  looked=$SECONDS\n"
+    "  if [ ! -e \"$f.seen\" ] || [ \"$a\" -nt \"$f.seen\" ]; then missed=0; : > \"$f.seen\"; else (( ++missed < 7 )); fi\n"
+    "}\n"
     "vol() {\n"
     "  local v m=\n"
     "  if [ -n \"$pulse\" ]; then\n"
@@ -474,28 +511,38 @@ static const char volume_script[] =
     "  fi\n"
     "}\n"
     "while alive; do\n"
+    "  pulse= watch=\n"
     "  if command -v pactl >/dev/null && pactl info >/dev/null 2>&1; then\n"
-    "    pulse=1\n"
+    "    pulse=1 watch=1\n"
     "    coproc P { exec pactl subscribe 2>/dev/null; }\n"
+    "  elif command -v wpctl >/dev/null && command -v pw-mon >/dev/null && command -v stdbuf >/dev/null; then\n"
+    "    watch=1\n"
+    /* Only sinks and devices: each wpctl is a new client, which must not lead to the next one. */
+    "    coproc P { stdbuf -oL pw-mon 2>/dev/null | grep --line-buffered -E 'type: PipeWire:Interface:(Node|Device) '; }\n"
+    "  fi\n"
+    "  if [ -n \"$watch\" ]; then\n"
+    "    group=$P_PID quiet=0\n"
     "    vol\n"
     "    while alive && [ -n \"${P[0]}\" ]; do\n"
     "      if read -r -t 5 -u \"${P[0]}\" line; then\n"
     "        case $line in\n"
-    "        *\" on sink \"*|*\" on server \"*)\n"
+    "        *\" on sink \"*|*\" on server \"*|*type:*)\n"
     /* A held volume key sends a burst: read the volume once after it. */
     "          while read -r -t 0.1 -u \"${P[0]}\" line; do :; done\n"
-    "          vol;;\n"
+    "          vol; quiet=0;;\n"
     "        esac\n"
-    "      elif (( $? <= 128 )); then break\n" /* pactl ended (the sound server restarts) */
+    "      elif (( $? <= 128 )); then break\n" /* the sound server restarts */
+    /* pw-mon does not tell that another sink became the default. */
+    "      elif [ -z \"$pulse\" ] && (( ++quiet >= 6 )); then vol; quiet=0\n"
     "      fi\n"
     "    done\n"
-    "    kill \"$P_PID\" 2>/dev/null; wait \"$P_PID\" 2>/dev/null\n"
-    "  else\n"
-    "    pulse=; command -v wpctl >/dev/null && vol || echo none > \"$f\"\n"
+    "    kill -- \"-$group\" 2>/dev/null; wait 2>/dev/null\n"
+    "  elif command -v wpctl >/dev/null; then vol\n"
+    "  else echo none > \"$f\"\n"
     "  fi\n"
     "  sleep 2\n"
     "done\n"
-    "rm -f \"$f\" \"$a\" \"$0\"\n";
+    "rm -f \"$f\" \"$f.seen\" \"$a\" \"$0\"\n";
 
 static WCHAR volume_state[MAX_PATH], volume_alive_path[MAX_PATH + 8];
 static HANDLE volume_alive = INVALID_HANDLE_VALUE;

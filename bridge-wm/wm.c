@@ -156,7 +156,7 @@ struct client
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
     X_(_MOTIF_WM_HINTS) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) \
-    X_(_NET_WM_USER_TIME)
+    X_(_NET_WM_USER_TIME) X_(_WIN4WINE_WAKE)
 
 static struct
 {
@@ -3977,6 +3977,54 @@ static void screen_changed(void)
         if (clients[i]->fullscreen) fit_fullscreen(clients[i]);
 }
 
+/* Fcitx5 before 5.1.13 (Debian 13 has 5.1.12) can leave an X event in its queue
+ * until the next one comes: a Wine program that got the focus asked it for an
+ * input context (XCreateIC) and hung until another program talked to it. So
+ * shortly after the focus changed it gets a message that means nothing. */
+#define WAKE_SOON 150
+#define WAKE_AGAIN 1000
+static int64_t wake_soon, wake_again;
+
+static void focus_changed(void)
+{
+    int64_t now = now_ms();
+    if (!wake_soon) wake_soon = now + WAKE_SOON;
+    wake_again = now + WAKE_AGAIN;
+}
+
+/* Sends it when it is due; the time to wait at most, WAIT if nothing is due. */
+static int wake_input_method(int wait)
+{
+    static xcb_atom_t server;
+    int64_t now, next;
+    if (!wake_again) return wait;
+    now = now_ms();
+    if ((wake_soon && now >= wake_soon) || now >= wake_again)
+    {
+        xcb_get_selection_owner_reply_t *reply;
+        if (!server)
+        {
+            static const char name[] = "@server=fcitx";
+            xcb_intern_atom_reply_t *atom =
+                xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0, sizeof(name) - 1, name), NULL);
+            if (atom) server = atom->atom;
+            free(atom);
+        }
+        reply = xcb_get_selection_owner_reply(conn, xcb_get_selection_owner(conn, server), NULL);
+        if (reply && reply->owner)
+        {
+            xcb_client_message_event_t event = {.response_type = XCB_CLIENT_MESSAGE, .format = 32,
+                                                .window = reply->owner, .type = A._WIN4WINE_WAKE};
+            xcb_send_event(conn, 0, reply->owner, 0, (const char *)&event);
+        }
+        free(reply);
+        if (now >= wake_again) wake_again = 0;
+        wake_soon = 0;
+    }
+    if (!(next = wake_soon ? wake_soon : wake_again)) return wait;
+    return wait < 0 || next - now < wait ? (int)(next - now) : wait;
+}
+
 static void handle_event(xcb_generic_event_t *ev)
 {
     uint8_t type = ev->response_type & 0x7f;
@@ -4265,10 +4313,14 @@ static void handle_event(xcb_generic_event_t *ev)
         else if (type == XCB_KEY_PRESS && e->detail == tab_code) switch_key(e->state & XCB_MOD_MASK_SHIFT);
         break;
     }
+    case XCB_FOCUS_OUT:
+        focus_changed();
+        break;
     case XCB_FOCUS_IN:
     {
         xcb_focus_in_event_t *e = (void *)ev;
         struct client *c = find_client(e->event);
+        focus_changed();
         if (e->mode == NOTIFY_NORMAL && e->detail != NOTIFY_POINTER && e->detail != NOTIFY_POINTER_ROOT &&
             e->detail != NOTIFY_DETAIL_NONE && c)
         {
@@ -4675,7 +4727,7 @@ static void run(void)
             }
             dirty = 0;
         }
-        int wait = check_pings();
+        int wait = wake_input_method(check_pings());
         xcb_flush(conn);
         if ((next = xcb_poll_for_event(conn))) continue; /* Replies to this pass queued more events. */
         if (xcb_connection_has_error(conn)) fail("X connection lost");

@@ -83,6 +83,8 @@ prefix を作り、そのシェルの DLL はそのシェルのプロセスに�
 - 変換中の文字は、XP の IME と同じく入力欄の中に出します（XIM の on-the-spot）。fcitx5 は XIM の利用者に on-the-spot を
   `~/.config/fcitx5/conf/xim.conf` の `UseOnTheSpot=True` のときだけ出すので、supervisor が（利用者が決めていなければ）書きます。
   Wine はキャレットの行の下端を fcitx5 に渡し、候補の窓はその下に出ます（パッチ 0035）。xterm などは今までどおり over-the-spot です。
+- fcitx5 の 5.1.13 より前（Debian 13 は 5.1.12）は、届いた要求を次の通信まで置き去りにすることがあり、フォーカスを受けた Wine の
+  アプリが `XCreateIC` で固まりました。WM が、フォーカスの変化の 0.15 秒後と 1 秒後に、意味の無いメッセージを送って起こします。
 
 ## ログイン画面
 
