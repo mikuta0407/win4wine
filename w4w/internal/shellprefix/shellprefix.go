@@ -7,7 +7,6 @@
 package shellprefix
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -22,6 +21,7 @@ import (
 
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xattr"
@@ -189,6 +189,8 @@ func IsSymlink(path string) bool {
 
 // SameFile is filecmp.cmp(A, B, shallow=False): both regular files of
 // the same size and contents. A file that cannot be read panics.
+// A stage that called samefile.Use does not read a pair again that was equal
+// and has not been touched since.
 func SameFile(a, b string) bool {
 	sa, err := os.Stat(a)
 	Must(err)
@@ -197,11 +199,7 @@ func SameFile(a, b string) bool {
 	if !sa.Mode().IsRegular() || !sb.Mode().IsRegular() || sa.Size() != sb.Size() {
 		return false
 	}
-	da, err := os.ReadFile(a)
-	Must(err)
-	db, err := os.ReadFile(b)
-	Must(err)
-	return bytes.Equal(da, db)
+	return samefile.Same(a, b)
 }
 
 // CopyFile is shutil.copyfile(SOURCE, TARGET): the contents, the target's
@@ -312,17 +310,45 @@ func WriteText(path, text string) {
 	Must(os.WriteFile(path, []byte(text), 0o666))
 }
 
+// registry has the lines of the registry files read so far: a stage asks for
+// a dozen keys of the same 5 MB. Wine replaces a file it saves, so that its
+// inode and times tell a new one.
+var registry = map[string]struct {
+	info  os.FileInfo
+	lines []string
+}{}
+
+func registryLines(path string) ([]string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if known, ok := registry[path]; ok && os.SameFile(known.info, info) && known.info.Size() == info.Size() &&
+		known.info.ModTime().Equal(info.ModTime()) &&
+		known.info.Sys().(*syscall.Stat_t).Ctim == info.Sys().(*syscall.Stat_t).Ctim {
+		return known.lines, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	known := registry[path]
+	known.info, known.lines = info, pystr.SplitLines(textenc.UTF8Replace(data))
+	registry[path] = known
+	return known.lines, nil
+}
+
 // RegistryValues is registry_values(path, key): the values of KEY (as a
 // .reg section names it) in a prefix's registry file, by name, as they are
 // written there (quoted strings, dword:...). Nothing for a missing file.
 func RegistryValues(path, key string) map[string]string {
 	values := map[string]string{}
-	data, err := os.ReadFile(path)
+	lines, err := registryLines(path)
 	if err != nil {
 		return values
 	}
 	section := false
-	for _, line := range pystr.SplitLines(textenc.UTF8Replace(data)) {
+	for _, line := range lines {
 		if strings.HasPrefix(line, "[") {
 			section = strings.HasPrefix(line, "["+key+"]")
 		} else if section && strings.HasPrefix(line, `"`) && strings.Contains(line, `"=`) {

@@ -9,6 +9,7 @@ import (
 
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -552,19 +553,5 @@ func (p *prefix) desktopPatterns(assets string) {
 // registryValues is registry_values: the values of KEY (as a .reg section
 // names it) in a prefix's registry file.
 func registryValues(path, key string) map[string]string {
-	values := map[string]string{}
-	text, err := textenc.ReadUTF8Replace(path)
-	if err != nil {
-		return values
-	}
-	section := false
-	for _, line := range pystr.SplitLines(textenc.Universal(text)) {
-		if strings.HasPrefix(line, "[") {
-			section = strings.HasPrefix(line, "["+key+"]")
-		} else if section && strings.HasPrefix(line, `"`) && strings.Contains(line, `"=`) {
-			name, value, _ := strings.Cut(line[1:], `"=`)
-			values[name] = value
-		}
-	}
-	return values
+	return shellprefix.RegistryValues(path, key)
 }

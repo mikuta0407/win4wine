@@ -18,6 +18,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 )
@@ -306,6 +307,8 @@ func mtime(info os.FileInfo) string {
 }
 
 func stage(dest, wine string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := loadObject(filepath.Join(dest, marker))
 	if wine == "" {
 		wine = str(config, "wine")
