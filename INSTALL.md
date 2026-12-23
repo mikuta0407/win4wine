@@ -308,6 +308,18 @@ scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-lin
 Wayland のセッションでは、Linux のアプリは出力ごとの倍率（`outputs` の `scale`）で描かれ、XP のシェルは DPI で描かれて、
 どの出力でもぼけません。DPI は主に使う出力の倍率に合わせてください（倍率 1.5 なら 144）。詳しくは [docs/wayland.md](docs/wayland.md) にあります。
 
+## スレッドの同期を速くする（ntsync、任意）
+
+ゲームなど、スレッドの同期が多い Windows のアプリ向けです。普段の操作の速さは変わりません。Linux 6.14 以降のカーネルに
+`ntsync` モジュールがあれば、読み込んで、ログインし直すだけです。無ければ今までどおり動きます。
+
+```bash
+sudo modprobe ntsync                                         # 今すぐ（ls /dev/ntsync で確かめる）
+echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf       # 次の起動からも
+```
+
+やめるときは `/etc/modules-load.d/ntsync.conf` を消して再起動します。
+
 ## 更新する
 
 ```sh
