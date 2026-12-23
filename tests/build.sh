@@ -148,6 +148,12 @@ compile "$out/ole-clipboard-thread-test.exe" "$root/tests/ole-clipboard-thread.c
 compile "$out/uniscribe-thread-test.exe" "$root/tests/uniscribe-thread.c" -lusp10 -lgdi32
 compile "$out/transparent-shrink-test.exe" -municode "$root/tests/transparent-shrink.c" -lmsimg32 -lgdi32
 compile "$out/transparent-blt-targets-test.exe" "$root/tests/transparent-blt-targets.c" -lgdi32 -luser32
+compile "$out/cursor-while-drawing-test.exe" "$root/tests/cursor-while-drawing.c" -lgdi32 -luser32
+compile "$out/registry-saved-test.exe" "$root/tests/registry-saved.c" -ladvapi32
+compile "$out/find-file-names-test.exe" "$root/tests/find-file-names.c"
+compile "$out/com-server-start-test.exe" "$root/tests/com-server-start.c" -lole32 -luuid -ladvapi32
+compile "$out/shell-counters-test.exe" "$root/tests/shell-counters.c"
+compile "$out/suspend-while-calling-test.exe" "$root/tests/suspend-while-calling.c"
 compile "$out/visible-region-changes-test.exe" "$root/tests/visible-region-changes.c" -lgdi32 -luser32
 
 compile "$out/nonclient-theme-test.exe" -municode "$root/tests/nonclient-theme.c" -luxtheme -lgdi32

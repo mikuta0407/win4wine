@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: Save registry keys that were created by their full path
+
+Purpose: changes of the registry are not lost.
+Wine before: a key created without a parent handle (NtCreateKey with
+\Registry\Machine\...) was marked as changed, but not its parents. Saving
+starts at the root of a branch and does nothing when that is not marked, so
+neither the key nor any later change below it was written, not even when the
+server ended, until something else in the same file changed.
+Change: a new key marks its parents. Such a creation also reaches who watches
+the parent for changes, as one with a parent handle does.
+Evidence: tests/registry-saved.c failed before.
+Scope: every session.
+---
+diff --git a/server/registry.c b/server/registry.c
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -717,6 +717,8 @@ static void key_destroy( struct object *obj )
+ }
+ 
+ /* allocate a key object */
++static void make_dirty( struct key *key );
++
+ static struct key *create_key_object( struct object *parent, const struct unicode_str *name,
+                                       unsigned int attributes, unsigned int options, timeout_t modif,
+                                       const struct security_descriptor *sd )
+@@ -752,7 +754,12 @@ static struct key *create_key_object( struct object *parent, const struct unicod
+                 release_object( key );
+                 return NULL;
+             }
+-            else key->flags |= KEY_DIRTY;
++            else
++            {
++                /* the parents too: saving starts at the root of a branch and
++                 * looks no further when that is clean */
++                make_dirty( key );
++            }
+         }
+     }
+     return key;
+@@ -898,7 +905,8 @@ static struct key *create_key( struct key *parent, const struct unicode_str *nam
+     }
+     else
+     {
+-        if (parent) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
++        /* also for a key created by its full path, without a parent handle */
++        if (get_parent( key )) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
+         if (debug_level > 1) dump_operation( key, NULL, "Create" );
+     }
+     return key;
+@@ -1837,6 +1845,7 @@ static void load_registry( struct key *key, obj_handle_t handle )
+         if (f)
+         {
+             load_keys( key, NULL, f, -1 );
++            make_dirty( key );
+             fclose( f );
+         }
+         else file_set_error();

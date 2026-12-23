@@ -432,3 +432,14 @@
 0432-winex11-win32u-remember-font-answers.patch
 0433-server-win32u-external-fewer-resize-requests.patch
 0434-win32u-user32-external-transparent-blt-in-one-step.patch
+0435-win32u-external-no-half-painted-window-at-setcursor.patch
+0436-server-save-registry-keys-created-by-full-path.patch
+0437-server-write-the-registry-less-often-and-faster.patch
+0438-ntdll-read-a-folder-once-for-a-missing-name.patch
+0439-combase-find-a-started-server-sooner.patch
+0440-win32u-external-rest-between-empty-polls.patch
+0441-kernelbase-shell-counters-in-shared-memory.patch
+0442-kernelbase-external-optical-drive-asked-once.patch
+0443-ntdll-server-calls-without-signal-masks.patch
+0444-win32u-list-of-fonts-in-a-file.patch
+0445-uxtheme-compare-names-without-locale.patch

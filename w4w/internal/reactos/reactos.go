@@ -21,6 +21,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
@@ -978,6 +979,8 @@ func wineOr(wine string, config *pyjson.Object) string {
 }
 
 func stage(dest, wine string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := loadConfig(dest)
 	p := newPrefix(dest, wineOr(wine, config), configGet(config, "lang", "en"))
 	inf := filepath.Join(p.WineRoot(), "share/wine/wine.inf")

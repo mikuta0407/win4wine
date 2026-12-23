@@ -29,6 +29,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/winerun"
 )
 
@@ -251,6 +252,8 @@ func isDigit(s string) bool {
 }
 
 func stage(dest, wineArg string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := object(loadJSON(filepath.Join(dest, marker)), "config")
 	wine := wineArg
 	if wine == "" {

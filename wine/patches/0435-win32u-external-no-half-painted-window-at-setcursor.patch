@@ -1,0 +1,98 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Do not show a half painted window when the cursor is set again
+
+Purpose: a window that is resized or maximized under the pointer goes to the
+screen once it is painted, not halfway.
+Wine before: NtUserSetCursor shows all that has been drawn, as before a wait.
+Windows set the cursor at each WM_SETCURSOR, mostly to the one there is. While
+XP's folder window was resized under the pointer, that came after the new
+layout and before the paint in about 60 of 100 steps: the whole window was sent
+half painted, about 15 ms before the finished one.
+Change: when the cursor stays the same, windows that still have to paint are
+left out. Others are shown at once as before: a program may draw, set the
+cursor and then work for long without waiting.
+Evidence: tests/cursor-while-drawing.c reads the screen from another process
+in both cases; the second failed before. The time of a step does not change.
+Scope: external shell sessions.
+---
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -423,7 +423,9 @@ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
+      * needs no request to the server */
+     if (win4wine_external_shell() && cursor && is_current_cursor( cursor ))
+     {
+-        check_for_events( QS_INPUT );
++        /* the message often comes while a window resized under the pointer
++         * is painted: not to be shown half painted */
++        check_for_input_events();
+         return cursor;
+     }
+ 
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1003,6 +1003,25 @@ done:
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+ 
++/*******************************************************************
++ *           flush_painted_window_surfaces
++ *
++ * win4wine: flush the surfaces as before a wait, except those of windows that
++ * still have to paint, which would be shown half painted.
++ */
++void flush_painted_window_surfaces(void)
++{
++    struct window_surface *surface;
++
++    pthread_mutex_lock( &surfaces_lock );
++    LIST_FOR_EACH_ENTRY( surface, &window_surfaces, struct window_surface, entry )
++    {
++        if (IsRectEmpty( &surface->bounds )) continue;
++        if (!has_paint_pending( surface->hwnd )) window_surface_flush( surface );
++    }
++    pthread_mutex_unlock( &surfaces_lock );
++}
++
+ /***********************************************************************
+  *           dump_rdw_flags
+  */
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -3577,6 +3577,12 @@ void check_for_events( UINT flags )
+     if (!process_driver_events( flags, 0, 0 ) && !(flags & QS_PAINT)) flush_window_surfaces( TRUE );
+ }
+ 
++/* win4wine: the same for input, but windows that still have to paint are not shown yet */
++void check_for_input_events(void)
++{
++    if (!process_driver_events( QS_INPUT, 0, 0 )) flush_painted_window_surfaces();
++}
++
+ /* monotonic timer tick for throttling driver event checks */
+ static inline LONGLONG get_driver_check_time(void)
+ {
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -221,6 +221,7 @@ extern BOOL is_cache_dc( HDC hdc );
+ 
+ /* message.c */
+ extern void check_for_events( UINT flags );
++extern void check_for_input_events(void);
+ 
+ /* systray.c */
+ extern LRESULT system_tray_call( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, void *data );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -49,6 +49,7 @@ extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *s
+ extern struct window_surface *get_driver_window_surface( struct window_surface *surface, UINT monitor_dpi );
+ extern void erase_now( HWND hwnd, UINT rdw_flags );
+ extern void flush_window_surfaces( BOOL idle );
++extern void flush_painted_window_surfaces(void);
+ extern void hold_window_surface( struct window_surface *surface, HWND hwnd );
+ extern void hold_window_frame( HWND hwnd, BOOL hold );
+ extern void flush_window_surface( HWND hwnd );
