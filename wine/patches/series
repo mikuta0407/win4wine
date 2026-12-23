@@ -424,3 +424,9 @@
 0424-iphlpapi-nsiproxy-connection-names.patch
 0425-user32-external-win7-button-base-class.patch
 0426-conhost-shortcut-title-and-icon.patch
+0427-user32-external-caption-animation-frames.patch
+0428-uxtheme-external-separate-scratch-bitmaps.patch
+0429-winex11-external-keep-shared-memory.patch
+0430-win32u-winex11-external-maximize-in-one-step.patch
+0431-winex11-external-no-alpha-for-opaque-windows.patch
+0432-winex11-win32u-remember-font-answers.patch

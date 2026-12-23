@@ -1,0 +1,158 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u: Show every frame of the flying caption
+
+Purpose: maximizing a window and bringing it back from the taskbar show a
+caption that grows evenly.
+Wine before: DrawAnimatedRects drew each frame and slept, which sends nothing
+to the screen. The frames showed only when the popup got a new surface: the
+caption stopped at some width and the desktop behind it, as it was, filled the
+rest (seen on a real computer; shrinking hid it).
+Change: each frame is sent when it is drawn (a new NtUserCallHwndParam code).
+The popup has the size of the largest frame and its region is the frame, so
+that the new shape and picture are shown together, and it is clipped to the
+screen: a larger window gets a new, white surface whenever it moves.
+Scope: the XP and Windows 2000 shells.
+---
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -1642,8 +1642,19 @@ static LRESULT CALLBACK animation_proc( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     return DefWindowProcW( hwnd, msg, wparam, lparam );
+ }
+ 
++static RECT get_virtual_screen(void)
++{
++    RECT rect;
++    SetRect( &rect, 0, 0, GetSystemMetrics( SM_CXVIRTUALSCREEN ), GetSystemMetrics( SM_CYVIRTUALSCREEN ) );
++    OffsetRect( &rect, GetSystemMetrics( SM_XVIRTUALSCREEN ), GetSystemMetrics( SM_YVIRTUALSCREEN ) );
++    return rect;
++}
++
+ /* Draws one frame of the caption that flies between two rectangles: the
+- * window's own caption (Luna's when a visual style is active), icon and title. */
++ * window's own caption (Luna's when a visual style is active), icon and title.
++ * The popup is as large as the largest frame and its region is the frame: the
++ * new shape and picture are shown together. A popup that grew showed what was
++ * behind it in the new part until that was drawn. */
+ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+ {
+     HTHEME (WINAPI *open_theme)( HWND, LPCWSTR );
+@@ -1652,15 +1663,25 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+     HMODULE uxtheme = GetModuleHandleW( L"uxtheme.dll" );
+     HTHEME theme = NULL;
+     RECT client = {0, 0, rect->right - rect->left, rect->bottom - rect->top};
++    RECT screen = get_virtual_screen(), shown;
+     NONCLIENTMETRICSW metrics = {.cbSize = sizeof(metrics)};
+     WCHAR title[256];
+     HFONT font = NULL, old_font;
+     HICON icon;
+     HDC dc;
+ 
+-    NtUserSetWindowPos( popup, HWND_TOPMOST, rect->left, rect->top, client.right, client.bottom,
+-                  SWP_NOACTIVATE | SWP_SHOWWINDOW );
+-    if (!(dc = NtUserGetDCEx( popup, 0, DCX_WINDOW | DCX_CACHE ))) return;
++    /* A maximized window's caption is wider than the screen; so large a window
++     * gets another surface, white at first, whenever it moves. */
++    if (!IntersectRect( &shown, rect, &screen )) return;
++    NtUserSetWindowPos( popup, HWND_TOPMOST, shown.left, shown.top, 0, 0,
++                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
++    NtUserCallHwndParam( popup, TRUE, NtUserCallHwndParam_HoldFrame );
++    NtUserSetWindowRgn( popup, CreateRectRgn( 0, 0, shown.right - shown.left, shown.bottom - shown.top ), FALSE );
++    /* All of it is drawn here: a window just shown that still has to paint is
++     * kept off the screen. */
++    NtUserRedrawWindow( popup, NULL, 0, RDW_VALIDATE | RDW_NOERASE | RDW_NOFRAME | RDW_NOINTERNALPAINT );
++    if (!(dc = NtUserGetDCEx( popup, 0, DCX_WINDOW | DCX_CACHE ))) goto done;
++    SetViewportOrgEx( dc, rect->left - shown.left, rect->top - shown.top, NULL );
+     if (uxtheme && (open_theme = (void *)GetProcAddress( uxtheme, "OpenThemeData" )) &&
+         (draw_theme = (void *)GetProcAddress( uxtheme, "DrawThemeBackground" )) &&
+         (close_theme = (void *)GetProcAddress( uxtheme, "CloseThemeData" )))
+@@ -1701,7 +1722,10 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+         DeleteObject( font );
+     }
+     NtUserReleaseDC( popup, dc );
+-    GdiFlush();
++done:
++    NtUserCallHwndParam( popup, FALSE, NtUserCallHwndParam_HoldFrame );
++    /* The caller only sleeps between the frames, which shows nothing. */
++    NtUserCallHwndParam( popup, 0, NtUserCallHwndParam_FlushSurface );
+ }
+ 
+ BOOL WINAPI DrawAnimatedRects( HWND hwnd, INT idAni, const RECT* lprcFrom, const RECT* lprcTo )
+@@ -1725,7 +1749,10 @@ BOOL WINAPI DrawAnimatedRects( HWND hwnd, INT idAni, const RECT* lprcFrom, const
+     wc.hInstance = GetModuleHandleW( NULL );
+     RegisterClassW( &wc );
+     if (!(popup = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+-                                   class_name, L"", WS_POPUP, lprcFrom->left, lprcFrom->top, 1, 1,
++                                   class_name, L"", WS_POPUP, lprcFrom->left, lprcFrom->top,
++                                   min( max( lprcFrom->right - lprcFrom->left, lprcTo->right - lprcTo->left ),
++                                        GetSystemMetrics( SM_CXVIRTUALSCREEN ) ),
++                                   max( lprcFrom->bottom - lprcFrom->top, lprcTo->bottom - lprcTo->top ),
+                                    NULL, NULL, wc.hInstance, NULL )))
+         return TRUE;
+     start = GetTickCount();
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -706,6 +706,26 @@ void hold_window_frame( HWND hwnd, BOOL hold )
+     pthread_mutex_unlock( &held_surfaces_lock );
+ }
+ 
++/*******************************************************************
++ *           flush_window_surface
++ *
++ * win4wine: show what has been drawn into HWND, for a program that draws
++ * again and again without waiting for messages.
++ */
++void flush_window_surface( HWND hwnd )
++{
++    struct window_surface *surface;
++    WND *win;
++
++    if (!(win = get_win_ptr( hwnd ))) return;
++    if (win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
++    if ((surface = win->surface)) window_surface_add_ref( surface );
++    release_win_ptr( win );
++    if (!surface) return;
++    window_surface_flush( surface );
++    window_surface_release( surface );
++}
++
+ static BOOL frame_held( struct window_surface *surface )
+ {
+     DWORD now = NtGetTickCount();
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -51,6 +51,7 @@ extern void erase_now( HWND hwnd, UINT rdw_flags );
+ extern void flush_window_surfaces( BOOL idle );
+ extern void hold_window_surface( struct window_surface *surface, HWND hwnd );
+ extern void hold_window_frame( HWND hwnd, BOOL hold );
++extern void flush_window_surface( HWND hwnd );
+ extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
+ extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+                                       const RECT *old_visible_rect, const RECT *valid_rects );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -6914,6 +6914,10 @@ ULONG_PTR WINAPI NtUserCallHwndParam( HWND hwnd, DWORD_PTR param, DWORD code )
+         hold_window_frame( hwnd, param );
+         return 0;
+ 
++    case NtUserCallHwndParam_FlushSurface:
++        flush_window_surface( hwnd );
++        return 0;
++
+     case NtUserCallHwndParam_ClientToScreen:
+         return client_to_screen( hwnd, (POINT *)param );
+ 
+diff --git a/include/ntuser.h b/include/ntuser.h
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1474,6 +1474,7 @@ enum
+     NtUserCallHwndParam_GetWinMonitorDpi,
+     NtUserCallHwndParam_SetRawWindowPos,
+     NtUserCallHwndParam_HoldFrame,
++    NtUserCallHwndParam_FlushSurface,
+ };
+ 
+ struct get_window_rects_params
