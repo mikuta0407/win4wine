@@ -47,7 +47,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 47
+const ExtractVersion = 48
 
 type bitmap struct{ stem, ja, en string }
 
@@ -183,7 +183,7 @@ var files = concat(
 		// directory (cards.dll is the card library
 		// sol.exe and freecell.exe share), and the
 		// management console with its documents.
-		"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "eudcedit.exe", "freecell.exe", "magnify.exe", "mmc.exe", "mobsync.exe", "mspaint.exe", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "sndrec32.exe", "sndvol32.exe", "sol.exe", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wupdmgr.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "eventvwr.msc", "perfmon.msc", "secpol.msc", "services.msc",
+		"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "eudcedit.exe", "freecell.exe", "magnify.exe", "mmc.exe", "mobsync.exe", "mspaint.exe", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "sndrec32.exe", "sndvol32.exe", "sol.exe", "taskmgr.exe", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wupdmgr.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "eventvwr.msc", "perfmon.msc", "secpol.msc", "services.msc",
 		// The consoles' snap-in libraries and the
 		// icons their shortcuts name (the defragmenter
 		// pair, the event viewer's, the management

@@ -77,7 +77,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "58"
+const Version = "59"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
