@@ -72,6 +72,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 - Alt+Tab は XP の切り替え窓に、Windows キーと Ctrl+Esc は Linux の窓の上でも XP のシェルに送ります。タスクバーの分は
   作業領域から除きます。
 - Print Screen と Alt+Print Screen は `rc.xml` のキーの割り当てで `screenshot` を起動します（X11 と同じくクリップボードへ）。
+- 音量キーと画面の明るさキーも `rc.xml` で割り当てています（働きは X11 と同じ）。
   画面はコンポジターから（wlr-screencopy）取るので、Wayland の窓も写ります。Alt 付きは `_NET_ACTIVE_WINDOW` の窓です。
   キーそのものは labwc が使い、Wine には届きません（X11 の WM は Wine にも渡します）。
 - 活性化は Wine に合わせます。Wine の窓が消えたときに次に活性化する窓は Wine が選びます。Wine が活性化しないと印を付けた

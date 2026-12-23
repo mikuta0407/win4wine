@@ -71,6 +71,8 @@ helper() {
 helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-render xcb-shape xcb-xfixes"
 # logind's Lock signal and sleep, for the lock screen.
 helper logind-watch session/logind-watch.c gio-unix-2.0
+# The keyboard's brightness keys.
+helper brightness session/brightness.c gio-2.0
 # XP's network drives taken off line while their server is away.
 helper netdrive-watch session/netdrive-watch.c glib-2.0
 # The Start menu's Linux applications (session/linux-apps.c), and the watch

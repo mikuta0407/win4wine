@@ -37,6 +37,14 @@
     <keybind key="Print"><action name="Execute" command="'@BRIDGE@/screenshot'" /></keybind>
     <keybind key="A-Print"><action name="Execute" command="'@BRIDGE@/screenshot' --active" /></keybind>
     <keybind key="A-Sys_Req"><action name="Execute" command="'@BRIDGE@/screenshot' --active" /></keybind>
+    <!-- The volume keys, as bridge-wm/wm.c on X11: PipeWire, or PulseAudio -->
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute" command="sh -c 'if command -v wpctl &gt;/dev/null; then wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 3%+; else pactl set-sink-volume @DEFAULT_SINK@ +3%; fi'" /></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute" command="sh -c 'if command -v wpctl &gt;/dev/null; then wpctl set-volume @DEFAULT_AUDIO_SINK@ 3%-; else pactl set-sink-volume @DEFAULT_SINK@ -3%; fi'" /></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute" command="sh -c 'if command -v wpctl &gt;/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; else pactl set-sink-mute @DEFAULT_SINK@ toggle; fi'" /></keybind>
+    <!-- The laptop's brightness keys (session/brightness.c), as bridge-wm/wm.c on X11 -->
+    <keybind key="XF86MonBrightnessUp"><action name="Execute" command="'@BRIDGE@/brightness' up" /></keybind>
+    <keybind key="XF86MonBrightnessDown"><action name="Execute" command="'@BRIDGE@/brightness' down" /></keybind>
+    <keybind key="XF86MonBrightnessCycle"><action name="Execute" command="'@BRIDGE@/brightness' cycle" /></keybind>
   </keyboard>
   <mouse>
     <default />

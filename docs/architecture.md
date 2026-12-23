@@ -68,6 +68,8 @@ Linux の窓（`_NET_FRAME_EXTENTS` がある）は、置き直しません。1 
   デスクトップ（Progman）に WM_CLOSE を送って「コンピュータの電源を切る」を開きます（XP と同じ）。
 - キーボードの音量キー（XF86AudioRaiseVolume・LowerVolume・Mute）で、既定の出力の音量を変えます（PipeWire の `wpctl`、無ければ
   PulseAudio の `pactl`）。
+- キーボードの明るさキー（XF86MonBrightnessUp・Down・Cycle）で、内蔵の画面の明るさを 5% ずつ変えます（`session/brightness.c`。
+  logind の `SetBrightness` を使うので root は要りません）。最も暗くても 5% で、画面は消えません。バックライトの無い機械では何もしません。
 - **Print Screen と Alt+Print Screen**: 画面全体、Alt 付きはアクティブな窓（Linux の窓は XP の枠ごと）をクリップボードに
   コピーします（Windows と同じ）。WM がキーをつかんで `screenshot`（`session/screenshot.c`）を起動し、キーはそのまま
   フォーカスのある窓へ渡します。`screenshot` は画像を `image/png` と `image/bmp`（Wine は CF_DIB にします）で出し、ほかの
