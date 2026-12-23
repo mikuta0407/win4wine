@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 434 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 435 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -658,7 +658,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0426 | conhost・kernelbase・shell32: ショートカットから開いたコンソールのタイトルを、ショートカットの表示名（Windows 7 の「Command Prompt.lnk」は desktop.ini の「コマンド プロンプト」）に、アイコンをショートカットの指定か、起動したプログラムのものにする（XP と Windows 7 で実測）。前は .lnk のパスがタイトルで、アイコンはどれも同じだった（`tests/console-link.c`） | 常に（32bit のシェルで system32 のアイコンを syswow64 から先に探すのは外部シェル） |
 
-### 描画と窓の動きの速さ（0427〜0434）
+### 描画と窓の動きの速さ（0427〜0435）
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
@@ -670,6 +670,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0432 | winex11・win32u: フォントのアンチエイリアスの設定と、文字のグリフ番号を覚えておく | 共通 |
 | 0433 | server・win32u: 窓の大きさを変えるときの wineserver への問い合わせを約 15 % 減らす。DC の見える範囲を、関係する窓が変わるまで使い回す。消去の残っている窓の数を共有メモリに置き、無いときは聞かない。枠の無い窓の WM_NCPAINT で DC を取らない。GetProp の答えを 512 件まで覚える（`tests/visible-region-changes.c`） | 外部シェル（GetProp は共通） |
 | 0434 | win32u・user32: 32 ビットの描画先への TransparentBlt を、マスクと 4 回の転送でなく 1 回の書き込みで行う（38 → 2 µs、結果は 4 バイト目まで同じ）。幅か高さが 0 の FillRect は何もせずに戻る。XP のフォルダー窓がどちらも多用する（`tests/transparent-blt-targets.c`） | 外部シェル |
+| 0435 | win32u: カーソルを同じ形に設定し直しても、描く予定の残っている窓はまだ画面に出さない。ポインターの下で窓の大きさが変わると、描きかけの窓が一瞬見えていた（`tests/cursor-while-drawing.c`） | 外部シェル |
 
 ## 並び順の考え方
 
