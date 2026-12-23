@@ -96,6 +96,12 @@ static const struct { uint32_t keysym; const char *script; } volume_keys[] = {
     {0x1008ff12, "if command -v wpctl >/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; "
                  "else pactl set-sink-mute @DEFAULT_SINK@ toggle; fi"},
 };
+/* The brightness keys (XF86MonBrightnessUp, XF86MonBrightnessDown,
+ * XF86MonBrightnessCycle), which most laptops leave to the system: the program
+ * "brightness" beside this one (session/brightness.c). */
+static const struct { uint32_t keysym; const char *argument; } brightness_keys[] = {
+    {0x1008ff02, "up"}, {0x1008ff03, "down"}, {0x1008ff07, "cycle"},
+};
 
 enum kind { KIND_NORMAL, KIND_POPUP, KIND_PROXY, KIND_DESKTOP, KIND_DOCK };
 
@@ -219,6 +225,8 @@ static xcb_keycode_t alt_codes[32], super_codes[2];
 static int alt_count, super_count;
 static struct { xcb_keycode_t code; const char *script; } volume_codes[ARRAY_SIZE(volume_keys)];
 static int volume_count;
+static struct { xcb_keycode_t code; const char *argument; } brightness_codes[ARRAY_SIZE(brightness_keys)];
+static int brightness_count;
 
 static int shell_keys;
 static int shell_combo_active, shell_combo[64], shell_combo_count, shell_combo_locks;
@@ -693,6 +701,13 @@ static const char *volume_script(xcb_keycode_t code)
 {
     for (int i = 0; i < volume_count; i++)
         if (volume_codes[i].code == code) return volume_codes[i].script;
+    return NULL;
+}
+
+static const char *brightness_argument(xcb_keycode_t code)
+{
+    for (int i = 0; i < brightness_count; i++)
+        if (brightness_codes[i].code == code) return brightness_codes[i].argument;
     return NULL;
 }
 
@@ -2981,6 +2996,29 @@ static void volume_key(const char *script)
     }
 }
 
+/* Change the panel's brightness; a held key repeats it. */
+static void brightness_key(const char *argument)
+{
+    static char program[PATH_MAX];
+    if (!program[0])
+    {
+        ssize_t n = readlink("/proc/self/exe", program, sizeof(program) - 32);
+        char *slash = n > 0 ? memrchr(program, '/', n) : NULL;
+        if (!slash)
+        {
+            program[0] = 0;
+            return;
+        }
+        strcpy(slash + 1, "brightness");
+    }
+    pid_t pid = fork();
+    if (pid) return;
+    signal(SIGCHLD, SIG_DFL);
+    setsid();
+    execl(program, program, argument, (char *)NULL);
+    _exit(127);
+}
+
 /* Print Screen copies the screen to the clipboard, and Alt+Print Screen the
  * active window (a Linux window with its frame), as Windows does: the program
  * "screenshot" beside this one (session/screenshot.c) takes the picture and
@@ -4264,7 +4302,9 @@ static void handle_event(xcb_generic_event_t *ev)
     {
         xcb_key_press_event_t *e = (void *)ev;
         const char *script = type == XCB_KEY_PRESS ? volume_script(e->detail) : NULL;
+        const char *brightness = type == XCB_KEY_PRESS ? brightness_argument(e->detail) : NULL;
         if (script) volume_key(script);
+        else if (brightness) brightness_key(brightness);
         else if (type == XCB_KEY_PRESS && is_print(e->detail) && !shell_combo_active)
         {
             print_screen(e->state & XCB_MOD_MASK_1);
@@ -4591,6 +4631,14 @@ static void setup_wm(void)
         if (!code) continue;
         volume_codes[volume_count].code = code;
         volume_codes[volume_count++].script = volume_keys[i].script;
+        grab_key(code, XCB_MOD_MASK_ANY, XCB_GRAB_MODE_ASYNC);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(brightness_keys); i++)
+    {
+        xcb_keycode_t code = keysym_to_keycode(brightness_keys[i].keysym);
+        if (!code) continue;
+        brightness_codes[brightness_count].code = code;
+        brightness_codes[brightness_count++].argument = brightness_keys[i].argument;
         grab_key(code, XCB_MOD_MASK_ANY, XCB_GRAB_MODE_ASYNC);
     }
     /* The work area before any client asks for it */
