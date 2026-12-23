@@ -433,3 +433,5 @@
 0433-server-win32u-external-fewer-resize-requests.patch
 0434-win32u-user32-external-transparent-blt-in-one-step.patch
 0435-win32u-external-no-half-painted-window-at-setcursor.patch
+0436-server-save-registry-keys-created-by-full-path.patch
+0437-server-write-the-registry-less-often-and-faster.patch
