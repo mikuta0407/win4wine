@@ -423,3 +423,4 @@
 0423-winsta-utildll-wtsapi32-users.patch
 0424-iphlpapi-nsiproxy-connection-names.patch
 0425-user32-external-win7-button-base-class.patch
+0426-conhost-shortcut-title-and-icon.patch
