@@ -1,0 +1,96 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11, win32u: Remember font settings and glyph numbers
+
+Purpose: less work for each text drawn.
+Wine before: each selection of a font searched the X resources for Xft's
+antialias and rgba, and each character was searched in the font's table.
+Change: the resources, which Xlib reads once per display, are asked once. A
+font keeps the glyph numbers of the last characters (128 slots).
+Scope: every session; the answers are the same.
+---
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -208,6 +208,9 @@ struct font_private_data
+ {
+     FT_Face ft_face;
+     struct font_mapping *mapping;
++    /* win4wine: the glyphs of characters asked before, by the character's low
++     * bits; FreeType searches the font's table each time */
++    struct { UINT code, glyph; } glyphs[128];
+ };
+ 
+ static inline FT_Face get_ft_face( struct gdi_font *font )
+@@ -2228,7 +2231,19 @@ static BOOL freetype_get_glyph_index( struct gdi_font *font, UINT *glyph, BOOL u
+         }
+         return TRUE;
+     }
+-    *glyph = pFT_Get_Char_Index( ft_face, *glyph );
++    if (*glyph)
++    {
++        struct font_private_data *data = font->private;
++        unsigned int i = *glyph % ARRAY_SIZE(data->glyphs);
++
++        if (data->glyphs[i].code != *glyph)
++        {
++            data->glyphs[i].glyph = pFT_Get_Char_Index( ft_face, *glyph );
++            data->glyphs[i].code = *glyph;
++        }
++        *glyph = data->glyphs[i].glyph;
++    }
++    else *glyph = pFT_Get_Char_Index( ft_face, *glyph );
+     return TRUE;
+ }
+ 
+diff --git a/dlls/winex11.drv/xrender.c b/dlls/winex11.drv/xrender.c
+--- a/dlls/winex11.drv/xrender.c
++++ b/dlls/winex11.drv/xrender.c
+@@ -777,20 +777,36 @@ static AA_Type aa_type_from_flags( UINT aa_flags )
+     }
+ }
+ 
++/* win4wine: the display's resources are read once, when it is opened, so that
++ * XGetDefault, which searches them by name, always gives the same answer. This
++ * was asked at each selection of a font. */
++static char *xft_antialias, *xft_rgba;
++
++static void init_xft_defaults(void)
++{
++    char *p;
++
++    xft_antialias = XGetDefault( gdi_display, "Xft", "antialias" );
++    for (p = xft_antialias; p && *p; p++) if ('A' <= *p && *p <= 'Z') *p += 'a' - 'A'; /* to lower */
++    xft_rgba = XGetDefault( gdi_display, "Xft", "rgba" );
++}
++
+ static UINT get_xft_aa_flags( const LOGFONTW *lf )
+ {
+-    char *value, *p;
++    static pthread_once_t init_once = PTHREAD_ONCE_INIT;
++    char *value;
+     UINT ret = 0;
+ 
++    pthread_once( &init_once, init_xft_defaults );
++
+     switch (lf->lfQuality)
+     {
+     case NONANTIALIASED_QUALITY:
+     case ANTIALIASED_QUALITY:
+         break;
+     default:
+-        if (!(value = XGetDefault( gdi_display, "Xft", "antialias" ))) break;
++        if (!(value = xft_antialias)) break;
+         TRACE( "got antialias '%s'\n", value );
+-        for (p = value; *p; p++) if ('A' <= *p && *p <= 'Z') *p += 'a' - 'A'; /* to lower */
+         if (value[0] == 'f' || value[0] == 'n' || value[0] == '0' || !strcmp( value, "off" ))
+         {
+             ret = GGO_BITMAP;
+@@ -800,7 +816,7 @@ static UINT get_xft_aa_flags( const LOGFONTW *lf )
+         /* fall through */
+     case CLEARTYPE_QUALITY:
+     case CLEARTYPE_NATURAL_QUALITY:
+-        if (!(value = XGetDefault( gdi_display, "Xft", "rgba" ))) break;
++        if (!(value = xft_rgba)) break;
+         TRACE( "got rgba '%s'\n", value );
+         if (!strcmp( value, "rgb" )) ret = WINE_GGO_HRGB_BITMAP;
+         else if (!strcmp( value, "bgr" )) ret = WINE_GGO_HBGR_BITMAP;

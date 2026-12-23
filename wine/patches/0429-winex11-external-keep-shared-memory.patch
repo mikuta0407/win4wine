@@ -1,0 +1,141 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Keep the shared memory of released window surfaces
+
+Purpose: maximizing, restoring and showing windows take less time.
+Wine before: a window whose size changes past a multiple of 128 pixels gets a
+new surface in new shared memory, and the kernel provides that page by page
+when Wine fills it and again when the X server reads it.
+Change: up to three segments, 20 MB in all, are kept for 30 seconds and used
+again after an XSync. The surface is still filled first.
+Scope: external shell sessions.
+---
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1654,6 +1654,102 @@ static int xshm_error_handler( Display *display, XErrorEvent *event, void *arg )
+     return 1;  /* FIXME: should check event contents */
+ }
+ 
++/* win4wine: shared memory of surfaces that are gone, still attached here and in
++ * the X server. A window that is maximized and restored gets a new surface each
++ * time, and the first touch of new memory took longer than drawing in it. */
++#define KEPT_SEGMENTS 3
++#define KEPT_BYTES (20 * 1024 * 1024)
++#define KEPT_MS 30000
++
++static struct
++{
++    XShmSegmentInfo info;
++    size_t size;            /* 0 if the entry is free */
++    DWORD time;
++} kept_segments[KEPT_SEGMENTS];
++static pthread_mutex_t kept_segments_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void free_segment( XShmSegmentInfo *info )
++{
++    XShmDetach( gdi_display, info );
++    shmdt( info->shmaddr );
++}
++
++static size_t get_segment_size( int shmid )
++{
++    struct shmid_ds ds;
++    return shmctl( shmid, IPC_STAT, &ds ) == -1 ? 0 : ds.shm_segsz;
++}
++
++/* frees what has been kept for too long */
++static void expire_segments(void)
++{
++    DWORD now = NtGetTickCount();
++    unsigned int i;
++
++    pthread_mutex_lock( &kept_segments_lock );
++    for (i = 0; i < KEPT_SEGMENTS; i++)
++    {
++        if (!kept_segments[i].size || now - kept_segments[i].time < KEPT_MS) continue;
++        free_segment( &kept_segments[i].info );
++        kept_segments[i].size = 0;
++    }
++    pthread_mutex_unlock( &kept_segments_lock );
++}
++
++/* keeps a segment, or frees it; the largest ones, which cost the most, stay */
++static void release_segment( XShmSegmentInfo *info )
++{
++    size_t size = win4wine_external_shell() ? get_segment_size( info->shmid ) : 0;
++    unsigned int i, slot = 0;
++    size_t total = size;
++
++    if (!size || size > KEPT_BYTES)
++    {
++        free_segment( info );
++        return;
++    }
++    expire_segments();
++    pthread_mutex_lock( &kept_segments_lock );
++    for (i = 0; i < KEPT_SEGMENTS; i++)
++    {
++        total += kept_segments[i].size;
++        if (kept_segments[i].size < kept_segments[slot].size) slot = i;
++    }
++    if (kept_segments[slot].size < size && total - kept_segments[slot].size <= KEPT_BYTES)
++    {
++        if (kept_segments[slot].size) free_segment( &kept_segments[slot].info );
++        kept_segments[slot].info = *info;
++        kept_segments[slot].size = size;
++        kept_segments[slot].time = NtGetTickCount();
++    }
++    else free_segment( info );
++    pthread_mutex_unlock( &kept_segments_lock );
++}
++
++/* a kept segment of at least SIZE bytes, but not one that is much too large */
++static BOOL reuse_segment( size_t size, XShmSegmentInfo *info )
++{
++    unsigned int i, best = KEPT_SEGMENTS;
++
++    pthread_mutex_lock( &kept_segments_lock );
++    for (i = 0; i < KEPT_SEGMENTS; i++)
++    {
++        if (kept_segments[i].size < size || kept_segments[i].size / 4 > size) continue;
++        if (best == KEPT_SEGMENTS || kept_segments[i].size < kept_segments[best].size) best = i;
++    }
++    if (best < KEPT_SEGMENTS)
++    {
++        *info = kept_segments[best].info;
++        kept_segments[best].size = 0;
++    }
++    pthread_mutex_unlock( &kept_segments_lock );
++    if (best == KEPT_SEGMENTS) return FALSE;
++    /* the X server may still have to read the old picture */
++    XSync( gdi_display, False );
++    return TRUE;
++}
++
+ static XImage *create_shm_image( const XVisualInfo *vis, int width, int height, x11drv_xshm_info_t *shminfo )
+ {
+     XImage *image;
+@@ -1663,6 +1759,12 @@ static XImage *create_shm_image( const XVisualInfo *vis, int width, int height,
+     if (!image) return NULL;
+     if (image->bytes_per_line & 3) goto failed;  /* we need 32-bit alignment */
+ 
++    if (reuse_segment( image->bytes_per_line * height, shminfo ))
++    {
++        image->data = shminfo->shmaddr;
++        return image;
++    }
++
+     shminfo->shmid = shmget( IPC_PRIVATE, image->bytes_per_line * height, IPC_CREAT | 0700 );
+     if (shminfo->shmid == -1) goto failed;
+ 
+@@ -1695,9 +1797,7 @@ static BOOL destroy_shm_image( XImage *image, x11drv_xshm_info_t *shminfo )
+ {
+     if (shminfo->shmid == -1) return FALSE;
+ 
+-    XShmDetach( gdi_display, shminfo );
+-    shmdt( shminfo->shmaddr );
+-
++    release_segment( shminfo );
+     return TRUE;
+ }
+ 

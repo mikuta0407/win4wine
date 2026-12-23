@@ -1,0 +1,24 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Do not set the alpha of windows that have none
+
+Purpose: every repaint of a window takes less time.
+Wine before: a flush set the fourth byte of each pixel to 255 before it sent
+them. A 24-bit window ignores that byte, and this took more time than the
+transfer (about 55 ms of a maximize on a Core m3 laptop).
+Change: leave the byte as it is for 24-bit windows. Layered windows with an
+alpha channel are 32-bit and are not changed.
+Scope: external shell sessions.
+---
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1959,6 +1959,9 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+             DWORD *colors = (DWORD *)color_info->bmiColors;
+             alpha_bits = ~(colors[0] | colors[1] | colors[2]);
+         }
++        /* win4wine: a window without an alpha channel ignores these bits, and
++         * setting them in each pixel took longer than sending the picture */
++        if (ximage->depth == 24 && win4wine_external_shell()) alpha_bits = 0;
+     }
+ 
+     if (src != dst)
