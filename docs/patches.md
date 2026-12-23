@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 441 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 445 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -658,7 +658,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0426 | conhost・kernelbase・shell32: ショートカットから開いたコンソールのタイトルを、ショートカットの表示名（Windows 7 の「Command Prompt.lnk」は desktop.ini の「コマンド プロンプト」）に、アイコンをショートカットの指定か、起動したプログラムのものにする（XP と Windows 7 で実測）。前は .lnk のパスがタイトルで、アイコンはどれも同じだった（`tests/console-link.c`） | 常に（32bit のシェルで system32 のアイコンを syswow64 から先に探すのは外部シェル） |
 
-### 描画と窓の動きの速さ（0427〜0441）
+### 描画と窓の動きの速さ（0427〜0445）
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
@@ -677,6 +677,10 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0439 | combase: 起動した COM のサーバーを 1 秒おきではなく、20 ms 後から間隔を延ばしながら確かめる。すぐに準備のできるサーバーが 1.03 → 0.2 秒以下で使える。待つ時間の上限（30 秒）は同じ（`tests/com-server-start.c`） | なし |
 | 0440 | win32u: 待ち時間 0 のメッセージの確認が、何も無いまま続くときは 1 ms ずつ休む。XP の DUSER.dll（フォルダーの左の作業ウィンドウ）は、アニメーションの間この確認を 1 秒に 1 万回ほど繰り返し、そのたびに wineserver を起こしていた。Win+E 1 回の要求が約 5000 回減る | 外部シェル |
 | 0441 | kernelbase: シェルのカウンター（`shell.{GUID}` という名前のセマフォ。設定の変化を知るため、XP と 2000 が 1 ファイルに約 7 回読む）の数を共有メモリに置き、wineserver に聞かない。5000 件のフォルダーが 4.0 → 0.75〜0.9 秒で出る（`tests/shell-counters.c`） | なし |
+| 0442 | kernelbase: 光学ドライブの `GetVolumeInformationW` の答えを、0.5 秒間（ドライブの変化があればそこまで）覚える。装置を開く間（30〜55 ms）は wineserver がどのプログラムにも答えられず、フォルダーの窓は 1 回に 2 度聞く | 外部シェル |
+| 0443 | ntdll: wineserver への要求のたびにシグナルを止めて戻す 2 回のシステムコールを、スレッドごとの印に替える（x86_64）。要求中に来た SIGUSR1（一時停止、APC）と SIGINT は、要求の後で送り直す。`tests/suspend-while-calling.c` | なし |
+| 0444 | win32u: フォントの一覧を `PREFIX/.fonts-*.list` に記録し、次に起動するプログラムはそれを読む。元のフォント、フォルダー、fontconfig の設定のどれかの大きさ・時刻・inode が変わっていれば作り直す。前は起動のたびに全フォントを開いていた（632 書体、省電力のノート PC で約 0.2 秒） | なし |
+| 0445 | uxtheme: テーマの中の名前を、ASCII だけなら言語の並び順の表を使わずに比べる（結果は同じ）。テーマの読み込みの大半を占めていた（同じ PC で起動ごとに約 60 ms） | なし |
 
 ## 並び順の考え方
 
