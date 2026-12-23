@@ -437,3 +437,5 @@
 0437-server-write-the-registry-less-often-and-faster.patch
 0438-ntdll-read-a-folder-once-for-a-missing-name.patch
 0439-combase-find-a-started-server-sooner.patch
+0440-win32u-external-rest-between-empty-polls.patch
+0441-kernelbase-shell-counters-in-shared-memory.patch
