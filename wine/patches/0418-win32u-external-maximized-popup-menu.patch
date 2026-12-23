@@ -1,0 +1,28 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Do not move a maximized popup window up by its menu
+
+Purpose: Task Manager can be maximized with its title bar on the screen.
+Windows behavior: windows with and without WS_POPUP and a menu are maximized
+to the same rectangle, the work area and their borders (measured on XP SP3 and
+Windows 7 SP1 with a probe).
+Wine before: for a WS_POPUP window with a menu, get_min_max_info() added the
+menu's height above the window. The title bar was above the screen, and on
+restoring the window its smaller picture showed in the top left corner first.
+Evidence: tests/task-manager.c.
+Scope: the external shells only.
+---
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5079,7 +5079,10 @@ MINMAXINFO get_min_max_info( HWND hwnd )
+         adjusted_style = style;
+ 
+     get_client_rect( NtUserGetAncestor( hwnd, GA_PARENT ), &rc, get_thread_dpi() );
+-    adjust_window_rect( &rc, adjusted_style, (style & WS_POPUP) && get_menu( hwnd ), exstyle, get_system_dpi() );
++    /* win4wine: a menu does not move a maximized window on Windows, whatever its
++     * style; with it, the title bar of a WS_POPUP one was above the screen */
++    adjust_window_rect( &rc, adjusted_style, !win4wine_external_shell() && (style & WS_POPUP) && get_menu( hwnd ),
++                        exstyle, get_system_dpi() );
+ 
+     xinc = -rc.left;
+     yinc = -rc.top;

@@ -1,0 +1,70 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Derive classes from the Button that Windows 7 programs get
+
+Purpose: Windows 7's Task Manager creates its frames, a class of its own that
+is derived from Button.
+Windows behavior: GetClassInfo gives the class that CreateWindow uses.
+Wine before: windows of the class Button got the session's own control (0067)
+but GetClassInfo gave the one of Windows 7's Common Controls, whose window
+procedure crashed in WM_NCCREATE.
+Evidence: tests/button-base-class.c.
+Scope: the Windows 7 shell, programs that use Windows 7's Common Controls.
+---
+diff --git a/dlls/user32/class.c b/dlls/user32/class.c
+--- a/dlls/user32/class.c
++++ b/dlls/user32/class.c
+@@ -602,6 +602,18 @@ UINT WINAPI RealGetWindowClassW( HWND hwnd, LPWSTR buffer, UINT count )
+ }
+ 
+ 
++/* In the Windows 7 shell, a program that runs with Windows 7's Common Controls
++ * and derives a class from Button (its Task Manager's frames) derives it from
++ * the Button that its windows get (external_shell_control_class): Windows 7's
++ * own cannot create a window here. */
++static const WCHAR *external_shell_base_class( const WCHAR *name )
++{
++    if (IS_INTRESOURCE( name ) || wcsicmp( name, L"Button" ) || win4wine_shell() != WIN4WINE_SHELL_WIN7)
++        return NULL;
++    return external_shell_control_class( name );
++}
++
++
+ /***********************************************************************
+  *		GetClassInfoA (USER32.@)
+  */
+@@ -658,6 +670,7 @@ BOOL WINAPI GetClassInfoExA( HINSTANCE hInstance, LPCSTR name, WNDCLASSEXA *wc )
+ {
+     WCHAR nameW[MAX_ATOM_LEN + 1];
+     UNICODE_STRING name_str = RTL_CONSTANT_STRING(nameW), version;
++    const WCHAR *base = NULL;
+     ATOM atom;
+ 
+     TRACE("%p %s %p\n", hInstance, debugstr_a(name), wc);
+@@ -669,7 +682,9 @@ BOOL WINAPI GetClassInfoExA( HINSTANCE hInstance, LPCSTR name, WNDCLASSEXA *wc )
+     }
+ 
+     if (!hInstance) hInstance = user32_module;
+-    init_class_name_ansi( &name_str, name );
++    if (!IS_INTRESOURCE( name ) && !stricmp( name, "Button" )) base = external_shell_base_class( L"Button" );
++    if (base) init_class_name( &name_str, base );
++    else init_class_name_ansi( &name_str, name );
+     get_class_version( &name_str, &version, TRUE );
+ 
+     if (!(atom = NtUserGetClassInfoEx( hInstance, &name_str, (WNDCLASSEXW *)wc, NULL, TRUE )))
+@@ -692,6 +707,7 @@ BOOL WINAPI GetClassInfoExW( HINSTANCE hInstance, LPCWSTR name, WNDCLASSEXW *wc
+ {
+     WCHAR nameW[MAX_ATOM_LEN + 1];
+     UNICODE_STRING name_str = RTL_CONSTANT_STRING(nameW), version;
++    const WCHAR *base;
+     ATOM atom;
+ 
+     TRACE("%p %s %p\n", hInstance, debugstr_w(name), wc);
+@@ -703,7 +719,7 @@ BOOL WINAPI GetClassInfoExW( HINSTANCE hInstance, LPCWSTR name, WNDCLASSEXW *wc
+     }
+ 
+     if (!hInstance) hInstance = user32_module;
+-    init_class_name( &name_str, name );
++    init_class_name( &name_str, (base = external_shell_base_class( name )) ? base : name );
+     get_class_version( &name_str, &version, TRUE );
+ 
+     if (!(atom = NtUserGetClassInfoEx( hInstance, &name_str, wc, NULL, FALSE )))

@@ -1,0 +1,334 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, wow64: List and end Linux processes for Task Manager
+
+Purpose: Task Manager shows the session's Linux applications.
+Change: a private information class, SystemWineUnixProcessInformation, gives
+the processes in /proc that are no Wine processes of the session, without the
+kernel's threads: name, user, times, memory, threads. Setting it with one of
+them ends that process with SIGKILL, as TerminateProcess ends a Windows one.
+The process is named by its id and its start time, so that another one which
+has got the id since is left alone. The programs the session cannot do without
+(wineserver, the window manager, the X server, ...) are refused, as Windows
+refuses to end csrss.exe. Linux itself refuses those of other users.
+Evidence: tests/task-manager.c, 32 and 64 bit.
+Scope: the external shells only; elsewhere the class does not exist.
+---
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -34,6 +34,8 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <errno.h>
++#include <signal.h>
++#include <pwd.h>
+ #include <sys/time.h>
+ #include <time.h>
+ #include <dirent.h>
+@@ -3186,6 +3188,241 @@ C_ASSERT( sizeof(struct process_info) <= sizeof(SYSTEM_PROCESS_INFORMATION) );
+     return ret;
+ }
+ 
++#ifdef __linux__
++
++/* win4wine: the Linux processes, for Task Manager */
++
++/* Read a small file of process PID; its length, or -1. */
++static int read_proc_file( int pid, const char *name, char *buffer, int size )
++{
++    char path[64];
++    int fd, len;
++
++    snprintf( path, sizeof(path), "/proc/%d/%s", pid, name );
++    if ((fd = open( path, O_RDONLY | O_CLOEXEC )) == -1) return -1;
++    len = read( fd, buffer, size - 1 );
++    close( fd );
++    if (len >= 0) buffer[len] = 0;
++    return len;
++}
++
++/* Fill PROCESS (but its user) and COMM from process PID's stat file. FALSE if it
++ * is gone, a zombie or a thread of the kernel. */
++static BOOL read_unix_process( int pid, SYSTEM_WINE_UNIX_PROCESS *process, char comm[64] )
++{
++    unsigned long long utime, stime, start, vsize;
++    unsigned long flags, minflt, majflt;
++    long nice, threads, rss, ticks = sysconf( _SC_CLK_TCK );
++    char buffer[1024], state, *name, *end;
++    int ppid;
++
++    if (read_proc_file( pid, "stat", buffer, sizeof(buffer) ) <= 0) return FALSE;
++    /* the name may have spaces and parentheses itself */
++    if (!(name = strchr( buffer, '(' )) || !(end = strrchr( buffer, ')' )) || end < name) return FALSE;
++    *end++ = 0;
++    if (sscanf( end, " %c %d %*d %*d %*d %*d %lu %lu %*u %lu %*u %llu %llu %*d %*d %*d %ld %ld %*d %llu %llu %ld",
++                &state, &ppid, &flags, &minflt, &majflt, &utime, &stime, &nice, &threads, &start, &vsize, &rss ) != 12)
++        return FALSE;
++    if (state == 'Z' || state == 'X' || (flags & 0x00200000 /* PF_KTHREAD */)) return FALSE;
++
++    snprintf( comm, 64, "%.63s", name + 1 );
++    memset( process, 0, sizeof(*process) );
++    process->StartTime = start;
++    process->KernelTime = stime * 10000000 / ticks;
++    process->UserTime = utime * 10000000 / ticks;
++    process->WorkingSetSize = (ULONGLONG)rss * sysconf( _SC_PAGESIZE );
++    process->VirtualSize = vsize;
++    process->ProcessId = pid;
++    process->ParentProcessId = ppid;
++    process->ThreadCount = threads;
++    process->BasePriority = nice < -10 ? 13 : nice < 0 ? 10 : !nice ? 8 : nice < 15 ? 6 : 4;
++    process->PageFaultCount = minflt + majflt;
++    return TRUE;
++}
++
++/* The kernel keeps 15 bytes of a program's name: take the rest from the command
++ * line (of a script, the second word). */
++static void complete_unix_name( int pid, char comm[64] )
++{
++    char buffer[1024], *word, *base;
++    int len, i;
++
++    if (strlen( comm ) != 15 || (len = read_proc_file( pid, "cmdline", buffer, sizeof(buffer) )) <= 0) return;
++    for (i = 0, word = buffer; i < 2 && word < buffer + len; i++, word += strlen( word ) + 1)
++    {
++        base = strrchr( word, '/' );
++        base = base ? base + 1 : word;
++        if (strncmp( base, comm, 15 )) continue;
++        /* some write their arguments into the first word */
++        snprintf( comm, 64, "%.63s", base );
++        comm[strcspn( comm, " :" )] = 0;
++        return;
++    }
++}
++
++static void unix_to_wstr( const char *str, WCHAR *ret, int size )
++{
++    int len = ntdll_umbstowcs( str, strlen( str ), ret, size - 1 );
++    ret[max( len, 0 )] = 0;
++}
++
++static void get_unix_user( uid_t uid, WCHAR *ret, int size )
++{
++    static struct { uid_t uid; WCHAR name[32]; } users[16];
++    static unsigned int count, next;
++    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++    struct passwd pwd, *found = NULL;
++    char buffer[4096], number[16];
++    unsigned int i;
++
++    mutex_lock( &mutex );
++    for (i = 0; i < count; i++) if (users[i].uid == uid) break;
++    if (i == count)
++    {
++        if (count < ARRAY_SIZE(users)) count++;
++        else i = next++ % ARRAY_SIZE(users);
++        users[i].uid = uid;
++        snprintf( number, sizeof(number), "%u", uid );
++        getpwuid_r( uid, &pwd, buffer, sizeof(buffer), &found );
++        unix_to_wstr( found ? found->pw_name : number, users[i].name, ARRAY_SIZE(users[i].name) );
++    }
++    memcpy( ret, users[i].name, min( size, ARRAY_SIZE(users[i].name) ) * sizeof(WCHAR) );
++    mutex_unlock( &mutex );
++}
++
++static int compare_ints( const void *a, const void *b )
++{
++    return *(const int *)a < *(const int *)b ? -1 : *(const int *)a > *(const int *)b;
++}
++
++/* The Unix ids of this session's Wine processes, sorted. */
++static NTSTATUS get_wine_unix_pids( int **ret, unsigned int *count )
++{
++    data_size_t size = 0x8000, pos = 0;
++    char *buffer = NULL, *new_buffer;
++    unsigned int i, status;
++    int *pids;
++
++    do
++    {
++        size *= 2;
++        if (!(new_buffer = realloc( buffer, size )))
++        {
++            free( buffer );
++            return STATUS_NO_MEMORY;
++        }
++        buffer = new_buffer;
++        SERVER_START_REQ( list_processes )
++        {
++            wine_server_set_reply( req, buffer, size );
++            status = wine_server_call( req );
++            *count = reply->process_count;
++        }
++        SERVER_END_REQ;
++    } while (status == STATUS_INFO_LENGTH_MISMATCH && size < 0x4000000);
++
++    if (!status && !(pids = malloc( max( *count, 1 ) * sizeof(*pids) ))) status = STATUS_NO_MEMORY;
++    if (status)
++    {
++        free( buffer );
++        return status;
++    }
++    for (i = 0; i < *count; i++)
++    {
++        const struct process_info *process;
++
++        pos = (pos + 7) & ~7;
++        process = (const struct process_info *)(buffer + pos);
++        pids[i] = process->unix_pid;
++        pos = (pos + sizeof(*process) + process->name_len + 7) & ~7;
++        pos += process->thread_count * sizeof(struct thread_info);
++    }
++    free( buffer );
++    qsort( pids, *count, sizeof(*pids), compare_ints );
++    *ret = pids;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS get_unix_processes( SYSTEM_WINE_UNIX_PROCESS *info, ULONG size, ULONG *len )
++{
++    SYSTEM_WINE_UNIX_PROCESS process;
++    unsigned int wine_count;
++    struct dirent *entry;
++    char comm[64], path[32];
++    int *wine_pids, pid;
++    NTSTATUS status;
++    struct stat st;
++    DIR *dir;
++
++    *len = 0;
++    if (!win4wine_external_shell()) return STATUS_INVALID_INFO_CLASS;
++    if ((status = get_wine_unix_pids( &wine_pids, &wine_count ))) return status;
++    if (!(dir = opendir( "/proc" )))
++    {
++        free( wine_pids );
++        return errno_to_status( errno );
++    }
++    while ((entry = readdir( dir )))
++    {
++        if ((pid = atoi( entry->d_name )) <= 0) continue;
++        if (bsearch( &pid, wine_pids, wine_count, sizeof(pid), compare_ints )) continue;
++        if (!read_unix_process( pid, &process, comm )) continue;
++        *len += sizeof(process);
++        if (*len > size) continue;
++        /* the directory has the owner even of processes that hide their files */
++        snprintf( path, sizeof(path), "/proc/%d", pid );
++        if (stat( path, &st ))
++        {
++            *len -= sizeof(process);
++            continue;
++        }
++        process.OwnUser = st.st_uid == getuid();
++        get_unix_user( st.st_uid, process.UserName, ARRAY_SIZE(process.UserName) );
++        complete_unix_name( pid, comm );
++        unix_to_wstr( comm, process.ImageName, ARRAY_SIZE(process.ImageName) );
++        *info++ = process;
++    }
++    closedir( dir );
++    free( wine_pids );
++    return *len > size ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
++}
++
++static NTSTATUS end_unix_process( const SYSTEM_WINE_UNIX_PROCESS *info, ULONG size )
++{
++    /* the session goes with them, as Windows does with csrss.exe or winlogon.exe,
++     * which Task Manager does not end either */
++    static const char * const critical[] = { "wineserver", "supervisor", "wm", "labwc", "Xorg", "Xwayland",
++                                             "systemd", "dbus-daemon", "dbus-broker" };
++    SYSTEM_WINE_UNIX_PROCESS process;
++    char comm[64];
++    unsigned int i;
++
++    if (!win4wine_external_shell()) return STATUS_INVALID_INFO_CLASS;
++    if (size != sizeof(*info)) return STATUS_INFO_LENGTH_MISMATCH;
++    if ((int)info->ProcessId <= 1) return STATUS_ACCESS_DENIED;
++    /* not another process that has got the id since */
++    if (!read_unix_process( info->ProcessId, &process, comm ) || process.StartTime != info->StartTime)
++        return STATUS_INVALID_CID;
++    for (i = 0; i < ARRAY_SIZE(critical); i++)
++        if (!strcmp( comm, critical[i] )) return STATUS_ACCESS_DENIED;
++    if (!kill( info->ProcessId, SIGKILL )) return STATUS_SUCCESS;
++    return errno == ESRCH ? STATUS_INVALID_CID : STATUS_ACCESS_DENIED;
++}
++
++#else
++
++static NTSTATUS get_unix_processes( SYSTEM_WINE_UNIX_PROCESS *info, ULONG size, ULONG *len )
++{
++    return STATUS_INVALID_INFO_CLASS;
++}
++
++static NTSTATUS end_unix_process( const SYSTEM_WINE_UNIX_PROCESS *info, ULONG size )
++{
++    return STATUS_INVALID_INFO_CLASS;
++}
++
++#endif
++
+ /******************************************************************************
+  *              NtQuerySystemInformation  (NTDLL.@)
+  */
+@@ -3955,6 +4192,10 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
+         break;
+     }
+ 
++    case SystemWineUnixProcessInformation:  /* 1001 */
++        ret = get_unix_processes( info, size, &len );
++        break;
++
+     default:
+ 	FIXME( "(0x%08x,%p,0x%08x,%p) stub\n", class, info, size, ret_size );
+ 
+@@ -4119,6 +4360,8 @@ NTSTATUS WINAPI NtQuerySystemInformationEx( SYSTEM_INFORMATION_CLASS class,
+  */
+ NTSTATUS WINAPI NtSetSystemInformation( SYSTEM_INFORMATION_CLASS class, void *info, ULONG length )
+ {
++    if (class == SystemWineUnixProcessInformation) return end_unix_process( info, length );
++
+     FIXME( "(0x%08x,%p,0x%08x) stub\n", class, info, length );
+     return STATUS_SUCCESS;
+ }
+diff --git a/dlls/wow64/system.c b/dlls/wow64/system.c
+--- a/dlls/wow64/system.c
++++ b/dlls/wow64/system.c
+@@ -336,6 +336,7 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
+     case SystemProcessorBrandString:  /* char[] */
+     case SystemProcessorFeaturesInformation:  /* SYSTEM_PROCESSOR_FEATURES_INFORMATION */
+     case SystemWineVersionInformation:  /* char[] */
++    case SystemWineUnixProcessInformation:  /* SYSTEM_WINE_UNIX_PROCESS[] */
+         return NtQuerySystemInformation( class, ptr, len, retlen );
+ 
+     case SystemCpuInformation:  /* SYSTEM_CPU_INFORMATION */
+diff --git a/include/winternl.h b/include/winternl.h
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -2313,9 +2313,30 @@ typedef enum _SYSTEM_INFORMATION_CLASS {
+     SystemHandleCountInformation = 253,
+ #ifdef __WINESRC__
+     SystemWineVersionInformation = 1000,
++    SystemWineUnixProcessInformation = 1001, /* win4wine */
+ #endif
+ } SYSTEM_INFORMATION_CLASS, *PSYSTEM_INFORMATION_CLASS;
+ 
++/* win4wine: SystemWineUnixProcessInformation. The query gives an array with the
++ * Unix processes that are no Wine processes of this session (nothing without
++ * WIN4WINE_EXTERNAL_SHELL); setting it with one of them ends that process. */
++typedef struct _SYSTEM_WINE_UNIX_PROCESS
++{
++    ULONGLONG StartTime;            /* since boot; with the id, names one process */
++    ULONGLONG KernelTime;           /* 100 ns, as the next */
++    ULONGLONG UserTime;
++    ULONGLONG WorkingSetSize;       /* bytes, as the next */
++    ULONGLONG VirtualSize;
++    ULONG     ProcessId;
++    ULONG     ParentProcessId;
++    ULONG     ThreadCount;
++    ULONG     BasePriority;
++    ULONG     PageFaultCount;
++    ULONG     OwnUser;              /* runs as the current user */
++    WCHAR     UserName[32];
++    WCHAR     ImageName[64];
++} SYSTEM_WINE_UNIX_PROCESS, *PSYSTEM_WINE_UNIX_PROCESS;
++
+ typedef struct _SYSTEM_CODEINTEGRITY_INFORMATION
+ {
+     ULONG Length;
