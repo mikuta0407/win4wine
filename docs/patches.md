@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 425 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 426 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -652,13 +652,19 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0424 | iphlpapi・nsiproxy: ネットワーク接続の名前（`NhGetInterfaceNameFromDeviceGuid`）と、無線の速度。前は XP のタスク マネージャーが「ネットワーク」タブで落ちていた | 常に |
 | 0425 | user32: Windows 7 のプログラムが Button から派生したクラスを作るとき、`GetClassInfo` も窓と同じボタン（0067）を返す。前は Windows 7 の Common Controls のものを返し、窓を作るところで落ちていた（タスク マネージャーの枠。`tests/button-base-class.c`） | Windows 7 のシェル |
 
+### コンソール（0426）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0426 | conhost・kernelbase・shell32: ショートカットから開いたコンソールのタイトルを、ショートカットの表示名（Windows 7 の「Command Prompt.lnk」は desktop.ini の「コマンド プロンプト」）に、アイコンをショートカットの指定か、起動したプログラムのものにする（XP と Windows 7 で実測）。前は .lnk のパスがタイトルで、アイコンはどれも同じだった（`tests/console-link.c`） | 常に（32bit のシェルで system32 のアイコンを syswow64 から先に探すのは外部シェル） |
+
 ## 並び順の考え方
 
 まとまりは「opt-in の要らない修正 → XP の部品が呼ぶ API → 外部シェルの基盤 → bridge との連携 → ウィンドウ → 文字と画素 →
 コントロール → uxtheme → Wayland のセッション → ReactOS のシェル → Windows 7 のシェル（API と Wine の修正 → 版 4 のテーマ →
 セッション → 見た目 → Windows クラシック）→ Windows 7 のための仕組みを使う XP と ReactOS の細部」の順です。その後に、シェルを Linux の機能につなぐもの
 （Wine 一般の修正（その 2）→ 外部シェルの窓 → ドライブ → ネットワーク ドライブと共有 → 印刷 → 設定を Linux へ → ReactOS の設定 →
-音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル → 複数モニター → 描画とフォルダーの速さ → タスク マネージャー）を置いています。
+音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル → 複数モニター → 描画とフォルダーの速さ → タスク マネージャー → コンソール）を置いています。
 同じまとまりの中では、後のパッチが前のパッチのコードを使う順にしてあります
 （例: 0070〜0072 は 0069 の枠の描画を前提にしています）。新しいパッチもまとまりに合う位置に入れ、末尾に溜めません。
 LunaticOS から取り込んだものは、表の最後の括弧に向こうの番号を書いています。
