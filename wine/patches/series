@@ -459,3 +459,6 @@
 0459-server-keep-window-dpi.patch
 0460-wow64-cheaper-user-callbacks.patch
 0461-win32u-external-window-order-shared.patch
+0462-winex11-external-resize-exposures.patch
+0463-uxtheme-external-copy-rows.patch
+0464-win32u-external-metrics-cache.patch
