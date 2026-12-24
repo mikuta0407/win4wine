@@ -3,7 +3,8 @@
  * XP draws a console's frame, caption buttons and scroll bars in the classic
  * look also under Luna, and no other window's; Windows 7 and the rest draw
  * them as other windows'. The text has a sunken edge around it and is light
- * grey on black in all of them.
+ * grey on black in all of them. The window is never larger than its buffer,
+ * maximized neither.
  *
  * Usage: start console-frame.exe SHELL RESULT.txt, SHELL one of xp, win7,
  * win2k, reactos (it needs a console window of its own). A visual style must
@@ -61,13 +62,34 @@ static BOOL rounded(HWND hwnd)
     return type != ERROR;
 }
 
+/* Whether the console shows so many columns and rows (0: any number) of its
+ * buffer, and its client area is that large. */
+static BOOL sized(HWND console, int cols, int rows)
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    CONSOLE_FONT_INFO font;
+    RECT client;
+    int w, h;
+
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info) ||
+        !GetCurrentConsoleFont(GetStdHandle(STD_OUTPUT_HANDLE), FALSE, &font)) return FALSE;
+    GetClientRect(console, &client);
+    w = info.srWindow.Right - info.srWindow.Left + 1;
+    h = info.srWindow.Bottom - info.srWindow.Top + 1;
+    fprintf(result, "buffer %dx%d window %dx%d client %ldx%ld\n", info.dwSize.X, info.dwSize.Y, w, h,
+            client.right, client.bottom);
+    return w == cols && info.dwSize.X == cols && (!rows || h == rows) && client.right % w == 0 &&
+           client.bottom % h == 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     CONSOLE_SCREEN_BUFFER_INFO info;
     BOOL xp, themed;
     HWND console, other;
-    RECT client;
-
+    RECT client, before, rect, work;
+    SMALL_RECT window;
+    COORD size;
 
     if (argc != 3 || !(result = _wfopen(argv[2], L"w"))) return 100;
     xp = !wcscmp(argv[1], L"xp");
@@ -102,6 +124,37 @@ int wmain(int argc, WCHAR **argv)
         check(classic_frame(console), "frame of the restored console");
         check(!rounded(console), "corners of the restored console");
     }
+
+    /* A maximized console is as wide as its buffer, and whole rows high. */
+    check(sized(console, 80, 0), "size before");
+    GetWindowRect(console, &before);
+    ShowWindow(console, SW_MAXIMIZE);
+    pump(700);
+    check(IsZoomed(console) && sized(console, 80, 0), "maximized: the buffer's width");
+    GetWindowRect(console, &rect);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    GetClientRect(console, &client);
+    check(rect.left < 0 && rect.top < 0, "maximized: at the top left corner");
+    check(rect.bottom <= work.bottom + GetSystemMetrics(SM_CYFRAME) && rect.bottom > work.bottom - 32,
+          "maximized: as high as the work area has room for");
+    ShowWindow(console, SW_RESTORE);
+    pump(700);
+    GetWindowRect(console, &rect);
+    check(EqualRect(&rect, &before), "restored: the place and size before");
+
+    /* It does not grow over the buffer, but does with it. */
+    SetWindowPos(console, 0, 0, 0, before.right - before.left + 100, before.bottom - before.top, SWP_NOMOVE | SWP_NOZORDER);
+    pump(500);
+    check(sized(console, 80, 0), "not wider than the buffer");
+    size.X = 100;
+    size.Y = 300;
+    check(SetConsoleScreenBufferSize(GetStdHandle(STD_OUTPUT_HANDLE), size), "a wider buffer");
+    window.Left = window.Top = 0;
+    window.Right = 99;
+    window.Bottom = 19;
+    check(SetConsoleWindowInfo(GetStdHandle(STD_OUTPUT_HANDLE), TRUE, &window), "a wider window");
+    pump(500);
+    check(sized(console, 100, 20), "100 columns, 20 rows");
 
     /* Other windows keep the visual style's frame. */
     other = CreateWindowW(L"Static", L"other", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 300, 300, 300, 200, 0, 0, 0, 0);
