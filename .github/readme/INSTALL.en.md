@@ -70,13 +70,15 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
 
 ## 2. What the script does
 
-1. Installs packages (Wine's build dependencies, Xorg, fcitx5 + Mozc, …), and LightDM if there is no display manager.
+1. Installs packages (the libraries that Wine uses, Xorg, fcitx5 + Mozc, …), and LightDM if there is no display manager.
+   Compilers, headers and what else building needs (about 1.7 GB) come only when 2 or 3 below builds here.
 2. Sets up Wine (`.local/wine-install`). From a release's tag it downloads the Wine and w4w built for that release, checked against the release's SHA256SUMS: Wine for x86_64 (run under Box64 on ARM64, see "ARM64
    machines" below) or i386 (untested). Elsewhere (master, for example) it fetches
    Wine 11.0, applies the patches and builds it (about 90 minutes on 4 cores; log in `.local/wine-build.log`). While it builds, only the step, the number and share of files compiled, an estimate of the time left and the last few lines of output are shown.
-3. Builds the bridge (the WM, the tray bridge and the proxy windows). The WM (`bridge-wm/wm.c`) and the tray bridge
-   (`bridge-wm/tray.c`) need gcc and the headers of libxcb, GLib and GdkPixbuf (setup.sh installs them); the setup stops
-   if they do not build.
+3. Sets up the bridge (the WM, the tray bridge, the proxy windows and so on, `.local/bridge`). On x86_64 a release's tag
+   uses the release's build of it too. On master, ARM64 and Debian 12 it is built here (setup.sh installs gcc, MinGW and
+   the headers of libxcb, GLib and others), and not again while its sources stay the same. The setup stops if it does not
+   build.
 4. Extracts only the needed files from the ISO (`.local/assets`), and finds out the XP's language (Japanese or English).
 5. Generates the locale of that language (`ja_JP.UTF-8` or `en_US.UTF-8`).
 6. Creates the XP prefix (`.local/prefix`), with that XP's fonts and settings (see "English XP" below).
@@ -323,8 +325,15 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you
 git reports a "detached HEAD" after checking out a tag; that is fine. An install cloned from master moves to a release
 the same way. To try master, the work in progress, use `git checkout master && git pull`.
 
-Steps already done are skipped. It installs packages that are now needed, rebuilds what changed patches touch in Wine and
-rebuilds the bridge. The new versions are used from the next login.
+Steps already done are skipped. It installs packages that are now needed. Where Wine and the bridge have changed, a
+release's tag downloads that release's, and master rebuilds what changed. The new versions are used from the next login.
+
+You can run it from a terminal inside the session. The running session keeps its present Wine until you log out; the new
+one waits beside it (`.local/wine-install.next`) and takes its place at the next login, which also updates the XP prefix
+and so shows its Welcome screen longer than usual (a minute or more, several minutes on a slow machine). Wait for it, and
+do not turn the computer off (`setup.sh` says so at its end). Run from a text console after logging out, `setup.sh` does
+all of it itself. The options for the theme, the DPI and the font smoothing change nothing while the session runs (Windows
+7's theme does change).
 
 - Installs from before 2026-12 ran the Python WM (`wm.py`). Updating as above installs libxcb1-dev and builds the C WM
   (`wm.c`), which the session runs from the next login (it takes far less CPU, when dragging windows for one). The Python

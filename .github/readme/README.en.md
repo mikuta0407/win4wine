@@ -153,7 +153,7 @@ cd ~/win4wine
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
 `--greeter` makes the login screen the shell's own too (without it, the current login screen stays).
-From a release's tag, Wine is downloaded already built (installing from master builds Wine, which needs the disk space and time for it).
+From a release's tag, everything is downloaded already built (installing from master builds Wine and more, which needs the disk space and time for it).
 
 **3. Reboot**
 
