@@ -1,15 +1,15 @@
 # A release's builds, made on Debian 13 (trixie): Wine with win4wine's patches
-# for amd64 (also run on ARM64 under Box64) and 386 (untested), and w4w for
-# amd64, 386 and arm64. scripts/setup.sh run from a release's tag
+# for amd64 (also run on ARM64 under Box64) and 386 (untested), w4w for
+# amd64, 386 and arm64, and .local/bridge (bridge-wm/build.sh) for amd64. scripts/setup.sh run from a release's tag
 # downloads them instead of building them (Wine takes hours on a slow machine).
 #
 # - a tag vX.Y.Z: attached to that tag's release (made as a draft if there is none)
 # - by hand (Actions > Wine > Run workflow): an artifact of the run
-# - a pull request that changes wine/: built, to see that it still builds
+# - a pull request that changes wine/, w4w/ or the bridge's sources: built, to see that it still builds
 #
 # The release gets Wine with its licenses, the patched source it was built
 # from (the LGPL's corresponding source, scripts/wine-package.sh), w4w's
-# binaries and SHA256SUMS of them all, which setup.sh checks. A tag with a
+# binaries, the bridge (scripts/bridge-package.sh) and SHA256SUMS of them all, which setup.sh checks. A tag with a
 # hyphen (v0.19.0-rc.1) makes a prerelease.
 name: Wine
 
@@ -22,6 +22,12 @@ on:
       - 'wine/**'
       - 'scripts/wine-package.sh'
       - 'w4w/**'
+      - 'bridge-wm/**'
+      - 'session/**'
+      - 'greeter/**'
+      - 'prefix/**'
+      - 'xp-explorer/helpers/**'
+      - 'scripts/bridge-package.sh'
       - '.github/workflows/wine.yml'
 
 concurrency:
@@ -45,6 +51,9 @@ jobs:
             libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
+            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
+            libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
+            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev libwayland-dev \
             golang-go xz-utils
 
       - uses: actions/checkout@v4
@@ -58,6 +67,12 @@ jobs:
               go build -trimpath -buildvcs=false -o "../dist/w4w-linux-$arch" .
           done
 
+      # Before Wine: it fails sooner
+      - name: Bridge
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bridge-wm/build.sh
+
       - name: Build
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -67,6 +82,7 @@ jobs:
         run: |
           scripts/wine-package.sh "$(scripts/wine-label.sh)" dist
           (cd dist && sha256sum w4w-linux-amd64 w4w-linux-386 w4w-linux-arm64) >> dist/SHA256SUMS
+          scripts/bridge-package.sh "$(scripts/wine-label.sh)" dist
           mv dist/SHA256SUMS dist/SHA256SUMS.amd64
         shell: bash
 

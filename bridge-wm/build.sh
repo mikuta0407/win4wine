@@ -1,7 +1,26 @@
 #!/bin/bash
+# Build .local/bridge: the session's native programs, the logon screens and the
+# Win32 helpers. A release has them built (scripts/bridge-package.sh).
+#
+#   bridge-wm/build.sh           build them all
+#   bridge-wm/build.sh --state   print the digest of the committed sources; status 1
+#                                when the checkout has changed them
+#
+# .local/bridge/win4wine-sources has the digest that it was built from.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+sources=(bridge-wm session greeter prefix xp-explorer/helpers wayland/protocols resources/iso-disc.ico
+         tests/welcome-render.c tests/ros-render.c tests/w2k-render.c tests/w7-render.c)
+state() {
+    [[ -z $(git -C "$root" status --porcelain -- "${sources[@]}" 2>&1) ]] || return 1
+    git -C "$root" ls-tree -r HEAD -- "${sources[@]}" | sha256sum | cut -d' ' -f1
+}
+if [[ ${1:-} == --state ]]; then
+    state
+    exit
+fi
 mkdir -p "$root/.local/bridge"
+rm -f "$root/.local/bridge/win4wine-sources"
 compile() {
     local target=$1
     shift
@@ -324,3 +343,5 @@ compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxuser
 # XP's systray.exe, which Sounds and Audio Devices runs to show the volume icon
 # (xptray.exe's); in the system directory too.
 compile "$root/.local/bridge/systray.exe" -std=gnu11 "$helpers/systray.c" -mwindows -luser32 -ladvapi32
+# For scripts/setup.sh, which builds again only after a change
+if built=$(state); then echo "$built" > "$root/.local/bridge/win4wine-sources"; fi
