@@ -167,6 +167,8 @@ compile "$out/scroll-bar-repaint-test.exe" "$root/tests/scroll-bar-repaint.c" -l
 compile "$out/mui-file-of-module-test.exe" "$root/tests/mui-file-of-module.c" -luser32
 compile "$out/time-zone-lookup-test.exe" "$root/tests/time-zone-lookup.c"
 compile "$out/callback-context-test.exe" -Wno-unused-parameter -std=gnu11 "$root/tests/callback-context.c" -luser32
+compile "$out/handle-groups-test.exe" "$root/tests/handle-groups.c" -luser32
+compile "$out/window-order-test.exe" "$root/tests/window-order.c" -luser32
 compile "$out/registry-values-list-test.exe" "$root/tests/registry-values-list.c"
 compile "$out/dll-overrides-change-test.exe" "$root/tests/dll-overrides-change.c"
 compile "$out/theme-parts-test.exe" "$root/tests/theme-parts.c" -luxtheme -lgdi32 -luser32

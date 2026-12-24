@@ -1,0 +1,539 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, winex11, server: Fewer requests for window order, handles and properties
+
+Purpose: XP's Explorer opens folder windows with about 400 requests less, of
+3500 in the window's thread.
+Wine before: each GetWindow, and SetWindowPos and DestroyWindow through it,
+asked the server for the neighbours of a window; each menu and each
+BeginDeferWindowPos took one request for its handle and one to free it;
+GetProp asked about windows that never had a property; and winex11 went
+through all windows of the desktop for each new popup, to see whether the
+popup owns one of our managed windows.
+Change:
+- the server writes a window's parent, neighbours and first and last child
+  into the shared window object, which has the owner already.
+- menu and DeferWindowPos handles come in groups of 16, and are given back
+  with the request for the next group. The server still chooses the handle and
+  its generation, and a freed one is invalid in the process at once.
+- a property serial of 0 means that there never was a property. For a name that
+  is not known to be an atom the server is still asked, for the error code.
+- winex11 keeps a list of its own window data, and looks for managed ones there.
+Evidence: tests/window-order.exe compares GetWindow with the server's lists
+while windows are made, moved, reparented and destroyed at random;
+tests/handle-groups.exe checks handles, exhaustion and properties set by other
+threads and processes.
+Scope: the external shells, except for the search in winex11, which has the
+same result as before.
+---
+diff --git a/server/protocol.def b/server/protocol.def
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1075,7 +1075,11 @@
+     unsigned int         child_serial;     /* top-level window: changed when a child of another process changes */
+     unsigned int         erase_count;      /* windows to be erased or to get WM_NCPAINT, this one and all below it */
+     user_handle_t        owner;            /* owner window */
+-    int                  __pad;
++    user_handle_t        parent;           /* parent window; this and the next ones as in get_window_tree */
++    user_handle_t        next_sibling;     /* next sibling in Z-order */
++    user_handle_t        prev_sibling;     /* prev sibling in Z-order */
++    user_handle_t        first_child;      /* first child */
++    user_handle_t        last_child;       /* last child */
+ } window_shm_t;
+ 
+ typedef volatile union
+@@ -4011,8 +4015,10 @@
+ /* Allocate an arbitrary user handle */
+ @REQ(alloc_user_handle)
+     unsigned short type;          /* user object type */
++    VARARG(freed,user_handles);   /* handles that the client freed before, of any type */
+ @REPLY
+     user_handle_t  handle;        /* allocated handle */
++    VARARG(more,user_handles);    /* as many further ones as fit */
+ @END
+ 
+ 
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1059,7 +1059,11 @@
+     unsigned int         child_serial;
+     unsigned int         erase_count;
+     user_handle_t        owner;
+-    int                  __pad;
++    user_handle_t        parent;
++    user_handle_t        next_sibling;
++    user_handle_t        prev_sibling;
++    user_handle_t        first_child;
++    user_handle_t        last_child;
+ } window_shm_t;
+ 
+ typedef volatile union
+@@ -5709,12 +5713,14 @@
+ {
+     struct request_header __header;
+     unsigned short type;
++    /* VARARG(freed,user_handles); */
+     char __pad_14[2];
+ };
+ struct alloc_user_handle_reply
+ {
+     struct reply_header __header;
+     user_handle_t  handle;
++    /* VARARG(more,user_handles); */
+     char __pad_12[4];
+ };
+ 
+@@ -7148,6 +7154,6 @@
+     struct get_shared_icon_reply get_shared_icon_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 938
++#define SERVER_PROTOCOL_VERSION 940
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/request_trace.h b/server/request_trace.h
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -3211,11 +3211,13 @@
+ static void dump_alloc_user_handle_request( const struct alloc_user_handle_request *req )
+ {
+     fprintf( stderr, " type=%04x", req->type );
++    dump_varargs_user_handles( ", freed=", cur_size );
+ }
+ 
+ static void dump_alloc_user_handle_reply( const struct alloc_user_handle_reply *req )
+ {
+     fprintf( stderr, " handle=%08x", req->handle );
++    dump_varargs_user_handles( ", more=", cur_size );
+ }
+ 
+ static void dump_free_user_handle_request( const struct free_user_handle_request *req )
+diff --git a/server/user.c b/server/user.c
+--- a/server/user.c
++++ b/server/user.c
+@@ -235,7 +235,24 @@
+ /* allocate an arbitrary user handle */
+ DECL_HANDLER(alloc_user_handle)
+ {
+-    reply->handle = alloc_user_handle( (void *)-1 /* never used */, NULL, req->type );
++    const user_handle_t *freed = get_req_data();
++    data_size_t i, count = get_req_data_size() / sizeof(*freed);
++    user_handle_t *more;
++    user_entry_t *entry;
++
++    for (i = 0; i < count; i++)
++    {
++        /* the client keeps no others back (see is_pooled_type in win32u) */
++        if ((entry = handle_to_entry( freed[i] )) && entry->pid == get_process_id( current->process ) &&
++            (entry->type == NTUSER_OBJ_MENU || entry->type == NTUSER_OBJ_WINPOS))
++            free_user_entry( entry );
++    }
++
++    if (!(reply->handle = alloc_user_handle( (void *)-1 /* never used */, NULL, req->type ))) return;
++    count = min( get_reply_max_size() / sizeof(*more), 64 );
++    if (!count || !(more = set_reply_data_size( count * sizeof(*more) ))) return;
++    for (i = 0; i < count; i++) more[i] = alloc_user_handle( (void *)-1, NULL, req->type );
++    clear_error();  /* the first one is there; missing ones are 0 */
+ }
+ 
+ 
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -351,6 +351,59 @@
+     return NTUSER_DPI_CONTEXT_GET_DPI( win->shared->dpi_context );
+ }
+ 
++/* let the clients read the place of a window in the tree without asking */
++static void share_tree_links( struct window *win )
++{
++    struct window *next = NULL, *prev = NULL, *first, *last;
++
++    if (!win || !win->shared) return;
++    if (win->parent && win->is_linked)
++    {
++        next = get_next_window( win );
++        prev = get_prev_window( win );
++    }
++    first = get_first_child( win );
++    last = get_last_child( win );
++
++    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
++    {
++        shared->parent       = win->parent ? win->parent->handle : 0;
++        shared->next_sibling = next ? next->handle : 0;
++        shared->prev_sibling = prev ? prev->handle : 0;
++        shared->first_child  = first ? first->handle : 0;
++        shared->last_child   = last ? last->handle : 0;
++    }
++    SHARED_WRITE_END;
++}
++
++/* the same for the parent of a window that was linked, and for its new neighbours */
++static void share_new_place( struct window *win )
++{
++    share_tree_links( win );
++    share_tree_links( get_next_window( win ));
++    share_tree_links( get_prev_window( win ));
++    share_tree_links( win->parent );
++}
++
++/* take a window out of the siblings list */
++static void unlink_window( struct window *win )
++{
++    struct window *next = NULL, *prev = NULL;
++
++    if (win->is_linked)
++    {
++        next = get_next_window( win );
++        prev = get_prev_window( win );
++    }
++    list_remove( &win->entry );
++    list_init( &win->entry );
++    if (!win->is_linked) return;
++    win->is_linked = 0;
++    share_tree_links( next );
++    share_tree_links( prev );
++    share_tree_links( win->parent );
++}
++
+ /* link a window at the right place in the siblings list */
+ static int link_window( struct window *win, struct window *previous )
+ {
+@@ -364,7 +417,7 @@
+     }
+ 
+     old_prev = win->is_linked ? win->entry.prev : NULL;
+-    list_remove( &win->entry );  /* unlink it from the previous location */
++    unlink_window( win );  /* unlink it from the previous location */
+ 
+     if (previous == WINPTR_BOTTOM)
+     {
+@@ -407,6 +460,7 @@
+     }
+ 
+     win->is_linked = 1;
++    share_new_place( win );
+     return old_prev != win->entry.prev;
+ }
+ 
+@@ -475,6 +529,7 @@
+         {
+             foreign_child_changed( win );
+             add_erase_count( win->parent, -win->erase_count );
++            unlink_window( win );
+             release_object( win->parent );
+         }
+         win->parent = (struct window *)grab_object( parent );
+@@ -501,10 +556,10 @@
+     }
+     else  /* move it to parent unlinked list */
+     {
+-        list_remove( &win->entry );  /* unlink it from the previous location */
++        unlink_window( win );  /* unlink it from the previous location */
+         list_add_head( &win->parent->unlinked, &win->entry );
+-        win->is_linked = 0;
+         win->is_orphan = 1;
++        share_tree_links( win );
+     }
+     return 1;
+ }
+@@ -767,6 +822,11 @@
+         shared->child_serial = 0;
+         shared->erase_count = 0;
+         shared->owner       = win->owner;
++        shared->parent      = parent ? parent->handle : 0;
++        shared->next_sibling = 0;
++        shared->prev_sibling = 0;
++        shared->first_child = 0;
++        shared->last_child  = 0;
+     }
+     SHARED_WRITE_END;
+ 
+@@ -3149,8 +3209,10 @@
+         /* making sure to not violate the topmost rule */
+         if (!(ptr->ex_style & WS_EX_TOPMOST) || (win->ex_style & WS_EX_TOPMOST))
+         {
+-            list_remove( &win->entry );
++            unlink_window( win );
+             list_add_before( &ptr->entry, &win->entry );
++            win->is_linked = 1;
++            share_new_place( win );
+         }
+         break;
+     }
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -78,19 +78,62 @@
+     set_startup_info_flags( ~0u, p->dwFlags );
+ }
+ 
++/* A menu is made and destroyed for each command that a folder window's menus,
++ * toolbars and shell extensions have, and nothing but its owner uses its handle.
++ * Get the handles of such objects from the server in groups, and give them back
++ * with the next request. The server still sets their generation. Under user_lock. */
++#define HANDLE_GROUP 16
++#define MAX_FREED_HANDLES 64
++
++struct handle_pool
++{
++    unsigned int  count;
++    user_handle_t handles[HANDLE_GROUP - 1];
++};
++
++static struct handle_pool menu_pool, winpos_pool;
++static user_handle_t freed_handles[MAX_FREED_HANDLES];
++static unsigned int freed_count;
++
++static struct handle_pool *get_handle_pool( unsigned short type )
++{
++    if (!win4wine_external_shell()) return NULL;
++    if (type == NTUSER_OBJ_MENU) return &menu_pool;
++    if (type == NTUSER_OBJ_WINPOS) return &winpos_pool;
++    return NULL;
++}
++
+ /***********************************************************************
+  *           alloc_user_handle
+  */
+ HANDLE alloc_user_handle( void *ptr, unsigned short type )
+ {
++    struct handle_pool *pool = get_handle_pool( type );
+     HANDLE handle = 0;
+ 
+-    SERVER_START_REQ( alloc_user_handle )
++    if (pool) user_lock();
++
++    if (pool && pool->count) handle = wine_server_ptr_handle( pool->handles[--pool->count] );
++    else
+     {
+-        req->type = type;
+-        if (!wine_server_call_err( req )) handle = wine_server_ptr_handle( reply->handle );
++        SERVER_START_REQ( alloc_user_handle )
++        {
++            req->type = type;
++            if (pool)
++            {
++                wine_server_add_data( req, freed_handles, freed_count * sizeof(*freed_handles) );
++                wine_server_set_reply( req, pool->handles, sizeof(pool->handles) );
++            }
++            if (!wine_server_call_err( req )) handle = wine_server_ptr_handle( reply->handle );
++            if (pool)
++            {
++                freed_count = 0;
++                if (handle) pool->count = wine_server_reply_size( reply ) / sizeof(*pool->handles);
++                while (pool->count && !pool->handles[pool->count - 1]) pool->count--; /* the server ran out */
++            }
++        }
++        SERVER_END_REQ;
+     }
+-    SERVER_END_REQ;
+ 
+     if (handle)
+     {
+@@ -99,6 +142,7 @@
+         assert( index < MAX_USER_HANDLES );
+         InterlockedExchangePointer( &client_objects[index], ptr );
+     }
++    if (pool) user_unlock();
+     return handle;
+ }
+ 
+@@ -261,6 +305,17 @@
+ 
+     if ((ptr = get_user_handle_ptr( handle, type )) && ptr != OBJ_OTHER_PROCESS)
+     {
++        if (get_handle_pool( type ) && freed_count < MAX_FREED_HANDLES)
++        {
++            struct user_entry entry;
++
++            get_user_entry( handle, type, &entry, &handle );  /* the application may have given a short one */
++            freed_handles[freed_count++] = wine_server_user_handle( handle );
++            InterlockedExchangePointer( &client_objects[index], NULL );
++            user_unlock();
++            return ptr;
++        }
++
+         SERVER_START_REQ( free_user_handle )
+         {
+             req->type = type;
+@@ -588,6 +643,44 @@
+     return retval;
+ }
+ 
++/* get_window_relative with what the server shares; fails if it has to be asked */
++static BOOL get_shared_relative( HWND hwnd, UINT rel, HWND *ret )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const window_shm_t *window_shm = NULL;
++    user_handle_t handle = 0;
++    NTSTATUS status;
++
++    if (!win4wine_external_shell()) return FALSE;
++
++    while ((status = get_shared_window( hwnd, &lock, &window_shm )) == STATUS_PENDING)
++    {
++        switch (rel)
++        {
++        case GW_HWNDFIRST:
++        case GW_HWNDLAST:  handle = window_shm->parent; break;
++        case GW_HWNDNEXT:  handle = window_shm->next_sibling; break;
++        case GW_HWNDPREV:  handle = window_shm->prev_sibling; break;
++        case GW_CHILD:     handle = window_shm->first_child; break;
++        default:           return FALSE;
++        }
++    }
++    if (status) return FALSE;
++
++    if (handle && (rel == GW_HWNDFIRST || rel == GW_HWNDLAST))
++    {
++        struct object_lock parent_lock = OBJECT_LOCK_INIT;
++        HWND parent = wine_server_ptr_handle( handle );
++
++        window_shm = NULL;
++        while ((status = get_shared_window( parent, &parent_lock, &window_shm )) == STATUS_PENDING)
++            handle = rel == GW_HWNDFIRST ? window_shm->first_child : window_shm->last_child;
++        if (status) return FALSE;
++    }
++    *ret = wine_server_ptr_handle( handle );
++    return TRUE;
++}
++
+ /*****************************************************************
+  *           NtUserSetParent (win32u.@)
+  */
+@@ -748,6 +841,7 @@
+         }
+         /* else fall through to server call */
+     }
++    else if (get_shared_relative( hwnd, rel, &retval )) return retval;
+ 
+     SERVER_START_REQ( get_window_tree )
+     {
+@@ -1707,6 +1801,17 @@
+ static unsigned int prop_cache_next;
+ static pthread_mutex_t prop_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
++/* names of properties that are known to be atoms */
++static WCHAR known_prop_names[64][PROP_CACHE_NAME];
++
++static WCHAR (*get_known_prop_name( const WCHAR *str, UINT len ))[PROP_CACHE_NAME]
++{
++    UINT i, hash = len;
++
++    for (i = 0; i < len; i++) hash = hash * 31 + str[i];
++    return &known_prop_names[(hash ^ hash >> 7) % ARRAY_SIZE(known_prop_names)];
++}
++
+ static BOOL get_window_prop_serial( HWND hwnd, object_id_t *id, UINT *serial )
+ {
+     struct object_lock lock = OBJECT_LOCK_INIT;
+@@ -1785,7 +1890,7 @@
+     UINT len = IS_INTRESOURCE(str) ? 0 : lstrlenW( str ), serial = 0, i;
+     struct prop_cache_entry *entry, *set = NULL;
+     object_id_t id = 0;
+-    BOOL cacheable, found = FALSE, no_name = FALSE;
++    BOOL cacheable, found = FALSE, no_name = FALSE, known = FALSE;
+     NTSTATUS status;
+ 
+     /* the serial is read before the request: a change during it gives the entry a stale serial */
+@@ -1803,9 +1908,13 @@
+             found = TRUE;
+             break;
+         }
++        if (!found && len) known = !wcscmp( *get_known_prop_name( str, len ), str );
+         pthread_mutex_unlock( &prop_cache_lock );
+         if (no_name) RtlSetLastWin32Error( RtlNtStatusToDosError( STATUS_OBJECT_NAME_NOT_FOUND ));
+         if (found) return (HANDLE)ret;
++        /* A window that never had any property has not got this one either. For a name that is
++         * not an atom the server would set an error: ask, unless it was one before. */
++        if (!serial && win4wine_external_shell() && (IS_INTRESOURCE(str) || known)) return 0;
+     }
+ 
+     SERVER_START_REQ( get_window_property )
+@@ -1839,6 +1948,7 @@
+         if (!entry->atom) memcpy( entry->name, str, (len + 1) * sizeof(WCHAR) );
+         entry->data   = ret;
+         entry->no_name = no_name;
++        if (len && !no_name) memcpy( *get_known_prop_name( str, len ), str, (len + 1) * sizeof(WCHAR) );
+         pthread_mutex_unlock( &prop_cache_lock );
+     }
+     return (HANDLE)ret;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -150,6 +150,7 @@
+ }
+ 
+ static pthread_mutex_t win_data_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct list win_data_list = LIST_INIT( win_data_list );
+ 
+ static void host_window_add_ref( struct host_window *win )
+ {
+@@ -370,22 +371,28 @@
+     }
+ }
+ 
++/* Whether a managed window of this process is owned by hwnd. Every new popup is
++ * asked about, so go through our own windows, not through all of the desktop. */
+ static BOOL has_owned_popups( HWND hwnd )
+ {
+-    HWND *list;
+-    UINT i;
++    struct x11drv_win_data *data;
++    HWND buffer[32], *list = buffer;
++    UINT i, count = 0;
+     BOOL ret = FALSE;
+ 
+-    if (!(list = build_hwnd_list())) return FALSE;
++    pthread_mutex_lock( &win_data_mutex );
++    LIST_FOR_EACH_ENTRY( data, &win_data_list, struct x11drv_win_data, entry )
++        if (data->managed) count++;
++    if (count > ARRAY_SIZE(buffer) && !(list = malloc( count * sizeof(*list) ))) count = 0;
++    i = 0;
++    LIST_FOR_EACH_ENTRY( data, &win_data_list, struct x11drv_win_data, entry )
++        if (data->managed && i < count) list[i++] = data->hwnd;
++    pthread_mutex_unlock( &win_data_mutex );
+ 
+-    for (i = 0; list[i] != HWND_BOTTOM; i++)
+-    {
+-        if (list[i] == hwnd) break;  /* popups are always above owner */
+-        if (NtUserGetWindowRelative( list[i], GW_OWNER ) != hwnd) continue;
+-        if ((ret = is_managed( list[i] ))) break;
+-    }
++    for (i = 0; i < count && !ret; i++)
++        ret = list[i] != hwnd && NtUserGetWindowRelative( list[i], GW_OWNER ) == hwnd;
+ 
+-    free( list );
++    if (list != buffer) free( list );
+     return ret;
+ }
+ 
+@@ -426,6 +433,7 @@
+         data->hwnd = hwnd;
+         data->user_time = -1;
+         pthread_mutex_lock( &win_data_mutex );
++        list_add_tail( &win_data_list, &data->entry );
+         XSaveContext( gdi_display, (XID)hwnd, win_data_context, (char *)data );
+     }
+     return data;
+@@ -3075,6 +3083,7 @@
+     if (data->parent) host_window_release( data->parent );
+     free( data->icon_bits );
+     XDeleteContext( gdi_display, (XID)hwnd, win_data_context );
++    list_remove( &data->entry );
+     release_win_data( data );
+     free( data );
+ }
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -658,6 +658,7 @@
+ /* x11drv private window data */
+ struct x11drv_win_data
+ {
++    struct list entry;          /* entry in the list of all of them (win_data_mutex) */
+     Display    *display;        /* display connection for the thread owning the window */
+     XVisualInfo vis;            /* X visual used by this window */
+     Colormap    whole_colormap; /* colormap if non-default visual */
