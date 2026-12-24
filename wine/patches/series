@@ -449,3 +449,5 @@
 0449-win32u-scroll-bar-arrows-when-changed.patch
 0450-comctl32-listview-add-items-faster.patch
 0451-uxtheme-external-open-theme-without-server.patch
+0452-ntdll-mui-lookup-without-server.patch
+0453-uxtheme-png-decoder-direct.patch
