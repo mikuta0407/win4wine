@@ -1,0 +1,364 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost, user32: Consoles' menus, keys and largest size as on Windows
+
+Purpose: a console window behaves as on the Windows of the shell.
+Windows behavior: on the reference XP machines (Japanese and English),
+- Alt+Space opens the system menu, and Alt+F4 does nothing;
+- the system menu ends with Close, without a key, Edit, Defaults and
+  Properties; the right button opens the Edit menu itself, whose words and
+  keys are Mark (K), Copy (Y, Enter), Paste (P), Select All (S), Scroll (L)
+  and Find (F). Paste is available with an empty clipboard too. Windows 7's
+  is the same, except for the key of Defaults in Japanese (T);
+- the window is never larger than its screen buffer: maximized, it is at the
+  top left corner, 80 columns wide and as many whole rows high as the work
+  area has room for. A buffer has 300 rows by default;
+- the up arrow of a classic 17-pixel scroll button (a console with Luna's
+  sizes) is a pixel lower than Wine's; the other three are as Wine's.
+Other windows' system menus end with Close, without About Wine.
+Before: Alt+Space typed a space, Alt+F4 closed the console, and maximizing
+filled the screen and widened the buffer.
+Notes: Windows' words are used in English and Japanese; other languages keep
+Wine's. The window manager takes Alt+F4 and asks to close the window, so the
+console sees SC_CLOSE with Alt down and no point (a menu's has the pointer's
+place). Scroll and Find are still unavailable, and the properties dialog is
+Wine's.
+Scope: the external shells; the arrow only with the XP shell.
+Test: tests/console-frame.c (the sizes), no failure in the four shells, 32 and
+64-bit.
+---
+diff --git a/dlls/user32/user_main.c b/dlls/user32/user_main.c
+index 74930e2e..3b1f8e10 100644
+--- a/dlls/user32/user_main.c
++++ b/dlls/user32/user_main.c
+@@ -26,6 +26,7 @@
+ #include "immdev.h"
+ #include "mmsystem.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(graphics);
+@@ -104,6 +105,13 @@ static NTSTATUS WINAPI User32LoadSysMenu( void *args, ULONG size )
+     const struct load_sys_menu_params *params = args;
+     HMENU ret = LoadMenuW( user32_module, params->mdi ? L"SYSMENUMDI" : L"SYSMENU" );
+     if (!ret) return STATUS_NO_MEMORY;
++    /* Windows' ends with Close */
++    if (!params->mdi && win4wine_external_shell())
++    {
++        int count = GetMenuItemCount( ret );
++        NtUserDeleteMenu( ret, count - 1, MF_BYPOSITION );  /* About Wine */
++        NtUserDeleteMenu( ret, count - 2, MF_BYPOSITION );  /* its separator */
++    }
+     return NtCallbackReturn( &ret, sizeof(ret), STATUS_SUCCESS );
+ }
+ 
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+index f9b0b4c6..81d08427 100644
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -1068,6 +1068,9 @@ static BOOL UITOOLS95_DrawFrameScroll(HDC dc, LPRECT r, UINT uFlags)
+     case DFCS_SCROLLUP:
+         Line[2].x = myr.left + 470*SmallDiam/1000 + 2;
+         Line[2].y = myr.bottom - (687*SmallDiam/1000 + 1);
++        /* XP's 17-pixel button has it a pixel lower, the other three as here
++         * (a console with Luna's sizes on the reference XP machine) */
++        if (SmallDiam == 15 && win4wine_shell() == WIN4WINE_SHELL_XP) Line[2].y++;
+         Line[0].x = Line[2].x - tri;
+         Line[1].x = Line[2].x + tri;
+         Line[0].y = Line[1].y = Line[2].y + tri;
+diff --git a/programs/conhost/conhost.h b/programs/conhost/conhost.h
+index 5e1507b7..15354843 100644
+--- a/programs/conhost/conhost.h
++++ b/programs/conhost/conhost.h
+@@ -181,6 +181,15 @@ unsigned int char_cells( struct console *console, WCHAR ch );
+ #define IDS_SELECTALL           0x113
+ #define IDS_SCROLL              0x114
+ #define IDS_SEARCH              0x115
++/* the same in Windows' words */
++#define IDS_WIN_MARK            0x140
++#define IDS_WIN_COPY            0x141
++#define IDS_WIN_PASTE           0x142
++#define IDS_WIN_SELECTALL       0x143
++#define IDS_WIN_SCROLL          0x144
++#define IDS_WIN_SEARCH          0x145
++#define IDS_WIN_DEFAULT         0x146
++#define IDS_WIN7_DEFAULT        0x147
+ 
+ #define IDS_DLG_TIT_DEFAULT     0x120
+ #define IDS_DLG_TIT_CURRENT     0x121
+diff --git a/programs/conhost/conhost.rc b/programs/conhost/conhost.rc
+index 2afb27da..295a166a 100644
+--- a/programs/conhost/conhost.rc
++++ b/programs/conhost/conhost.rc
+@@ -37,6 +37,14 @@ BEGIN
+     IDS_SELECTALL,          "&Select all"
+     IDS_SCROLL,             "Sc&roll"
+     IDS_SEARCH,             "S&earch"
++    IDS_WIN_MARK,           "Mar&k"
++    IDS_WIN_COPY,           "Cop&y\tEnter"
++    IDS_WIN_PASTE,          "&Paste"
++    IDS_WIN_SELECTALL,      "&Select All"
++    IDS_WIN_SCROLL,         "Scro&ll"
++    IDS_WIN_SEARCH,         "&Find..."
++    IDS_WIN_DEFAULT,        "&Defaults"
++    IDS_WIN7_DEFAULT,       "#msgctxt#Windows 7#&Defaults"
+     IDS_FNT_DISPLAY,        "Each character is %1!u! pixels wide and %2!u! pixels high"
+     IDS_FNT_PREVIEW,        "This is a test"
+     IDS_DLG_TIT_DEFAULT,    "Setup - Default settings"
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+index d05110a0..70bf0124 100644
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -267,7 +267,7 @@ static void load_config( const WCHAR *key_name, struct console_config *config )
+     config->menu_mask    = 0;
+     config->popup_attr   = 0xF5;
+     config->quick_edit   = 0;
+-    config->sb_height    = 150;
++    config->sb_height    = win4wine_external_shell() ? 300 : 150;
+     config->sb_width     = 80;
+     /* Windows writes light grey on black */
+     config->attr         = win4wine_external_shell() ? 0x0007 : 0x000F;
+@@ -2099,11 +2099,41 @@ static void set_menu_details( struct console *console, HMENU menu )
+     EnableMenuItem( menu, IDS_COPY, MF_BYCOMMAND |
+                     (console->window->in_selection ? MF_ENABLED : MF_GRAYED) );
+     EnableMenuItem( menu, IDS_PASTE, MF_BYCOMMAND |
+-                    (IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED) );
++                    (win4wine_external_shell() /* as on Windows */ ||
++                     IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED) );
+     EnableMenuItem( menu, IDS_SCROLL, MF_BYCOMMAND | MF_GRAYED );
+     EnableMenuItem( menu, IDS_SEARCH, MF_BYCOMMAND | MF_GRAYED );
+ }
+ 
++/* Whether the menus have the words and keys of Windows' console: in the
++ * external shells, in the languages those are known for. */
++static BOOL windows_words(void)
++{
++    WORD language = PRIMARYLANGID( GetUserDefaultUILanguage() );
++    return win4wine_external_shell() && (language == LANG_ENGLISH || language == LANG_JAPANESE);
++}
++
++static HMENU create_edit_menu(void)
++{
++    static const struct { WORD id, windows_id; } items[] =
++    {
++        { IDS_MARK, IDS_WIN_MARK }, { IDS_COPY, IDS_WIN_COPY }, { IDS_PASTE, IDS_WIN_PASTE },
++        { IDS_SELECTALL, IDS_WIN_SELECTALL }, { IDS_SCROLL, IDS_WIN_SCROLL }, { IDS_SEARCH, IDS_WIN_SEARCH },
++    };
++    BOOL windows = windows_words();
++    HMENU menu = CreatePopupMenu();
++    WCHAR buff[256];
++    unsigned int i;
++
++    for (i = 0; menu && i < ARRAY_SIZE(items); i++)
++    {
++        LoadStringW( GetModuleHandleW( NULL ), windows ? items[i].windows_id : items[i].id,
++                     buff, ARRAY_SIZE(buff) );
++        InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING, items[i].id, buff );
++    }
++    return menu;
++}
++
+ static BOOL fill_menu( HMENU menu, BOOL sep )
+ {
+     HINSTANCE module = GetModuleHandleW( NULL );
+@@ -2112,26 +2142,26 @@ static BOOL fill_menu( HMENU menu, BOOL sep )
+ 
+     if (!menu) return FALSE;
+ 
+-    sub_menu = CreateMenu();
++    sub_menu = create_edit_menu();
+     if (!sub_menu) return FALSE;
+ 
+-    LoadStringW( module, IDS_MARK, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_MARK, buff );
+-    LoadStringW( module, IDS_COPY, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_COPY, buff );
+-    LoadStringW( module, IDS_PASTE, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_PASTE, buff );
+-    LoadStringW( module, IDS_SELECTALL, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_SELECTALL, buff );
+-    LoadStringW( module, IDS_SCROLL, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_SCROLL, buff );
+-    LoadStringW( module, IDS_SEARCH, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_SEARCH, buff );
+-
++    if (sep && win4wine_external_shell())
++    {
++        /* Windows' console has its items right below Close, which has no key:
++         * Alt+F4 does not close a console. */
++        if (GetMenuStringW( menu, SC_CLOSE, buff, ARRAY_SIZE(buff), MF_BYCOMMAND ))
++        {
++            MENUITEMINFOW info = { .cbSize = sizeof(info), .fMask = MIIM_STRING, .dwTypeData = buff };
++            buff[wcscspn( buff, L"\t" )] = 0;
++            SetMenuItemInfoW( menu, SC_CLOSE, FALSE, &info );
++        }
++        sep = FALSE;
++    }
+     if (sep) InsertMenuW( menu, -1, MF_BYPOSITION|MF_SEPARATOR, 0, NULL );
+     LoadStringW( module, IDS_EDIT, buff, ARRAY_SIZE(buff) );
+     InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING|MF_POPUP, (UINT_PTR)sub_menu, buff );
+-    LoadStringW( module, IDS_DEFAULT, buff, ARRAY_SIZE(buff) );
++    LoadStringW( module, !windows_words() ? IDS_DEFAULT :
++                 win4wine_shell() == WIN4WINE_SHELL_WIN7 ? IDS_WIN7_DEFAULT : IDS_WIN_DEFAULT, buff, ARRAY_SIZE(buff) );
+     InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING, IDS_DEFAULT, buff );
+     LoadStringW( module, IDS_PROPERTIES, buff, ARRAY_SIZE(buff) );
+     InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING, IDS_PROPERTIES, buff );
+@@ -2139,6 +2169,42 @@ static BOOL fill_menu( HMENU menu, BOOL sep )
+     return TRUE;
+ }
+ 
++/* Windows' console is never larger than its screen buffer, nor than the whole
++ * cells the work area has room for; maximized, it stays as wide as the buffer. */
++static void limit_window_size( struct console *console, MINMAXINFO *info )
++{
++    struct screen_buffer *screen = console->active;
++    DWORD style = GetWindowLongW( console->win, GWL_STYLE ) & ~(WS_HSCROLL | WS_VSCROLL);
++    int cols, rows, border = GetSystemMetrics( SM_CXFRAME ), room_x, room_y;
++    MONITORINFO monitor = { .cbSize = sizeof(monitor) };
++    RECT frame = { 0 };
++
++    if (!screen || !screen->font.width || !screen->font.height) return;
++    if (!GetMonitorInfoW( MonitorFromWindow( console->win, MONITOR_DEFAULTTONEAREST ), &monitor )) return;
++    AdjustWindowRectEx( &frame, style, FALSE, GetWindowLongW( console->win, GWL_EXSTYLE ) );
++    /* a maximized window's frame is outside the work area */
++    room_x = monitor.rcWork.right - monitor.rcWork.left + 2 * border - (frame.right - frame.left);
++    room_y = monitor.rcWork.bottom - monitor.rcWork.top + 2 * border - (frame.bottom - frame.top);
++
++    rows = min( room_y / screen->font.height, screen->height );
++    if (rows < screen->height) room_x -= GetSystemMetrics( SM_CXVSCROLL );
++    cols = min( room_x / screen->font.width, screen->width );
++    if (cols < screen->width)
++    {
++        room_y -= GetSystemMetrics( SM_CYHSCROLL );
++        rows = min( room_y / screen->font.height, screen->height );
++    }
++    if (cols <= 0 || rows <= 0) return;
++
++    info->ptMaxSize.x = cols * screen->font.width + frame.right - frame.left;
++    info->ptMaxSize.y = rows * screen->font.height + frame.bottom - frame.top;
++    if (rows < screen->height) info->ptMaxSize.x += GetSystemMetrics( SM_CXVSCROLL );
++    if (cols < screen->width) info->ptMaxSize.y += GetSystemMetrics( SM_CYHSCROLL );
++    info->ptMaxTrackSize = info->ptMaxSize;
++    /* the sunken edge stays visible (the text starts at the third pixel on XP) */
++    info->ptMaxPosition.x = info->ptMaxPosition.y = -border;
++}
++
+ /* XP draws a console's frame and scroll bars in the classic look also under a
+  * visual style (its dialogs get the style's frame); Windows 7 draws the style's. */
+ static void set_classic_frame( HWND hwnd )
+@@ -2165,11 +2231,12 @@ static LRESULT window_create( HWND hwnd, const CREATESTRUCTW *create )
+     {
+         sys_menu = GetSystemMenu( hwnd, FALSE );
+         if (!sys_menu) return 0;
+-        console->window->popup_menu = CreatePopupMenu();
++        /* Windows' right click gives the Edit menu itself */
++        console->window->popup_menu = win4wine_external_shell() ? create_edit_menu() : CreatePopupMenu();
+         if (!console->window->popup_menu) return 0;
+ 
+         fill_menu( sys_menu, TRUE );
+-        fill_menu( console->window->popup_menu, FALSE );
++        if (!win4wine_external_shell()) fill_menu( console->window->popup_menu, FALSE );
+ 
+         console->window->mem_dc = CreateCompatibleDC( 0 );
+         set_classic_frame( hwnd );
+@@ -2235,8 +2302,20 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+             record_key_input( console, msg == WM_KEYDOWN, wparam, lparam );
+         break;
+ 
++    case WM_GETMINMAXINFO:
++        if (console && console->window && win4wine_external_shell())
++            limit_window_size( console, (MINMAXINFO *)lparam );
++        break;
++
+     case WM_SYSKEYDOWN:
+     case WM_SYSKEYUP:
++        /* Alt+Space opens the system menu (no WM_SYSCHAR comes: the message
++         * loop does not translate the keys) */
++        if (win4wine_external_shell() && wparam == VK_SPACE && console->window)
++        {
++            if (msg == WM_SYSKEYDOWN) SendMessageW( hwnd, WM_SYSCOMMAND, SC_KEYMENU, ' ' );
++            break;
++        }
+         record_key_input( console, msg == WM_SYSKEYDOWN, wparam, lparam );
+         break;
+ 
+@@ -2305,6 +2384,18 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+         break;
+ 
+     case WM_RBUTTONDOWN:
++        /* Quick Edit mode: the right button copies the selection, or pastes */
++        if (win4wine_external_shell() && console->window && console->window->quick_edit)
++        {
++            if (console->window->in_selection)
++            {
++                console->window->in_selection = FALSE;
++                update_selection( console, 0 );
++                copy_selection( console );
++            }
++            else paste_clipboard( console );
++            break;
++        }
+         if (console->window && (wparam & (MK_CONTROL|MK_SHIFT)) == console->window->menu_mask)
+         {
+             POINT       pt;
+@@ -2427,6 +2518,11 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+ 
+     case WM_SYSCOMMAND:
+         if (!console->window) break;
++        /* Alt+F4 does not close a Windows console. The window manager takes
++         * the key and asks to close the window; a menu's Close has the
++         * pointer's place. */
++        if (win4wine_external_shell() && wparam == SC_CLOSE && !lparam && GetKeyState( VK_MENU ) < 0)
++            break;
+         switch (wparam)
+         {
+         case IDS_DEFAULT:
+diff --git a/po/ja.po b/po/ja.po
+index 9dc80288..d6160d50 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -12660,7 +12660,7 @@ msgstr "サイズ変更(&S)"
+ 
+ #: dlls/user32/user32.rc:33 dlls/user32/user32.rc:46
+ msgid "Mi&nimize"
+-msgstr "アイコン化(&N)"
++msgstr "最小化(&N)"
+ 
+ #: dlls/user32/user32.rc:34 dlls/user32/user32.rc:47
+ #: programs/taskmgr/taskmgr.rc:83 programs/taskmgr/taskmgr.rc:99
+@@ -14939,6 +14939,35 @@ msgstr "スクロール(&R)"
+ msgid "S&earch"
+ msgstr "検索(&E)"
+ 
++#: programs/conhost/conhost.rc:41
++msgid "Mar&k"
++msgstr "範囲指定(&K)"
++
++#: programs/conhost/conhost.rc:42
++msgid "Cop&y\tEnter"
++msgstr "コピー(&Y)\tEnter"
++
++#: programs/conhost/conhost.rc:44
++msgid "&Select All"
++msgstr "すべて選択(&S)"
++
++#: programs/conhost/conhost.rc:45
++msgid "Scro&ll"
++msgstr "スクロール(&L)"
++
++#: programs/conhost/conhost.rc:46
++msgid "&Find..."
++msgstr "検索(&F)..."
++
++#: programs/conhost/conhost.rc:46
++msgid "&Defaults"
++msgstr "既定値(&D)"
++
++#: programs/conhost/conhost.rc:47
++msgctxt "Windows 7"
++msgid "&Defaults"
++msgstr "既定値(&T)"
++
+ #: programs/conhost/conhost.rc:43
+ msgid "Setup - Default settings"
+ msgstr "セットアップ - 既定の設定"
