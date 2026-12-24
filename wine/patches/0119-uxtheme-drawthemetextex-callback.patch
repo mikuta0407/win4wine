@@ -103,7 +103,7 @@ index 0848d60..cf559e9 100644
 -        !(options->dwFlags & ~(DTT_TEXTCOLOR | DTT_FONTPROP)))
 +        !(options && (options->dwFlags & ~(DTT_TEXTCOLOR | DTT_FONTPROP))))
      {
-         int shadow_type;
+         int shadow_type = TST_NONE;
          POINT offset;
 @@ -2171,7 +2230,10 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
                   SUCCEEDED(GetThemeColor(hTheme, iPartId, iStateId, TMT_TEXTSHADOWCOLOR, &shadow_color)))

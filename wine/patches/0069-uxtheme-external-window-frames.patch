@@ -217,7 +217,7 @@ index 545c069..e205736 100644
 +        !(flags & (DT_CALCRECT | DT_MODIFYSTRING)) &&
 +        !(options->dwFlags & ~(DTT_TEXTCOLOR | DTT_FONTPROP)))
 +    {
-+        int shadow_type;
++        int shadow_type = TST_NONE;
 +        POINT offset;
 +        COLORREF shadow_color;
 +        if (SUCCEEDED(GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_TEXTSHADOWTYPE, &shadow_type)) &&

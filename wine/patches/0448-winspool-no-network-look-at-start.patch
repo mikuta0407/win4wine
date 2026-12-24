@@ -1,0 +1,408 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: Do not look for network printers at each start
+
+Purpose: programs that can print (Notepad, WordPad) start a second sooner.
+Wine before: each process that loads winspool.drv while no other has it loaded
+imports CUPS's printers, before its DllMain returns. cupsGetDests2 looks for
+printers in the network for one second, always, also with none and without
+Avahi.
+Change: an import keeps in the registry (Control\Print\Wine, "Import") a hash of
+what it was made from. The next process asks the CUPS server for its own queues
+and the default only, which it answers from memory: names, comments, locations,
+types, states, numbers of jobs and the time of the last change of the settings,
+with the times of the lpoptions files. If they are the same, and XP's
+default printer is still the imported one, nothing is imported. When the last look at the
+network is more than 5 minutes old, a thread looks again while the program goes
+on, and imports if something changed. Any other case, CUPS out of
+reach included, imports as before. The value is deleted before an import and
+written after it, so an import that is cut off is made again.
+Difference: a printer that only the network announces, without a queue in CUPS,
+shows or goes up to one program start later. Printers and Faxes still looks
+every 3 seconds.
+Evidence: Fedora 45 (CUPS 2.4.21), XP session, to the visible window: Notepad 1.28
+to 0.29 s, WordPad 1.47 to 0.43 s. tests/print-list.c: a queue added,
+changed, paused or deleted, the server's, the user's and XP's default changed, and
+CUPS stopped and started: each shows at the next start of a program as before.
+Scope: every program that loads winspool.drv.
+---
+diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
+--- a/dlls/winspool.drv/cups.c
++++ b/dlls/winspool.drv/cups.c
+@@ -25,6 +25,7 @@
+ 
+ #include <stdarg.h>
+ #include <ctype.h>
++#include <limits.h>
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -35,6 +36,7 @@
+ #include <errno.h>
+ #include <signal.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <sys/wait.h>
+ #ifdef HAVE_CUPS_CUPS_H
+ #include <cups/cups.h>
+@@ -105,8 +107,15 @@ static void *libcups_handle;
+     DO_FUNC(httpWait); \
+     DO_FUNC(ippAddInteger); \
+     DO_FUNC(ippAddString); \
++    DO_FUNC(ippAddStrings); \
+     DO_FUNC(ippDelete); \
++    DO_FUNC(ippFirstAttribute); \
++    DO_FUNC(ippGetCount); \
++    DO_FUNC(ippGetInteger); \
++    DO_FUNC(ippGetName); \
++    DO_FUNC(ippGetString); \
+     DO_FUNC(ippNewRequest); \
++    DO_FUNC(ippNextAttribute); \
+     DO_FUNC(ippPort);
+ #define CUPS_OPT_FUNCS \
+     DO_FUNC(cupsGetPPD); \
+@@ -703,6 +712,98 @@ static NTSTATUS cups_request( void *args
+ #endif
+ }
+ 
++#ifdef SONAME_LIBCUPS
++static ULONGLONG hash_data( ULONGLONG hash, const void *data, size_t size )
++{
++    const unsigned char *p = data;
++
++    while (size--) hash = (hash ^ *p++) * 0x100000001b3;
++    return hash;
++}
++
++static ULONGLONG hash_str( ULONGLONG hash, const char *str )
++{
++    return hash_data( hash, str ? str : "", str ? strlen( str ) + 1 : 1 );
++}
++
++/* The answer to a question that CUPS answers from memory */
++static BOOL hash_answer( http_t *http, ipp_op_t op, const char * const *attrs, int num_attrs, ULONGLONG *hash )
++{
++    ipp_t *request = pippNewRequest( op ), *response;
++    ipp_attribute_t *attr;
++    ipp_status_t error;
++    int i, value;
++
++    pippAddStrings( request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", num_attrs, NULL, attrs );
++    pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
++    response = pcupsDoRequest( http, request, "/" );
++    error = pcupsLastError();
++    if (response)
++    {
++        for (attr = pippFirstAttribute( response ); attr; attr = pippNextAttribute( response ))
++        {
++            *hash = hash_str( *hash, pippGetName( attr ));
++            for (i = 0; i < pippGetCount( attr ); i++)
++            {
++                *hash = hash_str( *hash, pippGetString( attr, i, NULL ));
++                value = pippGetInteger( attr, i );
++                *hash = hash_data( *hash, &value, sizeof(value) );
++            }
++        }
++        pippDelete( response );
++    }
++    /* no printers and no default are answers too, "not found" */
++    return error <= IPP_STATUS_OK_CONFLICTING || error == IPP_STATUS_ERROR_NOT_FOUND;
++}
++
++/* Where the user's or the system's lpoptions sets another default than the server's */
++static ULONGLONG hash_file_time( ULONGLONG hash, const char *dir, const char *name )
++{
++    char path[PATH_MAX];
++    struct stat st;
++
++    if (!dir || snprintf( path, sizeof(path), "%s/%s", dir, name ) >= sizeof(path) || stat( path, &st ))
++        return hash_data( hash, "", 1 );
++    hash = hash_data( hash, &st.st_mtime, sizeof(st.st_mtime) );
++    hash = hash_data( hash, &st.st_size, sizeof(st.st_size) );
++    return hash_data( hash, &st.st_ino, sizeof(st.st_ino) );
++}
++#endif
++
++static NTSTATUS get_local_hash( void *args )
++{
++#ifdef SONAME_LIBCUPS
++    static const char * const printer_attrs[] =
++    {
++        "printer-name", "printer-info", "printer-location", "printer-type", "printer-state",
++        "queued-job-count", "printer-config-change-time",
++    };
++    static const char * const default_attrs[] = { "printer-name" };
++    const struct get_local_hash_params *params = args;
++    ULONGLONG hash = 0xcbf29ce484222325;
++    http_t *http;
++    BOOL ok;
++
++    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
++    if (!(http = cups_connect())) return STATUS_CONNECTION_REFUSED;
++    ok = hash_answer( http, IPP_OP_CUPS_GET_PRINTERS, printer_attrs, ARRAY_SIZE(printer_attrs), &hash ) &&
++         hash_answer( http, IPP_OP_CUPS_GET_DEFAULT, default_attrs, ARRAY_SIZE(default_attrs), &hash );
++    phttpClose( http );
++    if (!ok) return STATUS_CONNECTION_REFUSED;
++
++    hash = hash_str( hash, pcupsServer() );
++    hash = hash_str( hash, getenv( "LPDEST" ));
++    hash = hash_str( hash, getenv( "PRINTER" ));
++    hash = hash_file_time( hash, getenv( "HOME" ), ".cups/lpoptions" );
++    hash = hash_file_time( hash, "/etc/cups", "lpoptions" );
++    params->hash[0] = hash;
++    params->hash[1] = hash >> 32;
++    return STATUS_SUCCESS;
++#else
++    return STATUS_NOT_SUPPORTED;
++#endif
++}
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+     process_attach,
+@@ -711,6 +812,7 @@ const unixlib_entry_t __wine_unix_call_f
+     get_ppd,
+     enum_jobs,
+     cups_request,
++    get_local_hash,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+@@ -868,6 +970,17 @@ static NTSTATUS wow64_cups_request( void
+     return cups_request( &params );
+ }
+ 
++static NTSTATUS wow64_get_local_hash( void *args )
++{
++    struct
++    {
++        PTR32 hash;
++    } const *params32 = args;
++    struct get_local_hash_params params = { ULongToPtr( params32->hash ) };
++
++    return get_local_hash( &params );
++}
++
+ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+ {
+     process_attach,
+@@ -876,6 +989,7 @@ const unixlib_entry_t __wine_unix_call_w
+     wow64_get_ppd,
+     wow64_enum_jobs,
+     wow64_cups_request,
++    wow64_get_local_hash,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -1301,6 +1301,89 @@ static void update_printer_status( const
+     RegCloseKey( printers_key );
+ }
+ 
++/* What the registry's printers were imported from, kept so that a program does not wait a second at
++ * its start for libcups to look for printers in the network. */
++struct import_state
++{
++    unsigned int version;
++    unsigned int local_hash[2]; /* of the server's own queues (get_local_hash) */
++    unsigned int hash[2];       /* of all (hash_printers) */
++    unsigned int time[2];       /* a FILETIME: the last look at all */
++    WCHAR default_printer[256]; /* XP's default after the import */
++};
++
++#define IMPORT_STATE_VERSION 1
++#define IMPORT_MAX_AGE (5 * 60 * (ULONGLONG)10000000)
++
++static const WCHAR import_state_key[] = L"System\\CurrentControlSet\\Control\\Print\\Wine";
++
++static ULONGLONG get_time( void )
++{
++    FILETIME ft;
++
++    GetSystemTimeAsFileTime( &ft );
++    return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
++}
++
++static BOOL get_import_state( struct import_state *state )
++{
++    DWORD size = sizeof(*state);
++
++    return !RegGetValueW( HKEY_LOCAL_MACHINE, import_state_key, L"Import", RRF_RT_REG_BINARY, NULL, state, &size ) &&
++           size == sizeof(*state) && state->version == IMPORT_STATE_VERSION;
++}
++
++/* NULL: the next program imports */
++static void set_import_state( struct import_state *state )
++{
++    ULONGLONG now = get_time();
++    HKEY key;
++
++    if (!state)
++    {
++        RegDeleteKeyValueW( HKEY_LOCAL_MACHINE, import_state_key, L"Import" );
++        return;
++    }
++    state->version = IMPORT_STATE_VERSION;
++    state->time[0] = now;
++    state->time[1] = now >> 32;
++    if (RegCreateKeyW( HKEY_LOCAL_MACHINE, import_state_key, &key )) return;
++    RegSetValueExW( key, L"Import", 0, REG_BINARY, (const BYTE *)state, sizeof(*state) );
++    RegCloseKey( key );
++}
++
++static BOOL get_local_hash( unsigned int hash[2] )
++{
++    struct get_local_hash_params params = { hash };
++
++    return !UNIX_CALL( get_local_hash, &params );
++}
++
++static void get_default_name( WCHAR name[256] )
++{
++    DWORD size = 256;
++
++    memset( name, 0, 256 * sizeof(WCHAR) );
++    if (!GetDefaultPrinterW( name, &size )) name[0] = 0;
++}
++
++/* Whether the registry still has what CUPS says; stale: the printers of the network should be
++ * looked for again. */
++static BOOL import_is_current( struct import_state *state, BOOL *stale )
++{
++    WCHAR default_printer[256];
++    unsigned int hash[2];
++    ULONGLONG now = get_time(), time;
++
++    if (!get_import_state( state )) return FALSE;
++    get_default_name( default_printer );
++    if (wcscmp( default_printer, state->default_printer )) return FALSE;
++    if (!get_local_hash( hash ) || memcmp( hash, state->local_hash, sizeof(hash) )) return FALSE;
++    time = ((ULONGLONG)state->time[1] << 32) | state->time[0];
++    *stale = now < time || now - time > IMPORT_MAX_AGE;
++    return TRUE;
++}
++
+ /* Makes the registry's printers those of CUPS; the caller holds init_mutex.  hash, if not NULL, gets
+  * the hash of what was imported.  When CUPS does not answer, nothing is changed: it used to delete
+  * every printer, with its settings.  The jobs are for the printers' cJobs: the caller's, if it has
+@@ -1310,10 +1393,17 @@ static BOOL import_printers( BOOL startu
+ {
+     struct job_info *own_jobs = NULL;
+     struct printer_info *printers;
++    struct import_state state = { 0 };
++    ULONGLONG all_hash;
++    BOOL have_state;
+     unsigned int num;
+ 
++    /* before the import: what changes meanwhile is imported at the next look */
++    have_state = get_local_hash( state.local_hash );
+     if (get_cups_printers( &printers, &num )) return FALSE;
+-    if (hash) *hash = hash_printers( printers, num );
++    all_hash = hash_printers( printers, num );
++    if (hash) *hash = all_hash;
++    set_import_state( NULL ); /* in case this process ends before the import does */
+     if (!have_jobs)
+     {
+         have_jobs = !get_cups_jobs( NULL, &own_jobs, &njobs );
+@@ -1323,16 +1413,62 @@ static BOOL import_printers( BOOL startu
+     init_unix_printers( printers, num, startup );
+     update_printer_status( printers, num, jobs, njobs, have_jobs );
+     old_printer_check( TRUE );
++    if (have_state)
++    {
++        state.hash[0] = all_hash;
++        state.hash[1] = all_hash >> 32;
++        get_default_name( state.default_printer );
++        set_import_state( &state );
++    }
+     free( own_jobs );
+     free( printers );
+     return TRUE;
+ }
+ 
++/* Looks for the printers of the network again while the program goes on */
++static DWORD WINAPI refresh_import_proc( void *module )
++{
++    struct printer_info *printers;
++    struct import_state state;
++    unsigned int num;
++    ULONGLONG hash;
++
++    /* no lock held: this takes a second, and other programs may start */
++    if (!get_cups_printers( &printers, &num ))
++    {
++        hash = hash_printers( printers, num );
++        free( printers );
++        WaitForSingleObject( init_mutex, INFINITE );
++        if (get_import_state( &state ))
++        {
++            if (state.hash[0] == (unsigned int)hash && state.hash[1] == (unsigned int)(hash >> 32))
++                set_import_state( &state );
++            else import_printers( FALSE, NULL, NULL, 0, FALSE );
++        }
++        ReleaseMutex( init_mutex );
++    }
++    FreeLibraryAndExitThread( module, 0 );
++}
++
++static void start_import_refresh(void)
++{
++    HMODULE module;
++    HANDLE thread;
++
++    /* the DLL stays while the thread runs */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)refresh_import_proc, &module ))
++        return;
++    if ((thread = CreateThread( NULL, 0, refresh_import_proc, module, 0, NULL ))) CloseHandle( thread );
++    else FreeLibrary( module );
++}
++
+ void WINSPOOL_LoadSystemPrinters(void)
+ {
+     HKEY printers_key, printer_key;
+     DWORD               needed, num, i;
+     WCHAR               PrinterName[256];
++    struct import_state state;
++    BOOL                stale;
+ 
+     /* FIXME: The init code should be moved to spoolsv.exe */
+     init_mutex = CreateMutexW( NULL, TRUE, L"__WINE_WINSPOOL_MUTEX__" );
+@@ -1366,7 +1502,12 @@ void WINSPOOL_LoadSystemPrinters(void)
+         RegCloseKey( printers_key );
+     }
+ 
+-    import_printers( TRUE, NULL, NULL, 0, FALSE );
++    if (import_is_current( &state, &stale ))
++    {
++        TRACE( "the printers are as imported%s\n", stale ? ", looking again" : "" );
++        if (stale) start_import_refresh();
++    }
++    else import_printers( TRUE, NULL, NULL, 0, FALSE );
+ 
+     ReleaseMutex( init_mutex );
+     return;
+diff --git a/dlls/winspool.drv/wspool.h b/dlls/winspool.drv/wspool.h
+--- a/dlls/winspool.drv/wspool.h
++++ b/dlls/winspool.drv/wspool.h
+@@ -90,6 +90,13 @@ struct get_ppd_params
+     const WCHAR *ppd;
+ };
+ 
++/* A hash of the queues of the CUPS server and of the user's default, without a look for others in
++ * the network, which takes libcups a second */
++struct get_local_hash_params
++{
++    unsigned int *hash; /* two halves */
++};
++
+ /* The changes that XP may make in CUPS (cups_request) */
+ enum cups_op
+ {
+@@ -120,5 +127,6 @@ enum cups_funcs
+     unix_get_ppd,
+     unix_enum_jobs,
+     unix_cups_request,
++    unix_get_local_hash,
+     unix_funcs_count,
+ };
