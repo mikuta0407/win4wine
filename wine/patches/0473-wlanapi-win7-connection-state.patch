@@ -1,0 +1,813 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wlanapi: Tell Windows 7's shell about the wireless connection
+
+Purpose: the network icon in the notification area.
+Before: WlanRegisterNotification was missing and there were no interfaces, so
+Windows 7's network icon had a red cross on a computer with wireless only.
+Change: the interfaces, the current connection (name, quality, signal,
+channel) and the notifications come from Linux (the wireless ioctls), read
+every 3 seconds while a program listens.
+Evidence: a notebook on wireless shows its five bars; with simulated radios
+the icon follows connecting, disconnecting, a weak signal and no network.
+Scope: Windows 7's shell.
+---
+ dlls/wlanapi/Makefile.in |    6 +
+ dlls/wlanapi/main.c      |   23 +++
+ dlls/wlanapi/unixlib.c   |  142 +++++++++++++++++
+ dlls/wlanapi/unixlib.h   |   38 +++++
+ dlls/wlanapi/wireless.c  |  383 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/wlanapi/wireless.h  |   26 +++
+ include/wlanapi.h        |   81 ++++++++++
+ 7 files changed, 698 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/wlanapi/Makefile.in b/dlls/wlanapi/Makefile.in
+index bd2bf87..63292a2 100644
+--- a/dlls/wlanapi/Makefile.in
++++ b/dlls/wlanapi/Makefile.in
+@@ -1,7 +1,11 @@
+ MODULE    = wlanapi.dll
+ IMPORTLIB = wlanapi
++UNIXLIB   = wlanapi.so
++DELAYIMPORTS = iphlpapi
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+-	main.c
++	main.c \
++	unixlib.c \
++	wireless.c
+diff --git a/dlls/wlanapi/main.c b/dlls/wlanapi/main.c
+index c371266..331d7ec 100644
+--- a/dlls/wlanapi/main.c
++++ b/dlls/wlanapi/main.c
+@@ -33,6 +33,7 @@
+ #include "wine/debug.h"
+ 
+ #include "wlanapi.h"
++#include "wireless.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wlanapi);
+ 
+@@ -83,6 +84,8 @@ DWORD WINAPI WlanEnumInterfaces(HANDLE handle, void *reserved, WLAN_INTERFACE_IN
+     if (!wlan)
+         return ERROR_INVALID_HANDLE;
+ 
++    if (wireless_enabled()) return wireless_enum(interface_list);
++
+     ret_list = WlanAllocateMemory(sizeof(WLAN_INTERFACE_INFO_LIST));
+     if (!ret_list)
+         return ERROR_NOT_ENOUGH_MEMORY;
+@@ -108,6 +111,7 @@ DWORD WINAPI WlanCloseHandle(HANDLE handle, void *reserved)
+     if (!wlan)
+         return ERROR_INVALID_HANDLE;
+ 
++    if (wireless_enabled()) wireless_register(handle, 0, NULL, NULL, NULL);
+     wlan->magic = 0;
+     return ERROR_SUCCESS;
+ }
+@@ -152,6 +156,12 @@ DWORD WINAPI WlanRegisterNotification(HANDLE handle, DWORD notify_source, BOOL i
+     FIXME("(%p, %ld, %d, %p, %p, %p, %p) stub\n",
+           handle, notify_source, ignore_dup, callback, context, reserved, notify_prev);
+ 
++    if (wireless_enabled())
++    {
++        if (!handle || reserved) return ERROR_INVALID_PARAMETER;
++        if (!handle_index(handle)) return ERROR_INVALID_HANDLE;
++        return wireless_register(handle, notify_source, callback, context, notify_prev);
++    }
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+ 
+@@ -161,6 +171,12 @@ DWORD WINAPI WlanGetAvailableNetworkList(HANDLE handle, const GUID *guid, DWORD
+     FIXME("(%p, %s, 0x%lx, %p, %p) stub\n",
+           handle, wine_dbgstr_guid(guid), flags, reserved, network_list);
+ 
++    if (wireless_enabled())
++    {
++        if (!handle || !guid || reserved || !network_list) return ERROR_INVALID_PARAMETER;
++        if (!handle_index(handle)) return ERROR_INVALID_HANDLE;
++        return wireless_networks(guid, network_list);
++    }
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+ 
+@@ -170,6 +186,13 @@ DWORD WINAPI WlanQueryInterface(HANDLE handle, const GUID *guid, WLAN_INTF_OPCOD
+     FIXME("(%p, %s, 0x%x, %p, %p, %p, %p) stub\n",
+           handle, wine_dbgstr_guid(guid), opcode, reserved, data_size, data, opcode_type);
+ 
++    if (wireless_enabled())
++    {
++        if (!handle || !guid || reserved || !data_size || !data) return ERROR_INVALID_PARAMETER;
++        if (!handle_index(handle)) return ERROR_INVALID_HANDLE;
++        if (opcode_type) *opcode_type = wlan_opcode_value_type_query_only;
++        return wireless_query(guid, opcode, data_size, data);
++    }
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+ 
+diff --git a/dlls/wlanapi/unixlib.c b/dlls/wlanapi/unixlib.c
+new file mode 100644
+index 0000000..457f15b
+--- /dev/null
++++ b/dlls/wlanapi/unixlib.c
+@@ -0,0 +1,142 @@
++/*
++ * The state of a wireless interface (win4wine)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <stdarg.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <net/if.h>
++#ifdef HAVE_LINUX_WIRELESS_H
++# include <linux/wireless.h>
++#endif
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winternl.h"
++
++#include "unixlib.h"
++
++#ifdef HAVE_LINUX_WIRELESS_H
++
++/* Windows' percent of a signal: 0 at -100 dBm, 100 at -50 dBm */
++static UINT rssi_quality( int rssi )
++{
++    if (rssi <= -100) return 0;
++    if (rssi >= -50) return 100;
++    return 2 * (rssi + 100);
++}
++
++static UINT frequency_channel( const struct iw_freq *freq )
++{
++    double mhz = freq->m;
++    int i;
++
++    if (!freq->e && freq->m < 1000) return freq->m; /* the channel itself */
++    for (i = 0; i < freq->e; i++) mhz *= 10;
++    mhz /= 1000000;
++    if (mhz > 2483 && mhz < 2485) return 14;
++    if (mhz > 2400 && mhz < 2484) return (mhz - 2407) / 5;
++    if (mhz > 5950) return (mhz - 5950) / 5;
++    if (mhz > 5000) return (mhz - 5000) / 5;
++    return 0;
++}
++
++static NTSTATUS get_link( void *args )
++{
++    static const BYTE no_ap[6];
++    struct get_link_params *params = args;
++    struct iw_statistics stats;
++    char name[IF_NAMESIZE];
++    struct iwreq req;
++    int fd;
++
++    params->connected = params->ssid_len = params->quality = params->rate = params->channel = 0;
++    params->rssi = 0;
++    memset( params->ssid, 0, sizeof(params->ssid) );
++    memset( params->bssid, 0, sizeof(params->bssid) );
++    if (!if_indextoname( params->index, name )) return STATUS_NOT_FOUND;
++    if ((fd = socket( AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0 )) == -1) return STATUS_NO_MORE_FILES;
++
++    memset( &req, 0, sizeof(req) );
++    strcpy( req.ifr_name, name );
++    if (ioctl( fd, SIOCGIWAP, &req ) == -1 || !memcmp( req.u.ap_addr.sa_data, no_ap, 6 )) goto done;
++    memcpy( params->bssid, req.u.ap_addr.sa_data, 6 );
++
++    memset( &req.u, 0, sizeof(req.u) );
++    req.u.essid.pointer = params->ssid;
++    req.u.essid.length = sizeof(params->ssid);
++    if (ioctl( fd, SIOCGIWESSID, &req ) == -1) goto done;
++    params->ssid_len = min( req.u.essid.length, sizeof(params->ssid) );
++    params->connected = 1;
++
++    memset( &req.u, 0, sizeof(req.u) );
++    memset( &stats, 0, sizeof(stats) );
++    req.u.data.pointer = &stats;
++    req.u.data.length = sizeof(stats);
++    req.u.data.flags = 1; /* clear the updated flags */
++    if (ioctl( fd, SIOCGIWSTATS, &req ) != -1)
++    {
++        if ((stats.qual.updated & IW_QUAL_DBM) && !(stats.qual.updated & IW_QUAL_LEVEL_INVALID))
++        {
++            params->rssi = (int)stats.qual.level - 0x100;
++            params->quality = rssi_quality( params->rssi );
++        }
++        else if (!(stats.qual.updated & IW_QUAL_QUAL_INVALID)) /* cfg80211's is out of 70 */
++            params->quality = min( stats.qual.qual * 100 / 70, 100 );
++    }
++
++    memset( &req.u, 0, sizeof(req.u) );
++    if (ioctl( fd, SIOCGIWRATE, &req ) != -1 && req.u.bitrate.value > 0) params->rate = req.u.bitrate.value / 1000;
++    memset( &req.u, 0, sizeof(req.u) );
++    if (ioctl( fd, SIOCGIWFREQ, &req ) != -1) params->channel = frequency_channel( &req.u.freq );
++
++done:
++    close( fd );
++    return STATUS_SUCCESS;
++}
++
++#else
++
++static NTSTATUS get_link( void *args )
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++#endif
++
++const unixlib_entry_t __wine_unix_call_funcs[] =
++{
++    get_link,
++};
++
++#ifdef _WIN64
++
++const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
++{
++    get_link,
++};
++
++#endif
+diff --git a/dlls/wlanapi/unixlib.h b/dlls/wlanapi/unixlib.h
+new file mode 100644
+index 0000000..cc3e271
+--- /dev/null
++++ b/dlls/wlanapi/unixlib.h
+@@ -0,0 +1,38 @@
++/*
++ * The state of a wireless interface (win4wine)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "wine/unixlib.h"
++
++/* no pointers: the same for 32-bit programs */
++struct get_link_params
++{
++    UINT index;       /* in: the interface's index */
++    UINT connected;   /* the rest is 0 without a network */
++    UINT ssid_len;
++    BYTE ssid[32];
++    BYTE bssid[8];
++    INT  rssi;        /* dBm, 0 when the driver does not tell it */
++    UINT quality;     /* percent */
++    UINT rate;        /* kbit/s */
++    UINT channel;
++};
++
++enum unix_funcs
++{
++    unix_get_link,
++};
+diff --git a/dlls/wlanapi/wireless.c b/dlls/wlanapi/wireless.c
+new file mode 100644
+index 0000000..fc13a99
+--- /dev/null
++++ b/dlls/wlanapi/wireless.c
+@@ -0,0 +1,383 @@
++/*
++ * The Linux wireless interfaces for wlanapi.dll (win4wine)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "winsock2.h"
++#include "ws2ipdef.h"
++#include "iphlpapi.h"
++#include "netioapi.h"
++#include "wine/debug.h"
++#include "wine/win4wine.h"
++
++#include "wlanapi.h"
++#include "wireless.h"
++#include "unixlib.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(wlanapi);
++
++#define MAX_IFACES 8
++#define MAX_CLIENTS 16       /* the handles of main.c */
++#define POLL_INTERVAL 3000   /* as netprofm's network list */
++
++struct iface
++{
++    GUID guid;
++    WCHAR description[256];
++    struct get_link_params link;
++};
++
++static struct client
++{
++    DWORD source;
++    WLAN_NOTIFICATION_CALLBACK callback;
++    void *context;
++} clients[MAX_CLIENTS];
++
++/* Held while a callback runs: closing the handle waits for it, as in Windows. */
++static CRITICAL_SECTION clients_cs;
++static CRITICAL_SECTION_DEBUG clients_cs_debug =
++{
++    0, 0, &clients_cs, { &clients_cs_debug.ProcessLocksList, &clients_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": clients_cs") }
++};
++static CRITICAL_SECTION clients_cs = { &clients_cs_debug, -1, 0, 0, 0, 0 };
++static BOOL poll_running;
++
++static BOOL WINAPI init_unixlib( INIT_ONCE *once, void *param, void **context )
++{
++    return !__wine_init_unix_call();
++}
++
++BOOL wireless_enabled(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 && InitOnceExecuteOnce( &once, init_unixlib, NULL, NULL );
++}
++
++static unsigned int get_ifaces( struct iface *ifaces )
++{
++    MIB_IF_TABLE2 *table;
++    unsigned int count = 0;
++    ULONG i;
++
++    if (GetIfTable2( &table )) return 0;
++    for (i = 0; i < table->NumEntries && count < MAX_IFACES; i++)
++    {
++        const MIB_IF_ROW2 *row = &table->Table[i];
++        struct iface *iface = &ifaces[count];
++
++        if (row->Type != IF_TYPE_IEEE80211) continue;
++        memset( iface, 0, sizeof(*iface) );
++        /* the GUID that netman and netprofm give the adapter */
++        if (ConvertInterfaceLuidToGuid( &row->InterfaceLuid, &iface->guid )) continue;
++        lstrcpynW( iface->description, row->Description, ARRAY_SIZE(iface->description) );
++        iface->link.index = row->InterfaceIndex;
++        if (WINE_UNIX_CALL( unix_get_link, &iface->link )) continue;
++        count++;
++    }
++    FreeMibTable( table );
++    return count;
++}
++
++static const struct iface *find_iface( const struct iface *ifaces, unsigned int count, const GUID *guid )
++{
++    unsigned int i;
++
++    for (i = 0; i < count; i++) if (IsEqualGUID( &ifaces[i].guid, guid )) return &ifaces[i];
++    return NULL;
++}
++
++static WLAN_INTERFACE_STATE iface_state( const struct iface *iface )
++{
++    return iface->link.connected ? wlan_interface_state_connected : wlan_interface_state_disconnected;
++}
++
++static void get_ssid( const struct iface *iface, DOT11_SSID *ssid )
++{
++    ssid->uSSIDLength = iface->link.ssid_len;
++    memcpy( ssid->ucSSID, iface->link.ssid, sizeof(ssid->ucSSID) );
++}
++
++/* Windows names a network's profile by its SSID. */
++static void get_profile( const struct iface *iface, WCHAR name[256] )
++{
++    int len = MultiByteToWideChar( CP_UTF8, 0, (const char *)iface->link.ssid, iface->link.ssid_len, name, 255 );
++    name[len] = 0;
++}
++
++static DOT11_PHY_TYPE get_phy( const struct iface *iface )
++{
++    return iface->link.channel > 14 ? dot11_phy_type_ofdm : dot11_phy_type_erp;
++}
++
++DWORD wireless_enum( WLAN_INTERFACE_INFO_LIST **out )
++{
++    struct iface ifaces[MAX_IFACES];
++    unsigned int i, count = get_ifaces( ifaces );
++    WLAN_INTERFACE_INFO_LIST *list;
++    DWORD size = offsetof( WLAN_INTERFACE_INFO_LIST, InterfaceInfo[max( count, 1 )] );
++
++    if (!(list = WlanAllocateMemory( size ))) return ERROR_NOT_ENOUGH_MEMORY;
++    memset( list, 0, size );
++    list->dwNumberOfItems = count;
++    for (i = 0; i < count; i++)
++    {
++        list->InterfaceInfo[i].InterfaceGuid = ifaces[i].guid;
++        wcscpy( list->InterfaceInfo[i].strInterfaceDescription, ifaces[i].description );
++        list->InterfaceInfo[i].isState = iface_state( &ifaces[i] );
++    }
++    *out = list;
++    return ERROR_SUCCESS;
++}
++
++/* Only the network in use: the others need a scan. */
++DWORD wireless_networks( const GUID *guid, WLAN_AVAILABLE_NETWORK_LIST **out )
++{
++    struct iface ifaces[MAX_IFACES];
++    const struct iface *iface = find_iface( ifaces, get_ifaces( ifaces ), guid );
++    WLAN_AVAILABLE_NETWORK_LIST *list;
++    WLAN_AVAILABLE_NETWORK *network;
++
++    if (!iface) return ERROR_NOT_FOUND;
++    if (!(list = WlanAllocateMemory( sizeof(*list) ))) return ERROR_NOT_ENOUGH_MEMORY;
++    memset( list, 0, sizeof(*list) );
++    if (iface->link.connected)
++    {
++        list->dwNumberOfItems = 1;
++        network = &list->Network[0];
++        get_profile( iface, network->strProfileName );
++        get_ssid( iface, &network->dot11Ssid );
++        network->dot11BssType = dot11_BSS_type_infrastructure;
++        network->uNumberOfBssids = 1;
++        network->bNetworkConnectable = TRUE;
++        network->uNumberOfPhyTypes = 1;
++        network->dot11PhyTypes[0] = get_phy( iface );
++        network->wlanSignalQuality = iface->link.quality;
++        /* Linux tells the encryption only to an administrator */
++        network->bSecurityEnabled = TRUE;
++        network->dot11DefaultAuthAlgorithm = DOT11_AUTH_ALGO_RSNA_PSK;
++        network->dot11DefaultCipherAlgorithm = DOT11_CIPHER_ALGO_CCMP;
++        network->dwFlags = WLAN_AVAILABLE_NETWORK_CONNECTED | WLAN_AVAILABLE_NETWORK_HAS_PROFILE;
++    }
++    *out = list;
++    return ERROR_SUCCESS;
++}
++
++static DWORD return_data( const void *value, DWORD len, DWORD *size, void **data )
++{
++    if (!(*data = WlanAllocateMemory( len ))) return ERROR_NOT_ENOUGH_MEMORY;
++    memcpy( *data, value, len );
++    *size = len;
++    return ERROR_SUCCESS;
++}
++
++DWORD wireless_query( const GUID *guid, WLAN_INTF_OPCODE opcode, DWORD *size, void **data )
++{
++    struct iface ifaces[MAX_IFACES];
++    const struct iface *iface = find_iface( ifaces, get_ifaces( ifaces ), guid );
++    DWORD value;
++
++    if (!iface) return ERROR_NOT_FOUND;
++    switch (opcode)
++    {
++    case wlan_intf_opcode_autoconf_enabled:
++    case wlan_intf_opcode_background_scan_enabled:
++        value = TRUE;
++        break;
++    case wlan_intf_opcode_bss_type:
++        value = dot11_BSS_type_any;
++        break;
++    case wlan_intf_opcode_interface_state:
++        value = iface_state( iface );
++        break;
++    case wlan_intf_opcode_channel_number:
++        if (!iface->link.connected) return ERROR_INVALID_STATE;
++        value = iface->link.channel;
++        break;
++    case wlan_intf_opcode_rssi:
++        if (!iface->link.connected) return ERROR_INVALID_STATE;
++        value = iface->link.rssi;
++        break;
++    case wlan_intf_opcode_current_connection:
++    {
++        WLAN_CONNECTION_ATTRIBUTES attr;
++
++        if (!iface->link.connected) return ERROR_INVALID_STATE;
++        memset( &attr, 0, sizeof(attr) );
++        attr.isState = wlan_interface_state_connected;
++        attr.wlanConnectionMode = wlan_connection_mode_profile;
++        get_profile( iface, attr.strProfileName );
++        get_ssid( iface, &attr.wlanAssociationAttributes.dot11Ssid );
++        attr.wlanAssociationAttributes.dot11BssType = dot11_BSS_type_infrastructure;
++        memcpy( attr.wlanAssociationAttributes.dot11Bssid, iface->link.bssid, sizeof(DOT11_MAC_ADDRESS) );
++        attr.wlanAssociationAttributes.dot11PhyType = get_phy( iface );
++        attr.wlanAssociationAttributes.wlanSignalQuality = iface->link.quality;
++        attr.wlanAssociationAttributes.ulRxRate = iface->link.rate;
++        attr.wlanAssociationAttributes.ulTxRate = iface->link.rate;
++        attr.wlanSecurityAttributes.bSecurityEnabled = TRUE; /* as wireless_networks */
++        attr.wlanSecurityAttributes.dot11AuthAlgorithm = DOT11_AUTH_ALGO_RSNA_PSK;
++        attr.wlanSecurityAttributes.dot11CipherAlgorithm = DOT11_CIPHER_ALGO_CCMP;
++        return return_data( &attr, sizeof(attr), size, data );
++    }
++    default:
++        FIXME( "opcode %#x\n", opcode );
++        return ERROR_NOT_SUPPORTED;
++    }
++    return return_data( &value, sizeof(value), size, data );
++}
++
++static void notify( const struct iface *iface, DWORD source, DWORD code, void *data, DWORD size )
++{
++    WLAN_NOTIFICATION_DATA notification = { source, code, iface->guid, size, data };
++    unsigned int i;
++
++    TRACE( "%s source %#lx code %lu\n", debugstr_guid( &iface->guid ), source, code );
++    for (i = 0; i < ARRAY_SIZE(clients); i++)
++        if (clients[i].callback && (clients[i].source & source))
++            clients[i].callback( &notification, clients[i].context );
++}
++
++static void notify_link( const struct iface *iface, BOOL connected )
++{
++    WLAN_CONNECTION_NOTIFICATION_DATA acm;
++    WLAN_MSM_NOTIFICATION_DATA msm;
++
++    memset( &msm, 0, sizeof(msm) );
++    msm.wlanConnectionMode = wlan_connection_mode_profile;
++    get_profile( iface, msm.strProfileName );
++    get_ssid( iface, &msm.dot11Ssid );
++    msm.dot11BssType = dot11_BSS_type_infrastructure;
++    memcpy( msm.dot11MacAddr, iface->link.bssid, sizeof(msm.dot11MacAddr) );
++    msm.bSecurityEnabled = TRUE;
++    msm.bFirstPeer = connected;
++    msm.bLastPeer = !connected;
++    memset( &acm, 0, sizeof(acm) );
++    acm.wlanConnectionMode = wlan_connection_mode_profile;
++    wcscpy( acm.strProfileName, msm.strProfileName );
++    acm.dot11Ssid = msm.dot11Ssid;
++    acm.dot11BssType = dot11_BSS_type_infrastructure;
++    acm.bSecurityEnabled = TRUE;
++
++    notify( iface, WLAN_NOTIFICATION_SOURCE_MSM,
++            connected ? wlan_notification_msm_connected : wlan_notification_msm_disconnected, &msm, sizeof(msm) );
++    notify( iface, WLAN_NOTIFICATION_SOURCE_ACM,
++            connected ? wlan_notification_acm_connection_complete : wlan_notification_acm_disconnected,
++            &acm, sizeof(acm) );
++}
++
++/* what changed between two polls; OLD is the network that was left */
++static void notify_changes( const struct iface *old, unsigned int old_count,
++                            const struct iface *new, unsigned int new_count )
++{
++    unsigned int i;
++
++    for (i = 0; i < old_count; i++)
++        if (!find_iface( new, new_count, &old[i].guid ))
++            notify( &old[i], WLAN_NOTIFICATION_SOURCE_ACM, wlan_notification_acm_interface_removal, NULL, 0 );
++    for (i = 0; i < new_count; i++)
++    {
++        const struct iface *was = find_iface( old, old_count, &new[i].guid );
++        BOOL same = was && was->link.connected && new[i].link.connected &&
++                    was->link.ssid_len == new[i].link.ssid_len &&
++                    !memcmp( was->link.ssid, new[i].link.ssid, sizeof(new[i].link.ssid) );
++
++        if (!was) notify( &new[i], WLAN_NOTIFICATION_SOURCE_ACM, wlan_notification_acm_interface_arrival, NULL, 0 );
++        if (was && was->link.connected && !same) notify_link( was, FALSE );
++        if (new[i].link.connected && !same) notify_link( &new[i], TRUE );
++        if (new[i].link.connected && (!same || was->link.quality != new[i].link.quality))
++        {
++            WLAN_SIGNAL_QUALITY quality = new[i].link.quality;
++            notify( &new[i], WLAN_NOTIFICATION_SOURCE_MSM, wlan_notification_msm_signal_quality_change,
++                    &quality, sizeof(quality) );
++        }
++    }
++}
++
++static BOOL has_clients(void)
++{
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(clients); i++) if (clients[i].callback) return TRUE;
++    return FALSE;
++}
++
++static DWORD CALLBACK poll_thread( void *module )
++{
++    struct iface old[MAX_IFACES], new[MAX_IFACES];
++    unsigned int old_count = get_ifaces( old ), new_count;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_wlanapi_poll" );
++    for (;;)
++    {
++        Sleep( POLL_INTERVAL );
++        new_count = get_ifaces( new );
++        EnterCriticalSection( &clients_cs );
++        if (!has_clients()) break;
++        notify_changes( old, old_count, new, new_count );
++        LeaveCriticalSection( &clients_cs );
++        memcpy( old, new, sizeof(old) );
++        old_count = new_count;
++    }
++    poll_running = FALSE;
++    LeaveCriticalSection( &clients_cs );
++    FreeLibraryAndExitThread( module, 0 );
++    return 0;
++}
++
++DWORD wireless_register( HANDLE handle, DWORD source, WLAN_NOTIFICATION_CALLBACK callback,
++                         void *context, DWORD *previous )
++{
++    struct client *client = &clients[(ULONG_PTR)handle - 1];
++    DWORD ret = ERROR_SUCCESS;
++
++    if (source && !callback) return ERROR_INVALID_PARAMETER;
++    EnterCriticalSection( &clients_cs );
++    if (previous) *previous = client->source;
++    client->source = source;
++    client->callback = source ? callback : NULL;
++    client->context = context;
++    if (client->callback && !poll_running)
++    {
++        HMODULE module;
++        HANDLE thread;
++
++        GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)poll_thread, &module );
++        if ((thread = CreateThread( NULL, 0, poll_thread, module, 0, NULL )))
++        {
++            poll_running = TRUE;
++            CloseHandle( thread );
++        }
++        else
++        {
++            ret = GetLastError();
++            FreeLibrary( module );
++            memset( client, 0, sizeof(*client) );
++        }
++    }
++    LeaveCriticalSection( &clients_cs );
++    return ret;
++}
+diff --git a/dlls/wlanapi/wireless.h b/dlls/wlanapi/wireless.h
+new file mode 100644
+index 0000000..3b4042a
+--- /dev/null
++++ b/dlls/wlanapi/wireless.h
+@@ -0,0 +1,26 @@
++/*
++ * The Linux wireless interfaces for wlanapi.dll (win4wine)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* whether the session's shell shows the wireless interfaces: Windows 7's */
++BOOL wireless_enabled(void);
++
++DWORD wireless_enum( WLAN_INTERFACE_INFO_LIST **list );
++DWORD wireless_networks( const GUID *guid, WLAN_AVAILABLE_NETWORK_LIST **list );
++DWORD wireless_query( const GUID *guid, WLAN_INTF_OPCODE opcode, DWORD *size, void **data );
++DWORD wireless_register( HANDLE handle, DWORD source, WLAN_NOTIFICATION_CALLBACK callback,
++                         void *context, DWORD *previous );
+diff --git a/include/wlanapi.h b/include/wlanapi.h
+index 5150ff0..3586f00 100644
+--- a/include/wlanapi.h
++++ b/include/wlanapi.h
+@@ -166,6 +166,87 @@ typedef enum _WLAN_OPCODE_VALUE_TYPE
+     wlan_opcode_value_type_invalid
+ } WLAN_OPCODE_VALUE_TYPE, *PWLAN_OPCODE_VALUE_TYPE;
+ 
++typedef enum _WLAN_CONNECTION_MODE
++{
++    wlan_connection_mode_profile,
++    wlan_connection_mode_temporary_profile,
++    wlan_connection_mode_discovery_secure,
++    wlan_connection_mode_discovery_unsecure,
++    wlan_connection_mode_auto,
++    wlan_connection_mode_invalid
++} WLAN_CONNECTION_MODE, *PWLAN_CONNECTION_MODE;
++
++typedef struct _WLAN_ASSOCIATION_ATTRIBUTES
++{
++    DOT11_SSID dot11Ssid;
++    DOT11_BSS_TYPE dot11BssType;
++    DOT11_MAC_ADDRESS dot11Bssid;
++    DOT11_PHY_TYPE dot11PhyType;
++    ULONG uDot11PhyIndex;
++    WLAN_SIGNAL_QUALITY wlanSignalQuality;
++    ULONG ulRxRate;
++    ULONG ulTxRate;
++} WLAN_ASSOCIATION_ATTRIBUTES, *PWLAN_ASSOCIATION_ATTRIBUTES;
++
++typedef struct _WLAN_SECURITY_ATTRIBUTES
++{
++    BOOL bSecurityEnabled;
++    BOOL bOneXEnabled;
++    DOT11_AUTH_ALGORITHM dot11AuthAlgorithm;
++    DOT11_CIPHER_ALGORITHM dot11CipherAlgorithm;
++} WLAN_SECURITY_ATTRIBUTES, *PWLAN_SECURITY_ATTRIBUTES;
++
++typedef struct _WLAN_CONNECTION_ATTRIBUTES
++{
++    WLAN_INTERFACE_STATE isState;
++    WLAN_CONNECTION_MODE wlanConnectionMode;
++    WCHAR strProfileName[256];
++    WLAN_ASSOCIATION_ATTRIBUTES wlanAssociationAttributes;
++    WLAN_SECURITY_ATTRIBUTES wlanSecurityAttributes;
++} WLAN_CONNECTION_ATTRIBUTES, *PWLAN_CONNECTION_ATTRIBUTES;
++
++typedef struct _WLAN_CONNECTION_NOTIFICATION_DATA
++{
++    WLAN_CONNECTION_MODE wlanConnectionMode;
++    WCHAR strProfileName[256];
++    DOT11_SSID dot11Ssid;
++    DOT11_BSS_TYPE dot11BssType;
++    BOOL bSecurityEnabled;
++    WLAN_REASON_CODE wlanReasonCode;
++    DWORD dwFlags;
++    WCHAR strProfileXml[1];
++} WLAN_CONNECTION_NOTIFICATION_DATA, *PWLAN_CONNECTION_NOTIFICATION_DATA;
++
++typedef struct _WLAN_MSM_NOTIFICATION_DATA
++{
++    WLAN_CONNECTION_MODE wlanConnectionMode;
++    WCHAR strProfileName[256];
++    DOT11_SSID dot11Ssid;
++    DOT11_BSS_TYPE dot11BssType;
++    DOT11_MAC_ADDRESS dot11MacAddr;
++    BOOL bSecurityEnabled;
++    BOOL bFirstPeer;
++    BOOL bLastPeer;
++    WLAN_REASON_CODE wlanReasonCode;
++} WLAN_MSM_NOTIFICATION_DATA, *PWLAN_MSM_NOTIFICATION_DATA;
++
++#define WLAN_AVAILABLE_NETWORK_CONNECTED   0x00000001
++#define WLAN_AVAILABLE_NETWORK_HAS_PROFILE 0x00000002
++
++#define WLAN_NOTIFICATION_SOURCE_NONE 0x0000
++#define WLAN_NOTIFICATION_SOURCE_ACM  0x0008
++#define WLAN_NOTIFICATION_SOURCE_MSM  0x0010
++#define WLAN_NOTIFICATION_SOURCE_ALL  0xffff
++
++/* the auto configuration module's (ACM) and the media specific module's (MSM) codes */
++#define wlan_notification_acm_connection_complete   10
++#define wlan_notification_acm_interface_arrival     13
++#define wlan_notification_acm_interface_removal     14
++#define wlan_notification_acm_disconnected          21
++#define wlan_notification_msm_connected             4
++#define wlan_notification_msm_signal_quality_change 8
++#define wlan_notification_msm_disconnected          10
++
+ typedef struct _WLAN_AVAILABLE_NETWORK_LIST
+ {
+     DWORD dwNumberOfItems;

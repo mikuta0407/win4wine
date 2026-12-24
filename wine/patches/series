@@ -469,3 +469,5 @@
 0469-conhost-external-menus-and-size.patch
 0470-user32-external-copyimage-return-original.patch
 0471-wineboot-external-desktop-beside-services.patch
+0472-win32u-winex11-external-live-border-drag.patch
+0473-wlanapi-win7-connection-state.patch
