@@ -115,9 +115,10 @@ var files = concat(
 	// XP's setupapi.dll's, which the prefix keeps apart from Wine's);
 	// Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
 	// (and opens Volume Control, sndvol32.exe of the tray group); System
-	// Properties, whose Computer Name tab is netid.dll.
+	// Properties, whose Computer Name tab is netid.dll; ncpa.cpl, which opens
+	// Network Connections.
 	fromKeys(keys("timedate.cpl", "main.cpl", "devmgr.dll", "mmsys.cpl", "mmdriver.inf", "sysdm.cpl", "netid.dll",
-		"msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll"), "settings"),
+		"ncpa.cpl", "msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll"), "settings"),
 	// XP's Network Connections folder (netshell.dll and netcfgx.dll of the tray
 	// group) and what netshell.dll loads that Wine does not have: the wired
 	// and wireless authentication DLLs of SP3 (`w4w extras`).
@@ -337,6 +338,7 @@ func missingGroups(output string) []string {
 		"print": {"print/printui.dll", "print/compstui.dll"},
 		"settings": {"settings/timedate.cpl", "settings/main.cpl", "settings/devmgr.dll",
 			"settings/mmsys.cpl", "settings/mmdriver.inf", "settings/sysdm.cpl", "settings/netid.dll",
+			"settings/ncpa.cpl",
 			"settings/msmouse.inf", "settings/keyboard.inf", "settings/input.inf",
 			"settings/setupapi.dll"},
 		"connections": connections,

@@ -77,7 +77,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "59"
+const Version = "60"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -173,7 +173,7 @@ var (
 	intlNative = []string{"intl.cpl", "input", "syssetup", "sfcfiles"}
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
-		"sndvol32.exe", "sysdm.cpl", "netid.dll"}
+		"sndvol32.exe", "sysdm.cpl", "netid.dll", "ncpa.cpl"}
 	// The INFs of the mouse and keyboard devices that Wine patch 0366 makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
@@ -387,6 +387,12 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(columns+`\InprocServer32`, def, `C:\xp\bin\linuxcols.dll`)
 	r.Add(columns+`\InprocServer32`, "ThreadingModel", "Apartment")
 	r.Add(`HKCR\Folder\shellex\ColumnHandlers\`+linuxColumns, def, "Linux columns")
+	// Folder's open verb as XP has it. Wine's lacks the topic and the quotes: a
+	// folder without a path (Control Panel, Network Connections) that another
+	// program opened came up as My Computer, with an error.
+	open := `HKCR\Folder\shell\open\ddeexec`
+	r.Add(open, def, `[ViewFolder("%l", %I, %S)]`)
+	r.Add(open+`\topic`, def, "AppProperties")
 	// Where XP lists its own extensions (checked with EnforceShellExtensionSecurity).
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved`, linuxColumns, "Linux columns")
 	// XP's setup gives these keys no Details list in this prefix, and a file
@@ -470,6 +476,9 @@ func connectionsRegistry() *xpprefix.Reg {
 		r.Add(key, "ThreadingModel", "Both")
 		r.Add(key, "LocalServerInProcess", "")
 	}
+	// ncpa.cpl opens the folder by its name; Control Panel, which has the folder
+	// itself, does not list the applet, as in XP.
+	r.Add(`HKCU\Control Panel\don't load`, "ncpa.cpl", "No")
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\ShellServiceObjectDelayLoad`, "Network.ConnectionTray",
 		connectionTray)
 	// The New Connection Wizard makes Remote Access (dial-up, VPN, PPPoE)

@@ -124,7 +124,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   「復帰時のパスワードを必要とする」は Windows 7 では管理者の権限が要る灰色ですが、Wine は昇格したまま動くので変えられます
   （セッションはスタンバイから戻るとき `lock_on_suspend` のとおりロックします）。
 - システムのプロパティ: 上の表の `SystemPropertiesComputerName.exe` と `sysdm.cpl`、`netid.dll` を同じく置きます。Windows 7 の
-  sysdm.cpl には `CPlApplet` が無く、Windows 7 と同じく `SystemPropertiesComputerName.exe` から開きます。「コンピューター名」タブ
+  sysdm.cpl には `CPlApplet` が無く、Windows 7 と同じく `SystemPropertiesComputerName.exe` から開きます（「ファイル名を指定して実行」の `sysdm.cpl` も。0478）。「コンピューター名」タブ
   の netid.dll には Wine の netjoin.dll（0354）と `NetpwNameValidate`（0355）が要り、シートとページが同じ Windows 7 の
   Common Controls 6 になるよう、Wine の 0356 がこのプログラムに Windows 7 の Common Controls を使わせます。「変更」で決めた名前は
   XP と同じく Wine の 0298 が Linux のホスト名にし（polkit がセッションの Windows 7 の見た目の画面でパスワードを聞きます）、
