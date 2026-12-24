@@ -1,0 +1,289 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Try the time zone of the last search first
+
+Purpose: every program starts with less work for the server.
+Wine before: kernelbase asks for the time zone when a process starts, and
+ntdll opened the zones of the registry one after another, in the order of
+their names, until one matched the system's: about 1000 requests to the
+server for Tokyo, of the 1150 that a small program makes.
+Change: the search's input (year, bias, dates, name) and the zone it found
+are kept in the registry (TimeZoneInformation, Win4WineLastZone). The same
+input tries that zone first, with the same checks; if they fail, or if the
+input is another, all zones are searched as before.
+Evidence: tests/time-zone-lookup.sh: 28 zones, each after another one and
+again, give what a full search gives. 174 requests instead of 1148.
+Scope: external shell.
+---
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -2852,13 +2852,160 @@ static BOOL reg_query_value( HKEY key, LPCWSTR name, DWORD type, void *data, DWO
+     return TRUE;
+ }
+ 
+-static void find_reg_tz_info(RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, const char* tz_name, int year)
++/* check whether a time zone of the registry is the one described by tzi, and fill tzi from it */
++static BOOL match_reg_tz( HANDLE key, UNICODE_STRING *name, RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi,
++                          const char *tz_name, const WCHAR *yearW )
+ {
+     static const WCHAR stdW[] = { 'S','t','d',0 };
+     static const WCHAR dltW[] = { 'D','l','t',0 };
+     static const WCHAR mui_stdW[] = { 'M','U','I','_','S','t','d',0 };
+     static const WCHAR mui_dltW[] = { 'M','U','I','_','D','l','t',0 };
+     static const WCHAR tziW[] = { 'T','Z','I',0 };
++    static const WCHAR Dynamic_DstW[] = { 'D','y','n','a','m','i','c',' ','D','S','T',0 };
++    struct tz_reg_data
++    {
++        LONG bias;
++        LONG std_bias;
++        LONG dlt_bias;
++        RTL_SYSTEM_TIME std_date;
++        RTL_SYSTEM_TIME dlt_date;
++    } tz_data;
++    RTL_DYNAMIC_TIME_ZONE_INFORMATION reg_tzi;
++    BOOL is_dynamic = FALSE, ret = FALSE;
++    HANDLE subkey, subkey_dyn = 0;
++    OBJECT_ATTRIBUTES attr;
++    UNICODE_STRING nameW;
++
++    InitializeObjectAttributes( &attr, name, 0, key, NULL );
++    if (NtOpenKey( &subkey, KEY_READ, &attr )) return FALSE;
++    attr.ObjectName = &nameW;
++
++    memset( &reg_tzi, 0, sizeof(reg_tzi) );
++    memcpy(reg_tzi.TimeZoneKeyName, name->Buffer, name->Length);
++    reg_tzi.TimeZoneKeyName[name->Length/sizeof(WCHAR)] = 0;
++
++    if (!reg_query_value(subkey, mui_stdW, REG_SZ, reg_tzi.StandardName, sizeof(reg_tzi.StandardName)) &&
++        !reg_query_value(subkey, stdW, REG_SZ, reg_tzi.StandardName, sizeof(reg_tzi.StandardName)))
++        goto next;
++
++    if (!reg_query_value(subkey, mui_dltW, REG_SZ, reg_tzi.DaylightName, sizeof(reg_tzi.DaylightName)) &&
++        !reg_query_value(subkey, dltW, REG_SZ, reg_tzi.DaylightName, sizeof(reg_tzi.DaylightName)))
++        goto next;
++
++    /* Check for Dynamic DST entry first */
++    nameW.Buffer = (WCHAR *)Dynamic_DstW;
++    nameW.Length = sizeof(Dynamic_DstW) - sizeof(WCHAR);
++    attr.RootDirectory = subkey;
++    if (!NtOpenKey( &subkey_dyn, KEY_READ, &attr ))
++    {
++        is_dynamic = reg_query_value( subkey_dyn, yearW, REG_BINARY, &tz_data, sizeof(tz_data) );
++        NtClose( subkey_dyn );
++    }
++    if (!is_dynamic && !reg_query_value( subkey, tziW, REG_BINARY, &tz_data, sizeof(tz_data) ))
++        goto next;
++
++    reg_tzi.Bias = tz_data.bias;
++    reg_tzi.StandardBias = tz_data.std_bias;
++    reg_tzi.DaylightBias = tz_data.dlt_bias;
++    reg_tzi.StandardDate = tz_data.std_date;
++    reg_tzi.DaylightDate = tz_data.dlt_date;
++
++    TRACE("%s: bias %d\n", debugstr_us(name), reg_tzi.Bias);
++    TRACE("std (d/m/y): %u/%02u/%04u day of week %u %u:%02u:%02u.%03u bias %d\n",
++          reg_tzi.StandardDate.wDay, reg_tzi.StandardDate.wMonth,
++          reg_tzi.StandardDate.wYear, reg_tzi.StandardDate.wDayOfWeek,
++          reg_tzi.StandardDate.wHour, reg_tzi.StandardDate.wMinute,
++          reg_tzi.StandardDate.wSecond, reg_tzi.StandardDate.wMilliseconds,
++          reg_tzi.StandardBias);
++    TRACE("dst (d/m/y): %u/%02u/%04u day of week %u %u:%02u:%02u.%03u bias %d\n",
++          reg_tzi.DaylightDate.wDay, reg_tzi.DaylightDate.wMonth,
++          reg_tzi.DaylightDate.wYear, reg_tzi.DaylightDate.wDayOfWeek,
++          reg_tzi.DaylightDate.wHour, reg_tzi.DaylightDate.wMinute,
++          reg_tzi.DaylightDate.wSecond, reg_tzi.DaylightDate.wMilliseconds,
++          reg_tzi.DaylightBias);
++
++    if (match_tz_info( tzi, &reg_tzi ) && match_tz_name( tz_name, &reg_tzi ))
++    {
++        *tzi = reg_tzi;
++        ret = TRUE;
++    }
++next:
++    NtClose( subkey );
++    return ret;
++}
++
++/* win4wine: what the last search of the time zones was for, and what it found.
++ * Every process asks when it starts, and the zones are searched in the order of
++ * their names: about 1000 requests to the server for Tokyo, in each process. */
++struct last_tz
++{
++    UINT            year;
++    LONG            bias;
++    RTL_SYSTEM_TIME std_date;
++    RTL_SYSTEM_TIME dlt_date;
++    char            tz_name[16];
++    WCHAR           key_name[128];
++};
++
++static NTSTATUS open_last_tz_key( HANDLE *key, ACCESS_MASK access )
++{
++    static const WCHAR keyW[] = { '\\','R','e','g','i','s','t','r','y','\\',
++        'M','a','c','h','i','n','e','\\',
++        'S','y','s','t','e','m','\\',
++        'C','u','r','r','e','n','t','C','o','n','t','r','o','l','S','e','t','\\',
++        'C','o','n','t','r','o','l','\\',
++        'T','i','m','e','Z','o','n','e','I','n','f','o','r','m','a','t','i','o','n',0 };
++    OBJECT_ATTRIBUTES attr;
++    UNICODE_STRING nameW;
++
++    init_unicode_string( &nameW, keyW );
++    InitializeObjectAttributes( &attr, &nameW, 0, 0, NULL );
++    return NtOpenKey( key, access, &attr );
++}
++
++static const WCHAR last_tzW[] = { 'W','i','n','4','W','i','n','e','L','a','s','t','Z','o','n','e',0 };
++
++/* find the zone that the same search found before; it has to match still */
++static BOOL find_last_tz( HANDLE key, const struct last_tz *search, RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi,
++                          const WCHAR *yearW )
++{
++    char buffer[offsetof( KEY_VALUE_PARTIAL_INFORMATION, Data ) + sizeof(struct last_tz)];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++    struct last_tz last;
++    UNICODE_STRING nameW;
++    NTSTATUS status;
++    HANDLE last_key;
++    ULONG len;
++
++    if (open_last_tz_key( &last_key, KEY_READ )) return FALSE;
++    init_unicode_string( &nameW, last_tzW );
++    status = NtQueryValueKey( last_key, &nameW, KeyValuePartialInformation, buffer, sizeof(buffer), &len );
++    NtClose( last_key );
++    if (status || info->Type != REG_BINARY || info->DataLength != sizeof(last)) return FALSE;
++
++    memcpy( &last, info->Data, sizeof(last) );
++    if (memcmp( &last, search, offsetof( struct last_tz, key_name ))) return FALSE;
++    last.key_name[ARRAY_SIZE(last.key_name) - 1] = 0;
++    if (!last.key_name[0]) return FALSE;
++    init_unicode_string( &nameW, last.key_name );
++    return match_reg_tz( key, &nameW, tzi, search->tz_name, yearW );
++}
++
++static void save_last_tz( struct last_tz *search, const WCHAR *key_name )
++{
++    UNICODE_STRING nameW;
++    HANDLE key;
++
++    if (wcslen( key_name ) >= ARRAY_SIZE(search->key_name)) return;
++    wcscpy( search->key_name, key_name );
++    if (open_last_tz_key( &key, KEY_SET_VALUE )) return;
++    init_unicode_string( &nameW, last_tzW );
++    NtSetValueKey( key, &nameW, 0, REG_BINARY, search, sizeof(*search) );
++    NtClose( key );
++}
++
++static void find_reg_tz_info(RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, const char* tz_name, int year)
++{
+     static const WCHAR Time_ZonesW[] = { '\\','R','e','g','i','s','t','r','y','\\',
+         'M','a','c','h','i','n','e','\\',
+         'S','o','f','t','w','a','r','e','\\',
+@@ -2866,9 +3013,9 @@ static void find_reg_tz_info(RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, const char*
+         'W','i','n','d','o','w','s',' ','N','T','\\',
+         'C','u','r','r','e','n','t','V','e','r','s','i','o','n','\\',
+         'T','i','m','e',' ','Z','o','n','e','s',0 };
+-    static const WCHAR Dynamic_DstW[] = { 'D','y','n','a','m','i','c',' ','D','S','T',0 };
+-    RTL_DYNAMIC_TIME_ZONE_INFORMATION reg_tzi;
+-    HANDLE key, subkey, subkey_dyn = 0;
++    BOOL remember = win4wine_external_shell();
++    struct last_tz search;
++    HANDLE key;
+     ULONG idx, len;
+     OBJECT_ATTRIBUTES attr;
+     UNICODE_STRING nameW;
+@@ -2882,77 +3029,32 @@ static void find_reg_tz_info(RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, const char*
+     InitializeObjectAttributes( &attr, &nameW, 0, 0, NULL );
+     if (NtOpenKey( &key, KEY_READ, &attr )) return;
+ 
+-    idx = 0;
+-    while (!NtEnumerateKey( key, idx++, KeyBasicInformation, buffer, sizeof(buffer), &len ))
++    if (remember)
+     {
+-        struct tz_reg_data
++        memset( &search, 0, sizeof(search) );
++        search.year = year;
++        search.bias = tzi->Bias;
++        search.std_date = tzi->StandardDate;
++        search.dlt_date = tzi->DaylightDate;
++        snprintf( search.tz_name, sizeof(search.tz_name), "%s", tz_name );
++        if (find_last_tz( key, &search, tzi, yearW ))
+         {
+-            LONG bias;
+-            LONG std_bias;
+-            LONG dlt_bias;
+-            RTL_SYSTEM_TIME std_date;
+-            RTL_SYSTEM_TIME dlt_date;
+-        } tz_data;
+-        BOOL is_dynamic = FALSE;
++            NtClose( key );
++            return;
++        }
++    }
+ 
++    idx = 0;
++    while (!NtEnumerateKey( key, idx++, KeyBasicInformation, buffer, sizeof(buffer), &len ))
++    {
+         nameW.Buffer = info->Name;
+         nameW.Length = info->NameLength;
+-        attr.RootDirectory = key;
+-        if (NtOpenKey( &subkey, KEY_READ, &attr )) continue;
+-
+-        memset( &reg_tzi, 0, sizeof(reg_tzi) );
+-        memcpy(reg_tzi.TimeZoneKeyName, nameW.Buffer, nameW.Length);
+-        reg_tzi.TimeZoneKeyName[nameW.Length/sizeof(WCHAR)] = 0;
+-
+-        if (!reg_query_value(subkey, mui_stdW, REG_SZ, reg_tzi.StandardName, sizeof(reg_tzi.StandardName)) &&
+-            !reg_query_value(subkey, stdW, REG_SZ, reg_tzi.StandardName, sizeof(reg_tzi.StandardName)))
+-            goto next;
+-
+-        if (!reg_query_value(subkey, mui_dltW, REG_SZ, reg_tzi.DaylightName, sizeof(reg_tzi.DaylightName)) &&
+-            !reg_query_value(subkey, dltW, REG_SZ, reg_tzi.DaylightName, sizeof(reg_tzi.DaylightName)))
+-            goto next;
+-
+-        /* Check for Dynamic DST entry first */
+-        nameW.Buffer = (WCHAR *)Dynamic_DstW;
+-        nameW.Length = sizeof(Dynamic_DstW) - sizeof(WCHAR);
+-        attr.RootDirectory = subkey;
+-        if (!NtOpenKey( &subkey_dyn, KEY_READ, &attr ))
+-        {
+-            is_dynamic = reg_query_value( subkey_dyn, yearW, REG_BINARY, &tz_data, sizeof(tz_data) );
+-            NtClose( subkey_dyn );
+-        }
+-        if (!is_dynamic && !reg_query_value( subkey, tziW, REG_BINARY, &tz_data, sizeof(tz_data) ))
+-            goto next;
+-
+-        reg_tzi.Bias = tz_data.bias;
+-        reg_tzi.StandardBias = tz_data.std_bias;
+-        reg_tzi.DaylightBias = tz_data.dlt_bias;
+-        reg_tzi.StandardDate = tz_data.std_date;
+-        reg_tzi.DaylightDate = tz_data.dlt_date;
+-
+-        TRACE("%s: bias %d\n", debugstr_us(&nameW), reg_tzi.Bias);
+-        TRACE("std (d/m/y): %u/%02u/%04u day of week %u %u:%02u:%02u.%03u bias %d\n",
+-              reg_tzi.StandardDate.wDay, reg_tzi.StandardDate.wMonth,
+-              reg_tzi.StandardDate.wYear, reg_tzi.StandardDate.wDayOfWeek,
+-              reg_tzi.StandardDate.wHour, reg_tzi.StandardDate.wMinute,
+-              reg_tzi.StandardDate.wSecond, reg_tzi.StandardDate.wMilliseconds,
+-              reg_tzi.StandardBias);
+-        TRACE("dst (d/m/y): %u/%02u/%04u day of week %u %u:%02u:%02u.%03u bias %d\n",
+-              reg_tzi.DaylightDate.wDay, reg_tzi.DaylightDate.wMonth,
+-              reg_tzi.DaylightDate.wYear, reg_tzi.DaylightDate.wDayOfWeek,
+-              reg_tzi.DaylightDate.wHour, reg_tzi.DaylightDate.wMinute,
+-              reg_tzi.DaylightDate.wSecond, reg_tzi.DaylightDate.wMilliseconds,
+-              reg_tzi.DaylightBias);
+-
+-        if (match_tz_info( tzi, &reg_tzi ) && match_tz_name( tz_name, &reg_tzi ))
++        if (match_reg_tz( key, &nameW, tzi, tz_name, yearW ))
+         {
+-            *tzi = reg_tzi;
+-            NtClose( subkey );
+             NtClose( key );
++            if (remember) save_last_tz( &search, tzi->TimeZoneKeyName );
+             return;
+         }
+-    next:
+-        NtClose( subkey );
+     }
+     NtClose( key );
+ 
