@@ -465,3 +465,4 @@
 0465-win32u-external-visible-with-update.patch
 0466-win32u-external-keep-more-fonts.patch
 0467-user32-external-caption-changes.patch
+0468-conhost-external-classic-frame.patch

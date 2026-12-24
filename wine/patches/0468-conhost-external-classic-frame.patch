@@ -1,0 +1,242 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost, uxtheme, win32u: Consoles' frame, edge and colours as on Windows
+
+Purpose: a console window looks as on the Windows of the shell.
+Windows behavior: on the reference XP machine with Luna applied, a console's
+frame, caption buttons and scroll bars have the classic look, active, inactive
+and maximized; its properties dialog has Luna's frame. The caption keeps Luna's
+height (SM_CYCAPTION 26), with the icon 5 pixels from the frame, a pixel higher
+than in Wine, and the title 27 pixels from it (2 and 20 for the classic look's
+19, on Windows 2000). On Windows 7 SP1 with Windows 7 Basic the console has the
+style's frame and scroll bars, as other windows. On XP, Windows 7 and Windows
+2000 the text has WS_EX_CLIENTEDGE's sunken edge around it, and is light grey
+(attribute 7) on black.
+Before: Luna's frame and scroll bars, no edge, and white text.
+Change: in the XP shell conhost names its window to uxtheme, which leaves that
+window's frame and scroll bars to the classic painting; comparing a window
+handle costs other windows nothing. win32u places the classic caption's icon
+and title by the caption's height in the XP shell. White saved by Wine with the
+defaults at the first console is read as light grey; white saved in the
+defaults from now on stays.
+Evidence: next to the reference XP machine the frame and the caption buttons
+are the same, the caption's gradient to one step of a colour.
+tests/console-frame.exe has no failure in the four shells, 32 and 64-bit.
+Scope: the external shells; the classic frame and the caption's icon in XP's.
+---
+diff --git a/dlls/uxtheme/scrollbar.c b/dlls/uxtheme/scrollbar.c
+--- a/dlls/uxtheme/scrollbar.c
++++ b/dlls/uxtheme/scrollbar.c
+@@ -44,6 +44,8 @@
+ 
+     if (bar == SB_CTL)
+         theme = GetWindowTheme(hwnd);
++    else if (has_classic_frame(hwnd))
++        theme = NULL;
+     else
+         theme = OpenThemeDataForDpi(NULL, WC_SCROLLBARW, GetDpiForWindow(hwnd));
+ 
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -130,3 +130,4 @@
+ @ stdcall Win4WineNcHitTest(ptr long long)
+ @ stdcall Win4WineTitleBarInfoEx(ptr ptr)
+ @ stdcall Win4WineMenuTheme(long ptr ptr long long ptr ptr)
++@ stdcall Win4WineSetClassicFrame(ptr)
+diff --git a/dlls/uxtheme/uxthemedll.h b/dlls/uxtheme/uxthemedll.h
+--- a/dlls/uxtheme/uxthemedll.h
++++ b/dlls/uxtheme/uxthemedll.h
+@@ -131,4 +131,6 @@
+ BOOL MSSTYLES_ActiveThemeFormat4(void);
+ int MSSTYLES_AppliedPaddedBorder(void);
+ 
++BOOL has_classic_frame(HWND hwnd);
++
+ #endif /* __WINE_UXTHEMEDLL_H */
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -314,12 +314,32 @@
+     DrawThemeBackground(theme, hdc, part, state, &rect, NULL);
+ }
+ 
++/* The window of this process that keeps the classic frame and scroll bars
++ * under a visual style: conhost's console in the XP shell. */
++static HWND classic_frame;
++
++void WINAPI Win4WineSetClassicFrame(HWND hwnd)
++{
++    classic_frame = hwnd;
++}
++
++BOOL has_classic_frame(HWND hwnd)
++{
++    return hwnd && hwnd == classic_frame;
++}
++
++/* Whether the visual style draws the window's frame */
++static BOOL themed_frame(HWND hwnd)
++{
++    return !has_classic_frame(hwnd) && IsThemeActive();
++}
++
+ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTON_TYPE type,
+                                         RECT rect, BOOL down, BOOL grayed)
+ {
+     HTHEME theme;
+ 
+-    theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
++    theme = has_classic_frame(hwnd) ? NULL : OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
+     if (!theme)
+     {
+         user_api.pNonClientButtonDraw(hwnd, hdc, type, rect, down, grayed);
+@@ -595,7 +615,7 @@
+     BOOL tool, frames;
+     int border_x, border_y;
+ 
+-    if (!win4wine_external_shell() || !IsThemeActive()
++    if (!win4wine_external_shell() || !themed_frame(hwnd)
+         || (style & WS_CAPTION) != WS_CAPTION
+         || (style & WS_CHILD) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle))) return original;
+     /* XP's and Windows 7's frames; a maximized window's is off the screen */
+@@ -724,7 +744,7 @@
+     int border_y;
+ 
+     if (!win4wine_external_shell() || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) ||
+-        !IsThemeActive() || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle)))
++        !themed_frame(hwnd) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle)))
+         return FALSE;
+     if (!(theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd)))) return FALSE;
+     GetWindowRect(hwnd, &window);
+@@ -766,7 +786,7 @@
+         return FALSE;
+     }
+     tool = themed_tool_window(exstyle);
+-    if (!IsThemeActive())
++    if (!themed_frame(hwnd))
+     {
+         UINT flags = DFCS_CAPTIONRESTORE;
+         POINT cursor;
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1395,6 +1395,16 @@
+ }
+ 
+ /* Draw the system icon */
++/* XP centres the classic caption's icon in a square as high as the caption,
++ * and the title follows the square: 5 and 27 pixels from the frame for Luna's
++ * SM_CYCAPTION of 26 (a console on the reference XP machine), and the usual 2
++ * and 20 for the classic look's 19. */
++static int caption_icon_space(void)
++{
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return 0;
++    return max( 0, get_system_metrics( SM_CYCAPTION ) - 1 - get_system_metrics( SM_CXSMICON ) - 2 );
++}
++
+ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
+ {
+     HICON icon = get_nc_icon_for_window( hwnd );
+@@ -1407,8 +1417,9 @@
+         DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+ 
+         get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
+-        pt.x = rect.left + 2;
+-        pt.y = rect.top + (get_system_metrics( SM_CYCAPTION ) - get_system_metrics( SM_CYSMICON )) / 2;
++        pt.x = rect.left + 2 + caption_icon_space() / 2;
++        pt.y = rect.top + (get_system_metrics( SM_CYCAPTION ) - (win4wine_shell() == WIN4WINE_SHELL_XP)
++                           - get_system_metrics( SM_CYSMICON )) / 2;
+         NtUserDrawIconEx( hdc, pt.x, pt.y, icon,
+                           get_system_metrics( SM_CXSMICON ),
+                           get_system_metrics( SM_CYSMICON ), 0, 0, DI_NORMAL );
+@@ -1775,7 +1786,7 @@
+     if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW))
+     {
+         if (draw_nc_sys_button( hwnd, hdc, FALSE ))
+-            r.left += get_system_metrics( SM_CXSMICON ) + 2;
++            r.left += get_system_metrics( SM_CXSMICON ) + 2 + caption_icon_space();
+     }
+ 
+     if (style & WS_SYSMENU)
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -269,7 +269,8 @@
+     config->quick_edit   = 0;
+     config->sb_height    = 150;
+     config->sb_width     = 80;
+-    config->attr         = 0x000F;
++    /* Windows writes light grey on black */
++    config->attr         = win4wine_external_shell() ? 0x0007 : 0x000F;
+     config->win_height   = 25;
+     config->win_width    = 80;
+     config->win_pos.X    = 0;
+@@ -281,6 +282,11 @@
+     if (!RegOpenKeyW( HKEY_CURRENT_USER, L"Console", &key ))
+     {
+         load_registry_key( key, config );
++        /* Wine's white on black was saved with the other defaults at the first
++         * console, before the default was Windows' light grey; nobody chose it. */
++        if (win4wine_external_shell() && config->attr == 0x000F &&
++            RegQueryValueExW( key, L"Win4WineScreenColors", 0, NULL, NULL, NULL ))
++            config->attr = 0x0007;
+ 
+         /* Load app-specific console settings (if any) */
+         if (key_name && !RegOpenKeyW( key, key_name, &app_key ))
+@@ -414,6 +420,9 @@
+     {
+         val = config->attr;
+         RegSetValueExW( key, L"ScreenColors", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
++        /* White in the defaults is the user's choice from here on (see load_config) */
++        if (save_all && win4wine_external_shell())
++            RegSetValueExW( key, L"Win4WineScreenColors", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
+     }
+ 
+     if (save_all || config->win_width != default_config.win_width ||
+@@ -651,7 +660,8 @@
+         r.left   = r.top = 0;
+         r.right  = win_width  * console->active->font.width;
+         r.bottom = win_height * console->active->font.height;
+-        AdjustWindowRect( &r, GetWindowLongW( console->win, GWL_STYLE ), FALSE );
++        AdjustWindowRectEx( &r, GetWindowLongW( console->win, GWL_STYLE ), FALSE,
++                            GetWindowLongW( console->win, GWL_EXSTYLE ) );
+ 
+         dx = dy = 0;
+         if (console->active->width > win_width)
+@@ -2129,6 +2139,18 @@
+     return TRUE;
+ }
+ 
++/* XP draws a console's frame and scroll bars in the classic look also under a
++ * visual style (its dialogs get the style's frame); Windows 7 draws the style's. */
++static void set_classic_frame( HWND hwnd )
++{
++    void (WINAPI *set)(HWND);
++    HMODULE theme;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return;
++    if (!(theme = LoadLibraryW( L"uxtheme.dll" ))) return;
++    if ((set = (void *)GetProcAddress( theme, "Win4WineSetClassicFrame" ))) set( hwnd );
++}
++
+ static LRESULT window_create( HWND hwnd, const CREATESTRUCTW *create )
+ {
+     struct console *console = create->lpCreateParams;
+@@ -2150,6 +2172,7 @@
+         fill_menu( console->window->popup_menu, FALSE );
+ 
+         console->window->mem_dc = CreateCompatibleDC( 0 );
++        set_classic_frame( hwnd );
+     }
+     return 0;
+ }
+@@ -2671,7 +2694,8 @@
+     wndclass.lpszClassName = L"WineConsoleClass";
+     RegisterClassW(&wndclass);
+ 
+-    if (!CreateWindowW( wndclass.lpszClassName, NULL,
++    /* Windows' console has a sunken edge around its text */
++    if (!CreateWindowExW( win4wine_external_shell() ? WS_EX_CLIENTEDGE : 0, wndclass.lpszClassName, NULL,
+                         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX|
+                         WS_MAXIMIZEBOX|WS_HSCROLL|WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
+                         0, 0, 0, 0, wndclass.hInstance, console ))
