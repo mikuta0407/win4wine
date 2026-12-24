@@ -673,6 +673,46 @@ static GPtrArray *missing_frontends(void)
     return missing;
 }
 
+/* Ubuntu's login (im-config) has started IBus on this display, unless the user
+ * chose otherwise. fcitx5 ends it when it is ready; until then IBus starts up
+ * on a processor that the shell needs. The daemon comes first (the lowest
+ * number), then its panel and helpers, which would wait for another daemon. */
+static void end_ibus(void)
+{
+    const char *display = g_getenv("DISPLAY");
+    if (!display)
+        return;
+    char *ours = g_strconcat("DISPLAY=", display, NULL);
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        int pid = atoi(e->d_name);
+        char *folder = pid > 0 ? g_strdup_printf("/proc/%d", pid) : NULL, *name = NULL, *environment = NULL;
+        struct stat st;
+        gsize size = 0;
+        if (folder && !stat(folder, &st) && st.st_uid == getuid()) {
+            char *comm = g_build_filename(folder, "comm", NULL), *env = g_build_filename(folder, "environ", NULL);
+            if (g_file_get_contents(comm, &name, NULL, NULL) && g_str_has_prefix(name, "ibus-") &&
+                strcmp(name, "ibus-portal\n") &&
+                g_file_get_contents(env, &environment, &size, NULL)) {
+                for (char *v = environment; v < environment + size; v += strlen(v) + 1)
+                    if (!strcmp(v, ours)) {
+                        kill(pid, SIGTERM);
+                        break;
+                    }
+            }
+            g_free(comm);
+            g_free(env);
+        }
+        g_free(folder);
+        g_free(name);
+        g_free(environment);
+    }
+    if (d)
+        closedir(d);
+    g_free(ours);
+}
+
 static Proc *start_input_method(void)
 {
     if (!S.input_method || xim_server("fcitx"))
@@ -690,6 +730,7 @@ static Proc *start_input_method(void)
     }
     g_ptr_array_free(missing, TRUE);
     fcitx_defaults();
+    end_ibus();
     char **command = strv_new("fcitx5", NULL);
     Proc *p = spawn(command, "fcitx5");
     g_strfreev(command);
