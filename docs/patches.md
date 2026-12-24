@@ -392,7 +392,7 @@ LunaticOS の取り込みの後や Windows 2000 のシェルのために加え�
 | 0254 | ntdll: シェルが環境変数を作り直しても（インストーラーが PATH を変えて `WM_SETTINGCHANGE "Environment"` を送ったとき）、セッションの変数（`WINE*`、`WIN4WINE_*`、supervisor が `WIN4WINE_SESSION_VARIABLES` に並べた Linux の変数、XP と 2000 のシェルが知らない `ProgramFiles(x86)` など）を残す。前は次のログオンまで、XP の通知領域のアイコンの背景が黒くなり、「ファイル名を指定して実行」からプログラムが起動しなかった。レジストリから消した変数は消える | あり |
 | 0475 | ntdll: Linux の .NET のために設定した `DOTNET_ROOT`（`DOTNET_ROOT_X64` なども）を、Windows のプログラムには `WINE_HOST_DOTNET_ROOT` として渡す。前はそのまま渡り、Windows の .NET のアプリが Linux のフォルダーだけを探して、ランタイムが入っていないと表示した。Linux のアプリには元の値が渡り、Windows のパスを指定したときはそのまま渡る | 外部シェル |
 
-### ドライブとリムーバブル メディア（0255〜0264）
+### ドライブとリムーバブル メディア（0255〜0264、0476）
 
 mountmgr.sys が UDisks2 に従ってドライブを作り、取り出せるようにするものです。
 
@@ -408,6 +408,7 @@ mountmgr.sys が UDisks2 に従ってドライブを作り、取り出せるよ�
 | 0262 | ntdll・mountmgr: ReactOS のシェルの「取り出し」で、マウントしたディスク イメージ（と USB メモリ）を取り出す。ReactOS は `\\.\E:` を開いて、ロック、`FSCTL_DISMOUNT_VOLUME`、取り出しの許可、`IOCTL_STORAGE_EJECT_MEDIA` を送るが、Wine はドライブの Unix のデバイス（ループ デバイスなど、root と disk のグループしか開けない）を開いてアクセス拒否になっていた。ユーザーが Unix のデバイスを開けないドライブは、DOS 名がリンクする mountmgr のデバイスを開き、mountmgr はディスク イメージと USB メモリへのディスマウントと取り出しの許可に応える（XP は mountmgr のボリュームを開くので前から動いていた。取り込みの確認で直したもの） | なし |
 | 0263 | mountmgr: ディスク イメージ（ループ デバイスの CD ドライブ）の `STORAGE_DEVICE_DESCRIPTOR` の BusType を `BusTypeFileBackedVirtual` にする（Windows でマウントした ISO と同じ。`ntddstor.h` に `BusTypeVirtual` と `BusTypeFileBackedVirtual` を足す）。XP の「ハードウェアの安全な取り外し」が、コンピュータ自身の CD ドライブを「ディスク イメージ」として出していた（取り込みの確認で直したもの） | なし |
 | 0264 | kernelbase: `GetDriveTypeW` がボリュームの GUID のパス（`\\?\Volume{...}\`）を受け付け、そのボリュームの種類を返す（最初のマウント ポイントに置き換える）。Windows 2000 の shell32 はドライブの種類をこのパスで聞き、DRIVE_UNKNOWN だとマイ コンピュータのドライブ名が化けていた。参照機の Windows 7 では `C:\` と同じ 3（`tests/expand-paths.c`） | すべてのプログラム |
+| 0476 | kernelbase・ntdll: ドライブのプロパティの「ファイル システム」に、Linux の本当の名前（ext4、btrfs など）を出す。前はどれも NTFS だった。名前を変えるのは `shell32.dll` が尋ねたときだけで、ほかのプログラムには今までどおり NTFS と答える（アクセス権と大きいファイルが使えるかをこの名前で決めるものがあるため）。`tests/shown-file-system.c` | 外部シェル |
 
 ### ネットワーク ドライブ、共有、アカウント、アクセス権（0265〜0283）
 

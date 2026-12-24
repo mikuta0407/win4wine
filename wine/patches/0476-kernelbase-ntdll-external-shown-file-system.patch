@@ -1,0 +1,163 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, ntdll: Show the real file system in a drive's properties
+
+Purpose: a drive's properties say ext4, btrfs etc. for a Linux file system.
+Before: they said NTFS for each of them, as Wine tells every program that.
+Change: programs are still told NTFS, as they take it for a file system with
+access rights and large files. When shell32.dll asks, to show it, the name is
+Linux's, from the mount that the drive's root is on (a new class of
+NtQueryVolumeInformationFile). Windows 2000's shell asks with the volume's name
+instead of the drive's letter. NTFS drives, and those of fuseblk, which does not
+tell what it is, stay NTFS; FAT and optical discs had their own names before.
+Evidence: the four shells show ext4. The tabs of a drive's and a file's
+properties are the same as before (XP, 7). tests/shown-file-system.c.
+Scope: the external shells.
+---
+ include/winternl.h       |   5 ++++-
+ dlls/ntdll/unix/file.c   |  43 ++++++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/volume.c |  48 ++++++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 94 insertions(+), 2 deletions(-)
+
+diff --git a/include/winternl.h b/include/winternl.h
+index 528f2eea..0352af88 100644
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -1882,7 +1882,10 @@ typedef enum _FSINFOCLASS {
+     FileFsDataCopyInformation,
+     FileFsMetadataSizeInformation,
+     FileFsFullSizeInformationEx,
+-    FileFsMaximumInformation
++    FileFsMaximumInformation,
++#ifdef __WINESRC__
++    FileFsWineUnixNameInformation = 1000, /* win4wine: WCHARs, the Unix file system's name ("ext4") */
++#endif
+ } FS_INFORMATION_CLASS, *PFS_INFORMATION_CLASS;
+ 
+ typedef enum _KEY_INFORMATION_CLASS {
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 7d59358b..be81ba14 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -7560,6 +7560,36 @@ NTSTATUS get_device_info( int fd, FILE_FS_DEVICE_INFORMATION *info )
+ }
+ 
+ 
++#ifdef linux
++/* win4wine: the name that Linux has for the file system of FD, by the mount it was opened
++ * through: statfs() gives ext2 to ext4 the same number, stat() btrfs other devices. */
++static BOOL get_unix_fs_name( int fd, char *name, size_t size )
++{
++    char path[32], line[4096], *type;
++    int id = -1, mount;
++    BOOL ret = FALSE;
++    FILE *f;
++
++    snprintf( path, sizeof(path), "/proc/self/fdinfo/%d", fd );
++    if (!(f = fopen( path, "re" ))) return FALSE;
++    while (id == -1 && fgets( line, sizeof(line), f )) sscanf( line, "mnt_id: %d", &id );
++    fclose( f );
++    if (id == -1 || !(f = fopen( "/proc/self/mountinfo", "re" ))) return FALSE;
++    while (!ret && fgets( line, sizeof(line), f ))
++    {
++        if (sscanf( line, "%d", &mount ) != 1 || mount != id) continue;
++        if (!(type = strstr( line, " - " ))) break;
++        type += 3;
++        type[strcspn( type, " \n" )] = 0;
++        if (!strncmp( type, "fuse.", 5 )) type += 5;
++        ret = *type && strlen( type ) < size;
++        if (ret) strcpy( name, type );
++    }
++    fclose( f );
++    return ret;
++}
++#endif
++
+ /******************************************************************************
+  *              NtQueryVolumeInformationFile   (NTDLL.@)
+  */
+@@ -7606,6 +7636,19 @@ NTSTATUS WINAPI NtQueryVolumeInformationFile( HANDLE handle, IO_STATUS_BLOCK *io
+ 
+     switch( info_class )
+     {
++#ifdef linux
++    case FileFsWineUnixNameInformation:
++    {
++        char name[64];
++
++        if (!win4wine_external_shell()) status = STATUS_NOT_IMPLEMENTED;
++        else if (!get_unix_fs_name( fd, name, sizeof(name) )) status = STATUS_NOT_FOUND;
++        else if (length < strlen( name ) * sizeof(WCHAR)) status = STATUS_BUFFER_TOO_SMALL;
++        else io->Information = ntdll_umbstowcs( name, strlen( name ), buffer, length / sizeof(WCHAR) ) * sizeof(WCHAR);
++        break;
++    }
++#endif
++
+     case FileFsLabelInformation:
+         FIXME( "%p: label info not supported\n", handle );
+         status = STATUS_NOT_IMPLEMENTED;
+diff --git a/dlls/kernelbase/volume.c b/dlls/kernelbase/volume.c
+index 38b4fdfd..4ae70043 100644
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -285,6 +285,45 @@ static BOOL get_optical_volume_information( WCHAR drive, WCHAR *label, DWORD lab
+     return ret;
+ }
+ 
++/* win4wine: whether the shell's own library called, to show the answer to the user */
++static BOOL is_shell_caller( void *address )
++{
++    WCHAR name[MAX_PATH], *p;
++    HMODULE module;
++
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                             address, &module )) return FALSE;
++    if (!GetModuleFileNameW( module, name, ARRAY_SIZE(name) )) return FALSE;
++    return !wcsicmp( (p = wcsrchr( name, '\\' )) ? p + 1 : name, L"shell32.dll" );
++}
++
++/* win4wine: programs are told NTFS for every Linux file system, as they take that for one
++ * with access rights and large files; a drive's properties show what it is. */
++static void get_shown_fs_name( const WCHAR *root, WCHAR *fsname, DWORD len )
++{
++    WCHAR name[64], paths[MAX_PATH];
++    IO_STATUS_BLOCK io;
++    HANDLE handle;
++    DWORD count;
++
++    /* Windows 2000's shell asks with the volume's name; that is the mount manager's, not a folder */
++    if (root && !wcsnicmp( root, L"\\\\?\\Volume{", 11 ))
++    {
++        if (!GetVolumePathNamesForVolumeNameW( root, paths, ARRAY_SIZE(paths), &count ) || !paths[0]) return;
++        root = paths;
++    }
++    handle = CreateFileW( root ? root : L"\\", 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0 );
++    if (handle == INVALID_HANDLE_VALUE) return;
++    if (!NtQueryVolumeInformationFile( handle, &io, name, sizeof(name) - sizeof(WCHAR), FileFsWineUnixNameInformation ))
++    {
++        name[io.Information / sizeof(WCHAR)] = 0;
++        /* fuseblk does not tell which one it is; it is ntfs-3g's */
++        if (wcsncmp( name, L"ntfs", 4 ) && wcscmp( name, L"fuseblk" ) && wcslen( name ) < len) wcscpy( fsname, name );
++    }
++    CloseHandle( handle );
++}
++
+ /***********************************************************************
+  *           GetVolumeInformationW   (kernelbase.@)
+  */
+@@ -296,7 +335,14 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetVolumeInformationW( LPCWSTR root, LPWSTR label,
+         !root[3] && win4wine_external_shell() && get_mountmgr_drive_type( root ) == DRIVE_CDROM)
+         return get_optical_volume_information( root[0], label, label_len, serial, filename_len, flags,
+                                                fsname, fsname_len );
+-    return get_volume_information( root, label, label_len, serial, filename_len, flags, fsname, fsname_len );
++    if (!get_volume_information( root, label, label_len, serial, filename_len, flags, fsname, fsname_len )) return FALSE;
++    if (fsname && win4wine_external_shell() && !wcscmp( fsname, L"NTFS" ) && is_shell_caller( __builtin_return_address(0) ))
++    {
++        DWORD error = GetLastError();
++        get_shown_fs_name( root, fsname, fsname_len );
++        SetLastError( error );
++    }
++    return TRUE;
+ }
+ 
+ 
