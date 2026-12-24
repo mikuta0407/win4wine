@@ -1,0 +1,74 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wineboot: Start the desktop beside the services
+
+Purpose: a shorter login.
+Before: explorer.exe /desktop started with the shell's first window, after all
+services, and the shell waited while it read the graphics cards (Vulkan).
+Change: wineboot --init starts it just before services.exe. It uses no
+service. A shell's window that comes earlier than the desktop waits or starts
+it, as before.
+Evidence: with 0470, the XP login of a notebook in power saving mode takes 8.1
+seconds instead of 8.6 (medians, in turn).
+Scope: the external shells, not while a prefix is updated.
+---
+ programs/wineboot/wineboot.c |   40 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index f8d3c496..03b42b39 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1482,6 +1482,45 @@ static int ProcessWindowsFileProtection(void)
+     return 1;
+ }
+ 
++/* win4wine: start the desktop's process (explorer.exe /desktop, which the
++ * shell's first window would start and wait for) beside the services: it reads
++ * the fonts and the graphics cards while the services start. */
++static void win4wine_start_desktop(void)
++{
++    WCHAR cmdline[] = L"\"C:\\windows\\system32\\explorer.exe\" /desktop";
++    STARTUPINFOW si = { sizeof(si) };
++    PROCESS_INFORMATION pi;
++    WCHAR *strings, *env, *src, *dst;
++    SIZE_T len;
++
++    if (!(strings = GetEnvironmentStringsW())) return;
++    for (src = strings; *src; src += wcslen( src ) + 1) {}
++    len = src + 1 - strings;
++    if ((env = malloc( (len + 1) * sizeof(WCHAR) )))
++    {
++        /* the mark of wineboot's own start is not for other programs */
++        for (src = strings, dst = env; *src; src += len)
++        {
++            len = wcslen( src ) + 1;
++            if (!wcsncmp( src, L"WINEBOOTSTRAPMODE=", 18 )) continue;
++            memcpy( dst, src, len * sizeof(WCHAR) );
++            dst += len;
++        }
++        if (dst == env) *dst++ = 0;
++        *dst = 0;
++        if (CreateProcessW( L"C:\\windows\\system32\\explorer.exe", cmdline, NULL, NULL, FALSE,
++                            DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT, env,
++                            L"C:\\windows\\system32", &si, &pi ))
++        {
++            CloseHandle( pi.hThread );
++            CloseHandle( pi.hProcess );
++        }
++        else WINE_WARN( "Couldn't start the desktop: error %lu\n", GetLastError() );
++        free( env );
++    }
++    FreeEnvironmentStringsW( strings );
++}
++
+ static BOOL start_services_process(void)
+ {
+     static const WCHAR svcctl_started_event[] = SVCCTL_STARTED_EVENT;
+@@ -2053,6 +2092,7 @@ int __cdecl main( int argc, char *argv[] )
+     if (init || (kill && !restart))
+     {
+         ProcessRunKeys( HKEY_LOCAL_MACHINE, L"RunServices", FALSE, FALSE );
++        if (init && !update && win4wine_external_shell()) win4wine_start_desktop();
+         start_services_process();
+     }
+     if (init || update) update_wineprefix( update );

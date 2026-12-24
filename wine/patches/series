@@ -467,3 +467,5 @@
 0467-user32-external-caption-changes.patch
 0468-conhost-external-classic-frame.patch
 0469-conhost-external-menus-and-size.patch
+0470-user32-external-copyimage-return-original.patch
+0471-wineboot-external-desktop-beside-services.patch

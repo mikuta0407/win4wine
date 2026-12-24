@@ -1,0 +1,44 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: CopyImage returns an icon that already fits
+
+Purpose: a shorter start of the shell.
+Windows behavior: on the reference Windows XP SP3, CopyImage with
+LR_COPYRETURNORG returns an icon or cursor of the wanted size itself, also with
+LR_COPYFROMRESOURCE or LR_COPYDELETEORG (the original stays). Without a size
+it is the original's size, or the default one with LR_DEFAULTSIZE. An icon with
+colours is copied when LR_MONOCHROME is given.
+Before: the icon was loaded from its file again and copied. XP's shell asks so
+for each of the 200 icons that it puts into its image lists at the login.
+Scope: the external shells.
+Test: tests/copy-icon.c, no difference, 32 and 64-bit.
+---
+ dlls/user32/cursoricon.c |   16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index 0b81fe3b..be523a4c 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2783,6 +2783,22 @@ HANDLE WINAPI CopyImage( HANDLE hnd, UINT type, INT desiredx,
+             HANDLE module;
+             HICON res;
+ 
++            /* win4wine: with LR_COPYRETURNORG an icon that has the wanted size is
++             * returned itself, also with LR_COPYFROMRESOURCE or LR_COPYDELETEORG
++             * (the reference Windows XP). XP's shell asks so for each icon of its
++             * image lists. */
++            if ((flags & LR_COPYRETURNORG) && !(flags & LR_MONOCHROME) && win4wine_external_shell() &&
++                NtUserGetIconSize( hnd, 0, &width, &height ))
++            {
++                INT want_x = desiredx, want_y = desiredy;
++
++                if (!want_x) want_x = (flags & LR_DEFAULTSIZE) ?
++                    GetSystemMetrics( type == IMAGE_ICON ? SM_CXICON : SM_CXCURSOR ) : width;
++                if (!want_y) want_y = (flags & LR_DEFAULTSIZE) ?
++                    GetSystemMetrics( type == IMAGE_ICON ? SM_CYICON : SM_CYCURSOR ) : height / 2;
++                if (want_x == width && want_y == height / 2) return hnd;
++            }
++
+             icon_info.cbSize = sizeof(icon_info);
+             if (!GetIconInfoExW( hnd, &icon_info )) return 0;
+ 
