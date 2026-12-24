@@ -474,3 +474,4 @@
 0474-win32u-winex11-external-border-apart-from-program.patch
 0475-ntdll-external-unix-dotnet-root.patch
 0476-kernelbase-ntdll-external-shown-file-system.patch
+0477-win32u-external-activate-below-topmost.patch
