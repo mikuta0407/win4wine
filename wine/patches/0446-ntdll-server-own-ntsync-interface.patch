@@ -33,6 +33,17 @@ diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
  #endif
  
  #include "ntstatus.h"
+diff --git a/include/Makefile.in b/include/Makefile.in
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -982,6 +982,7 @@
+ 	wine/mscvpdb.h \
+ 	wine/mssign.h \
+ 	wine/nsi.h \
++	wine/ntsync.h \
+ 	wine/opengl_driver.h \
+ 	wine/orpc.idl \
+ 	wine/plugplay.idl \
 diff --git a/include/wine/ntsync.h b/include/wine/ntsync.h
 new file mode 100644
 --- /dev/null
