@@ -456,3 +456,4 @@
 0456-kernelbase-drives-in-one-go.patch
 0457-ntdll-external-registry-values-in-lists.patch
 0458-win32u-faster-halftone-stretch.patch
+0459-server-keep-window-dpi.patch
