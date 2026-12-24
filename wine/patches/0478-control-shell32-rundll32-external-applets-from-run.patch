@@ -1,0 +1,193 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] control, shell32, rundll32: control, ncpa.cpl and sysdm.cpl as in Windows
+
+Purpose: "control" and the applets' names typed in Run open what they open in
+Windows.
+Before: in Windows 7's session "control" opened Wine's Control Panel, and
+ncpa.cpl and sysdm.cpl nothing. In Windows 2000's, ncpa.cpl took 30 seconds.
+Change: Windows 7: "control" and "control printers" open the shell's Control
+Panel and Devices and Printers. Control_RunDLL initializes COM, which ncpa.cpl
+takes for granted, and ShellExecute hands the name of a shell folder ("::{...}"),
+which it opens then, to the shell's explorer. sysdm.cpl has no applet there: the
+SystemProperties program of the tab asked for is run. All external shells: a
+rundll32 that waits for the one that does the work answers messages: DDE sends
+one to every window and waited 30 seconds for it.
+Evidence: control, ncpa.cpl, desk.cpl, main.cpl, timedate.cpl, mmsys.cpl and
+sysdm.cpl open the shells' own windows in XP, 7, 2000 and ReactOS. ncpa.cpl in
+2000: 30.8 s before, 0.4 s after.
+Scope: the external shells.
+---
+ dlls/shell32/control.c       |  37 +++++++++++++++++++++++++++++++++++++
+ dlls/shell32/shlexec.c       |  15 +++++++++++++++
+ programs/control/control.c   |   4 ++++
+ programs/rundll32/rundll32.c |  22 ++++++++++++++++++++--
+ 4 files changed, 76 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index 9e6ea1ee..63a5b99d 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -938,6 +938,28 @@ static BOOL win7_power_options_page(void)
+                                   NULL, SW_SHOWNORMAL) > 32;
+ }
+ 
++/* win4wine: Windows 7's sysdm.cpl has no applet; a program for each tab of System
++ * Properties shows it. PARAMS is the tab's number ("sysdm.cpl,,3": Advanced),
++ * Computer Name without one or where the tab's program is not there. */
++static BOOL win7_system_properties(const WCHAR *params)
++{
++    static const WCHAR * const tabs[] = { L"ComputerName", L"ComputerName", L"Hardware", L"Advanced", L"Protection", L"Remote" };
++    int tab = params ? wcstol(params, NULL, 10) : 0;
++    WCHAR dir[MAX_PATH], path[MAX_PATH + 40];
++    STARTUPINFOW si = { sizeof(si) };
++    PROCESS_INFORMATION pi;
++
++    if (tab < 0 || tab >= ARRAY_SIZE(tabs)) tab = 0;
++    GetSystemDirectoryW(dir, ARRAY_SIZE(dir));
++    swprintf(path, ARRAY_SIZE(path), L"%s\\SystemProperties%s.exe", dir, tabs[tab]);
++    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
++        swprintf(path, ARRAY_SIZE(path), L"%s\\SystemProperties%s.exe", dir, tabs[0]);
++    if (!CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return FALSE;
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++    return TRUE;
++}
++
+ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+    /* forms to parse:
+     *	foo.cpl,@sp,str
+@@ -1095,6 +1117,14 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+ 
+     TRACE("cmd %s, extra %s, sp %d\n", debugstr_w(buffer), debugstr_w(extraPmts), sp);
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsicmp(PathFindFileNameW(buffer), L"sysdm.cpl")
++            && win7_system_properties(extraPmts ? extraPmts : win7_applet_name))
++    {
++        free(win7_params);
++        free(buffer);
++        return;
++    }
++
+     applet = Control_LoadApplet(hWnd, buffer, panel);
+     if (applet)
+     {
+@@ -1214,10 +1244,16 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+ void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdShow)
+ {
+     CPanel	panel;
++    HRESULT     hr = E_FAIL;
+ 
+     TRACE("(%p, %p, %s, 0x%08lx)\n",
+ 	  hWnd, hInst, debugstr_w(cmd), nCmdShow);
+ 
++    /* win4wine: Windows 7's ncpa.cpl creates the shell's objects without
++     * initializing COM itself */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
++
+     memset(&panel, 0, sizeof(panel));
+     list_init( &panel.applets );
+ 
+@@ -1226,6 +1262,7 @@ void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdS
+     } else {
+         Control_DoLaunch(&panel, hWnd, cmd);
+     }
++    if (SUCCEEDED(hr)) CoUninitialize();
+ }
+ 
+ /*************************************************************************
+diff --git a/dlls/shell32/shlexec.c b/dlls/shell32/shlexec.c
+index e370862f..dad7c0ec 100644
+--- a/dlls/shell32/shlexec.c
++++ b/dlls/shell32/shlexec.c
+@@ -1891,6 +1891,21 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
+         }
+     }
+ 
++    /* win4wine: the parsing name of a shell folder, which Windows 7's ncpa.cpl
++     * opens Network Connections with: the shell's explorer opens it */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsncmp(sei_tmp.lpFile, L"::{", 3) && !*sei_tmp.lpParameters)
++    {
++        WCHAR *folder = malloc((lstrlenW(sei_tmp.lpFile) + 7) * sizeof(WCHAR));
++
++        retval = SE_ERR_OOM;
++        if (!folder) goto end;
++        lstrcpyW(folder, L"shell:");
++        lstrcatW(folder, sei_tmp.lpFile);
++        retval = (UINT_PTR)ShellExecuteW(sei_tmp.hwnd, NULL, L"explorer.exe", folder, NULL, sei_tmp.nShow);
++        free(folder);
++        goto end;
++    }
++
+     /* Else, try to execute the filename */
+     TRACE("execute:%s,%s,%s\n", debugstr_w(wszApplicationName), debugstr_w(wszParameters), debugstr_w(wszDir));
+     lpFile = sei_tmp.lpFile;
+diff --git a/programs/control/control.c b/programs/control/control.c
+index ac767e26..3719baf1 100644
+--- a/programs/control/control.c
++++ b/programs/control/control.c
+@@ -246,6 +246,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+     /* no parameters - pop up whole "Control Panel" by default */
+     if (!*lpszCmdLine) {
+         if (shell_folders()) launch_folder(CONTROL_PANEL);
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            launch_folder(L"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}");
+         launch(lpszCmdLine);
+     }
+ 
+@@ -275,6 +277,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+     if (!lstrcmpiW(lpszCmdLine, L"PRINTERS"))
+     {
+         if (shell_folders()) launch_folder(CONTROL_PANEL L"\\::{2227A280-3AEA-1069-A2DE-08002B30309D}");
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            launch_folder(L"shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}");
+         launch(L"main.cpl @2");
+     }
+ 
+diff --git a/programs/rundll32/rundll32.c b/programs/rundll32/rundll32.c
+index 7eb6cbd0..986c8217 100644
+--- a/programs/rundll32/rundll32.c
++++ b/programs/rundll32/rundll32.c
+@@ -215,6 +215,24 @@ static WCHAR *parse_arguments( WCHAR *cmdline, WCHAR **dll, WCHAR **entrypoint )
+     return p;
+ }
+ 
++/* win4wine: waits for the process that does the work and answers messages: a
++ * program that sent one to all windows (DDE: Windows 2000's ncpa.cpl opening its
++ * folder) waited 30 seconds for this process's */
++static void wait_for_process( HANDLE process )
++{
++    MSG msg;
++
++    if (win4wine_external_shell())
++    {
++        while (MsgWaitForMultipleObjects( 1, &process, FALSE, INFINITE, QS_ALLINPUT ) == WAIT_OBJECT_0 + 1)
++        {
++            while (PeekMessageW( &msg, 0, 0, 0, PM_REMOVE ))
++                if (msg.message != WM_QUIT) DispatchMessageW( &msg );
++        }
++    }
++    WaitForSingleObject( process, INFINITE );
++}
++
+ /* In the Windows 7 and ReactOS shells' sessions, an entry point of shell32.dll
+  * that Wine's shell32 does not have (Options_RunDLL: the Control Panel's Folder
+  * Options and Taskbar and Start Menu) runs in the copy of rundll32 that the
+@@ -251,7 +269,7 @@ static void reexec_shell_dlls( WCHAR *args, const WCHAR *dll )
+     TRACE( "restarting with the shell's DLLs: %s\n", debugstr_w(cmdline) );
+     GetStartupInfoW( &si );
+     if (!CreateProcessW( app, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi )) return;
+-    WaitForSingleObject( pi.hProcess, INFINITE );
++    wait_for_process( pi.hProcess );
+     GetExitCodeProcess( pi.hProcess, &exit_code );
+     ExitProcess( exit_code );
+ }
+@@ -292,7 +310,7 @@ static void reexec_self( WCHAR *args, WORD machine )
+                         NULL, NULL, &si.StartupInfo, &pi ))
+     {
+         DWORD exit_code;
+-        WaitForSingleObject( pi.hProcess, INFINITE );
++        wait_for_process( pi.hProcess );
+         GetExitCodeProcess( pi.hProcess, &exit_code );
+         ExitProcess( exit_code );
+     }
