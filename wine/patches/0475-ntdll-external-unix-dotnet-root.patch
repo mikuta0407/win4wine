@@ -1,0 +1,60 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Keep the Linux DOTNET_ROOT from Windows programs
+
+Purpose: .NET programs start when the Linux user has a .NET SDK in the home
+directory.
+Before: DOTNET_ROOT=/home/USER/.dotnet, set for the Linux SDK, was passed on.
+The starter of a Windows .NET program looks for the runtime only there, and
+said that .NET has to be installed although it was.
+Change: DOTNET_ROOT and its variants (DOTNET_ROOT_X64 etc.) with a Unix path are
+special variables like PATH and HOME: Windows programs see them as
+WINE_HOST_DOTNET_ROOT, Linux programs started from Windows ones still get them
+as they were. A Windows path, set on purpose, is passed on.
+Evidence: with such a directory, a .NET 10 program (x64 and x86) failed with
+"hostfxr.dll could not be found" and starts now; a Linux program started from
+the session has the variable.
+Scope: the external shells.
+---
+ dlls/ntdll/unix/env.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+index 0fb7c59e..4d265afe 100644
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -58,6 +58,7 @@
+ #include "winnls.h"
+ #include "wine/condrv.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ #include "unix_private.h"
+ #include "locale_private.h"
+ #include "error.h"
+@@ -322,6 +323,17 @@ static void init_unix_codepage(void)
+ 
+ #define STARTS_WITH(var,str) (!strncmp( var, str, sizeof(str) - 1 ))
+ 
++/* win4wine: DOTNET_ROOT, DOTNET_ROOT_X64 etc. with a Unix path are the Linux .NET's.
++ * Windows' .NET programs look for their runtime only there when it is set. */
++static BOOL is_unix_dotnet_root( const char *var )
++{
++    const char *value;
++
++    if (!STARTS_WITH( var, "DOTNET_ROOT" ) || !win4wine_external_shell()) return FALSE;
++    return (value = strchr( var, '=' )) && value[1] == '/';
++}
++
++
+ /***********************************************************************
+  *           is_special_env_var
+  *
+@@ -336,7 +348,8 @@ static BOOL is_special_env_var( const char *var )
+             STARTS_WITH( var, "TEMP=" ) ||
+             STARTS_WITH( var, "TMP=" ) ||
+             STARTS_WITH( var, "TMPDIR=" ) ||
+-            STARTS_WITH( var, "XDG_" ));
++            STARTS_WITH( var, "XDG_" ) ||
++            is_unix_dotnet_root( var ));
+ }
+ 
+ 
