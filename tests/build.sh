@@ -166,6 +166,7 @@ compile "$out/print-list-test.exe" "$root/tests/print-list.c"
 compile "$out/scroll-bar-repaint-test.exe" "$root/tests/scroll-bar-repaint.c" -lgdi32 -luser32
 compile "$out/mui-file-of-module-test.exe" "$root/tests/mui-file-of-module.c" -luser32
 compile "$out/theme-parts-test.exe" "$root/tests/theme-parts.c" -luxtheme -lgdi32 -luser32
+compile "$out/theme-file-class-test.exe" "$root/tests/theme-file-class.c" -luxtheme -lgdi32 -luser32
 
 # Synthetic strings exercise the source parser without reading theme assets.
 python3 "$root/tests/font_parser.py"

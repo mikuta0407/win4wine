@@ -1,0 +1,21 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Read a Windows 7 theme that is not the active one
+
+Wine before: OpenThemeDataFromFile (and so DrawNCPreview) read every theme file
+that is not active as an XP theme: a Windows 7 one crashed the program.
+Change: choose the reader by the file's version, as for the active theme.
+Evidence: tests/theme-file-class.c.
+Scope: theme files of format 4 (Windows 7) that are not active.
+---
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -1390,7 +1390,7 @@ PTHEME_CLASS MSSTYLES_OpenThemeClassFrom
+ 
+     if(!theme) return NULL;
+     if(!theme->classes && theme != tfActiveTheme)
+-        MSSTYLES_ParseThemeIni(theme, FALSE);
++        MSSTYLES_ParseThemeFile(theme);
+     if(!theme->classes) {
+ 	return NULL;
+     }
