@@ -471,3 +471,4 @@
 0471-wineboot-external-desktop-beside-services.patch
 0472-win32u-winex11-external-live-border-drag.patch
 0473-wlanapi-win7-connection-state.patch
+0474-win32u-winex11-external-border-apart-from-program.patch

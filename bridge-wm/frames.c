@@ -289,13 +289,39 @@ static void collect_damage(void)
     }
 }
 
+static void handle(const xcb_generic_event_t *event);
+
+/* A window has a new picture since its size changed. X gives the newest one, which has
+ * another size again when the window is being sized: keep X from going on, and take in
+ * what has happened until now, so that the picture and the size belong together. */
+static bool hold_server(void)
+{
+    struct window *w = top;
+    xcb_generic_event_t *event;
+    while (w && (!w->mapped || w->picture)) w = w->below;
+    if (!w) return false;
+    xcb_grab_server(conn);
+    free(xcb_get_input_focus_reply(conn, xcb_get_input_focus(conn), NULL));
+    while ((event = xcb_poll_for_event(conn)))
+    {
+        handle(event);
+        free(event);
+    }
+    return true;
+}
+
 /* Draws what changed into a free buffer and shows it. */
 static void show(void)
 {
     struct buffer *b = NULL;
+    bool held = hold_server();
     for (int i = 0; i < BUFFERS && !b; i++)
         if (!buffers[i].busy) b = &buffers[i];
-    if (!b) return; /* again at the next IdleNotify */
+    if (!b) /* again at the next IdleNotify */
+    {
+        if (held) xcb_ungrab_server(conn);
+        return;
+    }
     collect_damage();
     /* From the top to the bottom; what a window covers is done. */
     for (struct window *w = top; w; w = w->below)
@@ -324,6 +350,7 @@ static void show(void)
     xcb_xfixes_set_region(conn, b->stale, 0, NULL);
     xcb_present_pixmap(conn, overlay, b->pixmap, ++serial, XCB_NONE, XCB_NONE, 0, 0, XCB_NONE, XCB_NONE, XCB_NONE,
                        XCB_PRESENT_OPTION_NONE, 0, 0, 0, 0, NULL);
+    if (held) xcb_ungrab_server(conn);
     b->busy = true;
     waiting = true;
     dirty = false;
