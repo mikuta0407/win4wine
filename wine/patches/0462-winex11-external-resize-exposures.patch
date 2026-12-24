@@ -1,0 +1,163 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Fewer exposures and round trips while a window is resized
+
+Purpose: resizing a window with XP's round corners sent parts of it to the X
+server five times for each step.
+Wine before: X reports the new edges in up to ten rectangles, some of 4 by 1
+pixels. Those that follow each other were joined already, but not while a
+ConfigureNotify event waited to be joined with the next one, as it does in
+each step of a resize. Each rectangle took a request to the server and a
+transfer. And each change of the size hints, which come with each new size,
+made winex11 read them back from the X server.
+Change: an Expose event that comes while a ConfigureNotify waits is held until
+the next one that does not touch it, or until any other event is handled, so
+that the order stays the same. For our own change of the size hints the value
+is taken from the request.
+Evidence: in the VM five exposures for each step became three. A folder that
+another window was dragged over and that was then resized with the mouse looks
+the same, to the pixel, before and after the change.
+Scope: the external shells.
+---
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -371,6 +371,31 @@
+ }
+ #endif
+ 
++/* win4wine: a resized window with round corners exposes its new edge in many
++ * strips of one or two rows; each took a request to the server and a transfer
++ * of its own. Adds the first event's area to the second one if they are close. */
++static BOOL merge_expose_events( const XEvent *prev, XEvent *next )
++{
++    const XExposeEvent *a = &prev->xexpose;
++    XExposeEvent *b = &next->xexpose;
++    int left, top, right, bottom;
++
++    if (prev->type != Expose || next->type != Expose || a->window != b->window) return FALSE;
++    if (!win4wine_external_shell()) return FALSE;
++
++    left = min( a->x, b->x );
++    top = min( a->y, b->y );
++    right = max( a->x + a->width, b->x + b->width );
++    bottom = max( a->y + a->height, b->y + b->height );
++    if ((right - left) * (bottom - top) > a->width * a->height + b->width * b->height + 4096) return FALSE;
++
++    b->x = left;
++    b->y = top;
++    b->width = right - left;
++    b->height = bottom - top;
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           merge_events
+  *
+@@ -396,22 +421,7 @@
+         }
+         break;
+     case Expose:
+-        /* win4wine: a resized window with round corners exposes its new edge in
+-         * many strips of one or two rows; each took a request to the server and
+-         * a transfer of its own. */
+-        if (next->type == Expose && prev->xany.window == next->xany.window && win4wine_external_shell())
+-        {
+-            XExposeEvent *a = &prev->xexpose, *b = &next->xexpose;
+-            int left = min( a->x, b->x ), right = max( a->x + a->width, b->x + b->width );
+-            int top = min( a->y, b->y ), bottom = max( a->y + a->height, b->y + b->height );
+-
+-            if ((right - left) * (bottom - top) > a->width * a->height + b->width * b->height + 4096) break;
+-            b->x = left;
+-            b->y = top;
+-            b->width = right - left;
+-            b->height = bottom - top;
+-            return MERGE_DISCARD;
+-        }
++        if (merge_expose_events( prev, next )) return MERGE_DISCARD;
+         break;
+     case MotionNotify:
+         switch (next->type)
+@@ -482,6 +492,16 @@
+     return ret;
+ }
+ 
++/* handle an Expose event that was held back while a ConfigureNotify waits */
++static void handle_held_expose( Display *display, XEvent *held )
++{
++    XEvent event = *held;
++
++    if (!event.type) return;
++    held->type = 0;
++    call_event_handler( display, &event );
++}
++
+ static int check_fd_events( int fd, int events )
+ {
+     struct pollfd pfd = {.fd = fd, .events = events};
+@@ -495,19 +515,20 @@
+ BOOL X11DRV_ProcessEvents( DWORD mask )
+ {
+     struct x11drv_thread_data *data = x11drv_thread_data();
+-    XEvent event, prev_event;
++    XEvent event, prev_event, held_expose;
+     int count = 0;
+     enum event_merge_action action = MERGE_DISCARD;
+ 
+     if (!data) return FALSE;
+     if (data->current_event) mask = 0;  /* don't process nested events */
+ 
+-    prev_event.type = 0;
++    prev_event.type = held_expose.type = 0;
+     for (;;)
+     {
+         if (!XCheckIfEvent( data->display, &event, filter_event, (XPointer)(UINT_PTR)mask ))
+         {
+             if (!prev_event.type) break;
++            handle_held_expose( data->display, &held_expose );
+             call_event_handler( data->display, &prev_event );
+             free_event_data( &prev_event );
+ 
+@@ -528,6 +549,7 @@
+         switch( action )
+         {
+         case MERGE_HANDLE:  /* handle prev, keep new */
++            handle_held_expose( data->display, &held_expose );
+             call_event_handler( data->display, &prev_event );
+             /* fall through */
+         case MERGE_DISCARD:  /* discard prev, keep new */
+@@ -535,6 +557,15 @@
+             prev_event = event;
+             break;
+         case MERGE_KEEP:  /* handle new, keep prev for future merging */
++            if (event.type == Expose && win4wine_external_shell())
++            {
++                /* the next events may expose more of the same edge */
++                if (!merge_expose_events( &held_expose, &event ))
++                    handle_held_expose( data->display, &held_expose );
++                held_expose = event;
++                break;
++            }
++            handle_held_expose( data->display, &held_expose );
+             call_event_handler( data->display, &event );
+             /* fall through */
+         case MERGE_IGNORE: /* ignore new, keep prev for future merging */
+@@ -1351,6 +1382,19 @@
+     long len = 0;
+ 
+     if (!(data = get_win_data( hwnd ))) return;
++    /* win4wine: this answers our own request, and the value is known: don't
++     * wait for the X server at each step of a resize */
++    if (event->state == PropertyNewValue && data->wm_normal_hints_serial &&
++        event->serial <= data->wm_normal_hints_serial && win4wine_external_shell())
++    {
++        if (event->serial == data->wm_normal_hints_serial)
++        {
++            XSizeHints value = data->pending_state.wm_normal_hints;
++            window_wm_normal_hints_notify( data, event->serial, &value );
++        }
++        release_win_data( data );
++        return;
++    }
+     if ((hints = XAllocSizeHints()))
+     {
+         if (event->state == PropertyNewValue) XGetWMNormalHints( event->display, event->window, hints, &len );

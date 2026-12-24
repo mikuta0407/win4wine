@@ -1,0 +1,157 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Keep the heights of the caption and menu fonts
+
+Purpose: GetSystemMetrics and AdjustWindowRect without making fonts.
+Wine before: SPI_GETNONCLIENTMETRICS, which many of the system metrics and
+AdjustWindowRect use, made three fonts, selected and measured them and deleted
+them, each time. One step of resizing a folder of XP's Explorer took about 170
+fonts.
+Change: the metrics of the last eight fonts are kept, by their LOGFONT and the
+thread's DPI, until a font is added to or removed from the process.
+Evidence: tests/metrics-cache.exe compares the heights with a measurement while
+the caption fonts change at random and after a font is added. With this patch
+and the two before it XP's Explorer takes 16 % fewer instructions to resize a
+folder on a slow notebook, and 51 instead of 55 ms for each step.
+Scope: the external shells.
+---
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6783,6 +6783,9 @@
+  ***********************************************************************/
+ 
+ 
++/* win4wine: changes when a font was added or removed */
++LONG font_list_serial = 0;
++
+ static int add_system_font_resource( const WCHAR *file, DWORD flags )
+ {
+     WCHAR path[MAX_PATH];
+@@ -7500,8 +7503,12 @@
+ INT WINAPI NtGdiAddFontResourceW( const WCHAR *str, ULONG size, ULONG files, DWORD flags,
+                                   DWORD tid, void *dv )
+ {
++    INT ret;
++
+     if (!font_funcs) return 1;
+-    return add_font_resource( str, flags );
++    ret = add_font_resource( str, flags );
++    InterlockedIncrement( &font_list_serial );
++    return ret;
+ }
+ 
+ /***********************************************************************
+@@ -7526,6 +7533,7 @@
+     pthread_mutex_lock( &font_lock );
+     num_fonts = font_funcs->add_mem_font( copy, size, ADDFONT_ALLOW_BITMAP | ADDFONT_ADD_RESOURCE );
+     pthread_mutex_unlock( &font_lock );
++    InterlockedIncrement( &font_list_serial );
+ 
+     if (!num_fonts)
+     {
+@@ -7568,8 +7576,12 @@
+ BOOL WINAPI NtGdiRemoveFontResourceW( const WCHAR *str, ULONG size, ULONG files, DWORD flags,
+                                       DWORD tid, void *dv )
+ {
++    BOOL ret;
++
+     if (!font_funcs) return TRUE;
+-    return remove_font_resource( str, flags );
++    ret = remove_font_resource( str, flags );
++    InterlockedIncrement( &font_list_serial );
++    return ret;
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -5602,13 +5602,68 @@
+     return (sz.cx / 26 + 1) / 2;
+ }
+ 
++/* win4wine: GetSystemMetrics and AdjustWindowRect ask for the heights of the
++ * same three fonts each time, about 60 times for one step of resizing a folder
++ * window, and each took a new font, two selections and two measurements. The
++ * metrics of a font on the display depend on the LOGFONT and the fonts only. */
++static struct
++{
++    LOGFONTW    lf;
++    TEXTMETRICW tm;
++    LONG        serial;
++    UINT        dpi;
++    BOOL        valid;
++} metrics_cache[8];
++static unsigned int metrics_cache_next;
++static pthread_mutex_t metrics_cache_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static BOOL get_cached_metrics( const LOGFONTW *lf, LONG serial, UINT dpi, TEXTMETRICW *tm )
++{
++    BOOL ret = FALSE;
++    unsigned int i;
++
++    pthread_mutex_lock( &metrics_cache_lock );
++    for (i = 0; i < ARRAY_SIZE(metrics_cache) && !ret; i++)
++    {
++        if (!metrics_cache[i].valid || metrics_cache[i].serial != serial || metrics_cache[i].dpi != dpi) continue;
++        if (memcmp( &metrics_cache[i].lf, lf, sizeof(*lf) )) continue;
++        *tm = metrics_cache[i].tm;
++        ret = TRUE;
++    }
++    pthread_mutex_unlock( &metrics_cache_lock );
++    return ret;
++}
++
++static void cache_metrics( const LOGFONTW *lf, LONG serial, UINT dpi, const TEXTMETRICW *tm )
++{
++    unsigned int i;
++
++    pthread_mutex_lock( &metrics_cache_lock );
++    i = metrics_cache_next++ % ARRAY_SIZE(metrics_cache);
++    metrics_cache[i].lf = *lf;
++    metrics_cache[i].tm = *tm;
++    metrics_cache[i].serial = serial;
++    metrics_cache[i].dpi = dpi;
++    metrics_cache[i].valid = TRUE;
++    pthread_mutex_unlock( &metrics_cache_lock );
++}
++
+ /* get text metrics and/or "average" char width of the specified logfont
+  * for the specified dc */
+ static void get_text_metr_size( HDC hdc, LOGFONTW *lf, TEXTMETRICW *metric, UINT *psz )
+ {
+     HFONT hfont, hfontsav;
+     TEXTMETRICW tm;
+-    UINT ret;
++    UINT ret, dpi = 0;
++    LONG serial = 0;
++    BOOL cache = metric && !psz && win4wine_external_shell();
++
++    if (cache)
++    {
++        serial = ReadAcquire( &font_list_serial );
++        dpi = get_thread_dpi();
++        if (get_cached_metrics( lf, serial, dpi, metric )) return;
++    }
+     if (!metric) metric = &tm;
+     hfont = NtGdiHfontCreate( lf, sizeof(*lf), 0, 0, NULL );
+     if (!hfont || !(hfontsav = NtGdiSelectFont( hdc, hfont )))
+@@ -5620,6 +5675,7 @@
+     }
+     ret = get_char_dimensions( hdc, metric, NULL );
+     if (psz) *psz = ret ? ret : 10;
++    if (cache && ret) cache_metrics( lf, serial, dpi, metric );
+     NtGdiSelectFont( hdc, hfontsav );
+     NtGdiDeleteObjectApp( hfont );
+ }
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -164,6 +164,7 @@
+ extern HBRUSH get_55aa_brush(void);
+ extern DWORD get_dialog_base_units(void);
+ extern LONG get_char_dimensions( HDC hdc, TEXTMETRICW *metric, int *height );
++extern LONG font_list_serial;
+ extern HBITMAP get_display_bitmap(void);
+ extern void reload_desk_wallpaper( HWND hwnd );
+ extern void reload_nc_metrics( HWND hwnd );
