@@ -16,7 +16,7 @@ static DWORD *src_bits;
 
 static HBITMAP dib(HDC dc, int width, int height, DWORD **bits)
 {
-    BITMAPINFO info = {{sizeof(info.bmiHeader)}};
+    BITMAPINFO info = {.bmiHeader.biSize = sizeof(info.bmiHeader)};
     info.bmiHeader.biWidth = width;
     info.bmiHeader.biHeight = -height;
     info.bmiHeader.biPlanes = 1;
@@ -30,8 +30,9 @@ int main(void)
 {
     static const struct { int x, y, w, h, sx, sy, sw, sh; BOOL clip, advanced; } tests[] =
     {
-        {5, 6, 40, 30, 0, 0, 40, 30}, {5, 6, 20, 17, 3, 4, 20, 17, TRUE}, {-7, -5, 40, 30, 0, 0, 40, 30},
-        {5, 6, 90, 11, 0, 0, 40, 30}, {5, 6, 13, 80, 2, 1, 30, 20, TRUE}, {5, 6, 40, 30, 0, 0, 40, 30, FALSE, TRUE},
+        {5, 6, 40, 30, 0, 0, 40, 30, FALSE, FALSE}, {5, 6, 20, 17, 3, 4, 20, 17, TRUE, FALSE},
+        {-7, -5, 40, 30, 0, 0, 40, 30, FALSE, FALSE}, {5, 6, 90, 11, 0, 0, 40, 30, FALSE, FALSE},
+        {5, 6, 13, 80, 2, 1, 30, 20, TRUE, FALSE}, {5, 6, 40, 30, 0, 0, 40, 30, FALSE, TRUE},
         {90, 70, 60, 60, 0, 0, 10, 10, TRUE, TRUE},
     };
     static DWORD got[DW * DH], start[DW * DH];
