@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Activate a program's window, not the taskbar, after a topmost one
+
+Purpose: when a window that is always on top is closed, the window below gets
+the focus.
+Before: the next window that can be activated was taken. Below Task Manager,
+which is topmost, that is the taskbar: no window was active, and Alt+F4 pressed
+again went to the shell, which asked whether to turn off the computer.
+Change: windows that are no tool windows (or have WS_EX_APPWINDOW) and can be
+activated come first, from the closed one down and then from the top. Tool
+windows, as the taskbar and the desktop are, follow as before when there is
+none.
+Evidence: with a folder and Notepad open, closing Task Manager in XP and 2000
+left nothing active and activates Notepad now; closing other programs and
+minimizing activate the same windows as before in the four shells.
+Scope: the external shells.
+---
+ dlls/win32u/window.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 6a1c1945..e1273dff 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5189,6 +5189,17 @@ static BOOL is_top_window( HWND hwnd )
+     return FALSE;
+ }
+ 
++/* win4wine: a window that takes over from a closed or minimized one before the tool
++ * windows do: the taskbar is the next one below a topmost window */
++static BOOL is_program_window( HWND hwnd )
++{
++    DWORD ex_style;
++
++    if (!can_activate_window( hwnd )) return FALSE;
++    ex_style = get_window_long( hwnd, GWL_EXSTYLE );
++    return (ex_style & WS_EX_APPWINDOW) || !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
++}
++
+ static void activate_other_window( HWND hwnd )
+ {
+     activate_other_window_from( hwnd, FALSE );
+@@ -5207,6 +5218,15 @@ static void activate_other_window_from( HWND hwnd, BOOL from_taskbar )
+         if (can_activate_window( hwnd_to )) goto done;
+     }
+ 
++    if (win4wine_external_shell())
++    {
++        for (hwnd_to = hwnd; (hwnd_to = get_window_relative( hwnd_to, GW_HWNDNEXT )); )
++            if (is_program_window( hwnd_to )) goto done;
++        for (hwnd_to = get_window_relative( get_desktop_window(), GW_CHILD ); hwnd_to && hwnd_to != hwnd;
++             hwnd_to = get_window_relative( hwnd_to, GW_HWNDNEXT ))
++            if (is_program_window( hwnd_to )) goto done;
++    }
++
+     hwnd_to = hwnd;
+     for (;;)
+     {
