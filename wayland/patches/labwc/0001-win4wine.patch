@@ -102,11 +102,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2660 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2665 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 ++++--
- 27 files changed, 4068 insertions(+), 130 deletions(-)
+ 27 files changed, 4073 insertions(+), 130 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1300,7 +1300,7 @@ new file mode 100644
 index 0000000..cb2c115
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2660 @@
+@@ -0,0 +1,2665 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1383,6 +1383,7 @@ index 0000000..cb2c115
 +	uint32_t hwnd;
 +	char wclass[32];
 +	unsigned int pending;       /* outstanding property replies */
++	bool settled;               /* reclassified since its class or HWND last changed */
 +	bool no_activation;         /* _NET_WM_USER_TIME 0: Wine shows it without activating it */
 +	bool activate_on_map;       /* Wine asked to activate it before it was mapped */
 +	bool show_without_focus;    /* restored by the proxy's "show": mapped without the focus */
@@ -1575,7 +1576,7 @@ index 0000000..cb2c115
 +{
 +	char path[4096], tmp[4096];
 +	snprintf(path, sizeof(path), "%s/%s", w.ipc, name);
-+	snprintf(tmp, sizeof(tmp), "%s/%s.labwc", w.ipc, name);
++	snprintf(tmp, sizeof(tmp), "%s/%s.tmp", w.ipc, name);
 +	FILE *f = fopen(tmp, "w");
 +	if (!f) {
 +		return;
@@ -1860,6 +1861,7 @@ index 0000000..cb2c115
 +	xcb_flush(w.x);
 +}
 +
++static enum win4wine_kind classify(struct view *view, struct win4wine_view *data);
 +static void reclassify(struct view *view);
 +
 +static void
@@ -1964,9 +1966,11 @@ index 0000000..cb2c115
 +	void *value = reply ? xcb_get_property_value(reply) : NULL;
 +	if (request->atom == w.atom_class) {
 +		int n = length < (int)sizeof(data->wclass) - 1 ? length : (int)sizeof(data->wclass) - 1;
++		data->settled = false;
 +		memcpy(data->wclass, value, n);
 +		data->wclass[n] = '\0';
 +	} else if (request->atom == w.atom_hwnd) {
++		data->settled = false;
 +		data->hwnd = length >= 4 ? *(uint32_t *)value : 0;
 +	} else if (request->atom == w.atom_user_time) {
 +		data->no_activation = length >= 4 && !*(uint32_t *)value;
@@ -1977,8 +1981,15 @@ index 0000000..cb2c115
 +			store_icon(data, NULL, 0);
 +		}
 +	}
-+	if (!data->pending) {
++	/*
++	 * Wine writes _NET_WM_USER_TIME for every key and click: nothing else
++	 * follows from it.
++	 */
++	if (!data->pending && (!data->settled || classify(view, data) != data->kind)) {
++		data->settled = true;
 +		reclassify(view);
++	} else if (request->atom == w.atom_user_time) {
++		return;
 +	}
 +	win4wine_changed();
 +}
@@ -2290,7 +2301,7 @@ index 0000000..cb2c115
 +}
 +
 +static void
-+append_x_windows(struct wlr_scene_tree *tree, xcb_window_t **ids, size_t *count)
++append_x_windows(struct wlr_scene_tree *tree, struct wlr_xwayland_surface **surfaces, size_t *count)
 +{
 +	struct wlr_scene_node *node;
 +	wl_list_for_each(node, &tree->children, link) {
@@ -2300,8 +2311,7 @@ index 0000000..cb2c115
 +		}
 +		struct view *view = desc->data;
 +		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && !hidden(view)) {
-+			*ids = xrealloc(*ids, (*count + 1) * sizeof(**ids));
-+			(*ids)[(*count)++] = xwayland_surface_from_view(view)->window_id;
++			surfaces[(*count)++] = xwayland_surface_from_view(view);
 +		}
 +	}
 +}
@@ -2321,26 +2331,21 @@ index 0000000..cb2c115
 +static void
 +sync_x_stacking(void)
 +{
-+	xcb_window_t *ids = NULL;
-+	size_t count = 0;
++	size_t below, count = 0;
 +	struct view *view;
-+	wl_list_for_each(view, &w.server->views, link) {
++	struct wlr_xwayland_surface **surfaces =
++		xmalloc((wl_list_length(&w.server->views) + 1) * sizeof(*surfaces));
++	wl_list_for_each_reverse(view, &w.server->views, link) {
 +		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && hidden(view)) {
-+			wlr_xwayland_surface_restack(xwayland_surface_from_view(view), NULL,
-+				XCB_STACK_MODE_BELOW);
++			surfaces[count++] = xwayland_surface_from_view(view);
 +		}
 +	}
-+	append_x_windows(w.server->view_tree_always_on_bottom, &ids, &count);
-+	append_x_windows(w.server->workspaces.current->tree, &ids, &count);
-+	append_x_windows(w.server->view_tree_always_on_top, &ids, &count);
-+	for (size_t i = 0; i < count; i++) {
-+		view = view_for_id(ids[i]);
-+		if (view) {
-+			wlr_xwayland_surface_restack(xwayland_surface_from_view(view), NULL,
-+				XCB_STACK_MODE_ABOVE);
-+		}
-+	}
-+	free(ids);
++	below = count;
++	append_x_windows(w.server->view_tree_always_on_bottom, surfaces, &count);
++	append_x_windows(w.server->workspaces.current->tree, surfaces, &count);
++	append_x_windows(w.server->view_tree_always_on_top, surfaces, &count);
++	wlr_xwayland_surfaces_set_order(surfaces, below, count);
++	free(surfaces);
 +}
 +
 +/*

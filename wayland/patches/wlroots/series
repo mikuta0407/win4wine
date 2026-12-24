@@ -3,3 +3,4 @@
 0003-scene-shape-pixels.patch
 0004-xwayland-active-window.patch
 0005-libinput-unknown-switch.patch
+0006-xwayland-set-order.patch

@@ -68,7 +68,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
   （`GSETTINGS_SCHEMA_DIR`。利用者が設定した並びはそのまま使います）。
 - Wine の窓の種類（`_WIN4WINE_CLASS`、`_WIN4WINE_HWND`）は labwc 自身の X の接続で読みます。XP のデスクトップは一番下、
   タスクバー・スタートメニュー・最前面の窓（とその所有する窓）は上に置き、X の重なり順も合わせます（Xwayland はポインターの
-  下の窓を X の重なり順で決めるためです）。
+  下の窓を X の重なり順で決めるためです）。X に並べ直しを頼むのは、順番が違う窓だけです（wlroots のパッチ 0006）。
 - Alt+Tab は XP の切り替え窓に、Windows キーと Ctrl+Esc は Linux の窓の上でも XP のシェルに送ります。タスクバーの分は
   作業領域から除きます。
 - Print Screen と Alt+Print Screen は `rc.xml` のキーの割り当てで `screenshot` を起動します（X11 と同じくクリップボードへ）。

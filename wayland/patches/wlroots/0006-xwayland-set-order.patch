@@ -1,0 +1,140 @@
+From: win4wine
+Subject: [PATCH] xwayland: stack windows in one step, ask only for used properties
+
+Purpose: less work for each key, click and window change.
+Before: a compositor that keeps X's stacking like its scene's had to raise
+every window in turn, and _NET_CLIENT_LIST_STACKING was written for each: every
+Wine thread woke up each time. For each changed property the XWM waited for
+Xwayland's answer, also for those it does not use (_NET_WM_USER_TIME, which
+Wine writes for each key).
+Change: wlr_xwayland_surfaces_set_order() takes the whole order, moves only
+what is out of place and writes the list once; a property that
+read_surface_property() does not use is not asked for.
+---
+diff --git a/include/wlr/xwayland/xwayland.h b/include/wlr/xwayland/xwayland.h
+--- a/include/wlr/xwayland/xwayland.h
++++ b/include/wlr/xwayland/xwayland.h
+@@ -251,6 +251,14 @@ void wlr_xwayland_surface_activate(struc
+ void wlr_xwayland_surface_restack(struct wlr_xwayland_surface *surface,
+ 	struct wlr_xwayland_surface *sibling, enum xcb_stack_mode_t mode);
+ 
++/**
++ * win4wine: restack the first `below` surfaces under all the others and the
++ * rest over them, each part from bottom to top. Only surfaces out of order
++ * move, and _NET_CLIENT_LIST_STACKING is written once, if anything moved.
++ */
++void wlr_xwayland_surfaces_set_order(struct wlr_xwayland_surface **surfaces,
++	size_t below, size_t count);
++
+ void wlr_xwayland_surface_configure(struct wlr_xwayland_surface *surface,
+ 	int16_t x, int16_t y, uint16_t width, uint16_t height);
+ 
+diff --git a/xwayland/xwm.c b/xwayland/xwm.c
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -1157,6 +1157,68 @@ void wlr_xwayland_surface_restack(struct
+ 	xcb_flush(xwm->xcb_conn);
+ }
+ 
++void wlr_xwayland_surfaces_set_order(struct wlr_xwayland_surface **surfaces,
++		size_t below, size_t count) {
++	if (count == 0) {
++		return;
++	}
++	struct wlr_xwm *xwm = surfaces[0]->xwm;
++	size_t total = wl_list_length(&xwm->surfaces_in_stack_order), n = 0;
++	struct wlr_xwayland_surface *xsurface;
++	struct wlr_xwayland_surface **order = calloc(total + 1, sizeof(*order));
++	if (order == NULL) {
++		return;
++	}
++	// The wanted order; surfaces that are not given stay between the two parts
++	for (size_t i = 0; i < below; i++) {
++		if (!wl_list_empty(&surfaces[i]->stack_link)) {
++			order[n++] = surfaces[i];
++		}
++	}
++	wl_list_for_each(xsurface, &xwm->surfaces_in_stack_order, stack_link) {
++		size_t i = 0;
++		while (i < count && surfaces[i] != xsurface) {
++			i++;
++		}
++		if (i == count) {
++			order[n++] = xsurface;
++		}
++	}
++	for (size_t i = below; i < count; i++) {
++		if (!wl_list_empty(&surfaces[i]->stack_link)) {
++			order[n++] = surfaces[i];
++		}
++	}
++	assert(n == total);
++
++	// From the top, so that a raised window is one request
++	bool moved = false;
++	struct wl_list *above = &xwm->surfaces_in_stack_order;
++	for (size_t i = n; i-- > 0; above = &order[i]->stack_link) {
++		if (above->prev == &order[i]->stack_link) {
++			continue;
++		}
++		// The topmost goes above the topmost managed surface, not above
++		// override_redirect windows (see wlr_xwayland_surface_restack)
++		struct wlr_xwayland_surface *sibling = i + 1 < n ? order[i + 1] :
++			wl_container_of(above->prev, sibling, stack_link);
++		uint32_t values[] = {
++			sibling->window_id,
++			i + 1 < n ? XCB_STACK_MODE_BELOW : XCB_STACK_MODE_ABOVE,
++		};
++		xcb_configure_window(xwm->xcb_conn, order[i]->window_id,
++			XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, values);
++		wl_list_remove(&order[i]->stack_link);
++		wl_list_insert(above->prev, &order[i]->stack_link);
++		moved = true;
++	}
++	free(order);
++	if (moved) {
++		xwm_set_net_client_list_stacking(xwm);
++		xcb_flush(xwm->xcb_conn);
++	}
++}
++
+ static void xwm_handle_map_request(struct wlr_xwm *xwm,
+ 		xcb_map_request_event_t *ev) {
+ 	struct wlr_xwayland_surface *xsurface = lookup_surface(xwm, ev->window);
+@@ -1197,10 +1259,35 @@ static void xwm_handle_unmap_notify(stru
+ 	}
+ }
+ 
++// win4wine: whether read_surface_property() uses this property
++static bool reads_property(struct wlr_xwm *xwm, xcb_atom_t property) {
++	const xcb_atom_t properties[] = {
++		XCB_ATOM_WM_CLASS,
++		XCB_ATOM_WM_NAME,
++		XCB_ATOM_WM_TRANSIENT_FOR,
++		xwm->atoms[NET_WM_NAME],
++		xwm->atoms[NET_WM_WINDOW_TYPE],
++		xwm->atoms[WM_PROTOCOLS],
++		xwm->atoms[NET_WM_STATE],
++		xwm->atoms[WM_HINTS],
++		xwm->atoms[WM_NORMAL_HINTS],
++		xwm->atoms[MOTIF_WM_HINTS],
++		xwm->atoms[NET_WM_STRUT_PARTIAL],
++		xwm->atoms[WM_WINDOW_ROLE],
++		xwm->atoms[NET_STARTUP_ID],
++	};
++	for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
++		if (properties[i] == property) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static void xwm_handle_property_notify(struct wlr_xwm *xwm,
+ 		xcb_property_notify_event_t *ev) {
+ 	struct wlr_xwayland_surface *xsurface = lookup_surface(xwm, ev->window);
+-	if (xsurface == NULL) {
++	if (xsurface == NULL || !reads_property(xwm, ev->atom)) {
+ 		return;
+ 	}
+ 
