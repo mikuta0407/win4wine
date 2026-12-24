@@ -1,0 +1,145 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wow64: Call 32-bit window procedures with fewer system calls
+
+Purpose: a call from Wine's Unix side to a 32-bit program (every window
+procedure that SetWindowPos, painting and so on lead to) takes a third of the
+time.
+Wine before: one such call made five more system calls: one to read the 32-bit
+registers, two to set them, and, because longjmp unwinds the stack with
+RtlUnwind, one NtContinue, next to the NtCallbackReturn that is needed.
+Change: wow64cpu reads and writes the integer, control and segment registers
+of the own thread in its CPU area, where ntdll's Unix side does it too; other
+threads, and the floating point and debug registers, still go through ntdll.
+wow64 restores the registers of the jump buffer without unwinding: the frames
+in between are its own and have no termination handler.
+Evidence: tests/callback-context.exe: 2.05 -> 0.67 us per call. Opening a
+folder in XP's Explorer makes about 1200 of them in the window's thread.
+Wine's 32-bit ntdll:exception, ntdll:thread, kernel32:debugger, user32:class
+and user32:dialog have the same failures as before.
+Scope: all 32-bit programs.
+---
+diff --git a/dlls/wow64/syscall.c b/dlls/wow64/syscall.c
+--- a/dlls/wow64/syscall.c
++++ b/dlls/wow64/syscall.c
+@@ -1272,7 +1272,14 @@
+             pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
+ 
+             if (!setjmp( frame.jmpbuf ))
++            {
++#ifdef __x86_64__
++                /* Restore the registers without unwinding: there are only our own frames in
++                 * between, and none with a termination handler. */
++                ((_JUMP_BUFFER *)&frame.jmpbuf)->Frame = 0;
++#endif
+                 cpu_simulate();
++            }
+             else
+                 pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &orig_ctx );
+         }
+diff --git a/dlls/wow64cpu/cpu.c b/dlls/wow64cpu/cpu.c
+--- a/dlls/wow64cpu/cpu.c
++++ b/dlls/wow64cpu/cpu.c
+@@ -385,12 +385,60 @@
+ }
+ 
+ 
++/* The integer, control and segment registers of the current thread are in its CPU
++ * area, which needs no system call. Every window procedure of a 32-bit program is
++ * called with one read and two writes of these. */
++static I386_CONTEXT *get_own_cpu_area( HANDLE thread, const I386_CONTEXT *ctx )
++{
++    USHORT machine;
++    void *area;
++
++    if (thread != GetCurrentThread() || (ctx->ContextFlags & ~CONTEXT_I386_FULL)) return NULL;
++    if (RtlWow64GetCurrentCpuArea( &machine, &area, NULL )) return NULL;
++    return machine == IMAGE_FILE_MACHINE_I386 ? area : NULL;
++}
++
++
+ /**********************************************************************
+  *           BTCpuGetContext  (wow64cpu.@)
+  */
+ NTSTATUS WINAPI BTCpuGetContext( HANDLE thread, HANDLE process, void *unknown, I386_CONTEXT *ctx )
+ {
+-    return RtlWow64GetThreadContext( thread, ctx );
++    const I386_CONTEXT *area = get_own_cpu_area( thread, ctx );
++    DWORD flags = ctx->ContextFlags & ~CONTEXT_i386;
++
++    if (!area) return RtlWow64GetThreadContext( thread, ctx );
++
++    /* cf. get_thread_wow64_context in ntdll */
++    if (flags & CONTEXT_I386_INTEGER)
++    {
++        ctx->Eax = area->Eax;
++        ctx->Ebx = area->Ebx;
++        ctx->Ecx = area->Ecx;
++        ctx->Edx = area->Edx;
++        ctx->Esi = area->Esi;
++        ctx->Edi = area->Edi;
++        ctx->ContextFlags |= CONTEXT_I386_INTEGER;
++    }
++    if (flags & CONTEXT_I386_CONTROL)
++    {
++        ctx->Esp    = area->Esp;
++        ctx->Ebp    = area->Ebp;
++        ctx->Eip    = area->Eip;
++        ctx->EFlags = area->EFlags;
++        ctx->SegCs  = LOWORD(area->SegCs);
++        ctx->SegSs  = LOWORD(area->SegSs);
++        ctx->ContextFlags |= CONTEXT_I386_CONTROL;
++    }
++    if (flags & CONTEXT_I386_SEGMENTS)
++    {
++        ctx->SegDs = ds64_sel;
++        ctx->SegEs = ds64_sel;
++        ctx->SegFs = LOWORD(area->SegFs);
++        ctx->SegGs = ds64_sel;
++        ctx->ContextFlags |= CONTEXT_I386_SEGMENTS;
++    }
++    return STATUS_SUCCESS;
+ }
+ 
+ 
+@@ -399,7 +447,40 @@
+  */
+ NTSTATUS WINAPI BTCpuSetContext( HANDLE thread, HANDLE process, void *unknown, I386_CONTEXT *ctx )
+ {
+-    return RtlWow64SetThreadContext( thread, ctx );
++    I386_CONTEXT *area = get_own_cpu_area( thread, ctx );
++    DWORD flags = ctx->ContextFlags & ~CONTEXT_i386;
++
++    if (!area) return RtlWow64SetThreadContext( thread, ctx );
++
++    /* cf. set_thread_wow64_context in ntdll */
++    if (flags & CONTEXT_I386_INTEGER)
++    {
++        area->Eax = ctx->Eax;
++        area->Ebx = ctx->Ebx;
++        area->Ecx = ctx->Ecx;
++        area->Edx = ctx->Edx;
++        area->Esi = ctx->Esi;
++        area->Edi = ctx->Edi;
++    }
++    if (flags & CONTEXT_I386_CONTROL)
++    {
++        WOW64_CPURESERVED *cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
++
++        area->Esp    = ctx->Esp;
++        area->Ebp    = ctx->Ebp;
++        area->Eip    = ctx->Eip;
++        area->EFlags = ctx->EFlags;
++        area->SegCs  = ctx->SegCs;
++        area->SegSs  = ctx->SegSs;
++        cpu->Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
++    }
++    if (flags & CONTEXT_I386_SEGMENTS)  /* %fs stays that of the TEB */
++    {
++        area->SegDs = ds64_sel;
++        area->SegEs = ds64_sel;
++        area->SegGs = ds64_sel;
++    }
++    return STATUS_SUCCESS;
+ }
+ 
+ 
