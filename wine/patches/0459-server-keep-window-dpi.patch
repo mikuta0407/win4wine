@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: Keep a window's DPI when set_window_pos gives none
+
+Purpose: starting a program does not repaint the whole screen.
+Wine before: the X11 (and Mac) driver's SetDesktopWindow gives the desktop
+window its size without a monitor DPI, and the server kept the 0. With that
+DPI it told the next process an empty rectangle for the desktop window; the
+process took it for a desktop that is not set up yet, and set the size again,
+which repaints every window. So did each process and each of its threads with
+windows, for as long as nobody else moved the desktop window: whether that
+happens at the start of a session is a matter of timing.
+Change: 0 leaves the DPI as it was.
+Evidence: on a laptop with such a session, each folder window repainted the
+whole screen twice before it appeared; now not at all, and a small folder is
+there after 830 instead of 1020 ms.
+Scope: every program.
+---
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -2819,7 +2819,9 @@ DECL_HANDLER(set_window_pos)
+     win->paint_flags = (win->paint_flags & ~PAINT_CLIENT_FLAGS) | (req->paint_flags & PAINT_CLIENT_FLAGS);
+     if (win->paint_flags & PAINT_HAS_PIXEL_FORMAT) update_pixel_format_flags( win );
+ 
+-    win->monitor_dpi = req->monitor_dpi;
++    /* the drivers' SetDesktopWindow does not give one; with 0 the next process would get an
++     * empty rectangle for the desktop window, and set it again */
++    if (req->monitor_dpi) win->monitor_dpi = req->monitor_dpi;
+     old_style = win->style;
+     old_window = win->window_rect;
+     old_client = win->client_rect;
