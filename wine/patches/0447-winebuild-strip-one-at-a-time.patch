@@ -1,0 +1,36 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winebuild: Strip the installed modules one at a time
+
+Purpose: programs share Wine's DLLs in memory, with Wine from a release too.
+Wine before: "make install" with stripping, as releases are built, gives many
+modules to one strip command. MinGW's strip of binutils 2.44 (Debian 13)
+keeps the file alignment (4096) of the first and packs the sections of the
+others to 512 bytes. Such a section cannot be mapped, so every program reads
+its own copy into private memory: 1323 of the 1353 modules of v0.20.0.
+Change: one strip command for each module.
+Evidence: four modules stripped together: three have the alignment 512; one
+at a time: none, and the files are not larger than by the padding.
+Scope: only the installation of a stripped Wine; no change in the programs.
+---
+diff --git a/tools/winebuild/spec32.c b/tools/winebuild/spec32.c
+--- a/tools/winebuild/spec32.c
++++ b/tools/winebuild/spec32.c
+@@ -1445,9 +1445,15 @@
+ 
+     if (strip_command.count)  /* strip the files first */
+     {
+-        struct strarray args = strip_command;
+-        strarray_addall( &args, files );
+-        spawn( args );
++        /* one at a time: binutils 2.44 keeps the file alignment of the first file
++         * only, and sections off page boundaries cannot be mapped */
++        STRARRAY_FOR_EACH( file, &files )
++        {
++            struct strarray args = { 0 };
++            strarray_addall( &args, strip_command );
++            strarray_add( &args, file );
++            spawn( args );
++        }
+     }
+ 
+     STRARRAY_FOR_EACH( file, &files )

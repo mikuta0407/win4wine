@@ -103,6 +103,18 @@ for arch in "${archs[@]}"; do
     cp -p -- "$install/lib/wine/$arch-windows/comctl32_v6.dll" "$controls_tmp"
     mv -f -- "$controls_tmp" "$install/lib/wine/$arch-windows/win4wine-controls.dll"
 done
+# Every PE module needs the file alignment of a page (4096): Wine cannot map
+# another, and each program would read its own copy into memory. Stripping has
+# changed it before (patch 0447).
+echo '>>> Checking the alignment of the modules'
+unaligned=0
+for module in "$install"/lib/wine/*-windows/*; do
+    read -ra words < <(od -An -v -tu4 -w1024 -N1024 "$module")
+    (((words[0] & 0xffff) == 0x5a4d)) || continue  # MZ; not an import library
+    alignment=${words[(words[15] + 60) / 4]}
+    ((alignment >= 4096)) || { unaligned=$((unaligned + 1)); echo "$module: $alignment" >&2; }
+done
+((unaligned == 0)) || { echo "$unaligned modules would not be shared between programs" >&2; exit 1; }
 # The patches this install was built with, for scripts/setup.sh
 echo "$patches" > "$install/win4wine-patches"
 echo "$kind" > "$install/win4wine-build"  # no such file: made before releases, "debug"
