@@ -1,0 +1,60 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, uxtheme: Draw a scroll bar's arrows only when they change
+
+Purpose: less drawing while a program adds lines or items.
+Windows behavior: SetScrollInfo with redraw draws the track and the thumb
+even when it changes nothing, but the arrows only when they get enabled or
+disabled (measured on Windows XP by painting over the bar first).
+Wine before: the arrows were drawn each time; uxtheme drew them even when
+win32u asked for the interior only.
+Change: as on Windows, in both.
+Evidence: tests/scroll-bar-repaint.c gives the same as Windows XP; Wine's own
+tests; the same pixels in the four shells.
+Scope: every program.
+---
+diff --git a/dlls/win32u/scroll.c b/dlls/win32u/scroll.c
+--- a/dlls/win32u/scroll.c
++++ b/dlls/win32u/scroll.c
+@@ -1038,8 +1038,10 @@ done:
+         if (action & SA_SSI_SHOW && show_scroll_bar( hwnd, bar, TRUE, TRUE ))
+             return ret; /* NtUserSetWindowPos() already did the painting */
+ 
++        /* like Windows, draw the track and the thumb even when nothing changed,
++         * but the arrows only when they get enabled or disabled */
+         if (redraw)
+-            refresh_scroll_bar( hwnd, bar, TRUE, TRUE );
++            refresh_scroll_bar( hwnd, bar, !!(action & SA_SSI_REPAINT_ARROWS), TRUE );
+         else if (action & SA_SSI_REPAINT_ARROWS)
+             refresh_scroll_bar( hwnd, bar, TRUE, FALSE );
+ 
+diff --git a/dlls/uxtheme/scrollbar.c b/dlls/uxtheme/scrollbar.c
+--- a/dlls/uxtheme/scrollbar.c
++++ b/dlls/uxtheme/scrollbar.c
+@@ -156,11 +156,11 @@ void WINAPI UXTHEME_ScrollBarDraw(HWND h
+ 
+             partrect = *rect;
+             partrect.bottom = partrect.top + arrowsize;
+-            DrawThemeBackground(theme, dc, SBP_ARROWBTN, uparrowstate, &partrect, NULL);
++            if (draw_arrows) DrawThemeBackground(theme, dc, SBP_ARROWBTN, uparrowstate, &partrect, NULL);
+ 
+             partrect.bottom = rect->bottom;
+             partrect.top = partrect.bottom - arrowsize;
+-            DrawThemeBackground(theme, dc, SBP_ARROWBTN, downarrowstate, &partrect, NULL);
++            if (draw_arrows) DrawThemeBackground(theme, dc, SBP_ARROWBTN, downarrowstate, &partrect, NULL);
+ 
+             if (thumbpos > 0) {
+                 partrect.top = rect->top + arrowsize;
+@@ -232,11 +232,11 @@ void WINAPI UXTHEME_ScrollBarDraw(HWND h
+ 
+             partrect = *rect;
+             partrect.right = partrect.left + arrowsize;
+-            DrawThemeBackground(theme, dc, SBP_ARROWBTN, leftarrowstate, &partrect, NULL);
++            if (draw_arrows) DrawThemeBackground(theme, dc, SBP_ARROWBTN, leftarrowstate, &partrect, NULL);
+ 
+             partrect.right = rect->right;
+             partrect.left = partrect.right - arrowsize;
+-            DrawThemeBackground(theme, dc, SBP_ARROWBTN, rightarrowstate, &partrect, NULL);
++            if (draw_arrows) DrawThemeBackground(theme, dc, SBP_ARROWBTN, rightarrowstate, &partrect, NULL);
+ 
+             if (thumbpos > 0) {
+                 partrect.left = rect->left + arrowsize;

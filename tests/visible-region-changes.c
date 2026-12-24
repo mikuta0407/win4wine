@@ -158,7 +158,7 @@ int main(int argc, char **argv)
     {
         SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
         HANDLE step = CreateEventW(&sa, FALSE, FALSE, NULL), done = CreateEventW(&sa, FALSE, FALSE, NULL);
-        STARTUPINFOA si = {sizeof(si)};
+        STARTUPINFOA si = {.cb = sizeof(si)};
         PROCESS_INFORMATION info;
         char path[MAX_PATH], cmd[MAX_PATH + 64];
 

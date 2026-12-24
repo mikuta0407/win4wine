@@ -446,3 +446,6 @@
 0446-ntdll-server-own-ntsync-interface.patch
 0447-winebuild-strip-one-at-a-time.patch
 0448-winspool-no-network-look-at-start.patch
+0449-win32u-scroll-bar-arrows-when-changed.patch
+0450-comctl32-listview-add-items-faster.patch
+0451-uxtheme-external-open-theme-without-server.patch
