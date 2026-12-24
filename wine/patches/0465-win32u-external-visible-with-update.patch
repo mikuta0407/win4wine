@@ -1,0 +1,410 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, server: Get the visible region along with the update region
+
+Purpose: one request instead of two for each window that is erased or painted.
+Wine before: get_update_region found the next window to erase, and GetDCEx then
+asked for the visible region of that window with get_visible_region.
+Change: with UPDATE_VISIBLE the server adds the visible region for the window's
+usual DC to the update region. win32u keeps one such region for the next DC. It
+is used under the conditions of the region that a DC keeps already: the same
+window, flags and serials, and no window that was moved in between. Desktop and
+minimized windows, windows with a pixel format and regions that do not fit are
+asked for as before.
+Evidence: 183 instead of 212 requests for each step of resizing a folder of XP's
+Explorer, get_visible_region 17 instead of 44. tests/paint-visible.exe compares
+the regions given for painting with those of another DC while windows change at
+random; it finds a build that keeps the region too long. Wine's dce, class,
+dialog, win and msg tests give the same results as before.
+Scope: the external shells.
+---
+diff --git a/server/protocol.def b/server/protocol.def
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -2880,7 +2880,12 @@
+     user_handle_t  child;         /* child to repaint (or window itself) */
+     unsigned int   flags;         /* resulting update flags (see below) */
+     data_size_t    total_size;    /* total size of the resulting region */
+-    VARARG(region,rectangles);    /* list of rectangles for the region (in screen coords) */
++    unsigned int   vis_flags;     /* DCX flags of the visible region */
++    user_handle_t  top_win;       /* top window to clip against, 0 if there is no visible region */
++    struct rectangle top_rect;    /* top window visible rect with screen coords */
++    struct rectangle win_rect;    /* client rect in screen coords */
++    VARARG(region,rectangles,total_size); /* list of rectangles for the region (in screen coords) */
++    VARARG(visible,rectangles);   /* the child's visible region for painting its client area */
+ @END
+ #define UPDATE_NONCLIENT       0x001  /* get region for repainting non-client area */
+ #define UPDATE_ERASE           0x002  /* get region for erasing client area */
+@@ -2891,6 +2896,7 @@
+ #define UPDATE_NOREGION        0x040  /* don't return a region, only the flags */
+ #define UPDATE_DELAYED_ERASE   0x080  /* still needs erase after BeginPaint */
+ #define UPDATE_CLIPCHILDREN    0x100  /* remove clipped children from the update region */
++#define UPDATE_VISIBLE         0x200  /* return the visible region too if the client area is to be painted */
+ 
+ 
+ /* Update the z order of a window so that a given rectangle is fully visible */
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -3873,8 +3873,13 @@
+     user_handle_t  child;
+     unsigned int   flags;
+     data_size_t    total_size;
+-    /* VARARG(region,rectangles); */
+-    char __pad_20[4];
++    unsigned int   vis_flags;
++    user_handle_t  top_win;
++    struct rectangle top_rect;
++    struct rectangle win_rect;
++    /* VARARG(region,rectangles,total_size); */
++    /* VARARG(visible,rectangles); */
++    char __pad_60[4];
+ };
+ #define UPDATE_NONCLIENT       0x001
+ #define UPDATE_ERASE           0x002
+@@ -3885,6 +3890,7 @@
+ #define UPDATE_NOREGION        0x040
+ #define UPDATE_DELAYED_ERASE   0x080
+ #define UPDATE_CLIPCHILDREN    0x100
++#define UPDATE_VISIBLE         0x200
+ 
+ 
+ 
+@@ -7154,6 +7160,6 @@
+     struct get_shared_icon_reply get_shared_icon_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 940
++#define SERVER_PROTOCOL_VERSION 941
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -1629,7 +1629,11 @@
+ C_ASSERT( offsetof(struct get_update_region_reply, child) == 8 );
+ C_ASSERT( offsetof(struct get_update_region_reply, flags) == 12 );
+ C_ASSERT( offsetof(struct get_update_region_reply, total_size) == 16 );
+-C_ASSERT( sizeof(struct get_update_region_reply) == 24 );
++C_ASSERT( offsetof(struct get_update_region_reply, vis_flags) == 20 );
++C_ASSERT( offsetof(struct get_update_region_reply, top_win) == 24 );
++C_ASSERT( offsetof(struct get_update_region_reply, top_rect) == 28 );
++C_ASSERT( offsetof(struct get_update_region_reply, win_rect) == 44 );
++C_ASSERT( sizeof(struct get_update_region_reply) == 64 );
+ C_ASSERT( offsetof(struct update_window_zorder_request, window) == 12 );
+ C_ASSERT( offsetof(struct update_window_zorder_request, rect) == 16 );
+ C_ASSERT( sizeof(struct update_window_zorder_request) == 32 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -1958,7 +1958,12 @@
+     fprintf( stderr, " child=%08x", req->child );
+     fprintf( stderr, ", flags=%08x", req->flags );
+     fprintf( stderr, ", total_size=%u", req->total_size );
+-    dump_varargs_rectangles( ", region=", cur_size );
++    fprintf( stderr, ", vis_flags=%08x", req->vis_flags );
++    fprintf( stderr, ", top_win=%08x", req->top_win );
++    dump_rectangle( ", top_rect=", &req->top_rect );
++    dump_rectangle( ", win_rect=", &req->win_rect );
++    dump_varargs_rectangles( ", region=", min( cur_size, req->total_size ));
++    dump_varargs_rectangles( ", visible=", cur_size );
+ }
+ 
+ static void dump_update_window_zorder_request( const struct update_window_zorder_request *req )
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -3010,6 +3010,26 @@
+ 
+ 
+ /* get the visible region of a window */
++static void get_visible_rects( struct window *win, unsigned int flags, struct window *top,
++                               struct rectangle *top_rect, struct rectangle *win_rect )
++{
++    *top_rect = top->surface_rect;
++
++    if (!is_desktop_window(win))
++    {
++        *win_rect = (flags & DCX_WINDOW) ? win->window_rect : win->client_rect;
++        client_to_screen_rect( top->parent, top_rect );
++        client_to_screen_rect( win->parent, win_rect );
++    }
++    else
++    {
++        win_rect->left   = 0;
++        win_rect->top    = 0;
++        win_rect->right  = win->client_rect.right - win->client_rect.left;
++        win_rect->bottom = win->client_rect.bottom - win->client_rect.top;
++    }
++}
++
+ DECL_HANDLER(get_visible_region)
+ {
+     struct region *region;
+@@ -3025,22 +3045,8 @@
+         data = get_region_data_and_free( region, get_reply_max_size(), &reply->total_size );
+         if (data) set_reply_data_ptr( data, reply->total_size );
+     }
+-    reply->top_win  = top->handle;
+-    reply->top_rect = top->surface_rect;
+-
+-    if (!is_desktop_window(win))
+-    {
+-        reply->win_rect = (req->flags & DCX_WINDOW) ? win->window_rect : win->client_rect;
+-        client_to_screen_rect( top->parent, &reply->top_rect );
+-        client_to_screen_rect( win->parent, &reply->win_rect );
+-    }
+-    else
+-    {
+-        reply->win_rect.left   = 0;
+-        reply->win_rect.top    = 0;
+-        reply->win_rect.right  = win->client_rect.right - win->client_rect.left;
+-        reply->win_rect.bottom = win->client_rect.bottom - win->client_rect.top;
+-    }
++    reply->top_win = top->handle;
++    get_visible_rects( win, req->flags, top, &reply->top_rect, &reply->win_rect );
+     reply->paint_flags = win->paint_flags & PAINT_CLIENT_FLAGS;
+ }
+ 
+@@ -3107,6 +3113,55 @@
+ 
+ 
+ /* get a window update region */
++/* the flags that the client's GetDCEx gives get_visible_region for DCX_USESTYLE */
++static unsigned int get_paint_dc_flags( struct window *win )
++{
++    unsigned int flags = 0;
++
++    if (win->style & WS_CLIPSIBLINGS) flags |= DCX_CLIPSIBLINGS;
++    if (get_class_style( win->class ) & CS_PARENTDC) flags |= DCX_PARENTCLIP;
++    if ((win->style & WS_CLIPCHILDREN) && !(win->style & WS_MINIMIZE)) flags |= DCX_CLIPCHILDREN;
++    if (is_desktop_window( win->parent )) flags = (flags & ~DCX_PARENTCLIP) | DCX_CLIPSIBLINGS;
++    if (flags & (DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN)) flags &= ~DCX_PARENTCLIP;
++    return flags;
++}
++
++/* add the visible region of a window to the update region in the reply */
++static void add_visible_region( struct window *win, struct rectangle *data, struct get_update_region_reply *reply )
++{
++    data_size_t size = reply->total_size, visible_size;
++    struct rectangle *visible, *both;
++    struct region *region;
++    unsigned int flags;
++    struct window *top;
++
++    /* the rare cases are left to get_visible_region */
++    if (is_desktop_window( win ) || !win->class || (win->style & WS_MINIMIZE)) return;
++    if (win->paint_flags & PAINT_CLIENT_FLAGS) return;
++
++    flags = get_paint_dc_flags( win );
++    if (!(region = get_visible_region( win, flags ))) return;
++    map_win_region_to_screen( win, region );
++    if (!(visible = get_region_data_and_free( region, get_reply_max_size() - size, &visible_size )))
++    {
++        clear_error();
++        return;
++    }
++    if ((both = mem_alloc( size + visible_size )))
++    {
++        memcpy( both, data, size );
++        memcpy( (char *)both + size, visible, visible_size );
++        set_reply_data_ptr( both, size + visible_size );
++        free( data );
++        top = get_top_clipping_window( win );
++        reply->vis_flags = flags;
++        reply->top_win   = top->handle;
++        get_visible_rects( win, flags, top, &reply->top_rect, &reply->win_rect );
++    }
++    else clear_error();
++    free( visible );
++}
++
+ DECL_HANDLER(get_update_region)
+ {
+     struct rectangle *data;
+@@ -3162,6 +3217,8 @@
+         if (!(data = get_region_data_and_free( region, get_reply_max_size(),
+                                                &reply->total_size ))) return;
+         set_reply_data_ptr( data, reply->total_size );
++        if ((flags & UPDATE_VISIBLE) && (reply->flags & (UPDATE_ERASE | UPDATE_PAINT | UPDATE_INTERNALPAINT)))
++            add_visible_region( win, data, reply );
+     }
+ 
+     if (reply->flags & (UPDATE_PAINT|UPDATE_INTERNALPAINT)) /* validate everything */
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -60,6 +60,21 @@
+ /* changed when all kept visible regions are to be asked for again */
+ static LONG vis_rgn_serial;
+ 
++/* win4wine: the visible region that came with the last update region, for the DC
++ * that is taken next to erase or paint that window; protected by the user lock */
++static struct
++{
++    HRGN rgn;                  /* 0 if there is none */
++    HWND hwnd;
++    HWND top;
++    UINT flags;
++    LONG serial;               /* vis_rgn_serial */
++    UINT child_serial;
++    RECT win_rect;
++    RECT top_rect;
++    UINT change;               /* changed when a DC is invalidated */
++} paint_visible;
++
+ static struct list dce_list = LIST_INIT(dce_list);
+ 
+ static BOOL get_update_flags( HWND hwnd, HWND *child, UINT *flags );
+@@ -1083,6 +1098,23 @@
+ }
+ 
+ /***********************************************************************
++ *           take_paint_visible_region
++ *
++ * Get the visible region that came with the update region, if it is for this DC
++ * and nothing has changed since. Must be called with the user lock held.
++ */
++static HRGN take_paint_visible_region( HWND hwnd, UINT flags, HWND top, LONG serial, UINT child_serial )
++{
++    const UINT mask = DCX_WINDOW | DCX_PARENTCLIP | DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN;
++    HRGN rgn = paint_visible.rgn;
++
++    if (!rgn || paint_visible.hwnd != hwnd || paint_visible.top != top || paint_visible.serial != serial ||
++        paint_visible.child_serial != child_serial || paint_visible.flags != (flags & mask)) return 0;
++    paint_visible.rgn = 0;
++    return rgn;
++}
++
++/***********************************************************************
+  *           update_visible_region
+  *
+  * Set the visible region and X11 drawable for the DC associated to
+@@ -1126,7 +1158,16 @@
+                 top_rect = dce->vis_top_rect;
+                 kept = TRUE;
+             }
+-            else forget_visible_region( dce );
++            else
++            {
++                forget_visible_region( dce );
++                if ((vis_rgn = take_paint_visible_region( dce->hwnd, flags, top, all_serial, child_serial )))
++                {
++                    top_win  = top;
++                    win_rect = paint_visible.win_rect;
++                    top_rect = paint_visible.top_rect;
++                }
++            }
+             serial = dce->vis_change;
+             user_unlock();
+         }
+@@ -1519,6 +1560,10 @@
+     UINT context;
+     struct dce *dce;
+ 
++    if (paint_visible.rgn) NtGdiDeleteObjectApp( paint_visible.rgn );
++    paint_visible.rgn = 0;
++    paint_visible.change++;
++
+     if (!win->parent) return;
+ 
+     context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( win->handle ) );
+@@ -1810,10 +1855,30 @@
+  */
+ static HRGN get_update_region( HWND hwnd, UINT *flags, HWND *child )
+ {
+-    HRGN hrgn = 0;
++    HRGN hrgn = 0, visible = 0;
+     NTSTATUS status;
+     RGNDATA *data;
+     size_t size = 256;
++    HWND top = 0, top_win = 0, vis_hwnd = 0;
++    UINT req_flags = *flags, vis_flags = 0, child_serial = 0, change = 0;
++    RECT win_rect, top_rect;
++    LONG serial = 0;
++
++    /* win4wine: the window's DC is taken next, which needs its visible region */
++    if ((req_flags & UPDATE_ERASE) && win4wine_external_shell() && hwnd != get_desktop_window() &&
++        is_current_process_window( hwnd ))
++    {
++        top = NtUserGetAncestor( hwnd, GA_ROOT );
++        serial = ReadAcquire( &vis_rgn_serial );
++        if (get_foreign_child_serial( top, &child_serial ))
++        {
++            user_lock();
++            change = paint_visible.change;
++            user_unlock();
++            req_flags |= UPDATE_VISIBLE;
++            size = 512;
++        }
++    }
+ 
+     do
+     {
+@@ -1827,25 +1892,61 @@
+         {
+             req->window     = wine_server_user_handle( hwnd );
+             req->from_child = wine_server_user_handle( child ? *child : 0 );
+-            req->flags      = *flags;
++            req->flags      = req_flags;
+             wine_server_set_reply( req, data->Buffer, size );
+             if (!(status = wine_server_call( req )))
+             {
+-                size_t reply_size = wine_server_reply_size( reply );
++                size_t reply_size = wine_server_reply_size( reply ), update_size = reply_size;
++
++                if (reply->top_win) update_size = min( reply->total_size, reply_size );
+                 data->rdh.dwSize   = sizeof(data->rdh);
+                 data->rdh.iType    = RDH_RECTANGLES;
+-                data->rdh.nCount   = reply_size / sizeof(RECT);
+-                data->rdh.nRgnSize = reply_size;
++                data->rdh.nCount   = update_size / sizeof(RECT);
++                data->rdh.nRgnSize = update_size;
+                 hrgn = NtGdiExtCreateRegion( NULL, data->rdh.dwSize + data->rdh.nRgnSize, data );
+-                if (child) *child = wine_server_ptr_handle( reply->child );
++                vis_hwnd = wine_server_ptr_handle( reply->child );
++                if (reply->top_win)
++                {
++                    reply_size -= update_size;
++                    memmove( data->Buffer, data->Buffer + update_size, reply_size );
++                    data->rdh.nCount   = reply_size / sizeof(RECT);
++                    data->rdh.nRgnSize = reply_size;
++                    visible   = NtGdiExtCreateRegion( NULL, data->rdh.dwSize + data->rdh.nRgnSize, data );
++                    vis_flags = reply->vis_flags;
++                    top_win   = wine_server_ptr_handle( reply->top_win );
++                    win_rect  = wine_server_get_rect( reply->win_rect );
++                    top_rect  = wine_server_get_rect( reply->top_rect );
++                }
++                if (child) *child = vis_hwnd;
+                 *flags = reply->flags;
+             }
+-            else size = reply->total_size;
++            else size = reply->total_size + (req_flags & UPDATE_VISIBLE ? 256 : 0);
+         }
+         SERVER_END_REQ;
+         free( data );
+     } while (status == STATUS_BUFFER_OVERFLOW);
+ 
++    if (visible)
++    {
++        user_lock();
++        if (top_win == top && paint_visible.change == change)
++        {
++            HRGN old = paint_visible.rgn;
++
++            paint_visible.rgn          = visible;
++            paint_visible.hwnd         = vis_hwnd;
++            paint_visible.top          = top;
++            paint_visible.flags        = vis_flags;
++            paint_visible.serial       = serial;
++            paint_visible.child_serial = child_serial;
++            paint_visible.win_rect     = win_rect;
++            paint_visible.top_rect     = top_rect;
++            visible = old;
++        }
++        user_unlock();
++        if (visible) NtGdiDeleteObjectApp( visible );
++    }
++
+     if (status) RtlSetLastWin32Error( RtlNtStatusToDosError(status) );
+     return hrgn;
+ }

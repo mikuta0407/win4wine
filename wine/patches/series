@@ -462,3 +462,4 @@
 0462-winex11-external-resize-exposures.patch
 0463-uxtheme-external-copy-rows.patch
 0464-win32u-external-metrics-cache.patch
+0465-win32u-external-visible-with-update.patch

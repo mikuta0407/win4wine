@@ -170,6 +170,7 @@ compile "$out/callback-context-test.exe" -Wno-unused-parameter -std=gnu11 "$root
 compile "$out/handle-groups-test.exe" "$root/tests/handle-groups.c" -luser32
 compile "$out/metrics-cache-test.exe" "$root/tests/metrics-cache.c" -municode -lgdi32 -luser32
 compile "$out/window-order-test.exe" "$root/tests/window-order.c" -luser32
+compile "$out/paint-visible-test.exe" "$root/tests/paint-visible.c" -lgdi32 -luser32
 compile "$out/registry-values-list-test.exe" "$root/tests/registry-values-list.c"
 compile "$out/dll-overrides-change-test.exe" "$root/tests/dll-overrides-change.c"
 compile "$out/theme-parts-test.exe" "$root/tests/theme-parts.c" -luxtheme -lgdi32 -luser32
