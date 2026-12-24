@@ -494,7 +494,8 @@ static const char volume_script[] =
     "find \"${f%/*}\" -maxdepth 1 -type f -user \"$UID\" -name 'xpv*.tmp*' -mmin +1440 -delete 2>/dev/null\n"
     /* Looks every 5 s whether "alive" was written since the last look; no process is started for it. */
     "alive() {\n"
-    "  [ -e \"$a\" ] || return 1\n"
+    /* Once it is over it stays over: the outer loop asks again right after the inner one. */
+    "  [ -e \"$a\" ] && (( missed < 7 )) || return 1\n"
     "  (( SECONDS - looked < 5 )) && return 0\n"
     "  looked=$SECONDS\n"
     "  if [ ! -e \"$f.seen\" ] || [ \"$a\" -nt \"$f.seen\" ]; then missed=0; : > \"$f.seen\"; else (( ++missed < 7 )); fi\n"
