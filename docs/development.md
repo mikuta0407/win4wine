@@ -124,7 +124,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |
 | `tests/xterm_redraw.py`, `tests/wm_latency.py` | 再描画と遅れ |
-| `tests/wayland_compositor.py` | Wayland のセッションの labwc を Wine なしで（入れ子、倍率 1.5）: X の空間、作業領域、IPC、枠の対応、重なり順、最大化、最前面。`DISPLAY`（Xvfb）と `LABWC` を渡します |
+| `tests/wayland_compositor.py` | Wayland のセッションの labwc を Wine なしで（入れ子、倍率 1.5）: X の空間、作業領域、IPC、枠の対応、重なり順（キーやクリックで並べ直さないことも）、最大化、最前面。`DISPLAY`（Xvfb）と `LABWC` を渡します |
 | `tests/tray_host.py` | トレイの仲介（StatusNotifierItem と XEmbed） |
 | `tests/linux_apps.py` | Linux のアプリのスタートメニュー |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |

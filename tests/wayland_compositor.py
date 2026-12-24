@@ -9,6 +9,7 @@ applications):
 - the IPC: windows.tsv (with whether a window wants a frame), geometry.tsv, commands, frames paired from frames.tsv
 - stacking: the desktop at the bottom, the taskbar above windows, a frame right
   below its window, in the scene and in X's order (Xwayland picks by it)
+- no restacking for each key and click, and X's order after random changes
 - maximizing a framed window into the work area less its frame
 - the work area following the taskbar's size (Windows 7's small icons), with
   Wine's windows left where Wine put them and maximized windows fitted
@@ -21,6 +22,7 @@ applications):
 """
 import os
 from pathlib import Path
+import random
 import shutil
 import signal
 import subprocess
@@ -200,6 +202,66 @@ def run(d, ipc):
     wait(lambda: f'{native.id:x}\t1\t' in read('windows.tsv'), 'minimized')
     command(f'activate {native.id:x}')
     wait(lambda: f'{native.id:x}\t0\t' in read('windows.tsv'), 'activated again')
+
+    # Wine writes the time of each key and click on its window: the stacking,
+    # already right, is not written again. Then windows are activated and
+    # minimized at random: X's order follows (minimized ones below the desktop).
+    windows = [native] + [make(f'stack{i}', 300 + 20 * i, 300, 200, 100) for i in range(5)]
+    for w in windows[1:]:
+        wait(lambda: w.id in stacking(), 'a window for the stacking test')
+    time.sleep(.5)
+    root.change_attributes(event_mask=X.PropertyChangeMask)
+    d.sync()
+
+    def stacking_writes():
+        d.sync()
+        events = [d.next_event() for _ in range(d.pending_events())]
+        return sum(e.type == X.PropertyNotify and e.atom == atom('_NET_CLIENT_LIST_STACKING') for e in events)
+
+    stacking_writes()
+    for i in range(10):
+        windows[-1].change_property(atom('_NET_WM_USER_TIME'), Xatom.CARDINAL, 32, [1000 + i])
+        d.sync()
+        time.sleep(.02)
+    time.sleep(.3)
+    writes = stacking_writes()
+    assert not writes, ('stacking written for keys and clicks', writes)
+    chance = random.Random(203)
+    up = [i for i in stacking() if i in {w.id for w in windows}]
+    down = set()
+    writes = 0
+    for step in range(40):
+        time.sleep(.55)  # sooner, an activation may count as the answer to the last one
+        w = chance.choice(windows)
+        if w.id in up and len(up) > 2 and chance.random() < .4:
+            command(f'minimize {w.id:x}')
+            up.remove(w.id)
+            down.add(w.id)
+        else:
+            command(f'activate {w.id:x}')
+            up = [i for i in up if i != w.id] + [w.id]
+            down.discard(w.id)
+
+        def follows():
+            order = [i for i in stacking() if i != frame.id]
+            at = order.index(desktop.id)
+            seen = [i for i in order[at:] if i in up]
+            return (set(order[:at]) == down and order[-1] == dock.id
+                    and (seen == up or (w.id not in up and sorted(seen) == sorted(up))))
+        wait(follows, f'stacking after step {step}', 3, show=lambda: (stacking(), desktop.id, up, down))
+        up = [i for i in stacking() if i in up]  # the window activated after a minimized one
+        order = stacking()
+        if native.id in up:
+            assert order.index(frame.id) + 1 == order.index(native.id), ('frame below its window', step, order)
+        writes += stacking_writes()
+        if os.environ.get('W4W_TRACE'):
+            print('order', step, *[f'{i & 0xff:x}' for i in order])
+    print(f'{writes} stacking updates for 40 changes of {len(windows)} windows')
+    for w in windows[1:]:
+        w.unmap()
+    command(f'activate {native.id:x}')
+    wait(lambda: native.id in stacking() and stacking().index(native.id) > stacking().index(desktop.id), 'activated')
+    root.change_attributes(event_mask=0)
 
     # A Win32 topmost window stays above the others
     topmost = make('topmost', 50, 50, 200, 100, 'Topmost')
