@@ -1,0 +1,124 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Open a theme without asking the server
+
+Wine before: OpenThemeData, which runs for each title bar, menu and scroll bar
+that is drawn, looked at the event for theme changes (0087) and asked for the
+properties of no window: two or three requests to the server, 65 us.
+Change: the event is looked at only after some registry value changed (the
+count of 0413). A window's theme is stored only when it is another one.
+The server counts a change before the notifications (for the values that ntdll
+remembers, 0413) and once more after them, so that the event is set when
+uxtheme sees the count. 0.55 us.
+Evidence: tests/list-add-items.c (1000 lines in a list box 255 -> 122 ms);
+open windows follow a change to silver and to the classic style at once.
+Scope: the event exists in the external shells only.
+---
+diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -22,11 +22,15 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winbase.h"
+ #include "wingdi.h"
+ #include "winuser.h"
+ #include "winreg.h"
++#include "winternl.h"
++#include "ddk/wdm.h"
+ #include "vfwmsgs.h"
+ #include "uxtheme.h"
+ #include "vssym32.h"
+@@ -35,6 +39,7 @@
+ #include "msstyles.h"
+ 
+ #include "wine/debug.h"
++#include "wine/shared_changes.h"
+ #include "wine/win4wine.h"
+ #include "ntuser.h"
+ 
+@@ -59,6 +64,7 @@ static WCHAR szCurrentColor[64];
+ static WCHAR szCurrentSize[64];
+ static HKEY theme_manager_watch_key;
+ static HANDLE theme_change_event;
++static LONG theme_change_checked;  /* the count of registry changes when the event was last looked at */
+ static WPARAM theme_change_number;
+ 
+ struct user_api_hook user_api = {0};
+@@ -268,8 +274,15 @@ static BOOL CALLBACK UXTHEME_post_own_th
+ 
+ static void UXTHEME_RefreshTheme(void)
+ {
+-    if (!theme_change_event || WaitForSingleObject(theme_change_event, 0) != WAIT_OBJECT_0)
+-        return;
++    LONG values;
++
++    if (!theme_change_event) return;
++    /* This runs for every part that is drawn, and looking at the event asks
++     * the server: only after some registry value changed. */
++    values = ReadAcquire(&get_shared_changes((void *)0x7ffe0000)->registry_values);
++    if (values == ReadAcquire(&theme_change_checked)) return;
++    WriteRelease(&theme_change_checked, values);
++    if (WaitForSingleObject(theme_change_event, 0) != WAIT_OBJECT_0) return;
+ 
+     if (UXTHEME_ThemeConfigChanged())
+     {
+@@ -299,6 +312,7 @@ static void UXTHEME_InitThemeChangeWatch
+         theme_manager_watch_key = NULL;
+         return;
+     }
++    theme_change_checked = get_shared_changes((void *)0x7ffe0000)->registry_values - 1;
+     UXTHEME_ArmThemeChangeWatch();
+ }
+ 
+@@ -846,7 +860,7 @@ static HRESULT UXTHEME_SetWindowProperty
+ 
+ static LPWSTR UXTHEME_GetWindowProperty(HWND hwnd, ATOM aProp, LPWSTR pszBuffer, int dwLen)
+ {
+-    ATOM atValue = (ATOM)(size_t)GetPropW(hwnd, (LPCWSTR)MAKEINTATOM(aProp));
++    ATOM atValue = hwnd ? (ATOM)(size_t)GetPropW(hwnd, (LPCWSTR)MAKEINTATOM(aProp)) : 0;
+     if(atValue) {
+         if(GetAtomNameW(atValue, pszBuffer, dwLen))
+             return pszBuffer;
+@@ -885,7 +899,7 @@ static HTHEME open_theme_data(HWND hwnd,
+         if (pszUseClassList)
+             hTheme = MSSTYLES_OpenThemeClass(pszAppName, pszUseClassList, dpi);
+     }
+-    if(IsWindow(hwnd))
++    if(IsWindow(hwnd) && (!hTheme || GetPropW(hwnd, (LPCWSTR)MAKEINTATOM(atWindowTheme)) != hTheme))
+         SetPropW(hwnd, (LPCWSTR)MAKEINTATOM(atWindowTheme), hTheme);
+     TRACE(" = %p\n", hTheme);
+ 
+diff --git a/server/registry.c b/server/registry.c
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -761,7 +761,9 @@ static struct object *key_lookup_name( s
+     return grab_object( found );
+ }
+ 
+-/* What clients remember of values is void (uxtheme's font-profile.c). */
++/* What clients remember of values is void (uxtheme's font-profile.c). Counted
++ * before the notifications, so that whoever they wake does not use an old value,
++ * and after them: uxtheme's system.c looks at its event only after a count. */
+ static void key_values_changed(void)
+ {
+     if (user_shared_data)
+@@ -1432,6 +1434,7 @@ static void set_value( struct key *key,
+     if (key->flags & KEY_SYMLINK) key_names_changed();
+     key_values_changed();
+     touch_key( key, REG_NOTIFY_CHANGE_LAST_SET );
++    key_values_changed();
+     if (debug_level > 1) dump_operation( key, value, "Set" );
+ }
+ 
+@@ -1543,6 +1546,7 @@ static void delete_value( struct key *ke
+     if (key->flags & KEY_SYMLINK) key_names_changed();
+     key_values_changed();
+     touch_key( key, REG_NOTIFY_CHANGE_LAST_SET );
++    key_values_changed();
+ 
+     /* try to shrink the array */
+     nb_values = key->nb_values;
