@@ -437,7 +437,7 @@
 0437-server-write-the-registry-less-often-and-faster.patch
 0438-ntdll-read-a-folder-once-for-a-missing-name.patch
 0439-combase-find-a-started-server-sooner.patch
-0440-win32u-external-rest-between-empty-polls.patch
+0440-win32u-external-directuser-rests-between-steps.patch
 0441-kernelbase-shell-counters-in-shared-memory.patch
 0442-kernelbase-external-optical-drive-asked-once.patch
 0443-ntdll-server-calls-without-signal-masks.patch
@@ -452,3 +452,4 @@
 0452-ntdll-mui-lookup-without-server.patch
 0453-uxtheme-png-decoder-direct.patch
 0454-uxtheme-inactive-v4-theme.patch
+0455-ntdll-external-last-time-zone-first.patch
