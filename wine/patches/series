@@ -455,3 +455,4 @@
 0455-ntdll-external-last-time-zone-first.patch
 0456-kernelbase-drives-in-one-go.patch
 0457-ntdll-external-registry-values-in-lists.patch
+0458-win32u-faster-halftone-stretch.patch

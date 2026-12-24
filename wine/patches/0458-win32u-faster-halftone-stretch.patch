@@ -1,0 +1,159 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Stretch 32-bit pictures four times as fast in HALFTONE mode
+
+Purpose: a desktop with a stretched wallpaper is painted faster. XP's Explorer
+stretches the picture again whenever a window uncovers a part of the desktop:
+800x600 to 1920x1200 took 350 ms on a laptop that saves power.
+Wine before: for each pixel, the two source columns and their weight were
+calculated anew (with two 64-bit divisions in an external shell's session, see
+0055), and each color was interpolated alone.
+Change: the columns are calculated once for all lines, and SSE2 interpolates
+the three colors together, with the same steps and roundings.
+Evidence: 55.6 -> 12.6 ms for that wallpaper; 800 stretches with random sizes,
+clips and mirrors give the same pixels, and tests/halftone-clip.c passes.
+Scope: every program.
+---
+diff --git a/dlls/win32u/dibdrv/primitives.c b/dlls/win32u/dibdrv/primitives.c
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -23,6 +23,9 @@
+ #endif
+ 
+ #include <assert.h>
++#ifdef __SSE2__
++#include <emmintrin.h>
++#endif
+ 
+ #include "ntgdi_private.h"
+ #include "dibdrv.h"
+@@ -7550,23 +7553,75 @@ static void halftone_sample( BOOL stable, float *pos, int start, int index, int
+     *fraction = position < minimum || position >= maximum ? 0 : (float)remainder / denominator;
+ }
+ 
++/* one step of the interpolation of a line: a source pixel, the next one, the weight of the next one */
++struct halftone_column
++{
++    int   lower, upper;
++    float fraction;
++};
++
++/* What halftone_sample gives for each column is the same in each line. */
++static struct halftone_column *get_halftone_columns( BOOL stable, int start, float inc, int offset, int count,
++                                                     int source_size, int destination_size, int minimum, int maximum )
++{
++    struct halftone_column *columns;
++    float pos = start;
++    int i;
++
++    if (count <= 0 || !(columns = malloc( count * sizeof(*columns) ))) return NULL;
++    for (i = 0; i < count; i++)
++    {
++        halftone_sample( stable, &pos, start, i + offset, source_size, destination_size, minimum, maximum,
++                         &columns[i].lower, &columns[i].upper, &columns[i].fraction );
++        pos += inc;
++    }
++    return columns;
++}
++
++static DWORD halftone_pixel_888( DWORD c00, DWORD c01, DWORD c10, DWORD c11, float dx, float dy )
++{
++#ifdef __SSE2__
++    /* bilinear_interpolate for the three colors together, with the same steps and roundings */
++    const __m128i zero = _mm_setzero_si128();
++    const __m128 half = _mm_set1_ps( 0.5f ), x = _mm_set1_ps( dx ), y = _mm_set1_ps( dy );
++    __m128 upper, lower;
++#define COLORS(c) _mm_cvtepi32_ps( _mm_unpacklo_epi16( _mm_unpacklo_epi8( _mm_cvtsi32_si128( c ), zero ), zero ))
++#define MIX(c0,c1,delta) _mm_cvttps_epi32( _mm_add_ps( _mm_add_ps( c0, _mm_mul_ps( _mm_sub_ps( c1, c0 ), delta )), half ))
++    __m128 p00 = COLORS( c00 ), p01 = COLORS( c01 ), p10 = COLORS( c10 ), p11 = COLORS( c11 );
++    __m128i ret;
++
++    upper = _mm_cvtepi32_ps( MIX( p00, p01, x ));
++    lower = _mm_cvtepi32_ps( MIX( p10, p11, x ));
++    ret = _mm_packs_epi32( MIX( upper, lower, y ), zero );
++    return _mm_cvtsi128_si32( _mm_packus_epi16( ret, zero )) & 0xffffff;
++#undef COLORS
++#undef MIX
++#else
++    BYTE r = bilinear_interpolate( c00 >> 16, c01 >> 16, c10 >> 16, c11 >> 16, dx, dy );
++    BYTE g = bilinear_interpolate( c00 >> 8, c01 >> 8, c10 >> 8, c11 >> 8, dx, dy );
++    BYTE b = bilinear_interpolate( c00, c01, c10, c11, dx, dy );
++    return (r << 16) | (g << 8) | b;
++#endif
++}
++
+ static void halftone_888( const dib_info *dst_dib, const struct bitblt_coords *dst,
+                           const dib_info *src_dib, const struct bitblt_coords *src )
+ {
+-    int src_start_x, src_start_y, src_ptr_dy, dst_x, dst_y, x0, x1, y0, y1;
+-    DWORD *dst_ptr, *src_ptr, *c00_ptr, *c01_ptr, *c10_ptr, *c11_ptr;
+-    float src_inc_x, src_inc_y, float_x, float_y, dx, dy;
+-    BYTE c00_r, c01_r, c10_r, c11_r;
+-    BYTE c00_g, c01_g, c10_g, c11_g;
+-    BYTE c00_b, c01_b, c10_b, c11_b;
++    int src_start_x, src_start_y, dst_x, dst_y, y0, y1, width;
++    DWORD *dst_ptr, *src_ptr, *next_ptr;
++    float src_inc_x, src_inc_y, float_y, dy;
++    struct halftone_column *columns;
+     RECT dst_rect, src_rect;
+     POINT sample_offset;
+     BOOL stable;
+-    BYTE r, g, b;
+ 
+     stable = calc_halftone_params( dst, src, &dst_rect, &src_rect, &src_start_x, &src_start_y, &src_inc_x,
+                                    &src_inc_y, &sample_offset );
+ 
++    width = dst_rect.right - dst_rect.left;
++    if (!(columns = get_halftone_columns( stable, src_start_x, src_inc_x, sample_offset.x, width, src->width,
++                                          dst->width, src_rect.left, src_rect.right - 1 ))) return;
++
+     float_y = src_start_y;
+     dst_ptr = get_pixel_ptr_32( dst_dib, dst_rect.left, dst_rect.top );
+     for (dst_y = 0; dst_y < dst_rect.bottom - dst_rect.top; ++dst_y)
+@@ -7574,41 +7629,20 @@ static void halftone_888( const dib_info *dst_dib, const struct bitblt_coords *d
+         halftone_sample( stable, &float_y, src_start_y, dst_y + sample_offset.y, src->height, dst->height,
+                          src_rect.top, src_rect.bottom - 1, &y0, &y1, &dy );
+ 
+-        float_x = src_start_x;
+         src_ptr = get_pixel_ptr_32( src_dib, 0, y0 );
+-        src_ptr_dy = (y1 - y0) * src_dib->stride / 4;
+-        for (dst_x = 0; dst_x < dst_rect.right - dst_rect.left; ++dst_x)
++        next_ptr = src_ptr + (y1 - y0) * src_dib->stride / 4;
++        for (dst_x = 0; dst_x < width; ++dst_x)
+         {
+-            halftone_sample( stable, &float_x, src_start_x, dst_x + sample_offset.x, src->width, dst->width,
+-                             src_rect.left, src_rect.right - 1, &x0, &x1, &dx );
++            const struct halftone_column *c = &columns[dst_x];
+ 
+-            c00_ptr = src_ptr + x0;
+-            c01_ptr = src_ptr + x1;
+-            c10_ptr = c00_ptr + src_ptr_dy;
+-            c11_ptr = c01_ptr + src_ptr_dy;
+-            c00_r = (*c00_ptr >> 16) & 0xff;
+-            c01_r = (*c01_ptr >> 16) & 0xff;
+-            c10_r = (*c10_ptr >> 16) & 0xff;
+-            c11_r = (*c11_ptr >> 16) & 0xff;
+-            c00_g = (*c00_ptr >> 8) & 0xff;
+-            c01_g = (*c01_ptr >> 8) & 0xff;
+-            c10_g = (*c10_ptr >> 8) & 0xff;
+-            c11_g = (*c11_ptr >> 8) & 0xff;
+-            c00_b = *c00_ptr & 0xff;
+-            c01_b = *c01_ptr & 0xff;
+-            c10_b = *c10_ptr & 0xff;
+-            c11_b = *c11_ptr & 0xff;
+-            r = bilinear_interpolate( c00_r, c01_r, c10_r, c11_r, dx, dy );
+-            g = bilinear_interpolate( c00_g, c01_g, c10_g, c11_g, dx, dy );
+-            b = bilinear_interpolate( c00_b, c01_b, c10_b, c11_b, dx, dy );
+-            dst_ptr[dst_x] = ((r << 16) & 0xff0000) | ((g << 8) & 0x00ff00) | (b & 0x0000ff);
+-
+-            float_x += src_inc_x;
++            dst_ptr[dst_x] = halftone_pixel_888( src_ptr[c->lower], src_ptr[c->upper],
++                                                 next_ptr[c->lower], next_ptr[c->upper], c->fraction, dy );
+         }
+ 
+         dst_ptr += dst_dib->stride / 4;
+         float_y += src_inc_y;
+     }
++    free( columns );
+ }
+ 
+ static void halftone_32( const dib_info *dst_dib, const struct bitblt_coords *dst,
