@@ -445,3 +445,4 @@
 0445-uxtheme-compare-names-without-locale.patch
 0446-ntdll-server-own-ntsync-interface.patch
 0447-winebuild-strip-one-at-a-time.patch
+0448-winspool-no-network-look-at-start.patch
