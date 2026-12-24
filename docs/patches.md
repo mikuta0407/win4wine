@@ -658,7 +658,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0426 | conhost・kernelbase・shell32: ショートカットから開いたコンソールのタイトルを、ショートカットの表示名（Windows 7 の「Command Prompt.lnk」は desktop.ini の「コマンド プロンプト」）に、アイコンをショートカットの指定か、起動したプログラムのものにする（XP と Windows 7 で実測）。前は .lnk のパスがタイトルで、アイコンはどれも同じだった（`tests/console-link.c`） | 常に（32bit のシェルで system32 のアイコンを syswow64 から先に探すのは外部シェル） |
 
-### 描画と窓の動きの速さ（0427〜0455）
+### 描画と窓の動きの速さ（0427〜0457）
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
@@ -691,6 +691,8 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0453 | uxtheme: Windows 7 のテーマの PNG を読むたびに、レジストリから画像形式の一覧を作り直すのをやめ、PNG のデコーダーを直接作る。主な部品を全部描く時間が 120 → 55 ms（絵は同じ。`tests/theme-parts.c`） | 版 4 のテーマ |
 | 0454 | uxtheme: 使用中ではない Windows 7 のテーマを開くと（設定の画面の見本など）、XP のテーマとして読んでプログラムが落ちるのを直す。`tests/theme-file-class.c` | 版 4 のテーマ |
 | 0455 | ntdll: プログラムが起動するたびに、レジストリのタイムゾーンを名前順に全部調べるのをやめ、前回見つけたものを先に確かめる（小さいプログラムの起動で wineserver への要求が 1148 → 174 回）。条件が前回と違うときは、元どおり全部調べる。`tests/time-zone-lookup.sh` | 外部シェル |
+| 0456 | kernelbase: `GetLogicalDrives` が、オブジェクトを 1 個ずつではなくまとめて受け取る。XP のエクスプローラーの起動で要求が約 260 回減る | なし |
+| 0457 | ntdll・server: レジストリの値を順に読むとき、2 個目からはまとめて受け取り、どこかの値やキーが変わるまで使う（フォントの一覧は、起動するプログラムごとに約 190 回聞いていた）。DLL の読み込み順（DllOverrides）も同じ方法で読み、名前は手元で探す。`tests/registry-values-list.sh`、`tests/dll-overrides-change.c` | 外部シェル |
 
 ## 並び順の考え方
 
