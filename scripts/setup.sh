@@ -633,6 +633,29 @@ wine_built() {
     [[ -x $1/bin/wine ]] && [[ -f $1/lib/wine/x86_64-windows/win4wine-controls.dll ||
                                -f $1/lib/wine/i386-windows/win4wine-controls.dll ]]
 }
+# A session that runs keeps the Wine it runs from: a new one waits beside it,
+# as .local/wine-install.next, and the next login takes it (w4w wine-install).
+wine_next=$local/wine-install.next
+# in_use: a Wine runs in the prefix $prefix; one that is ending gets a few seconds
+in_use() {
+    local n
+    for n in 1 2 3 4 5 6; do
+        "$w4w" wine-install --prefix-in-use "$prefix" || return 1
+        sleep 1
+    done
+}
+# leave_settings: the theme, the DPI and the font smoothing cannot change under
+# a running session (only Windows 7's theme can)
+leave_settings() {
+    local left=()
+    [[ $theme_given == no || $shell == win7 ]] || left+=(--theme)
+    [[ -z $dpi ]] || left+=(--dpi)
+    [[ -z $smoothing ]] || left+=(--font-smoothing)
+    ((${#left[@]})) && in_use || return 0
+    printf 'The session is running, so %s changed nothing: log off and run this from a text console (see INSTALL.md)\n' "${left[*]}"
+    dpi= smoothing=
+    [[ $shell == win7 ]] || theme_given=no
+}
 # The release's Wine, built with this checkout's patches, as .local/wine-install
 wine_release() {
     local name=win4wine-wine-$release_tag archive unpack
@@ -658,9 +681,10 @@ wine_release() {
         rm -rf "$unpack"
         return 1
     fi
-    rm -rf "$local/wine-install"
-    mv "$unpack/$name" "$local/wine-install"
+    rm -rf "$wine_next"
+    mv "$unpack/$name" "$wine_next"
     rm -rf "$unpack" "$local/release-wine"
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
     wine_downloaded=yes
 }
 # The patches of this checkout; a build records those it was made with.
@@ -671,11 +695,21 @@ box64_wine() {
     [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] || return 0
     command -v box64 >/dev/null ||
         { printf 'Box64 runs Wine on ARM64: install box64 (see INSTALL.md) and run this again\n' >&2; exit 1; }
+    # Its programs name .local/wine-install, whichever Wine that is.
+    [[ $wine_waits == no || ! -x $local/wine-box64/bin/wine ]] || { wine=$local/wine-box64/bin/wine; return 0; }
     rm -rf "$local/wine-box64"
     "$root/scripts/box64-wine.sh" "$local/wine-install" "$local/wine-box64" \
         ${box64_libs:+--libs "$box64_libs"}
     wine=$local/wine-box64/bin/wine
 }
+# wine_current DIR: DIR is a Wine with this checkout's patches
+wine_current() { wine_built "$1" && [[ $(cat "$1/win4wine-patches" 2>/dev/null) == "$patches" ]]; }
+wine_waits=no
+if wine_current "$local/wine-install"; then
+    rm -rf "$wine_next"  # of another checkout
+elif wine_current "$wine_next"; then
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
+fi
 if [[ -n $prebuilt ]]; then
     wine_built "$prebuilt" ||
         { printf '%s is not a Wine install built by wine/build.sh\n' "$prebuilt" >&2; exit 1; }
@@ -683,10 +717,11 @@ if [[ -n $prebuilt ]]; then
     printf 'Using %s: %s\n' "$prebuilt" "$("$wine" --version)"
     [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) == "$patches" ]] ||
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
-elif wine_built "$local/wine-install" &&
-        [[ $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
+elif [[ $wine_waits == yes ]] || wine_current "$local/wine-install" || wine_release; then
     # Kept whatever its kind: a rebuild takes hours on a slow machine.
-    kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
+    new=$local/wine-install
+    [[ $wine_waits == no ]] || new=$wine_next
+    kind=$(cat "$new/win4wine-build" 2>/dev/null || echo debug)
     box64_wine
     if [[ -n ${wine_downloaded:-} ]]; then
         printf 'Downloaded: %s (the %s release'"'"'s build)\n' "$("$wine" --version)" "$release_tag"
@@ -708,7 +743,11 @@ else
     # Optimised, without debug symbols (wine/build.sh)
     JOBS=$jobs WIN4WINE_RELEASE=1 "$w4w" progress "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
         { tail -20 "$local/wine-build.log" >&2; printf 'Wine build failed; see .local/wine-build.log\n' >&2; exit 1; }
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
     "$wine" --version
+fi
+if [[ $wine_waits == yes ]]; then
+    printf 'Programs run from the present Wine (a session?): the next login after they end takes the new one\n'
 fi
 
 step 'Bridge'
@@ -793,6 +832,7 @@ if [[ $shell == xp ]]; then
         touch "$prefix/.theme-pending"
     fi
     [[ ! -f $prefix/.theme-pending ]] || theme_given=yes
+    leave_settings
     if [[ $theme_given == yes ]]; then
         WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' \
             "$w4w" display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" \
@@ -821,26 +861,17 @@ if [[ $shell == xp ]]; then
     # left column and Regional and Language Options, whose input languages
     # start as the system's keyboard layout. Again when they change or after
     # a Wine build.
-    if ! "$w4w" extras "$prefix" --check "$wine"; then
+    # They need the prefix to themselves: under a running session, the next
+    # login adds them (additions_wait, below).
+    if [[ $wine_waits == no ]] && "$w4w" extras "$prefix" --check "$wine"; then
+        printf 'XP Explorer additions: up to date\n'
+    elif [[ $wine_waits == yes ]] || in_use; then
+        printf 'XP Explorer additions: the next login adds them\n'
+    else
         printf 'Adding the XP Explorer additions (log: .local/prefix.log)\n'
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
-        xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
-            "$1/.local/bin/w4w" extras "$2" --wine "$3" &&
-            "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
-            "$1/.local/bin/w4w" pins "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
-            >> "$local/prefix.log" 2>&1 ||
-            { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
-        # The additions update the prefix after a Wine build, so XP's registry
-        # profile is outdated now. Write it here, as the login would (it takes
-        # minutes on a slow machine); their Wine has ended.
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" stage "$prefix" --wine "$wine" \
-            >> "$local/prefix.log" 2>&1 ||
+        "$root/scripts/xp-additions.sh" "$prefix" "$wine" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
-    else
-        printf 'XP Explorer additions: up to date\n'
     fi
 elif [[ $shell == win7 ]]; then
     step 'Windows 7 files'
@@ -864,6 +895,7 @@ elif [[ $shell == win7 ]]; then
 
     step 'Windows 7 shell prefix'
     prefix=$local/prefix-win7
+    leave_settings
     if [[ -f $prefix/win7-shell.json && $theme_given == yes ]]; then
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$wine" \
             >> "$local/prefix-win7.log" 2>&1 ||
@@ -904,6 +936,7 @@ elif [[ $shell == win2k ]]; then
 
     step 'Windows 2000 shell prefix'
     prefix=$local/prefix-win2k
+    leave_settings
     if [[ -f $prefix/win2k-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
@@ -938,6 +971,7 @@ else
 
     step 'ReactOS shell prefix'
     prefix=$local/prefix-reactos
+    leave_settings
     if [[ ! -f $prefix/reactos-shell.json ]]; then
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos create "$assets" "$prefix" \
@@ -957,6 +991,20 @@ else
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Setting the DPI failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
+    fi
+fi
+
+# The XP prefix's additions for the Wine to come, whichever shell this run is
+# for: the login applies them where this file is (session/supervisor.c).
+additions_wait=no
+if [[ -f $local/prefix/xp-shell.json ]]; then
+    new=$wine
+    [[ $wine_waits == no ]] || new=$wine_next/bin/wine
+    if "$w4w" extras "$local/prefix" --check "$new"; then
+        rm -f "$local/prefix/.additions-pending"
+    else
+        touch "$local/prefix/.additions-pending"
+        additions_wait=yes
     fi
 fi
 
@@ -1113,3 +1161,10 @@ elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+# Last, so that it is not missed
+if [[ $wine_waits == yes || $additions_wait == yes ]]; then
+    printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes ]] || echo ' to the XP shell')"
+    [[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out; the update finishes at the next login.\n'
+    printf 'That login shows its welcome screen for a minute or more, several minutes on a slow machine.\n'
+    printf 'Please wait, and do not turn the computer off. Later logins are as fast as before.\n'
+fi
