@@ -1,0 +1,256 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Keep more unused fonts, and follow added and removed fonts
+
+Purpose: programs that use many fonts and sizes in turn draw text faster, and a
+font that was just added is used at once.
+Wine before: about 10 unused fonts and 5 unused sets of glyphs were kept, so a
+program with more of them in turn made each one again every time. Both were found
+by the LOGFONT only: after AddFontResourceEx or AddFontMemResourceEx, a font that
+had been asked for earlier was still drawn with its stand-in.
+Change: 48 of each; beyond 5 sets, unused glyphs are kept only up to 2 MB in all.
+Both remember font_list_serial, which changes with each added or removed font.
+Evidence: creating a font, drawing 43 characters and deleting it takes 0.012 ms
+instead of 0.49 with 20 fonts in turn, 0.015 instead of 0.46 with 40, and as
+before (0.009) with 5; 30 to 50 KB for each font that is kept.
+tests/font-cache.exe: the pictures of 90 fonts are identical to those of the old
+build, also in random order from four threads; the old build fails for added
+fonts. Wine's gdi32 font and dc tests give the same results as before.
+Scope: the external shells.
+---
+diff --git a/dlls/win32u/dibdrv/graphics.c b/dlls/win32u/dibdrv/graphics.c
+--- a/dlls/win32u/dibdrv/graphics.c
++++ b/dlls/win32u/dibdrv/graphics.c
+@@ -28,6 +28,7 @@
+ #include "dibdrv.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dib);
+ 
+@@ -55,11 +56,18 @@
+     LOGFONTW              lf;
+     XFORM                 xform;
+     UINT                  aa_flags;
++    LONG                  list_serial;  /* win4wine: of the font that the glyphs are from */
++    LONG                  size;         /* win4wine: memory used by the glyphs */
+     struct cached_glyph **glyphs[GLYPH_NBTYPES][GLYPH_CACHE_PAGES];
+ };
+ 
+ static struct list font_cache = LIST_INIT( font_cache );
+ 
++/* win4wine: more unused fonts are kept, as long as their glyphs do not use much memory */
++#define UNUSED_FONTS           5
++#define UNUSED_FONTS_EXTERNAL  48
++#define UNUSED_FONTS_SIZE      (2 * 1024 * 1024)
++
+ static pthread_mutex_t font_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+ 
+@@ -545,16 +553,36 @@
+ {
+     int ret = p1->hash - p2->hash;
+     if (!ret) ret = p1->aa_flags - p2->aa_flags;
++    if (!ret) ret = p1->list_serial != p2->list_serial;
+     if (!ret) ret = memcmp( &p1->xform, &p2->xform, sizeof(p1->xform) );
+     if (!ret) ret = memcmp( &p1->lf, &p2->lf, FIELD_OFFSET( LOGFONTW, lfFaceName ));
+     if (!ret) ret = wcsicmp( p1->lf.lfFaceName, p2->lf.lfFaceName );
+     return ret;
+ }
+ 
++static void free_cached_font( struct cached_font *font )
++{
++    UINT i, j, k;
++
++    for (i = 0; i < GLYPH_NBTYPES; i++)
++    {
++        for (j = 0; j < GLYPH_CACHE_PAGES; j++)
++        {
++            if (!font->glyphs[i][j]) continue;
++            for (k = 0; k < GLYPH_CACHE_PAGE_SIZE; k++)
++                free( font->glyphs[i][j][k] );
++            free( font->glyphs[i][j] );
++        }
++    }
++    list_remove( &font->entry );
++    free( font );
++}
++
+ static struct cached_font *add_cached_font( DC *dc, HFONT hfont, UINT aa_flags )
+ {
+-    struct cached_font font, *ptr, *last_unused = NULL;
+-    UINT i = 0, j, k;
++    struct cached_font font, *ptr, *next;
++    UINT unused = 0, max_unused = win4wine_external_shell() ? UNUSED_FONTS_EXTERNAL : UNUSED_FONTS;
++    SIZE_T size = 0;
+ 
+     NtGdiExtGetObjectW( hfont, sizeof(font.lf), &font.lf );
+     font.xform = dc->xformWorld2Vport;
+@@ -567,6 +595,8 @@
+     }
+     font.lf.lfWidth = abs( font.lf.lfWidth );
+     font.aa_flags = aa_flags;
++    font.list_serial = get_dc_font_serial( dc );
++    font.size = 0;
+     font.hash = font_cache_hash( &font );
+ 
+     pthread_mutex_lock( &font_cache_lock );
+@@ -578,29 +608,22 @@
+             list_remove( &ptr->entry );
+             goto done;
+         }
+-        if (!ptr->ref)
+-        {
+-            i++;
+-            last_unused = ptr;
+-        }
+     }
+ 
+-    if (i > 5)  /* keep at least 5 of the most-recently used fonts around */
++    /* the list starts with the most recently used fonts */
++    LIST_FOR_EACH_ENTRY_SAFE( ptr, next, &font_cache, struct cached_font, entry )
+     {
+-        ptr = last_unused;
+-        for (i = 0; i < GLYPH_NBTYPES; i++)
++        if (ptr->ref) continue;
++        size += ptr->size;
++        if (++unused > max_unused || (unused > UNUSED_FONTS && size > UNUSED_FONTS_SIZE))
+         {
+-            for (j = 0; j < GLYPH_CACHE_PAGES; j++)
+-            {
+-                if (!ptr->glyphs[i][j]) continue;
+-                for (k = 0; k < GLYPH_CACHE_PAGE_SIZE; k++)
+-                    free( ptr->glyphs[i][j][k] );
+-                free( ptr->glyphs[i][j] );
+-            }
++            size -= ptr->size;
++            unused--;
++            free_cached_font( ptr );
+         }
+-        list_remove( &ptr->entry );
+     }
+-    else if (!(ptr = malloc( sizeof(*ptr) )))
++
++    if (!(ptr = malloc( sizeof(*ptr) )))
+     {
+         pthread_mutex_unlock( &font_cache_lock );
+         return NULL;
+@@ -622,7 +645,7 @@
+ }
+ 
+ static struct cached_glyph *add_cached_glyph( struct cached_font *font, UINT index, UINT flags,
+-                                              struct cached_glyph *glyph )
++                                              struct cached_glyph *glyph, UINT size )
+ {
+     struct cached_glyph *ret;
+     enum glyph_type type = (flags & ETO_GLYPH_INDEX) ? GLYPH_INDEX : GLYPH_WCHAR;
+@@ -641,9 +664,15 @@
+         }
+         if (InterlockedCompareExchangePointer( (void **)&font->glyphs[type][page], ptr, NULL ))
+             free( ptr );
++        else
++            InterlockedExchangeAdd( &font->size, GLYPH_CACHE_PAGE_SIZE * sizeof(*ptr) );
+     }
+     ret = InterlockedCompareExchangePointer( (void **)&font->glyphs[type][page][entry], glyph, NULL );
+-    if (!ret) ret = glyph;
++    if (!ret)
++    {
++        ret = glyph;
++        InterlockedExchangeAdd( &font->size, size );
++    }
+     else free( glyph );
+     return ret;
+ }
+@@ -804,7 +833,7 @@
+ 
+ done:
+     glyph->metrics = metrics;
+-    return add_cached_glyph( font, index, flags, glyph );
++    return add_cached_glyph( font, index, flags, glyph, FIELD_OFFSET( struct cached_glyph, bits[size] ));
+ }
+ 
+ static void render_string( DC *dc, dib_info *dib, struct cached_font *font, INT x, INT y,
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -2988,6 +2988,23 @@
+ static struct list unused_gdi_font_list = LIST_INIT( unused_gdi_font_list );
+ static unsigned int unused_font_count;
+ #define UNUSED_CACHE_SIZE 10
++#define UNUSED_CACHE_SIZE_EXTERNAL 48
++
++/* win4wine: fonts are kept for longer than in Wine, so those that were chosen
++ * before a font was added or removed must not be found any more */
++static LONG current_font_serial(void)
++{
++    return win4wine_external_shell() ? ReadAcquire( &font_list_serial ) : 0;
++}
++
++/* the same for what is drawn with the font that is selected in a DC */
++LONG get_dc_font_serial( DC *dc )
++{
++    PHYSDEV dev = find_dc_driver( dc, &font_driver );
++    struct font_physdev *physdev = dev ? get_font_dev( dev ) : NULL;
++
++    return physdev && physdev->font ? physdev->font->list_serial : 0;
++}
+ 
+ static BOOL fontcmp( const struct gdi_font *font, DWORD hash, const LOGFONTW *lf,
+                      const FMAT2 *matrix, BOOL can_use_bitmap )
+@@ -3038,10 +3055,12 @@
+ {
+     struct gdi_font *font;
+     DWORD hash = hash_font( lf, matrix, can_use_bitmap );
++    LONG serial = current_font_serial();
+ 
+     /* try the in-use list */
+     LIST_FOR_EACH_ENTRY( font, &gdi_font_list, struct gdi_font, entry )
+     {
++        if (font->list_serial != serial) continue;
+         if (fontcmp( font, hash, lf, matrix, can_use_bitmap )) continue;
+         list_remove( &font->entry );
+         list_add_head( &gdi_font_list, &font->entry );
+@@ -3066,7 +3085,7 @@
+     if (!--font->refcount)
+     {
+         list_add_head( &unused_gdi_font_list, &font->unused_entry );
+-        if (unused_font_count > UNUSED_CACHE_SIZE)
++        if (unused_font_count > (win4wine_external_shell() ? UNUSED_CACHE_SIZE_EXTERNAL : UNUSED_CACHE_SIZE))
+         {
+             font = LIST_ENTRY( list_tail( &unused_gdi_font_list ), struct gdi_font, unused_entry );
+             TRACE( "freeing %p\n", font );
+@@ -4780,6 +4799,7 @@
+     CHARSETINFO csi;
+     const WCHAR *orig_name = NULL;
+     BOOL substituted = FALSE;
++    LONG serial = current_font_serial();  /* before a face is looked for */
+ 
+     static const WCHAR symbolW[] = {'S','y','m','b','o','l',0};
+ 
+@@ -4804,6 +4824,7 @@
+ 
+     font = create_gdi_font( face, orig_name, lf );
+     font->use_logfont_name = substituted;
++    font->list_serial = serial;
+     font->matrix = dcmat;
+     font->can_use_bitmap = can_use_bitmap;
+     if (!csi.fs.fsCsb[0]) get_nearest_charset( face->family->family_name, face, &csi );
+diff --git a/dlls/win32u/ntgdi_private.h b/dlls/win32u/ntgdi_private.h
+--- a/dlls/win32u/ntgdi_private.h
++++ b/dlls/win32u/ntgdi_private.h
+@@ -229,6 +229,7 @@
+ extern const struct gdi_dc_funcs dib_driver;
+ extern const struct gdi_dc_funcs path_driver;
+ extern const struct gdi_dc_funcs font_driver;
++extern LONG get_dc_font_serial( DC *dc );
+ extern const struct gdi_dc_funcs *get_display_driver(void);
+ extern void init_display_driver(void);
+ 
+@@ -268,6 +269,7 @@
+     struct list            child_fonts;
+     DWORD                  handle;
+     DWORD                  cache_num;
++    LONG                   list_serial; /* win4wine: font_list_serial when the font was chosen */
+     DWORD                  hash;
+     UINT                   charset;
+     UINT                   codepage;
