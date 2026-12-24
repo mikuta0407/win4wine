@@ -82,7 +82,19 @@ else
 fi
 make -j"${JOBS:-6}"
 echo '>>> Installing'
-make install "${install_flags[@]}"
+if "$w4w" wine-install --in-use "$install"; then
+    # A session runs from it: the new one goes beside it, and the next login
+    # or scripts/setup.sh puts it in its place (w4w wine-install --take).
+    rm -rf "$install.next" "$install.next.tmp"
+    make install DESTDIR="$install.next.tmp" "${install_flags[@]}"
+    mv "$install.next.tmp$install" "$install.next.new"
+    rm -rf "$install.next.tmp"
+    waiting=$install.next
+    install=$install.next.new
+else
+    make install "${install_flags[@]}"
+    waiting=
+fi
 # Isolate Wine's themed controls from the XP common-control module. Since
 # Wine 11 they are in comctl32_v6; comctl32 is the version 5 module.
 # Every architecture: 64-bit applications in the session load it too.
@@ -94,4 +106,9 @@ done
 # The patches this install was built with, for scripts/setup.sh
 echo "$patches" > "$install/win4wine-patches"
 echo "$kind" > "$install/win4wine-build"  # no such file: made before releases, "debug"
+if [[ -n $waiting ]]; then
+    mv "$install" "$waiting"
+    install=$waiting
+    echo "Programs run from the present Wine; the new one is $waiting"
+fi
 "$install/bin/wine" --version

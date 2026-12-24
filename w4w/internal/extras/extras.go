@@ -484,8 +484,12 @@ func connectionsRegistry() *xpprefix.Reg {
 
 // env is dict(os.environ, WINEPREFIX=prefix, WINEDEBUG='-all', MORE...)
 // without WINEARCH.
+// env disables mscoree, unless MORE has overrides of its own: the first
+// program after a Wine update updates the prefix, and would ask on a hidden
+// display whether to install Mono.
 func env(prefix string, more ...string) []string {
-	return winerun.Unset(winerun.Env(nil, append([]string{"WINEPREFIX=" + prefix, "WINEDEBUG=-all"}, more...)...), "WINEARCH")
+	base := []string{"WINEPREFIX=" + prefix, "WINEDEBUG=-all", "WINEDLLOVERRIDES=mscoree="}
+	return winerun.Unset(winerun.Env(nil, append(base, more...)...), "WINEARCH")
 }
 
 // connections is XP's Network Connections folder: netshell.dll's and
