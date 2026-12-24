@@ -324,18 +324,26 @@ static void scan(const char *directory, int size, int depth, GHashTable *index)
     while ((entry = readdir(dir)))
     {
         const char *name = entry->d_name, *ext;
+        gboolean icon;
         char *path;
         struct stat st;
         if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]))) continue;
+        /* Most of the thousands of files need no look at each (0.7 s of a slow
+         * machine's login): the directory tells what they are. */
+        ext = strrchr(name, '.');
+        icon = ext && ext != name && (!strcmp(ext, ".png") || !strcmp(ext, ".svg"));
+        if (entry->d_type == DT_REG && !icon) continue;
         path = g_build_filename(directory, name, NULL);
+        st.st_mode = entry->d_type == DT_REG ? S_IFREG : entry->d_type == DT_DIR ? S_IFDIR : 0;
         /* os.walk: links to directories are not followed, links to files count */
-        if (lstat(path, &st) || (S_ISLNK(st.st_mode) && (stat(path, &st) || S_ISDIR(st.st_mode))))
+        if (st.st_mode) ;
+        else if (lstat(path, &st) || (S_ISLNK(st.st_mode) && (stat(path, &st) || S_ISDIR(st.st_mode))))
         {
             g_free(path);
             continue;
         }
         if (S_ISDIR(st.st_mode)) scan(path, directory_size(name, size), depth + 1, index);
-        else if ((ext = strrchr(name, '.')) && ext != name && (!strcmp(ext, ".png") || !strcmp(ext, ".svg")))
+        else if (icon)
         {
             char *stem = g_strndup(name, ext - name);
             GArray *choices = g_hash_table_lookup(index, stem);

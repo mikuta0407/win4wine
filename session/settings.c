@@ -1744,25 +1744,9 @@ static int nmcli(char **out, char **err, ...)
     return status;
 }
 
-/* The profile's ipv4-get lines, or NULL. */
-static GPtrArray *ipv4_lines(const char *uuid)
+/* The ipv4-get lines of what nmcli printed for IPV4_FIELDS, a line for each. */
+static GPtrArray *ipv4_answer(char **parts, guint have)
 {
-    GString *fields = g_string_new(NULL);
-    for (size_t i = 0; i < FIELD_COUNT; i++)
-        g_string_append_printf(fields, "%s%s", i ? "," : "", IPV4_FIELDS[i]);
-    char *out, *err;
-    int status = nmcli(&out, &err, "-t", "-g", fields->str, "connection", "show", "uuid", uuid, NULL);
-    g_string_free(fields, TRUE);
-    if (status) {
-        log_("ipv4-get: %s", err ? g_strstrip(err) : "");
-        g_free(out);
-        g_free(err);
-        return NULL;
-    }
-    g_free(err);
-    char **parts = g_strsplit(out ? out : "", "\n", -1);
-    g_free(out);
-    guint have = g_strv_length(parts);
     const char *values[FIELD_COUNT];
     for (size_t i = 0; i < FIELD_COUNT; i++)
         values[i] = i < have ? parts[i] : NULL;
@@ -1803,6 +1787,28 @@ static GPtrArray *ipv4_lines(const char *uuid)
     g_ptr_array_add(lines, g_strdup_printf("active=%d", !strcmp(state, "activated")));
     g_free(state);
 #undef VALUE
+    return lines;
+}
+
+/* The profile's ipv4-get lines, or NULL. */
+static GPtrArray *ipv4_lines(const char *uuid)
+{
+    GString *fields = g_string_new(NULL);
+    for (size_t i = 0; i < FIELD_COUNT; i++)
+        g_string_append_printf(fields, "%s%s", i ? "," : "", IPV4_FIELDS[i]);
+    char *out, *err;
+    int status = nmcli(&out, &err, "-t", "-g", fields->str, "connection", "show", "uuid", uuid, NULL);
+    g_string_free(fields, TRUE);
+    if (status) {
+        log_("ipv4-get: %s", err ? g_strstrip(err) : "");
+        g_free(out);
+        g_free(err);
+        return NULL;
+    }
+    g_free(err);
+    char **parts = g_strsplit(out ? out : "", "\n", -1);
+    g_free(out);
+    GPtrArray *lines = ipv4_answer(parts, g_strv_length(parts));
     g_strfreev(parts);
     return lines;
 }
@@ -1819,41 +1825,63 @@ static int ipv4_get(const char *uuid)
 }
 
 /* Interface name -> the UUID of the NetworkManager profile it uses: the
- * active one, or else one made for it (the first that names it). */
-static GHashTable *interface_profiles(void)
+ * active one, or else one made for it (the first that names it). LINES gets
+ * the profiles' ipv4-get lines by UUID. Two nmcli for all of it: each start
+ * takes 0.1 s on a slow machine, and Wine's start waits for this. */
+static GHashTable *interface_profiles(GHashTable *lines)
 {
     GHashTable *profiles = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-    char *out;
-    if (!nmcli(&out, NULL, "-t", "-f", "UUID,DEVICE", "connection", "show", "--active", NULL)) {
-        char **lines = g_strsplit(out ? out : "", "\n", -1);
-        for (char **l = lines; *l; l++) {
-            char *colon = strchr(*l, ':');
-            if (!colon || !colon[1])
-                continue;
-            if (!g_hash_table_contains(profiles, colon + 1))
-                g_hash_table_insert(profiles, g_strdup(colon + 1), g_strndup(*l, colon - *l));
-        }
-        g_strfreev(lines);
+    char *out, **argv, **rows, **row;
+    if (nmcli(&out, NULL, "-t", "-f", "UUID,DEVICE", "connection", "show", NULL)) {
+        g_free(out);
+        return profiles;
     }
+    GString *fields = g_string_new("connection.uuid,connection.interface-name");
+    for (size_t i = 0; i < FIELD_COUNT; i++)
+        g_string_append_printf(fields, ",%s", IPV4_FIELDS[i]);
+    argv = strv_new("nmcli", "-t", "-g", fields->str, "connection", "show", NULL);
+    g_string_free(fields, TRUE);
+    GHashTable *uuids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    rows = g_strsplit(out ? out : "", "\n", -1);
     g_free(out);
-    if (!nmcli(&out, NULL, "-t", "-g", "UUID", "connection", "show", NULL)) {
-        char **uuids = g_strsplit_set(out ? out : "", " \t\n", -1);
-        for (char **u = uuids; *u; u++) {
-            if (!**u)
-                continue;
-            char *named;
-            int status = nmcli(&named, NULL, "-t", "-g", "connection.interface-name", "connection", "show", "uuid",
-                               *u, NULL);
-            char *device = status ? g_strdup("") : g_strstrip(g_strdup(named ? named : ""));
-            if (*device && !g_hash_table_contains(profiles, device))
-                g_hash_table_insert(profiles, g_strdup(device), g_strdup(*u));
-            g_free(device);
-            g_free(named);
-        }
-        g_strfreev(uuids);
+    for (row = rows; *row; row++) {
+        char *device = strchr(*row, ':'); /* only an active profile has one */
+        if (!device || device == *row)
+            continue;
+        *device++ = 0;
+        if (*device && !g_hash_table_contains(profiles, device))
+            g_hash_table_insert(profiles, g_strdup(device), g_strdup(*row));
+        g_hash_table_add(uuids, g_strdup(*row));
+        strv_append(&argv, "uuid");
+        strv_append(&argv, *row);
     }
-    g_free(out);
+    g_strfreev(rows);
+    if (g_hash_table_size(uuids) && !capture(argv, &out, NULL)) {
+        /* A line for each field and an empty one between two profiles; an
+         * inactive one has no GENERAL.STATE, so that the next UUID tells. */
+        rows = g_strsplit(out ? out : "", "\n", -1);
+        for (row = rows; *row;) {
+            char **next = row + 1;
+            while (*next && !g_hash_table_contains(uuids, *next))
+                next++;
+            if (g_hash_table_contains(uuids, *row) && next - row >= 2) {
+                if (*row[1] && !g_hash_table_contains(profiles, row[1]))
+                    g_hash_table_insert(profiles, g_strdup(row[1]), g_strdup(*row));
+                g_hash_table_insert(lines, g_strdup(*row), ipv4_answer(row + 2, next - row - 2));
+            }
+            row = next;
+        }
+        g_strfreev(rows);
+        g_free(out);
+    }
+    g_strfreev(argv);
+    g_hash_table_destroy(uuids);
     return profiles;
+}
+
+static void free_lines(gpointer lines)
+{
+    g_ptr_array_free(lines, TRUE);
 }
 
 typedef struct {
@@ -1890,7 +1918,8 @@ static bool exists(const char *directory, const char *name)
 static bool adapters(const char *target)
 {
     char *nm = which("nmcli");
-    GHashTable *profiles = nm ? interface_profiles() : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    GHashTable *ipv4 = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_lines);
+    GHashTable *profiles = nm ? interface_profiles(ipv4) : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     g_free(nm);
     const char *net = g_getenv("WIN4WINE_SYS_NET");
     if (!net || !*net)
@@ -1936,12 +1965,10 @@ static bool adapters(const char *target)
             g_string_append_c(out, '\n');
         g_string_append_printf(out, "index=%ld\nname=%s\nmodel=%s\nuuid=%s\nwireless=%d\n", i->index, i->name, shown,
                                uuid ? uuid : "", exists(i->path, "wireless"));
-        GPtrArray *settings = uuid && *uuid ? ipv4_lines(uuid) : NULL;
+        GPtrArray *settings = uuid ? g_hash_table_lookup(ipv4, uuid) : NULL;
         for (guint s = 0; settings && s < settings->len; s++)
             if (!g_str_has_prefix(settings->pdata[s], "device="))
                 g_string_append_printf(out, "%s\n", (char *)settings->pdata[s]);
-        if (settings)
-            g_ptr_array_free(settings, TRUE);
         g_free(shown);
         g_strfreev(lines);
         g_free(props);
@@ -1950,6 +1977,7 @@ static bool adapters(const char *target)
     }
     g_array_free(interfaces, TRUE);
     g_hash_table_destroy(profiles);
+    g_hash_table_destroy(ipv4);
     GError *error = NULL;
     bool ok = g_file_set_contents(target, out->str, -1, &error);
     if (!ok) {

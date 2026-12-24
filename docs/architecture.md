@@ -255,6 +255,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 ## セッション（`session/supervisor.c`）
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`w4w stage`）→ proxy → XP のシェル。
+  fcitx5 の前に、Ubuntu のログイン（im-config）が起動した IBus を止めます。fcitx5 が後で止めますが、それまで CPU を取り合い、
+  fcitx5 は IBus が XIM の名前を手放すのを待ちます。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、
   マイ ネットワーク）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
 - supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が

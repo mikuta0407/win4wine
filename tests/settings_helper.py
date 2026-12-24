@@ -500,12 +500,10 @@ case "$*" in *enp1s0*) echo ID_VENDOR_FROM_DATABASE=Intel Corporation; echo ID_M
 """)
         (self.dir / 'nmcli').write_text(f"""#!/bin/sh
 case "$*" in
-*"--active"*) echo "{UUID}:enp1s0" ;;
-*"-g UUID connection show") echo {UUID}; echo 11111111-2222-3333-4444-555555555555 ;;
-*"ipv4.method"*"uuid {UUID}") cat "$(dirname "$0")/profile" ;;
-*"ipv4.method"*) printf 'auto\\n\\n\\n\\nno\\n\\n-1\\n\\nwlan0\\nactivated\\n' ;;
-*"connection.interface-name connection show uuid 1111"*) echo wlan0 ;;
-*"connection.interface-name"*) echo enp1s0 ;;
+*"-f UUID,DEVICE connection show") echo {UUID}:enp1s0; echo 11111111-2222-3333-4444-555555555555: ;;
+*"-g connection.uuid,connection.interface-name,ipv4.method,"*",GENERAL.STATE connection show uuid {UUID} uuid 1111"*)
+    printf '{UUID}\\n\\n'; cat "$(dirname "$0")/profile"
+    printf '\\n11111111-2222-3333-4444-555555555555\\nwlan0\\nauto\\n\\n\\n\\nno\\n\\n-1\\n\\nwlan0\\n' ;;
 esac
 """)
         for name in ('udevadm', 'nmcli'):
@@ -520,7 +518,7 @@ esac
              'gateway=192.168.50.2/50', 'dns=1.1.1.1', 'dns=8.8.8.8', 'dns-auto=0', 'search=example.com',
              'metric=-1', 'active=1'],
             ['index=5', 'name=wlan0', 'model=', 'uuid=11111111-2222-3333-4444-555555555555', 'wireless=1',
-             'method=auto', 'dns-auto=1', 'metric=-1', 'active=1'],
+             'method=auto', 'dns-auto=1', 'metric=-1', 'active=0'],
             ['index=7', 'name=eth9', 'model=', 'uuid=', 'wireless=0']])
 
     def test_ipv4_wrong(self):
