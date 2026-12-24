@@ -652,11 +652,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0424 | iphlpapi・nsiproxy: ネットワーク接続の名前（`NhGetInterfaceNameFromDeviceGuid`）と、無線の速度。前は XP のタスク マネージャーが「ネットワーク」タブで落ちていた | 常に |
 | 0425 | user32: Windows 7 のプログラムが Button から派生したクラスを作るとき、`GetClassInfo` も窓と同じボタン（0067）を返す。前は Windows 7 の Common Controls のものを返し、窓を作るところで落ちていた（タスク マネージャーの枠。`tests/button-base-class.c`） | Windows 7 のシェル |
 
-### コンソール（0426）
+### コンソール（0426、0468）
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
 | 0426 | conhost・kernelbase・shell32: ショートカットから開いたコンソールのタイトルを、ショートカットの表示名（Windows 7 の「Command Prompt.lnk」は desktop.ini の「コマンド プロンプト」）に、アイコンをショートカットの指定か、起動したプログラムのものにする（XP と Windows 7 で実測）。前は .lnk のパスがタイトルで、アイコンはどれも同じだった（`tests/console-link.c`） | 常に（32bit のシェルで system32 のアイコンを syswow64 から先に探すのは外部シェル） |
+| 0468 | conhost・uxtheme・win32u: コンソールの窓を各 Windows の実機の見た目にする。XP のシェルでは、Luna でも枠・ボタン・スクロール バーをクラシックで描く（プロパティの枠は Luna のまま）。高いタイトル バーのアイコンと文字の位置も XP に合わせる。Windows 7 は前と同じくテーマの枠。どのシェルでも、文字の領域にくぼんだ縁を付け、文字を白から灰色にする。前に Wine が既定値として保存した白は灰色と読む（`tests/console-frame.c`） | 外部シェル（クラシックの枠とアイコンの位置は XP） |
 
 ### 描画と窓の動きの速さ（0427〜0467）
 
