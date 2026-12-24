@@ -14,14 +14,17 @@ Change: wlr_scene_surface_set_shape() limits drawing, the opaque region
 and input to a region in surface coordinates (no direct scan-out then);
 wlr_scene_surface_set_output_pixels() gives the surface's top left corner
 in an output's pixels, used when it is drawn one to one on that output.
+A shaped surface is never opaque as a whole, although its buffer is (a
+GPU's buffer without alpha): the pictures of a moved window stayed in its
+corners.
 Damage on fractional scales already covers the pixel either way.
 Used by: labwc's xwayland-scale.c (win4wine).
 ---
  include/types/wlr_scene.h     |  3 +++
  include/wlr/types/wlr_scene.h | 20 ++++++++++++++++++++
  types/scene/surface.c         | 38 ++++++++++++++++++++++++++++++++++++++
- types/scene/wlr_scene.c       | 37 +++++++++++++++++++++++++++++++++++++
- 4 files changed, 98 insertions(+)
+ types/scene/wlr_scene.c       | 42 ++++++++++++++++++++++++++++++++++++++++++-
+ 4 files changed, 102 insertions(+), 1 deletion(-)
 
 diff --git a/include/types/wlr_scene.h b/include/types/wlr_scene.h
 index 80dcfd1..59191ea 100644
@@ -154,7 +157,19 @@ diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
 index 742fc61..9e3a67a 100644
 --- a/types/scene/wlr_scene.c
 +++ b/types/scene/wlr_scene.c
-@@ -849,6 +849,10 @@ void wlr_scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
+@@ -255,7 +255,10 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
+ 			return;
+ 		}
+ 
+-		if (!scene_buffer->buffer_is_opaque) {
++		/* win4wine: the corners outside a surface's shape are not drawn, also
++		 * when all of its buffer (a dma-buf without alpha) is opaque */
++		struct wlr_scene_surface *shaped = wlr_scene_surface_try_from_buffer(scene_buffer);
++		if (!scene_buffer->buffer_is_opaque || (shaped && shaped->has_shape)) {
+ 			pixman_region32_copy(opaque, &scene_buffer->opaque_region);
+ 			pixman_region32_intersect_rect(opaque, opaque, 0, 0, width, height);
+ 			pixman_region32_translate(opaque, x, y);
+@@ -849,6 +852,10 @@ void wlr_scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
  	wlr_scene_buffer_set_buffer_with_damage(scene_buffer, buffer, NULL);
  }
  
@@ -165,7 +180,7 @@ index 742fc61..9e3a67a 100644
  void wlr_scene_buffer_set_opaque_region(struct wlr_scene_buffer *scene_buffer,
  		const pixman_region32_t *region) {
  	if (pixman_region32_equal(&scene_buffer->opaque_region, region)) {
-@@ -1248,6 +1252,34 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
+@@ -1248,6 +1255,34 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
  				dst_box.width = width;
  				dst_box.height = height;
  			}
@@ -200,7 +215,7 @@ index 742fc61..9e3a67a 100644
  		}
  	}
  
-@@ -1663,6 +1695,11 @@ static bool scene_entry_try_direct_scanout(struct render_list_entry *entry,
+@@ -1663,6 +1698,11 @@ static bool scene_entry_try_direct_scanout(struct render_list_entry *entry,
  	}
  
  	struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
