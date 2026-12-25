@@ -209,7 +209,7 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
 - [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in Wine 0094).
 - [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
 - [yuyukkuri](https://github.com/yuyukkuri): the Windows 2000 shell (PR #14, the base of its extraction, prefix, Wine patches, logon screen and more).
-- [JAAYapps](https://github.com/JAAYapps): the Windows 7 Magnifier (PR #44, Wine 0113 and 0253).
+- [JAAYapps](https://github.com/JAAYapps): the Windows 7 Magnifier (PR #44, Wine 0113 and 0255).
 - [chrisnew](https://github.com/chrisnew) (Christian R.; [LunaticOS](https://github.com/chrisnew/LunaticOS)): the WM in C (`bridge-wm/wm.c`), ghost windows and End Program for programs that do not answer, frames for Linux dialogs, full screen, Alt+Tab's order, Wine fixes (marked "LunaticOS" in docs/patches.md), USB sticks and disc images, network drives and sharing, user accounts and access rights, printers, screen savers and the lock screen, and more.
 
 ## License

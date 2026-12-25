@@ -105,7 +105,7 @@ for arch in "${archs[@]}"; do
 done
 # Every PE module needs the file alignment of a page (4096): Wine cannot map
 # another, and each program would read its own copy into memory. Stripping has
-# changed it before (patch 0447).
+# changed it before (patch 0463).
 echo '>>> Checking the alignment of the modules'
 unaligned=0
 for module in "$install"/lib/wine/*-windows/*; do

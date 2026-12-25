@@ -1,5 +1,5 @@
 /* Threads that make one request to the server after the other can be stopped,
- * looked at, given APCs and ended at any moment (patch 0442, which no longer
+ * looked at, given APCs and ended at any moment (patch 0460, which no longer
  * blocks the signals with two system calls for each request).
  *
  * suspend-while-calling-test.exe [SECONDS] */

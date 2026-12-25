@@ -83,7 +83,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wm_random.py` | 2 つの WM（変更前と変更後の `wm.c` など）に同じ乱数のクリック、窓の表示と最小化、状態の変更を与え、1 歩ごとの重なり順、アクティブな窓、フォーカスを比べます。Xvfb は自分で起動します。`tests/wm_random.py 変更前の WM 変更後の WM [種] [歩数]` |
 | `tests/wm_monitors.py` | モニター 2 台での WM 単体（それぞれのモニターでの最大化、Win+Shift+矢印の受け渡し）。Wine なし、Xvfb で動かします |
 | `tests/input_method_wake.py` | フォーカスが変わった後、WM が古い fcitx5 を起こすメッセージを送るか。Wine も fcitx5 も使わず、Xvfb で動かします |
-| `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（0240）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
+| `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（0242）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（0172。XP Professional なら PASS） |
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（0195。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（0196。XP と同じく Arial なら PASS。XP でも動きます） |
@@ -91,33 +91,33 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/msxml-dtd-defaults.c` | DTD が既定値を宣言する属性を、`getAttribute`・`getAttributeNode`・`getQualifiedItem` で取れるか（0198。項目ごとに PASS/FAIL） |
 | `tests/thumbnail-surrogate.c 画像...` | Windows 7 のサムネイルのキャッシュ（thumbcache.dll）に、渡した画像の縮小版を同時に求める（0201。代理プロセスの dllhost.exe で作られる）。それぞれ黒くないか、新しい dllhost.exe が 1 つ以下か（PASS/FAIL）。Windows 7 の prefix で、64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）で動かします |
 | `tests/theme-documentation.c テーマ` | `GetThemeDocumentationProperty` の名前ごとの答え（0204）。Windows 7 の Aero.msstyles では参照機と同じく ThemeName「Aero」、DisplayName「Aero style」、ToolTip「Aero Visual Style」、author「MSX」で、ほかは 0x80070648。Windows でも動きます |
-| `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（0379。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
-| `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（0380。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（0390。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
+| `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（0391。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/open-folders.c` | プログラムが `ShellExecute` で開くフォルダーの窓が出る（パス、`::{…}` の名前、`explore`、ID リスト。4 シェルのセッションで、フォルダーの窓を閉じてから動かす） |
 | `tests/shown-file-system.c` | プログラムには C: が NTFS のまま見え、シェルのプロパティに出す名前は Linux のもの（引数: `C:\ ext4 Z:\dev\shm tmpfs`） |
-| `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（0381。参照機の Windows 7、XP、Windows 2000 と同じ。どのシェルのセッションでも。終わりに元の高さに戻す。PASS/FAIL） |
+| `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（0392。参照機の Windows 7、XP、Windows 2000 と同じ。どのシェルのセッションでも。終わりに元の高さに戻す。PASS/FAIL） |
 | `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（0207。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
-| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（0383。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
-| `tests/replace-attributes.c` | `ReplaceFile` で入れ替えたファイルの属性と日時の一覧（0484。参照機の Windows 7 では元のファイルの属性が残る） |
-| `tests/scheme-cursors.c` | ポインターの配色（`HKCU\Control Panel\Cursors`）を変えて `SPI_SETCURSORS` を送ると、起動中のプログラムの `LoadCursor(NULL, IDC_ARROW)` と `IDC_WAIT` が同じハンドルのまま新しい絵になり、戻すと元の絵になるか（0384。参照機の Windows 7 と同じ。値は元に戻す。Windows 7 のセッションで。PASS/FAIL） |
-| `tests/expand-paths.c` | `GetDriveTypeW` がボリュームの GUID のパスでも `C:\` と同じ種類を返し、`ExtractIconExW` と `PrivateExtractIconsW` が `%SystemRoot%` のままのファイル名でアイコンを返すか（0264、0208。参照機の Windows 7 と同じ。どこでも。引数のファイルにも書く。PASS/FAIL） |
+| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（0394。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/replace-attributes.c` | `ReplaceFile` で入れ替えたファイルの属性と日時の一覧（0234。参照機の Windows 7 では元のファイルの属性が残る） |
+| `tests/scheme-cursors.c` | ポインターの配色（`HKCU\Control Panel\Cursors`）を変えて `SPI_SETCURSORS` を送ると、起動中のプログラムの `LoadCursor(NULL, IDC_ARROW)` と `IDC_WAIT` が同じハンドルのまま新しい絵になり、戻すと元の絵になるか（0395。参照機の Windows 7 と同じ。値は元に戻す。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/expand-paths.c` | `GetDriveTypeW` がボリュームの GUID のパスでも `C:\` と同じ種類を返し、`ExtractIconExW` と `PrivateExtractIconsW` が `%SystemRoot%` のままのファイル名でアイコンを返すか（0269、0208。参照機の Windows 7 と同じ。どこでも。引数のファイルにも書く。PASS/FAIL） |
 | `tests/listview-positions.c` | 最初に描く前に `LVM_SETITEMPOSITION` で置いたリスト ビューの項目の位置が、描いた後も同じか（0202。参照機の Windows 7 と同じ。PASS/FAIL）。Windows でも動きます |
 | `tests/text-line-feed.c` | DT_SINGLELINE の DrawText が改行文字（CR・LF）を描かず幅にも数えないか（0139。Windows 7 のセッションで。フォントと項目ごとに PASS/FAIL） |
 | `tests/unc-zone.c` | UNC のパスのセキュリティ ゾーン（0200。XP でも動きます。終了コード 0 で PASS） |
 | `tests/stretch-centres.c` | DIB の StretchBlt が、拡大でも縮小でも各画素の中心の下の元の画素を取るか（0056。16 から 12・20・22・24・28、32 から 20・24・40 の縦横。Windows 2000・XP・7 の実機と同じ。XP・Windows 7・Windows 2000 のセッションで。PASS/FAIL） |
 | `tests/size-grip.c [win2k\|xp\|win7]` | DrawFrameControl のサイズ グリップ（4〜48 ピクセル）の帯と、スクロール バーの角の当たり判定（大きさを変えられる窓・変えられない窓・最大化した窓・子の窓・左のスクロール バー）が実機と同じか（0225。XP・Windows 7・Windows 2000 のセッションで。PASS/FAIL） |
-| `tests/setupapi-delreg.c` | INF の DelReg の行がフラグによらず値を消すか（0209）。Windows 2000 と XP のセッションでは、元に無いファイルを、持ち主が隠れていれば聞かずに飛ばすか（0405。A 版の既定のコールバックで。PASS/FAIL） |
+| `tests/setupapi-delreg.c` | INF の DelReg の行がフラグによらず値を消すか（0209）。Windows 2000 と XP のセッションでは、元に無いファイルを、持ち主が隠れていれば聞かずに飛ばすか（0419。A 版の既定のコールバックで。PASS/FAIL） |
 | `tests/stock-fonts-dpi.c` | 日本語の Windows 2000 と XP のセッションのストック フォント（Terminal・FixedSys・System・MS UI Gothic）の LOGFONT と描く大きさが、96 と 120 DPI で実機と同じか（0061。フォント サイズを変えて再起動した後に。PASS/FAIL） |
 | `tests/caption-button-widths.c` | ビジュアル スタイルが有効な XP と Windows 7 のセッションで、SM_CXSIZE・SM_CXSMSIZE・iCaptionWidth が実機と同じか（0227）。XP は 96 DPI で 25・17・25、120 DPI で 31・21・31。Windows 7 はボタンの幅を 21・12・50 にしても、キャプションの高さとスタイルの閉じるボタンの画像から 35・20・35（iSmCaptionWidth は保存した値）。寸法は元に戻します（キャプションの幅は保存した値で。Windows 7 向けにリンクするので、パディングを枠に足しません。PASS/FAIL） |
-| `tests/title-bar-info.c` | Windows 7 のセッション（96 DPI、既定の寸法）で、`WM_GETTITLEBARINFOEX` と `GetTitleBarInfo` のタイトル バー・状態・ボタンの四角が実機と同じか（0349。Windows 7 ベーシックとクラシックの両方。PASS/FAIL） |
+| `tests/title-bar-info.c` | Windows 7 のセッション（96 DPI、既定の寸法）で、`WM_GETTITLEBARINFOEX` と `GetTitleBarInfo` のタイトル バー・状態・ボタンの四角が実機と同じか（0360。Windows 7 ベーシックとクラシックの両方。PASS/FAIL） |
 | `tests/tool-window-caption.c` | XP（Luna）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、ツール ウィンドウの閉じるボタンの当たり判定、キャプションの当たり判定、四角い角が実機と同じか（0227。PASS/FAIL） |
-| `tests/frame-hit-test.c` | XP（Luna ブルー）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、8 種類の窓の当たり判定の地図（全部の画素）と `GetTitleBarInfo` のタイトル バーが実機と同じか（0350。PASS/FAIL。1 分ほどかかる） |
-| `tests/frame-metrics.c` | どのセッションでも（96 DPI、既定の寸法）、プログラムの読む枠の寸法（SM_CXFRAME、SM_CXPADDEDBORDER、`NONCLIENTMETRICS` の枠）と窓の枠の太さ。Windows 7 では 4.0 向け（`frame-metrics4-test.exe`）と 6.1 向け（`frame-metrics6-test.exe`）で実機と同じ値か、ベーシックとクラシックで（0378。PASS/FAIL） |
+| `tests/frame-hit-test.c` | XP（Luna ブルー）と Windows 7（Windows 7 ベーシック）のセッション（96 DPI、既定の寸法）で、8 種類の窓の当たり判定の地図（全部の画素）と `GetTitleBarInfo` のタイトル バーが実機と同じか（0361。PASS/FAIL。1 分ほどかかる） |
+| `tests/frame-metrics.c` | どのセッションでも（96 DPI、既定の寸法）、プログラムの読む枠の寸法（SM_CXFRAME、SM_CXPADDEDBORDER、`NONCLIENTMETRICS` の枠）と窓の枠の太さ。Windows 7 では 4.0 向け（`frame-metrics4-test.exe`）と 6.1 向け（`frame-metrics6-test.exe`）で実機と同じ値か、ベーシックとクラシックで（0389。PASS/FAIL） |
 | `tests/propsheet-actctx.c` | PSP_USEFUSIONCONTEXT のページを、その activation context の中で作る（0179。PASS/FAIL） |
 | `tests/gs-base.c [回数]` | %gs に null のセレクタを読み込んだ後もシステム コールが動く（0194。FSGSBASE の無い CPU で意味があります。PASS/FAIL） |
-| `tests/wallpaper-style.c [X Y]` | 画面のプロパティと同じく壁紙の位置だけを変え、画面の画素ですぐ変わったかを見る（0235。XP のセッションで、画面より小さい壁紙のとき。PASS/FAIL） |
+| `tests/wallpaper-style.c [X Y]` | 画面のプロパティと同じく壁紙の位置だけを変え、画面の画素ですぐ変わったかを見る（0237。XP のセッションで、画面より小さい壁紙のとき。PASS/FAIL） |
 | `tests/jet.c [FILE.mdb]` | XP の Jet 4.0 と MDAC（ADOX と ADO）で .mdb を作り、書いて読み戻す（32bit。`--read FILE` で既存の表の行を数えます。終了コード 0 で PASS） |
-| `tests/midi-synth.c [--hold N]` | ソフト シンセ（0309 と `swsynth.dll`）と MIDI マッパーで和音、GS の音色、ドラム、SysEx を鳴らす（項目ごとに PASS/FAIL。XP でも動きます。Windows 7 のセッションでは 64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）でも試します） |
+| `tests/midi-synth.c [--hold N]` | ソフト シンセ（0319 と `swsynth.dll`）と MIDI マッパーで和音、GS の音色、ドラム、SysEx を鳴らす（項目ごとに PASS/FAIL。XP でも動きます。Windows 7 のセッションでは 64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）でも試します） |
 | `tests/hung-window.c MODE [秒] [題名]` | 応答しなくなるプログラム（すぐ、クリックで、キーで、ドラッグ中、メニューを開いたまま、閉じるよう頼まれたとき、モーダルのダイアログを出して）を、指定の秒数かずっと。タスクバー、Alt+Tab、ゴーストの窓、「プログラムの終了」を試します（[architecture.md](architecture.md) の「応答しないプログラム」） |
 | `tests/alt-tab.c` | 動いているセッションで、proxy の Alt+Tab の決まり（モーダルのダイアログ、隠れた持ち主、ツール ウィンドウ）を試す窓。どれが一覧に出るかは先頭に書いてあります |
 | `tests/wine_restore.py` | Win32 から最小化して元に戻した Wine の窓が、もう一度表示される（`WINE` と `WINEPREFIX` を渡します） |
@@ -144,7 +144,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/extraction_integration.py [ASSETS]` | `w4w extract` でインストール済みの Windows ディレクトリから取り出す（ASSETS が無ければ飛ばします） |
 | `tests/removable.py`, `tests/iso_mount.py`, `tests/smb_connect.py`, `tests/smb_share.py`, `tests/netdrive_watch.py`, `tests/network_places.py`, `tests/samba_setup.py`, `tests/account*.py`, `tests/polkit_agent.py`, `tests/permission_prompt.py ASSETS...` と `tests/permission_drive.py ASSETS`（管理者のパスワードの画面 `greeter/permission.c`。前者は描く内容を XP・ReactOS・Windows 7 の展開先ごとに、後者は入力と polkit の補助プログラムとのやり取りを、どちらも X なしで）, `tests/screen_guard.py`, `tests/logind_watch.py`, `tests/brightness.py`, `tests/logoff.py`, `tests/posix_acl.py`, `tests/wine_dacl.py`, `tests/dacl_backup.py`, `tests/linuxcols.py`, `tests/keyboard.py`, `tests/shell_verbs.py`, `tests/settings_helper.py` | LunaticOS から入った部分の単体の試験（`shell-verbs` は ReactOS と Windows 7 のシェルの右クリックの項目）。Wine も root も使わず、偽のコマンドと作った prefix で動きます（`tests/idle_watch.py BINARY` は Xvfb で `session/idle-watch.c` を、`tests/tray_host.py` は `dbus-run-session` の中で）。C のプログラム（`removable`、`network-places`、`netdrive-watch`、`polkit-agent`、`logind-watch`、`brightness`、`linux-apps-watch`、`iso-mount`、`shell-verbs`、`network-shortcuts`、`smb-connect`、`smb-share`、`account`、`win4wine-account`、`account-setup`、`samba-setup`）の試験は、`.local/bridge` にビルドしたものを、私用の D-Bus に立てた UDisks2、Avahi、polkitd、logind の代役などに対して動かします |
 | `tests/file_acl.py`, `tests/netbrowse.c`, `tests/netdrive.c`, `tests/netshare.c`, `tests/print-*.c`, `tests/cups-calls.c` | アクセス権、ネットワーク、プリンタのプローブ。XP のセッションと、決まった共有とパスワードの Samba のサーバーや CUPS のキューが要るものがあります（それぞれの先頭に書いてあります）。アクセス権を変えるものは、コンテナか仮想マシンで動かします |
-| `tests/computer-name.c` | XP の「コンピュータ名」タブが確かめる名前（`NetValidateName`、`I_NetNameValidate`、`DnsNameCompareEx_W`）とワークグループを、XP SP3 で測った答えと比べます（0298）。XP でも PASS になります |
+| `tests/computer-name.c` | XP の「コンピュータ名」タブが確かめる名前（`NetValidateName`、`I_NetNameValidate`、`DnsNameCompareEx_W`）とワークグループを、XP SP3 で測った答えと比べます（0308）。XP でも PASS になります |
 | `tests/*.c` | 公開 API のプローブ。同じものを Wine と実際の XP で動かして数値を比べます（DPI は `dpi-metrics.c`、`char-widths-dpi.c`、`caption-glyph-dpi.c`、`text-bits-dpi.c`） |
 
 ## ウィンドウの中で試す（`xp.sh`）

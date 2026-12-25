@@ -1,0 +1,860 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, uxtheme: Resize a folder window with less work
+
+Purpose: XP's folder windows follow a resize and repaint without lag on a
+slow or power-saving processor too.
+Wine before: one step of a resize made some 500 requests to the server, 1100
+stretches and 20 transfers to the X server. Each move of a child window
+fetched its shape and twice the region of its toplevel's surface, and looked
+for the window at its corner (which sends WM_NCHITTEST) for the driver, which
+uses that for toplevels only. BeginPaint and EndPaint asked the server to hide
+and show the caret of windows without one. XP's Explorer asks for the
+process's window station, and sets the same cursor, with many messages. Theme
+parts hidden by the clip region were drawn all the same, as controls that draw
+their parent's background do, and colour-keyed parts went through
+TransparentBlt's four bitmaps each. A window with round corners got its new
+edge as strips of one or two rows, each with a request and a transfer.
+Change: these requests are left out where the answer is known or not needed;
+set_window_pos tells whether the surface's region may have changed. uxtheme
+draws only what the clip box shows, and puts the nine pieces of a stretched or
+tiled part together before it draws them, once; theme images are all kept as
+bottom-up 32-bpp bitmaps for it. Expose events of one window that join to a rectangle are handled as one,
+also while a ConfigureNotify event waits to be joined with the next one, as it
+does in each step of a resize; they are handled before any other event, so that
+the order stays the same. The size hints that winex11 set itself are not read
+back from the X server. Wide and tall theme parts have a scratch bitmap each:
+one for both was too large to keep and was made again for each frame.
+Evidence: a resize step of XP's My Computer takes 32 ms instead of 53 in a
+virtual machine, a full repaint 12 instead of 24; on a laptop in power-saver
+mode 84 instead of 129 and 35 instead of 63. tests/theme-part-clip.c: 2190
+parts of twelve classes with Luna, and 2790 with Windows 7's theme, have the
+same pixels before and after, in bitmaps the fourth byte too. tests/cached-queries.c covers cursor, caret and station.
+In the VM five exposures for each step became three.
+My Computer in six sizes looks the same before and after in all four shells.
+Scope: the external shells only, except for the caret, the window station and
+the scratch bitmaps, which behave the same.
+---
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -485,6 +485,33 @@ static BOOL keyed_blend_target(HDC hdc)
+            GetMapMode(hdc) == MM_TEXT && GetGraphicsMode(hdc) == GM_COMPATIBLE && !GetLayout(hdc);
+ }
+ 
++/* A bitmap whose pixels can be taken, changed and put back. Its fourth byte
++ * may be an alpha that its owner uses: a blend would change it. */
++static BOOL keyed_copy_target(HDC hdc)
++{
++    return GetObjectType(hdc) == OBJ_MEMDC && GetDeviceCaps(hdc, BITSPIXEL) == 32 &&
++           GetMapMode(hdc) == MM_TEXT && GetGraphicsMode(hdc) == GM_COMPATIBLE && !GetLayout(hdc);
++}
++
++/* What of a rectangle of a DC can show: FALSE if nothing. Windows clip a
++ * control's drawing of its parent's background to the control, which leaves
++ * most parts out. Other DCs (metafiles, printers) and mappings take it all. */
++static BOOL visible_part(HDC hdc, int x, int y, int width, int height, RECT *part)
++{
++    DWORD type = GetObjectType(hdc);
++    RECT box;
++
++    SetRect(part, x, y, x + width, y + height);
++    if ((type != OBJ_DC && type != OBJ_MEMDC) || GetMapMode(hdc) != MM_TEXT ||
++        GetGraphicsMode(hdc) != GM_COMPATIBLE || GetLayout(hdc)) return TRUE;
++    switch (GetClipBox(hdc, &box))
++    {
++    case ERROR: return TRUE;
++    case NULLREGION: return FALSE;
++    default: return IntersectRect(part, part, &box);
++    }
++}
++
+ /* The bitmaps xp_stretch works in, kept: a window's frame takes some ten
+  * stretches, and making and mapping two bitmaps for each cost more than the
+  * drawing. */
+@@ -518,6 +545,23 @@ static void free_scratch(struct scratch *scratch)
+     memset(scratch, 0, sizeof(*scratch));
+ }
+ 
++/* A window's caption is wide and its borders are tall. One bitmap that holds
++ * both is as large as the window, too large to keep: each has its own. */
++struct scratch_pair
++{
++    struct scratch wide, tall;
++};
++
++static struct scratch *scratch_for(struct scratch_pair *pair, int width, int height)
++{
++    return height > width ? &pair->tall : &pair->wide;
++}
++
++static void trim_scratch(struct scratch *scratch)
++{
++    if (scratch->width * scratch->height > MAX_KEPT_SCRATCH) free_scratch(scratch);
++}
++
+ /* at least WIDTH by HEIGHT pixels, 32 bpp and top-down */
+ static BOOL get_scratch(struct scratch *scratch, int width, int height)
+ {
+@@ -546,26 +590,41 @@ static BOOL get_scratch(struct scratch *scratch, int width, int height)
+ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
+                        int src_width, int src_height, INT transparent, COLORREF transcolor)
+ {
+-    static struct scratch source, rows;
+-    int *columns, i, j;
+-    BOOL ret = FALSE;
++    static struct scratch_pair kept_rows, kept_target;
++    static struct scratch source;
++    struct scratch *rows, *target;
++    int *columns, i, j, dx, dy;
++    BOOL ret = FALSE, any = FALSE;
++    RECT part;
++
++    if (!visible_part(hdcDst, x, y, width, height, &part)) return TRUE;
++    /* Only what shows: DX, DY is where it starts in the part. */
++    dx = part.left - x;
++    dy = part.top - y;
+ 
+     /* The part is copied once in 32 bpp, which converts it as each of the
+      * columns and rows copied from it would be, and then picked pixel by
+      * pixel: the copies of single columns of an enlarged part took as many
+      * blits as the frame is wide. */
+-    if (!(columns = malloc(width * sizeof(*columns)))) return FALSE;
++    if (!(columns = malloc((part.right - part.left) * sizeof(*columns)))) return FALSE;
+     EnterCriticalSection(&scratch_section);
+-    if (!get_scratch(&source, src_width, src_height) || !get_scratch(&rows, width, height)) goto done;
++    rows = scratch_for(&kept_rows, part.right - part.left, part.bottom - part.top);
++    target = scratch_for(&kept_target, part.right - part.left, part.bottom - part.top);
++    if (!get_scratch(&source, src_width, src_height) ||
++        !get_scratch(rows, part.right - part.left, part.bottom - part.top)) goto done;
+     if (!BitBlt(source.dc, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
+     GdiFlush();
+-    for (i = 0; i < width; i++) columns[i] = xp_stretch_column(i, src_width, width);
+-    for (j = 0; j < height; j++)
++    for (i = 0; i < part.right - part.left; i++) columns[i] = xp_stretch_column(dx + i, src_width, width);
++    x = part.left;
++    y = part.top;
++    for (j = 0; j < part.bottom - part.top; j++)
+     {
+-        const DWORD *line = source.bits + xp_stretch_source(j, src_height, height) * source.width;
+-        DWORD *row = rows.bits + j * rows.width;
+-        for (i = 0; i < width; i++) row[i] = line[columns[i]];
++        const DWORD *line = source.bits + xp_stretch_source(dy + j, src_height, height) * source.width;
++        DWORD *row = rows->bits + j * rows->width;
++        for (i = 0; i < part.right - part.left; i++) row[i] = line[columns[i]];
+     }
++    width = part.right - part.left;
++    height = part.bottom - part.top;
+     if (transparent == ALPHABLEND_BINARY && keyed_blend_target(hdcDst))
+     {
+         /* What TransparentBlt leaves in such a target, in one blend instead
+@@ -575,17 +634,42 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
+         DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
+         for (j = 0; j < height; j++)
+         {
+-            DWORD *row = rows.bits + j * rows.width;
+-            for (i = 0; i < width; i++) row[i] = (row[i] & 0xffffff) == key ? 0 : row[i] | 0xff000000;
++            DWORD *row = rows->bits + j * rows->width;
++            for (i = 0; i < width; i++)
++            {
++                if ((row[i] & 0xffffff) == key) row[i] = 0;
++                else
++                {
++                    row[i] |= 0xff000000;
++                    any = TRUE;
++                }
++            }
++        }
++        ret = !any || GdiAlphaBlend(hdcDst, x, y, width, height, rows->dc, 0, 0, width, height, blend);
++    }
++    else if (transparent == ALPHABLEND_BINARY && keyed_copy_target(hdcDst))
++    {
++        /* The same for a bitmap, with TransparentBlt's fourth byte of 0, which
++         * the bitmap's owner may use as alpha. */
++        DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
++        if (!get_scratch(target, width, height) ||
++            !BitBlt(target->dc, 0, 0, width, height, hdcDst, x, y, SRCCOPY)) goto done;
++        GdiFlush();
++        for (j = 0; j < height; j++)
++        {
++            const DWORD *row = rows->bits + j * rows->width;
++            DWORD *out = target->bits + j * target->width;
++            for (i = 0; i < width; i++) out[i] = ((row[i] & 0xffffff) == key ? out[i] : row[i]) & 0xffffff;
+         }
+-        ret = GdiAlphaBlend(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, blend);
++        ret = BitBlt(hdcDst, x, y, width, height, target->dc, 0, 0, SRCCOPY);
+     }
+     else
+-        ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, transparent, transcolor);
++        ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows->dc, 0, 0, width, height, transparent, transcolor);
+     GdiFlush();
+ done:
+-    if (source.width * source.height > MAX_KEPT_SCRATCH) free_scratch(&source);
+-    if (rows.width * rows.height > MAX_KEPT_SCRATCH) free_scratch(&rows);
++    trim_scratch(target);
++    trim_scratch(&source);
++    trim_scratch(rows);
+     LeaveCriticalSection(&scratch_section);
+     free(columns);
+     return ret;
+@@ -611,7 +695,17 @@ static BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginDst, int
+     BOOL ret = TRUE;
+     int old_stretch_mode;
+     POINT old_brush_org;
++    RECT part;
+ 
++    if (win4wine_external_shell() && nWidthDst > 0 && nHeightDst > 0)
++    {
++        if (!visible_part(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, &part)) return TRUE;
++        /* TransparentBlt makes several bitmaps for each part, however small. */
++        if (transparent == ALPHABLEND_BINARY && nWidthDst == nWidthSrc && nHeightDst == nHeightSrc &&
++            (keyed_blend_target(hdcDst) || keyed_copy_target(hdcDst)))
++            return xp_stretch(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, hdcSrc, nXOriginSrc,
++                              nYOriginSrc, nWidthSrc, nHeightSrc, transparent, transcolor);
++    }
+     if ((nWidthDst != nWidthSrc || nHeightDst != nHeightSrc) && nWidthDst > 0 && nHeightDst > 0
+         && nWidthSrc > 0 && nHeightSrc > 0 && win4wine_external_shell())
+         return xp_stretch(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, hdcSrc, nXOriginSrc,
+@@ -1050,6 +1144,182 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
+     return hr;
+ }
+ 
++/* One of the nine pieces of a sized part, relative to the part and the image. */
++struct piece
++{
++    int x, y, width, height;
++    int src_x, src_y, src_width, src_height;
++    BOOL tile;
++};
++
++/* The pieces' pixels put together in one bitmap and drawn at once, instead of
++ * two to four blits for each of the nine. The pixels are those of
++ * UXTHEME_SizedBlt and xp_stretch. */
++static BOOL draw_pieces(HDC hdc, const RECT *rect, const struct piece *pieces, unsigned int count,
++                        const DIBSECTION *dib, const RECT *image, INT transparent, COLORREF transcolor)
++{
++    static const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++    static struct scratch_pair kept_part, kept_target;
++    struct scratch *part, *target;
++    DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
++    int i, j, width, height, *columns;
++    RECT visible, r, box;
++    BOOL ret = FALSE;
++    unsigned int n;
++
++    if (!visible_part(hdc, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top, &visible))
++        return TRUE;
++    width = visible.right - visible.left;
++    height = visible.bottom - visible.top;
++    box = visible;
++    OffsetRect(&box, -rect->left, -rect->top);
++
++    if (!(columns = malloc(width * sizeof(*columns)))) return FALSE;
++    EnterCriticalSection(&scratch_section);
++    part = scratch_for(&kept_part, width, height);
++    target = scratch_for(&kept_target, width, height);
++    if (!get_scratch(part, width, height)) goto done;
++    GdiFlush();
++    /* what no piece covers is not drawn (an opaque part has no such place) */
++    if (transparent != ALPHABLEND_NONE)
++        for (j = 0; j < height; j++)
++            for (i = 0; i < width; i++)
++                part->bits[j * part->width + i] = transparent == ALPHABLEND_BINARY ? key : 0;
++
++    for (n = 0; n < count; n++)
++    {
++        const struct piece *p = &pieces[n];
++
++        SetRect(&r, p->x, p->y, p->x + p->width, p->y + p->height);
++        if (!IntersectRect(&r, &r, &box)) continue;
++        for (i = r.left; i < r.right; i++)
++            columns[i - r.left] = image->left + p->src_x +
++                (p->tile || p->width == p->src_width ? (i - p->x) % p->src_width
++                                                     : xp_stretch_column(i - p->x, p->src_width, p->width));
++        for (j = r.top; j < r.bottom; j++)
++        {
++            int y = image->top + p->src_y +
++                (p->tile || p->height == p->src_height ? (j - p->y) % p->src_height
++                                                       : xp_stretch_source(j - p->y, p->src_height, p->height));
++            const DWORD *line = (const DWORD *)((const BYTE *)dib->dsBm.bmBits + dib->dsBm.bmWidthBytes *
++                                                (dib->dsBmih.biHeight > 0 ? dib->dsBm.bmHeight - 1 - y : y));
++            DWORD *row = part->bits + (j - box.top) * part->width + r.left - box.left;
++            for (i = 0; i < r.right - r.left; i++) row[i] = line[columns[i]];
++        }
++    }
++
++    if (transparent == ALPHABLEND_NONE)
++        ret = BitBlt(hdc, visible.left, visible.top, width, height, part->dc, 0, 0, SRCCOPY);
++    else if (transparent == ALPHABLEND_BINARY && keyed_copy_target(hdc))
++    {
++        /* as xp_stretch leaves it, with a fourth byte of 0 in each piece */
++        if (!get_scratch(target, width, height) ||
++            !BitBlt(target->dc, 0, 0, width, height, hdc, visible.left, visible.top, SRCCOPY)) goto done;
++        GdiFlush();
++        for (n = 0; n < count; n++)
++        {
++            SetRect(&r, pieces[n].x, pieces[n].y, pieces[n].x + pieces[n].width, pieces[n].y + pieces[n].height);
++            if (!IntersectRect(&r, &r, &box)) continue;
++            OffsetRect(&r, -box.left, -box.top);
++            for (j = r.top; j < r.bottom; j++)
++            {
++                const DWORD *row = part->bits + j * part->width;
++                DWORD *out = target->bits + j * target->width;
++                for (i = r.left; i < r.right; i++)
++                    out[i] = ((row[i] & 0xffffff) == key ? out[i] : row[i]) & 0xffffff;
++            }
++        }
++        ret = BitBlt(hdc, visible.left, visible.top, width, height, target->dc, 0, 0, SRCCOPY);
++    }
++    else
++    {
++        if (transparent == ALPHABLEND_BINARY)
++            for (j = 0; j < height; j++)
++            {
++                DWORD *row = part->bits + j * part->width;
++                for (i = 0; i < width; i++) row[i] = (row[i] & 0xffffff) == key ? 0 : row[i] | 0xff000000;
++            }
++        ret = GdiAlphaBlend(hdc, visible.left, visible.top, width, height, part->dc, 0, 0, width, height, blend);
++    }
++    GdiFlush();
++done:
++    trim_scratch(part);
++    trim_scratch(target);
++    LeaveCriticalSection(&scratch_section);
++    free(columns);
++    return ret;
++}
++
++/* Draw a stretched or tiled part with draw_pieces. FALSE if it is not one of
++ * the plain cases, which UXTHEME_DrawImageBackground then draws. */
++static BOOL draw_sized_part(HTHEME theme, HDC hdc, int part, int state, const RECT *rect, HBITMAP bitmap,
++                            const RECT *image, BOOL alpha, BOOL default_transparent)
++{
++    int src_x[4], src_y[4], dst_x[4], dst_y[4], i, j, sizing = ST_STRETCH;
++    int width = rect->right - rect->left, height = rect->bottom - rect->top;
++    int src_width = image->right - image->left, src_height = image->bottom - image->top;
++    BOOL border_only = FALSE, shrink_x, shrink_y, xp = win4wine_shell() == WIN4WINE_SHELL_XP;
++    struct piece pieces[9];
++    unsigned int count = 0;
++    COLORREF key = 0;
++    INT transparent;
++    DIBSECTION dib;
++    MARGINS sm;
++
++    if (!win4wine_external_shell() || width <= 0 || height <= 0) return FALSE;
++    GetThemeEnumValue(theme, part, state, TMT_SIZINGTYPE, &sizing);
++    if (sizing != ST_STRETCH && sizing != ST_TILE) return FALSE;
++    if (!keyed_blend_target(hdc) && !keyed_copy_target(hdc)) return FALSE;
++    if (GetObjectW(bitmap, sizeof(dib), &dib) != sizeof(dib) || !dib.dsBm.bmBits || dib.dsBm.bmBitsPixel != 32 ||
++        dib.dsBmih.biCompression != BI_RGB) return FALSE;
++    if (image->left < 0 || image->top < 0 || image->right > dib.dsBm.bmWidth || image->bottom > dib.dsBm.bmHeight)
++        return FALSE;
++    if (FAILED(GetThemeMargins(theme, hdc, part, state, TMT_SIZINGMARGINS, NULL, &sm))) memset(&sm, 0, sizeof(sm));
++    if (sm.cxLeftWidth < 0 || sm.cxRightWidth < 0 || sm.cyTopHeight < 0 || sm.cyBottomHeight < 0 ||
++        sm.cxLeftWidth + sm.cxRightWidth > src_width || sm.cyTopHeight + sm.cyBottomHeight > src_height)
++        return FALSE;
++    get_transparency(theme, part, state, alpha, default_transparent, &transparent, &key, FALSE);
++    GetThemeBool(theme, part, state, TMT_BORDERONLY, &border_only);
++
++    /* the same rectangles as in UXTHEME_DrawImageBackground */
++    shrink_x = sm.cxLeftWidth + sm.cxRightWidth > width ||
++               (xp && sm.cxLeftWidth + sm.cxRightWidth >= src_width && width > sm.cxLeftWidth + sm.cxRightWidth);
++    shrink_y = sm.cyTopHeight + sm.cyBottomHeight > height ||
++               (xp && sm.cyTopHeight + sm.cyBottomHeight >= src_height && height > sm.cyTopHeight + sm.cyBottomHeight);
++    src_x[0] = 0; src_x[1] = sm.cxLeftWidth; src_x[2] = src_width - sm.cxRightWidth; src_x[3] = src_width;
++    src_y[0] = 0; src_y[1] = sm.cyTopHeight; src_y[2] = src_height - sm.cyBottomHeight; src_y[3] = src_height;
++    dst_x[0] = 0; dst_x[3] = width;
++    dst_y[0] = 0; dst_y[3] = height;
++    dst_x[1] = shrink_x ? sm.cxLeftWidth * width / (sm.cxLeftWidth + sm.cxRightWidth) : sm.cxLeftWidth;
++    dst_x[2] = shrink_x ? dst_x[1] : width - sm.cxRightWidth;
++    dst_y[1] = shrink_y ? sm.cyTopHeight * height / (sm.cyTopHeight + sm.cyBottomHeight) : sm.cyTopHeight;
++    dst_y[2] = shrink_y ? dst_y[1] : height - sm.cyBottomHeight;
++
++    for (j = 0; j < 3; j++)
++        for (i = 0; i < 3; i++)
++        {
++            struct piece *p = &pieces[count];
++
++            p->x = dst_x[i];
++            p->y = dst_y[j];
++            p->width = dst_x[i + 1] - dst_x[i];
++            p->height = dst_y[j + 1] - dst_y[j];
++            p->src_x = src_x[i];
++            p->src_y = src_y[j];
++            p->src_width = src_x[i + 1] - src_x[i];
++            p->src_height = src_y[j + 1] - src_y[j];
++            p->tile = sizing == ST_TILE && (i == 1 || j == 1) && !(shrink_x && i != 1) && !(shrink_y && j != 1);
++            if (p->width <= 0 || p->height <= 0) continue;
++            if (p->src_width <= 0 || p->src_height <= 0 || (i == 1 && j == 1 && border_only))
++            {
++                if (transparent == ALPHABLEND_NONE) return FALSE;  /* a place that is not drawn */
++                continue;
++            }
++            count++;
++        }
++    return draw_pieces(hdc, rect, pieces, count, &dib, image, transparent, key);
++}
++
+ /***********************************************************************
+  *      UXTHEME_DrawImageBackground
+  *
+@@ -1074,9 +1344,20 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+     COLORREF transparentcolor = 0;
+     BOOL hasAlpha, hasDefaultTransparentColour;
+ 
++    /* A part that is sized to its rectangle draws nothing outside it. */
++    if (win4wine_external_shell() && pRect->right > pRect->left && pRect->bottom > pRect->top)
++    {
++        GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_SIZINGTYPE, &sizingtype);
++        if (sizingtype != ST_TRUESIZE && !visible_part(hdc, pRect->left, pRect->top, pRect->right - pRect->left,
++                                                       pRect->bottom - pRect->top, &rcDst)) return S_OK;
++        sizingtype = ST_STRETCH;
++    }
++
+     hr = UXTHEME_LoadImage(hTheme, iPartId, iStateId, pRect, FALSE, &bmpSrc, &rcSrc, &hasAlpha,
+                            &hasDefaultTransparentColour, NULL);
+     if(FAILED(hr)) return hr;
++    if (draw_sized_part(hTheme, hdc, iPartId, iStateId, pRect, bmpSrc, &rcSrc, hasAlpha, hasDefaultTransparentColour))
++        return S_OK;
+     hdcSrc = CreateCompatibleDC(hdc);
+     if(!hdcSrc) {
+         hr = HRESULT_FROM_WIN32(GetLastError());
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -1672,8 +1672,10 @@ static HBITMAP screen_format_image(HBITMAP bmp)
+     int lines;
+ 
+     if (!win4wine_external_shell() || !bmp || GetObjectW(bmp, sizeof(dib), &dib) != sizeof(dib) ||
+-        dib.dsBm.bmBitsPixel >= 32 || dib.dsBmih.biCompression != BI_RGB)
++        dib.dsBmih.biCompression != BI_RGB)
+         return bmp;
++    /* 32-bpp images are copied too: draw_pieces reads the rows bottom-up, and
++     * GetObject does not tell a top-down bitmap (Windows 7's PNGs) from others */
+     info.bmiHeader.biWidth = dib.dsBmih.biWidth;
+     info.bmiHeader.biHeight = dib.dsBmih.biHeight;
+     info.bmiHeader.biPlanes = 1;
+@@ -1711,10 +1713,13 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
+      * shares the list; two threads loading the same image at once would load
+      * it twice and could lose one of the entries. */
+     EnterCriticalSection(&images_section);
+-    img = tc->tf->images;
++    /* Mostly the name is the very same one; lstrcmpiW on each image of the
++     * style took longer than drawing a small part. */
++    for (img = tc->tf->images; img; img = img->next) if (!wcscmp (szFile, img->name)) break;
++    if (!img) img = tc->tf->images;
+     while (img)
+     {
+-        if (lstrcmpiW (szFile, img->name) == 0)
++        if (!wcscmp (szFile, img->name) || lstrcmpiW (szFile, img->name) == 0)
+         {
+             TRACE ("found %p %s: %p\n", img, debugstr_w (img->name), img->image);
+             *hasAlpha = img->hasAlpha;
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -391,6 +391,23 @@ INT WINAPI NtUserShowCursor( BOOL show )
+     return count;
+ }
+ 
++/* whether CURSOR is the thread's cursor already, and still exists */
++static BOOL is_current_cursor( HCURSOR cursor )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const input_shm_t *input_shm;
++    struct cursoricon_object *obj;
++    user_handle_t current = 0;
++    UINT status;
++
++    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
++        current = input_shm->cursor;
++    if (status || current != wine_server_user_handle( cursor )) return FALSE;
++    if (!(obj = get_icon_ptr( cursor ))) return FALSE;
++    release_user_handle_ptr( obj );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *	     NtUserSetCursor (win32u.@)
+  */
+@@ -402,6 +419,14 @@ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
+ 
+     TRACE( "%p\n", cursor );
+ 
++    /* win4wine: the same cursor again, as windows set at each WM_SETCURSOR,
++     * needs no request to the server */
++    if (win4wine_external_shell() && cursor && is_current_cursor( cursor ))
++    {
++        check_for_events( QS_INPUT );
++        return cursor;
++    }
++
+     SERVER_START_REQ( set_cursor )
+     {
+         req->flags = SET_CURSOR_HANDLE;
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1875,6 +1875,21 @@ void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window
+ }
+ 
+ 
++/* win4wine: whether the thread's caret is in a window (or it is for the server
++ * to say), without a request to the server: few painted windows have it. */
++static BOOL has_caret( HWND hwnd )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const input_shm_t *input_shm;
++    user_handle_t caret = 0;
++    UINT status;
++
++    if (!hwnd) return TRUE;
++    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
++        caret = input_shm->caret;
++    return status || LOWORD( caret ) == LOWORD( HandleToUlong( hwnd ));
++}
++
+ /***********************************************************************
+  *           NtUserBeginPaint (win32u.@)
+  */
+@@ -1886,7 +1901,7 @@ HDC WINAPI NtUserBeginPaint( HWND hwnd, PAINTSTRUCT *ps )
+     RECT rect;
+     UINT flags = UPDATE_NONCLIENT | UPDATE_ERASE | UPDATE_PAINT | UPDATE_INTERNALPAINT | UPDATE_NOCHILDREN;
+ 
+-    NtUserHideCaret( hwnd );
++    if (has_caret( hwnd )) NtUserHideCaret( hwnd );
+ 
+     if (!(hrgn = send_ncpaint( hwnd, NULL, &flags ))) return 0;
+ 
+@@ -1910,7 +1925,7 @@ HDC WINAPI NtUserBeginPaint( HWND hwnd, PAINTSTRUCT *ps )
+  */
+ BOOL WINAPI NtUserEndPaint( HWND hwnd, const PAINTSTRUCT *ps )
+ {
+-    NtUserShowCaret( hwnd );
++    if (has_caret( hwnd )) NtUserShowCaret( hwnd );
+     flush_window_surfaces( FALSE );
+     if (!ps) return FALSE;
+     release_dc( hwnd, ps->hdc, TRUE );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2192,6 +2192,17 @@ done:
+     release_win_ptr( win );
+ }
+ 
++static BOOL has_other_process_child( HWND hwnd )
++{
++    WND *win = get_win_ptr( hwnd );
++    BOOL ret;
++
++    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
++    ret = !!(win->flags & WIN_OTHER_PROCESS_CHILD);
++    release_win_ptr( win );
++    return ret;
++}
++
+ /* WM_WINE_SURFACEREGION (win4wine), in the toplevel's thread; CHILD: for a
+  * child of another process, else for a change of the monitors */
+ void update_window_surface_region( HWND hwnd, BOOL child )
+@@ -2297,7 +2308,9 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
+     if (is_child) get_win_monitor_dpi( parent, &raw_dpi );
+     else monitor_dpi_from_rect( rects->window, get_thread_dpi(), &raw_dpi );
+ 
+-    if (get_window_region( hwnd, FALSE, &shape, &dummy )) shaped = FALSE;
++    /* win4wine: no driver window or surface depends on the shape of a child */
++    if (is_child && win4wine_external_shell()) shaped = FALSE;
++    else if (get_window_region( hwnd, FALSE, &shape, &dummy )) shaped = FALSE;
+     else if ((shaped = !!shape)) NtGdiDeleteObjectApp( shape );
+ 
+     if (!get_present_rect( hwnd, &rects->visible, get_thread_dpi() )) rects->visible = rects->window;
+@@ -2480,7 +2493,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+     WND *win;
+     HWND owner_hint, surface_win = 0, toplevel;
+     UINT raw_dpi, monitor_dpi, dpi = get_thread_dpi();
+-    BOOL ret, is_layered, is_child, need_icons = FALSE;
++    BOOL ret, is_layered, is_child, need_icons = FALSE, surface_clip = TRUE;
+     struct window_rects old_rects;
+     RECT extra_rects[3];
+     struct window_surface *old_surface;
+@@ -2539,6 +2552,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+             win->rects        = *new_rects;
+             if ((win->surface = new_surface)) window_surface_add_ref( win->surface );
+             surface_win       = wine_server_ptr_handle( reply->surface_win );
++            surface_clip      = reply->surface_clip;
+             if (get_window_long( win->parent, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL)
+             {
+                 RECT client = {0};
+@@ -2557,7 +2571,8 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+ 
+     if (ret)
+     {
+-        update_surface_region( surface_win );
++        if (surface_clip || !win4wine_external_shell() || has_other_process_child( surface_win ))
++            update_surface_region( surface_win );
+         if (((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
+             (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED)))
+             invalidate_dce( win, &old_rects.window );
+@@ -2666,9 +2681,10 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+             user_driver->pSetWindowIcons( hwnd, icon, &ii, icon_small, &ii_small );
+         }
+ 
+-        owner_hint = NtUserGetWindowRelative(hwnd, GW_OWNER);
++        /* win4wine: drivers use it for toplevels only; the search sends WM_NCHITTEST */
++        owner_hint = is_child && win4wine_external_shell() ? 0 : NtUserGetWindowRelative(hwnd, GW_OWNER);
+         /* fallback to any window that is right below our top left corner */
+-        if (!owner_hint) owner_hint = NtUserWindowFromPoint(new_rects->window.left - 1, new_rects->window.top - 1);
++        if (!owner_hint && !(is_child && win4wine_external_shell())) owner_hint = NtUserWindowFromPoint(new_rects->window.left - 1, new_rects->window.top - 1);
+         if (owner_hint) owner_hint = NtUserGetAncestor(owner_hint, GA_ROOT);
+ 
+         user_driver->pWindowPosChanged( hwnd, insert_after, owner_hint, swp_flags, &monitor_rects,
+diff --git a/dlls/win32u/winstation.c b/dlls/win32u/winstation.c
+--- a/dlls/win32u/winstation.c
++++ b/dlls/win32u/winstation.c
+@@ -420,12 +420,18 @@ BOOL WINAPI NtUserCloseWindowStation( HWINSTA handle )
+     return ret;
+ }
+ 
++/* win4wine: the process's window station, once known; only the process itself
++ * changes it. XP's Explorer asks for it with each message of some windows. */
++static void *process_winstation;
++
+ /***********************************************************************
+  *           NtUSerGetProcessWindowStation  (win32u.@)
+  */
+ HWINSTA WINAPI NtUserGetProcessWindowStation(void)
+ {
+-    HWINSTA ret = 0;
++    HWINSTA ret = ReadPointerAcquire( &process_winstation );
++
++    if (ret) return ret;
+ 
+     SERVER_START_REQ( get_process_winstation )
+     {
+@@ -433,6 +439,8 @@ HWINSTA WINAPI NtUserGetProcessWindowStation(void)
+             ret = wine_server_ptr_handle( reply->handle );
+     }
+     SERVER_END_REQ;
++    /* only if NtUserSetProcessWindowStation has not stored a newer one */
++    if (ret) InterlockedCompareExchangePointer( &process_winstation, ret, 0 );
+     return ret;
+ }
+ 
+@@ -449,6 +457,7 @@ BOOL WINAPI NtUserSetProcessWindowStation( HWINSTA handle )
+         ret = !wine_server_call_err( req );
+     }
+     SERVER_END_REQ;
++    if (ret) InterlockedExchangePointer( &process_winstation, handle );
+ 
+     reset_monitor_update_serial();
+     return ret;
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -371,6 +371,31 @@ static enum event_merge_action merge_raw_motion_events( XIRawEvent *prev, XIRawE
+ }
+ #endif
+ 
++/* win4wine: a resized window with round corners exposes its new edge in many
++ * strips of one or two rows; each took a request to the server and a transfer
++ * of its own. Adds the first event's area to the second one if they are close. */
++static BOOL merge_expose_events( const XEvent *prev, XEvent *next )
++{
++    const XExposeEvent *a = &prev->xexpose;
++    XExposeEvent *b = &next->xexpose;
++    int left, top, right, bottom;
++
++    if (prev->type != Expose || next->type != Expose || a->window != b->window) return FALSE;
++    if (!win4wine_external_shell()) return FALSE;
++
++    left = min( a->x, b->x );
++    top = min( a->y, b->y );
++    right = max( a->x + a->width, b->x + b->width );
++    bottom = max( a->y + a->height, b->y + b->height );
++    if ((right - left) * (bottom - top) > a->width * a->height + b->width * b->height + 4096) return FALSE;
++
++    b->x = left;
++    b->y = top;
++    b->width = right - left;
++    b->height = bottom - top;
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           merge_events
+  *
+@@ -395,6 +420,9 @@ static enum event_merge_action merge_events( XEvent *prev, XEvent *next )
+             return MERGE_KEEP;
+         }
+         break;
++    case Expose:
++        if (merge_expose_events( prev, next )) return MERGE_DISCARD;
++        break;
+     case MotionNotify:
+         switch (next->type)
+         {
+@@ -464,6 +492,16 @@ static inline BOOL call_event_handler( Display *display, XEvent *event )
+     return ret;
+ }
+ 
++/* handle an Expose event that was held back while a ConfigureNotify waits */
++static void handle_held_expose( Display *display, XEvent *held )
++{
++    XEvent event = *held;
++
++    if (!event.type) return;
++    held->type = 0;
++    call_event_handler( display, &event );
++}
++
+ static int check_fd_events( int fd, int events )
+ {
+     struct pollfd pfd = {.fd = fd, .events = events};
+@@ -477,19 +515,20 @@ static int check_fd_events( int fd, int events )
+ BOOL X11DRV_ProcessEvents( DWORD mask )
+ {
+     struct x11drv_thread_data *data = x11drv_thread_data();
+-    XEvent event, prev_event;
++    XEvent event, prev_event, held_expose;
+     int count = 0;
+     enum event_merge_action action = MERGE_DISCARD;
+ 
+     if (!data) return FALSE;
+     if (data->current_event) mask = 0;  /* don't process nested events */
+ 
+-    prev_event.type = 0;
++    prev_event.type = held_expose.type = 0;
+     for (;;)
+     {
+         if (!XCheckIfEvent( data->display, &event, filter_event, (XPointer)(UINT_PTR)mask ))
+         {
+             if (!prev_event.type) break;
++            handle_held_expose( data->display, &held_expose );
+             call_event_handler( data->display, &prev_event );
+             free_event_data( &prev_event );
+ 
+@@ -510,6 +549,7 @@ BOOL X11DRV_ProcessEvents( DWORD mask )
+         switch( action )
+         {
+         case MERGE_HANDLE:  /* handle prev, keep new */
++            handle_held_expose( data->display, &held_expose );
+             call_event_handler( data->display, &prev_event );
+             /* fall through */
+         case MERGE_DISCARD:  /* discard prev, keep new */
+@@ -517,6 +557,15 @@ BOOL X11DRV_ProcessEvents( DWORD mask )
+             prev_event = event;
+             break;
+         case MERGE_KEEP:  /* handle new, keep prev for future merging */
++            if (event.type == Expose && win4wine_external_shell())
++            {
++                /* the next events may expose more of the same edge */
++                if (!merge_expose_events( &held_expose, &event ))
++                    handle_held_expose( data->display, &held_expose );
++                held_expose = event;
++                break;
++            }
++            handle_held_expose( data->display, &held_expose );
+             call_event_handler( data->display, &event );
+             /* fall through */
+         case MERGE_IGNORE: /* ignore new, keep prev for future merging */
+@@ -1328,6 +1377,19 @@ static void handle_wm_normal_hints_notify( HWND hwnd, XPropertyEvent *event )
+     long len = 0;
+ 
+     if (!(data = get_win_data( hwnd ))) return;
++    /* win4wine: this answers our own request, and the value is known: don't
++     * wait for the X server at each step of a resize */
++    if (event->state == PropertyNewValue && data->wm_normal_hints_serial &&
++        event->serial <= data->wm_normal_hints_serial && win4wine_external_shell())
++    {
++        if (event->serial == data->wm_normal_hints_serial)
++        {
++            XSizeHints value = data->pending_state.wm_normal_hints;
++            window_wm_normal_hints_notify( data, event->serial, &value );
++        }
++        release_win_data( data );
++        return;
++    }
+     if ((hints = XAllocSizeHints()))
+     {
+         if (event->state == PropertyNewValue) XGetWMNormalHints( event->display, event->window, hints, &len );
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -3721,7 +3721,7 @@ struct set_window_pos_reply
+     unsigned int   new_style;
+     unsigned int   new_ex_style;
+     user_handle_t  surface_win;
+-    char __pad_20[4];
++    int            surface_clip;
+ };
+ #define SET_WINPOS_PAINT_SURFACE    0x01
+ #define SET_WINPOS_PIXEL_FORMAT     0x02
+@@ -7143,6 +7143,6 @@ union generic_reply
+     struct get_shared_icon_reply get_shared_icon_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 933
++#define SERVER_PROTOCOL_VERSION 934
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/protocol.def b/server/protocol.def
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -2776,6 +2776,7 @@ enum message_type
+     unsigned int   new_style;     /* new window style */
+     unsigned int   new_ex_style;  /* new window extended style */
+     user_handle_t  surface_win;   /* parent window that holds the surface */
++    int            surface_clip;  /* may the surface's region have changed? */
+ @END
+ #define SET_WINPOS_PAINT_SURFACE    0x01  /* window has a paintable surface */
+ #define SET_WINPOS_PIXEL_FORMAT     0x02  /* window has a custom pixel format */
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -1579,6 +1579,7 @@ C_ASSERT( sizeof(struct set_window_pos_request) == 64 );
+ C_ASSERT( offsetof(struct set_window_pos_reply, new_style) == 8 );
+ C_ASSERT( offsetof(struct set_window_pos_reply, new_ex_style) == 12 );
+ C_ASSERT( offsetof(struct set_window_pos_reply, surface_win) == 16 );
++C_ASSERT( offsetof(struct set_window_pos_reply, surface_clip) == 20 );
+ C_ASSERT( sizeof(struct set_window_pos_reply) == 24 );
+ C_ASSERT( offsetof(struct get_window_rectangles_request, handle) == 12 );
+ C_ASSERT( offsetof(struct get_window_rectangles_request, relative) == 16 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -1861,6 +1861,7 @@ static void dump_set_window_pos_reply( const struct set_window_pos_reply *req )
+     fprintf( stderr, " new_style=%08x", req->new_style );
+     fprintf( stderr, ", new_ex_style=%08x", req->new_ex_style );
+     fprintf( stderr, ", surface_win=%08x", req->surface_win );
++    fprintf( stderr, ", surface_clip=%d", req->surface_clip );
+ }
+ 
+ static void dump_get_window_rectangles_request( const struct get_window_rectangles_request *req )
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -2670,7 +2670,7 @@ DECL_HANDLER(set_window_pos)
+     const struct rectangle *extra_rects = get_req_data();
+     struct window *previous = NULL;
+     struct window *top, *win = get_window( req->handle );
+-    unsigned int flags = req->swp_flags, old_style;
++    unsigned int flags = req->swp_flags, old_style, old_paint_flags;
+ 
+     if (!win) return;
+     if (!win->parent) flags |= SWP_NOZORDER;  /* no Z order for the desktop */
+@@ -2731,6 +2731,7 @@ DECL_HANDLER(set_window_pos)
+         mirror_rect( &win->parent->client_rect, &valid_rect );
+     }
+ 
++    old_paint_flags = get_top_clipping_window( win )->paint_flags | win->paint_flags;
+     win->paint_flags = (win->paint_flags & ~PAINT_CLIENT_FLAGS) | (req->paint_flags & PAINT_CLIENT_FLAGS);
+     if (win->paint_flags & PAINT_HAS_PIXEL_FORMAT) update_pixel_format_flags( win );
+ 
+@@ -2753,6 +2754,9 @@ DECL_HANDLER(set_window_pos)
+ 
+     top = get_top_clipping_window( win );
+     if (is_visible( top ) && (top->paint_flags & PAINT_HAS_SURFACE)) reply->surface_win = top->handle;
++    /* win4wine: a child changes the region only where children have pixel formats */
++    reply->surface_clip = win == top || ((old_paint_flags | top->paint_flags | win->paint_flags) &
++                                         (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD));
+ }
+ 
+ 

@@ -1,0 +1,229 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, mountmgr.sys: Remember the types of the drives
+
+Purpose: as 0425.
+Wine before: Explorer asks for the type of every drive more than a hundred
+times for each window. Each answer opened the root and asked the mount manager
+or read the file system; for a CD-ROM drive this took longest.
+Change: the mount manager counts the changes of the drives in a named section.
+A type stands while that count does, the root is there, and for one second,
+as what is mounted by hand is not the mount manager's.
+Evidence: tests/remembered-answers.c defines a drive, changes its type twice
+and removes it.
+Scope: the external shells only.
+---
+diff --git a/dlls/kernelbase/volume.c b/dlls/kernelbase/volume.c
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -39,6 +39,7 @@
+ #include "ddk/wdm.h"
+ #include "kernelbase.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(volume);
+ 
+@@ -108,11 +109,34 @@ static BOOL open_device_root( LPCWSTR root, HANDLE *handle )
+     return set_ntstatus( status );
+ }
+ 
++/* The mount manager's count of the changes to the drives; NULL before it runs. */
++static const LONG *get_drive_changes(void)
++{
++    static const LONG *drive_changes;
++    const LONG *ptr = ReadPointerAcquire( (void **)&drive_changes );
++    HANDLE mapping;
++
++    if (ptr || !(mapping = OpenFileMappingW( FILE_MAP_READ, FALSE, MOUNTMGR_DRIVE_CHANGES_NAME ))) return ptr;
++    if ((ptr = MapViewOfFile( mapping, FILE_MAP_READ, 0, 0, sizeof(*ptr) )) &&
++        InterlockedCompareExchangePointer( (void **)&drive_changes, (void *)ptr, NULL ))
++    {
++        UnmapViewOfFile( ptr );
++        ptr = ReadPointerAcquire( (void **)&drive_changes );
++    }
++    CloseHandle( mapping );
++    return ptr;
++}
++
+ /* query the type of a drive from the mount manager */
+ static DWORD get_mountmgr_drive_type( LPCWSTR root )
+ {
++    static LONG64 types[26];  /* the count of changes and the type + 1 */
+     HANDLE mgr;
+     struct mountmgr_unix_drive data;
++    const LONG *drive_changes;
++    LONG changes = 0;
++    LONG64 known = 0;
++    int drive;
+     DWORD br;
+ 
+     memset( &data, 0, sizeof(data) );
+@@ -125,6 +149,18 @@ static DWORD get_mountmgr_drive_type( LPCWSTR root )
+         data.letter = curdir[0];
+     }
+ 
++    /* XP's Explorer asks more than a hundred times while a folder window opens */
++    drive = (data.letter | 0x20) - 'a';
++    if ((drive_changes = get_drive_changes()))
++    {
++        changes = ReadAcquire( drive_changes );
++        if (drive >= 0 && drive < ARRAY_SIZE(types))
++        {
++            known = InterlockedCompareExchange64( &types[drive], 0, 0 );
++            if ((DWORD)known && (LONG)(known >> 32) == changes) return (DWORD)known - 1;
++        }
++    }
++
+     mgr = CreateFileW( MOUNTMGR_DOS_DEVICE_NAME, GENERIC_READ,
+                        FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, 0 );
+     if (mgr == INVALID_HANDLE_VALUE) return DRIVE_UNKNOWN;
+@@ -132,6 +168,8 @@ static DWORD get_mountmgr_drive_type( LPCWSTR root )
+     if (!DeviceIoControl( mgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, &data, sizeof(data), &data,
+                           sizeof(data), &br, NULL ) && GetLastError() != ERROR_MORE_DATA)
+         data.type = DRIVE_UNKNOWN;
++    else if (drive_changes && drive >= 0 && drive < ARRAY_SIZE(types))
++        InterlockedCompareExchange64( &types[drive], ((LONG64)changes << 32) | (data.type + 1), known );
+ 
+     CloseHandle( mgr );
+     return data.type;
+@@ -557,7 +595,45 @@ static BOOL is_volume_guid_path( LPCWSTR root )
+ /***********************************************************************
+  *           GetDriveTypeW   (kernelbase.@)
+  */
++static UINT get_drive_type( LPCWSTR root );
++
++/* win4wine: XP's Explorer asks for the types of all drives again and again
++ * while a folder window opens, and the answer takes opening the root. A known
++ * type stands while the mount manager reports no change, the root is there,
++ * and for a second: what is mounted there by hand is not the mount manager's. */
+ UINT WINAPI DECLSPEC_HOTPATCH GetDriveTypeW( LPCWSTR root )
++{
++    static struct { LONG64 type; DWORD tick; } known[26];  /* the count of changes and the type + 1 */
++    const LONG *drive_changes;
++    DWORD tick = GetTickCount();
++    LONG changes;
++    LONG64 last;
++    int drive;
++    UINT ret;
++
++    if (!win4wine_external_shell() || !root || root[0] >= 0x80 || root[1] != ':' || root[2] != '\\' || root[3])
++        return get_drive_type( root );
++    drive = (root[0] | 0x20) - 'a';
++    if (drive < 0 || drive >= ARRAY_SIZE(known) || !(drive_changes = get_drive_changes()))
++        return get_drive_type( root );
++
++    changes = ReadAcquire( drive_changes );
++    last = InterlockedCompareExchange64( &known[drive].type, 0, 0 );
++    if ((DWORD)last && (LONG)(last >> 32) == changes && tick - known[drive].tick < 1000 &&
++        GetFileAttributesW( root ) != INVALID_FILE_ATTRIBUTES)
++        return (DWORD)last - 1;
++
++    ret = get_drive_type( root );
++    if (ret != DRIVE_NO_ROOT_DIR && ret != DRIVE_UNKNOWN && GetFileAttributesW( root ) != INVALID_FILE_ATTRIBUTES)
++    {
++        InterlockedCompareExchange64( &known[drive].type, 0, last );
++        known[drive].tick = tick;
++        InterlockedCompareExchange64( &known[drive].type, ((LONG64)changes << 32) | (ret + 1), 0 );
++    }
++    return ret;
++}
++
++static UINT get_drive_type( LPCWSTR root )
+ {
+     FILE_FS_DEVICE_INFORMATION info;
+     WCHAR mount_points[MAX_PATH];
+diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -113,6 +113,24 @@ static CRITICAL_SECTION_DEBUG critsect_debug =
+ };
+ static CRITICAL_SECTION device_section = { &critsect_debug, -1, 0, 0, 0, 0 };
+ 
++static LONG *drive_changes;  /* read by kernelbase's GetDriveType */
++
++/* The count of the changes to the drives, in a section that every process can
++ * see: a drive's type need not be asked for again while it stays the same. */
++void init_drive_changes(void)
++{
++    HANDLE mapping = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(*drive_changes),
++                                         MOUNTMGR_DRIVE_CHANGES_NAME );
++    /* the handle stays open: the name goes with it */
++    if (mapping) drive_changes = MapViewOfFile( mapping, FILE_MAP_WRITE, 0, 0, 0 );
++}
++
++/* Within device_section, after a change */
++static void drives_changed(void)
++{
++    if (drive_changes) InterlockedIncrement( drive_changes );
++}
++
+ static const GUID *get_default_uuid( int letter )
+ {
+     static GUID guid;
+@@ -1305,6 +1323,7 @@ found:
+     if (!status) status = set_volume_info( volume, NULL, device, mount_point, type, guid, label, disk_serial );
+     if (!status && scsi_info) create_scsi_entry( volume, scsi_info );
+     if (volume) release_volume( volume );
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     return status;
+ }
+@@ -1323,6 +1342,7 @@ NTSTATUS remove_volume( const char *udi )
+         status = STATUS_SUCCESS;
+         break;
+     }
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     return status;
+ }
+@@ -1457,6 +1477,7 @@ found:
+ 
+ done:
+     if (volume) release_volume( volume );
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     if (notify != -1) send_notify( notify, event, flags );
+     return status;
+@@ -1508,6 +1529,7 @@ NTSTATUS remove_dos_device( int letter, const char *udi )
+         status = STATUS_SUCCESS;
+         break;
+     }
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     /* Without DBTF_MEDIA: the drive is gone, not only what was in it. XP's
+      * Explorer keeps the drive otherwise. */
+diff --git a/dlls/mountmgr.sys/mountmgr.c b/dlls/mountmgr.sys/mountmgr.c
+--- a/dlls/mountmgr.sys/mountmgr.c
++++ b/dlls/mountmgr.sys/mountmgr.c
+@@ -588,6 +588,7 @@ NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
+     if (status) return status;
+ 
+     driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = mountmgr_ioctl;
++    init_drive_changes();
+ 
+     if (!(status = IoCreateDevice( driver, 0, &device_mount_point_manager, 0, 0, FALSE, &device )))
+         status = IoCreateSymbolicLink( &object_mount_point_manager, &device_mount_point_manager );
+diff --git a/dlls/mountmgr.sys/mountmgr.h b/dlls/mountmgr.sys/mountmgr.h
+--- a/dlls/mountmgr.sys/mountmgr.h
++++ b/dlls/mountmgr.sys/mountmgr.h
+@@ -99,6 +99,7 @@ extern NTSTATUS add_dos_device( int letter, const char *udi, const char *device,
+                                 const char *disk_serial, const char *label, const struct scsi_info *info,
+                                 const struct hotplug_info *hotplug );
+ extern NTSTATUS remove_dos_device( int letter, const char *udi );
++extern void init_drive_changes(void);
+ extern NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize,
+                                   IO_STATUS_BLOCK *iosb );
+ 
+diff --git a/include/ddk/mountmgr.h b/include/ddk/mountmgr.h
+--- a/include/ddk/mountmgr.h
++++ b/include/ddk/mountmgr.h
+@@ -65,6 +65,9 @@ enum mountmgr_fs_type
+     MOUNTMGR_FS_TYPE_UDF,
+ };
+ 
++/* a section with a LONG that counts the changes to the drives (win4wine) */
++#define MOUNTMGR_DRIVE_CHANGES_NAME L"Global\\__wine_drive_changes"
++
+ struct mountmgr_unix_drive
+ {
+     ULONG     size;

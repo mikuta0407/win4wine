@@ -19,7 +19,7 @@
  *   menu handler instead, linuxcols.dll beside linux-launch.exe, on folders,
  *   drives and backgrounds as in the XP shell (w4w extras);
  * - "Mount" on .iso files: linux-launch.exe --mount-iso, which runs iso-mount
- *   beside it. Wine's mountmgr.sys (patches 0255 to 0257) makes the mounted
+ *   beside it. Wine's mountmgr.sys (patches 0260 to 0262) makes the mounted
  *   image a CD drive, whatever the shell.
  *
  * The session (session/supervisor.c) runs it once the shell is up. VERSION in

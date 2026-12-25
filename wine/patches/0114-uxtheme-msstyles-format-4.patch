@@ -33,7 +33,10 @@ then globals; a class with a base in BCMAP takes it from that base
 instead (a base that would make a loop is ignored, and a class that only
 has a base is created so it can be opened). Images load from the IMAGE resource through WIC as 32 bpp
 DIB sections and go through the same alpha preparation as format 3 ones,
-without the multiplication by alpha that they already have.
+without the multiplication by alpha that they already have. The PNG decoder
+and the format converter are created directly: windowscodecs would read the
+registry's lists of all image formats and converters for each image (all parts
+of the usual classes: 120 -> 55 ms, the same pictures; tests/theme-parts.c).
 Evidence: Windows 7 SP1 explorer.exe draws the Basic taskbar, Start
 button and dialog frames and buttons with aero.msstyles. XP's Luna and
 classic scenes (13 scenes, nested session) are pixel-identical with and
@@ -44,28 +47,28 @@ of the AltTab class's five parts over magenta, and the Basic taskbar's
 background, are pixel-identical to Windows 7 SP1's (a reference VM).
 Scope: format 4 themes only; format 3 themes (XP, ReactOS) read as before.
 ---
- dlls/uxtheme/Makefile.in |   2 +-
- dlls/uxtheme/msstyles.c  | 402 ++++++++++++++++++++++++++++++++++++++++++++++-
- dlls/uxtheme/msstyles.h  |  15 ++
- dlls/uxtheme/property.c  |  10 +-
- dlls/uxtheme/stylemap.c  |  16 ++
- 5 files changed, 438 insertions(+), 7 deletions(-)
+ dlls/uxtheme/Makefile.in |    4 
+ dlls/uxtheme/msstyles.c  |  437 +++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/uxtheme/msstyles.h  |   15 ++
+ dlls/uxtheme/property.c  |   10 +
+ dlls/uxtheme/stylemap.c  |   16 ++
+ 5 files changed, 474 insertions(+), 8 deletions(-)
 
 diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
-index e16c2e7..ac2bdad 100644
 --- a/dlls/uxtheme/Makefile.in
 +++ b/dlls/uxtheme/Makefile.in
-@@ -2,7 +2,7 @@ EXTRADEFS = -D_UXTHEME_
+@@ -1,8 +1,8 @@
+ EXTRADEFS = -D_UXTHEME_
  MODULE    = uxtheme.dll
  IMPORTLIB = uxtheme
- IMPORTS   = user32 gdi32 advapi32
+-IMPORTS   = user32 gdi32 advapi32
 -DELAYIMPORTS = msimg32
++IMPORTS   = uuid user32 gdi32 advapi32
 +DELAYIMPORTS = msimg32 windowscodecs
  
  SOURCES = \
  	buffer.c \
 diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
-index d58e93e..078cf64 100644
 --- a/dlls/uxtheme/msstyles.c
 +++ b/dlls/uxtheme/msstyles.c
 @@ -18,6 +18,8 @@
@@ -184,7 +187,7 @@ index d58e93e..078cf64 100644
      img->image = screen_format_image(img->image);
      img->hasAlpha = *hasAlpha;
      img->hasDefaultTransparentColour = has_default;
-@@ -1871,3 +1907,359 @@ HRESULT MSSTYLES_GetPropertyMargins(PTHEME_PROPERTY tp, RECT *prc, MARGINS *pMar
+@@ -1871,3 +1907,394 @@ HRESULT MSSTYLES_GetPropertyMargins(PTHEME_PROPERTY tp, RECT *prc, MARGINS *pMar
      }
      return S_OK;
  }
@@ -497,6 +500,41 @@ index d58e93e..078cf64 100644
 +
 +extern HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT version, IWICImagingFactory **factory);
 +
++/* The factory's CreateDecoderFromStream and WICConvertBitmapSource read the
++ * registry's list of all formats for each image. A theme has PNG images only. */
++static HRESULT create_png_decoder(IWICBitmapDecoder **decoder)
++{
++    HRESULT (WINAPI *get_class_object)(REFCLSID, REFIID, void **);
++    IClassFactory *factory;
++    HRESULT hr;
++
++    *decoder = NULL;
++    if (!(get_class_object = (void *)GetProcAddress(GetModuleHandleW(L"windowscodecs.dll"), "DllGetClassObject")))
++        return E_FAIL;
++    if (FAILED(hr = get_class_object(&CLSID_WICPngDecoder, &IID_IClassFactory, (void **)&factory))) return hr;
++    hr = IClassFactory_CreateInstance(factory, NULL, &IID_IWICBitmapDecoder, (void **)decoder);
++    IClassFactory_Release(factory);
++    return hr;
++}
++
++static HRESULT convert_to_bgra(IWICImagingFactory *factory, IWICBitmapFrameDecode *frame, IWICBitmapSource **source)
++{
++    IWICFormatConverter *converter;
++    WICPixelFormatGUID format;
++    HRESULT hr;
++
++    if (FAILED(hr = IWICBitmapFrameDecode_GetPixelFormat(frame, &format))) return hr;
++    if (IsEqualGUID(&format, &GUID_WICPixelFormat32bppBGRA))
++        return IWICBitmapFrameDecode_QueryInterface(frame, &IID_IWICBitmapSource, (void **)source);
++    if (FAILED(hr = IWICImagingFactory_CreateFormatConverter(factory, &converter))) return hr;
++    if (SUCCEEDED(hr = IWICFormatConverter_Initialize(converter, (IWICBitmapSource *)frame,
++                                                      &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
++                                                      NULL, 0.0, WICBitmapPaletteTypeMedianCut)))
++        *source = (IWICBitmapSource *)converter;
++    else IWICFormatConverter_Release(converter);
++    return hr;
++}
++
 +/* A PNG image of a format 4 theme ("IMAGE#<id>") as a 32 bpp DIB section. */
 +static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
 +{
@@ -518,10 +556,10 @@ index d58e93e..078cf64 100644
 +    if (FAILED(WICCreateImagingFactory_Proxy(WINCODEC_SDK_VERSION, &factory))) return NULL;
 +    if (SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
 +        SUCCEEDED(IWICStream_InitializeFromMemory(stream, (BYTE *)data, size)) &&
-+        SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(factory, (IStream *)stream, NULL,
-+                                                             WICDecodeMetadataCacheOnDemand, &decoder)) &&
++        SUCCEEDED(create_png_decoder(&decoder)) &&
++        SUCCEEDED(IWICBitmapDecoder_Initialize(decoder, (IStream *)stream, WICDecodeMetadataCacheOnDemand)) &&
 +        SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)) &&
-+        SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, (IWICBitmapSource *)frame, &source)) &&
++        SUCCEEDED(convert_to_bgra(factory, frame, &source)) &&
 +        SUCCEEDED(IWICBitmapSource_GetSize(source, &width, &height)))
 +    {
 +        info.bmiHeader.biWidth = width;
@@ -545,7 +583,6 @@ index d58e93e..078cf64 100644
 +    return bitmap;
 +}
 diff --git a/dlls/uxtheme/msstyles.h b/dlls/uxtheme/msstyles.h
-index 264014d..e112222 100644
 --- a/dlls/uxtheme/msstyles.h
 +++ b/dlls/uxtheme/msstyles.h
 @@ -50,6 +50,15 @@ typedef struct _THEME_PARTSTATE {
@@ -585,7 +622,6 @@ index 264014d..e112222 100644
  PUXINI_FILE MSSTYLES_GetThemeIni(PTHEME_FILE tf);
  UINT MSSTYLES_GetThemeDPI(PTHEME_CLASS tc);
 diff --git a/dlls/uxtheme/property.c b/dlls/uxtheme/property.c
-index 4eadf72..ba17460 100644
 --- a/dlls/uxtheme/property.c
 +++ b/dlls/uxtheme/property.c
 @@ -19,6 +19,7 @@
@@ -613,7 +649,6 @@ index 4eadf72..ba17460 100644
  }
  
 diff --git a/dlls/uxtheme/stylemap.c b/dlls/uxtheme/stylemap.c
-index b32004a..5d9ba61 100644
 --- a/dlls/uxtheme/stylemap.c
 +++ b/dlls/uxtheme/stylemap.c
 @@ -1553,3 +1553,19 @@ BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue)

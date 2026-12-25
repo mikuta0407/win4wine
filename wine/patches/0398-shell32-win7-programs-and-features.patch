@@ -1,0 +1,197 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32, advapi32, winsta: Windows 7's Programs and Features
+
+Purpose: "appwiz.cpl" and Control Panel's "Uninstall a program" show Windows
+7's Programs and Features in its session, and it uninstalls programs.
+Before: "appwiz.cpl" opened Wine's Add/Remove Programs. Windows 7's page ended
+its window: advapi32 had no GetLocalManagedApplicationData and winsta no
+WinStationGetTermSrvCountersValue.
+Change: Control_RunDLL opens the page for appwiz.cpl if the prefix has it, except
+for what Wine's mshtml and mscoree ask of Wine's own ("appwiz.cpl
+install_gecko"). No
+application comes from a Group Policy (GetManagedApplications,
+GetLocalManagedApplicationData), and there is one session, active
+(WinStationGetTermSrvCountersValue; the structure is phnt's).
+Evidence: on Windows 7 SP1 "appwiz.cpl" opens the page. With this it lists
+Wine's 64-bit, 32-bit and per-user programs and uninstalls one of each, and the
+.NET Desktop Runtime (x86) with its own window. "control.exe appwiz.cpl
+install_gecko" still shows Wine's Gecko installer.
+Scope: shell32: the Windows 7 shell. advapi32, winsta: all programs.
+---
+ dlls/advapi32/advapi.c      |   32 ++++++++++++++++++++++++++++++++
+ dlls/advapi32/advapi32.spec |    4 ++--
+ dlls/shell32/control.c      |   25 +++++++++++++++++++++++++
+ dlls/winsta/main.c          |   32 ++++++++++++++++++++++++++++++++
+ dlls/winsta/winsta.spec     |    2 +-
+ include/appmgmt.h           |    1 +
+ 6 files changed, 93 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -32,6 +32,7 @@
+ #include "wincred.h"
+ #include "wct.h"
+ #include "perflib.h"
++#include "appmgmt.h"
+ 
+ #include "wine/debug.h"
+ 
+@@ -361,3 +362,34 @@ ULONG WINAPI PerfQueryCounterData( HANDLE query, PERF_DATA_HEADER *data, DWORD d
+ 
+     return ERROR_SUCCESS;
+ }
++
++/******************************************************************************
++ * GetLocalManagedApplicationData [ADVAPI32.@]
++ *
++ * win4wine: the name and the support address of an application that a
++ * domain's Group Policy installed. There is no Group Policy here.
++ */
++void WINAPI GetLocalManagedApplicationData( WCHAR *code, LPWSTR *name, LPWSTR *url )
++{
++    TRACE( "code %s, name %p, url %p\n", debugstr_w(code), name, url );
++
++    if (name) *name = NULL;
++    if (url) *url = NULL;
++}
++
++/******************************************************************************
++ * GetManagedApplications [ADVAPI32.@]
++ *
++ * win4wine: the applications that a domain's Group Policy offers: none.
++ */
++DWORD WINAPI GetManagedApplications( GUID *category, DWORD flags, DWORD level, DWORD *count,
++                                     PMANAGEDAPPLICATION *apps )
++{
++    TRACE( "category %s, flags %#lx, level %#lx, count %p, apps %p\n", debugstr_guid(category), flags, level,
++           count, apps );
++
++    if (!count || !apps) return ERROR_INVALID_PARAMETER;
++    *count = 0;
++    *apps = NULL;
++    return ERROR_SUCCESS;
++}
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -333,10 +333,10 @@
+ @ stdcall GetInheritanceSourceW(wstr long long long ptr long ptr ptr ptr ptr)
+ @ stdcall -import GetKernelObjectSecurity(long long ptr long ptr)
+ @ stdcall -import GetLengthSid(ptr)
+-# @ stub GetLocalManagedApplicationData
++@ stdcall GetLocalManagedApplicationData(wstr ptr ptr)
+ # @ stub GetLocalManagedApplications
+ # @ stub GetManagedApplicationCategories
+-# @ stub GetManagedApplications
++@ stdcall GetManagedApplications(ptr long long ptr ptr)
+ @ stub GetMangledSiteSid
+ # @ stub GetMultipleTrusteeA
+ # @ stub GetMultipleTrusteeOperationA
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -960,6 +960,17 @@ static BOOL win7_system_properties(const WCHAR *params)
+     return TRUE;
+ }
+ 
++/* win4wine: Programs and Features, which "appwiz.cpl" without a page opens on
++ * Windows 7: its appwiz.cpl has no applet, the page is a Control Panel item.
++ * FALSE if the item is not there: Wine's own list opens then. */
++static BOOL win7_programs_and_features(void)
++{
++    static const WCHAR item[] = L"CLSID\\{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}\\InProcServer32";
++
++    if (RegGetValueW(HKEY_CLASSES_ROOT, item, NULL, RRF_RT_REG_SZ, NULL, NULL, NULL)) return FALSE;
++    return SUCCEEDED(win7_open_cp_item(L"Microsoft.ProgramsAndFeatures", NULL));
++}
++
+ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+    /* forms to parse:
+     *	foo.cpl,@sp,str
+@@ -1125,6 +1136,20 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+         return;
+     }
+ 
++    if (positional && !wcsicmp(PathFindFileNameW(buffer), L"appwiz.cpl"))
++    {
++        /* what Wine's mshtml and mscoree run is for Wine's own appwiz.cpl:
++         * "appwiz.cpl install_gecko" */
++        if (win7_applet_name && !wcsncmp(win7_applet_name, L"install_", 8))
++            extraPmts = win7_applet_name;
++        else if (win7_programs_and_features())
++        {
++            free(win7_params);
++            free(buffer);
++            return;
++        }
++    }
++
+     applet = Control_LoadApplet(hWnd, buffer, panel);
+     if (applet)
+     {
+diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
+--- a/dlls/winsta/main.c
++++ b/dlls/winsta/main.c
+@@ -90,6 +90,38 @@ BOOLEAN WINAPI WinStationEnumerateW( HANDLE server, PSESSIONIDW *sessionids, ULO
+     return FALSE;
+ }
+ 
++/* TS_COUNTER, as System Informer's phnt (winsta.h) has it. */
++typedef struct
++{
++    DWORD id;
++    BOOLEAN result;
++    DWORD value;
++    LARGE_INTEGER start_time;
++} session_counter;
++
++/* win4wine: how many sessions there are. Windows 7's Programs and Features asks
++ * before it uninstalls a program, to warn if other users are logged on: there
++ * is the one session, active. */
++BOOLEAN WINAPI WinStationGetTermSrvCountersValue( HANDLE server, ULONG count, void *counters )
++{
++    session_counter *counter = counters;
++    ULONG i;
++
++    TRACE( "%p %lu %p\n", server, count, counters );
++    if (server || !counters)
++    {
++        SetLastError( server ? ERROR_CALL_NOT_IMPLEMENTED : ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    for (i = 0; i < count; i++)
++    {
++        /* TERMSRV_TOTAL_SESSIONS 1, TERMSRV_CURRENT_ACTIVE_SESSIONS 4 */
++        counter[i].value = counter[i].id == 1 || counter[i].id == 4;
++        counter[i].result = TRUE;
++    }
++    return TRUE;
++}
++
+ /* Windows 7's shell asks whether the session may be used remotely: it is local. */
+ BOOLEAN WINAPI WinStationIsSessionRemoteable( HANDLE server, ULONG logon_id, BOOLEAN *remoteable )
+ {
+diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
+--- a/dlls/winsta/winsta.spec
++++ b/dlls/winsta/winsta.spec
+@@ -40,7 +40,7 @@
+ @ stub WinStationGetLanAdapterNameW
+ @ stub WinStationGetMachinePolicy
+ @ stdcall WinStationGetProcessSid(ptr long int64 ptr ptr)
+-@ stub WinStationGetTermSrvCountersValue
++@ stdcall WinStationGetTermSrvCountersValue(ptr long ptr)
+ @ stub WinStationInstallLicense
+ @ stub WinStationIsHelpAssistantSession
+ @ stdcall WinStationIsSessionRemoteable(long long ptr)
+diff --git a/include/appmgmt.h b/include/appmgmt.h
+--- a/include/appmgmt.h
++++ b/include/appmgmt.h
+@@ -45,6 +45,7 @@ extern "C" {
+ #endif
+ 
+ DWORD WINAPI CommandLineFromMsiDescriptor(WCHAR*,WCHAR*,DWORD*);
++void WINAPI GetLocalManagedApplicationData(WCHAR*,LPWSTR*,LPWSTR*);
+ DWORD WINAPI GetManagedApplications(GUID*,DWORD,DWORD,LPDWORD,PMANAGEDAPPLICATION*);
+ 
+ #ifdef __cplusplus
