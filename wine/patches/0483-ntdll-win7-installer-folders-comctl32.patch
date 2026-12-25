@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Programs in the Windows directory's Temp are not Windows 7's own
+
+Purpose: an installer that runs elevated shows its window in the Windows 7
+session.
+Before: a program below C:\windows that is not Wine's counted as one of Windows
+7's own and got Windows 7's Common Controls 6 (0356). Elevated installers unpack
+theirs to C:\windows\Temp: the window of the .NET Desktop Runtime's uninstaller
+(WiX's wixstdba.exe) crashed in it and never showed.
+Change: C:\windows\Temp and C:\windows\Installer are left out: programs there
+get Wine's Common Controls 6, as from the user's Temp.
+Evidence: the same uninstaller, started from Programs and Features, shows its
+window and uninstalls the runtime.
+Scope: the Windows 7 shell's session.
+---
+ dlls/ntdll/loader.c |    9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index b798fc9..ce785c2 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3315,7 +3315,8 @@ static BOOL native_pe_file( const WCHAR *path )
+ 
+ /* win4wine: whether PATH (LEN characters) is where Windows 7 keeps its own
+  * files: the Windows directory, C:\w7, its Accessories, games and data access
+- * components. */
++ * components. Installers unpack their own programs in the Windows directory's
++ * Temp (when they run elevated) and Installer. */
+ static BOOL windows_place( const WCHAR *path, size_t len )
+ {
+     static const WCHAR *const places[] =
+@@ -3325,8 +3326,14 @@ static BOOL windows_place( const WCHAR *path, size_t len )
+         L"C:\\Program Files (x86)\\Microsoft Games\\", L"C:\\Program Files\\Common Files\\System\\",
+         L"C:\\Program Files (x86)\\Common Files\\System\\",
+     };
++    static const WCHAR *const others[] = { L"C:\\windows\\Temp\\", L"C:\\windows\\Installer\\" };
+     unsigned int i;
+ 
++    for (i = 0; i < ARRAY_SIZE(others); i++)
++    {
++        size_t n = wcslen( others[i] );
++        if (len > n && !wcsnicmp( path, others[i], n )) return FALSE;
++    }
+     for (i = 0; i < ARRAY_SIZE(places); i++)
+     {
+         size_t n = wcslen( places[i] );

@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 41
+const ExtractVersion = 42
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -145,8 +145,9 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 // (mctres.dll) and the search folder that the Desktop Background page lists
 // a location's pictures with (SearchFolder.dll; without it the page stayed
 // at the solid colors), and the screen savers that its Screen Saver
-// Settings list and the session runs (session/screen.c). Placed in
-// system32 as devices.
+// Settings list and the session runs (session/screen.c), and Programs and
+// Features (appwiz.cpl, with osbaseln.dll that it asks for the components of
+// Windows that programs share). Placed in system32 as devices.
 var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.dll", "sysdm.cpl", "netid.dll",
 	"SystemPropertiesComputerName.exe", "SystemPropertiesAdvanced.exe", "SystemPropertiesRemote.exe",
 	"SystemPropertiesProtection.exe", "Display.dll", "shgina.dll", "systemcpl.dll", "cttune.exe",
@@ -155,7 +156,7 @@ var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.d
 	"wpccpl.dll", "Wpc.dll", "infocardcpl.cpl", "infocardapi.dll", "icardres.dll", "Vault.dll",
 	"intl.cpl", "fontext.dll", "fms.dll", "input.dll", "PhotoMetadataHandler.dll", "mctres.dll",
 	"SearchFolder.dll", "Bubbles.scr", "Mystify.scr", "PhotoScreensaver.scr", "Ribbons.scr",
-	"scrnsave.scr", "ssText3d.scr"}
+	"scrnsave.scr", "ssText3d.scr", "appwiz.cpl", "osbaseln.dll"}
 
 // settingsComponents: their registrations (registry-settings.reg).
 var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windows-mmsys", "microsoft-windows-display",
@@ -181,7 +182,15 @@ var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windo
 	// The search: and search-ms: protocols and the object that runs them
 	// (explorerframe.dll), which the Start menu's "See more results" and
 	// search-ms: links run
-	"microsoft-windows-search-explorer"}
+	"microsoft-windows-search-explorer",
+	// Programs and Features and the Create Shortcut wizard
+	"microsoft-windows-appwiz"}
+
+// settingsWow64: the 32-bit ones of settings, with their registrations
+// (registry-settings-wow64.reg): Programs and Features uninstalls 32-bit
+// programs in a 32-bit dllhost.exe. Placed in syswow64.
+var settingsWow64 = []string{"appwiz.cpl", "osbaseln.dll"}
+var settingsWow64Components = []string{"microsoft-windows-appwiz"}
 
 // network: Windows 7's Network Connections (ncpa.cpl opens the folder,
 // netshell.dll, which loads nlaapi.dll and wlanutil.dll), a connection's
@@ -723,6 +732,10 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	// Only the strings of powrprof.dll, which Wine's powrprof.dll loads (the
 	// power settings' units: "10 分", not "600 秒")
 	s.want("Windows/System32/"+langDir+"/powrprof.dll.mui", "settings/"+langDir+"/powrprof.dll.mui", false)
+	for _, name := range settingsWow64 {
+		s.want("Windows/SysWOW64/"+name, "settings/wow64/"+name, true)
+		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "settings/wow64/"+langDir+"/"+name+".mui", false)
+	}
 	for _, name := range syswow64 {
 		s.want("Windows/SysWOW64/"+name, "syswow64/"+name, true)
 		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "syswow64/"+langDir+"/"+name+".mui", false)
@@ -802,10 +815,12 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		}
 	}
 	for _, item := range []struct {
-		arch     string
-		prefixes []string
-	}{{"amd64", []string{"amd64"}}, {"wow64", []string{"wow64", "x86"}}} {
-		for _, component := range components {
+		arch       string
+		prefixes   []string
+		components []string
+	}{{"amd64", []string{"amd64"}, components}, {"wow64", []string{"wow64", "x86"}, components},
+		{"settings-wow64", []string{"wow64", "x86"}, settingsWow64Components}} {
+		for _, component := range item.components {
 			done := false
 			for _, prefix := range item.prefixes {
 				found := sortByVersion(matching(manifestKeys, componentRe(prefix, component)))
@@ -1330,7 +1345,7 @@ func run(iso, output string) {
 	// registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
 	for _, reg := range []struct{ arch, name string }{{"amd64", "registry.reg"}, {"wow64", "registry-wow64.reg"},
 		{"devices", "registry-devices.reg"}, {"tray", "registry-tray.reg"},
-		{"settings", "registry-settings.reg"}, {"network", "registry-network.reg"}} {
+		{"settings", "registry-settings.reg"}, {"settings-wow64", "registry-settings-wow64.reg"}, {"network", "registry-network.reg"}} {
 		text, missing, err := manifests.Convert(manifestPaths[reg.arch], icons, nil)
 		extract.Must(err)
 		if reg.arch == "network" {

@@ -282,7 +282,7 @@ XP と ReactOS のシェルのための変更のうち、Windows 7 のシェル�
 | 0157 | wineboot: 外部シェルのログオンで、Run の引用符の無いコマンド（Winamp のエージェントなど）を XP の explorer と同じく PathProcessCommand の形で解き、`C:\Program Files` の窓が開く代わりにプログラムを起動する（LunaticOS 0202） | あり |
 | 0158 | ntdll: XP と Windows 2000 のセッションで、新規作成 » ブリーフケースが作るフォルダーを、XP と同じく読み取り専用の印（desktop.ini の CLSID が効く）にして、ブリーフケースのアイコンと表示にする（LunaticOS 0215） | XP と Windows 2000 のシェル |
 
-### Wine 一般の修正（その 2）（0159〜0233）
+### Wine 一般の修正（その 2）（0159〜0233、0484）
 
 LunaticOS の取り込みの後や Windows 2000 のシェルのために加えた、Windows の挙動に合わせる修正や足りない関数（外字を含む）で、どのシェルにも使うものです。
 
@@ -363,6 +363,7 @@ LunaticOS の取り込みの後や Windows 2000 のシェルのために加え�
 | 0231 | ntdll: `RtlQueryRegistryValues` の表を、名前が何でも、関数がなく SUBKEY・DIRECT のフラグもない項目で終える（XP で測った）。XP の query.dll は最後の項目の名前を入れないので、含まれる文字列での検索が例外で終わり、何も見つからなかった | なし |
 | 0232 | win32u: 既にあるレジストリのリンクを付け替えるとき、リンク先ではなくリンクそのものを開く。前は主モニターを抜くと、残ったモニターの位置と大きさとして抜いたモニターのものを読み、タスクバーが元の位置に残った | なし |
 | 0233 | winex11: 抜かれたモニターの CRTC（消されるまで残る）を主モニターと見なさない。前はモニターの一覧を読めず、`WM_DISPLAYCHANGE` も届かなかった | なし |
+| 0484 | kernelbase: `ReplaceFile` で入れ替えたファイルに、元のファイルの属性を残す（Windows 7 SP1 で、隠し・システム・一時の組み合わせを測った。`tests/replace-attributes.c`）。前は新しいファイルの属性になり、Windows 7 のシェルが隠しの一時ファイルに書いて入れ替えるショートカット（「新規作成」の「ショートカット」）が見えなくなっていた | すべてのプログラム |
 
 ### 外部シェルの窓、ゴースト、画面のロック、環境変数（0234〜0254、0475、0477、0481）
 
@@ -530,7 +531,7 @@ XP、ReactOS と Windows 7 の「ネットワーク接続」と TCP/IP の設定
 | 0336 | netcfgx: `NetClassInstaller`（すべての要求を SetupAPI の既定の処理に任せる `ERROR_DI_DO_DEFAULT`）と `NetPropPageProvider`（ページを足さない）。Windows 2000 の prefix はネットワークのクラスのインストーラにこの名前を書き（Windows と同じ）、64 ビットのプロセスが Linux のインターフェイスのデバイスのためにそれを呼ぶと、Wine のスタブで止まり、prefix の更新も止まっていた | なし |
 | 0473 | wlanapi: 無線のインターフェイスと、つながっている接続（名前、品質、信号の強さ、チャンネル）を Linux の無線の ioctl から読み、3 秒ごとに見て変化を知らせる（`WlanRegisterNotification`）。前は無線だけでつながっていると、通知領域のネットワーク アイコンに赤い × が付いた | Windows 7 のシェル |
 
-### Windows 7 のコントロール パネル（0337〜0384）
+### Windows 7 のコントロール パネル（0337〜0384、0482、0483）
 
 Windows 7 のコントロール パネルとそのアプレット（日付と時刻、電源オプション、システム、画面、デバイス マネージャー、地域と言語、フォント、インターネット オプションなど）のためのものです。
 
@@ -584,6 +585,8 @@ Windows 7 のコントロール パネルとそのアプレット（日付と時
 | 0382 | win32u: Windows 7 と Windows 2000 のシェルでは、`SetSysColors` で変わったシステムの色を、ほかのプロセスも読み直す（すべてのトップレベルの窓のスレッドが `WM_WINE_SYSCOLORS` で読み直してから `WM_SYSCOLORCHANGE` を受ける。変わった色のブラシとペンは消さずに新しくする）。個人設定はテーマの色を別のプロセス（explorer /factory）から設定し、前は Windows クラシックにしてもデスクトップがログオン時の色（Windows 7 のテーマの黒）のまま、ログオンし直すまで変わらなかった | Windows 7、XP、ReactOS、Windows 2000 のシェル |
 | 0383 | win32u, winex11: Windows 7 のシェルでは、ほかのプロセスの窓に入れた子の窓（スクリーン セーバーの設定のプレビューで、`/p` で起動したスクリーン セーバーの窓）が描いたものを画面に出し、親が描き直しても残す。子の窓は親のトップレベルの X の窓に直接描くので、その DC を放すときにドライバーの描画を送り出し（`X11DRV_ReleaseDC`。0039 から GC を作るときには送らない）、子のプロセスは `WM_WINE_SURFACEREGION` でトップレベルに知らせて、トップレベルはそれからほかのプロセスの子の窓の場所を自分のサーフェスのクリップから除く（ピクセル形式のある子と同じ）。参照機では `WS_CLIPCHILDREN` の親が WM_PAINT でも GetDC でも子を塗りつぶさない（`tests/foreign-child.c`）。前は「ブランク」（1 度だけ黒く塗る）のプレビューに、ダイアログがプレビューの窓に描くデスクトップの絵が出ていた | Windows 7 と Windows 2000 のシェル |
 | 0384 | user32, win32u: Windows 7 のシェルでは、システムのカーソル（`LoadCursor(NULL, IDC_ARROW)` など）を `HKCU\Control Panel\Cursors` の配色のファイル（.cur と .ani）から読む（プロセスごとに 1 回）。Aero のファイルと空の値は今までどおり user32 のカーソル（セッションの X のカーソルのテーマ）。「マウスのプロパティ」やテーマで選んだ配色が保存されるだけで出ていなかった。配色が変わると起動中のプログラムにもすぐ反映する: `SPI_SETCURSORS` を成功にして、フラグによらず `WM_SETTINGCHANGE`（SPI_SETCURSORS）を送る（マウスのダイアログは `SPIF_SENDCHANGE` だけを渡す）。user32 はプロセスの共有のシステム カーソルを配色のファイルでも自前のものでも 1 つのハンドルで持ち、通知を受けると値の変わったカーソルを読み、新しい絵をそのハンドルに入れ替える（`NtUserCallTwoParam_ReplaceCursor`。ドライバーは X のカーソルを作り直す）。参照機と同じく `LoadCursor(NULL, IDC_ARROW)` は前と同じハンドルで新しい絵になる（アニメーションのカーソルも。`tests/scheme-cursors.c`）。 | Windows 7、XP、ReactOS、Windows 2000 のシェル |
+| 0482 | shell32, ole32, advapi32, winsta: Windows 7 のシェルで、Windows 7 の「プログラムと機能」（appwiz.cpl）を使えるようにする。`appwiz.cpl` はコントロール パネルのページを開く（Windows 7 SP1 の appwiz.cpl にはアプレットが無い。Wine の mshtml と mscoree が使う `appwiz.cpl install_gecko` などは Wine のものに渡す）。昇格のモニカー（0388）は、`BIND_OPTS2` の `CLSCTX_ACTIVATE_32_BIT_SERVER` に従って 32 ビットの dllhost.exe に作る（前はプロセス内に作り、32 ビットのプログラムのアンインストールがエラーになった）。グループ ポリシーのアプリケーション（`GetManagedApplications` は記載あり、`GetLocalManagedApplicationData`）は無しと答え、`WinStationGetTermSrvCountersValue`（構造体は phnt の winsta.h）はセッション 1 つと答える。前はどちらも関数が無く、ページを開くか、アンインストールを始めるとウィンドウが落ちた | shell32 と ole32 は Windows 7 のシェル、ほかはすべてのプログラム |
+| 0483 | ntdll: `C:\windows\Temp` と `C:\windows\Installer` のプログラムを、Windows 7 自身のプログラム（0356）とみなさない。管理者として動くインストーラーはそこに自分の画面のプログラムを展開し、Windows 7 の Common Controls 6 を渡されて落ちていた（.NET Desktop Runtime のアンインストールの画面が出なかった） | Windows 7 のシェル |
 
 ### Windows 7 のユーザー アカウント（0385〜0393）
 
