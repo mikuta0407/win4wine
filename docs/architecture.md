@@ -24,6 +24,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
 | `w4w extras` | XP のセッションの prefix に、[AshesTom さんのフォーク](https://github.com/AshesTom/win4wine)の XP Explorer から入れた追加（通知領域の XP のアイコン、画面のプロパティ、サウンド、Internet Explorer 6、Windows Media Player 9 など）を、そのフォークの prefix の作り方（`w4w xp-prefix`）のコードで入れます。画面のプロパティの配色（New Schemes）は、XP が最初のログオンで作るものを `w4w xp-schemes` が ISO の HIVEDEF.INF と themeui.dll から作ります。変わったときは `VERSION` を上げ、setup.sh がもう一度入れます。 |
+| `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。supervisor がログインの初めに `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
 | `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、セッションが動いていれば `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
 
 ## XP のシェルの動かし方
@@ -33,7 +34,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
   使わせます。ほかの Wine のアプリは Wine の DLL のままです。
 - Wine のパッチの多くは、環境変数 `WIN4WINE_EXTERNAL_SHELL` があるときだけ効きます（opt-in。[patches.md](patches.md)）。
 - prefix は 64-bit（WoW64）で、XP の DLL は `syswow64` に置きます。XP のシェルのための COM の登録は 32-bit の側にだけ書きます。
-- ReactOS のシェル（`C:\ros\ros-explorer.exe`）と Windows 7 のシェル（`C:\w7\w7-explorer.exe`、64bit）も同じ形で、専用の prefix で
+- ReactOS のシェル（`C:\ros\ros-explorer.exe`）と Windows 7 のシェル（`C:\w7\w7-explorer.exe`、64bit）も同じ形で、専用のひな形から
   動かします（[reactos.md](reactos.md)、[windows7.md](windows7.md)）。session.json の `shell` で選び、supervisor はその prefix の
   `stage`（`w4w reactos`、`w4w win7`）を使います。Windows 7 のシェルでは `WIN4WINE_SHELL=win7` も設定し、proxy は
   Linux の窓に `WM_CLASS` ごとの AppUserModelID を付けます（Windows 7 のタスクバーはこれでボタンをまとめます）。スタートメニューに

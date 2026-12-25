@@ -8,7 +8,8 @@
  * Luna frames), and plain "wine" uses ~/.wine and the first Wine in PATH.
  *
  * The shell is the one set up with setup.sh (~/.config/win4wine); with more
- * than one, --shell chooses. In a terminal of the session, plain "wine" has all
+ * than one, the one used last, or --shell's (not another's while a session
+ * runs). In a terminal of the session, plain "wine" has all
  * this already; this runs it unchanged there.
  *
  * Built as .local/bridge/win4wine-wine; session/install.sh puts a wrapper
@@ -36,7 +37,8 @@ static const char HELP[] =
     "Luna frames), and plain \"wine\" uses ~/.wine and the first Wine in PATH.\n"
     "\n"
     "The shell is the one set up with setup.sh (~/.config/win4wine); with more\n"
-    "than one, --shell chooses. In a terminal of the session, plain \"wine\" has all\n"
+    "than one, the one used last, or --shell's (not another's while a session\n"
+    "runs). In a terminal of the session, plain \"wine\" has all\n"
     "this already; this runs it unchanged there.\n";
 
 static int fail(const char *format, ...) G_GNUC_PRINTF(1, 2);
@@ -107,6 +109,52 @@ static bool prefix_outdated(const char *wine, const char *prefix)
     return outdated;
 }
 
+static const Shell *active_in(const char *prefix)
+{
+    char *file = g_build_filename(prefix, ".win4wine/state.json", NULL), *problem = NULL;
+    Json *state = json_read_file(file, &problem);
+    const char *key = state ? json_str(state, "active", NULL) : NULL;
+    const Shell *shell = key ? shell_find(key) : NULL;
+    json_free(state);
+    g_free(problem);
+    g_free(file);
+    return shell;
+}
+
+/* The last session's shell, where all sessions run in one prefix (w4w
+ * shared): its part is there now. */
+static const Shell *active_shell(const char *directory, const Shell **found, size_t count)
+{
+    char *shared = NULL;
+    for (size_t i = 0; i < count; i++) {
+        char *file = g_build_filename(directory, found[i]->config, NULL), *problem = NULL;
+        Json *config = json_read_file(file, &problem);
+        const char *prefix = config && json_str(config, "template", NULL) ? json_str(config, "prefix", NULL) : NULL;
+        if (!prefix || (shared && strcmp(shared, prefix)))
+            return NULL;
+        if (!shared)
+            shared = g_strdup(prefix);
+        json_free(config);
+        g_free(problem);
+        g_free(file);
+    }
+    const Shell *shell = active_in(shared);
+    g_free(shared);
+    return shell;
+}
+
+/* The part of SHELL in the prefix of all shells (w4w shared): 0, or w4w's status. */
+static int use_shell(const Shell *shell, const char *prefix, const char *template)
+{
+    char *w4w = g_build_filename(checkout_root(), ".local/bin/w4w", NULL);
+    char *command[] = { w4w, "shared", "use", (char *)prefix, (char *)shell->key, (char *)template, NULL };
+    int status = 1;
+    if (!g_spawn_sync(NULL, command, NULL, G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL, NULL, &status, NULL))
+        status = 1;
+    g_free(w4w);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     char **args = argv + 1;
@@ -159,11 +207,14 @@ int main(int argc, char **argv)
             return fail("no session set up in %s (scripts/setup.sh)", directory);
         if (nfound > 1) {
             GString *names = g_string_new(NULL);
+            shell = active_shell(directory, found, nfound);
             for (size_t i = 0; i < nfound; i++)
                 g_string_append_printf(names, "%s%s", i ? "|" : "", found[i]->key);
-            return fail("more than one shell is set up; choose with --shell %s", names->str);
-        }
-        shell = found[0];
+            if (!shell)
+                return fail("more than one shell is set up; choose with --shell %s", names->str);
+            g_string_free(names, TRUE);
+        } else
+            shell = found[0];
     } else {
         shell = shell_find(wanted);
         bool set_up = false;
@@ -196,6 +247,9 @@ int main(int argc, char **argv)
         if (!(paths[i] = resolve(value)))
             return fail("%s: %s", value ? value : names[i], strerror(errno));
     }
+    const char *template = json_str(config, "template", NULL);
+    if (template && active_in(paths[1]) != shell && use_shell(shell, paths[1], template))
+        return fail("another shell's session uses the programs' prefix; leave out --shell");
     char *settings = g_build_filename(checkout_root(), ".local/bridge/settings", NULL);
     base = shell_environment(base, shell, paths[0], paths[1], json_str(config, "locale", NULL), settings);
     if (prefix_outdated(paths[0], paths[1])) {

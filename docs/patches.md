@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 480 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 481 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -727,6 +727,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0478 | conhost・rundll32: コンソールの「プロパティ」と「既定値」を、各 Windows の console.dll の画面にする（前は Wine の別の画面）。conhost が rundll32 を補助のプロセスとして起動し（7 は 64 ビット、ほかは 32 ビット）、戻ってきたフォント・色・大きさ・位置・履歴などを窓に反映する。画面を開いている間もコンソールは止まらない。保存は Windows と同じレジストリの値で、フォントの大きさがピクセルで書かれた印に `Win4WineFontPixels` を使う。console.dll が無い prefix では前と同じ Wine の画面。ショートカットから開いた窓の設定も、.lnk ではなくレジストリに保存される | 外部シェル |
 | 0479 | gdi32・win32u: 0478 の画面のフォントの一覧に要るもの。`SetFontEnumeration` を足し、ラスター フォントの列挙に NTM_NONNEGATIVE_AC を付け（無いと大きさの一覧が空になる）、Windows 7 のシェルでも日本語の OEM_FIXED_FONT を Terminal にする（前は MS ゴシックに落ち、大きさが 1 つしか出なかった） | 外部シェル（`SetFontEnumeration` は常に） |
 | 0480 | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
+
+### 全シェルで共通の prefix（0481）
+
+| パッチ | 内容 | 効く範囲 |
+|---|---|---|
+| 0481 | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
 
 ## 並び順の考え方
 

@@ -73,6 +73,7 @@ static struct {
     const Shell *shell;
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
+    char *template; /* the shell's own prefix, when PREFIX is the one that all shells share */
     bool compositor, xp, win7, win2k, guarded;
     bool wine_waits; /* an update's Wine stays beside the one in use */
     char **env;
@@ -1514,17 +1515,36 @@ static void stop_wine(void)
     g_free(directory);
 }
 
+/* The shell's part of the prefix that all shells share, from its template
+ * (w4w shared): the shell of the last login gives way to this one's. HOW:
+ * "use", or "prepare", which also imports the shells' earlier prefixes where
+ * scripts/setup.sh could not, under a running session. */
+static void use_template(const char *how)
+{
+    if (!S.template)
+        return;
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, "shared", how, S.prefix, S.shell->key, S.template, NULL);
+    double started = monotonic();
+    if (run_command(command, NULL, NULL, false, -1))
+        fatal("w4w shared failed");
+    say("%s is ready for %s (%.1f s)", S.prefix, S.shell->key, monotonic() - started);
+    g_strfreev(command);
+    g_free(w4w);
+}
+
 /* XP Explorer's additions that an update during a session could not make
  * (scripts/setup.sh leaves the file); the Welcome screen covers it. Once: a
  * failure must not slow down every login. */
 static void add_additions(void)
 {
-    char *pending = path(S.prefix, ".additions-pending", NULL);
+    char *prefix = S.template ? S.template : S.prefix;
+    char *pending = path(prefix, ".additions-pending", NULL);
     if (S.xp && !S.wine_waits && is_file(pending)) {
         char *script = path(S.root, "scripts/xp-additions.sh", NULL);
         char *log = path(S.state, "additions.log", NULL);
         /* Its whole process group, if it hangs: the login must go on. */
-        char **command = strv_new("timeout", "-k", "10", "1200", script, S.prefix, S.wine, NULL);
+        char **command = strv_new("timeout", "-k", "10", "1200", script, prefix, S.wine, NULL);
         double started = monotonic();
         int result = run_command(command, NULL, log, false, -1);
         if (result)
@@ -1784,7 +1804,7 @@ static void run(void)
     char **command = strv_new(w4w, S.shell->stage[0], NULL);
     if (S.shell->stage[1])
         strv_append(&command, S.shell->stage[1]);
-    strv_append(&command, S.prefix);
+    strv_append(&command, S.template ? S.template : S.prefix);
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
     add_additions();
@@ -1801,6 +1821,7 @@ static void run(void)
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
+    use_template("prepare"); /* with what the stage brought, after an update */
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
@@ -2006,12 +2027,19 @@ static void setup(const char *config_path)
     S.root = g_strdup(checkout_root());
     take_wine();
     S.wine = resolve("wine", json_str(S.config, "wine", NULL));
+    if (json_str(S.config, "template", NULL)) {
+        S.template = resolve("template", json_str(S.config, "template", NULL));
+        /* The first login of all makes the shared prefix. */
+        if (json_str(S.config, "prefix", NULL))
+            g_mkdir_with_parents(json_str(S.config, "prefix", NULL), 0755);
+    }
     S.prefix = resolve("prefix", json_str(S.config, "prefix", NULL));
     /* The shell: XP's explorer from the user's media, or ReactOS's or Windows 7's explorer in a prefix made for it. */
     const char *key = json_str(S.config, "shell", "xp");
     S.shell = shell_find(key);
     if (!S.shell)
         fatal("Unsupported shell");
+    use_template("use");
     char *marker_path = path(S.prefix, S.shell->marker, NULL);
     if (!is_file(marker_path))
         fatal("Expected a dedicated prefix with %s", S.shell->marker);

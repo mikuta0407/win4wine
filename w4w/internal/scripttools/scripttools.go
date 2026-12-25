@@ -63,8 +63,8 @@ func writeConfig(path string, settings *pyjson.Object) {
 // or an existing one with its Wine and locale brought up to date (a new
 // prefix may be made with another Wine, or in another language).
 func SessionConfig(args []string) int {
-	if len(args) != 5 {
-		panic(usage("w4w session-config FILE WINE PREFIX SHELL LOCALE"))
+	if len(args) != 5 && len(args) != 7 {
+		panic(usage("w4w session-config FILE WINE PREFIX SHELL LOCALE [TEMPLATE OLD]"))
 	}
 	path, wine, prefix, shell, locale := args[0], args[1], args[2], args[3], args[4]
 	if _, err := os.Stat(path); err != nil {
@@ -80,6 +80,9 @@ func SessionConfig(args []string) int {
 			settings.Set("shell", shell)
 			settings.Set("cursor_theme", "win4wine-"+shell)
 		}
+		if len(args) == 7 {
+			settings.Set("template", args[5])
+		}
 		writeConfig(path, settings)
 		fmt.Printf("Wrote %s\n", path)
 		return 0
@@ -92,6 +95,13 @@ func SessionConfig(args []string) int {
 	if value, ok := settings.Get("wine"); !ok || value != wine {
 		settings.Set("wine", wine)
 		changes = append(changes, "Wine "+wine)
+	}
+	// The shell's own prefix gives way to the one that all shells share; a
+	// prefix that the user chose stays.
+	if len(args) == 7 && settings.String("prefix") == args[6] {
+		settings.Set("prefix", prefix)
+		settings.Set("template", args[5])
+		changes = append(changes, "prefix "+prefix)
 	}
 	if value, ok := settings.Get("locale"); !ok || value != locale {
 		settings.Set("locale", locale)
