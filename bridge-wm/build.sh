@@ -171,6 +171,10 @@ helper shell-lock greeter/shell-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -
 helper reactos-greeter greeter/reactos-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/greeter/ldm.c" -ldl -lm
+# ReactOS's status dialog while its shell starts and while the session ends (the supervisor runs it).
+helper ros-splash greeter/ros-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/rosdialog.c" "$root/greeter/classic.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
+    "$root/greeter/xwin.c" -ldl -lm
 # LightDM's Windows 2000 logon screen (greeter/install.sh --win2k installs it).
 helper win2k-greeter greeter/win2k-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \

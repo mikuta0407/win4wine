@@ -7,7 +7,7 @@ const Shell SHELLS[] = {
     { "xp", "xp-shell.json", "xp-explorer", "C:\\xp\\xp-explorer.exe", { "stage", NULL },
       "xp-splash", true, NULL, NULL, "session.json" },
     { "reactos", "reactos-shell.json", "ros-explorer", "C:\\ros\\ros-explorer.exe", { "reactos", "stage" },
-      NULL, true, "reactos", "reactos", "reactos-session.json" },
+      "ros-splash", true, "reactos", "reactos", "reactos-session.json" },
     /* Experimental: Windows 7's x64 explorer (w4w win7). */
     { "win7", "win7-shell.json", "w7-explorer", "C:\\w7\\w7-explorer.exe", { "win7", "stage" },
       "w7-splash", true, "win7", "win7", "win7-session.json" },
