@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernel32: WerpNotifyUseStringResource for 32-bit programs
+
+Purpose: 32-bit programs can show a notification balloon in Windows 7's session.
+Before: Windows 7's shell32 calls the function for Shell_NotifyIcon with
+NIF_INFO. 0094 had it for 64-bit only, as the number of its arguments was not
+known, so a 32-bit program ended ("unimplemented function").
+Change: it takes one argument and returns 0, for both.
+Evidence: on Windows 7 SP1 the 32-bit function removes four bytes from the
+stack (measured by a program that pushes more and compares the stack pointer;
+Sleep gives 4 and MulDiv 12). With it a 32-bit program's balloons with no icon,
+the information icon, its own and a large one show in the Windows 7 session.
+Scope: all programs; the others do not call it.
+---
+ 0 files changed
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 1552449..12d7df3 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1646,8 +1646,7 @@
+ # @ stub WerpInitiateRemoteRecovery
+ # @ stub WerpNotifyLoadStringResource
+ # @ stub WerpNotifyLoadStringResourceEx
+-@ stdcall -arch=win64 WerpNotifyUseStringResource()
+-@ stub -arch=win32 WerpNotifyUseStringResource
++@ stdcall WerpNotifyUseStringResource(ptr)
+ # @ stub WerpStringLookup
+ @ stdcall -import WideCharToMultiByte(long long wstr long ptr long ptr ptr)
+ @ stdcall WinExec(str long)
+diff --git a/dlls/kernel32/process.c b/dlls/kernel32/process.c
+index 05da9cd..45ca015 100644
+--- a/dlls/kernel32/process.c
++++ b/dlls/kernel32/process.c
+@@ -1047,11 +1047,10 @@ int WINAPI GetDurationFormat( LCID lcid, DWORD flags, const SYSTEMTIME *time, UL
+  *           WerpNotifyUseStringResource   (KERNEL32.@)
+  *
+  * Windows 7's shell32 and comctl32 call it; there is no Windows Error
+- * Reporting here. Its arguments have no public description: on 64-bit the
+- * caller passes them in registers and removes them itself, so returning
+- * without reading them is safe.
++ * Reporting here. It has no public description. It takes one argument: on
++ * Windows 7 SP1 the 32-bit function removes four bytes from the stack.
+  */
+-DWORD WINAPI WerpNotifyUseStringResource(void)
++DWORD WINAPI WerpNotifyUseStringResource( void *arg )
+ {
+     return 0;
+ }
