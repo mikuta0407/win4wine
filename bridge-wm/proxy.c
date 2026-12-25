@@ -1139,7 +1139,8 @@ static BOOL minimized_frame(HWND hwnd)
  * foreground window. Destroying it would have Wine activate the window
  * below the frame in Win32's order, often the desktop, while the WM gives
  * the X focus to the next window: the desktop's activation came last and
- * no window had the keyboard. Hand the foreground over first, as XP does.
+ * no window had the keyboard. Hand the foreground over first, as XP does:
+ * to the owner of a dialog, or else to the next window.
  *
  * Or it was minimized, and no other window is shown: the WM then gives the
  * desktop the X focus and names it in _NET_ACTIVE_WINDOW, but the frame's
@@ -1158,13 +1159,14 @@ static BOOL minimized_frame(HWND hwnd)
 static void pass_foreground(HWND minimized_now)
 {
     struct next_active next = {0};
-    HWND foreground = GetForegroundWindow();
+    HWND foreground = GetForegroundWindow(), owner;
     BOOL minimized, from_taskbar;
     if (!foreground) return;
     minimized = minimized_frame(foreground);
     from_taskbar = minimized_now && taskbar_window(foreground);
     if (!minimized && !from_taskbar && !closing_frame(foreground)) return;
-    EnumWindows(next_active_candidate, (LPARAM)&next);
+    owner = minimized || from_taskbar ? NULL : GetWindow(foreground, GW_OWNER);
+    if (!owner || next_active_candidate(owner, (LPARAM)&next)) EnumWindows(next_active_candidate, (LPARAM)&next);
     if (next.found && minimized && foreground != minimized_now) return;
     if (!next.found) next.found = FindWindowW(L"Progman", NULL);
     if (next.found && from_taskbar) make_foreground(next.found);
