@@ -742,14 +742,17 @@ static void schedule_fallback(struct notification *notification)
 {
     /* The proxy ends a shown balloon with "closed ... 1". Keep a long fallback
      * so a notification that is never shown (or a dead proxy) does not stay
-     * forever. */
+     * forever. Critical notifications do not expire automatically. */
+    if (notification->urgency >= 2) return;
     schedule_timeout(notification, notification->timeout ? 120000 : 0);
 }
 
 static void schedule_expiry(struct notification *notification)
 {
     /* Start the real timeout when the proxy shows the balloon. The proxy may
-     * also send "closed ... 1" on NIN_BALLOONTIMEOUT; either is fine. */
+     * also send "closed ... 1" on NIN_BALLOONTIMEOUT; either is fine.
+     * Critical notifications do not expire automatically. */
+    if (notification->urgency >= 2) return;
     schedule_timeout(notification, notification->timeout);
 }
 
