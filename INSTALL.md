@@ -187,6 +187,43 @@ scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
   `--dpi` も使えます。`--theme` はありません（見た目は Windows 2000 の「デザイン」で変えます）。
 - yuyukkuri さんの PR #14 を元にしています。できることと制限は [docs/win2k.md](docs/win2k.md) にあります。
 
+## Docker（実験的）
+
+[Dockerfile](Dockerfile) を使うと、Docker（23 以降）のほかに何も入れずに win4wine をビルドできます。
+Wine の最初のビルドには時間がかかります。2 回目からは変わったところだけをコンパイルします。
+
+**ブラウザーで試す**:
+
+```sh
+docker build --platform linux/amd64 -t win4wine .
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user -e SHELL_LANG=ja win4wine
+```
+
+`Ready` と出たら <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> を開きます。ISO の要らない ReactOS のシェルです。
+ほかのシェルは、手元の ISO をマウントし（イメージには入りません）、`xp`、`win7`、`win2k` のどれかを指定します。
+
+```sh
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /path/to/WindowsXPSP3.iso:/media.iso:ro win4wine xp
+```
+
+- prefix と自分のファイルはボリューム `win4wine` に残ります。ログオフするとコンテナが終わります。
+- `-e GEOMETRY=1600x900` で画面の大きさ、`-e SHELL_LANG=ja` で ReactOS のシェルの言語（新しい prefix だけ）、`-e VNC_PASSWORD=...` で
+  パスワードを指定します。ポートに届く人は誰でもセッションを操作できるので、`127.0.0.1` の外に公開する前にパスワードを付けてください。
+  VNC のビューアーなら 5900 番のポートも使えます。
+- 音、印刷、ファイルの共有、画面のロック、Wayland のセッションはありません。
+
+**ビルドしたものだけを取り出す**（別のマシン用）: チェックアウトの `.local/` と同じ `wine-install`、`bridge`、`bin/w4w` ができます。
+
+```sh
+docker build --target dist --output out .                          # このマシンと同じ CPU 用
+docker build --target dist --output out --platform linux/arm64 .   # ARM64 用
+```
+
+ARM64 用では、`w4w` と bridge は ARM64 のプログラム、Wine は Box64 で動かす x86-64 のものです（次の節）。
+ビルドするマシンと違う CPU 用のビルドには、Docker に QEMU が要ります（Docker Desktop には入っています。Linux では
+`docker run --privileged --rm tonistiigi/binfmt --install all`）。
+
 ## ARM64 のマシン（Box64、実験的）
 
 ARM64 の Linux では、x86-64 用にビルドした Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。
