@@ -380,6 +380,17 @@ var specialFolders = func() []specialFolder {
 		{"users/{user}/Favorites",
 			[]section{{".ShellClassInfo", []entry{e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-173"),
 				e("LocalizedResourceName", "@shell32.dll,-12693")}}}},
+		// Shared Documents, and the folders that are inside it on XP
+		{"users/Public/Documents", []section{{".ShellClassInfo", []entry{e("LocalizedResourceName", "@shell32.dll,-21785")}}}},
+		{"users/Public/Pictures", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12688"),
+			e("IconFile", `%SystemRoot%\system32\mydocs.dll`), e("IconIndex", "-101"),
+			e("LocalizedResourceName", "@shell32.dll,-28997")}}}},
+		{"users/Public/Music", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12689"),
+			e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-237"),
+			e("LocalizedResourceName", "@shell32.dll,-28995")}}}},
+		{"users/Public/Videos", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12690"),
+			e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-238"),
+			e("LocalizedResourceName", "@shell32.dll,-28996")}}}},
 	}
 	for _, root := range []string{"users/{user}/AppData/Roaming/", "ProgramData/"} {
 		for _, m := range [][2]string{{"Microsoft/Windows/Start Menu", "@shell32.dll,-21786"},
