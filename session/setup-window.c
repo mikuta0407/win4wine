@@ -516,7 +516,8 @@ static INT_PTR CALLBACK add_procedure(HWND hwnd, UINT message, WPARAM wparam, LP
         {
             WCHAR name[MAX_PATH] = L"";
             OPENFILENAMEW open = { .lStructSize = sizeof(open), .hwndOwner = hwnd, .lpstrFile = name,
-                                   .nMaxFile = MAX_PATH, .Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR };
+                                   .nMaxFile = MAX_PATH,
+                                   .Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR };
 
             open.lpstrFilter = T("ISO ファイル (*.iso)\0*.iso\0すべてのファイル (*.*)\0*.*\0",
                                  "ISO files (*.iso)\0*.iso\0All files (*.*)\0*.*\0");

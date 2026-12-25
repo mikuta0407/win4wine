@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 481 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 482 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -733,6 +733,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | パッチ | 内容 | 効く範囲 |
 |---|---|---|
 | 0481 | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
+
+### Windows 7 のコントロールのクラス（0482）
+
+| パッチ | 内容 | 効く範囲 |
+|---|---|---|
+| 0482 | user32: Windows 7 の comctl32（0127）のクラスに、Wine のものと別の版の名前（`6.0.7601.2982!`）を付ける。前はどちらも同じ名前で、先に登録したほうだけが残り、リスト ビューを使うプログラムの「開く」の一覧が空だった（`tests/list-view-classes.c`） | Windows 7 のシェル |
 
 ## 並び順の考え方
 

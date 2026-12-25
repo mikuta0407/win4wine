@@ -479,3 +479,4 @@
 0479-gdi32-win32u-console-font-list.patch
 0480-kernelbase-windows-codepage-names.patch
 0481-ntdll-program-windows-version.patch
+0482-user32-external-win7-control-class-version.patch

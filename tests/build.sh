@@ -56,6 +56,7 @@ compile "$out/hkcu-software-test.exe" "$root/tests/hkcu-software.c" -ladvapi32
 compile "$out/task-manager-test.exe" "$root/tests/task-manager.c" -luser32
 compile "$out/task-manager-windows-test.exe" "$root/tests/task-manager-windows.c" -luser32
 compile "$out/button-base-class-test.exe" "$root/tests/button-base-class.c" -luser32
+compile "$out/list-view-classes-test.exe" "$root/tests/list-view-classes.c" -lcomdlg32 -luser32
 compile "$out/console-link-test.exe" "$root/tests/console-link.c" -lole32 -luuid -lshell32 -lgdi32 -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
