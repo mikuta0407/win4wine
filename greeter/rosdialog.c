@@ -60,6 +60,9 @@ RosAssets *ros_assets_open(const char *root, const char *lang, const char *cache
         if ((data = res_find(a->msgina, RT_BITMAP, 20001, &size)))
             a->bar = bitmap_decode(data, size, KEY_NONE, FALSE, FALSE);
     }
+    path = g_build_filename(root, "resources/winlogon.exe", NULL);
+    a->winlogon = g_file_test(path, G_FILE_TEST_EXISTS) ? res_open(path) : NULL;
+    g_free(path);
     char *contents = NULL;
     path = g_build_filename(root, "wallpaper/Nebula.bmp", NULL);
     if (g_file_get_contents(path, &contents, &size, NULL))
@@ -79,10 +82,11 @@ RosAssets *ros_assets_open(const char *root, const char *lang, const char *cache
     return a;
 }
 
-char *ros_string(const RosAssets *a, guint32 number)
+static char *string_of(const Resources *resources, guint32 number, guint32 language)
 {
     gsize size, position = 0;
-    const guint8 *block = res_find_in(a->msgina, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1), a->language, &size);
+    const guint8 *block = resources ? res_find_in(resources, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1),
+                                                  language, &size) : NULL;
     if (!block)
         return g_strdup("");
     for (guint32 i = 0; i < number % 16; i++) {
@@ -97,6 +101,16 @@ char *ros_string(const RosAssets *a, guint32 number)
         return g_strdup("");
     char *text = g_convert((const char *)block + position + 2, length, "UTF-8", "UTF-16LE", NULL, NULL, NULL);
     return text ? text : g_strdup("");
+}
+
+char *ros_string(const RosAssets *a, guint32 number)
+{
+    return string_of(a->msgina, number, a->language);
+}
+
+char *ros_winlogon_string(const RosAssets *a, guint32 number)
+{
+    return string_of(a->winlogon, number, a->language);
 }
 
 /* ---- text ---------------------------------------------------------------------------------- */
@@ -227,7 +241,7 @@ static const ResDialog *template_of(RosScreen *s, guint32 number)
 static const ResDialog *current(RosScreen *s)
 {
     static const guint32 numbers[] = {0, ROS_IDD_WELCOME, ROS_IDD_LOGON, ROS_IDD_SHUTDOWN, ROS_IDD_LOCKED,
-                                      ROS_IDD_UNLOCK};
+                                      ROS_IDD_UNLOCK, ROS_IDD_STATUS};
     return s->page == ROS_NONE ? NULL : template_of(s, numbers[s->page]);
 }
 
@@ -245,6 +259,7 @@ RosScreen *ros_screen_new(RosAssets *assets, const char *user, const char *domai
     s->actions[1][0] = ROS_IDS_RESTART, s->actions[1][1] = ROS_IDS_RESTART_DESC;
     s->action_count = 2;
     s->lock_message = g_strdup("");
+    s->status = g_strdup("");
     const ResDialog *logon = template_of(s, ROS_IDD_LOGON);
     const char *face = logon ? logon->face : NULL;
     s->family = face && !strcmp(face, "MS UI Gothic") ? "Tahoma, Droid Sans Fallback" : "Tahoma";
@@ -283,10 +298,21 @@ static gboolean is_kind(const ResControl *c, const char *kind)
     return !g_ascii_strcasecmp(c->kind, kind);
 }
 
+/* msgina fits the status dialog to its banner where the font of the template
+ * makes it another size (AdjustStatusMessageWindow): the bar just below the
+ * banner, the line and the bottom moved by as much. This is that distance. */
+static int status_shift(RosScreen *s, const ResDialog *t)
+{
+    const ResControl *bar = s->page == ROS_STATUS && t ? res_control(t, ROS_IDC_BAR) : NULL;
+    return bar ? s->assets->banner->height - place(s, bar).y : 0;
+}
+
 void ros_geometry(RosScreen *s, int width, int height, Rect *outer, int *client_x, int *client_y)
 {
     const ResDialog *t = current(s);
     int client_w = t ? muldiv(t->width, s->base_x, 4) : 0, client_h = t ? muldiv(t->height, s->base_y, 8) : 0;
+    if (s->page == ROS_STATUS)
+        client_w = s->assets->banner->width, client_h += status_shift(s, t);
     int outer_w = client_w + 2 * FRAME, outer_h = client_h + 2 * FRAME + CAPTION_HEIGHT + 1;
     /* Measured on ReactOS 0.4.16 at 1024x768: its logon dialogs sit 14 pixels above the centre. */
     int x = floor_div(width - outer_w, 2), y = MAX(0, floor_div(height - outer_h, 2) - 14);
@@ -380,6 +406,25 @@ static void paint(cairo_t *cr, cairo_surface_t *surface, int x, int y)
     cairo_paint(cr);
 }
 
+/* The bar goes round: what leaves it on the right comes back on the left. */
+void ros_draw_bar(RosScreen *s, cairo_t *cr, int x, int y)
+{
+    const Bitmap *bar = s->assets->bar;
+    cairo_save(cr);
+    cairo_rectangle(cr, x, y, bar->width, bar->height);
+    cairo_clip(cr);
+    paint(cr, bar->surface, x + s->bar % bar->width, y);
+    paint(cr, bar->surface, x + s->bar % bar->width - bar->width, y);
+    cairo_restore(cr);
+}
+
+Rect ros_bar(RosScreen *s, int width, int height)
+{
+    int cx, cy;
+    ros_geometry(s, width, height, NULL, &cx, &cy);
+    return (Rect){cx, cy + s->assets->banner->height, s->assets->bar->width, s->assets->bar->height};
+}
+
 static void frame_line(cairo_t *cr, int x, int y, int w, int h)
 {
     classic_rgb(cr, CLASSIC_TEXT);
@@ -418,6 +463,11 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
                                     : c->label_number == ROS_IDI_LOCK ? s->assets->lock : NULL;
             if (icon)
                 paint(cr, icon, px, py);
+        } else if (s->page == ROS_STATUS && id == ROS_IDC_BAR) {
+            Rect bar = ros_bar(s, width, height);
+            ros_draw_bar(s, cr, bar.x, bar.y);
+        } else if (s->page == ROS_STATUS && id == ROS_IDC_STATUS_MESSAGE) {
+            text_at(s, cr, s->status, px, py + status_shift(s, t), style);
         } else if (is_kind(c, "static")) {
             gboolean message = id == ROS_IDC_LOCKED_MESSAGE || id == ROS_IDC_UNLOCK_MESSAGE;
             char *described = id == ROS_IDC_DESCRIPTION ? ros_string(s->assets, s->actions[s->action][1]) : NULL;

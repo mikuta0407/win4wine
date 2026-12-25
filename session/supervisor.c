@@ -979,11 +979,16 @@ static void show_welcome(const char *mode)
     char *script = bridge(S.welcome_screen);
     char *dpi = g_strdup_printf("%d", S.dpi);
     char **command = strv_new(script, mode, "--dpi", dpi, NULL);
-    if (!strcmp(S.welcome_screen, "xp-splash")) {
-        char *assets = xp_assets();
-        strv_append(&command, "--assets");
-        strv_append(&command, assets);
-        g_free(assets);
+    /* The session's own files: the logon screen may not be installed (setup.sh without --greeter). */
+    char *assets = shell_assets();
+    strv_append(&command, "--assets");
+    strv_append(&command, assets);
+    g_free(assets);
+    if (!S.xp && !S.win7) {
+        char *lang = language();
+        strv_append(&command, "--lang");
+        strv_append(&command, lang);
+        g_free(lang);
     }
     /* Not one of S.processes: close_session keeps it until the end. */
     SpawnOptions o = { .log = log, .pipe_in = true, .new_session = true };

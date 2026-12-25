@@ -329,7 +329,7 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
 - ログオン後と終わるとき: シェルが動き出すまで「ようこそ」、ログオフ中は「ログオフしています...」、終了と再起動では
   「シャットダウンしています...」を、ログオン画面の背景に回る印と一緒に出します（`greeter/w7-splash.c`）。文字は
   winlogon.exe と wininit.exe の MUI、回る印は imageres.dll の BITMAP 5000〜5004（18 コマ）、並び方は authui のレイアウト（状態の表示）と
-  実機で測ったものです。ログオン画面と同じファイルを使うので、`--greeter` で入れたときに出ます（session.json の `welcome_screen` で止められます）。
+  実機で測ったものです。プレフィックスの元のファイル（`w4w extract-win7` の出力）を使うので、`--greeter` なしでも出ます（session.json の `welcome_screen` で止められます）。
 - 管理者のパスワード: Linux が管理者のパスワードを求めるとき（polkit。設定の画面で Linux の設定を変えるときなど）、X11 の
   セッションの polkit のエージェント（`session/polkit-agent.c`）が、Windows 7 のユーザー アカウント制御の資格情報の画面の形で
   聞きます（`greeter/permission-w7.c`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、

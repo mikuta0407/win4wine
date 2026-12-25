@@ -14,7 +14,7 @@ their client areas and places are those measured on ReactOS 0.4.16 (the
 Logon dialog's client is the banner's width, 413 pixels). With OUTDIR the
 pages are also written as PNG files, in English and Japanese.
 
-It runs .local/bridge/reactos-greeter and ros-render (bridge-wm/build.sh), or
+It runs .local/bridge/reactos-greeter, ros-splash and ros-render (bridge-wm/build.sh), or
 $WIN4WINE_REACTOS_GREETER, and needs Xvfb, xdotool and ImageMagick's import
 for the greeter's part, which is skipped where the greeter is set up
 (/etc/win4wine/reactos-greeter.json): its files would be the ones drawn.
@@ -33,6 +33,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GREETER = os.environ.get('WIN4WINE_REACTOS_GREETER', str(ROOT / '.local/bridge/reactos-greeter'))
 RENDER = str(ROOT / '.local/bridge/ros-render')
+SPLASH = str(ROOT / '.local/bridge/ros-splash')
 ASSETS = OUT = None
 SIZE = (1024, 768)
 USERNAME, PASSWORD, DOMAIN, SHUTDOWN, ACTION, OK, CANCEL = 1201, 1202, 1203, 1204, 2001, 1, 2
@@ -43,6 +44,36 @@ def render(lang, path, size=SIZE, **state):
     done = subprocess.run([RENDER, str(ASSETS), lang, str(path), '%dx%d' % size, json.dumps(state)],
                           capture_output=True, text=True, check=True)
     return json.loads(done.stdout)
+
+
+class Splash(unittest.TestCase):
+    """The status dialog while the shell starts and while the session ends (greeter/ros-splash.c)."""
+    def run_splash(self, home, *args):
+        return subprocess.run([SPLASH, 'logon', *args], capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, HOME=home, XDG_CACHE_HOME=home))
+
+    def test_lines_and_bar(self):
+        with tempfile.TemporaryDirectory() as home:
+            pictures = {}
+            for lang in ('en', 'ja'):
+                for word, phase in (('logon', 0), ('logon', 200), ('logoff', 0), ('saving', 0), ('shutdown', 0)):
+                    path = Path(home) / f'{lang}-splash-{word}-{phase}.png'
+                    done = self.run_splash(home, '--assets', str(ASSETS), '--lang', lang, '--render', str(path),
+                                           '--size', '1024x768', '--word', word, '--phase', str(phase))
+                    self.assertEqual((done.returncode, done.stderr), (0, ''))
+                    pictures[lang, word, phase] = path.read_bytes()
+                    if OUT:
+                        OUT.mkdir(parents=True, exist_ok=True)
+                        shutil.copy(path, OUT / path.name)
+            # Another picture for each line (msgina's and winlogon's words) and for the bar moved.
+            self.assertEqual(len(set(pictures.values())), len(pictures))
+
+    @unittest.skipIf(Path('/etc/win4wine/reactos-greeter.json').is_file(), 'the greeter is set up on this computer')
+    def test_without_the_files(self):
+        with tempfile.TemporaryDirectory() as home:
+            done = self.run_splash(home, '--assets', home)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn('missing', done.stderr)
 
 
 class Layout(unittest.TestCase):

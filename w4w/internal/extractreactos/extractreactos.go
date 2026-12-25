@@ -108,6 +108,8 @@ var files = concat(
 		{"system32/credui.dll", "resources/credui.dll"},
 		// The device classes' icons (`w4w reactos`'s placeSettings).
 		{"system32/setupapi.dll", "resources/setupapi.dll"},
+		// The lines of the logon and log-off screens (greeter/ros-splash.c).
+		{"system32/winlogon.exe", "resources/winlogon.exe"},
 	},
 	each("system32/{}", "apps/{}", apps...),
 	[]pair{

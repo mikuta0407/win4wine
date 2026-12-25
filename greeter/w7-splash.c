@@ -3,19 +3,19 @@
  * xp-splash (greeter/xp-splash.c), with its arguments and the words it reads
  * from stdin ('logoff', 'saving', 'shutdown').
  *
- *   w7-splash logon|logoff [--dpi N]
+ *   w7-splash logon|logoff [--dpi N] [--assets DIR]
  *
  * LogonUI shows these as its status (authui's UIFILE 12400, atom(Status)): the
  * wait animation (imageres.dll's BITMAP 5000-5004, 18 frames of 12 to 30
  * pixels; 20 at 96 DPI) and, 5 pixels on, the line of winlogon.exe.mui or
  * wininit.exe.mui ("Welcome", "Logging off...", "Shutting down...") in
  * authui's font 11804, centred, over the logon screen's background with the
- * edition's name below. The pieces come from the logon screen's files
- * (greeter/install.sh --win7); it exits with status 2 when they are not set
- * up, so the session goes on without it. Measured on Windows 7 SP1 at 1280x800.
+ * edition's name below. The pieces come from ASSETS (w4w extract-win7's
+ * output) or, without it or when it is not whole, from the logon screen's files
+ * (greeter/install.sh --win7); it exits with status 2 when there are none, so
+ * the session goes on without it. Measured on Windows 7 SP1 at 1280x800.
  *
- * For tests: --assets DIR stands for the configuration's files where there is
- * no /etc/win4wine/win7-greeter.json; --render FILE.png --size WxH [--word
+ * For tests: --render FILE.png --size WxH [--word
  * WORD] [--frame N] draws the screen into a PNG file and ends, without a display.
  *
  * bridge-wm/build.sh builds it into .local/bridge/w7-splash. */
@@ -172,13 +172,40 @@ static void show(int width, int height, const Line *status)
     animate();
 }
 
+/* The screen's files in ROOT; FALSE with a message when one is missing. */
+static gboolean open_files(const char *root)
+{
+    const char *xdg = g_getenv("XDG_CACHE_HOME");
+    char *cache = xdg && *xdg ? g_build_filename(xdg, "win4wine/w7logon", NULL)
+                              : g_build_filename(g_get_home_dir(), ".cache/win4wine/w7logon", NULL);
+    char *problem = NULL;
+    assets = w7_assets_open(root, cache, &problem);
+    g_free(cache);
+    if (!assets) {
+        fprintf(stderr, "w7-splash: %s\n", problem);
+        g_free(problem);
+        return FALSE;
+    }
+    char *path = w7_file(assets, "winlogon.exe.mui");
+    winlogon = path ? res_open(path) : NULL;
+    g_free(path);
+    if (!winlogon) {
+        fprintf(stderr, "w7-splash: missing winlogon.exe.mui in %s: run setup.sh again\n", root);
+        return FALSE;
+    }
+    path = w7_file(assets, "wininit.exe.mui");
+    wininit = path ? res_open(path) : NULL;
+    g_free(path);
+    return TRUE;
+}
+
 int main(int argc, char **argv)
 {
     int dpi = 96, width = 0, height = 0, frame_option = 0;
     char *assets_option = NULL, *render_file = NULL, *render_size = NULL, *render_word = NULL;
     GOptionEntry entries[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the shell's LogPixels", "N"},
-        {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
+        {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option, "w4w extract-win7's output", "DIR"},
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
         {"word", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_word, NULL, NULL},
@@ -192,34 +219,20 @@ int main(int argc, char **argv)
     g_option_context_add_main_entries(context, entries, NULL);
     if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 2 ||
         (strcmp(argv[1], "logon") && strcmp(argv[1], "logoff"))) {
-        fprintf(stderr, "%s\nusage: w7-splash logon|logoff [--dpi N]\n", error ? error->message : "");
+        fprintf(stderr, "%s\nusage: w7-splash logon|logoff [--dpi N] [--assets DIR]\n", error ? error->message : "");
         return 2;
     }
 
-    /* The logon screen's files; without them the session runs without this. */
-    char *config = NULL, *root = NULL, *problem = NULL;
-    if (g_file_get_contents(W7_CONFIG, &config, NULL, NULL))
-        root = json_value(config, "assets");
-    else if (assets_option)
-        root = g_strdup(assets_option);
-    const char *xdg = g_getenv("XDG_CACHE_HOME");
-    char *cache = xdg && *xdg ? g_build_filename(xdg, "win4wine/w7logon", NULL)
-                              : g_build_filename(g_get_home_dir(), ".cache/win4wine/w7logon", NULL);
-    assets = root ? w7_assets_open(root, cache, &problem) : NULL;
-    if (!assets) {
-        fprintf(stderr, "w7-splash: %s\n", problem ? problem : W7_CONFIG " is missing");
-        return 2;
+    /* The session's files, or the logon screen's; without them the session runs without this. */
+    char *config = NULL;
+    if (!(assets_option && open_files(assets_option))) {
+        char *root = g_file_get_contents(W7_CONFIG, &config, NULL, NULL) ? json_value(config, "assets") : NULL;
+        if (!root && !assets_option)
+            fputs("w7-splash: " W7_CONFIG " is missing\n", stderr);
+        if (!root || !open_files(root))
+            return 2;
+        g_free(root);
     }
-    char *path = w7_file(assets, "winlogon.exe.mui");
-    winlogon = path ? res_open(path) : NULL;
-    g_free(path);
-    if (!winlogon) {
-        fputs("w7-splash: winlogon.exe.mui: run setup.sh --greeter again\n", stderr);
-        return 2;
-    }
-    path = w7_file(assets, "wininit.exe.mui");
-    wininit = path ? res_open(path) : NULL;
-    g_free(path);
     scale = dpi / 96.0;
     int best = 0;
     for (gsize i = 1; i < G_N_ELEMENTS(WAIT_SIZES); i++)
