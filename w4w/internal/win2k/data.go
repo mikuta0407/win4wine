@@ -92,7 +92,9 @@ var appFiles = []string{"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "
 // Placed with APP_FILES when the media has them, never required.
 // mmcbase.dll comes with MMC 2.0 and later (an update to Windows 2000);
 // stock SP4 media has MMC 1.2, whose mmc.exe does not load it.
-var optionalAppFiles = []string{"mmcbase.dll"}
+// console.dll, the console windows' Properties and Defaults, is missing from
+// extractions before version 49; Wine's own dialog opens without it.
+var optionalAppFiles = []string{"mmcbase.dll", "console.dll"}
 
 // WMP_FILES.
 //

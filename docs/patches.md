@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 477 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 480 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -716,7 +716,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0470 | iphlpapi・nsiproxy: ネットワーク接続の名前（`NhGetInterfaceNameFromDeviceGuid`）と、無線の速度。前は XP のタスク マネージャーが「ネットワーク」タブで落ちていた | 常に |
 | 0471 | user32: Windows 7 のプログラムが Button から派生したクラスを作るとき、`GetClassInfo` も窓と同じボタン（0067）を返す。前は Windows 7 の Common Controls のものを返し、窓を作るところで落ちていた（タスク マネージャーの枠。`tests/button-base-class.c`） | Windows 7 のシェル |
 
-### コンソール（0472〜0474）
+### コンソール（0472〜0474、0477〜0480）
 
 | 番号 | 内容 | opt-in |
 |---|---|---|
@@ -724,6 +724,9 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0473 | conhost・uxtheme・win32u: コンソールの窓を各 Windows の実機の見た目にする。XP のシェルでは、Luna でも枠・ボタン・スクロール バーをクラシックで描く（プロパティの枠は Luna のまま）。高いタイトル バーのアイコンと文字の位置も XP に合わせる。Windows 7 は前と同じくテーマの枠。どのシェルでも、文字の領域にくぼんだ縁を付け、文字を白から灰色にする。前に Wine が既定値として保存した白は灰色と読む（`tests/console-frame.c`） | 外部シェル（クラシックの枠とアイコンの位置は XP） |
 | 0474 | conhost・user32: コンソールのメニュー・キー・最大の大きさを実機に合わせる。Alt+Space でシステム メニューを開き、Alt+F4 では閉じない。システム メニューは「閉じる」の下に編集・既定値・プロパティ、右クリックは編集メニュー（日本語と英語は Windows の文言とキー）。窓は画面バッファーより大きくならず、最大化は左上に、バッファーの幅（80 桁）と作業領域に入る行数で出す。バッファーの既定は 300 行。ほかの窓のシステム メニューからも「Wine について」を除く。XP の 17 ピクセルの上矢印は 1 ピクセル下げる（`tests/console-frame.c`） | 外部シェル（矢印は XP） |
 | 0477 | conhost: 編集メニューを Windows 7 で調べたとおりに動かす。複数行の貼り付けは 1 行ずつ実行され、コピーの改行は CR+LF、「すべて選択」は文字のある最後の行まで。「スクロール」（矢印、PageUp・Down、Home・End。Enter か Esc で終わる）と「検索」のダイアログが使え、題名の頭に「範囲指定」「選択」「スクロール」が付く。Alt+Enter は何もしない（前は `^M` が入力された。XP の全画面は無い）（`tests/console-clipboard.c`、`tests/console-find-scroll.c`） | 外部シェル |
+| 0478 | conhost・rundll32: コンソールの「プロパティ」と「既定値」を、各 Windows の console.dll の画面にする（前は Wine の別の画面）。conhost が rundll32 を補助のプロセスとして起動し（7 は 64 ビット、ほかは 32 ビット）、戻ってきたフォント・色・大きさ・位置・履歴などを窓に反映する。画面を開いている間もコンソールは止まらない。保存は Windows と同じレジストリの値で、フォントの大きさがピクセルで書かれた印に `Win4WineFontPixels` を使う。console.dll が無い prefix では前と同じ Wine の画面。ショートカットから開いた窓の設定も、.lnk ではなくレジストリに保存される | 外部シェル |
+| 0479 | gdi32・win32u: 0478 の画面のフォントの一覧に要るもの。`SetFontEnumeration` を足し、ラスター フォントの列挙に NTM_NONNEGATIVE_AC を付け（無いと大きさの一覧が空になる）、Windows 7 のシェルでも日本語の OEM_FIXED_FONT を Terminal にする（前は MS ゴシックに落ち、大きさが 1 つしか出なかった） | 外部シェル（`SetFontEnumeration` は常に） |
+| 0480 | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
 
 ## 並び順の考え方
 

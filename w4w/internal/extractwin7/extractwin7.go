@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 42
+const ExtractVersion = 43
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -147,7 +147,9 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 // at the solid colors), and the screen savers that its Screen Saver
 // Settings list and the session runs (session/screen.c), and Programs and
 // Features (appwiz.cpl, with osbaseln.dll that it asks for the components of
-// Windows that programs share). Placed in system32 as devices.
+// Windows that programs share), and the console windows' Properties and
+// Defaults (console.dll, which Wine's conhost opens: patch 0478). Placed in
+// system32 as devices.
 var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.dll", "sysdm.cpl", "netid.dll",
 	"SystemPropertiesComputerName.exe", "SystemPropertiesAdvanced.exe", "SystemPropertiesRemote.exe",
 	"SystemPropertiesProtection.exe", "Display.dll", "shgina.dll", "systemcpl.dll", "cttune.exe",
@@ -156,7 +158,7 @@ var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.d
 	"wpccpl.dll", "Wpc.dll", "infocardcpl.cpl", "infocardapi.dll", "icardres.dll", "Vault.dll",
 	"intl.cpl", "fontext.dll", "fms.dll", "input.dll", "PhotoMetadataHandler.dll", "mctres.dll",
 	"SearchFolder.dll", "Bubbles.scr", "Mystify.scr", "PhotoScreensaver.scr", "Ribbons.scr",
-	"scrnsave.scr", "ssText3d.scr", "appwiz.cpl", "osbaseln.dll"}
+	"scrnsave.scr", "ssText3d.scr", "appwiz.cpl", "osbaseln.dll", "console.dll"}
 
 // settingsComponents: their registrations (registry-settings.reg).
 var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windows-mmsys", "microsoft-windows-display",
@@ -255,10 +257,11 @@ const (
 // Shell Dlg), and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
 // Marlett: its hinted glyphs are the Windows Classic caption buttons' and
 // the Start menu's arrows (Wine's own Marlett has no hinting, and crosses
-// for those arrows).
+// for those arrows). And the raster fonts of the console's Properties: the
+// OEM font and those that it loads for the code page.
 var fonts = map[string]*regexp.Regexp{
-	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf)$`),
-	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf)$`),
+	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|vga932\.fon|app932\.fon)$`),
+	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|vgaoem\.fon|dosapp\.fon|[ce]ga[48]0woa\.fon)$`),
 }
 
 // fontComponents: the components of those fonts: only their names in the
