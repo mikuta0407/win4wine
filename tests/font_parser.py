@@ -35,6 +35,13 @@ header = '''#include <windows.h>
 #define TRACE(...) ((void)0)
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define E_PROP_ID_UNSUPPORTED ((HRESULT)0x80070490)
+/* The tests check the sizes of the shells other than XP. */
+enum { WIN4WINE_SHELL_XP, WIN4WINE_SHELL_OTHER };
+static int win4wine_shell(void) { return WIN4WINE_SHELL_OTHER; }
+static BOOL theme_names_equal(const WCHAR *a, const WCHAR *b)
+{
+    return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL;
+}
 ''' + property_type + '\n'
 args.output.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='font-parser-', dir=root / '.local') as temporary:

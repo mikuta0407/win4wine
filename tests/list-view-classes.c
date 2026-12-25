@@ -77,6 +77,8 @@ static void CALLBACK look(HWND window, UINT message, UINT_PTR id, DWORD time)
     static int tries;
     HWND list = NULL;
 
+    (void)message;
+    (void)time;
     EnumChildWindows(GetParent(window), find_list, (LPARAM)&list);
     if (list) shown = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
     if (shown <= 0 && ++tries < 50) return;
@@ -86,6 +88,8 @@ static void CALLBACK look(HWND window, UINT message, UINT_PTR id, DWORD time)
 
 static UINT_PTR CALLBACK hook(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    (void)wparam;
+    (void)lparam;
     if (message == WM_INITDIALOG) SetTimer(window, 1, 200, look);
     return 0;
 }
