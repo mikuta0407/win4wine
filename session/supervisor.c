@@ -88,7 +88,7 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *daily, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
     bool composite;
     bool tear_free;
@@ -760,8 +760,16 @@ static Proc *restart_input_method(GArray *restarts)
  * the beginning; what changed since comes in now. */
 static void start_linux_menu(void)
 {
-    if (!S.linux_menu || S.menu)
+    if (S.menu)
         return;
+    if (!S.linux_menu) { /* no applications; win4wine's settings window stays */
+        char *apps = bridge("linux-apps");
+        char **command = strv_new(apps, S.prefix, "--wine", S.wine, "--remove", NULL);
+        S.menu = spawn(command, "linux-apps");
+        g_strfreev(command);
+        g_free(apps);
+        return;
+    }
     char *watch = bridge("linux-apps-watch");
     if (!is_executable(watch)) {
         say("linux-apps-watch is not built (bridge-wm/build.sh): no Linux applications");
@@ -774,6 +782,21 @@ static void start_linux_menu(void)
     g_strfreev(command);
     g_free(apps);
     g_free(watch);
+}
+
+/* The settings tool's look for a newer win4wine, when a day has passed since
+ * the last (w4w setup-tool daily); asked again each hour of a long session. */
+static void daily_check(void)
+{
+    char *w4w = path(checkout_root(), ".local/bin/w4w", NULL);
+    if (is_executable(w4w) && (!S.daily || proc_poll(S.daily))) {
+        char **command = strv_new(w4w, "setup-tool", "daily", NULL);
+        S.daily = spawn(command, "setup-tool");
+        g_strfreev(command);
+    }
+    g_free(w4w);
+    Due again = { monotonic() + 3600, daily_check };
+    g_array_append_val(S.due, again);
 }
 
 /* Once the shell is up: it starts Wine, whose desktop process the shell must
@@ -1249,7 +1272,7 @@ static void start_guard(void)
     char **agent = agent_command();
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
     S.guard = screen_new(&c);
     screen_start(S.guard);
     g_strfreev(saver);
@@ -1726,6 +1749,44 @@ static void end_programs(void)
     g_array_free(members, TRUE);
 }
 
+/* An update of win4wine, or a shell being added, by the settings tool (w4w
+ * setup-tool job): the log off waits, as Windows does for its updates. The
+ * log-off screen says so, or a terminal window without one. */
+static void wait_for_update(void)
+{
+    char *lock = path(checkout_root(), ".local/setup-tool/job.lock", NULL);
+    int fd = open(lock, O_RDWR | O_CLOEXEC);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) {
+        say("the log off waits for the update");
+        Proc *window = NULL;
+        if (S.welcome && !proc_poll(S.welcome))
+            tell_welcome("updating");
+        else {
+            const char *locale = json_str(S.config, "locale", "");
+            char **env = env_set(g_get_environ(), "TEXT",
+                                 g_str_has_prefix(locale, "ja")
+                                     ? "win4wine を更新しています。\n 終わるとログオフします。電源を切らないでください。"
+                                     : "win4wine is being updated. The log off goes on when it is finished.\n Please do not turn the computer off.");
+            if (*locale)
+                env = env_set(env, "LC_ALL", locale);
+            char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x8+80+80", "-title",
+                                      "win4wine", "-e", "sh", "-c", "printf '\\n %b\\n' \"$TEXT\"; exec sleep infinity", NULL);
+            window = spawn_env(command, "update-wait", env);
+            g_strfreev(command);
+            g_strfreev(env);
+        }
+        /* The window may be closed; the wait goes on. */
+        while (flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
+            sleep_seconds(0.5);
+        if (window)
+            halt1(window);
+        tell_welcome("logoff");
+    }
+    if (fd >= 0)
+        close(fd);
+    g_free(lock);
+}
+
 /* The session ----------------------------------------------------------------------- */
 
 static bool end_requested(Proc *shell)
@@ -1742,6 +1803,7 @@ static bool end_requested(Proc *shell)
     close_guard();
     show_welcome("logoff");
     wait_welcome(5);
+    wait_for_update();
     /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
      * play them; Windows 2000 plays it at a log off too. */
     Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
@@ -1937,7 +1999,7 @@ static void run(void)
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },
-                                { 12, start_shares }, { 15, start_network_places } };
+                                { 12, start_shares }, { 15, start_network_places }, { 60, daily_check } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
             if (ready && has_tray)
@@ -2252,9 +2314,11 @@ static void setup(const char *config_path)
      * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
     S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
-    S.guarded = !S.compositor;
-    S.screen_saver = json_truthy(S.config, "screen_saver", true);
-    S.lock_screen = S.guarded && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);
+    S.guarded = true;
+    /* On Wayland only the permission prompt: an X client neither knows when the
+     * user is idle nor can lock the screen there. */
+    S.screen_saver = !S.compositor && json_truthy(S.config, "screen_saver", true);
+    S.lock_screen = !S.compositor && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);
     S.lock_on_suspend = json_truthy(S.config, "lock_on_suspend", true);
     /* A password prompt when Linux wants an administrator's (session/polkit-agent.c). */
     S.permission_prompt = json_truthy(S.config, "permission_prompt", true);

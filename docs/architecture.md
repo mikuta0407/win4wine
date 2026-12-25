@@ -303,6 +303,20 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
   `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux-apps.c` を起動し直します。
 
+## win4wine の設定（`session/setup-window.c`、`w4w setup-tool`）
+
+- 窓（`win4wine-settings.exe`）は `linux-apps.c` が `C:\xp\linux-apps` とスタートメニューに置きます。隣の `setup-tool`（シェルスクリプト）を通して
+  `w4w setup-tool`（`w4w/internal/setuptool`）に尋ねます。やり取りは `linuxhelper.h` の依頼ファイルです。
+- 更新とシェルの追加は、窓から切り離したジョブ（`setup-tool job`）が、導入済みのシェルごとに `scripts/setup.sh` を実行して行います。
+  状態は `.local/setup-tool/` の `job.json`、`job.log`、動いている間の印は `job.lock` のロックです。
+- root の操作は `win4wine-setup-root broker`（`session/setup-root.c`）を pkexec で一度だけ起動し、`setup.sh` の `sudo` をその
+  クライアントに差し替えてソケットで渡します。パスワードは一度で済みます。
+- シェルの切り替えは、AccountsService（無ければ `~/.dmrc`）のセッションと、`win4wine-setup-root login-screen` によるログイン画面の変更です。
+  LightDM は設定を起動時にしか読まないので、`greeter-session` は固定の `win4wine-greeter` にし、その desktop ファイルの中身を替えます。
+  ログイン画面は、始めるセッションを `/etc/win4wine/login-session` で知ります。
+- `supervisor.c` は、デスクトップが出て 60 秒後と、その後 1 時間ごとに `setup-tool daily` を起動します（問い合わせは 1 日 1 回）。
+  ログオフのときに `job.lock` が使われていれば、ログオフの画面に「更新しています」と出して待ちます。
+
 ## Windows の設定画面で Linux を設定する（`session/settings.c`）
 
 - シェルの設定は、できるだけ Windows 自身の設定画面で行います。XP のシェルでは、利用者の XP のメディアから
@@ -485,6 +499,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+  Wayland でも同じです。labwc がダイアログの窓にキーボードを渡すので、Wayland のアプリを使っていても、打った文字はそちらに届きません。
 
 ### プリンタ
 

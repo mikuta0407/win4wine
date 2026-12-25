@@ -50,7 +50,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 | Option | Meaning |
 |---|---|
-| `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO |
+| `--media PATH` | the XP ISO or Windows directory, required the first time and optional after it (its place is remembered); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO |
 | `--greeter` | make the login screen XP's Welcome screen (LightDM becomes the display manager) |
 | `--no-greeter` | keep the current login screen (default); only XP's cursors are installed |
 | `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper) |
@@ -108,6 +108,10 @@ machine's settings:
   accounts, and a polkit action that runs it only after an administrator's password
   (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `.local/bridge/account-setup` of `session/account-setup.c`). The accounts made are for
   sharing and stay off the login screen.
+- **win4wine Settings (every shell)**: a root helper for updating and for adding a shell
+  (`/usr/local/libexec/win4wine-setup-root`) and its polkit actions (`/usr/share/polkit-1/actions/org.win4wine.setup.policy`).
+  Both need an administrator's password. Only changing the login screen to that of an installed shell is open to the
+  logged-in user without one.
 - **Printers**: CUPS is enabled and the user joins the printer administrators' group (`lpadmin` on Debian, `sys` on Arch
   Linux and Fedora). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
   Linux's Print Settings (`system-config-printer`); XP's Add Printer is hidden, as Windows drivers cannot print here.
@@ -296,7 +300,7 @@ Restart the display manager (or reboot).
 | `screen_saver` | `true` | start the screen saver chosen in XP's Display Properties after its wait time (XP shell, X11) |
 | `lock_screen` | `true` | lock the screen on Win+L, `LockWorkStation` and "On resume, password protect", in the look of XP's Welcome screen (XP shell, X11; needs `/etc/pam.d/win4wine-lock`, which `setup.sh --greeter` installs) |
 | `lock_on_suspend` | `true` | with the lock screen: lock before the machine sleeps and when logind asks (`loginctl lock-session`) |
-| `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop to grey and ask in a dialog of XP's look (XP shell, X11; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
+| `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop and ask in a dialog of the shell's look (every shell, X11 and Wayland; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
 | `huge_pages` | `true` | `false`: no transparent huge pages for the session's processes, which saves a little memory (about 10 MB on LunaticOS's EeePC). The X server is not covered |
 | `dpms` | `0` | seconds idle after which the monitor goes off (the X server's power saving); `0` never. Used only while the prefix has no power schemes: XP's Power Options sets the monitor's time and standby otherwise |
 | `window_snap` | `true` | windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing; `false` turns it off): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
@@ -336,11 +340,26 @@ crisp on every output; set the DPI to the scale of the output you mostly use (14
 
 ## Updating
 
+### From the desktop
+
+Start → All Programs → Settings → "win4wine Settings", "Update". It updates every installed shell.
+
+- You can go on working meanwhile; the new version is used from the next login. A log off during an update waits for its end.
+- Once a day it asks GitHub for a newer release and tells of one in the notification area. Clear "Look for a new version
+  once a day and tell me" and it does not ask.
+- It offers releases only. With "Also take versions in development (master)" it updates to the newest master (which builds, and takes long).
+- With changed files or commits of your own in the checkout it updates nothing and says so.
+- With the Linux applications' menu off (`"linux_menu": false`) this item is not there either; start it with
+  `~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'`.
+- From a version without this window, update once as below, then restart once for the login screen to follow the shell.
+
+### From a terminal
+
 ```sh
 cd ~/win4wine
 git fetch --tags
 git checkout v0.20.0   # the release tag to install (from the Releases page)
-scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you used the first time
+scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you used the first time; --media is optional
 ```
 
 git reports a "detached HEAD" after checking out a tag; that is fine. An install cloned from master moves to a release
@@ -396,7 +415,7 @@ sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/w
 .local/bridge/linux-apps .local/shared --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo .local/bridge/samba-setup --undo     # put Samba's settings back
-sudo .local/bridge/account-setup --undo   # remove the user accounts helper and its polkit action
+sudo .local/bridge/account-setup --undo   # remove the helpers of the user accounts and of win4wine Settings, and their polkit actions
 .local/bridge/shell-verbs .local/shared --wine .local/wine-install/bin/wine --remove   # the context menu items of the ReactOS and Windows 7 shells
 ```
 

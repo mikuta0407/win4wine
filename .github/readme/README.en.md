@@ -162,7 +162,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 ### More
 
 - Options, changing the theme or the text size: [INSTALL.en.md](INSTALL.en.md)
-- Updating: [Updating](INSTALL.en.md#updating)
+- Updating, switching shells: "win4wine Settings" in the Start menu ([Updating](INSTALL.en.md#updating))
 - Uninstalling, back to GDM and the like: [Uninstall](INSTALL.en.md#uninstall)
 - Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/mikuta0407/win4wine/releases) page; master is work in progress and may not work.
 
