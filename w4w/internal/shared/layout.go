@@ -6,6 +6,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"win4wine/w4w/internal/shellprefix"
+	"win4wine/w4w/internal/winerun"
 )
 
 // Move is a folder of a template that the shared prefix has elsewhere.
@@ -199,4 +202,43 @@ func relative(from, to string) string {
 		a, b = a[1:], b[1:]
 	}
 	return strings.Repeat("../", len(a)) + strings.Join(b, "/")
+}
+
+// programVersion lets the user's programs find the same Windows in every
+// shell, Wine's default, while the shell's own programs keep theirs (Wine
+// patch 0481): the folders of all programs in the template are the shell's.
+func programVersion(user *Registry, manifest Manifest) {
+	folders := map[string]string{}
+	for low, e := range manifest {
+		rel, ok := strings.CutPrefix(low, "drive_c/")
+		if !ok || !strings.HasSuffix(low, ".exe") || strings.HasPrefix(rel, "users/") {
+			continue
+		}
+		parts, depth := strings.Split(rel, "/"), 1
+		if strings.HasPrefix(parts[0], "program files") {
+			if depth = 2; len(parts) > 2 && parts[1] == "common files" {
+				depth = 3
+			}
+		}
+		if len(parts) <= depth {
+			continue
+		}
+		path := strings.Join(strings.Split(e.Path, "/")[1:depth+1], `\\`)
+		folders[strings.ToLower(path)] = `C:\\` + path
+	}
+	list := make([]string, 0, len(folders)+2)
+	for _, path := range folders {
+		list = append(list, path)
+	}
+	sort.Strings(list)
+	// The bridge's programs, as the session starts them.
+	bridge := path.Join(winerun.Root(), ".local/bridge")
+	list = append(list, "Z:"+strings.ReplaceAll(bridge, "/", `\\`))
+	if rel, ok := strings.CutPrefix(bridge, shellprefix.Home()+"/"); ok {
+		list = append(list, `H:\\`+strings.ReplaceAll(rel, "/", `\\`))
+	}
+	const key = `software\\wine`
+	like := &Key{Path: `Software\\Wine`, Stamp: "0"}
+	user.set(key, `"programversion"`, Value{`"ProgramVersion"`, `"win10"`}, like)
+	user.set(key, `"shellpaths"`, Value{`"ShellPaths"`, `"` + strings.Join(list, ";") + `;"`}, like)
 }

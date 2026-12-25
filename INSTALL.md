@@ -62,7 +62,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--shell reactos` | XP のシェルの代わりに ReactOS のシェルを入れます（`--media` は不要です。下の「ReactOS のシェル」） |
 | `--shell win7` | Windows 7 のシェル（実験的）を入れます。`--media` に Windows 7 の ISO を渡します（下の「Windows 7 のシェル」） |
 | `--shell win2k` | Windows 2000 のシェルを入れます。`--media` に Windows 2000 の ISO を渡します（下の「Windows 2000 のシェル」） |
-| `--lang ja\|en` | ReactOS のシェルの言語です（既定は今のロケールが日本語なら `ja`、ほかは `en`）。作った prefix はその言語のままなので、変えるときは `.local/prefix-reactos` を移してから実行します |
+| `--lang ja\|en` | ReactOS のシェルの言語です（既定は今のロケールが日本語なら `ja`、ほかは `en`）。作った prefix はその言語のままなので、変えるときは `.local/shells/reactos` を移してから実行します |
 
 途中で失敗しても、そのまま実行し直せば、済んだ段階は飛ばします。ビルドしたものはすべて、このチェックアウトの `.local/` に入ります。
 
@@ -80,7 +80,8 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
    ビルドできないときは、ここで止まります。
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
-6. XP 用の Wine の prefix を作ります（`.local/prefix`）。フォントなどはその XP に合わせます（下の「英語版の XP」）。
+6. XP のシェルのひな形（`.local/shells/xp`）と、全シェルで共通の Wine の prefix（`.local/shared`）を作ります。フォントなどはその XP に合わせます（下の「英語版の XP」）。
+   前の版の `.local/prefix` があれば、入れたアプリとその設定を共通の prefix に取り込みます（下の「シェルとアプリ」）。
 7. `~/.config/win4wine/session.json` を書き、セッション「XP Shell (Wine, X11)」を登録します。
 8. 仮想マシンで、画面のメモリーから読み戻すのが遅い仮想グラフィックカード（QEMU の標準の VGA、Hyper-V、VirtualBox の
    VBoxVGA・VBoxSVGA）なら、X がまずメモリーの中に描くようにします（`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`、
@@ -107,6 +108,23 @@ USB メモリ、ネットワークドライブと共有、ユーザーアカウ�
   プリンタが無ければ、PDF を作るプリンタ「PDF」を作って既定にします。プリンタは Linux の「プリンタの設定」
   （`system-config-printer`）で追加します。XP の「プリンタの追加」は、Windows のドライバーでは印刷できないので出しません。
 
+## シェルとアプリ
+
+どのシェルのセッションも、一つの prefix（`.local/shared`）で動きます。
+
+| 全シェルで共通 | シェルごと |
+|---|---|
+| インストールしたアプリとその設定、ファイルの関連付け | シェル自身のファイルと付属のアプリ |
+| デスクトップ、ドキュメント、スタート メニューに加わった項目 | 背景、配色、テーマ、マウス カーソル、エクスプローラの設定 |
+
+- シェルを替えると、ログインのときにシェルの部分だけを入れ替えます。一度に使えるシェルは一つです。
+- インストールしたアプリには、どのシェルでも Windows 10 と答えます。シェルのアプリには、そのシェルの版を答えます。
+- 前の版の、シェルごとの prefix（`.local/prefix`、`.local/prefix-win7`、`.local/prefix-win2k`、`.local/prefix-reactos`）は、`setup.sh` を
+  シェルごとに実行したときに取り込みます。取り込むのはアプリ、ファイル、設定で、背景やエクスプローラの設定は初めの状態に戻ります。
+  同じアプリやファイルがいくつかの prefix にあれば、先に取り込んだものが残ります。
+- 元の prefix は消しません。アプリが動くことを確かめたら、消して構いません。
+- 空き容量が足りないとき（取り込みには、最初のシェルでは 4 GB、次からは 2 GB と、元の prefix と同じ大きさが要ります）は、前の prefix を使い続けます。空けてから `setup.sh` を実行し直してください。
+
 ## 英語版の XP
 
 英語版の XP SP3 の ISO を `--media` に渡すと、英語版の XP に合わせて入れます。オプションは同じです。
@@ -120,14 +138,14 @@ USB メモリ、ネットワークドライブと共有、ユーザーアカウ�
 - 一つのマシンで日本語版と英語版を混ぜることは想定していません。ようこそ画面はマシンで一つなので、最後に `--greeter` で入れた方になります。
 - 日本語版と英語版以外の XP は、英語版と同じ設定（ロケール `en_US.UTF-8` を含む）で入れます。一切試していないので、`setup.sh` は警告を出します（止まりはしません）。
 
-日本語版から英語版へ（またはその逆に）切り替えるときは、取り出したファイルと prefix を別の場所に移してから、もう一方の ISO で
+日本語版から英語版へ（またはその逆に）切り替えるときは、取り出したファイルとシェルのひな形を別の場所に移してから、もう一方の ISO で
 `setup.sh` を実行し直します。`setup.sh` は、それらが既にあれば作り直さないためです。ビルドした Wine はそのまま使います。
 `session.json` のロケールと日本語入力の設定は `setup.sh` が書き換えます。ログオフし、Ctrl+Alt+F2 のテキストコンソール（または SSH）で:
 
 ```sh
 cd ~/win4wine
 mv .local/assets .local/assets-ja
-mv .local/prefix .local/prefix-ja
+mv .local/shells/xp .local/shells/xp-ja
 scripts/setup.sh --media /path/to/English-XP.iso --greeter
 ```
 
@@ -143,7 +161,7 @@ scripts/setup.sh --shell reactos --lang ja
 
 - ReactOS 0.4.16 のリリース（約 200 MB）を GitHub から取得し、SHA-256 を確認して、シェルのファイルだけを `.local/assets-reactos` に
   取り出します。取得した zip は `.local/dl` に残ります。
-- prefix は `.local/prefix-reactos`、設定は `~/.config/win4wine/reactos-session.json`、セッションは「**ReactOS Shell (Wine, X11)**」です。
+- シェルのひな形は `.local/shells/reactos`、設定は `~/.config/win4wine/reactos-session.json`、セッションは「**ReactOS Shell (Wine, X11)**」です。
   XP のシェルの設定とセッションには触れないので、両方を入れられます（Wine と bridge は共通です）。
 - `--greeter` を付けると、ログイン画面が ReactOS のログオンの画面になります。
 - `--theme` は `classic`（既定。Windows 2000 風のクラシック）か、ReactOS のテーマ `lautus`、`lunar`、`mizu` です。作った後でも
@@ -161,13 +179,13 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 
 - ISO の `sources/install.wim` から、シェルのファイルと、その言語の MUI ファイルだけを `.local/assets-win7` に取り出します
   （エディションは Professional を使います。無ければ最後のもの）。言語は ISO で決まります。
-- prefix は `.local/prefix-win7`、設定は `~/.config/win4wine/win7-session.json`、セッションは「**Windows 7 Shell (Wine, X11)**」です。
+- シェルのひな形は `.local/shells/win7`、設定は `~/.config/win4wine/win7-session.json`、セッションは「**Windows 7 Shell (Wine, X11)**」です。
   XP や ReactOS のシェルと並べて入れられます（Wine と bridge は共通です）。
 - Windows 7 の Aero のカーソルを入れます。`--greeter` を付けると、ログイン画面も Windows 7 のログオン画面になります。
 - `--wayland` を付けると、Wayland のセッション「Windows 7 Shell (Wine, Wayland)」も入れます（X11 のセッション以上に実験的です。
   [docs/wayland.md](docs/wayland.md)）。
 - `--theme classic` で、Windows 7 の「Windows クラシック」のテーマにします（既定は `basic`）。入れた後でも、`--theme` を付けて
-  実行し直すか `.local/bin/w4w win7 theme .local/prefix-win7 basic|classic` で切り替えられます。`--dpi` も使えます。
+  実行し直すか `.local/bin/w4w win7 theme .local/shared basic|classic`（Windows 7 のセッションで）で切り替えられます。`--dpi` も使えます。
 - 確認したのは日本語版の Windows 7 Professional SP1 です。英語版は、日本語版のメディアの文字（MUI）を英語の言語パック（KB2483139）のものに入れ替えて確認しました（英語版のメディアそのものはまだ試していません）。言語はメディアから判断し、英語版では英語のロケール（`en_US.UTF-8`）で入れます。詳しくは [docs/windows7.md](docs/windows7.md) にあります。
 
 ## Windows 2000 のシェル
@@ -180,7 +198,7 @@ scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
 
 - ISO の `I386` から、シェルが使うファイルだけを `.local/assets-win2k` に取り出します。言語はメディアで決まります（日本語と英語）。
   非公式の拡張カーネルを統合したメディアは使えません（[docs/win2k.md](docs/win2k.md) の「メディア」）。
-- prefix は `.local/prefix-win2k`、設定は `~/.config/win4wine/win2k-session.json`、セッションは「**Windows 2000 Shell (Wine, X11)**」です。
+- シェルのひな形は `.local/shells/win2k`、設定は `~/.config/win4wine/win2k-session.json`、セッションは「**Windows 2000 Shell (Wine, X11)**」です。
   ほかのシェルと並べて入れられます（Wine と bridge は共通です）。
 - Windows 2000 のカーソルを入れます。`--greeter` を付けると、ログイン画面も Windows 2000 のログオン画面になります。
 - `--wayland` を付けると、Wayland のセッション「Windows 2000 Shell (Wine, Wayland)」も入れます（X11 のセッション以上に実験的です）。
@@ -247,7 +265,7 @@ scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-lin
 | 日本語入力の切り替え | Ctrl+Space または 全角/半角。通知領域のアイコンのクリックでも切り替えられます |
 | Linux のアプリを起動 | スタート → すべてのプログラム（名前に「(Linux)」が付いています） |
 | Windows のアプリを入れる | 端末で `wine setup.exe`。セッションの `PATH` の先頭にはこの Wine が入っています |
-| セッションの外（ssh、ほかのデスクトップ）から Windows のアプリを起動 | `win4wine-wine setup.exe`（`~/.local/bin`）。セッションと同じ prefix・Wine・設定で動き、見た目もセッションと同じになります。シェルを複数入れたときは `--shell xp`・`reactos`・`win7` で選びます。素の `wine` では `~/.wine` と Wine の標準の見た目になります |
+| セッションの外（ssh、ほかのデスクトップ）から Windows のアプリを起動 | `win4wine-wine setup.exe`（`~/.local/bin`）。セッションと同じ prefix・Wine・設定で動き、見た目もセッションと同じになります。シェルを複数入れたときは、最後に使ったシェルになります（`--shell xp`・`reactos`・`win7`・`win2k` で選べます。セッションの間は、そのシェルだけです）。素の `wine` では `~/.wine` と Wine の標準の見た目になります |
 | スタートメニュー | Windows キー、Ctrl+Esc |
 | ファイル名を指定して実行 / エクスプローラー | Win+R / Win+E |
 | ログオフ・終了 | スタート → ログオフ / 終了オプション |
@@ -256,7 +274,7 @@ scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-lin
 
 | キー | 既定 | 意味 |
 |---|---|---|
-| `wine`, `prefix` | （setup.sh が書きます） | 使う Wine と prefix の絶対パス |
+| `wine`, `prefix`, `template` | （setup.sh が書きます） | 使う Wine、共通の prefix、シェルのひな形の絶対パス。`template` が無ければ、`prefix` をそのシェルだけで使います |
 | `locale` | `ja_JP.UTF-8`（英語版の XP では `en_US.UTF-8`） | セッションのロケール |
 | `input_method` | `fcitx5`（英語版の XP では無し） | 入力メソッド。省くと起動しません |
 | `linux_font` | `MS UI Gothic`（英語版の XP と、英語の ReactOS・Windows 7 のシェルでは `Tahoma`） | Linux のアプリのフォント。`null` で変えません |
@@ -387,11 +405,11 @@ sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shel
 sudo rm /usr/share/wayland-sessions/windows7-shell-wayland.desktop /usr/local/bin/windows7-shell-wayland-session
 sudo rm /usr/share/xsessions/win2k-shell.desktop /usr/local/bin/win2k-shell-session   # Windows 2000 のシェルのセッションも
 sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/win2k-shell-wayland-session
-.local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # 作ったスタートメニューの項目を消す
+.local/bridge/linux-apps .local/shared --wine .local/wine-install/bin/wine --remove   # 作ったスタートメニューの項目を消す
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # 仮想マシンの X の設定を消す（次に X を起動したときから）
 sudo .local/bridge/samba-setup --undo     # Samba の設定を元に戻す
 sudo .local/bridge/account-setup --undo   # ユーザーアカウントの補助プログラムと polkit のアクションを消す
-.local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # ReactOS のシェルの右クリックの項目を消す（Windows 7 は .local/prefix-win7）
+.local/bridge/shell-verbs .local/shared --wine .local/wine-install/bin/wine --remove   # ReactOS と Windows 7 のシェルの右クリックの項目を消す
 ```
 
 ビルドしたもの、取り出したファイル、prefix は、このチェックアウトの `.local/` を消せば消えます。

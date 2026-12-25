@@ -35,6 +35,65 @@ type state struct {
 	Active string `json:"active"`
 }
 
+// pending is a prefix that sessions ran in so far, to be imported once.
+type pending struct {
+	Shell    string `json:"shell"`
+	Template string `json:"template"`
+	Old      string `json:"old"`
+	Done     bool   `json:"done"`
+}
+
+// Later notes that OLD, the prefix that SHELL had for itself, is to be
+// imported by the next Prepare that can.
+func (p Prefix) Later(shell, template, old string) error {
+	var list []pending
+	if err := readJSON(p.in("import.json"), &list); err != nil {
+		return err
+	}
+	for _, e := range list {
+		if e.Old == old {
+			return nil
+		}
+	}
+	return writeJSON(p.in("import.json"), append(list, pending{shell, template, old, false}))
+}
+
+// Prepare imports what Later noted and makes SHELL the active one. A prefix
+// that cannot be imported now (it is in use, or the disk is full) stays noted:
+// the session starts without its programs.
+func (p Prefix) Prepare(shell, template string) error {
+	var list []pending
+	if err := readJSON(p.in("import.json"), &list); err != nil {
+		return err
+	}
+	for i, e := range list {
+		if e.Done || wineinstall.PrefixInUse(e.Old) || wineinstall.PrefixInUse(p.Dir) {
+			continue
+		}
+		if !shellprefix.IsFile(filepath.Join(e.Old, "system.reg")) {
+			continue
+		}
+		got, err := p.Import(e.Shell, e.Template, e.Old)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "The programs in %s are not taken over: %v\n", e.Old, err)
+			continue
+		}
+		got.print(e.Old)
+		list[i].Done = true
+		if err := writeJSON(p.in("import.json"), list); err != nil {
+			return err
+		}
+	}
+	return p.Use(shell, template)
+}
+
+func (got *Imported) print(old string) {
+	fmt.Printf("%d files (%d MB) and %d settings from %s\n", got.Files, got.Bytes>>20, got.Values, old)
+	for _, name := range got.Programs {
+		fmt.Println("  " + name)
+	}
+}
+
 // step is what a switch does to one path. Each can be done again.
 type step struct {
 	Path  string `json:"path"`           // in the shared prefix
@@ -161,6 +220,7 @@ func (p Prefix) Use(shell, template string) error {
 			manifest[k] = Entry{Path: m.To, ID: "dir", Mtime: sticky} // a link leads there
 		}
 	}
+	programVersion(registries["user.reg"], manifest)
 	return p.change(active, shell, template, registries, last, manifest)
 }
 
@@ -237,10 +297,7 @@ func (p Prefix) change(active, shell, template string, next map[string]*Registry
 				return err
 			}
 		}
-		text, err := os.ReadFile(filepath.Join(template, name))
-		if err != nil {
-			return err
-		}
+		text := next[name].Bytes()
 		had, _ := os.ReadFile(p.layer(shell, name))
 		changed = changed || string(had) != string(text)
 		if err := os.MkdirAll(p.layer(shell), 0o755); err != nil {
@@ -504,50 +561,50 @@ func isErrno(err error, want syscall.Errno) bool {
 	return ok && e.Err == want
 }
 
+const usage = `usage: w4w shared use PREFIX SHELL TEMPLATE       make SHELL the active one
+       w4w shared prepare PREFIX SHELL TEMPLATE   the same, after the imports that wait
+       w4w shared later PREFIX SHELL TEMPLATE OLD let the next "prepare" import OLD
+       w4w shared active PREFIX                   the active shell`
+
 // Main runs `w4w shared`.
 func Main(args []string) int {
-	const usage = "usage: w4w shared use PREFIX SHELL TEMPLATE | import PREFIX SHELL TEMPLATE OLD | active PREFIX"
-	switch {
-	case len(args) == 4 && args[0] == "use":
-		template, err := filepath.Abs(args[3])
-		if err == nil && !shellprefix.IsFile(filepath.Join(template, "system.reg")) {
-			err = fmt.Errorf("%s is not a prefix", template)
-		}
-		dir, e := filepath.Abs(args[1])
-		if err == nil {
-			err = e
-		}
-		if err == nil {
-			err = Prefix{dir}.Use(args[2], template)
-		}
+	bad := func() { panic(&exit.Error{Code: 2, Msg: usage}) }
+	check := func(err error) {
 		if err != nil {
 			panic(exit.Fail("%v", err))
 		}
-	case len(args) == 5 && args[0] == "import":
-		var paths [3]string
-		for i, a := range []string{args[1], args[3], args[4]} {
-			path, err := filepath.Abs(a)
-			if err != nil {
-				panic(exit.Fail("%v", err))
-			}
-			paths[i] = path
-		}
-		got, err := Prefix{paths[0]}.Import(args[2], paths[1], paths[2])
-		if err != nil {
-			panic(exit.Fail("%v", err))
-		}
-		fmt.Printf("%d files (%d MB) and %d settings from %s\n", got.Files, got.Bytes>>20, got.Values, paths[2])
-		for _, name := range got.Programs {
-			fmt.Println("  " + name)
-		}
-	case len(args) == 2 && args[0] == "active":
-		active, err := Prefix{args[1]}.Active()
-		if err != nil {
-			panic(exit.Fail("%v", err))
-		}
+	}
+	if len(args) < 2 {
+		bad()
+	}
+	absolute := func(path string) string {
+		path, err := filepath.Abs(path)
+		check(err)
+		return path
+	}
+	p := Prefix{absolute(args[1])}
+	if args[0] == "active" && len(args) == 2 {
+		active, err := p.Active()
+		check(err)
 		fmt.Println(active)
+		return 0
+	}
+	if len(args) < 4 {
+		bad()
+	}
+	shell, template := args[2], absolute(args[3])
+	if !shellprefix.IsFile(filepath.Join(template, "system.reg")) {
+		panic(exit.Fail("%s is not a prefix", template))
+	}
+	switch {
+	case args[0] == "use" && len(args) == 4:
+		check(p.Use(shell, template))
+	case args[0] == "prepare" && len(args) == 4:
+		check(p.Prepare(shell, template))
+	case args[0] == "later" && len(args) == 5:
+		check(p.Later(shell, template, absolute(args[4])))
 	default:
-		panic(&exit.Error{Code: 2, Msg: usage})
+		bad()
 	}
 	return 0
 }

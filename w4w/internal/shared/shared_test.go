@@ -249,3 +249,40 @@ func TestImport(t *testing.T) {
 	}
 	check(t, p.Dir, "drive_c/windows/x.dll", "a")
 }
+
+func TestProgramVersion(t *testing.T) {
+	r := NewRegistry()
+	programVersion(r, Manifest{
+		"drive_c/windows/system32/a.exe":              {Path: "drive_c/windows/system32/a.exe"},
+		"drive_c/program files/windows nt/x/p.exe":    {Path: "drive_c/Program Files/Windows NT/x/p.exe"},
+		"drive_c/program files/common files/ms/y.exe": {Path: "drive_c/Program Files/Common Files/MS/y.exe"},
+		"drive_c/users/me/z.exe":                      {Path: "drive_c/users/me/z.exe"},
+	})
+	v, _ := r.get(`software\\wine`, `"shellpaths"`)
+	want := `"C:\\Program Files\\Common Files\\MS;C:\\Program Files\\Windows NT;C:\\windows;`
+	if !strings.HasPrefix(v.Data, want) {
+		t.Errorf("%s, not %s", v.Data, want)
+	}
+}
+
+func TestPrepare(t *testing.T) {
+	p, a, b := templates(t)
+	old := filepath.Join(filepath.Dir(a), "old")
+	put(t, old, map[string]string{"system.reg": hive(""), "user.reg": hive(""), "drive_c/App/app.exe": "app"})
+	for i := 0; i < 2; i++ {
+		if err := p.Later("a", a, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Prepare("b", b); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			check(t, p.Dir, "drive_c/App/app.exe", "app")
+			os.RemoveAll(filepath.Join(p.Dir, "drive_c/App")) // uninstalled: it does not come back
+		}
+	}
+	check(t, p.Dir, "drive_c/App/app.exe", "(none)")
+	if active, _ := p.Active(); active != "b" {
+		t.Errorf("%s is active", active)
+	}
+}

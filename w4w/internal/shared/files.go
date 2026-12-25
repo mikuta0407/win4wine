@@ -185,7 +185,11 @@ func install(source, target string, e Entry) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
+	// Btrfs and XFS share the blocks of the two files until one is written to.
+	const ficlone = 0x40049409
+	if _, _, no := syscall.Syscall(syscall.SYS_IOCTL, out.Fd(), ficlone, in.Fd()); no != 0 {
+		_, err = io.Copy(out, in)
+	}
 	if e := out.Close(); err == nil {
 		err = e
 	}

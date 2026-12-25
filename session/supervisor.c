@@ -1516,13 +1516,15 @@ static void stop_wine(void)
 }
 
 /* The shell's part of the prefix that all shells share, from its template
- * (w4w shared): the shell of the last login gives way to this one's. */
-static void use_template(void)
+ * (w4w shared): the shell of the last login gives way to this one's. HOW:
+ * "use", or "prepare", which also imports the shells' earlier prefixes where
+ * scripts/setup.sh could not, under a running session. */
+static void use_template(const char *how)
 {
     if (!S.template)
         return;
     char *w4w = path(S.root, W4W, NULL);
-    char **command = strv_new(w4w, "shared", "use", S.prefix, S.shell->key, S.template, NULL);
+    char **command = strv_new(w4w, "shared", how, S.prefix, S.shell->key, S.template, NULL);
     double started = monotonic();
     if (run_command(command, NULL, NULL, false, -1))
         fatal("w4w shared failed");
@@ -1819,7 +1821,7 @@ static void run(void)
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
-    use_template(); /* what the stage brought, after an update */
+    use_template("prepare"); /* with what the stage brought, after an update */
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
@@ -2037,7 +2039,7 @@ static void setup(const char *config_path)
     S.shell = shell_find(key);
     if (!S.shell)
         fatal("Unsupported shell");
-    use_template();
+    use_template("use");
     char *marker_path = path(S.prefix, S.shell->marker, NULL);
     if (!is_file(marker_path))
         fatal("Expected a dedicated prefix with %s", S.shell->marker);
