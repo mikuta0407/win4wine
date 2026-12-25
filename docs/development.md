@@ -99,6 +99,10 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（0207。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
 | `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（0394。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/replace-attributes.c` | `ReplaceFile` で入れ替えたファイルの属性と日時の一覧（0234。参照機の Windows 7 では元のファイルの属性が残る） |
+| `tests/registry-values-by-name.c` | 値を名前で読む答えが、まとめて受け取る場合と 1 つずつの場合で同じか（0475。シェルのセッションの環境で `tests/registry-values-list.sh WINE registry-values-by-name.exe`） |
+| `tests/thread-token.c` | スレッドのトークンの有無を正しく答えるか。自分、別のスレッド、別のプロセス、パイプの相手から受け取る場合（0476。PASS/FAIL） |
+| `tests/console-clipboard.c` | コンソールに貼り付けた文字がどのキーになるかと、コピーした中身（0477。コンソールの窓で `console-clipboard.exe 出力ファイル`。結果を Windows のものと比べる） |
+| `tests/console-find-scroll.c` | コンソールの「スクロール」「検索」で、窓・選択・題名がどう動くかと、ダイアログの寸法（0477。同上） |
 | `tests/scheme-cursors.c` | ポインターの配色（`HKCU\Control Panel\Cursors`）を変えて `SPI_SETCURSORS` を送ると、起動中のプログラムの `LoadCursor(NULL, IDC_ARROW)` と `IDC_WAIT` が同じハンドルのまま新しい絵になり、戻すと元の絵になるか（0395。参照機の Windows 7 と同じ。値は元に戻す。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/expand-paths.c` | `GetDriveTypeW` がボリュームの GUID のパスでも `C:\` と同じ種類を返し、`ExtractIconExW` と `PrivateExtractIconsW` が `%SystemRoot%` のままのファイル名でアイコンを返すか（0269、0208。参照機の Windows 7 と同じ。どこでも。引数のファイルにも書く。PASS/FAIL） |
 | `tests/listview-positions.c` | 最初に描く前に `LVM_SETITEMPOSITION` で置いたリスト ビューの項目の位置が、描いた後も同じか（0202。参照機の Windows 7 と同じ。PASS/FAIL）。Windows でも動きます |

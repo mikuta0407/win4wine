@@ -1788,7 +1788,15 @@ static void run(void)
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
     add_additions();
-    int staged = run_command(command, NULL, NULL, false, -1);
+    /* The locale the shell will run in, which need not be the prefix's. */
+    const char *locale = json_str(S.config, "locale", NULL);
+    if (!locale || !*locale)
+        locale = getenv("LC_ALL");
+    if (!locale || !*locale)
+        locale = getenv("LANG");
+    char **stage_env = g_environ_setenv(g_get_environ(), "WIN4WINE_LOCALE", locale ? locale : "", TRUE);
+    int staged = run_command(command, stage_env, NULL, false, -1);
+    g_strfreev(stage_env);
     g_strfreev(command);
     g_free(w4w);
     if (staged != 0)

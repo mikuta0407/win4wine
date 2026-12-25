@@ -1012,7 +1012,7 @@ func stage(dest, wine string) {
 	lang := configGet(config, "lang", "en")
 	quickLaunch(dest)
 	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(VERSION) && applied[1] == current &&
-		localeCurrent(dest, lang) {
+		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		p.placeFiles()
 		p.placeSettings(configString(config, "assets"))
 		if p.apps(configString(config, "assets")) {
