@@ -1,0 +1,15 @@
+# Never in an image: the user's media, and what a build here made.
+/localres/
+/.local/
+/build/
+/runtime/
+/vendor/
+/devnotes/
+**/*.iso
+**/__pycache__/
+# No stage reads these: a change to them builds nothing again.
+/.dockerignore
+/.github/
+/Dockerfile
+/docs/
+/*.md
