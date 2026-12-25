@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"win4wine/w4w/internal/xattr"
 )
 
 // Entry is a file, link or folder of a template. ID tells what is in it: the
@@ -20,6 +22,17 @@ type Entry struct {
 	Size  int64  `json:"size,omitempty"`
 	Mtime int64  `json:"mtime,omitempty"`
 	Mode  uint32 `json:"mode,omitempty"`
+	Attr  string `json:"attr,omitempty"` // a folder's DOS attributes, as Wine keeps them
+}
+
+const dosAttributes = "user.DOSATTRIB"
+
+func attributes(path string) string {
+	value, err := xattr.Get(path, dosAttributes, false)
+	if err != nil {
+		return ""
+	}
+	return string(value)
 }
 
 func (e Entry) source() string {
@@ -90,6 +103,9 @@ func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manif
 		byFrom[e.source()] = e
 	}
 	m := Manifest{}
+	// A template can have a folder twice, as windows/Resources (w4w's) and
+	// windows/resources (Wine's): one for Windows, by the first name here.
+	spelled := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -109,6 +125,12 @@ func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manif
 			return err
 		}
 		e := Entry{Path: rename(rel, moved)}
+		if parent, ok := spelled[strings.ToLower(filepath.Dir(e.Path))]; ok {
+			e.Path = parent + "/" + filepath.Base(e.Path)
+		}
+		if low := strings.ToLower(e.Path); d.IsDir() && spelled[low] == "" {
+			spelled[low] = e.Path
+		}
 		if e.Path != rel {
 			e.From = rel
 		}
@@ -120,8 +142,11 @@ func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manif
 		} else if e.ID, err = identify(path); err != nil {
 			return err
 		}
+		if e.ID == "dir" {
+			e.Attr = attributes(path)
+		}
 		key := strings.ToLower(e.Path)
-		if had, ok := m[key]; ok && had.ID == "dir" && e.ID != "dir" {
+		if had, ok := m[key]; ok && (had.ID == "dir" && e.ID != "dir" || strings.EqualFold(had.source(), rel)) {
 			return nil // a folder of the common layout wins over a link in its place
 		}
 		m[key] = e

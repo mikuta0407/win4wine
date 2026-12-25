@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -96,12 +97,13 @@ func (got *Imported) print(old string) {
 
 // step is what a switch does to one path. Each can be done again.
 type step struct {
-	Path  string `json:"path"`           // in the shared prefix
-	Out   string `json:"out,omitempty"`  // where the active shell's file goes
-	Drop  bool   `json:"drop,omitempty"` // it is not needed again: the template has it
-	In    string `json:"in,omitempty"`   // where the next shell's comes from by renaming
-	From  string `json:"from,omitempty"` // or by copying, from its template
-	Entry *Entry `json:"entry,omitempty"`
+	Path  string  `json:"path"`           // in the shared prefix
+	Out   string  `json:"out,omitempty"`  // where the active shell's file goes
+	Drop  bool    `json:"drop,omitempty"` // it is not needed again: the template has it
+	In    string  `json:"in,omitempty"`   // where the next shell's comes from by renaming
+	From  string  `json:"from,omitempty"` // or by copying, from its template
+	Entry *Entry  `json:"entry,omitempty"`
+	Attr  *string `json:"attr,omitempty"` // the DOS attributes of a folder that stays
 }
 
 type plan struct {
@@ -221,7 +223,35 @@ func (p Prefix) Use(shell, template string) error {
 		}
 	}
 	programVersion(registries["user.reg"], manifest)
-	return p.change(active, shell, template, registries, last, manifest)
+	if err := p.change(active, shell, template, registries, last, manifest); err != nil {
+		return err
+	}
+	return p.spell(manifest)
+}
+
+// spell gives the shell's files and folders the upper and lower case of its
+// template, where they came with another shell's: w4w's own tools name them so.
+func (p Prefix) spell(manifest Manifest) error {
+	order := make([]string, 0, len(manifest))
+	for k := range manifest {
+		order = append(order, k)
+	}
+	sort.Strings(order) // a folder before what is in it
+	for _, k := range order {
+		e := manifest[k]
+		path := filepath.Join(p.Dir, e.Path)
+		if _, err := os.Lstat(path); e.Mtime == sticky || err == nil {
+			continue
+		}
+		had := find(p.Dir, e.Path)
+		if _, err := os.Lstat(had); err != nil || filepath.Dir(had) != filepath.Dir(path) {
+			continue
+		}
+		if err := os.Rename(had, path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // drives gives a new prefix the drives of TEMPLATE.
@@ -313,10 +343,54 @@ func (p Prefix) change(active, shell, template string, next map[string]*Registry
 	if err := writeJSON(p.layer(shell, "files.json.win4wine"), manifest); err != nil {
 		return err
 	}
+	// With the plan the change has begun, and nothing works before its end.
+	if err := p.room(files); err != nil {
+		return err
+	}
 	if err := writeJSON(p.in("plan.json"), files); err != nil {
 		return err
 	}
 	return p.finish()
+}
+
+// room says whether the disk has the space for what PLAN copies.
+func (p Prefix) room(files *plan) error {
+	need := int64(64 << 20) // folders, and what a session writes first
+	for _, s := range files.Steps {
+		if s.Entry != nil && s.In == "" {
+			need += (s.Entry.Size + 4095) &^ 4095
+		}
+	}
+	if free, ok := available(p.Dir); ok && free < need {
+		return exit.Fail("The disk has %d MB free, and the %s shell needs %d MB", free>>20, files.To, need>>20)
+	}
+	return nil
+}
+
+// available is the free space of the disk that DIR is on; the test's too.
+var available = func(dir string) (int64, bool) {
+	var disk syscall.Statfs_t
+	err := syscall.Statfs(dir, &disk)
+	return int64(disk.Bavail) * disk.Bsize, err == nil
+}
+
+// syncDisk writes what is not on the disk yet: a file that was copied just
+// before the power went would be empty, and taken for the user's own.
+func syncDisk(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	number, ok := map[string]uintptr{"amd64": 306, "arm64": 267, "386": 344}[runtime.GOARCH] // syncfs
+	if !ok {
+		syscall.Sync()
+		return nil
+	}
+	if _, _, no := syscall.Syscall(number, f.Fd(), 0, 0); no != 0 {
+		return no
+	}
+	return nil
 }
 
 // sweep removes the new files of a change that is not needed.
@@ -351,6 +425,16 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 	for _, k := range order {
 		o, oOK := old[k]
 		n, nOK := next[k]
+		if nOK && n.ID == "dir" && n.Mtime != sticky && !(oOK && o.ID == "dir" && o.Attr == n.Attr) {
+			// A folder with desktop.ini has its name from there only with them.
+			target := find(p.Dir, n.Path)
+			if id, err := identify(target); err != nil {
+				return nil, err
+			} else if attr := n.Attr; id == "dir" && attributes(target) != attr {
+				rel, _ := filepath.Rel(p.Dir, target)
+				result.Steps = append(result.Steps, step{Path: rel, Attr: &attr})
+			}
+		}
 		if oOK && nOK && o.ID == n.ID || oOK && !nOK && o.Mtime == sticky {
 			continue
 		}
@@ -420,6 +504,26 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			result.Steps = append(result.Steps, step{Path: link, Drop: true})
 		}
 	}
+	// Folders of the user's that only the shell that made them knows.
+	if active != "" && active != shell {
+		for _, rel := range own(p.Dir) {
+			s := step{Path: rel}
+			if id, err := identify(filepath.Join(p.Dir, rel)); err != nil {
+				return nil, err
+			} else if id == "dir" {
+				s.Out = p.stash(active, rel)
+			}
+			kept := p.stash(shell, rel)
+			if id, err := identify(kept); err != nil {
+				return nil, err
+			} else if id == "dir" {
+				s.In, s.From, s.Entry = kept, kept, &Entry{Path: rel, ID: id}
+			}
+			if s.Out != "" || s.Entry != nil {
+				result.Steps = append(result.Steps, s)
+			}
+		}
+	}
 	sort.SliceStable(result.Steps, func(i, j int) bool {
 		return strings.ToLower(result.Steps[i].Path) < strings.ToLower(result.Steps[j].Path)
 	})
@@ -482,10 +586,18 @@ func (p Prefix) finish() error {
 		if err := stop(); err != nil {
 			return err
 		}
+		target := filepath.Join(p.Dir, s.Path)
+		if s.Attr != nil {
+			// Only names and icons depend on it.
+			if *s.Attr == "" {
+				_ = xattr.Remove(target, dosAttributes, false)
+			} else {
+				_ = xattr.Set(target, dosAttributes, []byte(*s.Attr), false)
+			}
+		}
 		if s.Entry == nil {
 			continue
 		}
-		target := filepath.Join(p.Dir, s.Path)
 		if s.In != "" {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
@@ -507,6 +619,9 @@ func (p Prefix) finish() error {
 		if err := install(s.From, target, *s.Entry); err != nil {
 			return fmt.Errorf("%s: %w", s.Path, err)
 		}
+	}
+	if err := syncDisk(p.Dir); err != nil {
+		return err
 	}
 	if err := renameNew(p.layer(todo.To, "files.json")); err != nil {
 		return err
@@ -561,6 +676,19 @@ func isErrno(err error, want syscall.Errno) bool {
 	return ok && e.Err == want
 }
 
+// ready is nil for an ERR that leaves SHELL's part whole in the prefix: only an
+// update of it did not come, for example because the disk is full.
+func (p Prefix) ready(shell string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if active, e := p.Active(); e != nil || active != shell || shellprefix.IsFile(p.in("plan.json")) {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "%s stays as it was: %v\n", p.Dir, err)
+	return nil
+}
+
 const usage = `usage: w4w shared use PREFIX SHELL TEMPLATE       make SHELL the active one
        w4w shared prepare PREFIX SHELL TEMPLATE   the same, after the imports that wait
        w4w shared later PREFIX SHELL TEMPLATE OLD let the next "prepare" import OLD
@@ -598,9 +726,9 @@ func Main(args []string) int {
 	}
 	switch {
 	case args[0] == "use" && len(args) == 4:
-		check(p.Use(shell, template))
+		check(p.ready(shell, p.Use(shell, template)))
 	case args[0] == "prepare" && len(args) == 4:
-		check(p.Prepare(shell, template))
+		check(p.ready(shell, p.Prepare(shell, template)))
 	case args[0] == "later" && len(args) == 5:
 		check(p.Later(shell, template, absolute(args[4])))
 	default:

@@ -1,10 +1,14 @@
 package shared
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"win4wine/w4w/internal/xattr"
 )
 
 func put(t *testing.T, root string, files map[string]string) {
@@ -284,5 +288,155 @@ func TestPrepare(t *testing.T) {
 	check(t, p.Dir, "drive_c/App/app.exe", "(none)")
 	if active, _ := p.Active(); active != "b" {
 		t.Errorf("%s is active", active)
+	}
+}
+
+func TestNoRoom(t *testing.T) {
+	p, a, b := templates(t)
+	if err := p.Use("a", a); err != nil {
+		t.Fatal(err)
+	}
+	was := available
+	defer func() { available = was }()
+	available = func(string) (int64, bool) { return 1 << 20, true }
+	before := tree(t, p.Dir)
+	if err := p.ready("b", p.Use("b", b)); err == nil {
+		t.Error("changed the shell without room")
+	}
+	if got := tree(t, p.Dir); got != before {
+		t.Errorf("changed:\n%s\nnot:\n%s", got, before)
+	}
+	put(t, a, map[string]string{"drive_c/new.dll": "new"})
+	if err := p.ready("a", p.Use("a", a)); err != nil {
+		t.Errorf("the same shell: %v", err)
+	}
+	available = was
+	if err := p.Use("b", b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tree is what is in DIR but for this package's own files.
+func tree(t *testing.T, dir string) string {
+	var out strings.Builder
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d.Name() == stateDir {
+			return filepath.SkipDir
+		}
+		if id, _ := identify(path); !strings.HasSuffix(path, ".win4wine") {
+			fmt.Fprintln(&out, path, id)
+		}
+		return nil
+	})
+	return out.String()
+}
+
+// A program takes over an extension in one shell and is removed in another.
+func TestExtension(t *testing.T) {
+	const ext, class = `software\\classes\\.txt`, `software\\classes\\app.file`
+	reg := func(classes ...string) *Registry {
+		r := NewRegistry()
+		for _, c := range classes {
+			r.set(`software\\classes\\`+c, exists, Value{exists, ""}, &Key{Path: `Software\\Classes\\` + c})
+		}
+		r.set(ext, "@", Value{"@", `"` + classes[0] + `"`}, &Key{Path: `Software\\Classes\\.txt`})
+		return r
+	}
+	a, b, none := reg("atext"), reg("btext"), NewRegistry()
+	now := reg("App.File", "atext", `app.file\\shell\\open\\command`)
+	delete(now.Keys, class) // Wine leaves out a key without values above others
+	expect := func(where, want string) {
+		t.Helper()
+		if v, _ := now.get(ext, "@"); v.Data != want {
+			t.Errorf("%s: %s, not %s", where, v.Data, want)
+		}
+	}
+	now, _ = (&Merge{Current: now, Old: a, New: a, Same: true}).Run()
+	expect("at the next login", `"App.File"`)
+	now, _ = (&Merge{Current: now, Old: a, New: b}).Run()
+	expect("in b", `"App.File"`)
+	now, _ = (&Merge{Current: now, Old: b, New: a}).Run()
+	expect("back in a", `"App.File"`)
+	now, _ = (&Merge{Current: now, Old: a, New: none}).Run()
+	expect("where the shell has no such extension", `"App.File"`)
+	now, _ = (&Merge{Current: now, Old: none, New: b}).Run()
+	// Its uninstaller puts back what it found in a.
+	delete(now.Keys, class+`\\shell\\open\\command`)
+	now.set(ext, "@", Value{"@", `"atext"`}, now.Keys[ext])
+	again, _ := (&Merge{Current: now, Old: b, New: b, Same: true}).Run()
+	now, _ = (&Merge{Current: now, Old: b, New: a}).Run()
+	expect("in a without it", `"atext"`)
+	now = again
+	expect("in b without it", `"btext"`)
+}
+
+func TestPinned(t *testing.T) {
+	const pin = "drive_c/users/me/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar/x.lnk"
+	p, a, b := templates(t)
+	use(t, p, "a", a)
+	put(t, p.Dir, map[string]string{pin: "in a"})
+	for i := 0; i < 2; i++ {
+		use(t, p, "b", b)
+		check(t, p.Dir, pin, "(none)")
+		use(t, p, "a", a)
+		check(t, p.Dir, pin, "in a")
+	}
+	use(t, p, "b", b)
+	put(t, p.Dir, map[string]string{pin: "in b"})
+	use(t, p, "a", a)
+	check(t, p.Dir, pin, "in a")
+	use(t, p, "b", b)
+	check(t, p.Dir, pin, "in b")
+}
+
+func TestFolderAttributes(t *testing.T) {
+	p, a, b := templates(t)
+	const dir = "drive_c/users/me/Pictures"
+	put(t, a, map[string]string{dir + "/desktop.ini": "a"})
+	put(t, b, map[string]string{dir + "/desktop.ini": "b"})
+	if xattr.Set(filepath.Join(a, dir), dosAttributes, []byte("0x4"), false) != nil {
+		t.Skip("no extended attributes here")
+	}
+	for i := 0; i < 2; i++ {
+		use(t, p, "a", a)
+		if got := attributes(filepath.Join(p.Dir, dir)); got != "0x4" {
+			t.Errorf("in a: %q", got)
+		}
+		use(t, p, "b", b)
+		if got := attributes(filepath.Join(p.Dir, dir)); got != "" {
+			t.Errorf("in b: %q", got)
+		}
+	}
+}
+
+func TestCase(t *testing.T) {
+	p, a, b := templates(t)
+	put(t, a, map[string]string{"drive_c/windows/resources/Themes/a.txt": "a"})
+	put(t, b, map[string]string{"drive_c/windows/Resources/themes/A.TXT": "b"})
+	for i := 0; i < 2; i++ {
+		use(t, p, "a", a)
+		put(t, p.Dir, map[string]string{"drive_c/windows/resources/Themes/mine.txt": "mine"})
+		check(t, p.Dir, "drive_c/windows/resources/Themes/a.txt", "a")
+		use(t, p, "b", b)
+		check(t, p.Dir, "drive_c/windows/Resources/themes/A.TXT", "b")
+		check(t, p.Dir, "drive_c/windows/Resources/themes/mine.txt", "mine")
+		check(t, p.Dir, "drive_c/windows/resources/Themes/a.txt", "(none)")
+	}
+}
+
+// A template with the same folder twice, in another case.
+func TestTwice(t *testing.T) {
+	p, a, b := templates(t)
+	put(t, a, map[string]string{"drive_c/windows/Resources/Themes/Luna/l": "luna", "drive_c/windows/resources/themes/Luna/l": "luna",
+		"drive_c/windows/resources/themes/light/w": "wine"})
+	put(t, b, map[string]string{"drive_c/windows/resources/themes/light/w": "wine"})
+	for i := 0; i < 2; i++ {
+		use(t, p, "b", b)
+		check(t, p.Dir, "drive_c/windows/resources/themes/light/w", "wine")
+		check(t, p.Dir, "drive_c/windows/Resources/Themes/Luna/l", "(none)")
+		use(t, p, "a", a)
+		check(t, p.Dir, "drive_c/windows/Resources/Themes/light/w", "wine")
+		check(t, p.Dir, "drive_c/windows/Resources/Themes/Luna/l", "luna")
+		check(t, p.Dir, "drive_c/windows/resources/themes/light/w", "(none)")
 	}
 }

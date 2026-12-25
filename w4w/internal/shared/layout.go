@@ -46,7 +46,7 @@ func owner(hive string) func(string) bool {
 	}
 	// What a program sets for every shell.
 	common := []string{explorer + `\\fileexts`, explorer + `\\user shell folders`, explorer + `\\shell folders`,
-		explorer + `\\recentdocs`, explorer + `\\runmru`}
+		explorer + `\\recentdocs`, explorer + `\\runmru`, `software\\microsoft\\windows\\shell\\associations`}
 	return func(key string) bool {
 		return below(key, own) && !below(key, common)
 	}
@@ -241,4 +241,18 @@ func programVersion(user *Registry, manifest Manifest) {
 	like := &Key{Path: `Software\\Wine`, Stamp: "0"}
 	user.set(key, `"programversion"`, Value{`"ProgramVersion"`, `"win10"`}, like)
 	user.set(key, `"shellpaths"`, Value{`"ShellPaths"`, `"` + strings.Join(list, ";") + `;"`}, like)
+}
+
+// own are the folders of each user of the prefix DIR that belong to the active
+// shell with all that is in them: Windows 7's taskbar keeps its pinned items in
+// the Quick Launch folder, where XP's and 2000's taskbars would show them.
+func own(dir string) (folders []string) {
+	users, _ := os.ReadDir(path.Join(dir, "drive_c/users"))
+	for _, u := range users {
+		if u.IsDir() {
+			folders = append(folders, "drive_c/users/"+u.Name()+
+				"/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch/User Pinned")
+		}
+	}
+	return folders
 }

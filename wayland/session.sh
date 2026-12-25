@@ -37,7 +37,8 @@ for file in "$root"/wayland/labwc/*; do
     ln -s "$file" "$labwc_config/$(basename "$file")"
 done
 prefix=$("$supervisor" --config "$config" --value prefix 2>/dev/null || true)
-if [[ -n $prefix && -f $prefix/xp-shell.json ]]; then
+shell=$("$supervisor" --config "$config" --value shell 2>/dev/null || true)
+if [[ -n $prefix && ${shell:-xp} == xp && -f $prefix/xp-shell.json ]]; then
     "$root/.local/bridge/keyboard" env "$prefix" > "$labwc_config/environment" || true
 fi
 export WIN4WINE_LABWC_ENV=$labwc_config/environment

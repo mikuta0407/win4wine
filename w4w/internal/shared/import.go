@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/wineinstall"
@@ -216,11 +215,8 @@ func (p Prefix) importFiles(old string, manifest Manifest, system, user *Registr
 	if err != nil {
 		return err
 	}
-	var disk syscall.Statfs_t
-	if err := syscall.Statfs(p.Dir, &disk); err == nil {
-		if free := int64(disk.Bavail) * disk.Bsize; free < result.Bytes+256<<20 {
-			return exit.Fail("The programs and files in %s need %d MB, and %d MB are free", old, result.Bytes>>20, free>>20)
-		}
+	if free, ok := available(p.Dir); ok && free < result.Bytes+256<<20 {
+		return exit.Fail("The programs and files in %s need %d MB, and %d MB are free", old, result.Bytes>>20, free>>20)
 	}
 	for _, f := range list {
 		e := Entry{Size: f.info.Size(), Mtime: f.info.ModTime().UnixNano(), Mode: uint32(f.info.Mode().Perm())}

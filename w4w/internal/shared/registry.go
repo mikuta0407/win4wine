@@ -209,6 +209,8 @@ type Merge struct {
 	Saved    *Registry // what differed from New when the next shell was last active
 	Same     bool      // Old and New are the same shell's: an update of its template
 	Owned    func(path string) bool
+
+	carried []string // the extensions whose program the user or an installer chose
 }
 
 // Run gives the prefix's new registry and what to save for the shell that is
@@ -218,7 +220,9 @@ type Merge struct {
 // stays, whatever a program made of it, and so does a value that no template
 // has. One that the templates have differently, and all below an Owned key,
 // belongs to the shell: the next one's comes in, and what was changed in the
-// shell that is left is saved for its return.
+// shell that is left is saved for its return. The class of a file name
+// extension that an installed program took over goes to every shell, for as
+// long as the class is there.
 func (m *Merge) Run() (result, saved *Registry) {
 	result = &Registry{Head: m.Current.Head, Keys: map[string]*Key{}}
 	if !m.Same {
@@ -234,6 +238,26 @@ func (m *Merge) Run() (result, saved *Registry) {
 	}
 	for path := range paths {
 		m.key(path, result, saved)
+	}
+	var classes map[string]bool
+	if len(m.carried) > 0 {
+		classes = map[string]bool{}
+		for path := range result.Keys { // a key without values is there only by those below it
+			if rest, ok := strings.CutPrefix(path, `software\\classes\\`); ok {
+				class, _, _ := strings.Cut(rest, `\\`)
+				classes[class] = true
+			}
+		}
+	}
+	for _, path := range m.carried {
+		if classes[strings.ToLower(text(result.Keys[path].Values["@"].Data))] {
+			continue
+		}
+		if n, ok := m.New.get(path, "@"); ok {
+			result.Keys[path].Values["@"] = n
+		} else {
+			delete(result.Keys[path].Values, "@")
+		}
 	}
 	return result, saved
 }
@@ -267,9 +291,16 @@ func (m *Merge) key(path string, result, saved *Registry) {
 		case m.Same:
 			if v, ok = c, cOK; same(c, cOK, o, oOK) {
 				v, ok = n, nOK
+			} else if cOK && name == "@" && extension(path) {
+				m.carried = append(m.carried, path)
 			}
 		case !owned && same(o, oOK, n, nOK):
 			v, ok = c, cOK
+		case name == "@" && extension(path):
+			if v, ok = n, nOK; cOK && !same(c, cOK, o, oOK) {
+				v, ok = c, true
+				m.carried = append(m.carried, path)
+			}
 		default:
 			if !same(c, cOK, o, oOK) {
 				if !cOK {
@@ -296,7 +327,16 @@ func (m *Merge) key(path string, result, saved *Registry) {
 			result.set(path, name, v, like)
 		}
 	}
+	if n := len(m.carried); !found && n > 0 && m.carried[n-1] == path {
+		found, keyValue = true, Value{exists, like.Meta}
+	}
 	if found {
 		result.set(path, exists, keyValue, like)
 	}
+}
+
+// extension tells whether PATH is the key of a file name extension's class.
+func extension(path string) bool {
+	rest, ok := strings.CutPrefix(path, `software\\classes\\.`)
+	return ok && !strings.Contains(rest, `\\`)
 }

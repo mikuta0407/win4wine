@@ -23,6 +23,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <glob.h>
 #include <limits.h>
 #include <math.h>
@@ -1515,6 +1516,59 @@ static void stop_wine(void)
     g_free(directory);
 }
 
+/* Tell the user why the session ends before it has a desktop, in a terminal:
+ * a line in the session's language, and DETAIL. */
+static void notice(const char *detail, const char *ja, const char *en)
+{
+    const char *locale = json_str(S.config, "locale", "");
+    bool japanese = g_str_has_prefix(locale, "ja");
+    hide_welcome();
+    char **env = env_set(g_get_environ(), "TEXT", japanese ? ja : en);
+    env = env_set(env, "DETAIL", detail);
+    env = env_set(env, "KEY", japanese ? "Enter キーを押すとログイン画面に戻ります。" : "Press Enter to return to the login screen.");
+    if (*locale)
+        env = env_set(env, "LC_ALL", locale);
+    char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x12+80+80", "-title", "win4wine",
+                              "-e", "sh", "-c", "printf '\\n %b\\n\\n %s\\n\\n %s\\n' \"$TEXT\" \"$DETAIL\" \"$KEY\"; "
+                              "timeout --foreground 120 sh -c 'read -r _'", NULL);
+    run_command(command, env, NULL, false, 130);
+    g_strfreev(command);
+    g_strfreev(env);
+}
+
+/* One session at a time runs in the prefix that all shells share: it holds a
+ * lock for its life. Wine programs that are there without a session are an
+ * earlier one's, and would keep the shell's part from being changed. */
+static void claim_prefix(void)
+{
+    char *directory = path(S.prefix, ".win4wine", NULL), *file = path(directory, "session.lock", NULL);
+    g_mkdir_with_parents(directory, 0755);
+    int fd = open(file, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        double end = monotonic() + 10; /* for one that is ending */
+        int busy;
+        while ((busy = flock(fd, LOCK_EX | LOCK_NB)) && errno == EWOULDBLOCK && monotonic() < end)
+            sleep_seconds(0.2);
+        if (busy && errno == EWOULDBLOCK) {
+            notice("", "このユーザーの別のセッションが動いています。\n 先にそちらからログオフしてください。",
+                   "Another session of this user is running. Log off from it first.");
+            fatal("another session runs in %s", S.prefix);
+        }
+    }
+    g_free(file);
+    g_free(directory);
+    char *bin = g_path_get_dirname(S.wine), *server = path(bin, "wineserver", NULL);
+    char **env = env_set(g_get_environ(), "WINEPREFIX", S.prefix);
+    char **kill_command = strv_new(server, "-k", NULL), **wait_command = strv_new(server, "-w", NULL);
+    run_command(kill_command, env, NULL, false, 10);
+    run_command(wait_command, env, NULL, false, 10);
+    g_strfreev(kill_command);
+    g_strfreev(wait_command);
+    g_strfreev(env);
+    g_free(server);
+    g_free(bin);
+}
+
 /* The shell's part of the prefix that all shells share, from its template
  * (w4w shared): the shell of the last login gives way to this one's. HOW:
  * "use", or "prepare", which also imports the shells' earlier prefixes where
@@ -1523,11 +1577,22 @@ static void use_template(const char *how)
 {
     if (!S.template)
         return;
+    if (!strcmp(how, "use"))
+        claim_prefix();
     char *w4w = path(S.root, W4W, NULL);
     char **command = strv_new(w4w, "shared", how, S.prefix, S.shell->key, S.template, NULL);
     double started = monotonic();
-    if (run_command(command, NULL, NULL, false, -1))
+    char *log = path(g_get_user_runtime_dir(), "win4wine-shared.log", NULL), *text = NULL;
+    unlink(log);
+    int result = run_command(command, NULL, log, false, -1);
+    if (g_file_get_contents(log, &text, NULL, NULL))
+        say("%s", g_strstrip(text));
+    if (result) {
+        notice(text ? text : "", "シェルを切り替えられません。", "The shell cannot be changed.");
         fatal("w4w shared failed");
+    }
+    g_free(text);
+    g_free(log);
     say("%s is ready for %s (%.1f s)", S.prefix, S.shell->key, monotonic() - started);
     g_strfreev(command);
     g_free(w4w);

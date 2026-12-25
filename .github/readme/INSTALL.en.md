@@ -122,6 +122,7 @@ The sessions of all shells run in one prefix (`.local/shared`).
 | the desktop, the documents, what was added to the Start menu | background, colours, theme, mouse cursors, Explorer's settings |
 
 - At the login with another shell, only the shell's part is exchanged. One shell can be used at a time.
+  While another session of the same user runs, or without the disk space for the exchange, the login says so and returns to the login screen.
 - Installed programs find Windows 10 in every shell; the shell's own programs find the shell's version.
 - An earlier version's prefix per shell (`.local/prefix`, `.local/prefix-win7`, `.local/prefix-win2k`, `.local/prefix-reactos`) is
   taken over when `setup.sh` runs for that shell: programs, files and settings, also the background and Explorer's settings.
