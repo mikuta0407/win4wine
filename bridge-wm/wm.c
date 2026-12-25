@@ -1956,7 +1956,7 @@ static struct client *modal_dialog(const struct client *c)
 /* The user chose W (a click, a taskbar button). As on Windows, a window with
  * a modal dialog comes to the front with the dialog, which has the keyboard:
  * the window got it, and Esc no longer closed the dialog. */
-static void focus_chosen(xcb_window_t w)
+static void focus_with_dialog(xcb_window_t w)
 {
     struct client *c = find_client(is_frame(w) ? frame_native(w) : w), *dialog = modal_dialog(c);
     if (!dialog)
@@ -1972,6 +1972,35 @@ static void focus_chosen(xcb_window_t w)
     configure_stack(c->id, XCB_STACK_MODE_ABOVE);
     raise_owned(c->id, NULL, 0);
     focus(dialog->id);
+}
+
+/* The window that a choice took the keyboard to from the taskbar or the Start
+ * menu, and until when the taskbar may not have it back. Explorer closes the
+ * menu when it loses the keyboard, and then activates the taskbar: that request
+ * came some 10 ms after the click and won over the clicked window. On Windows
+ * the clicked window stays active. Anything the user does after the choice
+ * ends this. */
+#define SHELL_CLOSES 1000
+static struct
+{
+    xcb_window_t window;
+    int64_t until;
+} left_shell;
+
+static void focus_chosen(xcb_window_t w)
+{
+    struct client *before = find_client(focused_client());
+    focus_with_dialog(w);
+    if (!before || (before->kind != KIND_DOCK && before->kind != KIND_POPUP) || !active) return;
+    left_shell.window = active;
+    left_shell.until = now_ms() + SHELL_CLOSES;
+}
+
+/* Whether the taskbar's request for the keyboard comes from the menu that the
+ * user has just left. */
+static int left_the_shell(const struct client *c)
+{
+    return c && c->kind == KIND_DOCK && left_shell.until && now_ms() < left_shell.until && active == left_shell.window;
 }
 
 /* Focus the most recently focused client that is shown, or else XP's
@@ -4304,6 +4333,7 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_BUTTON_PRESS:
     {
         xcb_button_press_event_t *e = (void *)ev;
+        left_shell.until = 0;
         if (e->state & XCB_MOD_MASK_1 && e->event == root && e->child)
         {
             struct client *child = find_client(e->child);
@@ -4364,6 +4394,7 @@ static void handle_event(xcb_generic_event_t *ev)
         xcb_key_press_event_t *e = (void *)ev;
         const char *script = type == XCB_KEY_PRESS ? volume_script(e->detail) : NULL;
         const char *brightness = type == XCB_KEY_PRESS ? brightness_argument(e->detail) : NULL;
+        if (type == XCB_KEY_PRESS) left_shell.until = 0;
         if (script) volume_key(script);
         else if (brightness) brightness_key(brightness);
         else if (type == XCB_KEY_PRESS && is_print(e->detail) && !shell_combo_active)
@@ -4484,6 +4515,8 @@ static void handle_event(xcb_generic_event_t *ev)
             if (!native || !native->hidden || now_ms() >= c->minimize_echo)
             {
                 if (native) focus_chosen(e->window); /* the frame was clicked */
+                /* Again, since Wine has made the taskbar its foreground window. */
+                else if (left_the_shell(c)) focus(left_shell.window);
                 else focus(e->window);
             }
         }
