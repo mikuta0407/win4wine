@@ -124,7 +124,7 @@ The sessions of all shells run in one prefix (`.local/shared`).
 - At the login with another shell, only the shell's part is exchanged. One shell can be used at a time.
 - Installed programs find Windows 10 in every shell; the shell's own programs find the shell's version.
 - An earlier version's prefix per shell (`.local/prefix`, `.local/prefix-win7`, `.local/prefix-win2k`, `.local/prefix-reactos`) is
-  taken over when `setup.sh` runs for that shell: programs, files and settings. The background and Explorer's settings start anew.
+  taken over when `setup.sh` runs for that shell: programs, files and settings, also the background and Explorer's settings.
   Of a program or file that several prefixes have, the first one taken over stays.
 - The earlier prefixes are not deleted. Delete them once the programs work.
 - While the disk has too little room (4 GB for the first shell, 2 GB for each other, and the size of the earlier prefix), the earlier prefix stays in use. Make room and
