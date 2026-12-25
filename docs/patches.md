@@ -411,7 +411,7 @@ mountmgr.sys が UDisks2 に従ってドライブを作り、取り出せるよ�
 | 0264 | kernelbase: `GetDriveTypeW` がボリュームの GUID のパス（`\\?\Volume{...}\`）を受け付け、そのボリュームの種類を返す（最初のマウント ポイントに置き換える）。Windows 2000 の shell32 はドライブの種類をこのパスで聞き、DRIVE_UNKNOWN だとマイ コンピュータのドライブ名が化けていた。参照機の Windows 7 では `C:\` と同じ 3（`tests/expand-paths.c`） | すべてのプログラム |
 | 0476 | kernelbase・ntdll: ドライブのプロパティの「ファイル システム」に、Linux の本当の名前（ext4、btrfs など）を出す。前はどれも NTFS だった。名前を変えるのは `shell32.dll` が尋ねたときだけで、ほかのプログラムには今までどおり NTFS と答える（アクセス権と大きいファイルが使えるかをこの名前で決めるものがあるため）。`tests/shown-file-system.c` | 外部シェル |
 
-### ネットワーク ドライブ、共有、アカウント、アクセス権（0265〜0283、0478）
+### ネットワーク ドライブ、共有、アカウント、アクセス権（0265〜0283、0478、0479）
 
 XP の「ネットワーク ドライブの割り当て」「共有」タブ、「ユーザー アカウント」を Linux（Samba とアカウント）につなぎ、ファイルのアクセス権を Linux の権限と合わせるものです。
 
@@ -429,6 +429,7 @@ XP の「ネットワーク ドライブの割り当て」「共有」タブ、�
 | 0274 | control: `control userpasswords2` で XP の「ユーザー アカウント」を開く（LunaticOS 0182） | あり |
 | 0275 | control: XP、ReactOS、Windows 2000 のシェルのセッションで、「ファイル名を指定して実行」の `control` と `control printers` が、シェルのコントロール パネルと「プリンタと FAX」を開く（`explorer.exe` にフォルダのパスを渡し、0090 でシェルの explorer に届く）。それぞれ Wine のコントロール パネルが開くか、何も開かなかった。Windows 7 の `control printers`（デバイスとプリンター）は変えない（取り込みの確認で直したもの）。XP のシェルでは `control desk.cpl` などのアプレットも、XP のシェルと同じく `C:\windows\rundll32.exe` と XP の shell32 で開く（前は Wine の 64bit の desk.cpl が開いた。LunaticOS 0210）。Windows 2000 のシェルでは `C:\win2k\win2k-rundll32.exe` と Windows 2000 の shell32 で開く | あり |
 | 0478 | control・shell32・rundll32: Windows 7 のシェルのセッションで、「ファイル名を指定して実行」の `control`、`control printers`、`ncpa.cpl`、`sysdm.cpl` が Windows 7 の画面を開く（前は Wine のコントロール パネルが開くか、何も出なかった）。`Control_RunDLL` が COM を初期化し、`ShellExecute` がシェルのフォルダーの名前（`::{…}`）をシェルの explorer に渡し、アプレットの無い `sysdm.cpl` はタブの `SystemProperties*.exe` を動かす。どのシェルでも、別の rundll32 を待つ rundll32 がメッセージに答える（Windows 2000 の `ncpa.cpl` は DDE の問い合わせがそこで止まり、開くまで 30 秒かかった） | 外部シェル |
+| 0479 | shell32: プログラムが `ShellExecute` でフォルダーを開くと、シェルの窓で開く。XP では失敗（30）していた（DDE の topic の登録が無く、あっても命令の表示方法と ID が空だった）。フォルダーの ID リスト（XP）と `::{…}` の名前（XP・2000・ReactOS）でも開く。`tests/open-folders.c` | 外部シェル |
 | 0276 | advapi32: GetInheritanceSourceW と FreeInheritedFromArray を足す。持ち主だけが開けるフォルダの「共有」タブが開けなかった（LunaticOS 0183） | なし |
 | 0277 | server: XP のセッションで、自分のフォルダの DACL に Administrators も入れる。共有をやめたフォルダをもう一度共有できなかった（LunaticOS 0184） | あり（XP のセッション） |
 | 0278 | server: XP のセッションで、ホームフォルダ（マイ ドキュメント）をほかの人に開く DACL を受け付けない（LunaticOS 0185） | あり（XP のセッション） |

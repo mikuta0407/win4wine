@@ -108,6 +108,7 @@ compile "$out/sheet-button-pressed-test.exe" "$root/tests/sheet-button-pressed.c
 compile "$out/list-add-items-test.exe" "$root/tests/list-add-items.c" \
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
+compile "$out/open-folders-test.exe" "$root/tests/open-folders.c" -lshell32 -lole32
 compile "$out/shown-file-system-test.exe" -municode "$root/tests/shown-file-system.c"
 compile "$out/ncm-frames-test.exe" -municode "$root/tests/ncm-frames.c" -luser32
 compile "$out/desktop-listview-test.exe" "$root/tests/desktop-listview.c" -luser32
