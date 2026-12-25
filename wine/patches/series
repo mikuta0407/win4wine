@@ -475,3 +475,4 @@
 0475-ntdll-external-registry-values-by-name.patch
 0476-ntdll-server-external-no-token-known.patch
 0477-conhost-external-paste-scroll-find.patch
+0482-user32-external-win7-control-class-version.patch
