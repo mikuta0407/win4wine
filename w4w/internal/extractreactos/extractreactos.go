@@ -90,16 +90,16 @@ var files = concat(
 	each("Fonts/{}", "fonts/{}", "tahoma.ttf", "tahomabd.ttf", "Marlett.ttf", "DroidSansFallback.ttf"),
 	// ReactOS's own settings dialogs for its Control Panel (`w4w reactos`
 	// SETTINGS), whose changes reach the Linux system through the same Wine
-	// patches as XP's (0292 and 0294 to 0298): Date and Time (its Internet Time asks
-	// Wine's w32time.dll, patch 0301), Mouse and Keyboard and Sounds and Audio Devices
+	// patches as XP's (0302 and 0304 to 0308): Date and Time (its Internet Time asks
+	// Wine's w32time.dll, patch 0311), Mouse and Keyboard and Sounds and Audio Devices
 	// (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
 	// System Properties with its Computer Name tab (netid.dll), Display
 	// Properties with its adapter and monitor pages, and Network Connections
-	// (netshell.dll, netcfgx.dll; Wine patches 0311 and 0312).
+	// (netshell.dll, netcfgx.dll; Wine patches 0321 and 0322).
 	each("system32/{}", "settings/{}", settings...),
 	// TCP/IP's names for Network Connections (`w4w reactos` network).
 	[]pair{{"inf/nettcpip.inf", "inf/nettcpip.inf"}},
-	// The Hardware tabs' mouse and keyboard devices (Wine patch 0366).
+	// The Hardware tabs' mouse and keyboard devices (Wine patch 0377).
 	each("inf/{}", "inf/{}", "msmouse.inf", "keyboard.inf", "input.inf"),
 	[]pair{
 		// The cursors are read from user32.dll's resources (greeter/cursors.c).

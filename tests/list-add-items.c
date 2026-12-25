@@ -1,5 +1,5 @@
 /*
- * list-add-items PREFIX: the time to add items to lists, a tree and a list box (patches 0449 to 0451).
+ * list-add-items PREFIX: the time to add items to lists, a tree and a list box (patches 0176, 0444, 0428).
  * Saves what each looks like as PREFIX-NAME.bmp, also after deleting, scrolling and resizing, so that two builds
  * of Wine can be compared: the pictures must be the same.
  * Build as the other probes (tests/build.sh): list-add-items-test.exe.

@@ -1,5 +1,5 @@
 /*
- * The name of a drive's file system (Wine patch 0476): a program is told NTFS as
+ * The name of a drive's file system (Wine patch 0273): a program is told NTFS as
  * before, with access rights; the name that the shell's drive properties show is
  * Linux's own.
  *

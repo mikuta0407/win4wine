@@ -1,0 +1,680 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32, server: Create the windows of a folder with less work
+
+Purpose: as 0425; a folder window has some forty child windows.
+Wine before: each child that was created or destroyed updated the state of its
+toplevel window. Hidden windows were asked to repaint. Every event of every
+window went to the server for WinEvent hooks, whether anybody had asked for it
+or not, and the bridge was told of all controls though it follows toplevel
+windows only. A window's owner, the default keyboard layout and the windows
+that hear of new icons (0417) were looked up each time, and each wait for
+input set the process's idle event again.
+Change: these requests are left out where the answer is known or not needed.
+The server keeps the owner in the window's shared memory, and the events that
+were ever hooked in the shared page. SetWinEventHook takes a private flag,
+WINEVENT_TOPLEVEL_ONLY, which bridge-wm/proxy.c uses.
+Evidence: tests/remembered-answers.c; My Computer looks the same before and
+after in all four shells.
+Scope: the external shells only, except for the owner, the idle event and the
+hook's flag.
+---
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -244,12 +244,19 @@ void WINAPI RegisterSystemThread(DWORD flags, DWORD reserved)
+  */
+ BOOL WINAPI RegisterShellHookWindow(HWND hWnd)
+ {
++    HWND desktop = GetDesktopWindow();
++    UINT count;
++
+     if (!IsWindow(hWnd))
+     {
+         SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+         return FALSE;
+     }
+-    return SetPropW(hWnd, L"Win4WineShellHook", (HANDLE)1);
++    if (!SetPropW(hWnd, L"Win4WineShellHook", (HANDLE)1)) return FALSE;
++    /* after the property: win32u looks for the windows again (get_shell_hooks) */
++    count = HandleToULong( GetPropW( desktop, L"Win4WineShellHooks" )) + 1;
++    SetPropW( desktop, L"Win4WineShellHooks", ULongToHandle( count ? count : 1 ));
++    return TRUE;
+ }
+ 
+ 
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1671,6 +1671,7 @@ static BOOL redraw_window_rects( HWND hwnd, UINT flags, const RECT *rects, UINT
+ 
+     if (!(flags & (RDW_INVALIDATE|RDW_VALIDATE|RDW_INTERNALPAINT|RDW_NOINTERNALPAINT)))
+         return TRUE;  /* nothing to do */
++    if (hwnd && is_window_hidden( hwnd )) return TRUE;  /* the server would do nothing */
+ 
+     SERVER_START_REQ( redraw_window )
+     {
+@@ -1943,6 +1944,8 @@ void erase_now( HWND hwnd, UINT rdw_flags )
+     HRGN hrgn;
+     BOOL need_erase = FALSE;
+ 
++    if (is_window_hidden( hwnd )) return;
++
+     /* loop while we find a child to repaint */
+     for (;;)
+     {
+@@ -1971,6 +1974,7 @@ static void update_now( HWND hwnd, UINT rdw_flags )
+ 
+     /* desktop window never gets WM_PAINT, only WM_ERASEBKGND */
+     if (hwnd == get_desktop_window()) erase_now( hwnd, rdw_flags | RDW_NOCHILDREN );
++    else if (is_window_hidden( hwnd )) return;
+ 
+     /* loop while we find a child to repaint */
+     for (;;)
+diff --git a/dlls/win32u/hook.c b/dlls/win32u/hook.c
+--- a/dlls/win32u/hook.c
++++ b/dlls/win32u/hook.c
+@@ -24,10 +24,16 @@
+ #endif
+ 
+ #include <assert.h>
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "winternl.h"
++#include "ddk/wdm.h"
+ #include "win32u_private.h"
+ #include "ntuser_private.h"
+ #include "wine/server.h"
+ #include "wine/debug.h"
++#include "wine/shared_changes.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(hook);
+ 
+@@ -559,6 +565,7 @@ void WINAPI NtUserNotifyWinEvent( DWORD event, HWND hwnd, LONG object_id, LONG c
+     void *ret_ptr;
+     ULONG ret_len;
+     BOOL ret;
++    int bit;
+ 
+     TRACE( "%04x, %p, %d, %d\n", event, hwnd, object_id, child_id );
+ 
+@@ -576,6 +583,35 @@ void WINAPI NtUserNotifyWinEvent( DWORD event, HWND hwnd, LONG object_id, LONG c
+         return;
+     }
+ 
++    /* win4wine: the bridge hooks a few events, so there always are hooks.
++     * Nobody needs to be asked about an event no hook was ever set for. */
++    if ((bit = winevent_bit( event )) >= 0 && win4wine_external_shell() &&
++        !(__atomic_load_n( &get_shared_changes( (void *)0x7ffe0000 )->winevents[bit / 32], __ATOMIC_SEQ_CST )
++          & (1u << (bit % 32))))
++    {
++        TRACE( "skipping event\n" );
++        return;
++    }
++    /* nor about a child window when they are for toplevels only */
++    if (bit >= 0 && win4wine_external_shell() &&
++        !(__atomic_load_n( &get_shared_changes( (void *)0x7ffe0000 )->child_winevents[bit / 32], __ATOMIC_SEQ_CST )
++          & (1u << (bit % 32))))
++    {
++        WND *win = get_win_ptr( hwnd );
++
++        if (win && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
++        {
++            HWND parent = win->parent;
++
++            release_win_ptr( win );
++            if (parent && parent != get_desktop_window())
++            {
++                TRACE( "skipping event of a child\n" );
++                return;
++            }
++        }
++    }
++
+     info.event     = event;
+     info.hwnd      = hwnd;
+     info.object_id = object_id;
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1055,11 +1055,25 @@ BOOL set_default_input_lang( HKL layout )
+  */
+ static HKL get_locale_kbd_layout(void)
+ {
++    static LONG preload_layout, preload_time;
+     LCID layout;
+     HKL preload;
+ 
+-    /* The XP or Windows 7 shell's first input language. */
+-    if (get_preload_layouts( &preload, 1 )) return preload;
++    /* The XP or Windows 7 shell's first input language. A thread that has not
++     * chosen a layout asks for it over and over while it makes its windows:
++     * the registry is read again after a second only. */
++    if (preload_session())
++    {
++        LONG now = NtGetTickCount() | 1, time = ReadAcquire( &preload_time );
++
++        if (time && (ULONG)(now - time) < 1000) return LongToHandle( ReadNoFence( &preload_layout ) );
++        if (get_preload_layouts( &preload, 1 ))
++        {
++            WriteNoFence( &preload_layout, HandleToLong( preload ) );
++            WriteRelease( &preload_time, now );
++            return preload;
++        }
++    }
+ 
+     /* FIXME:
+      *
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2563,6 +2563,15 @@ static UINT64 desktop_key_serial(void)
+     return status ? 0 : serial;
+ }
+ 
++/* The process waits for input (WaitForInputIdle). Its event is manual, and
++ * nobody resets it: once is enough. */
++static void set_idle_event( HANDLE event )
++{
++    static LONG set;
++
++    if (!ReadNoFence( &set ) && !NtSetEvent( event, NULL )) WriteNoFence( &set, TRUE );
++}
++
+ /* The windows with the shell hook property under PARENT, at most COUNT. */
+ static unsigned int find_shell_hooks( HWND parent, HWND *found, unsigned int count )
+ {
+@@ -2581,6 +2590,42 @@ static unsigned int find_shell_hooks( HWND parent, HWND *found, unsigned int cou
+     return n;
+ }
+ 
++/* The windows with the shell hook property. Finding them asks about every
++ * window there is, and each window that gets an icon needs them: the list
++ * stays while the count that RegisterShellHook keeps on the desktop window is
++ * the same and the windows still have the property. */
++static unsigned int get_shell_hooks( HWND *hooks, unsigned int size )
++{
++    static const WCHAR propW[] = {'W','i','n','4','W','i','n','e','S','h','e','l','l','H','o','o','k',0};
++    static const WCHAR countW[] = {'W','i','n','4','W','i','n','e','S','h','e','l','l','H','o','o','k','s',0};
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    static HWND known[8], known_desktop;
++    HWND desktop = get_desktop_window();
++    static unsigned int known_count, known_registered;
++    unsigned int i, count, registered = HandleToULong( NtUserGetProp( desktop, countW ));
++
++    assert( size == ARRAY_SIZE(known) );
++    pthread_mutex_lock( &lock );
++    count = known_count;
++    memcpy( hooks, known, sizeof(known) );
++    i = known_desktop == desktop ? known_registered : 0;
++    pthread_mutex_unlock( &lock );
++    if (registered && i == registered)
++    {
++        for (i = 0; i < count; i++) if (!NtUserGetProp( hooks[i], propW )) break;
++        if (i == count) return count;
++    }
++
++    count = find_shell_hooks( desktop, hooks, size );
++    pthread_mutex_lock( &lock );
++    known_count = count;
++    known_registered = registered;
++    known_desktop = desktop;
++    memcpy( known, hooks, sizeof(known) );
++    pthread_mutex_unlock( &lock );
++    return count;
++}
++
+ /* Windows tells the shell hooks when a top-level window's icon changes, and
+  * the taskbar draws the button again: Windows 2000's taskbar takes the icon
+  * only when it draws a button (set_window_icon). */
+@@ -2589,10 +2634,10 @@ void post_shell_redraw( HWND hwnd )
+     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
+     UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
+     UINT message = NtUserRegisterWindowMessage( &name );
+-    HWND hooks[8];
++    HWND hooks[8] = { 0 };
+     unsigned int i, count;
+ 
+-    if (!message || !(count = find_shell_hooks( get_desktop_window(), hooks, ARRAY_SIZE(hooks) ))) return;
++    if (!message || !(count = get_shell_hooks( hooks, ARRAY_SIZE(hooks) ))) return;
+     for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_REDRAW, (LPARAM)hwnd );
+ }
+ 
+@@ -2601,10 +2646,10 @@ static void post_task_list( BOOL foreground )
+     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
+     UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
+     UINT message = NtUserRegisterWindowMessage( &name );
+-    HWND hooks[8], root;
++    HWND hooks[8] = { 0 }, root;
+     unsigned int i, count;
+ 
+-    if (!message || !(count = find_shell_hooks( get_desktop_window(), hooks, ARRAY_SIZE(hooks) ))) return;
++    if (!message || !(count = get_shell_hooks( hooks, ARRAY_SIZE(hooks) ))) return;
+     /* The foreground goes to a shown window: ReactOS's tray icons register a
+      * hidden window first, which kept the foreground after the Start menu
+      * closed, and the keys then reached no window. */
+@@ -3184,7 +3229,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+             if (buffer != buffer_init) free( buffer );
+             if (res == STATUS_PENDING)
+             {
+-                if (hwnd == (HWND)-1 && idle_event) NtSetEvent( idle_event, NULL );
++                if (hwnd == (HWND)-1 && idle_event) set_idle_event( idle_event );
+                 return 0;
+             }
+             if (res != STATUS_BUFFER_OVERFLOW)
+@@ -3386,7 +3431,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+             }
+             if (info.msg.message == WM_TIMER || info.msg.message == WM_SYSTIMER)
+             {
+-                if (!(flags & PM_NOYIELD) && idle_event) NtSetEvent( idle_event, NULL );
++                if (!(flags & PM_NOYIELD) && idle_event) set_idle_event( idle_event );
+             }
+             *msg = info.msg;
+             msg->pt = point_phys_to_win_dpi( info.msg.hwnd, info.msg.pt );
+@@ -3584,7 +3629,7 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+     }
+ 
+     process_driver_events( QS_ALLINPUT, wake_mask, changed_mask );
+-    if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event)) NtSetEvent( event, NULL );
++    if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event)) set_idle_event( event );
+ 
+     do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
+     while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -291,6 +291,7 @@ extern BOOL is_window_drawable( HWND hwnd, BOOL icon );
+ extern BOOL is_window_enabled( HWND hwnd );
+ extern BOOL is_window_unicode( HWND hwnd );
+ extern BOOL is_window_visible( HWND hwnd );
++extern BOOL is_window_hidden( HWND hwnd );
+ extern BOOL is_zoomed( HWND hwnd );
+ extern BOOL set_window_pixel_format( HWND hwnd, int format, BOOL internal );
+ extern int get_window_pixel_format( HWND hwnd );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -321,6 +321,27 @@ static void update_client_surfaces( HWND hwnd )
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+ 
++/* Whether a window of the process ever had a client surface or a pixel format */
++static BOOL client_surfaces_used;
++
++/* A child of toplevel came or went. That matters to toplevel's surface, and to
++ * the driver, only where OpenGL or Vulkan draw into one of the windows: a
++ * window full of controls need not go through all of it for each control. */
++static void child_windows_changed( HWND toplevel )
++{
++    if (win4wine_external_shell() && !client_surfaces_used)
++    {
++        WND *win = get_win_ptr( toplevel );
++
++        if (win && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
++        {
++            release_win_ptr( win );
++            return;
++        }
++    }
++    update_window_state( toplevel );
++}
++
+ void *client_surface_create( UINT size, const struct client_surface_funcs *funcs, HWND hwnd )
+ {
+     struct client_surface *surface;
+@@ -332,6 +353,7 @@ void *client_surface_create( UINT size, const struct client_surface_funcs *funcs
+ 
+     pthread_mutex_lock( &surfaces_lock );
+     list_add_tail( &client_surfaces, &surface->entry );
++    client_surfaces_used = TRUE;
+     pthread_mutex_unlock( &surfaces_lock );
+ 
+     TRACE( "created %s\n", debugstr_client_surface( surface ) );
+@@ -712,6 +734,17 @@ HWND get_window_relative( HWND hwnd, UINT rel )
+             release_win_ptr( win );
+             return retval;
+         }
++        else
++        {
++            struct object_lock lock = OBJECT_LOCK_INIT;
++            const window_shm_t *window_shm = NULL;
++            NTSTATUS status;
++
++            while ((status = get_shared_window( hwnd, &lock, &window_shm )) == STATUS_PENDING)
++                retval = wine_server_ptr_handle( window_shm->owner );
++            if (!status) return retval;
++            retval = 0;
++        }
+         /* else fall through to server call */
+     }
+ 
+@@ -925,6 +958,27 @@ BOOL is_child( HWND parent, HWND child )
+     return ret;
+ }
+ 
++/* Whether a window is one the server neither invalidates nor lets paint: it or
++ * a parent is hidden, or a parent is minimized (server's is_visible). FALSE
++ * where other processes' windows would have to be asked for. */
++BOOL is_window_hidden( HWND hwnd )
++{
++    BOOL hidden = FALSE, parent = FALSE;
++    WND *win;
++
++    if (!win4wine_external_shell()) return FALSE;
++    while (hwnd && !hidden)
++    {
++        win = get_win_ptr( hwnd );
++        if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
++        hidden = !(win->dwStyle & WS_VISIBLE) || (parent && (win->dwStyle & WS_MINIMIZE));
++        hwnd = win->parent;
++        parent = TRUE;
++        release_win_ptr( win );
++    }
++    return hidden;
++}
++
+ /* see IsWindowVisible */
+ BOOL is_window_visible( HWND hwnd )
+ {
+@@ -1603,7 +1657,7 @@ BOOL set_window_pixel_format( HWND hwnd, int format, BOOL internal )
+         return FALSE;
+     }
+     if (!internal) win->pixel_format = format;
+-    if (format) win->clip_clients = TRUE;
++    if (format) win->clip_clients = client_surfaces_used = TRUE;
+     release_win_ptr( win );
+ 
+     update_window_state( hwnd );
+@@ -2681,10 +2735,11 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+             user_driver->pSetWindowIcons( hwnd, icon, &ii, icon_small, &ii_small );
+         }
+ 
+-        /* win4wine: drivers use it for toplevels only; the search sends WM_NCHITTEST */
+-        owner_hint = is_child && win4wine_external_shell() ? 0 : NtUserGetWindowRelative(hwnd, GW_OWNER);
++        /* win4wine: only winewayland uses it, and an external shell's session
++         * has winex11; the search sends WM_NCHITTEST */
++        owner_hint = win4wine_external_shell() ? 0 : NtUserGetWindowRelative(hwnd, GW_OWNER);
+         /* fallback to any window that is right below our top left corner */
+-        if (!owner_hint && !(is_child && win4wine_external_shell())) owner_hint = NtUserWindowFromPoint(new_rects->window.left - 1, new_rects->window.top - 1);
++        if (!owner_hint && !win4wine_external_shell()) owner_hint = NtUserWindowFromPoint(new_rects->window.left - 1, new_rects->window.top - 1);
+         if (owner_hint) owner_hint = NtUserGetAncestor(owner_hint, GA_ROOT);
+ 
+         user_driver->pWindowPosChanged( hwnd, insert_after, owner_hint, swp_flags, &monitor_rects,
+@@ -5981,7 +6036,7 @@ LRESULT destroy_window( HWND hwnd )
+ 
+     send_message( hwnd, WM_NCDESTROY, 0, 0 );
+ 
+-    if (toplevel && toplevel != hwnd) update_window_state( toplevel );
++    if (toplevel && toplevel != hwnd) child_windows_changed( toplevel );
+ 
+     /* FIXME: do we need to fake QS_MOUSEMOVE wakebit? */
+ 
+@@ -6550,6 +6605,7 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
+         req->style      = win->dwStyle;
+         req->ex_style   = win->dwExStyle;
+         req->is_unicode = (win->flags & WIN_ISUNICODE) != 0;
++        if ((win->dwStyle & (WS_CHILD | WS_POPUP)) == WS_CHILD) req->id = win->wIDmenu = (ULONG_PTR)cs.hMenu;
+         wine_server_call( req );
+     }
+     SERVER_END_REQ;
+@@ -6565,7 +6621,6 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
+             return 0;
+         }
+     }
+-    else NtUserSetWindowLongPtr( hwnd, GWLP_ID, (ULONG_PTR)cs.hMenu, FALSE );
+ 
+     release_win_ptr( win );
+ 
+@@ -6711,7 +6766,7 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
+     set_thread_dpi_awareness_context( context );
+ 
+     toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
+-    if (toplevel && toplevel != hwnd) update_window_state( toplevel );
++    if (toplevel && toplevel != hwnd) child_windows_changed( toplevel );
+ 
+     return hwnd;
+ 
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1056,6 +1056,8 @@ typedef volatile struct
+     struct obj_locator   class;
+     unsigned int         dpi_context;
+     unsigned int         prop_serial;
++    user_handle_t        owner;
++    int                  __pad;
+ } window_shm_t;
+ 
+ typedef volatile union
+@@ -2598,7 +2600,7 @@ struct open_key_reply
+ {
+     struct reply_header __header;
+     obj_handle_t hkey;
+-    char __pad_12[4];
++    int          hive;
+ };
+ 
+ 
+@@ -3570,8 +3572,9 @@ struct init_window_info_request
+     user_handle_t  handle;
+     unsigned int   style;
+     unsigned int   ex_style;
++    lparam_t       id;
+     short int      is_unicode;
+-    char __pad_26[6];
++    char __pad_34[6];
+ };
+ struct init_window_info_reply
+ {
+@@ -7143,6 +7146,6 @@ union generic_reply
+     struct get_shared_icon_reply get_shared_icon_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 934
++#define SERVER_PROTOCOL_VERSION 937
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/hook.c b/server/hook.c
+--- a/server/hook.c
++++ b/server/hook.c
+@@ -36,6 +36,9 @@
+ #include "process.h"
+ #include "request.h"
+ #include "user.h"
++#include "file.h"
++#include "ddk/wdm.h"
++#include "wine/shared_changes.h"
+ 
+ struct hook_table;
+ 
+@@ -134,6 +137,25 @@ static int run_hook_in_thread( struct hook *hook, struct thread *thread )
+ }
+ 
+ /* create a new hook and add it to the specified table */
++/* Tell the clients which events are worth a request (win32u's
++ * NtUserNotifyWinEvent). An event stays, also when its hooks are gone. */
++static void add_shared_winevents( unsigned int event_min, unsigned int event_max, unsigned int flags )
++{
++    unsigned int bits[2] = { 0, 0 }, event;
++
++    if (!user_shared_data) return;
++    for (event = 0; event < 0x20; event++)
++    {
++        if (event >= event_min && event <= event_max) bits[0] |= 1u << event;
++        if (event + 0x8000 >= event_min && event + 0x8000 <= event_max) bits[1] |= 1u << event;
++    }
++    __atomic_or_fetch( &get_shared_changes( user_shared_data )->winevents[0], bits[0], __ATOMIC_SEQ_CST );
++    __atomic_or_fetch( &get_shared_changes( user_shared_data )->winevents[1], bits[1], __ATOMIC_SEQ_CST );
++    if (flags & WINEVENT_TOPLEVEL_ONLY) return;
++    __atomic_or_fetch( &get_shared_changes( user_shared_data )->child_winevents[0], bits[0], __ATOMIC_SEQ_CST );
++    __atomic_or_fetch( &get_shared_changes( user_shared_data )->child_winevents[1], bits[1], __ATOMIC_SEQ_CST );
++}
++
+ static struct hook *add_hook( struct desktop *desktop, struct process *process, struct thread *thread, int index, int global,
+                               int event_min, int event_max, int flags, client_ptr_t proc, int unicode,
+                               WCHAR *module, data_size_t module_size )
+@@ -168,6 +190,7 @@ static struct hook *add_hook( struct desktop *desktop, struct process *process,
+     hook->module      = module;
+     hook->module_size = module_size;
+     list_add_head( &table->hooks[index], &hook->chain );
++    if (index == WH_WINEVENT - WH_MINHOOK) add_shared_winevents( event_min, event_max, flags );
+     if (thread) thread->desktop_users++;
+ 
+     if (!global)
+@@ -230,6 +253,12 @@ static inline int run_hook_in_current_thread( struct hook *hook )
+     return 1;
+ }
+ 
++static inline int hook_wants_window( struct hook *hook, user_handle_t win )
++{
++    return hook->index + WH_MINHOOK != WH_WINEVENT || !(hook->flags & WINEVENT_TOPLEVEL_ONLY) ||
++           is_desktop_child( win );
++}
++
+ /* find the first non-deleted hook in the chain */
+ static inline struct hook *get_first_valid_hook( struct hook_table *table, int index,
+                                                  int event, user_handle_t win,
+@@ -241,7 +270,7 @@ static inline struct hook *get_first_valid_hook( struct hook_table *table, int i
+     {
+         if (hook->proc && run_hook_in_current_thread( hook ))
+         {
+-            if (event >= hook->event_min && event <= hook->event_max)
++            if (event >= hook->event_min && event <= hook->event_max && hook_wants_window( hook, win ))
+             {
+                 if (hook->flags & WINEVENT_INCONTEXT) return hook;
+ 
+@@ -269,7 +298,7 @@ static struct hook *get_next_hook( struct thread *thread, struct hook *hook, int
+         hook = LIST_ENTRY( ptr, struct hook, chain );
+         if (hook->proc && run_hook_in_current_thread( hook ))
+         {
+-            if (event >= hook->event_min && event <= hook->event_max)
++            if (event >= hook->event_min && event <= hook->event_max && hook_wants_window( hook, win ))
+             {
+                 if (hook->flags & WINEVENT_INCONTEXT) return hook;
+ 
+diff --git a/server/protocol.def b/server/protocol.def
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1072,6 +1072,8 @@ typedef volatile struct
+     struct obj_locator   class;            /* object locator for the window class shared object */
+     unsigned int         dpi_context;      /* DPI awareness context */
+     unsigned int         prop_serial;      /* changed with every set or removed window property */
++    user_handle_t        owner;            /* owner window */
++    int                  __pad;
+ } window_shm_t;
+ 
+ typedef volatile union
+@@ -2070,6 +2072,7 @@ struct process_info
+     VARARG(name,unicode_str);  /* key name */
+ @REPLY
+     obj_handle_t hkey;         /* handle to the open key */
++    int          hive;         /* it is where a hive may be loaded */
+ @END
+ 
+ 
+@@ -2677,6 +2680,7 @@ enum message_type
+     user_handle_t  handle;        /* handle to the window */
+     unsigned int   style;         /* window style */
+     unsigned int   ex_style;      /* window extended style */
++    lparam_t       id;            /* a child window's ID */
+     short int      is_unicode;    /* ANSI or unicode */
+ @REPLY
+ @END
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -1201,6 +1201,7 @@ C_ASSERT( offsetof(struct open_key_request, access) == 16 );
+ C_ASSERT( offsetof(struct open_key_request, attributes) == 20 );
+ C_ASSERT( sizeof(struct open_key_request) == 24 );
+ C_ASSERT( offsetof(struct open_key_reply, hkey) == 8 );
++C_ASSERT( offsetof(struct open_key_reply, hive) == 12 );
+ C_ASSERT( sizeof(struct open_key_reply) == 16 );
+ C_ASSERT( offsetof(struct delete_key_request, hkey) == 12 );
+ C_ASSERT( sizeof(struct delete_key_request) == 16 );
+@@ -1517,8 +1518,9 @@ C_ASSERT( sizeof(struct get_window_info_reply) == 24 );
+ C_ASSERT( offsetof(struct init_window_info_request, handle) == 12 );
+ C_ASSERT( offsetof(struct init_window_info_request, style) == 16 );
+ C_ASSERT( offsetof(struct init_window_info_request, ex_style) == 20 );
+-C_ASSERT( offsetof(struct init_window_info_request, is_unicode) == 24 );
+-C_ASSERT( sizeof(struct init_window_info_request) == 32 );
++C_ASSERT( offsetof(struct init_window_info_request, id) == 24 );
++C_ASSERT( offsetof(struct init_window_info_request, is_unicode) == 32 );
++C_ASSERT( sizeof(struct init_window_info_request) == 40 );
+ C_ASSERT( sizeof(struct init_window_info_reply) == 8 );
+ C_ASSERT( offsetof(struct set_window_info_request, handle) == 12 );
+ C_ASSERT( offsetof(struct set_window_info_request, offset) == 16 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -1105,6 +1105,7 @@ static void dump_open_key_request( const struct open_key_request *req )
+ static void dump_open_key_reply( const struct open_key_reply *req )
+ {
+     fprintf( stderr, " hkey=%04x", req->hkey );
++    fprintf( stderr, ", hive=%d", req->hive );
+ }
+ 
+ static void dump_delete_key_request( const struct delete_key_request *req )
+@@ -1746,6 +1747,7 @@ static void dump_init_window_info_request( const struct init_window_info_request
+     fprintf( stderr, " handle=%08x", req->handle );
+     fprintf( stderr, ", style=%08x", req->style );
+     fprintf( stderr, ", ex_style=%08x", req->ex_style );
++    dump_uint64( ", id=", &req->id );
+     fprintf( stderr, ", is_unicode=%d", req->is_unicode );
+ }
+ 
+diff --git a/server/user.h b/server/user.h
+--- a/server/user.h
++++ b/server/user.h
+@@ -176,6 +176,7 @@ extern void destroy_thread_windows( struct thread *thread );
+ extern int is_child_window( user_handle_t parent, user_handle_t child );
+ extern struct thread *make_window_foreground( struct desktop *desktop, user_handle_t window,
+                                               int *is_desktop, int *set_foreground );
++extern int is_desktop_child( user_handle_t window );
+ extern int is_window_visible( user_handle_t window );
+ extern int is_window_transparent( user_handle_t window );
+ extern int make_window_active( user_handle_t window );
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -201,6 +201,13 @@ static inline int is_desktop_window( const struct window *win )
+     return !win->parent;  /* only desktop windows have no parent */
+ }
+ 
++/* whether the window is a child of the desktop window */
++int is_desktop_child( user_handle_t handle )
++{
++    struct window *win = get_user_object( handle, NTUSER_OBJ_WINDOW );
++    return win && win->parent && is_desktop_window( win->parent );
++}
++
+ /* check if window is orphaned */
+ static int is_orphan_window( struct window *win )
+ {
+@@ -702,6 +709,7 @@ static struct window *create_window( struct window *parent, struct window *owner
+         shared->class       = class_locator;
+         shared->dpi_context = NTUSER_DPI_PER_MONITOR_AWARE;
+         shared->prop_serial = 0;
++        shared->owner       = win->owner;
+     }
+     SHARED_WRITE_END;
+ 
+@@ -2385,6 +2393,11 @@ DECL_HANDLER(set_window_owner)
+ 
+     reply->prev_owner = win->owner;
+     reply->full_owner = win->owner = owner ? owner->handle : 0;
++    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
++    {
++        shared->owner = win->owner;
++    }
++    SHARED_WRITE_END;
+ }
+ 
+ 
+@@ -2429,6 +2442,7 @@ DECL_HANDLER(init_window_info)
+     win->style = req->style;
+     win->ex_style = req->ex_style;
+     win->is_unicode = req->is_unicode;
++    win->id = req->id;
+ 
+     /* changing window style triggers a non-client paint */
+     win->paint_flags |= PAINT_NONCLIENT;

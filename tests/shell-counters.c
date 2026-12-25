@@ -1,5 +1,5 @@
 /* The counters of the shell (semaphores named shell.{GUID}) behave as
- * semaphores do, in every process, and are read fast (patch 0441).
+ * semaphores do, in every process, and are read fast (patch 0433).
  *
  * shell-counters-test.exe; with arguments it is one of its own children. */
 #include <windows.h>

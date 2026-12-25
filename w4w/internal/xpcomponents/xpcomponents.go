@@ -122,7 +122,7 @@ var Register = []string{"zipfldr.dll"}
 
 // MIDI: XP's General MIDI sound set, DirectMusic's default collection, and
 // our synth driver on DirectMusic, which winmm loads from Drivers32 (Wine
-// patch 0309) and the MIDI Mapper uses by its name.
+// patch 0319) and the MIDI Mapper uses by its name.
 const (
 	GM          = "midi/gm.dls"
 	GMPath      = `C:\windows\system32\drivers\gm.dls`

@@ -61,17 +61,16 @@ tests/tool-window-caption.c check both.
 Scope: the XP and Windows 7 shell sessions with a visual style.
 
 ---
- dlls/user32/sysparams.c     |  68 ++++++++++++++++++++++++++++
- dlls/uxtheme/Makefile.in    |   2 +-
- dlls/uxtheme/font-profile.c |   3 +-
- dlls/uxtheme/msstyles.c     |  32 ++++++-------
- dlls/uxtheme/system.c       | 108 +++++++++++++++++++++++++++++++++++++++++++-
- dlls/uxtheme/uxtheme.spec   |   6 +--
- dlls/uxtheme/window.c       | 102 +++++++++++++++++++++++++++++------------
+ dlls/user32/sysparams.c     |   68 +++++++++++++++++++++++++++
+ dlls/uxtheme/Makefile.in    |    2 -
+ dlls/uxtheme/font-profile.c |    3 +
+ dlls/uxtheme/msstyles.c     |   32 ++++++-------
+ dlls/uxtheme/system.c       |  108 ++++++++++++++++++++++++++++++++++++++++++-
+ dlls/uxtheme/uxtheme.spec   |    6 +-
+ dlls/uxtheme/window.c       |  102 +++++++++++++++++++++++++++++------------
  7 files changed, 268 insertions(+), 53 deletions(-)
 
 diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
-index 8e99a2c..a410895 100644
 --- a/dlls/user32/sysparams.c
 +++ b/dlls/user32/sysparams.c
 @@ -24,6 +24,7 @@
@@ -170,20 +169,18 @@ index 8e99a2c..a410895 100644
  }
  
 diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
-index b78a482..341b341 100644
 --- a/dlls/uxtheme/Makefile.in
 +++ b/dlls/uxtheme/Makefile.in
 @@ -1,7 +1,7 @@
  EXTRADEFS = -D_UXTHEME_
  MODULE    = uxtheme.dll
  IMPORTLIB = uxtheme
--IMPORTS   = user32 gdi32 advapi32
-+IMPORTS   = user32 gdi32 advapi32 win32u
+-IMPORTS   = uuid user32 gdi32 advapi32
++IMPORTS   = uuid user32 gdi32 advapi32 win32u
  DELAYIMPORTS = msimg32 windowscodecs
  
  SOURCES = \
 diff --git a/dlls/uxtheme/font-profile.c b/dlls/uxtheme/font-profile.c
-index 8b0d896..68b773d 100644
 --- a/dlls/uxtheme/font-profile.c
 +++ b/dlls/uxtheme/font-profile.c
 @@ -17,6 +17,7 @@
@@ -204,7 +201,6 @@ index 8b0d896..68b773d 100644
          dirty |= read_font(key, L"CaptionFont", 96, &metrics.lfCaptionFont);
          dirty |= read_font(key, L"SmallCaptionFont", 96, &metrics.lfSmCaptionFont);
 diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
-index cbd41bd..fda2f0a 100644
 --- a/dlls/uxtheme/msstyles.c
 +++ b/dlls/uxtheme/msstyles.c
 @@ -38,6 +38,7 @@
@@ -284,7 +280,6 @@ index cbd41bd..fda2f0a 100644
          }
          SystemParametersInfoW (SPI_SETICONTITLELOGFONT, sizeof (state->iconTitleFont),
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index d247c5b..880779c 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
 @@ -36,6 +36,7 @@
@@ -431,7 +426,6 @@ index d247c5b..880779c 100644
      {
          if (SUCCEEDED(hr)) UXTHEME_ApplyExternalFonts(tf);
 diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
-index 2d0237c..d40d7bf 100644
 --- a/dlls/uxtheme/uxtheme.spec
 +++ b/dlls/uxtheme/uxtheme.spec
 @@ -32,9 +32,9 @@
@@ -448,7 +442,6 @@ index 2d0237c..d40d7bf 100644
  47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
  48 stdcall -noname GetThemeParseErrorInfo(ptr)
 diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
-index d2a0f6a..3ecef3e 100644
 --- a/dlls/uxtheme/window.c
 +++ b/dlls/uxtheme/window.c
 @@ -30,6 +30,7 @@

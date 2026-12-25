@@ -635,7 +635,7 @@ func settingsDialogs(p *prefix, assets string) {
 	}
 	// Programs and Features. control.exe keeps Wine's own appwiz.cpl: Wine's
 	// mshtml and mscoree install Gecko and Mono with "control.exe appwiz.cpl
-	// install_gecko". (The shell's control.exe opens the page: Wine patch 0482.)
+	// install_gecko". (The shell's control.exe opens the page: Wine patch 0398.)
 	if shellprefix.IsFile(pypath.Join(assets, "settings/appwiz.cpl")) {
 		if v, ok := shellprefix.RegistryValues(userReg, `Software\\Wine\\DllOverrides`)["appwiz.cpl"]; !ok || v != `"native"` {
 			func() {

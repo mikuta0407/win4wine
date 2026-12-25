@@ -1,5 +1,5 @@
 /* Files are found by any spelling of their name, and reparse points still are,
- * with each folder read once (patch 0438).
+ * with each folder read once (patch 0432).
  *
  * find-file-names-test.exe [COUNT]: with COUNT, also times names that are not
  * there, and a listing, in a folder of COUNT files. */

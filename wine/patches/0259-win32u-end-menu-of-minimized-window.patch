@@ -1,0 +1,74 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: End the menu of a window that is minimized
+
+Purpose: Win+D and Show Desktop with a menu open leave no menu behind.
+Before: the window was minimized and its menu stayed on the desktop, with the
+keyboard, so that the next menus did not open and typed keys chose its items.
+The X11 driver cancels a menu when the window loses the focus, but not when it
+is minimized.
+Change: minimizing a window ends the menu that it or a child of it opened (its
+menu bar, a context menu).
+Evidence: on Windows 7 SP1 Notepad's File menu closes with Win+D, and Notepad
+comes back without it. A menu also stays open there while another program's
+window opens (Win+E), so losing the foreground is not what ends it. With this
+the menu of Notepad's bar closes in XP, Windows 7, Windows 2000 and ReactOS,
+three times of three, and a folder's context menu; XP also on Wayland.
+Scope: external shells.
+---
+ dlls/win32u/menu.c           |   17 +++++++++++++++++
+ dlls/win32u/win32u_private.h |    1 +
+ dlls/win32u/window.c         |    4 ++++
+ 3 files changed, 22 insertions(+)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -4140,6 +4140,23 @@ void end_menu( HWND hwnd )
+     if (call_end) NtUserEndMenu();
+ }
+ 
++/***********************************************************************
++ *           end_minimized_menu
++ *
++ * win4wine: end the menu that the minimized window or a child of it opened.
++ */
++void end_minimized_menu( HWND hwnd )
++{
++    struct menu *menu;
++    HWND owner;
++
++    if (!top_popup_hmenu || !(menu = grab_menu_ptr( top_popup_hmenu ))) return;
++    /* a menu bar has no owner: its window is the one with the bar */
++    owner = menu->hwndOwner ? menu->hwndOwner : menu->hWnd;
++    release_menu_ptr( menu );
++    if (owner && NtUserGetAncestor( owner, GA_ROOT ) == hwnd) NtUserEndMenu();
++}
++
+ /***********************************************************************
+  *           menu_mouse_move
+  *
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -112,6 +112,7 @@ extern USHORT map_scan_to_kbd_vkey( USHORT scan, HKL layout );
+ /* menu.c */
+ extern UINT draw_nc_menu_bar( HDC hdc, RECT *rect, HWND hwnd );
+ extern void end_menu( HWND hwnd );
++extern void end_minimized_menu( HWND hwnd );
+ extern HMENU get_menu( HWND hwnd );
+ extern UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y );
+ extern BOOL get_menu_info( HMENU handle, MENUINFO *info );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5459,6 +5459,10 @@ static BOOL show_window( HWND hwnd, INT cmd )
+             NtUserNotifyWinEvent( EVENT_SYSTEM_MINIMIZEEND, hwnd, OBJID_WINDOW, 0 );
+     }
+ 
++    /* win4wine: as on Windows, a menu of the window goes with it (Win+D with a
++     * menu open left the menu alone on the desktop) */
++    if (win4wine_external_shell() && !(style & WS_MINIMIZE) && (new_style & WS_MINIMIZE)) end_minimized_menu( hwnd );
++
+     /* win4wine: as on Windows, minimizing the active window activates the next
+      * window in the Z order (the taskbar button of the active window, its
+      * Minimize button); Wine left the minimized window active and the

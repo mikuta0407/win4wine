@@ -22,19 +22,17 @@ window, no elevation and no remote session; CalculatePopupWindowPosition
 places the popup at the anchor inside the monitor's work area, flipping it
 when it does not fit; GetDurationFormat gives hours:minutes:seconds;
 LoadStringByReference loads "@dll,-id" strings with RegLoadMUIString's
-loader; the 64-bit NDR64 names are the classic functions. On 64-bit,
-WerpNotifyUseStringResource returns 0 without reading its arguments (the
-caller passes them in registers and removes them itself); there is no
-error reporting. On 64-bit, PaintMonitor draws the wallpaper fitted to
-that monitor, as PaintDesktop fits it to the desktop: traces of the
+loader; the 64-bit NDR64 names are the classic functions. WerpNotifyUseStringResource
+takes one argument and returns 0; there is no error reporting.
+On 64-bit, PaintMonitor draws the wallpaper fitted to that monitor, as PaintDesktop fits it to the desktop: traces of the
 Windows 7 desktop show a monitor, a memory DC and a rectangle in the
 desktop's coordinates, such as (0,0)-(1024,728) on a 1024x768 monitor and
 (1280,0)-(2560,800) for a second monitor right of a 1280x800 one
 (PaintDesktop's body fills a given area for it). gdi32
 CreateBitmapFromDxSurface (ReactOS's NtGdiCreateBitmapFromDxSurface
 arguments) fails: there is no DirectX shared surface to give. Other
-functions without a public signature (WinSqmAddToStreamEx, and
-WerpNotifyUseStringResource and PaintMonitor on 32-bit) are stubs. rpcrt4
+functions without a public signature (WinSqmAddToStreamEx, and PaintMonitor
+on 32-bit) are stubs. rpcrt4
 NdrStubCall3 takes NdrStubCall2's arguments and runs the method with the
 DCE syntax's format strings from the interface's syntax list, as
 NdrClientCall3 does for calls; NDR64 itself is not supported. Signatures
@@ -54,31 +52,34 @@ Double-clicking the desktop's Recycle Bin called NdrStubCall3, which
 Windows 7's x64 actxprxy.dll and propsys.dll import; as a stub the shell
 ended and was started again, with no window. With the function the Recycle
 Bin opens.
+On Windows 7 SP1 the 32-bit WerpNotifyUseStringResource removes four bytes from
+the stack (measured by a program that pushes more and compares the stack
+pointer). Shell_NotifyIcon calls it for a balloon, and a 32-bit program that
+showed one ended; now its balloons show.
 Scope: new exports only. NdrStubCall2 shares its body with NdrStubCall3
 and behaves as before.
 ---
- dlls/gdi32/gdi32.spec           |  2 +-
- dlls/gdi32/objects.c            | 13 +++++++
- dlls/kernel32/kernel32.spec     |  9 ++---
- dlls/kernel32/process.c         | 64 +++++++++++++++++++++++++++++++++
- dlls/kernelbase/kernelbase.spec |  2 +-
- dlls/kernelbase/registry.c      | 61 +++++++++++++++++++++++++++++++
- dlls/ntdll/env.c                | 18 ++++++++++
- dlls/ntdll/misc.c               | 22 ++++++++++++
- dlls/ntdll/ntdll.spec           |  6 ++++
- dlls/oleaut32/oleaut32.spec     |  9 +++++
- dlls/rpcrt4/ndr_stubless.c      | 63 +++++++++++++++++++++++++++-----
- dlls/rpcrt4/rpcrt4.spec         |  1 +
- dlls/user32/controls.h          |  1 +
- dlls/user32/desktop.c           | 66 ++++++++++++++++++++--------------
- dlls/user32/misc.c              | 80 +++++++++++++++++++++++++++++++++++++++++
- dlls/user32/user32.spec         | 11 +++---
- dlls/winsta/main.c              |  8 +++++
- dlls/winsta/winsta.spec         |  1 +
- 18 files changed, 391 insertions(+), 46 deletions(-)
+ dlls/gdi32/gdi32.spec           |    2 -
+ dlls/gdi32/objects.c            |   13 ++++++
+ dlls/kernel32/kernel32.spec     |    8 ++--
+ dlls/kernel32/process.c         |   63 +++++++++++++++++++++++++++++++
+ dlls/kernelbase/kernelbase.spec |    2 -
+ dlls/kernelbase/registry.c      |   61 ++++++++++++++++++++++++++++++
+ dlls/ntdll/env.c                |   18 +++++++++
+ dlls/ntdll/misc.c               |   22 +++++++++++
+ dlls/ntdll/ntdll.spec           |    6 +++
+ dlls/oleaut32/oleaut32.spec     |    9 ++++
+ dlls/rpcrt4/ndr_stubless.c      |   63 ++++++++++++++++++++++++++-----
+ dlls/rpcrt4/rpcrt4.spec         |    1 
+ dlls/user32/controls.h          |    1 
+ dlls/user32/desktop.c           |   66 ++++++++++++++++++++------------
+ dlls/user32/misc.c              |   80 +++++++++++++++++++++++++++++++++++++++
+ dlls/user32/user32.spec         |   11 +++--
+ dlls/winsta/main.c              |    8 ++++
+ dlls/winsta/winsta.spec         |    1 
+ 18 files changed, 389 insertions(+), 46 deletions(-)
 
 diff --git a/dlls/gdi32/gdi32.spec b/dlls/gdi32/gdi32.spec
-index 207549f..35fc828 100644
 --- a/dlls/gdi32/gdi32.spec
 +++ b/dlls/gdi32/gdi32.spec
 @@ -51,7 +51,7 @@
@@ -91,10 +92,9 @@ index 207549f..35fc828 100644
  @ stdcall CreateBitmapIndirect(ptr)
  @ stdcall CreateBrushIndirect(ptr)
 diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
-index 0c7eaca..464dc9a 100644
 --- a/dlls/gdi32/objects.c
 +++ b/dlls/gdi32/objects.c
-@@ -613,6 +613,19 @@ HBITMAP WINAPI CreateBitmap( INT width, INT height, UINT planes,
+@@ -620,6 +620,19 @@ HBITMAP WINAPI CreateBitmap( INT width, INT height, UINT planes,
      return NtGdiCreateBitmap( width, height, planes, bpp, bits );
  }
  
@@ -115,7 +115,6 @@ index 0c7eaca..464dc9a 100644
   *           CreateCompatibleBitmap    (GDI32.@)
   *
 diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
-index 5c2501c..01742e3 100644
 --- a/dlls/kernel32/kernel32.spec
 +++ b/dlls/kernel32/kernel32.spec
 @@ -215,8 +215,8 @@
@@ -138,21 +137,19 @@ index 5c2501c..01742e3 100644
  # @ stub GetDurationFormatEx
  @ stdcall -import GetDynamicTimeZoneInformation(ptr)
  @ stdcall -import GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
-@@ -1646,7 +1646,8 @@
+@@ -1646,7 +1646,7 @@
  # @ stub WerpInitiateRemoteRecovery
  # @ stub WerpNotifyLoadStringResource
  # @ stub WerpNotifyLoadStringResourceEx
 -# @ stub WerpNotifyUseStringResource
-+@ stdcall -arch=win64 WerpNotifyUseStringResource()
-+@ stub -arch=win32 WerpNotifyUseStringResource
++@ stdcall WerpNotifyUseStringResource(ptr)
  # @ stub WerpStringLookup
  @ stdcall -import WideCharToMultiByte(long long wstr long ptr long ptr ptr)
  @ stdcall WinExec(str long)
 diff --git a/dlls/kernel32/process.c b/dlls/kernel32/process.c
-index 23ec8ce..05da9cd 100644
 --- a/dlls/kernel32/process.c
 +++ b/dlls/kernel32/process.c
-@@ -991,3 +991,67 @@ BOOL WINAPI UmsThreadYield(void *param)
+@@ -991,3 +991,66 @@ BOOL WINAPI UmsThreadYield(void *param)
      SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
      return FALSE;
  }
@@ -212,16 +209,14 @@ index 23ec8ce..05da9cd 100644
 + *           WerpNotifyUseStringResource   (KERNEL32.@)
 + *
 + * Windows 7's shell32 and comctl32 call it; there is no Windows Error
-+ * Reporting here. Its arguments have no public description: on 64-bit the
-+ * caller passes them in registers and removes them itself, so returning
-+ * without reading them is safe.
++ * Reporting here. It has no public description. It takes one argument: on
++ * Windows 7 SP1 the 32-bit function removes four bytes from the stack.
 + */
-+DWORD WINAPI WerpNotifyUseStringResource(void)
++DWORD WINAPI WerpNotifyUseStringResource( void *arg )
 +{
 +    return 0;
 +}
 diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
-index 28c5376..34402c1 100644
 --- a/dlls/kernelbase/kernelbase.spec
 +++ b/dlls/kernelbase/kernelbase.spec
 @@ -972,7 +972,7 @@
@@ -234,7 +229,6 @@ index 28c5376..34402c1 100644
  @ stdcall LocalAlloc(long long)
  @ stdcall LocalFileTimeToFileTime(ptr ptr)
 diff --git a/dlls/kernelbase/registry.c b/dlls/kernelbase/registry.c
-index 5ece6fd..238da3f 100644
 --- a/dlls/kernelbase/registry.c
 +++ b/dlls/kernelbase/registry.c
 @@ -4144,3 +4144,64 @@ BOOL WINAPI SHRegGetBoolUSValueW(const WCHAR *subkey, const WCHAR *value, BOOL i
@@ -303,7 +297,6 @@ index 5ece6fd..238da3f 100644
 +    return TRUE;
 +}
 diff --git a/dlls/ntdll/env.c b/dlls/ntdll/env.c
-index dd4f9c2..0b72959 100644
 --- a/dlls/ntdll/env.c
 +++ b/dlls/ntdll/env.c
 @@ -730,3 +730,21 @@ void init_user_process_params(void)
@@ -329,7 +322,6 @@ index dd4f9c2..0b72959 100644
 +    return RtlSetEnvironmentVariable( env, &name_str, &value_str );
 +}
 diff --git a/dlls/ntdll/misc.c b/dlls/ntdll/misc.c
-index 81ac7b3..976cfc0 100644
 --- a/dlls/ntdll/misc.c
 +++ b/dlls/ntdll/misc.c
 @@ -247,6 +247,28 @@ void WINAPI WinSqmIncrementDWORD(DWORD unk1, DWORD unk2, DWORD unk3)
@@ -362,7 +354,6 @@ index 81ac7b3..976cfc0 100644
   *                  WinSqmIsOptedIn   (NTDLL.@)
   */
 diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
-index 46cd1dc..c0f345a 100644
 --- a/dlls/ntdll/ntdll.spec
 +++ b/dlls/ntdll/ntdll.spec
 @@ -1013,6 +1013,7 @@
@@ -392,7 +383,6 @@ index 46cd1dc..c0f345a 100644
  @ stdcall -private ZwAcceptConnectPort(ptr long ptr long ptr ptr) NtAcceptConnectPort
  @ stdcall -private ZwAccessCheck(ptr long long ptr ptr ptr ptr ptr) NtAccessCheck
 diff --git a/dlls/oleaut32/oleaut32.spec b/dlls/oleaut32/oleaut32.spec
-index 21b52f1..326fc4a 100644
 --- a/dlls/oleaut32/oleaut32.spec
 +++ b/dlls/oleaut32/oleaut32.spec
 @@ -417,3 +417,12 @@
@@ -409,7 +399,6 @@ index 21b52f1..326fc4a 100644
 +@ stdcall -arch=win64 LPSAFEARRAY_UserUnmarshal64(ptr ptr ptr) LPSAFEARRAY_UserUnmarshal
 +@ stdcall -arch=win64 LPSAFEARRAY_UserFree64(ptr ptr) LPSAFEARRAY_UserFree
 diff --git a/dlls/rpcrt4/ndr_stubless.c b/dlls/rpcrt4/ndr_stubless.c
-index ec09fef..8125c19 100644
 --- a/dlls/rpcrt4/ndr_stubless.c
 +++ b/dlls/rpcrt4/ndr_stubless.c
 @@ -1213,6 +1213,10 @@ static LONG_PTR *stub_do_args(MIDL_STUB_MESSAGE *pStubMsg,
@@ -506,7 +495,6 @@ index ec09fef..8125c19 100644
          ULONG proc, void *retval, void **stack_top )
  {
 diff --git a/dlls/rpcrt4/rpcrt4.spec b/dlls/rpcrt4/rpcrt4.spec
-index 428bf0a..0ef0a74 100644
 --- a/dlls/rpcrt4/rpcrt4.spec
 +++ b/dlls/rpcrt4/rpcrt4.spec
 @@ -295,6 +295,7 @@
@@ -518,7 +506,6 @@ index 428bf0a..0ef0a74 100644
  @ stdcall NdrStubForwardingFunction(ptr ptr ptr ptr)
  @ stdcall NdrStubGetBuffer(ptr ptr ptr)
 diff --git a/dlls/user32/controls.h b/dlls/user32/controls.h
-index df06c4f..8699f6c 100644
 --- a/dlls/user32/controls.h
 +++ b/dlls/user32/controls.h
 @@ -80,6 +80,7 @@ extern LRESULT StaticWndProc_common(HWND,UINT,WPARAM,LPARAM,BOOL);
@@ -530,7 +517,6 @@ index df06c4f..8699f6c 100644
  /* nonclient area */
  extern LRESULT NC_HandleSysCommand( HWND hwnd, WPARAM wParam, LPARAM lParam );
 diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
-index aa4e9f4..163b7d3 100644
 --- a/dlls/user32/desktop.c
 +++ b/dlls/user32/desktop.c
 @@ -127,17 +127,20 @@ LRESULT WINAPI DesktopWndProcW( HWND hwnd, UINT message, WPARAM wParam, LPARAM l
@@ -664,7 +650,6 @@ index aa4e9f4..163b7d3 100644
   *           SetDeskWallpaper   (USER32.@)
   */
 diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
-index feb79ae..c77b9bb 100644
 --- a/dlls/user32/misc.c
 +++ b/dlls/user32/misc.c
 @@ -563,3 +563,83 @@ BOOL WINAPI DestroyReasons( void *reasons )
@@ -752,7 +737,6 @@ index feb79ae..c77b9bb 100644
 +    return ret;
 +}
 diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
-index 647d298..4aa1260 100644
 --- a/dlls/user32/user32.spec
 +++ b/dlls/user32/user32.spec
 @@ -244,7 +244,7 @@
@@ -799,7 +783,6 @@ index 647d298..4aa1260 100644
  @ stdcall PeekMessageW(ptr long long long long)
  @ stdcall PhysicalToLogicalPoint(long ptr)
 diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
-index 8058839..5a6fb79 100644
 --- a/dlls/winsta/main.c
 +++ b/dlls/winsta/main.c
 @@ -89,3 +89,11 @@ BOOLEAN WINAPI WinStationEnumerateW( HANDLE server, PSESSIONIDW *sessionids, ULO
@@ -815,7 +798,6 @@ index 8058839..5a6fb79 100644
 +    return TRUE;
 +}
 diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
-index a582a73..f76241c 100644
 --- a/dlls/winsta/winsta.spec
 +++ b/dlls/winsta/winsta.spec
 @@ -43,6 +43,7 @@

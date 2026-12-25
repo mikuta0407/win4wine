@@ -198,7 +198,7 @@ func (p *prefix) placeFiles() {
 		}
 	}
 	// Copies of Wine's rundll32 and control that get Windows 7's DLLs (Wine
-	// patches 0361 and 0375): its rundll32 entry points, and its Control
+	// patches 0372 and 0386): its rundll32 entry points, and its Control
 	// Panel pages that Wine's shell32 cannot open (a .theme file's).
 	for _, program := range []string{"rundll32", "control"} {
 		source := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows", program+".exe")

@@ -193,7 +193,7 @@ func (p *prefix) placeFiles() {
 		place(filepath.Join(bridge, "xptray.exe"), filepath.Join(win2k, "xptray.exe"))
 	}
 	// Users and Passwords over the Linux users, as XP's User Accounts:
-	// Wine's netapi32 passes them to the provider (Wine patch 0272), which
+	// Wine's netapi32 passes them to the provider (Wine patch 0281), which
 	// asks the "account" helper beside it. The applet runs in the 32-bit
 	// rundll32, so the provider is the 32-bit build.
 	for _, h := range binHelpers {
@@ -207,7 +207,7 @@ func (p *prefix) placeFiles() {
 		}
 	}
 	// Not hosted on its own any more: rundll32 runs the applets in
-	// win2k-rundll32.exe (Wine patch 0361).
+	// win2k-rundll32.exe (Wine patch 0372).
 	unlinkMissingOK(filepath.Join(win2k, "win2k-system.exe"))
 	if rundll := filepath.Join(p.system(), "rundll32.exe"); isFile(rundll) {
 		place(rundll, filepath.Join(win2k, "win2k-rundll32.exe"))

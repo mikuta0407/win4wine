@@ -18,17 +18,20 @@ Wine before: no EnumThemeProperties; ordinal 69 was GetThemeMetric.
 Change: EnumThemeProperties over the theme file's classes ("sysmetrics":
 its metrics and fonts, which the V4 parser now keeps without applying
 them), sorted and filtered as measured; GetThemeMetric by name only.
+OpenThemeDataFromFile (and so DrawNCPreview) chooses the reader by the file's
+version, as for the active theme: it read every theme file that is not active
+as an XP theme, and a Windows 7 one crashed the program
+(tests/theme-file-class.c).
 Scope: every program; the theme's metrics applied to the session are
 unchanged.
 ---
- dlls/uxtheme/msstyles.c   |  35 +++++++
- dlls/uxtheme/msstyles.h   |  12 +++
- dlls/uxtheme/system.c     | 235 ++++++++++++++++++++++++++++++++++++++++++++++
- dlls/uxtheme/uxtheme.spec |   3 +-
- 4 files changed, 284 insertions(+), 1 deletion(-)
+ dlls/uxtheme/msstyles.c   |   37 +++++++
+ dlls/uxtheme/msstyles.h   |   12 ++
+ dlls/uxtheme/system.c     |  235 +++++++++++++++++++++++++++++++++++++++++++++
+ dlls/uxtheme/uxtheme.spec |    3 -
+ 4 files changed, 285 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
-index e335902..9081525 100644
 --- a/dlls/uxtheme/msstyles.c
 +++ b/dlls/uxtheme/msstyles.c
 @@ -241,6 +241,12 @@ void MSSTYLES_CloseThemeFile(PTHEME_FILE tf)
@@ -66,7 +69,16 @@ index e335902..9081525 100644
  /***********************************************************************
   *      MSSTYLES_GetThemeIni
   *
-@@ -2232,6 +2253,20 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
+@@ -1372,7 +1393,7 @@ PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE theme, LPCWSTR pszAppNa
+ 
+     if(!theme) return NULL;
+     if(!theme->classes && theme != tfActiveTheme)
+-        MSSTYLES_ParseThemeIni(theme, FALSE);
++        MSSTYLES_ParseThemeFile(theme);
+     if(!theme->classes) {
+ 	return NULL;
+     }
+@@ -2256,6 +2277,20 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
          if (!rec->resource) p += (rec->size + 7) & ~7;
          if (p > end) break;
          if (rec->class < 0 || rec->class >= count) continue;
@@ -88,7 +100,6 @@ index e335902..9081525 100644
          if (!(value = add_v4_text(tf, text))) break;
  
 diff --git a/dlls/uxtheme/msstyles.h b/dlls/uxtheme/msstyles.h
-index ef935a8..ff1a2dc 100644
 --- a/dlls/uxtheme/msstyles.h
 +++ b/dlls/uxtheme/msstyles.h
 @@ -52,6 +52,16 @@ struct _THEME_FILE;
@@ -125,7 +136,6 @@ index ef935a8..ff1a2dc 100644
  PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE theme, LPCWSTR pszAppName, LPCWSTR pszClassList, UINT dpi);
  HRESULT MSSTYLES_CloseThemeClass(PTHEME_CLASS tc);
 diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
-index 4299af1..6701228 100644
 --- a/dlls/uxtheme/system.c
 +++ b/dlls/uxtheme/system.c
 @@ -19,6 +19,7 @@
@@ -378,7 +388,6 @@ index 4299af1..6701228 100644
   *      ParseThemeIniFile                                  (UXTHEME.11)
   *
 diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
-index 9eed477..4084b80 100644
 --- a/dlls/uxtheme/uxtheme.spec
 +++ b/dlls/uxtheme/uxtheme.spec
 @@ -44,6 +44,7 @@
