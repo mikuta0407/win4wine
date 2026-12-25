@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: ReplaceFile keeps the attributes of the file
+
+Purpose: a shortcut that Windows 7's shell saves stays visible.
+Before: the file got the attributes of the replacement. Windows 7's shell32 saves
+a shortcut to a hidden temporary file and replaces the shortcut with it, so that a
+shortcut from the Create Shortcut wizard was hidden.
+Change: the replacement gets the attributes of the file that it replaces.
+Evidence: on Windows 7 SP1 the file has the attributes of the replaced one with
+every pair tried (normal, hidden, system, temporary), with and without a backup
+(tests/replace-attributes.c); hidden and system are the same with this. The
+wizard's shortcut shows on the desktop.
+Scope: all programs.
+---
+ dlls/kernelbase/file.c |    3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+index e271b03..e3b93f9 100644
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -2797,6 +2797,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH ReplaceFileW( const WCHAR *replaced, const WCHAR *
+      * Now that the backup has been performed (if requested), copy the replacement
+      * into place
+      */
++    /* the file keeps the attributes that it had, not those of the replacement:
++     * programs save to a hidden temporary file and replace the file with it */
++    SetFileAttributesW( replacement, info.FileAttributes );
+     if (!MoveFileExW( replacement, replaced, 0 ))
+     {
+         /* on failure we need to indicate whether a backup was made */

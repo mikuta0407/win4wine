@@ -479,3 +479,6 @@
 0479-shell32-external-open-folders-dde.patch
 0480-kernel32-werpnotifyusestringresource-32-bit.patch
 0481-win32u-end-menu-of-minimized-window.patch
+0482-shell32-ole32-win7-programs-and-features.patch
+0483-ntdll-win7-installer-folders-comctl32.patch
+0484-kernelbase-replacefile-keep-attributes.patch

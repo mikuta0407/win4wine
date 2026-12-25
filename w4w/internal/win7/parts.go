@@ -411,6 +411,39 @@ func systemFiles(p *prefix, assets, folder, title string) {
 	shellprefix.WriteText(markerPath, digest+"\n")
 }
 
+// systemFilesWow64 places FOLDER's 32-bit files (FOLDER/wow64) in syswow64 and
+// registers them in the registry's 32-bit view.
+func systemFilesWow64(p *prefix, assets, folder, title string) {
+	source := pypath.Join(assets, folder, "wow64")
+	registry := pypath.Join(assets, "registry-"+folder+"-wow64.reg")
+	if !shellprefix.IsDir(source) || !shellprefix.IsFile(registry) {
+		return
+	}
+	ui, target := uiLanguage(assets), filepath.Join(p.Path, "drive_c/windows/syswow64")
+	paths := shellprefix.IterDir(source)
+	shellprefix.SortPaths(paths)
+	for _, path := range paths {
+		if shellprefix.IsFile(path) {
+			p.place(path, filepath.Join(target, filepath.Base(path)))
+		}
+	}
+	for _, path := range shellprefix.Glob(source, ui+"/*.mui") {
+		p.place(path, filepath.Join(target, ui, filepath.Base(path)))
+	}
+	markerPath := filepath.Join(p.Path, ".w7-"+folder+"-wow64")
+	digest := sha256Hex(readFile(registry))
+	if shellprefix.IsFile(markerPath) && pystr.Strip(shellprefix.ReadText(markerPath)) == digest {
+		return
+	}
+	fmt.Printf("Registering %s\n", title)
+	func() {
+		defer p.stop()
+		p.timed(600, `C:\windows\syswow64\regedit.exe`, "/s", windowsPath(registry))
+		p.wait()
+	}()
+	shellprefix.WriteText(markerPath, digest+"\n")
+}
+
 func devices(p *prefix, assets string) {
 	if shellprefix.IsDir(pypath.Join(assets, "devices")) {
 		shellprefix.Must(os.MkdirAll(filepath.Join(p.Path, "drive_c/ProgramData/Microsoft/Windows/DeviceMetadataStore"), 0o777))
@@ -587,6 +620,7 @@ func edition(assets string) any {
 
 func settingsDialogs(p *prefix, assets string) {
 	systemFiles(p, assets, "settings", "the settings dialogs")
+	systemFilesWow64(p, assets, "settings", "the settings dialogs' 32-bit parts")
 	userReg, systemReg := filepath.Join(p.Path, "user.reg"), filepath.Join(p.Path, "system.reg")
 	if shellprefix.IsFile(pypath.Join(assets, "settings/desk.cpl")) {
 		if v, ok := shellprefix.RegistryValues(userReg, `Software\\Wine\\DllOverrides`)["desk.cpl"]; !ok || v != `"native"` {
@@ -596,6 +630,18 @@ func settingsDialogs(p *prefix, assets string) {
 				for _, name := range []string{"Personalization-Enabled", "ChangeDesktopBackground-Enabled"} {
 					p.regDword(`HKLM\Software\Wine\LicenseInformation`, name, 1)
 				}
+			}()
+		}
+	}
+	// Programs and Features. control.exe keeps Wine's own appwiz.cpl: Wine's
+	// mshtml and mscoree install Gecko and Mono with "control.exe appwiz.cpl
+	// install_gecko". (The shell's control.exe opens the page: Wine patch 0482.)
+	if shellprefix.IsFile(pypath.Join(assets, "settings/appwiz.cpl")) {
+		if v, ok := shellprefix.RegistryValues(userReg, `Software\\Wine\\DllOverrides`)["appwiz.cpl"]; !ok || v != `"native"` {
+			func() {
+				defer p.stop()
+				p.reg(`HKCU\Software\Wine\AppDefaults\control.exe\DllOverrides`, "appwiz.cpl", "builtin")
+				p.reg(`HKCU\Software\Wine\DllOverrides`, "appwiz.cpl", "native")
 			}()
 		}
 	}
