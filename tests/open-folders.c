@@ -13,6 +13,7 @@ static BOOL CALLBACK count_window(HWND hwnd, LPARAM lparam)
 {
     WCHAR name[64], title[100];
 
+    (void)lparam;
     if (!IsWindowVisible(hwnd) || !GetClassNameW(hwnd, name, 64)) return TRUE;
     if (lstrcmpW(name, L"CabinetWClass") && lstrcmpW(name, L"ExploreWClass")) return TRUE;
     windows_shown++;
@@ -35,7 +36,7 @@ static void check(const char *what, INT_PTR result)
 int main(void)
 {
     static const int lists[] = { CSIDL_CONTROLS, CSIDL_DRIVES, CSIDL_WINDOWS };
-    SHELLEXECUTEINFOW info = { sizeof(info) };
+    SHELLEXECUTEINFOW info = { .cbSize = sizeof(info) };
     LPITEMIDLIST list;
     char what[40];
 

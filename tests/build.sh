@@ -169,14 +169,14 @@ compile "$out/print-list-test.exe" "$root/tests/print-list.c"
 compile "$out/scroll-bar-repaint-test.exe" "$root/tests/scroll-bar-repaint.c" -lgdi32 -luser32
 compile "$out/mui-file-of-module-test.exe" "$root/tests/mui-file-of-module.c" -luser32
 compile "$out/time-zone-lookup-test.exe" "$root/tests/time-zone-lookup.c"
-compile "$out/callback-context-test.exe" -Wno-unused-parameter -std=gnu11 "$root/tests/callback-context.c" -luser32
-compile "$out/handle-groups-test.exe" "$root/tests/handle-groups.c" -luser32
+compile "$out/callback-context-test.exe" -municode -Wno-unused-parameter -std=gnu11 "$root/tests/callback-context.c" -luser32
+compile "$out/handle-groups-test.exe" -municode "$root/tests/handle-groups.c" -luser32
 compile "$out/metrics-cache-test.exe" "$root/tests/metrics-cache.c" -municode -lgdi32 -luser32
 compile "$out/font-cache-test.exe" "$root/tests/font-cache.c" -municode -lgdi32 -luser32
 compile "$out/caption-change-test.exe" "$root/tests/caption-change.c" -lgdi32 -luser32
 compile "$out/task-titles-test.exe" "$root/tests/task-titles.c" -municode -luser32
 compile "$out/console-frame-test.exe" "$root/tests/console-frame.c" -municode -lgdi32 -luser32
-compile "$out/window-order-test.exe" "$root/tests/window-order.c" -luser32
+compile "$out/window-order-test.exe" -municode "$root/tests/window-order.c" -luser32
 compile "$out/paint-visible-test.exe" "$root/tests/paint-visible.c" -lgdi32 -luser32
 compile "$out/registry-values-list-test.exe" "$root/tests/registry-values-list.c"
 compile "$out/dll-overrides-change-test.exe" "$root/tests/dll-overrides-change.c"

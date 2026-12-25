@@ -51,7 +51,7 @@ static void props(HWND hwnd, const WCHAR *exe)
     ATOM atom = GlobalAddAtomW(L"Win4WineProp");
 
     CHECK(!GetPropW(hwnd, L"Win4WineProp"), "a property");
-    CHECK(!GetPropW(hwnd, MAKEINTATOM(atom)), "a property by atom");
+    CHECK(!GetPropW(hwnd, (const WCHAR *)(ULONG_PTR)atom), "a property by atom");
     swprintf(name, 40, L"Win4WineNone%lu", GetTickCount());
     SetLastError(0xdeadbeef);
     CHECK(!GetPropW(hwnd, name), "a property nobody named");
