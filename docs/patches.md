@@ -173,7 +173,7 @@ labwc と wlroots のパッチは `wayland/patches/` にあります（[wayland.
 | 0092 | user32: SwitchToThisWindow で窓を前面にもする（ReactOS のタスクバー。Wayland のセッションで戻した窓が有効にならなかった） | あり |
 | 0093 | user32: ダイアログの部品のリソースの番号を、ReactOS と同じ「#番号」の名前で渡す（ReactOS の Static がバナーとアイコンを読めるように。`WIN4WINE_SHELL=reactos` のときだけ） | あり |
 
-### Windows 7 のシェルが呼ぶ API と Wine の修正（0094〜0113）
+### Windows 7 のシェルが呼ぶ API と Wine の修正（0094〜0113、0480）
 
 Windows 7 の explorer と shell32 などが使う、Wine に無かった関数や Windows と違った挙動の修正です。ほとんどは opt-in なしで効きます。
 
@@ -199,6 +199,7 @@ Windows 7 の explorer と shell32 などが使う、Wine に無かった関数�
 | 0111 | win32u: SendNotifyMessage で HWND_BROADCAST に送る WM_SETTINGCHANGE と WM_DEVMODECHANGE は、文字列ごと受け取る側のスレッドへ写して送る（Windows 7 と同じ。1 つの窓あてや、SendMessageCallback・PostMessage のブロードキャストは今までどおり ERROR_MESSAGE_SYNC_ONLY）。Windows 7 のタスクバーのプロパティは、設定を書いたあと「TraySettings」をこれで知らせ、タスクバーが読み直す。拒まれていたので、小さいアイコンやボタンの結合がシェルを起動し直すまで変わらなかった | なし |
 | 0112 | user32: DefDlgProc の DM_REPOSITION。トップレベルのダイアログを、そのモニターの作業領域に収める（右端は作業領域の右、下端は作業領域の下から 4 px 上まで、そのあと左端と上端は作業領域の内側。Windows 7 の実機で測定。ReactOS も同じ）。Windows 7 のタスクバーのプロパティのボタンがタスクバーの下に隠れていた | なし |
 | 0113 | magnification、user32: Windows 7 の拡大鏡（Magnify.exe）。Magnification API の「Magnifier」の窓が、元の範囲を画面の DC から読み、変換の倍率で引き伸ばして描く（MagSetWindowSource のたびと 30 ms ごと。ポインターと色の反転も）。画面の端に沿ってドッキングした拡大鏡は、元の範囲を自分の窓の外へずらす。ジョブの外で起動した Magnify.exe は Win+U で簡単操作センター経由の起動に回って終わるので、自分のジョブに入れる。user32 の ShowSystemCursor と序数 2001 は成功を返すだけ（Wine にはポインターを全体で隠す仕組みと入力の変換が無い）。全画面とレンズはデスクトップ コンポジションが要るので使えない（PR #44） | Magnify.exe と Magnification API の窓 |
+| 0480 | kernel32: 32 ビットのプログラムにも WerpNotifyUseStringResource を足す（引数は 1 つ。Windows 7 SP1 で測った）。Windows 7 の shell32 が通知のバルーンで呼ぶので、バルーンを出した 32 ビットのプログラムが落ちていた | なし |
 
 ### Windows Vista と 7 のテーマ（版 4 のスタイル）（0114〜0120）
 
