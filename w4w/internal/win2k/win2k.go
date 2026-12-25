@@ -30,6 +30,7 @@ import (
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 )
 
@@ -322,7 +323,8 @@ func stage(dest, wineArg string) {
 	if isFile(rundll) && isFile(rundllSource) && sameFile(rundllSource, rundll) {
 		must(os.Remove(rundll))
 	}
-	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(Version) && applied[1] == current && localeCurrent(dest, lang) {
+	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(Version) && applied[1] == current &&
+		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		// Nothing changed, but a first wineboot or an update may have replaced files.
 		p.placeFiles()
 		if legacyCommonFolders(dest) {

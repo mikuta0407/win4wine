@@ -105,6 +105,20 @@ func Env(path, locale string) []string {
 	return winerun.Unset(env, "WINEARCH")
 }
 
+// OtherLocale tells whether the session that is being started
+// (WIN4WINE_LOCALE, from the supervisor) runs in another language or country
+// than LOCALE, the prefix's. Wine then sets its fonts up for that one at each
+// login, and there is no use in setting them up for the prefix's before.
+func OtherLocale(locale string) bool {
+	session := os.Getenv("WIN4WINE_LOCALE")
+	if session == "" {
+		return false
+	}
+	session, _, _ = strings.Cut(session, ".")
+	locale, _, _ = strings.Cut(locale, ".")
+	return session != locale
+}
+
 // Call are run()'s keywords: Timeout (0: 300 seconds), NoCheck
 // (check=False) and Env (nil: the prefix's).
 type Call struct {
