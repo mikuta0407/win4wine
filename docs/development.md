@@ -78,7 +78,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 
 | 試験 | 内容 |
 |---|---|
-| `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し、モーダルのダイアログ）。どちらの WM にも使えます |
+| `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し、モーダルのダイアログ、タスクバーから窓へのクリック）。どちらの WM にも使えます |
 | `tests/wm_steps.py` | WM に枠、コマンド、アイコン、最大化、重なり順を順に与え、1 歩ごとの状態を `tests/wm_steps.txt` と比べます（Python 版の WM と `wm.c` が同じだったときの記録。新しい Xvfb で動かします）。WM の動きを変えたときは、確かめてから `--record` で書き直します |
 | `tests/wm_random.py` | 2 つの WM（変更前と変更後の `wm.c` など）に同じ乱数のクリック、窓の表示と最小化、状態の変更を与え、1 歩ごとの重なり順、アクティブな窓、フォーカスを比べます。Xvfb は自分で起動します。`tests/wm_random.py 変更前の WM 変更後の WM [種] [歩数]` |
 | `tests/wm_monitors.py` | モニター 2 台での WM 単体（それぞれのモニターでの最大化、Win+Shift+矢印の受け渡し）。Wine なし、Xvfb で動かします |
