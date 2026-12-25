@@ -476,3 +476,4 @@
 0476-kernelbase-ntdll-external-shown-file-system.patch
 0477-win32u-external-activate-below-topmost.patch
 0478-control-shell32-rundll32-external-applets-from-run.patch
+0479-shell32-external-open-folders-dde.patch
