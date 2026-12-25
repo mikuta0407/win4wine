@@ -36,8 +36,17 @@ install_lock_pam() {
             sudo install -Dm644 /dev/stdin /etc/pam.d/win4wine-lock
     fi
 }
+# use_greeter SHELL SESSION: LightDM shows SHELL's screen, whose users without a
+# last session of that shell get SESSION. LightDM reads its configuration only
+# when it starts, but the greeter's desktop file and login-session each time: so
+# the settings tool (session/setup-root.c login-screen) changes them for the next login.
+use_greeter() {
+    sudo install -Dm644 "$root/greeter/$1-greeter.desktop" /usr/share/xgreeters/win4wine-greeter.desktop
+    printf '%s\n' "$2" | sudo install -Dm644 /dev/stdin /etc/win4wine/login-session
+    printf '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n' "$2" | sudo install -Dm644 /dev/stdin "$seat"
+}
 if [[ ${1:-} == --remove ]]; then
-    sudo rm -f "$seat" /etc/pam.d/win4wine-lock
+    sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
     exit 0
 fi
@@ -85,7 +94,7 @@ if [[ ${1:-} == --win7 ]]; then
     printf '{"assets": "%s/win7", "fallback": "lightdm-gtk-greeter"}\n' "$share" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/win7-greeter.json
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
-    printf '[Seat:*]\ngreeter-session=win7-greeter\nuser-session=%s\n' "${3:-windows7-shell}" | sudo install -Dm644 /dev/stdin "$seat"
+    use_greeter win7 "${3:-windows7-shell}"
     printf 'Installed the Windows 7 logon screen as %s. Settings: /etc/win4wine/win7-greeter.json\n' "$seat"
     exit 0
 fi
@@ -112,7 +121,7 @@ if [[ ${1:-} == --win2k ]]; then
     printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": false, "fallback": "lightdm-gtk-greeter"}\n' \
         "$share" "$lang" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
     sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
-    printf '[Seat:*]\ngreeter-session=win2k-greeter\nuser-session=%s\n' "${3:-win2k-shell}" | sudo install -Dm644 /dev/stdin "$seat"
+    use_greeter win2k "${3:-win2k-shell}"
     printf 'Installed the Windows 2000 logon screen as %s. Settings: /etc/win4wine/win2k-greeter.json\n' "$seat"
     exit 0
 fi
@@ -135,7 +144,7 @@ if [[ ${1:-} == --reactos ]]; then
     printf '{"assets": "%s/reactos", "lang": "%s", "fallback": "lightdm-gtk-greeter"}\n' "$share" "$lang" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/reactos-greeter.json
     sudo install -Dm644 "$root/greeter/reactos-greeter.desktop" /usr/share/xgreeters/reactos-greeter.desktop
-    printf '[Seat:*]\ngreeter-session=reactos-greeter\nuser-session=%s\n' "${4:-reactos-shell}" | sudo install -Dm644 /dev/stdin "$seat"
+    use_greeter reactos "${4:-reactos-shell}"
     printf 'Installed the ReactOS logon screen as %s. Settings: /etc/win4wine/reactos-greeter.json\n' "$seat"
     exit 0
 fi
@@ -185,5 +194,5 @@ else
 fi
 sudo install -Dm644 "$root/greeter/xp-greeter.desktop" /usr/share/xgreeters/xp-greeter.desktop
 # The Welcome screen has no session menu: users without a last session get the XP shell.
-printf '[Seat:*]\ngreeter-session=xp-greeter\nuser-session=%s\n' "${2:-xp-shell}" | sudo install -Dm644 /dev/stdin "$seat"
+use_greeter xp "${2:-xp-shell}"
 printf 'Installed the XP Welcome screen as %s. Settings: /etc/win4wine/greeter.json\n' "$seat"

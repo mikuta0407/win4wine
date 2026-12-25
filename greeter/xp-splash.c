@@ -5,7 +5,7 @@
  *
  * The session supervisor runs this. 'logon' shows XP's big "welcome" until it
  * is terminated; 'logoff' shows "Logging off..." and changes its line for each
- * word read from stdin ('logoff', 'saving', 'shutdown'). It exits with status 2
+ * word read from stdin ('logoff', 'updating', 'saving', 'shutdown'). It exits with status 2
  * when the Welcome screen's files are not set up (greeter/install.sh), so the
  * session goes on without it. The window stays above the windows mapped after
  * it.
@@ -33,18 +33,26 @@
 #include "welcome.h"
 #include "xwin.h"
 
+enum { UPDATING = -1 }; /* updating_line() */
+
 /* winlogon's line for a word. */
 static int status_number(const char *word)
 {
     return !strcmp(word, "logon") ? 1679 : !strcmp(word, "logoff") ? 1691 : !strcmp(word, "saving") ? 1687
-           : !strcmp(word, "shutdown") ? 1684 : 0;
+           : !strcmp(word, "shutdown") ? 1684 : !strcmp(word, "updating") ? UPDATING : 0;
 }
 
 static WelcomeScreen *screen;
 
 static void set_status(const char *word)
 {
-    char *line = assets_string(screen->assets, MODULE_WINLOGON, status_number(word));
+    int number = status_number(word);
+    char *line = assets_string(screen->assets, MODULE_WINLOGON, number == UPDATING ? status_number("logoff") : number);
+    if (number == UPDATING) {
+        char *logoff = line;
+        line = updating_line(has_kana(logoff));
+        g_free(logoff);
+    }
     welcome_set_status(screen, line);
     g_free(line);
 }

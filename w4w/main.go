@@ -24,6 +24,7 @@ import (
 	"win4wine/w4w/internal/progress"
 	"win4wine/w4w/internal/reactos"
 	"win4wine/w4w/internal/scripttools"
+	"win4wine/w4w/internal/setuptool"
 	"win4wine/w4w/internal/shared"
 	"win4wine/w4w/internal/sharerights"
 	"win4wine/w4w/internal/showrights"
@@ -77,6 +78,7 @@ var commands = []command{
 	{"json-get", "a value of a JSON file, for the shell scripts", scripttools.JSONGet},
 	{"session-config", "scripts/setup.sh's session settings", scripttools.SessionConfig},
 	{"xp-session-config", "xp.sh's session settings", scripttools.XPSessionConfig},
+	{"setup-tool", "the settings window's updates and shells", setuptool.Main},
 	{"greeter-dpi", "scripts/setup.sh's greeter DPI", scripttools.GreeterDPI},
 	{"xattr-probe", "scripts/setup.sh's ea_inode check", scripttools.XattrProbe},
 	{"shared", "one prefix for the programs of all shells", shared.Main},

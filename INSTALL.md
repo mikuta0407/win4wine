@@ -48,7 +48,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 | オプション | 意味 |
 |---|---|
-| `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO、`--shell win2k` では Windows 2000 SP4 の ISO |
+| `--media PATH` | XP の ISO または Windows ディレクトリ。初めて入れるときは必須で、2 回目からは省けます（場所を覚えています）。`--shell win7` では Windows 7 SP1 x64 の ISO、`--shell win2k` では Windows 2000 SP4 の ISO |
 | `--greeter` | ログイン画面を XP のようこそ画面にします（LightDM をディスプレイマネージャーにします） |
 | `--no-greeter` | 今のログイン画面のままにします（既定）。XP のカーソルだけ入れます |
 | `--theme luna\|classic` | 見た目です。`luna`（既定。XP の「Windows XP」のテーマ、XP 形式のスタートメニュー、壁紙 Bliss）か `classic`（XP の「Windows クラシック」のテーマ、クラシック形式のスタートメニュー、壁紙なし）。ReactOS のシェルでは `classic`（既定）、`lautus`、`lunar`、`mizu`。Windows 7 のシェルでは `basic`（既定。Windows 7 ベーシック）か `classic`（Windows 7 の「Windows クラシック」） |
@@ -104,6 +104,9 @@ USB メモリ、ネットワークドライブと共有、ユーザーアカウ�
   （`/usr/local/libexec/win4wine-account`）と、それを管理者のパスワードの後でだけ実行させる polkit のアクション
   （`/usr/share/polkit-1/actions/org.win4wine.account.policy`）を置きます（`session/account-setup.c` の `.local/bridge/account-setup`）。
   作ったアカウントは共有のためのもので、ログイン画面には出ません。
+- **win4wine の設定（全シェル）**: 更新とシェルの追加を root で行う補助プログラム（`/usr/local/libexec/win4wine-setup-root`）と
+  polkit のアクション（`/usr/share/polkit-1/actions/org.win4wine.setup.policy`）を置きます。更新とシェルの追加には管理者のパスワードが要ります。
+  ログイン画面を導入済みのシェルのものに替える操作だけは、ログインしている利用者ならパスワードなしでできます。
 - **プリンタ**: CUPS を有効にし、プリンタを管理するグループ（Debian は `lpadmin`、Arch Linux と Fedora は `sys`）にこのユーザーを入れます。
   プリンタが無ければ、PDF を作るプリンタ「PDF」を作って既定にします。プリンタは Linux の「プリンタの設定」
   （`system-config-printer`）で追加します。XP の「プリンタの追加」は、Windows のドライバーでは印刷できないので出しません。
@@ -117,6 +120,9 @@ USB メモリ、ネットワークドライブと共有、ユーザーアカウ�
 | インストールしたアプリとその設定、ファイルの関連付け | シェル自身のファイルと付属のアプリ |
 | デスクトップ、ドキュメント、スタート メニューに加わった項目 | 背景、配色、テーマ、マウス カーソル、エクスプローラの設定 |
 
+- シェルを替えるには、スタートメニューの「すべてのプログラム」→「設定」→「win4wine の設定」の「シェル選択」を使います。
+  win4wine のログイン画面を使っていれば、ログイン画面も選んだシェルのものになります。「シェルを追加」で、ISO を選んで別のシェルを入れることもできます。
+  ログイン画面のセッションの一覧から選ぶこともできます。
 - シェルを替えると、ログインのときにシェルの部分だけを入れ替えます。一度に使えるシェルは一つです。
   同じユーザーの別のセッションが動いているときと、入れ替えるディスクの空きが無いときは、理由を表示してログイン画面に戻ります。
 - インストールしたアプリには、どのシェルでも Windows 10 と答えます。シェルのアプリには、そのシェルの版を答えます。
@@ -267,6 +273,7 @@ scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-lin
 | Linux のアプリを起動 | スタート → すべてのプログラム（名前に「(Linux)」が付いています） |
 | Windows のアプリを入れる | 端末で `wine setup.exe`。セッションの `PATH` の先頭にはこの Wine が入っています |
 | セッションの外（ssh、ほかのデスクトップ）から Windows のアプリを起動 | `win4wine-wine setup.exe`（`~/.local/bin`）。セッションと同じ prefix・Wine・設定で動き、見た目もセッションと同じになります。シェルを複数入れたときは、最後に使ったシェルになります（`--shell xp`・`reactos`・`win7`・`win2k` で選べます。セッションの間は、そのシェルだけです）。素の `wine` では `~/.wine` と Wine の標準の見た目になります |
+| win4wine の更新、シェルの切り替えと追加 | スタート → すべてのプログラム → 設定 → win4wine の設定 |
 | スタートメニュー | Windows キー、Ctrl+Esc |
 | ファイル名を指定して実行 / エクスプローラー | Win+R / Win+E |
 | ログオフ・終了 | スタート → ログオフ / 終了オプション |
@@ -292,7 +299,7 @@ scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-lin
 | `screen_saver` | `true` | 画面のプロパティで選んだ XP のスクリーンセーバーを、待ち時間の後に動かします（XP のシェル、X11） |
 | `lock_screen` | `true` | Win+L、`LockWorkStation`、「パスワードによる保護」で、XP のようこそ画面の見た目のロック画面を出します（XP のシェル、X11。`setup.sh --greeter` が入れる `/etc/pam.d/win4wine-lock` が必要です） |
 | `lock_on_suspend` | `true` | ロック画面があるとき、スリープの前と、logind に頼まれたとき（`loginctl lock-session`）にロックします |
-| `permission_prompt` | `true` | Linux が管理者のパスワードを求めたとき（XP の「ユーザーアカウント」、`pkexec`、`systemctl` など polkit を使うもの）、デスクトップを灰色にして XP の見た目のダイアログで確認します（XP のシェル、X11。`polkitd` が必要です）。`false` では確認せずに拒否するので、「ユーザーアカウント」では何も変えられません |
+| `permission_prompt` | `true` | Linux が管理者のパスワードを求めたとき（XP の「ユーザーアカウント」、`pkexec`、`systemctl` など polkit を使うもの）、デスクトップを暗くしてシェルの見た目のダイアログで確認します（どのシェルでも、X11 と Wayland。`polkitd` が必要です）。`false` では確認せずに拒否するので、「ユーザーアカウント」では何も変えられません |
 | `huge_pages` | `true` | `false` で、セッションのプロセスに透過的 huge pages を使わせません。メモリーが少し減ります（LunaticOS の EeePC で 10 MB ほど）。X サーバーは対象外です |
 | `dpms` | `0` | 操作が無いまま、モニターの電源を切るまでの秒数（X サーバーの省電力）。`0` で切りません。prefix に電源設定が無いときだけ使います（ふだんは XP の「電源オプション」がモニターの時間とスタンバイを決めます） |
 | `window_snap` | `true` | ウィンドウを画面の半分に寄せられます（Windows 7 の Aero Snap。XP には無い機能です）。`false` で使いません。Win+←/→ で左右の半分、Win+↑ で最大化、Win+↓ で元に戻す・最小化、Win+Shift+↑ で縦の最大化、Win+Shift+←/→ で隣のモニターへ、Win+Home とシェイクでほかのウィンドウの最小化。タイトルバーを画面の左右の端へドラッグすると半分に、上端へドラッグすると最大化します。最大化したウィンドウは、タイトルバーをドラッグすると元の大きさに戻ります。次にログインしたときから効きます |
@@ -343,11 +350,25 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf       # 次の起動か�
 
 ## 更新する
 
+### 画面から
+
+スタート → すべてのプログラム → 設定 → 「win4wine の設定」の「更新する」。導入済みのシェルをまとめて更新します。
+
+- 更新の間も作業を続けられます。新しいものは次のログインから使います。更新の途中でログオフすると、終わるまで待ってからログオフします。
+- 1 日に 1 回、GitHub に新しいリリースがあるか問い合わせ、あれば通知領域で知らせます。「1 日に 1 回、新しいバージョンを確認して知らせる」を外すと問い合わせません。
+- リリースだけを対象にします。「開発中のバージョン（master）も対象にする」を選ぶと、master の最新に更新します（ビルドに時間がかかります）。
+- checkout したファイルを書き換えているときや、自分のコミットがあるときは、更新せずにそう知らせます。
+- スタートメニューに Linux のアプリを出さない設定（`"linux_menu": false`）では項目も出ません。
+  `~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'` で起動できます。
+- この画面が無い版からは、一度だけ下の手順で更新してください。そのあと一度再起動すると、ログイン画面の切り替えも使えます。
+
+### 端末から
+
 ```sh
 cd ~/win4wine
 git fetch --tags
 git checkout v0.20.0   # 入れたいリリースのタグ（Releases の一覧から）
-scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じオプションで
+scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # 最初と同じオプションで。--media は 2 回目から省けます
 ```
 
 タグを checkout すると、git は「detached HEAD」と知らせますが、そのままで構いません。master を `git clone` で入れた環境も、
@@ -409,7 +430,7 @@ sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/w
 .local/bridge/linux-apps .local/shared --wine .local/wine-install/bin/wine --remove   # 作ったスタートメニューの項目を消す
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # 仮想マシンの X の設定を消す（次に X を起動したときから）
 sudo .local/bridge/samba-setup --undo     # Samba の設定を元に戻す
-sudo .local/bridge/account-setup --undo   # ユーザーアカウントの補助プログラムと polkit のアクションを消す
+sudo .local/bridge/account-setup --undo   # ユーザーアカウントと win4wine の設定の補助プログラム、polkit のアクションを消す
 .local/bridge/shell-verbs .local/shared --wine .local/wine-install/bin/wine --remove   # ReactOS と Windows 7 のシェルの右クリックの項目を消す
 ```
 

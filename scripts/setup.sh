@@ -15,7 +15,8 @@
 #
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
 #                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell win2k,
-#                  the user's Windows 2000 SP4 ISO or Windows directory
+#                  the user's Windows 2000 SP4 ISO or Windows directory. A shell that is
+#                  set up already remembers it: only a new place needs giving
 #   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
 #                  (classic look), downloaded from the ReactOS release, so no XP media
 #                  is needed. win7 (experimental): Windows 7's shell (Windows 7 Basic)
@@ -112,6 +113,17 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+# The medium of an earlier run, which needs not be named again; when it is gone,
+# what was extracted from it is enough until a version wants more (need_media).
+if [[ -z $media && $shell != reactos ]]; then
+    [[ ! -f $local/media/$shell ]] || media=$(cat "$local/media/$shell")
+    [[ -e $media ]] || media=
+    case $shell in
+        xp) extracted=$local/assets ;;
+        *) extracted=$local/assets-$shell ;;
+    esac
+    [[ -n $media || ! -f $extracted/manifest.json ]] || media=extracted
+fi
 if [[ $shell == win2k ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 2000 ISO with --media (see --help)\n' >&2; exit 2; }
     [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 2000 shell follows its media\n' >&2; exit 2; }
@@ -161,7 +173,11 @@ fi
     { printf -- '--dpi is a number from 19 to 480\n' >&2; exit 2; }
 [[ -z $smoothing || $smoothing == standard || $smoothing == cleartype ]] ||
     { printf -- '--font-smoothing is standard or cleartype\n' >&2; exit 2; }
-[[ -z $media ]] || media=$(realpath -e -- "$media")
+if [[ $media == extracted ]]; then
+    media=
+elif [[ -n $media ]]; then
+    media=$(realpath -e -- "$media")
+fi
 [[ $EUID -ne 0 ]] || { printf 'Run this as the user who will log in, not as root\n' >&2; exit 2; }
 [[ $root != *[[:space:]]* ]] || { printf 'The checkout path must not contain spaces: %s\n' "$root" >&2; exit 2; }
 # Releases are the tags (vX.Y.Z); master between them is work in progress.
@@ -195,6 +211,9 @@ else
     fi
 fi
 step() { printf '\n=== %s\n' "$*"; }
+need_media() {
+    [[ -n $media ]] || { printf 'This version needs more files from the ISO: give it with --media\n' >&2; exit 2; }
+}
 # Japanese input (session.json "input_method": "fcitx5"), only for a Japanese
 # shell: the packages also start fcitx5 in the other desktops of the machine
 # (its autostart entry), where its own layout (us) replaces the desktop's.
@@ -902,7 +921,8 @@ fi
 # and win4wine-network (session/account-root.c, session/network-root.c), which
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
-if [[ $shell == xp || $shell == win7 || $shell == win2k ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+# The settings tool (w4w setup-tool) updates with another, win4wine-setup-root, from every shell.
+if ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/account-setup" --user "$(id -un)"
 fi
 # polkit 126 and later (Arch Linux) have no setuid helper; the permission prompt
@@ -935,6 +955,7 @@ if [[ $shell == xp ]]; then
     if [[ -f $assets/manifest.json ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
+        need_media
         # 7z needs room for the whole medium; keep it out of a small /tmp.
         mkdir -p "$local/tmp"
         TMPDIR=$local/tmp "$w4w" extract "$media" "$assets"
@@ -942,6 +963,7 @@ if [[ $shell == xp ]]; then
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
     if ((${#added[@]})); then
+        need_media
         printf 'Adding %s to the extraction\n' "${added[*]}"
         mkdir -p "$local/tmp"
         TMPDIR=$local/tmp "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets"
@@ -1020,6 +1042,7 @@ elif [[ $shell == win7 ]]; then
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
+        need_media
         # 7z needs room for install.wim; keep it out of a small /tmp.
         mkdir -p "$local/tmp"
         rm -rf "$assets.new"
@@ -1065,6 +1088,7 @@ elif [[ $shell == win2k ]]; then
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
+        need_media
         mkdir -p "$local/tmp"
         rm -rf "$assets.new"
         TMPDIR=$local/tmp "$w4w" extract-win2k "$media" "$assets.new"
@@ -1197,6 +1221,12 @@ if [[ -n $template ]]; then
             fi
         fi
     fi
+fi
+
+# For the next run, which then needs no --media
+if [[ -n $media ]]; then
+    mkdir -p "$local/media"
+    printf '%s\n' "$media" > "$local/media/$shell"
 fi
 
 step 'Session'
@@ -1354,6 +1384,11 @@ elif [[ $wayland == yes && $shell == win2k ]]; then
     printf 'The Wayland session is "Windows 2000 Shell (Wine, Wayland)"; outputs and scales: win2k-session.json "outputs".\n'
 elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
+fi
+# The settings tool (w4w setup-tool) sees by this that a checkout was set up to the end.
+if head=$(git -C "$root" rev-parse HEAD 2>/dev/null); then
+    mkdir -p "$local/setup-tool"
+    printf '%s\n' "$head" > "$local/setup-tool/installed"
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
 # Last, so that it is not missed

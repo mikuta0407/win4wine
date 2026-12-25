@@ -1,7 +1,7 @@
 /* Show Windows 7's Welcome screen while its shell starts, or its log-off or
  * shut-down screen while the session ends: the Windows 7 counterpart of
  * xp-splash (greeter/xp-splash.c), with its arguments and the words it reads
- * from stdin ('logoff', 'saving', 'shutdown').
+ * from stdin ('logoff', 'updating', 'saving', 'shutdown').
  *
  *   w7-splash logon|logoff [--dpi N] [--assets DIR]
  *
@@ -58,7 +58,8 @@ typedef struct {
     guint32 number;
 } Line;
 static const Line LINES[] = {
-    {"logon", FALSE, 1002}, {"logoff", FALSE, 1003}, {"saving", FALSE, 1003}, {"shutdown", TRUE, 1002}};
+    {"logon", FALSE, 1002}, {"logoff", FALSE, 1003}, {"saving", FALSE, 1003}, {"shutdown", TRUE, 1002},
+    {"updating", FALSE, 0 /* updating_line() */}};
 
 static const Line *status_of(const char *word)
 {
@@ -77,6 +78,11 @@ static Bitmap *wait;
 
 static char *line_of(const Line *status)
 {
+    if (!status->number) {
+        char *logoff = res_string(winlogon, 1003), *line = updating_line(has_kana(logoff));
+        g_free(logoff);
+        return line;
+    }
     if (status->wininit && !wininit)
         return res_string(winlogon, 1100);   /* its "Windows is shutting down..." */
     return res_string(status->wininit ? wininit : winlogon, status->number);

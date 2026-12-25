@@ -357,6 +357,21 @@ char *ldm_login_session(const char *saved, char **installed, const char *default
     return keep ? g_strdup(saved) : default_session && *default_session ? g_strdup(default_session) : NULL;
 }
 
+/* The session that the settings tool chose for the next login
+ * (session/setup-root.c login-screen), if it is an INSTALLED one: LightDM knows
+ * its own user-session only from when it started. */
+static char *chosen_session(char **installed)
+{
+    char *text = NULL;
+    if (!g_file_get_contents("/etc/win4wine/login-session", &text, NULL, NULL))
+        return NULL;
+    g_strstrip(text);
+    if (g_strv_contains((const char *const *)installed, text))
+        return text;
+    g_free(text);
+    return NULL;
+}
+
 char *ldm_session_for(const char *saved)
 {
     if (fake)
@@ -365,7 +380,10 @@ char *ldm_session_for(const char *saved)
     for (GList *item = l.get_sessions(); item; item = item->next)
         g_ptr_array_add(installed, g_strdup(l.session_get_key(item->data)));
     g_ptr_array_add(installed, NULL);
-    char *session = ldm_login_session(saved, (char **)installed->pdata, l.get_default_session_hint(greeter));
+    char *chosen = chosen_session((char **)installed->pdata);
+    char *session = ldm_login_session(saved, (char **)installed->pdata,
+                                      chosen ? chosen : l.get_default_session_hint(greeter));
+    g_free(chosen);
     g_ptr_array_free(installed, TRUE);
     return session;
 }

@@ -1,7 +1,7 @@
 /* Show ReactOS's "Please wait..." status dialog while its shell starts, or
  * while the session ends: the ReactOS counterpart of xp-splash
  * (greeter/xp-splash.c), with its arguments and the words it reads from stdin
- * ('logoff', 'saving', 'shutdown').
+ * ('logoff', 'updating', 'saving', 'shutdown').
  *
  *   ros-splash logon|logoff [--dpi N] [--assets DIR] [--lang ja|en]
  *
@@ -43,7 +43,8 @@ typedef struct {
     guint32 number;
 } Line;
 static const Line LINES[] = {{"logon", ROS_IDS_PERSONAL}, {"logoff", ROS_IDS_LOGGINGOFF},
-                             {"saving", ROS_IDS_SAVING}, {"shutdown", ROS_IDS_SHUTTINGDOWN}};
+                             {"saving", ROS_IDS_SAVING}, {"shutdown", ROS_IDS_SHUTTINGDOWN},
+                             {"updating", 0 /* updating_line() */}};
 
 static const Line *line_of(const char *word)
 {
@@ -69,6 +70,7 @@ static void on_terminate(int number)
 }
 
 static RosScreen *screen;
+static gboolean japanese; /* ReactOS has not all its lines in Japanese */
 static cairo_surface_t *base;
 static Rect bar;
 static Display *d;
@@ -81,7 +83,7 @@ static double started;
 static void draw(const Line *line)
 {
     g_free(screen->status);
-    screen->status = ros_winlogon_string(screen->assets, line->number);
+    screen->status = line->number ? ros_winlogon_string(screen->assets, line->number) : updating_line(japanese);
     if (base)
         cairo_surface_destroy(base);
     base = ros_render(screen, width, height);
@@ -114,6 +116,7 @@ static RosAssets *open_assets(const char *root, const char *lang)
     const char *xdg = g_getenv("XDG_CACHE_HOME");
     char *cache = xdg && *xdg ? g_build_filename(xdg, "win4wine/ros-splash", NULL)
                               : g_build_filename(g_get_home_dir(), ".cache/win4wine/ros-splash", NULL);
+    japanese = lang && !strcmp(lang, "ja");
     char *problem = NULL;
     RosAssets *assets = ros_assets_open(root, lang ? lang : "en", cache, &problem);
     if (!assets)

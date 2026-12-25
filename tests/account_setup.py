@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = os.environ.get('WIN4WINE_ACCOUNT_SETUP', str(ROOT / '.local/bridge/account-setup'))
@@ -20,6 +21,8 @@ ACTION = 'usr/share/polkit-1/actions/org.win4wine.account.policy'
 OLD_RULE = 'etc/polkit-1/rules.d/50-win4wine-accounts.rules'
 NETWORK_HELPER = 'usr/local/libexec/win4wine-network'
 NETWORK_ACTION = 'usr/share/polkit-1/actions/org.win4wine.network.policy'
+SETUP_HELPER = 'usr/local/libexec/win4wine-setup-root'
+SETUP_ACTION = 'usr/share/polkit-1/actions/org.win4wine.setup.policy'
 USER = pwd.getpwuid(os.getuid() or 65534).pw_name
 
 
@@ -34,6 +37,7 @@ class Accounts(unittest.TestCase):
         self.source.write_bytes(b'\x7fELF helper \x00\xff')
         self.network_source = self.helpers / 'win4wine-network'
         self.network_source.write_bytes(b'\x7fELF network \x00\xff')
+        (self.helpers / 'win4wine-setup-root').write_bytes(b'\x7fELF setup \x00\xff')
         self.system = self.root / 'system'
 
     def path(self, name):
@@ -76,6 +80,15 @@ class Accounts(unittest.TestCase):
         self.assertIn('org.win4wine.network', network_action)
         self.assertIn('<allow_active>auth_admin_keep</allow_active>', network_action)
         self.assertIn('/usr/local/libexec/win4wine-network', network_action)
+        # The settings tool's: the update after a password each time, the login screen without.
+        self.assertEqual(self.path(SETUP_HELPER).read_bytes(), b'\x7fELF setup \x00\xff')
+        self.assertEqual(self.path(SETUP_HELPER).stat().st_mode & 0o777, 0o755)
+        actions = {a.get('id'): a for a in ElementTree.parse(self.path(SETUP_ACTION)).getroot().iter('action')}
+        allowed = {name: (a.find('defaults/allow_active').text, a.find('defaults/allow_any').text,
+                          [n.text for n in a.iter('annotate')]) for name, a in actions.items()}
+        self.assertEqual(allowed, {
+            'org.win4wine.setup': ('auth_admin', 'no', ['/' + SETUP_HELPER, 'broker']),
+            'org.win4wine.login-screen': ('yes', 'no', ['/' + SETUP_HELPER, 'login-screen'])})
         # A new installation has no rule, and nothing it writes lets anyone through.
         self.assertFalse(self.path(OLD_RULE).exists())
         for path in self.system.rglob('*'):
@@ -116,7 +129,7 @@ class Accounts(unittest.TestCase):
         self.old_installation()
         done = self.run_setup('--undo', user=None)
         self.assertEqual(done.returncode, 0, done.stderr)
-        for name in (HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, OLD_RULE):
+        for name in (HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, SETUP_HELPER, SETUP_ACTION, OLD_RULE):
             self.assertFalse(self.path(name).exists(), name)
         self.assertTrue(self.needed())
         self.assertEqual(self.run_setup('--undo', user=None).returncode, 0)  # nothing there to take back
