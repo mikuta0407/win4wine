@@ -25,20 +25,24 @@ where it applies.
 Evidence: every control of xpcmp.exe but the tab control is pixel-identical
 to XP's (the last tab's right edge differs by a column); hh.exe and sh.exe
 give XP's heights.
-Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL).
+In every shell session a progress bar of a style without the later fill part
+(ReactOS's Mizu, for one) takes its chunk part, as one band: Wine drew the
+class's own pale default, hardly to be told from the bar's ground.
+Scope: the XP shell session (WIN4WINE_EXTERNAL_SHELL, no WIN4WINE_SHELL); the
+fill part any shell session.
 ---
  dlls/comctl32/comctl32.h   |  1 +
  dlls/comctl32/commctrl.c   | 14 ++++++++--
  dlls/comctl32/header.c     | 13 +++++++++-
  dlls/comctl32/listview.c   | 12 +++++++++
- dlls/comctl32/progress.c   | 64 ++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/comctl32/progress.c   | 76 +++++++++++++++++++++++++++++++++++++++++++---
  dlls/comctl32/status.c     |  7 +++++
  dlls/comctl32/tab.c        | 33 ++++++++++++++++++++++--
  dlls/comctl32/trackbar.c   | 13 ++++++++++
  dlls/comctl32_v6/button.c  | 24 ++++++++++-------
  dlls/comctl32_v6/combo.c   |  5 +++-
  dlls/comctl32_v6/listbox.c |  2 +-
- 11 files changed, 170 insertions(+), 18 deletions(-)
+ 11 files changed, 180 insertions(+), 20 deletions(-)
 
 diff --git a/dlls/comctl32/comctl32.h b/dlls/comctl32/comctl32.h
 index f662266..e41d6d2 100644
@@ -146,7 +150,7 @@ index e2d48e0..4033fcd 100644
      }
      else if (format & DT_RIGHT) rcLabel.right -= LABEL_HOR_PADDING;
 diff --git a/dlls/comctl32/progress.c b/dlls/comctl32/progress.c
-index bcffd20..eab59d3 100644
+index bcffd202755..a2766e5a3dd 100644
 --- a/dlls/comctl32/progress.c
 +++ b/dlls/comctl32/progress.c
 @@ -36,6 +36,7 @@
@@ -157,10 +161,38 @@ index bcffd20..eab59d3 100644
  
  WINE_DEFAULT_DEBUG_CHANNEL(progress);
  
-@@ -289,6 +290,65 @@ static void draw_theme_bar_V (const ProgressDrawInfo* di, int start, int end)
-     DrawThemeBackground (theme, di->hdc, PP_FILLVERT, di->infoPtr->State, &r, NULL);
+@@ -265,6 +266,14 @@ static const ProgressDrawProc drawProcClassic[8] = {
+ };
+ 
+ #if __WINE_COMCTL32_VERSION == 6
++/* The bar's part: the chunk part in styles without the later fill part (format 3,
++ * such as ReactOS's), whose fill would be the class's own pale default. */
++static int get_fill_part (HTHEME theme, int fill, int chunk)
++{
++    return win4wine_external_shell() && !IsThemePartDefined (theme, fill, 0) &&
++           IsThemePartDefined (theme, chunk, 0) ? chunk : fill;
++}
++
+ /* draw themed horizontal bar from 'start' to 'end' */
+ static void draw_theme_bar_H (const ProgressDrawInfo* di, int start, int end)
+ {
+@@ -274,7 +283,7 @@ static void draw_theme_bar_H (const ProgressDrawInfo* di, int start, int end)
+     r.top = di->rect.top;
+     r.bottom = di->rect.bottom;
+     r.right = di->rect.left + end;
+-    DrawThemeBackground (theme, di->hdc, PP_FILL, di->infoPtr->State, &r, NULL);
++    DrawThemeBackground (theme, di->hdc, get_fill_part (theme, PP_FILL, PP_CHUNK), di->infoPtr->State, &r, NULL);
  }
  
+ /* draw themed vertical bar from 'start' to 'end' */
+@@ -286,7 +295,66 @@ static void draw_theme_bar_V (const ProgressDrawInfo* di, int start, int end)
+     r.right = di->rect.right;
+     r.bottom = di->rect.bottom - start;
+     r.top = di->rect.bottom - end;
+-    DrawThemeBackground (theme, di->hdc, PP_FILLVERT, di->infoPtr->State, &r, NULL);
++    DrawThemeBackground (theme, di->hdc, get_fill_part (theme, PP_FILLVERT, PP_CHUNKVERT), di->infoPtr->State, &r, NULL);
++}
++
 +static void draw_theme_bkg_H (const ProgressDrawInfo* di, int start, int end);
 +static void draw_theme_bkg_V (const ProgressDrawInfo* di, int start, int end);
 +
@@ -218,12 +250,10 @@ index bcffd20..eab59d3 100644
 +        DrawThemeBackground (theme, di->hdc, PP_CHUNKVERT, 0, &r, NULL);
 +        if (y + di->ledW < end) draw_theme_bkg_V (di, y + di->ledW, min (y + di->ledW + di->ledGap, end));
 +    }
-+}
-+
+ }
+ 
  /* draw themed horizontal background from 'start' to 'end' */
- static void draw_theme_bkg_H (const ProgressDrawInfo* di, int start, int end)
- {
-@@ -330,9 +390,9 @@ static const ProgressDrawProc drawProcThemed[8] = {
+@@ -330,9 +398,9 @@ static const ProgressDrawProc drawProcThemed[8] = {
      draw_theme_bar_V, draw_theme_bkg_V,
    /* Chunky */
      /* Horizontal */
