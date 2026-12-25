@@ -216,3 +216,36 @@ func TestLinuxApps(t *testing.T) {
 	}
 	check(t, p.Dir, programs+"Accessories/App.lnk", "app")
 }
+
+func TestImport(t *testing.T) {
+	p, a, b := templates(t)
+	old := filepath.Join(filepath.Dir(a), "old")
+	put(t, old, map[string]string{
+		"system.reg":                        hive("\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\App] 1\n\"DisplayName\"=\"My App\"\n"),
+		"user.reg":                          hive("\n[Same] 1\n\"v\"=\"1\"\n\n[Look] 1\n\"c\"=\"mine\"\n\n[Software\\\\App] 1\n\"x\"=\"1\"\n"),
+		"drive_c/Program Files/App/app.exe": "app", "drive_c/users/me/Desktop/memo.txt": "memo",
+		"drive_c/windows/x.dll": "an old a", "drive_c/xp/own.txt": "the shell's",
+	})
+	got, err := p.Import("a", a, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Files != 2 || len(got.Programs) != 1 || got.Programs[0] != "My App" {
+		t.Errorf("imported %+v", got)
+	}
+	// A second old prefix does not write over the first one's.
+	put(t, old, map[string]string{"drive_c/Program Files/App/app.exe": "another", "drive_c/Program Files/Two/two.exe": "two"})
+	if _, err := p.Import("b", b, old); err != nil {
+		t.Fatal(err)
+	}
+	check(t, p.Dir, "drive_c/Program Files/App/app.exe", "app")
+	check(t, p.Dir, "drive_c/Program Files/Two/two.exe", "two")
+	check(t, p.Dir, "drive_c/users/me/Desktop/memo.txt", "memo")
+	check(t, p.Dir, "drive_c/windows/x.dll", "b")
+	check(t, p.Dir, "drive_c/xp/own.txt", "(none)")
+	use(t, p, "a", a)
+	if c, x := value(t, p.Dir, "Look", `"c"`), value(t, p.Dir, `Software\\App`, `"x"`); c != `"mine"` || x != `"1"` {
+		t.Errorf("c is %s, x is %s", c, x)
+	}
+	check(t, p.Dir, "drive_c/windows/x.dll", "a")
+}

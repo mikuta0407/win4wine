@@ -506,7 +506,7 @@ func isErrno(err error, want syscall.Errno) bool {
 
 // Main runs `w4w shared`.
 func Main(args []string) int {
-	const usage = "usage: w4w shared use PREFIX SHELL TEMPLATE | active PREFIX"
+	const usage = "usage: w4w shared use PREFIX SHELL TEMPLATE | import PREFIX SHELL TEMPLATE OLD | active PREFIX"
 	switch {
 	case len(args) == 4 && args[0] == "use":
 		template, err := filepath.Abs(args[3])
@@ -522,6 +522,23 @@ func Main(args []string) int {
 		}
 		if err != nil {
 			panic(exit.Fail("%v", err))
+		}
+	case len(args) == 5 && args[0] == "import":
+		var paths [3]string
+		for i, a := range []string{args[1], args[3], args[4]} {
+			path, err := filepath.Abs(a)
+			if err != nil {
+				panic(exit.Fail("%v", err))
+			}
+			paths[i] = path
+		}
+		got, err := Prefix{paths[0]}.Import(args[2], paths[1], paths[2])
+		if err != nil {
+			panic(exit.Fail("%v", err))
+		}
+		fmt.Printf("%d files (%d MB) and %d settings from %s\n", got.Files, got.Bytes>>20, got.Values, paths[2])
+		for _, name := range got.Programs {
+			fmt.Println("  " + name)
 		}
 	case len(args) == 2 && args[0] == "active":
 		active, err := Prefix{args[1]}.Active()
