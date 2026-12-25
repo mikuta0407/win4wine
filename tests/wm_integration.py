@@ -127,6 +127,44 @@ try:
     windows.remove(second)
     d.flush()
     wait(lambda: f'{second.id:x}\t' not in (ipc / 'windows.tsv').read_text(), 'second removed')
+    # A click in the owner of a modal dialog leaves the dialog active, and the
+    # owner is next once it closes, not the window that was used before.
+    # Wine marks its disabled owners by the functions in _MOTIF_WM_HINTS.
+    for kind in ('Linux', 'Wine'):
+        cls = 'Test' if kind == 'Wine' else None
+        owner = make(f'{kind} owner', 400, 300, 300, 200, cls)
+        windows.append(owner)
+        wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [owner.id], f'{kind} owner active')
+        dialog = root.create_window(600, 420, 200, 120, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent)
+        windows.append(dialog)
+        dialog.set_wm_transient_for(owner)
+        if kind == 'Wine':
+            dialog.change_property(atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, b'#32770')
+            dialog.change_property(atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [dialog.id])
+            hints = atom('_MOTIF_WM_HINTS')
+            owner.change_property(hints, hints, 32, [3, 4, 0, 0, 0])
+            dialog.change_property(hints, hints, 32, [3, 4 | 32, 0, 0, 0])
+        else:
+            dialog.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_MODAL')])
+        dialog.map()
+        d.flush()
+        wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [dialog.id], f'{kind} dialog active')
+        subprocess.run(['xdotool', 'mousemove', '100', '250', 'click', '1'], check=True)
+        wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [first.id], 'other window active')
+        for _ in range(2):
+            subprocess.run(['xdotool', 'mousemove', '430', '330', 'click', '1'], check=True)
+            time.sleep(.3)
+            wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [dialog.id], f'{kind} dialog active after a click in its owner')
+            assert d.get_input_focus().focus.id == dialog.id
+        if kind == 'Wine': owner.change_property(hints, hints, 32, [3, 4 | 32, 0, 0, 0])
+        dialog.destroy()
+        windows.remove(dialog)
+        d.flush()
+        wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [owner.id], f'{kind} owner active after its dialog')
+        owner.destroy()
+        windows.remove(owner)
+        d.flush()
+        wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [first.id], f'{kind} owner closed')
     d.set_input_focus(X.PointerRoot, X.RevertToPointerRoot, X.CurrentTime)
     d.flush()
     (ipc / 'single.tmp').write_text(f'minimize {first.id:x}\n')
@@ -135,7 +173,7 @@ try:
     time.sleep(.3)
     assert first.get_attributes().map_state != X.IsViewable
     print('PASS: workarea, native snapshot, Alt+Tab, shell keys, desktop focus, Alt+F4 on the desktop, Show Desktop, minimize, restore, '
-          'activation, close')
+          'activation, close, modal dialogs')
 finally:
     for w in windows:
         try:

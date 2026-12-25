@@ -64,7 +64,10 @@
 #define ICON_MASK_HINT 32
 
 /* _MOTIF_WM_HINTS: flags and the decorations it can ask for */
+#define MWM_HINTS_FUNCTIONS (1L << 0)
 #define MWM_HINTS_DECORATIONS (1L << 1)
+#define MWM_FUNC_ALL (1L << 0)
+#define MWM_FUNC_CLOSE (1L << 5)
 #define MWM_DECOR_ALL (1L << 0)
 #define MWM_DECOR_BORDER (1L << 1)
 #define MWM_DECOR_TITLE (1L << 3)
@@ -157,7 +160,7 @@ struct client
     X_(_NET_SUPPORTING_WM_CHECK) X_(_NET_WM_NAME) X_(UTF8_STRING) X_(_NET_SUPPORTED) X_(_NET_CLIENT_LIST) \
     X_(_NET_CLIENT_LIST_STACKING) X_(_NET_ACTIVE_WINDOW) X_(_NET_WORKAREA) X_(_GTK_WORKAREAS_D0) X_(_NET_NUMBER_OF_DESKTOPS) \
     X_(_NET_CURRENT_DESKTOP) X_(_NET_WM_STATE) X_(_NET_WM_STATE_HIDDEN) X_(_NET_WM_STATE_MAXIMIZED_VERT) \
-    X_(_NET_WM_STATE_MAXIMIZED_HORZ) X_(_NET_WM_STATE_ABOVE) X_(_NET_WM_STATE_FULLSCREEN) X_(_NET_WM_WINDOW_TYPE) \
+    X_(_NET_WM_STATE_MAXIMIZED_HORZ) X_(_NET_WM_STATE_ABOVE) X_(_NET_WM_STATE_FULLSCREEN) X_(_NET_WM_STATE_MODAL) X_(_NET_WM_WINDOW_TYPE) \
     X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
@@ -1919,6 +1922,58 @@ static int focused_in_front(xcb_window_t w)
     return result && !above_w;
 }
 
+/* Whether a Wine window is disabled (WS_DISABLED), as the owner of a modal
+ * dialog is: winex11 then takes "close" out of _MOTIF_WM_HINTS. */
+static int is_disabled(xcb_window_t w)
+{
+    uint32_t *values;
+    int count, disabled;
+    xcb_get_property_reply_t *r = prop32(w, A._MOTIF_WM_HINTS, &values, &count);
+    disabled = count >= 2 && values[0] & MWM_HINTS_FUNCTIONS && !(values[1] & (MWM_FUNC_ALL | MWM_FUNC_CLOSE));
+    free(r);
+    return disabled;
+}
+
+/* The dialog that keeps W from input: of the shown windows that a disabled
+ * Wine window owns, the last active one that is enabled; for a Linux window,
+ * its last active modal one. NULL if there is none. */
+static struct client *modal_dialog(const struct client *c)
+{
+    struct client *dialog = NULL;
+    if (!c || c->kind != KIND_NORMAL || c->hidden || covered_by(c->id)) return NULL;
+    if (c->hwnd && !is_disabled(c->id)) return NULL;
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *other = clients[i];
+        if (other == c || other->kind != KIND_NORMAL || other->hidden || !owned_by(other, c->id)) continue;
+        if (dialog && other->focus_order < dialog->focus_order) continue;
+        if (c->hwnd ? !is_disabled(other->id) : has_atom(other->id, A._NET_WM_STATE, A._NET_WM_STATE_MODAL))
+            dialog = other;
+    }
+    return dialog;
+}
+
+/* The user chose W (a click, a taskbar button). As on Windows, a window with
+ * a modal dialog comes to the front with the dialog, which has the keyboard:
+ * the window got it, and Esc no longer closed the dialog. */
+static void focus_chosen(xcb_window_t w)
+{
+    struct client *c = find_client(is_frame(w) ? frame_native(w) : w), *dialog = modal_dialog(c);
+    if (!dialog)
+    {
+        focus(w);
+        return;
+    }
+    if (focused_in_front(dialog->id))
+    {
+        ping(dialog);
+        return;
+    }
+    configure_stack(c->id, XCB_STACK_MODE_ABOVE);
+    raise_owned(c->id, NULL, 0);
+    focus(dialog->id);
+}
+
 /* Focus the most recently focused client that is shown, or else XP's
  * desktop, or nothing. The newest window in the client list is not what
  * went before the active one: after switching back to an older window,
@@ -2072,10 +2127,12 @@ static void unmanage(xcb_window_t window_id)
 {
     struct client *c = find_client(window_id);
     unsigned int before = restacks;
+    xcb_window_t owner = XCB_NONE;
     char name[64];
     list_remove(unmanaged, &unmanaged_count, window_id);
     if (c)
     {
+        if (c->kind == KIND_NORMAL) owner = c->owner;
         for (int i = 0; i < client_count; i++)
             if (clients[i] == c)
             {
@@ -2113,9 +2170,13 @@ static void unmanage(xcb_window_t window_id)
     if (active == window_id)
     {
         /* Focus the next window still shown, not a minimized one (Wine
-         * withdraws a minimized window that it restores, and maps it again). */
+         * withdraws a minimized window that it restores, and maps it again).
+         * After a dialog that is its owner, as on Windows, also when another
+         * window was used more recently. */
         active = 0;
-        focus_visible();
+        c = find_client(owner);
+        if (c && c->kind == KIND_NORMAL && !c->hidden) focus_chosen(owner);
+        else focus_visible();
     }
     if (restacks == before) restack();
     workarea();
@@ -3921,7 +3982,7 @@ static void commands(void)
         if (!strcmp(op, "switch") && c && c->kind == KIND_NORMAL)
         {
             /* Alt+Tab chose this window, which may also be a Wine one. */
-            focus(c->id);
+            focus_chosen(c->id);
         }
         else if (c && c->kind == KIND_NORMAL && !c->hwnd)
         {
@@ -3945,7 +4006,7 @@ static void commands(void)
                 }
             }
             else if (!strcmp(op, "restore")) maximize(c->id, 1);
-            else if (!strcmp(op, "activate")) focus(c->id);
+            else if (!strcmp(op, "activate")) focus_chosen(c->id);
             else if (!strcmp(op, "show")) { if (c->hidden) unhide(c); }
             else if (!strcmp(op, "minimize"))
             {
@@ -4248,7 +4309,7 @@ static void handle_event(xcb_generic_event_t *ev)
             struct client *child = find_client(e->child);
             if (child && child->kind == KIND_NORMAL)
             {
-                focus(e->child);
+                focus_chosen(e->child);
                 xcb_get_geometry_reply_t *g = get_geometry(e->child);
                 if (g)
                 {
@@ -4270,7 +4331,7 @@ static void handle_event(xcb_generic_event_t *ev)
             struct client *c = find_client(e->event);
             if (c && (c->kind == KIND_DESKTOP || c->kind == KIND_DOCK)) focus_shell(e->event, e->time);
             else if (focused_in_front(e->event)) ping(c);
-            else focus(e->event);
+            else focus_chosen(e->event);
             xcb_allow_events(conn, XCB_ALLOW_REPLAY_POINTER, XCB_CURRENT_TIME);
         }
         break;
@@ -4420,7 +4481,11 @@ static void handle_event(xcb_generic_event_t *ev)
             struct client *native = c && c->kind == KIND_PROXY ? find_client(frame_native(c->id)) : NULL;
             /* Wine asks for a frame that it has restored; the user minimized
              * the window meanwhile, which the proxy has yet to follow. */
-            if (!native || !native->hidden || now_ms() >= c->minimize_echo) focus(e->window);
+            if (!native || !native->hidden || now_ms() >= c->minimize_echo)
+            {
+                if (native) focus_chosen(e->window); /* the frame was clicked */
+                else focus(e->window);
+            }
         }
         else if (e->type == A._NET_CLOSE_WINDOW) close_window(e->window);
         else if (e->type == A.WM_CHANGE_STATE && values[0] == 3)
