@@ -193,6 +193,43 @@ scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
   `--dpi` is available; `--theme` is not (Windows 2000's Appearance tab changes the look).
 - Based on yuyukkuri's PR #14. What works and the limits: [docs/win2k.md](../../docs/win2k.md) (Japanese).
 
+## Docker (experimental)
+
+The [Dockerfile](../../Dockerfile) builds win4wine without installing anything on the machine but Docker (23 or later).
+Wine takes long to build the first time; later builds compile only what changed.
+
+**A desktop in the browser**, to try it:
+
+```sh
+docker build --platform linux/amd64 -t win4wine .
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user win4wine
+```
+
+Wait for `Ready` and open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale>. This is the ReactOS shell, which
+needs no ISO. For the others, mount yours (it does not become part of the image) and name the shell, `xp`, `win7` or `win2k`:
+
+```sh
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /path/to/WindowsXPSP3.iso:/media.iso:ro win4wine xp
+```
+
+- The volume `win4wine` keeps the prefixes and your files. A log off ends the container.
+- `-e GEOMETRY=1600x900` sets the screen's size, `-e SHELL_LANG=ja` the ReactOS shell's language (for a new prefix),
+  and `-e VNC_PASSWORD=...` a password. Set one before publishing the port beyond `127.0.0.1`: whoever reaches it controls the
+  session. A VNC viewer can use port 5900 instead.
+- There is no sound, printing, file sharing, lock screen or Wayland session.
+
+**Only the builds**, for another machine: `wine-install`, `bridge` and `bin/w4w`, as they are in a checkout's `.local/`:
+
+```sh
+docker build --target dist --output out .                          # for this machine's processor
+docker build --target dist --output out --platform linux/arm64 .   # for ARM64
+```
+
+For ARM64, `w4w` and the bridge are ARM64 programs and Wine is x86-64's, which runs there under Box64 (next section).
+A processor that is not the building machine's needs QEMU in Docker (Docker Desktop has it; on Linux,
+`docker run --privileged --rm tonistiigi/binfmt --install all`).
+
 ## ARM64 machines (Box64, experimental)
 
 On ARM64 Linux, the Wine built for x86-64 runs under [Box64](https://github.com/ptitSeb/box64).
