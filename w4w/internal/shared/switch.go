@@ -1,0 +1,536 @@
+// Package shared is `w4w shared`: one prefix for the Windows programs, the
+// desktop, the Start menu and the settings of all shells.
+//
+// Each shell keeps a prefix that its own tools make and update (w4w create,
+// w4w win7, ...). No session runs in it: it is the shell's template. The
+// shared prefix is one of these templates plus everything that the user and
+// their programs added. To change the shell, only what the two templates
+// have differently is exchanged (Merge for the registry, plan for files).
+package shared
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/shellprefix"
+	"win4wine/w4w/internal/wineinstall"
+	"win4wine/w4w/internal/xattr"
+)
+
+const patience = 10 * time.Second
+
+const stateDir = ".win4wine"
+
+var hives = []string{"system.reg", "user.reg", "userdef.reg"}
+
+type state struct {
+	Active string `json:"active"`
+}
+
+// step is what a switch does to one path. Each can be done again.
+type step struct {
+	Path  string `json:"path"`           // in the shared prefix
+	Out   string `json:"out,omitempty"`  // where the active shell's file goes
+	Drop  bool   `json:"drop,omitempty"` // it is not needed again: the template has it
+	In    string `json:"in,omitempty"`   // where the next shell's comes from by renaming
+	From  string `json:"from,omitempty"` // or by copying, from its template
+	Entry *Entry `json:"entry,omitempty"`
+}
+
+type plan struct {
+	To      string   `json:"to"`
+	From    string   `json:"from"`
+	Steps   []step   `json:"steps"`
+	Deleted []string `json:"deleted"` // of the shell that is left: its files that the user deleted
+}
+
+func (e Entry) time() time.Time { return time.Unix(0, e.Mtime) }
+
+// copyAttributes copies the user.* attributes (Wine's DOS attributes and
+// access lists).
+func copyAttributes(source, target string) {
+	names, err := xattr.List(source, false)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name, "user.") {
+			if value, err := xattr.Get(source, name, false); err == nil {
+				_ = xattr.Set(target, name, value, false)
+			}
+		}
+	}
+}
+
+func readJSON(path string, v any) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func writeJSON(path string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := writeSynced(path+".new", data); err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
+}
+
+// Prefix is the shared prefix DIR.
+type Prefix struct{ Dir string }
+
+func (p Prefix) in(parts ...string) string {
+	return filepath.Join(append([]string{p.Dir, stateDir}, parts...)...)
+}
+func (p Prefix) layer(shell string, parts ...string) string {
+	return p.in(append([]string{"layers", shell}, parts...)...)
+}
+func (p Prefix) stash(shell, rel string) string { return p.in("stash", shell, rel) }
+
+// Active is the shell whose part is in the prefix, "" for a new one.
+func (p Prefix) Active() (string, error) {
+	var s state
+	err := readJSON(p.in("state.json"), &s)
+	return s.Active, err
+}
+
+// Use puts the part of SHELL, whose template is TEMPLATE, into the prefix.
+func (p Prefix) Use(shell, template string) error {
+	if err := os.MkdirAll(p.in(), 0o755); err != nil {
+		return err
+	}
+	// The wineserver of a session that just ended stays for a few seconds.
+	for end := time.Now().Add(patience); wineinstall.PrefixInUse(p.Dir) && time.Now().Before(end); {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if wineinstall.PrefixInUse(p.Dir) {
+		return exit.Fail("%s is in use", p.Dir)
+	}
+	if wineinstall.PrefixInUse(template) {
+		return exit.Fail("%s is in use", template)
+	}
+	if err := p.finish(); err != nil {
+		return err
+	}
+	active, err := p.Active()
+	if err != nil {
+		return err
+	}
+	if err := drives(template, p.Dir); err != nil {
+		return err
+	}
+	var last Manifest
+	if err := readJSON(p.layer(shell, "files.json"), &last); err != nil {
+		return err
+	}
+	registries := map[string]*Registry{}
+	for _, name := range hives {
+		if registries[name], err = ReadRegistry(filepath.Join(template, name)); err != nil {
+			return err
+		}
+	}
+	moves, links := layout(registries["system.reg"], registries["user.reg"])
+	manifest, err := Scan(template, last, moves, linuxApps(template, registries["system.reg"]))
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		manifest[strings.ToLower(l.Path)] = l
+	}
+	for _, m := range moves {
+		if k := strings.ToLower(m.To); manifest[k].ID == "" {
+			manifest[k] = Entry{Path: m.To, ID: "dir", Mtime: sticky} // a link leads there
+		}
+	}
+	return p.change(active, shell, template, registries, last, manifest)
+}
+
+// drives gives a new prefix the drives of TEMPLATE.
+func drives(template, dir string) error {
+	target := filepath.Join(dir, "dosdevices")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+		return err
+	}
+	entries, err := os.ReadDir(filepath.Join(template, "dosdevices"))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if link, err := os.Readlink(filepath.Join(template, "dosdevices", e.Name())); err == nil {
+			if err := os.Symlink(link, filepath.Join(target, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (p Prefix) change(active, shell, template string, next map[string]*Registry, last, manifest Manifest) error {
+	var old Manifest
+	update := active == shell
+	if active != "" {
+		if err := readJSON(p.layer(active, "files.json"), &old); err != nil {
+			return err
+		}
+	}
+	var deleted []string
+	if !update {
+		if err := readJSON(p.layer(shell, "deleted.json"), &deleted); err != nil {
+			return err
+		}
+	}
+	files, err := p.plan(active, shell, template, old, last, manifest, deleted)
+	if err != nil {
+		return err
+	}
+	// The registry: everything new is written beside the old before the plan
+	// is, which is what makes the change happen.
+	changed := len(files.Steps) > 0 || !update
+	for _, name := range hives {
+		current, err := ReadRegistry(filepath.Join(p.Dir, name))
+		if err != nil {
+			return err
+		}
+		m := &Merge{Current: current, New: next[name], Same: update, Owned: owner(name)}
+		if active == "" {
+			m.Old, m.Same = current, false
+			m.Current.Head = next[name].Head
+		} else if m.Old, err = ReadRegistry(p.layer(active, name)); err != nil {
+			return err
+		}
+		if !update {
+			if m.Saved, err = ReadRegistry(p.layer(shell, "saved", name)); err != nil {
+				return err
+			}
+		}
+		result, saved := m.Run()
+		if err := writeSynced(filepath.Join(p.Dir, name+".win4wine"), result.Bytes()); err != nil {
+			return err
+		}
+		if saved != nil && active != "" {
+			if err := os.MkdirAll(p.layer(active, "saved"), 0o755); err != nil {
+				return err
+			}
+			if err := writeSynced(p.layer(active, "saved", name+".win4wine"), saved.Bytes()); err != nil {
+				return err
+			}
+		}
+		text, err := os.ReadFile(filepath.Join(template, name))
+		if err != nil {
+			return err
+		}
+		had, _ := os.ReadFile(p.layer(shell, name))
+		changed = changed || string(had) != string(text)
+		if err := os.MkdirAll(p.layer(shell), 0o755); err != nil {
+			return err
+		}
+		if err := writeSynced(p.layer(shell, name+".win4wine"), text); err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return p.sweep(shell)
+	}
+	if err := writeJSON(p.layer(shell, "files.json.win4wine"), manifest); err != nil {
+		return err
+	}
+	if err := writeJSON(p.in("plan.json"), files); err != nil {
+		return err
+	}
+	return p.finish()
+}
+
+// sweep removes the new files of a change that is not needed.
+func (p Prefix) sweep(shell string) error {
+	for _, name := range hives {
+		os.Remove(filepath.Join(p.Dir, name+".win4wine"))
+		os.Remove(p.layer(shell, name+".win4wine"))
+	}
+	return nil
+}
+
+// plan is what to do with the files. OLD is the active shell's manifest as it
+// was applied, LAST the next shell's, NEXT the same now.
+func (p Prefix) plan(active, shell, template string, old, last, next Manifest, deleted []string) (*plan, error) {
+	result := &plan{To: shell, From: active, Deleted: []string{}}
+	gone := map[string]bool{}
+	for _, rel := range deleted {
+		gone[rel] = true
+	}
+	keys := map[string]bool{}
+	for k := range old {
+		keys[k] = true
+	}
+	for k := range next {
+		keys[k] = true
+	}
+	order := make([]string, 0, len(keys))
+	for k := range keys {
+		order = append(order, k)
+	}
+	sort.Strings(order)
+	for _, k := range order {
+		o, oOK := old[k]
+		n, nOK := next[k]
+		if oOK && nOK && o.ID == n.ID || oOK && !nOK && o.Mtime == sticky {
+			continue
+		}
+		path := n.Path
+		if !nOK {
+			path = o.Path
+		}
+		target := find(p.Dir, path)
+		rel, _ := filepath.Rel(p.Dir, target)
+		c, err := p.current(target, o)
+		if err != nil {
+			return nil, err
+		}
+		s := step{Path: rel}
+		if active == shell {
+			// The template was updated: what the user changed stays.
+			if oOK && c != o.ID || !oOK && c != "" && c != "dir" {
+				continue
+			}
+			s.Drop = c != "" && (c != "dir" || n.ID != "dir")
+		} else {
+			switch {
+			case c == "dir" || c == "" && !oOK:
+				s.Drop = c == "dir" && n.ID != "dir"
+			case c == "":
+				if o.ID != "dir" {
+					result.Deleted = append(result.Deleted, k)
+				}
+			case oOK && c == o.ID && strings.HasPrefix(c, "link:"):
+				s.Drop = true
+			default:
+				s.Out = p.stash(active, rel)
+			}
+		}
+		if nOK && !gone[k] {
+			e := n
+			s.Entry = &e
+			s.From = filepath.Join(template, n.source())
+			if kept := find(p.stash(shell, ""), rel); active != shell {
+				if id, err := p.current(kept, last[k]); err != nil {
+					return nil, err
+				} else if id != "" && id != "dir" && (id == n.ID || id != last[k].ID) {
+					s.In = kept
+				}
+			}
+		}
+		if !nOK && active != shell {
+			// A file of the user's that gave way to another shell's.
+			kept := find(p.stash(shell, ""), rel)
+			id, err := identify(kept)
+			if err != nil {
+				return nil, err
+			}
+			if id != "" && id != "dir" {
+				s.In, s.From, s.Entry = kept, kept, &Entry{Path: rel, ID: id}
+			}
+		}
+		if s.Out != "" || s.Drop || s.Entry != nil {
+			result.Steps = append(result.Steps, s)
+		}
+	}
+	// A Linux application's shortcut in a folder that goes: the next session
+	// makes it anew where its shell has such things.
+	for _, link := range linuxLinks(p.Dir) {
+		folder := strings.ToLower(filepath.Dir(link))
+		if o, ok := old[folder]; ok && active != shell && o.ID == "dir" && next[folder].ID == "" {
+			result.Steps = append(result.Steps, step{Path: link, Drop: true})
+		}
+	}
+	sort.SliceStable(result.Steps, func(i, j int) bool {
+		return strings.ToLower(result.Steps[i].Path) < strings.ToLower(result.Steps[j].Path)
+	})
+	return result, nil
+}
+
+// current is what is in the file PATH, without reading it when it is still
+// the file WAS.
+func (p Prefix) current(path string, was Entry) (string, error) {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && was.Mtime != 0 &&
+		info.Size() == was.Size && info.ModTime().UnixNano() == was.Mtime {
+		return was.ID, nil
+	}
+	return identify(path)
+}
+
+// finish does what plan.json says, if there is one: a change that was
+// decided, and maybe begun before the power went.
+func (p Prefix) finish() error {
+	data, err := os.ReadFile(p.in("plan.json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var todo plan
+	if err := json.Unmarshal(data, &todo); err != nil {
+		return err
+	}
+	for _, s := range todo.Steps {
+		if err := stop(); err != nil {
+			return err
+		}
+		if s.Out != "" {
+			if _, err := os.Lstat(s.Out); os.IsNotExist(err) {
+				if err := os.MkdirAll(filepath.Dir(s.Out), 0o755); err != nil {
+					return err
+				}
+				if err := os.Rename(filepath.Join(p.Dir, s.Path), s.Out); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+		}
+	}
+	// Folders after what was in them.
+	for i := len(todo.Steps) - 1; i >= 0; i-- {
+		s := todo.Steps[i]
+		if err := stop(); err != nil {
+			return err
+		}
+		if s.Drop && (s.Entry == nil || s.Entry.ID == "dir" || strings.HasPrefix(s.Entry.ID, "link:")) {
+			err := os.Remove(filepath.Join(p.Dir, s.Path))
+			if err != nil && !os.IsNotExist(err) && !isErrno(err, syscall.ENOTEMPTY) {
+				return err
+			}
+		}
+	}
+	for _, s := range todo.Steps {
+		if err := stop(); err != nil {
+			return err
+		}
+		if s.Entry == nil {
+			continue
+		}
+		target := filepath.Join(p.Dir, s.Path)
+		if s.In != "" {
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			err := os.Rename(s.In, target)
+			if err == nil {
+				continue
+			}
+			if !os.IsNotExist(err) {
+				return err
+			}
+			if _, err := os.Lstat(target); err == nil {
+				continue // renamed before
+			}
+		}
+		if info, err := os.Lstat(target); err == nil && info.IsDir() && s.Entry.ID != "dir" {
+			continue // a folder with the user's files is in its place
+		}
+		if err := install(s.From, target, *s.Entry); err != nil {
+			return fmt.Errorf("%s: %w", s.Path, err)
+		}
+	}
+	if err := renameNew(p.layer(todo.To, "files.json")); err != nil {
+		return err
+	}
+	for _, name := range hives {
+		paths := []string{filepath.Join(p.Dir, name), p.layer(todo.To, name)}
+		if todo.From != "" && todo.From != todo.To {
+			paths = append(paths, p.layer(todo.From, "saved", name))
+		}
+		for _, path := range paths {
+			if err := stop(); err != nil {
+				return err
+			}
+			if err := renameNew(path); err != nil {
+				return err
+			}
+		}
+	}
+	if todo.From != "" && todo.From != todo.To {
+		if err := writeJSON(p.layer(todo.From, "deleted.json"), todo.Deleted); err != nil {
+			return err
+		}
+	}
+	if err := writeJSON(p.in("state.json"), state{todo.To}); err != nil {
+		return err
+	}
+	if err := stop(); err != nil {
+		return err
+	}
+	return os.Remove(p.in("plan.json"))
+}
+
+func renameNew(path string) error {
+	if err := os.Rename(path+".win4wine", path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// interrupt is the test's: it says to stop here, as if the power went.
+var interrupt func() bool
+
+func stop() error {
+	if interrupt != nil && interrupt() {
+		return fmt.Errorf("interrupted")
+	}
+	return nil
+}
+
+func isErrno(err error, want syscall.Errno) bool {
+	e, ok := err.(*fs.PathError)
+	return ok && e.Err == want
+}
+
+// Main runs `w4w shared`.
+func Main(args []string) int {
+	const usage = "usage: w4w shared use PREFIX SHELL TEMPLATE | active PREFIX"
+	switch {
+	case len(args) == 4 && args[0] == "use":
+		template, err := filepath.Abs(args[3])
+		if err == nil && !shellprefix.IsFile(filepath.Join(template, "system.reg")) {
+			err = fmt.Errorf("%s is not a prefix", template)
+		}
+		dir, e := filepath.Abs(args[1])
+		if err == nil {
+			err = e
+		}
+		if err == nil {
+			err = Prefix{dir}.Use(args[2], template)
+		}
+		if err != nil {
+			panic(exit.Fail("%v", err))
+		}
+	case len(args) == 2 && args[0] == "active":
+		active, err := Prefix{args[1]}.Active()
+		if err != nil {
+			panic(exit.Fail("%v", err))
+		}
+		fmt.Println(active)
+	default:
+		panic(&exit.Error{Code: 2, Msg: usage})
+	}
+	return 0
+}

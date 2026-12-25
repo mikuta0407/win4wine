@@ -24,6 +24,7 @@ import (
 	"win4wine/w4w/internal/progress"
 	"win4wine/w4w/internal/reactos"
 	"win4wine/w4w/internal/scripttools"
+	"win4wine/w4w/internal/shared"
 	"win4wine/w4w/internal/sharerights"
 	"win4wine/w4w/internal/showrights"
 	"win4wine/w4w/internal/stage"
@@ -78,6 +79,7 @@ var commands = []command{
 	{"xp-session-config", "xp.sh's session settings", scripttools.XPSessionConfig},
 	{"greeter-dpi", "scripts/setup.sh's greeter DPI", scripttools.GreeterDPI},
 	{"xattr-probe", "scripts/setup.sh's ea_inode check", scripttools.XattrProbe},
+	{"shared", "one prefix for the programs of all shells", shared.Main},
 	{"wine-install", "replace .local/wine-install once nothing runs from it", wineinstall.Main},
 	{"extract-version", "EXTRACT_VERSION of extract-win7 and extract-win2k", scripttools.ExtractVersion},
 }
