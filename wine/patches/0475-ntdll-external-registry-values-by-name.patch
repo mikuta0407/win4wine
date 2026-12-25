@@ -1,0 +1,231 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Get all values of a registry key when a second one is read
+
+Purpose: programs start faster, above all Windows 7's Explorer, which starts as a
+process of its own for "explorer.exe FOLDER".
+Wine before: each value was a request to the server. Windows 7's Explorer reads
+some seventeen values of each folder type and its views, half of them not there:
+7100 requests of its 17400 while it starts. Keys whose path is longer than 124
+characters, created keys and those of a hive's root were not remembered at all.
+Change: the second value that is read of a key brings all of them (the list of
+0426, up to 32 KB), and the others, and those that are not there, are answered from
+it until some key or value changes. That holds for each handle that this process
+opened or created.
+Evidence: tests/registry-values-by-name.c: 4164 answers (classes, buffer sizes,
+other case, changes by this and another process, 40 keys in turn, bad pointers,
+rights, closed and deleted keys) are the same with and without this, 32 and 64
+bit. Explorer's reads of values: 7100 -> 1400 requests.
+With the next patch, "explorer.exe FOLDER" shows its window after 680 instead of
+860 ms (medians in a virtual machine).
+Scope: the external shells.
+---
+ dlls/ntdll/unix/registry.c |  134 +++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 131 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ntdll/unix/registry.c b/dlls/ntdll/unix/registry.c
+--- a/dlls/ntdll/unix/registry.c
++++ b/dlls/ntdll/unix/registry.c
+@@ -75,6 +75,8 @@ NTSTATUS open_hkcu_key( const char *path, HANDLE *key )
+ }
+ 
+ 
++static void add_read_handle( HANDLE handle );
++
+ /******************************************************************************
+  *              NtCreateKey  (NTDLL.@)
+  */
+@@ -114,6 +116,7 @@ NTSTATUS WINAPI NtCreateKey( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
+     {
+         if (dispos) *dispos = REG_CREATED_NEW_KEY;
+     }
++    if (!ret) add_read_handle( *key );
+ 
+     TRACE( "<- %p\n", *key );
+     free( objattr );
+@@ -236,7 +239,8 @@ static void add_missing_key( const struct missing_key *key )
+ 
+ #define KEY_HANDLES MISSING_KEY_ROOTS
+ 
+-enum key_handle_state { KEY_HANDLE_UNKNOWN, KEY_HANDLE_OPEN, KEY_HANDLE_ASIDE };
++/* one that is KEY_HANDLE_READ is not set aside, but its values are remembered */
++enum key_handle_state { KEY_HANDLE_UNKNOWN, KEY_HANDLE_OPEN, KEY_HANDLE_ASIDE, KEY_HANDLE_READ };
+ 
+ static LONG key_handle_states[KEY_HANDLES];
+ static struct missing_key opened_keys[KEY_HANDLES];  /* what an open or set aside handle was opened by */
+@@ -257,6 +261,16 @@ static void add_key_handle( HANDLE handle, const struct missing_key *key )
+     __atomic_store_n( &key_handle_states[index], KEY_HANDLE_OPEN, __ATOMIC_SEQ_CST );
+ }
+ 
++/* a new handle that has to be closed when it is closed */
++static void add_read_handle( HANDLE handle )
++{
++    UINT_PTR index = (UINT_PTR)handle >> 2;
++
++    if (index >= KEY_HANDLES || !win4wine_external_shell()) return;
++    missing_keys_forget_root( handle );  /* another process may have closed the one before */
++    __atomic_store_n( &key_handle_states[index], KEY_HANDLE_READ, __ATOMIC_SEQ_CST );
++}
++
+ /* the handle has to be closed when it is closed */
+ void forget_key_handle( HANDLE handle )
+ {
+@@ -310,6 +324,7 @@ BOOL set_key_aside( HANDLE *handle, NTSTATUS *status )
+     switch (__atomic_load_n( &key_handle_states[index], __ATOMIC_SEQ_CST ))
+     {
+     case KEY_HANDLE_UNKNOWN:
++    case KEY_HANDLE_READ:
+         return FALSE;
+     case KEY_HANDLE_ASIDE:
+         *status = STATUS_INVALID_HANDLE;
+@@ -402,8 +417,12 @@ static BOOL known_value_init( struct known_value *value, HANDLE handle, const UN
+     if (!win4wine_external_shell()) return FALSE;
+     if (!index || index >= KEY_HANDLES || ((UINT_PTR)handle & 3)) return FALSE;
+     if (name->Length > sizeof(value->name)) return FALSE;
+-    /* closed, as far as the caller should know */
+-    if (__atomic_load_n( &key_handle_states[index], __ATOMIC_SEQ_CST ) != KEY_HANDLE_OPEN) return FALSE;
++    switch (__atomic_load_n( &key_handle_states[index], __ATOMIC_SEQ_CST ))
++    {
++    case KEY_HANDLE_UNKNOWN:
++    case KEY_HANDLE_ASIDE:  /* closed, as far as the caller should know */
++        return FALSE;
++    }
+     changes = get_shared_changes( user_shared_data );
+     value->handle = handle;
+     value->use    = __atomic_load_n( &missing_key_roots[index], __ATOMIC_SEQ_CST );
+@@ -567,6 +586,101 @@ static void value_enumerated( const struct known_value *id, ULONG index )
+     pthread_mutex_unlock( &missing_keys_mutex );
+ }
+ 
++/* The values of keys that are read by name (win4wine). Who reads a second value
++ * of a key will read more, and as many that are not there: Windows 7's Explorer
++ * reads some seventeen of each folder type. They come in one reply too. */
++
++#define QUERIED_KEYS 16
++
++static struct queried_key
++{
++    struct known_value id;        /* the key and the counts, without a name */
++    BOOL               listed;    /* data has been asked for */
++    BOOL               complete;  /* a value that is not in data is not there */
++    ULONG              count;     /* number of values in data */
++    char              *data;
++} queried_keys[QUERIED_KEYS];
++
++static BOOL same_name( const WCHAR *a, const WCHAR *b, ULONG len )
++{
++    ULONG i;
++
++    for (i = 0; i < len / sizeof(WCHAR); i++)
++        if (a[i] != b[i] && towupper( a[i] ) != towupper( b[i] )) return FALSE;
++    return TRUE;
++}
++
++/* look the value up in the list of its key, and get that for the second value;
++ * FALSE if the server has to be asked. Only as much of the data as fits. */
++static BOOL get_queried_value( const struct known_value *id, void *data, ULONG size,
++                               NTSTATUS *status, int *type, ULONG *total )
++{
++    struct queried_key *key = &queried_keys[((UINT_PTR)id->handle >> 2) % QUERIED_KEYS];
++    const struct key_value_list_entry *entry;
++    BOOL list, ret = FALSE;
++    ULONG i, pos;
++
++    if (pthread_mutex_trylock( &missing_keys_mutex )) return FALSE;
++    if (!same_known_key( &key->id, id ))
++    {
++        free( key->data );
++        memset( key, 0, sizeof(*key) );
++        key->id = *id;
++        goto done;
++    }
++    if ((list = !key->listed)) key->listed = TRUE;
++    if (list)
++    {
++        char *buffer;
++        ULONG count = 0, count_all = 0, len = 0;
++
++        /* the server does not wait for anything here */
++        if (!(buffer = malloc( LISTED_VALUES_SIZE ))) goto done;
++        SERVER_START_REQ( enum_key_value )
++        {
++            req->hkey       = wine_server_obj_handle( id->handle );
++            req->index      = 0;
++            req->info_class = KEY_VALUE_LIST_INFORMATION;
++            wine_server_set_reply( req, buffer, LISTED_VALUES_SIZE );
++            if (!(*status = wine_server_call( req )))
++            {
++                count     = reply->type;
++                count_all = reply->total;
++                len       = wine_server_reply_size( reply );
++            }
++        }
++        SERVER_END_REQ;
++        key->count    = count;
++        key->complete = *status == STATUS_NO_MORE_ENTRIES || (!*status && count == count_all);
++        if (!count || !(key->data = realloc( buffer, len ))) key->data = buffer;
++    }
++    for (i = pos = 0; i < key->count; i++)
++    {
++        entry = (const struct key_value_list_entry *)(key->data + pos);
++        if (entry->namelen == id->len && same_name( (const WCHAR *)(entry + 1), id->name, id->len ))
++        {
++            ULONG copy = data ? min( size, entry->datalen ) : 0;
++
++            if (copy && !virtual_check_buffer_for_write( data, copy )) goto done;
++            if (copy) memcpy( data, (const char *)(entry + 1) + entry->namelen, copy );
++            *status = STATUS_SUCCESS;
++            *type   = entry->type;
++            *total  = entry->datalen;
++            ret = TRUE;
++            goto done;
++        }
++        pos += key_value_list_entry_size( entry->namelen, entry->datalen );
++    }
++    if (key->complete)
++    {
++        *status = STATUS_OBJECT_NAME_NOT_FOUND;
++        ret = TRUE;
++    }
++done:
++    pthread_mutex_unlock( &missing_keys_mutex );
++    return ret;
++}
++
+ /******************************************************************************
+  *              NtOpenKeyEx  (NTDLL.@)
+  */
+@@ -611,6 +725,7 @@ NTSTATUS WINAPI NtOpenKeyEx( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
+     SERVER_END_REQ;
+     if (remember && ret == STATUS_OBJECT_NAME_NOT_FOUND) add_missing_key( &missing );
+     if (remember && !ret && !hive && !(attributes & OBJ_INHERIT)) add_key_handle( *key, &missing );
++    else if (!ret) add_read_handle( *key );
+     TRACE("<- %p\n", *key);
+     return ret;
+ }
+@@ -964,6 +1079,9 @@ NTSTATUS WINAPI NtQueryValueKey( HANDLE handle, const UNICODE_STRING *name,
+     unsigned int fixed_size, min_size;
+     struct known_value value;
+     BOOL remember;
++    NTSTATUS status;
++    ULONG total;
++    int type;
+ 
+     TRACE( "(%p,%s,%d,%p,%d)\n", handle, debugstr_us(name), info_class, info, length );
+ 
+@@ -1019,6 +1137,16 @@ NTSTATUS WINAPI NtQueryValueKey( HANDLE handle, const UNICODE_STRING *name,
+         return length < *result_len ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+     }
+ 
++    if (remember && get_queried_value( &value, data_ptr, length > fixed_size ? length - fixed_size : 0,
++                                       &status, &type, &total ))
++    {
++        if (status) return status;
++        copy_key_value_info( info_class, info, length, type, name->Length, total );
++        *result_len = fixed_size + (info_class == KeyValueBasicInformation ? 0 : total);
++        if (length < min_size) return STATUS_BUFFER_TOO_SMALL;
++        return length < *result_len ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
++    }
++
+     SERVER_START_REQ( get_key_value )
+     {
+         req->hkey = wine_server_obj_handle( handle );
