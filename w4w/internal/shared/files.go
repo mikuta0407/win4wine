@@ -146,13 +146,45 @@ func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manif
 			e.Attr = attributes(path)
 		}
 		key := strings.ToLower(e.Path)
-		if had, ok := m[key]; ok && (had.ID == "dir" && e.ID != "dir" || strings.EqualFold(had.source(), rel)) {
-			return nil // a folder of the common layout wins over a link in its place
+		if had, ok := m[key]; ok && (had.outside() || had.ID == "dir" && e.ID != "dir" && !e.outside() ||
+			strings.EqualFold(had.source(), rel)) {
+			// A folder of the common layout wins over a link in its place, and
+			// Wine's link to the user's own folder over both.
+			return nil
 		}
 		m[key] = e
 		return nil
 	})
+	m.spare()
 	return m, err
+}
+
+// outside is whether E is a link to a folder outside of the prefix, as Wine
+// makes them for the desktop, pictures and so on in the user's home.
+func (e Entry) outside() bool { return strings.HasPrefix(e.ID, "link:/") }
+
+// spare keeps a template's own files out of the user's home: Windows 2000 has
+// its folder of the desktop where the common layout has the link. What is in
+// there goes to the desktop of all users.
+func (m Manifest) spare() {
+	for low, link := range m {
+		if !link.outside() {
+			continue
+		}
+		for k, e := range m {
+			rest, ok := strings.CutPrefix(k, low+"/")
+			if !ok {
+				continue
+			}
+			delete(m, k)
+			const public = "drive_c/users/Public/Desktop/"
+			to := strings.ToLower(public) + rest
+			if _, had := m[to]; !had && filepath.Base(low) == "desktop" && rest != "desktop.ini" {
+				e.From, e.Path = e.source(), public+e.Path[len(low)+1:]
+				m[to] = e
+			}
+		}
+	}
 }
 
 // find is REL below ROOT with the case that the folders on the disk have.

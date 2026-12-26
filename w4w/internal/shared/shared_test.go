@@ -204,6 +204,51 @@ func TestProfiles(t *testing.T) {
 	check(t, p.Dir, "drive_c/users/me/Desktop/shell.lnk", "(none)")
 }
 
+// Wine makes the desktop a link to the one in the user's home, where that is.
+// It stays in Windows 2000, whose own shortcuts do not go to the home.
+func TestDesktopAtHome(t *testing.T) {
+	p, a, _ := templates(t)
+	k, home := filepath.Join(filepath.Dir(a), "k"), t.TempDir()
+	const folders = "\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\Shell Folders] 1\n"
+	const me = `C:\\Documents and Settings\\me\\`
+	const all = `C:\\Documents and Settings\\All Users\\`
+	for _, own := range []string{"\\x30c7\\x30b9", "Aaa"} { // after and before Wine's Desktop
+		name := map[string]string{"Aaa": "Aaa"}[own]
+		if name == "" {
+			name = "デス"
+		}
+		put(t, k, map[string]string{
+			"userdef.reg": hive(""), "dosdevices/.keep": "",
+			"user.reg":   hive(folders + `"AppData"="` + me + "Application Data\"\n\"Desktop\"=\"" + me + own + "\"\n"),
+			"system.reg": hive(folders + `"Common AppData"="` + all + "Application Data\"\n\"Common Desktop\"=\"" + all + own + "\"\n"),
+			"drive_c/Documents and Settings/me/" + name + "/shell.lnk":   "k",
+			"drive_c/Documents and Settings/me/" + name + "/desktop.ini": "ini",
+		})
+		put(t, a, map[string]string{"drive_c/users/me/a.txt": "a"})
+		put(t, home, map[string]string{"memo.txt": "memo"})
+		for _, dir := range []string{a + "/drive_c/users/me", k + "/drive_c/Documents and Settings/me"} {
+			os.Remove(dir + "/Desktop")
+			if err := os.Symlink(home, dir+"/Desktop"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < 2; i++ {
+			use(t, p, "a", a)
+			check(t, p.Dir, "drive_c/users/me/Desktop/memo.txt", "memo")
+			check(t, p.Dir, "drive_c/users/Public/Desktop/shell.lnk", "(none)")
+			use(t, p, "win2k", k)
+			check(t, p.Dir, "drive_c/Documents and Settings/me/"+name+"/memo.txt", "memo")
+			check(t, p.Dir, "drive_c/users/Public/Desktop/shell.lnk", "k")
+			if entries, _ := os.ReadDir(home); len(entries) != 1 {
+				t.Errorf("%d files at home", len(entries))
+			}
+		}
+		if err := os.RemoveAll(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The Linux applications' shortcuts do not keep a folder of the shell that is left.
 func TestLinuxApps(t *testing.T) {
 	p, a, b := templates(t)
