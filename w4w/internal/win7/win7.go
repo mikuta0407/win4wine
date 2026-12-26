@@ -303,6 +303,13 @@ func fontsCurrent(dest, lang string) bool {
 	return true
 }
 
+// fontsSettled tells whether the fonts need no update before this login. In a
+// session of another locale than the prefix's Wine clears the font links at
+// each start, and an update here would only be undone, at every login.
+func fontsSettled(dest, lang string) bool {
+	return shellprefix.OtherLocale(locales[lang]) || fontsCurrent(dest, lang)
+}
+
 // mtime is str(int(path.stat().st_mtime)).
 func mtime(info os.FileInfo) string {
 	t := info.ModTime()
@@ -386,7 +393,7 @@ func stage(dest, wine string) {
 	accounts(p)
 	shellprefix.MarkFolders(dest)
 	versionString := strconv.Itoa(VERSION)
-	if wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsCurrent(dest, p.Lang) {
+	if wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsSettled(dest, p.Lang) {
 		p.placeFiles()
 		return
 	}

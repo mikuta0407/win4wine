@@ -120,7 +120,7 @@ XP's is `~/.config/win4wine/session.json`; the other shells' are in [the table a
 
 | Key | Default | Meaning |
 |---|---|---|
-| `locale` | the shell's language | the locale (`ja_JP.UTF-8` and so on) |
+| `locale` | the shell's language | the locale (`ja_JP.UTF-8` and so on). Windows 7 starts only in the language of its medium, or in any locale with an English medium (otherwise the log and the recovery terminal name the locale that works) |
 | `input_method` | `fcitx5` for Japanese | the Japanese input method; none without this key |
 | `linux_font` | `MS UI Gothic` for Japanese, `Tahoma` for English | Linux applications' font; `null` leaves it alone |
 | `cursor_theme` | `win4wine-xp` | the cursor theme; `null` leaves it alone |
