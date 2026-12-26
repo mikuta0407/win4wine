@@ -327,6 +327,8 @@ func stage(dest, wineArg string) {
 		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		// Nothing changed, but a first wineboot or an update may have replaced files.
 		p.placeFiles()
+		// The session's own prefix update makes them as well.
+		dropVistaFolders(filepath.Join(dest, "drive_c/Documents and Settings"), winerun.LoginName())
 		if legacyCommonFolders(dest) {
 			fmt.Println("Restoring the Windows 2000 common profile folders")
 			func() {
