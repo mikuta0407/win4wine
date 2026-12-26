@@ -55,6 +55,17 @@ func WineOutdated(prefix, wine string) bool {
 	return text != time
 }
 
+// HoldWineUpdate keeps Wine from updating an outdated PREFIX by itself until
+// a later UpdateWine does it: .update-timestamp says Updating, as during the
+// update. For work that has its own place for the update (XP's additions
+// register XP's DLLs first, and Wine's registrations have to come after them).
+func HoldWineUpdate(prefix, wine string) error {
+	if !WineOutdated(prefix, wine) {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(prefix, ".update-timestamp"), []byte(Updating+"\n"), 0o666)
+}
+
 // UpdateWine brings PREFIX up to date with WINE, once. RUN runs wine with
 // the arguments it is given and returns when that has ended; an error (or a
 // panic) leaves the update as not done.

@@ -780,12 +780,12 @@ func InstallIE(assets, prefix, wine string) {
 	}
 	env := wineEnv(prefix, "WINEDLLOVERRIDES=mscoree=")
 	// Bring the prefix up to date with this Wine first.
-	if shellprefix.WineOutdated(prefix, wine) {
-		must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
-			xputil.Run(env, true, 0, append([]string{wine}, args...)...)
-			return nil
-		}))
-	}
+	// Always: Wine's registrations come after those of XP's DLLs that the
+	// additions made before this, where both write the same values.
+	must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+		xputil.Run(env, false, 0, append([]string{wine}, args...)...)
+		return nil
+	}))
 	wineserver := filepath.Join(filepath.Dir(xputil.Which(wine)), "wineserver")
 	// Then with the wineserver stopped (KnownDlls), XP's files go in place.
 	xputil.Run(env, false, 0, wineserver, "-k")

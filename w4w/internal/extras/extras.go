@@ -1575,16 +1575,11 @@ func apply(prefix, wine string) error {
 	xpExplorer()
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
 	language := configLanguage(config)
-	// A prefix of another Wine build is brought up to date first, once: the
-	// first regedit below would have Wine start that update by itself, which
-	// waits five minutes at most and counts as done even when cut off.
-	if shellprefix.WineOutdated(prefix, wine) {
-		fmt.Println("* Updating the prefix to this Wine")
-		must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
-			xputil.Run(e, true, 900*time.Second, append([]string{wine}, args...)...)
-			return nil
-		}))
-	}
+	// A prefix of another Wine build: the first regedit below would have Wine
+	// start the update by itself, and InstallIE's update, which has to come
+	// after XP's registrations, would do all of it again. That one is the
+	// only one: until then Wine leaves the prefix as it is.
+	must(shellprefix.HoldWineUpdate(prefix, wine))
 	fmt.Println("* XP Explorer additions: files")
 	stop(wine, prefix)
 	copyFiles(assets, prefix)

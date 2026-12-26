@@ -198,3 +198,36 @@ func TestWineOutdated(t *testing.T) {
 		t.Errorf("without a wine.inf: %q", got)
 	}
 }
+
+func TestHoldWineUpdate(t *testing.T) {
+	dir := t.TempDir()
+	wine := filepath.Join(dir, "wine/bin/wine")
+	inf := filepath.Join(dir, "wine/share/wine/wine.inf")
+	prefix := filepath.Join(dir, "prefix")
+	for _, d := range []string{filepath.Dir(wine), filepath.Dir(inf), prefix} {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(wine, []byte("#!/bin/sh\n"), 0o777)
+	os.WriteFile(inf, nil, 0o666)
+	stamp := filepath.Join(prefix, ".update-timestamp")
+	read := func() string { data, _ := os.ReadFile(stamp); return strings.TrimSpace(string(data)) }
+	// Outdated: held, and still counted as outdated.
+	os.WriteFile(stamp, []byte("1\n"), 0o666)
+	if err := HoldWineUpdate(prefix, wine); err != nil || read() != Updating || !WineOutdated(prefix, wine) {
+		t.Fatalf("outdated prefix: %v %q", err, read())
+	}
+	// The user's own "disable" stays.
+	os.WriteFile(stamp, []byte("disable\n"), 0o666)
+	if err := HoldWineUpdate(prefix, wine); err != nil || read() != "disable" {
+		t.Fatalf("disabled prefix: %v %q", err, read())
+	}
+	// Up to date: nothing changes.
+	info, _ := os.Stat(inf)
+	now := strconv.FormatInt(info.ModTime().Unix(), 10)
+	os.WriteFile(stamp, []byte(now+"\n"), 0o666)
+	if err := HoldWineUpdate(prefix, wine); err != nil || read() != now {
+		t.Fatalf("current prefix: %v %q", err, read())
+	}
+}
