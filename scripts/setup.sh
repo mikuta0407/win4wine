@@ -401,7 +401,8 @@ debian_install() {
     missing=()
     for package in "$@"; do
         [[ -n $package ]] || continue
-        dpkg-query -W -f='${Status}\n' "$package" "${package}t64" 2>/dev/null | grep -q 'install ok installed' ||
+        # (dpkg-query fails when it does not know one of the two names)
+        [[ $(dpkg-query -W -f='${Status}\n' "$package" "${package}t64" 2>/dev/null) == *'install ok installed'* ]] ||
             missing+=("$package")
     done
     if ((${#missing[@]} == 0)); then
@@ -467,7 +468,7 @@ else
         # (plugins-ugly has the ASF reader of .wma files, libav their decoder)
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav
         # extraction, prefix creation
-        cabextract p7zip-full xvfb xauth
+        cabextract xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
         # Mouse Properties' settings (xinput)
         xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm
@@ -518,6 +519,8 @@ else
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    # 7z: newer releases have it in 7zip, which only provides p7zip-full
+    command -v 7z >/dev/null || packages+=(p7zip-full)
     # A sound server for Wine and the session's sounds and volume, where a
     # minimal system (a server or cloud image) has none
     command -v pipewire-pulse >/dev/null || command -v pulseaudio >/dev/null ||
