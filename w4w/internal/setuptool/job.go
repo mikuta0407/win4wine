@@ -364,10 +364,12 @@ func (t *Tool) setup(b *broker, j *Job, s *shell, k, n int) error {
 			args = append(args, "--dpi", strconv.Itoa(dpi))
 		}
 	}
-	// The login screen of this shell too, where win4wine's are used; and its
-	// Wayland session where it has one, or the new shell's when others do.
-	if t.exists(seat) && (add || t.exists("/usr/share/xgreeters/"+s.key+"-greeter.desktop")) {
-		args = append(args, "--greeter")
+	// The login screen of this shell too, where win4wine's are used: also of a
+	// shell set up without one, which could not be switched to with its screen.
+	// The one shown stays (the end of run changes it). And its Wayland session
+	// where it has one, or the new shell's when others do.
+	if t.exists(seat) {
+		args = append(args, "--greeter-keep")
 	}
 	for _, other := range shells {
 		if (add || other.key == s.key) && t.exists("/usr/share/wayland-sessions/"+other.session+"-wayland.desktop") {
@@ -470,7 +472,8 @@ func (t *Tool) run(j *Job) error {
 			return err
 		}
 	}
-	// Each shell's setup made its login screen the present one.
+	// The login screen shown is still the one from before (and after a version
+	// whose setup made each shell's the present one, it is again).
 	if j.Kind == "add" && j.Switch {
 		login = j.Session
 		t.remember(j.Session)
@@ -482,7 +485,7 @@ func (t *Tool) run(j *Job) error {
 			return err
 		}
 		c.Path = t.state("bin/sudo")
-		if out, err := c.CombinedOutput(); err != nil {
+		if out, err := c.CombinedOutput(); err != nil && !isNoScreen(err) {
 			fmt.Printf("login-screen %s: %v %s\n", login, err, out)
 			return errors.New(w.say("ログイン画面を変更できませんでした。", "The login screen could not be changed."))
 		}

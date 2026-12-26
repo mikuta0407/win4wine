@@ -225,6 +225,11 @@ static const struct { const char *session, *greeter; } SHELLS[] = {
 #define SEAT "/etc/lightdm/lightdm.conf.d/95-xp-greeter.conf"
 #define GREETERS "/usr/share/xgreeters/"
 
+/* login-screen's status when the session's shell has no login screen installed:
+ * its files come with scripts/setup.sh, which this action, asked for without a
+ * password, does not run. */
+#define NO_SCREEN 3
+
 static const char *root = "";
 
 static bool exists(const char *path)
@@ -283,7 +288,7 @@ static int login_screen(const char *session)
         return fail("/etc/win4wine/login-session");
     snprintf(path, sizeof(path), GREETERS "%s-greeter.desktop", greeter);
     if (!exists(path))
-        return 0; /* its login screen is not installed: the present one stays */
+        return NO_SCREEN; /* the present one stays, and starts this session */
     snprintf(text, sizeof(text),
              "[Desktop Entry]\nName=win4wine logon screen\nComment=LightDM greeter drawn like the shell in use\n"
              "Exec=/usr/local/libexec/win4wine-%s-greeter\nType=Application\n", greeter);

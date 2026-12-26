@@ -845,6 +845,7 @@ static INT_PTR CALLBACK main_procedure(HWND hwnd, UINT message, WPARAM wparam, L
     struct reply *reply = (struct reply *)lparam;
     NMHDR *notice = (NMHDR *)lparam;
     TCITEMW tab = { .mask = TCIF_TEXT };
+    WCHAR told[1024];
     HWND tabs;
     RECT rect;
     int i;
@@ -949,6 +950,9 @@ static INT_PTR CALLBACK main_procedure(HWND hwnd, UINT message, WPARAM wparam, L
         case OP_SWITCH:
         case OP_SWITCH_NOW:
             if (refused(hwnd, reply)) break;
+            /* Done, with something to know: the login screen that stays. */
+            if (value(reply, "notice", told, ARRAYSIZE(told)))
+                MessageBoxW(hwnd, told, T("win4wine の設定", "win4wine Settings"), MB_OK | MB_ICONINFORMATION);
             if (wparam == OP_SWITCH_NOW) log_off();
             else ask(hwnd, OP_STATUS, L"status", NULL);
             break;
