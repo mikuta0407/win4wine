@@ -113,7 +113,8 @@
  * that key and activates it; the profile goes again only when NetworkManager
  * says that the activation failed, not when it is merely slow. Exit status 0
  * when connected, 4 when NetworkManager was still at it after 60 seconds
- * (WIN4WINE_WIFI_WAIT), otherwise 1 with error=NetworkManager's words on the
+ * (WIN4WINE_WIFI_WAIT), 5 when the access point did not accept the key (known
+ * within seconds; the profile goes), otherwise 1 with error=NetworkManager's words on the
  * standard output. wifi-disconnect SSID takes down the active connection of
  * that network, whatever its profile is called. wifi-active prints the SSID
  * of each activated wireless connection.
@@ -2233,11 +2234,13 @@ static bool neigh_flush(const char *name)
 static char *nm_words(const char *err)
 {
     char **lines = g_strsplit(err ? err : "", "\n", -1), *words = NULL;
-    for (guint i = g_strv_length(lines); i-- > 0 && !words;) {
-        const char *line = g_strstrip(lines[i]);
-        if (*line)
-            words = g_strdup(g_str_has_prefix(line, "Error: ") ? line + 7 : line);
-    }
+    /* Its "Error:" line, which a "Hint:" may follow; else the last line. */
+    for (guint i = 0; lines[i] && !words; i++)
+        if (g_str_has_prefix(g_strstrip(lines[i]), "Error: "))
+            words = g_strdup(lines[i] + 7);
+    for (guint i = g_strv_length(lines); i-- > 0 && !words;)
+        if (*g_strstrip(lines[i]))
+            words = g_strdup(lines[i]);
     g_strfreev(lines);
     return words ? words : g_strdup("");
 }
@@ -2293,12 +2296,46 @@ static char **wifi_profiles(const char *ssid, bool active, bool activated_only)
     return found;
 }
 
-/* nmcli with ARGV, INPUT on its standard input: its exit status, or -1; ERR
- * gets what it wrote to its standard error. */
-static int nmcli_input(char **argv, const char *input, char **err)
+/* NetworkManager's state of the device that has the connection UUID (50
+ * configuring, which is where it associates; 70 getting its addresses; 100
+ * connected), or -1 when no device has it. */
+static int wifi_device_state(const char *uuid)
+{
+    char *out = NULL, *device = NULL;
+    int state = -1;
+    if (!nmcli(&out, NULL, "-t", "-f", "CON-UUID,DEVICE", "device", "status", NULL)) {
+        char **lines = g_strsplit(out, "\n", -1);
+        for (char **line = lines; *line && !device; line++)
+            if (g_str_has_prefix(*line, uuid) && (*line)[strlen(uuid)] == ':')
+                device = g_strdup(g_strstrip(*line + strlen(uuid) + 1));
+        g_strfreev(lines);
+    }
+    g_free(out);
+    out = NULL;
+    if (device && !nmcli(&out, NULL, "-t", "-f", "GENERAL.STATE", "device", "show", device, NULL) &&
+        g_str_has_prefix(out, "GENERAL.STATE:"))
+        state = atoi(out + strlen("GENERAL.STATE:"));
+    g_free(out);
+    g_free(device);
+    return state;
+}
+
+/* "nmcli connection up uuid UUID passwd-file /dev/stdin" (ARGV) with the key
+ * (INPUT): 0 connected, 3 still at it after WAIT seconds, WIFI_KEY_REFUSED,
+ * or nmcli's own failure with its words in ERR.
+ *
+ * nmcli is NetworkManager's source of the key for this activation. When the
+ * access point refuses the key, NetworkManager asks for it again, nmcli
+ * gives the same one, and that goes round until nmcli's time is up: a wrong
+ * key looked like a slow network, for a minute. So nmcli goes once the device
+ * has the key (it is configuring): a refused key then ends the activation by
+ * itself, in a few seconds, and the device's state tells the rest. */
+#define WIFI_KEY_REFUSED 1000
+static int wifi_up_with_key(char **argv, const char *input, const char *uuid, int wait, char **err)
 {
     GPid pid;
-    int in = -1, error_fd = -1, status = 0;
+    int in = -1, error_fd = -1, status = 0, result = 3, gone = 0, configuring = 0;
+    bool running = true, dismissed = false, addresses = false;
     *err = NULL;
     if (!g_spawn_async_with_pipes(NULL, argv, NULL,
                                   G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL, NULL,
@@ -2312,17 +2349,54 @@ static int nmcli_input(char **argv, const char *input, char **err)
         left -= (size_t)n;
     }
     close(in);
+    gint64 end = g_get_monotonic_time() + (gint64)wait * G_USEC_PER_SEC;
+    while (g_get_monotonic_time() < end) {
+        if (running && waitpid(pid, &status, WNOHANG) == pid) {
+            running = false;
+            if (!dismissed) {
+                /* nmcli's own end: connected, or what it says */
+                result = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+                break;
+            }
+        }
+        int state = wifi_device_state(uuid);
+        if (state >= 100) {
+            result = 0;
+            break;
+        }
+        addresses = addresses || state >= 70;
+        configuring = state >= 50 ? configuring + 1 : 0;
+        if (running && !dismissed && configuring >= 2) {
+            kill(pid, SIGTERM);
+            dismissed = true;
+        }
+        gone = dismissed && state < 0 ? gone + 1 : 0;
+        if (gone >= 2) {
+            /* The activation ended without getting there: before any address,
+             * it is the key (or the access point would not have us). */
+            result = addresses ? 1 : WIFI_KEY_REFUSED;
+            break;
+        }
+        g_usleep(300000);
+    }
+    if (running) {
+        kill(pid, SIGTERM);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    }
     GString *text = g_string_new(NULL);
     char buffer[512];
     ssize_t n;
     while ((n = read(error_fd, buffer, sizeof(buffer))) > 0)
         g_string_append_len(text, buffer, n);
     close(error_fd);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-        ;
     g_spawn_close_pid(pid);
     *err = g_string_free(text, FALSE);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+    if (result == 1 && dismissed) {
+        g_free(*err);
+        *err = g_strdup("Error: the network did not give an address");
+    }
+    return result;
 }
 
 /* How long nmcli waits for an activation, in seconds. A slow machine or a
@@ -2363,8 +2437,20 @@ static int wifi_connect(const char *ssid, const char *bssid, const char *method,
          * "device wifi connect" with a BSSID may make a new profile, without
          * the key, beside one that is not bound to that access point. */
         char **saved = wifi_profiles(ssid, false, false);
-        if (saved[0])
-            status = nmcli(NULL, &err, "--wait", wifi_wait(), "connection", "up", "uuid", saved[0], NULL);
+        /* Of several, the one that was connected last. */
+        const char *best = saved[0];
+        gint64 newest = -1;
+        for (char **uuid = saved; *uuid && saved[1]; uuid++) {
+            char *out = NULL;
+            if (!nmcli(&out, NULL, "-g", "connection.timestamp", "connection", "show", "uuid", *uuid, NULL) &&
+                g_ascii_strtoll(out, NULL, 10) > newest) {
+                newest = g_ascii_strtoll(out, NULL, 10);
+                best = *uuid;
+            }
+            g_free(out);
+        }
+        if (best)
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "connection", "up", "uuid", best, NULL);
         else if (*bssid)
             status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, "bssid", bssid, NULL);
         else
@@ -2394,11 +2480,17 @@ static int wifi_connect(const char *ssid, const char *bssid, const char *method,
         char *secret = g_strdup_printf("802-11-wireless-security.%s:%s\n", wep ? "wep-key0" : "psk", key);
         char **up = strv_new("nmcli", "--wait", wifi_wait(), "connection", "up", "uuid", uuid, "passwd-file",
                              "/dev/stdin", NULL);
-        status = nmcli_input(up, secret, &err);
+        status = wifi_up_with_key(up, secret, uuid, atoi(wifi_wait()), &err);
         g_strfreev(up);
         memset(secret, 0, strlen(secret));
         g_free(secret);
-        result = wifi_result(status, err);
+        if (status == WIFI_KEY_REFUSED) {
+            /* 5: the key was not accepted; the profile with it goes (below). */
+            log_("wifi-connect: the access point did not accept the key");
+            nmcli(NULL, NULL, "connection", "down", "uuid", uuid, NULL);
+            result = 5;
+        } else
+            result = wifi_result(status, err);
         if (!result)
             nmcli(NULL, NULL, "connection", "modify", "uuid", uuid, "connection.autoconnect", "yes", NULL);
         else if (result != 4)

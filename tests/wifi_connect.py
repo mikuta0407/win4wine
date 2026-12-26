@@ -2,8 +2,7 @@
 """The wireless networks of session/settings.c (wifi-connect, wifi-disconnect,
 wifi-active), which the XP and Windows 2000 notification area's Wireless
 Network Connection window asks (xp-explorer/helpers/xptray.c), with a stand-in
-for nmcli: a wrong key is reported with NetworkManager's words and its profile
-goes, a connection that takes longer than nmcli waits keeps its profile, a
+for nmcli: a wrong key is known in seconds and its profile goes, a connection that takes longer than nmcli waits keeps its profile, a
 saved profile is activated by its UUID, and a profile with another name than
 its SSID is disconnected. No NetworkManager, no radio, no root.
 
@@ -15,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,7 @@ SETTINGS = Path(sys.argv.pop(1) if len(sys.argv) > 1 else ROOT / '.local/bridge/
 # timeout, its exit status 3, and the activation goes on). Its arguments are
 # noted in "calls"; the key comes on the standard input and is not noted.
 NMCLI = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, signal, sys, time
 d = os.path.dirname(sys.argv[0])
 a = sys.argv[1:]
 with open(os.path.join(d, 'calls'), 'a') as calls:
@@ -51,8 +51,25 @@ def activate(uuid, key):
     if key is not None:
         profile['key'] = key
     if state.get('password') and profile.get('key') != state['password']:
-        profile['state'] = ''
-        fail(4, 'Connection activation failed: (7) Secrets were required, but not provided.')
+        if key is None:
+            profile['state'] = ''
+            fail(4, 'Connection activation failed: (7) Secrets were required, but not provided.\n'
+                    "Hint: use 'journalctl -xe NM_CONNECTION=" + uuid + "' to get more details.")
+        # As NetworkManager with a key from passwd-file: the access point refuses
+        # it, NetworkManager asks nmcli again, and that goes round while nmcli
+        # lives (the device is configuring); without nmcli the activation fails.
+        profile['state'] = 'config'
+        save()
+        def ended(*_):
+            with open(path) as f:
+                now = json.load(f)
+            now['profiles'][uuid]['state'] = ''
+            with open(path, 'w') as f:
+                json.dump(now, f)
+            os._exit(143)
+        signal.signal(signal.SIGTERM, ended)
+        time.sleep(wait)
+        fail(3, 'Timeout expired (%d seconds)' % wait)
     if state.get('delay', 0) > wait:
         profile['state'] = 'activating'
         fail(3, 'Timeout expired (%d seconds)' % wait)
@@ -60,7 +77,19 @@ def activate(uuid, key):
     profile['state'] = 'activated'
     save()
     print('Connection successfully activated')
-if a[:2] == ['connection', 'show'] or a[-2:] == ['connection', 'show'] or a[-3:-1] == ['connection', 'show']:
+if a[-2:] == ['device', 'status']:
+    for uuid, profile in profiles.items():
+        if profile['state']:
+            print(uuid + ':wlan0')
+    print(':p2p-dev-wlan0')
+elif a[-3:-1] == ['device', 'show']:
+    states = [profile['state'] for profile in profiles.values()]
+    print('GENERAL.STATE:' + ('50 (connecting (configuring))' if 'config' in states else
+                              '70 (connecting (getting IP configuration))' if 'activating' in states else
+                              '100 (connected)' if 'activated' in states else '30 (disconnected)'))
+elif 'connection.timestamp' in a:
+    print(profiles[a[-1]].get('timestamp', 0))
+elif a[:2] == ['connection', 'show'] or a[-2:] == ['connection', 'show'] or a[-3:-1] == ['connection', 'show']:
     active = a[-1] == '--active'
     for uuid, profile in profiles.items():
         if active and not profile['state']:
@@ -154,17 +183,38 @@ class Wifi(unittest.TestCase):
         self.assertEqual(self.run_settings('wifi-active').stdout, 'Cafe: 2F\n')
 
     def test_wrong_key(self):
-        """NetworkManager's words come back at once, and the profile of this attempt goes."""
+        """A key that the access point refuses is known in seconds, not when nmcli's wait ends,
+        and the profile of this attempt goes."""
         self.state(profiles={HOME: {'name': 'Home', 'ssid': 'Home', 'key': 'x', 'state': '', 'autoconnect': 'yes'}},
                    password='correct horse')
         key = self.key_file('wrong')
+        start = time.monotonic()
         done = self.run_settings('wifi-connect', 'Cafe', BSSID, 'wpa-psk', str(key))
-        self.assertEqual(done.returncode, 1)
-        self.assertEqual(done.stdout,
-                         'error=Connection activation failed: (7) Secrets were required, but not provided.\n')
+        self.assertEqual((done.returncode, done.stdout), (5, ''), done.stderr)
+        self.assertLess(time.monotonic() - start, 10)
         self.assertFalse(key.exists())
         self.assertEqual(list(self.profiles()), [HOME])
         self.assertEqual(self.run_settings('wifi-active').stdout, '')
+
+    def test_saved_wrong_key(self):
+        """A saved profile whose key no longer works: NetworkManager's words, not its hint; the profile stays."""
+        self.state(profiles={HOME: {'name': 'Home', 'ssid': 'Home', 'key': 'old', 'state': '', 'autoconnect': 'yes'}},
+                   password='new')
+        done = self.run_settings('wifi-connect', 'Home', BSSID)
+        self.assertEqual((done.returncode, done.stdout),
+                         (1, 'error=Connection activation failed: (7) Secrets were required, but not provided.\n'))
+        self.assertEqual(list(self.profiles()), [HOME])
+
+    def test_saved_newest(self):
+        """Of two saved profiles of a network, the one connected last."""
+        other = '22222222-2222-3333-4444-555555555555'
+        self.state(profiles={HOME: {'name': 'Home', 'ssid': 'Home', 'key': 'old', 'state': '', 'autoconnect': 'yes',
+                                    'timestamp': 100},
+                             other: {'name': 'Home 1', 'ssid': 'Home', 'key': 'k', 'state': '', 'autoconnect': 'yes',
+                                     'timestamp': 200}}, password='k')
+        done = self.run_settings('wifi-connect', 'Home', BSSID)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.profiles()[other]['state'], 'activated')
 
     def test_slow(self):
         """25 seconds, which was a failure when nmcli waited 20: now it waits 60."""

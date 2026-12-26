@@ -3116,7 +3116,7 @@ static BOOL wireless_connect_start(const WCHAR *arguments, const WCHAR *key_file
 }
 
 /* The helper's answer, once it is there: its exit status (0 connected, 4
- * NetworkManager is still at it, others failed) and NetworkManager's words
+ * NetworkManager is still at it, 5 the key was not accepted, others failed) and NetworkManager's words
  * for a failure in REASON. -1 while there is none. */
 static int wireless_connect_answer(WCHAR *reason, size_t size)
 {
@@ -3475,6 +3475,9 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
                 wireless_result_drop();
                 xp_text(L"xpsp2res.dll", 16071, L"Windows is unable to connect to the selected network.", text, 512);
                 if (status == 9) wcscpy(reason, nmcli_missing());
+                else if (status == 5)
+                    wcscpy(reason, own_text(L"The network key was not accepted. Check it and connect again.",
+                                            L"ネットワーク キーが受け付けられませんでした。キーを確かめて、接続し直してください。"));
                 else if (!failed)
                     wcscpy(reason, own_text(L"NetworkManager did not connect in time.",
                                             L"NetworkManager が時間内に接続できませんでした。"));
