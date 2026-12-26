@@ -48,7 +48,7 @@ void xwin_show(Display *d, Window window, cairo_surface_t *surface)
     XFlush(d);
 }
 
-static int ignore_error(Display *d, XErrorEvent *event)
+int xwin_ignore_error(Display *d, XErrorEvent *event)
 {
     (void)d;
     (void)event;
@@ -68,7 +68,7 @@ void xwin_set_root_background(Display *d, cairo_surface_t *surface)
             Success && previous && type == XA_PIXMAP && format == 32 && count == 1) {
         /* Its owner's resources, unless they are gone already (not an error then). */
         XSync(d, False);
-        int (*handler)(Display *, XErrorEvent *) = XSetErrorHandler(ignore_error);
+        int (*handler)(Display *, XErrorEvent *) = XSetErrorHandler(xwin_ignore_error);
         XKillClient(d, *(Pixmap *)previous);
         XSync(d, False);
         XSetErrorHandler(handler);
@@ -170,6 +170,15 @@ const char *xwin_key(Display *d, XKeyEvent *event, unsigned int *character)
     *character = code;
     name = XKeysymToString(keysym);
     return name ? name : "";
+}
+
+gboolean printable(gunichar c)
+{
+    GUnicodeType type = g_unichar_type(c);
+    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
+                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
+                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
+                         type == G_UNICODE_SPACE_SEPARATOR);
 }
 
 void xwin_cursors(Display *d, Cursor *arrow, Cursor *hand)

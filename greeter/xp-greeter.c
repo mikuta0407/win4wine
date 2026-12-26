@@ -19,56 +19,27 @@
  *
  * bridge-wm/build.sh builds it into .local/bridge/xp-greeter. */
 #define _GNU_SOURCE
-#include <glib-unix.h>
 #include <glib.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
 
-#include "ldm.h"
+#include "greeter.h"
 #include "welcome.h"
 #include "xwin.h"
 
-#define CARET_BLINK 530     /* ms, Windows' default */
-#define LONGEST 127         /* characters of a password, as XP's box takes */
 #define TOOLTIP_DELAY 500   /* ms, Windows' default initial delay */
 /* XP starts fading the screen about a second after the dialog. */
 #define FADE_DELAY 1.0
 #define FADE_TIME 2.5
 
-static void log_line(const char *format, ...) G_GNUC_PRINTF(1, 2);
-static void log_line(const char *format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    fputs("xp-greeter: ", stderr);
-    vfprintf(stderr, format, arguments);
-    va_end(arguments);
-    fputc('\n', stderr);
-    fflush(stderr);
-}
-
 static WelcomeScreen *screen;
-static const LdmUser *accounts;
-static Display *d;
-static Window window;
-static int width, height;
-static XwinFrame frame;
-static Cursor cursor_arrow, cursor_hand;
-static gboolean dirty = TRUE;
+static Assets *assets;
 static double fade_start = -1;   /* when the dialog opened; < 0: not fading */
 static guint tooltip_timer;
 static int pointer_x, pointer_y;
 
 /* ---- drawing ------------------------------------------------------------------------------ */
-
-static void refresh(void)
-{
-    dirty = TRUE;
-}
 
 static double fade(void)
 {
@@ -77,48 +48,14 @@ static double fade(void)
     return CLAMP((g_get_monotonic_time() / 1e6 - fade_start - FADE_DELAY) / FADE_TIME, 0.0, 1.0);
 }
 
-static gboolean on_x(gint fd, GIOCondition condition, gpointer unused);
-
-/* Xlib reads the events that arrive while it sends a picture into its queue,
- * where the connection's being readable no longer tells of them: they are
- * taken from there when the loop is idle. */
-static guint drain_source;
-
-static gboolean drain(gpointer unused)
+static cairo_surface_t *render(void)
 {
-    (void)unused;
-    drain_source = 0;
-    on_x(-1, G_IO_IN, NULL);
-    return G_SOURCE_REMOVE;
+    return welcome_render(screen, width, height, fade());
 }
 
-static void keep_up(void)
+static gboolean *caret(void)
 {
-    if (!drain_source && XEventsQueued(d, QueuedAlready))
-        drain_source = g_idle_add(drain, NULL);
-}
-
-static void draw(void)
-{
-    if (!dirty)
-        return;
-    dirty = FALSE;
-    cairo_surface_t *surface = welcome_render(screen, width, height, fade());
-    xwin_present(d, window, &frame, surface);
-    cairo_surface_destroy(surface);
-    XFlush(d);
-    keep_up();
-}
-
-static gboolean blink(gpointer unused)
-{
-    (void)unused;
-    if (screen->selected >= 0 && screen->prompt && !screen->dialog) {
-        screen->caret = !screen->caret;
-        refresh();
-        draw();
-    }
-    return G_SOURCE_CONTINUE;
+    return screen->selected >= 0 && screen->prompt && !screen->dialog ? &screen->caret : NULL;
 }
 
 static gboolean tick(gpointer unused)
@@ -163,9 +100,9 @@ static void on_prompt(const char *text, gboolean secret, void *data)
     }
 }
 
-static void log_on(int index)
+static void logged_on(int index)
 {
-    char *status = assets_string(screen->assets, MODULE_WINLOGON, 1682), *problem = NULL;
+    char *status = assets_string(screen->assets, MODULE_WINLOGON, 1682);
 
     screen->mode = MODE_LOGON;
     welcome_set_status(screen, status);
@@ -173,19 +110,9 @@ static void log_on(int index)
     screen->hover = -1;
     refresh();
     draw();
-    /* The screen stays on the root window while the session starts. A
-     * connection of its own: what it leaves behind is kept by the server. */
-    Display *other = XOpenDisplay(NULL);
-    if (other) {
-        cairo_surface_t *surface = welcome_render(screen, width, height, 1.0);
-        xwin_set_root_background(other, surface);
-        cairo_surface_destroy(surface);
-        XCloseDisplay(other);
-    }
-    char *session = ldm_session_for(accounts[index].session);
-    if (!ldm_start_session(session, &problem)) {
-        log_line("cannot start session %s: %s", session ? session : "(default)", problem);
-        g_free(problem);
+    leave_behind(welcome_render(screen, width, height, 1.0));
+    char *session = session_of(accounts[index].name);
+    if (!start_session(session)) {
         screen->mode = MODE_LIST;
         welcome_set_status(screen, "");
         select_user(-1);
@@ -200,7 +127,7 @@ static void on_complete(void *data)
     if (index < 0)
         return;
     if (ldm_is_authenticated()) {
-        log_on(index);
+        logged_on(index);
         draw();
         return;
     }
@@ -380,22 +307,8 @@ static void release(int x, int y)
     refresh();
 }
 
-static gboolean printable(gunichar c)
-{
-    GUnicodeType type = g_unichar_type(c);
-    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
-                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
-                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
-                         type == G_UNICODE_SPACE_SEPARATOR);
-}
-
-static gboolean is(const char *name, const char *a, const char *b, const char *c)
-{
-    return !strcmp(name, a) || (b && !strcmp(name, b)) || (c && !strcmp(name, c));
-}
-
 /* A key by its X keysym name, with the character it types (0 for none). */
-static void key(const char *name, gunichar character)
+static void key(const char *name, gunichar character, unsigned int state)
 {
     if (screen->dialog) {
         WelcomeButton order[3];
@@ -431,13 +344,7 @@ static void key(const char *name, gunichar character)
             submit();
         } else if (!strcmp(name, "Escape")) {
             select_user(-1);
-        } else if (!strcmp(name, "BackSpace")) {
-            if (screen->password->len) {
-                const char *last = g_utf8_prev_char(screen->password->str + screen->password->len);
-                g_string_truncate(screen->password, last - screen->password->str);
-            }
-        } else if (character && printable(character) && g_utf8_strlen(screen->password->str, -1) < LONGEST) {
-            g_string_append_unichar(screen->password, character);
+        } else if (edit(screen->password, name, character)) {
             screen->error = FALSE;
         }
         screen->caret = TRUE;
@@ -457,56 +364,46 @@ static void key(const char *name, gunichar character)
 }
 
 /* A request the server refuses (the focus for a window not yet shown) ends nothing. */
-static int ignore_errors(Display *display, XErrorEvent *event)
+static void resized(void)
 {
-    (void)display;
-    (void)event;
-    return 0;
+    welcome_clear_layers(screen);
 }
 
-static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
+/* ---- the start ---------------------------------------------------------------------------- */
+
+static char *standard;   /* the picture of users without their own */
+static int dpi;
+
+static gboolean open_files(const char *root, const char *config, const char *cache, char **problem)
 {
-    (void)fd;
-    (void)unused;
-    if (condition & (G_IO_HUP | G_IO_ERR))
-        exit(0);   /* the X server is gone */
-    while (XPending(d)) {
-        XEvent e;
-        XNextEvent(d, &e);
-        if (e.type == KeyPress) {
-            unsigned int character;
-            const char *name = xwin_key(d, &e.xkey, &character);
-            key(name, character);
-        } else if (e.type == MotionNotify) {
-            /* Only the last of the motions that wait. */
-            while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
-                ;
-            gboolean hand = motion(e.xmotion.x, e.xmotion.y);
-            XDefineCursor(d, window, hand ? cursor_hand : cursor_arrow);
-        } else if (e.type == ButtonPress && e.xbutton.button == 1) {
-            press(e.xbutton.x, e.xbutton.y);
-        } else if (e.type == ButtonRelease && e.xbutton.button == 1) {
-            release(e.xbutton.x, e.xbutton.y);
-        } else if (e.type == ConfigureNotify && e.xconfigure.window == DefaultRootWindow(d) &&
-                   (e.xconfigure.width != width || e.xconfigure.height != height)) {
-            /* The screen's size changed (a monitor was set up). */
-            width = e.xconfigure.width, height = e.xconfigure.height;
-            XResizeWindow(d, window, width, height);
-            welcome_clear_layers(screen);
-            refresh();
-        }
+    /* XP's beach.bmp, as the XP prefix gives them. */
+    char *picture_name = config ? json_value(config, "picture") : NULL;
+    standard = g_build_filename(root, "pictures", picture_name ? picture_name : "beach.bmp", NULL);
+    dpi = config_dpi(config);
+    assets = assets_open(root, cache, problem);
+    return assets != NULL;
+}
+
+static void begin(void)
+{
+    screen = welcome_screen_new(assets, dpi);
+    for (int i = 0; i < account_count; i++) {
+        const char *image = accounts[i].image;
+        gboolean own = image && g_file_test(image, G_FILE_TEST_IS_REGULAR) && !access(image, R_OK);
+        welcome_add_user(screen, accounts[i].name, accounts[i].display, own ? image : standard);
     }
-    draw();
-    XFlush(d);
-    return G_SOURCE_CONTINUE;
+    screen->prompt = FALSE;
+    screen->can_standby = ldm_can_suspend();
 }
 
 int main(int argc, char **argv)
 {
-    char *assets_option = NULL, *config = NULL, *root = NULL, *picture_name = NULL, *theme = NULL, *problem = NULL;
-    GOptionEntry entries[] = {
-        {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
-        {NULL, 0, 0, 0, NULL, NULL, NULL},
+    static const GreeterScreen xp = {
+        .name = "xp-greeter", .summary = "A LightDM greeter that looks like XP's Welcome screen.",
+        .config = WELCOME_CONFIG, .unavailable = "the Welcome screen is not available", .cursor_theme = "win4wine-xp",
+        .large_cursors = TRUE, .needs_users = TRUE, .open = open_files, .begin = begin, .render = render,
+        .caret = caret, .key = key, .motion = motion, .press = press, .release = release, .resized = resized,
+        .ldm = {on_prompt, NULL, on_complete},
     };
     /* For tests: the session a user gets (SAVED, DEFAULT, the installed ones). */
     if (argc >= 4 && !strcmp(argv[1], "--login-session")) {
@@ -514,78 +411,5 @@ int main(int argc, char **argv)
         printf("%s\n", session ? session : "");
         return 0;
     }
-    GOptionContext *context = g_option_context_new(NULL);
-    g_option_context_set_summary(context, "A LightDM greeter that looks like XP's Welcome screen.");
-    g_option_context_add_main_entries(context, entries, NULL);
-    if (!g_option_context_parse(context, &argc, &argv, NULL) || argc != 1) {
-        fputs("usage: xp-greeter\n", stderr);
-        return 2;
-    }
-
-    /* The files and the configuration; without them the usual greeter. */
-    if (g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL)) {
-        root = json_value(config, "assets");
-        picture_name = json_value(config, "picture");
-        theme = json_value(config, "cursor_theme");
-    } else if (assets_option)
-        root = g_strdup(assets_option);
-    const char *home = g_getenv("HOME");
-    char *cache = g_build_filename(home && *home ? home : "/var/lib/lightdm", ".cache/xp-greeter", NULL);
-    Assets *assets = root ? assets_open(root, cache, &problem) : NULL;
-    if (!assets) {
-        char *reason = g_strdup_printf("the Welcome screen is not available (%s)",
-                                       problem ? problem : WELCOME_CONFIG " is missing");
-        ldm_fallback("xp-greeter", WELCOME_CONFIG, reason);
-    }
-    int dpi = config_dpi(config);
-    /* XP's cursors (greeter/cursors.c), for this window and the root. */
-    if (!theme)
-        theme = g_strdup("win4wine-xp");
-    char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);
-    if (*theme && g_file_test(arrow, G_FILE_TEST_IS_REGULAR)) {
-        g_setenv("XCURSOR_THEME", theme, TRUE);
-        g_setenv("XCURSOR_SIZE", dpi > 144 ? "64" : "32", TRUE);   /* XP's cursors double above 144 DPI */
-    }
-    g_free(arrow);
-
-    static const LdmCallbacks callbacks = {on_prompt, NULL, on_complete};
-    int count;
-    if (!(d = xwin_open()))
-        ldm_fallback("xp-greeter", WELCOME_CONFIG, "cannot start (no display)");
-    /* Before LightDM's connection is used, the usual greeter can still take over. */
-    if (!ldm_open(&callbacks, NULL, &problem)) {
-        char *reason = g_strdup_printf("cannot start (%s)", problem);
-        ldm_fallback("xp-greeter", WELCOME_CONFIG, reason);
-    }
-    XSetErrorHandler(ignore_errors);
-    accounts = ldm_users(&count);
-    if (!count)
-        ldm_fallback("xp-greeter", WELCOME_CONFIG, "cannot start (LightDM lists no users)");
-
-    /* The picture of users without their own: XP's beach.bmp, as the XP prefix gives them. */
-    char *standard = g_build_filename(root, "pictures", picture_name ? picture_name : "beach.bmp", NULL);
-    screen = welcome_screen_new(assets, dpi);
-    for (int i = 0; i < count; i++) {
-        const char *image = accounts[i].image;
-        gboolean own = image && g_file_test(image, G_FILE_TEST_IS_REGULAR) && !access(image, R_OK);
-        welcome_add_user(screen, accounts[i].name, accounts[i].display, own ? image : standard);
-    }
-    screen->prompt = FALSE;
-    screen->can_standby = ldm_can_suspend();
-
-    window = xwin_cover(d, KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask, &width, &height);
-    xwin_cursors(d, &cursor_arrow, &cursor_hand);
-    XDefineCursor(d, window, cursor_arrow);
-    XDefineCursor(d, DefaultRootWindow(d), cursor_arrow);
-    XSelectInput(d, DefaultRootWindow(d), StructureNotifyMask);
-    XStoreName(d, window, "xp-greeter");
-    draw();
-    XMapRaised(d, window);
-    XSetInputFocus(d, window, RevertToPointerRoot, CurrentTime);
-    XFlush(d);
-
-    g_unix_fd_add(ConnectionNumber(d), G_IO_IN | G_IO_HUP | G_IO_ERR, on_x, NULL);
-    g_timeout_add(CARET_BLINK, blink, NULL);
-    g_main_loop_run(g_main_loop_new(NULL, FALSE));
-    return 0;
+    return greeter_run(&xp, argc, argv);
 }

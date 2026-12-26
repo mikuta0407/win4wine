@@ -206,7 +206,7 @@ char *json_value(const char *text, const char *key)
 int config_dpi(const char *config)
 {
     GRegex *regex = g_regex_new("\"dpi\"\\s*:\\s*\"?(-?[0-9]+)\"?\\s*[,}]", 0, 0, NULL);
-    GMatchInfo *match;
+    GMatchInfo *match = NULL;
     int dpi = 96;
 
     if (config && g_regex_match(regex, config, 0, &match)) {
