@@ -6,6 +6,8 @@
 #   bridge-wm/build.sh --state   print the digest of the committed sources; status 1
 #                                when the checkout has changed them
 #
+# JOBS compilers run at once (default: one per processor).
+#
 # .local/bridge/win4wine-sources has the digest that it was built from.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -21,17 +23,44 @@ if [[ ${1:-} == --state ]]; then
 fi
 mkdir -p "$root/.local/bridge"
 rm -f "$root/.local/bridge/win4wine-sources"
+# Objects, resources and unfinished programs. In .local/bridge, so that a finished
+# program is moved into place as a new inode.
+work=$(mktemp -d "$root/.local/bridge/build.XXXXXX")
+trap 'wait; rm -rf -- "$work"' EXIT
+jobs=${JOBS:-$(nproc)}
+running=0
+finish() {
+    wait
+    running=0
+    [ ! -e "$work/failed" ] || exit 1
+}
+# Run a command in the background, at most $jobs at once. After a failure,
+# nothing new starts and the build ends with status 1.
+job() {
+    if ((running >= jobs)); then
+        wait -n || true
+        running=$((running - 1))
+    fi
+    [ ! -e "$work/failed" ] || finish
+    { "$@" || : > "$work/failed"; } &
+    running=$((running + 1))
+}
+publish() {
+    chmod 755 "$work/$1" && mv -f -- "$work/$1" "$root/.local/bridge/$1"
+}
+# A Win32 program or DLL: compile NAME ARGUMENTS...
 compile() {
-    local target=$1
+    local name=$1
     shift
-    local temporary
-    temporary=$(mktemp "$target.XXXXXX")
-    if "${MINGW_CC:-i686-w64-mingw32-gcc}" -std=c11 -Wall -Wextra -Werror -O2 -municode \
-        "$@" -o "$temporary"; then
-        chmod 755 "$temporary"
-        mv -f -- "$temporary" "$target"
-    else
-        rm -f -- "$temporary"
+    "${MINGW_CC:-i686-w64-mingw32-gcc}" -std=c11 -Wall -Wextra -Werror -O2 -municode \
+        "$@" -o "$work/$name" && publish "$name"
+}
+# A native program: native NAME SOURCE ARGUMENTS... (SOURCE is for the message)
+native() {
+    local name=$1 source=$2
+    shift 2
+    if ! gcc -std=gnu11 -O2 -Wall -Wextra -o "$work/$name" "$@" || ! publish "$name"; then
+        printf '%s did not build\n' "$source" >&2
         return 1
     fi
 }
@@ -42,15 +71,7 @@ if ! command -v gcc >/dev/null || [ ! -f /usr/include/xcb/xcb.h ] || [ ! -f /usr
     printf 'The WM (bridge-wm/wm.c) needs gcc and libxcb'"'"'s headers (libxcb1-dev and libxcb-randr0-dev, or libxcb)\n' >&2
     exit 1
 fi
-temporary=$(mktemp "$root/.local/bridge/wm.XXXXXX")
-if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/wm.c" -lxcb -lxcb-randr -lm; then
-    chmod 755 "$temporary"
-    mv -f -- "$temporary" "$root/.local/bridge/wm"
-else
-    rm -f -- "$temporary"
-    printf 'The WM (bridge-wm/wm.c) did not build\n' >&2
-    exit 1
-fi
+job native wm bridge-wm/wm.c "$root/bridge-wm/wm.c" -lxcb -lxcb-randr -lm
 # The tray bridge (tray.c): Linux tray icons in the notification area. Also
 # needed by the session; not -Werror, as the WM.
 tray_libs="gio-2.0 gio-unix-2.0 gdk-pixbuf-2.0 xcb xcb-composite xcb-damage xcb-shape xcb-xtest"
@@ -58,33 +79,55 @@ if ! pkg-config --exists $tray_libs; then
     printf 'The tray bridge (bridge-wm/tray.c) needs the headers of: %s\n' "$tray_libs" >&2
     exit 1
 fi
-temporary=$(mktemp "$root/.local/bridge/tray.XXXXXX")
 # shellcheck disable=SC2046
-if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/bridge-wm/tray.c" $(pkg-config --cflags --libs $tray_libs) -lm; then
-    chmod 755 "$temporary"
-    mv -f -- "$temporary" "$root/.local/bridge/tray"
-else
-    rm -f -- "$temporary"
-    printf 'The tray bridge (bridge-wm/tray.c) did not build\n' >&2
-    exit 1
-fi
+job native tray bridge-wm/tray.c "$root/bridge-wm/tray.c" $(pkg-config --cflags --libs $tray_libs) -lm
 # The session's resident helpers in C (session/*.c, greeter/xp-lock.c), each a
 # small program that the supervisor runs; not -Werror, as the WM.
-helper() {
-    local name=$1 source=$2 libs=$3
-    shift 3
-    temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
-    # shellcheck disable=SC2046
-    # The libraries after the other sources too, which may be the ones that use them.
-    if gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -o "$temporary" "$root/$source" \
-        $(pkg-config --cflags $libs) "$@" $(pkg-config --libs $libs); then
-        chmod 755 "$temporary"
-        mv -f -- "$temporary" "$root/.local/bridge/$name"
-    else
-        rm -f -- "$temporary"
-        printf '%s did not build\n' "$source" >&2
-        exit 1
+# Several share sources (greeter/res.c is in 19 of them), so each source is compiled
+# once, with the options of the first program that has it, and the programs are
+# linked at the end (link_helpers). Only -D makes another object of a source.
+declare -A objects=()
+links=()
+object() {
+    local source=$1 out=$2
+    shift 2
+    if ! gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter "$@" -c -o "$out" "$source"; then
+        printf '%s did not build\n' "${source#"$root/"}" >&2
+        return 1
     fi
+}
+helper() {
+    local name=$1 source=$2 libs=$3 argument key
+    shift 3
+    local sources=("$root/$source") options=() defines=() rest=() linked=()
+    for argument in "$@"; do
+        case $argument in
+            *.c) sources+=("$argument") ;;
+            -l*) rest+=("$argument") ;;
+            -D*) options+=("$argument"); defines+=("$argument") ;;
+            *) options+=("$argument") ;;
+        esac
+    done
+    # shellcheck disable=SC2207
+    options=($(pkg-config --cflags $libs) "${options[@]}")
+    for argument in "${sources[@]}"; do
+        key="$argument ${defines[*]}"
+        if [[ -z ${objects[$key]:-} ]]; then
+            objects[$key]=$work/${#objects[@]}.o
+            job object "$argument" "${objects[$key]}" "${options[@]}"
+        fi
+        linked+=("${objects[$key]}")
+    done
+    # The libraries after all the objects, which may be the ones that use them.
+    # shellcheck disable=SC2046
+    links+=("$(printf '%q ' "$name" "$source" "${linked[@]}" "${options[@]}" "${rest[@]}" $(pkg-config --libs $libs))")
+}
+link_helpers() {
+    local link
+    finish
+    for link in "${links[@]}"; do
+        eval "job native $link"
+    done
 }
 # Whole pictures on the monitor, no tearing (the supervisor runs it where a graphics card draws).
 helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-render xcb-shape xcb-xfixes"
@@ -123,17 +166,8 @@ helper account session/account.c gio-2.0 -I"$root/session" -I"$root/greeter" "$r
 # the Repair of Network Connections: only the C library, and hardened. They are
 # built here and installed by account-setup (scripts/setup.sh runs it as root).
 root_helper() {
-    local name=$1 source=$2
-    temporary=$(mktemp "$root/.local/bridge/$name.XXXXXX")
-    if gcc -std=gnu11 -O2 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie \
-        -Wl,-z,relro,-z,now -o "$temporary" "$root/$source"; then
-        chmod 755 "$temporary"
-        mv -f -- "$temporary" "$root/.local/bridge/$name"
-    else
-        rm -f -- "$temporary"
-        printf '%s did not build\n' "$source" >&2
-        exit 1
-    fi
+    job native "$1" "$2" -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie \
+        -Wl,-z,relro,-z,now "$root/$2"
 }
 root_helper win4wine-account session/account-root.c
 root_helper win4wine-network session/network-root.c
@@ -190,13 +224,13 @@ helper w2k-splash greeter/w2k-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -
 # labwc, runs it). With wayland-client, it takes the Wayland session's picture
 # from the compositor (wlr-screencopy, wayland/protocols).
 if pkg-config --exists wayland-client xrandr && command -v wayland-scanner >/dev/null; then
-    protocol=$(mktemp -d "$root/.local/bridge/screencopy.XXXXXX")
+    protocol=$work/screencopy
+    mkdir "$protocol"
     xml=$root/wayland/protocols/wlr-screencopy-unstable-v1.xml
     wayland-scanner client-header "$xml" "$protocol/wlr-screencopy-unstable-v1-client-protocol.h"
     wayland-scanner private-code "$xml" "$protocol/wlr-screencopy-unstable-v1-protocol.c"
     helper screenshot session/screenshot.c "x11 xrandr gdk-pixbuf-2.0 wayland-client" -DSCREENCOPY \
         -I"$protocol" "$protocol/wlr-screencopy-unstable-v1-protocol.c"
-    rm -rf -- "$protocol"
 else
     helper screenshot session/screenshot.c "x11 gdk-pixbuf-2.0"
 fi
@@ -244,116 +278,104 @@ helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/sh
 # The screen savers' idle time (session/idle-watch.c), a native program too;
 # not -Werror, as the WM (GCC 15 with glibc 2.43's fortified read() warns).
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
-    temporary=$(mktemp "$root/.local/bridge/idle-watch.XXXXXX")
-    if gcc -std=gnu11 -O2 -Wall -Wextra -o "$temporary" "$root/session/idle-watch.c" -lXext -lX11; then
-        chmod 755 "$temporary"
-        mv -f -- "$temporary" "$root/.local/bridge/idle-watch"
-    else
-        rm -f -- "$temporary"
-        exit 1
-    fi
+    job native idle-watch session/idle-watch.c "$root/session/idle-watch.c" -lXext -lX11
 else
     printf 'No gcc or libXext headers (libxext-dev): the session will have no screen saver\n' >&2
 fi
 # Sessions may still map these PE files. Publish new inodes without truncating
 # an executable that another Wine process is using.
-compile "$root/.local/bridge/proxy.exe" "$root/bridge-wm/proxy.c" "$root/bridge-wm/hung.c" -luser32 -lgdi32 -lshell32 -luxtheme -ladvapi32
-compile "$root/.local/bridge/inspect.exe" "$root/bridge-wm/inspect.c" -luser32 -lgdi32 -lole32 -lshell32 -luuid
-compile "$root/.local/bridge/menu-settings.exe" "$root/prefix/menu-settings.c" -lshell32
-compile "$root/.local/bridge/theme-settings.exe" "$root/prefix/theme-settings.c" -luxtheme
+job compile proxy.exe "$root/bridge-wm/proxy.c" "$root/bridge-wm/hung.c" -luser32 -lgdi32 -lshell32 -luxtheme -ladvapi32
+job compile inspect.exe "$root/bridge-wm/inspect.c" -luser32 -lgdi32 -lole32 -lshell32 -luuid
+job compile menu-settings.exe "$root/prefix/menu-settings.c" -lshell32
+job compile theme-settings.exe "$root/prefix/theme-settings.c" -luxtheme
 # The time zones' names in the prefix's language and XP's map regions (w4w extras).
-compile "$root/.local/bridge/tz-names.exe" "$root/prefix/tz-names.c" -ladvapi32
-compile "$root/.local/bridge/wallpaper-convert.exe" -municode "$root/prefix/wallpaper-convert.c" -lole32 -luuid -lwindowscodecs
+job compile tz-names.exe "$root/prefix/tz-names.c" -ladvapi32
+job compile wallpaper-convert.exe -municode "$root/prefix/wallpaper-convert.c" -lole32 -luuid -lwindowscodecs
 # Windows 7's shell prefix (w4w win7).
-compile "$root/.local/bridge/theme-fonts.exe" "$root/prefix/theme-fonts.c" -luxtheme
-compile "$root/.local/bridge/user-profile.exe" -municode "$root/prefix/user-profile.c" -lole32 -lshell32 -luuid
+job compile theme-fonts.exe "$root/prefix/theme-fonts.c" -luxtheme
+job compile user-profile.exe -municode "$root/prefix/user-profile.c" -lole32 -lshell32 -luuid
 # Windows 2000's shell prefix (w4w win2k): the setup INFs' defaults.
-compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
+job compile win2k-defaults.exe "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
 # Linux applications in the XP Start menu (session/linux-apps.c).
 # Its manifest asks for common controls 6: themed buttons in its message boxes.
-i686-w64-mingw32-windres -I "$root/session" "$root/session/linux-launch.rc" -O coff -o "$root/.local/bridge/linux-launch.res"
-compile "$root/.local/bridge/linux-launch.exe" "$root/session/linux-launch.c" "$root/.local/bridge/linux-launch.res" \
+i686-w64-mingw32-windres -I "$root/session" "$root/session/linux-launch.rc" -O coff -o "$work/linux-launch.res"
+job compile linux-launch.exe "$root/session/linux-launch.c" "$work/linux-launch.res" \
     -mwindows -luser32 -lshell32
-rm -f "$root/.local/bridge/linux-launch.res"
 # Its helper for "Mount" on disc images (--mount-iso) is iso-mount above.
 # The icon of .iso files (w4w extras).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 # win4wine's settings window (the update and the shells); session/linux-apps.c
 # puts it into the Start menu.
-i686-w64-mingw32-windres -I "$root/session" "$root/session/setup-window.rc" -O coff -o "$root/.local/bridge/setup-window.res"
-compile "$root/.local/bridge/win4wine-settings.exe" -std=gnu11 -I"$root/xp-explorer/helpers" "$root/session/setup-window.c" \
-    "$root/.local/bridge/setup-window.res" -mwindows -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -luxtheme -ladvapi32
-rm -f "$root/.local/bridge/setup-window.res"
-compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
+i686-w64-mingw32-windres -I "$root/session" "$root/session/setup-window.rc" -O coff -o "$work/setup-window.res"
+job compile win4wine-settings.exe -std=gnu11 -I"$root/xp-explorer/helpers" "$root/session/setup-window.c" \
+    "$work/setup-window.res" -mwindows -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -luxtheme -ladvapi32
+job compile linux-links.exe "$root/session/linux-links.c" -lole32 -lshell32 -luuid
 # Windows 7's default taskbar pin (w4w win7, once from RunOnce).
-compile "$root/.local/bridge/taskbar-pin.exe" "$root/session/taskbar-pin.c" -lole32 -lshell32
+job compile taskbar-pin.exe "$root/session/taskbar-pin.c" -lole32 -lshell32
 # XP's logon and log off sounds (session/supervisor.c).
-compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32
+job compile playsound.exe "$root/session/playsound.c" -mwindows -lwinmm -lshell32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.
 helpers=$root/xp-explorer/helpers
-i686-w64-mingw32-windres -I "$helpers" "$helpers/xptray.rc" -O coff -o "$root/.local/bridge/xptray.res"
-compile "$root/.local/bridge/xptray.exe" -std=gnu11 "$helpers/xptray.c" "$root/.local/bridge/xptray.res" \
+i686-w64-mingw32-windres -I "$helpers" "$helpers/xptray.rc" -O coff -o "$work/xptray.res"
+job compile xptray.exe -std=gnu11 "$helpers/xptray.c" "$work/xptray.res" \
     -mwindows -lcomctl32 -lgdi32 -luser32 -lkernel32 -ladvapi32 -lwinmm -lshell32 -lshlwapi -lole32 -loleaut32 -luuid
-rm -f "$root/.local/bridge/xptray.res"
 # AutoPlay and AutoRun for sticks and disc images, which xptray.exe starts.
-i686-w64-mingw32-windres -I "$helpers" "$helpers/autoplay.rc" -O coff -o "$root/.local/bridge/autoplay.res"
-compile "$root/.local/bridge/autoplay.exe" -std=gnu11 "$helpers/autoplay.c" "$root/.local/bridge/autoplay.res" \
+i686-w64-mingw32-windres -I "$helpers" "$helpers/autoplay.rc" -O coff -o "$work/autoplay.res"
+job compile autoplay.exe -std=gnu11 "$helpers/autoplay.c" "$work/autoplay.res" \
     -mwindows -lcomctl32 -lgdi32 -luser32 -lshell32 -lshlwapi -ladvapi32
-rm -f "$root/.local/bridge/autoplay.res"
-compile "$root/.local/bridge/startmenu.exe" -std=gnu11 "$helpers/startmenu.c" -lshell32 -lole32 -luuid -ladvapi32 -luser32
-compile "$root/.local/bridge/iexplore.exe" -std=gnu11 "$helpers/iexplore.c" -mwindows -lshell32
+job compile startmenu.exe -std=gnu11 "$helpers/startmenu.c" -lshell32 -lole32 -luuid -ladvapi32 -luser32
+job compile iexplore.exe -std=gnu11 "$helpers/iexplore.c" -mwindows -lshell32
 # XP Explorer's Linux columns and "Open in Linux Terminal", in-process shell extensions.
-compile "$root/.local/bridge/linuxcols.dll" -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
+job compile linuxcols.dll -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
 # ReactOS's list of file names while typing, one call at a time (w4w reactos puts it in C:\ros).
-compile "$root/.local/bridge/roscomplete.dll" -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
+job compile roscomplete.dll -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
     -Wl,--kill-at -static-libgcc -lole32 -luuid
 # XP's network drives: a network provider that mounts SMB shares with gvfs, and
 # its helper beside it (smb-connect, below).
-compile "$root/.local/bridge/linuxnp.dll" -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
+job compile linuxnp.dll -std=gnu11 -shared "$helpers/linuxnp.c" "$helpers/linuxnp.def" \
     -Wl,--kill-at -static-libgcc
 # XP's folder sharing: the provider Wine's netapi32 passes shares to (patch
 # 0278), and its helper beside it (smb-share, below).
-compile "$root/.local/bridge/linuxshare.dll" -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
+job compile linuxshare.dll -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/linuxshare.def" \
     -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 \
     -loleaut32 -luuid
 # XP's User Accounts: the provider Wine's netapi32 passes accounts to (patch 0281), and
 # its helper beside it (account, below), which runs the root helper through pkexec.
-compile "$root/.local/bridge/linuxaccounts.dll" -std=gnu11 -shared "$helpers/linuxaccounts.c" \
+job compile linuxaccounts.dll -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
 # The same for Windows 7's 64-bit User Accounts (w4w win7 puts it in
 # C:\w7\bin as linuxaccounts.dll): its exports are undecorated.
-def64=$(mktemp --suffix=.def "$root/.local/bridge/linuxaccounts64.XXXXXX")
+def64=$work/linuxaccounts64.def
 sed 's/@[0-9]*$//' "$helpers/linuxaccounts.def" > "$def64"
-MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/linuxaccounts64.dll" -std=gnu11 -shared \
-    "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32 || { rm -f -- "$def64"; exit 1; }
-rm -f -- "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc job compile linuxaccounts64.dll -std=gnu11 -shared \
+    "$helpers/linuxaccounts.c" "$def64" -static-libgcc -lnetapi32 -ladvapi32
 # A MIDI output device on DirectMusic's synth with XP's gm.dls, which winmm
 # loads from Drivers32 (Wine patch 0319).
-compile "$root/.local/bridge/swsynth.dll" -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
+job compile swsynth.dll -std=gnu11 -shared -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" \
     "$helpers/swsynth.def" -Wl,--kill-at -static-libgcc -lwinmm -lole32 -luuid
 # The same for Windows 7's 64-bit programs (w4w win7 puts it in C:\w7\bin
 # as swsynth.dll): its exports are undecorated.
-def64=$(mktemp --suffix=.def "$root/.local/bridge/swsynth64.XXXXXX")
+def64=$work/swsynth64.def
 sed 's/@[0-9]*$//' "$helpers/swsynth.def" > "$def64"
-MINGW_CC=x86_64-w64-mingw32-gcc compile "$root/.local/bridge/swsynth64.dll" -std=gnu11 -shared \
-    -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" "$def64" -static-libgcc -lwinmm -lole32 -luuid ||
-    { rm -f -- "$def64"; exit 1; }
-rm -f -- "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc job compile swsynth64.dll -std=gnu11 -shared \
+    -D_WIN32_WINNT=0x0602 "$helpers/swsynth.c" "$def64" -static-libgcc -lwinmm -lole32 -luuid
 # Stand-ins for XP programs that the prefix lacks: one source under two names;
 # w4w extras installs each only where XP has none.
 for name in hnetwiz.dll wzcdlg.dll; do
-    compile "$root/.local/bridge/$name" -std=gnu11 -shared "$helpers/notimpl.c" "$helpers/notimpl.def" \
+    job compile "$name" -std=gnu11 -shared "$helpers/notimpl.c" "$helpers/notimpl.def" \
         -Wl,--kill-at -static-libgcc -luser32 -lshell32 -lole32 -luuid
 done
 # Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
 # above (w4w extras puts it in the system directory).
-compile "$root/.local/bridge/nusrmgr.cpl" -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
+job compile nusrmgr.cpl -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
     -Wl,--kill-at -static-libgcc -luser32
 # XP's systray.exe, which Sounds and Audio Devices runs to show the volume icon
 # (xptray.exe's); in the system directory too.
-compile "$root/.local/bridge/systray.exe" -std=gnu11 "$helpers/systray.c" -mwindows -luser32 -ladvapi32
+job compile systray.exe -std=gnu11 "$helpers/systray.c" -mwindows -luser32 -ladvapi32
+link_helpers
+finish
 # For scripts/setup.sh, which builds again only after a change
 if built=$(state); then echo "$built" > "$root/.local/bridge/win4wine-sources"; fi
