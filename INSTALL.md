@@ -36,11 +36,11 @@
 ### 1. ダウンロード
 
 ```sh
-git clone --branch v0.20.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.21.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-`v0.20.0` は最新のリリースです。過去のバージョンは [Releases](https://github.com/mikuta0407/win4wine/releases) にあります。保存先のパスに空白は使えません。
+`v0.21.0` は最新のリリースです。過去のバージョンは [Releases](https://github.com/mikuta0407/win4wine/releases) にあります。保存先のパスに空白は使えません。
 
 ### 2. セットアップ
 
@@ -103,7 +103,7 @@ cd ~/win4wine
 ```sh
 cd ~/win4wine
 git fetch --tags
-git checkout v0.20.0   # アップデート先のバージョン
+git checkout v0.21.0   # アップデート先のバージョン
 scripts/setup.sh --shell xp --greeter   # オプションは初回と同じ。--media は省略可
 ```
 

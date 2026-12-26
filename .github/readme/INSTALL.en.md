@@ -36,11 +36,11 @@ Run everything as the user who will log in, not as root.
 ### 1. Download
 
 ```sh
-git clone --branch v0.20.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.21.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-`v0.20.0` is the latest release; the others are on the [Releases](https://github.com/mikuta0407/win4wine/releases) page. The path must not contain spaces.
+`v0.21.0` is the latest release; the others are on the [Releases](https://github.com/mikuta0407/win4wine/releases) page. The path must not contain spaces.
 
 ### 2. Set up
 
@@ -103,7 +103,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 ```sh
 cd ~/win4wine
 git fetch --tags
-git checkout v0.20.0   # the version to update to
+git checkout v0.21.0   # the version to update to
 scripts/setup.sh --shell xp --greeter   # the options you used the first time; --media can be left out
 ```
 
