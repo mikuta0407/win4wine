@@ -42,6 +42,13 @@ install_lock_pam() {
 # the settings tool (session/setup-root.c login-screen) changes them for the next login.
 use_greeter() {
     sudo install -Dm644 "$root/greeter/$1-greeter.desktop" /usr/share/xgreeters/win4wine-greeter.desktop
+    # A LightDM started before v0.21 reads the file of one of the shells' own
+    # names until it is restarted: those present say the same meanwhile.
+    local name
+    for name in xp win7 win2k reactos; do
+        [[ ! -e /usr/share/xgreeters/$name-greeter.desktop ]] ||
+            sudo install -Dm644 "$root/greeter/$1-greeter.desktop" "/usr/share/xgreeters/$name-greeter.desktop"
+    done
     printf '%s\n' "$2" | sudo install -Dm644 /dev/stdin /etc/win4wine/login-session
     printf '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n' "$2" | sudo install -Dm644 /dev/stdin "$seat"
 }

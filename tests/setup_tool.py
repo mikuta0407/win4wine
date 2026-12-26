@@ -279,7 +279,11 @@ class SetupTool(unittest.TestCase):
         self.greeters()
         self.assertNotIn('error', self.tool('switch', 'shell=win2k'))
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
-        self.assertEqual((self.system / 'usr/share/xgreeters/win4wine-greeter.desktop').read_text(), 'Exec=win2k\n')
+        # The fixed name, and the shells' own names for a LightDM started before the fixed name came.
+        for name in ('win4wine', 'xp', 'win2k'):
+            self.assertIn('\nExec=/usr/local/libexec/win4wine-win2k-greeter\n',
+                          (self.system / f'usr/share/xgreeters/{name}-greeter.desktop').read_text(), name)
+        self.assertFalse((self.system / 'usr/share/xgreeters/win7-greeter.desktop').exists())
         self.assertIn('user-session=win2k-shell',
                       (self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf').read_text())
         # A Wayland session goes to one, where there is one.

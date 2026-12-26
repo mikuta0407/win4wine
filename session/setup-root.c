@@ -281,15 +281,23 @@ static int login_screen(const char *session)
     snprintf(text, sizeof(text), "%s\n", session);
     if (!put("/etc/win4wine/login-session", text))
         return fail("/etc/win4wine/login-session");
-    snprintf(path, sizeof(path), "%s" GREETERS "%s-greeter.desktop", root, greeter);
-    FILE *file = fopen(path, "re");
-    if (!file)
+    snprintf(path, sizeof(path), GREETERS "%s-greeter.desktop", greeter);
+    if (!exists(path))
         return 0; /* its login screen is not installed: the present one stays */
-    length = fread(text, 1, sizeof(text) - 1, file);
-    text[length] = 0;
-    fclose(file);
+    snprintf(text, sizeof(text),
+             "[Desktop Entry]\nName=win4wine logon screen\nComment=LightDM greeter drawn like the shell in use\n"
+             "Exec=/usr/local/libexec/win4wine-%s-greeter\nType=Application\n", greeter);
     if (!put(GREETERS "win4wine-greeter.desktop", text))
         return fail(GREETERS "win4wine-greeter.desktop");
+    /* Up to v0.20 greeter-session named a shell's own file. A LightDM started
+     * then, and not since the update, still reads that one: which of them is
+     * not known here, so all those present say the same. Their presence, not
+     * their contents, tells which login screens are installed. */
+    for (size_t i = 0; i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++) {
+        snprintf(path, sizeof(path), GREETERS "%s-greeter.desktop", SHELLS[i].greeter);
+        if (exists(path) && !put(path, text))
+            return fail(path);
+    }
     /* What LightDM reads when it starts. */
     snprintf(text, sizeof(text), "[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n", session);
     return put(SEAT, text) ? 0 : fail(SEAT);

@@ -347,6 +347,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   クライアントに差し替えてソケットで渡します。パスワードは一度で済みます。
 - シェルの切り替えは、AccountsService（無ければ `~/.dmrc`）のセッションと、`win4wine-setup-root login-screen` によるログイン画面の変更です。
   LightDM は設定を起動時にしか読まないので、`greeter-session` は固定の `win4wine-greeter` にし、その desktop ファイルの中身を替えます。
+  v0.20 までは `greeter-session` がシェルごとの名前（`xp-greeter` など）でした。その頃に起動したままの LightDM のために、
+  インストール済みのシェルごとの desktop ファイルにも同じ中身を書きます。
   ログイン画面は、始めるセッションを `/etc/win4wine/login-session` で知ります。
 - `supervisor.c` は、デスクトップが出て 60 秒後と、その後 1 時間ごとに `setup-tool daily` を起動します（問い合わせは 1 日 1 回）。
   ログオフのときに `job.lock` が使われていれば、ログオフの画面に「更新しています」と出して待ちます。
