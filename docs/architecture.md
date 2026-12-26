@@ -125,6 +125,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `hung.tsv` | WM → proxy | ping に 1 秒答えていない Wine の窓。`XID TAB HWND TAB 閉じる途中か TAB 有効か`（下の「応答しないプログラム」） |
 | `ghosts.tsv` | proxy → WM | ゴーストの窓と、それが代わりをする窓。`ゴーストの HWND と窓の HWND`（16 進）。ゴーストを出す前に書きます |
 | `owners.tsv` | WM → proxy | `windows.tsv` の持ち主のある（transient の）Linux の窓の持ち主。`XID TAB 持ち主の XID`。`windows.tsv` より先に書きます |
+| `classes.tsv` | WM → proxy | Linux の窓のアプリ。`XID TAB WM_CLASS のクラス`（Wayland の labwc は app_id）。Windows 7 のタスクバーのボタンをまとめるのに使います。`windows.tsv` より先に書きます |
+| `pids.tsv` | WM → proxy | Linux の窓のプロセス。`XID(16進) TAB PID(10進)`、分からないときは 0。X サーバーが知っている番号（X-Resource の `QueryClientIds`。Flatpak などサンドボックスの中のアプリでも外から見た番号）を使い、取れないときだけ、同じホストの `_NET_WM_PID` を使います。proxy は枠の窓のプロパティ `Win4WineUnixPid` に置き、タスク マネージャーの「プロセスの表示」がそのプロセスを選びます（無ければ何も選びません。proxy.exe は選ばせません）。`windows.tsv` より先に書きます |
 | `geometry.tsv` | WM → proxy | `XID x y 幅 高さ 最大化(0/1) 作業領域x 作業領域y 作業領域幅 作業領域高さ`（Linux の窓の中身の位置） |
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
 | `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`。WM はプロセスごとに番号の順に読みます |
