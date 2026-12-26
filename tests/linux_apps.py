@@ -85,10 +85,14 @@ def check_offline(base):
     marker = base / 'marker'
     home, system = fixture(base, marker)
     # gdk-pixbuf recognizes image types through the MIME database of the data
-    # directories; give it the system's, without the system's applications.
+    # directories, and from 2.44 reads images with glycin, which looks for its
+    # loaders' configuration (glycin-loaders/N+/conf.d) there as well; give it
+    # the system's of both, without the system's applications.
     mime = base / 'mime-only'
     mime.mkdir()
     (mime / 'mime').symlink_to('/usr/share/mime')
+    if os.path.isdir('/usr/share/glycin-loaders'):
+        (mime / 'glycin-loaders').symlink_to('/usr/share/glycin-loaders')
     os.environ.update(XDG_DATA_HOME=str(home), XDG_DATA_DIRS=f'{system}:{mime}', LANG='ja_JP.UTF-8',
                       HOME=str(base / 'user'), XDG_CURRENT_DESKTOP='')
     os.environ.pop('LC_ALL', None)
