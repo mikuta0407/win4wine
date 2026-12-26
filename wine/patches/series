@@ -485,3 +485,4 @@
 0485-win32u-external-win7-menu-bitmap-alpha.patch
 0486-winmm-mmio-open-unicode-name.patch
 0487-winmm-playsound-current-first.patch
+0488-winspool-load-printers-outside-dllmain.patch

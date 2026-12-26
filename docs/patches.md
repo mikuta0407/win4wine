@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 487 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 488 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -754,6 +754,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0486 | winmm: mmioOpenW が、ファイルを Unicode の名前のまま開く（前は ANSI に変換していたので、コード ページに無い文字の名前のサウンドを開けなかった。中国語の名前のサウンドなど） | なし |
 | 0487 | winmm: PlaySound が、イベントの `.Current`（利用者が選んだサウンド。空なら「なし」）を先に読む。前は `.Default` を先に読み、サウンドを変えても「なし」にしても、元の音が鳴っていた | なし |
+
+### 印刷の初期化（0488）
+
+| パッチ | 内容 | 効く範囲 |
+|---|---|---|
+| 0488 | winspool: DLL の読み込み（DllMain）ではプリンターを読み込まず、別スレッドか最初のプリンターの呼び出しで 1 回だけ読み込む。前はローダーのロックを持ったまま、ほかのプロセスが持つミューテックスを無期限に待ち、CUPS の応答も待っていた（その間、ほかのスレッドは DLL を読み込めない）。読み込み直後の EnumPrinters の結果は前と同じ（`tests/print-list.c`）。0301 の続き | なし |
 
 ## 並び順の考え方
 
