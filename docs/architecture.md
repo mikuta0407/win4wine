@@ -311,6 +311,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - タスクバーが出たら起動できたとみなします。XP のシェルや proxy が落ちたら、Wine を止めてやり直します。
   120 秒に 3 回失敗すると、XP の DLL を使わない別の prefix で、Wine 標準の explorer と xterm を起動します（復旧用）。
   このときは `WIN4WINE_EXTERNAL_SHELL` と `WIN4WINE_SHELL` を外し、パッチの変更が効かない素の Wine にします。
+  Windows 7 で、セッションのロケールに合う表示言語（MUI）が prefix に無いとき（日本語のメディアの prefix で `en_US.UTF-8` など）は、
+  起動の前にログに書き、復旧用の xterm の先頭に、理由と使えるロケールを出します。
 - XP のログオフ・終了（パッチ 0024 が要求をファイルに書きます）では、ログオフの画面を出し、セッションを終えます。
   終了・再起動では `session.json` の `shutdown_command`・`reboot_command` を実行します。
 - 環境: Wine と Linux のアプリの `PATH` の先頭にセッションの Wine を置きます。日本語入力の変数（`XMODIFIERS` など）、

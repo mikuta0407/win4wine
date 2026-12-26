@@ -1,7 +1,10 @@
 package win7
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -50,5 +53,36 @@ func TestClassServers(t *testing.T) {
 		`"ThreadingModel"="Both"`, ""}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("classServers = %q, want %q", got, want)
+	}
+}
+
+// In a session of another locale Wine clears the font links at each start:
+// the stage does not update the prefix for them at every login.
+func TestFontsSettled(t *testing.T) {
+	cleared, linked := t.TempDir(), t.TempDir()
+	var b strings.Builder
+	b.WriteString("WINE REGISTRY Version 2\n\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontLink\\\\SystemLink] 1\n")
+	for _, face := range oldFontLinks {
+		b.WriteString(`"` + face + `"=str(7):"MEIRYO.TTC,Meiryo UI\0MEIRYO.TTC,Meiryo\0"` + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(linked, "system.reg"), []byte(b.String()), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		session, dest, lang string
+		want                bool
+	}{
+		{"", linked, "ja", true},
+		{"ja_JP.UTF-8", linked, "ja", true},
+		{"", cleared, "ja", false},
+		{"ja_JP.utf8", cleared, "ja", false},
+		{"en_US.UTF-8", cleared, "ja", true},
+		{"ja_JP.UTF-8", cleared, "en", true},
+		{"en_US.UTF-8", cleared, "en", true},
+	} {
+		t.Setenv("WIN4WINE_LOCALE", c.session)
+		if got := fontsSettled(c.dest, c.lang); got != c.want {
+			t.Errorf("fontsSettled in %q, %s prefix (links: %v) = %v, want %v", c.session, c.lang, c.dest == linked, got, c.want)
+		}
 	}
 }
