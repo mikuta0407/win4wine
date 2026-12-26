@@ -54,25 +54,6 @@ func SplitLines(s string) []string {
 	return out
 }
 
-// SplitLinesBytes is bytes.splitlines(): only \n, \r and \r\n break lines.
-func SplitLinesBytes(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' || s[i] == '\r' {
-			out = append(out, s[start:i])
-			if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
-				i++
-			}
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		out = append(out, s[start:])
-	}
-	return out
-}
-
 // Strip is str.strip() without arguments.
 func Strip(s string) string { return strings.TrimFunc(s, IsSpace) }
 
@@ -158,9 +139,6 @@ func Lower(s string) string {
 	}
 	return b.String()
 }
-
-// EqualFold compares as a.lower() == b.lower().
-func EqualFold(a, b string) bool { return Lower(a) == Lower(b) }
 
 // Slice is s[:n] by code points, with Python's negative indexes.
 func Slice(s string, n int) string {
