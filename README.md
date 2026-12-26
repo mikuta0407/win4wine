@@ -162,8 +162,8 @@ cd ~/win4wine
 ### もっと詳しく
 
 - オプション、テーマや文字の大きさの変更: [INSTALL.md](INSTALL.md)
-- 更新、シェルの切り替え: スタートメニューの「win4wine の設定」（[INSTALL.md の「更新する」](INSTALL.md#更新する)）
-- 元に戻す、GDM などに戻す: [INSTALL.md の「元に戻す」](INSTALL.md#元に戻す)
+- アップデート、シェルの切り替え: スタートメニューの「win4wine の設定」（[INSTALL.md の「アップデート」](INSTALL.md#アップデート)）
+- アンインストール、GDM などに戻す: [INSTALL.md の「アンインストール」](INSTALL.md#アンインストール)
 - リリースは [Releases](https://github.com/mikuta0407/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、動かないことがあります。
 
 ## 注意

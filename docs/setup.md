@@ -1,0 +1,291 @@
+# セットアップの詳細
+
+**日本語** · [English](../.github/readme/setup.en.md)
+
+[インストール手順](../INSTALL.md)の補足です。通常のインストールでは読む必要はありません。
+
+- [マシンに加える変更](#マシンに加える変更)
+- [`setup.sh` の処理の流れ](#setupsh-の処理の流れ)
+- [その他のオプション](#その他のオプション)
+- [設定ファイル](#設定ファイル)
+- [ファイルのアクセス権（XP）](#ファイルのアクセス権xp)
+- [XP の日本語版と英語版](#xp-の日本語版と英語版)
+- [ntsync](#ntsync)
+- [ARM64 のマシン](#arm64-のマシン)
+
+## マシンに加える変更
+
+`setup.sh` は、パッケージの追加のほかに次の変更を行います。
+
+| 対象 | 変更内容 |
+|---|---|
+| ログイン画面 | `--greeter` を付けると LightDM に切り替わります。ログイン画面が無い環境では、付けなくても LightDM をインストールします |
+| セッション | `/usr/share/xsessions` などに各シェルのセッションを登録します |
+| Samba（XP） | 共有用に `/etc/samba/smb.conf` を変更します（下記） |
+| ユーザーアカウント（XP、7） | Windows の画面から Linux のアカウントを変更するための補助プログラムを追加します |
+| win4wine の設定 | アップデートとシェルの追加を行う補助プログラムを追加します |
+| プリンタ | CUPS を有効にします。プリンタが無い場合は、PDF を作成するプリンタ「PDF」を追加します |
+| 仮想マシンの画面 | 一部の仮想グラフィックカードで、X の描画方法を変更します（下記） |
+| 言語 | シェルの言語のロケール（`ja_JP.UTF-8` または `en_US.UTF-8`）を生成します |
+
+### Samba
+
+- `smbd` と `nmbd` の自動起動をオフにします（Samba を新しくインストールした場合）。共有フォルダがある間だけ、セッションが起動します。
+- `smb.conf` の `[homes]`、`[printers]`、`[print$]` を無効にします。変更前のファイルは `smb.conf.win4wine-orig` に残ります。
+- 共有へのアクセスには、ログインできない専用アカウント `win4wine-net` を使います。
+- 自分のユーザーを、共有に必要なグループ（Debian 系は `sambashare`、Fedora は `usershares`）に追加します。
+- `smbd` と `nmbd` を自分のユーザーで起動・停止できるようにします（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）。
+- Fedora では、SELinux の `samba_enable_home_dirs` を有効にします。
+- Arch Linux には `smb.conf` が無いため、共有は使えません。
+
+### 管理者用の補助プログラム
+
+| ファイル | 用途 |
+|---|---|
+| `/usr/local/libexec/win4wine-account` | ユーザーアカウントの変更 |
+| `/usr/local/libexec/win4wine-setup-root` | アップデート、シェルの追加、ログイン画面の切り替え |
+| `/usr/share/polkit-1/actions/org.win4wine.*.policy` | 上の 2 つを実行するための認証の設定 |
+
+どちらも管理者のパスワードが必要です。ただし、インストール済みのシェルのログイン画面に切り替える操作だけは、パスワードなしで行えます。
+
+「ユーザーアカウント」で作成したアカウントは共有フォルダ用です。ログイン画面には表示されません。
+
+### プリンタ
+
+自分のユーザーを、プリンタを管理するグループ（Debian 系は `lpadmin`、Arch Linux と Fedora は `sys`）に追加します。
+
+プリンタの追加には、Linux の「プリンタの設定」（`system-config-printer`）を使ってください。Windows のドライバーでは印刷できないため、XP の「プリンタの追加」は表示されません。
+
+### 仮想マシンの画面
+
+対象は、QEMU の標準 VGA、Hyper-V、VirtualBox の VBoxVGA・VBoxSVGA です。ウィンドウを動かすときの負荷を減らすため、X の ShadowFB を有効にします（`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`）。
+
+このマシンのすべての X セッションに影響します。変更したくない場合は `--no-shadowfb` を付けてください。
+
+## `setup.sh` の処理の流れ
+
+1. 必要なパッケージをインストールします。
+2. Wine を用意します（`.local/wine-install`）。
+3. bridge（ウィンドウマネージャーなど、Linux とつなぐプログラム）を用意します（`.local/bridge`）。
+4. ISO から必要なファイルを取り出します（`.local/assets*`）。
+5. シェルのテンプレート（`.local/shells/<シェル>`）と、全シェル共通の Wine プレフィックス（`.local/shared`）を作ります。
+6. 設定ファイルを書き、セッションを登録します。
+7. 指定に応じて、ログイン画面と Wayland セッションを追加します。
+
+作成したファイルは、システムに登録するものを除いて、すべて `~/win4wine/.local` に保存されます。
+
+Wine と bridge は、次のように用意します。
+
+| 環境 | Wine | bridge |
+|---|---|---|
+| リリース（x86_64） | ダウンロード | ダウンロード |
+| リリース（Debian 12） | ビルド | ビルド |
+| リリース（ARM64） | ダウンロード（x86-64 用） | ビルド |
+| master | ビルド（4 コアで約 1 時間半） | ビルド |
+
+- ダウンロードしたファイルは、リリースの SHA256SUMS で検証します。
+- ビルドする場合は、コンパイラなど約 1.7 GB のパッケージも追加します。
+- ビルドのログは `.local/wine-build.log` です。
+
+### 作成されるファイルとセッション
+
+| シェル | テンプレート | 設定ファイル（`~/.config/win4wine/`） | セッション名 |
+|---|---|---|---|
+| Windows XP | `.local/shells/xp` | `session.json` | XP Shell |
+| Windows 2000 | `.local/shells/win2k` | `win2k-session.json` | Windows 2000 Shell |
+| Windows 7 | `.local/shells/win7` | `win7-session.json` | Windows 7 Shell |
+| ReactOS | `.local/shells/reactos` | `reactos-session.json` | ReactOS Shell |
+
+セッション名の後ろに「(Wine, X11)」または「(Wine, Wayland)」が付きます。
+
+シェルを切り替えると、次回ログイン時に、共通の Wine プレフィックスの中でシェルに関わる部分だけを入れ替えます。
+
+## その他のオプション
+
+| オプション | 説明 |
+|---|---|
+| `--wine-install DIR` | 別のマシンでビルドした Wine を使う |
+| `--build-wine` | リリースでも Wine をビルドする |
+| `--jobs N` | ビルドの並列数（既定は CPU の数） |
+| `--no-shadowfb` | 仮想マシンの画面設定を変更しない |
+| `--box64-libs DIR` | ARM64 で使う x86-64 のライブラリの場所 |
+
+## 設定ファイル
+
+XP の設定ファイルは `~/.config/win4wine/session.json` です。ほかのシェルは[上の表](#作成されるファイルとセッション)のファイルです。変更は次回ログイン時に反映されます。
+
+### 表示と入力
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `locale` | シェルの言語 | ロケール（`ja_JP.UTF-8` など） |
+| `input_method` | 日本語は `fcitx5` | 日本語入力。項目を消すと起動しません |
+| `linux_font` | 日本語は `MS UI Gothic`、英語は `Tahoma` | Linux アプリのフォント。`null` で変更しない |
+| `cursor_theme` | `win4wine-xp` | カーソルのテーマ。`null` で変更しない |
+| `welcome_screen` | `true` | ログイン中とログアウト中に「ようこそ」などの画面を表示する |
+| `composite` | `true` | ウィンドウを動かした跡が黒くなるのを防ぐ |
+| `tear_free` | 自動 | ティアリングを防ぐ（X11）。仮想マシンでは自動でオフ |
+| `window_snap` | `true` | ウィンドウを画面の端に寄せて並べる（下記） |
+
+### モニターと電源
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `outputs` | なし | モニターごとの設定（Wayland。下記） |
+| `primary` | 左端のモニター | デスクトップとタスクバーを表示するモニター（Wayland） |
+| `dpms` | `0` | モニターの電源を切るまでの秒数。`0` で切らない。Windows 側の電源設定がある場合はそちらを優先 |
+| `screen_saver` | `true` | XP のスクリーンセーバーを使う（X11） |
+| `lock_screen` | `true` | XP のデザインのロック画面を使う（X11。`--greeter` が必要） |
+| `lock_on_suspend` | `true` | スリープ前にロックする |
+| `shutdown_command`、`reboot_command` | `systemctl` を使用 | シャットダウンと再起動で実行するコマンド |
+
+### Linux との連携
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `linux_menu` | `true` | スタートメニューに Linux アプリを表示する |
+| `removable` | `true` | USB メモリとメモリーカードを自動でマウントする（`udisks2` が必要） |
+| `network_places` | `true` | LAN の Web ページ、プリンタ、サーバーをマイネットワークに表示する（XP。`avahi-daemon` が必要） |
+| `permission_prompt` | `true` | 管理者のパスワードの確認画面を表示する。`false` にすると、パスワードが必要な操作はすべて拒否されます |
+| `huge_pages` | `true` | `false` でメモリの使用量を少し減らす |
+
+### `setup.sh` が書き込む項目
+
+| キー | 説明 |
+|---|---|
+| `shell` | シェルの種類。`xp`、`win2k`、`win7`、`reactos` |
+| `wine`、`prefix`、`template` | Wine、共通のプレフィックス、シェルのテンプレートの絶対パス。`template` が無い場合は、`prefix` をそのシェル専用として使います |
+
+### 細かい指定ができる項目
+
+`true` の代わりに、次のように書けます。
+
+```json
+{
+  "outputs": {"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}},
+  "removable": {"forget_autoplay": true},
+  "network_places": {"show": ["web", "printer"], "limit": 10, "grace": 60}
+}
+```
+
+- `outputs`: `scale`（倍率）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
+- `removable`: `forget_autoplay` を `true` にすると、自動再生の「常に選択した動作を実行する」をログインのたびにリセットします。
+- `network_places`: `show` は表示する種類（`web`、`printer`、`ssh`、`computer`）、`limit` は最大数（既定は 30）、`grace` は見つからなくなった機器を残す秒数（既定は 60）です。
+
+### ウィンドウのスナップ
+
+Windows 7 と同じ操作を、すべてのシェルで使えます。
+
+| 操作 | 動作 |
+|---|---|
+| Win+← / Win+→、画面の左右の端へドラッグ | 左右半分に表示 |
+| Win+↑、画面の上端へドラッグ | 最大化 |
+| Win+↓ | 元のサイズに戻す、最小化 |
+| Win+Shift+↑ | 縦方向だけ最大化 |
+| Win+Shift+← / Win+Shift+→ | 隣のモニターへ移動 |
+| Win+Home、ウィンドウを振る | ほかのウィンドウを最小化 |
+
+### 「win4wine の設定」を直接起動する
+
+「win4wine の設定」はスタートメニューの Linux アプリの一部です。`linux_menu` を `false` にした場合は、次のコマンドで起動できます。
+
+```sh
+~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'
+```
+
+## ファイルのアクセス権（XP）
+
+XP でファイルやフォルダのアクセス権を変更すると、Linux のアクセス権（POSIX ACL とモード）も変わります。「共有」タブや「このフォルダをプライベートにする」などが該当します。反対に、Linux の `chmod` などで変更した内容は、XP の表示にも反映されます。
+
+Windows 側のアクセス権は、次のコマンドで保存・復元できます。
+
+```sh
+.local/bin/w4w dacl-backup save ~/dacl-backup.json
+.local/bin/w4w dacl-backup restore ~/dacl-backup.json
+```
+
+### `ea_inode`
+
+`setup.sh` が `ea_inode` の警告を表示することがあります。ext4 でこの機能が無効だと、長いアクセス権の情報を保存しきれない場合があります。影響するのは共有フォルダの細かいアクセス権だけで、ほかの機能は問題なく動きます。
+
+有効にする手順です。**先にバックアップを取り、アンマウントした状態で実行してください**（ルートのファイルシステムの場合は、ライブ環境から）。
+
+```sh
+findmnt -T ~                                        # ホームフォルダのデバイスを調べる
+sudo dumpe2fs -h /dev/デバイス | grep ea_inode      # 表示されれば有効
+sudo tune2fs -O ea_inode /dev/デバイス
+sudo e2fsck -f /dev/デバイス
+```
+
+## XP の日本語版と英語版
+
+ISO の言語に合わせて、次の内容が変わります。
+
+| 項目 | 日本語版 | 英語版 |
+|---|---|---|
+| ロケール | `ja_JP.UTF-8` | `en_US.UTF-8` |
+| 日本語入力 | fcitx5 | なし |
+| Linux アプリのフォント | MS UI Gothic | Tahoma |
+
+- ほかの言語の XP は英語版と同じ設定になります。動作は確認していません。
+- 1 台のマシンで両方の言語を使うことは想定していません。
+
+言語を変えるときは、ログアウトしてテキストコンソールで次のように実行します。
+
+```sh
+cd ~/win4wine
+mv .local/assets .local/assets-old
+mv .local/shells/xp .local/shells/xp-old
+scripts/setup.sh --media /path/to/another-language-XP.iso --greeter
+```
+
+問題なく動いたら、`-old` の付いたフォルダは削除できます。ReactOS の場合は、`.local/shells/reactos` を移動してから `--lang` を付けて実行します。
+
+## ntsync
+
+スレッドの同期が多い Windows アプリ（ゲームなど）を高速化する Linux の機能です。普段の操作の速さは変わりません。Linux 6.14 以降で使えます。
+
+```sh
+sudo modprobe ntsync                                      # 今すぐ有効にする
+echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # 次回起動時からも有効にする
+```
+
+実行後、ログインし直すと有効になります。やめる場合は `/etc/modules-load.d/ntsync.conf` を削除して再起動します。
+
+## ARM64 のマシン
+
+> [!NOTE]
+> 実験的な機能です。ARM64 の Debian 13 での `setup.sh` は動作確認していません。
+
+x86-64 用の Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。次の環境で、手作業でのセットアップによる動作を確認しています。
+
+- AYN Thor（Snapdragon 8 Gen 2）、Fedora 44 系の OS、Box64 0.4.5
+- Wayland セッションの ReactOS、英語版の XP、英語版の Windows 7
+
+FEX では 32 ビットのシェルが動きませんでした（[調査の記録](history/investigations.md)の「ARM64 の Box64 と FEX」）。
+
+### リリースから
+
+1. [Box64 をインストール](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)します。
+2. x86-64 の Debian 13 のファイルシステムを用意します（`scripts/debian.sh` の chroot でも可）。
+3. そのライブラリの場所を渡して実行します。
+
+   ```sh
+   scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   ```
+
+### 自分でビルドした Wine を使う
+
+1. x86-64 の Debian 13 で `./wine/build.sh` を実行します。
+2. できた `.local/wine-install` と、Debian 13 のファイルシステムを ARM64 のマシンにコピーします。
+3. Box64 で動かすためのフォルダを作ります。
+
+   ```sh
+   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 \
+       --libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   ```
+
+4. `setup.sh` に `--wine-install .local/wine-box64` を付けて実行します。手作業でセットアップする場合は、[development.md](development.md) の「手作業での導入」を見てください。
+
+- `.local/wine-box64/bin/wine` を、Wine 本体へのリンクに置き換えないでください。x86-64 の Wine を直接実行しようとして失敗します。
+- シェルの起動が間に合わない場合は、設定ファイルに `"readiness_timeout": 90` を追加してください（単位は秒、既定は 30）。

@@ -174,7 +174,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 ## 手作業での導入
 
 `setup.sh` を使わずに入れるときは、Wine、bridge、取り出したファイル、prefix を上と同じに作り、`~/.config/win4wine/session.json` を
-書いてください（キーは [INSTALL.md](../INSTALL.md#設定configwin4winesessionjson)）。
+書いてください（キーは [setup.md](setup.md#設定ファイル)）。
 
 ```sh
 ./session/install.sh                         # /usr/local/bin/xp-shell-session と xsessions の登録
@@ -189,7 +189,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 リリースはタグ（`vX.Y.Z`）と GitHub の Releases です。master は開発中で、利用者にはタグを入れてもらいます。
 
 1. README.md、INSTALL.md、`.github/readme/README.en.md`、`.github/readme/INSTALL.en.md` の `git clone --branch` と
-   `git checkout` のタグを新しい版にし、コミットします（`tests/release_tag.py` が、4 つがそろっていて、最新のタグより
+   `git checkout` のタグを新しいバージョンにし、コミットします（`tests/release_tag.py` が、4 つがそろっていて、最新のタグより
    古くないことを確かめます）。
 2. そのコミットに注釈付きのタグを付けて push し、Releases を作ります。
 

@@ -2,6 +2,7 @@
 
 | 文書 | 内容 |
 |---|---|
+| [setup.md](setup.md) | セットアップの詳細。マシンに加える変更、設定ファイル、日本語版と英語版の XP、ARM64 |
 | [architecture.md](architecture.md) | 仕組み。部品の役割、WM と proxy と IPC、Linux の窓の XP の枠、トレイ、セッション、ログイン画面、DPI |
 | [design.md](design.md) | 設計の要点。どの部品を XP のものにしたか、守っていることとその理由 |
 | [patches.md](patches.md) | Wine の 446 本のパッチの一覧、opt-in の判定、並び順、書式、足し方 |

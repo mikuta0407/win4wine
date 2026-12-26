@@ -1,0 +1,291 @@
+# Setup in detail
+
+[日本語](../../docs/setup.md) · **English**
+
+This adds to the [installation instructions](INSTALL.en.md). You do not need it for a normal install.
+
+- [Changes to the machine](#changes-to-the-machine)
+- [What `setup.sh` does](#what-setupsh-does)
+- [Other options](#other-options)
+- [Configuration file](#configuration-file)
+- [Access rights of files (XP)](#access-rights-of-files-xp)
+- [Japanese and English XP](#japanese-and-english-xp)
+- [ntsync](#ntsync)
+- [ARM64 machines](#arm64-machines)
+
+## Changes to the machine
+
+Besides installing packages, `setup.sh` makes these changes.
+
+| What | Change |
+|---|---|
+| Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
+| Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
+| Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
+| User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
+| win4wine Settings | a helper is added that updates win4wine and adds shells |
+| Printers | CUPS is enabled. Without a printer, "PDF", which makes PDF files, is added |
+| Virtual machines' screens | with some virtual graphics cards, the way X draws is changed (below) |
+| Language | the locale of the shell's language (`ja_JP.UTF-8` or `en_US.UTF-8`) is generated |
+
+### Samba
+
+- `smbd` and `nmbd` no longer start at boot (if Samba was newly installed). The session starts them while a folder is shared.
+- `[homes]`, `[printers]` and `[print$]` in `smb.conf` are turned off. The file as it was is kept as `smb.conf.win4wine-orig`.
+- Visitors use `win4wine-net`, an account of its own that cannot log in.
+- Your user joins the group that shares need (`sambashare` on Debian and Ubuntu, `usershares` on Fedora).
+- Your user may start and stop `smbd` and `nmbd` (`/etc/polkit-1/rules.d/50-win4wine-samba.rules`).
+- On Fedora, SELinux's `samba_enable_home_dirs` is turned on.
+- Arch Linux has no `smb.conf`, so sharing is not available there.
+
+### Administrators' helpers
+
+| File | For |
+|---|---|
+| `/usr/local/libexec/win4wine-account` | changing user accounts |
+| `/usr/local/libexec/win4wine-setup-root` | updating, adding shells, switching the login screen |
+| `/usr/share/polkit-1/actions/org.win4wine.*.policy` | the authentication for both |
+
+Both ask for an administrator's password. Only switching to the login screen of an installed shell works without one.
+
+Accounts made in User Accounts are for shared folders. They are not on the login screen.
+
+### Printers
+
+Your user joins the group that manages printers (`lpadmin` on Debian and Ubuntu, `sys` on Arch Linux and Fedora).
+
+Add printers with Linux's Print Settings (`system-config-printer`). XP's Add Printer is hidden, because Windows drivers cannot print here.
+
+### Virtual machines' screens
+
+This is for QEMU's standard VGA, Hyper-V, and VirtualBox's VBoxVGA and VBoxSVGA. X's ShadowFB is turned on, which makes moving windows cheaper (`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`).
+
+It applies to every X session of the machine. `--no-shadowfb` leaves it out.
+
+## What `setup.sh` does
+
+1. Installs the packages.
+2. Sets up Wine (`.local/wine-install`).
+3. Sets up the bridge, the programs that connect to Linux, such as the window manager (`.local/bridge`).
+4. Takes the needed files from the ISO (`.local/assets*`).
+5. Makes the shell's template (`.local/shells/<shell>`) and the Wine prefix that all shells share (`.local/shared`).
+6. Writes the configuration file and registers the session.
+7. Adds the login screen and the Wayland session if you asked for them.
+
+Except for what is registered in the system, everything stays in `~/win4wine/.local`.
+
+Wine and the bridge come from:
+
+| Setup | Wine | Bridge |
+|---|---|---|
+| A release (x86_64) | downloaded | downloaded |
+| A release (Debian 12) | built | built |
+| A release (ARM64) | downloaded (for x86-64) | built |
+| master | built (about 90 minutes on 4 cores) | built |
+
+- Downloads are checked against the release's SHA256SUMS.
+- Building installs about 1.7 GB of further packages, such as compilers.
+- The build's log is `.local/wine-build.log`.
+
+### Files and sessions
+
+| Shell | Template | Configuration file (`~/.config/win4wine/`) | Session |
+|---|---|---|---|
+| Windows XP | `.local/shells/xp` | `session.json` | XP Shell |
+| Windows 2000 | `.local/shells/win2k` | `win2k-session.json` | Windows 2000 Shell |
+| Windows 7 | `.local/shells/win7` | `win7-session.json` | Windows 7 Shell |
+| ReactOS | `.local/shells/reactos` | `reactos-session.json` | ReactOS Shell |
+
+"(Wine, X11)" or "(Wine, Wayland)" follows the session's name.
+
+When you switch shells, the next login exchanges only the shell's own part of the shared Wine prefix.
+
+## Other options
+
+| Option | Meaning |
+|---|---|
+| `--wine-install DIR` | use a Wine built on another machine |
+| `--build-wine` | build Wine also from a release |
+| `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
+| `--no-shadowfb` | leave a virtual machine's screen setting alone |
+| `--box64-libs DIR` | where the x86-64 libraries for ARM64 are |
+
+## Configuration file
+
+XP's is `~/.config/win4wine/session.json`; the other shells' are in [the table above](#files-and-sessions). Changes apply from the next login.
+
+### Display and input
+
+| Key | Default | Meaning |
+|---|---|---|
+| `locale` | the shell's language | the locale (`ja_JP.UTF-8` and so on) |
+| `input_method` | `fcitx5` for Japanese | the Japanese input method; none without this key |
+| `linux_font` | `MS UI Gothic` for Japanese, `Tahoma` for English | Linux applications' font; `null` leaves it alone |
+| `cursor_theme` | `win4wine-xp` | the cursor theme; `null` leaves it alone |
+| `welcome_screen` | `true` | show "Welcome" and similar screens while logging in and out |
+| `composite` | `true` | no black areas where a window was moved away |
+| `tear_free` | automatic | no tearing (X11); automatically off on virtual machines |
+| `window_snap` | `true` | snap windows to the edges of the screen (below) |
+
+### Monitors and power
+
+| Key | Default | Meaning |
+|---|---|---|
+| `outputs` | none | settings for each monitor (Wayland; below) |
+| `primary` | the leftmost monitor | the monitor with the desktop and the taskbar (Wayland) |
+| `dpms` | `0` | seconds until the monitor is turned off; `0` never. Windows' own power settings come first where there are any |
+| `screen_saver` | `true` | use XP's screen savers (X11) |
+| `lock_screen` | `true` | use the lock screen in XP's look (X11; needs `--greeter`) |
+| `lock_on_suspend` | `true` | lock before the machine sleeps |
+| `shutdown_command`, `reboot_command` | use `systemctl` | the commands for shutting down and restarting |
+
+### Working with Linux
+
+| Key | Default | Meaning |
+|---|---|---|
+| `linux_menu` | `true` | list Linux applications in the Start menu |
+| `removable` | `true` | mount USB sticks and memory cards (needs `udisks2`) |
+| `network_places` | `true` | show the network's web pages, printers and servers in My Network Places (XP; needs `avahi-daemon`) |
+| `permission_prompt` | `true` | ask for an administrator's password when one is needed. With `false`, everything that needs one is refused |
+| `huge_pages` | `true` | `false` saves a little memory |
+
+### Written by `setup.sh`
+
+| Key | Meaning |
+|---|---|
+| `shell` | the shell: `xp`, `win2k`, `win7` or `reactos` |
+| `wine`, `prefix`, `template` | absolute paths of Wine, the shared prefix and the shell's template. Without `template`, `prefix` belongs to this shell alone |
+
+### Finer settings
+
+These can be given instead of `true`.
+
+```json
+{
+  "outputs": {"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}},
+  "removable": {"forget_autoplay": true},
+  "network_places": {"show": ["web", "printer"], "limit": 10, "grace": 60}
+}
+```
+
+- `outputs`: `scale`, `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
+- `removable`: with `forget_autoplay`, AutoPlay's "Always do the selected action" is forgotten at each login.
+- `network_places`: `show` is the kinds to show (`web`, `printer`, `ssh`, `computer`), `limit` the most entries (30 by default), and `grace` the seconds for which a device that is gone stays (60 by default).
+
+### Snapping windows
+
+Windows 7's shortcuts work in every shell.
+
+| Do this | To |
+|---|---|
+| Win+Left / Win+Right, drag to the left or right edge | fill half of the screen |
+| Win+Up, drag to the top edge | maximize |
+| Win+Down | restore, minimize |
+| Win+Shift+Up | maximize the height only |
+| Win+Shift+Left / Win+Shift+Right | move to the next monitor |
+| Win+Home, shake a window | minimize the other windows |
+
+### Starting win4wine Settings directly
+
+win4wine Settings is one of the Start menu's Linux applications. With `linux_menu` set to `false`, start it with:
+
+```sh
+~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'
+```
+
+## Access rights of files (XP)
+
+Changing a file's or folder's access rights in XP also changes its Linux permissions (POSIX ACLs and mode), for example on the Sharing tab or with "Make this folder private". Changes made on Linux, with `chmod` for example, show in XP too.
+
+These commands save and restore the access rights on the Windows side.
+
+```sh
+.local/bin/w4w dacl-backup save ~/dacl-backup.json
+.local/bin/w4w dacl-backup restore ~/dacl-backup.json
+```
+
+### `ea_inode`
+
+`setup.sh` may warn about `ea_inode`. On ext4 without this feature, long lists of access rights cannot always be stored in full. Only the finer access rights of shared folders are affected; everything else works.
+
+To turn it on, **make a backup first, and unmount the file system** (for the root file system, use a live system).
+
+```sh
+findmnt -T ~                                      # your home folder's device
+sudo dumpe2fs -h /dev/DEVICE | grep ea_inode      # it is on if this prints a line
+sudo tune2fs -O ea_inode /dev/DEVICE
+sudo e2fsck -f /dev/DEVICE
+```
+
+## Japanese and English XP
+
+These follow the ISO's language.
+
+| | Japanese | English |
+|---|---|---|
+| Locale | `ja_JP.UTF-8` | `en_US.UTF-8` |
+| Japanese input | fcitx5 | none |
+| Linux applications' font | MS UI Gothic | Tahoma |
+
+- XP in other languages is set up like the English one. This is not tested.
+- Using both languages on one machine is not supported.
+
+To change the language, log out and run this on the text console.
+
+```sh
+cd ~/win4wine
+mv .local/assets .local/assets-old
+mv .local/shells/xp .local/shells/xp-old
+scripts/setup.sh --media /path/to/another-language-XP.iso --greeter
+```
+
+Once it works, you can delete the `-old` folders. For ReactOS, move `.local/shells/reactos` away and run it with `--lang`.
+
+## ntsync
+
+This Linux feature speeds up Windows programs whose threads synchronize a lot, such as games. Everyday use does not get faster. It needs Linux 6.14 or later.
+
+```sh
+sudo modprobe ntsync                                      # turn it on now
+echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # and at every start
+```
+
+It is used from the next login. To stop using it, delete `/etc/modules-load.d/ntsync.conf` and restart.
+
+## ARM64 machines
+
+> [!NOTE]
+> This is experimental. `setup.sh` has not been tested on Debian 13 for ARM64.
+
+Wine for x86-64 runs under [Box64](https://github.com/ptitSeb/box64). It worked, set up by hand, with:
+
+- AYN Thor (Snapdragon 8 Gen 2), an OS based on Fedora 44, Box64 0.4.5
+- Wayland sessions of ReactOS, English XP and English Windows 7
+
+Under FEX, the 32-bit shells did not run ([notes](../../docs/history/investigations.md), in Japanese).
+
+### From a release
+
+1. [Install Box64](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md).
+2. Get an x86-64 Debian 13 file system (the chroot of `scripts/debian.sh` will do).
+3. Pass the place of its libraries.
+
+   ```sh
+   scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   ```
+
+### With a Wine you built
+
+1. Run `./wine/build.sh` on x86-64 Debian 13.
+2. Copy its `.local/wine-install` and the Debian 13 file system to the ARM64 machine.
+3. Make a folder that runs it under Box64.
+
+   ```sh
+   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 \
+       --libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   ```
+
+4. Run `setup.sh` with `--wine-install .local/wine-box64`. To set everything up by hand, see "手作業での導入" in [development.md](../../docs/development.md).
+
+- Do not replace `.local/wine-box64/bin/wine` with a link to Wine itself: that would run the x86-64 Wine directly and fail.
+- If the shell takes too long to start, add `"readiness_timeout": 90` to the configuration file (seconds; 30 by default).
