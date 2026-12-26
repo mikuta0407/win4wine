@@ -2501,7 +2501,7 @@ static void setup(const char *config_path)
     for (int i = 0; i < S.screen_number; i++)
         xcb_screen_next(&it);
     S.root_window = it.data->root;
-    dpi_set_xft(S.x, S.root_window, S.dpi, S.cleartype);
+    dpi_set_resources(S.x, S.root_window, S.dpi, S.cleartype);
     /* GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME. */
     if (S.cursor_theme) {
         const char *size_text = g_environ_getenv(S.env, "XCURSOR_SIZE");

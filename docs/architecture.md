@@ -667,6 +667,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   supervisor の `dpi_prefix` も同じ順で読みます）。
 - supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
   192 以上では GTK の `GDK_SCALE` も設定します。
+- 同じ所（X のリソース）で、xterm に Ctrl+Shift+C（コピー）と Ctrl+Shift+V・Shift+Insert（貼り付け）を足します。xterm は X の PRIMARY しか
+  使わず、Windows のプログラムとやり取りできなかったためです。利用者が自分で決めた `XTerm*VT100.translations` があれば、そちらが優先されます。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
 ## フォントのスムージング（ClearType）

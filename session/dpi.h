@@ -20,7 +20,8 @@ int dpi_cursor_size(int dpi);
 /* ENV with the variables for Linux applications started in the session. On
  * Wayland, applications take each output's scale from the compositor. */
 char **dpi_environment(char **env, int dpi, bool wayland);
-/* Set Xft.dpi, and Xft.rgba for ClearType, in ROOT's resources (what xrdb -merge does). */
-void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype);
+/* Set Xft.dpi, Xft.rgba for ClearType, and xterm's copy and paste keys in ROOT's
+ * resources (what xrdb -merge does). */
+void dpi_set_resources(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype);
 
 #endif
