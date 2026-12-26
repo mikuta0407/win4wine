@@ -116,9 +116,10 @@ and Python 3.13's matching rules work as in Python.
   `Lower` (str.lower, U+0130 and final sigma included), `EqualFold`,
   `Slice(s, n)` (s[:n] in code points, negative n too), `Repr` (repr() of a
   str), `Sorted` (sorted() of strs: code point order).
-- textenc: `Latin1`, `CP1252`, `CP932` (bytes.decode(..., 'replace');
-  cp932.txt is generated from Python's own codec: the code page mapping, no
-  Microsoft data), `Decode(data, name)`, `UTF8Replace`, `ReadUTF8Replace`,
+- textenc: `Latin1`, `CP1252`, `CP932`, `GBK` (bytes.decode(..., 'replace');
+  cp932.txt and tables_gbk.go are generated from Python's own codecs: the
+  code page mappings, no Microsoft data), `Decode(data, name)`,
+  `UTF8Replace`, `ReadUTF8Replace`,
   `UTF16`/`UTF16LE` (strict: panic with a `*DecodeError` where Python
   raises), `UTF16Replace`/`UTF16LEReplace`, `UTF16Bytes` (BOM + LE, as
   encode('utf-16')), `UTF16LEBytes`, `WriteUTF16(path, text)` (write_text(text,
@@ -168,7 +169,8 @@ The extract package has what the four extractors share: `Files(top)`
 (sorted() of rglob's files: pathlib orders paths by their parts, not as
 strings), `IterDir` (iterdir's unsorted order), `Run` (check=True,
 stdout to /dev/null), `CopyFile`, `Entry` and `Manifest` (manifest.json),
-`SetupSources` (TXTSETUP.SIF), `Compressed` (NAME.EX_) and `IsX86`.
+`SetupSources` and `ANSICodePage` (TXTSETUP.SIF), `DecodeANSI` (text in
+the medium's code page: 932, 936, 1252), `Compressed` (NAME.EX_) and `IsX86`.
 They take TMPDIR for their temporary folders, as Python's tempfile does
 (Windows 7's install.wim is over 2 GB: keep TMPDIR off a small tmpfs).
 

@@ -109,6 +109,56 @@ class Layout(unittest.TestCase):
             self.assertEqual(set(render('en', Path(directory) / 'a.png', page='welcome', points=points)['hits']), {0})
             self.assertEqual(set(render('en', Path(directory) / 'a.png', page='none', points=points)['hits']), {0})
 
+    @unittest.skipUnless(shutil.which('convert'), 'no ImageMagick')
+    def test_long_names(self):
+        """The locked computer's dialogs with names too long for them: nothing leaves the
+        frame or a field, and nothing is drawn over the controls below the message."""
+        computer, user = 'DESKTOP-VERYLONGCOMPUTERNAME-0123456789', 'averyveryverylongusername-with-many-letters-0123456789'
+        with tempfile.TemporaryDirectory() as directory:
+            for lang in ('en', 'ja'):
+                for page in ('locked', 'unlock'):
+                    name = f'{lang}-{page}-long.png'
+                    short, long = Path(directory) / 'short.png', Path(directory) / name
+                    render(lang, short, page=page, user='u', caret=False, lock_names=['PC', 'u'])
+                    info = render(lang, long, page=page, user=user, password='a' * 80, caret=False,
+                                  lock_names=[computer, user])
+                    if OUT:
+                        OUT.mkdir(parents=True, exist_ok=True)
+                        shutil.copy(long, OUT / name)
+                    a, b = pixels(short), pixels(long)
+                    x, y, w, h = info['outer']
+                    cx, cy = info['client']
+                    bx, by = info['base']
+                    for row in range(SIZE[1]):
+                        # The wallpaper and the frame (3 pixels each side).
+                        inside = y + 3 <= row < y + h - 3
+                        left, right = (x + 3, x + w - 3) if inside else (0, 0)
+                        self.assertEqual(a[row][:left * 3], b[row][:left * 3], f'{lang} {page}: left of the frame, row {row}')
+                        self.assertEqual(a[row][right * 3:], b[row][right * 3:], f'{lang} {page}: right of the frame, row {row}')
+                    # Below the message: on "Computer Locked" the line about Ctrl-Alt-Del (106
+                    # dialog units down), on "Unlock Computer" the labels left of the fields
+                    # (which start 84 units in, 104 down) and the fields' frames.
+                    top = cy + (106 if page == 'locked' else 104) * by // 8
+                    end = x + w if page == 'locked' else cx + 84 * bx // 4 + 2
+                    for row in range(top, y + h):
+                        self.assertEqual(a[row][x * 3:end * 3], b[row][x * 3:end * 3], f'{lang} {page}: below the message, row {row}')
+                    if page == 'unlock':
+                        # Right of the fields (119 units wide), where the names went on.
+                        field = cx + (84 + 119) * bx // 4 + 1
+                        for row in range(top, y + h):
+                            self.assertEqual(a[row][field * 3:], b[row][field * 3:], f'{lang} {page}: right of the fields, row {row}')
+            # The logon dialog's fields.
+            short, long = Path(directory) / 'short.png', Path(directory) / 'en-logon-long.png'
+            render('en', short, page='logon', user='u', domain='PC', caret=False)
+            info = render('en', long, page='logon', user=user, domain=computer, password='a' * 80, caret=False)
+            a, b = pixels(short), pixels(long)
+            x, y, w, h = info['outer']
+            points = [[px, py] for py in range(y, y + h, 6) for px in range(x, x + w, 2)]
+            hits = render('en', long, page='logon', points=points)['hits']
+            field = max(point[0] for point, hit in zip(points, hits) if hit == USERNAME) + 2
+            for row in range(SIZE[1]):
+                self.assertEqual(a[row][field * 3:], b[row][field * 3:], f'logon: right of the fields, row {row}')
+
     def test_without_the_files(self):
         with tempfile.TemporaryDirectory() as directory:
             done = subprocess.run([RENDER, directory, 'en', f'{directory}/a.png', '640x480', '{}'],

@@ -112,7 +112,8 @@ Every shell works with Japanese and English media.
 
 **Working with Linux**
 - Linux applications get Windows' window design and work from the taskbar, Alt+Tab and the Start menu
-- Tray icons show in the notification area, with network, volume and battery icons
+- Tray icons (libappindicator's StatusNotifierItem and XEmbed) show in the notification area, with network, volume and battery icons
+- Linux applications' notifications (libnotify) appear on the application's tray icon, or with the application icon when it has none
 - Control Panel configures Linux: date and time, display, sound, mouse, keyboard, power, network, user accounts and more
 - USB drives mounted with drive letters, .iso images, network drives and shared folders, printers (CUPS)
 - Japanese input (fcitx5 + Mozc), window snapping, larger text (DPI)
@@ -184,7 +185,7 @@ LightDM ─ logon screen (greeter/)
         │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)
-        └─ fcitx5 + Mozc, tray bridge (bridge-wm/tray.c)
+        └─ fcitx5 + Mozc, tray and notification bridge (bridge-wm/tray.c, session/notify.c)
 ```
 
 The design documents are in Japanese; [docs/README.md](../../docs/README.md) lists them.

@@ -1,5 +1,5 @@
 // Package textenc decodes and encodes text as Python's codecs do: latin-1,
-// cp1252 and cp932 (with errors='replace'), UTF-16 with or without its byte
+// cp1252, cp932 and gbk (with errors='replace'), UTF-16 with or without its byte
 // order mark, and UTF-8 with errors='replace'. Decoded text is a Go string
 // (UTF-8) of the same code points as Python's str.
 package textenc
@@ -97,8 +97,40 @@ func CP932(data []byte) string {
 	return b.String()
 }
 
+// GBK is bytes.decode('gbk', 'replace'), with Windows code page 936's euro
+// sign at 0x80: a byte that does not start a character is replaced, and the
+// decoding goes on at the next byte.
+func GBK(data []byte) string {
+	var b strings.Builder
+	for i := 0; i < len(data); {
+		c := data[i]
+		if c < 0x80 {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == 0x80 {
+			b.WriteRune('€')
+			i++
+			continue
+		}
+		if c <= 0xfe && i+1 < len(data) {
+			if t := data[i+1]; t >= 0x40 && t <= 0xfe {
+				if r := gbkPairs[c-0x81][t-0x40]; r != 0 {
+					b.WriteRune(rune(r))
+					i += 2
+					continue
+				}
+			}
+		}
+		b.WriteRune(utf8.RuneError)
+		i++
+	}
+	return b.String()
+}
+
 // Decode decodes DATA with one of Python's codec names used by win4wine:
-// latin-1, cp1252, cp932 (errors='replace' for the last two).
+// latin-1, cp1252, cp932, gbk (errors='replace' but for the first).
 func Decode(data []byte, encoding string) (string, error) {
 	switch strings.ToLower(strings.ReplaceAll(encoding, "_", "-")) {
 	case "latin-1", "latin1", "iso-8859-1", "iso8859-1":
@@ -107,6 +139,8 @@ func Decode(data []byte, encoding string) (string, error) {
 		return CP1252(data), nil
 	case "cp932", "ms932", "windows-31j", "mskanji":
 		return CP932(data), nil
+	case "gbk", "cp936", "936", "ms936":
+		return GBK(data), nil
 	case "utf-8", "utf8":
 		return UTF8Replace(data), nil
 	}
