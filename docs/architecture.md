@@ -350,6 +350,10 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   v0.20 までは `greeter-session` がシェルごとの名前（`xp-greeter` など）でした。その頃に起動したままの LightDM のために、
   インストール済みのシェルごとの desktop ファイルにも同じ中身を書きます。
   ログイン画面は、始めるセッションを `/etc/win4wine/login-session` で知ります。
+  切り替え先のシェルのログイン画面が入っていない（シェルごとの desktop ファイルが無い）ときは、`login-session` だけを書いて終了コード 3 で終わり、
+  `setup-tool` は答えの `notice` で、窓はメッセージで知らせます。ファイルのコピーは、パスワードなしのこの操作ではしません。
+- 更新とシェルの追加は、win4wine の LightDM の設定（`95-xp-greeter.conf`）があれば `setup.sh` に `--greeter-keep` を渡します。
+  導入済みのシェルすべてのログイン画面のファイルが入り、表示する画面と既定のセッションは変わりません（`greeter/install.sh --keep`）。
 - `supervisor.c` は、デスクトップが出て 60 秒後と、その後 1 時間ごとに `setup-tool daily` を起動します（問い合わせは 1 日 1 回）。
   ログオフのときに `job.lock` が使われていれば、ログオフの画面に「更新しています」と出して待ちます。
 

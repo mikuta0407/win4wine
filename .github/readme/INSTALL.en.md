@@ -85,6 +85,7 @@ All shells share your installed programs and your data.
 ### Switching shells
 
 Use "Shell" in win4wine Settings. With `--greeter`, the login screen's look changes along.
+The login screen of a shell set up without `--greeter` is added by an update in win4wine Settings. Until then the login screen stays as it was when you switch (the window says so).
 
 You can use one shell at a time. Log out before you log in to another.
 

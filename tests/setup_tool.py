@@ -293,6 +293,41 @@ class SetupTool(unittest.TestCase):
         self.tool('switch', 'shell=win2k', XDG_SESSION_TYPE='wayland')
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
 
+    def test_switch_without_its_login_screen(self):
+        """A shell set up without --greeter: the session changes, the screen stays, and the user is told."""
+        self.install('xp', greeter=True)
+        seat = self.put(self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf',
+                        '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=xp-shell\n')
+        shown = self.put(self.system / 'usr/share/xgreeters/win4wine-greeter.desktop', 'Exec=xp\n')
+        done = subprocess.run([HELPER, 'login-screen', 'win2k-shell'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        for language, words in (('ja', 'Windows 2000 のログイン画面が入っていない'),
+                                ('en', 'The login screen of Windows 2000 is not installed')):
+            answer = self.tool('switch', 'shell=win2k', f'lang={language}')
+            self.assertNotIn('error', answer)
+            self.assertIn(words, answer['notice'])
+            self.assertIn('scripts/setup.sh --shell win2k --greeter', answer['notice'])
+        self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
+        self.assertIn('win2k|Windows 2000|Japanese|From the next login|', self.tool('status')['shell'])
+        self.assertEqual(shown.read_text(), 'Exec=xp\n')
+        self.assertEqual((self.system / 'usr/share/xgreeters/xp-greeter.desktop').read_text(), 'Exec=xp\n')
+        self.assertFalse((self.system / 'usr/share/xgreeters/win2k-greeter.desktop').exists())
+        self.assertIn('user-session=xp-shell', seat.read_text())
+        # With its screen there is nothing to tell.
+        self.assertNotIn('notice', self.tool('switch', 'shell=xp'))
+
+    def test_update_adds_login_screens(self):
+        """Where win4wine's login screens are used, every shell's setup is asked for
+        its files, the screen shown staying; a shell still without one ends the job well."""
+        self.install('xp', greeter=True)
+        self.put(self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf',
+                 '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=xp-shell\n')
+        self.put(self.system / 'etc/win4wine/login-session', 'win2k-shell\n')
+        self.release('v1.1.0')
+        self.tool('update')
+        self.assertEqual(self.finish()['jobstatus'], 'done', (self.checkout / '.local/setup-tool/job.log').read_text())
+        self.assertEqual(self.runs(), ['--shell xp --greeter-keep', '--shell win2k --greeter-keep'])
+
     def test_login_screen_names(self):
         self.greeters()
         for name in ('win7-shell', '../../xp-shell', 'windows7-shell', '', 'xp-shell-wayland'):
@@ -309,7 +344,7 @@ class SetupTool(unittest.TestCase):
         answer = self.finish()
         self.assertEqual((answer['job'], answer['jobstatus'], answer['target'], len(answer['step'])),
                          ('add', 'done', 'ReactOS', 4))
-        self.assertEqual(self.runs(), ['--shell reactos --lang ja --dpi 120 --greeter'])
+        self.assertEqual(self.runs(), ['--shell reactos --lang ja --dpi 120 --greeter-keep'])
         # The login screen stays the present shell's.
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'xp-shell\n')
 

@@ -34,6 +34,9 @@
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
 #                  Windows 7's logon screen; with --shell win2k, Windows 2000's
+#   --greeter-keep the same files as --greeter, but LightDM goes on showing the screen
+#                  it shows now, with its default session (what the settings tool
+#                  passes where --greeter was used: the screen is chosen there)
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -81,6 +84,7 @@ media=
 shell=xp
 lang=
 greeter=no
+greeter_keep=()
 jobs=$(nproc)
 theme=luna
 theme_given=no
@@ -96,8 +100,9 @@ while (($#)); do
         --media) media=${2:?--media needs a path}; shift 2 ;;
         --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
-        --greeter) greeter=yes; shift ;;
-        --no-greeter) greeter=no; shift ;;
+        --greeter) greeter=yes; greeter_keep=(); shift ;;
+        --greeter-keep) greeter=yes; greeter_keep=(--keep); shift ;;
+        --no-greeter) greeter=no; greeter_keep=(); shift ;;
         --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
         --theme) theme=${2:?--theme needs a theme name}; theme_given=yes; shift 2 ;;
         --dpi) dpi=${2:?--dpi needs a number}; shift 2 ;;
@@ -1319,7 +1324,7 @@ if [[ $shell == win7 ]]; then
     rm -rf "$theme"
     printf 'Installed Windows 7 cursors\n'
     if [[ $greeter == yes ]]; then
-        "$root/greeter/install.sh" --win7 "$assets" \
+        "$root/greeter/install.sh" "${greeter_keep[@]}" --win7 "$assets" \
             "$([[ $wayland == yes ]] && echo windows7-shell-wayland || echo windows7-shell)"
     fi
 elif [[ $shell == win2k ]]; then
@@ -1332,14 +1337,14 @@ elif [[ $shell == win2k ]]; then
     rm -rf "$theme"
     if [[ $greeter == yes ]]; then
         printf 'Installed Windows 2000 cursors\n'
-        "$root/greeter/install.sh" --win2k "$assets" \
+        "$root/greeter/install.sh" "${greeter_keep[@]}" --win2k "$assets" \
             "$([[ $wayland == yes ]] && echo win2k-shell-wayland || echo win2k-shell)"
     else
         printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
     fi
 elif [[ $shell == reactos ]]; then
     if [[ $greeter == yes ]]; then
-        "$root/greeter/install.sh" --reactos "$assets" "$lang" \
+        "$root/greeter/install.sh" "${greeter_keep[@]}" --reactos "$assets" "$lang" \
             "$([[ $wayland == yes ]] && echo reactos-shell-wayland || echo reactos-shell)"
     fi
     # ReactOS's cursors for the session (and the logon screen).
@@ -1351,7 +1356,7 @@ elif [[ $shell == reactos ]]; then
     rm -rf "$theme"
     printf 'Installed ReactOS cursors\n'
 elif [[ $greeter == yes ]]; then
-    "$root/greeter/install.sh" "$assets" "$([[ $wayland == yes ]] && echo xp-shell-wayland || echo xp-shell)"
+    "$root/greeter/install.sh" "${greeter_keep[@]}" "$assets" "$([[ $wayland == yes ]] && echo xp-shell-wayland || echo xp-shell)"
     if [[ -n $dpi ]]; then
         # XP's Welcome screen takes the machine's DPI.
         sudo "$w4w" greeter-dpi /etc/win4wine/greeter.json "$dpi"
@@ -1368,7 +1373,9 @@ else
 fi
 
 step 'Done'
-if [[ $shell == reactos && $greeter == yes ]]; then
+if [[ ${#greeter_keep[@]} -gt 0 ]]; then
+    printf 'The login screen stays the one it was: "Shell" in win4wine Settings changes it.\n'
+elif [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
 elif [[ $shell == reactos ]]; then
     printf 'Restart the display manager (or reboot) and choose "ReactOS Shell (Wine, X11)" at the login screen.\n'
