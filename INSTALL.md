@@ -48,7 +48,7 @@ cd ~/win4wine
 
 | シェル | コマンド |
 |---|---|
-| Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
+| Windows XP | `scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter` |
 | Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
 | Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
@@ -104,7 +104,7 @@ cd ~/win4wine
 cd ~/win4wine
 git fetch --tags
 git checkout v0.20.0   # アップデート先のバージョン
-scripts/setup.sh --greeter   # オプションは初回と同じ。--media は省略可
+scripts/setup.sh --shell xp --greeter   # オプションは初回と同じ。--media は省略可
 ```
 
 - 複数のシェルを使っている場合は、`setup.sh` をシェルごとに実行します。
@@ -141,17 +141,17 @@ scripts/setup.sh --greeter   # オプションは初回と同じ。--media は�
 
 ```sh
 cd ~/win4wine
-scripts/setup.sh --theme classic                    # XP を「Windows クラシック」にする（戻すときは luna）
-scripts/setup.sh --dpi 120                          # 文字を大きくする（標準は 96）
-scripts/setup.sh --font-smoothing cleartype         # ClearType を使う（戻すときは standard）
-scripts/setup.sh --shell reactos --theme lautus     # ReactOS のテーマを変える
+scripts/setup.sh --shell xp --theme classic            # XP を「Windows クラシック」にする（戻すときは luna）
+scripts/setup.sh --shell xp --dpi 120                  # 文字を大きくする（標準は 96）
+scripts/setup.sh --shell xp --font-smoothing cleartype # ClearType を使う（戻すときは standard）
+scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを変える
 ```
 
 ## `setup.sh` のオプション
 
 | オプション | 説明 |
 |---|---|
-| `--shell NAME` | シェルの種類。`win2k`、`win7`、`reactos`（省略すると XP） |
+| `--shell NAME` | シェルの種類。`xp`、`win2k`、`win7`、`reactos`（省略すると `xp`） |
 | `--media PATH` | ISO のパス。2 回目以降は省略可 |
 | `--greeter` / `--no-greeter` | ログイン画面を変更する / 変更しない（既定） |
 | `--wayland` | Wayland セッションも追加する（実験的。[詳細](docs/wayland.md)） |
@@ -168,7 +168,7 @@ scripts/setup.sh --shell reactos --theme lautus     # ReactOS のテーマを変
 |---|---|
 | セッションの調子が悪い | ログ: `~/.local/state/win4wine/`（前回分は `*.log.1`） |
 | ログイン画面が表示されない、普通の LightDM の画面になる | ログ: `/var/log/lightdm/seat0-greeter.log` |
-| ログインしてもすぐログイン画面に戻る | `scripts/setup.sh` をもう一度実行する |
+| ログインしてもすぐログイン画面に戻る | 初回と同じオプションで `scripts/setup.sh` をもう一度実行する |
 | 見慣れない簡素なデスクトップと端末が表示される | シェルが続けてクラッシュしたときの代替画面です。ログを確認してください |
 
 解決しない場合は、ログを添えて [Issue](https://github.com/mikuta0407/win4wine/issues) でお知らせください。

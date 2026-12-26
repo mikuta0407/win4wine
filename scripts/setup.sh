@@ -3,7 +3,7 @@
 # (Arch Linux and its derivatives such as CachyOS: the packages come from pacman;
 # Fedora: from dnf).
 #
-#   scripts/setup.sh --media PATH [--greeter | --no-greeter] [--theme luna|classic]
+#   scripts/setup.sh --shell xp --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
 #                    [--wine-install DIR | --build-wine] [--jobs N] [--box64-libs DIR]
 #   scripts/setup.sh --shell reactos [--lang ja|en] [--theme T] [--greeter] [--dpi N]

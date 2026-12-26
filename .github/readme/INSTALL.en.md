@@ -48,7 +48,7 @@ Run the command for the shell you want.
 
 | Shell | Command |
 |---|---|
-| Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
+| Windows XP | `scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter` |
 | Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
 | Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
@@ -104,7 +104,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 cd ~/win4wine
 git fetch --tags
 git checkout v0.20.0   # the version to update to
-scripts/setup.sh --greeter   # the options you used the first time; --media can be left out
+scripts/setup.sh --shell xp --greeter   # the options you used the first time; --media can be left out
 ```
 
 - With several shells, run `setup.sh` once for each.
@@ -141,17 +141,17 @@ To use `setup.sh`, log out, log in on the text console (Ctrl+Alt+F2) and run one
 
 ```sh
 cd ~/win4wine
-scripts/setup.sh --theme classic                    # XP's "Windows Classic" (luna goes back)
-scripts/setup.sh --dpi 120                          # larger text (96 is normal)
-scripts/setup.sh --font-smoothing cleartype         # ClearType (standard goes back)
-scripts/setup.sh --shell reactos --theme lautus     # another ReactOS theme
+scripts/setup.sh --shell xp --theme classic            # XP's "Windows Classic" (luna goes back)
+scripts/setup.sh --shell xp --dpi 120                  # larger text (96 is normal)
+scripts/setup.sh --shell xp --font-smoothing cleartype # ClearType (standard goes back)
+scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 ```
 
 ## Options of `setup.sh`
 
 | Option | Meaning |
 |---|---|
-| `--shell NAME` | the shell: `win2k`, `win7` or `reactos` (XP without this option) |
+| `--shell NAME` | the shell: `xp`, `win2k`, `win7` or `reactos` (`xp` without this option) |
 | `--media PATH` | the ISO; can be left out from the second run on |
 | `--greeter` / `--no-greeter` | change the login screen / leave it (default) |
 | `--wayland` | add a Wayland session too (experimental; [details](../../docs/wayland.md), in Japanese) |
@@ -168,7 +168,7 @@ The remaining options, about building for example, are in [setup.en.md](setup.en
 |---|---|
 | Something is wrong in the session | logs: `~/.local/state/win4wine/` (the previous run's are `*.log.1`) |
 | No login screen, or LightDM's usual one | log: `/var/log/lightdm/seat0-greeter.log` |
-| Logging in leads back to the login screen | run `scripts/setup.sh` again |
+| Logging in leads back to the login screen | run `scripts/setup.sh` again with the options you used the first time |
 | A plain, unfamiliar desktop with a terminal | the stand-in for a shell that crashed several times; see the logs |
 
 If that does not help, please open an [issue](https://github.com/mikuta0407/win4wine/issues) with the logs.

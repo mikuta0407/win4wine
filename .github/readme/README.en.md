@@ -147,7 +147,7 @@ cd ~/win4wine
 
 | Shell | Command |
 |---|---|
-| Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
+| Windows XP | `scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter` |
 | Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
 | Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |

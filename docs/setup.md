@@ -236,7 +236,7 @@ ISO の言語に合わせて、次の内容が変わります。
 cd ~/win4wine
 mv .local/assets .local/assets-old
 mv .local/shells/xp .local/shells/xp-old
-scripts/setup.sh --media /path/to/another-language-XP.iso --greeter
+scripts/setup.sh --shell xp --media /path/to/another-language-XP.iso --greeter
 ```
 
 問題なく動いたら、`-old` の付いたフォルダは削除できます。ReactOS の場合は、`.local/shells/reactos` を移動してから `--lang` を付けて実行します。

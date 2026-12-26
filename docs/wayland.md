@@ -17,7 +17,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 
 ## 使い方
 
-- `scripts/setup.sh --media ISO --wayland` で、labwc と wlroots をビルドし（`wayland/build.sh`、`.local/labwc-install`）、
+- `scripts/setup.sh --shell xp --media ISO --wayland` で、labwc と wlroots をビルドし（`wayland/build.sh`、`.local/labwc-install`）、
   セッションを登録します（`session/install.sh --wayland`）。`--shell reactos` や `--shell win7` と一緒なら、そのシェルの
   Wayland のセッションを登録します。`--greeter` と一緒なら、ログオン画面の既定のセッションも Wayland になります。
 - 出力の倍率と位置は `session.json` の `"outputs"`、Win32 の主モニターは `"primary"`（出力の名前）で決めます。

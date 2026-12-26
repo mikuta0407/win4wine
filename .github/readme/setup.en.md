@@ -236,7 +236,7 @@ To change the language, log out and run this on the text console.
 cd ~/win4wine
 mv .local/assets .local/assets-old
 mv .local/shells/xp .local/shells/xp-old
-scripts/setup.sh --media /path/to/another-language-XP.iso --greeter
+scripts/setup.sh --shell xp --media /path/to/another-language-XP.iso --greeter
 ```
 
 Once it works, you can delete the `-old` folders. For ReactOS, move `.local/shells/reactos` away and run it with `--lang`.
