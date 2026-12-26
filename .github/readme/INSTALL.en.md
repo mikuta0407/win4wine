@@ -308,9 +308,11 @@ Restart the display manager (or reboot).
 
 ## Changing the look and the text size
 
-Display Properties (right-click the desktop → Properties) do not open in the XP shell or the ReactOS shell (their parts are
-not installed: XP shows an error, ReactOS nothing). The theme (the look), the DPI (the size of text and screen elements) and the font smoothing (ClearType) are changed with `setup.sh`, while the
-session's Wine is not running: log off first.
+Use Display Properties (right-click the desktop → Properties) in XP and Windows 2000, and Personalization in Windows 7, as on
+Windows.
+
+`setup.sh` can change the theme (the look), the DPI (the size of text and screen elements) and the font smoothing (ClearType)
+too, while the session's Wine is not running: log off first.
 
 1. Start → Log Off, back to the login screen.
 2. Press Ctrl+Alt+F2 for a text console and log in as the same user (or log in over SSH from another machine).
