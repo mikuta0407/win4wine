@@ -116,9 +116,11 @@ var files = concat(
 	// Sounds and Audio Devices, which reads its devices' list from mmdriver.inf
 	// (and opens Volume Control, sndvol32.exe of the tray group); System
 	// Properties, whose Computer Name tab is netid.dll; ncpa.cpl, which opens
-	// Network Connections.
+	// Network Connections; and the console windows' Properties and Defaults,
+	// console.dll, which Wine's conhost opens (patch 0478).
 	fromKeys(keys("timedate.cpl", "main.cpl", "devmgr.dll", "mmsys.cpl", "mmdriver.inf", "sysdm.cpl", "netid.dll",
-		"ncpa.cpl", "msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll"), "settings"),
+		"ncpa.cpl", "msmouse.inf", "keyboard.inf", "input.inf", "setupapi.dll",
+		"console.dll"), "settings"),
 	// XP's Network Connections folder (netshell.dll and netcfgx.dll of the tray
 	// group) and what netshell.dll loads that Wine does not have: the wired
 	// and wireless authentication DLLs of SP3 (`w4w extras`).
@@ -340,7 +342,7 @@ func missingGroups(output string) []string {
 			"settings/mmsys.cpl", "settings/mmdriver.inf", "settings/sysdm.cpl", "settings/netid.dll",
 			"settings/ncpa.cpl",
 			"settings/msmouse.inf", "settings/keyboard.inf", "settings/input.inf",
-			"settings/setupapi.dll"},
+			"settings/setupapi.dll", "settings/console.dll"},
 		"connections": connections,
 		"fonts":       fonts,
 		"data":        {"data/msado15.dll", "data/msjet40.dll", "data/msjetoledb40.dll"},

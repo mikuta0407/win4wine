@@ -181,3 +181,16 @@ void xwin_cursors(Display *d, Cursor *arrow, Cursor *hand)
     if (!*hand)
         *hand = XcursorLibraryLoadCursor(d, "hand2");
 }
+
+char *updating_line(int japanese)
+{
+    return strdup(japanese ? "更新しています。電源を切らないでください..." : "Updating. Do not turn off your computer...");
+}
+
+int has_kana(const char *text)
+{
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
+        if (c[0] == 0xe3 && c[1] >= 0x81 && c[1] <= 0x83)
+            return 1;
+    return 0;
+}

@@ -77,7 +77,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "60"
+const Version = "61"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -173,7 +173,7 @@ var (
 	intlNative = []string{"intl.cpl", "input", "syssetup", "sfcfiles"}
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
-		"sndvol32.exe", "sysdm.cpl", "netid.dll", "ncpa.cpl"}
+		"sndvol32.exe", "sysdm.cpl", "netid.dll", "ncpa.cpl", "console.dll"}
 	// The INFs of the mouse and keyboard devices that Wine patch 0377 makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}

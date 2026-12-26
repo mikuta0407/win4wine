@@ -38,7 +38,7 @@ const (
 
 var settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "mmsys.cpl", "sndvol32.exe", "powercfg.cpl",
 	"sysdm.cpl", "netid.dll", "desk.cpl", "deskadp.dll", "deskmon.dll", "stobject.dll",
-	"netshell.dll", "ncpa.cpl", "netcfgx.dll"}
+	"netshell.dll", "ncpa.cpl", "netcfgx.dll", "console.dll"}
 
 // apps are ReactOS's own accessories and games (`w4w reactos` apps),
 // with the shortcuts.inf of ReactOS's setup that names their Start menu
@@ -95,7 +95,8 @@ var files = concat(
 	// (their Hardware tabs are devmgr.dll), Power Options, Volume Control,
 	// System Properties with its Computer Name tab (netid.dll), Display
 	// Properties with its adapter and monitor pages, and Network Connections
-	// (netshell.dll, netcfgx.dll; Wine patches 0321 and 0322).
+	// (netshell.dll, netcfgx.dll; Wine patches 0321 and 0322), and the console
+	// windows' Properties and Defaults (console.dll; Wine patch 0478).
 	each("system32/{}", "settings/{}", settings...),
 	// TCP/IP's names for Network Connections (`w4w reactos` network).
 	[]pair{{"inf/nettcpip.inf", "inf/nettcpip.inf"}},

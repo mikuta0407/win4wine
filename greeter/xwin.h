@@ -42,4 +42,10 @@ const char *xwin_key(Display *d, XKeyEvent *event, unsigned int *character);
 /* The theme's arrow and hand. */
 void xwin_cursors(Display *d, Cursor *arrow, Cursor *hand);
 
+/* The log-off screens' line while win4wine is being updated ("updating"), in
+ * Japanese or English; to be freed. */
+char *updating_line(int japanese);
+/* Whether TEXT, a line of the shell's own, is in Japanese. */
+int has_kana(const char *text);
+
 #endif

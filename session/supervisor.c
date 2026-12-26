@@ -23,6 +23,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <glob.h>
 #include <limits.h>
 #include <math.h>
@@ -73,6 +74,7 @@ static struct {
     const Shell *shell;
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
+    char *template; /* the shell's own prefix, when PREFIX is the one that all shells share */
     bool compositor, xp, win7, win2k, guarded;
     bool wine_waits; /* an update's Wine stays beside the one in use */
     char **env;
@@ -86,7 +88,7 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *daily, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
     bool composite;
     bool tear_free;
@@ -758,8 +760,16 @@ static Proc *restart_input_method(GArray *restarts)
  * the beginning; what changed since comes in now. */
 static void start_linux_menu(void)
 {
-    if (!S.linux_menu || S.menu)
+    if (S.menu)
         return;
+    if (!S.linux_menu) { /* no applications; win4wine's settings window stays */
+        char *apps = bridge("linux-apps");
+        char **command = strv_new(apps, S.prefix, "--wine", S.wine, "--remove", NULL);
+        S.menu = spawn(command, "linux-apps");
+        g_strfreev(command);
+        g_free(apps);
+        return;
+    }
     char *watch = bridge("linux-apps-watch");
     if (!is_executable(watch)) {
         say("linux-apps-watch is not built (bridge-wm/build.sh): no Linux applications");
@@ -772,6 +782,21 @@ static void start_linux_menu(void)
     g_strfreev(command);
     g_free(apps);
     g_free(watch);
+}
+
+/* The settings tool's look for a newer win4wine, when a day has passed since
+ * the last (w4w setup-tool daily); asked again each hour of a long session. */
+static void daily_check(void)
+{
+    char *w4w = path(checkout_root(), ".local/bin/w4w", NULL);
+    if (is_executable(w4w) && (!S.daily || proc_poll(S.daily))) {
+        char **command = strv_new(w4w, "setup-tool", "daily", NULL);
+        S.daily = spawn(command, "setup-tool");
+        g_strfreev(command);
+    }
+    g_free(w4w);
+    Due again = { monotonic() + 3600, daily_check };
+    g_array_append_val(S.due, again);
 }
 
 /* Once the shell is up: it starts Wine, whose desktop process the shell must
@@ -1247,7 +1272,7 @@ static void start_guard(void)
     char **agent = agent_command();
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
     S.guard = screen_new(&c);
     screen_start(S.guard);
     g_strfreev(saver);
@@ -1514,17 +1539,100 @@ static void stop_wine(void)
     g_free(directory);
 }
 
+/* Tell the user why the session ends before it has a desktop, in a terminal:
+ * a line in the session's language, and DETAIL. */
+static void notice(const char *detail, const char *ja, const char *en)
+{
+    const char *locale = json_str(S.config, "locale", "");
+    bool japanese = g_str_has_prefix(locale, "ja");
+    hide_welcome();
+    char **env = env_set(g_get_environ(), "TEXT", japanese ? ja : en);
+    env = env_set(env, "DETAIL", detail);
+    env = env_set(env, "KEY", japanese ? "Enter キーを押すとログイン画面に戻ります。" : "Press Enter to return to the login screen.");
+    if (*locale)
+        env = env_set(env, "LC_ALL", locale);
+    char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x12+80+80", "-title", "win4wine",
+                              "-e", "sh", "-c", "printf '\\n %b\\n\\n %s\\n\\n %s\\n' \"$TEXT\" \"$DETAIL\" \"$KEY\"; "
+                              "timeout --foreground 120 sh -c 'read -r _'", NULL);
+    run_command(command, env, NULL, false, 130);
+    g_strfreev(command);
+    g_strfreev(env);
+}
+
+/* One session at a time runs in the prefix that all shells share: it holds a
+ * lock for its life. Wine programs that are there without a session are an
+ * earlier one's, and would keep the shell's part from being changed. */
+static void claim_prefix(void)
+{
+    char *directory = path(S.prefix, ".win4wine", NULL), *file = path(directory, "session.lock", NULL);
+    g_mkdir_with_parents(directory, 0755);
+    int fd = open(file, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        double end = monotonic() + 10; /* for one that is ending */
+        int busy;
+        while ((busy = flock(fd, LOCK_EX | LOCK_NB)) && errno == EWOULDBLOCK && monotonic() < end)
+            sleep_seconds(0.2);
+        if (busy && errno == EWOULDBLOCK) {
+            notice("", "このユーザーの別のセッションが動いています。\n 先にそちらからログオフしてください。",
+                   "Another session of this user is running. Log off from it first.");
+            fatal("another session runs in %s", S.prefix);
+        }
+    }
+    g_free(file);
+    g_free(directory);
+    char *bin = g_path_get_dirname(S.wine), *server = path(bin, "wineserver", NULL);
+    char **env = env_set(g_get_environ(), "WINEPREFIX", S.prefix);
+    char **kill_command = strv_new(server, "-k", NULL), **wait_command = strv_new(server, "-w", NULL);
+    run_command(kill_command, env, NULL, false, 10);
+    run_command(wait_command, env, NULL, false, 10);
+    g_strfreev(kill_command);
+    g_strfreev(wait_command);
+    g_strfreev(env);
+    g_free(server);
+    g_free(bin);
+}
+
+/* The shell's part of the prefix that all shells share, from its template
+ * (w4w shared): the shell of the last login gives way to this one's. HOW:
+ * "use", or "prepare", which also imports the shells' earlier prefixes where
+ * scripts/setup.sh could not, under a running session. */
+static void use_template(const char *how)
+{
+    if (!S.template)
+        return;
+    if (!strcmp(how, "use"))
+        claim_prefix();
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, "shared", how, S.prefix, S.shell->key, S.template, NULL);
+    double started = monotonic();
+    char *log = path(g_get_user_runtime_dir(), "win4wine-shared.log", NULL), *text = NULL;
+    unlink(log);
+    int result = run_command(command, NULL, log, false, -1);
+    if (g_file_get_contents(log, &text, NULL, NULL))
+        say("%s", g_strstrip(text));
+    if (result) {
+        notice(text ? text : "", "シェルを切り替えられません。", "The shell cannot be changed.");
+        fatal("w4w shared failed");
+    }
+    g_free(text);
+    g_free(log);
+    say("%s is ready for %s (%.1f s)", S.prefix, S.shell->key, monotonic() - started);
+    g_strfreev(command);
+    g_free(w4w);
+}
+
 /* XP Explorer's additions that an update during a session could not make
  * (scripts/setup.sh leaves the file); the Welcome screen covers it. Once: a
  * failure must not slow down every login. */
 static void add_additions(void)
 {
-    char *pending = path(S.prefix, ".additions-pending", NULL);
+    char *prefix = S.template ? S.template : S.prefix;
+    char *pending = path(prefix, ".additions-pending", NULL);
     if (S.xp && !S.wine_waits && is_file(pending)) {
         char *script = path(S.root, "scripts/xp-additions.sh", NULL);
         char *log = path(S.state, "additions.log", NULL);
         /* Its whole process group, if it hangs: the login must go on. */
-        char **command = strv_new("timeout", "-k", "10", "1200", script, S.prefix, S.wine, NULL);
+        char **command = strv_new("timeout", "-k", "10", "1200", script, prefix, S.wine, NULL);
         double started = monotonic();
         int result = run_command(command, NULL, log, false, -1);
         if (result)
@@ -1641,6 +1749,44 @@ static void end_programs(void)
     g_array_free(members, TRUE);
 }
 
+/* An update of win4wine, or a shell being added, by the settings tool (w4w
+ * setup-tool job): the log off waits, as Windows does for its updates. The
+ * log-off screen says so, or a terminal window without one. */
+static void wait_for_update(void)
+{
+    char *lock = path(checkout_root(), ".local/setup-tool/job.lock", NULL);
+    int fd = open(lock, O_RDWR | O_CLOEXEC);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) {
+        say("the log off waits for the update");
+        Proc *window = NULL;
+        if (S.welcome && !proc_poll(S.welcome))
+            tell_welcome("updating");
+        else {
+            const char *locale = json_str(S.config, "locale", "");
+            char **env = env_set(g_get_environ(), "TEXT",
+                                 g_str_has_prefix(locale, "ja")
+                                     ? "win4wine を更新しています。\n 終わるとログオフします。電源を切らないでください。"
+                                     : "win4wine is being updated. The log off goes on when it is finished.\n Please do not turn the computer off.");
+            if (*locale)
+                env = env_set(env, "LC_ALL", locale);
+            char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x8+80+80", "-title",
+                                      "win4wine", "-e", "sh", "-c", "printf '\\n %b\\n' \"$TEXT\"; exec sleep infinity", NULL);
+            window = spawn_env(command, "update-wait", env);
+            g_strfreev(command);
+            g_strfreev(env);
+        }
+        /* The window may be closed; the wait goes on. */
+        while (flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
+            sleep_seconds(0.5);
+        if (window)
+            halt1(window);
+        tell_welcome("logoff");
+    }
+    if (fd >= 0)
+        close(fd);
+    g_free(lock);
+}
+
 /* The session ----------------------------------------------------------------------- */
 
 static bool end_requested(Proc *shell)
@@ -1657,6 +1803,7 @@ static bool end_requested(Proc *shell)
     close_guard();
     show_welcome("logoff");
     wait_welcome(5);
+    wait_for_update();
     /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
      * play them; Windows 2000 plays it at a log off too. */
     Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
@@ -1784,7 +1931,7 @@ static void run(void)
     char **command = strv_new(w4w, S.shell->stage[0], NULL);
     if (S.shell->stage[1])
         strv_append(&command, S.shell->stage[1]);
-    strv_append(&command, S.prefix);
+    strv_append(&command, S.template ? S.template : S.prefix);
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
     add_additions();
@@ -1801,6 +1948,7 @@ static void run(void)
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
+    use_template("prepare"); /* with what the stage brought, after an update */
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
@@ -1851,7 +1999,7 @@ static void run(void)
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },
-                                { 12, start_shares }, { 15, start_network_places } };
+                                { 12, start_shares }, { 15, start_network_places }, { 60, daily_check } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
             if (ready && has_tray)
@@ -2006,12 +2154,19 @@ static void setup(const char *config_path)
     S.root = g_strdup(checkout_root());
     take_wine();
     S.wine = resolve("wine", json_str(S.config, "wine", NULL));
+    if (json_str(S.config, "template", NULL)) {
+        S.template = resolve("template", json_str(S.config, "template", NULL));
+        /* The first login of all makes the shared prefix. */
+        if (json_str(S.config, "prefix", NULL))
+            g_mkdir_with_parents(json_str(S.config, "prefix", NULL), 0755);
+    }
     S.prefix = resolve("prefix", json_str(S.config, "prefix", NULL));
     /* The shell: XP's explorer from the user's media, or ReactOS's or Windows 7's explorer in a prefix made for it. */
     const char *key = json_str(S.config, "shell", "xp");
     S.shell = shell_find(key);
     if (!S.shell)
         fatal("Unsupported shell");
+    use_template("use");
     char *marker_path = path(S.prefix, S.shell->marker, NULL);
     if (!is_file(marker_path))
         fatal("Expected a dedicated prefix with %s", S.shell->marker);
@@ -2159,9 +2314,11 @@ static void setup(const char *config_path)
      * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
     S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
-    S.guarded = !S.compositor;
-    S.screen_saver = json_truthy(S.config, "screen_saver", true);
-    S.lock_screen = S.guarded && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);
+    S.guarded = true;
+    /* On Wayland only the permission prompt: an X client neither knows when the
+     * user is idle nor can lock the screen there. */
+    S.screen_saver = !S.compositor && json_truthy(S.config, "screen_saver", true);
+    S.lock_screen = !S.compositor && json_truthy(S.config, "lock_screen", true) && is_file(LOCK_PAM);
     S.lock_on_suspend = json_truthy(S.config, "lock_on_suspend", true);
     /* A password prompt when Linux wants an administrator's (session/polkit-agent.c). */
     S.permission_prompt = json_truthy(S.config, "permission_prompt", true);

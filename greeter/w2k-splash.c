@@ -1,7 +1,7 @@
 /* Show Windows 2000's "Please wait..." status dialog while its shell starts,
  * or while the session ends: the Windows 2000 counterpart of xp-splash
  * (greeter/xp-splash.c), with its arguments and the words it reads from stdin
- * ('logoff', 'saving', 'shutdown'). After yuyukkuri's greeter/w2k-splash.py in
+ * ('logoff', 'updating', 'saving', 'shutdown'). After yuyukkuri's greeter/w2k-splash.py in
  * PR #14.
  *
  *   w2k-splash logon|logoff [--dpi N]
@@ -47,7 +47,8 @@ typedef struct {
     guint32 number;
 } Line;
 static const Line LINES[] = {{"logon", W2K_IDS_STATUS_PERSONAL}, {"logoff", W2K_IDS_STATUS_LOGOFF},
-                             {"saving", W2K_IDS_STATUS_SAVING}, {"shutdown", W2K_IDS_STATUS_SHUTDOWN}};
+                             {"saving", W2K_IDS_STATUS_SAVING}, {"shutdown", W2K_IDS_STATUS_SHUTDOWN},
+                             {"updating", 0 /* updating_line() */}};
 
 static const Line *line_of(const char *word)
 {
@@ -82,7 +83,12 @@ static double started;
 
 static W2kStatus *status_for(const Line *line)
 {
-    char *text = w2k_winlogon_string(screen->assets, line->number);
+    char *text = w2k_winlogon_string(screen->assets, line->number ? line->number : W2K_IDS_STATUS_LOGOFF);
+    if (!line->number) {
+        char *logoff = text;
+        text = updating_line(has_kana(logoff));
+        g_free(logoff);
+    }
     W2kStatus *made = w2k_status_new(screen, text, width, height);
     g_free(text);
     return made;

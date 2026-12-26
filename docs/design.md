@@ -33,7 +33,11 @@ Wine 自身の管理のプロセスや復旧の経路まで XP の DLL に頼る
 
 ## Wine の prefix
 
-- XP のシェルのための専用の prefix を作ります。COM の登録やレジストリの値は、必要と確かめたものだけを自分で書き
+- 入れたアプリ、デスクトップ、ドキュメントはどのシェルでも同じであるべきなので、全シェルのセッションを一つの prefix
+  （`.local/shared`）で動かします。シェルごとの prefix（`.local/shells`）はひな形で、その中ではセッションを動かしません。
+  シェルを替えるログインで、二つのひな形の違うところだけを入れ替えます（`w4w shared`、[architecture.md](architecture.md)）。
+  Windows の版も、シェルのプログラムにだけそのシェルのものを答えます（パッチ 0481）。
+- XP のシェルのための専用のひな形を作ります。COM の登録やレジストリの値は、必要と確かめたものだけを自分で書き
   （`w4w/internal/registry` の registry profile）、実際の XP のレジストリを丸ごと移すことはしません（調査 6）。
 - Wine は自分の版が変わると prefix を更新して登録を書き戻すので、`w4w stage` が更新の印を見て、XP の DLL と登録を
   入れ直します（調査 13）。
@@ -43,7 +47,7 @@ Wine 自身の管理のプロセスや復旧の経路まで XP の DLL に頼る
 ## ほかのシェル（ReactOS、Windows 7）
 
 XP のシェルと同じ Wine、bridge、supervisor で、ほかの Windows 系のシェルも動かせるようにしています。シェルごとに専用の
-prefix を作り、そのシェルの DLL はそのシェルのプロセスにだけ使わせます（XP と同じ「Override の隔離」）。
+ひな形の prefix を作り、そのシェルの DLL はそのシェルのプロセスにだけ使わせます（XP と同じ「Override の隔離」）。
 
 - **ReactOS**（[reactos.md](reactos.md)）: 自由なソフトウェアなので公式のリリースから取得します。登録は ReactOS の DLL 自身の
   `DllRegisterServer` に書かせます。

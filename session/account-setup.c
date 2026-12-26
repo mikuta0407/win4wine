@@ -1,5 +1,6 @@
-/* Let XP's and Windows 7's User Accounts change this computer's accounts, and XP's Network
- * Connections' Repair clear an interface's neighbour cache. Run as root.
+/* Let XP's and Windows 7's User Accounts change this computer's accounts, XP's Network
+ * Connections' Repair clear an interface's neighbour cache, and win4wine's settings tool
+ * update win4wine and choose the login screen. Run as root.
  *
  *   sudo account-setup --user USER           apply it (scripts/setup.sh runs it)
  *   sudo account-setup --user USER --check   exit 1 when it needs applying
@@ -22,6 +23,10 @@
  * neigh-flush): /usr/local/libexec/win4wine-network and
  * /usr/share/polkit-1/actions/org.win4wine.network.policy.
  *
+ * And for the settings tool (session/setup-root.c): /usr/local/libexec/win4wine-setup-root
+ * and /usr/share/polkit-1/actions/org.win4wine.setup.policy. Its update asks for the
+ * password each time; choosing among the installed login screens asks for none.
+ *
  * An earlier version also wrote
  * /etc/polkit-1/rules.d/50-win4wine-accounts.rules, which let USER change
  * accounts without a password: applying removes it, and so does --undo. USER
@@ -31,7 +36,7 @@
  * which the XP shell's netplwiz calls.
  *
  * For tests: --root DIR stands for /, and --helpers DIR for the folder of this
- * program, where the two programs to install are.
+ * program, where the programs to install are.
  *
  * bridge-wm/build.sh builds it into .local/bridge/account-setup. */
 #define _GNU_SOURCE
@@ -52,12 +57,13 @@
 #define OLD_RULE "etc/polkit-1/rules.d/50-win4wine-accounts.rules"
 #define NETWORK_HELPER "usr/local/libexec/win4wine-network"
 #define NETWORK_ACTION "usr/share/polkit-1/actions/org.win4wine.network.policy"
+#define SETUP_HELPER "usr/local/libexec/win4wine-setup-root"
+#define SETUP_ACTION "usr/share/polkit-1/actions/org.win4wine.setup.policy"
+#define PROGRAMS 3
+#define FILES (PROGRAMS * 2)
 
-#define POLICY(id, description, description_ja, message, message_ja, path) \
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
-    "<!DOCTYPE policyconfig PUBLIC \"-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN\"\n" \
-    " \"http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd\">\n" \
-    "<policyconfig>\n" \
+/* One action: ACTIVE is what the active local session needs, MORE further annotations. */
+#define ONE_ACTION(id, description, description_ja, message, message_ja, active, path, more) \
     "  <action id=\"" id "\">\n" \
     "    <description>" description "</description>\n" \
     "    <description xml:lang=\"ja\">" description_ja "</description>\n" \
@@ -66,11 +72,22 @@
     "    <defaults>\n" \
     "      <allow_any>no</allow_any>\n" \
     "      <allow_inactive>no</allow_inactive>\n" \
-    "      <allow_active>auth_admin_keep</allow_active>\n" \
+    "      <allow_active>" active "</allow_active>\n" \
     "    </defaults>\n" \
-    "    <annotate key=\"org.freedesktop.policykit.exec.path\">" path "</annotate>\n" \
-    "  </action>\n" \
-    "</policyconfig>\n"
+    "    <annotate key=\"org.freedesktop.policykit.exec.path\">" path "</annotate>\n" more \
+    "  </action>\n"
+
+#define POLICY_FILE(actions) \
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
+    "<!DOCTYPE policyconfig PUBLIC \"-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN\"\n" \
+    " \"http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd\">\n" \
+    "<policyconfig>\n" actions "</policyconfig>\n"
+
+#define POLICY(id, description, description_ja, message, message_ja, path) \
+    POLICY_FILE(ONE_ACTION(id, description, description_ja, message, message_ja, "auth_admin_keep", path, ""))
+
+/* pkexec takes the action whose first argument is the one it is given. */
+#define ARGUMENT(text) "    <annotate key=\"org.freedesktop.policykit.exec.argv1\">" text "</annotate>\n"
 
 static const char ACTION_TEXT[] =
     POLICY("org.win4wine.account", "Change user accounts from User Accounts",
@@ -82,6 +99,14 @@ static const char NETWORK_ACTION_TEXT[] =
            "[ネットワーク接続] からネットワーク接続を修復します",
            "Authentication is required to repair a network connection", "ネットワーク接続を修復するには認証が必要です",
            "/usr/local/libexec/win4wine-network");
+static const char SETUP_ACTION_TEXT[] = POLICY_FILE(
+    ONE_ACTION("org.win4wine.setup", "Update win4wine or add a shell", "win4wine の更新とシェルの追加をします",
+               "Authentication is required to update win4wine or add a shell",
+               "win4wine の更新とシェルの追加には認証が必要です",
+               "auth_admin", "/usr/local/libexec/win4wine-setup-root", ARGUMENT("broker"))
+    ONE_ACTION("org.win4wine.login-screen", "Choose the shell of the next login", "次のログインで使うシェルを選びます",
+               "Authentication is required to change the login screen", "ログイン画面を変更するには認証が必要です",
+               "yes", "/usr/local/libexec/win4wine-setup-root", ARGUMENT("login-screen")));
 
 static const char *root_dir = "/";
 
@@ -119,11 +144,13 @@ typedef struct {
     int mode;
 } Wanted;
 
-/* Each file's path and what it must hold; the two programs are read from HELPERS. */
-static void wanted(const char *helpers, Wanted files[4])
+/* Each file's path and what it must hold; the programs are read from HELPERS. */
+static void wanted(const char *helpers, Wanted files[FILES])
 {
-    static const char *const programs[][2] = { { HELPER, "win4wine-account" }, { NETWORK_HELPER, "win4wine-network" } };
-    for (int i = 0; i < 2; i++) {
+    static const char *const programs[PROGRAMS][2] = {
+        { HELPER, "win4wine-account" }, { NETWORK_HELPER, "win4wine-network" }, { SETUP_HELPER, "win4wine-setup-root" },
+    };
+    for (int i = 0; i < PROGRAMS; i++) {
         char *source = g_build_filename(helpers, programs[i][1], NULL);
         GError *error = NULL;
         files[i * 2] = (Wanted){ programs[i][0], NULL, 0, 0755 };
@@ -135,6 +162,7 @@ static void wanted(const char *helpers, Wanted files[4])
     }
     files[1] = (Wanted){ ACTION, g_strdup(ACTION_TEXT), strlen(ACTION_TEXT), 0644 };
     files[3] = (Wanted){ NETWORK_ACTION, g_strdup(NETWORK_ACTION_TEXT), strlen(NETWORK_ACTION_TEXT), 0644 };
+    files[5] = (Wanted){ SETUP_ACTION, g_strdup(SETUP_ACTION_TEXT), strlen(SETUP_ACTION_TEXT), 0644 };
 }
 
 static bool holds(const Wanted *file)
@@ -158,10 +186,10 @@ static bool old_rule(void)
     return there;
 }
 
-static bool needed(const Wanted files[4])
+static bool needed(const Wanted files[FILES])
 {
     bool need = old_rule();
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < FILES; i++)
         need |= !holds(&files[i]);
     return need;
 }
@@ -189,7 +217,7 @@ static void write_file(const Wanted *file)
 }
 
 /* Remove the old rule and write the files that differ; whether it changed anything. */
-static bool apply(const Wanted files[4])
+static bool apply(const Wanted files[FILES])
 {
     bool changed = old_rule();
     char *rule = path_of(OLD_RULE);
@@ -198,7 +226,7 @@ static bool apply(const Wanted files[4])
         exit(1);
     }
     g_free(rule);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < FILES; i++)
         if (!holds(&files[i])) {
             write_file(&files[i]);
             changed = true;
@@ -208,7 +236,8 @@ static bool apply(const Wanted files[4])
 
 static void undo(void)
 {
-    static const char *const names[] = { HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, OLD_RULE };
+    static const char *const names[] = { HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, SETUP_HELPER, SETUP_ACTION,
+                                         OLD_RULE };
     for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
         char *path = path_of(names[i]);
         if (unlink(path) && errno != ENOENT) {
@@ -244,7 +273,7 @@ int main(int argc, char **argv)
         root_dir = root;
     if (take_back) {
         undo();
-        puts("Accounts: win4wine-account, win4wine-network and their polkit actions removed");
+        puts("Accounts: win4wine-account, win4wine-network, win4wine-setup-root and their polkit actions removed");
         return 0;
     }
     if (!user) {
@@ -257,7 +286,7 @@ int main(int argc, char **argv)
         helpers = g_path_get_dirname(self ? self : ".");
         g_free(self);
     }
-    Wanted files[4];
+    Wanted files[FILES];
     wanted(helpers, files);
     if (check)
         return needed(files) ? 1 : 0;
@@ -270,7 +299,7 @@ int main(int argc, char **argv)
         return 0;
     }
     /* polkit reads its rules and actions again on its own: nothing to restart. */
-    puts("Accounts: User Accounts changes accounts, and Network Connections repairs a connection, "
-         "after an administrator's password");
+    puts("Accounts: User Accounts changes accounts, Network Connections repairs a connection, "
+         "and win4wine's settings update it, after an administrator's password");
     return 0;
 }

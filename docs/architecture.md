@@ -24,6 +24,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
 | `w4w extras` | XP のセッションの prefix に、[AshesTom さんのフォーク](https://github.com/AshesTom/win4wine)の XP Explorer から入れた追加（通知領域の XP のアイコン、画面のプロパティ、サウンド、Internet Explorer 6、Windows Media Player 9 など）を、そのフォークの prefix の作り方（`w4w xp-prefix`）のコードで入れます。画面のプロパティの配色（New Schemes）は、XP が最初のログオンで作るものを `w4w xp-schemes` が ISO の HIVEDEF.INF と themeui.dll から作ります。変わったときは `VERSION` を上げ、setup.sh がもう一度入れます。 |
+| `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
 | `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、セッションが動いていれば `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
 
 ## XP のシェルの動かし方
@@ -33,7 +34,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
   使わせます。ほかの Wine のアプリは Wine の DLL のままです。
 - Wine のパッチの多くは、環境変数 `WIN4WINE_EXTERNAL_SHELL` があるときだけ効きます（opt-in。[patches.md](patches.md)）。
 - prefix は 64-bit（WoW64）で、XP の DLL は `syswow64` に置きます。XP のシェルのための COM の登録は 32-bit の側にだけ書きます。
-- ReactOS のシェル（`C:\ros\ros-explorer.exe`）と Windows 7 のシェル（`C:\w7\w7-explorer.exe`、64bit）も同じ形で、専用の prefix で
+- ReactOS のシェル（`C:\ros\ros-explorer.exe`）と Windows 7 のシェル（`C:\w7\w7-explorer.exe`、64bit）も同じ形で、専用のひな形から
   動かします（[reactos.md](reactos.md)、[windows7.md](windows7.md)）。session.json の `shell` で選び、supervisor はその prefix の
   `stage`（`w4w reactos`、`w4w win7`）を使います。Windows 7 のシェルでは `WIN4WINE_SHELL=win7` も設定し、proxy は
   Linux の窓に `WM_CLASS` ごとの AppUserModelID を付けます（Windows 7 のタスクバーはこれでボタンをまとめます）。スタートメニューに
@@ -302,6 +303,20 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
   `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux-apps.c` を起動し直します。
 
+## win4wine の設定（`session/setup-window.c`、`w4w setup-tool`）
+
+- 窓（`win4wine-settings.exe`）は `linux-apps.c` が `C:\xp\linux-apps` とスタートメニューに置きます。隣の `setup-tool`（シェルスクリプト）を通して
+  `w4w setup-tool`（`w4w/internal/setuptool`）に尋ねます。やり取りは `linuxhelper.h` の依頼ファイルです。
+- 更新とシェルの追加は、窓から切り離したジョブ（`setup-tool job`）が、導入済みのシェルごとに `scripts/setup.sh` を実行して行います。
+  状態は `.local/setup-tool/` の `job.json`、`job.log`、動いている間の印は `job.lock` のロックです。
+- root の操作は `win4wine-setup-root broker`（`session/setup-root.c`）を pkexec で一度だけ起動し、`setup.sh` の `sudo` をその
+  クライアントに差し替えてソケットで渡します。パスワードは一度で済みます。
+- シェルの切り替えは、AccountsService（無ければ `~/.dmrc`）のセッションと、`win4wine-setup-root login-screen` によるログイン画面の変更です。
+  LightDM は設定を起動時にしか読まないので、`greeter-session` は固定の `win4wine-greeter` にし、その desktop ファイルの中身を替えます。
+  ログイン画面は、始めるセッションを `/etc/win4wine/login-session` で知ります。
+- `supervisor.c` は、デスクトップが出て 60 秒後と、その後 1 時間ごとに `setup-tool daily` を起動します（問い合わせは 1 日 1 回）。
+  ログオフのときに `job.lock` が使われていれば、ログオフの画面に「更新しています」と出して待ちます。
+
 ## Windows の設定画面で Linux を設定する（`session/settings.c`）
 
 - シェルの設定は、できるだけ Windows 自身の設定画面で行います。XP のシェルでは、利用者の XP のメディアから
@@ -484,6 +499,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
+  Wayland でも同じです。labwc がダイアログの窓にキーボードを渡すので、Wayland のアプリを使っていても、打った文字はそちらに届きません。
 
 ### プリンタ
 

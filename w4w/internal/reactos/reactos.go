@@ -910,6 +910,7 @@ func create(assets, dest, home, wine, lang, themeName string) {
 		p.volumeLines()
 		p.appearance(themeName)
 	}()
+	shellprefix.MarkFolders(dest)
 	update := pystr.Strip(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
 	shellprefix.WriteText(filepath.Join(dest, ".ros-registry-version"), fmt.Sprintf("%d %s\n", VERSION, update))
 	reactosVersion, ok := manifest.(*pyjson.Object).Get("reactos")
@@ -1011,6 +1012,7 @@ func stage(dest, wine string) {
 	}
 	lang := configGet(config, "lang", "en")
 	quickLaunch(dest)
+	shellprefix.MarkFolders(dest)
 	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(VERSION) && applied[1] == current &&
 		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		p.placeFiles()

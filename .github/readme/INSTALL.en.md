@@ -50,7 +50,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 | Option | Meaning |
 |---|---|
-| `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO |
+| `--media PATH` | the XP ISO or Windows directory, required the first time and optional after it (its place is remembered); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO |
 | `--greeter` | make the login screen XP's Welcome screen (LightDM becomes the display manager) |
 | `--no-greeter` | keep the current login screen (default); only XP's cursors are installed |
 | `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper) |
@@ -81,7 +81,9 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
    build.
 4. Extracts only the needed files from the ISO (`.local/assets`), and finds out the XP's language (Japanese or English).
 5. Generates the locale of that language (`ja_JP.UTF-8` or `en_US.UTF-8`).
-6. Creates the XP prefix (`.local/prefix`), with that XP's fonts and settings (see "English XP" below).
+6. Creates the XP shell's template (`.local/shells/xp`), with that XP's fonts and settings (see "English XP" below), and the
+   Wine prefix that all shells share (`.local/shared`). The programs in an earlier version's `.local/prefix` and their settings
+   are taken over (see "Shells and programs" below).
 7. Writes `~/.config/win4wine/session.json` and registers the session "XP Shell (Wine, X11)".
 8. On a virtual machine whose virtual graphics card is slow to read back from (QEMU's standard VGA, Hyper-V, VirtualBox's
    VBoxVGA and VBoxSVGA), makes X draw in memory first (`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`, modesetting's
@@ -106,9 +108,32 @@ machine's settings:
   accounts, and a polkit action that runs it only after an administrator's password
   (`/usr/share/polkit-1/actions/org.win4wine.account.policy`; `.local/bridge/account-setup` of `session/account-setup.c`). The accounts made are for
   sharing and stay off the login screen.
+- **win4wine Settings (every shell)**: a root helper for updating and for adding a shell
+  (`/usr/local/libexec/win4wine-setup-root`) and its polkit actions (`/usr/share/polkit-1/actions/org.win4wine.setup.policy`).
+  Both need an administrator's password. Only changing the login screen to that of an installed shell is open to the
+  logged-in user without one.
 - **Printers**: CUPS is enabled and the user joins the printer administrators' group (`lpadmin` on Debian, `sys` on Arch
   Linux and Fedora). Without a printer, a "PDF" printer that makes PDF files is added and made the default. Printers are added with
   Linux's Print Settings (`system-config-printer`); XP's Add Printer is hidden, as Windows drivers cannot print here.
+
+## Shells and programs
+
+The sessions of all shells run in one prefix (`.local/shared`).
+
+| Shared by all shells | Per shell |
+|---|---|
+| installed programs, their settings, file associations | the shell's own files and programs |
+| the desktop, the documents, what was added to the Start menu | background, colours, theme, mouse cursors, Explorer's settings |
+
+- At the login with another shell, only the shell's part is exchanged. One shell can be used at a time.
+  While another session of the same user runs, or without the disk space for the exchange, the login says so and returns to the login screen.
+- Installed programs find Windows 10 in every shell; the shell's own programs find the shell's version.
+- An earlier version's prefix per shell (`.local/prefix`, `.local/prefix-win7`, `.local/prefix-win2k`, `.local/prefix-reactos`) is
+  taken over when `setup.sh` runs for that shell: programs, files and settings, also the background and Explorer's settings.
+  Of a program or file that several prefixes have, the first one taken over stays.
+- The earlier prefixes are not deleted. Delete them once the programs work.
+- While the disk has too little room (4 GB for the first shell, 2 GB for each other, and the size of the earlier prefix), the earlier prefix stays in use. Make room and
+  run `setup.sh` again.
 
 ## English XP
 
@@ -125,14 +150,14 @@ Give an English XP SP3 ISO to `--media` and the setup follows English XP; the op
 - XP in languages other than Japanese and English is set up the same way as English XP (with the locale `en_US.UTF-8`).
   It has not been tested at all, so `setup.sh` warns (and goes on).
 
-To switch from Japanese to English XP (or back), move the extracted files and the prefix away and run `setup.sh` again with
+To switch from Japanese to English XP (or back), move the extracted files and the shell's template away and run `setup.sh` again with
 the other ISO: `setup.sh` does not make them again while they exist. The Wine build is reused, and `setup.sh` updates the
 locale and the input method in `session.json`. Log off, and on the text console (Ctrl+Alt+F2) or over SSH:
 
 ```sh
 cd ~/win4wine
 mv .local/assets .local/assets-ja
-mv .local/prefix .local/prefix-ja
+mv .local/shells/xp .local/shells/xp-ja
 scripts/setup.sh --media /path/to/English-XP.iso --greeter
 ```
 
@@ -148,7 +173,7 @@ scripts/setup.sh --shell reactos --lang en
 
 - It downloads the ReactOS 0.4.16 release (about 200 MB) from GitHub, checks its SHA-256 and extracts only the shell's files into
   `.local/assets-reactos`; the zip stays in `.local/dl`.
-- The prefix is `.local/prefix-reactos`, the settings `~/.config/win4wine/reactos-session.json` and the session
+- The shell's template is `.local/shells/reactos`, the settings `~/.config/win4wine/reactos-session.json` and the session
   "**ReactOS Shell (Wine, X11)**". The XP shell's settings and session are left alone, so both can be set up (Wine and the bridge are shared).
 - With `--greeter`, the login screen becomes ReactOS's logon screen.
 - `--theme` is `classic` (the default, a Windows 2000-like classic look) or one of ReactOS's themes, `lautus`, `lunar` or
@@ -166,13 +191,13 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 
 - Only the shell's files and the MUI files of the ISO's language are extracted from its `sources/install.wim` into
   `.local/assets-win7` (the Professional edition's image, else the last one). The ISO decides the language.
-- The prefix is `.local/prefix-win7`, the settings `~/.config/win4wine/win7-session.json` and the session
+- The shell's template is `.local/shells/win7`, the settings `~/.config/win4wine/win7-session.json` and the session
   "**Windows 7 Shell (Wine, X11)**". It can be set up beside the XP and ReactOS shells (they share Wine and the bridge).
 - Windows 7's Aero cursors are installed; with `--greeter` the login screen is Windows 7's logon screen too.
 - With `--wayland`, the Wayland session "Windows 7 Shell (Wine, Wayland)" is installed too (even more experimental than X11;
   [docs/wayland.md](../../docs/wayland.md)).
 - `--theme classic` gives Windows 7's "Windows Classic" theme (the default is `basic`). Later, run setup.sh again with `--theme`
-  or `.local/bin/w4w win7 theme .local/prefix-win7 basic|classic`. `--dpi` is available too.
+  or `.local/bin/w4w win7 theme .local/shared basic|classic` (in the Windows 7 session). `--dpi` is available too.
 - Tested with Japanese Windows 7 Professional SP1. English was tried with that media's strings (MUI) replaced by those of the English language pack (KB2483139); English installation media itself has not been tried yet. The language follows the media, and English Windows 7 is set up with the English locale (`en_US.UTF-8`). Details: [docs/windows7.md](../../docs/windows7.md) (Japanese).
 
 ## The Windows 2000 shell
@@ -186,7 +211,7 @@ scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
 - Only the files the shell uses are extracted from the ISO's `I386` into `.local/assets-win2k`. The media decides the language
   (Japanese and English). Media with an unofficial extended kernel integrated do not work ("メディア" in
   [docs/win2k.md](../../docs/win2k.md)).
-- The prefix is `.local/prefix-win2k`, the settings `~/.config/win4wine/win2k-session.json` and the session
+- The shell's template is `.local/shells/win2k`, the settings `~/.config/win4wine/win2k-session.json` and the session
   "**Windows 2000 Shell (Wine, X11)**". It can be set up beside the other shells (they share Wine and the bridge).
 - Windows 2000's cursors are installed; with `--greeter` the login screen is Windows 2000's logon screen too.
 - With `--wayland`, the Wayland session "Windows 2000 Shell (Wine, Wayland)" is installed too (even more experimental than X11).
@@ -249,7 +274,7 @@ Restart the display manager (or reboot).
 | toggle Japanese input | Ctrl+Space or Zenkaku/Hankaku, or click the icon in the notification area |
 | start a Linux application | Start → All Programs (names end in "(Linux)") |
 | install a Windows application | `wine setup.exe` in a terminal; the session's `PATH` starts with this Wine |
-| start a Windows application from outside the session (ssh, another desktop) | `win4wine-wine setup.exe` (`~/.local/bin`): it runs with the session's prefix, Wine and settings, and looks as in the session. With more than one shell set up, choose with `--shell xp`, `reactos` or `win7`. Plain `wine` uses `~/.wine` and Wine's own look |
+| start a Windows application from outside the session (ssh, another desktop) | `win4wine-wine setup.exe` (`~/.local/bin`): it runs with the session's prefix, Wine and settings, and looks as in the session. With more than one shell set up it is the one used last; `--shell xp`, `reactos`, `win7` or `win2k` chooses another, but not while a session runs. Plain `wine` uses `~/.wine` and Wine's own look |
 | open the Start menu | the Windows key, Ctrl+Esc |
 | Run / Explorer | Win+R / Win+E |
 | log off or shut down | Start → Log Off / Turn Off Computer |
@@ -258,7 +283,7 @@ Restart the display manager (or reboot).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `wine`, `prefix` | (written by setup.sh) | absolute paths of the Wine and prefix to use |
+| `wine`, `prefix`, `template` | (written by setup.sh) | absolute paths of the Wine, the shared prefix and the shell's template; without `template`, `prefix` is this shell's alone |
 | `locale` | `ja_JP.UTF-8` (`en_US.UTF-8` for English XP) | the session's locale |
 | `input_method` | `fcitx5` (none for English XP) | the input method; leave it out to start none |
 | `linux_font` | `MS UI Gothic` (`Tahoma` for English XP and for the ReactOS and Windows 7 shells in English) | font of Linux applications; `null` leaves it alone |
@@ -275,7 +300,7 @@ Restart the display manager (or reboot).
 | `screen_saver` | `true` | start the screen saver chosen in XP's Display Properties after its wait time (XP shell, X11) |
 | `lock_screen` | `true` | lock the screen on Win+L, `LockWorkStation` and "On resume, password protect", in the look of XP's Welcome screen (XP shell, X11; needs `/etc/pam.d/win4wine-lock`, which `setup.sh --greeter` installs) |
 | `lock_on_suspend` | `true` | with the lock screen: lock before the machine sleeps and when logind asks (`loginctl lock-session`) |
-| `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop to grey and ask in a dialog of XP's look (XP shell, X11; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
+| `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop and ask in a dialog of the shell's look (every shell, X11 and Wayland; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
 | `huge_pages` | `true` | `false`: no transparent huge pages for the session's processes, which saves a little memory (about 10 MB on LunaticOS's EeePC). The X server is not covered |
 | `dpms` | `0` | seconds idle after which the monitor goes off (the X server's power saving); `0` never. Used only while the prefix has no power schemes: XP's Power Options sets the monitor's time and standby otherwise |
 | `window_snap` | `true` | windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing; `false` turns it off): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
@@ -315,11 +340,26 @@ crisp on every output; set the DPI to the scale of the output you mostly use (14
 
 ## Updating
 
+### From the desktop
+
+Start → All Programs → Settings → "win4wine Settings", "Update". It updates every installed shell.
+
+- You can go on working meanwhile; the new version is used from the next login. A log off during an update waits for its end.
+- Once a day it asks GitHub for a newer release and tells of one in the notification area. Clear "Look for a new version
+  once a day and tell me" and it does not ask.
+- It offers releases only. With "Also take versions in development (master)" it updates to the newest master (which builds, and takes long).
+- With changed files or commits of your own in the checkout it updates nothing and says so.
+- With the Linux applications' menu off (`"linux_menu": false`) this item is not there either; start it with
+  `~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'`.
+- From a version without this window, update once as below, then restart once for the login screen to follow the shell.
+
+### From a terminal
+
 ```sh
 cd ~/win4wine
 git fetch --tags
 git checkout v0.20.0   # the release tag to install (from the Releases page)
-scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you used the first time
+scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter   # the options you used the first time; --media is optional
 ```
 
 git reports a "detached HEAD" after checking out a tag; that is fine. An install cloned from master moves to a release
@@ -372,11 +412,11 @@ sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shel
 sudo rm /usr/share/wayland-sessions/windows7-shell-wayland.desktop /usr/local/bin/windows7-shell-wayland-session
 sudo rm /usr/share/xsessions/win2k-shell.desktop /usr/local/bin/win2k-shell-session   # and the Windows 2000 shell's
 sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/win2k-shell-wayland-session
-.local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
+.local/bridge/linux-apps .local/shared --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo .local/bridge/samba-setup --undo     # put Samba's settings back
-sudo .local/bridge/account-setup --undo   # remove the user accounts helper and its polkit action
-.local/bridge/shell-verbs .local/prefix-reactos --wine .local/wine-install/bin/wine --remove   # the ReactOS shell's context menu items (Windows 7: .local/prefix-win7)
+sudo .local/bridge/account-setup --undo   # remove the helpers of the user accounts and of win4wine Settings, and their polkit actions
+.local/bridge/shell-verbs .local/shared --wine .local/wine-install/bin/wine --remove   # the context menu items of the ReactOS and Windows 7 shells
 ```
 
 The builds, extracted files and prefix go away with `.local/` of this checkout.

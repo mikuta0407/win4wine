@@ -53,6 +53,8 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
   FontLink の届かない所（フォルダの窓のアドレス欄など）と Linux のアプリのために、`setup.sh` は日本語のとき `fonts-noto-cjk` も入れます。
 - 日本語では、スタートメニューの「スタートアップ」と「管理ツール」のフォルダを ReactOS と同じ日本語の名前にします（Wine は英語の名前で作ります）。
   Wine は User Shell Folders の場所を使うので、名前を変えたフォルダをそのまま使います。
+- ReactOS の shell32 が desktop.ini を置くフォルダ（Music、Pictures、Favorites、スタートメニューなど）は、ReactOS と同じアイコンで出ます。
+  ReactOS は読み取り専用の印を付けますが、Wine はフォルダのその印を残さないので、代わりにシステム属性を付けます。
 - 見た目（作るときだけ）: テーマを切り（クラシック）、ReactOS の既定の配色（`win32ss/gdi/ntgdi/stockobj.c`）と寸法と
   フォント（`boot/bootdata/hivedef.inf`）、壁紙 Nebula（塗りつぶし）、スタートメニューの「ログオフ」。
   Wine の名前空間の「Internet」と「/」はデスクトップに出しません。「ヘルプとサポート」は出しません（Wine にヘルプが無いため）。

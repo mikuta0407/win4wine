@@ -1,0 +1,311 @@
+/* What win4wine's settings tool (w4w setup-tool) does as root.
+ *
+ *   win4wine-setup-root broker
+ *       Run by pkexec after an administrator's password, once for an update or
+ *       a new shell. Its standard input is a socket of the program that asked:
+ *       each message there is a command to run as root, with the files that are
+ *       its standard input, output and error, its folder, and the socket that
+ *       gets its exit status. It ends with that program, or when told to.
+ *   sudo COMMAND [ARGUMENTS...]
+ *       The same program under the name "sudo", first in the PATH of the
+ *       scripts/setup.sh that the tool runs: it hands COMMAND to the broker,
+ *       through the inherited socket $WIN4WINE_ROOT_FD, so that one password
+ *       is enough for the whole run. sudo's own options are not known here.
+ *   win4wine-setup-root login-screen SESSION
+ *       Run by pkexec without a password: the next login starts SESSION
+ *       (xp-shell, windows7-shell-wayland, ...), one that is installed, and
+ *       where win4wine's login screens are used, that of its shell shows.
+ *
+ * The broker runs what it is given: whoever has the socket is root. Only the
+ * tool's own children inherit it, and scripts/setup.sh is as trusted with sudo.
+ *
+ * account-setup (session/account-setup.c) installs it as
+ * /usr/local/libexec/win4wine-setup-root with its polkit actions. Only the C
+ * library, as the other root programs. For tests, WIN4WINE_TEST_ROOT stands
+ * for / while it does not run as root. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define LONGEST 65536   /* a command with its arguments */
+#define FDS 5           /* stdin, stdout, stderr, the folder, the answer's socket */
+
+static int fail(const char *what)
+{
+    fprintf(stderr, "win4wine-setup-root: %s: %s\n", what, strerror(errno));
+    return 1;
+}
+
+/* The client: sudo's place ---------------------------------------------------- */
+
+static int client(int argc, char **argv)
+{
+    const char *number = getenv("WIN4WINE_ROOT_FD");
+    int broker = number ? atoi(number) : -1, pair[2];
+    static char text[LONGEST];
+    size_t length = 0;
+    if (argc < 2 || argv[1][0] == '-' || broker < 3) {
+        fprintf(stderr, "sudo: only COMMAND [ARGUMENTS...], from win4wine's settings tool\n");
+        return 1;
+    }
+    for (int i = 1; i < argc; i++) {
+        size_t n = strlen(argv[i]) + 1;
+        if (length + n > sizeof(text)) {
+            errno = E2BIG;
+            return fail(argv[1]);
+        }
+        memcpy(text + length, argv[i], n);
+        length += n;
+    }
+    int folder = open(".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (folder < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair))
+        return fail("the command's socket");
+    int fds[FDS] = { 0, 1, 2, folder, pair[1] };
+    /* A closed one of the three stands for /dev/null. */
+    for (int i = 0; i < 3; i++)
+        if (fcntl(i, F_GETFD) < 0)
+            fds[i] = open("/dev/null", O_RDWR | O_CLOEXEC);
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(fds))]; } control = { 0 };
+    struct iovec data = { text, length };
+    struct msghdr message = { .msg_iov = &data, .msg_iovlen = 1, .msg_control = control.bytes,
+                              .msg_controllen = sizeof(control.bytes) };
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(fds));
+    memcpy(CMSG_DATA(header), fds, sizeof(fds));
+    if (sendmsg(broker, &message, MSG_NOSIGNAL) != (ssize_t)length)
+        return fail("the administrator's program");
+    close(pair[1]);
+    int status;
+    ssize_t got;
+    while ((got = read(pair[0], &status, sizeof(status))) < 0 && errno == EINTR)
+        ;
+    if (got != sizeof(status)) {
+        fprintf(stderr, "sudo: %s did not finish: the administrator's program ended\n", argv[1]);
+        return 1;
+    }
+    return status;
+}
+
+/* The broker ------------------------------------------------------------------- */
+
+static void clean_environment(void)
+{
+    const char *uid = getenv("PKEXEC_UID");
+    char *asked = uid ? strdup(uid) : NULL;
+    clearenv();
+    setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
+    setenv("HOME", "/root", 1);
+    setenv("USER", "root", 1);
+    setenv("LOGNAME", "root", 1);
+    setenv("LANG", "C.UTF-8", 1);
+    setenv("TERM", "dumb", 1);
+    if (asked) {
+        struct passwd *user = getpwuid((uid_t)strtoul(asked, NULL, 10));
+        setenv("SUDO_UID", asked, 1);
+        if (user)
+            setenv("SUDO_USER", user->pw_name, 1);
+    }
+}
+
+/* A child of the broker for one command: runs it, and answers with its status. */
+static void serve(char *text, size_t length, int fds[FDS])
+{
+    static char *argv[LONGEST / 2 + 1];
+    size_t count = 0;
+    for (char *p = text; p < text + length; p += strlen(p) + 1)
+        argv[count++] = p;
+    pid_t pid = fork();
+    if (!pid) {
+        if (fchdir(fds[3]))
+            fail("the folder"); /* one that root may not enter: go on in / */
+        /* Out of the way of 0 to 2 first. */
+        int moved[3];
+        for (int i = 0; i < 3; i++)
+            if ((moved[i] = fcntl(fds[i], F_DUPFD_CLOEXEC, 10)) < 0)
+                _exit(fail("the command's files"));
+        for (int i = 0; i < 3; i++)
+            dup2(moved[i], i);
+        umask(022);
+        execvp(argv[0], argv);
+        fprintf(stderr, "sudo: %s: %s\n", argv[0], strerror(errno));
+        _exit(127);
+    }
+    int status = 0, answer = 1;
+    if (pid > 0) {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            ;
+        answer = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+    if (send(fds[4], &answer, sizeof(answer), MSG_NOSIGNAL) < 0)
+        _exit(1);
+    _exit(0);
+}
+
+static int broker(void)
+{
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    int type = 0;
+    socklen_t type_size = sizeof(type);
+    if (getsockopt(0, SOL_SOCKET, SO_TYPE, &type, &type_size) || type != SOCK_SEQPACKET ||
+        getsockopt(0, SOL_SOCKET, SO_PEERCRED, &peer, &size)) {
+        fprintf(stderr, "win4wine-setup-root: its standard input is not the settings tool's socket\n");
+        return 2;
+    }
+    /* The program that made the socket: what it started may outlive it. */
+    int asker = (int)syscall(SYS_pidfd_open, peer.pid, 0);
+    if (asker < 0)
+        return fail("the settings tool");
+    fcntl(asker, F_SETFD, FD_CLOEXEC);
+    clean_environment();
+    signal(SIGCHLD, SIG_DFL);
+    if (chdir("/"))
+        return fail("/");
+    /* The password was right: the tool goes on. */
+    if (send(0, "ready", 5, MSG_NOSIGNAL) != 5)
+        return fail("the settings tool");
+    for (;;) {
+        struct pollfd wait[2] = { { 0, POLLIN, 0 }, { asker, POLLIN, 0 } };
+        if (poll(wait, 2, 1000) < 0 && errno != EINTR)
+            return fail("poll");
+        while (waitpid(-1, NULL, WNOHANG) > 0)
+            ;
+        if (wait[1].revents)
+            break;
+        if (!wait[0].revents)
+            continue;
+        static char text[LONGEST];
+        int fds[FDS];
+        union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(fds))]; } control;
+        struct iovec data = { text, sizeof(text) };
+        struct msghdr message = { .msg_iov = &data, .msg_iovlen = 1, .msg_control = control.bytes,
+                                  .msg_controllen = sizeof(control.bytes) };
+        ssize_t length = recvmsg(0, &message, MSG_CMSG_CLOEXEC);
+        if (length < 0 && errno == EINTR)
+            continue;
+        if (length <= 0)
+            break; /* all are gone, or an empty message: the work is done */
+        struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+        int count = 0;
+        if (header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS) {
+            count = (int)((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+            memcpy(fds, CMSG_DATA(header), (size_t)(count < FDS ? count : FDS) * sizeof(int));
+        }
+        if (count == FDS && !text[length - 1] && text[0] && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && !fork())
+            serve(text, (size_t)length, fds);
+        for (int i = 0; i < count && i < FDS; i++)
+            close(fds[i]);
+    }
+    /* A command that still runs ends by itself: a package half installed is worse. */
+    while (wait(NULL) > 0 || errno == EINTR)
+        ;
+    return 0;
+}
+
+/* The login screen ------------------------------------------------------------- */
+
+static const struct { const char *session, *greeter; } SHELLS[] = {
+    { "xp-shell", "xp" }, { "windows7-shell", "win7" }, { "win2k-shell", "win2k" }, { "reactos-shell", "reactos" },
+};
+
+#define SEAT "/etc/lightdm/lightdm.conf.d/95-xp-greeter.conf"
+#define GREETERS "/usr/share/xgreeters/"
+
+static const char *root = "";
+
+static bool exists(const char *path)
+{
+    char full[4096];
+    snprintf(full, sizeof(full), "%s%s", root, path);
+    return !access(full, F_OK);
+}
+
+/* TEXT as the file PATH, in one piece. */
+static bool put(const char *path, const char *text)
+{
+    char full[4096], temporary[4200];
+    snprintf(full, sizeof(full), "%s%s", root, path);
+    snprintf(temporary, sizeof(temporary), "%s.new", full);
+    char *slash = strrchr(full, '/');
+    *slash = 0;
+    if (mkdir(full, 0755) && errno != EEXIST)
+        return false;
+    *slash = '/';
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return false;
+    size_t length = strlen(text);
+    bool ok = write(fd, text, length) == (ssize_t)length && !fchmod(fd, 0644);
+    ok = !close(fd) && ok;
+    if (ok && !rename(temporary, full))
+        return true;
+    unlink(temporary);
+    return false;
+}
+
+static int login_screen(const char *session)
+{
+    char base[64], path[256], text[4096];
+    const char *greeter = NULL;
+    snprintf(base, sizeof(base), "%s", session);
+    size_t length = strlen(base);
+    bool wayland = length > 8 && !strcmp(base + length - 8, "-wayland");
+    if (wayland)
+        base[length - 8] = 0;
+    for (size_t i = 0; i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++)
+        if (!strcmp(base, SHELLS[i].session))
+            greeter = SHELLS[i].greeter;
+    if (greeter)
+        snprintf(path, sizeof(path), "/usr/share/%s/%s%s.desktop", wayland ? "wayland-sessions" : "xsessions", base,
+                 wayland ? "-wayland" : "");
+    if (!greeter || !exists(path)) {
+        fprintf(stderr, "win4wine-setup-root: no session %s\n", session);
+        return 2;
+    }
+    if (!exists(SEAT))
+        return 0; /* another login screen, which has its own list of sessions */
+    snprintf(text, sizeof(text), "%s\n", session);
+    if (!put("/etc/win4wine/login-session", text))
+        return fail("/etc/win4wine/login-session");
+    snprintf(path, sizeof(path), "%s" GREETERS "%s-greeter.desktop", root, greeter);
+    FILE *file = fopen(path, "re");
+    if (!file)
+        return 0; /* its login screen is not installed: the present one stays */
+    length = fread(text, 1, sizeof(text) - 1, file);
+    text[length] = 0;
+    fclose(file);
+    if (!put(GREETERS "win4wine-greeter.desktop", text))
+        return fail(GREETERS "win4wine-greeter.desktop");
+    /* What LightDM reads when it starts. */
+    snprintf(text, sizeof(text), "[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n", session);
+    return put(SEAT, text) ? 0 : fail(SEAT);
+}
+
+int main(int argc, char **argv)
+{
+    const char *name = strrchr(argv[0], '/');
+    if (!strcmp(name ? name + 1 : argv[0], "sudo"))
+        return client(argc, argv);
+    if (geteuid() && getenv("WIN4WINE_TEST_ROOT"))
+        root = getenv("WIN4WINE_TEST_ROOT");
+    if (argc == 2 && !strcmp(argv[1], "broker"))
+        return broker();
+    if (argc == 3 && !strcmp(argv[1], "login-screen"))
+        return login_screen(argv[2]);
+    fprintf(stderr, "usage: win4wine-setup-root broker | login-screen SESSION\n");
+    return 2;
+}

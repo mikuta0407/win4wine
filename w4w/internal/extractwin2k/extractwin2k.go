@@ -47,7 +47,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 48
+const ExtractVersion = 49
 
 type bitmap struct{ stem, ja, en string }
 
@@ -305,7 +305,10 @@ var files = concat(
 		// Adapter, Monitor and Troubleshooting pages of its
 		// Advanced dialog (deskadp, deskmon, deskperf), which
 		// hivesft.inf registers as desk.cpl's extensions.
-		"plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll"), "system32"),
+		"plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll",
+		// The console windows' Properties and Defaults, which Wine's
+		// conhost opens (patch 0478).
+		"console.dll"), "system32"),
 	// The control panel applets of a default Windows 2000 Professional
 	// install, and its logon screen saver. `w4w win2k` stages them
 	// and overrides Wine's same-named builtins to the genuine files.

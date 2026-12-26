@@ -137,6 +137,8 @@ root_helper() {
 }
 root_helper win4wine-account session/account-root.c
 root_helper win4wine-network session/network-root.c
+# And the settings tool's (w4w setup-tool): the update, and the login screen.
+root_helper win4wine-setup-root session/setup-root.c
 helper account-setup session/account-setup.c glib-2.0
 # Samba set up for XP's folder sharing (scripts/setup.sh runs it as root).
 helper samba-setup session/samba-setup.c glib-2.0
@@ -276,6 +278,12 @@ rm -f "$root/.local/bridge/linux-launch.res"
 # Its helper for "Mount" on disc images (--mount-iso) is iso-mount above.
 # The icon of .iso files (w4w extras).
 install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
+# win4wine's settings window (the update and the shells); session/linux-apps.c
+# puts it into the Start menu.
+i686-w64-mingw32-windres -I "$root/session" "$root/session/setup-window.rc" -O coff -o "$root/.local/bridge/setup-window.res"
+compile "$root/.local/bridge/win4wine-settings.exe" -std=gnu11 -I"$root/xp-explorer/helpers" "$root/session/setup-window.c" \
+    "$root/.local/bridge/setup-window.res" -mwindows -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -luxtheme -ladvapi32
+rm -f "$root/.local/bridge/setup-window.res"
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
 # Windows 7's default taskbar pin (w4w win7, once from RunOnce).
 compile "$root/.local/bridge/taskbar-pin.exe" "$root/session/taskbar-pin.c" -lole32 -lshell32

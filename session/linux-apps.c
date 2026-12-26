@@ -15,6 +15,10 @@
  * through .local/bridge/linux-apps-watch (session/linux-apps-watch.c), which
  * runs it again after every change to the application directories.
  *
+ * win4wine's own settings window (session/setup-window.c) comes with them, into
+ * the Settings folder: C:\xp\linux-apps\win4wine-settings.exe, and beside it
+ * "setup-tool", through which it asks w4w setup-tool.
+ *
  * relaunch.tsv, beside state.json, gives the proxy (bridge-wm/proxy.c) the
  * application a Linux window belongs to (Windows 7's jump lists and pinning).
  *
@@ -40,6 +44,7 @@
 #define SHELL_FOLDERS "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders"
 #define STATE "drive_c/xp/linux-apps"
 #define WINDOWS_STATE "C:\\xp\\linux-apps"
+#define SETTINGS "win4wine-settings.exe"
 
 static const int ICON_SIZES[] = { 16, 32, 48 };
 
@@ -905,6 +910,7 @@ static char *windows_path_in(const char *prefix, const char *path)
 typedef struct {
     char *link, *launcher, *arguments, *directory, *description, *icon, *source, *hash;
     gint64 mtime;
+    bool own; /* launcher is a program of win4wine's in the state folder itself */
 } Item;
 
 static void item_free(Item *item)
@@ -1331,6 +1337,62 @@ static void install_launcher(const Menu *m, GHashTable *launchers)
     g_free(source);
 }
 
+/* DATA into the program TARGET of the state folder, unless it has it; a new
+ * file, as the old one may be running. */
+static bool install_program(const char *target, const char *data, gsize length)
+{
+    char *old = NULL;
+    gsize old_length = 0;
+    bool ok = g_file_get_contents(target, &old, &old_length, NULL) && old_length == length && !memcmp(old, data, length) &&
+              !access(target, X_OK);
+    if (!ok) {
+        char *temporary = g_strconcat(target, ".tmp", NULL);
+        ok = g_file_set_contents_full(temporary, data, length, G_FILE_SET_CONTENTS_NONE, 0755, NULL) &&
+             !rename(temporary, target);
+        g_free(temporary);
+    }
+    g_free(old);
+    return ok;
+}
+
+/* win4wine's settings window into the state folder and, as one more entry, into
+ * LINKS; without the menu (NULL) only the program, which the session's daily
+ * check opens. */
+static void add_settings(const Menu *m, GHashTable *links)
+{
+    char *source = g_build_filename(checkout_root(), ".local/bridge/" SETTINGS, NULL), *data = NULL;
+    gsize length = 0;
+    if (g_file_get_contents(source, &data, &length, NULL)) {
+        char *target = g_build_filename(m->state_dir, SETTINGS, NULL);
+        char *tool = g_build_filename(m->state_dir, "setup-tool", NULL);
+        char *w4w = g_build_filename(checkout_root(), ".local/bin/w4w", NULL), *quoted = g_shell_quote(w4w);
+        char *script = g_strdup_printf("#!/bin/sh\nexec %s setup-tool \"$@\"\n", quoted);
+        if (install_program(target, data, length) && install_program(tool, script, strlen(script)) && links) {
+            Item *item = g_new0(Item, 1);
+            const char *folder = "Settings", *name = JAPANESE ? "win4wine の設定" : "win4wine Settings";
+            for (size_t i = 0; i < G_N_ELEMENTS(FOLDERS); i++)
+                if (!strcmp(FOLDERS[i][0], "Settings"))
+                    folder = FOLDERS[i][JAPANESE ? (WIN7 ? 3 : 1) : 2];
+            item->link = g_strdup_printf("%s\\%s.lnk", folder, name);
+            item->launcher = g_strdup(SETTINGS);
+            item->arguments = g_strdup("");
+            item->directory = g_strdup("");
+            item->description = g_strdup(JAPANESE ? "win4wine の更新と、シェルの切り替え" : "Update win4wine and switch shells");
+            item->icon = g_strdup("");
+            item->source = g_strdup("");
+            item->own = true;
+            g_hash_table_insert(links, g_strdup("win4wine-settings"), item);
+        }
+        g_free(script);
+        g_free(quoted);
+        g_free(w4w);
+        g_free(tool);
+        g_free(target);
+        g_free(data);
+    }
+    g_free(source);
+}
+
 static int compare_length_descending(const void *a, const void *b)
 {
     size_t x = strlen(*(char *const *)a), y = strlen(*(char *const *)b);
@@ -1459,13 +1521,15 @@ static void sync_menu(const Menu *m, bool remove, int *written, int *removed)
     load(m, old, hashes, folders);
     GHashTable *new = remove ? g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)item_free)
                              : wanted();
+    add_settings(m, remove ? NULL : new);
     GHashTable *launchers = g_hash_table_new(g_str_hash, g_str_equal);
     GHashTableIter it;
     gpointer key, value;
     g_hash_table_iter_init(&it, new);
     while (g_hash_table_iter_next(&it, &key, &value)) {
         Item *item = value;
-        g_hash_table_add(launchers, item->launcher);
+        if (!item->own)
+            g_hash_table_add(launchers, item->launcher);
         char *json = item_json(item, false);
         item->hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, json, -1);
         g_free(json);
@@ -1533,8 +1597,8 @@ static void sync_menu(const Menu *m, bool remove, int *written, int *removed)
         g_strfreev(parts);
         char *icon = g_strdup_printf("%s/%s.ico", icons, file_id);
         char *location = make_icon(item->icon, icon) ? windows_path_in(m->prefix, icon) : g_strdup("");
-        g_string_append_printf(lines, "%s\\%s\t%s\\apps\\%s\t%s\t%s\t%s\t%s\n", m->windows_programs, item->link,
-                               WINDOWS_STATE, item->launcher, item->arguments, item->directory, location,
+        g_string_append_printf(lines, "%s\\%s\t%s\\%s%s\t%s\t%s\t%s\t%s\n", m->windows_programs, item->link,
+                               WINDOWS_STATE, item->own ? "" : "apps\\", item->launcher, item->arguments, item->directory, location,
                                item->description);
         g_free(location);
         g_free(icon);

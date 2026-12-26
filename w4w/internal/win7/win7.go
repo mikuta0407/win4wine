@@ -134,6 +134,7 @@ func create(assets, dest, home, wine, theme string) {
 		userProfile(p, user)
 		profileFoldersINI(p, user)
 	}()
+	shellprefix.MarkFolders(dest)
 	update := pystr.Strip(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
 	shellprefix.WriteText(filepath.Join(dest, ".w7-registry-version"), fmt.Sprintf("%d %s\n", VERSION, update))
 	stageRegistrations(p)
@@ -369,6 +370,7 @@ func stage(dest, wine string) {
 		}
 	}
 	accounts(p)
+	shellprefix.MarkFolders(dest)
 	versionString := strconv.Itoa(VERSION)
 	if wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsCurrent(dest, p.Lang) {
 		p.placeFiles()
