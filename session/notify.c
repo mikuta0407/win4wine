@@ -16,8 +16,10 @@
  * - notify-ID-image.argb: the notification image (W4I1), Windows 7's large
  *   balloon icon.
  * - notify-ID.actions: "SEQ" then "INDEX TAB LABEL" per action, when any.
- * - from the proxy, *.notify: "click ID SEQ", "action ID SEQ INDEX" or
- *   "closed ID SEQ REASON" (reason 1 expired, 2 dismissed).
+ * - from the proxy, *.notify: "shown ID SEQ" (its timeout starts), "menu ID
+ *   SEQ" (its menu is open: the timeout stops until the next "shown"),
+ *   "click ID SEQ", "action ID SEQ INDEX" or "closed ID SEQ REASON" (reason 1
+ *   expired, 2 dismissed).
  *
  * tests/notifications.py checks it against a private session bus. */
 #define _GNU_SOURCE
@@ -939,7 +941,8 @@ static void process_command(const char *name)
     if (g_file_get_contents(path, &text, NULL, NULL))
     {
         if (sscanf(text, "click %u %u", &id, &seq) == 2 || sscanf(text, "action %u %u %u", &id, &seq, &index) == 3 ||
-            sscanf(text, "closed %u %u %u", &id, &seq, &reason) == 3 || sscanf(text, "shown %u %u", &id, &seq) == 2)
+            sscanf(text, "closed %u %u %u", &id, &seq, &reason) == 3 || sscanf(text, "shown %u %u", &id, &seq) == 2 ||
+            sscanf(text, "menu %u %u", &id, &seq) == 2)
         {
             notification = find_notification(id);
             if (notification && notification->seq == seq)
@@ -947,6 +950,7 @@ static void process_command(const char *name)
                 if (!strncmp(text, "click", 5)) invoke_default_action(notification);
                 else if (!strncmp(text, "action", 6)) invoke_action(notification, (int)index);
                 else if (!strncmp(text, "shown", 5)) schedule_expiry(notification);
+                else if (!strncmp(text, "menu", 4)) schedule_fallback(notification);
                 else remove_notification(id, reason == CLOSED_EXPIRED ? CLOSED_EXPIRED : CLOSED_DISMISSED);
             }
         }

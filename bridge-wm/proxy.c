@@ -2188,7 +2188,8 @@ static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         unsigned i;
         POINT pt;
         UINT event = LOWORD(lp);
-        if (event == NIN_BALLOONUSERCLICK || event == NIN_BALLOONTIMEOUT || event == NIN_BALLOONHIDE)
+        if (event == NIN_BALLOONSHOW || event == NIN_BALLOONUSERCLICK || event == NIN_BALLOONTIMEOUT ||
+            event == NIN_BALLOONHIDE)
         {
             notice_balloon(wp, event);
             return 0;
@@ -2286,6 +2287,9 @@ struct notice
 {
     unsigned id, seq, shown_seq;
     int active, seen, current, done, tied;
+    int up; /* the shell has said that this balloon is on the screen, */
+    DWORD up_time; /* and when */
+    int waiting; /* critical: its balloon has ended, but nobody has closed it */
     unsigned line;
     DWORD timeout, flags;
     unsigned pid;
@@ -2304,7 +2308,7 @@ static struct notice notices[MAX_NOTICES];
 static HWND notice_window;
 static int notice_added;
 static int notice_hiding;
-static int notice_menu_open;
+static unsigned notice_menu_open; /* the ID of the notification whose menu is open */
 static int notice_win7;
 static struct { unsigned id, seq, owner_id; int pending; } notice_click;
 
@@ -2477,6 +2481,15 @@ static struct tray_icon *notice_tray(struct notice *notice)
     return NULL;
 }
 
+/* The shell should end the balloon itself; this timer keeps a missing callback
+ * from stopping the queue. */
+static void notice_start_timeout(struct notice *notice)
+{
+    UINT timeout = notice->timeout ? (notice->timeout < 10000 ? 10000 :
+                                     notice->timeout > 30000 ? 30000 : notice->timeout) : 30000;
+    SetTimer(notice_window, NOTICE_TIMEOUT_TIMER, timeout + 2000, NULL);
+}
+
 static void notice_dismiss(struct notice *notice)
 {
     NOTIFYICONDATAW data = {0};
@@ -2506,8 +2519,19 @@ static void notice_balloon(UINT owner_id, UINT event)
     struct notice *notice;
     char data[80];
     if (notice_hiding || notice_menu_open || !(notice = notice_current()) || notice->owner_id != owner_id || notice->done) return;
+    /* Windows 7 tells the end of a balloon taken away with its icon later, when
+     * the next one, with the same icon ID, is already current: an end before
+     * this balloon's NIN_BALLOONSHOW is the previous one's. */
+    if ((event == NIN_BALLOONHIDE || event == NIN_BALLOONTIMEOUT) && !notice->up) return;
+    /* The balloon's close button gives NIN_BALLOONTIMEOUT too. A balloon left
+     * alone stays for 9 seconds or more, so an earlier end is the user's. */
+    if (event == NIN_BALLOONTIMEOUT && GetTickCount() - notice->up_time < 8000) event = NIN_BALLOONHIDE;
     switch (event)
     {
+    case NIN_BALLOONSHOW:
+        notice->up = 1;
+        notice->up_time = GetTickCount();
+        break;
     case NIN_BALLOONUSERCLICK:
         /* XP sends NIN_BALLOONUSERCLICK before WM_RBUTTONUP for a right-click
          * on the balloon. Wait briefly so a right-click can open the menu. */
@@ -2521,7 +2545,15 @@ static void notice_balloon(UINT owner_id, UINT event)
     case NIN_BALLOONTIMEOUT:
         KillTimer(notice_window, NOTICE_CLICK_TIMER);
         notice_click.pending = 0;
-        if (notice->flags & NOTICE_ERROR) break; /* critical: no auto-expire */
+        KillTimer(notice_window, NOTICE_TIMEOUT_TIMER);
+        if (notice->flags & NOTICE_ERROR)
+        {
+            /* Critical: it does not expire. Its icon stays, but gives way to
+             * the notifications behind it, and comes back after them. */
+            notice->waiting = 1;
+            notice_show_next();
+            break;
+        }
         if (notice->timeout)
         {
             snprintf(data, sizeof(data), "closed %u %u 1\n", notice->id, notice->seq);
@@ -2574,6 +2606,7 @@ static void notice_show(struct notice *notice)
     notice_icon(notice);
     notice_image(notice);
     notice_actions(notice);
+    notice->up = 0;
     tied = notice_tray(notice);
     if (tied)
     {
@@ -2635,10 +2668,11 @@ static void notice_show(struct notice *notice)
                                        notice->timeout > 30000 ? 30000 : notice->timeout) : 30000;
     lstrcpynW(data.szInfoTitle, notice->title, ARRAYSIZE(data.szInfoTitle));
     lstrcpynW(data.szInfo, notice->body, ARRAYSIZE(data.szInfo));
-    if (!Shell_NotifyIconW(NIM_MODIFY, &data))
-        fprintf(stderr, "Shell_NotifyIcon balloon for notice %u failed\n", notice->id);
     notice->current = 1;
     notice->done = 0;
+    notice->waiting = 0;
+    if (!Shell_NotifyIconW(NIM_MODIFY, &data))
+        fprintf(stderr, "Shell_NotifyIcon balloon for notice %u failed\n", notice->id);
     notice->shown_seq = notice->seq;
     {
         char cmd[80];
@@ -2646,25 +2680,30 @@ static void notice_show(struct notice *notice)
         snprintf(cmd, sizeof(cmd), "shown %u %u\n", notice->id, notice->seq);
         write_file_command(cmd, L"notify");
     }
-    if (!(notice->flags & NOTICE_ERROR))
-    {
-        /* The shell should end the balloon itself; this timer keeps a missing
-         * callback from stopping the queue. Critical notifications do not
-         * expire automatically. */
-        UINT timeout = notice->timeout ? (notice->timeout < 10000 ? 10000 :
-                                         notice->timeout > 30000 ? 30000 : notice->timeout) : 30000;
-        SetTimer(notice_window, NOTICE_TIMEOUT_TIMER, timeout + 2000, NULL);
-    }
+    notice_start_timeout(notice);
 }
 
 static void notice_show_next(void)
 {
     struct notice *best = NULL;
     unsigned i;
+    struct notice *current = notice_current();
+    if (notice_menu_open || (current && !current->waiting)) return;
     for (i = 0; i < MAX_NOTICES; ++i)
-        if (notices[i].active && notices[i].current) return;
-    for (i = 0; i < MAX_NOTICES; ++i)
-        if (notices[i].active && !notices[i].done && (!best || notices[i].line < best->line)) best = &notices[i];
+    {
+        struct notice *n = &notices[i];
+        if (!n->active || n->done || (current && n->waiting)) continue;
+        if (!best || n->waiting < best->waiting || (n->waiting == best->waiting && n->line < best->line)) best = n;
+    }
+    if (current)
+    {
+        if (!best) return;
+        notice_dismiss(current);
+        current->current = 0;
+        current->tied = 0;
+        current->owner = NULL;
+        current->owner_id = 0;
+    }
     if (best) notice_show(best);
     else notice_remove_icon();
 }
@@ -2693,13 +2732,13 @@ static void notice_menu(struct notice *notice)
 {
     HMENU menu;
     POINT point;
-    unsigned i;
+    char data[96];
+    unsigned i, id = notice->id, seq = notice->seq;
     int chosen;
     if (notice->done) return;
     notice_actions(notice);
     if (!notice->action_count)
     {
-        char data[80];
         snprintf(data, sizeof(data), "closed %u %u 2\n", notice->id, notice->seq);
         write_file_command(data, L"notify");
         notice->done = 1;
@@ -2710,33 +2749,41 @@ static void notice_menu(struct notice *notice)
     if (!menu) return;
     for (i = 0; i < notice->action_count; ++i) AppendMenuW(menu, MF_STRING, i + 1, notice->actions[i].label);
     GetCursorPos(&point);
-    /* The timeout must not close the notification while the menu is open. */
+    /* Neither timeout may close the notification while the menu is open: ours,
+     * and the notification host's. */
     KillTimer(notice_window, NOTICE_TIMEOUT_TIMER);
     KillTimer(notice_window, NOTICE_CLICK_TIMER);
     notice_click.pending = 0;
+    snprintf(data, sizeof(data), "menu %u %u\n", id, seq);
+    write_file_command(data, L"notify");
     SetForegroundWindow(notice_window);
-    notice_menu_open = 1;
+    notice_menu_open = id;
     chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, notice_window,
                               NULL);
     notice_menu_open = 0;
     PostMessageW(notice_window, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    /* Its program may have closed or replaced it meanwhile, and another
+     * notification may have its place in the list. */
+    notice = notice_find(id);
+    if (!notice || notice->seq != seq || !notice->current || notice->done)
+    {
+        notice_show_next();
+        return;
+    }
     if (chosen > 0 && (unsigned)chosen <= notice->action_count)
     {
-        char data[96];
-        snprintf(data, sizeof(data), "action %u %u %d\n", notice->id, notice->seq, chosen - 1);
+        snprintf(data, sizeof(data), "action %u %u %d\n", id, seq, chosen - 1);
         write_file_command(data, L"notify");
         notice->done = 1;
         PostMessageW(notice_window, NOTICE_ADVANCE, 0, 0);
         return;
     }
-    /* No action was chosen: keep the notification alive. */
-    if (!notice->done && notice->current && !(notice->flags & NOTICE_ERROR))
-    {
-        UINT timeout = notice->timeout ? (notice->timeout < 10000 ? 10000 :
-                                         notice->timeout > 30000 ? 30000 : notice->timeout) : 30000;
-        SetTimer(notice_window, NOTICE_TIMEOUT_TIMER, timeout + 2000, NULL);
-    }
+    /* No action was chosen: the timeouts start again. */
+    snprintf(data, sizeof(data), "shown %u %u\n", id, seq);
+    write_file_command(data, L"notify");
+    if (!notice->waiting) notice_start_timeout(notice);
+    notice_show_next();
 }
 
 static int notice_fields(char *line, char **field, int count)
@@ -2808,8 +2855,10 @@ static void notice_sync(void)
                     notice_dismiss(notice);
                     notice->current = 0;
                 }
+                if (notice_menu_open == id) EndMenu();
                 notice->seq = seq;
                 notice->done = 0;
+                notice->waiting = 0;
                 notice->tied = 0;
                 notice->owner = NULL;
                 notice->owner_id = 0;
@@ -2834,6 +2883,7 @@ static void notice_sync(void)
     for (i = 0; i < MAX_NOTICES; ++i)
     {
         if (!notices[i].active || notices[i].seen) continue;
+        if (notice_menu_open == notices[i].id) EndMenu();
         if (notices[i].current)
         {
             notice_dismiss(&notices[i]);
@@ -2881,7 +2931,11 @@ static LRESULT CALLBACK notice_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         struct notice *current;
         KillTimer(hwnd, NOTICE_TIMEOUT_TIMER);
         if ((current = notice_current()) && !current->done)
+        {
+            current->up = 1; /* whether or not the shell said so */
+            current->up_time = GetTickCount() - 30000;
             notice_balloon(current->owner_id, NIN_BALLOONTIMEOUT);
+        }
         return 0;
     }
     if (msg == WM_TIMER && wp == NOTICE_CLICK_TIMER)
@@ -2904,7 +2958,7 @@ static LRESULT CALLBACK notice_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (msg != NOTICE_CALLBACK || notice_hiding) return DefWindowProcW(hwnd, msg, wp, lp);
     if (notice_menu_open) return 0;
-    if (LOWORD(lp) == NIN_BALLOONUSERCLICK || LOWORD(lp) == NIN_BALLOONTIMEOUT ||
+    if (LOWORD(lp) == NIN_BALLOONSHOW || LOWORD(lp) == NIN_BALLOONUSERCLICK || LOWORD(lp) == NIN_BALLOONTIMEOUT ||
         LOWORD(lp) == NIN_BALLOONHIDE)
     {
         notice_balloon(NOTICE_ID, LOWORD(lp));

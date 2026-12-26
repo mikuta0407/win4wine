@@ -171,6 +171,27 @@ def main():
         command(ipc, f'shown {second} 2')
         check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (first, 1), 3.0),
               'shown notification timeout closes it (reason 1)')
+
+        paused = notify(bus, summary='Menu', timeout=1000)
+        wait(lambda: read(ipc / 'notify.tsv'))
+        sequence = read(ipc / 'notify.tsv').split('\t')[1]
+        command(ipc, f'shown {paused} {sequence}')
+        command(ipc, f'menu {paused} {sequence}')
+        check(not wait_signal(lambda name, args: name == 'NotificationClosed' and args[0] == paused, 2.0),
+              'no timeout while the actions menu is open')
+        command(ipc, f'shown {paused} {sequence}')
+        check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (paused, 1)),
+              'the timeout starts again after the menu')
+
+        critical = notify(bus, summary='Critical', hints={'urgency': GLib.Variant('y', 2)}, timeout=1000)
+        wait(lambda: read(ipc / 'notify.tsv'))
+        sequence = read(ipc / 'notify.tsv').split('\t')[1]
+        command(ipc, f'shown {critical} {sequence}')
+        check(not wait_signal(lambda name, args: name == 'NotificationClosed' and args[0] == critical, 2.0),
+              'a critical notification does not expire')
+        command(ipc, f'closed {critical} {sequence} 2')
+        check(wait_signal(lambda name, args: name == 'NotificationClosed' and args == (critical, 2)),
+              'a critical notification closes when dismissed')
         check(wait(lambda: not lines(ipc)), 'expired notification removed')
 
         third = notify(bus, summary='Close me', timeout=0)
