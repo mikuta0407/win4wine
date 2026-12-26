@@ -210,6 +210,7 @@ LightDM ─ ログオン画面 (greeter/)
 - [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
 - [yuyukkuri](https://github.com/yuyukkuri) さん: Windows 2000 のシェル（PR #14。取り出し、prefix、Wine のパッチ、ログオン画面などの元になりました）。
 - [JAAYapps](https://github.com/JAAYapps) さん: Windows 7 の拡大鏡（PR #44。Wine 0113 と 0255）。
+- [leap0x7b](https://github.com/leap0x7b) さん: Linux のアプリの通知（libnotify）をシェルのバルーンで出す仕組み（`session/notify.c`）とトレイアイコンの修正（PR #45）、X11 のウィンドウのフォーカスと枠の修正（PR #37）。
 - [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストウィンドウと「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスクイメージ、ネットワークドライブと共有、ユーザーアカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
 
 ## ライセンス
