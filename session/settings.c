@@ -105,6 +105,19 @@
  * (session/network-root.c, installed by session/account-setup.c), which
  * pkexec runs after an administrator's password. Exit status 0 when it was done.
  *
+ * XP's Wireless Network Connection window (xp-explorer/helpers/xptray.c, in
+ * the Windows 2000 session too): wifi-connect SSID BSSID activates the saved
+ * NetworkManager profile of the network, or connects to an open network
+ * without one. With METHOD (wpa-psk, sae or none, which is WEP) and KEYFILE
+ * (the key in a line, deleted as soon as it is read) it makes a profile with
+ * that key and activates it; the profile goes again only when NetworkManager
+ * says that the activation failed, not when it is merely slow. Exit status 0
+ * when connected, 4 when NetworkManager was still at it after 60 seconds
+ * (WIN4WINE_WIFI_WAIT), otherwise 1 with error=NetworkManager's words on the
+ * standard output. wifi-disconnect SSID takes down the active connection of
+ * that network, whatever its profile is called. wifi-active prints the SSID
+ * of each activated wireless connection.
+ *
  * Internet Time (Wine's w32time.dll, Wine patch 0311, the Windows Time
  * service that Date and Time asks): ntp-status writes can (the system has an
  * NTP client that systemd-timedated drives), enabled (it runs), synchronized
@@ -136,6 +149,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static const char USAGE[] =
@@ -153,6 +167,9 @@ static const char USAGE[] =
     "  settings description TEXT    describe it (its \"pretty\" host name)\n"
     "  settings ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line\n"
     "  settings ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)\n"
+    "  settings wifi-connect SSID BSSID [METHOD KEYFILE]  connect to a wireless network\n"
+    "  settings wifi-disconnect SSID  disconnect from it\n"
+    "  settings wifi-active         the wireless networks in use, an SSID a line\n"
     "  settings adapters FILE       the network adapters and their TCP/IP settings, into FILE\n"
     "  settings ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE\n"
     "  settings ntp on|off          synchronize with network time servers, or not\n"
@@ -2210,6 +2227,222 @@ static bool neigh_flush(const char *name)
     return status == 0;
 }
 
+/* ---- Wireless networks --------------------------------------------------- */
+
+/* The last line of what nmcli said, without its "Error: ". */
+static char *nm_words(const char *err)
+{
+    char **lines = g_strsplit(err ? err : "", "\n", -1), *words = NULL;
+    for (guint i = g_strv_length(lines); i-- > 0 && !words;) {
+        const char *line = g_strstrip(lines[i]);
+        if (*line)
+            words = g_strdup(g_str_has_prefix(line, "Error: ") ? line + 7 : line);
+    }
+    g_strfreev(lines);
+    return words ? words : g_strdup("");
+}
+
+/* What xptray shows when the connection fails. */
+static int wifi_failed(const char *what, const char *err)
+{
+    char *words = nm_words(err);
+    log_("%s: %s", what, words);
+    printf("error=%s\n", words);
+    g_free(words);
+    return 1;
+}
+
+static char *wifi_ssid(const char *uuid)
+{
+    char *out = NULL;
+    if (nmcli(&out, NULL, "--escape", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", uuid, NULL)) {
+        g_free(out);
+        return NULL;
+    }
+    char *end = strpbrk(out, "\r\n");
+    if (end)
+        *end = 0;
+    return out;
+}
+
+/* The UUIDs of the wireless profiles for SSID: the saved ones, or the active
+ * ones (ACTIVATED_ONLY: only those that NetworkManager has finished activating). */
+static char **wifi_profiles(const char *ssid, bool active, bool activated_only)
+{
+    char **found = strv_new(NULL, NULL), *out = NULL;
+    int status = active ? nmcli(&out, NULL, "-t", "-f", "UUID,TYPE,STATE", "connection", "show", "--active", NULL)
+                        : nmcli(&out, NULL, "-t", "-f", "UUID,TYPE", "connection", "show", NULL);
+    if (status) {
+        g_free(out);
+        return found;
+    }
+    char **lines = g_strsplit(out, "\n", -1);
+    for (char **line = lines; *line; line++) {
+        char **parts = g_strsplit(g_strstrip(*line), ":", 3);
+        if (g_strv_length(parts) >= 2 && uuid_word(parts[0]) && !strcmp(parts[1], "802-11-wireless") &&
+            (!activated_only || (parts[2] && !strcmp(parts[2], "activated")))) {
+            char *name = wifi_ssid(parts[0]);
+            if (name && (!ssid ? *name != 0 : !strcmp(name, ssid)))
+                strv_append(&found, ssid ? parts[0] : name);
+            g_free(name);
+        }
+        g_strfreev(parts);
+    }
+    g_strfreev(lines);
+    g_free(out);
+    return found;
+}
+
+/* nmcli with ARGV, INPUT on its standard input: its exit status, or -1; ERR
+ * gets what it wrote to its standard error. */
+static int nmcli_input(char **argv, const char *input, char **err)
+{
+    GPid pid;
+    int in = -1, error_fd = -1, status = 0;
+    *err = NULL;
+    if (!g_spawn_async_with_pipes(NULL, argv, NULL,
+                                  G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL, NULL,
+                                  NULL, &pid, &in, NULL, &error_fd, NULL))
+        return -1;
+    signal(SIGPIPE, SIG_IGN);
+    for (size_t left = strlen(input); left;) {
+        ssize_t n = write(in, input + strlen(input) - left, left);
+        if (n <= 0)
+            break;
+        left -= (size_t)n;
+    }
+    close(in);
+    GString *text = g_string_new(NULL);
+    char buffer[512];
+    ssize_t n;
+    while ((n = read(error_fd, buffer, sizeof(buffer))) > 0)
+        g_string_append_len(text, buffer, n);
+    close(error_fd);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    g_spawn_close_pid(pid);
+    *err = g_string_free(text, FALSE);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+/* How long nmcli waits for an activation, in seconds. A slow machine or a
+ * slow DHCP server takes more than the 20 that this once was. */
+static const char *wifi_wait(void)
+{
+    const char *wait = g_getenv("WIN4WINE_WIFI_WAIT");
+    return wait && digits(wait) ? wait : "60";
+}
+
+/* nmcli's exit status for an activation: 0 connected, 4 still going on when
+ * nmcli stopped waiting (its 3), 1 failed. */
+static int wifi_result(int status, const char *err)
+{
+    if (!status)
+        return 0;
+    if (status == 3) {
+        log_("wifi-connect: not connected after %s seconds, NetworkManager goes on", wifi_wait());
+        return 4;
+    }
+    return wifi_failed("wifi-connect", err);
+}
+
+static int wifi_connect(const char *ssid, const char *bssid, const char *method, const char *key_file)
+{
+    char *err = NULL, *key = NULL;
+    int status, result;
+    if (key_file) {
+        /* The key leaves the disk before anything else can fail. */
+        bool read = g_file_get_contents(key_file, &key, NULL, NULL);
+        unlink(key_file);
+        if (!read)
+            return wifi_failed("wifi-connect", "the key could not be read");
+        key[strcspn(key, "\r\n")] = 0;
+    }
+    if (!key) {
+        /* A saved profile by its UUID, which leaves nmcli nothing to choose:
+         * "device wifi connect" with a BSSID may make a new profile, without
+         * the key, beside one that is not bound to that access point. */
+        char **saved = wifi_profiles(ssid, false, false);
+        if (saved[0])
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "connection", "up", "uuid", saved[0], NULL);
+        else if (*bssid)
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, "bssid", bssid, NULL);
+        else
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, NULL);
+        g_strfreev(saved);
+        result = wifi_result(status, err);
+        g_free(err);
+        return result;
+    }
+    /* A new protected network: a profile of its own, which NetworkManager
+     * connects to by itself only once the key has worked. The key goes to
+     * nmcli's standard input, never on a command line. */
+    bool wep = !strcmp(method, "none");
+    char *uuid = g_uuid_string_random();
+    char **add = strv_new("nmcli", "connection", "add", "type", "wifi", "con-name", ssid, "ssid", ssid,
+                          "connection.uuid", uuid, "connection.autoconnect", "no", "wifi-sec.key-mgmt", method, NULL);
+    if (wep) {
+        strv_append(&add, "wifi-sec.wep-key-type");
+        strv_append(&add, "1");
+    }
+    status = capture(add, NULL, &err);
+    g_strfreev(add);
+    if (status) {
+        result = wifi_failed("wifi-connect", status < 0 ? "nmcli could not be run" : err);
+    } else {
+        g_free(err);
+        char *secret = g_strdup_printf("802-11-wireless-security.%s:%s\n", wep ? "wep-key0" : "psk", key);
+        char **up = strv_new("nmcli", "--wait", wifi_wait(), "connection", "up", "uuid", uuid, "passwd-file",
+                             "/dev/stdin", NULL);
+        status = nmcli_input(up, secret, &err);
+        g_strfreev(up);
+        memset(secret, 0, strlen(secret));
+        g_free(secret);
+        result = wifi_result(status, err);
+        if (!result)
+            nmcli(NULL, NULL, "connection", "modify", "uuid", uuid, "connection.autoconnect", "yes", NULL);
+        else if (result != 4)
+            /* Only what this attempt made, and only when it failed for certain. */
+            nmcli(NULL, NULL, "connection", "delete", "uuid", uuid, NULL);
+    }
+    memset(key, 0, strlen(key));
+    g_free(key);
+    g_free(uuid);
+    g_free(err);
+    return result;
+}
+
+/* The active connection of the network goes down by its UUID: its profile
+ * need not have the SSID as its name. */
+static int wifi_disconnect(const char *ssid)
+{
+    char **active = wifi_profiles(ssid, true, false), *err = NULL;
+    int result = 0;
+    if (!active[0])
+        result = wifi_failed("wifi-disconnect", "no active connection of this network");
+    for (char **uuid = active; *uuid; uuid++) {
+        if (nmcli(NULL, &err, "connection", "down", "uuid", *uuid, NULL))
+            result = wifi_failed("wifi-disconnect", err);
+        g_free(err);
+    }
+    g_strfreev(active);
+    return result;
+}
+
+static int wifi_active(void)
+{
+    char **active = wifi_profiles(NULL, true, true);
+    for (char **ssid = active; *ssid; ssid++)
+        printf("%s\n", *ssid);
+    g_strfreev(active);
+    return 0;
+}
+
+static bool bssid_word(const char *text)
+{
+    return strlen(text) <= 17 && strspn(text, "0123456789abcdefABCDEF:") == strlen(text);
+}
+
 static bool sleep_(const char *action)
 {
     char *err;
@@ -2253,6 +2486,13 @@ int main(int argc, char **argv)
         return set_device(a[1], strcmp(a[2], "down")) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "neigh-flush") && interface_word(a[1]))
         return neigh_flush(a[1]) ? 0 : 1;
+    if ((n == 3 || n == 5) && !strcmp(a[0], "wifi-connect") && *a[1] && bssid_word(a[2]) &&
+        (n == 3 || !strcmp(a[3], "wpa-psk") || !strcmp(a[3], "sae") || !strcmp(a[3], "none")))
+        return wifi_connect(a[1], a[2], n == 5 ? a[3] : NULL, n == 5 ? a[4] : NULL);
+    if (n == 2 && !strcmp(a[0], "wifi-disconnect") && *a[1])
+        return wifi_disconnect(a[1]);
+    if (n == 1 && !strcmp(a[0], "wifi-active"))
+        return wifi_active();
     if (n == 2 && !strcmp(a[0], "adapters"))
         return adapters(a[1]) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "ntp-status"))
