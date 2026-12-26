@@ -17,6 +17,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/win2kdefaults"
 	"win4wine/w4w/internal/winerun"
@@ -94,6 +95,15 @@ func (p *prefix) runWith(o runOpts, args ...string) int {
 }
 
 func (p *prefix) run(args ...string) { p.runWith(runOpts{}, args...) }
+
+// updateWine is the prefix's Wine update, once (shellprefix.UpdateWine); O
+// is for the wineboot it runs.
+func (p *prefix) updateWine(o runOpts) {
+	must(shellprefix.UpdateWine(p.path, p.wine, func(args ...string) error {
+		p.runWith(o, args...)
+		return nil
+	}))
+}
 
 // runUnchecked is Prefix.run(..., check=False).
 func (p *prefix) runUnchecked(args ...string) { p.runWith(runOpts{noCheck: true}, args...) }

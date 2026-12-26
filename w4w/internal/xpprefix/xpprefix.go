@@ -29,6 +29,7 @@ import (
 	"win4wine/w4w/internal/pyshutil"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xattr"
@@ -779,7 +780,12 @@ func InstallIE(assets, prefix, wine string) {
 	}
 	env := wineEnv(prefix, "WINEDLLOVERRIDES=mscoree=")
 	// Bring the prefix up to date with this Wine first.
-	xputil.Run(env, false, 0, wine, "wineboot", "-u")
+	// Always: Wine's registrations come after those of XP's DLLs that the
+	// additions made before this, where both write the same values.
+	must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+		xputil.Run(env, false, 0, append([]string{wine}, args...)...)
+		return nil
+	}))
 	wineserver := filepath.Join(filepath.Dir(xputil.Which(wine)), "wineserver")
 	// Then with the wineserver stopped (KnownDlls), XP's files go in place.
 	xputil.Run(env, false, 0, wineserver, "-k")
@@ -969,7 +975,10 @@ func create(assets, prefix, wine string) error {
 	}
 
 	fmt.Println("* Initialising the Wine prefix (a minute or two)...")
-	wineRun(nil, "wineboot", "-u")
+	must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+		wineRun(nil, args...)
+		return nil
+	}))
 	xputil.Run(env, true, 0, wineserver, "-w")
 	windows := filepath.Join(prefix, "drive_c/windows")
 	system := filepath.Join(windows, "syswow64")

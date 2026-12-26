@@ -105,7 +105,7 @@ func create(assets, dest, home, wine, lang string) {
 	checkAssets(assets, "") // H59: refuse an incomplete extract up front
 	p := newPrefix(dest, wine, lang)
 	mkdirs(filepath.Dir(dest))
-	p.runWith(runOpts{timeout: 900 * time.Second, env: winerun.Env(p.env, "WINEARCH=win64")}, "wineboot", "-u")
+	p.updateWine(runOpts{timeout: 900 * time.Second, env: winerun.Env(p.env, "WINEARCH=win64")})
 	// A new prefix's own first update may still be writing the 32-bit
 	// system directory. The first update's wine.inf install is
 	// single-threaded registry work: on the test VM it ran for minutes, so
@@ -295,6 +295,12 @@ func stage(dest, wineArg string) {
 	}
 	assets := pypath.Clean(pyStr(assetsValue))
 	checkAssets(assets, "") // H59: every stage, before any change
+	if !wineCurrent {
+		// Before any other Wine program, which would start an update by itself.
+		defer p.stop()
+		p.updateWine(runOpts{timeout: 900 * time.Second})
+		p.wait(120 * time.Second)
+	}
 	quickLaunch(dest)
 	overrides := registryValues(filepath.Join(dest, "user.reg"), `Software\\Wine\\DllOverrides`)
 	if overrides["desk.cpl"] == `"builtin"` {
@@ -343,10 +349,6 @@ func stage(dest, wineArg string) {
 	}
 	fmt.Println("Updating the Windows 2000 shell prefix")
 	defer p.stop()
-	if !wineCurrent {
-		p.runWith(runOpts{timeout: 900 * time.Second}, "wineboot", "-u")
-		p.wait(120 * time.Second)
-	}
 	p.placeFiles()
 	stageComponents(dest, assets)
 	// Prefixes recorded by version 20 or earlier were planted with a

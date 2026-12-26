@@ -138,8 +138,11 @@ func Prepare(prefix, wine string) {
 	}()
 	if !wineCurrent {
 		// After a Wine install changes, the update installs every DLL
-		// again; on a slow or busy machine it takes minutes.
-		must(runT(600*time.Second, "wineboot", "-u"))
+		// again; on a slow or busy machine it takes minutes. Once, and
+		// again at the next stage when it does not get to its end.
+		must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			return runT(600*time.Second, args...)
+		}))
 	}
 	if disablesMscoree(prefix) {
 		must(run("reg", "delete", `HKCU\Software\Wine\DllOverrides`, "/v", "mscoree", "/f"))

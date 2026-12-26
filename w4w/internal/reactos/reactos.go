@@ -865,8 +865,9 @@ func create(assets, dest, home, wine, lang, themeName string) {
 	shellprefix.Must(err)
 	p := newPrefix(dest, wine, lang)
 	shellprefix.Must(os.MkdirAll(filepath.Dir(dest), 0o777))
-	p.Call(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")}, "wineboot", "-u")
-	p.Wait()
+	p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")})
+	// The update is Wine's own first one, which may go on after wineboot.
+	p.ServerRun("-w", 900*time.Second)
 	if !shellprefix.IsDir(p.system()) {
 		panic(exit.Fail("Expected a 64-bit prefix: use the WoW64 build of the patched Wine"))
 	}
@@ -1025,7 +1026,7 @@ func stage(dest, wine string) {
 	fmt.Println("Updating the ReactOS shell prefix")
 	defer p.stop()
 	if !wineCurrent {
-		p.Call(shellprefix.Call{Timeout: 900 * time.Second}, "wineboot", "-u")
+		p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
 		p.Wait()
 	}
 	p.placeFiles()
@@ -1095,6 +1096,11 @@ func Main(args []string) int {
 	copyThemes(configString(config, "assets"), path)
 	pr := newPrefix(path, wineOr(ns.String("wine"), config), configGet(config, "lang", "en"))
 	defer pr.stop()
+	// The first Wine program in a prefix of another Wine build has Wine
+	// update it (setup.sh sets the theme before the stage): once.
+	if shellprefix.WineOutdated(pr.Path, pr.Wine) {
+		pr.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
+	}
 	pr.setTheme(ns.String("name"))
 	return 0
 }
