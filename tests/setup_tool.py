@@ -21,7 +21,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 W4W = os.environ.get('WIN4WINE_W4W', str(ROOT / '.local/bin/w4w'))
 HELPER = os.environ.get('WIN4WINE_SETUP_ROOT', str(ROOT / '.local/bridge/win4wine-setup-root'))
-# Stands for scripts/setup.sh: its headings, sudo with its status, output and folder, a download.
+# Stands for scripts/setup.sh: its headings, sudo with its status, output and folder, a download,
+# and the sessions of a shell that it adds (.local/sessions: one that has no Wayland session).
 SETUP = r'''#!/bin/bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -38,6 +39,13 @@ printf '\r##   10.0%%\r#####   62.4%%\r' >&2
 [ ! -f "$root/.local/fail" ] || { echo 'It is broken' >&2; exit 3; }
 echo; echo '=== XP prefix'
 echo '=== Login screen and cursors'
+if [ -f "$root/.local/sessions" ]; then
+    mkdir -p "$WIN4WINE_TEST_ROOT/usr/share/xsessions" "$WIN4WINE_TEST_ROOT/usr/share/wayland-sessions"
+    touch "$WIN4WINE_TEST_ROOT/usr/share/xsessions/$2-shell.desktop"
+    case "$(cat "$root/.local/sessions") $*" in
+    'wayland '*' --wayland') touch "$WIN4WINE_TEST_ROOT/usr/share/wayland-sessions/$2-shell-wayland.desktop" ;;
+    esac
+fi
 sleep 100 & # what stays behind does not hold the job up
 git -C "$root" rev-parse HEAD > "$root/.local/setup-tool/installed"
 '''
@@ -312,6 +320,21 @@ class SetupTool(unittest.TestCase):
         self.assertEqual(self.runs(), ['--shell reactos --lang ja --dpi 120 --greeter'])
         # The login screen stays the present shell's.
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'xp-shell\n')
+
+    def test_add_and_switch(self):
+        """The new shell starts like the running session, whose file comes with the shell."""
+        self.greeters()
+        self.put(self.system / 'usr/share/wayland-sessions/xp-shell-wayland.desktop', '')
+        for sessions, expected in (('wayland', 'reactos-shell-wayland'), ('x11', 'reactos-shell')):
+            self.put(self.checkout / '.local/sessions', sessions)
+            self.assertNotIn('error', self.tool('add', 'shell=reactos', 'switch=1', XDG_SESSION_TYPE='wayland'))
+            self.assertEqual(self.finish()['jobstatus'], 'done',
+                             (self.checkout / '.local/setup-tool/job.log').read_text())
+            self.assertEqual(self.runs()[-1], '--shell reactos --lang en --greeter --wayland')
+            self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), expected + '\n', sessions)
+            self.assertEqual((self.checkout / '.local/setup-tool/next').read_text(), expected + '\n', sessions)
+            self.tool('seen')
+            (self.system / 'usr/share/wayland-sessions/reactos-shell-wayland.desktop').unlink(missing_ok=True)
 
     def test_broker_ends_with_the_tool(self):
         """What setup.sh leaves behind holds the socket, not the broker."""
