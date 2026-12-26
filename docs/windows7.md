@@ -83,7 +83,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   （Wine のパッチ 0127。Windows 7 の comctl32 をプログラムに使わせると Wine のアプリが壊れるため）。
   サムネイルを作る `dllhost.exe` は、Wine の Common Controls 6 のままにします。
 - `HKLM\...\Winlogon` の `Shell` を `w7-explorer.exe` にします。
-- 利用者のフォルダー（ドキュメント・ピクチャ・ミュージック・ビデオなど）とライブラリは Windows 7 と同じ日本語の名前で出ます
+- 利用者のフォルダー（ドキュメント・ピクチャ・ミュージック・ビデオなど）、パブリックのフォルダーとライブラリは Windows 7 と同じ日本語の名前で出ます
   （desktop.ini と、Windows 7 の読み取り専用の代わりのシステム属性。Linux のフォルダーへのリンクになっているものには書きません）。
 - フォントのつなぎ（FontLink）と置き換え（FontSubstitutes）は日本語の Windows 7 と同じです（MS Shell Dlg は MS UI Gothic、
   MS Shell Dlg 2 は Tahoma、Segoe UI には Tahoma とメイリオ。参照用の実機で読んだ値）。古い形のダイアログの文字も Windows 7 と
