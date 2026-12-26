@@ -29,12 +29,6 @@ func (m *Map[K, V]) Get(k K) (V, bool) {
 	return v, ok
 }
 
-// Has is k in d.
-func (m *Map[K, V]) Has(k K) bool {
-	_, ok := m.values[k]
-	return ok
-}
-
 // SetDefault is d.setdefault(k, v).
 func (m *Map[K, V]) SetDefault(k K, v V) V {
 	if old, ok := m.values[k]; ok {
@@ -42,21 +36,6 @@ func (m *Map[K, V]) SetDefault(k K, v V) V {
 	}
 	m.Set(k, v)
 	return v
-}
-
-// Delete is d.pop(k, None) is not None.
-func (m *Map[K, V]) Delete(k K) bool {
-	if _, ok := m.values[k]; !ok {
-		return false
-	}
-	delete(m.values, k)
-	for i, key := range m.keys {
-		if key == k {
-			m.keys = append(m.keys[:i], m.keys[i+1:]...)
-			break
-		}
-	}
-	return true
 }
 
 // Keys are the keys in order.

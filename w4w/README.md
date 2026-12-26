@@ -54,7 +54,6 @@ those of w4w run .local/bin/w4w (tests/lib/w4w.py builds it).
     internal/<name>/            one package per command or shared part
     internal/testkit/           for the tests: a stand-in wine, a PE file
     testdata/deccmp/            cp932/cp1252/UTF-8 decoding, for the codecs
-    testdata/pixcmp/            pixbuf's pictures, to compare with GdkPixbuf
 
 A command package has `func Main(args []string) int`; main.go runs it as
 `exit.Run("w4w "+name, ...)`, which turns a panic into Python's ending (see
@@ -75,13 +74,7 @@ hive, manifests, ...) export the functions they call.
   `*TimeoutError`. A status killed by a signal is negative, as in Python.
 - `Env(base, "K=V"...)` is `dict(os.environ, K=V)` (base nil: os.Environ());
   `Unset(env, names...)`, `Getenv(env, name)`.
-- `Wine{Path, Env}`: `Run(args...)` (check=True, inherited stdio),
-  `RunOpts`, `Server()` (`Path(wine).with_name('wineserver')`),
-  `ResolvedServer()`, `ServerWait(check, timeout)` (`wineserver -w`),
-  `ServerKill`, `Regedit(text, programs...)` (writes the .reg text as UTF-16
-  to a temp file and runs `regedit /S`, C:\windows\syswow64\regedit.exe by
-  default).
-- `WindowsPath(p)` ("Z:" + backslashes), `RegFile`, `RegQuote`, `HexBytes`.
+- `WindowsPath(p)` ("Z:" + backslashes), `HexBytes`.
 - `LoginName()`: pwd.getpwuid(os.getuid()).pw_name.
 
 ### exit: SystemExit and uncaught exceptions
@@ -113,7 +106,7 @@ and Python 3.13's matching rules work as in Python.
   \u2029, which matters for latin-1 decoded INFs), `Strip`/`LStrip`/
   `RStrip`/`StripChars`/`Fields` (Unicode whitespace as str.isspace, which
   includes \x1c-\x1f, \x85 and \xa0), `SplitN` (str.split with maxsplit),
-  `Lower` (str.lower, U+0130 and final sigma included), `EqualFold`,
+  `Lower` (str.lower, U+0130 and final sigma included),
   `Slice(s, n)` (s[:n] in code points, negative n too), `Repr` (repr() of a
   str), `Sorted` (sorted() of strs: code point order).
 - textenc: `Latin1`, `CP1252`, `CP932` (bytes.decode(..., 'replace');
@@ -132,10 +125,10 @@ and Python 3.13's matching rules work as in Python.
   (ensure_ascii unless Unicode, which is ensure_ascii=False; ", " and ": ",
   indent=0 newlines, Python's float repr, NaN/Infinity);
   `Loads`/`Load`/`LoadObject` as json.loads (numbers stay json.Number,
-  NaN/Infinity accepted, lone surrogates kept); `Quote`, `DecodeString`.
+  NaN/Infinity accepted, lone surrogates kept); `Quote`.
   Names that are not UTF-8 round-trip as \udc80-\udcff (surrogateescape).
-- omap: `omap.New[K, V]()`, an ordered map (Set, Get, Has, SetDefault,
-  Delete, Keys, Len, All). For `d.setdefault(k, []).append(x)` store a
+- omap: `omap.New[K, V]()`, an ordered map (Set, Get, SetDefault,
+  Keys, Len, All). For `d.setdefault(k, []).append(x)` store a
   pointer (`omap.Map[string, *[]string]`) so the value can be changed in
   place.
 - pypath: pathlib's `Join` (an absolute part starts over), `Clean`, `Name`,
@@ -148,9 +141,8 @@ and Python 3.13's matching rules work as in Python.
 ### Formats
 
 - pe: `Parse(data)` (headers, sections, resource RVA), `Offset(rva)` (the
-  first section holding it), `LastOffset(rva)` (the last; one Python loop
-  did that), `Entries(at)` (resource directory entries, named then IDs),
-  `U16`/`U32`, `Slice` (Python's slice clamping).
+  first section holding it), `Entries(at)` (resource directory entries,
+  named then IDs), `U16`/`U32`, `Slice` (Python's slice clamping).
 - etree: `Parse`/`ParseBytes` as xml.etree.ElementTree: tags as
   "{namespace}local", `Get`, `Iter(tag)`, `FindAll`, `Find`, Text, Tail;
   UTF-16 and BOMs, attribute-value whitespace normalized as expat does.
@@ -186,7 +178,7 @@ globs), `IterDir` (unsorted, for first-match lookups by case), `ReadText`
 
 ### The XP prefix commands
 
-create, stage, extras, migrate, xp-prefix and pins call each other
+create, stage, extras, migrate and pins call each other
 in-process where the Python modules imported each other (stage.Prepare,
 stage.Stage, extras.State/Stage, create.Create, pins.Run with an
 environment). What they share beyond the packages above:
@@ -197,11 +189,6 @@ environment). What they share beyond the packages above:
 - xputil: read_text/write_text, `Run`/`RunQuiet`/`Capture` as
   subprocess.run (raising panics), `Regedit` (a named .reg file in a new
   temporary folder, as the scripts' TemporaryDirectory blocks), `Which`.
-- pixbuf: xp-prefix's wallpaper as GdkPixbuf made it: a JPEG decoder that
-  gives libjpeg-turbo's pixels (islow IDCT, fancy upsampling), gdk-pixbuf's
-  bilinear scaling and its BMP writer. The host's gdk-pixbuf may load JPEG
-  through glycin instead, whose pixels differ; classic gdk-pixbuf (Debian)
-  uses libjpeg-turbo.
 - tempfile.NamedTemporaryFile makes files with mode 0600, and the staged
   DLLs keep it: use os.CreateTemp, not a file of your own mode.
 

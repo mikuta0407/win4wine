@@ -63,7 +63,7 @@ and Language Options, whose input languages the session's keyboard layout follow
 for programs with an Access database; XP's accessories and games (Paint,
 Calculator, WordPad, Solitaire, Pinball ...) from the INFs of XP's optional
 components, and the New menu's items (w4w xp-components). This applies them to a prefix made by w4w create, with
-w4w xp-prefix's own code, and again when they change.
+internal/xpprefix's code, and again when they change.
 
   w4w extras PREFIX --wine WINE      apply (scripts/setup.sh runs it)
   w4w extras PREFIX --check WINE     exit 1 when they need applying again
@@ -260,12 +260,6 @@ func concat(lists ...[]string) []string {
 		out = append(out, l...)
 	}
 	return out
-}
-
-// xpExplorer sets up `w4w xp-prefix`'s code with its
-// helpers taken from .local/bridge.
-func xpExplorer() {
-	xpprefix.Bin = bridge()
 }
 
 // win4wine's own words in the registry, which XP has not: the prefix's
@@ -1044,7 +1038,6 @@ func installComponents(assets, prefix, wine string) {
 	// Media Player's unregmp2.exe adds Play and Open in code. The same verbs as
 	// xp-explorer's install_wmp gives the other media types.
 	player := `"%ProgramFiles%\Windows Media Player\wmplayer.exe"`
-	xpExplorer()
 	verbs := xpprefix.NewReg()
 	verbs.Add(`HKCR\SoundRec\shell`, def, "play")
 	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
@@ -1466,7 +1459,6 @@ func themes(assets, prefix, wine string) {
 // Options over Wine's intl.cpl, the network dialogs, XP's settings dialogs
 // and the SP2 strings.
 func Stage(prefix string) {
-	xpExplorer()
 	xpprefix.Stage(prefix)
 	// The helpers as bridge-wm/build.sh last built them.
 	system := filepath.Join(prefix, "drive_c/windows/syswow64")
@@ -1532,7 +1524,6 @@ func State(prefix string) string {
 // wanted: IE6 and Windows Media Player register again after each Wine
 // build: wineboot registers Wine's own mshtml and wmp over them.
 func wanted(wine string) string {
-	xpExplorer()
 	return Version + " " + xpprefix.WineBuild(wine)
 }
 
@@ -1571,7 +1562,6 @@ func apply(prefix, wine string) error {
 	if missing != nil {
 		return exit.Fail("Missing %s: run bridge-wm/build.sh first", strings.Join(missing, ", "))
 	}
-	xpExplorer()
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
 	language := configLanguage(config)
 	fmt.Println("* XP Explorer additions: files")
@@ -1617,7 +1607,7 @@ func apply(prefix, wine string) error {
 	// SHGetSetSettings writes the task pane setting where XP's shell32 reads it.
 	xputil.Run(e, false, 0, wine, `C:\xp\bin\startmenu.exe`, "webview")
 	fmt.Println("* XP's sounds, Explorer settings, image previews and Network Connections")
-	xpprefix.XPDefaults(assets, prefix, wine, false)
+	xpprefix.XPDefaults(assets, prefix, wine)
 	stop(wine, prefix)
 	fmt.Println("* XP's Windows XP and Windows Classic themes")
 	themes(assets, prefix, wine)
