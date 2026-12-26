@@ -692,7 +692,10 @@ if ! w4w_release; then
             go_package=golang-go
             go_candidate=$(apt-cache policy golang-go | sed -n 's/^ *Candidate: \([0-9]*:\)\{0,1\}1\.\([0-9][0-9]*\).*/\2/p')
             [[ -z $go_candidate ]] || ((go_candidate >= ${go_need#1.})) || go_package=golang-$go_need-go
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$go_package" || true
+            # (waits for another apt, such as the unattended upgrades just after a boot)
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y \
+                --no-install-recommends "$go_package" ||
+                { printf 'Installing %s failed (see above); run this again when apt works\n' "$go_package" >&2; exit 1; }
         fi
         if ! "$root/w4w/build.sh" --go >/dev/null; then
             printf 'Building w4w needs Go %s or later, which the packages of this system (%s) do not have.\n' \
