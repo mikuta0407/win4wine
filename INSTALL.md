@@ -81,7 +81,7 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 4. ISO から必要なファイルだけを取り出します（`.local/assets`）。XP の言語（日本語か英語）もここで判断します。
 5. XP の言語のロケール（`ja_JP.UTF-8` か `en_US.UTF-8`）を作ります。
 6. XP のシェルのひな形（`.local/shells/xp`）と、全シェルで共通の Wine の prefix（`.local/shared`）を作ります。フォントなどはその XP に合わせます（下の「英語版の XP」）。
-   前の版の `.local/prefix` があれば、入れたアプリとその設定を共通の prefix に取り込みます（下の「シェルとアプリ」）。
+   以前のバージョンの `.local/prefix` があれば、入れたアプリとその設定を共通の prefix に取り込みます（下の「シェルとアプリ」）。
 7. `~/.config/win4wine/session.json` を書き、セッション「XP Shell (Wine, X11)」を登録します。
 8. 仮想マシンで、画面のメモリーから読み戻すのが遅い仮想グラフィックカード（QEMU の標準の VGA、Hyper-V、VirtualBox の
    VBoxVGA・VBoxSVGA）なら、X がまずメモリーの中に描くようにします（`/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf`、
@@ -125,8 +125,8 @@ USB メモリ、ネットワークドライブと共有、ユーザーアカウ�
   ログイン画面のセッションの一覧から選ぶこともできます。
 - シェルを替えると、ログインのときにシェルの部分だけを入れ替えます。一度に使えるシェルは一つです。
   同じユーザーの別のセッションが動いているときと、入れ替えるディスクの空きが無いときは、理由を表示してログイン画面に戻ります。
-- インストールしたアプリには、どのシェルでも Windows 10 と答えます。シェルのアプリには、そのシェルの版を答えます。
-- 前の版の、シェルごとの prefix（`.local/prefix`、`.local/prefix-win7`、`.local/prefix-win2k`、`.local/prefix-reactos`）は、`setup.sh` を
+- インストールしたアプリからは、どのシェルでも Windows 10 として認識されます。シェル付属のアプリからは、そのシェルの Windows のバージョンとして認識されます。
+- 以前のバージョンの、シェルごとの prefix（`.local/prefix`、`.local/prefix-win7`、`.local/prefix-win2k`、`.local/prefix-reactos`）は、`setup.sh` を
   シェルごとに実行したときに取り込みます。取り込むのはアプリ、ファイル、設定（背景やエクスプローラの設定も）です。
   同じアプリやファイルがいくつかの prefix にあれば、先に取り込んだものが残ります。
 - 元の prefix は消しません。アプリが動くことを確かめたら、消して構いません。
@@ -219,7 +219,7 @@ labwc（`wayland/build.sh`）と `w4w`（Go。`w4w/build.sh`）は、その ARM6
 
 - 確認したのは AYN Thor（Snapdragon 8 Gen 2）の Fedora 44 系の OS で、Box64 0.4.5、Wayland のセッション、ReactOS・
   英語版の XP・英語版の Windows 7 のシェルです（このリポジトリの 45d7286）。`setup.sh` は使わず、prefix は `prefix/create.py`・
-  `prefix/reactos.py`・`prefix/win7.py`、セッションは自前の起動スクリプトから `session/supervisor.py` で動かしました。labwc は `wayland/build.sh` と同じ版、
+  `prefix/reactos.py`・`prefix/win7.py`、セッションは自前の起動スクリプトから `session/supervisor.py` で動かしました。labwc は `wayland/build.sh` と同じバージョン、
   パッチ、オプションで ARM64 向けにビルドしました。
   ARM64 の Debian 13 での `setup.sh` は試していません。
 - FEX では、同じ Wine で作った prefix に 32 ビットの DLL（`syswow64`）が揃わず、32 ビットのシェルが動きませんでした
@@ -362,7 +362,7 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf       # 次の起動か�
 - checkout したファイルを書き換えているときや、自分のコミットがあるときは、更新せずにそう知らせます。
 - スタートメニューに Linux のアプリを出さない設定（`"linux_menu": false`）では項目も出ません。
   `~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'` で起動できます。
-- この画面が無い版からは、一度だけ下の手順で更新してください。そのあと一度再起動すると、ログイン画面の切り替えも使えます。
+- この画面が無いバージョンからは、一度だけ下の手順で更新してください。そのあと一度再起動すると、ログイン画面の切り替えも使えます。
 
 ### 端末から
 
