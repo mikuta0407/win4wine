@@ -22,6 +22,7 @@ import (
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/registry"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xputil"
@@ -113,8 +114,8 @@ func Create(assets, dest, home, wine string) error {
 	}
 	server := filepath.Join(filepath.Dir(winePath), "wineserver")
 	// Disable optional runtime installers: never obtain Microsoft binaries.
-	must(run("wineboot", "-u"))
-	// A new prefix also runs Wine's own initial wineboot, which may still be
+	must(shellprefix.UpdateWine(dest, winePath, run))
+	// The update is Wine's own initial wineboot, which may still be
 	// writing the 32-bit system directory; wait until every process ends.
 	xputil.Run(env, true, 0, server, "-w")
 	system := stage.ShellSystem(dest)

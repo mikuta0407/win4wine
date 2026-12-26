@@ -87,7 +87,10 @@ static char *resolve(const char *value)
 }
 
 /* Whether Wine updates PREFIX when its next program starts: .update-timestamp
- * has the time of the wine.inf it was last updated from (or "disable"). */
+ * has the time of the wine.inf it was last updated from (or "disable").
+ * While w4w updates a prefix (shellprefix.UpdateWine) it says
+ * "disable:w4w-update", and still does after an update that was cut off:
+ * Wine does not update by itself then, the shell's next stage does. */
 static bool prefix_outdated(const char *wine, const char *prefix)
 {
     char *bin = g_path_get_dirname(wine), *root = g_path_get_dirname(bin);
@@ -98,6 +101,9 @@ static bool prefix_outdated(const char *wine, const char *prefix)
     if (!stat(inf, &info)) {
         if (!g_file_get_contents(file, &text, NULL, NULL))
             outdated = true;
+        else if (g_str_has_prefix(text, "disable:w4w-update"))
+            fprintf(stderr, "win4wine-wine: the update of %s to this Wine is not finished; the next login finishes it\n",
+                    prefix);
         else if (!g_str_has_prefix(text, "disable"))
             outdated = g_ascii_strtoll(text, NULL, 10) != (gint64)info.st_mtime;
     }

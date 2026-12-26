@@ -16,8 +16,10 @@ import (
 )
 
 // script is wine and wineserver. FAKE_WINE_LOG is the folder of the notes;
-// `wineboot -u` makes what an updated prefix has; `reg query` ends with
-// FAKE_WINE_QUERY (1, not found, by default).
+// `wineboot -u` and `wineboot` make what an updated prefix has, and as Wine
+// leave an .update-timestamp alone that says "disable" (FAKE_WINE_FAIL: they
+// end with that status instead, as an update that is cut off);
+// `reg query` ends with FAKE_WINE_QUERY (1, not found, by default).
 const script = `#!/bin/sh
 log=${FAKE_WINE_LOG:?}
 n=$(cat "$log/count" 2>/dev/null || echo 0)
@@ -31,11 +33,16 @@ for a; do
     esac
 done
 case "$(basename "$0") $1 $2" in
-"wine wineboot -u")
+"wine wineboot -u"|"wine wineboot ")
+    [ -z "$FAKE_WINE_FAIL" ] || exit "$FAKE_WINE_FAIL"
     for d in drive_c/windows/system32 drive_c/windows/syswow64 drive_c/windows/Fonts dosdevices; do
         mkdir -p "$WINEPREFIX/$d"
     done
-    echo 0 > "$WINEPREFIX/.update-timestamp" ;;
+    : >> "$WINEPREFIX/system.reg"
+    case $(cat "$WINEPREFIX/.update-timestamp" 2>/dev/null) in
+    disable*) ;;
+    *) echo 0 > "$WINEPREFIX/.update-timestamp" ;;
+    esac ;;
 "wine reg query") exit "${FAKE_WINE_QUERY:-1}" ;;
 esac
 exit 0

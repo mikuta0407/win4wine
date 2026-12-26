@@ -30,6 +30,7 @@ import (
 	"win4wine/w4w/internal/pyshutil"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpcomponents"
@@ -1574,6 +1575,16 @@ func apply(prefix, wine string) error {
 	xpExplorer()
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
 	language := configLanguage(config)
+	// A prefix of another Wine build is brought up to date first, once: the
+	// first regedit below would have Wine start that update by itself, which
+	// waits five minutes at most and counts as done even when cut off.
+	if shellprefix.WineOutdated(prefix, wine) {
+		fmt.Println("* Updating the prefix to this Wine")
+		must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			xputil.Run(e, true, 900*time.Second, append([]string{wine}, args...)...)
+			return nil
+		}))
+	}
 	fmt.Println("* XP Explorer additions: files")
 	stop(wine, prefix)
 	copyFiles(assets, prefix)
@@ -1624,7 +1635,7 @@ func apply(prefix, wine string) error {
 	stop(wine, prefix)
 	fmt.Println("* Internet Explorer 6 and Windows Media Player 9")
 	xpprefix.InstallIE(assets, prefix, wine)
-	// Its wineboot registers XP's shell32 again, whose My Computer icon is
+	// A Wine update registers XP's shell32 again, whose My Computer icon is
 	// %SystemRoot%\Explorer.exe,0: Wine's explorer.exe, a blank page. Ours is
 	// XP's explorer under its own name (`w4w/internal/registry`).
 	regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+

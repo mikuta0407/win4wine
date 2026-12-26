@@ -201,6 +201,8 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 2. Wine の install を入れ替えます。
 3. `.local/bin/w4w stage --wine "$WINE" "$WINEPREFIX"` を実行します。wine.inf の更新を見て wineboot、XP の COM の再登録、
    registry profile の適用、XP の DLL の配置を行います。セッションの起動時にも自動で動きます。
+   wineboot による prefix の更新は 1 回だけです。更新のあいだ `.update-timestamp` は `disable:w4w-update` になり（Wine が自分で更新を始めません）、
+   終わってから wine.inf の時刻が入ります。途中で止まった更新は、次の stage がやり直します（`w4w/internal/shellprefix` の `UpdateWine`）。
 4. `bridge-wm/build.sh` で bridge を作り直し、セッションを起動し直します。
 
 見た目と DPI は、セッションを止めてから `.local/bin/w4w display --theme luna|classic --menu xp|classic --dpi N` で変えます（`--theme` は XP のテーマと同じく壁紙も変えます。classic はなし、luna は Bliss）。N は XP と
