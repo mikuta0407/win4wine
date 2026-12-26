@@ -19,7 +19,6 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
-	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpcomponents"
 )
@@ -244,6 +243,8 @@ var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", 
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
+// LAYOUT.INF is in the medium's ANSI code page, and so are the names in it
+// (a Simplified Chinese medium names its sounds in Chinese).
 func mediaFiles(paths []string) *omap.Map[string, string] {
 	renamed := omap.New[string, string]()
 	var layout string
@@ -261,7 +262,7 @@ func mediaFiles(paths []string) *omap.Map[string, string] {
 	strs := map[string]string{}
 	found := omap.New[string, string]()
 	section := ""
-	for _, raw := range pystr.SplitLines(textenc.Latin1(data)) {
+	for _, raw := range pystr.SplitLines(DecodeANSI(data, ANSICodePage(paths))) {
 		line := pystr.Strip(strings.SplitN(raw, ";", 2)[0])
 		if strings.HasPrefix(line, "[") {
 			section = pystr.Lower(pystr.StripChars(line, "[]"))
