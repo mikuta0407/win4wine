@@ -1,0 +1,171 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: A prefix update makes no folder Windows 2000 lacks in its shell
+
+Purpose: after a Wine update, wineboot -u (shell32's folder registration)
+filled the Windows 2000 shell's profiles with folders a Windows 2000
+install does not have: Music, Pictures, Videos and Microsoft\Windows\Start
+Menu in All Users; Contacts, Downloads, Links, Saved Games, Searches,
+Music, Videos, an AppData tree, Pictures\Screenshots and an English
+"Desktop" beside the localised one in the user's profile.
+Windows behavior: CSIDL_MYVIDEO, CSIDL_COMMON_MUSIC, CSIDL_COMMON_PICTURES
+and CSIDL_COMMON_VIDEO are "Version 6.0" (Windows XP) in the SDK's CSIDL
+page; Contacts, Downloads, Links, LocalAppDataLow, SavedGames and
+SavedSearches are known folders "installed with Windows Vista and later"
+with no CSIDL equivalent, Screenshots and AccountPictures came with Windows
+8 (the KNOWNFOLDERID page). My Music carries no version there: that a
+Windows 2000 profile has none of these values is the project's record from
+its reference install (w4w/internal/win2k/profile.go deletes exactly these
+eleven values, and plants TEMP as %USERPROFILE%\Local Settings\Temp).
+Administrative Tools and Common Administrative Tools are in Shell Folders
+only (measured for "Windows 2000's profile layout in its shell").
+Wine before: _SHRegisterFolders wrote Wine's default for every value
+missing from User Shell Folders and created the folder, so the eleven
+folders came back at each update, and Administrative Tools got Vista's
+path (AppData\Roaming\..., %ProgramData%\Microsoft\Windows\Start Menu\...,
+where %ProgramData% is All Users in this session). The default user's pass
+(HKU\.Default) created its folders, with Wine's default names, in the
+profile of the user running the update, as %USERPROFILE% is theirs: the
+second Desktop and AppData\Roaming\Microsoft\Windows\{Recent,SendTo,...}.
+create_extra_folders used the default paths whatever is registered:
+AppData\Local\Temp, All Users\Microsoft, AppData\Roaming\Microsoft\Windows\
+Themes and AccountPictures, Pictures\Screenshots.
+Change: in the Windows 2000 shell's session the registration skips the
+eleven folders, leaves a folder alone whose value is in Shell Folders only,
+and does not run the default user's pass. create_extra_folders makes the
+temporary folder as Local Settings\Temp of the profile, Microsoft in the
+registered common Application Data, and none of the other three.
+Evidence: a prefix laid out by hand as profile.go lays it out (Japanese
+names), .update-timestamp changed, wineboot -u with WIN4WINE_SHELL=win2k:
+39 folders before the update; 79 after it without this change (the 40 new
+ones are those above), 39 with it, and none of the deleted values is
+written again. A prefix without the session's variables has the same 51
+folders after wineboot -i and -u with and without this change, and the
+same after an update with WIN4WINE_EXTERNAL_SHELL alone.
+Scope: the Windows 2000 shell's session only (WIN4WINE_SHELL=win2k).
+---
+ dlls/shell32/shellpath.c | 65
+ 1 file changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -3116,6 +3116,29 @@ HRESULT WINAPI SHGetFolderPathA(
+     return hr;
+ }
+ 
++/* Whether FOLDER is one Windows 2000 does not have. CSIDL_MYMUSIC, CSIDL_MYVIDEO
++ * and the common Music, Pictures and Video folders came with shell32 6.0
++ * (Windows XP), the others are known folders of Windows Vista. */
++static BOOL win2k_lacks_folder(UINT folder)
++{
++    switch (folder)
++    {
++    case CSIDL_MYMUSIC:
++    case CSIDL_MYVIDEO:
++    case CSIDL_COMMON_MUSIC:
++    case CSIDL_COMMON_PICTURES:
++    case CSIDL_COMMON_VIDEO:
++    case CSIDL_CONTACTS:
++    case CSIDL_DOWNLOADS:
++    case CSIDL_LINKS:
++    case CSIDL_APPDATA_LOCALLOW:
++    case CSIDL_SAVED_GAMES:
++    case CSIDL_SEARCHES:
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ /* For each folder in folders, if its value has not been set in the registry,
+  * calls _SHGetUserProfilePath or _SHGetAllUsersProfilePath (depending on the
+  * folder's type) to get the unexpanded value first.
+@@ -3136,6 +3159,7 @@ static HRESULT _SHRegisterFolders(HKEY h
+     HKEY hUserKey = NULL, hKey = NULL;
+     DWORD dwType, dwPathLen;
+     LONG ret;
++    BOOL win2k = win4wine_shell() == WIN4WINE_SHELL_WIN2K;
+ 
+     TRACE("%p,%p,%s,%p,%u\n", hRootKey, hToken,
+      debugstr_w(szUserShellFolderPath), folders, foldersLen);
+@@ -3161,6 +3185,19 @@ static HRESULT _SHRegisterFolders(HKEY h
+             szValueName = &buffer[0];
+         }
+ 
++        if (win2k)
++        {
++            /* In the Windows 2000 shell's session the profiles are Windows
++             * 2000's: no folder it does not have is registered or created
++             * (the user's Music, Contacts, Downloads, the common Music...),
++             * and a folder that it keeps in Shell Folders only (Administrative
++             * Tools, Fonts) gets no default in User Shell Folders, which would
++             * win over the registered path. */
++            if (win2k_lacks_folder(folders[i])) continue;
++            if (RegQueryValueExW(hUserKey, szValueName, NULL, NULL, NULL, NULL) &&
++                !RegQueryValueExW(hKey, szValueName, NULL, NULL, NULL, NULL)) continue;
++        }
++
+         if (RegQueryValueExW(hUserKey, szValueName, NULL,
+          &dwType, (LPBYTE)path, &dwPathLen) || (dwType != REG_SZ &&
+          dwType != REG_EXPAND_SZ))
+@@ -3204,7 +3241,7 @@ static HRESULT _SHRegisterFolders(HKEY h
+              * (a Japanese install's Programs folder), and its shell would list
+              * an English default as a Start menu item of its own. */
+             SHGetFolderPathW(NULL, folders[i] | CSIDL_FLAG_CREATE, hToken,
+-             win4wine_shell() == WIN4WINE_SHELL_WIN2K ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, path);
++             win2k ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, path);
+         }
+     }
+     if (hUserKey)
+@@ -3319,12 +3356,22 @@ static HRESULT create_extra_folders(void
+     HRESULT hr;
+     HKEY hkey;
+     DWORD type, size, ret;
++    BOOL win2k = win4wine_shell() == WIN4WINE_SHELL_WIN2K;
+ 
+     ret = RegCreateKeyW( HKEY_CURRENT_USER, L"Environment", &hkey );
+     if (ret) return HRESULT_FROM_WIN32( ret );
+ 
+-    hr = SHGetFolderPathAndSubDirW( 0, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL,
+-                                    SHGFP_TYPE_DEFAULT, L"Temp", path );
++    /* In the Windows 2000 shell's session the folders are where the registry
++     * says its profiles have them: the temporary files in Local Settings\Temp
++     * of the profile, Microsoft in the common Application Data (the default
++     * path, %ProgramData%, is the common profile itself there). Windows 2000
++     * has none of the other folders. */
++    if (win2k)
++        hr = SHGetFolderPathAndSubDirW( 0, CSIDL_PROFILE | CSIDL_FLAG_CREATE, NULL,
++                                        SHGFP_TYPE_CURRENT, L"Local Settings\\Temp", path );
++    else
++        hr = SHGetFolderPathAndSubDirW( 0, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL,
++                                        SHGFP_TYPE_DEFAULT, L"Temp", path );
+     if (SUCCEEDED(hr))
+     {
+         size = sizeof(path);
+@@ -3339,8 +3386,9 @@ static HRESULT create_extra_folders(void
+     if (SUCCEEDED(hr))
+     {
+         hr = SHGetFolderPathAndSubDirW( 0, CSIDL_COMMON_APPDATA | CSIDL_FLAG_CREATE, NULL,
+-                                        SHGFP_TYPE_DEFAULT, L"Microsoft", path );
++                                        win2k ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, L"Microsoft", path );
+     }
++    if (win2k) return hr;
+     if (SUCCEEDED(hr))
+     {
+         hr = SHGetFolderPathAndSubDirW(0, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL,
+@@ -4758,9 +4806,14 @@ static void register_system_knownfolders
+ 
+ HRESULT SHELL_RegisterShellFolders(void)
+ {
+-    HRESULT hr;
++    HRESULT hr = S_OK;
+ 
+-    hr = _SHRegisterUserShellFolders(TRUE);
++    /* The default user's folders are made with the names of this Wine's
++     * defaults in the profile of the user who runs this (%USERPROFILE% is
++     * theirs): a second Desktop and an AppData tree beside the folders of a
++     * Windows 2000 profile. Its shell's session leaves them out. */
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        hr = _SHRegisterUserShellFolders(TRUE);
+     if (SUCCEEDED(hr))
+         hr = _SHRegisterUserShellFolders(FALSE);
+     if (SUCCEEDED(hr))

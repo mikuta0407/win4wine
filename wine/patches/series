@@ -488,3 +488,4 @@
 0488-winspool-load-printers-outside-dllmain.patch
 0489-gdiplus-blend-bitmap-rows.patch
 0490-gdiplus-sample-fewer-rounding-switches.patch
+0491-shell32-external-win2k-no-vista-folders.patch

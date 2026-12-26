@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 490 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 491 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -767,6 +767,12 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 |---|---|---|
 | 0489 | gdiplus: ビットマップへの塗りと合成を、1 画素ごとの関数呼び出しではなく行ごとに行う（640x480 の塗りが 4.5 → 1.5 ms、半透明が 6.0 → 2.4 ms）。結果の画素は前と同じ | なし |
 | 0490 | gdiplus: 拡大・縮小・回転した画像とテクスチャのブラシの画素の計算で、丸めの切り替えを減らす（32bit のプログラムで 640x480 の拡大が 148 → 20 ms）。結果の画素は前と同じ（プローブの 872 通りのハッシュが 64bit・32bit とも一致） | なし |
+
+### Windows 2000 に無いフォルダー（0491）
+
+| パッチ | 内容 | 効く範囲 |
+|---|---|---|
+| 0491 | shell32: prefix の更新（`wineboot -u`）のとき、Windows 2000 に無いフォルダー（Music・Videos・Contacts・Downloads・Links・Saved Games・Searches、共通の Music・Pictures・Videos など）を作らず、登録もしない。Temp と Microsoft は、登録されている Windows 2000 の場所に作る。前は更新のたびに All Users とユーザーのフォルダーに増えていた（w4w が空のものを片付けていた）。0409・0410 の続き | Windows 2000 のシェル |
 
 ## 並び順の考え方
 
