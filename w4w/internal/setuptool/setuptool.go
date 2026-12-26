@@ -445,8 +445,7 @@ func (t *Tool) serve(r request) *answer {
 				break
 			}
 		}
-		fail(t.start(w, Job{Kind: "add", Shell: sh.key, Media: r["media"], Switch: r["switch"] == "1", Japanese: w.ja,
-			Session: t.session(sh)}))
+		fail(t.start(w, Job{Kind: "add", Shell: sh.key, Media: r["media"], Switch: r["switch"] == "1", Japanese: w.ja}))
 	case "progress":
 		t.progress(w, a)
 	case "seen":
