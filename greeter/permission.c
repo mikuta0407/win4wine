@@ -183,15 +183,6 @@ static char *member(const Json *data, const char *key, int length)
     return line;
 }
 
-static gboolean printable(gunichar c)
-{
-    GUnicodeType type = g_unichar_type(c);
-    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
-                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
-                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
-                         type == G_UNICODE_SPACE_SEPARATOR);
-}
-
 /* The request of a line of JSON, or NULL with *PROBLEM (static). */
 static Request *request_parse(const char *line, const char **problem)
 {
@@ -800,13 +791,6 @@ static Window root, window;
 static Atom lock_atom;
 static int width, height;
 
-static int ignore_errors(Display *display, XErrorEvent *event)
-{
-    (void)display;
-    (void)event;
-    return 0;
-}
-
 /* Whether W is a lock screen that shows. */
 static gboolean locks(Window w)
 {
@@ -885,7 +869,7 @@ static void show(const char *lock_request, int signals)
         end_prompt("failed");
         return;
     }
-    XSetErrorHandler(ignore_errors);
+    XSetErrorHandler(xwin_ignore_error);
     root = DefaultRootWindow(d);
     lock_atom = XInternAtom(d, "_WIN4WINE_LOCK", False);
     KeyCode lock_key = XKeysymToKeycode(d, XK_l);

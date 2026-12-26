@@ -17,146 +17,27 @@
  *
  * bridge-wm/build.sh builds it into .local/bridge/win7-greeter. */
 #define _GNU_SOURCE
-#include <glib-unix.h>
 #include <glib.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
 
-#include "ldm.h"
+#include "greeter.h"
 #include "w7logon.h"
 #include "xwin.h"
 
-#define NAME "win7-greeter"
-#define CARET_BLINK 530   /* ms, the default caret blink time */
-#define LONGEST 127       /* characters of a password */
-
-static void log_line(const char *format, ...) G_GNUC_PRINTF(1, 2);
-static void log_line(const char *format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    fputs(NAME ": ", stderr);
-    vfprintf(stderr, format, arguments);
-    va_end(arguments);
-    fputc('\n', stderr);
-    fflush(stderr);
-}
-
 static W7Screen *screen;
-static const LdmUser *accounts;
-static int account_count;
-static Display *d;
-static Window window;
-static int width, height;
-static XwinFrame frame;
-static gboolean dirty = TRUE;
-static gboolean waiting;   /* a password was given and LightDM checks it */
+static W7Assets *assets;
 
-static void refresh(void)
+static cairo_surface_t *render(void)
 {
-    dirty = TRUE;
+    return w7_render(screen, width, height);
 }
 
-static gboolean on_x(gint fd, GIOCondition condition, gpointer unused);
-
-/* Xlib reads the events that arrive while it sends a picture into its queue,
- * where the connection's being readable no longer tells of them: they are
- * taken from there when the loop is idle. */
-static guint drain_source;
-
-static gboolean drain(gpointer unused)
+static gboolean *caret(void)
 {
-    (void)unused;
-    drain_source = 0;
-    on_x(-1, G_IO_IN, NULL);
-    return G_SOURCE_REMOVE;
-}
-
-static void keep_up(void)
-{
-    if (!drain_source && XEventsQueued(d, QueuedAlready))
-        drain_source = g_idle_add(drain, NULL);
-}
-
-static void draw(void)
-{
-    if (!dirty)
-        return;
-    dirty = FALSE;
-    cairo_surface_t *surface = w7_render(screen, width, height);
-    xwin_present(d, window, &frame, surface);
-    cairo_surface_destroy(surface);
-    XFlush(d);
-    keep_up();
-}
-
-static gboolean blink(gpointer unused)
-{
-    (void)unused;
-    if (!strcmp(screen->focus, "password") && !screen->message && !screen->menu) {
-        screen->caret = !screen->caret;
-        refresh();
-        draw();
-    }
-    return G_SOURCE_CONTINUE;
+    return !strcmp(screen->focus, "password") && !screen->message && !screen->menu ? &screen->caret : NULL;
 }
 
 /* ---- authentication ------------------------------------------------------------------------- */
-
-static void log_on(void)
-{
-    if (!*screen->user || waiting)
-        return;
-    waiting = screen->busy = TRUE;
-    if (ldm_in_authentication())
-        ldm_cancel();
-    ldm_authenticate(screen->user);
-}
-
-static void on_prompt(const char *text, gboolean secret, void *data)
-{
-    (void)data;
-    if (waiting && secret)
-        ldm_respond(screen->password->str);
-    else {
-        log_line("unexpected prompt '%s'", text);
-        ldm_cancel();
-    }
-}
-
-static void on_message(const char *text, void *data)
-{
-    (void)data;
-    log_line("message: %s", text);
-}
-
-static void start_session(void)
-{
-    char *problem = NULL;
-    const char *saved = NULL;
-    /* The background stays on the root window while the session starts. A
-     * connection of its own: what it leaves behind is kept by the server. */
-    Display *other = XOpenDisplay(NULL);
-    if (other) {
-        xwin_set_root_background(other, w7_background(screen->assets, width, height));
-        XCloseDisplay(other);
-    }
-    for (int i = 0; i < account_count; i++)
-        if (!strcmp(accounts[i].name, screen->user))
-            saved = accounts[i].session;
-    char *session = ldm_session_for(saved);
-    if (!ldm_start_session(session, &problem)) {
-        log_line("cannot start session %s: %s", session ? session : "(default)", problem);
-        g_free(problem);
-        screen->busy = FALSE;
-        refresh();
-    }
-    g_free(session);
-}
 
 static void on_complete(void *data)
 {
@@ -165,7 +46,14 @@ static void on_complete(void *data)
         return;
     waiting = FALSE;
     if (ldm_is_authenticated()) {
-        start_session();
+        /* The background, which the assets keep too. */
+        leave_behind(cairo_surface_reference(w7_background(screen->assets, width, height)));
+        char *session = session_of(screen->user);
+        if (!start_session(session)) {
+            screen->busy = FALSE;
+            refresh();
+        }
+        g_free(session);
         draw();
         return;
     }
@@ -230,7 +118,7 @@ static void activate(const char *target)
         cancel();
         w7_back_to_list(s);
     } else if (!strcmp(target, "submit"))
-        log_on();
+        s->busy = log_on(s->user, s->password);
     else if (!strcmp(target, "ok")) {
         w7_set_message(s, NULL);
         w7_set(s->focus, "password");
@@ -246,8 +134,7 @@ static void activate(const char *target)
     refresh();
 }
 
-/* The pointer moved; whether the screen changed. */
-static void motion(int x, int y)
+static gboolean motion(int x, int y)
 {
     W7Screen *s = screen;
     if (s->menu) {
@@ -256,7 +143,7 @@ static void motion(int x, int y)
             s->menu_hover = hover;
             refresh();
         }
-        return;
+        return FALSE;
     }
     char hover[16];
     w7_hit(s, width, height, x, y, hover);
@@ -264,6 +151,7 @@ static void motion(int x, int y)
         w7_set(s->hover, hover);
         refresh();
     }
+    return FALSE;
 }
 
 static void press(int x, int y)
@@ -312,24 +200,10 @@ static void release(int x, int y)
     refresh();
 }
 
-static gboolean printable(gunichar c)
-{
-    GUnicodeType type = g_unichar_type(c);
-    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
-                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
-                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
-                         type == G_UNICODE_SPACE_SEPARATOR);
-}
-
-static gboolean is(const char *name, const char *a, const char *b)
-{
-    return !strcmp(name, a) || (b && !strcmp(name, b));
-}
-
 static void key(const char *name, gunichar character, unsigned int state)
 {
     W7Screen *s = screen;
-    gboolean ctrl = state & ControlMask, alt = state & Mod1Mask;
+    gboolean alt = state & Mod1Mask;
 
     if (waiting)
         return;
@@ -405,58 +279,18 @@ static void key(const char *name, gunichar character, unsigned int state)
     } else if (!strcmp(name, "Escape"))
         g_string_truncate(s->password, 0);
     else if (!strcmp(s->focus, "password")) {
-        GString *value = s->password;
-        if (!strcmp(name, "BackSpace")) {
-            if (value->len)
-                g_string_truncate(value, g_utf8_find_prev_char(value->str, value->str + value->len) - value->str);
-        } else if (character && printable(character) && !ctrl && g_utf8_strlen(value->str, -1) < LONGEST)
-            g_string_append_unichar(value, character);
+        edit(s->password, name, character);
         s->caret = TRUE;
     }
     refresh();
 }
 
-static int ignore_errors(Display *display, XErrorEvent *event)
-{
-    (void)display;
-    (void)event;
-    return 0;
-}
+/* ---- the start ------------------------------------------------------------------------------ */
 
-static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
+static gboolean open_files(const char *root, const char *config, const char *cache, char **problem)
 {
-    (void)fd;
-    (void)unused;
-    if (condition & (G_IO_HUP | G_IO_ERR))
-        exit(0);   /* the X server is gone */
-    while (XPending(d)) {
-        XEvent e;
-        XNextEvent(d, &e);
-        if (e.type == KeyPress) {
-            unsigned int character, state = e.xkey.state;
-            const char *name = xwin_key(d, &e.xkey, &character);
-            key(name, character, state);
-        } else if (e.type == MotionNotify) {
-            /* Only the last of the motions that wait. */
-            while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
-                ;
-            motion(e.xmotion.x, e.xmotion.y);
-        } else if (e.type == ButtonPress && e.xbutton.button == 1) {
-            press(e.xbutton.x, e.xbutton.y);
-        } else if (e.type == ButtonRelease && e.xbutton.button == 1) {
-            release(e.xbutton.x, e.xbutton.y);
-        } else if (e.type == ConfigureNotify && e.xconfigure.window == DefaultRootWindow(d) &&
-                   (e.xconfigure.width != width || e.xconfigure.height != height)) {
-            /* The screen's size changed (a monitor was set up). */
-            width = e.xconfigure.width, height = e.xconfigure.height;
-            XResizeWindow(d, window, width, height);
-            refresh();
-        }
-    }
-    draw();
-    XFlush(d);
-    keep_up();
-    return G_SOURCE_CONTINUE;
+    assets = w7_assets_open(root, cache, problem);
+    return assets != NULL;
 }
 
 static int by_name(gconstpointer a, gconstpointer b)
@@ -468,57 +302,8 @@ static int by_name(gconstpointer a, gconstpointer b)
     return order;
 }
 
-int main(int argc, char **argv)
+static void begin(void)
 {
-    char *assets_option = NULL, *config = NULL, *root = NULL, *theme = NULL, *problem = NULL;
-    GOptionEntry entries[] = {
-        {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
-        {NULL, 0, 0, 0, NULL, NULL, NULL},
-    };
-    GOptionContext *context = g_option_context_new(NULL);
-    g_option_context_set_summary(context, "A LightDM greeter that looks like Windows 7's logon screen.");
-    g_option_context_add_main_entries(context, entries, NULL);
-    if (!g_option_context_parse(context, &argc, &argv, NULL) || argc != 1) {
-        fputs("usage: " NAME "\n", stderr);
-        return 2;
-    }
-
-    /* The files and the configuration; without them the usual greeter. */
-    if (g_file_get_contents(W7_CONFIG, &config, NULL, NULL)) {
-        root = json_value(config, "assets");
-        theme = json_value(config, "cursor_theme");
-    } else if (assets_option)
-        root = g_strdup(assets_option);
-    const char *home = g_getenv("HOME");
-    char *cache = g_build_filename(home && *home ? home : "/var/lib/lightdm", ".cache/win7-greeter", NULL);
-    W7Assets *assets = root ? w7_assets_open(root, cache, &problem) : NULL;
-    if (!assets) {
-        char *reason = g_strdup_printf("the logon screen is not available (%s)",
-                                       problem ? problem : W7_CONFIG " is missing");
-        ldm_fallback(NAME, W7_CONFIG, reason);
-    }
-    /* Windows 7's cursors (greeter/cursors.c), for this window and the root. */
-    if (!theme)
-        theme = g_strdup("win4wine-win7");
-    char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);
-    if (*theme && g_file_test(arrow, G_FILE_TEST_IS_REGULAR)) {
-        g_setenv("XCURSOR_THEME", theme, TRUE);
-        g_setenv("XCURSOR_SIZE", "32", TRUE);
-    }
-    g_free(arrow);
-
-    static const LdmCallbacks callbacks = {on_prompt, on_message, on_complete};
-    if (!(d = xwin_open()))
-        ldm_fallback(NAME, W7_CONFIG, "cannot start (no display)");
-    /* Before LightDM's connection is used, the usual greeter can still take over. */
-    ldm_allow_no_users();
-    if (!ldm_open(&callbacks, NULL, &problem)) {
-        char *reason = g_strdup_printf("cannot start (%s)", problem);
-        ldm_fallback(NAME, W7_CONFIG, reason);
-    }
-    XSetErrorHandler(ignore_errors);
-    accounts = ldm_users(&account_count);
-
     /* LogonUI lists the users in name order; LightDM's hint (a user to switch
      * to) goes to that user's tile directly. */
     GArray *sorted = g_array_new(FALSE, FALSE, sizeof(LdmUser));
@@ -533,21 +318,15 @@ int main(int argc, char **argv)
             name = u->name, picture = u->image;
     }
     screen = w7_screen_new(assets, name, picture, listed, account_count);
+}
 
-    Cursor cursor_arrow, cursor_hand;
-    window = xwin_cover(d, KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask, &width, &height);
-    xwin_cursors(d, &cursor_arrow, &cursor_hand);
-    XDefineCursor(d, window, cursor_arrow);
-    XDefineCursor(d, DefaultRootWindow(d), cursor_arrow);
-    XSelectInput(d, DefaultRootWindow(d), StructureNotifyMask);
-    XStoreName(d, window, NAME);
-    draw();
-    XMapRaised(d, window);
-    XSetInputFocus(d, window, RevertToPointerRoot, CurrentTime);
-    XFlush(d);
-
-    g_unix_fd_add(ConnectionNumber(d), G_IO_IN | G_IO_HUP | G_IO_ERR, on_x, NULL);
-    g_timeout_add(CARET_BLINK, blink, NULL);
-    g_main_loop_run(g_main_loop_new(NULL, FALSE));
-    return 0;
+int main(int argc, char **argv)
+{
+    static const GreeterScreen win7 = {
+        .name = "win7-greeter", .summary = "A LightDM greeter that looks like Windows 7's logon screen.",
+        .config = W7_CONFIG, .unavailable = "the logon screen is not available", .cursor_theme = "win4wine-win7",
+        .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key, .motion = motion,
+        .press = press, .release = release, .ldm = {answer_prompt, log_message, on_complete},
+    };
+    return greeter_run(&win7, argc, argv);
 }

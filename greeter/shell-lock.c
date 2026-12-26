@@ -92,15 +92,6 @@ static double monotonic(void)
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-static gboolean printable(gunichar c)
-{
-    GUnicodeType type = g_unichar_type(c);
-    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
-                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
-                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
-                         type == G_UNICODE_SPACE_SEPARATOR);
-}
-
 /* A key typed into a field of at most LONGEST characters. */
 static void edit(GString *value, const char *name, gunichar character, gboolean ctrl, gboolean alt)
 {
@@ -109,11 +100,6 @@ static void edit(GString *value, const char *name, gunichar character, gboolean 
             g_string_truncate(value, g_utf8_find_prev_char(value->str, value->str + value->len) - value->str);
     } else if (character && printable(character) && !ctrl && !alt && g_utf8_strlen(value->str, -1) < LONGEST)
         g_string_append_unichar(value, character);
-}
-
-static gboolean is(const char *name, const char *a, const char *b)
-{
-    return !strcmp(name, a) || (b && !strcmp(name, b));
 }
 
 /* What a key or a click asks for */
@@ -772,13 +758,6 @@ static void on_signal(int number)
     }
 }
 
-static int ignore_errors(Display *display, XErrorEvent *event)
-{
-    (void)display;
-    (void)event;
-    return 0;
-}
-
 static int run(gboolean start_behind)
 {
     int input = STDIN_FILENO;
@@ -947,7 +926,7 @@ int main(int argc, char **argv)
         log_line("cannot open the display");
         return 1;
     }
-    XSetErrorHandler(ignore_errors);
+    XSetErrorHandler(xwin_ignore_error);
     int screen = DefaultScreen(d), depth = DefaultDepth(d, screen);
     root = RootWindow(d, screen);
     width = DisplayWidth(d, screen), height = DisplayHeight(d, screen);
