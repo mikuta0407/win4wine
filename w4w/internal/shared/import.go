@@ -215,8 +215,22 @@ func (p Prefix) importFiles(old string, manifest Manifest, system, user *Registr
 	if err != nil {
 		return err
 	}
-	if free, ok := available(p.Dir); ok && free < result.Bytes+256<<20 {
-		return exit.Fail("The programs and files in %s need %d MB, and %d MB are free", old, result.Bytes>>20, free>>20)
+	// Large files are shared with OLD, which can so be larger than what is free.
+	var need int64
+	var asked, shared bool
+	for _, f := range list {
+		if size := f.info.Size(); size >= large && f.info.Mode().IsRegular() {
+			if !asked {
+				asked, shared = true, shares(f.from, p.Dir)
+			}
+			if shared {
+				continue
+			}
+		}
+		need += (f.info.Size() + 4095) &^ 4095
+	}
+	if free, ok := available(p.Dir); ok && free < need+256<<20 {
+		return exit.Fail("The programs and files in %s need %d MB, and %d MB are free", old, need>>20, free>>20)
 	}
 	for _, f := range list {
 		e := Entry{Size: f.info.Size(), Mtime: f.info.ModTime().UnixNano(), Mode: uint32(f.info.Mode().Perm())}
@@ -230,7 +244,7 @@ func (p Prefix) importFiles(old string, manifest Manifest, system, user *Registr
 		case !f.info.Mode().IsRegular():
 			continue
 		}
-		if err := install(f.from, f.to, e); err != nil {
+		if err := place(f.from, f.to, e, true); err != nil {
 			return fmt.Errorf("%s: %w", f.from, err)
 		}
 		copyAttributes(filepath.Dir(f.from), filepath.Dir(f.to))

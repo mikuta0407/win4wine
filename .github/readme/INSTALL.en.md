@@ -119,7 +119,7 @@ scripts/setup.sh --shell xp --greeter   # the options you used the first time; -
 Earlier versions kept programs and data separately for each shell. `setup.sh` merges them into the shared environment.
 
 - **Order**: they are merged in the order in which you run `setup.sh` for the shells. Where two have the same program or file, the first one stays.
-- **Disk space**: 4 GB for the first shell and 2 GB for each further one, plus the size of its old environment. Without the space nothing is merged, and the old environment stays in use. Free some space and run `setup.sh` again.
+- **Disk space**: about 5 GB for the first shell and 3 GB for each further one, however large your programs and data are. Without the space nothing is merged, and the old environment stays in use. Free some space and run `setup.sh` again.
 - **The old environments** are not deleted. Once everything works, delete these folders.
 
 | Shell | Old environment |

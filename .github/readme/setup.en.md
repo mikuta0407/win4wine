@@ -98,6 +98,8 @@ Wine and the bridge come from:
 
 "(Wine, X11)" or "(Wine, Wayland)" follows the session's name.
 
+When the separate environments of an earlier version are merged, files from 1 MB on are not copied. Both environments share them (as hard links, or reflinks on Btrfs and XFS). Deleting the old environment does not affect the merged one. An old environment on another disk than `~/win4wine/.local` is copied, and needs that much space.
+
 When you switch shells, the next login exchanges only the shell's own part of the shared Wine prefix.
 
 ## Other options

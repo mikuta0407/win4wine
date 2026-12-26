@@ -721,9 +721,15 @@ choose_prefix() {
     [[ ! -f $template/$3 && -f $old/$3 ]] || return 0
     free=$(df -Pm "$local" | awk 'NR == 2 { print $4 }')
     [[ ! -f $shared/system.reg ]] || need=2048
-    if ((free < need + $(du -sm "$old" | cut -f1))); then
-        printf 'The shells share their programs once %s has more room (%s MB are free); until then %s stays in use\n' \
-            "$local" "$free" "$old"
+    # What the take-over copies: files from 1 MB on are shared with OLD, on the same disk.
+    if [[ $(stat -Lc %d "$old") == "$(stat -c %d "$local")" ]]; then
+        need=$((need + $(find "$old/" -xdev -type f -size -1048576c -printf '%b\n' | awk '{ s += $1 } END { print int(s / 2048) }')))
+    else
+        need=$((need + $(du -sm "$old/" | cut -f1)))
+    fi
+    if ((free < need)); then
+        printf 'The shells share their programs once %s has more room (%s MB are free, %s MB are needed); until then %s stays in use\n' \
+            "$local" "$free" "$need" "$old"
         prefix=$old template='' template_new=no
         return 0
     fi

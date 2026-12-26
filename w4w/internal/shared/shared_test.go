@@ -485,3 +485,37 @@ func TestTwice(t *testing.T) {
 		check(t, p.Dir, "drive_c/windows/resources/themes/light/w", "(none)")
 	}
 }
+
+// An old prefix larger than what is free is taken over: its large files are not copied.
+func TestImportLarge(t *testing.T) {
+	p, a, _ := templates(t)
+	old := filepath.Join(filepath.Dir(a), "old")
+	big := strings.Repeat("game", 1<<20)
+	put(t, old, map[string]string{
+		"system.reg": hive(""), "user.reg": hive(""),
+		"drive_c/Games/data.pak": big, "drive_c/Games/save.ini": "one",
+	})
+	defer func(was func(string) (int64, bool)) { available = was }(available)
+	available = func(string) (int64, bool) { return 257 << 20, true }
+	if _, err := p.Import("a", a, old); err != nil {
+		t.Fatal(err)
+	}
+	put(t, p.Dir, map[string]string{"drive_c/Games/save.ini": "two"})
+	check(t, old, "drive_c/Games/save.ini", "one") // a copy
+	was, _ := os.Stat(filepath.Join(old, "drive_c/Games/data.pak"))
+	is, err := os.Stat(filepath.Join(p.Dir, "drive_c/Games/data.pak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _ := os.Open(filepath.Join(old, "drive_c/Games/data.pak"))
+	defer in.Close()
+	out, _ := os.Create(filepath.Join(old, "clone"))
+	defer out.Close()
+	if !os.SameFile(was, is) && !clone(out, in) {
+		t.Error("data.pak was copied")
+	}
+	if err := os.RemoveAll(old); err != nil {
+		t.Fatal(err)
+	}
+	check(t, p.Dir, "drive_c/Games/data.pak", big)
+}

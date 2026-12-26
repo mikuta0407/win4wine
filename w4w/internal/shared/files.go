@@ -213,6 +213,15 @@ func find(root, rel string) string {
 // install copies the template's file or link SOURCE to TARGET, which is
 // replaced at once.
 func install(source, target string, e Entry) error {
+	return place(source, target, e, false)
+}
+
+// large is the size from which an import does not copy a file where the file
+// system cannot share its blocks: both prefixes have the same file then.
+const large = 1 << 20
+
+// place is install; with LINK, a large file may become a hard link.
+func place(source, target string, e Entry, link bool) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
@@ -243,8 +252,15 @@ func install(source, target string, e Entry) error {
 		return err
 	}
 	// Btrfs and XFS share the blocks of the two files until one is written to.
-	const ficlone = 0x40049409
-	if _, _, no := syscall.Syscall(syscall.SYS_IOCTL, out.Fd(), ficlone, in.Fd()); no != 0 {
+	if !clone(out, in) {
+		if link && e.Size >= large && os.Remove(temp) == nil && os.Link(source, temp) == nil {
+			out.Close()
+			return os.Rename(temp, target)
+		}
+		if link && e.Size >= large { // no links here: the file again
+			out.Close()
+			return place(source, target, e, false)
+		}
 		_, err = io.Copy(out, in)
 	}
 	if e := out.Close(); err == nil {
@@ -260,4 +276,32 @@ func install(source, target string, e Entry) error {
 		return err
 	}
 	return os.Rename(temp, target)
+}
+
+func clone(out, in *os.File) bool {
+	const ficlone = 0x40049409
+	_, _, no := syscall.Syscall(syscall.SYS_IOCTL, out.Fd(), ficlone, in.Fd())
+	return no == 0
+}
+
+// shares says whether place can put the large file SOURCE into DIR without a
+// copy of its contents.
+func shares(source, dir string) bool {
+	temp := filepath.Join(dir, ".win4wine-new")
+	os.Remove(temp)
+	defer os.Remove(temp)
+	if os.Link(source, temp) == nil {
+		return true
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return false
+	}
+	defer in.Close()
+	out, err := os.Create(temp)
+	if err != nil {
+		return false
+	}
+	defer out.Close()
+	return clone(out, in)
 }
