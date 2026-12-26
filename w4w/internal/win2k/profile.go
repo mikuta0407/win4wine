@@ -216,6 +216,7 @@ func (p *prefix) profileLayout() {
 	// .pre-win2k name, never deleted (H57).
 	retireTree(filepath.Join(drive, "users"), profiles, allUsers)
 	retire(filepath.Join(drive, "ProgramData"), filepath.Join(allUsers, "Application Data"))
+	dropVistaFolders(profiles, user)
 
 	explorer := `\Software\Microsoft\Windows\CurrentVersion\Explorer`
 	profileList := `HKLM\Software\Microsoft\Windows NT\CurrentVersion\ProfileList`
@@ -323,6 +324,52 @@ func (p *prefix) profileLayout() {
 		}
 		p.runUnchecked("reg", "delete", "HKCU"+explorer+`\User Shell Folders`, "/v", "Administrative Tools", "/f", reg)
 		p.runUnchecked("reg", "delete", "HKLM"+explorer+`\User Shell Folders`, "/v", "Common Administrative Tools", "/f", reg)
+	}
+}
+
+// The folders that a prefix update of Wine makes in the genuine profiles:
+// those whose shell folder values profileLayout deletes (shell32 finds no
+// value, so it writes its default and creates the folder), and the ones
+// shell32 creates below its default paths whatever is registered
+// (%ProgramData%\Microsoft, which is All Users here, and AppData). Parents
+// come after what is in them.
+var (
+	vistaCommonFolders = []string{"Music", "Pictures", "Videos",
+		// Wine's ProgramData\Microsoft\Windows\Start Menu, a tree of empty folders
+		"Microsoft/Windows/Start Menu/Programs/Administrative Tools", "Microsoft/Windows/Start Menu/Programs",
+		"Microsoft/Windows/Start Menu", "Microsoft/Windows", "Microsoft"}
+	vistaUserFolders = []string{"Contacts", "Downloads", "Links", "Saved Games", "Searches", "Music", "Videos",
+		"AppData/LocalLow", "AppData/Local/Temp", "AppData/Local",
+		"AppData/Roaming/Microsoft/Windows/Themes", "AppData/Roaming/Microsoft/Windows",
+		"AppData/Roaming/Microsoft", "AppData/Roaming", "AppData"}
+)
+
+// dropVistaFolders removes those folders from All Users and from USER's
+// profile in PROFILES (Documents and Settings). Only an empty folder goes: one
+// that holds anything is the user's and stays, as does a link, whose target
+// is theirs. Profiles reached through a link are not this prefix's own (the
+// shared prefix has Windows 2000's as links into C:\users, where the other
+// shells keep these very folders), so nothing is removed there.
+func dropVistaFolders(profiles, user string) {
+	if isSymlink(profiles) {
+		return
+	}
+	drop := func(root string, folders []string) {
+		if isSymlink(root) || !isDir(root) {
+			return
+		}
+		for _, name := range folders {
+			folder := filepath.Join(root, name)
+			if isDir(folder) && !isSymlink(folder) && emptyDir(folder) {
+				os.Remove(folder) // a folder that cannot go stays
+			}
+		}
+	}
+	drop(filepath.Join(profiles, "All Users"), vistaCommonFolders)
+	drop(pypath.Join(profiles, user), vistaUserFolders)
+	// Wine's own "Desktop" beside the Japanese Windows 2000's.
+	if isDir(filepath.Join(pypath.Join(profiles, user), "デスクトップ")) {
+		drop(pypath.Join(profiles, user), []string{"Desktop"})
 	}
 }
 
