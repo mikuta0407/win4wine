@@ -7,6 +7,8 @@ and the scripts are gone. `w4w` with no argument lists the subcommands.
 
     w4w/build.sh          builds CHECKOUT/.local/bin/w4w
     w4w/build.sh --path   the same, quietly, and prints the binary's path
+    w4w/build.sh --go     the Go it builds with: `go` of PATH, or a newer /usr/lib/go-1.N
+                          where that one is older than go.mod asks (Ubuntu 24.04)
 
 The packages' tests are Go tests (`go test ./...`, no Wine: the prefix code
 runs a stand-in wine, internal/testkit). tests/ has the integration tests;
