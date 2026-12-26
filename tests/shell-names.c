@@ -2,20 +2,8 @@
  * namespace classes. Usage: shell-names [COM1|FILE]. Reads public registry
  * values only; resolved strings come from SHLoadIndirectString when present. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const WCHAR *text)
-{
-    char utf8[1024];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
+#include "probe-output.h"
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -30,25 +18,11 @@ int wmain(int argc, WCHAR **argv)
     HRESULT (WINAPI *load_indirect)(const WCHAR *, WCHAR *, UINT, void **) =
         (void *)GetProcAddress(LoadLibraryW(L"shlwapi.dll"), "SHLoadIndirectString");
 
-    if (argc > 1)
-    {
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL,
-                          wcsncmp(argv[1], L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE && !wcsncmp(argv[1], L"COM", 3))
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     swprintf(line, ARRAYSIZE(line), L"SHELLNAMES acp=%u oem=%u user=%04lx system=%04lx ui=%04x\r\n",
              GetACP(), GetOEMCP(), (unsigned long)GetUserDefaultLCID(), (unsigned long)GetSystemDefaultLCID(),
              GetUserDefaultUILanguage());
-    emit(line);
+    emit_wide(line);
     for (unsigned c = 0; c < ARRAYSIZE(classes); c++)
         for (unsigned n = 0; n < ARRAYSIZE(names); n++)
         {
@@ -65,9 +39,8 @@ int wmain(int argc, WCHAR **argv)
             if (value[0] == '@' && load_indirect) load_indirect(value, resolved, ARRAYSIZE(resolved), NULL);
             swprintf(line, ARRAYSIZE(line), L"%ls %ls=%ls -> %ls\r\n", classes[c],
                      names[n][0] ? names[n] : L"(default)", value, resolved);
-            emit(line);
+            emit_wide(line);
         }
-    emit(L"SHELLNAMES complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    emit_wide(L"SHELLNAMES complete\r\n");
     return 0;
 }

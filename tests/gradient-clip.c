@@ -7,13 +7,8 @@
 #include <windows.h>
 #include <uxtheme.h>
 #include <vssym32.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
-static FILE *out;
+#include "probe-output.h"
 typedef struct { HDC dc;HBITMAP bitmap;HGDIOBJ old;DWORD *pixels;int width,height; } SURFACE;
 static SURFACE surface(int width,int height)
 {
@@ -32,21 +27,7 @@ int wmain(int argc,WCHAR **argv)
     WNDCLASSW cls={0};HWND owner;HTHEME theme;HDC screen;
     WCHAR path[MAX_PATH],color[128],size[128];RECT r={0,0,1288,29};
     if(argc>2)return 2;
-    if(argc>1&&!lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB settings={0};COMMTIMEOUTS timeouts={0};int descriptor;
-        if(port==INVALID_HANDLE_VALUE)return 2;
-        settings.DCBlength=sizeof(settings);if(!GetCommState(port,&settings)){CloseHandle(port);return 2;}
-        settings.BaudRate=115200;settings.ByteSize=8;settings.Parity=NOPARITY;settings.StopBits=ONESTOPBIT;
-        settings.fOutxCtsFlow=FALSE;settings.fOutxDsrFlow=FALSE;settings.fOutX=FALSE;settings.fInX=FALSE;
-        settings.fDtrControl=DTR_CONTROL_DISABLE;settings.fRtsControl=RTS_CONTROL_DISABLE;timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&settings)||!SetCommTimeouts(port,&timeouts)){CloseHandle(port);return 2;}
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);if(descriptor<0){CloseHandle(port);return 2;}
-        out=_fdopen(descriptor,"wb");if(!out){_close(descriptor);return 2;}
-    }
-    else out=argc>1?_wfopen(argv[1],L"wb"):stdout;
-    if(!out)return 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     { BOOL (WINAPI *aware)(void)=(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDPIAware");
       if(aware)aware(); }
 

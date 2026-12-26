@@ -30,6 +30,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+import screens  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 GREETER = os.environ.get('WIN4WINE_REACTOS_GREETER', str(ROOT / '.local/bridge/reactos-greeter'))
 RENDER = str(ROOT / '.local/bridge/ros-render')
@@ -117,124 +120,34 @@ class Layout(unittest.TestCase):
             self.assertIn('missing system32/msgina.dll, wallpaper/Nebula.bmp, fonts/tahoma.ttf', done.stderr)
 
 
-def pixels(path):
-    """The rows of a PNG file as ImageMagick tells them (RGB)."""
-    done = subprocess.run(['convert', str(path), '-depth', '8', 'rgb:-'], capture_output=True, check=True)
-    stride = len(done.stdout) // SIZE[1]
-    return [done.stdout[y * stride:(y + 1) * stride] for y in range(SIZE[1])]
-
-
-TOOLS = all(shutil.which(tool) for tool in ('Xvfb', 'xdotool', 'import', 'convert', 'xprop', 'xwininfo'))
-
-
 @unittest.skipIf(Path('/etc/win4wine/reactos-greeter.json').is_file(), 'the greeter is set up on this computer')
-@unittest.skipUnless(TOOLS, 'no Xvfb, xdotool or ImageMagick')
-class Greeter(unittest.TestCase):
+@unittest.skipUnless(screens.TOOLS, 'no Xvfb, xdotool or ImageMagick')
+class Greeter(screens.Greeter):
+    NAME = 'reactos-greeter'
+
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.dir = Path(temporary.name)
-        read, write = os.pipe()
-        self.server = subprocess.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '%dx%dx24' % SIZE,
-                                        '-nolisten', 'tcp', '-noreset'], pass_fds=[write],
-                                       stderr=subprocess.DEVNULL)
-        os.close(write)
-        self.addCleanup(self.stop, self.server)
-        self.display = ':' + os.read(read, 16).decode().strip()
-        os.close(read)
-        self.env = dict(os.environ, DISPLAY=self.display, HOME=str(self.dir / 'home'))
-        self.env.pop('XAUTHORITY', None)
+        super().setUp()
         self.fake = {'users': [{'name': 'anna', 'display': 'Anna Lee', 'password': 'apw', 'session': 'reactos-shell-wayland'},
                                {'name': 'ben', 'password': 'b pw', 'session': 'xp-shell'}],
                      'sessions': ['reactos-shell', 'reactos-shell-wayland', 'xp-shell'], 'default': 'reactos-shell',
-                     'can_suspend': True, 'log': str(self.dir / 'log')}
+                     'can_suspend': True}
         self.host = socket.gethostname()
         self.lang = 'en'
-        self.greeter = None
-
-    @staticmethod
-    def stop(process):
-        if process and process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
 
     def start(self, *options, lang='en', **changes):
-        self.fake.update(changes)
         self.lang = lang
-        (self.dir / 'fake.json').write_text(json.dumps(self.fake))
-        self.greeter = subprocess.Popen([GREETER, '--assets', str(ASSETS), '--lang', lang, *options],
-                                        env=dict(self.env, WIN4WINE_GREETER_FAKE=str(self.dir / 'fake.json')),
-                                        stderr=subprocess.DEVNULL)
-        self.addCleanup(self.stop, self.greeter)
-        self.wait_for(lambda: 'reactos-greeter' in self.tool('xwininfo', '-root', '-children'), 'the window')
-        time.sleep(0.5)
+        self.launch(GREETER, '--assets', str(ASSETS), '--lang', lang, *options, **changes)
 
-    def tool(self, *command):
-        return subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=30).stdout
-
-    def xdo(self, *words):
-        subprocess.run(['xdotool', *map(str, words)], env=self.env, check=True, timeout=30)
-        time.sleep(0.4)
-
-    def wait_for(self, condition, what):
-        end = time.monotonic() + 20
-        while not condition():
-            self.assertLess(time.monotonic(), end, what)
-            time.sleep(0.05)
+    def render(self, path, **state):
+        return render(self.lang, path, **state)
 
     def check(self, name, **state):
         """The screen is the library's picture of STATE."""
         state = dict({'domain': self.host, 'can_sleep': True}, **state)
-        shown = self.dir / f'{name}.png'
         # The caret of an edit blinks: either of its two pictures.
         blinking = state.get('page') == 'logon' and state.get('focus') in (USERNAME, PASSWORD) and \
             'message_strings' not in state
-        wanted = []
-        for caret in (True, False) if blinking else (True,):
-            expected = self.dir / f'{name}-expected-{caret}.png'
-            render(self.lang, expected, **dict(state, caret=caret))
-            wanted.append(pixels(expected))
-        # The greeter draws after it has read what waits: until it has.
-        end = time.monotonic() + 5
-        while True:
-            subprocess.run(['import', '-window', 'root', str(shown)], env=self.env, check=True, timeout=30)
-            got = pixels(shown)
-            if got in wanted:
-                return
-            if time.monotonic() > end:
-                break
-            time.sleep(0.2)
-        want = wanted[-1]
-        kept = ROOT / '.local/reactos-greeter'
-        kept.mkdir(exist_ok=True)
-        shutil.copy(shown, kept / f'{name}-shown.png')
-        shutil.copy(expected, kept / f'{name}-expected.png')
-        rows = [y for y in range(len(got)) if got[y] != want[y]]
-        self.fail(f'{name}: the screen is not the picture of {state}: rows {rows[0]}-{rows[-1]} differ '
-                  '(.local/reactos-greeter)')
-
-    def centre(self, control, **state):
-        """A point on a control of the dialog."""
-        info = render(self.lang, self.dir / 'g.png', **state)
-        x, y, w, h = info['outer']
-        for py in range(y + h - 1, y, -2):
-            points = [[px, py] for px in range(x, x + w, 2)]
-            hits = render(self.lang, self.dir / 'g.png', **dict(state, points=points))['hits']
-            if hits.count(control) > 4:
-                found = [p for p, hit in zip(points, hits) if hit == control]
-                return found[len(found) // 2][0], py - 4
-        self.fail(f'no control {control}')
-
-    def logged(self, lines):
-        """What the stand-in for LightDM was asked to do, once the greeter got to it."""
-        end = time.monotonic() + 5
-        while self.log() != lines and time.monotonic() < end:
-            time.sleep(0.1)
-        self.assertEqual(self.log(), lines)
-
-    def log(self):
-        path = self.dir / 'log'
-        return path.read_text().splitlines() if path.exists() else []
+        self.compare(name, state, blinking)
 
     def test_passwords(self):
         self.start()
@@ -370,20 +283,10 @@ class Greeter(unittest.TestCase):
         self.logged(['shutdown'])
 
     def test_the_usual_greeter_where_it_cannot_run(self):
-        usual = self.dir / 'bin/lightdm-gtk-greeter'
-        usual.parent.mkdir()
-        usual.write_text('#!/bin/sh\necho "the usual greeter $*"\n')
-        usual.chmod(0o755)
-        env = dict(self.env, PATH=f'{usual.parent}:{os.environ["PATH"]}')
-        # Without ReactOS's files.
-        done = subprocess.run([GREETER, '--assets', str(self.dir / 'none')], env=env, capture_output=True, text=True)
-        self.assertEqual((done.returncode, done.stdout), (0, 'the usual greeter \n'))
-        self.assertIn('reactos-greeter: the logon screen is not available (missing', done.stderr)
-        # Without a display.
-        env.pop('DISPLAY')
-        done = subprocess.run([GREETER, '--assets', str(ASSETS)], env=env, capture_output=True, text=True)
-        self.assertEqual(done.stdout, 'the usual greeter \n')
-        self.assertIn('cannot start (no display)', done.stderr)
+        self.assertIn('reactos-greeter: the logon screen is not available (missing',
+                      self.usual_greeter(GREETER, '--assets', str(self.dir / 'none')))
+        self.assertIn('cannot start (no display)',
+                      self.usual_greeter(GREETER, '--assets', str(ASSETS), DISPLAY=None))
 
 
 if __name__ == '__main__':

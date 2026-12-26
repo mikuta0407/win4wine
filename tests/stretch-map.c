@@ -1,13 +1,11 @@
 /* Print which source pixel StretchBlt (S) and TransparentBlt (T) take for each
  * destination pixel, with COLORONCOLOR, for sizes 2..9 into 1..12.
- * Usage: stretch-map [COM1|--verify]. Self-authored one-row bitmaps only.
+ * Usage: stretch-map [COM1|FILE|--verify]. Self-authored one-row bitmaps only.
  * --verify checks TransparentBlt against XP's measured rule,
  * floor((2 * d + 1) * src / (2 * dst)), which the external shell follows. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-static HANDLE out = INVALID_HANDLE_VALUE;
-static void emit(const char *t) { DWORD w; if (out == INVALID_HANDLE_VALUE) fputs(t, stdout); else WriteFile(out, t, (DWORD)strlen(t), &w, NULL); }
+#include "probe-output.h"
 static HDC dib(int w, DWORD **bits)
 {
     BITMAPINFO bi = {0};
@@ -20,15 +18,11 @@ static HDC dib(int w, DWORD **bits)
     SelectObject(dc, CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)bits, NULL, 0));
     return dc;
 }
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
     char line[512];
-    int verify = argc > 1 && !strcmp(argv[1], "--verify"), bad = 0;
-    if (argc > 1 && !verify)
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE) { DCB d = {.DCBlength = sizeof(d)}; GetCommState(out, &d); d.BaudRate = CBR_115200; d.ByteSize = 8; d.Parity = NOPARITY; d.StopBits = ONESTOPBIT; SetCommState(out, &d); }
-    }
+    int verify = argc > 1 && !wcscmp(argv[1], L"--verify"), bad = 0;
+    if (!open_output(argc > 1 && !verify ? argv[1] : NULL)) return 2;
     emit("STRETCHMAP\r\n");
     for (int api = 0; api < 2; api++)
         for (int sw = 2; sw <= 9; sw++)

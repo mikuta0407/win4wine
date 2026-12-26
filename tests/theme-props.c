@@ -4,20 +4,8 @@
 #include <windows.h>
 #include <uxtheme.h>
 #include <vssym32.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const WCHAR *text)
-{
-    char utf8[1024];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
+#include "probe-output.h"
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -30,21 +18,7 @@ int wmain(int argc, WCHAR **argv)
     WCHAR line[512];
     HWND hwnd;
 
-    if (argc > 1)
-    {
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL,
-                          wcsncmp(argv[1], L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE && !wcsncmp(argv[1], L"COM", 3))
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     {
         WNDCLASSW wc = {0};
         wc.lpfnWndProc = DefWindowProcW;
@@ -54,7 +28,7 @@ int wmain(int argc, WCHAR **argv)
         /* XP initializes theming for a process when it opens a window's theme. */
         hwnd = CreateWindowW(wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, NULL, NULL, wc.hInstance, NULL);
     }
-    emit(L"THEMEPROPS\r\n");
+    emit_wide(L"THEMEPROPS\r\n");
     for (unsigned i = 0; i < ARRAYSIZE(items); i++)
     {
         HTHEME theme = OpenThemeData(hwnd, items[i].cls);
@@ -75,7 +49,7 @@ int wmain(int argc, WCHAR **argv)
                  font.lfWeight, font.lfItalic, font.lfQuality, (unsigned long)ch, (unsigned long)color,
                  (unsigned long)th, type, (unsigned long)sh, (unsigned long)shadow, (unsigned long)oh,
                  offset.x, offset.y);
-        emit(line);
+        emit_wide(line);
         CloseThemeData(theme);
     }
     if (argc > 2 && !wcscmp(argv[2], L"--fonts"))
@@ -95,12 +69,11 @@ int wmain(int argc, WCHAR **argv)
                     if (FAILED(GetThemeFont(theme, NULL, part, state, TMT_FONT, &font))) continue;
                     swprintf(line, ARRAYSIZE(line), L"font %ls %d %d '%ls' h=%ld w=%ld i=%d\r\n", classes[c], part,
                              state, font.lfFaceName, font.lfHeight, font.lfWeight, font.lfItalic);
-                    emit(line);
+                    emit_wide(line);
                 }
             CloseThemeData(theme);
         }
     }
-    emit(L"THEMEPROPS complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    emit_wide(L"THEMEPROPS complete\r\n");
     return 0;
 }

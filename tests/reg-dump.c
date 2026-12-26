@@ -3,20 +3,8 @@
  * path component of 36 characters is taken as a GUID and gets its braces, for
  * keyboards that cannot type them. Only the named keys are read. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const WCHAR *text)
-{
-    char utf8[4096];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
+#include "probe-output.h"
 
 static void dump(HKEY root, const WCHAR *path, int depth)
 {
@@ -26,7 +14,7 @@ static void dump(HKEY root, const WCHAR *path, int depth)
 
     if (RegOpenKeyExW(root, path, 0, KEY_READ, &key)) return;
     swprintf(line, ARRAYSIZE(line), L"[%ls]\r\n", path);
-    emit(line);
+    emit_wide(line);
     for (DWORD i = 0;; i++)
     {
         DWORD name_size = ARRAYSIZE(name), size = sizeof(data) - sizeof(WCHAR), type;
@@ -45,7 +33,7 @@ static void dump(HKEY root, const WCHAR *path, int depth)
             for (DWORD b = 0; b < size && b < 64; b++) n += swprintf(line + n, ARRAYSIZE(line) - n, L" %02x", data[b]);
             swprintf(line + n, ARRAYSIZE(line) - n, L"\r\n");
         }
-        emit(line);
+        emit_wide(line);
     }
     for (DWORD i = 0; depth < 6; i++)
     {
@@ -79,19 +67,8 @@ static void add_braces(const WCHAR *path, WCHAR *result, size_t size)
 int wmain(int argc, WCHAR **argv)
 {
     if (argc < 3) return 1;
-    out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL, wcsncmp(argv[1], L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING,
-                      0, NULL);
-    if (out != INVALID_HANDLE_VALUE && !wcsncmp(argv[1], L"COM", 3))
-    {
-        DCB dcb = {.DCBlength = sizeof(dcb)};
-        GetCommState(out, &dcb);
-        dcb.BaudRate = CBR_115200;
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        SetCommState(out, &dcb);
-    }
-    emit(L"REGDUMP\r\n");
+    if (!open_output(argv[1])) return 2;
+    emit_wide(L"REGDUMP\r\n");
     for (int i = 2; i < argc; i++)
     {
         HKEY root = !wcsncmp(argv[i], L"HKCR\\", 5) ? HKEY_CLASSES_ROOT
@@ -101,7 +78,6 @@ int wmain(int argc, WCHAR **argv)
         add_braces(argv[i] + 5, path, ARRAYSIZE(path));
         if (root) dump(root, path, 0);
     }
-    emit(L"REGDUMP complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    emit_wide(L"REGDUMP complete\r\n");
     return 0;
 }

@@ -1,19 +1,10 @@
 /* Show self-built popup menus and print the menu window and item rectangles.
- * Usage: menu-layout [COM1]. Public user32 calls only. */
+ * Usage: menu-layout [COM1|FILE]. Public user32 calls only. */
 #include <windows.h>
-#include <stdio.h>
-#include <string.h>
+#include "probe-output.h"
 
-static HANDLE out = INVALID_HANDLE_VALUE;
 static HWND owner;
 static HMENU current;
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
 
 static void CALLBACK report(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
 {
@@ -48,23 +39,10 @@ static void show(const char *name, HMENU menu)
     DestroyMenu(menu);
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
     HMENU menu, sub;
-    if (argc > 1)
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     owner = CreateWindowA("STATIC", "menu-layout", WS_POPUP | WS_VISIBLE, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
     SetForegroundWindow(owner);
     emit("MENULAYOUT\r\n");

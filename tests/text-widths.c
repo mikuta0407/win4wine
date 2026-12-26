@@ -1,20 +1,8 @@
 /* Compare text advances of Japanese UI faces with public GDI metrics.
  * Usage: text-widths [COM1|FILE]. Prints selected face, extents and widths. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const WCHAR *text)
-{
-    char utf8[2048];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
+#include "probe-output.h"
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -26,26 +14,12 @@ int wmain(int argc, WCHAR **argv)
     HDC dc = CreateCompatibleDC(NULL);
     ICONMETRICSW icon = {.cbSize = sizeof(icon)};
 
-    if (argc > 1)
-    {
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL,
-                          wcsncmp(argv[1], L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE && !wcsncmp(argv[1], L"COM", 3))
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     SystemParametersInfoW(SPI_GETICONMETRICS, sizeof(icon), &icon, 0);
     swprintf(line, ARRAYSIZE(line), L"TEXTWIDTHS iconfont=%ls height=%ld weight=%ld spacing=%d,%d wrap=%d\r\n",
              icon.lfFont.lfFaceName, icon.lfFont.lfHeight, icon.lfFont.lfWeight,
              icon.iHorzSpacing, icon.iVertSpacing, icon.iTitleWrap);
-    emit(line);
+    emit_wide(line);
     for (unsigned f = 0; f < ARRAYSIZE(faces); f++)
         for (unsigned h = 0; h < ARRAYSIZE(heights); h++)
         {
@@ -58,7 +32,7 @@ int wmain(int argc, WCHAR **argv)
             GetTextMetricsW(dc, &tm);
             swprintf(line, ARRAYSIZE(line), L"face request=%ls height=%d selected=%ls ascent=%ld descent=%ld avg=%ld max=%ld\r\n",
                      faces[f], heights[h], face, tm.tmAscent, tm.tmDescent, tm.tmAveCharWidth, tm.tmMaxCharWidth);
-            emit(line);
+            emit_wide(line);
             for (unsigned t = 0; t < ARRAYSIZE(texts); t++)
             {
                 SIZE size;
@@ -71,12 +45,11 @@ int wmain(int argc, WCHAR **argv)
                     pos += swprintf(line + pos, ARRAYSIZE(line) - pos, L"%d,", widths[i]);
                 }
                 swprintf(line + pos, ARRAYSIZE(line) - pos, L"\r\n");
-                emit(line);
+                emit_wide(line);
             }
             SelectObject(dc, old);
             DeleteObject(font);
         }
-    emit(L"TEXTWIDTHS complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    emit_wide(L"TEXTWIDTHS complete\r\n");
     return 0;
 }
