@@ -483,3 +483,5 @@
 0483-win32u-track-mouse-leave-over-other-window.patch
 0484-win32u-external-win7-icon-size-dpi.patch
 0485-win32u-external-win7-menu-bitmap-alpha.patch
+0486-winmm-mmio-open-unicode-name.patch
+0487-winmm-playsound-current-first.patch

@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winmm: PlaySound plays an event's .Current sound
+
+Purpose: the sound a user chose for an event in the Sounds control panel
+plays where the event is played by its name (the sessions' logon, log off
+and exit sounds, MessageBeep and message boxes, the tray's device sounds),
+and an event set to no sound stays silent.
+Windows behavior: an event's key under
+HKCU\AppEvents\Schemes\Apps\<app>\<event> has .Current, the sound in use
+(the control panel writes it; empty for none), and .Default, the sound the
+event came with. PlaySound with SND_ALIAS plays .Current.
+Wine before: get_mmioFromProfile opened .Default first and read .Current
+only when .Default was missing, so a changed or removed sound had no
+effect while both keys existed; the event's key handle also leaked when
+.Default opened.
+Change: .Current is opened first, .Default only when the event has no
+.Current key; the event's key is closed on every path.
+Evidence: a probe that sets a test event's keys and plays it with
+SND_ALIAS | SND_NODEFAULT under +winmm,+mmio. Before: with both keys the
+.Default file was opened, also with an empty .Current, and for
+SND_APPLICATION. After: both keys open the .Current file (also for
+SND_APPLICATION), an empty .Current opens no scheme file, only .Default
+opens the .Default file, only .Current opens the .Current file. In XP's
+and Windows 2000's HIVEDEF.INF and Windows 7's extracted scheme no event
+has a .Default that differs from its .Current (28, 21 and 19 pairs).
+Scope: PlaySound and sndPlaySound with SND_ALIAS or SND_ALIAS_ID in every
+program. A scheme as installed plays as before; only events whose .Current
+was changed afterwards differ.
+---
+ dlls/winmm/playsound.c | 16
+ 1 file changed, 7 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/winmm/playsound.c b/dlls/winmm/playsound.c
+--- a/dlls/winmm/playsound.c
++++ b/dlls/winmm/playsound.c
+@@ -135,15 +135,13 @@ static HMMIO	get_mmioFromProfile(UINT uF
+     err = RegOpenKeyW(hRegApp, lpszName, &hScheme);
+     RegCloseKey(hRegApp);
+     if (err != 0) goto none;
+-    /* what's the difference between .Current and .Default ? */
+-    err = RegOpenKeyW(hScheme, L".Default", &hSnd);
+-    if (err != 0)
+-    {
+-        err = RegOpenKeyW(hScheme, L".Current", &hSnd);
+-        RegCloseKey(hScheme);
+-        if (err != 0)
+-            goto none;
+-    }
++    /* As Windows: .Current is the sound the user has now (the Sounds control
++     * panel writes it; empty for no sound), .Default the one the event came
++     * with. .Default is read only for an event without a .Current key. */
++    err = RegOpenKeyW(hScheme, L".Current", &hSnd);
++    if (err != 0) err = RegOpenKeyW(hScheme, L".Default", &hSnd);
++    RegCloseKey(hScheme);
++    if (err != 0) goto none;
+     count = sizeof(str);
+     err = RegQueryValueExW(hSnd, NULL, 0, &type, (LPBYTE)str, &count);
+     RegCloseKey(hSnd);
