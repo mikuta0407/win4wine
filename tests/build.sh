@@ -28,8 +28,8 @@ compile "$out/file-acl-test.exe" -municode "$root/tests/file-acl.c" -ladvapi32
 compile "$out/accounts-test.exe" -municode "$root/tests/accounts.c" -ladvapi32 -lnetapi32
 compile "$out/accounts-provider-test.exe" -municode "$root/tests/accounts-provider.c" -ladvapi32 -lnetapi32
 compile "$out/computer-name-test.exe" -municode "$root/tests/computer-name.c" -lnetapi32
-compile "$out/toolbar-layout-test.exe" "$root/tests/toolbar-layout.c" -luser32 -lgdi32
-compile "$out/stretch-map-test.exe" "$root/tests/stretch-map.c" -lgdi32 -lmsimg32
+compile "$out/toolbar-layout-test.exe" -municode "$root/tests/toolbar-layout.c" -luser32 -lgdi32
+compile "$out/stretch-map-test.exe" -municode "$root/tests/stretch-map.c" -lgdi32 -lmsimg32
 compile "$out/stretch-centres-test.exe" "$root/tests/stretch-centres.c" -lgdi32
 compile "$out/size-grip-test.exe" "$root/tests/size-grip.c" -luser32 -lgdi32
 compile "$out/setupapi-delreg-test.exe" "$root/tests/setupapi-delreg.c" -lsetupapi -luser32 -ladvapi32
@@ -46,7 +46,7 @@ compile "$out/frame-metrics6-test.exe" "$root/tests/frame-metrics.c" -luxtheme -
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
 compile "$out/title-bar-info-test.exe" "$root/tests/title-bar-info.c" -luxtheme -luser32 \
     -Wl,--major-subsystem-version,6,--minor-subsystem-version,1
-compile "$out/margin-shrink-test.exe" "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
+compile "$out/margin-shrink-test.exe" -municode "$root/tests/margin-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/part-shrink-test.exe" "$root/tests/part-shrink.c" -luxtheme -lgdi32 -luser32
 compile "$out/theme-part-clip-test.exe" "$root/tests/theme-part-clip.c" -luxtheme -lgdi32 -luser32
 compile "$out/cached-queries-test.exe" "$root/tests/cached-queries.c" -luser32 -lgdi32
@@ -59,17 +59,17 @@ compile "$out/button-base-class-test.exe" "$root/tests/button-base-class.c" -lus
 compile "$out/list-view-classes-test.exe" "$root/tests/list-view-classes.c" -lcomdlg32 -luser32
 compile "$out/console-link-test.exe" "$root/tests/console-link.c" -lole32 -luuid -lshell32 -lgdi32 -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
-compile "$out/text-wrap-test.exe" "$root/tests/text-wrap.c" -lgdi32 -luser32
+compile "$out/text-wrap-test.exe" -municode "$root/tests/text-wrap.c" -lgdi32 -luser32
 compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" -lgdi32 -luser32
 compile "$out/foreground-focus-test.exe" -mwindows "$root/tests/foreground-focus.c" -luser32
 compile "$out/alt-tab-test.exe" -municode "$root/tests/alt-tab.c" -luser32
 compile "$out/midi-synth-test.exe" "$root/tests/midi-synth.c" -lwinmm
-compile "$out/alpha-blend-test.exe" "$root/tests/alpha-blend.c" -lgdi32
-compile "$out/part-black-test.exe" "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
+compile "$out/alpha-blend-test.exe" -municode "$root/tests/alpha-blend.c" -lgdi32
+compile "$out/part-black-test.exe" -municode "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
 compile "$out/notify-icon-test.exe" "$root/tests/notify-icon.c" -luxtheme -lshell32 -lgdi32 -luser32
 compile "$out/theme-threads-test.exe" "$root/tests/theme-threads.c" -luxtheme -lgdi32 -luser32
-compile "$out/menu-layout-test.exe" "$root/tests/menu-layout.c" -luser32 -lgdi32
-compile "$out/menu-separator-test.exe" "$root/tests/menu-separator.c" -luser32
+compile "$out/menu-layout-test.exe" -municode "$root/tests/menu-layout.c" -luser32 -lgdi32
+compile "$out/menu-separator-test.exe" -municode "$root/tests/menu-separator.c" -luser32
 compile "$out/menu-height-test.exe" "$root/tests/menu-height.c" -lgdi32 -luser32
 compile "$out/menu-theme-layout-test.exe" -municode -mwindows "$root/tests/menu-theme-layout.c" -lgdi32 -luser32
 compile "$out/status-height-test.exe" -municode -mwindows "$root/tests/status-height.c" -lcomctl32 -lgdi32 -luser32
@@ -93,7 +93,7 @@ compile "$out/nc-activate-flash-test.exe" "$root/tests/nc-activate-flash.c" -lus
 compile "$out/os-edition-test.exe" "$root/tests/os-edition.c"
 compile "$out/caption-ncactivate-test.exe" "$root/tests/caption-ncactivate.c" -lgdi32 -luser32
 compile "$out/cleartype-test.exe" -municode "$root/tests/cleartype.c" -luser32 -lgdi32 -ladvapi32
-compile "$out/icon-alpha-test.exe" "$root/tests/icon-alpha.c" -luser32 -lgdi32
+compile "$out/icon-alpha-test.exe" -municode "$root/tests/icon-alpha.c" -luser32 -lgdi32
 compile "$out/gl-perf-test.exe" "$root/tests/gl-perf.c" -lopengl32 -lgdi32 -luser32
 compile "$out/clip-exit-test.exe" "$root/tests/clip-exit.c" -luser32 -lgdi32
 compile "$out/shreg-set-path-test.exe" "$root/tests/shreg-set-path.c" -lshlwapi -ladvapi32

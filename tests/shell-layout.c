@@ -7,13 +7,9 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
-#include <stdio.h>
 #include <stddef.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
+#include "probe-output.h"
 
-static FILE *out;
 static BOOL verify_icon, verify_caption;
 static int failed;
 static void rect(const char *label, const RECT *r)
@@ -141,25 +137,7 @@ int wmain(int argc,wchar_t **argv)
         else if(lstrcmpW(argv[2],L"--verify-xp96-icon"))return 2;
         verify_icon=TRUE;failed=1;
     }
-    if(argc>1 && !lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB state={0};COMMTIMEOUTS timeouts={0};int descriptor;
-        if(port==INVALID_HANDLE_VALUE)return 2;
-        state.DCBlength=sizeof(state);
-        if(!GetCommState(port,&state)){CloseHandle(port);return 2;}
-        state.BaudRate=115200;state.ByteSize=8;state.Parity=NOPARITY;state.StopBits=ONESTOPBIT;
-        state.fOutxCtsFlow=FALSE;state.fOutxDsrFlow=FALSE;state.fOutX=FALSE;state.fInX=FALSE;
-        state.fDtrControl=DTR_CONTROL_DISABLE;state.fRtsControl=RTS_CONTROL_DISABLE;
-        timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&state)||!SetCommTimeouts(port,&timeouts)){CloseHandle(port);return 2;}
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);
-        if(descriptor<0){CloseHandle(port);return 2;}
-        out=_fdopen(descriptor,"wb");
-        if(!out){_close(descriptor);return 2;}
-    }
-    else out=argc>1?_wfopen(argv[1],L"wb"):stdout;
-    if(!out)return 1;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     fprintf(out,"screen=%dx%d frame=%dx%d caption=%d icon=%dx%d\n",GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN),GetSystemMetrics(SM_CXFRAME),GetSystemMetrics(SM_CYFRAME),GetSystemMetrics(SM_CYCAPTION),GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON));
     tray=FindWindowW(L"Shell_TrayWnd",NULL);
     if(tray){window(tray,0);EnumChildWindows(tray,window,0);}else fprintf(out,"Shell_TrayWnd absent\n");

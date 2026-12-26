@@ -6,39 +6,16 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <uxtheme.h>
-#include <stdio.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
-static FILE *output(int argc,WCHAR **argv)
-{
-    if(argc>1&&!lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB state={0};COMMTIMEOUTS timeouts={0};int descriptor;FILE *stream;
-        if(port==INVALID_HANDLE_VALUE)return NULL;
-        state.DCBlength=sizeof(state);
-        if(!GetCommState(port,&state)){CloseHandle(port);return NULL;}
-        state.BaudRate=115200;state.ByteSize=8;state.Parity=NOPARITY;state.StopBits=ONESTOPBIT;
-        state.fOutxCtsFlow=FALSE;state.fOutxDsrFlow=FALSE;state.fOutX=FALSE;state.fInX=FALSE;
-        state.fDtrControl=DTR_CONTROL_DISABLE;state.fRtsControl=RTS_CONTROL_DISABLE;
-        timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&state)||!SetCommTimeouts(port,&timeouts)){CloseHandle(port);return NULL;}
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);
-        if(descriptor<0){CloseHandle(port);return NULL;}
-        stream=_fdopen(descriptor,"wb");if(!stream)_close(descriptor);return stream;
-    }
-    return argc>1?_wfopen(argv[1],L"wb"):stdout;
-}
+#include "probe-output.h"
 
 int wmain(int argc,WCHAR**argv)
 {
-    FILE*out=output(argc,argv);WNDCLASSW wc={0};HWND parent,button;HFONT font,old;
+    WNDCLASSW wc={0};HWND parent,button;HFONT font,old;
     NONCLIENTMETRICSW ncm={0};INITCOMMONCONTROLSEX ic={sizeof(ic),ICC_STANDARD_CLASSES};HDC dc;SIZE text={0};
     BOOL verify=argc>2&&!lstrcmpW(argv[2],L"--verify-xp96");int failures=0;
     const SIZE xp96[]={{46,21},{62,21},{65,21},{71,21},{62,40},{70,29},{36,17}};
     const WCHAR label[]=L"\x30b9\x30bf\x30fc\x30c8";int i;
-    if(!out)return 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     InitCommonControlsEx(&ic);
     ncm.cbSize=sizeof(ncm);if(!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS,sizeof(ncm),&ncm,0))return 2;
     if(verify&&(IsThemeActive()||GetSystemMetrics(SM_CXSMICON)!=16||

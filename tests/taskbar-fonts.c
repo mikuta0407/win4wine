@@ -6,11 +6,7 @@
 #define _UNICODE
 #endif
 #include <windows.h>
-#include <stdio.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
-static FILE *out;
+#include "probe-output.h"
 static void font(const char *label,HFONT handle)
 {
     LOGFONTW f={0}; HDC dc=GetDC(NULL); HFONT old=NULL; WCHAR realized[LF_FACESIZE]={0};
@@ -34,24 +30,7 @@ static BOOL CALLBACK child(HWND hwnd,LPARAM unused)
 int wmain(int argc,WCHAR **argv)
 {
     HWND tray;
-    if(argc>1&&!lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB state={0};COMMTIMEOUTS timeouts={0};int descriptor;
-        if(port==INVALID_HANDLE_VALUE)return 2;
-        state.DCBlength=sizeof(state);
-        if(!GetCommState(port,&state))return 2;
-        state.BaudRate=115200;state.ByteSize=8;state.Parity=NOPARITY;state.StopBits=ONESTOPBIT;
-        state.fOutxCtsFlow=FALSE;state.fOutxDsrFlow=FALSE;state.fOutX=FALSE;state.fInX=FALSE;
-        state.fDtrControl=DTR_CONTROL_DISABLE;state.fRtsControl=RTS_CONTROL_DISABLE;
-        timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&state)||!SetCommTimeouts(port,&timeouts))return 2;
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);
-        if(descriptor<0)return 2;
-        out=_fdopen(descriptor,"wb");
-    }
-    else out=argc>1?_wfopen(argv[1],L"wb"):stdout;
-    if(!out)return 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     fprintf(out,"acp=%u user=%04x system=%04x ui=%04x\n",GetACP(),GetUserDefaultLangID(),GetSystemDefaultLangID(),GetUserDefaultUILanguage());
     font("DEFAULT_GUI_FONT",GetStockObject(DEFAULT_GUI_FONT));
     font("SYSTEM_FONT",GetStockObject(SYSTEM_FONT));

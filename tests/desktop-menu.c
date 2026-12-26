@@ -21,25 +21,14 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <string.h>
+#include "probe-output.h"
 
 #define FIRST 1
 #define LAST 0x7fff
 
-static HANDLE out = INVALID_HANDLE_VALUE;
 static HWND window;
 static IShellView *active_view;
-
-static void emit(const WCHAR *text)
-{
-    char utf8[4096];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
 
 static int trace_enabled, tracing;
 
@@ -51,7 +40,7 @@ static void trace(const WCHAR *format, ...)
     va_start(args, format);
     vswprintf(line, ARRAYSIZE(line), format, args);
     va_end(args);
-    emit(line);
+    emit_wide(line);
 }
 
 static const WCHAR *caller(void *address)
@@ -262,7 +251,7 @@ static void hook_imports(const WCHAR *name)
         }
     }
     swprintf(line, ARRAYSIZE(line), L"trace %ls imports=%d\r\n", name, count);
-    emit(line);
+    emit_wide(line);
 }
 
 static void dump(const WCHAR *tag, HMENU menu, IContextMenu *context, int depth)
@@ -270,7 +259,7 @@ static void dump(const WCHAR *tag, HMENU menu, IContextMenu *context, int depth)
     WCHAR line[1024];
     int count = GetMenuItemCount(menu);
     swprintf(line, 1024, L"%ls%*ls count=%d\r\n", tag, depth * 2, L"", count);
-    emit(line);
+    emit_wide(line);
     for (int i = 0; i < count; i++)
     {
         MENUITEMINFOW info = {.cbSize = sizeof(info)};
@@ -281,7 +270,7 @@ static void dump(const WCHAR *tag, HMENU menu, IContextMenu *context, int depth)
         if (!GetMenuItemInfoW(menu, i, TRUE, &info))
         {
             swprintf(line, 1024, L"%ls%*ls  %2d failed %lu\r\n", tag, depth * 2, L"", i, GetLastError());
-            emit(line);
+            emit_wide(line);
             continue;
         }
         if (context && !(info.fType & MFT_SEPARATOR) && info.wID >= FIRST && info.wID <= LAST)
@@ -294,7 +283,7 @@ static void dump(const WCHAR *tag, HMENU menu, IContextMenu *context, int depth)
                  tag, depth * 2, L"", i, info.fType, info.fState, (unsigned long)info.wID,
                  info.hSubMenu ? L"yes" : L"no", (unsigned long)info.dwItemData, verb,
                  (info.fType & MFT_SEPARATOR) ? L"-" : text);
-        emit(line);
+        emit_wide(line);
         if (info.hSubMenu && depth < 2)
         {
             /* Handlers fill their submenus when the menu opens. */
@@ -325,7 +314,7 @@ static void query(const WCHAR *tag, IContextMenu *context, int prefill, UINT fla
     trace(L"%ls trace end\r\n", tag);
     tracing = 0;
     swprintf(line, 256, L"%ls flags=%x hr=%08lx\r\n", tag, flags, (unsigned long)hr);
-    emit(line);
+    emit_wide(line);
     dump(tag, menu, context, 0);
     DestroyMenu(menu);
 }
@@ -388,7 +377,7 @@ static void folder_menu(IShellFolder *desktop)
     HRESULT hr = IShellFolder_CreateViewObject(desktop, window, &IID_IContextMenu, (void **)&context);
     WCHAR line[128];
     swprintf(line, 128, L"folder CreateViewObject hr=%08lx\r\n", (unsigned long)hr);
-    emit(line);
+    emit_wide(line);
     if (FAILED(hr)) return;
     query(L"folder", context, 0, CMF_NORMAL);
     query(L"folder+", context, 1, CMF_NORMAL);
@@ -404,17 +393,17 @@ static void view_menu(IShellFolder *desktop)
     WCHAR line[128];
     HRESULT hr = IShellFolder_CreateViewObject(desktop, window, &IID_IShellView, (void **)&active_view);
     swprintf(line, 128, L"view CreateViewObject hr=%08lx\r\n", (unsigned long)hr);
-    emit(line);
+    emit_wide(line);
     if (FAILED(hr)) return;
     hr = IShellView_CreateViewWindow(active_view, NULL, &settings, &browser, &rect, &view_window);
     swprintf(line, 128, L"view CreateViewWindow hr=%08lx window=%ls\r\n", (unsigned long)hr, view_window ? L"yes" : L"no");
-    emit(line);
+    emit_wide(line);
     if (SUCCEEDED(hr))
     {
         IShellView_UIActivate(active_view, SVUIA_ACTIVATE_NOFOCUS);
         hr = IShellView_GetItemObject(active_view, SVGIO_BACKGROUND, &IID_IContextMenu, (void **)&context);
         swprintf(line, 128, L"view GetItemObject hr=%08lx\r\n", (unsigned long)hr);
-        emit(line);
+        emit_wide(line);
         if (SUCCEEDED(hr))
         {
             query(L"view", context, 0, CMF_NORMAL);
@@ -435,7 +424,7 @@ static void handler_menus(void)
     WCHAR name[256], line[512];
     if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &handlers))
     {
-        emit(L"handler key missing\r\n");
+        emit_wide(L"handler key missing\r\n");
         return;
     }
     if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Directory\\Background", 0, KEY_READ, &background)) background = NULL;
@@ -458,21 +447,21 @@ static void handler_menus(void)
         }
         if (!value[0]) lstrcpynW(value, name, ARRAYSIZE(value));
         swprintf(line, 512, L"handler '%ls' clsid=%ls\r\n", name, value);
-        emit(line);
+        emit_wide(line);
         if (FAILED(CLSIDFromString(value, &clsid))) continue;
         hr = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IShellExtInit, (void **)&init);
         if (SUCCEEDED(hr))
         {
             hr = IShellExtInit_Initialize(init, pidl, NULL, background);
             swprintf(line, 512, L"handler '%ls' Initialize hr=%08lx\r\n", name, (unsigned long)hr);
-            emit(line);
+            emit_wide(line);
             hr = IShellExtInit_QueryInterface(init, &IID_IContextMenu, (void **)&context);
             IShellExtInit_Release(init);
         }
         else
             hr = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IContextMenu, (void **)&context);
         swprintf(line, 512, L"handler '%ls' IContextMenu hr=%08lx\r\n", name, (unsigned long)hr);
-        emit(line);
+        emit_wide(line);
         if (FAILED(hr)) continue;
         swprintf(line, 512, L"handler:%ls", name);
         query(line, context, 0, CMF_NORMAL);
@@ -488,22 +477,8 @@ static void handler_menus(void)
 int wmain(int argc, WCHAR **argv)
 {
     IShellFolder *desktop;
-    if (argc > 1)
-    {
-        int serial = !lstrcmpiW(argv[1], L"COM1");
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL, serial ? OPEN_EXISTING : CREATE_ALWAYS, 0, NULL);
-        if (serial && out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
-    emit(L"DESKTOPMENU\r\n");
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
+    emit_wide(L"DESKTOPMENU\r\n");
     OleInitialize(NULL);
     if (argc > 2 && !lstrcmpiW(argv[2], L"--trace"))
     {
@@ -522,7 +497,6 @@ int wmain(int argc, WCHAR **argv)
     handler_menus();
     DestroyWindow(window);
     OleUninitialize();
-    emit(L"DESKTOPMENU complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    emit_wide(L"DESKTOPMENU complete\r\n");
     return 0;
 }
