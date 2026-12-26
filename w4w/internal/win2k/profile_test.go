@@ -134,3 +134,36 @@ func TestDropVistaFoldersLinkedProfiles(t *testing.T) {
 	dropVistaFolders(real, "me")
 	check()
 }
+
+func TestDropVistaFoldersTreeAndDesktop(t *testing.T) {
+	profiles := filepath.Join(t.TempDir(), "Documents and Settings")
+	all, me := filepath.Join(profiles, "All Users"), filepath.Join(profiles, "me")
+	for _, d := range []string{
+		filepath.Join(all, "Microsoft/Windows/Start Menu/Programs/Administrative Tools"),
+		filepath.Join(me, "Desktop"), filepath.Join(me, "デスクトップ"),
+	} {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropVistaFolders(profiles, "me")
+	for _, gone := range []string{filepath.Join(all, "Microsoft"), filepath.Join(me, "Desktop")} {
+		if _, err := os.Stat(gone); err == nil {
+			t.Errorf("%s stays", gone)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(me, "デスクトップ")); err != nil {
+		t.Error("the Japanese desktop folder went")
+	}
+	// An English Windows 2000 has Desktop itself, and a file anywhere keeps the tree.
+	other := filepath.Join(profiles, "you")
+	os.MkdirAll(filepath.Join(other, "Desktop"), 0o777)
+	os.MkdirAll(filepath.Join(all, "Microsoft/Windows"), 0o777)
+	os.WriteFile(filepath.Join(all, "Microsoft/Windows/kept.txt"), nil, 0o666)
+	dropVistaFolders(profiles, "you")
+	for _, stays := range []string{filepath.Join(other, "Desktop"), filepath.Join(all, "Microsoft/Windows/kept.txt")} {
+		if _, err := os.Stat(stays); err != nil {
+			t.Errorf("%s went", stays)
+		}
+	}
+}

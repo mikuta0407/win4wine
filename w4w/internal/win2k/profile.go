@@ -334,8 +334,11 @@ func (p *prefix) profileLayout() {
 // (%ProgramData%\Microsoft, which is All Users here, and AppData). Parents
 // come after what is in them.
 var (
-	vistaCommonFolders = []string{"Music", "Pictures", "Videos", "Microsoft"}
-	vistaUserFolders   = []string{"Contacts", "Downloads", "Links", "Saved Games", "Searches", "Music", "Videos",
+	vistaCommonFolders = []string{"Music", "Pictures", "Videos",
+		// Wine's ProgramData\Microsoft\Windows\Start Menu, a tree of empty folders
+		"Microsoft/Windows/Start Menu/Programs/Administrative Tools", "Microsoft/Windows/Start Menu/Programs",
+		"Microsoft/Windows/Start Menu", "Microsoft/Windows", "Microsoft"}
+	vistaUserFolders = []string{"Contacts", "Downloads", "Links", "Saved Games", "Searches", "Music", "Videos",
 		"AppData/LocalLow", "AppData/Local/Temp", "AppData/Local",
 		"AppData/Roaming/Microsoft/Windows/Themes", "AppData/Roaming/Microsoft/Windows",
 		"AppData/Roaming/Microsoft", "AppData/Roaming", "AppData"}
@@ -364,6 +367,10 @@ func dropVistaFolders(profiles, user string) {
 	}
 	drop(filepath.Join(profiles, "All Users"), vistaCommonFolders)
 	drop(pypath.Join(profiles, user), vistaUserFolders)
+	// Wine's own "Desktop" beside the Japanese Windows 2000's.
+	if isDir(filepath.Join(pypath.Join(profiles, user), "デスクトップ")) {
+		drop(pypath.Join(profiles, user), []string{"Desktop"})
+	}
 }
 
 // retireTree folds C:\users into Documents and Settings: Public into All
