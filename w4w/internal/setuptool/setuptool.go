@@ -273,7 +273,7 @@ func (t *Tool) next() string {
 
 func (t *Tool) status(w words, a *answer) {
 	s := t.settings()
-	a.add("version", t.version())
+	a.add("version", t.inUse())
 	a.add("daily", flag(s.Daily))
 	a.add("master", flag(s.Master))
 	current, next := t.current(), t.next()

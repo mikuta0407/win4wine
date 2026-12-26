@@ -24,11 +24,24 @@ func (t *Tool) git(args ...string) (string, error) {
 }
 
 // version is the checkout's: its release, or how far it is from one.
-func (t *Tool) version() string {
-	if name, err := t.git("describe", "--tags", "--match", "v[0-9]*"); err == nil {
+func (t *Tool) version() string { return t.describe("HEAD") }
+
+// inUse is the version that is set up: not the checkout's while a setup has
+// yet to follow it.
+func (t *Tool) inUse() string {
+	if done := t.text(t.state("installed")); done != "" {
+		if name := t.describe(done); name != "" {
+			return name
+		}
+	}
+	return t.version()
+}
+
+func (t *Tool) describe(commit string) string {
+	if name, err := t.git("describe", "--tags", "--match", "v[0-9]*", commit); err == nil {
 		return name
 	}
-	name, _ := t.git("rev-parse", "--short", "HEAD")
+	name, _ := t.git("rev-parse", "--short", commit)
 	return name
 }
 

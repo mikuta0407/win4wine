@@ -190,10 +190,12 @@ class SetupTool(unittest.TestCase):
         # The checkout is new and its setup is not done: still something to update.
         answer = self.tool('check')
         self.assertEqual((answer['available'], answer['latest']), ('1', 'v1.1.0'))
+        self.assertEqual(self.tool('status')['version'], 'v1.0.0')  # what is in use
         (self.checkout / '.local/fail').unlink()
         self.tool('update')
         self.assertEqual(self.finish()['jobstatus'], 'done')
         self.assertEqual(self.tool('check')['available'], '0')
+        self.assertEqual(self.tool('status')['version'], 'v1.1.0')
 
     def test_broken_off(self):
         self.put(self.checkout / '.local/setup-tool/job.json', json.dumps({'kind': 'update', 'status': 'running'}))
