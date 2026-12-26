@@ -148,6 +148,9 @@ static NMWIRELESS wireless_networks[CONNECTION_LIMIT];
 static unsigned wireless_count;
 static ULONGLONG wireless_connect_started, wireless_opened;
 static WCHAR wireless_connect_ssid[128];
+/* The file that the settings helper's answer to the connection goes into
+ * (and FILE.done once it is all there); empty when none is awaited. */
+static WCHAR wireless_result[MAX_PATH];
 
 /* Linux state */
 static int volume = -1, muted;
@@ -2929,6 +2932,25 @@ static void wireless_refresh(void)
         network->secured = *security && strcmp(security, "--") != 0;
         network->active = *in_use == '*';
     }
+    /* IN-USE is the access point that the scan list has for the device. A
+     * network is also connected when NetworkManager has an activated
+     * connection of its SSID (the settings helper's wifi-active); not asked
+     * while the helper is connecting, which answers by itself then. */
+    if (!wireless_result[0])
+    {
+        BOOL any = FALSE;
+        for (unsigned i = 0; i < wireless_count; i++) any |= wireless_networks[i].active;
+        if (!any && wireless_count &&
+            capture(L"[ -n \"$WIN4WINE_SETTINGS\" ] && \"$WIN4WINE_SETTINGS\" wifi-active 2>/dev/null",
+                    output, sizeof(output)))
+            for (line = strtok_s(output, "\r\n", &context); line; line = strtok_s(NULL, "\r\n", &context))
+            {
+                WCHAR wide_ssid[128];
+                nmcli_wide(line, wide_ssid, ARRAYSIZE(wide_ssid));
+                for (unsigned i = 0; i < wireless_count; i++)
+                    if (!wcscmp(wireless_networks[i].ssid, wide_ssid)) wireless_networks[i].active = TRUE;
+            }
+    }
     /* Keep the strongest AP first, while putting the currently connected SSID at the top. */
     for (unsigned i = 0; i < wireless_count; i++)
         for (unsigned j = i + 1; j < wireless_count; j++)
@@ -3057,6 +3079,72 @@ static BOOL wireless_known(const WCHAR *ssid)
     return FALSE;
 }
 
+/* Forgets the answer that is awaited. The helper writes it only while the
+ * file is there, so nothing stays in /tmp. */
+static void wireless_result_drop(void)
+{
+    WCHAR done[MAX_PATH + 8];
+    if (!wireless_result[0]) return;
+    swprintf(done, ARRAYSIZE(done), L"%ls.done", wireless_result);
+    DeleteFileW(wireless_result);
+    DeleteFileW(done);
+    wireless_result[0] = 0;
+}
+
+/* Starts the settings helper's wifi-connect with ARGUMENTS (quoted) without
+ * waiting for it: its "error=" line and "status=N" come into wireless_result.
+ * KEY_FILE (quoted, or empty) goes when there is no helper to read it. */
+static BOOL wireless_connect_start(const WCHAR *arguments, const WCHAR *key_file)
+{
+    WCHAR script[2400], unix_path[MAX_PATH];
+    wireless_result_drop();
+    if (!GetTempFileNameW(L"Z:\\tmp", L"xpt", 0, wireless_result))
+    {
+        wireless_result[0] = 0;
+        return FALSE;
+    }
+    wcscpy(unix_path, wireless_result + 2);
+    for (WCHAR *p = unix_path; *p; p++) if (*p == L'\\') *p = L'/';
+    swprintf(script, ARRAYSIZE(script),
+             L"r=$(if [ -n \"$WIN4WINE_SETTINGS\" ]; then \"$WIN4WINE_SETTINGS\" wifi-connect %ls 2>/dev/null; "
+             L"echo \"status=$?\"; else rm -f -- %ls; echo status=9; fi); "
+             L"if [ -e '%ls' ]; then printf '%%s\\n' \"$r\" > '%ls' && : > '%ls.done'; fi",
+             arguments, *key_file ? key_file : L"''", unix_path, unix_path, unix_path);
+    if (spawn(script, NULL)) return TRUE;
+    wireless_result_drop();
+    return FALSE;
+}
+
+/* The helper's answer, once it is there: its exit status (0 connected, 4
+ * NetworkManager is still at it, 5 the key was not accepted, others failed) and NetworkManager's words
+ * for a failure in REASON. -1 while there is none. */
+static int wireless_connect_answer(WCHAR *reason, size_t size)
+{
+    WCHAR done_path[MAX_PATH + 8];
+    char text[1024], *line, *context;
+    DWORD done = 0;
+    HANDLE file;
+    int status = 1;
+    reason[0] = 0;
+    if (!wireless_result[0]) return -1;
+    swprintf(done_path, ARRAYSIZE(done_path), L"%ls.done", wireless_result);
+    if (GetFileAttributesW(done_path) == INVALID_FILE_ATTRIBUTES) return -1;
+    file = CreateFileW(wireless_result, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        ReadFile(file, text, sizeof(text) - 1, &done, NULL);
+        CloseHandle(file);
+    }
+    text[done] = 0;
+    for (line = strtok_s(text, "\r\n", &context); line; line = strtok_s(NULL, "\r\n", &context))
+    {
+        if (!strncmp(line, "status=", 7)) status = atoi(line + 7);
+        else if (!strncmp(line, "error=", 6)) nmcli_wide(line + 6, reason, size);
+    }
+    wireless_result_drop();
+    return status;
+}
+
 static void wireless_connect_selected(void)
 {
     NMWIRELESS *network = wireless_selected();
@@ -3076,16 +3164,18 @@ static void wireless_connect_selected(void)
         insert_text(format, network->ssid, text, ARRAYSIZE(text));
         GetWindowTextW(wireless_window, title, ARRAYSIZE(title));
         if (MessageBoxW(wireless_window, text, title, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-        swprintf(script, ARRAYSIZE(script), L"nmcli connection down id %ls >/dev/null 2>&1", ssid);
+        /* The helper takes down the active connection of the SSID: its
+         * profile may have another name. */
+        swprintf(script, ARRAYSIZE(script), L"if [ -n \"$WIN4WINE_SETTINGS\" ]; then \"$WIN4WINE_SETTINGS\" "
+                 L"wifi-disconnect %ls; else nmcli connection down id %ls; fi >/dev/null 2>&1", ssid, ssid);
         spawn(script, NULL);
         SetTimer(wireless_window, TIMER_WIRELESS, 1500, NULL);
         return;
     }
     if (!network->secured || wireless_known(network->ssid))
     {
-        swprintf(script, ARRAYSIZE(script), L"nmcli --wait 20 device wifi connect %ls bssid %ls >/dev/null 2>&1",
-                 ssid, bssid);
-        started = spawn(script, NULL);
+        swprintf(script, ARRAYSIZE(script), L"%ls %ls", ssid, bssid);
+        started = wireless_connect_start(script, L"");
     }
     else if (wcsstr(network->security, L"802.1X"))
     {
@@ -3095,15 +3185,14 @@ static void wireless_connect_selected(void)
     }
     else
     {
-        /* A new protected network: XP's network key dialog. NetworkManager
-         * gets the key on its standard input, never on a command line, keeps
-         * it in a new profile when it connects, and the profile goes again
-         * when it does not. */
+        /* A new protected network: XP's network key dialog. The settings
+         * helper reads the key from a file that it deletes, gives it to
+         * NetworkManager on its standard input, never on a command line, and
+         * keeps it in a new profile, which goes again only when the
+         * connection fails (not when it is slow). */
         WCHAR key_file[MAX_PATH], unix_file[MAX_PATH], quoted_file[MAX_PATH + 8];
         const WCHAR *method = wcsstr(network->security, L"WPA1") || wcsstr(network->security, L"WPA2")
                               ? L"wpa-psk" : wcsstr(network->security, L"WPA3") ? L"sae" : L"none";
-        const WCHAR *secret = !wcscmp(method, L"none") ? L"802-11-wireless-security.wep-key0"
-                                                       : L"802-11-wireless-security.psk";
         if (DialogBoxParamW(xp_module(L"xpsp2res.dll"), MAKEINTRESOURCEW(7200), wireless_window, network_key_proc,
                             (LPARAM)key) != IDOK)
             return;
@@ -3111,18 +3200,8 @@ static void wireless_connect_selected(void)
         SecureZeroMemory(key, sizeof(key));
         if (!started) return;
         shell_quote_w(unix_file, quoted_file, ARRAYSIZE(quoted_file));
-        swprintf(script, ARRAYSIZE(script),
-                 L"f=%ls; IFS= read -r k < \"$f\"; rm -f \"$f\"; "
-                 L"u=$(cat /proc/sys/kernel/random/uuid) && "
-                 L"nmcli connection add type wifi con-name %ls ssid %ls connection.uuid \"$u\" "
-                 L"connection.autoconnect no wifi-sec.key-mgmt %ls%ls >/dev/null 2>&1 && "
-                 L"if printf '%%s:%%s\\n' %ls \"$k\" | "
-                 L"nmcli --wait 20 connection up uuid \"$u\" passwd-file /dev/stdin >/dev/null 2>&1; "
-                 L"then nmcli connection modify uuid \"$u\" connection.autoconnect yes; "
-                 L"else nmcli connection delete uuid \"$u\"; fi >/dev/null 2>&1",
-                 quoted_file, ssid, ssid, method, !wcscmp(method, L"none") ? L" wifi-sec.wep-key-type 1" : L"",
-                 secret);
-        started = spawn(script, NULL);
+        swprintf(script, ARRAYSIZE(script), L"%ls %ls %ls %ls", ssid, bssid, method, quoted_file);
+        started = wireless_connect_start(script, quoted_file);
         if (!started) DeleteFileW(key_file);
     }
     if (!started)
@@ -3367,13 +3446,20 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         }
         else if (wparam == TIMER_WIRELESS_CONNECT)
         {
-            BOOL connected = FALSE;
-            /* Connected once NetworkManager uses the network (a wired
-             * connection may still carry the default route). */
+            /* The settings helper says when NetworkManager has connected or
+             * has given up, and why. When it stopped waiting (after a minute)
+             * NetworkManager may still get there: then the network's state
+             * decides, for another minute. */
+            WCHAR reason[256], text[800];
+            BOOL awaited = wireless_result[0] != 0;
+            int status = wireless_connect_answer(reason, ARRAYSIZE(reason));
+            BOOL connected = status == 0, failed = status > 0 && status != 4;
+            ULONGLONG elapsed = GetTickCount64() - wireless_connect_started;
             wireless_refresh();
-            for (unsigned i = 0; i < wireless_count; i++)
-                if (wireless_networks[i].active && !wcscmp(wireless_networks[i].ssid, wireless_connect_ssid))
-                    connected = TRUE;
+            if (!awaited || status == 4)
+                for (unsigned i = 0; i < wireless_count; i++)
+                    if (wireless_networks[i].active && !wcscmp(wireless_networks[i].ssid, wireless_connect_ssid))
+                        connected = TRUE;
             if (connected)
             {
                 KillTimer(hwnd, TIMER_WIRELESS_CONNECT);
@@ -3382,11 +3468,26 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
                 wireless_update_button();
                 poll_network(TRUE);
             }
-            else if (GetTickCount64() - wireless_connect_started > 30000)
+            else if (failed || elapsed > 130000)
             {
                 KillTimer(hwnd, TIMER_WIRELESS_CONNECT);
                 wireless_connect_started = 0;
-                wireless_hint_text(L"xpsp2res.dll", 16071, L"Windows is unable to connect to the selected network.");
+                wireless_result_drop();
+                xp_text(L"xpsp2res.dll", 16071, L"Windows is unable to connect to the selected network.", text, 512);
+                if (status == 9) wcscpy(reason, nmcli_missing());
+                else if (status == 5)
+                    wcscpy(reason, own_text(L"The network key was not accepted. Check it and connect again.",
+                                            L"ネットワーク キーが受け付けられませんでした。キーを確かめて、接続し直してください。"));
+                else if (!failed)
+                    wcscpy(reason, own_text(L"NetworkManager did not connect in time.",
+                                            L"NetworkManager が時間内に接続できませんでした。"));
+                if (reason[0])
+                {
+                    /* NetworkManager's own words for it, under XP's. */
+                    wcscat(text, L"\n");
+                    wcsncat(text, reason, ARRAYSIZE(text) - wcslen(text) - 1);
+                }
+                SetWindowTextW(wireless_hint, text);
                 wireless_update_button();
             }
         }
@@ -3442,6 +3543,7 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         wireless_window = wireless_list = wireless_hint = wireless_connect_button = NULL;
         wireless_count = 0;
         wireless_connect_started = 0;
+        wireless_result_drop();
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
