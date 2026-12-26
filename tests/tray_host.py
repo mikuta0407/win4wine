@@ -14,6 +14,7 @@ the window name is the tooltip, _XEMBED_INFO hides and shows them, the
 proxy's clicks arrive as button presses with the icon under the pointer,
 and icons go back to the root when another tray takes the selection.
 """
+import fcntl
 import os
 from pathlib import Path
 import struct
@@ -94,6 +95,9 @@ class Item:
         node = Gio.DBusNodeInfo.new_for_xml(ITEM_XML)
         bus.register_object('/StatusNotifierItem', node.interfaces[0], self.method, self.prop, None)
         bus.register_object('/Menu', node.interfaces[1], self.method, None, None)
+        # libappindicator registers the object path /org/ayatana/... instead
+        # of a service name, and the watcher takes the sender's unique name.
+        bus.register_object('/org/ayatana/NotificationItem/test', node.interfaces[0], self.method, self.prop, None)
         self.owner = Gio.bus_own_name_on_connection(bus, 'org.example.TrayHostTest', 0, None, None)
 
     def method(self, bus, sender, path, iface, name, params, invocation):
@@ -119,6 +123,10 @@ class Item:
 
     def signal(self, name, params=None):
         self.bus.emit_signal(None, '/StatusNotifierItem', 'org.kde.StatusNotifierItem', name, params)
+
+    def register_path(self, path='/org/ayatana/NotificationItem/test'):
+        self.bus.call_sync('org.kde.StatusNotifierWatcher', '/StatusNotifierWatcher', 'org.kde.StatusNotifierWatcher',
+                           'RegisterStatusNotifierItem', GLib.Variant('(s)', (path,)), None, 0, -1, None)
 
 
 def wait(predicate, timeout=5.0):
@@ -302,8 +310,18 @@ def main():
     log = (work / 'tray.log').open('w')
     host = subprocess.Popen([str(TRAY), '--ipc', str(ipc)],
                             stdout=log, stderr=subprocess.STDOUT)
+    # The proxy's lock file, held as the real proxy holds it. A stale host
+    # (one whose session ended) has no lock and is taken over; this one is
+    # live, so the second host below defers.
+    proxy_lock = (ipc / 'proxy.lock').open('w')
+    fcntl.lockf(proxy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    item = Item(bus, theme)
+    # The item gets a connection of its own: closing it tells the host that
+    # the item left, even after it has given up its well-known name.
+    item_bus = Gio.DBusConnection.new_for_address_sync(
+        Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None),
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    item = Item(item_bus, theme)
     try:
         check(wait(lambda: bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                          'NameHasOwner', GLib.Variant('(s)', ('org.kde.StatusNotifierWatcher',)),
@@ -328,6 +346,10 @@ def main():
         item.props['IconName'] = GLib.Variant('s', 'tray-host-test-icon')
         item.signal('NewIcon')
         check(wait(lambda: argb(icon)[3][12 * 24 + 12] == 0xff0000ff), 'theme icon from IconThemePath')
+
+        tray_ids = ipc / 'tray-ids.tsv'
+        check(wait(lambda: read(tray_ids) and read(tray_ids).split('\t')[1] == str(os.getpid())),
+              'tray item process recorded for notification matching: %r' % read(tray_ids))
 
         command(ipc, 'activate 1 10 20')
         check(wait(lambda: ('Activate', (10, 20)) in item.calls), 'left click reaches Activate')
@@ -359,13 +381,25 @@ def main():
         item.signal('NewStatus', GLib.Variant('(s)', ('Active',)))
         check(wait(lambda: read(tsv) == '1\tA\tTip text\n'), 'active again')
 
+        # libappindicator: RegisterStatusNotifierItem with its object path.
+        before = {line[0] for line in tray_lines(ipc)}
+        item.register_path()
+        check(wait(lambda: len(tray_lines(ipc)) == len(before) + 1),
+              'libappindicator-style item registered by object path: %r' % tray_lines(ipc))
+        path_id = next((line[0] for line in tray_lines(ipc) if line[0] not in before), '0')
+        item.calls.clear()
+        command(ipc, f'activate {path_id} 7 8')
+        check(wait(lambda: ('Activate', (7, 8)) in item.calls), 'object-path item receives Activate')
+
         Gio.bus_unown_name(item.owner)
+        item_bus.close_sync(None)
         check(wait(lambda: read(tsv) == '' and not icon.exists() and not menu.exists()),
               'entry, icon and menu removed when the item leaves')
         xembed_checks(ipc)
     finally:
         host.terminate()
         host.wait(5)
+        proxy_lock.close()
         log.close()
         if xvfb:
             xvfb.terminate()

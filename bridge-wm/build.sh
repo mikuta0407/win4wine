@@ -92,6 +92,9 @@ helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-r
 helper logind-watch session/logind-watch.c gio-unix-2.0
 # The keyboard's brightness keys.
 helper brightness session/brightness.c gio-2.0
+# Linux applications' notifications (libnotify), shown by the proxy in the
+# shell's notification area; GIO and GdkPixbuf, as the tray bridge.
+helper notify session/notify.c "gio-2.0 gdk-pixbuf-2.0"
 # XP's network drives taken off line while their server is away.
 helper netdrive-watch session/netdrive-watch.c glib-2.0
 # The Start menu's Linux applications (session/linux-apps.c), and the watch
