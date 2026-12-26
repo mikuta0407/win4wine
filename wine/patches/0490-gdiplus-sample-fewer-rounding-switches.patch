@@ -1,0 +1,138 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdiplus: Sample scaled images and brushes with fewer rounding mode changes
+
+Purpose: a scaled, rotated or tiled DrawImage and a texture brush are faster,
+most of all in 32-bit programs. This path is used for every destination, a
+window's HDC included, because GdipDrawImagePointsRect resamples in software.
+The pixels are the same.
+Wine before: resample_bitmap_pixel called floorf and ceilf for both
+coordinates and blend_colors rounded with floorf, three times per pixel. In
+the i386 build the compiler expands these inline, each with its own x87
+control word (round down, round up) and a third for the conversion to an
+integer: about 30 control word loads with four different values per pixel.
+A 640x480 bilinear DrawImage took 150 ms in a 32-bit program and 25 ms in a
+64-bit one (Ryzen 5 3600). In the 64-bit build the same calls go to
+ucrtbase. Blending two opaque colours divided by a variable that is always
+255 * 255.
+Change: floor_to_int and floor_coord give floorf as an integer with a
+truncation and a comparison (the out of range value falls back to floorf);
+the ceiling is the floor plus one when the coordinate has a fraction. They
+are used for the sample coordinates of both filters and for the position in
+blend_colors. blend_colors divides by the constant when both colours are
+opaque, and is marked noinline: on i386 its float argument is what rounds
+the position, and it was not inlined before either.
+Evidence: gpbench.c, same hashes before and after for all 752 cases plus the
+texture, hatch and path gradient brushes, 64 and 32 bit (the two differ from
+each other, as before). The i386 code still takes the floor of the unrounded
+x87 sum (fistl, fildl, fcomip on the same register). exh.c: floor_to_int
+equals (INT)floorf for all 2^32 float values, the opaque blend equals the
+old one for every channel value and position. Times in ms, before -> after,
+32bppARGB destination, 640x480:
+  32 bit: bilinear 24 bit source 148 -> 20, ARGB source 154 -> 28, onto an
+  HDC 157 -> 24, rotated 101 -> 17, tiled 151 -> 31, nearest 9.5 -> 6.5,
+  texture brush 121 -> 28. Without ceilf alone 148 -> 57; without the
+  round-down mode 57 -> 25.
+  64 bit: bilinear 24 bit source 24.6 -> 13.5, ARGB source 27 -> 26 (its
+  alpha varies, the divisions stay), onto an HDC 26.5 -> 17.5, nearest
+  8.1 -> 4.9, texture brush 23 -> 17.
+Scope: every program. Linear and path gradients and hatch brushes also call
+blend_colors.
+---
+ dlls/gdiplus/graphics.c | 60
+ 1 file changed, 51 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -914,12 +914,41 @@ static GpStatus alpha_blend_pixels(GpGra
+     return alpha_blend_pixels_hrgn(graphics, dst_x, dst_y, src, src_width, src_height, src_stride, NULL, fmt);
+ }
+ 
+-static ARGB blend_colors(ARGB start, ARGB end, REAL position)
++/* (INT)floorf(x) for the per-pixel loops, with a truncation only.
++ *
++ * On i386 the compiler expands floorf() and ceilf() inline, each with its own
++ * x87 control word (round down, round up), and the conversion to an integer
++ * with a third (truncate). Sampling one pixel with bilinear filtering loaded
++ * the control word about 30 times with four different values, which took most
++ * of the time of a scaled DrawImage in 32-bit programs. A truncation and a
++ * comparison give the same integer. */
++static inline INT floor_to_int(REAL x)
++{
++    INT i = (INT)x;
++
++    if (i == INT_MIN) return (INT)floorf(x); /* out of range, or exactly this */
++    if (i > x) i--;
++    return i;
++}
++
++/* Not inline: on i386 the callers round the position to a float by passing it. */
++static DECLSPEC_NOINLINE ARGB blend_colors(ARGB start, ARGB end, REAL position)
+ {
+     INT start_a, end_a, final_a;
+     INT pos;
+ 
+-    pos = gdip_round(position * 0xff);
++    pos = floor_to_int(position * 0xff + 0.5); /* gdip_round() */
++
++    if ((start & end) >= 0xff000000 && !(pos & ~0xff))
++    {
++        /* Both opaque: start_a + end_a below is 255 * 255, so the result is
++         * opaque and the channels divide by a constant. */
++        UINT rev = pos ^ 0xff;
++        return 0xff000000 |
++            ((((start >> 16) & 0xff) * rev + ((end >> 16) & 0xff) * pos) / 0xff) << 16 |
++            ((((start >> 8) & 0xff) * rev + ((end >> 8) & 0xff) * pos) / 0xff) << 8 |
++            (((start & 0xff) * rev + (end & 0xff) * pos) / 0xff);
++    }
+ 
+     start_a = ((start >> 24) & 0xff) * (pos ^ 0xff);
+     end_a = ((end >> 24) & 0xff) * pos;
+@@ -1325,6 +1354,21 @@ static ARGB sample_bitmap_pixel(GDIPCONS
+     return ((DWORD*)(bits))[(x - src_rect->X) + (y - src_rect->Y) * src_rect->Width];
+ }
+ 
++/* floorf(x) and its value as an integer, see floor_to_int() */
++static inline INT floor_coord(REAL x, REAL *floor_x)
++{
++    INT i = (INT)x;
++
++    if (i == INT_MIN) /* out of range, or exactly this */
++    {
++        *floor_x = floorf(x);
++        return (INT)*floor_x;
++    }
++    if (i > x) i--;
++    *floor_x = i;
++    return i;
++}
++
+ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT width,
+     UINT height, GpPointF *point, GDIPCONST GpImageAttributes *attributes,
+     InterpolationMode interpolation, PixelOffsetMode offset_mode)
+@@ -1345,12 +1389,10 @@ static ARGB resample_bitmap_pixel(GDIPCO
+         ARGB top, bottom;
+         float x_offset;
+ 
+-        leftxf = floorf(point->X);
+-        leftx = (INT)leftxf;
+-        rightx = (INT)ceilf(point->X);
+-        topyf = floorf(point->Y);
+-        topy = (INT)topyf;
+-        bottomy = (INT)ceilf(point->Y);
++        leftx = floor_coord(point->X, &leftxf);
++        rightx = leftx + (point->X > leftxf);
++        topy = floor_coord(point->Y, &topyf);
++        bottomy = topy + (point->Y > topyf);
+ 
+         if (leftx == rightx && topy == bottomy)
+             return sample_bitmap_pixel(src_rect, bits, width, height,
+@@ -1388,7 +1430,7 @@ static ARGB resample_bitmap_pixel(GDIPCO
+             break;
+         }
+         return sample_bitmap_pixel(src_rect, bits, width, height,
+-            floorf(point->X + pixel_offset), floorf(point->Y + pixel_offset), attributes);
++            floor_to_int(point->X + pixel_offset), floor_to_int(point->Y + pixel_offset), attributes);
+     }
+ 
+     }
