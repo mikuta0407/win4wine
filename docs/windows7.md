@@ -148,7 +148,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   `SetDisplayConfig` が `ChangeDisplaySettingsEx` にして X の解像度を変えます（0307 で次のログオンにも残ります）。Windows 7 と
   同じく「このディスプレイ設定をそのままにしますか?」が出て、15 秒で元に戻ります。「テキストやその他の項目の大きさの変更」の
   100%・125%・150% は `HKCU\Control Panel\Desktop\LogPixels` に書き（Wine の 0183）、次のログオンから効きます（「今すぐ
-  ログオフ」も使えます）。「詳細設定」（アダプターとモニターのプロパティ）と「スクリーン セーバーの変更」はまだ開きません。
+  ログオフ」も使えます）。タスクバーとアイコンも Windows 7 と同じく大きくなります（125% で 48 ピクセル。Wine の 0484）。「詳細設定」（アダプターとモニターのプロパティ）と「スクリーン セーバーの変更」はまだ開きません。
 - 個人設定と「ウィンドウの色とデザイン」: Windows 7 の themecpl.dll（個人設定のページ）、themeui.dll、desk.cpl（Wine のものの
   代わりに native）を置き、`registry-settings.reg` に入れます。個人設定にはエディションのライセンスの値
   （`Personalization-Enabled`。テーマの比較には `Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed` も）が要り、`w4w win7 stage` が `HKLM\Software\Wine\LicenseInformation` に入れます。ディスプレイの

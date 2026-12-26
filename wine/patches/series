@@ -480,3 +480,6 @@
 0480-kernelbase-windows-codepage-names.patch
 0481-ntdll-program-windows-version.patch
 0482-user32-external-win7-control-class-version.patch
+0483-win32u-track-mouse-leave-over-other-window.patch
+0484-win32u-external-win7-icon-size-dpi.patch
+0485-win32u-external-win7-menu-bitmap-alpha.patch

@@ -1,0 +1,60 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Blend menu bitmaps that have an alpha channel in Windows 7
+
+Purpose: The icons of "Screen resolution" and "Personalize" in the desktop's
+menu keep their look under the mouse.
+Windows behavior: Windows 7 draws a menu item's 32-bit bitmap with its alpha
+channel, also for the selected item (reference VM, localres/win7ref/ctx-ref.png).
+Wine before: the bitmap was copied without its alpha channel, on a black
+backing, and inverted (NOTSRCCOPY) for the selected item.
+Change: a 32-bit DIB section with any alpha is drawn with AlphaBlend and not
+inverted.
+Evidence: Windows 7 session, the desktop's menu before and after, idle and
+with the mouse on each of the two items.
+Scope: the Windows 7 shell.
+---
+ dlls/win32u/menu.c | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2508,6 +2508,23 @@ static void draw_popup_arrow( HDC hdc, R
+     NtGdiDeleteObjectApp( mem_hdc );
+ }
+ 
++/* Windows 7's menus blend a bitmap that has an alpha channel (a premultiplied
++ * 32-bit DIB section, as its shell gives the desktop menu's items), also for
++ * the selected item, where other bitmaps are inverted. */
++static BOOL menu_bitmap_has_alpha( HBITMAP bmp )
++{
++    const DWORD *bits;
++    DIBSECTION dib;
++    int i, count;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return FALSE;
++    if (NtGdiExtGetObjectW( bmp, sizeof(dib), &dib ) != sizeof(dib)) return FALSE;
++    if (dib.dsBm.bmBitsPixel != 32 || !(bits = dib.dsBm.bmBits)) return FALSE;
++    count = dib.dsBm.bmWidth * abs( dib.dsBm.bmHeight );
++    for (i = 0; i < count; i++) if (bits[i] >> 24) return TRUE;
++    return FALSE;
++}
++
+ static void draw_bitmap_item( HWND hwnd, HDC hdc, struct menu_item *item, const RECT *rect,
+                               struct menu *menu, HWND owner, UINT odaction )
+ {
+@@ -2638,6 +2655,14 @@ got_bitmap:
+     /* handle fontsize > bitmap_height */
+     top = (h>bm.bmHeight) ? rect->top + (h - bm.bmHeight) / 2 : rect->top;
+     left=rect->left;
++    if (!IS_MAGIC_BITMAP(bmp_to_draw) && menu_bitmap_has_alpha( bmp ))
++    {
++        int width = min( w, bm.bmWidth ), height = min( h, bm.bmHeight );
++        NtGdiAlphaBlend( hdc, left, top, width, height, mem_hdc, 0, 0, width, height,
++                         MAKEFOURCC( AC_SRC_OVER, 0, 255, AC_SRC_ALPHA ), 0 );
++        NtGdiDeleteObjectApp( mem_hdc );
++        return;
++    }
+     rop= ((item->fState & MF_HILITE) && !IS_MAGIC_BITMAP(bmp_to_draw)) ? NOTSRCCOPY : SRCCOPY;
+     if ((item->fState & MF_HILITE) && item->hbmpItem)
+         NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_HIGHLIGHT ), NULL );
