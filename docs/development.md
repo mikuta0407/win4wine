@@ -56,6 +56,7 @@ export DISPLAY=:95 WINE=/work/.local/wine-install/bin/wine
   Wine は新しい WoW64 の方式（`--enable-archs=i386,x86_64`）でビルドするので、i386 のライブラリは要りません。
 - パッチを変えたら、**新しいソースとビルドディレクトリで configure から**ビルドして確かめてください。使い回したビルド
   ディレクトリでは古いオブジェクトが残り、漏れ（ヘッダーの登録など）に気づけません。
+- `w4w/` を変えたら、リリースで配る 386 と arm64 でもコンパイルできるか確かめてください（`cd w4w && GOARCH=386 go vet ./...`、`GOARCH=arm64` も）。
 - `w4w extract` と `w4w create` は、出力先がすでにあると止まります。やり直すときは別の名前で作ってください。
 - `wayland/build.sh` は labwc を取得し、wlroots と libsfdo を subproject として取得してパッチを当て、静的に組み込みます
   （`LABWC_SOURCE`、`LABWC_BUILD`、`LABWC_INSTALL`、`JOBS`）。chroot には `scripts/setup.sh` の `--wayland` のパッケージが

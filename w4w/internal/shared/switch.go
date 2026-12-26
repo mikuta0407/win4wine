@@ -371,7 +371,7 @@ func (p Prefix) room(files *plan) error {
 var available = func(dir string) (int64, bool) {
 	var disk syscall.Statfs_t
 	err := syscall.Statfs(dir, &disk)
-	return int64(disk.Bavail) * disk.Bsize, err == nil
+	return int64(disk.Bavail) * int64(disk.Bsize), err == nil // Bsize is 32 bits wide on 386
 }
 
 // syncDisk writes what is not on the disk yet: a file that was copied just
