@@ -117,7 +117,7 @@ and Python 3.13's matching rules work as in Python.
   `Slice(s, n)` (s[:n] in code points, negative n too), `Repr` (repr() of a
   str), `Sorted` (sorted() of strs: code point order).
 - textenc: `Latin1`, `CP1252`, `CP932` (bytes.decode(..., 'replace');
-  tables generated from Python's own codecs: the code page mappings, no
+  cp932.txt is generated from Python's own codec: the code page mapping, no
   Microsoft data), `Decode(data, name)`, `UTF8Replace`, `ReadUTF8Replace`,
   `UTF16`/`UTF16LE` (strict: panic with a `*DecodeError` where Python
   raises), `UTF16Replace`/`UTF16LEReplace`, `UTF16Bytes` (BOM + LE, as
