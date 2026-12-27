@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Waiting for the Windows 7 applet process answers messages
+
+Purpose: opening a .theme file in the Windows 7 shell takes a second, not seven.
+Before: Control_RunDLL waited for C:\w7\w7-control.exe without looking at its
+messages. Applying the theme sends some to all windows, and each of the three
+windows of the waiting rundll32 cost two seconds.
+Windows behavior: the colors change 0.1 second after the theme is named current
+(measured on Windows 7; 6.1 seconds before this patch, 0.15 with it).
+Change: the wait dispatches messages, as rundll32's own wait does.
+Scope: the Windows 7 shell, applets that run in w7-control.exe.
+---
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -856,7 +856,9 @@
+ static const WCHAR win7_control[] = L"C:\\w7\\w7-control.exe";
+ 
+ /* win4wine: runs applet INDEX of FILE with PARAMS in win7_control
+- * ("/applet"), and waits for it as for an applet run here. */
++ * ("/applet"), and waits for it as for an applet run here. The wait answers
++ * messages: applying a theme sends some to all windows, and took two seconds
++ * for each window of this process. */
+ static BOOL win7_run_applet_in_shell(const WCHAR *file, int index, const WCHAR *params)
+ {
+     STARTUPINFOW si = { sizeof(si) };
+@@ -864,6 +866,7 @@
+     WCHAR *cmdline;
+     size_t len;
+     BOOL ok;
++    MSG msg;
+ 
+     if (GetFileAttributesW(win7_control) == INVALID_FILE_ATTRIBUTES) return FALSE;
+     len = wcslen(win7_control) + wcslen(file) + wcslen(params) + 32;
+@@ -873,7 +876,11 @@
+     ok = CreateProcessW(win7_control, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+     free(cmdline);
+     if (!ok) return FALSE;
+-    WaitForSingleObject(pi.hProcess, INFINITE);
++    while (MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
++    {
++        while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE))
++            if (msg.message != WM_QUIT) DispatchMessageW(&msg);
++    }
+     CloseHandle(pi.hThread);
+     CloseHandle(pi.hProcess);
+     return TRUE;

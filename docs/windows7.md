@@ -158,8 +158,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   すぐ反映され、開いている窓（ほかのプログラムのものも）はクライアント領域の大きさを保ったまま枠が変わります（Wine の `shcore-create-thread-with-handle`、`dlls-win7-window-color-preview`、`win32u-refit-frames`）。
   プレビューも Windows 7 と同じに描きます（`dlls-win7-window-color-preview`）。`control desk.cpl`（引数なし、`,,3`、`,,4`）は Windows 7 と同じくディスプレイの「画面の解像度」、`,,2` は個人設定、`,,1` はスクリーン セーバーの設定を開きます（Wine の `shell32-win7-open-control-panel`。desk.cpl が個人設定を開くのに使う Open Control Panel オブジェクトも `shell32-win7-open-control-panel` です）。「ウィンドウの色とデザイン」での変更は個人設定に「未保存のテーマ」として
   出ます。テーマを適用すると、デスクトップの壁紙と色はログオンし直さなくてもすぐ変わります（Wine の `win32u-win7-reload-sys-colors`、`user32-ordinal-2000`）。.theme・.themepack のファイルを開くと（ダブルクリック）、Windows 7 と同じく個人設定の窓が開いてそのテーマが当たります（Wine の
-  `shell32-win7-control-rundll-fields`、`control-win7-name`、`shell32-win7-cp-item-commands`。desk.cpl とテーマの適用は `C:\w7\w7-control.exe` が Windows 7 の DLL で動かします）。**既知の制限**: そのとき開く
-  個人設定の窓の下の段（背景、色、サウンド）は前のテーマのままです（一覧の選択は新しいテーマ。開き直すと合います）。「ClearType テキストの調整」は Windows 7 の
+  `shell32-win7-control-rundll-fields`、`control-win7-name`、`shell32-win7-cp-item-commands`。desk.cpl とテーマの適用は `C:\w7\w7-control.exe` が Windows 7 の DLL で動かします。
+  個人設定の一覧と下の段も、開いたテーマのものになります: `control-win7-theme-file-page`）。「ClearType テキストの調整」は Windows 7 の
   cttune.exe を開き、選んだ設定（ClearType か標準、並び、コントラスト）を `HKCU\Control Panel\Desktop` に書きます。その後に
   起動したプログラムから効き（標準にしたときも、Wine の `win32u-shell-standard-smoothing` がセッションの fontconfig より優先します）、動いているシェルは次の
   ログオンからです。「詳細設定」は
