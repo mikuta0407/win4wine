@@ -32,6 +32,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 import screens  # noqa: E402
+from screens import pixels  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GREETER = os.environ.get('WIN4WINE_REACTOS_GREETER', str(ROOT / '.local/bridge/reactos-greeter'))

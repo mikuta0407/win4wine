@@ -87,6 +87,9 @@ class Greeter(Display):
 
     def compare(self, name, state, blinking):
         """The screen is the library's picture of STATE; where a caret is BLINKING, either of its two."""
+        # Taken before the pictures are made: a state can be a short one (a
+        # button's hover, before its tooltip).
+        got = pixels(self.shown(name))
         wanted = []
         for caret in (True, False) if blinking else (True,):
             expected = self.dir / f'{name}-expected-{caret}.png'
@@ -94,10 +97,11 @@ class Greeter(Display):
             wanted.append(pixels(expected))
         # The greeter draws after it has read what waits: until it has.
         end = time.monotonic() + 5
-        while (got := pixels(self.shown(name))) not in wanted:
+        while got not in wanted:
             if time.monotonic() > end:
                 break
             time.sleep(0.2)
+            got = pixels(self.shown(name))
         else:
             return
         # Kept for a look, with where they differ.
