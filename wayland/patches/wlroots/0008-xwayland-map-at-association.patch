@@ -1,0 +1,34 @@
+From: win4wine
+Subject: [PATCH] xwayland: map a surface that has its buffer when it is associated
+
+Purpose: every X window that is mapped comes to the screen and to the
+taskbar.
+Before: a surface is mapped by the commit listener that is added when the
+XWM learns which window it belongs to. That message comes over the X
+connection, the surface over the Wayland one. When the XWM reads it after
+the surface's first buffer was committed, nothing maps the surface until the
+client draws again; a window that does not draw stayed invisible, without a
+taskbar button, although it was mapped in X. Seen in about one of ten runs
+of tests/wayland_compositor.py, each with some 40 windows.
+Change: the association maps a surface that has a buffer.
+---
+ xwayland/xwm.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/xwayland/xwm.c b/xwayland/xwm.c
+index cab5f09..4393954 100644
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -991,6 +991,12 @@ static void xwayland_surface_associate(struct wlr_xwm *xwm,
+ 	}
+ 
+ 	wl_signal_emit_mutable(&xsurface->events.associate, NULL);
++
++	// The surface's first buffer may have been committed before it was known
++	// whose it is: there may be no other commit to wait for.
++	if (xsurface->surface == surface && wlr_surface_has_buffer(surface)) {
++		wlr_surface_map(surface);
++	}
+ }
+ 
+ static void xwm_handle_create_notify(struct wlr_xwm *xwm,
