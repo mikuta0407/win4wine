@@ -5,7 +5,7 @@
  * from, or "disable". While w4w updates a prefix (shellprefix.UpdateWine) it
  * says "disable:w4w-update", and still does after an update that was cut
  * off: Wine does not update by itself then. The same as w4w's
- * shellprefix.WineOutdated, which w4w wine-update goes by. */
+ * shellprefix.WineOutdated, which w4w wine-hold goes by. */
 #include "prefix-update.h"
 
 #include <glib.h>

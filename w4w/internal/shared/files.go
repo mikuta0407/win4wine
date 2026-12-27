@@ -46,10 +46,11 @@ func (e Entry) source() string {
 type Manifest map[string]Entry
 
 // skipped are the parts of a prefix that are not a shell's: the drives, the
-// recovery prefix, the state of this package and temporary files.
+// recovery prefix, the state of this package, Wine's record of its update
+// (Prefix.record) and temporary files.
 func skipped(rel string) bool {
 	switch rel {
-	case "dosdevices", "recovery", stateDir, "system.reg", "user.reg", "userdef.reg":
+	case "dosdevices", "recovery", stateDir, "system.reg", "user.reg", "userdef.reg", updateRecord:
 		return true
 	}
 	// The Temp folders themselves are the template's, not what is in them.

@@ -1624,28 +1624,27 @@ static void use_template(const char *how)
     g_free(w4w);
 }
 
-/* Wine's update of the programs' prefix, where it is still to do after the
- * shell's stage and "w4w shared prepare": .update-timestamp is not the
- * stage's or the template's but one that another Wine wrote, or an earlier
- * update was cut off. Without this the session's first Wine program would
- * update the prefix by itself, with Wine's offer to install Wine Mono (which
- * XP's own Add or Remove Programs answers). w4w wine-update does it without
- * mscoree; the Welcome screen covers it, as it does the stage. A failure does
- * not keep the user out: Wine leaves the prefix alone then, and the next
- * login tries again. */
-static void update_prefix(void)
+/* The programs' prefix must not be outdated when the session's first Wine
+ * program starts there (the proxy, the shell): Wine would update it by
+ * itself, with its offer to install Wine Mono (which XP's own Add or Remove
+ * Programs answers) and with its registrations over the shell's, after which
+ * the shell is a folder window and no desktop. The update is the stage's,
+ * which registers the shell again; the prefix of all shells has the record
+ * with the template's part (w4w shared). Where they leave it outdated all
+ * the same, w4w wine-hold has Wine leave the prefix alone: the session runs
+ * as before the update, and the next login's stage or w4w shared brings it. */
+static void hold_update(void)
 {
-    if (prefix_update(S.wine, S.prefix) == PREFIX_CURRENT)
+    if (prefix_update(S.wine, S.prefix) != PREFIX_OUTDATED)
         return;
-    say("%s is not up to date with this Wine: updating it before the shell starts", S.prefix);
     char *w4w = path(S.root, W4W, NULL);
-    char **command = strv_new(w4w, "wine-update", S.prefix, "--wine", S.wine, NULL);
-    double started = monotonic();
-    int result = run_command(command, S.env, NULL, false, -1);
+    char **command = strv_new(w4w, "wine-hold", S.prefix, "--wine", S.wine, NULL);
+    int result = run_command(command, NULL, NULL, false, 60);
     if (result)
-        say("w4w wine-update failed (%d): the next login tries again", result);
+        say("%s is not up to date with this Wine, and w4w wine-hold failed (%d): Wine updates it by itself", S.prefix,
+            result);
     else
-        say("Updated %s in %.0f s", S.prefix, monotonic() - started);
+        say("%s is not up to date with this Wine: its update waits for the next login", S.prefix);
     g_strfreev(command);
     g_free(w4w);
 }
@@ -2064,7 +2063,7 @@ static void run(void)
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     use_template("prepare"); /* with what the stage brought, after an update */
-    update_prefix(); /* before the session's first Wine program there */
+    hold_update(); /* before the session's first Wine program there */
     check_language(locale);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);

@@ -229,7 +229,41 @@ func (p Prefix) Use(shell, template string) error {
 	if err := p.change(active, shell, template, registries, last, manifest); err != nil {
 		return err
 	}
-	return p.spell(manifest)
+	if err := p.spell(manifest); err != nil {
+		return err
+	}
+	return p.record(template)
+}
+
+// record gives the prefix the template's record of Wine's update.
+//
+// Wine's part of this prefix is the template's: its files and registrations
+// come from there, with the shell's own registrations that the shell's stage
+// puts over Wine's after each update. Wine must not update this prefix by
+// itself: it would write its registrations over the shell's, and the values
+// it changed would then count as the user's and stay. So the record is not a
+// file of the shell's that the user can change (a manifest entry, kept for a
+// shell's return), but always what the template says, also where another
+// Wine or an earlier session left a different one. Only "disable" stays, the
+// user's own in the prefix or in the template.
+func (p Prefix) record(template string) error {
+	own := func(text []byte) bool {
+		s := strings.TrimSpace(string(text))
+		return strings.HasPrefix(s, "disable") && s != shellprefix.Updating
+	}
+	want, err := os.ReadFile(filepath.Join(template, updateRecord))
+	if err != nil || own(want) {
+		return nil
+	}
+	file := filepath.Join(p.Dir, updateRecord)
+	had, err := os.ReadFile(file)
+	if err == nil && (own(had) || string(had) == string(want)) {
+		return nil
+	}
+	if err := writeSynced(file+".win4wine", want); err != nil {
+		return err
+	}
+	return os.Rename(file+".win4wine", file)
 }
 
 // spell gives the shell's files and folders the upper and lower case of its
@@ -426,6 +460,9 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 	}
 	sort.Strings(order)
 	for _, k := range order {
+		if k == updateRecord {
+			continue // in the manifests of earlier versions; record's now
+		}
 		o, oOK := old[k]
 		n, nOK := next[k]
 		if nOK && n.ID == "dir" && n.Mtime != sticky && !(oOK && o.ID == "dir" && o.Attr == n.Attr) {
@@ -452,14 +489,6 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			return nil, err
 		}
 		s := step{Path: rel}
-		// Wine's record of the update is the shell's only as its template
-		// gave it: another one says what Wine made of this prefix, and stays
-		// until the prefix is updated (w4w wine-update). None is kept for a
-		// shell's return, when its Wine may be gone.
-		record := k == updateRecord
-		if record && (oOK && c != o.ID || !oOK && c != "") {
-			continue
-		}
 		if active == shell {
 			// The template was updated: what the user changed stays.
 			if oOK && c != o.ID || !oOK && c != "" && c != "dir" {
@@ -476,8 +505,6 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				}
 			case oOK && c == o.ID && strings.HasPrefix(c, "link:"):
 				s.Drop = true
-			case record:
-				s.Drop = true
 			default:
 				s.Out = p.stash(active, rel)
 			}
@@ -486,7 +513,7 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			e := n
 			s.Entry = &e
 			s.From = filepath.Join(template, n.source())
-			if kept := find(p.stash(shell, ""), rel); active != shell && !record {
+			if kept := find(p.stash(shell, ""), rel); active != shell {
 				if id, err := p.current(kept, last[k]); err != nil {
 					return nil, err
 				} else if id != "" && id != "dir" && (id == n.ID || id != last[k].ID) {
@@ -494,7 +521,7 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				}
 			}
 		}
-		if !nOK && active != shell && !record {
+		if !nOK && active != shell {
 			// A file of the user's that gave way to another shell's.
 			kept := find(p.stash(shell, ""), rel)
 			id, err := identify(kept)

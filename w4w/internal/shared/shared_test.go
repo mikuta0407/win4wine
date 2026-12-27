@@ -140,8 +140,8 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
-// Wine's record of the update comes with the shell's template; one that Wine
-// wrote in the prefix stays, and none comes back with a shell.
+// Wine's record of its update is the template's, whatever was in the prefix,
+// and none comes back with a shell; only the user's "disable" stays.
 func TestUpdateRecord(t *testing.T) {
 	p, a, b := templates(t)
 	const record = ".update-timestamp"
@@ -152,21 +152,53 @@ func TestUpdateRecord(t *testing.T) {
 	put(t, a, map[string]string{record: "3\n"})
 	use(t, p, "a", a)
 	check(t, p.Dir, record, "3\n")
-	use(t, p, "b", b)
-	check(t, p.Dir, record, "2\n")
-	put(t, p.Dir, map[string]string{record: "9\n"}) // Wine updated the prefix by itself
-	use(t, p, "a", a)
-	check(t, p.Dir, record, "9\n")
-	put(t, p.Dir, map[string]string{record: "3\n"}) // w4w wine-update
-	put(t, b, map[string]string{record: "4\n"})
-	use(t, p, "b", b)
-	check(t, p.Dir, record, "4\n")
+	put(t, p.Dir, map[string]string{record: "9\n"}) // another Wine, or a session that updated by itself
 	use(t, p, "a", a)
 	check(t, p.Dir, record, "3\n")
+	put(t, p.Dir, map[string]string{record: "9\n"})
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "2\n")
+	put(t, a, map[string]string{record: "disable:w4w-update\n"}) // its stage was cut off
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "disable:w4w-update\n")
+	put(t, a, map[string]string{record: "4\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "4\n")
 	for _, shell := range []string{"a", "b"} {
 		if _, err := os.Lstat(p.stash(shell, record)); err == nil {
 			t.Errorf("the %s shell's %s was kept", shell, record)
 		}
+	}
+	put(t, p.Dir, map[string]string{record: "disable\n"})
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "disable\n")
+	put(t, p.Dir, map[string]string{record: "5\n"})
+	put(t, a, map[string]string{record: "disable\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "5\n")
+}
+
+// A manifest of an earlier version has the record as a file of the shell's:
+// it is not taken away or kept with it.
+func TestUpdateRecordOfOldManifest(t *testing.T) {
+	p, a, b := templates(t)
+	const record = ".update-timestamp"
+	put(t, a, map[string]string{record: "1\n"})
+	put(t, b, map[string]string{record: "2\n"})
+	use(t, p, "a", a)
+	var m Manifest
+	if err := readJSON(p.layer("a", "files.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := identify(filepath.Join(a, record))
+	m[record] = Entry{Path: record, ID: id}
+	if err := writeJSON(p.layer("a", "files.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "2\n")
+	if _, err := os.Lstat(p.stash("a", record)); err == nil {
+		t.Error("the record was kept for the shell's return")
 	}
 }
 
