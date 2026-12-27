@@ -1,0 +1,88 @@
+#!/usr/bin/python3
+"""XP's classic logon and boot screens, from synthetic resource files
+(tests/lib/fake_xp.py): no Windows files are needed.
+
+  tests/xp_classic.py      after bridge-wm/build.sh
+"""
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root / 'tests/lib'))
+import fake_xp  # noqa: E402
+
+programs = Path(os.environ.get('WIN4WINE_TEST_BRIDGE', root / '.local/bridge'))
+
+
+def run(*command, **options):
+    return subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=60, **options)
+
+
+def png_size(path):
+    header = path.read_bytes()[:24]
+    assert header[:8] == b'\x89PNG\r\n\x1a\n', path
+    return struct.unpack('>II', header[16:24])
+
+
+with tempfile.TemporaryDirectory() as temporary:
+    work = Path(temporary)
+    assets = work / 'assets'
+    fake_xp.classic_assets(assets)
+    environment = dict(os.environ, XDG_CACHE_HOME=str(work / 'cache'))
+
+    for page in ('logon', 'locked', 'unlock', 'shutdown', 'status'):
+        out = work / f'{page}.png'
+        state = '{"page":"%s","user":"alex","message":"Please wait"}' % page
+        done = run(programs / 'w2k-render', assets, 'xp', out, '800x600', state, env=environment)
+        assert done.returncode == 0, (page, done.stderr)
+        assert png_size(out) == (800, 600), page
+
+    for word in ('logoff', 'saving', 'shutdown'):
+        out = work / f'splash-{word}.png'
+        done = run(programs / 'w2k-splash', 'logoff', '--xp', '--assets', assets, '--render', out,
+                   '--size', '800x600', '--word', word, env=environment)
+        assert done.returncode == 0, (word, done.stderr)
+        assert png_size(out) == (800, 600)
+
+    for state in ('locked', 'unlock', 'wrong'):
+        out = work / f'lock-{state}.png'
+        done = run(programs / 'shell-lock', '--shell', 'xp', '--assets', assets, '--render', out,
+                   '--state', state, env=environment)
+        assert done.returncode == 0, (state, done.stderr)
+
+    for black in (False, True):
+        kernel, out = work / f'ntoskrnl-{black}.exe', work / f'boot-{black}'
+        fake_xp.ntoskrnl(kernel, black)
+        done = run(programs / 'boot-art', kernel, out)
+        assert done.returncode == 0, done.stderr
+        assert png_size(out / 'background.png') == (640, 480)
+        assert sorted(p.name for p in out.glob('bar-*.png')) == [f'bar-{i:02d}.png' for i in range(18)]
+        assert png_size(out / 'bar-00.png') == (118, 9)
+    # The borrowed colors give the same picture as the bitmap's own.
+    for name in ('background.png', 'bar-05.png'):
+        assert (work / 'boot-False' / name).read_bytes() == (work / 'boot-True' / name).read_bytes(), name
+
+    # No bitmap has colors: a single table in the data is used, of several one is picked.
+    kernel = work / 'one.exe'
+    fake_xp.ntoskrnl(kernel, data_tables=1)
+    done = run(programs / 'boot-art', kernel, work / 'one')
+    assert done.returncode == 0, done.stderr
+    kernel = work / 'three.exe'
+    fake_xp.ntoskrnl(kernel, data_tables=3)
+    done = run(programs / 'boot-art', kernel, work / 'three')
+    assert done.returncode == 1 and '3 possible' in done.stderr, done.stderr
+    done = run(programs / 'boot-art', '--palettes', kernel, work / 'previews')
+    assert done.returncode == 0 and len(done.stdout.split()) == 3, done
+    offset = done.stdout.split()[0].removeprefix('palette-').removesuffix('.png')
+    done = run(programs / 'boot-art', '--palette', offset, kernel, work / 'picked')
+    assert done.returncode == 0, done.stderr
+    assert (work / 'picked/background.png').read_bytes() == (work / 'one/background.png').read_bytes()
+
+    done = run(programs / 'boot-art', assets / 'system32/msgina.dll', work / 'none')
+    assert done.returncode == 1 and 'no bitmap' in done.stderr, done.stderr
+
+print('ok')

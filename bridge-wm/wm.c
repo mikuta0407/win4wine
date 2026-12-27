@@ -3145,7 +3145,9 @@ static void print_screen(int window)
 
 /* Windows 2000's Ctrl+Alt+Del: its "Windows Security" dialog
  * (greeter/win2k-security.c, beside this program), one at a time, in the
- * Windows 2000 shell's session; elsewhere Task Manager, as before. The dialog
+ * Windows 2000 shell's session, or XP's with its Welcome screen turned off
+ * (WIN4WINE_CLASSIC, XP's files, and the IPC directory's "classic"); elsewhere
+ * Task Manager, as before. The dialog
  * locks, logs off, shuts down and opens Task Manager through the IPC
  * directory itself. Returns 0 when there is no such dialog. */
 static time_t started;
@@ -3154,8 +3156,15 @@ static int security_dialog(void)
 {
     static pid_t running;
     static char program[PATH_MAX];
-    const char *shell = getenv("WIN4WINE_SHELL");
-    if (!shell || strcmp(shell, "win2k")) return 0;
+    const char *shell = getenv("WIN4WINE_SHELL"), *classic = getenv("WIN4WINE_CLASSIC");
+    if (classic)
+    {
+        /* The supervisor keeps the file as User Accounts has the logon. */
+        char mark[PATH_MAX + 16];
+        snprintf(mark, sizeof(mark), "%s/classic", ipc);
+        if (access(mark, F_OK)) classic = NULL;
+    }
+    if ((!shell || strcmp(shell, "win2k")) && !classic) return 0;
     if (!program[0])
     {
         ssize_t n = readlink("/proc/self/exe", program, sizeof(program) - 32);
@@ -3174,7 +3183,10 @@ static int security_dialog(void)
     {
         signal(SIGCHLD, SIG_DFL);
         setsid();
-        execl(program, program, "--ipc", ipc, "--logon-time", since, (char *)NULL);
+        if (classic)
+            execl(program, program, "--xp", "--assets", classic, "--ipc", ipc, "--logon-time", since, (char *)NULL);
+        else
+            execl(program, program, "--ipc", ipc, "--logon-time", since, (char *)NULL);
         _exit(127);
     }
     running = pid;

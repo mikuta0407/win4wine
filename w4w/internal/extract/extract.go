@@ -59,6 +59,8 @@ func accessories() []string {
 // files is FILES: the file names and the group (folder) each goes to, in order.
 var files = concat(
 	group("windows", "explorer.exe"),
+	// The boot screen's bitmaps are read from the kernel (boot/boot-art.c).
+	group("boot", "ntoskrnl.exe"),
 	fromKeys(keys("shell32.dll", "browseui.dll", "shdocvw.dll", "shlwapi.dll",
 		"browselc.dll", "shdoclc.dll", "msgina.dll", "comctl32.dll", "linkinfo.dll", "uxtheme.dll", "shellstyle.dll", "explorer.exe.manifest",
 		// Only the icons of My Documents and My Pictures are read from mydocs.dll.
@@ -84,11 +86,12 @@ var files = concat(
 		"hotplug.dll", "newdev.dll", "winsrv.dll", "win32k.sys", "netcfgx.dll", "nettcpip.inf",
 		"netmscli.inf", "netserv.inf", "netpschd.inf"), "tray"),
 	// Internet Explorer 6 for the desktop's Internet icon, installed beside its
-	// iexplore.exe (`w4w extras`), never over Wine's system DLLs.
+	// iexplore.exe (`w4w extras`), never over Wine's system DLLs. And the host of
+	// HTML applications, which User Accounts is.
 	fromKeys(keys("iexplore.exe", "mshtml.dll", "mshtmled.dll", "mshtmler.dll", "mshtml.tlb", "jscript.dll",
 		"vbscript.dll", "urlmon.dll", "wininet.dll", "mlang.dll", "msls31.dll", "iepeers.dll",
 		"imgutil.dll", "pngfilt.dll", "msrating.dll", "dxtrans.dll", "dxtmsft.dll",
-		"iedkcs32.dll"), "ie"),
+		"iedkcs32.dll", "mshta.exe"), "ie"),
 	// Windows Media Player 9 (and 6.4, mplayer2.exe) with the Windows Media Format
 	// runtime and decoders, installed beside wmplayer.exe (`w4w extras`).
 	fromKeys(keys("wmplayer.exe", "mplayer2.exe", "wmp.dll", "wmploc.dll", "wmpcore.dll", "wmpui.dll",
@@ -107,6 +110,9 @@ var files = concat(
 	// Wine does not have; and XP's Sharing tab, ntshrui.dll (`w4w extras`).
 	fromKeys(keys("mprui.dll", "netplwiz.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		"ntshrui.dll"), "network"),
+	// XP's User Accounts, over the Linux users, and its help, with the styles
+	// and scripts that it takes from ntshared.chm (`w4w extras`).
+	fromKeys(keys("nusrmgr.cpl", "nusrmgrw.chm", "ntshared.chm"), "useraccounts"),
 	// XP's own settings dialogs for the Control Panel, whose changes reach the
 	// Linux system through Wine patch 0302 and session/settings.c (`w4w extras`).
 	// Date and Time; Mouse and Keyboard, which load devmgr.dll (Hardware tab,
@@ -240,7 +246,7 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi", "search"}
+	"midi", "search", "boot", "useraccounts"}
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
@@ -332,7 +338,7 @@ func missingGroups(output string) []string {
 	checks := map[string][]string{
 		"cpl":  {"cpl/desk.cpl"},
 		"tray": {"tray/hotplug.dll", "tray/winsrv.dll", "tray/win32k.sys", "tray/netcfgx.dll", "tray/nettcpip.inf"},
-		"ie":   {"ie/iexplore.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf", "inf/font.inf"},
+		"ie":   {"ie/iexplore.exe", "ie/mshta.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf", "inf/font.inf"},
 		"shell": {"shell/shimgvw.dll", "shell/photowiz.dll"},
 		"media": {"media"}, "duser": {"system32/duser.dll"}, "intl": {"intl/input.dll"},
 		"themes": {"themes/Windows Classic.theme"}, "screensavers": {"screensavers/ssstars.scr"},
@@ -348,6 +354,7 @@ func missingGroups(output string) []string {
 		"data":        {"data/msado15.dll", "data/msjet40.dll", "data/msjetoledb40.dll"},
 		"accessories": {"accessories/accessor.inf", "accessories/mspaint.exe", "accessories/appwiz.cpl",
 			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe", "accessories/taskmgr.exe"},
+		"boot": {"boot/ntoskrnl.exe"}, "useraccounts": {"useraccounts/nusrmgr.cpl"},
 		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
 	}
 	var out []string
@@ -517,6 +524,7 @@ func run(source, output string, only []string) {
 	x := &extractor{root: root, output: output, renamed: omap.New[string, string]()}
 	// RENAMED: files that XP's setup installs under another name (LAYOUT.INF).
 	x.renamed.Set("classic.the", "Windows Classic.theme")
+	x.renamed.Set("nusrmgrw.chm", "nusrmgr.chm")
 	if IsFile(source) {
 		x.media = filepath.Join(root, "media")
 		ExtractISO(x.media, source, "i386")

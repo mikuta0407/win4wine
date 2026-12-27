@@ -65,6 +65,11 @@ char *welcome_fontconfig(const char *fonts, const char *directory, gboolean engl
 char *json_value(const char *text, const char *key);
 /* "dpi" of the greeter's configuration (JSON text), 96 by default. */
 int config_dpi(const char *config);
+/* "classic_logon": true in CONFIG: XP's classic logon in place of the Welcome screen. */
+gboolean config_classic_logon(const char *config);
+/* The program named INSTALLED beside this one, or else BUILT (both greeters are
+ * in /usr/local/libexec under other names than in .local/bridge); to be freed. */
+char *sibling_program(const char *installed, const char *built);
 
 /* ---- text, placed and simulated as GDI's DrawText does it ---- */
 

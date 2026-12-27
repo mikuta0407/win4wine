@@ -34,6 +34,22 @@
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
 #                  Windows 7's logon screen; with --shell win2k, Windows 2000's
+#   --classic-logon, --no-classic-logon
+#                  XP only: the "Log On to Windows" dialog of a PC with the
+#                  Welcome screen turned off, or the Welcome screen again. Needs
+#                  XP's logon screen (--greeter, now or in an earlier run)
+#   --ctrl-alt-del, --no-ctrl-alt-del
+#                  XP's classic logon only: press Ctrl+Alt+Delete before logging on
+#                  and unlocking, or not (the default)
+#   --boot-screen, --no-boot-screen
+#                  XP only: XP's startup and shutdown screens for Plymouth
+#                  (boot/install.sh; installs Plymouth and rebuilds the initramfs),
+#                  or remove them. With neither, they stay as they are
+#   --boot-palettes, --boot-palette N
+#                  if the boot screen asks for a color table: --boot-palettes draws
+#                  the logo with each into ~/xp-palettes (and installs no screen),
+#                  --boot-palette installs the screens with the number of the right
+#                  picture, palette-N.png, which is remembered for later runs
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -73,7 +89,11 @@
 # for packages and system files. It builds Wine with this repository's patches,
 # extracts the XP files, creates the XP prefix and registers the "XP Shell"
 # session. Steps already done are skipped, so it can be run again after a failure.
-# Everything it builds stays in .local/ of this checkout.
+# Everything it builds stays in .local/ of this checkout. The XP shell's session
+# runs from a copy of it for all users of the computer in /opt/win4wine
+# (scripts/system-install.sh); each user's own part, with links to it, is in
+# ~/.local/share/win4wine. With --this-user-only there is no such copy, and the
+# session runs from the checkout, for this user alone.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
@@ -81,6 +101,11 @@ media=
 shell=xp
 lang=
 greeter=no
+classic=
+boot_screen=
+cad=
+boot_palette=
+boot_palettes=no
 jobs=$(nproc)
 theme=luna
 theme_given=no
@@ -91,6 +116,7 @@ prebuilt=
 build_wine=no
 box64_libs=
 shadowfb=yes
+system=yes
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
@@ -98,12 +124,21 @@ while (($#)); do
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
         --greeter) greeter=yes; shift ;;
         --no-greeter) greeter=no; shift ;;
+        --classic-logon) classic=on; shift ;;
+        --no-classic-logon) classic=off; shift ;;
+        --boot-screen) boot_screen=on; shift ;;
+        --ctrl-alt-del) cad=on; shift ;;
+        --no-ctrl-alt-del) cad=off; shift ;;
+        --no-boot-screen) boot_screen=off; shift ;;
+        --boot-palette) boot_palette=${2:?--boot-palette needs the number of a picture}; shift 2 ;;
+        --boot-palettes) boot_palettes=yes; shift ;;
         --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
         --theme) theme=${2:?--theme needs a theme name}; theme_given=yes; shift 2 ;;
         --dpi) dpi=${2:?--dpi needs a number}; shift 2 ;;
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
+        --this-user-only) system=no; shift ;;
         --build-wine) build_wine=yes; shift ;;
         --box64-libs) box64_libs=$(realpath -e -- "${2:?--box64-libs needs a directory}"); shift 2 ;;
         --wine-install) prebuilt=$(realpath -e -- "${2:?--wine-install needs a directory}"); shift 2 ;;
@@ -113,6 +148,22 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+[[ -z $classic || $shell == xp ]] || { printf -- '--classic-logon is for the XP shell\n' >&2; exit 2; }
+[[ -z $boot_screen || $shell == xp ]] || { printf -- '--boot-screen is for the XP shell\n' >&2; exit 2; }
+[[ -z $cad || $shell == xp ]] || { printf -- '--ctrl-alt-del is for the XP shell\n' >&2; exit 2; }
+[[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
+    { printf -- '--ctrl-alt-del needs --greeter\n' >&2; exit 2; }
+if [[ -n $boot_palette || $boot_palettes == yes ]]; then
+    [[ $shell == xp ]] || { printf -- '--boot-palette is for the XP shell\n' >&2; exit 2; }
+    [[ $boot_screen != off ]] || { printf -- '--no-boot-screen takes no palette\n' >&2; exit 2; }
+    [[ $boot_palettes == no || ( -z $boot_palette && -z $boot_screen ) ]] ||
+        { printf -- '--boot-palettes only draws the pictures: give it without the other boot options\n' >&2; exit 2; }
+    [[ -z $boot_palette || $boot_palette =~ ^[0-9a-f]+$ ]] ||
+        { printf -- '--boot-palette is the number in a picture'\''s name, palette-N.png\n' >&2; exit 2; }
+    [[ -z $boot_palette ]] || boot_screen=on
+fi
+[[ $classic != on || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
+    { printf -- '--classic-logon needs --greeter\n' >&2; exit 2; }
 # The medium of an earlier run, which needs not be named again; when it is gone,
 # what was extracted from it is enough until a version wants more (need_media).
 if [[ -z $media && $shell != reactos ]]; then
@@ -307,6 +358,7 @@ arch_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth)
     arch_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
@@ -385,6 +437,7 @@ fedora_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk)
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth plymouth-plugin-script plymouth-plugin-label)
     fedora_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
@@ -529,6 +582,7 @@ else
     if [[ " ${packages[*]} " == *' libxcb-errors-dev '* ]] && ! apt-cache show libxcb-errors-dev >/dev/null 2>&1; then
         packages=("${packages[@]/libxcb-errors-dev}")
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth plymouth-themes)
     debian_install "${packages[@]}"
     # Samba runs only while something is shared (session/smb-share.c); Debian
     # starts it as soon as it is installed.
@@ -1191,7 +1245,26 @@ fi
 # The prefix that the sessions run in: this shell's part, and once the programs
 # of the prefix that it had for itself, which stays as it is.
 import_waits=no
-if [[ -n $template ]]; then
+# The XP shell for all users: this user's prefix is made at the login, and
+# after that it is the one to change; the checkout's stays as it was.
+[[ $shell == xp && $wayland == no && -n $template ]] || system=no
+personal=${XDG_DATA_HOME:-$HOME/.local/share}/win4wine/prefix
+if [[ $system == yes && ! -f $old/system.reg && ( -f $personal/system.reg || ! -f $shared/system.reg ) ]]; then
+    if [[ -f $personal/system.reg && $theme_asked$dpi$smoothing != no ]]; then
+        if in_use "$personal"; then
+            printf 'A session is running: log off, and the next login takes the changes\n'
+        else
+            change() {
+                WINEPREFIX=$personal WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" display "$@" >> "$prefix_log" 2>&1 ||
+                    { tail -20 "$prefix_log" >&2; printf 'Changing the settings failed; see %s\n' "$prefix_log" >&2; exit 1; }
+                WINEPREFIX=$personal "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+            }
+            [[ -z $dpi || -n $dpi_old ]] || change --dpi "$dpi"
+            [[ -z $smoothing ]] || change --font-smoothing "$smoothing"
+            [[ $theme_asked == no ]] || change --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)"
+        fi
+    fi
+elif [[ -n $template ]]; then
     step 'Programs of all shells'
     mkdir -p "$shared"
     moved=no
@@ -1248,7 +1321,23 @@ esac
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
 # Kept, with the Wine and the language of the prefix brought up to date (a
 # new prefix may be made with another Wine, or in another language); else new.
-if [[ -n $template ]]; then
+if [[ $system == yes ]]; then
+    # A Wine or additions that wait for the end of a session are not in the
+    # checkout yet, and all users would get them half.
+    if [[ $wine_waits == yes || $additions_wait == yes ]]; then
+        printf '*** A session runs from the checkout: log off, log in and run this again to install for all users ***\n' >&2
+        [[ -f $config || -d /opt/win4wine ]] ||
+            "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
+        [[ ! -d /opt/win4wine ]] || export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+    else
+        "$root/scripts/system-install.sh" "$locale"
+        export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+    fi
+elif [[ $shell == xp && -f $config.before-system ]]; then
+    # --this-user-only after an install for all users: back to the checkout's prefix.
+    mv -f -- "$config.before-system" "$config"
+    printf 'The session uses the prefix of the checkout again\n'
+elif [[ -n $template ]]; then
     "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
 else
     "$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale"
@@ -1367,6 +1456,29 @@ else
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+if [[ -n $classic ]]; then
+    "$root/greeter/install.sh" --classic-logon "$classic"
+fi
+[[ -z $cad ]] || "$root/greeter/install.sh" --ctrl-alt-del "$cad"
+
+# After the classic logon's setting: the shutdown screen's picture follows it.
+boot_failed=no
+boot_theme=/usr/share/plymouth/themes/win4wine-xp
+if [[ $boot_palettes == yes ]]; then
+    step 'Boot screen color tables'
+    "$root/boot/install.sh" --palettes "$assets" || boot_failed=yes
+    printf 'Then: scripts/setup.sh --shell xp --boot-palette NUMBER\n'
+elif [[ $boot_screen == on ]]; then
+    step 'Startup and shutdown screens'
+    # The rest is set up either way, so a failure here does not end the setup.
+    "$root/boot/install.sh" ${boot_palette:+--palette "$boot_palette"} "$assets" || boot_failed=yes
+elif [[ $boot_screen == off && -d $boot_theme ]]; then
+    step 'Startup and shutdown screens'
+    "$root/boot/install.sh" --remove || boot_failed=yes
+elif [[ -z $boot_screen && -n $classic && -d $boot_theme ]]; then
+    printf 'The shutdown screen is as it was; --boot-screen draws it again for this logon setting\n'
+fi
+
 step 'Done'
 if [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
@@ -1381,7 +1493,7 @@ elif [[ $shell == win2k && $greeter == yes ]]; then
 elif [[ $shell == win2k ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
 elif [[ $greeter == yes ]]; then
-    printf 'Restart the display manager (or reboot): the XP Welcome screen logs in to the XP shell.\n'
+    printf 'Restart the display manager (or reboot): the XP logon screen logs in to the XP shell.\n'
 else
     printf 'Restart the display manager (or reboot) and choose "XP Shell (Wine, X11)" at the login screen.\n'
 fi
@@ -1400,6 +1512,8 @@ if head=$(git -C "$root" rev-parse HEAD 2>/dev/null); then
     printf '%s\n' "$head" > "$local/setup-tool/installed"
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+[[ $boot_failed == no ]] ||
+    printf '*** The startup and shutdown screens were not changed: see "Startup and shutdown screens" above ***\n' >&2
 # Last, so that it is not missed
 if [[ $wine_waits == yes || $additions_wait == yes || $import_waits == yes ]]; then
     printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes || $import_waits == yes ]] || echo ' to the XP shell')"

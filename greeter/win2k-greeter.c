@@ -15,6 +15,10 @@
  * missing, it starts the usual greeter instead ("fallback",
  * lightdm-gtk-greeter by default).
  *
+ * With --xp it is XP's classic logon: the same dialogs from XP's msgina.dll on
+ * XP's blue, with /etc/win4wine/greeter.json for its configuration; xp-greeter
+ * starts it, and it goes back to xp-greeter when XP's files cannot be used.
+ *
  * After a right password msgina's status dialog stays on the root window, so
  * that the session's greeter/w2k-splash.c takes over from it; Shut Down shows
  * its "Windows is shutting down..." line.
@@ -63,6 +67,7 @@ static int width, height;
 static XwinFrame frame;
 static gboolean dirty = TRUE;
 static gboolean ctrl_alt_del;
+static gboolean xp;
 static gboolean waiting;   /* a password was given and LightDM checks it */
 static gboolean leaving;   /* the session starts, or the computer shuts down */
 
@@ -177,8 +182,11 @@ static void start_session(void)
     Display *other = XOpenDisplay(NULL);
     if (other) {
         cairo_surface_t *surface;
-        if (session && g_str_has_prefix(session, "win2k-shell")) {
-            W2kStatus *status = w2k_status_new(screen, "", width, height);
+        if (session && g_str_has_prefix(session, xp ? "xp-shell" : "win2k-shell")) {
+            /* XP's has its first line at once; the splash keeps it. */
+            char *line = xp ? w2k_winlogon_string(screen->assets, W2K_IDS_STATUS_PERSONAL) : g_strdup("");
+            W2kStatus *status = w2k_status_new(screen, line, width, height);
+            g_free(line);
             surface = cairo_surface_reference(status->base);
             w2k_status_free(status);
         } else
@@ -330,6 +338,8 @@ static void release(int x, int y)
 static void motion(int x, int y)
 {
     W2kScreen *s = screen;
+    if (w2k_hover(s, width, height, x, y))
+        refresh();
     if (s->page == W2K_SHUTDOWN && s->combo_open) {
         int target = w2k_combo_target(s, width, height, x, y);
         if (target >= 0 && target != s->combo_highlight) {
@@ -478,12 +488,26 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
     return G_SOURCE_CONTINUE;
 }
 
+/* XP's Welcome screen takes over where the classic logon cannot be drawn. */
+static void welcome_screen(const char *assets, const char *reason)
+{
+    char *program = sibling_program("win4wine-xp-greeter", "xp-greeter");
+    log_line("the classic logon is not available (%s): the Welcome screen", reason);
+    g_setenv("WIN4WINE_NO_CLASSIC", "1", TRUE);
+    if (assets)
+        execl(program, program, "--assets", assets, (char *)NULL);
+    else
+        execl(program, program, (char *)NULL);
+    g_free(program);
+}
+
 int main(int argc, char **argv)
 {
     char *assets_option = NULL, *lang_option = NULL, *config = NULL, *root = NULL, *lang = NULL, *theme = NULL;
     char *problem = NULL;
     gboolean ctrl_alt_del_option = FALSE;
     GOptionEntry entries[] = {
+        {"xp", 0, 0, G_OPTION_ARG_NONE, &xp, "XP's classic logon", NULL},
         {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
         {"lang", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &lang_option, NULL, NULL},
         {"ctrl-alt-del", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &ctrl_alt_del_option, NULL, NULL},
@@ -498,7 +522,8 @@ int main(int argc, char **argv)
     }
 
     /* The files and the configuration; without them the usual greeter. */
-    if (g_file_get_contents(W2K_CONFIG, &config, NULL, NULL)) {
+    const char *config_file = xp ? WELCOME_CONFIG : W2K_CONFIG;
+    if (g_file_get_contents(config_file, &config, NULL, NULL)) {
         root = json_value(config, "assets");
         lang = json_value(config, "lang");
         theme = json_value(config, "cursor_theme");
@@ -513,15 +538,18 @@ int main(int argc, char **argv)
     }
     const char *home = g_getenv("HOME");
     char *cache = g_build_filename(home && *home ? home : "/var/lib/lightdm", ".cache/win2k-greeter", NULL);
-    W2kAssets *assets = root ? w2k_assets_open(root, lang ? lang : "ja", cache, &problem) : NULL;
+    W2kAssets *assets = !root ? NULL : xp ? w2k_assets_open_xp(root, cache, &problem)
+                        : w2k_assets_open(root, lang ? lang : "ja", cache, &problem);
     if (!assets) {
         char *reason = g_strdup_printf("the logon screen is not available (%s)",
-                                       problem ? problem : W2K_CONFIG " is missing");
-        ldm_fallback(NAME, W2K_CONFIG, reason);
+                                       problem ? problem : "its configuration is missing");
+        if (xp)
+            welcome_screen(assets_option, reason);
+        ldm_fallback(NAME, config_file, reason);
     }
     /* Windows 2000's cursors (greeter/cursors.c), for this window and the root. */
     if (!theme)
-        theme = g_strdup("win4wine-win2k");
+        theme = g_strdup(xp ? "win4wine-xp" : "win4wine-win2k");
     char *arrow = g_strdup_printf("/usr/share/icons/%s/cursors/left_ptr", theme);
     if (*theme && g_file_test(arrow, G_FILE_TEST_IS_REGULAR)) {
         g_setenv("XCURSOR_THEME", theme, TRUE);
@@ -531,12 +559,12 @@ int main(int argc, char **argv)
 
     static const LdmCallbacks callbacks = {on_prompt, on_message, on_complete};
     if (!(d = xwin_open()))
-        ldm_fallback(NAME, W2K_CONFIG, "cannot start (no display)");
+        ldm_fallback(NAME, config_file, "cannot start (no display)");
     /* Before LightDM's connection is used, the usual greeter can still take over. */
     ldm_allow_no_users();   /* the dialog takes any name */
     if (!ldm_open(&callbacks, NULL, &problem)) {
         char *reason = g_strdup_printf("cannot start (%s)", problem);
-        ldm_fallback(NAME, W2K_CONFIG, reason);
+        ldm_fallback(NAME, config_file, reason);
     }
     XSetErrorHandler(ignore_errors);
     accounts = ldm_users(&account_count);

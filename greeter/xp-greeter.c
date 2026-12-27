@@ -8,6 +8,9 @@
  * usual greeter instead (/etc/win4wine/greeter.json "fallback",
  * lightdm-gtk-greeter by default).
  *
+ * With "classic_logon": true in /etc/win4wine/greeter.json it starts XP's
+ * classic logon in its place (greeter/win2k-greeter.c --xp).
+ *
  * The mouse and the keyboard are XP's: an account is chosen with a click or
  * with the arrow keys and Enter, its password box takes the keys, and "Turn
  * off computer" opens XP's dialog over the screen, which fades behind it.
@@ -21,9 +24,11 @@
 #define _GNU_SOURCE
 #include <glib-unix.h>
 #include <glib.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -32,6 +37,8 @@
 #include "welcome.h"
 #include "xwin.h"
 
+/* The pictures chosen in XP's User Accounts (xp-explorer/helpers/useraccounts.c), one per login name. */
+#define PICTURES "/var/lib/win4wine/pictures"
 #define CARET_BLINK 530     /* ms, Windows' default */
 #define LONGEST 127         /* characters of a password, as XP's box takes */
 #define TOOLTIP_DELAY 500   /* ms, Windows' default initial delay */
@@ -501,10 +508,24 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
     return G_SOURCE_CONTINUE;
 }
 
+/* The picture NAME chose in XP, or NULL. Every user may write in the folder, so only the account's own file counts. */
+static char *chosen_picture(const char *name)
+{
+    struct passwd *entry = getpwnam(name);
+    char *path = g_build_filename(PICTURES, name, NULL);
+    struct stat found;
+    if (entry && !lstat(path, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid && !access(path, R_OK))
+        return path;
+    g_free(path);
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     char *assets_option = NULL, *config = NULL, *root = NULL, *picture_name = NULL, *theme = NULL, *problem = NULL;
+    gboolean classic = FALSE;
     GOptionEntry entries[] = {
+        {"classic", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &classic, NULL, NULL},
         {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
@@ -529,6 +550,17 @@ int main(int argc, char **argv)
         theme = json_value(config, "cursor_theme");
     } else if (assets_option)
         root = g_strdup(assets_option);
+    /* The classic logon is another program; it comes back here, with the
+     * variable set, when it cannot be drawn. */
+    if ((classic || config_classic_logon(config)) && !g_getenv("WIN4WINE_NO_CLASSIC")) {
+        char *program = sibling_program("win4wine-xp-classic-greeter", "win2k-greeter");
+        if (assets_option)
+            execl(program, program, "--xp", "--assets", assets_option, (char *)NULL);
+        else
+            execl(program, program, "--xp", (char *)NULL);
+        log_line("cannot start the classic logon (%s): the Welcome screen", program);
+        g_free(program);
+    }
     const char *home = g_getenv("HOME");
     char *cache = g_build_filename(home && *home ? home : "/var/lib/lightdm", ".cache/xp-greeter", NULL);
     Assets *assets = root ? assets_open(root, cache, &problem) : NULL;
@@ -568,7 +600,9 @@ int main(int argc, char **argv)
     for (int i = 0; i < count; i++) {
         const char *image = accounts[i].image;
         gboolean own = image && g_file_test(image, G_FILE_TEST_IS_REGULAR) && !access(image, R_OK);
-        welcome_add_user(screen, accounts[i].name, accounts[i].display, own ? image : standard);
+        char *chosen = own ? NULL : chosen_picture(accounts[i].name);
+        welcome_add_user(screen, accounts[i].name, accounts[i].display, own ? image : chosen ? chosen : standard);
+        g_free(chosen);
     }
     screen->prompt = FALSE;
     screen->can_standby = ldm_can_suspend();

@@ -1,11 +1,12 @@
 /* Change this computer's accounts for XP's and Windows 7's User Accounts. Runs as root,
  * through pkexec.
  *
- *   win4wine-account add NAME FULLNAME       the password on stdin, one line; an empty
- *                                            one leaves the account locked (Windows 7's
- *                                            User Accounts makes it without one)
- *   win4wine-account delete NAME
+ *   win4wine-account add NAME FULLNAME       the password on stdin, one line; with
+ *                                            an empty one the account has none, as
+ *                                            XP's and Windows 7's User Accounts make it
+ *   win4wine-account delete NAME [files]     with "files" the home folder goes too
  *   win4wine-account password NAME           the password on stdin, one line
+ *   win4wine-account nopassword NAME         take the password away
  *   win4wine-account fullname NAME FULLNAME
  *   win4wine-account group add|remove sudo|users NAME
  *
@@ -17,11 +18,15 @@
  * Fedora). "sudo" in the commands names that group either way.
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
- * or nologin's. A new one gets nologin's: it is for sharing only. It opens the
- * shared folders with its password, but cannot log on, at the logon screen
- * (which leaves it out) or elsewhere: an account of its own has no XP desktop
- * yet. Every command is run with a list of arguments, never through a shell,
- * and no password goes on a command line or into a message.
+ * or nologin's. A new one gets bash and can log on to Linux. (Those made by
+ * earlier versions have nologin's: they are for sharing only.) An account
+ * without a password logs on with none where PAM allows it (pam_unix's nullok,
+ * as Debian, Arch and Fedora have it), and has no Samba entry, so that it opens
+ * no shared folder: XP takes no blank password over the network either. To take
+ * a password away is an operation of its own: an empty line to "password" is
+ * refused, so that a password that got lost on the way never clears one. Every
+ * command is run with a list of arguments, never through a shell, and no
+ * password goes on a command line or into a message.
  *
  * The result is on stdout: "ok", or "error", a Windows error code and what
  * went wrong, one line each. The exit code is 0 either way (as
@@ -56,6 +61,8 @@
 #define INSTALLED "/usr/local/libexec/win4wine-account"
 #define FIRST_UID 1000
 #define LAST_UID 59999
+/* The shell of a new account. */
+#define LOGIN_SHELL "/bin/bash"
 /* The shell of an account for sharing only. LightDM hides it from the logon
  * screen (hidden-shells in /etc/lightdm/users.conf). */
 #define SHARING_SHELL "/usr/sbin/nologin"
@@ -64,12 +71,16 @@
 #define USERDEL "/usr/sbin/userdel"
 #define USERMOD "/usr/sbin/usermod"
 #define CHPASSWD "/usr/sbin/chpasswd"
+#define PASSWD "/usr/bin/passwd"
 #define GPASSWD "/usr/bin/gpasswd"
 #define SMBPASSWD "/usr/bin/smbpasswd"
 /* Samba's entry is renamed and removed with pdbedit: smbpasswd cannot rename,
  * and its -x refuses once the Linux user is gone. */
 #define PDBEDIT "/usr/bin/pdbedit"
+/* Seconds a command may take, and userdel with a home folder to delete (less
+ * than session/account.c waits). */
 #define TIMEOUT 30
+#define FILES_TIMEOUT 300
 
 /* Windows' error codes, and netapi32's (lmerr.h). */
 enum {
@@ -77,6 +88,8 @@ enum {
     MEMBER_NOT_IN_ALIAS = 1377, MEMBER_IN_ALIAS = 1378, BAD_USERNAME = 2202, USER_NOT_FOUND = 2221,
     USER_EXISTS = 2224, PASSWORD_TOO_SHORT = 2245, LAST_ADMIN = 2452,
 };
+
+static int timeout = TIMEOUT;
 
 /* Why a change is refused. */
 static int refusal;
@@ -342,7 +355,7 @@ static int run(char *const argv[], const char *input, char *output, size_t size)
     close(failed[0]);
 
     size_t sent = 0, length = input ? strlen(input) : 0;
-    double end = now() + TIMEOUT;
+    double end = now() + timeout;
     bool timed_out = false;
     if (!length) {
         close(in[1]);
@@ -505,6 +518,18 @@ static bool set_password(const char *name, const char *password)
     return ok;
 }
 
+/* Take NAME's password away, and Samba's copy of it: the old one must not open
+ * the shared folders any longer. */
+static bool clear_password(const char *name)
+{
+    if (!command(NULL, PASSWD, "-d", name, NULL))
+        return false;
+    /* Failing there is harmless: no entry. */
+    char *forget[] = { PDBEDIT, "-x", "-u", (char *)name, NULL };
+    attempt(forget);
+    return true;
+}
+
 static bool add(const char *name, const char *fullname, const char *password)
 {
     if (!check_name(name) || !check_fullname(fullname) || (*password && !check_password(password)))
@@ -513,11 +538,10 @@ static bool add(const char *name, const char *fullname, const char *password)
         return refuse(INVALID_PARAMETER, "The password has a line break");
     if (passwd_of(name))
         return refuse(USER_EXISTS, "The user %s already exists", name);
-    if (!command(NULL, USERADD, "-m", "-s", SHARING_SHELL, "-G", "users", "-c", fullname, name, NULL))
+    if (!command(NULL, USERADD, "-m", "-s", LOGIN_SHELL, "-G", "users", "-c", fullname, name, NULL))
         return false;
-    /* Without a password useradd leaves it locked ("!"): nobody opens it
-     * until one is made for it. */
-    if (*password && !set_password(name, password)) {
+    /* useradd leaves it locked ("!"). */
+    if (!(*password ? set_password(name, password) : clear_password(name))) {
         /* Nothing is left half made: the account goes with its folder again. */
         char *undo[] = { USERDEL, "-r", (char *)name, NULL };
         attempt(undo);
@@ -526,7 +550,16 @@ static bool add(const char *name, const char *fullname, const char *password)
     return true;
 }
 
-static bool delete(uid_t caller, const char *name)
+/* The picture of the Welcome screen goes with the account: a new one of the
+ * same name could not replace it. Most accounts have none. */
+static void forget_picture(const char *name)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/%s", test_root ? test_root : "", name);
+    unlink(path);
+}
+
+static bool delete(uid_t caller, const char *name, bool files)
 {
     const User *account;
     if (!check_name(name) || !(account = account_of(name)))
@@ -535,18 +568,30 @@ static bool delete(uid_t caller, const char *name)
         return refuse(ACCESS_DENIED, "The account in use cannot be deleted");
     if (is_last_admin(account))
         return refuse(LAST_ADMIN, "The last administrator cannot be removed");
-    /* The home folder stays. Samba's entry goes after the account, so that a
-     * busy one keeps its password. Failing there is harmless: no entry. */
-    if (!command(NULL, USERDEL, name, NULL))
+    /* The home folder stays unless its files are to go. (userdel itself leaves
+     * a folder that is not the user's own, or that holds another user's.)
+     * Samba's entry goes after the account, so that a busy one keeps its
+     * password. Failing there is harmless: no entry. */
+    if (files)
+        timeout = FILES_TIMEOUT;
+    bool ok = files ? command(NULL, USERDEL, "-r", name, NULL) : command(NULL, USERDEL, name, NULL);
+    /* userdel can fail with the account gone: its folder could not be deleted. */
+    if (!ok && passwd_of(name))
         return false;
+    forget_picture(name);
     char *forget[] = { PDBEDIT, "-x", "-u", (char *)name, NULL };
     attempt(forget);
-    return true;
+    return ok;
 }
 
 static bool password(const char *name, const char *new)
 {
     return check_name(name) && account_of(name) && check_password(new) && set_password(name, new);
+}
+
+static bool no_password(const char *name)
+{
+    return check_name(name) && account_of(name) && clear_password(name);
 }
 
 static bool fullname(const char *name, const char *new)
@@ -593,6 +638,83 @@ static bool group(const char *action, const char *group_name, const char *name)
 }
 
 /* Run the operation in ARGV (without the program's name), with what was on stdin. */
+/* XP's "Change the way users log on or off": XP's greeter configuration, which
+ * the logon screen reads at each logon and the session watches. */
+#define LOGON_CONFIG "/etc/win4wine/greeter.json"
+#define CLASSIC_GREETER "/usr/local/libexec/win4wine-xp-classic-greeter"
+
+/* TEXT, a JSON object, with KEY at true or false; NULL if KEY holds something else. */
+static char *with_flag(const char *text, const char *key, bool value)
+{
+    char quoted[64];
+    snprintf(quoted, sizeof(quoted), "\"%s\"", key);
+    const char *flag = value ? "true" : "false", *found = strstr(text, quoted), *start, *end;
+    if (found) {
+        start = found + strlen(quoted);
+        start += strspn(start, " \t\r\n");
+        if (*start != ':')
+            return NULL;
+        start++;
+        start += strspn(start, " \t\r\n");
+        if (!strncmp(start, "true", 4))
+            end = start + 4;
+        else if (!strncmp(start, "false", 5))
+            end = start + 5;
+        else
+            return NULL;
+    } else {
+        if (!(start = strchr(text, '{')))
+            return NULL;
+        end = ++start;
+    }
+    size_t size = strlen(text) + strlen(quoted) + 16;
+    char *out = allocate(size);
+    if (found)
+        snprintf(out, size, "%.*s%s%s", (int)(start - text), text, flag, end);
+    else {
+        const char *rest = end + strspn(end, " \t\r\n");
+        snprintf(out, size, "%.*s%s: %s%s%s", (int)(start - text), text, quoted, flag, *rest == '}' ? "" : ", ", end);
+    }
+    return out;
+}
+
+static bool logon_options(const char *welcome, const char *switching)
+{
+    if ((strcmp(welcome, "on") && strcmp(welcome, "off")) || (strcmp(switching, "on") && strcmp(switching, "off")))
+        return refuse(INVALID_PARAMETER, "Not a logon option");
+    bool use_welcome = !strcmp(welcome, "on");
+    /* As XP: Fast User Switching needs the Welcome screen. */
+    bool use_switching = use_welcome && !strcmp(switching, "on");
+    char config[PATH_MAX], greeter[PATH_MAX], temporary[PATH_MAX + 8], text[8192];
+    snprintf(config, sizeof(config), "%s%s", test_root ? test_root : "", LOGON_CONFIG);
+    snprintf(greeter, sizeof(greeter), "%s%s", test_root ? test_root : "", CLASSIC_GREETER);
+    if (!use_welcome && access(greeter, X_OK))
+        return refuse(NOT_SUPPORTED, "The classic logon is not installed (scripts/setup.sh --shell xp --greeter)");
+    FILE *file = fopen(config, "re");
+    if (!file)
+        return refuse(NOT_SUPPORTED, "XP's logon screen is not installed (scripts/setup.sh --shell xp --greeter)");
+    size_t length = fread(text, 1, sizeof(text) - 1, file);
+    fclose(file);
+    text[length] = 0;
+    char *first = length < sizeof(text) - 1 ? with_flag(text, "classic_logon", !use_welcome) : NULL;
+    char *second = first ? with_flag(first, "fast_user_switching", use_switching) : NULL;
+    free(first);
+    if (!second)
+        return refuse(UNEXP_NET_ERR, "%s cannot be changed", LOGON_CONFIG);
+    /* In one piece: the logon screen may be reading it. */
+    snprintf(temporary, sizeof(temporary), "%s.new", config);
+    file = fopen(temporary, "we");
+    bool written = file && fputs(second, file) >= 0 && !fchmod(fileno(file), 0644);
+    if (file && fclose(file))
+        written = false;
+    free(second);
+    if (!written || rename(temporary, config)) {
+        unlink(temporary);
+        return refuse(UNEXP_NET_ERR, "%s cannot be written", LOGON_CONFIG);
+    }
+    return true;
+}
+
 static bool operate(uid_t caller_uid, int argc, char **argv, char *input)
 {
     /* The account that asks: it must be an administrator. */
@@ -609,13 +731,19 @@ static bool operate(uid_t caller_uid, int argc, char **argv, char *input)
     if (!strcmp(op, "add") && argc == 3)
         return add(argv[1], argv[2], input);
     if (!strcmp(op, "delete") && argc == 2)
-        return delete(caller_uid, argv[1]);
+        return delete(caller_uid, argv[1], false);
+    if (!strcmp(op, "delete") && argc == 3 && !strcmp(argv[2], "files"))
+        return delete(caller_uid, argv[1], true);
     if (!strcmp(op, "password") && argc == 2)
         return password(argv[1], input);
+    if (!strcmp(op, "nopassword") && argc == 2)
+        return no_password(argv[1]);
     if (!strcmp(op, "fullname") && argc == 3)
         return fullname(argv[1], argv[2]);
     if (!strcmp(op, "group") && argc == 4)
         return group(argv[1], argv[2], argv[3]);
+    if (!strcmp(op, "logon") && argc == 3)
+        return logon_options(argv[1], argv[2]);
     return refuse(INVALID_PARAMETER, "Not an operation of win4wine-account");
 }
 

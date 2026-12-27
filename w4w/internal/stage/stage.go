@@ -274,7 +274,7 @@ func StageFonts(prefix, wine string) {
 	}
 }
 
-// StageMedia copies XP's default wallpaper and user picture from the local
+// StageMedia copies XP's default wallpaper and user pictures from the local
 // extraction. The files are copied unchanged to the places XP uses;
 // existing files, including a user's own picture, are never replaced.
 func StageMedia(prefix, wine string) {
@@ -292,10 +292,13 @@ func StageMedia(prefix, wine string) {
 	}
 	user := winerun.LoginName()
 	pictures := filepath.Join(prefix, "drive_c/ProgramData/Microsoft/User Account Pictures")
-	for _, pair := range [][2]string{
+	pairs := [][2]string{
 		{filepath.Join(assets, "web/wallpaper/bliss.jpg"), filepath.Join(prefix, "drive_c/windows/Web/Wallpaper/Bliss.jpg")},
-		{filepath.Join(assets, "pictures/beach.bmp"), filepath.Join(pictures, "Default Pictures/beach.bmp")},
-		{filepath.Join(assets, "pictures/beach.bmp"), filepath.Join(pictures, user+".bmp")}} {
+		{filepath.Join(assets, "pictures/beach.bmp"), filepath.Join(pictures, user+".bmp")}}
+	for _, picture := range pyshutil.Sorted(pyshutil.Glob(filepath.Join(assets, "pictures"), "*.bmp")) {
+		pairs = append(pairs, [2]string{picture, filepath.Join(pictures, "Default Pictures", filepath.Base(picture))})
+	}
+	for _, pair := range pairs {
 		if pyshutil.IsFile(pair[0]) && !pyshutil.Exists(pair[1]) {
 			must(os.MkdirAll(filepath.Dir(pair[1]), 0o777))
 			must(pyshutil.CopyFile(pair[0], pair[1]))

@@ -12,6 +12,10 @@
  *
  * --assets is w4w extract's output, without the greeter's configuration.
  *
+ * With "classic_logon": true in the greeter's configuration it runs w2k-splash
+ * --xp beside it in its place: XP with the Welcome screen turned off shows
+ * msgina's status dialog.
+ *
  * For tests: --render FILE.png --size WxH [--word WORD] draws the screen (for
  * 'logoff' with WORD's line) into a PNG file and ends, without a display;
  * --print-string N prints winlogon's string N.
@@ -65,6 +69,22 @@ static void on_terminate(int number)
     terminated = 1;
 }
 
+/* w2k-splash --xp with ARGV's arguments; returns only when it cannot be run. */
+static void run_classic(char **argv)
+{
+    char *program = sibling_program("w2k-splash", "w2k-splash");
+    GPtrArray *command = g_ptr_array_new();
+    g_ptr_array_add(command, program);
+    g_ptr_array_add(command, (char *)"--xp");
+    for (char **a = argv + 1; *a; a++)
+        g_ptr_array_add(command, *a);
+    g_ptr_array_add(command, NULL);
+    execv(program, (char **)command->pdata);
+    fprintf(stderr, "xp-splash: cannot run %s: %s\n", program, g_strerror(errno));
+    g_ptr_array_free(command, TRUE);
+    g_free(program);
+}
+
 int main(int argc, char **argv)
 {
     int dpi = 96, width = 0, height = 0, print_string = 0;
@@ -84,6 +104,7 @@ int main(int argc, char **argv)
     g_option_context_set_summary(context, "Show XP's Welcome screen while the XP shell starts, or its log-off "
                                           "screen while the session ends.");
     g_option_context_add_main_entries(context, entries, NULL);
+    char **given = g_strdupv(argv);   /* parsing takes the options out of argv */
     if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 2 ||
         (strcmp(argv[1], "logon") && strcmp(argv[1], "logoff"))) {
         fprintf(stderr, "%s\nusage: xp-splash logon|logoff [--dpi N] [--assets DIR]\n", error ? error->message : "");
@@ -93,7 +114,10 @@ int main(int argc, char **argv)
 
     /* The greeter's configuration; without it ASSETS stands for it. */
     char *config = NULL, *root = NULL, *picture_name = NULL, *problem = NULL;
-    if (g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL)) {
+    gboolean configured = g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL);
+    if (!print_string && config_classic_logon(config) && !g_getenv("WIN4WINE_NO_CLASSIC"))
+        run_classic(given);
+    if (configured) {
         root = json_value(config, "assets");
         picture_name = json_value(config, "picture");
     } else if (assets_option)

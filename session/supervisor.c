@@ -788,6 +788,8 @@ static void start_linux_menu(void)
  * the last (w4w setup-tool daily); asked again each hour of a long session. */
 static void daily_check(void)
 {
+    if (system_install())
+        return; /* an administrator updates it, with scripts/setup.sh */
     char *w4w = path(checkout_root(), ".local/bin/w4w", NULL);
     if (is_executable(w4w) && (!S.daily || proc_poll(S.daily))) {
         char **command = strv_new(w4w, "setup-tool", "daily", NULL);
@@ -962,7 +964,8 @@ static void play_logon_sound(void)
     if (boot)
         g_file_set_contents(stamp, boot, -1, NULL);
     /* Windows 2000 has no logon sound: it plays Start Windows at each logon. */
-    play_sound(S.win2k || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
+    /* XP too: its short logon sound is for switching back to a session. */
+    play_sound(S.win2k || S.xp || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
     g_free(boot);
     g_free(seen);
     g_free(stamp);
@@ -1068,6 +1071,78 @@ static void tell_welcome(const char *word)
 }
 
 /* WM --------------------------------------------------------------------------- */
+
+/* XP with the Welcome screen turned off: "classic_logon": true in the logon
+ * screen's configuration (greeter/install.sh --classic-logon on). */
+static bool classic_logon(void)
+{
+    Json *config = json_read_file("/etc/win4wine/greeter.json", NULL);
+    Json *value = json_get(config, "classic_logon");
+    bool classic = value && value->type == J_BOOL && json_truthy(config, "classic_logon", false);
+    json_free(config);
+    return classic;
+}
+
+/* XP's Fast User Switching, which needs the Welcome screen. */
+static bool user_switching(void)
+{
+    Json *config = json_read_file("/etc/win4wine/greeter.json", NULL);
+    Json *value = json_get(config, "fast_user_switching");
+    bool off = value && value->type == J_BOOL && !json_truthy(config, "fast_user_switching", true);
+    json_free(config);
+    return !off && !classic_logon();
+}
+
+/* Windows' logon type for the Start menu's Shut Down and Log Off: XP's own
+ * msgina shows the classic dialogs with 0, "Turn off computer" with 1. Without
+ * the tracker's policy it asks for no reason to shut down. */
+static void set_logon_type(void)
+{
+    char *mark = path(S.prefix, "classic-logon", NULL);
+    bool classic = classic_logon(), switching = user_switching(), was = is_file(mark);
+    if (classic || !switching || was) {
+        char *config = read_text("/etc/win4wine/greeter.json");
+        bool tracker = config && g_regex_match_simple("\"shutdown_event_tracker\"\\s*:\\s*true\\s*[,}]", config, 0, 0);
+        const char *values[][3] = {
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "LogonType", classic ? "0" : "1" },
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "LogonType", classic ? "0" : "1" },
+            { "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Reliability", "ShutdownReasonOn", tracker ? "1" : "0" },
+            /* The documented policy: no Disconnect, which is for remote sessions. */
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoDisconnect",
+              classic || !switching ? "1" : "0" },
+            /* What XP's User Accounts writes for Fast User Switching, and the policy. */
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "AllowMultipleTSSessions",
+              switching ? "1" : "0" },
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "HideFastUserSwitching",
+              switching ? "0" : "1" },
+        };
+        bool done = true;
+        for (size_t i = 0; i < G_N_ELEMENTS(values); i++) {
+            char **command = strv_new(S.wine, "reg", "add", values[i][0], "/v", values[i][1], "/t", "REG_DWORD",
+                                      "/d", values[i][2], "/f", NULL);
+            done = run_command(command, S.env, NULL, false, 60) == 0 && done;
+            g_strfreev(command);
+        }
+        if (!done)
+            say("cannot set the logon type: the Start menu keeps its Shut Down dialog");
+        else if (classic || !switching)
+            g_file_set_contents(mark, "", 0, NULL);
+        else
+            unlink(mark);
+        g_free(config);
+    }
+    g_free(mark);
+}
+
+static void mark_classic(void)
+{
+    char *mark = path(S.ipc, "classic", NULL);
+    if (classic_logon())
+        g_file_set_contents(mark, "", 0, NULL);
+    else
+        unlink(mark);
+    g_free(mark);
+}
 
 static void start_wm(void)
 {
@@ -1233,6 +1308,21 @@ static char **lock_command(void)
         g_free(program);
         return command;
     }
+    /* As XP: without Fast User Switching a lock is the classic one, under the
+     * Welcome screen too. */
+    if (!user_switching()) {
+        char *program = bridge("shell-lock");
+        if (is_executable(program)) {
+            char *assets = xp_assets(), *lang = language();
+            command = screen_shell_lock_command(program, "xp", assets, lang, S.dpi);
+            g_free(lang);
+            g_free(assets);
+        }
+        g_free(program);
+        if (command)
+            return command;
+        say("no classic lock screen: XP's Welcome screen locks instead");
+    }
     char *locker = bridge("xp-lock");
     if (!is_executable(locker))
         say("xp-lock is not built (bridge-wm/build.sh): no lock screen");
@@ -1244,6 +1334,23 @@ static char **lock_command(void)
     }
     g_free(locker);
     return command;
+}
+
+/* Only xp-lock can be kept waiting (--standby), not the classic shell-lock. */
+static bool keep_lock_waiting(char **lock)
+{
+    return S.xp && lock && g_str_has_suffix(lock[0], "xp-lock");
+}
+
+/* User Accounts (or greeter/install.sh) changed how users log on: without a
+ * new session. */
+static void apply_logon_options(void)
+{
+    mark_classic();
+    set_logon_type();
+    char **lock = lock_command();
+    screen_set_logon(S.guard, lock, keep_lock_waiting(lock), !user_switching());
+    g_strfreev(lock);
 }
 
 /* Screen savers, the lock screen and the permission prompt, once the shell is up. */
@@ -1270,11 +1377,23 @@ static void start_guard(void)
     char **saver = strv_new(S.wine, NULL);
     char **idle_command = S.screen_saver && idle_ok ? strv_new(idle, NULL) : NULL;
     char **agent = agent_command();
+    bool standby = keep_lock_waiting(lock);
+    /* As XP: no sound at a lock or unlock; its logoff sound at Switch User and
+     * its logon sound on the way back. */
+    char *player = bridge("playsound.exe");
+    char **switch_sound = S.xp && is_file(player) ? strv_new(S.wine, player, "WindowsLogoff", NULL) : NULL;
+    char **return_sound = S.xp && is_file(player) ? strv_new(S.wine, player, "WindowsLogon", NULL) : NULL;
+    g_free(player);
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = standby, .switch_sound_command = switch_sound,
+                       .return_sound_command = return_sound, .win7 = S.win7, .batteries = -1,
+                       .logon_config = S.xp ? "/etc/win4wine/greeter.json" : NULL,
+                       .no_switch = S.xp && !user_switching() };
     S.guard = screen_new(&c);
     screen_start(S.guard);
+    g_strfreev(switch_sound);
+    g_strfreev(return_sound);
     g_strfreev(saver);
     g_strfreev(idle_command);
     g_strfreev(agent);
@@ -1626,6 +1745,8 @@ static void use_template(const char *how)
  * failure must not slow down every login. */
 static void add_additions(void)
 {
+    if (S.template && access(S.template, W_OK))
+        return; /* the template of all users: scripts/setup.sh made it whole */
     char *prefix = S.template ? S.template : S.prefix;
     char *pending = path(prefix, ".additions-pending", NULL);
     if (S.xp && !S.wine_waits && is_file(pending)) {
@@ -1805,8 +1926,8 @@ static bool end_requested(Proc *shell)
     wait_welcome(5);
     wait_for_update();
     /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
-     * play them; Windows 2000 plays it at a log off too. */
-    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
+     * play them; XP and Windows 2000 play it at a log off too. */
+    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k && !S.xp ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
         proc_wait(sound, 10); /* the log off sound ends before the session */
@@ -1872,6 +1993,18 @@ static void fallback(void)
     }
 }
 
+/* The wallpaper on the X root window, which XP's explorer covered until it left. */
+static void show_desktop(void)
+{
+    char *program = bridge("win2k-security");
+    if (!S.compositor && is_executable(program)) {
+        char **command = strv_new(program, "--desktop", NULL);
+        spawn(command, "desktop");
+        g_strfreev(command);
+    }
+    g_free(program);
+}
+
 static void run(void)
 {
     if (S.compositor) {
@@ -1888,6 +2021,14 @@ static void run(void)
         watch_monitors();
     }
     Proc *frames = start_frames();
+    if (S.xp) {
+        /* The WM's Ctrl+Alt+Delete (bridge-wm/wm.c): XP's security dialog, from these
+         * files, while the IPC folder says that the logon is classic. */
+        mark_classic();
+        char *assets = xp_assets();
+        S.env = env_set(S.env, "WIN4WINE_CLASSIC", assets);
+        g_free(assets);
+    }
     show_welcome("logon");
     if (!S.compositor) {
         start_wm();
@@ -1942,13 +2083,17 @@ static void run(void)
     if (!locale || !*locale)
         locale = getenv("LANG");
     char **stage_env = g_environ_setenv(g_get_environ(), "WIN4WINE_LOCALE", locale ? locale : "", TRUE);
-    int staged = run_command(command, stage_env, NULL, false, -1);
+    bool all_users = S.template && access(S.template, W_OK); /* staged by scripts/setup.sh */
+    int staged = all_users ? 0 : run_command(command, stage_env, NULL, false, -1);
     g_strfreev(stage_env);
     g_strfreev(command);
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
-    use_template("prepare"); /* with what the stage brought, after an update */
+    if (!all_users)
+        use_template("prepare"); /* with what the stage brought, after an update */
+    if (S.xp)
+        set_logon_type();
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
@@ -1979,6 +2124,7 @@ static void run(void)
         double started = monotonic();
         bool ready = false;
         double missing = -1; /* since when the started shell's taskbar is away */
+        bool left = false;   /* XP's explorer was ended on purpose; the session goes on */
         while (!S.stopping) {
             check_wm("during the session");
             if (im && proc_poll(im))
@@ -2004,6 +2150,15 @@ static void run(void)
             }
             if (ready && has_tray)
                 missing = -1;
+            else if (ready && S.xp && !is_file(S.request) && (left || (proc_poll(shell) && shell->status == 0))) {
+                /* As XP after Task Manager's End Process (exit status 0 in Wine;
+                 * a crash has another): nothing restarts, the windows keep their
+                 * frames and the wallpaper stays. A new explorer may be run. */
+                if (!left)
+                    show_desktop();
+                left = true;
+                missing = -1;
+            }
             else if (ready && (proc_poll(shell) || is_file(S.request)))
                 break; /* The shell exited, or logs off: no waiting for the taskbar. */
             else if (ready && missing < 0)
@@ -2016,9 +2171,11 @@ static void run(void)
                 break;
             /* While the shell starts, its taskbar may get its class or size
              * without an event this client sees; check every second. */
+            if (S.guard && S.xp && screen_logon_changed(S.guard))
+                apply_logon_options();
             double next_due = run_due();
             Proc *procs[] = { S.wm, im, frames, proxy, shell };
-            wait_for(procs, 5, ready && missing < 0 ? next_due : 1);
+            wait_for(procs, 5, ready && missing < 0 && !left ? next_due : 1);
         }
         if (S.stopping)
             break;
@@ -2142,6 +2299,23 @@ static void take_wine(void)
 static bool window_snap(Json *config)
 {
     return json_truthy(config, "window_snap", true);
+}
+
+/* With an install for all users (scripts/system-install.sh), the user's
+ * configuration comes from its .local/session.json: at the first login, and
+ * once for a user who had a prefix in a checkout. */
+static void personal_config(const char *config_path)
+{
+    char *defaults = path(checkout_root(), SYSTEM_CONFIG, NULL);
+    if (is_file(defaults)) {
+        char *w4w = path(checkout_root(), W4W, NULL);
+        char **command = strv_new(w4w, "shared", "personal", defaults, config_path, NULL);
+        if (run_command(command, NULL, NULL, false, -1))
+            say("%s stays as it is", config_path);
+        g_strfreev(command);
+        g_free(w4w);
+    }
+    g_free(defaults);
 }
 
 static void setup(const char *config_path)
@@ -2401,6 +2575,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    bool own_config = config_path;
     if (!config_path)
         config_path = path(g_get_home_dir(), ".config/win4wine/session.json", NULL);
     if (value) {
@@ -2419,6 +2594,8 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     if (setjmp(S.fatal))
         return 1; /* before the session was set up */
+    if (!own_config)
+        personal_config(config_path);
     setup(config_path);
     struct sigaction action = { 0 };
     action.sa_handler = on_signal;

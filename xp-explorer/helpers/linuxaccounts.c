@@ -8,8 +8,8 @@
  * and advapi32 asks it for names of accounts (patch 0282).
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
- * or nologin's, as new ones have: for sharing only (session/account-root.c's
- * rule). Its SID is S-1-5-21-0-0-0-UID, Wine's
+ * or nologin's, as those of earlier versions have: for sharing only
+ * (session/account-root.c's rule). Its SID is S-1-5-21-0-0-0-UID, Wine's
  * computer SID with the uid; the session's user is always -1000, as Wine's
  * token says, and a Linux user with uid 1000 who is not the session's is left
  * out. Administrators are the members of sudo (wheel where there is no sudo,
@@ -577,12 +577,24 @@ NET_API_STATUS WINAPI AccountProviderUserGetInfo(const WCHAR *name, DWORD level,
     return NERR_Success;
 }
 
+/* Notes whether ACCOUNT has a password, for useraccounts.c: only root can read
+ * that from Linux. */
+static void note_password(const struct account *account, BOOL has_password)
+{
+    WCHAR path[64];
+
+    swprintf(path, (sizeof(path) / sizeof(path[0])), L"Software\\win4wine\\SAM\\%lu", rid_of(account));
+    if (has_password) RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, path, L"NoPassword");
+    else RegSetKeyValueW(HKEY_LOCAL_MACHINE, path, L"NoPassword", REG_SZ, L"1", 2 * sizeof(WCHAR));
+}
+
 /* The name and the password of USER_INFO_1 and of the levels after it; the
  * full name is at level 2 and up. */
 NET_API_STATUS WINAPI AccountProviderUserAdd(DWORD level, BYTE *buffer, DWORD *parm_err)
 {
     USER_INFO_2 *info = (USER_INFO_2 *)buffer;
     struct request request = {0};
+    struct account account;
     NET_API_STATUS ret;
 
     if (parm_err) *parm_err = 0;
@@ -593,10 +605,12 @@ NET_API_STATUS WINAPI AccountProviderUserAdd(DWORD level, BYTE *buffer, DWORD *p
     add_line(&request, "fullname", level >= 2 ? info->usri2_full_name : L"");
     add_line(&request, "password", info->usri2_password);
     if ((ret = run_account(&request))) return ret;
+    if (!find_account(info->usri2_name, &account))
+        note_password(&account, info->usri2_password && info->usri2_password[0]);
     return NERR_Success;
 }
 
-NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
+static NET_API_STATUS delete_account(const WCHAR *name, BOOL files)
 {
     struct account account;
     struct request request = {0};
@@ -605,7 +619,7 @@ NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
 
     if (!name) return ERROR_INVALID_PARAMETER;
     if ((ret = find_account(name, &account))) return ret;
-    request.length = sprintf(request.text, "op=delete\n");
+    request.length = sprintf(request.text, files ? "op=delete\nfiles=delete\n" : "op=delete\n");
     add_line(&request, "name", account.name);
     if ((ret = run_account(&request))) return ret;
     /* What Wine's samlib keeps of it (a picture, a password's hint) goes too,
@@ -616,8 +630,22 @@ NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
     return NERR_Success;
 }
 
+/* NetUserDel, which leaves the home folder, as on Windows. */
+NET_API_STATUS WINAPI AccountProviderUserDel(const WCHAR *name)
+{
+    return delete_account(name, FALSE);
+}
+
+/* The same with the home folder and all its files (useraccounts.c's "Delete
+ * Files"). */
+NET_API_STATUS WINAPI AccountProviderUserDelFiles(const WCHAR *name)
+{
+    return delete_account(name, TRUE);
+}
+
 /* The changes SetInfo makes: the password, and the full name. An empty
- * password is no change, except at level 1003, where the helper refuses it. */
+ * password is no change, except at level 1003, where it takes the password
+ * away. */
 NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level, BYTE *buffer, DWORD *parm_err)
 {
     struct account account;
@@ -659,10 +687,11 @@ NET_API_STATUS WINAPI AccountProviderUserSetInfo(const WCHAR *name, DWORD level,
     if (password)
     {
         memset(&request, 0, sizeof(request));
-        request.length = sprintf(request.text, "op=password\n");
+        request.length = sprintf(request.text, password[0] ? "op=password\n" : "op=nopassword\n");
         add_line(&request, "name", account.name);
-        add_line(&request, "password", password);
+        if (password[0]) add_line(&request, "password", password);
         if ((ret = run_account(&request))) return ret;
+        note_password(&account, password[0] != 0);
     }
     if (full)
     {

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -129,7 +130,7 @@ class Guard(unittest.TestCase):
                              f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n' + power)
         temporary.replace(target)
 
-    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False):
+    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, **sounds):
         if agent:
             (self.root / 'fake/agent.mode').write_text(agent)
         self.guard = screen.Screen(
@@ -138,7 +139,7 @@ class Guard(unittest.TestCase):
             lock_command=self.fake('lock') if lock else None,
             logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby,
             agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None,
-            win7=win7)
+            win7=win7, **sounds)
         self.guard.start()
         if agent and not agent.startswith('exit'):
             self.pump(lambda: self.read('agent.args'))
@@ -252,6 +253,61 @@ class Guard(unittest.TestCase):
         self.request()  # asked again while locked
         self.pump(lambda: self.read('lock.in') == ['yield', 'lock'])
         self.assertEqual(len(self.read('lock.args')), 1)
+
+    def test_sounds_only_for_switching(self):
+        played = self.root / 'played'
+        tool = self.root / 'bin/dm-tool'
+        tool.parent.mkdir()
+        tool.write_text('#!/bin/sh\n')
+        tool.chmod(0o755)
+        path = f"{tool.parent}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, PATH=path):
+            def play(word):
+                return ['/bin/sh', '-c', f'echo {word} >> "{played}"']
+
+            def heard():
+                return played.read_text().split() if played.exists() else []
+
+            self.start(switch_sound=play('switch'), return_sound=play('return'))
+            self.request()
+            self.pump(lambda: self.read('lock.args'))
+            self.tell('lock', 'say locked', 'exit 0')
+            self.pump(lambda: not self.locked)
+            self.settle()
+            self.assertEqual(heard(), [])
+            (self.root / 'ipc/lock-request').write_text('switch\n')
+            self.pump(lambda: len(self.read('lock.args')) == 2)
+            self.tell('lock', 'say locked')
+            self.pump(lambda: heard() == ['switch'])
+            self.tell('lock', 'exit 0')
+            self.pump(lambda: heard() == ['switch', 'return'])
+
+    def test_no_switching_only_locks(self):
+        played = self.root / 'played'
+        self.start(switch_sound=['/bin/sh', '-c', f'echo switch >> "{played}"'], no_switch=True)
+        (self.root / 'ipc/lock-request').write_text('switch\n')
+        self.pump(lambda: self.read('lock.args'))
+        self.tell('lock', 'say locked')
+        self.pump(lambda: self.locked)
+        self.settle()
+        self.assertFalse(played.exists())
+
+    def test_logon_options_watched(self):
+        config = self.root / 'etc/greeter.json'
+        config.parent.mkdir()
+        config.write_text('{}')
+        self.start(logon_config=config)
+        self.settle()
+        self.assertFalse(self.guard.logon_changed())
+        (config.parent / 'other').write_text('')
+        self.settle()
+        self.assertFalse(self.guard.logon_changed())
+        temporary = config.parent / 'greeter.json.new'
+        temporary.write_text('{"classic_logon": true}')
+        temporary.replace(config)
+        self.settle()
+        self.assertTrue(self.guard.logon_changed())
+        self.assertFalse(self.guard.logon_changed())
 
     def test_lock_during_saver(self):
         self.start()
