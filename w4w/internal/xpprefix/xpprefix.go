@@ -647,9 +647,13 @@ func installWMP(assets, prefix, wine string, env []string) {
 	}
 	texts := []string{r.Text()}
 	inf := readINF(filepath.Join(source, "wmp.inf"))
-	folder := `%ProgramFiles%\Windows Media Player`
+	// The folders themselves, as XP's setup writes them: most of the values are
+	// REG_SZ, which nobody expands. Among them is App Paths' Path, from which the
+	// player's context menu handler starts it: "Play", the default of .wav and
+	// .avi files, did nothing.
+	folder := `C:\Program Files (x86)\Windows Media Player`
 	// wmp.inf's system32 files are beside wmplayer.exe here.
-	dirs := map[string]string{"11": folder, "16422": "%ProgramFiles%", "49001": "%ProgramFiles%", "49301": folder,
+	dirs := map[string]string{"11": folder, "16422": `C:\Program Files (x86)`, "49001": `C:\Program Files (x86)`, "49301": folder,
 		"24": "C:", "10": "%SystemRoot%"}
 	runonce := []string{`Software\Microsoft\Windows\CurrentVersion\RunOnce`}
 	for _, root := range []string{"HKLM", "HKCR", "HKCU"} {
@@ -675,8 +679,7 @@ func installWMP(assets, prefix, wine string, env []string) {
 		r.Add(verb, "MUIVerb", "Play with Windows Media Player")
 		r.Add(verb+`\command`, Default, player+` /Play "%1"`, "REG_EXPAND_SZ")
 	}
-	// wmp.inf's media icon, expandable: XP's setup writes the folder's path
-	// there, and the shell does not expand %ProgramFiles% in a REG_SZ.
+	// wmp.inf's media icon.
 	for _, key := range []string{`SystemFileAssociations\audio`, `SystemFileAssociations\video`, `Applications\wmplayer.exe`} {
 		r.Add(`HKCR\`+key+`\DefaultIcon`, Default, `%ProgramFiles%\Windows Media Player\wmplayer.exe,-120`, "REG_EXPAND_SZ")
 	}
@@ -693,12 +696,12 @@ func installWMP(assets, prefix, wine string, env []string) {
 // win4wine's patch digest, or the version.
 func WineBuild(wine string) string {
 	install := filepath.Dir(filepath.Dir(xputil.Which(wine)))
-	// "+media3": IE6, Windows Media Player 9 and its Start menu integration.
+	// "+media4": IE6, Windows Media Player 9 and its Start menu integration.
 	if patches := filepath.Join(install, "win4wine-patches"); pyshutil.IsFile(patches) {
 		text, err := xputil.ReadText(patches)
 		must(err)
-		return pystr.Strip(text) + "+media3"
+		return pystr.Strip(text) + "+media4"
 	}
 	out, _, _ := xputil.Capture(nil, 0, nil, false, wine, "--version")
-	return pystr.Strip(out) + "+media3"
+	return pystr.Strip(out) + "+media4"
 }
