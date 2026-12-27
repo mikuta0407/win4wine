@@ -492,3 +492,4 @@ win2k/shell32-external-win2k-no-vista-folders.patch
 speed/edit-wrap-long-paragraph-item-widths.patch
 taskmgr/taskmgr-linux-window-process.patch
 window/winex11-external-owned-window-stays-active.patch
+win7-shell/ntdll-comdlg32-win7-file-dialog-wine-controls.patch

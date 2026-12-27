@@ -1,0 +1,132 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, comdlg32: Wine's file dialog has Wine's Common Controls in Windows 7's programs
+
+Purpose: text typed into the file name of Paint's Open and Save As dialogs
+shows, and the dialog has its places bar.
+Wine before: in the Windows 7 shell's session Windows 7's programs and DLLs
+get Windows 7's Common Controls 6 (shell_comctl32). Wine's own Open dialog
+(GetOpenFileName), which Paint shows from a call of UIRibbon.dll, took the
+classes that only comctl32 has from there too: Windows 7's ComboBoxEx32 held
+Wine's ComboBox, and gave the edit control of the file name no width. The
+text was taken (Enter opened the folder) but not shown; the places bar was
+empty.
+Change: comdlg32 makes this dialog in its own activation context, as it does
+for the item dialog, and the own context of one of Wine's DLLs resolves
+comctl32.dll to Wine's assembly in Windows 7's programs as well.
+Scope: WIN4WINE_SHELL=win7.
+---
+diff --git a/dlls/comdlg32/filedlg.c b/dlls/comdlg32/filedlg.c
+--- a/dlls/comdlg32/filedlg.c
++++ b/dlls/comdlg32/filedlg.c
+@@ -68,6 +68,7 @@
+ #include "filedlgbrowser.h"
+ #include "shlwapi.h"
+ 
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
+@@ -339,6 +340,8 @@
+     HRSRC hRes;
+     HANDLE hDlgTmpl = 0;
+     WORD templateid;
++    ULONG_PTR cookie = 0;
++    BOOL own_context = FALSE;
+ 
+     /* test for missing functionality */
+     if (fodInfos->ofnInfos->Flags & UNIMPLEMENTED_FLAGS)
+@@ -388,6 +391,15 @@
+       fodInfos->HookMsg.sharevistring = RegisterWindowMessageW(SHAREVISTRINGW);
+     }
+ 
++    /* win4wine: in the Windows 7 shell's session the dialog is made in
++     * comdlg32's own activation context, as the item dialog is (itemdlg.c):
++     * Windows 7's programs and DLLs have Windows 7's Common Controls (ntdll's
++     * shell_comctl32), and a caller's context (UIRibbon.dll's, from which
++     * Paint opens files) gave this dialog their ComboBoxEx32 around Wine's
++     * ComboBox, which left the file name's edit control no width. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && COMDLG32_hActCtx != INVALID_HANDLE_VALUE)
++        own_context = ActivateActCtx(COMDLG32_hActCtx, &cookie);
++
+     if (fodInfos->unicode)
+       lRes = DialogBoxIndirectParamW(COMDLG32_hInstance,
+                                      template,
+@@ -400,6 +412,7 @@
+                                      fodInfos->ofnInfos->hwndOwner,
+                                      FileOpenDlgProc95,
+                                      (LPARAM) fodInfos);
++    if (own_context) DeactivateActCtx(0, cookie);
+     if (fodInfos->ole_initialized)
+         OleUninitialize();
+ 
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3288,8 +3288,15 @@
+ }
+ 
+ /* whether PATH is a PE file that is not a Wine builtin */
++static BOOL pe_file( const WCHAR *path, BOOL builtin );
+ static BOOL native_pe_file( const WCHAR *path )
+ {
++    return pe_file( path, FALSE );
++}
++
++/* whether PATH is a PE file, one of Wine's (BUILTIN) or not */
++static BOOL pe_file( const WCHAR *path, BOOL builtin )
++{
+     static const char builtin_signature[] = "Wine builtin DLL";
+     UNICODE_STRING nt_name;
+     OBJECT_ATTRIBUTES attr;
+@@ -3306,7 +3313,7 @@
+     {
+         if (!NtReadFile( file, 0, NULL, NULL, &io, header, sizeof(header), &offset, NULL ) &&
+             io.Information == sizeof(header) && header[0] == 'M' && header[1] == 'Z')
+-            native = memcmp( header + 0x40, builtin_signature, sizeof(builtin_signature) - 1 ) != 0;
++            native = !memcmp( header + 0x40, builtin_signature, sizeof(builtin_signature) - 1 ) == !!builtin;
+         NtClose( file );
+     }
+     RtlFreeUnicodeString( &nt_name );
+@@ -3345,8 +3352,24 @@
+ /* whether the active activation context is that of a native Windows DLL's own
+  * manifest. A program's own DLL is not one: .NET's System.Windows.Forms.dll has
+  * a manifest for the whole program, whose controls are Wine's. */
++static BOOL module_context( BOOL builtin );
+ static BOOL native_module_context(void)
+ {
++    return module_context( FALSE );
++}
++
++/* Whether the active activation context is the own manifest of one of Wine's
++ * DLLs: comdlg32 shows its file dialogs in its own. They are Wine's code and
++ * take Wine's Common Controls, in Windows 7's programs too (shell_comctl32):
++ * Windows 7's ComboBoxEx32 around Wine's ComboBox gave the file name's edit
++ * control no width in Paint's Open dialog. */
++static BOOL builtin_module_context(void)
++{
++    return module_context( TRUE );
++}
++
++static BOOL module_context( BOOL builtin )
++{
+     ACTIVATION_CONTEXT_DETAILED_INFORMATION *info;
+     struct _ACTIVATION_CONTEXT *context = NULL;
+     SIZE_T size = 0;
+@@ -3361,7 +3384,7 @@
+         {
+             size_t len = wcslen( info->lpRootManifestPath );
+             ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
+-                  windows_place( info->lpRootManifestPath, len ) && native_pe_file( info->lpRootManifestPath );
++                  windows_place( info->lpRootManifestPath, len ) && pe_file( info->lpRootManifestPath, builtin );
+         }
+         RtlFreeHeap( GetProcessHeap(), 0, info );
+     }
+@@ -3474,7 +3497,7 @@
+         wcscpy( path + dir, L"comctl32.dll" );
+     }
+     else if (kind == WIN4WINE_SHELL_WIN7 && ((native_module_context() && !builtin_comctl32( image, dir )) ||
+-                                             windows_program( image )))
++                                             (windows_program( image ) && !builtin_module_context())))
+     {
+         /* A Windows 7 DLL that another program loaded (the shell's DLLs in its file
+          * dialogs) binds to Windows 7's Common Controls 6, the program to Wine's;
