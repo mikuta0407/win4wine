@@ -181,7 +181,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 ```text
 LightDM ─ logon screen (greeter/)
    └─ the shell's session (session/supervisor.c)
-        ├─ Wine 11.0 + 411 patches (wine/patches/)
+        ├─ Wine 11.0 + patches (wine/patches/)
         │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)
@@ -207,10 +207,10 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
   sounds, keyboard layouts, XP's own notification area icons, the Start menu's left column, Internet Explorer 6 and
   Windows Media Player 9, the welcome screen while the shell starts, caption animation and small icons, Arch Linux
   support, `xp.sh` and more.
-- [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in Wine 0094).
+- [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in the Wine patch `dlls-win7-shell-imports`).
 - [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
 - [yuyukkuri](https://github.com/yuyukkuri): the Windows 2000 shell (PR #14, the base of its extraction, prefix, Wine patches, logon screen and more).
-- [JAAYapps](https://github.com/JAAYapps): the Windows 7 Magnifier (PR #44, Wine 0113 and 0255).
+- [JAAYapps](https://github.com/JAAYapps): the Windows 7 Magnifier (PR #44, Wine patches `dlls-win7-magnifier` and `win32u-external-alpha-zero-layered`).
 - [leap0x7b](https://github.com/leap0x7b): Linux applications' notifications (libnotify) shown as the shell's balloons (`session/notify.c`) and tray icon fixes (PR #45), and fixes for X11 window focus and decorations (PR #37).
 - [chrisnew](https://github.com/chrisnew) (Christian R.; [LunaticOS](https://github.com/chrisnew/LunaticOS)): the WM in C (`bridge-wm/wm.c`), ghost windows and End Program for programs that do not answer, frames for Linux dialogs, full screen, Alt+Tab's order, Wine fixes (marked "LunaticOS" in docs/patches.md), USB sticks and disc images, network drives and sharing, user accounts and access rights, printers, screen savers and the lock screen, and more.
 

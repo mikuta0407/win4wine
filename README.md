@@ -181,7 +181,7 @@ cd ~/win4wine
 ```text
 LightDM ─ ログオン画面 (greeter/)
    └─ シェルのセッション (session/supervisor.c)
-        ├─ Wine 11.0 + 446 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + パッチ (wine/patches/)
         │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
@@ -206,10 +206,10 @@ LightDM ─ ログオン画面 (greeter/)
 - [AshesTom](https://github.com/AshesTom) さん（[フォーク](https://github.com/AshesTom/win4wine)）: XP の画面のプロパティ、
   サウンド、キーボードの配列、通知領域の XP のアイコン、スタートメニューの左の列、Internet Explorer 6 と Windows Media Player 9、
   起動中のようこそ画面、タイトルバーのアニメーションと小さいアイコン、Arch Linux への対応、`xp.sh` など。
-- [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine 0094 の NdrStubCall3）。
+- [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine のパッチ `dlls-win7-shell-imports` の NdrStubCall3）。
 - [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
 - [yuyukkuri](https://github.com/yuyukkuri) さん: Windows 2000 のシェル（PR #14。取り出し、prefix、Wine のパッチ、ログオン画面などの元になりました）。
-- [JAAYapps](https://github.com/JAAYapps) さん: Windows 7 の拡大鏡（PR #44。Wine 0113 と 0255）。
+- [JAAYapps](https://github.com/JAAYapps) さん: Windows 7 の拡大鏡（PR #44。Wine のパッチ `dlls-win7-magnifier` と `win32u-external-alpha-zero-layered`）。
 - [leap0x7b](https://github.com/leap0x7b) さん: Linux のアプリの通知（libnotify）をシェルのバルーンで出す仕組み（`session/notify.c`）とトレイアイコンの修正（PR #45）、X11 のウィンドウのフォーカスと枠の修正（PR #37）。
 - [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストウィンドウと「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスクイメージ、ネットワークドライブと共有、ユーザーアカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
 

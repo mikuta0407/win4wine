@@ -42,8 +42,8 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 
 - ReactOS の DLL は `syswow64` に置きます（shell32 などは KnownDlls なので、exe の隣は探されません）。prefix 全体では
   Wine の DLL のまま（DllOverrides の `builtin`）にし、`ros-explorer.exe` だけに AppDefaults で `native` を使わせます。
-  Common Controls 6 は `C:\ros\comctl32.dll` に置き、ros-explorer.exe だけがそれを使います（Wine のパッチ 0148。Windows 7 の
-  0127 と同じ仕組み）。`winsxs` の Wine のアセンブリはそのままで、ほかのプログラムは Wine の Common Controls 6 を使います
+  Common Controls 6 は `C:\ros\comctl32.dll` に置き、ros-explorer.exe だけがそれを使います（Wine のパッチ `ntdll-external-reactos-comctl32`。Windows 7 の
+  `ntdll-external-win7-comctl32` と同じ仕組み）。`winsxs` の Wine のアセンブリはそのままで、ほかのプログラムは Wine の Common Controls 6 を使います
   （以前は Wine のファイルを置き換えていたため、ほかの 32bit のアプリでボタンやエディットが作られませんでした）。
 - ReactOS の explorer は、`HKLM\...\Winlogon` の `Shell` に自分のファイル名があるときだけシェルになります。`ros-explorer.exe` にします。
 - COM の登録などは、ReactOS の shell32、browseui、shdocvw 自身の `DllRegisterServer` に書かせます（32bit の view）。
@@ -78,7 +78,7 @@ session.json（`~/.config/win4wine/reactos-session.json`）の `"shell": "reacto
 
 - `C:\ros\ros-explorer.exe` を起動し、`w4w reactos stage` を使います。XP のようこそ画面は出しません。
 - `WIN4WINE_FOLDER_SHELL` を設定します。ReactOS のシェルはコントロール パネル、検索、Win+E、ショートカットの「リンク先を開く」を
-  `explorer.exe` の起動で開きますが、この prefix の explorer.exe は Wine のデスクトップの管理です。パッチ 0090 で、Wine の explorer は
+  `explorer.exe` の起動で開きますが、この prefix の explorer.exe は Wine のデスクトップの管理です。パッチ `explorer-external-folder-shell` で、Wine の explorer は
   そうした起動を ros-explorer.exe に渡します。
 - `WIN4WINE_SWITCHER=reactos` を設定し、proxy は Alt+Tab の窓を ReactOS の形（`appswitch.c`）で描きます。
 
@@ -93,7 +93,7 @@ explorer はツールバーの配置を保存しないので（ReactOS 自身の
 
 既定はクラシックですが、ReactOS の 3 つのテーマも選べます。`scripts/setup.sh --shell reactos --theme lautus`（`lunar`、`mizu`）、
 または `.local/bin/w4w reactos theme PREFIX lautus`。テーマは Wine の uxtheme が描きます（`prefix/theme-settings.c` の
-`msstyles` で当てます）。ReactOS のテーマのスタートボタンは負の余白を持つので、Wine のパッチ 0091 で余白の負の値を読めるようにしました。
+`msstyles` で当てます）。ReactOS のテーマのスタートボタンは負の余白を持つので、Wine のパッチ `uxtheme-negative-theme-margins` で余白の負の値を読めるようにしました。
 
 ## ログイン画面（任意）
 
@@ -120,7 +120,7 @@ ReactOS の msgina.dll のダイアログ（「Ctrl-Alt-Delete キーを押し�
 - 「ヘルプとサポート」とプリンターの設定は Wine にその部品が無いので使えません。ネットワーク接続は ReactOS のものが Linux の
   インターフェイスと NetworkManager につながります（[architecture.md](architecture.md)）。
 - コントロール パネルの「フォルダ オプション」は `rundll32.exe shell32.dll,Options_RunDLL 0` を起動します。Wine の shell32 にはその入口が
-  無いので、Wine の 0372 が `C:\ros\ros-rundll32.exe`（`w4w reactos stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
+  無いので、Wine の `rundll32-shell32-entry-points` が `C:\ros\ros-rundll32.exe`（`w4w reactos stage` が置く Wine の 32 ビットの rundll32 の複製。ReactOS の
   shell の DLL を使います）で動かし直し、ReactOS のダイアログが開きます。「表示」タブの「詳細設定」の一覧は、ReactOS の
   セットアップが書く項目（ISO の `registry.inf`）を `w4w reactos stage` が prefix に入れます。
 - XP と Windows 7 の部品のうち、Microsoft のメディアから取るもの（Jet 4.0 と DAO、MIDI の音色 `gm.dls`、Internet Explorer 6 の
