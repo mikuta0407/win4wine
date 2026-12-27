@@ -1,5 +1,5 @@
 // Package xputil has what the XP prefix commands (create, stage, extras,
-// migrate, xp-prefix, pins) share beyond the phase 1 packages: Python's
+// migrate, pins) share beyond the phase 1 packages: Python's
 // read_text/write_text, running programs as their subprocess.run calls
 // did (raising on failure), and regedit imports from a named temporary
 // file as their tempfile.TemporaryDirectory() blocks wrote them.
@@ -62,13 +62,6 @@ func Run(env []string, check bool, timeout time.Duration, cmd ...string) int {
 // RunQuiet is Run with stdout and stderr to /dev/null.
 func RunQuiet(env []string, check bool, timeout time.Duration, cmd ...string) int {
 	status, err := winerun.Run(winerun.Opts{Env: env, Check: check, Timeout: timeout, Quiet: true}, cmd...)
-	Must(err)
-	return status
-}
-
-// RunNoStdout is Run with stdout=DEVNULL.
-func RunNoStdout(env []string, check bool, timeout time.Duration, cmd ...string) int {
-	status, err := winerun.Run(winerun.Opts{Env: env, Check: check, Timeout: timeout, Stdout: winerun.Discard}, cmd...)
 	Must(err)
 	return status
 }
