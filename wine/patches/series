@@ -508,3 +508,4 @@ win7-shell/user32-win7-ordinal-2002.patch
 win7-shell/wineboot-win7-session-info.patch
 win7-shell/comctl32-win7-shell-controls-in-programs.patch
 win7-shell/kernelbase-win7-about-version.patch
+wine-fixes/win32u-surrogate-pairs.patch

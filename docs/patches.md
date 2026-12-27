@@ -137,6 +137,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ole32-single-writer-storage` | ole32, coml2: 書き手 1 つで読み手を許す直接モードの複合ファイル（`STGM_DIRECT_SWMR`）の作成と `IDirectWriterLock` を実装する。Windows 7 の付箋がこのファイルを作れず、起動してすぐ終わっていた（結果は Windows 7 と 2 プロセスのプローブで比べた） | なし |
 | `kernel32-unregister-recovery-callback` | kernel32: `UnregisterApplicationRecoveryCallback` を実装する（S_OK を返すだけ。登録のほうも何もしない）。Windows 7 の付箋が、閉じるときに落ちていた | なし |
 | `msdrm-window-protected` | msdrm: `DRMIsWindowProtected` を実装する（保護された窓は無いと答える）。Windows 7 の Snipping Tool が、切り取った直後に落ちていた | なし |
+| `win32u-surrogate-pairs` | win32u, winex11, gdi32: サロゲート ペア（U+10000 以上の文字）を 1 文字として幅を計算し、描く。前は半分ずつフォントを引いて、必ず「□□」になっていた（ファイル名の「𠮷」、Windows 7 の電卓の「1/x」のキー）。フォントに無い文字は「□」1 つになる | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
