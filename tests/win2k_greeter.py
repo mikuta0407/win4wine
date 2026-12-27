@@ -32,6 +32,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+import screens  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / '.local/bridge'
 GREETER = os.environ.get('WIN4WINE_WIN2K_GREETER', str(BRIDGE / 'win2k-greeter'))
@@ -161,126 +164,30 @@ class Programs(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
 
 
-def pixels(path):
-    """The rows of a PNG file as ImageMagick tells them (RGB)."""
-    done = subprocess.run(['convert', str(path), '-depth', '8', 'rgb:-'], capture_output=True, check=True)
-    stride = len(done.stdout) // SIZE[1]
-    return [done.stdout[y * stride:(y + 1) * stride] for y in range(SIZE[1])]
-
-
-TOOLS = all(shutil.which(tool) for tool in ('Xvfb', 'xdotool', 'import', 'convert', 'xprop', 'xwininfo'))
-
-
-class Display(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.dir = Path(temporary.name)
-        read, write = os.pipe()
-        self.server = subprocess.Popen(['Xvfb', '-displayfd', str(write), '-screen', '0', '%dx%dx24' % SIZE,
-                                        '-nolisten', 'tcp', '-noreset'], pass_fds=[write],
-                                       stderr=subprocess.DEVNULL)
-        os.close(write)
-        self.addCleanup(self.stop, self.server)
-        self.display = ':' + os.read(read, 16).decode().strip()
-        os.close(read)
-        self.env = dict(os.environ, DISPLAY=self.display, HOME=str(self.dir / 'home'))
-        self.env.pop('XAUTHORITY', None)
-
-    @staticmethod
-    def stop(process):
-        if process and process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
-
-    def tool(self, *command):
-        return subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=30).stdout
-
-    def xdo(self, *words):
-        subprocess.run(['xdotool', *map(str, words)], env=self.env, check=True, timeout=30)
-        time.sleep(0.4)
-
-    def wait_for(self, condition, what):
-        end = time.monotonic() + 20
-        while not condition():
-            self.assertLess(time.monotonic(), end, what)
-            time.sleep(0.05)
-
-    def check(self, name, **state):
-        """The screen is the library's picture of STATE."""
-        state = dict({'domain': self.host, 'can_sleep': True}, **state)
-        shown = self.dir / f'{name}.png'
-        # The caret of an edit blinks (and stays as it was under a message): either of its two pictures.
-        blinking = state.get('focus') in (USERNAME, PASSWORD, 1953, 1954)
-        wanted = []
-        for caret in (True, False) if blinking else (True,):
-            expected = self.dir / f'{name}-expected-{caret}.png'
-            render(expected, **dict(state, caret=caret))
-            wanted.append(pixels(expected))
-        end = time.monotonic() + 5
-        while True:
-            subprocess.run(['import', '-window', 'root', str(shown)], env=self.env, check=True, timeout=30)
-            got = pixels(shown)
-            if got in wanted:
-                return
-            if time.monotonic() > end:
-                break
-            time.sleep(0.2)
-        want = wanted[-1]
-        kept = ROOT / '.local/win2k-greeter'
-        kept.mkdir(exist_ok=True)
-        shutil.copy(shown, kept / f'{name}-shown.png')
-        shutil.copy(expected, kept / f'{name}-expected.png')
-        rows = [y for y in range(len(got)) if got[y] != want[y]]
-        self.fail(f'{name}: the screen is not the picture of {state}: rows {rows[0]}-{rows[-1]} differ '
-                  '(.local/win2k-greeter)')
-
-    def centre(self, control, **state):
-        """A point on a control of the dialog."""
-        info = render(self.dir / 'g.png', **state)
-        x, y, w, h = info['outer']
-        for py in range(y + h - 1, y, -2):
-            points = [[px, py] for px in range(x, x + w, 2)]
-            hits = render(self.dir / 'g.png', **dict(state, points=points))['hits']
-            if hits.count(control) > 4:
-                found = [p for p, hit in zip(points, hits) if hit == control]
-                return found[len(found) // 2][0], py - 4
-        self.fail(f'no control {control}')
-
-
 @unittest.skipIf(Path('/etc/win4wine/win2k-greeter.json').is_file(), 'the greeter is set up on this computer')
-@unittest.skipUnless(TOOLS, 'no Xvfb, xdotool or ImageMagick')
-class Greeter(Display):
+@unittest.skipUnless(screens.TOOLS, 'no Xvfb, xdotool or ImageMagick')
+class Greeter(screens.Greeter):
+    NAME = 'win2k-greeter'
+    render = staticmethod(render)
+
     def setUp(self):
         super().setUp()
         self.fake = {'users': [{'name': 'anna', 'display': 'Anna Lee', 'password': 'apw',
                                 'session': 'win2k-shell-wayland'},
                                {'name': 'ben', 'password': 'b pw', 'session': 'xp-shell'}],
                      'sessions': ['win2k-shell', 'win2k-shell-wayland', 'xp-shell'], 'default': 'win2k-shell',
-                     'can_suspend': True, 'log': str(self.dir / 'log')}
+                     'can_suspend': True}
         self.host = socket.gethostname()
-        self.greeter = None
 
     def start(self, *options, **changes):
-        self.fake.update(changes)
-        (self.dir / 'fake.json').write_text(json.dumps(self.fake))
-        self.greeter = subprocess.Popen([GREETER, '--assets', str(ASSETS), '--lang', LANG, *options],
-                                        env=dict(self.env, WIN4WINE_GREETER_FAKE=str(self.dir / 'fake.json')),
-                                        stderr=subprocess.DEVNULL)
-        self.addCleanup(self.stop, self.greeter)
-        self.wait_for(lambda: 'win2k-greeter' in self.tool('xwininfo', '-root', '-children'), 'the window')
-        time.sleep(0.5)
+        self.launch(GREETER, '--assets', str(ASSETS), '--lang', LANG, *options, **changes)
 
-    def logged(self, lines):
-        """What the stand-in for LightDM was asked to do, once the greeter got to it."""
-        end = time.monotonic() + 5
-        while self.log() != lines and time.monotonic() < end:
-            time.sleep(0.1)
-        self.assertEqual(self.log(), lines)
-
-    def log(self):
-        path = self.dir / 'log'
-        return path.read_text().splitlines() if path.exists() else []
+    def check(self, name, **state):
+        """The screen is the library's picture of STATE."""
+        state = dict({'domain': self.host, 'can_sleep': True}, **state)
+        # The caret of an edit blinks (and stays as it was under a message): either of its two pictures.
+        blinking = state.get('focus') in (USERNAME, PASSWORD, 1953, 1954)
+        self.compare(name, state, blinking)
 
     def test_passwords(self):
         self.start()
@@ -379,22 +286,14 @@ class Greeter(Display):
         self.logged(['suspend', 'restart'])
 
     def test_the_usual_greeter_where_it_cannot_run(self):
-        usual = self.dir / 'bin/lightdm-gtk-greeter'
-        usual.parent.mkdir()
-        usual.write_text('#!/bin/sh\necho "the usual greeter $*"\n')
-        usual.chmod(0o755)
-        env = dict(self.env, PATH=f'{usual.parent}:{os.environ["PATH"]}')
-        done = subprocess.run([GREETER, '--assets', str(self.dir / 'none')], env=env, capture_output=True, text=True)
-        self.assertEqual((done.returncode, done.stdout), (0, 'the usual greeter \n'))
-        self.assertIn('win2k-greeter: the logon screen is not available (missing', done.stderr)
-        env.pop('DISPLAY')
-        done = subprocess.run([GREETER, '--assets', str(ASSETS)], env=env, capture_output=True, text=True)
-        self.assertEqual(done.stdout, 'the usual greeter \n')
-        self.assertIn('cannot start (no display)', done.stderr)
+        self.assertIn('win2k-greeter: the logon screen is not available (missing',
+                      self.usual_greeter(GREETER, '--assets', str(self.dir / 'none')))
+        self.assertIn('cannot start (no display)',
+                      self.usual_greeter(GREETER, '--assets', str(ASSETS), DISPLAY=None))
 
 
-@unittest.skipUnless(TOOLS, 'no Xvfb, xdotool or ImageMagick')
-class Security(Display):
+@unittest.skipUnless(screens.TOOLS, 'no Xvfb, xdotool or ImageMagick')
+class Security(screens.Display):
     """Ctrl+Alt+Delete's dialog in the session: what it asks of the session through the IPC directory."""
 
     def start(self):
@@ -404,8 +303,7 @@ class Security(Display):
                                         str(ASSETS), '--lang', LANG, '--logon-time', '1797000000'], env=self.env,
                                        stderr=subprocess.DEVNULL)
         self.addCleanup(self.stop, self.dialog)
-        self.wait_for(lambda: 'win2k-security' in self.tool('xwininfo', '-root', '-children'), 'the window')
-        time.sleep(0.5)
+        self.wait_for_window('win2k-security')
 
     def ended(self):
         self.assertEqual(self.dialog.wait(timeout=10), 0)

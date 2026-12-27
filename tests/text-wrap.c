@@ -1,23 +1,15 @@
 /* Print where DrawText's DT_WORDBREAK ends each line, for self-chosen Japanese
- * and mixed strings at several widths. Usage: text-wrap [COM1]
+ * and mixed strings at several widths. Usage: text-wrap [COM1|FILE]
  * A line's end is found by comparing the pixels of its row band with the
  * prefix drawn on one line; only the break offsets are printed. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include "probe-output.h"
 
-static HANDLE out = INVALID_HANDLE_VALUE;
 static HDC dc, line_dc;
 static DWORD *bits, *line_bits;
 enum { W = 640, H = 200 };
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
 
 static HDC surface(DWORD **pixels)
 {
@@ -60,7 +52,7 @@ static int first_line(const WCHAR *text, int length, int width, int height)
     return -1;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
     static const WCHAR *texts[] = {
         L"\x5b9f\x884c\x3059\x308b\x30d7\x30ed\x30b0\x30e9\x30e0\x540d\x3001\x307e\x305f\x306f\x958b\x304f\x30d5\x30a9\x30eb\x30c0\x3084\x30c9\x30ad\x30e5\x30e1\x30f3\x30c8\x540d\x3001\x30a4\x30f3\x30bf\x30fc\x30cd\x30c3\x30c8 \x30ea\x30bd\x30fc\x30b9\x540d\x3092\x5165\x529b\x3057\x3066\x304f\x3060\x3055\x3044\x3002",
@@ -73,20 +65,7 @@ int main(int argc, char **argv)
     HFONT font;
     TEXTMETRICW metrics;
 
-    if (argc > 1 && !_strnicmp(argv[1], "COM", 3))
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 && argv[1][0] != '-' ? argv[1] : NULL)) return 2;
     dc = surface(&bits);
     line_dc = surface(&line_bits);
     lf.lfHeight = -12;
@@ -96,7 +75,7 @@ int main(int argc, char **argv)
     SelectObject(dc, font);
     SelectObject(line_dc, font);
     GetTextMetricsW(dc, &metrics);
-    if (argc > 1 && !strcmp(argv[1], "--widths"))
+    if (argc > 1 && !wcscmp(argv[1], L"--widths"))
     {
         for (unsigned t = 0; t < ARRAYSIZE(texts); t++)
         {
@@ -110,7 +89,7 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (!strcmp(argv[argc - 1], "--pairs"))
+    if (!wcscmp(argv[argc - 1], L"--pairs"))
     {
         /* Single-byte x and y after a double-byte character, the natural
          * break between them: 6 = broken there, 5 = before x. */
@@ -135,7 +114,7 @@ int main(int argc, char **argv)
         emit("TEXTWRAP complete\r\n");
         return 0;
     }
-    if (!strcmp(argv[argc - 1], "--triples"))
+    if (!wcscmp(argv[argc - 1], L"--triples"))
     {
         /* pp, p and n with the natural break before n: where does it go? */
         static const WCHAR *triples[] = {
@@ -161,7 +140,7 @@ int main(int argc, char **argv)
         emit("TEXTWRAP complete\r\n");
         return 0;
     }
-    if (!strcmp(argv[argc - 1], "--chars"))
+    if (!wcscmp(argv[argc - 1], L"--chars"))
     {
         /* For each character c: does a line break before it (start) or after
          * it (end) where it would fall naturally between two hiragana? */

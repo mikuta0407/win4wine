@@ -5,42 +5,12 @@
  * The same self-authored program runs on Wine and on the reference XP
  * machine; only public USER/GDI APIs are used and only masks are written. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
+#include "probe-output.h"
 
 static DWORD rgb(COLORREF color)
 {
     return (GetRValue(color) << 16) | (GetGValue(color) << 8) | GetBValue(color);
-}
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
-
-static void open_output(const WCHAR *target)
-{
-    out = CreateFileW(target, GENERIC_WRITE, 0, NULL,
-                      wcsncmp(target, L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING, 0, NULL);
-    if (out != INVALID_HANDLE_VALUE && !wcsncmp(target, L"COM", 3))
-    {
-        DCB dcb = {.DCBlength = sizeof(dcb)};
-        COMMTIMEOUTS timeouts = {.WriteTotalTimeoutConstant = 2000};
-        GetCommState(out, &dcb);
-        dcb.BaudRate = CBR_115200;
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.fOutxCtsFlow = dcb.fOutxDsrFlow = FALSE;
-        dcb.fRtsControl = RTS_CONTROL_ENABLE;
-        dcb.fDtrControl = DTR_CONTROL_ENABLE;
-        SetCommState(out, &dcb);
-        SetCommTimeouts(out, &timeouts);
-    }
 }
 
 static int verify(void)
@@ -118,14 +88,8 @@ int wmain(int argc, WCHAR **argv)
     HBITMAP bitmap;
 
     if (argc > 1 && !wcscmp(argv[1], L"--verify"))
-    {
-        int result;
-        if (argc > 2) open_output(argv[2]);
-        result = verify();
-        if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
-        return result;
-    }
-    if (argc > 1) open_output(argv[1]);
+        return open_output(argc > 2 ? argv[2] : NULL) ? verify() : 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     dc = CreateCompatibleDC(NULL);
     info.bmiHeader.biSize = sizeof(info.bmiHeader);
     info.bmiHeader.biWidth = 64;
@@ -166,6 +130,5 @@ int wmain(int argc, WCHAR **argv)
             }
         }
     emit("FRAMECONTROL complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     return 0;
 }

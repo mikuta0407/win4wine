@@ -1,21 +1,12 @@
 /* Draw a few theme parts with alpha onto black and print the pixels, which
- * are then the theme manager's premultiplied colours. Usage: part-black [COM1]
+ * are then the theme manager's premultiplied colours. Usage: part-black [COM1|FILE]
  * Public uxtheme calls only. */
 #include <windows.h>
 #include <uxtheme.h>
-#include <stdio.h>
 #include <string.h>
+#include "probe-output.h"
 
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
-
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
     static const struct { const WCHAR *cls; int part, state, width, height; } parts[] = {
         {L"Button", 2, 5, 13, 13}, {L"Button", 3, 5, 13, 13}, {L"Button", 1, 1, 24, 23}, {L"Window", 18, 1, 21, 21},
@@ -23,20 +14,7 @@ int main(int argc, char **argv)
     HWND hwnd;
     char line[4096];
 
-    if (argc > 1)
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     hwnd = CreateWindowA("STATIC", "", WS_POPUP, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
     emit("PARTBLACK\r\n");
     for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
