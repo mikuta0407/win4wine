@@ -1,0 +1,159 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: The ribbon's quick access toolbar in the title bar
+
+Purpose: Windows 7's Paint and WordPad.
+Before: their quick access toolbar (save, undo, redo) was not shown.
+UIRibbon.dll does not draw it by itself: it leaves an object in a property of
+the window and Windows 7's uxtheme asks it while it draws the frame.
+Change: the themed frame lets that object lay out and draw the toolbar
+between the icon and the title, answer hit tests and take the mouse, as
+recorded from Paint on Windows 7 SP1 (a hook that logged the calls; nothing
+was disassembled). The object is used only when it is UIRibbon.dll's and on
+the window's thread.
+Scope: WIN4WINE_SHELL=win7, 64-bit programs, themes with a visual style.
+---
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -33,6 +33,7 @@
+ static BOOL themed_tool_window(DWORD exstyle);
+ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target);
+ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint);
++static BOOL themed_frame(HWND hwnd);
+ 
+ struct caption_region
+ {
+@@ -103,6 +104,95 @@
+     return msg == WM_WINDOWPOSCHANGED && !(pos->flags & (SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_HIDEWINDOW));
+ }
+ 
++/* The part of a title bar that a ribbon draws: Windows 7's quick access
++ * toolbar. UIRibbon.dll leaves an object in a property of its window, and
++ * uxtheme asks it while it draws the frame (recorded on Windows 7 SP1 in
++ * Paint); a ribbon that is never asked draws the toolbar in a band of its own
++ * below the title bar. Coordinates are the window's. Part 0 is the toolbar
++ * right of the icon; the ribbon implements no other. */
++#ifdef _WIN64
++struct ribbon_caption
++{
++    const struct ribbon_caption_vtbl
++    {
++        void *unknown0;
++        HRESULT (WINAPI *layout)(struct ribbon_caption *, int part, void *unknown, const RECT *available, RECT *used,
++                                 void *unknown2);
++        BOOL (WINAPI *draw)(struct ribbon_caption *, int part, HDC hdc);
++        HRESULT (WINAPI *hit_test)(struct ribbon_caption *, int part, POINT point, LONG *hit);
++        HRESULT (WINAPI *mouse)(struct ribbon_caption *, int part, BOOL inside, UINT msg, WPARAM wparam, POINT point,
++                                LPARAM unknown); /* 1: handled */
++    } *vtbl;
++};
++
++static struct ribbon_caption *get_ribbon_caption(HWND hwnd)
++{
++    struct ribbon_caption *ribbon;
++    HMODULE dll, module;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !(dll = GetModuleHandleW(L"uiribbon.dll"))) return NULL;
++    if (GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) return NULL;
++    if (!(ribbon = GetPropW(hwnd, (const WCHAR *)0xa91c))) return NULL;
++    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                            (const WCHAR *)ribbon->vtbl, &module) || module != dll) return NULL;
++    return ribbon;
++}
++
++static BOOL ribbon_caption_layout(HWND hwnd, const RECT *available, RECT *used)
++{
++    struct ribbon_caption *ribbon = get_ribbon_caption(hwnd);
++    void *unknown[8] = {0};
++
++    SetRectEmpty(used);
++    return ribbon && ribbon->vtbl->layout(ribbon, 0, NULL, available, used, unknown) == S_OK && !IsRectEmpty(used);
++}
++
++static void ribbon_caption_draw(HWND hwnd, HDC hdc)
++{
++    struct ribbon_caption *ribbon = get_ribbon_caption(hwnd);
++    if (ribbon) ribbon->vtbl->draw(ribbon, 0, hdc);
++}
++
++static LRESULT ribbon_caption_hit(HWND hwnd, POINT point)
++{
++    struct ribbon_caption *ribbon = get_ribbon_caption(hwnd);
++    LONG hit = HTNOWHERE;
++
++    if (!ribbon || ribbon->vtbl->hit_test(ribbon, 0, point, &hit) != S_OK) return HTNOWHERE;
++    return hit;
++}
++
++static BOOL ribbon_caption_mouse(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++    struct ribbon_caption *ribbon;
++    POINT point = {0, 0};
++    RECT window;
++
++    if (msg != WM_NCMOUSELEAVE && (msg < WM_NCMOUSEMOVE || msg > WM_NCMBUTTONDBLCLK)) return FALSE;
++    if (!(ribbon = get_ribbon_caption(hwnd)) || !themed_frame(hwnd)) return FALSE;
++    GetWindowRect(hwnd, &window);
++    if (msg != WM_NCMOUSELEAVE)
++    {
++        point.x = (short)LOWORD(lparam);
++        point.y = (short)HIWORD(lparam);
++    }
++    point.x -= window.left;
++    point.y -= window.top;
++    if (msg == WM_NCMOUSEMOVE)
++    {
++        TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd};
++        TrackMouseEvent(&track);
++    }
++    return ribbon->vtbl->mouse(ribbon, 0, msg != WM_NCMOUSELEAVE && wparam == HTBORDER, msg, wparam, point, 0) == 1;
++}
++#else
++/* Not recorded in a 32-bit program */
++static BOOL ribbon_caption_layout(HWND hwnd, const RECT *available, RECT *used) { return FALSE; }
++static void ribbon_caption_draw(HWND hwnd, HDC hdc) { }
++static LRESULT ribbon_caption_hit(HWND hwnd, POINT point) { return HTNOWHERE; }
++static BOOL ribbon_caption_mouse(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) { return FALSE; }
++#endif
++
+ static LRESULT CALLBACK caption_region_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+ {
+     struct caption_region *region = find_region(hwnd);
+@@ -119,6 +209,7 @@
+         return CallWindowProcW(original, hwnd, msg, wparam, lparam);
+     }
+ 
++    if (ribbon_caption_mouse(hwnd, msg, wparam, lparam)) return 0;
+     if (msg == WM_THEMECHANGED) region->shape_part = 0;
+     result = CallWindowProcW(original, hwnd, msg, wparam, lparam);
+     if ((msg == WM_WINDOWPOSCHANGED || msg == WM_STYLECHANGED || msg == WM_DPICHANGED ||
+@@ -643,6 +734,11 @@
+     hit = caption_button_hit(hwnd, theme, point, original, tool);
+     if (hit == HTNOWHERE && frames) hit = themed_frame_hit(hwnd, theme, point, original, tool);
+     CloseThemeData(theme);
++    if (hit == HTNOWHERE || hit == HTCAPTION)
++    {
++        LRESULT ribbon = ribbon_caption_hit(hwnd, point);
++        if (ribbon != HTNOWHERE) return ribbon;
++    }
+     if (hit != HTNOWHERE) return hit;
+     /* Elsewhere the caption beside the buttons, and the classic frame */
+     border_x = frame_width(style, FALSE);
+@@ -972,6 +1068,17 @@
+             text.right = part.left - 2;
+         }
+     }
++    if (icon && !tool)
++    {
++        RECT available, used;
++
++        SetRect(&available, text.left - 1, 0, text.right - 1, caption.bottom);
++        if (ribbon_caption_layout(hwnd, &available, &used))
++        {
++            ribbon_caption_draw(hwnd, dc);
++            text.left = used.right;
++        }
++    }
+     /* The caption font of SPI_GETNONCLIENTMETRICS, which applying the theme
+      * set: above 96 DPI the theme's point size converted again would be a
+      * pixel larger than XP's (10pt is 17 pixels at 120 DPI, XP's caption 16). */

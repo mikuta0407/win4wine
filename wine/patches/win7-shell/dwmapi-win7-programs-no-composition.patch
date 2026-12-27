@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi: No composition for Windows 7's programs in its shell
+
+Purpose: Windows 7's Paint and WordPad.
+Before: only w7-explorer.exe was told that there is no desktop composition,
+as on Windows 7 Basic. Paint's and WordPad's ribbon was told there is and
+moved itself down by the height of a glass title bar, which left an empty
+band below the title bar.
+Change: DwmIsCompositionEnabled gives FALSE to every program that does not
+declare support for Windows 8.1 or later, where composition is always on;
+those keep Wine's answer.
+Scope: WIN4WINE_SHELL=win7.
+---
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -33,23 +33,24 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
+ 
+-/* Windows 7's shell (w7-explorer.exe) in win4wine's session: as on Windows 7
+- * Basic, there is no desktop composition, so it chooses its basic looks (the
+- * taskbar's window list shows as "BasicMenuMode", not over glass). */
+-static BOOL win7_shell_process(void)
++/* Windows 7's shell and programs in win4wine's session: as on Windows 7
++ * Basic, there is no desktop composition, so they choose their basic looks
++ * (the taskbar's window list shows as "BasicMenuMode", not over glass; a
++ * ribbon leaves no room for a glass title bar). A program that declares
++ * support for Windows 8.1 or later, where composition is always on, keeps
++ * Wine's answer: GetVersionEx tells the others 6.2 at most. */
++static BOOL win7_basic_process(void)
+ {
+-    static int shell = -1;
++    static int basic = -1;
+ 
+-    if (shell < 0)
++    if (basic < 0)
+     {
+-        WCHAR path[MAX_PATH];
+-        DWORD len = GetModuleFileNameW( NULL, path, MAX_PATH );
+-        const WCHAR *name = path + len;
++        OSVERSIONINFOW version = {sizeof(version)};
+ 
+-        while (name > path && name[-1] != '\\' && name[-1] != '/') name--;
+-        shell = win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsicmp( name, L"w7-explorer.exe" );
++        basic = win4wine_shell() == WIN4WINE_SHELL_WIN7 && GetVersionExW( &version ) &&
++                (version.dwMajorVersion < 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion < 3));
+     }
+-    return shell;
++    return basic;
+ }
+ 
+ /**********************************************************************
+@@ -65,7 +66,7 @@
+         return E_INVALIDARG;
+ 
+     *enabled = FALSE;
+-    if (win7_shell_process())
++    if (win7_basic_process())
+         return S_OK;
+     version.dwOSVersionInfoSize = sizeof(version);
+     if (!RtlGetVersion(&version))

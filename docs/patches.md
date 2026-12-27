@@ -389,6 +389,8 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `win32u-external-win7-icon-size-dpi` | win32u: Windows 7 のシェルでは、大きいアイコンの寸法（SM_CXICON）を DPI に合わせる（`win32u-external-xp-dpi` は XP と同じ 32 に固定していた）。125% でタスクバーが 48 ピクセルになり、時計に日付も出る（参照用の Windows 7 と同じ高さ） | Windows 7 のシェル |
 | `win32u-external-win7-menu-bitmap-alpha` | win32u: メニューの項目のビットマップがアルファを持つとき（32bit の DIB セクション）、アルファで重ねて描き、選択中も反転しない。デスクトップのメニューの「画面の解像度」と「個人設定」のアイコンが、黒い下地で出て、マウスを乗せると色が反転していた | Windows 7 のシェル |
 | `ntdll-comdlg32-win7-file-dialog-wine-controls` | ntdll, comdlg32: Wine の「開く」「名前を付けて保存」（`GetOpenFileName`）を comdlg32 自身の activation context で作り、Wine の DLL 自身の context では Windows 7 のプログラムの中でも comctl32 を Wine のものにする。ペイントは UIRibbon.dll の中からこのダイアログを呼ぶので、Windows 7 の ComboBoxEx32 が Wine の ComboBox を抱え、ファイル名の入力欄の幅が 0 になっていた（打った文字が見えない。場所の一覧も空） | あり（`WIN4WINE_SHELL=win7`） |
+| `dwmapi-win7-programs-no-composition` | dwmapi: Windows 7 のシェルでは、Windows 8.1 以降への対応を宣言していないすべてのプログラムに、DwmIsCompositionEnabled が FALSE を返す（Windows 7 ベーシックと同じ。前は w7-explorer.exe だけ）。ペイントとワードパッドのリボンが、ガラスのタイトルバーの分だけ下がって空の帯を残していた | あり（`WIN4WINE_SHELL=win7`） |
+| `uxtheme-win7-ribbon-title-bar` | uxtheme: ペイントとワードパッドのクイック アクセス ツール バーをタイトルバーに出す。UIRibbon.dll が窓のプロパティに置くオブジェクトに、枠を描くときの配置と描画、当たり判定、マウスを任せる（呼び出しは Windows 7 SP1 のペイントで記録した） | あり（`WIN4WINE_SHELL=win7`、64bit のプログラム） |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 
