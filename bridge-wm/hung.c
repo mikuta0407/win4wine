@@ -204,6 +204,8 @@ static void read_listed(void)
         for (i = 0; i < before_count; ++i) if (before[i].hwnd == entry->hwnd) entry->since = before[i].since;
     }
     fclose(file);
+    /* A window that answered since counts its closes from the start again. */
+    for (i = 0; i < ARRAYSIZE(closed); ++i) if (closed[i].hwnd && !find_listed(closed[i].hwnd)) closed[i].hwnd = NULL;
 }
 
 static void write_ghosts(void)

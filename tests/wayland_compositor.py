@@ -23,6 +23,8 @@ applications):
 - pids.tsv: the process of an X client and of a Wayland client (foot, when installed)
 - "kill ID PID": ends the window's process only when PID is that process
 - the pointer from an X window into a Wayland window: X knows where it went
+- a Wine window that does not answer: in hung.tsv after the user turned to it, its ghost in its place
+  until it answers, with the keyboard and where the ghost was moved to
 - hung.tsv: a Linux window that does not answer after "close", until it answers or goes
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
@@ -685,9 +687,9 @@ def run(d, ipc):
         for c in stopped:
             command(f'close {c}')
         wait(lambda: sorted(hung()) == sorted(stopped), 'hung: the stopped windows', 4, show=hung)
-        assert hung()[xid] == ['0', '2', '0'], hung()
+        assert hung()[xid] == ['0', '1', '0'], hung()
         command(f'close {xid}')
-        wait(lambda: hung()[xid] == ['0', '3', '0'], 'hung: asked again', 4, show=hung)
+        wait(lambda: hung()[xid] == ['0', '2', '0'], 'hung: asked again', 4, show=hung)
         until = time.monotonic() + 11  # wlroots gives a ping up after 10 seconds
         while time.monotonic() < until:
             assert sorted(hung()) == sorted(stopped), ('hung: still stopped', hung())
@@ -702,6 +704,48 @@ def run(d, ipc):
         for client in clients.values():
             client.kill()
             client.wait(10)
+
+    # A Wine window whose thread hangs: pinged when it becomes active, listed
+    # with its HWND, then covered by the ghost that the proxy names in
+    # ghosts.tsv, until it answers.
+    client = subprocess.Popen([sys.executable, '-c', XPING, '0x9a'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=dict(os.environ, DISPLAY=d.get_display_name()))
+    ghost = None
+    try:
+        wine = d.create_resource_object('window', int(client.stdout.readline()))
+        wid = f'{wine.id:x}'
+        wait(lambda: focus() == wine.id, 'ghost: the Wine window is active', show=focus)
+        time.sleep(1.5)
+        assert not hung(), ('ghost: it answers', hung())
+        client.send_signal(signal.SIGSTOP)
+        click(350, 350)
+        wait(lambda: hung() == {wid: ['9a', '0', '0']}, 'ghost: listed', 4, show=hung)
+        (ipc / 'ghosts.tsv').write_text('9b 9a\n')
+        ghost = make('ghost', 300, 300, 200, 100, cls='Ghost', hwnd=0x9b)
+        wait(lambda: hung() == {wid: ['9a', '0', '1']} and focus() == ghost.id, 'ghost: in its place, active', 4,
+             show=lambda: (hung(), focus()))
+        wait(lambda: stacking().index(wine.id) < stacking().index(ghost.id), 'ghost: above', 4, show=stacking)
+        ghost.configure(x=420, y=360)
+        d.flush()
+        wait(lambda: geometry(ghost)[:2] == (420, 360), 'ghost: moved', 4, show=lambda: geometry(ghost))
+        client.send_signal(signal.SIGCONT)
+        wait(lambda: not hung() and focus() == wine.id and geometry(wine)[:2] == (420, 360),
+             'ghost: the window is back where it was', 4, show=lambda: (hung(), focus(), geometry(wine)))
+        ghost.destroy()
+        ghost = None
+        d.flush()
+        # A ghost that goes first (the program was ended) leaves nothing behind.
+        client.send_signal(signal.SIGSTOP)
+        click(450, 400)
+        wait(lambda: wid in hung(), 'ghost: listed again', 4, show=hung)
+        client.kill()
+        wait(lambda: not hung(), 'ghost: the ended program goes', 4, show=hung)
+    finally:
+        if ghost:
+            ghost.destroy()
+            d.flush()
+        client.kill()
+        client.wait(10)
     mine.unmap(); d.flush()
     wait(lambda: f'{mine.id:x}' not in pids(), 'pids.tsv: the unmapped window goes', show=pids)
 
@@ -719,7 +763,8 @@ print(w.id, flush=True)
 sys.stdin.read()
 '''
 
-XPING = '''from Xlib import X, display
+XPING = '''import sys
+from Xlib import X, Xatom, display
 from Xlib.protocol import event
 d = display.Display()
 root = d.screen().root
@@ -727,6 +772,11 @@ w = root.create_window(300, 300, 200, 100, 0, X.CopyFromParent, X.InputOutput, X
                        background_pixel=0x208040)
 w.set_wm_name('xping')
 w.set_wm_protocols([d.intern_atom('WM_DELETE_WINDOW'), d.intern_atom('_NET_WM_PING')])
+if len(sys.argv) > 1:  # stands for a Wine window with this HWND
+    w.set_wm_normal_hints(flags=3, x=300, y=300, width=200, height=100)
+    w.change_property(d.intern_atom('_MOTIF_WM_HINTS'), d.intern_atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
+    w.change_property(d.intern_atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, b'App')
+    w.change_property(d.intern_atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [int(sys.argv[1], 16)])
 w.map()
 d.sync()
 print(w.id, flush=True)
