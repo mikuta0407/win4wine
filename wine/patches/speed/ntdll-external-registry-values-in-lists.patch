@@ -8,9 +8,10 @@ draws. For each DLL the load order asked two keys for two or three names,
 nearly all of them missing: another 190 while XP's Explorer starts.
 Change: who asks for the second value of a key gets it from a list with all
 that follow, up to 32 KB, kept until some value or key changes anywhere (the
-counts of 0425). enum_key_value has an information class for that; the
-protocol stays as it is. The load order reads its two keys that way and looks
-the names up itself; after a change it asks for the time of the key first.
+counts of ntdll-external-registry-remembered). enum_key_value has an
+information class for that; the protocol stays as it is. The load order reads
+its two keys that way and looks the names up itself; after a change it asks
+for the time of the key first.
 Evidence: 360 fewer requests for each folder window.
 tests/registry-values-list.sh: classes, buffer sizes, two keys in turn,
 changes meanwhile, rights: as without the lists. tests/dll-overrides-change.c:

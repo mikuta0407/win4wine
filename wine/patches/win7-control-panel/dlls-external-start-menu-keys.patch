@@ -17,21 +17,22 @@ menu whatever window has the foreground; closing the menu with Escape
 leaves the taskbar active. The Start menu opens for a Windows key pressed
 and released with no other key or button between them, whatever windows
 got the press and the release.
-Wine before: the Start button (Wine's themed button, 0066) stayed pushed,
-and the taskbar, which takes a pushed button for an open menu, closed the
-menu that was not open at the next Windows key: every other press did
-nothing (also on master). When the menu was open, the task list of
-0029 took the foreground for the taskbar first, which closed the menu,
-and the taskbar then opened it again. 0029 handed the foreground to the
-top-level window of the first window registered with
+Wine before: the Start button (Wine's themed button,
+comctl32-external-start-button) stayed pushed, and the taskbar, which takes
+a pushed button for an open menu, closed the menu that was not open at the
+next Windows key: every other press did nothing (also on master). When the
+menu was open, the task list of win32u-external-task-list-keys took the
+foreground for the taskbar first, which closed the menu, and the taskbar
+then opened it again. win32u-external-task-list-keys handed the foreground
+to the top-level window of the first window registered with
 RegisterShellHookWindow; ReactOS's tray icons (stobject, SystemTray_Main)
-register a hidden window before the taskbar's task switcher, so after
-Escape closed the menu the hidden window kept the foreground and
-Ctrl+Esc reached no window until a click. And 0029 kept the Windows key's
-press in the process that got it: when Win+D activated another process's
-window the release went there, and a later release in the first process
-found the other keys' toggles as they were (D pressed twice since) and
-opened the Start menu.
+register a hidden window before the taskbar's task switcher, so after Escape
+closed the menu the hidden window kept the foreground and Ctrl+Esc reached
+no window until a click. And win32u-external-task-list-keys kept the Windows
+key's press in the process that got it: when Win+D activated another
+process's window the release went there, and a later release in the first
+process found the other keys' toggles as they were (D pressed twice since)
+and opened the Start menu.
 Change: Win4WineStartButton leaves its pushed state at WM_KILLFOCUS in the
 Windows 7 shell's session. A Windows key that reaches the open Start menu
 (DV2ControlHost, XP's or Windows 7's) posts the task list without taking

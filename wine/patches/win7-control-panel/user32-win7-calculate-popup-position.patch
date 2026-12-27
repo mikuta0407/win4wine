@@ -13,8 +13,8 @@ TPM_VERTICAL), to the alignment's side first, then the other side, then
 the other axis, taking only places where it fits. Flags outside 0x1fdff
 fail with ERROR_INVALID_FLAGS; a NULL anchor, size or result fails
 without an error code.
-Wine before: patch 0094's CalculatePopupWindowPosition aligned and
-clamped to the monitor only, so the flyout covered the taskbar.
+Wine before: patch dlls-win7-shell-imports's CalculatePopupWindowPosition
+aligned and clamped to the monitor only, so the flyout covered the taskbar.
 Change: the measured rules, TPM_WORKAREA and the function's declaration
 in winuser.h. Tests (all 1260 measured cases match).
 Scope: every prefix.

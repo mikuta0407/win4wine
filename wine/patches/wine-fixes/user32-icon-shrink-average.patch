@@ -9,8 +9,8 @@ of 4 and 24 bpp with random pixels, made at 16x16 and 20x20 with
 CreateIconFromResourceEx): at 16x16 the color plane is the 2x2 box
 average of the source with truncating division, every pixel; at 20x20
 XP blends a little differently, but an area-weighted average is close
-(mean error 19 against 71 to 76 before). PR 0176 measured the same 2:1
-average on Windows 2000.
+(mean error 19 against 71 to 76 before). PR comctl32-listview-tile-view
+measured the same 2:1 average on Windows 2000.
 Wine before: one StretchDIBits under the DC's default BLACKONWHITE mode,
 which ANDs the dropped rows and columns and crushes most colors to black.
 Change: a shrunken icon's color plane is the area-weighted average of

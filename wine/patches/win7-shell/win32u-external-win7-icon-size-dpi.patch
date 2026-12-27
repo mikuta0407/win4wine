@@ -5,9 +5,9 @@ Purpose: Windows 7's taskbar grows at 125% and 150%.
 Windows behavior: Windows 7 at 120 DPI with large taskbar icons has a 48-pixel
 taskbar (40 at 96 DPI), 40-pixel icons and both lines of the clock
 (reference VM, localres/win7ref/dpi120-large-taskbar.png).
-Wine before: 0061 keeps SM_CXICON and SM_CYICON at 32 at any DPI, which is
-XP's behaviour, for every external shell. Windows 7's taskbar stayed 40 pixels
-high at 120 DPI and the clock lost its date.
+Wine before: win32u-external-xp-dpi keeps SM_CXICON and SM_CYICON at 32 at any
+DPI, which is XP's behaviour, for every external shell. Windows 7's taskbar
+stayed 40 pixels high at 120 DPI and the clock lost its date.
 Change: the Windows 7 shell gets Wine's own scaled value (40 at 120 DPI).
 Evidence: Windows 7 session at 120 DPI: taskbar 40 pixels before, 48 after;
 40 at 96 DPI as before.

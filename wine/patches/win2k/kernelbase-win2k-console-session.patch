@@ -15,8 +15,9 @@ powercfg.cpl's CPL_INIT failed right after GetPwrCapabilities.
 Change: in the Windows 2000 shell's session ProcessIdToSessionId reports
 session 1, Wine's console session, as 0. The server, the tokens and the
 object namespace (\Sessions\1) are unchanged. With it Power Options
-opens, lists Windows 2000's schemes and saves them through patch 0305's
-powrprof, and the session applies them to Linux as for XP.
+opens, lists Windows 2000's schemes and saves them through patch
+dlls-power-options-to-linux's powrprof, and the session applies them to
+Linux as for XP.
 Scope: the Windows 2000 shell's session only (win4wine_shell()); XP's
 powercfg.cpl does not check the session.
 ---

@@ -5,15 +5,17 @@ Purpose: the Hardware tab of Windows 7's Mouse (devmgr.dll in Wine's
 control.exe) stayed empty.
 Windows behavior: a DLL's manifest asking for Common Controls 6 gets them,
 the user controls (Edit) included.
-Wine before (with patch 0127): a Windows 7 DLL asking for Common Controls 6
-in its own manifest's context was sent to C:\w7\comctl32.dll, Windows 7's
-copy. In a program whose DllOverrides load comctl32 builtin (Wine's own
-programs in the Windows 7 session, control.exe among them) that path loaded
-Wine's comctl32 version 5, which registers no Edit class: the page's Edit
-control could not be created and the page was left empty.
+Wine before (with patch ntdll-external-win7-comctl32): a Windows 7 DLL
+asking for Common Controls 6 in its own manifest's context was sent to
+C:\w7\comctl32.dll, Windows 7's copy. In a program whose DllOverrides load
+comctl32 builtin (Wine's own programs in the Windows 7 session, control.exe
+among them) that path loaded Wine's comctl32 version 5, which registers no
+Edit class: the page's Edit control could not be created and the page was
+left empty.
 Change: such a program (AppDefaults\<exe>\DllOverrides, else DllOverrides,
 comctl32 = builtin) keeps Wine's Common Controls 6 for the DLLs too.
-Scope: Windows 7 shell session only (patch 0127's redirection).
+Scope: Windows 7 shell session only (patch ntdll-external-win7-comctl32's
+redirection).
 ---
  dlls/ntdll/loader.c | 61 ++++++++++++++++++++++++++++++++++++++++--
  1 file changed, 59 insertions(+), 2 deletions(-)

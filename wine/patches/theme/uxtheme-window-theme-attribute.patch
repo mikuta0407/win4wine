@@ -14,9 +14,9 @@ and the caption is empty.
 Wine before: the function was a stub (E_NOTIMPL), and the frame showed
 the window text and its icon.
 Change: the options are kept in a window property and the frame is
-redrawn; the external shell's themed frame (0069) leaves out the text
-with WTNCA_NODRAWCAPTION and the icon with WTNCA_NODRAWICON. uxtheme.h
-gets WTA_OPTIONS and the WTNCA_* flags.
+redrawn; the external shell's themed frame (uxtheme-external-window-frames)
+leaves out the text with WTNCA_NODRAWCAPTION and the icon with
+WTNCA_NODRAWICON. uxtheme.h gets WTA_OPTIONS and the WTNCA_* flags.
 Evidence: Windows 7 SP1 x64 explorer.exe calls it with 8 bytes for its
 folder window; with the change its caption is empty when active and
 inactive, and the caption buttons follow the activation.

@@ -12,8 +12,9 @@ provider returns FALSE when it adds no pages.
 Wine before: both were stubs that abort the caller.
 Change: the installer leaves every request to the default handling, and
 the provider adds no pages. (Wine writes the network adapters' devices
-itself, patches 0322 to 0324; the genuine 32-bit netcfgx.dll still serves
-the Windows shells' own property pages.)
+itself, patches setupapi-reactos-network-adapters,
+setupapi-win7-network-components, setupapi-xp-network-adapters; the genuine
+32-bit netcfgx.dll still serves the Windows shells' own property pages.)
 Scope: netcfgx.dll.
 ---
  dlls/netcfgx/main.c       | 17 +++++++++++++++++

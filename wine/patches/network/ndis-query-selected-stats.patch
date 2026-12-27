@@ -8,9 +8,10 @@ IOCTL_NDIS_QUERY_SELECTED_STATS (0x17000e) with the list of OIDs XP asks
 with IOCTL_NDIS_RESERVED7 (traced: the same fourteen, OID_OPTIONAL flags
 and the connected time item among them); ntddndis.h has the answer as
 NDIS_STATISTICS_VALUE entries, {OID, size, value} one after another, the
-layout patch 0335 writes for RESERVED7.
-Wine before (patch 0335): only IOCTL_NDIS_QUERY_GLOBAL_STATS and
-IOCTL_NDIS_RESERVED7; the request failed, and the Status window with it.
+layout patch ndis-xp-connection-statistics writes for RESERVED7.
+Wine before (patch ndis-xp-connection-statistics): only
+IOCTL_NDIS_QUERY_GLOBAL_STATS and IOCTL_NDIS_RESERVED7; the request failed,
+and the Status window with it.
 Change: IOCTL_NDIS_QUERY_SELECTED_STATS is answered as RESERVED7 is.
 Scope: ndis.sys.
 ---

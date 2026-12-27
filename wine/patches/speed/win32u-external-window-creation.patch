@@ -1,14 +1,15 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u, user32, server: Create the windows of a folder with less work
 
-Purpose: as 0425; a folder window has some forty child windows.
+Purpose: as ntdll-external-registry-remembered; a folder window has some forty
+child windows.
 Wine before: each child that was created or destroyed updated the state of its
 toplevel window. Hidden windows were asked to repaint. Every event of every
 window went to the server for WinEvent hooks, whether anybody had asked for it
 or not, and the bridge was told of all controls though it follows toplevel
 windows only. A window's owner, the default keyboard layout and the windows
-that hear of new icons (0417) were looked up each time, and each wait for
-input set the process's idle event again.
+that hear of new icons (win32u-external-shared-window-icons) were looked up
+each time, and each wait for input set the process's idle event again.
 Change: these requests are left out where the answer is known or not needed.
 The server keeps the owner in the window's shared memory, and the events that
 were ever hooked in the shared page. SetWinEventHook takes a private flag,

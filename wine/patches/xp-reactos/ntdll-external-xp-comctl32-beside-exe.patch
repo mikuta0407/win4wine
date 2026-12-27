@@ -4,9 +4,9 @@ Subject: [PATCH] ntdll: let a shell process's own comctl32 stand in for SxS redi
 Purpose: run XP's Display Properties (rundll32 with desk.cpl and
 themeui.dll) on XP's common controls 6 alone, as XP Explorer runs, so that
 its property sheet, buttons and combo boxes are themed.
-Wine before (with patch 0022): XP's comctl32 beside the executable was
-loaded, but the modules' manifests also loaded Wine's common controls 6,
-which created the property sheet with classic buttons.
+Wine before (with patch ntdll-external-comctl32-search): XP's comctl32 beside
+the executable was loaded, but the modules' manifests also loaded Wine's
+common controls 6, which created the property sheet with classic buttons.
 Change: with the opt-in, when the executable's folder has a comctl32.dll,
 skip the SxS redirection for comctl32; the normal search finds that copy.
 Evidence: tests/windows-folder-comctl32.c, 32-bit and 64-bit, gets Common
@@ -14,11 +14,12 @@ Controls 6 and creates its controls from C:\windows as from another folder
 (before, version 5.81 and none of them); Notepad and Registry Editor run from
 C:\windows have their controls.
 Scope: only in the XP shell's session (WIN4WINE_EXTERNAL_SHELL without
-WIN4WINE_SHELL; 0148 serves ReactOS's shell) and with a native comctl32.dll
-beside the executable (C:\xp\xp-explorer.exe and C:\windows\rundll32.exe
-here). In the Windows directory only rundll32.exe counts: the XP shell's
-32-bit comctl32.dll there is for it alone, and Wine's own programs beside it
-(64-bit Notepad and Registry Editor, 32-bit winhlp32) keep their manifest's.
+WIN4WINE_SHELL; ntdll-external-reactos-comctl32 serves ReactOS's shell) and
+with a native comctl32.dll beside the executable (C:\xp\xp-explorer.exe and
+C:\windows\rundll32.exe here). In the Windows directory only rundll32.exe
+counts: the XP shell's 32-bit comctl32.dll there is for it alone, and Wine's
+own programs beside it (64-bit Notepad and Registry Editor, 32-bit winhlp32)
+keep their manifest's.
 ---
  dlls/ntdll/loader.c | 39 ++++++++++++++++++++++++++++++++++++++-
  1 file changed, 38 insertions(+), 1 deletion(-)

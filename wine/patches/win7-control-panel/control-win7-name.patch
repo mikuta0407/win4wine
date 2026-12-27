@@ -10,14 +10,15 @@ Microsoft.NetworkAndSharingCenter".
 Wine before: control.exe passed "/name ..." to Control_RunDLL as a file.
 Change: in the Windows 7 shell's session, "/name NAME [/page PAGE]" opens
 the item with the Open Control Panel object (IOpenControlPanel::Open,
-Wine patch 0381).
+Wine patch shell32-win7-open-control-panel).
 Applets with Windows 7's shell32: "control /applet INDEX "FILE"
-PARAMETERS" (private to Wine patch 0386) runs a Control Panel applet in
-this process, as Control_RunDLL runs it on Windows 7 (CPL_STARTWPARMSW,
-CPL_STARTWPARMSA, then CPL_DBLCLK). 0386 runs it in the prefix's copy
+PARAMETERS" (private to Wine patch shell32-win7-cp-item-commands) runs a
+Control Panel applet in this process, as Control_RunDLL runs it on Windows 7
+(CPL_STARTWPARMSW, CPL_STARTWPARMSA, then CPL_DBLCLK).
+shell32-win7-cp-item-commands runs it in the prefix's copy
 C:\w7\w7-control.exe, which gets Windows 7's DLLs: Windows 7's own
-Control_RunDLL loads no applet in Wine (it returns after reading the
-token's elevation type).
+Control_RunDLL loads no applet in Wine (it returns after reading the token's
+elevation type).
 Scope: Windows 7 shell only (win4wine_shell() == WIN4WINE_SHELL_WIN7).
 ---
  programs/control/Makefile.in |   2 +-

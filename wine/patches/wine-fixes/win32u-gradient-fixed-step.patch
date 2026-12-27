@@ -10,7 +10,8 @@ with GRADIENT_FILL_RECT_H and _V into a 32 bpp DIB, six runs of 37 to
 channel advances by a 16.16 fixed-point step rounded down, value =
 ((v0 << 16) + pos * floor(((v1 - v0) << 16) / len)) >> 24. This model
 gives every one of the 1271 pixels; the exact interpolation Wine used
-misses 23 of them by one, the rounded 8.8 step of PR 0181 misses 474.
+misses 23 of them by one, the rounded 8.8 step of PR user32-align-rects
+misses 474.
 Change: the 32 and 24 bpp rectangle gradients use that step, kept within
 0 to 255. With it, the probe's output under Wine is identical to XP's.
 The dithered 16 and 8 bpp paths and triangles are unchanged.

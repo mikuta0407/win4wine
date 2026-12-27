@@ -13,8 +13,8 @@ folder set private had its own list, and what was inside kept its rights.
 Change: the folder first (SetNamedSecurityInfoW with the DACL and the
 protection flags), then a walk of its children (FindFirstFileW):
 - each child is looked at without being followed (NtQueryInformationByName,
-  FileStatLxInformation, 0170); a symbolic link or a mount point is skipped
-  without an error;
+  FileStatLxInformation, ntdll-query-information-by-name); a symbolic link or a
+  mount point is skipped without an error;
 - when the list opens the folder up (an inheriting allow for someone other
   than the owner, CREATOR OWNER, SYSTEM and Administrators), dot files and files
   with several hard links are skipped; closing changes them too;

@@ -9,9 +9,9 @@ brushes until it is called with NULL; DrawCaptionTemp, DrawEdge and the
 other drawing functions use them meanwhile. Windows 2000's desk.cpl sets
 the scheme's 29 colours, calls DrawCaptionTempW with DC_GRADIENT for the
 three sample captions, and restores them (+relay trace).
-Wine before (patch 0016): the colours were kept in user32 only, for
-GetSysColor and GetSysColorBrush; DrawCaptionTempW draws in win32u with
-the system's colours, so the samples' captions kept the colours in use.
+Wine before (patch user32-sys-colors-temp): the colours were kept in user32
+only, for GetSysColor and GetSysColorBrush; DrawCaptionTempW draws in win32u
+with the system's colours, so the samples' captions kept the colours in use.
 Change: user32 hands the colours to win32u too (a new
 NtUserCallTwoParam code), which uses them, with brushes and pens of their
 own, for the process until they are restored.

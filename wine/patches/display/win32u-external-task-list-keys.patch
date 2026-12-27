@@ -12,15 +12,15 @@ Change: when a key message is removed from the queue, a Windows key
 release after its press with no other key message in between, and with
 no other key still down, and a Ctrl+Esc press (without Shift or Alt; the
 press is not delivered) post HSHELL_TASKMAN to the windows with the
-Win4WineShellHook property (0026), after handing the foreground to the
-first one's top-level window: this process has the input, and XP's own
-SetForegroundWindow for the Start menu is refused otherwise. A Windows key
-press counts as new unless one came within the last second, because a
-press that a window manager replays after its grab arrives with the key
-already down in Wine's key state. Whether the Windows key was alone is
-told by the desktop's key toggles, which the server flips at each press
-as it gets it, a hotkey's press too: kept at a new Windows key press, a
-key whose toggle changed by the release means it was not alone. (Win+R's
+Win4WineShellHook property (user32-shell-hook-subscriptions), after handing
+the foreground to the first one's top-level window: this process has the
+input, and XP's own SetForegroundWindow for the Start menu is refused
+otherwise. A Windows key press counts as new unless one came within the last
+second, because a press that a window manager replays after its grab arrives
+with the key already down in Wine's key state. Whether the Windows key was
+alone is told by the desktop's key toggles, which the server flips at each
+press as it gets it, a hotkey's press too: kept at a new Windows key press,
+a key whose toggle changed by the release means it was not alone. (Win+R's
 release of R goes to the thread with the keyboard, which may already be
 the Run dialog's own and take it after the desktop's thread took the
 Windows key's release; counting key messages in this process then posted

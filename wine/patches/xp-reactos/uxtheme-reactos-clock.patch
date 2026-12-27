@@ -6,10 +6,10 @@ minute's text over the last.
 Windows behavior: ReactOS's clock (base/shell/explorer/trayclock.cpp)
 takes its font and colour from the Clock theme part on WM_THEMECHANGED
 and erases its background with DrawThemeParentBackground.
-Wine before: patch 0080 subclasses the external shell's clock for XP's,
-whose theme handle is gone after SetWindowTheme: the subclass takes
-WM_ERASEBKGND and paints the background with WM_PRINTCLIENT to the
-notification area. ReactOS's notification area does not handle
+Wine before: patch uxtheme-external-clock subclasses the external shell's
+clock for XP's, whose theme handle is gone after SetWindowTheme: the
+subclass takes WM_ERASEBKGND and paints the background with WM_PRINTCLIENT
+to the notification area. ReactOS's notification area does not handle
 WM_PRINTCLIENT, so in the ReactOS shell nothing erased the clock: each
 minute's time was drawn over the previous one.
 Change: the subclass is not installed in the ReactOS shell.

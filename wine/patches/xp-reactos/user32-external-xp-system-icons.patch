@@ -2,7 +2,8 @@ From: Codex <codex@localhost>
 Subject: [PATCH] user32: XP's system icons in the XP shell session
 
 Purpose: show XP's application, error, warning, question and information
-icons in the XP shell session, as patch 0133 does for Windows 7.
+icons in the XP shell session, as patch user32-external-win7-system-icons
+does for Windows 7.
 Windows behavior: XP's user32.dll holds them as icon groups 100 to 105; a
 class's small icon made from IDI_APPLICATION is its 32x32 image scaled
 down by picking pixels (compared with xpcmp.exe's caption on the reference
@@ -11,8 +12,9 @@ VM's probe window, 16-bit colour).
 Wine before: Wine's own icons, scaled down by blending.
 Change: in the XP shell session, the system icons come from XP's
 user32.dll, which the prefix keeps as data in C:\xp\res\user32-xp.dll
-(prefix/stage.py), and icons are scaled down as 0133 does; the Windows
-2000 shell scales them down the same way.
+(prefix/stage.py), and icons are scaled down as
+user32-external-win7-system-icons does; the Windows 2000 shell scales them
+down the same way.
 Evidence: xpcmp.exe's caption icon is pixel-identical to XP's; message
 boxes show XP's icons. On Windows 2000, a probe window's title bars and
 taskbar buttons are pixel-identical to the reference VM's after the 16-bit

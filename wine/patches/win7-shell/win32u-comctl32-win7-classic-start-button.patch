@@ -13,10 +13,10 @@ text's left edge (the Windows logo outside it). Seen on the reference
 Windows 7 SP1 machine (wintree.exe, relay traces of the shell, pixel
 comparisons of the taskbar).
 Wine before: the layered Start button answered WM_PRINTCLIENT with
-nothing (patch 0124 skips its painting), so the button was missing; with
-an image, the tray's layered path treated the 0 alpha bytes as
-transparent and the button was black. The focus rectangle went around the
-whole button and the text sat a pixel lower.
+nothing (patch dlls-external-win7-start-button skips its painting), so the
+button was missing; with an image, the tray's layered path treated the 0
+alpha bytes as transparent and the button was black. The focus rectangle
+went around the whole button and the text sat a pixel lower.
 Change: a layered Start button paints for WM_PRINTCLIENT (WM_PAINT is
 still skipped). A tray window updated without per-pixel alpha is made
 opaque before it is blended with the taskbar. In the Windows 7 shell's

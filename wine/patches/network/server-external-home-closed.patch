@@ -9,7 +9,8 @@ XP behavior: the Sharing tab (ntshrui) gives Everyone rights on the folder
 itself (SetNamedSecurityInfoW). It does so even when NetShareAdd has failed,
 after its error message is closed (seen on the bench).
 Wine before: the list became the folder's mode. A refused share of a home
-folder with mode 0700 left it at 0775, with the list stored (0121).
+folder with mode 0700 left it at 0775, with the list stored
+(server-external-stored-dacl).
 Change: in the XP session, a list for the user's home folder that would give
 the group or others more than they have is refused with STATUS_ACCESS_DENIED,
 and neither the mode nor the stored list changes. The home folder is the one of

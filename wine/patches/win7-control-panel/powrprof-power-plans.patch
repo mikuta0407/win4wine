@@ -1208,7 +1208,7 @@ index 0000000..ecc31d8
 + * strings (the power plans' names, the units of their settings, which
 + * Windows 7's Power Options loads from powrprof.dll itself) are in
 + * <system32>\<language>\powrprof.dll.mui when the prefix has Windows' file
-+ * there (Wine patch 0102 looks there for a module with this resource). */
++ * there (Wine patch ntdll-mui-files looks there for a module with this resource). */
 +1 MUI { 0L }
 diff --git a/dlls/powrprof/powrprof.spec b/dlls/powrprof/powrprof.spec
 index 6426e93..c2ed6a6 100644

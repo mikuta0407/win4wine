@@ -7,13 +7,18 @@ Wine before: the new surface went to the screen as a whole four or five times:
 white when its region was set, after steps of the layout, and while its
 children painted. The X window got its new place in between, with the old
 picture in it for the time of the paint (about 0.1 s on a slow computer).
-Change: the surface is held (0236) from before its region is set until the
-window has painted, also through WM_WINDOWPOSCHANGED. winex11 handles the
-window manager's answer, which sends the new place and size, when the paint is
-done (WM_X11DRV_PAINTED), waits up to 20 ms for the new size and sends the
-picture. A hold ends after 300 ms as before.
+Change: the surface is held (win32u-external-hold-unpainted-surface) from before
+its region is set until the window has painted, also through
+WM_WINDOWPOSCHANGED. winex11 handles the window manager's answer, which sends
+the new place and size, when the paint is done (WM_X11DRV_PAINTED), waits up to
+20 ms for the new size and sends the picture. A hold ends after 300 ms as
+before.
 Evidence: Core m3 laptop, XP's folder window, median: maximize 536 to 368 ms,
-restore 388 to 336 ms, with 0449, 0450, 0443 and 0436's scratch bitmaps; the animation takes 200 ms of each.
+restore 388 to 336 ms, with user32-external-caption-animation-frames,
+winex11-external-keep-shared-memory,
+winex11-external-no-alpha-for-opaque-windows and
+win32u-uxtheme-external-folder-resize's scratch bitmaps; the animation takes 200
+ms of each.
 Scope: external shell sessions.
 ---
 diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c

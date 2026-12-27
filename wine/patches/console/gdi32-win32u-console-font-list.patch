@@ -1,8 +1,8 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] gdi32, win32u: what the console's property sheet asks of the fonts
 
-Purpose: the font page of Windows' console.dll (0478) lists the raster fonts and
-all sizes.
+Purpose: the font page of Windows' console.dll
+(conhost-rundll32-windows-property-sheet) lists the raster fonts and all sizes.
 Windows behavior: gdi32 has SetFontEnumeration; EnumFontFamiliesEx gives the
 fixed-pitch raster fonts NTM_NONNEGATIVE_AC, and the DLLs list no others;
 OEM_FIXED_FONT is Terminal, whose face they take for "Raster Fonts".

@@ -6,10 +6,10 @@ XP behavior: a themed window changes between its active and inactive frame
 without anything classic on screen.
 Wine before: for WM_NCPAINT (its borders), WM_NCACTIVATE, WM_SETTEXT and
 WM_SETICON, win32u paints the classic frame into the window surface and user32
-then paints the themed one over it (0069). Any thread of the process that
-waits flushes all of its surfaces, so XP's Explorer, with a thread for the
-taskbar and each folder window, could put the classic frame on screen
-between the two.
+then paints the themed one over it (uxtheme-external-window-frames). Any thread
+of the process that waits flushes all of its surfaces, so XP's Explorer, with a
+thread for the taskbar and each folder window, could put the classic frame on
+screen between the two.
 Change: with the opt-in, DefWindowProc holds the surface that the window
 draws into from before the first pass until after the second
 (NtUserCallHwndParam_HoldFrame, private). The surface's bounds stay dirty and

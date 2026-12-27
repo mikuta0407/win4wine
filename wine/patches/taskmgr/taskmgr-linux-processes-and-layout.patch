@@ -12,8 +12,9 @@ user names did nothing, and the selection stayed on the row, whichever process
 it showed by then. "End Process Tree" ended one process. "Go To Process" only
 changed the page. The graphs kept their first size and lost their history
 when the window was sized.
-Change: all of these, and the Linux processes of 0465 among the others. What
-needs a Windows process (priority, affinity, debugging) is greyed for them.
+Change: all of these, and the Linux processes of
+ntdll-external-linux-processes among the others. What needs a Windows process
+(priority, affinity, debugging) is greyed for them.
 Scope: every session; Linux processes and Windows 7's white only in the
 external shells.
 ---

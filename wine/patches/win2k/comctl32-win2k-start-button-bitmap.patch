@@ -14,8 +14,8 @@ Change: for the Windows 2000 Start button (Win4WineStartButton), a
 2-pixel left margin for the bitmap, the label clipped to the frame's
 inside, and the pressed offset and focus rectangle as on Windows 2000.
 Evidence: the Start button at 1024x768 against the reference VM,
-released and pressed (with 0147): identical apart from the reference's
-mouse pointer.
+released and pressed (with user32-external-xp-message-boxes): identical
+apart from the reference's mouse pointer.
 Scope: only Windows 2000's Start button (WIN4WINE_SHELL=win2k).
 ---
  dlls/comctl32_v6/button.c |   24 +++++++++++++++++++++++-

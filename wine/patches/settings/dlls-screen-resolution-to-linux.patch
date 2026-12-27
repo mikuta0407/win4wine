@@ -13,12 +13,12 @@ a work area set with SPI_SETWORKAREA: the work area becomes the new
 monitor's, and the taskbar sets its own again.
 Wine before: the registry's modes are in volatile keys, gone with the
 wineserver, so the next session started at the X server's mode. A work
-area set explicitly stayed after a mode change (patch 0030 keeps it).
-XP's taskbar, which saw the monitor's work area already right, did not
-set it again, and XP's desktop, which sizes its view from
-SPI_GETWORKAREA, kept the smaller screen's size after the screen grew
-back: the wallpaper's right and bottom were not repainted and the icons
-stayed in the smaller area.
+area set explicitly stayed after a mode change (patch
+winex11-external-workarea-refresh keeps it). XP's taskbar, which saw the
+monitor's work area already right, did not set it again, and XP's desktop,
+which sizes its view from SPI_GETWORKAREA, kept the smaller screen's size
+after the screen grew back: the wallpaper's right and bottom were not
+repainted and the icons stayed in the smaller area.
 Change: with WIN4WINE_SETTINGS, user32 runs the session's settings
 helper ("display") after a mode is applied and kept in the registry:
 a mode set with CDS_UPDATEREGISTRY without CDS_NORESET, or the

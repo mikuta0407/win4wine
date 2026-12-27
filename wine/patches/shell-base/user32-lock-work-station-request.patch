@@ -13,7 +13,8 @@ screen (greeter/xp-lock.py). XP's explorer does not register Win+L (a
 Windows), so bridge-wm asks for the lock itself and passes the key on:
 win32u (in the XP session) delivers an L pressed with the Windows key to
 no program. Without that, Wine saw only the Windows key go down and up
-under the lock screen, and opened the Start menu on unlocking (0029).
+under the lock screen, and opened the Start menu on unlocking
+(win32u-external-task-list-keys).
 Scope: LockWorkStation changes only when WIN4WINE_LOCK_REQUEST is set,
 which the session does when it can lock the screen; Win+L is kept from
 programs in the XP session.

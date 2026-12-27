@@ -7,7 +7,8 @@ and the server said that there is none: 2200 times while Windows 7's Explorer
 starts.
 Change: NtOpenThreadToken gives STATUS_NO_TOKEN itself for the calling thread
 while it has set none, no other thread of the process got one, and the server has
-counted none that a thread got from another (in the page of 0425).
+counted none that a thread got from another (in the page of
+ntdll-external-registry-remembered).
 Evidence: tests/thread-token.c: tokens from the thread itself, by a real handle,
 from another thread, from another process and from a pipe's client.
 Scope: the external shells.

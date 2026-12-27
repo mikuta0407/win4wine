@@ -6,12 +6,12 @@ left (found by yuyukkuri's PR #14, patch 0177, on Windows 2000's
 Minesweeper and Solitaire).
 Windows behavior: measured on XP with a self-written probe, the caption
 of 400 and 250 pixel wide windows drawn classic through SetWindowTheme
-and fitted with the gradient model of 0216 (no pixel off): the solid
-part behind the icon is as wide as the caption bar is high (25 pixels
-with XP's 26-pixel captions), and the gradient ends 2 pixels after
-where Wine ended it, its buttons being where Wine draws them. With the
-classic 19-pixel caption this is PR 0178's Windows 2000 measurement: 2
-pixels further right on both sides.
+and fitted with the gradient model of win32u-gradient-fixed-step (no pixel
+off): the solid part behind the icon is as wide as the caption bar is high
+(25 pixels with XP's 26-pixel captions), and the gradient ends 2 pixels
+after where Wine ended it, its buttons being where Wine draws them. With the
+classic 19-pixel caption this is PR comctl32-propsheet-lastchanceapply's
+Windows 2000 measurement: 2 pixels further right on both sides.
 Wine before: the solid part was SM_CXSMICON wide and the gradient ended
 at the buttons' area.
 Change: both edges as measured. The probe's caption now fits from 22 to

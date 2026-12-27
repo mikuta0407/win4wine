@@ -2,13 +2,15 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] uxtheme: Open a theme without asking the server
 
 Wine before: OpenThemeData, which runs for each title bar, menu and scroll bar
-that is drawn, looked at the event for theme changes (0087) and asked for the
-properties of no window: two or three requests to the server, 65 us.
+that is drawn, looked at the event for theme changes
+(uxtheme-external-theme-refresh) and asked for the properties of no window:
+two or three requests to the server, 65 us.
 Change: the event is looked at only after some registry value changed (the
-count of 0425). A window's theme is stored only when it is another one.
-The server counts a change before the notifications (for the values that ntdll
-remembers, 0425) and once more after them, so that the event is set when
-uxtheme sees the count. 0.55 us.
+count of ntdll-external-registry-remembered). A window's theme is stored only
+when it is another one. The server counts a change before the notifications
+(for the values that ntdll remembers, ntdll-external-registry-remembered) and
+once more after them, so that the event is set when uxtheme sees the count.
+0.55 us.
 Evidence: tests/list-add-items.c (1000 lines in a list box 255 -> 122 ms);
 open windows follow a change to silver and to the classic style at once.
 Scope: the event exists in the external shells only.

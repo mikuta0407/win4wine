@@ -7,15 +7,17 @@ Windows behavior: a module's manifest redirects common control class names
 to the version of comctl32 it names, which registers them under that name.
 Wine before: browseui's manifest made it create "6.0.2600.2982!ReBarWindow32"
 (Wine's assembly) while the comctl32 in use was XP's, loaded from beside the
-program (win4wine patch 0022 and
-0154): it registers plain names and has no
+program (win4wine patch ntdll-external-comctl32-search and
+ntdll-external-xp-comctl32-beside-exe): it registers plain names and has no
 RegisterClassNameW, so the rebar and status bar could not be created and IE's
 window was empty.
 Change: in the XP shell's session, with a comctl32.dll beside the
 program, common control class names are not redirected.
 Scope: processes of the XP shell's session with comctl32 beside their exe
-(ReactOS's beside ros-explorer.exe is left to 0148); in the system
-directories none, in the Windows directory rundll32.exe alone (as 0154).
+(ReactOS's beside ros-explorer.exe is left to
+ntdll-external-reactos-comctl32); in the system directories none, in the
+Windows directory rundll32.exe alone (as
+ntdll-external-xp-comctl32-beside-exe).
 ---
  dlls/user32/class.c | 43 +++++++++++++++++++++++++++++++++++++++++++
  1 file changed, 43 insertions(+)
@@ -28,7 +30,7 @@ index 910fb33..c6ab40e 100644
      return 0;
  }
  
-+/* XP's comctl32 loaded from beside the program (Wine patch 0154) registers its
++/* XP's comctl32 loaded from beside the program (Wine patch ntdll-external-xp-comctl32-beside-exe) registers its
 + * classes without a version and has no RegisterClassNameW. As there, programs
 + * in the system directories are not beside it, nor is Wine's own file, and in
 + * the Windows directory only rundll32 is. */

@@ -9,18 +9,19 @@ IOCTL_STORAGE_MEDIA_REMOVAL to allow the removal and then
 IOCTL_STORAGE_EJECT_MEDIA; it takes the volume's device (\\?\Volume{GUID}).
 Wine before: mountmgr.sys answered IOCTL_STORAGE_MEDIA_REMOVAL as
 unsupported, so XP said "An error was encountered trying to eject" and went
-no further, and it did not eject sticks (0262 ejects disc images).
-Change: for a removable drive that 0263 knows as a stick or a memory card,
-IOCTL_STORAGE_MEDIA_REMOVAL and IOCTL_DISK_MEDIA_REMOVAL succeed (there is no
-lock), and the eject requests run "udisksctl unmount" on each mounted
-partition of the drive and then "udisksctl power-off". A volume that cannot be
-unmounted (files open on it) gives STATUS_DEVICE_BUSY, and the partitions
-already unmounted are mounted again. Between the two, "udisksctl lock" locks
-what was unlocked on the drive, as UDisks2 refuses to power off a drive with
-an unlocked encrypted device; a device that cannot be locked is busy too. A
-drive that cannot be powered off stays, with nothing mounted. UDisks2 allows
-all of it to the user of the active session without a password. The drive letters go with the devices
-(0261 announces it).
+no further, and it did not eject sticks (mountmgr-eject-disc-images ejects disc
+images).
+Change: for a removable drive that mountmgr-removable-disks knows as a stick or
+a memory card, IOCTL_STORAGE_MEDIA_REMOVAL and IOCTL_DISK_MEDIA_REMOVAL succeed
+(there is no lock), and the eject requests run "udisksctl unmount" on each
+mounted partition of the drive and then "udisksctl power-off". A volume that
+cannot be unmounted (files open on it) gives STATUS_DEVICE_BUSY, and the
+partitions already unmounted are mounted again. Between the two, "udisksctl
+lock" locks what was unlocked on the drive, as UDisks2 refuses to power off a
+drive with an unlocked encrypted device; a device that cannot be locked is busy
+too. A drive that cannot be powered off stays, with nothing mounted. UDisks2
+allows all of it to the user of the active session without a password. The drive
+letters go with the devices (mountmgr-drive-change-notifications announces it).
 Evidence: XP Explorer's Eject on the bench with a UDisks2 stand-in;
 tests/hotplug-probe.c eject.
 Scope: all programs; only drives UDisks2 reports as removable that are neither

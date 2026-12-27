@@ -5,10 +5,10 @@ Purpose: File dialogs of programs that have a list view of their own.
 Windows behavior: controls of two Common Controls 6 in one process do not
 share their classes: the class names have the version of the assembly.
 Wine before: in the Windows 7 shell, Windows 7's DLLs get Windows 7's
-comctl32 (0127) and the program Wine's, both with the version of Wine's
-assembly. Whichever registered a class second had none of its own: the shell
-got Wine's list view, which has no LVM_QUERYINTERFACE, and the dialog was
-empty.
+comctl32 (ntdll-external-win7-comctl32) and the program Wine's, both with
+the version of Wine's assembly. Whichever registered a class second had none
+of its own: the shell got Wine's list view, which has no LVM_QUERYINTERFACE,
+and the dialog was empty.
 Evidence: tests/list-view-classes.c.
 Scope: the Windows 7 shell, classes of C:\w7's comctl32.
 ---

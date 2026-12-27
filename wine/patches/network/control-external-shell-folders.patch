@@ -12,13 +12,13 @@ have: nothing opened.
 Change: in the XP and ReactOS shells' sessions, both run explorer.exe with
 the folder's shell path (::{20D04FE0-...}\::{21EC2020-...}, and
 \::{2227A280-...} for Printers). explorer.exe hands it to the shell's own
-explorer (0090; the session sets WIN4WINE_FOLDER_SHELL for XP too now).
-Windows 7's "control printers" is Devices and Printers: unchanged.
-In the XP shell's session an applet runs as XP's shell runs it: "C:\windows\
-rundll32.exe C:\windows\system32\shell32.dll,Control_RunDLL APPLET", XP's
-32-bit shell32 with XP's comctl32 beside rundll32; without that rundll32, as
-before. Wine's 64-bit desk.cpl ran in control.exe before (from LunaticOS,
-its 0210).
+explorer (explorer-external-folder-shell; the session sets
+WIN4WINE_FOLDER_SHELL for XP too now). Windows 7's "control printers" is
+Devices and Printers: unchanged. In the XP shell's session an applet runs as
+XP's shell runs it: "C:\windows\ rundll32.exe
+C:\windows\system32\shell32.dll,Control_RunDLL APPLET", XP's 32-bit shell32
+with XP's comctl32 beside rundll32; without that rundll32, as before. Wine's
+64-bit desk.cpl ran in control.exe before (from LunaticOS, its 0210).
 Evidence: the Run box of the XP session in the test VM opens XP's Control
 Panel (category view) and Printers and Faxes.
 Scope: opt-in (WIN4WINE_EXTERNAL_SHELL), the XP and ReactOS shells for the

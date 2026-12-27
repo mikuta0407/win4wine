@@ -4,12 +4,13 @@ Subject: [PATCH] win32u: Windows 7's ClearType levels and blending
 Purpose: draw ClearType text in the Windows 7 shell session with
 Windows 7's colors.
 Windows behavior: Windows 7 SP1 samples the outline as XP does (seven
-levels per subpixel, shapes and positions as with 0062), but blends
-linearly at the same default settings (FontSmoothingGamma 0,
+levels per subpixel, shapes and positions as with
+win32u-external-cleartype), but blends linearly at the same default settings
+(FontSmoothingGamma 0,
 FontSmoothingType 2): black text on white gives only 0, 43, 85, 128,
 170, 212 and 255, where XP gives 0, 114, 155, 186, 212, 234 and 255.
-Wine before (0062): XP's gamma of 2.2 and levels rounded the other way
-in two places.
+Wine before (win32u-external-cleartype): XP's gamma of 2.2 and levels
+rounded the other way in two places.
 Change: for WIN4WINE_SHELL=win7, a linear gamma and Windows 7's level
 table.
 Evidence: text of a test window on white has Windows 7's seven values;

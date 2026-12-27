@@ -10,7 +10,7 @@ Wine before: icons were read from the module's own file only, which has no
 icon group.
 Change: when the file has no icon group, the icons are read from its MUI
 file for the UI language, or en-US's, as ntdll finds the module's other
-resources (Wine patch 0102).
+resources (Wine patch ntdll-mui-files).
 Scope: every program; only files without icons of their own that have an
 MUI file.
 ---
@@ -26,7 +26,7 @@ index d0bfced..d2406e2 100644
   *  success: number of icons in file (nIcons = 0) or nr of icons retrieved
   */
 +/* win4wine: the MUI file of a language neutral module, <dir>\<UI language>\<name>.mui (or
-+ * en-US's), as ntdll finds its resources (Wine patch 0102): Windows 7 keeps some modules' icons
++ * en-US's), as ntdll finds its resources (Wine patch ntdll-mui-files): Windows 7 keeps some modules' icons
 + * only there (icardres.dll, Windows CardSpace's Control Panel icon), and the icon is
 + * extracted from it as Windows does. FALSE without one. */
 +static BOOL get_mui_icon_file( const WCHAR *path, WCHAR *mui, DWORD size )

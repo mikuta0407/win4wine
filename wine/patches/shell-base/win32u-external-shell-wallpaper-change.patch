@@ -9,10 +9,11 @@ it and repaints the desktop.
 Wine before: win32u keeps each process's own copy of the wallpaper's path,
 read the first time it is asked for, and the setting process tells only the
 desktop window's process (WM_SETTINGCHANGE, Wine's explorer). XP's explorer
-paints its desktop in its own process (PaintDesktop, 0049), which went on
-getting the path it read at login: after Display Properties (rundll32)
-applied the Windows XP theme over Windows Classic, the registry held
-Bliss.bmp, and the desktop stayed plain blue until the next login.
+paints its desktop in its own process (PaintDesktop,
+user32-external-stretched-wallpaper), which went on getting the path it read
+at login: after Display Properties (rundll32) applied the Windows XP theme
+over Windows Classic, the registry held Bliss.bmp, and the desktop stayed
+plain blue until the next login.
 Change: when a process sets the wallpaper or the pattern, it sends
 WM_WINE_DESKWALLPAPER to the shell window (GetShellWindow, XP's Progman;
 the Progman window if there is none) without waiting for it. The shell
@@ -25,12 +26,12 @@ again only after that message (the Windows XP theme over Windows Classic
 stayed plain otherwise; Display Properties sets the wallpaper without
 SPIF_SENDCHANGE).
 A new position (WallpaperStyle, TileWallpaper) comes with the same picture,
-and PaintDesktop (0049) loaded the bitmap and the style again only when the
-path changed: Center to Stretch showed from the next login. win32u counts
-each wallpaper it is told of in a process (a Wine-private
-NtUserCallNoParam code returns the count), and PaintDesktop loads the
-wallpaper and its style again when the count has changed: one call per
-paint, with no registry read (from LunaticOS, its 0154).
+and PaintDesktop (user32-external-stretched-wallpaper) loaded the bitmap and
+the style again only when the path changed: Center to Stretch showed from
+the next login. win32u counts each wallpaper it is told of in a process (a
+Wine-private NtUserCallNoParam code returns the count), and PaintDesktop
+loads the wallpaper and its style again when the count has changed: one call
+per paint, with no registry read (from LunaticOS, its 0154).
 Scope: external shell opt-in only.
 ---
  dlls/user32/desktop.c        |  9 ++++++++-

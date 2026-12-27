@@ -9,9 +9,9 @@ after WM_INITDIALOG the dialog manager sends a top-level dialog
 WM_CHANGEUISTATE(UIS_INITIALIZE, 0). DefWindowProc turns UIS_INITIALIZE
 into UIS_CLEAR after key input and UIS_SET after mouse input, for both
 cues when none is named, and sends WM_UPDATEUISTATE with the result.
-Wine before: patch 0045's keyboard cues start shown (measured on XP
-with keyboard input) and nothing sends UIS_INITIALIZE; UIS_INITIALIZE
-without flags was ignored.
+Wine before: patch win32u-external-ui-state's keyboard cues start shown
+(measured on XP with keyboard input) and nothing sends UIS_INITIALIZE;
+UIS_INITIALIZE without flags was ignored.
 Change: the server records whether the last key or mouse button input
 was a key (get_last_input_time's new keyboard field); DefWindowProc
 converts UIS_INITIALIZE by it; the dialog manager sends UIS_INITIALIZE

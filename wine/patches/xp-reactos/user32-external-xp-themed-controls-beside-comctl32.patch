@@ -3,12 +3,14 @@ Subject: [PATCH] user32: theme the shell's controls when XP's comctl32 is beside
 
 Purpose: draw Luna buttons, edits and combo boxes in XP's Display Properties
 (rundll32 running desk.cpl and themeui.dll).
-Wine before (with win4wine patch 0067): the shell's controls are themed only when the
-first comctl32 module of the process is native. themeui's manifest also
-loads Wine's common controls 6, so the check failed and the buttons stayed
-classic although XP's comctl32 was loaded from beside rundll32.
+Wine before (with win4wine patch comctl32-external-themed-shell-controls): the
+shell's controls are themed only when the first comctl32 module of the process
+is native. themeui's manifest also loads Wine's common controls 6, so the check
+failed and the buttons stayed classic although XP's comctl32 was loaded from
+beside rundll32.
 Change: also accept XP's comctl32 loaded from the executable's folder.
-Scope: only with WIN4WINE_EXTERNAL_SHELL, as win4wine patch 0067.
+Scope: only with WIN4WINE_EXTERNAL_SHELL, as win4wine patch
+comctl32-external-themed-shell-controls.
 ---
  dlls/user32/class.c | 15 +++++++++++++--
  1 file changed, 13 insertions(+), 2 deletions(-)
@@ -25,7 +27,7 @@ index f00652b..910fb33 100644
 +    /* Only where XP's comctl32 is loaded; Wine's own finds its classes itself.
 +     * A shell process such as rundll32 running XP's Display Properties may
 +     * also have Wine's copy, requested by a module's manifest: XP's copy
-+     * beside the executable (Wine patch 0016) still counts. */
++     * beside the executable (Wine patch ntdll-external-xp-comctl32-beside-exe) still counts. */
      if (!(comctl32 = GetModuleHandleW( L"comctl32.dll" )) ||
          !memcmp( (IMAGE_DOS_HEADER *)comctl32 + 1, signature, sizeof(signature) ))
 -        return NULL;

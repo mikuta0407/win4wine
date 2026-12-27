@@ -22,8 +22,9 @@ changed, so it stays writable. Files keep their read-only attribute in the
 Unix mode as before.
 Evidence: SHGetKnownFolderPath(FOLDERID_Links, KF_FLAG_CREATE |
 KF_FLAG_INIT) turned Links from 0x14 into 0x10 before; with the change
-and 0011 (the shell sets the folder's times afterwards) it is 0x11, as on
-Windows 7, and its desktop.ini is read ("Recent Places", "最近表示した場所").
+and ntdll-basic-information-zero-attributes (the shell sets the folder's
+times afterwards) it is 0x11, as on Windows 7, and its desktop.ini is read
+("Recent Places", "最近表示した場所").
 Scope: only in the Windows 7 shell session; elsewhere directories ignore
 the attribute as before, and XP and ReactOS sessions behave as before.
 ---

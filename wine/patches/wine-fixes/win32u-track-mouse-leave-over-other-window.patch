@@ -5,11 +5,12 @@ Purpose: Windows 7's Start button, and XP's toolbar buttons, no longer stay
 highlighted after the mouse has left.
 Windows behavior: TrackMouseEvent( TME_LEAVE ) for a window the mouse is not
 in posts WM_MOUSELEAVE at once.
-Wine before: since 0009 the window under the cursor is looked up among all
-windows, so it is another window instead of none when the mouse has left, and
-the "not in the tracking window" test (!hwnd) no longer matched: nothing was
-posted and no tracking started. A window that asked late (a fast move off the
-button, or a busy explorer after the Start menu closed) kept its hot state.
+Wine before: since win32u-mouse-leave-over-other-windows the window under the
+cursor is looked up among all windows, so it is another window instead of none
+when the mouse has left, and the "not in the tracking window" test (!hwnd) no
+longer matched: nothing was posted and no tracking started. A window that
+asked late (a fast move off the button, or a busy explorer after the Start
+menu closed) kept its hot state.
 Change: the test is "neither the tracking window nor one of its children".
 Evidence: Windows 7 session, 25 moves onto the Start button and away at once:
 lit afterwards 23 times before and 0 after; opening and closing the Start menu

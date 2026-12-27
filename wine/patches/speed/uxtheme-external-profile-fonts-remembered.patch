@@ -1,12 +1,13 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] uxtheme: Remember the fonts of the theme profile
 
-Purpose: as 0425.
+Purpose: as ntdll-external-registry-remembered.
 Wine before: XP's taskbar asks for the font of its buttons some twenty times
 when a window opens; each time the profile's settings were read from the
 registry.
 Change: an answer stands while no key or value of the registry changed (the
-counts of 0425), for the same theme, colours, size and resolution.
+counts of ntdll-external-registry-remembered), for the same theme, colours,
+size and resolution.
 Scope: the external shells only.
 ---
 diff --git a/dlls/uxtheme/font-profile.c b/dlls/uxtheme/font-profile.c

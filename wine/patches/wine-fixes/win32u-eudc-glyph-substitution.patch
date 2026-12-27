@@ -10,7 +10,7 @@ EnableEUDC(FALSE) turns it off. The substituted advance is the EUDC
 glyph's, scaled by the base font's cell height. A code point the user
 never drew (no advance, no outline) is left to the base font. Ink
 outside the EUDC font's ascent and descent is not drawn.
-Wine before (0220): the EUDC font was loaded but nothing used it.
+Wine before (gdi32-eudc): the EUDC font was loaded but nothing used it.
 Change: get_glyph_index_linked, which drawing, widths, ABC widths and
 extents all go through, tries the EUDC font first for U+E000..U+F8FF:
 a child font of the "EUDC" face at the base font's cell height, which

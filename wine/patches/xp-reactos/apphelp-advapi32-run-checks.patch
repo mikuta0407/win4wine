@@ -5,8 +5,9 @@ Purpose: let XP's shell32 start programs and Control Panel items (Display
 Properties through rundll32) without raising on unimplemented stubs.
 Change: ApphelpCheckExe allows every program; SaferGetLevelInformation
 reports every level as fully trusted; SaferRecordEventLogEntry is a stub.
-SaferiIsExecutableFileType comes from win4wine (patch 0098), which reports
-the executable types, so XP's shell32 now asks for the level.
+SaferiIsExecutableFileType comes from win4wine (patch
+advapi32-saferiisexecutablefiletype), which reports the executable types, so
+XP's shell32 now asks for the level.
 Scope: every Wine application (these were stubs or missing exports).
 ---
  dlls/advapi32/advapi32.spec |  4 ++--

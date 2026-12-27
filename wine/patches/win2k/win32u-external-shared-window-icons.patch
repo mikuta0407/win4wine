@@ -11,18 +11,18 @@ so it never sends WM_GETICON. When a top-level window's icon changes,
 the shell hooks get HSHELL_REDRAW and the taskbar draws the button again.
 Wine before: a window's icons live in its own process. For another
 process's window the caption code found only class icons (shared by
-0028) and otherwise drew IDI_WINLOGO. The proxy windows of Linux
-applications set their icons with WM_SETICON only, so every Linux
-application's button showed Wine's default window icon; so did any Wine
-program that sets its icon with WM_SETICON rather than in its class. A
+win32u-external-foreign-icons) and otherwise drew IDI_WINLOGO. The proxy
+windows of Linux applications set their icons with WM_SETICON only, so every
+Linux application's button showed Wine's default window icon; so did any
+Wine program that sets its icon with WM_SETICON rather than in its class. A
 changed icon was not announced to the shell hooks.
 Change: with an external shell, a window's owner also keeps its icons
 in two window properties on the server when they change
 (Win4WineIcon, Win4WineIconSm), and the caption code reads them for
 another process's window before the class icons; the handles are drawn
-through 0028's foreign icons. When a top-level window's icons change,
-the windows registered with RegisterShellHookWindow (0026) get
-HSHELL_REDRAW.
+through win32u-external-foreign-icons's foreign icons. When a top-level
+window's icons change, the windows registered with RegisterShellHookWindow
+(user32-shell-hook-subscriptions) get HSHELL_REDRAW.
 Evidence: Windows 2000's explorer under Xvfb with the proxy and probe
 windows whose 32-bit ARGB icons are made as the proxy makes them, one
 setting them before it shows and one 2 s after: both buttons showed the

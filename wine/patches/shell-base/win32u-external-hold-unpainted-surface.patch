@@ -6,25 +6,27 @@ white box first.
 Windows behavior: a top-level window that shows appears with its painted
 contents; a window that is slow to paint shows what was on the screen
 until it does.
-Wine before: a new window surface starts white (see 0060), and win32u
-flushes surfaces when a thread waits or every 50 ms of work. XP's Start
-menu (DV2ControlHost, which has a background brush) took about 100 ms to
-paint its children after it showed, and a flush in between put its white
-surface on the screen: captured frame by frame on an Atom N550, the menu
-window was white from 44 ms to 148 ms after it mapped.
+Wine before: a new window surface starts white (see
+win32u-external-unpainted-window-screen), and win32u flushes surfaces when a
+thread waits or every 50 ms of work. XP's Start menu (DV2ControlHost, which
+has a background brush) took about 100 ms to paint its children after it
+showed, and a flush in between put its white surface on the screen: captured
+frame by frame on an Atom N550, the menu window was white from 44 ms to 148
+ms after it mapped.
 Change: when a top-level, non-layered window shows, its surface is held:
 window_surface_flush skips it, keeping its bounds dirty, while the
 wineserver reports a paint or non-client paint pending for the window or
 any of its children (get_update_region with UPDATE_ALLCHILDREN), for at
 most 300 ms. The next flush after its last paint shows it.
 For a popup being shown (not layered), winex11 also gives the X window no
-background (as 0032 does for those without a class brush): while the surface
-is held, a black X background showed instead of the screen. XP's Show Desktop
-(Win+D) raises a full-screen WorkerW whose class has a brush, and the screen
-turned black before the wallpaper came back. Other top-level windows (not
-layered) have no X background either: the window manager maps a window
-again when Show Desktop or the taskbar restores it, and its place was black
-until Wine drew its surface (Notepad, 3 restores in 10 on the test VM).
+background (as winex11-external-popup-underlay does for those without a class
+brush): while the surface is held, a black X background showed instead of the
+screen. XP's Show Desktop (Win+D) raises a full-screen WorkerW whose class
+has a brush, and the screen turned black before the wallpaper came back.
+Other top-level windows (not layered) have no X background either: the window
+manager maps a window again when Show Desktop or the taskbar restores it, and
+its place was black until Wine drew its surface (Notepad, 3 restores in 10 on
+the test VM).
 Evidence: the same capture with this change; in the bench, root pixels read
 during Win+D were black for about 35 ms before, and never after. XP session
 in the test VM, two Notepads, Win+D 20 times: black samples where Notepad

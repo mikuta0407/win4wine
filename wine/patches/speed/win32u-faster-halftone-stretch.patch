@@ -6,7 +6,7 @@ stretches the picture again whenever a window uncovers a part of the desktop:
 800x600 to 1920x1200 took 350 ms on a laptop that saves power.
 Wine before: for each pixel, the two source columns and their weight were
 calculated anew (with two 64-bit divisions in an external shell's session, see
-0055), and each color was interpolated alone.
+win32u-external-halftone-clip-mapping), and each color was interpolated alone.
 Change: the columns are calculated once for all lines, and SSE2 interpolates
 the three colors together, with the same steps and roundings.
 Evidence: 55.6 -> 12.6 ms for that wallpaper; 800 stretches with random sizes,

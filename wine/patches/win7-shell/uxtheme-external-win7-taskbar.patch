@@ -10,11 +10,12 @@ two lines. Windows 7's TrayNotify background image is translucent, so the
 taskbar's background must be under it. The taskbar also uses buffered
 painting with BP_PAINTPARAMS (BeginBufferedPaint).
 Wine before: two XP shell changes applied to Windows 7's taskbar too.
-0079 made DrawThemeParentBackground under the taskbar draw only the
-TrayNotify background (opaque on XP), so the notification area was black;
-0080 subclassed the clock and drew one line of time over it, so the time
-appeared twice. BeginBufferedPaint ignored BP_PAINTPARAMS, and
-BufferedPaintClear and BufferedPaintSetAlpha were stubs.
+uxtheme-external-taskbar-background made DrawThemeParentBackground under the
+taskbar draw only the TrayNotify background (opaque on XP), so the
+notification area was black; uxtheme-external-clock subclassed the clock and
+drew one line of time over it, so the time appeared twice.
+BeginBufferedPaint ignored BP_PAINTPARAMS, and BufferedPaintClear and
+BufferedPaintSetAlpha were stubs.
 Change: with WIN4WINE_SHELL=win7 neither XP change applies. As documented
 for BeginBufferedPaint: BPPF_ERASE starts the buffer as ARGB 0, prcExclude
 is excluded from the buffer's clip, and with pBlendFunction

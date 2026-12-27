@@ -8,9 +8,9 @@ some seventeen values of each folder type and its views, half of them not there:
 7100 requests of its 17400 while it starts. Keys whose path is longer than 124
 characters, created keys and those of a hive's root were not remembered at all.
 Change: the second value that is read of a key brings all of them (the list of
-0426, up to 32 KB), and the others, and those that are not there, are answered from
-it until some key or value changes. That holds for each handle that this process
-opened or created.
+ntdll-external-registry-values-in-lists, up to 32 KB), and the others, and those
+that are not there, are answered from it until some key or value changes. That
+holds for each handle that this process opened or created.
 Evidence: tests/registry-values-by-name.c: 4164 answers (classes, buffer sizes,
 other case, changes by this and another process, 40 keys in turn, bad pointers,
 rights, closed and deleted keys) are the same with and without this, 32 and 64

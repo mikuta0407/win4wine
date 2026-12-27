@@ -1,7 +1,8 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] kernelbase: GetCPInfoEx names code pages as Windows does
 
-Purpose: the console's property sheet (0478) shows the code page as on Windows.
+Purpose: the console's property sheet (conhost-rundll32-windows-property-sheet)
+shows the code page as on Windows.
 Windows behavior (XP, Japanese): "932   (ANSI/OEM - 日本語 Shift-JIS)",
 "437   (OEM - 米国)", "1252  (ANSI - ラテン I)", "65001 (UTF-8)".
 Wine before: "ANSI/OEM Japanese Shift-JIS".

@@ -7,9 +7,9 @@ were stubs.
 Windows behavior: not documented; they reach the desktop window manager.
 Wine before: unimplemented stubs, so the call ended the process.
 Change: on 64-bit both return S_OK without reading their arguments, as
-DwmpActivateLivePreview (0126): there is no desktop window manager to
-restart or tell. 32-bit keeps the stubs (stdcall would have to know the
-size of the arguments).
+DwmpActivateLivePreview (dlls-external-win7-keys-folder-windows): there is
+no desktop window manager to restart or tell. 32-bit keeps the stubs
+(stdcall would have to know the size of the arguments).
 Evidence: with this and the uxtheme patch, choosing the 日本 (Japan) theme
 in the Windows 7 session sets its visual style, slide show and sounds.
 Scope: 64-bit programs calling them (Windows 7's themeui.dll).

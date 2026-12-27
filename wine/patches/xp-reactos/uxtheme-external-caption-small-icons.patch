@@ -7,8 +7,9 @@ Windows behavior: when a window has only a big icon, the small icon
 (WM_GETICON ICON_SMALL2) is that icon's 16x16 image from its resource; the
 caption draws the small icon, then the class's small icon.
 Wine before: the made-up small icon was the big image scaled down
-(CopyImage without LR_COPYFROMRESOURCE), and the themed caption (win4wine patch 0069)
-drew the big icon (ICON_BIG) before the class's small one.
+(CopyImage without LR_COPYFROMRESOURCE), and the themed caption (win4wine patch
+uxtheme-external-window-frames) drew the big icon (ICON_BIG) before the class's
+small one.
 Change: CopyImage with LR_COPYFROMRESOURCE, as for class icons; the themed
 caption asks ICON_SMALL2, then GCLP_HICONSM, then the big icons.
 Scope: windows with a big icon and no small one.

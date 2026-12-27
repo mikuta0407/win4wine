@@ -14,7 +14,8 @@ Wine before: the first of the images as deep, so an 8-color image listed
 before a 16-color one won (FreeCell's group 601: ids 2 and 3).
 Change: the icon getters report bColorCount too, and the tie between
 images as deep goes by it. All 36 lookups of the probe now give XP's
-answer. (PR 0177's Windows 2000 model ignores the depth; XP does not.)
+answer. (PR comctl32-vertical-trackbar-channel's Windows 2000 model ignores
+the depth; XP does not.)
 Scope: icons loaded from resources and .ico files whose group has images
 of the same size and depth.
 ---

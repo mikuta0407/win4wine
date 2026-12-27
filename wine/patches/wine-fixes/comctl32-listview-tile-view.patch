@@ -31,8 +31,9 @@ Windows 7 to the pixel (icon and label positions); the listview tests
 have 26 more passing tests and only the label edit focus failures that
 they had before.
 tests/list-add-items.c, with the XP theme: 1000 items in the details view 940
--> 140 ms, 300 tiles 490 -> 37 ms (together with 0428), the same pixels after
-adding, deleting, scrolling and resizing in the four shells.
+-> 140 ms, 300 tiles 490 -> 37 ms (together with
+uxtheme-external-open-theme-without-server), the same pixels after adding,
+deleting, scrolling and resizing in the four shells.
 Scope: programs that use Wine's Common Controls 6 (XP's Explorer has its own
 for its lists).
 ---

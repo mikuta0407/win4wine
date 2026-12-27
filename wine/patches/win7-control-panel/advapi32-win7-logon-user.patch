@@ -86,7 +86,7 @@ diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
  static DWORD trustee_to_sid(DWORD nDestinationSidLength, PSID pDestinationSid, PTRUSTEEW pTrustee);
  
 @@ -1181,7 +1180,7 @@ LookupAccountNameA(
-  * 0281). Only asked for the accounts that nothing else names: in the XP
+  * netapi32-local-accounts). Only asked for the accounts that nothing else names: in the XP
   * shell's processes, the DLL that AccountProvider of HKLM\Software\win4wine
   * names. */
 -static void *get_account_provider_proc( const char *name )

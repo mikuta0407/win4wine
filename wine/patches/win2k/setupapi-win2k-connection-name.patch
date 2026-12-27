@@ -8,9 +8,10 @@ Windows 2000 behavior: a new LAN connection is "Local Area Connection"
 on; netshell.dll has the name as string 16022 (XP's and Windows 7's have
 it as 1811, with a wireless one as 1813; Windows 2000 has none for
 wireless connections).
-Wine before (patches 0322 to 0324): the XP and Windows 7 sessions' names
-come from string 1811 or 1813, which Windows 2000's netshell.dll does not
-have, so the name stayed English.
+Wine before (patches setupapi-reactos-network-adapters,
+setupapi-win7-network-components, setupapi-xp-network-adapters): the XP and
+Windows 7 sessions' names come from string 1811 or 1813, which Windows
+2000's netshell.dll does not have, so the name stayed English.
 Change: in the Windows 2000 shell's session the name is string 16022 of
 netshell.dll, for wired and wireless interfaces alike.
 Scope: the Windows 2000 shell's session (win4wine_shell()).

@@ -11,8 +11,8 @@ shows nothing where its alpha is 0, and mouse input there goes to the
 windows beneath (Microsoft's documentation of layered windows).
 Wine before: winex11 sets the alpha as _NET_WM_WINDOW_OPACITY, which the
 X11 session's window manager (Composite's automatic redirection) and
-win4wine's labwc do not show (as in patch 0050), so the toolbar stayed
-opaque at alpha 0.
+win4wine's labwc do not show (as in patch
+win32u-external-no-selection-fade), so the toolbar stayed opaque at alpha 0.
 Change: with WIN4WINE_EXTERNAL_SHELL, a WS_EX_LAYERED window whose
 constant alpha is 0 gets an empty surface shape, so its X window shows
 nothing and gets no input (an X window's input region is within its

@@ -11,11 +11,11 @@ changes the user's own password with NetUserChangePassword, which refuses
 a wrong old password with ERROR_INVALID_PASSWORD.
 Wine before: level 1 listed Wine's own users, level 0 returned
 NERR_InternalError, and NetUserChangePassword knew only Wine's users.
-Change: level 1 comes from the account provider (Wine patch 0281) in the
-Windows 7 shell; level 0 returns Windows' defaults; in the Windows 7 shell,
-NetUserChangePassword checks the old password with the provider's
-AccountProviderLogonUser (PAM, for the session's user) and sets the new
-one through its level 1003.
+Change: level 1 comes from the account provider (Wine patch
+netapi32-local-accounts) in the Windows 7 shell; level 0 returns Windows'
+defaults; in the Windows 7 shell, NetUserChangePassword checks the old password
+with the provider's AccountProviderLogonUser (PAM, for the session's user) and
+sets the new one through its level 1003.
 Scope: the account list and password change: Windows 7 shell only
 (win4wine_shell() == WIN4WINE_SHELL_WIN7); level 0: every program.
 ---

@@ -14,7 +14,7 @@ others may, Everyone. Unsharing leaves Everyone with no rights, so the folder
 read as private for good.
 Change: in the XP session the list made for a directory of the user's own also
 gives Administrators the owner's rights, passed on to files and folders in it.
-Lists stored before (0121) are returned as they are.
+Lists stored before (server-external-stored-dacl) are returned as they are.
 Evidence: XP's Sharing tab on the bench (share, unshare, share again);
 tests/inherit-source.c. Writing a folder's list back changes its mode as it did
 before.

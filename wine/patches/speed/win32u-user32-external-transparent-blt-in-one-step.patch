@@ -13,7 +13,8 @@ rectangle.
 Evidence: TransparentBlt of 20x20 pixels took 38 us before and takes 2 us. 1008
 pictures (sources of 1 to 32 bpp, bitmaps, DIB sections and a window, clipped,
 stretched, moved) are the same in every byte. tests/transparent-blt-targets.c.
-A Core m3 laptop repaints the window in 18 ms instead of 23, with 0439 in both.
+A Core m3 laptop repaints the window in 18 ms instead of 23, with
+server-win32u-external-fewer-resize-requests in both.
 Scope: external shell sessions.
 ---
 diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c

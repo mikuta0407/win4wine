@@ -13,10 +13,11 @@ rectangle, the window's size or the theme changed. The region is set before
 the frame is painted, and the WM_NCPAINT that it causes leaves the themed
 frame to the painting that follows (the menu bar and scroll bars are painted
 in it as before). The bitmaps for stretching are kept, up to 512K pixels each.
-Evidence: together with the kept answer of win4wine_shell() (0019), a resize
-step of a 700x480 window takes 15 ms instead of 32 in a virtual machine. The
-frame's pixels are the same before and after in 69 states of five kinds of
-windows (resized, maximized, restored, inactive, title changed) with Luna.
+Evidence: together with the kept answer of win4wine_shell()
+(include-external-shell-check), a resize step of a 700x480 window takes 15 ms
+instead of 32 in a virtual machine. The frame's pixels are the same before and
+after in 69 states of five kinds of windows (resized, maximized, restored,
+inactive, title changed) with Luna.
 Scope: the external shells only (WIN4WINE_EXTERNAL_SHELL).
 ---
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c

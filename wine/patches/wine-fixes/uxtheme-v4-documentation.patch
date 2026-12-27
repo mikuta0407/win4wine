@@ -11,9 +11,9 @@ DisplayName "Aero style", ToolTip "Aero Visual Style", author "MSX";
 Company, Copyright, URL, Version, Description and other names fail with
 HRESULT_FROM_WIN32(ERROR_UNKNOWN_PROPERTY), although the theme has some
 of them: only the names uxtheme.h defines (SZ_THDOCPROP_*) are answered.
-Wine before: the format 4 reader (0114) skips the documentation class,
-and GetThemeDocumentationProperty passed the NULL ini of a format 4 theme
-to the ini reader.
+Wine before: the format 4 reader (uxtheme-msstyles-format-4) skips the
+documentation class, and GetThemeDocumentationProperty passed the NULL ini
+of a format 4 theme to the ini reader.
 Change: for a format 4 theme the four documented names are read from the
 records of the "documentation" class in its RMAP resource (records as in
 VARIANT: TMT_NAME, TMT_DISPLAYNAME, TMT_TOOLTIP, TMT_AUTHOR; the texts

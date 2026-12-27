@@ -18,11 +18,11 @@ and shadow.
 Wine before: without a compositing manager, UpdateLayeredWindow copied
 the image over black and only left out the pixels with alpha 0, so the
 partly transparent pixels showed as a dark, jagged fringe. The button is
-the XP shell's Start button class (0066), which also painted its own
-image on WM_PAINT and on state changes, over explorer's. When the window
-grew, three things showed black under a shifted button for a frame or
-more: the window manager applied the new size after Wine had drawn the
-image; apply_window_pos flushed the new image into the old geometry and
+the XP shell's Start button class (comctl32-external-start-button), which
+also painted its own image on WM_PAINT and on state changes, over explorer's.
+When the window grew, three things showed black under a shifted button for a
+frame or more: the window manager applied the new size after Wine had drawn
+the image; apply_window_pos flushed the new image into the old geometry and
 left nothing to flush afterwards; and the image goes through gdi_display
 while the geometry goes through the window's display.
 Change: only with WIN4WINE_SHELL=win7, for a layered window that the

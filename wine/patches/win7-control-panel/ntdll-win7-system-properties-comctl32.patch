@@ -11,29 +11,32 @@ Windows 7's programs get Windows 7's. The sheet of System Properties
 (sysdm.cpl) and its pages, among them the page netid.dll makes with
 CreateNetIDPropertyPage, are of one Common Controls 6.
 Wine before: the programs got Wine's Common Controls 6, while netid.dll,
-a Windows 7 DLL with a manifest of its own, got Windows 7's (patch 0127).
-Wine's PropertySheetW took the foreign page handle for a PROPSHEETPAGE and
-crashed copying it. Windows 7's Calculator called comctl32's ordinal 392,
-which Wine's lacks, and was ended. Patch 0127 also took any DLL that is not
-a Wine builtin for one of Windows 7's: Windows Forms activates the manifest
-in System.Windows.Forms.dll for the whole program, which then created its
-buttons with Windows 7's Common Controls 6 and crashed in it.
+a Windows 7 DLL with a manifest of its own, got Windows 7's (patch
+ntdll-external-win7-comctl32). Wine's PropertySheetW took the foreign page
+handle for a PROPSHEETPAGE and crashed copying it. Windows 7's Calculator called
+comctl32's ordinal 392, which Wine's lacks, and was ended. Patch
+ntdll-external-win7-comctl32 also took any DLL that is not a Wine builtin for
+one of Windows 7's: Windows Forms activates the manifest in
+System.Windows.Forms.dll for the whole program, which then created its buttons
+with Windows 7's Common Controls 6 and crashed in it.
 Change: in the Windows 7 session, an .exe that is not a Wine builtin and
 lies where Windows 7 keeps its own programs (the Windows directory, C:\w7,
 Program Files' Windows NT and Microsoft Games, also under Program Files
 (x86)) resolves comctl32.dll to Windows 7's, as Windows 7's DLLs do.
-Programs installed elsewhere keep Wine's. The DLLs of patch 0127 are those
-in the same places and in Common Files\System (the data access components);
-the manifest of a program's own DLL leads to Wine's. C:\windows\Temp and
-C:\windows\Installer are left out: elevated installers unpack the programs of
-their windows there, and the .NET Desktop Runtime's (WiX's wixstdba.exe) crashed
-in Windows 7's Common Controls 6 and never showed.
+Programs installed elsewhere keep Wine's. The DLLs of patch
+ntdll-external-win7-comctl32 are those in the same places and in Common
+Files\System (the data access components); the manifest of a program's own DLL
+leads to Wine's. C:\windows\Temp and C:\windows\Installer are left out: elevated
+installers unpack the programs of their windows there, and the .NET Desktop
+Runtime's (WiX's wixstdba.exe) crashed in Windows 7's Common Controls 6 and
+never showed.
 Evidence: +loaddll shows only C:\w7\comctl32.dll in System Properties; the
 Computer Name tab and its Change dialog work, and a new name reaches the
-Linux host name through patch 0308. Windows 7's Calculator opens with its
-buttons. A Windows Forms program (.NET 10, 64-bit and 32-bit) shows its
-buttons, and its OpenFileDialog is Windows 7's with its icons. The runtime's uninstaller, started
-from Programs and Features, shows its window and uninstalls it.
+Linux host name through patch dlls-computer-name-to-linux. Windows 7's
+Calculator opens with its buttons. A Windows Forms program (.NET 10, 64-bit and
+32-bit) shows its buttons, and its OpenFileDialog is Windows 7's with its icons.
+The runtime's uninstaller, started from Programs and Features, shows its window
+and uninstalls it.
 Scope: the Windows 7 session (WIN4WINE_SHELL=win7), only those programs.
 ---
  dlls/ntdll/loader.c |   54 +++++++++++++++++++++++++++++++++++++++++++++++----

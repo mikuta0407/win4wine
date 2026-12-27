@@ -10,21 +10,26 @@ Briefcase's CLSID into the new folder and makes the folder read-only
 The shell reads a folder's desktop.ini only when the folder is read-only or
 a system folder. A directory's read-only attribute does not stop writing
 into it.
-Wine before: FILE_ATTRIBUTE_READONLY is dropped for directories (0122 keeps
-it in user.DOSATTRIB only for the Windows 7 shell), so the folder read back
-as 0x10, the shell never read its desktop.ini and showed a plain folder.
-Change: 0122's keep_directory_readonly() holds for the XP shell too: a
-directory's FILE_ATTRIBUTE_READONLY is stored in user.DOSATTRIB (as Samba
-stores it) and read back from it; its Unix mode is unchanged, so it stays
-writable. Files keep their read-only attribute in the Unix mode as before.
+Wine before: FILE_ATTRIBUTE_READONLY is dropped for directories
+(ntdll-external-win7-readonly-folders keeps it in user.DOSATTRIB only for the
+Windows 7 shell), so the folder read back as 0x10, the shell never read its
+desktop.ini and showed a plain folder.
+Change: ntdll-external-win7-readonly-folders's keep_directory_readonly() holds
+for the XP shell too: a directory's FILE_ATTRIBUTE_READONLY is stored in
+user.DOSATTRIB (as Samba stores it) and read back from it; its Unix mode is
+unchanged, so it stays writable. Files keep their read-only attribute in the
+Unix mode as before.
 Evidence: bench, New » Briefcase on the desktop: before, the folder had no
 user.DOSATTRIB and a folder icon; after, user.DOSATTRIB 0x1, the Briefcase
 icon, and (with synceng.dll in the prefix) it opens in the Briefcase's view
 with its welcome wizard. A plain New Folder gets no attribute, and the
 Briefcase can still be deleted.
-Scope: only the XP shell session (win4wine_shell() == XP); 0122 keeps the
-Windows 7 session's part.
-Upstream: no: behind the XP session's opt-in and built on 0122; keeping a directory's read-only attribute for every program (as Samba does) could suit Wine, but would change what all programs see.
+Scope: only the XP shell session (win4wine_shell() == XP);
+ntdll-external-win7-readonly-folders keeps the Windows 7 session's part.
+Upstream: no: behind the XP session's opt-in and built on
+ntdll-external-win7-readonly-folders; keeping a directory's read-only attribute
+for every program (as Samba does) could suit Wine, but would change what all
+programs see.
 ---
  dlls/ntdll/unix/file.c | 6 +++++-
  1 file changed, 5 insertions(+), 1 deletion(-)

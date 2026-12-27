@@ -10,10 +10,10 @@ checked on a real XP.
 Wine before: create_surrogate_server returned the failure to find the class's
 AppID only after looking in the other registry view, which only 64-bit and
 WoW64 processes do. Any other process went on with an uninitialised key, started
-dllhost.exe, and returned the failure all the same. Patch 0023 tells XP's
-Explorer that it is not a WoW64 process, so its request for the class
-{DD522ACC-F821-461A-A407-50B198B896DC} (themeui.dll), which has no AppID, left
-a dllhost.exe running.
+dllhost.exe, and returned the failure all the same. Patch
+wow64-external-xp-shell-native tells XP's Explorer that it is not a WoW64
+process, so its request for the class {DD522ACC-F821-461A-A407-50B198B896DC}
+(themeui.dll), which has no AppID, left a dllhost.exe running.
 Change: check for the failure after both lookups.
 Evidence: tests/surrogate.c (a class that does have an AppID and a
 DllSurrogate; 32-bit and 64-bit: S_OK and a new dllhost.exe, before and after).

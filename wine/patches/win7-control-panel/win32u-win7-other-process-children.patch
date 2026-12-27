@@ -13,9 +13,9 @@ Wine before: the Blank saver's preview showed the desktop picture that the
 dialog draws in the preview window. A child of another process's window
 draws straight on that window's X window (X11DRV_GetDC), with no window
 surface; its drawing stayed in gdi_display's buffer, which nothing flushed
-in these sessions (0039 no longer flushes when a DC's GC is created), and
-the toplevel's surface covered the child's place at each flush, as it does
-not for children with their own pixel format.
+in these sessions (winex11-external-gc-flush no longer flushes when a DC's
+GC is created), and the toplevel's surface covered the child's place at each
+flush, as it does not for children with their own pixel format.
 Change: in the Windows 7 session, releasing a DC of a child of another
 process's window flushes the driver's drawing (X11DRV_ReleaseDC), and the
 child's process tells the toplevel (WM_WINE_SURFACEREGION) to leave out

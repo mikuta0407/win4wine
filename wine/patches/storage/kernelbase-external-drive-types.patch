@@ -1,7 +1,7 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] kernelbase, mountmgr.sys: Remember the types of the drives
 
-Purpose: as 0425.
+Purpose: as ntdll-external-registry-remembered.
 Wine before: Explorer asks for the type of every drive more than a hundred
 times for each window. Each answer opened the root and asked the mount manager
 or read the file system; for a CD-ROM drive this took longest.

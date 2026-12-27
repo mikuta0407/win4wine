@@ -4,9 +4,9 @@ Subject: [PATCH] user32: Derive classes from the Button that Windows 7 programs 
 Purpose: Windows 7's Task Manager creates its frames, a class of its own that
 is derived from Button.
 Windows behavior: GetClassInfo gives the class that CreateWindow uses.
-Wine before: windows of the class Button got the session's own control (0067)
-but GetClassInfo gave the one of Windows 7's Common Controls, whose window
-procedure crashed in WM_NCCREATE.
+Wine before: windows of the class Button got the session's own control
+(comctl32-external-themed-shell-controls) but GetClassInfo gave the one of
+Windows 7's Common Controls, whose window procedure crashed in WM_NCCREATE.
 Evidence: tests/button-base-class.c.
 Scope: the Windows 7 shell, programs that use Windows 7's Common Controls.
 ---

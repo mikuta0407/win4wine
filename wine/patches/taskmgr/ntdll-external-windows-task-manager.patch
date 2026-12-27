@@ -2,16 +2,17 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] ntdll: List Linux processes and memory for the Task Manager of Windows
 
 Purpose: the Task Managers of Windows XP, 7 and 2000 show the session as
-Wine's own does (0466).
+Wine's own does (taskmgr-linux-processes-and-layout).
 Change: when a taskmgr.exe that is not Wine's asks for the processes, the
-Linux ones of 0465 are among them, under their own ids (0x40000000 is added to
-one that a Windows process has as well). Other users' belong to session 0, as
-services do on Windows, so "Show processes from all users" adds them. Opening
-such an id gives a handle that answers the queries about the process, and
-ending it ends the Linux process under the rules of 0465.
-Private working set, paged and nonpaged pool, system cache, the memory lists
-(SystemSuperfetchInformation, for Cached and Free) and the time the computer
-started are filled in from /proc.
+Linux ones of ntdll-external-linux-processes are among them, under their own
+ids (0x40000000 is added to one that a Windows process has as well). Other
+users' belong to session 0, as services do on Windows, so "Show processes from
+all users" adds them. Opening such an id gives a handle that answers the
+queries about the process, and ending it ends the Linux process under the
+rules of ntdll-external-linux-processes. Private working set, paged and
+nonpaged pool, system cache, the memory lists (SystemSuperfetchInformation,
+for Cached and Free) and the time the computer started are filled in from
+/proc.
 Evidence: tests/task-manager-windows.c; the figures were compared with /proc.
 Scope: the external shells; the process list only for that program.
 ---

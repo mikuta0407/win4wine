@@ -16,7 +16,7 @@ comes before, and the X server has drawn it before the size changes; a window
 without a shape has that of the new size in between, which hides its old edges.
 Backgrounds are erased with the paint, child windows that move paint again,
 and the window paints in the loop when it has not for 100 ms. The surface is
-held until then, as in 0236.
+held until then, as in win32u-external-hold-unpainted-surface.
 On an X server, while the mouse drags a border, what the screen shows is apart
 from the size that the program has. Every 12 ms, also from within the program's
 own work (SetWindowPos, BeginPaint, sent messages), the last painted picture is

@@ -7,8 +7,9 @@ services, and the shell waited while it read the graphics cards (Vulkan).
 Change: wineboot --init starts it just before services.exe. It uses no
 service. A shell's window that comes earlier than the desktop waits or starts
 it, as before.
-Evidence: with 0458, the XP login of a notebook in power saving mode takes 8.1
-seconds instead of 8.6 (medians, in turn).
+Evidence: with user32-external-copyimage-return-original, the XP login of a
+notebook in power saving mode takes 8.1 seconds instead of 8.6 (medians, in
+turn).
 Scope: the external shells, not while a prefix is updated.
 ---
  programs/wineboot/wineboot.c |   40 ++++++++++++++++++++++++++++++++++++++++
