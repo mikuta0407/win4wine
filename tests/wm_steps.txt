@@ -1715,3 +1715,110 @@ shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
+== a window of another process
+root active ['stopped'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'focus-older', 'focus-newer', 'no-decorations', 'stopped']
+root stacking ['desktop', 'owned-c', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'stopped', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'stopped', 'dock', 'popup', 'menu', 'start-button']
+focus stopped
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+focus-newer viewable (260, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+focus-older viewable (40, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog gone
+hung-menu gone
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+no-decorations viewable (40, 200, 240, 140, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+stopped viewable (500, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\nno-decorations\t0\t0\t1\t\nstopped\t0\t1\t1\t\n'
+classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nstopped\t\n'
+pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nstopped\tSTOPPED\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nstopped 500 300 200 120 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 14c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received []
+== asked to close, it does not answer
+root active ['stopped'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'focus-older', 'focus-newer', 'no-decorations', 'stopped']
+root stacking ['desktop', 'owned-c', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'stopped', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'stopped', 'dock', 'popup', 'menu', 'start-button']
+focus stopped
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+focus-newer viewable (260, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+focus-older viewable (40, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog gone
+hung-menu gone
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+no-decorations viewable (40, 200, 240, 140, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+stopped viewable (500, 300, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\nno-decorations\t0\t0\t1\t\nstopped\t0\t1\t1\t\n'
+classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nstopped\t\n'
+pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nstopped\tSTOPPED\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nstopped 500 300 200 120 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 14c\n'
+hung.tsv 'wine-window\t70\t0\t0\nstopped\t0\t1\t0\n'
+commands left []
+received []
+after the wrong kills None
+after kill -9
+== its process ended
+root active ['no-decorations'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'focus-older', 'focus-newer', 'no-decorations']
+root stacking ['desktop', 'owned-c', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'dock', 'popup', 'menu', 'start-button']
+focus no-decorations
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+focus-newer viewable (260, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+focus-older viewable (40, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog gone
+hung-menu gone
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+no-decorations viewable (40, 200, 240, 140, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+stopped gone
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\nno-decorations\t0\t1\t1\t\n'
+classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\n'
+pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 14c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received []

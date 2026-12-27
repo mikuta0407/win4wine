@@ -102,6 +102,13 @@ void command(const char *op, unsigned long xid)
     write_command(data);
 }
 
+void kill_command(unsigned long xid, unsigned long pid)
+{
+    char data[80];
+    snprintf(data, sizeof(data), "kill %lx %lu\n", xid, pid);
+    write_command(data);
+}
+
 /* Whether Wine is taking a message from the queue. Its X11 driver then turns
  * a WM_STATE that the WM gave a frame into SC_MINIMIZE or SC_RESTORE for it:
  * the WM's own doing, not a request to it. Sent back as one, a late report
