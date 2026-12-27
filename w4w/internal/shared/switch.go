@@ -45,6 +45,7 @@ type pending struct {
 	Template string `json:"template"`
 	Old      string `json:"old"`
 	Done     bool   `json:"done"`
+	Looks    bool   `json:"looks,omitempty"` // with its visual styles and wallpapers
 }
 
 // Later notes that OLD, the prefix that SHELL had for itself, is to be
@@ -59,7 +60,7 @@ func (p Prefix) Later(shell, template, old string) error {
 			return nil
 		}
 	}
-	return writeJSON(p.in("import.json"), append(list, pending{shell, template, old, false}))
+	return writeJSON(p.in("import.json"), append(list, pending{Shell: shell, Template: template, Old: old}))
 }
 
 // Prepare imports what Later noted and makes SHELL the active one. A prefix
@@ -71,19 +72,25 @@ func (p Prefix) Prepare(shell, template string) error {
 		return err
 	}
 	for i, e := range list {
-		if e.Done || wineinstall.PrefixInUse(e.Old) || wineinstall.PrefixInUse(p.Dir) {
+		if e.Done && e.Looks || wineinstall.PrefixInUse(e.Old) || wineinstall.PrefixInUse(p.Dir) {
 			continue
 		}
 		if !shellprefix.IsFile(filepath.Join(e.Old, "system.reg")) {
 			continue
 		}
-		got, err := p.Import(e.Shell, e.Template, e.Old)
+		take, what := p.Import, "programs"
+		if e.Done {
+			take, what = p.importLooks, "visual styles and wallpapers"
+		}
+		got, err := take(e.Shell, e.Template, e.Old)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "The programs in %s are not taken over: %v\n", e.Old, err)
+			fmt.Fprintf(os.Stderr, "The %s in %s are not taken over: %v\n", what, e.Old, err)
 			continue
 		}
-		got.print(e.Old)
-		list[i].Done = true
+		if !e.Done || got.Files > 0 {
+			got.print(e.Old)
+		}
+		list[i].Done, list[i].Looks = true, true
 		if err := writeJSON(p.in("import.json"), list); err != nil {
 			return err
 		}
@@ -562,6 +569,48 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			if s.Out != "" || s.Entry != nil {
 				result.Steps = append(result.Steps, s)
 			}
+		}
+	}
+	// Visual styles that the user added: another shell would list them as its own.
+	if active != "" && active != shell {
+		spelled := themes
+		if next[themes].ID == "dir" {
+			spelled = next[themes].Path // as the shell's own files come, where it is new
+		}
+		dir, _ := filepath.Rel(p.Dir, find(p.Dir, spelled))
+		added := map[string]*step{}
+		at := func(name string) *step {
+			k := strings.ToLower(name)
+			if _, o := old[themes+"/"+k]; o {
+				return nil
+			} else if _, n := next[themes+"/"+k]; n {
+				return nil
+			}
+			if added[k] == nil {
+				added[k] = &step{Path: filepath.Join(dir, name)}
+			}
+			return added[k]
+		}
+		entries, _ := os.ReadDir(filepath.Join(p.Dir, dir))
+		for _, e := range entries {
+			if s := at(e.Name()); s != nil {
+				s.Out = p.stash(active, s.Path)
+			}
+		}
+		kept := find(p.stash(shell, ""), themes)
+		entries, _ = os.ReadDir(kept)
+		for _, e := range entries {
+			from := filepath.Join(kept, e.Name())
+			id, err := identify(from)
+			if err != nil {
+				return nil, err
+			}
+			if s := at(e.Name()); s != nil {
+				s.In, s.From, s.Entry = from, from, &Entry{Path: s.Path, ID: id}
+			}
+		}
+		for _, s := range added {
+			result.Steps = append(result.Steps, *s)
 		}
 	}
 	sort.SliceStable(result.Steps, func(i, j int) bool {

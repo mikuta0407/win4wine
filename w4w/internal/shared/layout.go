@@ -103,6 +103,7 @@ func drive(r *Registry, name string) string {
 }
 
 const (
+	themes       = "drive_c/windows/resources/themes"
 	linuxAppsDir = "drive_c/xp/linux-apps"
 	menu         = "/Microsoft/Windows/Start Menu/Programs"
 )

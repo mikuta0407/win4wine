@@ -526,8 +526,96 @@ func TestCase(t *testing.T) {
 		check(t, p.Dir, "drive_c/windows/resources/Themes/a.txt", "a")
 		use(t, p, "b", b)
 		check(t, p.Dir, "drive_c/windows/Resources/themes/A.TXT", "b")
-		check(t, p.Dir, "drive_c/windows/Resources/themes/mine.txt", "mine")
+		check(t, p.Dir, "drive_c/windows/Resources/themes/mine.txt", "(none)") // a's: TestThemes
 		check(t, p.Dir, "drive_c/windows/resources/Themes/a.txt", "(none)")
+		use(t, p, "a", a)
+		check(t, p.Dir, "drive_c/windows/resources/Themes/mine.txt", "mine")
+	}
+}
+
+// A visual style that the user added is there in the shell that it was added
+// in: another shell would list it as one of its own. A wallpaper is everywhere.
+func TestThemes(t *testing.T) {
+	const dir = "drive_c/windows/Resources/Themes/"
+	p, a, b := templates(t)
+	put(t, a, map[string]string{dir + "Luna/luna.msstyles": "luna", dir + "luna.theme": "luna"})
+	put(t, b, map[string]string{dir + "Aero/aero.msstyles": "aero"})
+	use(t, p, "a", a)
+	put(t, p.Dir, map[string]string{dir + "Water/Water.msstyles": "water", dir + "Water.theme": "water",
+		dir + "Both.theme": "of a", "drive_c/windows/Web/Wallpaper/mine.jpg": "mine"})
+	for i := 0; i < 2; i++ {
+		use(t, p, "b", b)
+		check(t, p.Dir, dir+"Water/Water.msstyles", "(none)")
+		check(t, p.Dir, dir+"Water.theme", "(none)")
+		check(t, p.Dir, dir+"Aero/aero.msstyles", "aero")
+		check(t, p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg", "mine")
+		if i == 0 {
+			check(t, p.Dir, dir+"Both.theme", "(none)")
+			put(t, p.Dir, map[string]string{dir + "Glass/Glass.msstyles": "glass", dir + "Both.theme": "of b"})
+		}
+		check(t, p.Dir, dir+"Both.theme", "of b")
+		use(t, p, "a", a)
+		check(t, p.Dir, dir+"Water/Water.msstyles", "water")
+		check(t, p.Dir, dir+"Water.theme", "water")
+		check(t, p.Dir, dir+"Both.theme", "of a")
+		check(t, p.Dir, dir+"Glass/Glass.msstyles", "(none)")
+		check(t, p.Dir, dir+"luna.theme", "luna")
+	}
+	use(t, p, "b", b)
+	check(t, p.Dir, dir+"Glass/Glass.msstyles", "glass")
+}
+
+// The visual styles and wallpapers of an old prefix come too, also from one
+// that was imported when they were left out.
+func TestImportLooks(t *testing.T) {
+	const dir = "drive_c/windows/Resources/Themes/"
+	p, a, b := templates(t)
+	put(t, a, map[string]string{dir + "luna.theme": "luna"})
+	old := filepath.Join(filepath.Dir(a), "old")
+	put(t, old, map[string]string{"system.reg": hive(""), "user.reg": hive("\n[Look] 1\n\"c\"=\"old\"\n"),
+		dir + "luna.theme": "an old luna", dir + "Water/Water.msstyles": "water", "drive_c/windows/Web/Wallpaper/mine.jpg": "mine",
+		"drive_c/App/app.exe": "app"})
+	use(t, p, "a", a)
+	use(t, p, "b", b)
+	if err := writeJSON(p.in("import.json"), []pending{{Shell: "a", Template: a, Old: old, Done: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := p.Prepare("b", b); err != nil {
+			t.Fatal(err)
+		}
+		check(t, p.Dir, dir+"Water/Water.msstyles", "(none)")
+		check(t, p.Dir, "drive_c/App/app.exe", "(none)") // uninstalled since
+		if i == 0 {
+			check(t, p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg", "mine")
+			os.Remove(filepath.Join(p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg")) // deleted: it does not come back
+		}
+	}
+	check(t, p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg", "(none)")
+	use(t, p, "a", a)
+	check(t, p.Dir, dir+"Water/Water.msstyles", "water")
+	check(t, p.Dir, dir+"luna.theme", "luna")
+	if c := value(t, p.Dir, "Look", `"c"`); c != `"a"` {
+		t.Errorf("c is %s", c)
+	}
+	// A new import takes them with the rest.
+	q := Prefix{filepath.Join(filepath.Dir(a), "q")}
+	if _, err := q.Import("a", a, old); err != nil {
+		t.Fatal(err)
+	}
+	check(t, q.Dir, dir+"Water/Water.msstyles", "water")
+	check(t, q.Dir, "drive_c/App/app.exe", "app")
+	// One without any is left alone: the shell stays.
+	put(t, old, map[string]string{"system.reg": hive("")})
+	os.RemoveAll(filepath.Join(old, "drive_c/windows"))
+	if err := writeJSON(p.in("import.json"), []pending{{Shell: "b", Template: b, Old: old, Done: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.importLooks("b", b, old); err != nil || got.Files != 0 {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if active, _ := p.Active(); active != "a" {
+		t.Errorf("%s is active", active)
 	}
 }
 
