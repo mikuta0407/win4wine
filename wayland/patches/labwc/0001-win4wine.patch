@@ -60,6 +60,11 @@ As bridge-wm does, also for Windows 7's shell:
   of the client's connection (the Wayland client's credentials; for an X
   window X-Resource's LocalClientPID, as wlroots reads it), not what the
   application says (_NET_WM_PID).
+- The proxy's "kill ID PID" (Task Manager's "End Task" for a Linux window
+  that does not answer) ends that window's process with SIGKILL, as
+  bridge-wm does: only when PID is the process pids.tsv names for it, and
+  never for a Wine window, labwc, the session that started it or the X
+  server.
 - A window that asks for no decorations (a GTK header bar, through the
   xdg and KDE decoration protocols, or _MOTIF_WM_HINTS) has no XP frame;
   it stays a task, and may ask again at any time (windows.tsv's fourth
@@ -127,11 +132,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2889 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2922 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 +++++-
- 28 files changed, 4325 insertions(+), 131 deletions(-)
+ 28 files changed, 4358 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1361,10 +1366,10 @@ index cc5af20..2bc1ecb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..000e940
+index 0000000..505e7f2
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2889 @@
+@@ -0,0 +1,2922 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1379,7 +1384,7 @@ index 0000000..000e940
 + *  - geometry.tsv (here): their geometry and the work area, in Win32 screen
 + *    coordinates (X space less the primary output's origin, xwayland-scale.h)
 + *  - frames.tsv (proxy): each XP frame's HWND, its window's id and borders
-+ *  - *.cmd (proxy): activate, minimize, maximize, restore, close, geometry, switch;
++ *  - *.cmd (proxy): activate, minimize, maximize, restore, close, kill, geometry, switch;
 + *    snap and unsnap (window_snap: Win+arrows) name a Wine window or a frame by its HWND
 + *    ("snap HWND SIDE [X Y WIDTH HEIGHT]": SIDE 0 left, 1 right, and the window's
 + *    or frame's rectangle to restore it to later, in Win32 coordinates)
@@ -1404,6 +1409,7 @@ index 0000000..000e940
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <math.h>
++#include <signal.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -2663,6 +2669,36 @@ index 0000000..000e940
 +	return data->pid;
 +}
 +
++/*
++ * The proxy's "kill ID PID" (Task Manager's "End Task" for a window that does
++ * not answer): ends the window's process at once, as bridge-wm does, and only
++ * if PID is that process, so that a number the proxy read before the window
++ * went (and its ID was given to another) ends nothing. Only for a window of
++ * windows.tsv, and never this process, the session that started it or the X
++ * server (an X window whose client the server cannot name).
++ */
++static void
++kill_process(struct view *view, int expected)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!is_native_task(view) || (!view->mapped && !view->minimized)) {
++		return;
++	}
++	pid_t pid = (pid_t)native_pid(view);
++	struct wlr_xwayland *xwayland = w.server->xwayland;
++	pid_t x_server = xwayland && xwayland->server ? xwayland->server->pid : 0;
++	if (expected <= 1 || pid != (pid_t)expected || pid == getpid() || pid == getppid()
++			|| pid == x_server) {
++		wlr_log(WLR_INFO, "win4wine: kill %x: process %d is not its process (%d), "
++			"or is the session's", data->id, expected, (int)pid);
++		return;
++	}
++	wlr_log(WLR_INFO, "win4wine: kill %x: process %d", data->id, (int)pid);
++	if (kill(pid, SIGKILL)) {
++		wlr_log_errno(WLR_ERROR, "win4wine: kill");
++	}
++}
++
 +static void
 +write_windows(void)
 +{
@@ -3223,6 +3259,8 @@ index 0000000..000e940
 +		view_minimize(view, true);
 +	} else if (!strcmp(op, "close")) {
 +		view_close(view);
++	} else if (!strcmp(op, "kill") && nargs == 1) {
++		kill_process(view, args[0]);
 +	} else if (!strcmp(op, "maximize")) {
 +		view_maximize(view, VIEW_AXIS_BOTH, /*store_natural_geometry*/ true);
 +		desktop_focus_view(view, /*raise*/ true);

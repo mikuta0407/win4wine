@@ -21,6 +21,7 @@ applications):
 - the owner of a modal dialog, clicked or chosen: the dialog keeps the keyboard
 - the taskbar's activation after a click out of the Start menu, dropped
 - pids.tsv: the process of an X client and of a Wayland client (foot, when installed)
+- "kill ID PID": ends the window's process only when PID is that process
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
 """
@@ -591,6 +592,45 @@ def run(d, ipc):
              show=pids)
     else:
         print('pids.tsv: no foot, a Wayland client is not checked')
+
+    # "kill ID PID" (Task Manager's "End Task" for a window that does not
+    # answer): nothing unless PID is the window's process as pids.tsv has it;
+    # then the process is killed and its window goes. Never a Wine window.
+    def kill_checks(label, client, wid):
+        for wrong in (client.pid + 1, 1, 0, -1, os.getpid()):
+            command(f'kill {wid} {wrong}')
+        command(f'kill {wid}')
+        command(f'kill {dock.id:x} {client.pid}')
+        command(f'kill {mine.id:x} {client.pid}')
+        time.sleep(1)
+        assert client.poll() is None, (label, 'killed by a kill that names another process', client.poll())
+        assert wid in listed() and pids().get(wid) == str(client.pid), (label, pids(), listed())
+        command(f'kill {wid} {client.pid}')
+        assert client.wait(10) == -signal.SIGKILL, (label, 'not killed', client.returncode)
+        wait(lambda: wid not in pids() and wid not in listed(), f'{label}: the killed window goes', show=pids)
+
+    client = subprocess.Popen([sys.executable, '-c', XCLIENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=dict(os.environ, DISPLAY=d.get_display_name()))
+    try:
+        xid = f'{int(client.stdout.readline()):x}'
+        wait(lambda: pids().get(xid) == str(client.pid), 'kill: an X client', show=pids)
+        kill_checks('kill: an X client', client, xid)
+    finally:
+        client.kill()
+        client.wait(10)
+    if foot:
+        client = subprocess.Popen([foot, '--config=/dev/null', f'--app-id={app_id}', 'sleep', '600'], env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            wid = wait(wayland_id, 'kill: a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
+            wait(lambda: pids().get(wid) == str(client.pid), 'kill: a Wayland client', show=pids)
+            kill_checks('kill: a Wayland client', client, wid)
+        finally:
+            client.kill()
+            client.wait(10)
+    else:
+        print('kill: no foot, a Wayland client is not checked')
+    wait(lambda: pids().get(f'{mine.id:x}') == str(os.getpid()), 'kill: the other windows stay', show=pids)
     mine.unmap(); d.flush()
     wait(lambda: f'{mine.id:x}' not in pids(), 'pids.tsv: the unmapped window goes', show=pids)
 
