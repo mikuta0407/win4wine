@@ -107,6 +107,9 @@ def ipc_text(file):
     if not path.exists():
         return None
     text = path.read_text(errors='replace')
+    if file == 'pids.tsv':
+        # the windows are this process's, as the X server tells the WM (X-Resource)
+        text = text.replace(f'\t{os.getpid()}\n', '\tPID\n')
     for i, n in names.items():
         text = text.replace(f'{i:x}', n)
     return text
@@ -133,7 +136,7 @@ def dump(step):
         states = sorted(d.get_atom_name(s) for s in prop(w, '_NET_WM_STATE'))
         print(n, ['unmapped', 'unviewable', 'viewable'][a.map_state], (g.x, g.y, g.width, g.height, g.border_width),
               'WM_STATE', prop(w, 'WM_STATE'), 'state', states, 'extents', prop(w, '_NET_FRAME_EXTENTS'))
-    for file in ('windows.tsv', 'classes.tsv', 'owners.tsv', 'geometry.tsv', 'shellkeys.tsv', 'hung.tsv'):
+    for file in ('windows.tsv', 'classes.tsv', 'pids.tsv', 'owners.tsv', 'geometry.tsv', 'shellkeys.tsv', 'hung.tsv'):
         print(file, repr(ipc_text(file)))
     for path in sorted(ipc.glob('icon-*.argb')):
         n = path.name

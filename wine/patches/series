@@ -489,3 +489,5 @@
 0489-gdiplus-blend-bitmap-rows.patch
 0490-gdiplus-sample-fewer-rounding-switches.patch
 0491-shell32-external-win2k-no-vista-folders.patch
+0492-edit-wrap-long-paragraph-item-widths.patch
+0493-taskmgr-linux-window-process.patch

@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 491 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 493 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -773,6 +773,18 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | パッチ | 内容 | 効く範囲 |
 |---|---|---|
 | 0491 | shell32: prefix の更新（`wineboot -u`）のとき、Windows 2000 に無いフォルダー（Music・Videos・Contacts・Downloads・Links・Saved Games・Searches、共通の Music・Pictures・Videos など）を作らず、登録もしない。Temp と Microsoft は、登録されている Windows 2000 の場所に作る。前は更新のたびに All Users とユーザーのフォルダーに増えていた（w4w が空のものを片付けていた）。0409・0410 の続き | Windows 2000 のシェル |
+
+### 長い段落の折り返しの速さ（0492）
+
+| パッチ | 内容 | 効く範囲 |
+|---|---|---|
+| 0492 | user32・comctl32: 折り返しのある複数行のエディット コントロールで、1 行ごとに段落の残り全部を解析していたのをやめ、Uniscribe の項目ごとの幅を覚えて足す（20,000 文字の段落の途中での 1 キーが、日本語で 153 → 33 ms）。行の区切りは前と同じ（プローブの 672 通り × 2 クラスが 64bit・32bit とも一致） | なし |
+
+### タスク マネージャーと Linux の窓（0493）
+
+| パッチ | 内容 | 効く範囲 |
+|---|---|---|
+| 0493 | win32u・ntdll・taskmgr: Windows のタスク マネージャーが Linux の窓（proxy.exe の枠）のプロセスを尋ねたとき、proxy.exe ではなく、枠のプロパティ `Win4WineUnixPid` にある Linux のプロセスの番号を返す（「プロセスの表示」がそのアプリを選び、「プロセスの終了」で proxy.exe が終わらない）。Wine の taskmgr も同じプロパティで選ぶ | 外部シェル |
 
 ## 並び順の考え方
 

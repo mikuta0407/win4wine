@@ -1080,6 +1080,33 @@ static void client_app_id(struct client *c)
     c->app_id = atom;
 }
 
+/* The Linux process of the window (pids.tsv from the WM or labwc: XID TAB PID,
+ * 0 when it is not known), as a window property in every shell: Task Manager's
+ * "Go To Process" selects that process with it (Wine's taskmgr reads it, and
+ * win32u answers Windows' Task Manager with it), not this one, which owns the
+ * frames of all Linux windows. */
+static void client_unix_pid(struct client *c)
+{
+    WCHAR path[MAX_PATH + 32];
+    char line[64];
+    unsigned long xid, pid = 0, found;
+    FILE *file;
+
+    swprintf(path, MAX_PATH + 32, L"%ls\\pids.tsv", directory);
+    if ((file = _wfopen(path, L"rb")))
+    {
+        while (fgets(line, sizeof(line), file))
+        {
+            if (sscanf(line, "%lx\t%lu", &xid, &found) != 2 || xid != c->xid) continue;
+            pid = found;
+            break;
+        }
+        fclose(file);
+    }
+    if (pid) SetPropW(c->hwnd, L"Win4WineUnixPid", (HANDLE)(ULONG_PTR)pid);
+    else RemovePropW(c->hwnd, L"Win4WineUnixPid");
+}
+
 /* The owners of owned Linux windows (dialogs), from owners.tsv: XID TAB OWNER. */
 static struct { unsigned long xid, owner; } owners[MAX_CLIENTS];
 static unsigned owner_count;
@@ -1280,6 +1307,7 @@ static void snapshot(void)
                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 if (!c->hwnd) { c->xid = 0; continue; }
                 client_app_id(c);
+                client_unix_pid(c);
                 /* before the taskbar sees the window: Windows 7's keeps the icon of an
                  * application's first window for its button */
                 client_icon(c);
