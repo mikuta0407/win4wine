@@ -17,6 +17,7 @@ applications):
 - X shapes (Wine's window regions) and exact pixel positions at scale 1.5,
   read from the output (the nested compositor's window on DISPLAY)
 - Wine's override-redirect windows (tooltips) leaving a Linux window the keyboard
+- override-redirect windows in X's order, also when the lower one is shown later
 - a Linux window minimized and activated again within milliseconds
 - the owner of a modal dialog, clicked or chosen: the dialog keeps the keyboard
 - the taskbar's activation after a click out of the Start menu, dropped
@@ -554,6 +555,17 @@ def run(d, ipc):
     root.change_attributes(event_mask=0)
     app.unmap(); frame.unmap(); wineapp.unmap(); d.flush()
 
+    # Menus and tooltips keep X's order: the lower one, shown last, stays below.
+    low = make('low', 600, 300, 200, 120, cls='Tip', hwnd=0x71, pixel=0xc02020, override=True, mapped=False)
+    high = make('high', 640, 330, 60, 60, cls='Tip', hwnd=0x72, pixel=0x20c020, override=True)
+    wait(lambda: shown(660, 350) == 0x20c020, 'menus: the upper one', show=lambda: hex(shown(660, 350)))
+    low.map(); d.flush()
+    wait(lambda: shown(620, 310) == 0xc02020, 'menus: the lower one', show=lambda: hex(shown(620, 310)))
+    time.sleep(.3)
+    assert stacking().index(low.id) < stacking().index(high.id) and shown(660, 350) == 0x20c020, \
+        ('menus: the order on the screen', hex(shown(660, 350)), stacking())
+    low.destroy(); high.destroy(); d.flush()
+
     # pids.tsv: each Linux window's process (Task Manager's "Go To Process"),
     # as the X server and the compositor know it, not as the client says
     # (_NET_WM_PID); Wine's windows are not in it; a closed window's line goes.
@@ -675,7 +687,8 @@ def run(d, ipc):
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             wid = wait(wayland_id, 'hung: a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
             clients[wid] = client
-        wait(lambda: all(c in listed() for c in clients), 'hung: the clients are tasks', show=listed)
+        wait(lambda: all(c in listed() for c in clients), 'hung: the clients are tasks',
+             show=lambda: (listed(), {c: p.poll() for c, p in clients.items()}, [hex(c) for c in stacking()]))
         command(f'close {xid}')
         time.sleep(1.5)
         assert not hung() and clients[xid].poll() is None, ('hung: a window that answers', hung())

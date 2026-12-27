@@ -129,11 +129,15 @@ As bridge-wm does, also for Windows 7's shell:
   (ghosts.tsv) takes its place, hides it and what its thread shows, and
   gives the place back when it answers (bridge-wm's begin_ghost and
   end_ghost). A hung Windows program could be neither moved nor closed.
+- Override-redirect windows (menus, tooltips) are put in X's order when one
+  is shown. labwc has each above the others when its first picture comes;
+  with two at nearly the same time the larger, lower one could cover the
+  upper one, and a click went to a window that was not to be seen.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  147 ++
+ include/win4wine.h         |  150 ++
  include/xwayland-scale.h   |   79 ++
  include/xwayland.h         |   15 +
  meson.build                |    4 +
@@ -154,11 +158,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   42 +-
- src/win4wine.c             | 3338 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 3387 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++
- src/xwayland-unmanaged.c   |   52 +-
+ src/xwayland-unmanaged.c   |   53 +-
  src/xwayland.c             |  358 ++++-
- 28 files changed, 4807 insertions(+), 131 deletions(-)
+ 28 files changed, 4860 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -214,10 +218,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..86b109b
+index 0000000..3962e4f
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,150 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -282,6 +286,8 @@ index 0000000..86b109b
 +void win4wine_view_raised(struct view *view);
 +/* VIEW was minimized or shown again: X's stacking follows */
 +void win4wine_view_minimized(struct view *view);
++/* an override-redirect X window is shown: put them in X's order */
++void win4wine_unmanaged_mapped(void);
 +/* a window was asked to close: list it in hung.tsv if it does not answer */
 +void win4wine_view_closing(struct view *view);
 +
@@ -342,6 +348,7 @@ index 0000000..86b109b
 +static inline void win4wine_view_raised(struct view *view) {}
 +static inline void win4wine_view_minimized(struct view *view) {}
 +static inline void win4wine_view_closing(struct view *view) {}
++static inline void win4wine_unmanaged_mapped(void) {}
 +static inline void win4wine_view_moved(struct view *view) {}
 +static inline void win4wine_view_app_id(struct view *view) {}
 +static inline void win4wine_watch_shape(uint32_t window) {}
@@ -1442,10 +1449,10 @@ index cc5af20..3b3909f 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..e5e89e6
+index 0000000..c2fc1a5
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3338 @@
+@@ -0,0 +1,3387 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1585,6 +1592,7 @@ index 0000000..e5e89e6
 +	unsigned int snapping_seq;
 +	int cascade_slot;           /* the last default-window slot (cascade) */
 +	bool dock_moved;            /* the taskbar changed: the work area follows */
++	bool unmanaged_mapped;      /* an override-redirect window was shown (stack_unmanaged) */
 +	struct wlr_box snapping;    /* the box last written to snapping.tsv */
 +	/* the X connection */
 +	xcb_connection_t *x;
@@ -3900,11 +3908,59 @@ index 0000000..e5e89e6
 +	}
 +}
 +
++/*
++ * Override-redirect windows (menus, tooltips) in X's order. labwc shows each
++ * above the others when its first picture comes, which is not the order they
++ * have in X: Xwayland would send a click to another one than the user sees.
++ */
++static void
++stack_unmanaged(void)
++{
++#if HAVE_XWAYLAND
++	struct xwayland_unmanaged *unmanaged;
++	int shown = 0;
++	wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++		shown += unmanaged->node != NULL;
++	}
++	if (!w.x || shown < 2) {
++		return;
++	}
++	xcb_query_tree_reply_t *tree =
++		xcb_query_tree_reply(w.x, xcb_query_tree(w.x, w.root), NULL);
++	if (!tree) {
++		return;
++	}
++	xcb_window_t *children = xcb_query_tree_children(tree);
++	for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
++		wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++			if (unmanaged->node && unmanaged->xwayland_surface->window_id == children[i]) {
++				wlr_scene_node_raise_to_top(unmanaged->node);
++				break;
++			}
++		}
++	}
++	free(tree);
++#endif
++}
++
++void
++win4wine_unmanaged_mapped(void)
++{
++	if (w.ipc) {
++		w.unmanaged_mapped = true;
++		win4wine_changed();
++	}
++}
++
 +static void
 +sync_now(void *unused)
 +{
 +	w.idle = NULL;
 +	match_ghosts();
++	if (w.unmanaged_mapped) {
++		w.unmanaged_mapped = false;
++		stack_unmanaged();
++	}
 +	if (w.dock_moved) {
 +		w.dock_moved = false;
 +		output_update_all_usable_areas(w.server, false);
@@ -5357,7 +5413,7 @@ index 0000000..5616153
 +	}
 +}
 diff --git a/src/xwayland-unmanaged.c b/src/xwayland-unmanaged.c
-index 38d3c31..80a9273 100644
+index 38d3c31..ca87ec4 100644
 --- a/src/xwayland-unmanaged.c
 +++ b/src/xwayland-unmanaged.c
 @@ -5,7 +5,33 @@
@@ -5412,7 +5468,7 @@ index 38d3c31..80a9273 100644
  		cursor_update_focus(unmanaged->server);
  	}
  }
-@@ -46,15 +72,21 @@ handle_map(struct wl_listener *listener, void *data)
+@@ -46,15 +72,22 @@ handle_map(struct wl_listener *listener, void *data)
  
  	CONNECT_SIGNAL(xsurface, unmanaged, set_geometry);
  
@@ -5436,11 +5492,12 @@ index 38d3c31..80a9273 100644
 +	if (win4wine_enabled()) {
 +		/* win4wine: not the blank first buffer, but once the client drew */
 +		win4wine_show_when_drawn(unmanaged->server, unmanaged->node, xsurface->surface, NULL);
++		win4wine_unmanaged_mapped();
 +	}
  	cursor_update_focus(unmanaged->server);
  }
  
-@@ -91,7 +123,9 @@ handle_unmap(struct wl_listener *listener, void *data)
+@@ -91,7 +124,9 @@ handle_unmap(struct wl_listener *listener, void *data)
  
  	wl_list_remove(&unmanaged->link);
  	wl_list_remove(&unmanaged->set_geometry.link);
