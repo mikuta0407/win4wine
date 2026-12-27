@@ -640,7 +640,7 @@ step 'Tools'
 # Anything else, or a failed download, builds them here.
 w4w=$local/bin/w4w
 release_tag=$(git -C "$root" describe --tags --exact-match 2>/dev/null) || release_tag=
-release_url=https://github.com/mikuta0407/win4wine/releases/download/$release_tag
+release_url=https://github.com/win4wine/win4wine/releases/download/$release_tag
 # release_asset NAME DEST: the release's file NAME at DEST, checked against the
 # release's SHA256SUMS
 release_asset() {

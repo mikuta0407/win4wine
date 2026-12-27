@@ -36,11 +36,11 @@ Run everything as the user who will log in, not as root.
 ### 1. Download
 
 ```sh
-git clone --branch v0.21.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-`v0.21.0` is the latest release; the others are on the [Releases](https://github.com/mikuta0407/win4wine/releases) page. The path must not contain spaces.
+`v0.21.0` is the latest release; the others are on the [Releases](https://github.com/win4wine/win4wine/releases) page. The path must not contain spaces.
 
 ### 2. Set up
 
@@ -172,7 +172,7 @@ The remaining options, about building for example, are in [setup.en.md](setup.en
 | Logging in leads back to the login screen | run `scripts/setup.sh` again with the options you used the first time |
 | A plain, unfamiliar desktop with a terminal | the stand-in for a shell that crashed several times; see the logs |
 
-If that does not help, please open an [issue](https://github.com/mikuta0407/win4wine/issues) with the logs.
+If that does not help, please open an [issue](https://github.com/win4wine/win4wine/issues) with the logs.
 
 ## Uninstall
 

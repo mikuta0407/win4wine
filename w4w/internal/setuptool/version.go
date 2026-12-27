@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	repository = "https://github.com/mikuta0407/win4wine"
-	releases   = "https://api.github.com/repos/mikuta0407/win4wine/releases/latest"
+	repository = "https://github.com/win4wine/win4wine"
+	releases   = "https://api.github.com/repos/win4wine/win4wine/releases/latest"
 )
 
 var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)

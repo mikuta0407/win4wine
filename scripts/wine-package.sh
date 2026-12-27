@@ -63,7 +63,7 @@ for lib in "$src"/libs/*/; do
 done
 cat > "$stage/$name/README.win4wine" <<EOF
 This is Wine $WINE_TAG ($WINE_COMMIT) with the patches of win4wine
-(https://github.com/mikuta0407/win4wine, wine/patches), built by its
+(https://github.com/win4wine/win4wine, wine/patches), built by its
 wine/build.sh with WIN4WINE_RELEASE=1 on Debian 13 (trixie), $arch.
 
 It is an unofficial build, not made or supported by the Wine project

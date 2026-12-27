@@ -140,7 +140,7 @@ As the user who will log in:
 **1. Get it** (`v0.21.0` is the latest release)
 
 ```sh
-git clone --branch v0.21.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
@@ -165,7 +165,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 - Options, changing the theme or the text size: [INSTALL.en.md](INSTALL.en.md)
 - Updating, switching shells: "win4wine Settings" in the Start menu ([Updating](INSTALL.en.md#updating))
 - Uninstalling, back to GDM and the like: [Uninstall](INSTALL.en.md#uninstall)
-- Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/mikuta0407/win4wine/releases) page; master is work in progress and may not work.
+- Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/win4wine/win4wine/releases) page; master is work in progress and may not work.
 
 ## Caution
 

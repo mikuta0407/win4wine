@@ -140,7 +140,7 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 **1. 取得する**（`v0.21.0` は最新のリリースです）
 
 ```sh
-git clone --branch v0.21.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
@@ -165,7 +165,7 @@ cd ~/win4wine
 - オプション、テーマや文字の大きさの変更: [INSTALL.md](INSTALL.md)
 - アップデート、シェルの切り替え: スタートメニューの「win4wine の設定」（[INSTALL.md の「アップデート」](INSTALL.md#アップデート)）
 - アンインストール、GDM などに戻す: [INSTALL.md の「アンインストール」](INSTALL.md#アンインストール)
-- リリースは [Releases](https://github.com/mikuta0407/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、動かないことがあります。
+- リリースは [Releases](https://github.com/win4wine/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、動かないことがあります。
 
 ## 注意
 
