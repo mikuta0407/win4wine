@@ -225,7 +225,7 @@ var xpClasses = []struct {
 		"{95ce8412-7027-11d1-b879-006008059382}", "{7febaf7c-18cf-11d2-993f-00a0c91f3880}"}},
 	// Search: its toolbar button and Start menu item, its pane, and the
 	// completion of what is typed into it, which Wine registers to its shell32
-	// (Wine 0230 gives it to other programs from its browseui).
+	// (Wine patch browseui-autocomplete-class gives it to other programs from its browseui).
 	{"browseui.dll", []string{"{169a0691-8df9-11d1-a1c4-00c04fd75d13}", "{21569614-b795-46b1-85f4-e737a8dc09ad}",
 		"{00bb2763-6a77-11d0-a535-00c04fd7d062}", "{00bb2764-6a77-11d0-a535-00c04fd7d062}",
 		"{00bb2765-6a77-11d0-a535-00c04fd7d062}", "{03c036f1-a186-11d0-824a-00aa005b4383}",
@@ -345,7 +345,7 @@ func Stage(prefix string) {
 	if pyshutil.IsFile(filepath.Join(system, "rundll32.exe")) && !pyshutil.IsFile(filepath.Join(windows, "rundll32.exe")) {
 		must(pyshutil.CopyFile(filepath.Join(system, "rundll32.exe"), filepath.Join(windows, "rundll32.exe")))
 	}
-	// ... and with XP's common controls 6 beside it, which Wine patch 0154 lets
+	// ... and with XP's common controls 6 beside it, which Wine patch ntdll-external-xp-comctl32-beside-exe lets
 	// shell processes load from their own folder: Luna tabs and buttons.
 	xpControls := filepath.Join(prefix, "drive_c/xp/comctl32.dll")
 	if pyshutil.IsFile(xpControls) && pyshutil.IsFile(filepath.Join(prefix, ".patched-wine")) {
@@ -515,7 +515,7 @@ func XPDefaults(assets, prefix, wine string) {
 	}
 	texts = append(texts, r.Text())
 	// XP's system icons (IDI_APPLICATION and the message box icons) are read
-	// from XP's user32.dll as data (win4wine patch 0146), under a name that is
+	// from XP's user32.dll as data (win4wine patch user32-external-xp-system-icons), under a name that is
 	// not taken for the loaded user32.
 	user32 := filepath.Join(assets, "resources/user32.dll")
 	if pyshutil.IsFile(user32) {
@@ -528,7 +528,7 @@ func XPDefaults(assets, prefix, wine string) {
 	// script, which only its DllRegisterServer applies, as XP's setup ran it.
 	if pyshutil.IsFile(shimgvw) {
 		// It writes a printto command only where there is none, and Wine before
-		// patch 0165 stored half of it: those go first.
+		// patch shcore-reg-set-path-size stored half of it: those go first.
 		var b strings.Builder
 		b.WriteString("Windows Registry Editor Version 5.00\r\n\r\n")
 		for _, progid := range imageProgID {

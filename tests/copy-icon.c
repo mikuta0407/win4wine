@@ -1,4 +1,4 @@
-/* CopyImage with LR_COPYRETURNORG on icons and cursors (Wine patch 0458).
+/* CopyImage with LR_COPYRETURNORG on icons and cursors (Wine patch user32-external-copyimage-return-original).
  *
  * An icon that has the wanted size already is returned itself, also with
  * LR_COPYFROMRESOURCE and LR_COPYDELETEORG; one of another size is copied. The

@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Post WM_MOUSELEAVE when tracking is asked for over another window
+
+Purpose: Windows 7's Start button, and XP's toolbar buttons, no longer stay
+highlighted after the mouse has left.
+Windows behavior: TrackMouseEvent( TME_LEAVE ) for a window the mouse is not
+in posts WM_MOUSELEAVE at once.
+Wine before: since win32u-mouse-leave-over-other-windows the window under the
+cursor is looked up among all windows, so it is another window instead of none
+when the mouse has left, and the "not in the tracking window" test (!hwnd) no
+longer matched: nothing was posted and no tracking started. A window that
+asked late (a fast move off the button, or a busy explorer after the Start
+menu closed) kept its hot state.
+Change: the test is "neither the tracking window nor one of its children".
+Evidence: Windows 7 session, 25 moves onto the Start button and away at once:
+lit afterwards 23 times before and 0 after; opening and closing the Start menu
+under CPU load: 2 of 16 before, 0 after. XP's Start button still lights and
+goes back.
+Scope: every program.
+---
+ dlls/win32u/input.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1974,7 +1974,12 @@ BOOL WINAPI NtUserTrackMouseEvent( TRACK
+     {
+         /* If TME_LEAVE is set and the mouse is not in the tracking window, post WM_MOUSELEAVE
+          * now and don't overwrite the current tracking information */
+-        if (info->dwFlags & TME_LEAVE && !hwnd)
++        /* get_mouse_window() looks among all windows: the mouse is not in the
++         * tracking window either when it is over another window, which is not
++         * one of its children. Without this a window asking after the mouse
++         * had gone (a fast move off Windows 7's Start button) was told nothing,
++         * and stayed highlighted. */
++        if (info->dwFlags & TME_LEAVE && hwnd != info->hwndTrack && !(hwnd && is_child( info->hwndTrack, hwnd )))
+         {
+             if (info->dwFlags & TME_NONCLIENT)
+                 NtUserPostMessage( info->hwndTrack, WM_NCMOUSELEAVE, 0, 0 );

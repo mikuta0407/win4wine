@@ -972,7 +972,7 @@ static void play_logon_sound(void)
 }
 
 /* The session's keyboard layout from XP's, Windows 7's or Windows 2000's input
- * languages (Wine patch 0043), or the Linux system's while the prefix has none. */
+ * languages (Wine patch win32u-external-input-languages), or the Linux system's while the prefix has none. */
 static Proc *keyboard(void)
 {
     if (!S.xp && !S.win7 && !S.win2k)
@@ -1867,7 +1867,7 @@ static bool end_requested(Proc *shell)
 
 /* Windows 7's files have their texts in MUI files, of which the prefix holds
  * the installation medium's language only (C:\w7\ja-JP), and Wine looks for
- * the session's language and for en-US (patch 0102). Without either the shell
+ * the session's language and for en-US (patch ntdll-mui-files). Without either the shell
  * has no menus or strings and ends at once: say so in the log, and in the
  * recovery terminal when it comes to that. LOCALE is the session's. */
 static void check_language(const char *locale)
@@ -2340,7 +2340,7 @@ static void setup(const char *config_path)
     S.env = env_set(S.env, "WINEDEBUG", json_str(S.config, "debug", "+timestamp,fixme-all"));
     S.env = environment(S.env);
     /* Under the compositor, layered windows' translucent pixels are blended by
-     * it; Wine leaves them as they are (Windows 7's Start button, patch 0124). */
+     * it; Wine leaves them as they are (Windows 7's Start button, patch dlls-external-win7-start-button). */
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an

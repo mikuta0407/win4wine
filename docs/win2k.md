@@ -30,35 +30,35 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
 - デスクトップ、タスク バー、スタート メニュー（プログラム、管理ツール、設定、検索、ファイル名を指定して実行、シャットダウン）、
   クイック起動、フォルダのウィンドウ、マイ コンピュータ
 - コントロール パネルのアプレット（画面、マウス、地域のオプション、システム、電源オプションなど）。Windows 2000 の shell32 で動きます
-  （Wine 0372）。電源オプションの「モニタの電源を切る」「システム スタンバイ」は XP と同じく Linux に効きます（Wine 0412、0305）
-- Linux に届く設定: 日付と時刻とタイム ゾーン（Wine 0302）、コンピュータ名（「システムのプロパティ」の「ネットワーク ID」の
-  「プロパティ」。Linux のホスト名を変え、管理者の許可を求めます。Wine 0308）、画面の解像度、マウスとキーボード、電源オプション、
-  音量（「ボリューム コントロール」と「サウンドとマルチメディア」が Linux の音量とミュートを示し、変える。Wine 0306）
-- マウスのポインタのデザイン（Windows 2000 の 8 つ。選ぶと起動中のプログラムのポインタもすぐ変わる。Wine 0395）、
-  スクリーン セーバーとそのプレビュー（Wine 0240、0394）。Windows 2000 のセットアップが入れる 10 個（3D 迷路、3D パイプ、
-  3D フラワーボックスなど。メディアから。3D パイプの描画は Wine 0214）
+  （Wine `rundll32-shell32-entry-points`）。電源オプションの「モニタの電源を切る」「システム スタンバイ」は XP と同じく Linux に効きます（Wine `kernelbase-win2k-console-session`、`dlls-power-options-to-linux`）
+- Linux に届く設定: 日付と時刻とタイム ゾーン（Wine `dlls-date-time-to-linux`）、コンピュータ名（「システムのプロパティ」の「ネットワーク ID」の
+  「プロパティ」。Linux のホスト名を変え、管理者の許可を求めます。Wine `dlls-computer-name-to-linux`）、画面の解像度、マウスとキーボード、電源オプション、
+  音量（「ボリューム コントロール」と「サウンドとマルチメディア」が Linux の音量とミュートを示し、変える。Wine `dlls-sound-volume-to-linux`）
+- マウスのポインタのデザイン（Windows 2000 の 8 つ。選ぶと起動中のプログラムのポインタもすぐ変わる。Wine `user32-win7-pointer-scheme`）、
+  スクリーン セーバーとそのプレビュー（Wine `winex11-external-screen-saver-setting`、`win32u-win7-other-process-children`）。Windows 2000 のセットアップが入れる 10 個（3D 迷路、3D パイプ、
+  3D フラワーボックスなど。メディアから。3D パイプの描画は Wine `opengl32-single-buffered-front-present`）
 - 「画面のプロパティ」の「デザイン」: Windows 2000 の 36 の配色（セットアップの `hivedef.inf` から）。見本は選んだ配色で描かれ
-  （Wine 0413）、適用するとタスク バーやデスクトップなど起動中のプログラムもすぐ変わります（Wine 0393）。既定の
-  「Windows スタンダード」で言語の警告は出ません（Wine 0210）。日本語の配色のフォントは、`hivedef.inf` では
+  （Wine `win32u-sys-colors-temp`）、適用するとタスク バーやデスクトップなど起動中のプログラムもすぐ変わります（Wine `win32u-win7-reload-sys-colors`）。既定の
+  「Windows スタンダード」で言語の警告は出ません（Wine `win32u-enumerate-linked-charsets`）。日本語の配色のフォントは、`hivedef.inf` では
   Tahoma（8 ポイント）のままで、Wine では小さい別の字体になるので、同じ `hivedef.inf` の日本語の既定と同じ MS UI Gothic 9 ポイントにしています。視覚効果は Windows 2000 の既定（フラットでないメニュー バー）
 - 「ファイル名を指定して実行」の `control` と `control printers` が Windows 2000 のコントロール パネルとプリンタのフォルダを、
-  `control desk.cpl` などが Windows 2000 のアプレットを開きます（Wine 0284）。最小化・最大化のアニメーション（Wine 0052）、
-  ブリーフケース（Wine 0158）、ストリームの名前のファイルを作らない（Wine 0244）は XP と同じです
+  `control desk.cpl` などが Windows 2000 のアプレットを開きます（Wine `control-external-shell-folders`）。最小化・最大化のアニメーション（Wine `user32-external-xp-caption-animation`）、
+  ブリーフケース（Wine `ntdll-external-xp-readonly-folders`）、ストリームの名前のファイルを作らない（Wine `ntdll-external-xp-no-stream-files`）は XP と同じです
 - 「ユーザーとパスワード」: Linux のユーザーとグループ（Administrators は sudo などの管理者）を出し、追加、削除、
   フル ネームと説明、グループ メンバシップ、パスワードの設定が Linux に届きます（管理者の許可を求めます）。XP の
-  「ユーザー アカウント」と同じ仕組みです（Wine 0281 のアカウントの提供者と `session/account.c`）
+  「ユーザー アカウント」と同じ仕組みです（Wine `netapi32-local-accounts` のアカウントの提供者と `session/account.c`）
 - マウスとキーボードの「ハードウェア」タブ: Linux のマウスとキーボードを、メディアの msmouse.inf・keyboard.inf・input.inf と
-  照らしたデバイスとして出し、プロパティ（全般、ドライバ）も開きます（XP と同じ Wine 0377）
+  照らしたデバイスとして出し、プロパティ（全般、ドライバ）も開きます（XP と同じ Wine `setupapi-input-devices`）
 - 「ネットワークとダイヤルアップ接続」（コントロール パネル、スタート メニューの「設定」、アクセサリの「通信」）:
-  Linux の Ethernet と無線のインターフェイスが「ローカル エリア接続」として並び（Wine 0414）、「状態」（接続時間、速度、
-  バイト数。Wine 0345）、「無効にする」「有効にする」、「プロパティ」で Windows 2000 の既定の構成要素（Microsoft ネットワーク用
+  Linux の Ethernet と無線のインターフェイスが「ローカル エリア接続」として並び（Wine `setupapi-win2k-connection-name`）、「状態」（接続時間、速度、
+  バイト数。Wine `ndis-query-selected-stats`）、「無効にする」「有効にする」、「プロパティ」で Windows 2000 の既定の構成要素（Microsoft ネットワーク用
   クライアント、ファイルとプリンタ共有、TCP/IP。メディアの INF から）を出します。TCP/IP の IP アドレスと DNS は Linux の
-  値を示し、変えると Linux（NetworkManager）に届きます（XP と同じ Wine 0322〜0324、0334）。接続の共有と新しい接続の
+  値を示し、変えると Linux（NetworkManager）に届きます（XP と同じ Wine `setupapi-reactos-network-adapters`、`setupapi-win7-network-components`、`setupapi-xp-network-adapters`、`netman-xp-connections`）。接続の共有と新しい接続の
   作成（ダイヤルアップ）は、Windows 2000 自身のポリシー（`NC_ShowSharedAccessUi`、`NC_NewConnectionWizard`）で出しません
-- 外字エディタ（アクセサリ）: 描いた文字を保存でき（`EUDC.TTE`）、ほかのプログラムの文字の中にも出ます（Wine 0220、0221、
-  PR の 0186、0191、0204）。XP と Windows 7 のセッションにも同じものがあります
+- 外字エディタ（アクセサリ）: 描いた文字を保存でき（`EUDC.TTE`）、ほかのプログラムの文字の中にも出ます（Wine `gdi32-eudc`、`win32u-eudc-glyph-substitution`、
+  PR の `gdi32-uniscribe-fallback-baseline`、`user32-mui-icons`、`uxtheme-v4-documentation`）。XP と Windows 7 のセッションにも同じものがあります
 - ネットワーク ドライブ: 「ネットワーク ドライブの割り当て」（Windows 2000 の画面）で Samba の共有をつなぎ（XP と同じ
-  `linuxnp.dll` と gvfs、Wine 0274〜0277）、ドライブの右クリックの「切断」で外します。「ログオン時に再接続する」のドライブは
+  `linuxnp.dll` と gvfs、Wine の `mpr-persistent-connections`、`mpr-external-connect-dialogs`、`credui-credential-control`、`mpr-network-browsing`）、ドライブの右クリックの「切断」で外します。「ログオン時に再接続する」のドライブは
   ログオンでつなぎ直し、相手が応答しない間は外します（`netdrive-watch`）。「ツール」の「ネットワーク ドライブの切断」の
   一覧の画面はありません（Windows 2000 の mprui.dll に、Wine から呼べる形の関数がありません）
 - マイ ネットワーク: LAN の Web ページ・プリンタ・SSH・共有のあるコンピュータのショートカットを置き（XP と同じ
@@ -76,20 +76,20 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
 - 画面のプロパティの「効果」タブ（デスクトップのアイコン、視覚効果）と、「設定」の「詳細」の「アダプタ」「モニタ」
   「トラブルシューティング」（Windows 2000 の plustab.dll、deskadp.dll、deskmon.dll、deskperf.dll）
 - 画面のプロパティの「設定」の「詳細」の「フォント サイズ」: 「小さいフォント」と「大きいフォント」（メディアの font.inf）。
-  変えると Windows 2000 と同じく「既存のファイルを使いますか?」と聞き（Wine 0419）、次のログオンからタイトル バー、
-  メニュー、フォント、システムのフォント（120 DPI のビットマップ フォント）が実機の 120 DPI と同じになります（Wine 0061、0209）
-- スクロール バーの角のサイズ グリップ（Windows 2000 と同じ形。ドラッグで窓の大きさを変えます。Wine 0225）
+  変えると Windows 2000 と同じく「既存のファイルを使いますか?」と聞き（Wine `setupapi-win2k-disk-prompts`）、次のログオンからタイトル バー、
+  メニュー、フォント、システムのフォント（120 DPI のビットマップ フォント）が実機の 120 DPI と同じになります（Wine `win32u-external-xp-dpi`、`setupapi-addreg-view-flags`）
+- スクロール バーの角のサイズ グリップ（Windows 2000 と同じ形。ドラッグで窓の大きさを変えます。Wine `win32u-scroll-corner-size-grip`）
 - 自動再生: CD とディスク イメージの autorun.inf を Windows 2000 と同じく実行します（ダイアログはありません。
   Shift で飛ばせ、NoDriveTypeAutoRun の CD-ROM のビットと Cdrom サービスの Autorun に従います。
   `autoplay.exe --watch`。Windows 2000 の Explorer は Wine のドライブからは AutoRun を取りません）
 - 共有: フォルダとドライブの「共有」タブ（Windows 2000 の ntshrui.dll）で、Samba の共有を作り・外します（XP と同じ
-  `linuxshare.dll` と `smb-share`。Wine 0278〜0280）。新しい共有は XP と同じく Everyone の読み取りです
+  `linuxshare.dll` と `smb-share`。Wine `netapi32-local-shares`、`hnetcfg-no-firewall-services`、`advapi32-effective-rights`）。新しい共有は XP と同じく Everyone の読み取りです
 - 通知領域: Windows 2000 の stobject.dll の音量のアイコン（クリックで音量とミュート。Linux の音量に届きます。Wine
-  0320）、電源のアイコン（バッテリがあるか「アイコンをタスク バーに常に表示する」のとき）、ネットワーク接続のアイコン
-  （接続の「接続時にタスク バーにアイコンを表示する」。切り替えるとすぐ出入りします。Wine 0334）。どれも Windows 2000
+  `winmm-preferred-device-init`）、電源のアイコン（バッテリがあるか「アイコンをタスク バーに常に表示する」のとき）、ネットワーク接続のアイコン
+  （接続の「接続時にタスク バーにアイコンを表示する」。切り替えるとすぐ出入りします。Wine `netman-xp-connections`）。どれも Windows 2000
   と同じ既定です
 - 起動と終了の音（Windows 2000 の「Windows の起動」と「Windows の終了」。ログオフでも「Windows の終了」）、メッセージ
-  ボックスの音（Wine 0318、0017）、入力言語（Wine 0043）、Linux のアプリのスタート メニュー、セッションの外からの
+  ボックスの音（Wine `message-beep-sound-scheme`、`winmm-expand-sound-paths`）、入力言語（Wine `win32u-external-input-languages`）、Linux のアプリのスタート メニュー、セッションの外からの
   `win4wine-wine`
 
 ## ログオン画面とロック
@@ -124,7 +124,7 @@ Windows のセキュリティ、ログオフの各ダイアログは PR の Pyth
 - フォントのファイル（`.ttf` など）を開く画面（`fontview.exe`）
 - 画面のプロパティの「Web」タブ（shell32 の DeskHtmlExt）。登録すると Windows 2000 と同じく「背景」タブが shell32 のものに
   替わりますが、その「背景」が出ないので登録していません
-- PR の文字の送り幅の Windows 2000 だけの違い（PR の 0180、0182）と擬似の太字（0064）。XP では Wine と同じ値で、
+- PR の文字の送り幅の Windows 2000 だけの違い（PR の `comctl32-propsheet-frame-own-context`、`user32-set-display-config`）と擬似の太字（`win32u-external-xp-simulated-bold`）。XP では Wine と同じ値で、
   Windows 2000 だけの違いは手元に Windows 2000 が無く確かめられないので入れていません
 
 PR の X11 全体の改良と root で動く部分（Plymouth、音声の権限、設定の補助）は、この取り込みには含めていません。

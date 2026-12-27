@@ -1,5 +1,5 @@
 /* Check that Shell_NotifyIconW sends NIF_INFO to an external Shell_TrayWnd
- * with the XP layout (Wine 0034), which is how bridge-wm/proxy.c shows a
+ * with the XP layout (Wine patch shell32-external-notify-icon), which is how bridge-wm/proxy.c shows a
  * Linux notification's balloon. The window is the decoy taskbar: run it with
  * WIN4WINE_EXTERNAL_SHELL=1 and, for Windows 7's shell, WIN4WINE_SHELL=win7.
  * The output's "found=1" and exit code 0 mean the title and body arrived. */

@@ -1,6 +1,6 @@
 /* A COM server that has to be started is there soon after it registers its
  * class, not at the next full second, and one that never does is waited for as
- * long as before (patch 0456).
+ * long as before (patch combase-find-a-started-server-sooner).
  *
  * com-server-start-test.exe [all]: "all" also waits for a server that never
  * registers (30 s).

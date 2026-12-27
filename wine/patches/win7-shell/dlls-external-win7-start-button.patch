@@ -1,0 +1,533 @@
+From: Codex <codex@localhost>
+Subject: [PATCH] win32u, winex11, comctl32: draw Windows 7's Start button
+
+Purpose: draw Windows 7's Start button over the taskbar, and the user
+picture over the Start menu, without a dark fringe, with the button's
+hover glow, and without black flashes when the button grows.
+Windows 7 behavior: the Start button is a layered window owned by the
+taskbar (Shell_TrayWnd), drawn with UpdateLayeredWindow from a
+premultiplied 32 bpp image of 54x54 pixels. At rest the window is 54x40
+over the taskbar and shows rows 7 to 46 of the image; while the mouse is
+over it, the window grows to 54x54 (7 pixels above the taskbar and 7
+below the screen) and the glow fades in and out. Its edge and glow are
+partly transparent. On Windows, drawing on the DC of a window updated with
+UpdateLayeredWindow does not change what is shown. The Start menu's user
+picture ("Desktop User Picture", 64x64) is a layered window of the same
+kind owned by the Start menu (DV2ControlHost), with a translucent frame
+and shadow.
+Wine before: without a compositing manager, UpdateLayeredWindow copied
+the image over black and only left out the pixels with alpha 0, so the
+partly transparent pixels showed as a dark, jagged fringe. The button is
+the XP shell's Start button class (comctl32-external-start-button), which
+also painted its own image on WM_PAINT and on state changes, over explorer's.
+When the window grew, three things showed black under a shifted button for a
+frame or more: the window manager applied the new size after Wine had drawn
+the image; apply_window_pos flushed the new image into the old geometry and
+left nothing to flush afterwards; and the image goes through gdi_display
+while the geometry goes through the window's display.
+Change: only with WIN4WINE_SHELL=win7, for a layered window that the
+taskbar or the Start menu owns, and not under a compositor (win4wine's
+Wayland session sets WIN4WINE_COMPOSITED), which blends the premultiplied
+image with what really is under it. win32u: the partly transparent pixels are
+blended with what the owner shows under them (a copy of the owner's
+window surface, where its children draw too); where that is not known
+(outside the owner, or where the owner has not drawn yet, as for the
+picture made before the menu is first shown), pixels with alpha below 128
+are left out and the others are shown unpremultiplied. The premultiplied
+image is kept, and when the owner's surface shows new pixels the window
+is blended again with them.
+UpdateLayeredWindow draws the new image first, then applies the new
+geometry, and marks the image to be flushed after that.
+winex11: the window is not managed (no window manager round trip) and the
+display is synchronized after a size change, before the image is put.
+comctl32: the Start button class does not draw on a layered window.
+Evidence: Windows 7 SP1 x64 explorer.exe; the edge matches the taskbar's
+background at rest and with the glow; in 8 hover cycles captured with 6
+screenshots each (96 frames) no frame shows black, and the glow fades in
+and out. The user picture's frame edge is blended with the Start menu
+once the menu has drawn. bridge-wm keeps these unmanaged windows above the
+taskbar and the Start menu. Under the Wayland compositor the button differs
+from the reference machine's in 4 pixels (by up to 2 levels); blended here
+on X11, in 199 pixels (also by up to 2 levels).
+Scope: only with WIN4WINE_SHELL=win7 and WIN4WINE_EXTERNAL_SHELL, and only
+for layered windows that the taskbar or the Start menu owns (the window
+manager change only for the taskbar's). XP's Start button is a child
+of the taskbar and is not layered.
+---
+ dlls/comctl32_v6/button.c    |  21 +++-
+ dlls/win32u/dce.c            |   4 +
+ dlls/win32u/win32u_private.h |   2 +
+ dlls/win32u/window.c         | 265 ++++++++++++++++++++++++++++++++++++++++++-
+ dlls/winex11.drv/window.c    |  23 ++++
+ dlls/winex11.drv/x11drv.h    |   1 +
+ 6 files changed, 311 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index 17d44dc..43978b6 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -240,9 +240,18 @@ static inline BOOL button_centers_text( LONG window_style )
+     return type <= BS_DEFPUSHBUTTON || type == BS_SPLITBUTTON || type == BS_DEFSPLITBUTTON;
+ }
+ 
++/* Windows 7's Start button is a layered window that explorer draws with
++ * UpdateLayeredWindow; drawing on its DC would overwrite that image (on Windows
++ * it has no effect). */
++static BOOL layered_start_button( const BUTTON_INFO *info )
++{
++    return info->start_button && (GetWindowLongW( info->hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED);
++}
++
+ /* paint a button of any type */
+ static inline void paint_button( BUTTON_INFO *infoPtr, LONG style, UINT action )
+ {
++    if (layered_start_button( infoPtr )) return;
+     if (btnPaintFunc[style] && IsWindowVisible(infoPtr->hwnd))
+     {
+         HDC hdc = GetDC( infoPtr->hwnd );
+@@ -562,6 +571,7 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
+         return COMCTL32_ThemeChanged( hWnd, WC_BUTTONW, TRUE, TRUE );
+ 
+     case WM_ERASEBKGND:
++        if (layered_start_button( infoPtr )) return 1;
+         if (btn_type == BS_OWNERDRAW)
+         {
+             HDC hdc = (HDC)wParam;
+@@ -584,6 +594,15 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
+         PAINTSTRUCT ps;
+         HDC hdc;
+ 
++        if (layered_start_button( infoPtr ))
++        {
++            if (!wParam)
++            {
++                BeginPaint( hWnd, &ps );
++                EndPaint( hWnd, &ps );
++            }
++            break;
++        }
+         theme = GetWindowTheme( hWnd );
+         hdc = wParam ? (HDC)wParam : BeginPaint( hWnd, &ps );
+ 
+@@ -736,7 +755,7 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
+     case WM_SETTEXT:
+     {
+         /* Clear an old text here as Windows does */
+-        if (IsWindowVisible(hWnd))
++        if (IsWindowVisible(hWnd) && !layered_start_button( infoPtr ))
+         {
+             HDC hdc = GetDC(hWnd);
+             HBRUSH hbrush;
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 38fe9dd..9d34962 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -616,6 +616,7 @@ W32KAPI void window_surface_flush( struct window_surface *surface )
+     BITMAPINFO *color_info = (BITMAPINFO *)color_buf;
+     BITMAPINFO *shape_info = (BITMAPINFO *)shape_buf;
+     RECT dirty = surface->rect, bounds;
++    BOOL flushed = FALSE;
+     void *color_bits;
+ 
+     window_surface_lock( surface );
+@@ -639,9 +640,12 @@ W32KAPI void window_surface_flush( struct window_surface *surface )
+         if (surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
+                                    shape_changed, shape_info, shape_bits ))
+             reset_bounds( &surface->bounds );
++        flushed = TRUE;
+     }
+ 
+     window_surface_unlock( surface );
++    /* Windows 7's shell: layered windows over this one blend with its new pixels */
++    if (flushed && have_shell_overlays()) blend_shell_overlays( surface );
+ }
+ 
+ W32KAPI void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 11bf91a..15ff7b2 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -268,6 +268,8 @@ extern HWND get_hwnd_message_parent(void);
+ extern UINT get_window_dpi_awareness_context( HWND hwnd );
+ extern MINMAXINFO get_min_max_info( HWND hwnd );
+ extern HWND get_window_relative( HWND hwnd, UINT rel );
++extern BOOL have_shell_overlays(void);
++extern void blend_shell_overlays( struct window_surface *owner );
+ extern DWORD get_window_thread( HWND hwnd, DWORD *process );
+ extern HWND is_current_process_window( HWND hwnd );
+ extern HWND is_current_thread_window( HWND hwnd );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 64f57d6..b7710ba 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2646,6 +2646,226 @@ BOOL WINAPI NtUserSetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alph
+     return ret;
+ }
+ 
++/* Windows 7's Start button and Start menu user picture (WIN4WINE_SHELL is win7) are
++ * layered windows with per-pixel alpha, owned by the taskbar or the Start menu and
++ * drawn over it. Without a compositing manager their surface shows the premultiplied
++ * colours over black, so the partly transparent edges are dark. Blend those pixels
++ * with what the owner shows under the window. A compositor (win4wine's Wayland
++ * session, WIN4WINE_COMPOSITED) blends the premultiplied image itself. */
++static HWND get_tray_owner( HWND hwnd )
++{
++    static const WCHAR trayW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
++    static const WCHAR menuW[] = {'D','V','2','C','o','n','t','r','o','l','H','o','s','t'};
++    WCHAR nameW[MAX_ATOM_LEN + 1];
++    UNICODE_STRING name = RTL_CONSTANT_STRING(nameW);
++    HWND owner;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || getenv( "WIN4WINE_COMPOSITED" )) return 0;
++    if (!(owner = get_window_relative( hwnd, GW_OWNER ))) return 0;
++    name.Length = NtUserGetClassName( owner, FALSE, &name ) * sizeof(WCHAR);
++    /* the taskbar (Start button) or the Start menu (user picture) */
++    if (name.Length == sizeof(trayW) && !memcmp( name.Buffer, trayW, sizeof(trayW) )) return owner;
++    if (name.Length == sizeof(menuW) && !memcmp( name.Buffer, menuW, sizeof(menuW) )) return owner;
++    return 0;
++}
++
++/* copy what the owner shows: its surface, where its children draw too; offset is the
++ * screen position of the copy */
++static DWORD *get_tray_background( HWND owner, POINT *offset, SIZE *size )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    struct window_surface *surface = NULL;
++    struct window_rects rects;
++    DWORD *bits = NULL, *color;
++    int y, height;
++    WND *win;
++
++    if (!(win = get_win_ptr( owner )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return NULL;
++    if ((surface = win->surface)) window_surface_add_ref( surface );
++    rects = win->rects;
++    release_win_ptr( win );
++    if (!surface) return NULL;
++    if (surface == &dummy_surface) goto done;
++
++    window_surface_lock( surface );
++    if ((color = window_surface_get_color( surface, info )) && info->bmiHeader.biBitCount == 32)
++    {
++        size->cx = info->bmiHeader.biWidth;
++        size->cy = height = abs( info->bmiHeader.biHeight );
++        offset->x = rects.visible.left + surface->rect.left;
++        offset->y = rects.visible.top + surface->rect.top;
++        if ((bits = malloc( size->cx * size->cy * sizeof(*bits) )))
++            for (y = 0; y < height; y++)
++                memcpy( bits + y * size->cx,
++                        color + (info->bmiHeader.biHeight < 0 ? y : height - 1 - y) * size->cx,
++                        size->cx * sizeof(*bits) );
++    }
++    window_surface_unlock( surface );
++done:
++    window_surface_release( surface );
++    return bits;
++}
++
++/* blend the partly transparent pixels of a premultiplied surface with the background;
++ * window is the window's screen position */
++static void blend_tray_background( struct window_surface *surface, const RECT *rect, const RECT *window,
++                                   POINT offset, SIZE size, const DWORD *background )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    DWORD *color, *row, alpha, pixel, under;
++    int x, y, bx, by, stride;
++
++    if (!(color = window_surface_get_color( surface, info ))) return;
++    if (info->bmiHeader.biBitCount != 32) return;
++    stride = info->bmiHeader.biWidth;
++    for (y = rect->top; y < rect->bottom; y++)
++    {
++        by = window->top + y - offset.y;
++        row = color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * stride;
++        for (x = rect->left; x < rect->right; x++)
++        {
++            bx = window->left + x - offset.x;
++            pixel = row[x];
++            alpha = pixel >> 24;
++            if (!alpha || alpha == 0xff) continue;
++            if (!background || by < 0 || by >= size.cy || bx < 0 || bx >= size.cx || !background[by * size.cx + bx])
++            {
++                /* Outside the owner, or where it has not drawn yet, what is underneath
++                 * is unknown: leave out the mostly transparent pixels and show the
++                 * others unpremultiplied. */
++                if (alpha < 0x80) row[x] = 0;
++                else row[x] = (pixel & 0xff000000) |
++                              min( 255, ((pixel >> 16) & 0xff) * 255 / alpha ) << 16 |
++                              min( 255, ((pixel >> 8) & 0xff) * 255 / alpha ) << 8 |
++                              min( 255, (pixel & 0xff) * 255 / alpha );
++                continue;
++            }
++            under = background[by * size.cx + bx];
++            row[x] = (pixel & 0xff000000) |
++                     (((pixel >> 16) & 0xff) + ((under >> 16) & 0xff) * (255 - alpha) / 255) << 16 |
++                     (((pixel >> 8) & 0xff) + ((under >> 8) & 0xff) * (255 - alpha) / 255) << 8 |
++                     ((pixel & 0xff) + (under & 0xff) * (255 - alpha) / 255);
++        }
++    }
++}
++
++/* The premultiplied images of those windows, to blend them again when their owner
++ * shows new pixels: the Start menu's user picture is made before the menu draws. */
++struct shell_overlay
++{
++    struct list entry;
++    HWND owner;
++    struct window_surface *surface;  /* the overlay's surface, referenced */
++    RECT rect;     /* in the window */
++    RECT window;   /* the window on the screen */
++    DWORD *bits;   /* rect's pixels, top-down */
++};
++static struct list shell_overlays = LIST_INIT( shell_overlays );
++static pthread_mutex_t shell_overlays_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/* copy rect of a 32 bpp surface, top-down; the surface is locked */
++static DWORD *copy_surface_rect( struct window_surface *surface, const RECT *rect )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    int y, width = rect->right - rect->left;
++    DWORD *color, *bits;
++
++    if (!(color = window_surface_get_color( surface, info )) || info->bmiHeader.biBitCount != 32) return NULL;
++    if (!(bits = malloc( width * (rect->bottom - rect->top) * sizeof(*bits) ))) return NULL;
++    for (y = rect->top; y < rect->bottom; y++)
++        memcpy( bits + (y - rect->top) * width,
++                color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * info->bmiHeader.biWidth
++                      + rect->left, width * sizeof(*bits) );
++    return bits;
++}
++
++static void restore_surface_rect( struct window_surface *surface, const RECT *rect, const DWORD *bits )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    int y, width = rect->right - rect->left;
++    DWORD *color;
++
++    if (!(color = window_surface_get_color( surface, info )) || info->bmiHeader.biBitCount != 32) return;
++    for (y = rect->top; y < rect->bottom; y++)
++        memcpy( color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * info->bmiHeader.biWidth
++                      + rect->left, bits + (y - rect->top) * width, width * sizeof(*bits) );
++}
++
++static void save_shell_overlay( HWND owner, struct window_surface *surface, const RECT *rect, const RECT *window,
++                                DWORD *bits )
++{
++    struct shell_overlay *overlay;
++
++    pthread_mutex_lock( &shell_overlays_lock );
++    LIST_FOR_EACH_ENTRY( overlay, &shell_overlays, struct shell_overlay, entry )
++        if (overlay->surface->hwnd == surface->hwnd) break;
++    if (&overlay->entry == &shell_overlays)
++    {
++        if (!(overlay = calloc( 1, sizeof(*overlay) )))
++        {
++            pthread_mutex_unlock( &shell_overlays_lock );
++            free( bits );
++            return;
++        }
++        list_add_tail( &shell_overlays, &overlay->entry );
++    }
++    else window_surface_release( overlay->surface );
++    free( overlay->bits );
++    window_surface_add_ref( surface );
++    overlay->owner = owner;
++    overlay->surface = surface;
++    overlay->rect = *rect;
++    overlay->window = *window;
++    overlay->bits = bits;
++    pthread_mutex_unlock( &shell_overlays_lock );
++}
++
++/* OWNER flushed new pixels: blend its overlays again with them */
++void blend_shell_overlays( struct window_surface *owner )
++{
++    struct window_surface *flush[8];
++    struct shell_overlay *overlay;
++    DWORD *background = NULL;
++    POINT offset = {0};
++    SIZE size = {0};
++    unsigned int i, count = 0;
++
++    if (owner == &dummy_surface) return;
++    pthread_mutex_lock( &shell_overlays_lock );
++    LIST_FOR_EACH_ENTRY( overlay, &shell_overlays, struct shell_overlay, entry )
++    {
++        if (overlay->owner != owner->hwnd || overlay->surface == owner || count == ARRAY_SIZE(flush)) continue;
++        if (!background && !(background = get_tray_background( owner->hwnd, &offset, &size ))) break;
++        window_surface_lock( overlay->surface );
++        restore_surface_rect( overlay->surface, &overlay->rect, overlay->bits );
++        blend_tray_background( overlay->surface, &overlay->rect, &overlay->window, offset, size, background );
++        add_bounds_rect( &overlay->surface->bounds, &overlay->rect );
++        window_surface_unlock( overlay->surface );
++        window_surface_add_ref( overlay->surface );
++        flush[count++] = overlay->surface;
++    }
++    pthread_mutex_unlock( &shell_overlays_lock );
++    free( background );
++    for (i = 0; i < count; i++)
++    {
++        window_surface_flush( flush[i] );
++        window_surface_release( flush[i] );
++    }
++}
++
++BOOL have_shell_overlays(void)
++{
++    BOOL ret;
++    pthread_mutex_lock( &shell_overlays_lock );
++    ret = !list_empty( &shell_overlays );
++    pthread_mutex_unlock( &shell_overlays_lock );
++    return ret;
++}
++
+ /*****************************************************************************
+  *           UpdateLayeredWindow (win32u.@)
+  */
+@@ -2659,6 +2879,8 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+     struct window_surface *surface;
+     RECT surface_rect;
+     SIZE offset;
++    BOOL deferred = FALSE;
++    HWND tray = 0;
+     BOOL ret = FALSE;
+ 
+     if (flags & ~(ULW_COLORKEY | ULW_ALPHA | ULW_OPAQUE | ULW_EX_NORESIZE) ||
+@@ -2706,7 +2928,12 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+     TRACE( "window %p new_rects %s\n", hwnd, debugstr_window_rects( &new_rects ) );
+ 
+     surface = get_window_surface( hwnd, swp_flags, TRUE, &new_rects, &surface_rect );
+-    apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
++    /* Windows 7's Start button: draw the new image before the window moves or grows,
++     * so that it does not show the old image and black for a moment. */
++    if ((tray = get_tray_owner( hwnd )) && hdc_src && surface && surface != &dummy_surface)
++        deferred = TRUE;
++    else
++        apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
+     if (!surface) return FALSE;
+ 
+     if (!hdc_src || surface == &dummy_surface)
+@@ -2718,16 +2945,26 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+     {
+         BLENDFUNCTION src_blend = { AC_SRC_OVER, 0, 255, 0 };
+         RECT rect = new_rects.window, src_rect;
++        DWORD *background, *overlay_bits = NULL;
++        POINT background_offset;
++        SIZE background_size;
+         HDC hdc = NULL;
+ 
+         OffsetRect( &rect, -rect.left, -rect.top );
+         intersect_rect( &rect, &rect, &surface_rect );
++        if (dirty) intersect_rect( &rect, &rect, dirty );
++        background = tray ? get_tray_background( tray, &background_offset, &background_size ) : NULL;
++        if (!background) background_offset.x = background_offset.y = background_size.cx = background_size.cy = 0;
+ 
+-        if (!(hdc = NtGdiCreateCompatibleDC( 0 ))) goto done;
++        if (!(hdc = NtGdiCreateCompatibleDC( 0 )))
++        {
++            free( background );
++            if (deferred) apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
++            goto done;
++        }
+         window_surface_lock( surface );
+         NtGdiSelectBitmap( hdc, surface->color_bitmap );
+ 
+-        if (dirty) intersect_rect( &rect, &rect, dirty );
+         NtGdiPatBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, BLACKNESS );
+ 
+         src_rect = rect;
+@@ -2737,10 +2974,30 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+         ret = NtGdiAlphaBlend( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                                hdc_src, src_rect.left, src_rect.top, src_rect.right - src_rect.left, src_rect.bottom - src_rect.top,
+                                *(DWORD *)&src_blend, 0 );
+-        if (ret) add_bounds_rect( &surface->bounds, &rect );
++        /* deferred: apply_window_pos flushes the surface before the window has its new
++         * geometry; mark the image to be flushed only after that */
++        if (ret && !deferred) add_bounds_rect( &surface->bounds, &rect );
+ 
+         NtGdiDeleteObjectApp( hdc );
++        if (ret && tray)
++        {
++            overlay_bits = copy_surface_rect( surface, &rect );
++            blend_tray_background( surface, &rect, &new_rects.window, background_offset, background_size,
++                                   background );
++        }
+         window_surface_unlock( surface );
++        if (overlay_bits) save_shell_overlay( tray, surface, &rect, &new_rects.window, overlay_bits );
++        free( background );
++        if (deferred)
++        {
++            apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
++            if (ret)
++            {
++                window_surface_lock( surface );
++                add_bounds_rect( &surface->bounds, &rect );
++                window_surface_unlock( surface );
++            }
++        }
+ 
+         if (!(flags & ULW_COLORKEY)) key = CLR_INVALID;
+         window_surface_set_layered( surface, key, -1, 0xff000000 );
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 7e85853..1f4258c 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -432,6 +432,24 @@ static struct x11drv_win_data *alloc_win_data( Display *display, HWND hwnd )
+ }
+ 
+ 
++/* Windows 7's Start button (WIN4WINE_SHELL is win7): a layered window owned by the
++ * taskbar. It grows to show its hover glow; unmanaged, it is resized together with
++ * its new image instead of after a window manager round trip, which showed black
++ * for a moment. */
++BOOL is_windows7_tray_layered( HWND hwnd )
++{
++    static const WCHAR trayW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
++    WCHAR buffer[64];
++    UNICODE_STRING name = { 0, sizeof(buffer), buffer };
++    HWND owner;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return FALSE;
++    if (!(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED)) return FALSE;
++    if (!(owner = NtUserGetWindowRelative( hwnd, GW_OWNER ))) return FALSE;
++    name.Length = NtUserGetClassName( owner, FALSE, &name ) * sizeof(WCHAR);
++    return name.Length == sizeof(trayW) && !memcmp( buffer, trayW, sizeof(trayW) );
++}
++
+ /***********************************************************************
+  *		is_window_managed
+  *
+@@ -446,6 +464,7 @@ static BOOL is_window_managed( HWND hwnd, UINT swp_flags, BOOL fullscreen )
+     /* child windows are not managed */
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if ((style & (WS_CHILD|WS_POPUP)) == WS_CHILD) return FALSE;
++    if (is_windows7_tray_layered( hwnd )) return FALSE;
+     /* activated windows are managed */
+     if (!(swp_flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW))) return TRUE;
+     if (hwnd == get_active_window()) return TRUE;
+@@ -1796,6 +1815,10 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     TRACE( "window %p/%lx, requesting config %s mask %#x above %u, serial %lu\n", data->hwnd, data->whole_window,
+            wine_dbgstr_rect(new_rect), mask, above, data->configure_serial );
+     XReconfigureWMWindow( data->display, data->whole_window, data->vis.screen, mask, &changes );
++    /* The new image of Windows 7's Start button goes through gdi_display: let the
++     * server apply the new geometry first, so that the image is not drawn in the old
++     * one and the new part does not stay black. */
++    if ((mask & (CWWidth | CWHeight)) && is_windows7_tray_layered( data->hwnd )) XSync( data->display, False );
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 9570fae..c587f5f 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -716,6 +716,7 @@ extern void window_net_wm_state_notify( struct x11drv_win_data *data, unsigned l
+ extern void window_wm_hints_notify( struct x11drv_win_data *data, unsigned long serial, const XWMHints *hints );
+ extern void window_mwm_hints_notify( struct x11drv_win_data *data, unsigned long serial, const MwmHints *hints );
+ extern void window_wm_normal_hints_notify( struct x11drv_win_data *data, unsigned long serial, const XSizeHints *hints );
++extern BOOL is_windows7_tray_layered( HWND hwnd );
+ extern void window_configure_notify( struct x11drv_win_data *data, unsigned long serial, const RECT *rect );
+ 
+ extern void set_net_active_window( HWND hwnd, HWND previous );

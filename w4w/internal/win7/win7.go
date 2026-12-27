@@ -35,8 +35,8 @@ prefix's: Japanese or English).
 Windows 7's x64 explorer runs as C:\w7\w7-explorer.exe, a 64-bit process.
 Its shell DLLs are kept in C:\w7\native and placed in system32, each with
 its MUI file in the language's folder (system32\ja-JP\shell32.dll.mui), as
-Windows 7 keeps them; Wine reads MUI files (patch 0102). Windows 7's Common
-Controls 6 is C:\w7\comctl32.dll, beside the shell (patch 0127); Wine's own
+Windows 7 keeps them; Wine reads MUI files (patch ntdll-mui-files). Windows 7's Common
+Controls 6 is C:\w7\comctl32.dll, beside the shell (patch ntdll-external-win7-comctl32); Wine's own
 assembly stays every other program's. The files are placed as they are on
 the media, under the names the prefix uses. Every program of the prefix gets
 the DLLs that a file dialog needs (DllOverrides native,builtin: Windows
@@ -438,7 +438,7 @@ func stage(dest, wine string) {
 	if numbered && number < 27 {
 		// Once: Windows 7 seeds the list of frequently used programs at
 		// the next logon, now that it finds them (englishFolders) and
-		// shows the list (Wine patch 0021).
+		// shows the list (Wine patch kernelbase-xp-shell-module-alias).
 		func() {
 			defer p.stop()
 			p.Try("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "/v", "StartMenuInit", "/f")

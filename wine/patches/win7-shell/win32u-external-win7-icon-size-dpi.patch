@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Let Windows 7's large icons grow with the DPI
+
+Purpose: Windows 7's taskbar grows at 125% and 150%.
+Windows behavior: Windows 7 at 120 DPI with large taskbar icons has a 48-pixel
+taskbar (40 at 96 DPI), 40-pixel icons and both lines of the clock
+(reference VM, localres/win7ref/dpi120-large-taskbar.png).
+Wine before: win32u-external-xp-dpi keeps SM_CXICON and SM_CYICON at 32 at any
+DPI, which is XP's behaviour, for every external shell. Windows 7's taskbar
+stayed 40 pixels high at 120 DPI and the clock lost its date.
+Change: the Windows 7 shell gets Wine's own scaled value (40 at 120 DPI).
+Evidence: Windows 7 session at 120 DPI: taskbar 40 pixels before, 48 after;
+40 at 96 DPI as before.
+Scope: the Windows 7 shell.
+---
+ dlls/win32u/sysparams.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7421,6 +7421,9 @@ static BOOL xp_dpi_metric( int index, UI
+     {
+     case SM_CXICON:
+     case SM_CYICON:
++        /* Windows 7's grow with the DPI (40 at 120, 48 at 144), and its
++         * taskbar with them */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) return FALSE;
+         *ret = 32;
+         return TRUE;
+     case SM_CXSMICON:

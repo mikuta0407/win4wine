@@ -39,7 +39,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 | `wayland/labwc/` | labwc の設定（Alt+F4 だけのキー、空のメニュー、XP の Luna に近い色の枠） |
 | `wayland/session.sh` | IPC の場所（`WIN4WINE_IPC`）を決めて labwc を起動し、その中で supervisor を動かします。supervisor が終わるとセッションも終わります |
 | `session/supervisor.c` | labwc の中では bridge-wm を起動せず、`wlr-randr` で出力を設定し、主モニターの名前を IPC の `primary` に書きます。Wine には `WIN4WINE_COMPOSITED` を渡します（下の「Windows 7 のシェル」） |
-| Wine 0033, 0088 | Xwayland ではルートの窓から画面を読めないので、XP の影は透明度つきの黒い窓で描き（0033）、ログオフの灰色の画面は各窓の中身から作ります（0088） |
+| Wine `winex11-external-drop-shadow`, `winex11-external-rootless-screen` | Xwayland ではルートの窓から画面を読めないので、XP の影は透明度つきの黒い窓で描き（`winex11-external-drop-shadow`）、ログオフの灰色の画面は各窓の中身から作ります（`winex11-external-rootless-screen`） |
 
 ## Xwayland を出力の画素で動かす（`xwayland-scale.c`）
 
@@ -113,7 +113,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 - タスクバーのクリックで labwc がタスクバーを活性化すると、ほかの Wine のプロセス（メモ帳など）もそれに従ってタスクバーを
   前面にし、シェルのスレッドに知らせます。シェルがジャンプリストやスタートメニューを出している間に届いたこの知らせで、
   タスクバーが活性化し直され、出したばかりのものが非活性になっていました（ジャンプリストは黒いまま、XP のスタートメニューは
-  すぐ閉じる）。Wine の 0089 で、知らせが送られた後にそのスレッドが自分の窓を前面にしていれば、知らせを無視します。
+  すぐ閉じる）。Wine の `win32u-external-stale-activation` で、知らせが送られた後にそのスレッドが自分の窓を前面にしていれば、知らせを無視します。
 - Linux の窓のアプリ（Wayland の app_id、X11 の `WM_CLASS`）を、X11 の WM と同じく `classes.tsv` に書きます。Windows 7 の
   タスクバーは、これでアプリの窓を 1 つのボタンにまとめ、ジャンプリストの題をそのアプリの名前にします（以前は窓ごとに
   別のボタンでした）。
@@ -131,7 +131,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 ## Windows 7 のシェル
 
 - Windows 7 のスタート ボタンとスタートメニューの利用者の画像は、透明度を持つ窓です。X11 のセッションには合成が無いので、
-  Wine がタスクバーやスタートメニューの絵と混ぜて描いています（Wine の 0124）。Wayland のセッションでは compositor が
+  Wine がタスクバーやスタートメニューの絵と混ぜて描いています（Wine の `dlls-external-win7-start-button`）。Wayland のセッションでは compositor が
   その下にある本当の絵と混ぜるので、supervisor が Wine に `WIN4WINE_COMPOSITED` を渡し、Wine は混ぜずにそのまま渡します。
   スタート ボタンの縁は、参照用の実機（Windows 7）と 4 画素（最大 2 段階）しか違いません（X11 のセッションでは 199 画素）。
 - タスクバーの設定（小さいアイコン、ボタンの結合）はその場で反映され、作業領域と最大化した窓も従います。

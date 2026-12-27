@@ -1,4 +1,5 @@
-/* Pictures' thumbnails from Windows 7's thumbnail cache, several at once (Wine 0201).
+/* Pictures' thumbnails from Windows 7's thumbnail cache, several at once (Wine patch
+ * combase-rpcss-cross-process-calls-one-surrogate).
  *
  * Windows 7's Personalization asks thumbcache.dll (IThumbnailCache) for each
  * theme's picture. The cache extracts it in a DLL surrogate (dllhost.exe) with

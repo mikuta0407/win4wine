@@ -1,8 +1,8 @@
 /*
- * list-add-items PREFIX: the time to add items to lists, a tree and a list box (patches 0176, 0444, 0428).
- * Saves what each looks like as PREFIX-NAME.bmp, also after deleting, scrolling and resizing, so that two builds
- * of Wine can be compared: the pictures must be the same.
- * Build as the other probes (tests/build.sh): list-add-items-test.exe.
+ * list-add-items PREFIX: the time to add items to lists, a tree and a list box (patches comctl32-listview-tile-view,
+ * win32u-scroll-bar-arrows-when-changed, uxtheme-external-open-theme-without-server). Saves what each looks like as
+ * PREFIX-NAME.bmp, also after deleting, scrolling and resizing, so that two builds of Wine can be compared: the
+ * pictures must be the same. Build as the other probes (tests/build.sh): list-add-items-test.exe.
  */
 #include <windows.h>
 #include <commctrl.h>

@@ -1,7 +1,7 @@
 /*
  * theme-file-class FILE.msstyles: opens a theme file that need not be the active theme, and a class of it,
- * as the previews of the display settings do (patch 0189). Exit 0 when the button has a size and a font color.
- * Build as the other probes (tests/build.sh): theme-file-class-test.exe.
+ * as the previews of the display settings do (patch uxtheme-enum-theme-properties). Exit 0 when the button has
+ * a size and a font color. Build as the other probes (tests/build.sh): theme-file-class-test.exe.
  */
 #include <windows.h>
 #include <uxtheme.h>
