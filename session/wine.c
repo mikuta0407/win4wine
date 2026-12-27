@@ -15,6 +15,7 @@
  * Built as .local/bridge/win4wine-wine; session/install.sh puts a wrapper
  * into ~/.local/bin. */
 #define _GNU_SOURCE
+#include "prefix-update.h"
 #include "shells.h"
 #include "w4w.h"
 
@@ -23,7 +24,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 static const char HELP[] =
@@ -84,35 +84,6 @@ static char *resolve(const char *value)
     free(real);
     errno = saved;
     return result;
-}
-
-/* Whether Wine updates PREFIX when its next program starts: .update-timestamp
- * has the time of the wine.inf it was last updated from (or "disable").
- * While w4w updates a prefix (shellprefix.UpdateWine) it says
- * "disable:w4w-update", and still does after an update that was cut off:
- * Wine does not update by itself then, the shell's next stage does. */
-static bool prefix_outdated(const char *wine, const char *prefix)
-{
-    char *bin = g_path_get_dirname(wine), *root = g_path_get_dirname(bin);
-    char *inf = g_build_filename(root, "share/wine/wine.inf", NULL);
-    char *file = g_build_filename(prefix, ".update-timestamp", NULL), *text = NULL;
-    struct stat info;
-    bool outdated = false;
-    if (!stat(inf, &info)) {
-        if (!g_file_get_contents(file, &text, NULL, NULL))
-            outdated = true;
-        else if (g_str_has_prefix(text, "disable:w4w-update"))
-            fprintf(stderr, "win4wine-wine: the update of %s to this Wine is not finished; the next login finishes it\n",
-                    prefix);
-        else if (!g_str_has_prefix(text, "disable"))
-            outdated = g_ascii_strtoll(text, NULL, 10) != (gint64)info.st_mtime;
-    }
-    g_free(text);
-    g_free(file);
-    g_free(inf);
-    g_free(root);
-    g_free(bin);
-    return outdated;
 }
 
 static const Shell *active_in(const char *prefix)
@@ -258,8 +229,12 @@ int main(int argc, char **argv)
         return fail("another shell's session uses the programs' prefix; leave out --shell");
     char *settings = g_build_filename(checkout_root(), ".local/bridge/settings", NULL);
     base = shell_environment(base, shell, paths[0], paths[1], json_str(config, "locale", NULL), settings);
-    if (prefix_outdated(paths[0], paths[1])) {
-        /* The update registers mscoree, which would offer to install Wine Mono. */
+    PrefixUpdate update = prefix_update(paths[0], paths[1]);
+    if (update == PREFIX_UPDATING)
+        fprintf(stderr, "win4wine-wine: the update of %s to this Wine is not finished; the next login finishes it\n",
+                paths[1]);
+    if (update == PREFIX_OUTDATED) {
+        /* Wine updates the prefix now; registering mscoree would offer to install Wine Mono. */
         char *overrides = g_strconcat("mscoree=;", g_environ_getenv(base, "WINEDLLOVERRIDES"), NULL);
         base = g_environ_setenv(base, "WINEDLLOVERRIDES", overrides, TRUE);
         g_free(overrides);

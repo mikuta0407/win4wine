@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #include "dpi.h"
 #include "logoff.h"
+#include "prefix-update.h"
 #include "screen.h"
 #include "shells.h"
 #include "w4w.h"
@@ -1623,6 +1624,31 @@ static void use_template(const char *how)
     g_free(w4w);
 }
 
+/* The programs' prefix must not be outdated when the session's first Wine
+ * program starts there (the proxy, the shell): Wine would update it by
+ * itself, with its offer to install Wine Mono (which XP's own Add or Remove
+ * Programs answers) and with its registrations over the shell's, after which
+ * the shell is a folder window and no desktop. The update is the stage's,
+ * which registers the shell again; the prefix of all shells has the record
+ * with the template's part (w4w shared). Where they leave it outdated all
+ * the same, w4w wine-hold has Wine leave the prefix alone: the session runs
+ * as before the update, and the next login's stage or w4w shared brings it. */
+static void hold_update(void)
+{
+    if (prefix_update(S.wine, S.prefix) != PREFIX_OUTDATED)
+        return;
+    char *w4w = path(S.root, W4W, NULL);
+    char **command = strv_new(w4w, "wine-hold", S.prefix, "--wine", S.wine, NULL);
+    int result = run_command(command, NULL, NULL, false, 60);
+    if (result)
+        say("%s is not up to date with this Wine, and w4w wine-hold failed (%d): Wine updates it by itself", S.prefix,
+            result);
+    else
+        say("%s is not up to date with this Wine: its update waits for the next login", S.prefix);
+    g_strfreev(command);
+    g_free(w4w);
+}
+
 /* XP Explorer's additions that an update during a session could not make
  * (scripts/setup.sh leaves the file); the Welcome screen covers it. Once: a
  * failure must not slow down every login. */
@@ -2037,6 +2063,7 @@ static void run(void)
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     use_template("prepare"); /* with what the stage brought, after an update */
+    hold_update(); /* before the session's first Wine program there */
     check_language(locale);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
