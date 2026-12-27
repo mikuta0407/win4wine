@@ -1,0 +1,53 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Round corners return once an application removes its own region
+
+Purpose: Windows Media Player 9 with a hidden title bar.
+Before: a window that got a region from its application never had the round
+corners of the theme's caption again. The player has a region while it hides
+the title bar and removes it (SetWindowRgn(NULL)) to show the bar for a
+moment, which then had square corners with the classic frame's colours.
+Change: when the application's region is gone, the caption's is set again. A
+window whose round corners the application removed without a region of its own
+stays as it is.
+Scope: themed frames of the external shell, in every shell with a theme.
+---
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -41,6 +41,7 @@
+     WNDPROC original;
+     HRGN managed;
+     BOOL updating, abandoned;
++    BOOL replaced;      /* abandoned, and the application has had a region of its own */
+     BOOL painting;      /* draw_non_client paints the whole frame once the region is set */
+     int shape_part;     /* what managed was made for: the caption's part (0: make it anew), */
+     RECT shape_caption; /* its rectangle and the window's size */
+@@ -148,17 +149,27 @@
+     GetWindowThreadProcessId(hwnd, &process);
+     if (process != GetCurrentProcessId()) return;
+     region = find_region(hwnd);
+-    if (region && (region->updating || region->abandoned)) return;
++    if (region && region->updating) return;
+     if (!theme && (!region || !region->managed)) return;
+     if (!(current = CreateRectRgn(0, 0, 0, 0))) return;
+     kind = GetWindowRgn(hwnd, current);
+ 
++    if (region && region->abandoned)
++    {
++        /* Windows Media Player 9 has a region while it hides its title bar and
++         * removes it to show the bar, whose corners are round again. */
++        if (kind != ERROR) region->replaced = TRUE;
++        if (kind != ERROR || !region->replaced) goto done;
++        region->abandoned = region->replaced = FALSE;
++    }
++
+     /* An application region always wins, including one installed after ours. */
+     if (region && region->managed && (kind == ERROR || !EqualRgn(current, region->managed)))
+     {
+         DeleteObject(region->managed);
+         region->managed = NULL;
+         region->abandoned = TRUE;
++        region->replaced = kind != ERROR;
+         goto done;
+     }
+     if (!region && kind != ERROR) goto done;

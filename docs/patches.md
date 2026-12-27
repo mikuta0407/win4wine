@@ -274,6 +274,7 @@ XP と ReactOS のテーマ（形式 3）では挙動は変わりません。
 | 名前 | 内容 | opt-in |
 |---|---|---|
 | `uxtheme-external-window-frames` | uxtheme, user32: テーマ付きのウィンドウの枠を描く | あり |
+| `uxtheme-external-region-returns` | uxtheme: プログラムが自分で付けた窓の形を外したら、テーマのタイトルバーの丸い角を付け直す。タイトルバーを隠す Windows Media Player 9 が一時的に出すとき、角が四角く残っていた | なし |
 | `uxtheme-external-caption-region` | uxtheme: caption の形で窓の形を決める | あり |
 | `uxtheme-external-partial-frame-repaint` | uxtheme, user32: Luna の枠を必要な部分だけ描き直す | あり |
 | `uxtheme-external-caption-help-button` | user32, uxtheme: caption のヘルプボタンを出して追う | あり |
