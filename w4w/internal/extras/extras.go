@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "61"
+const Version = "62"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -841,7 +841,7 @@ func lowerName(name string) string {
 // fileTypesText is file_types(hivecls, shell32, present): the .reg text
 // that gives FILE_TYPES what XP's setup registers for them (HIVECLS, its
 // INF's text): the extension's class, the class's name, AlwaysShowExt and
-// icon; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
+// icon, and what runs a batch file; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
 // REGINST's text). Only values missing from PRESENT (an export of HKCR)
 // are added, and an extension that has another class keeps it.
 func fileTypesText(hivecls, shell32, presentText string) string {
@@ -894,6 +894,15 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		for _, kv := range [][2]string{{name, xpreg.NoneName}, {name, "AlwaysShowExt"}, {name + `\DefaultIcon`, xpreg.NoneName}} {
 			if line, _ := xpreg.Lookup(xp, root+kv[0], lowerName(kv[1])); line != "" {
 				add(kv[0], kv[1], line)
+			}
+		}
+		// What runs or edits a batch file; Wine has no commands for its class.
+		if name == "batfile" || name == "cmdfile" {
+			for _, verb := range []string{"open", "edit"} {
+				key := name + `\shell\` + verb + `\command`
+				if line, _ := xpreg.Lookup(xp, root+key, xpreg.NoneName); line != "" {
+					add(key, xpreg.NoneName, line)
+				}
 			}
 		}
 		if icon, ok := fileTypeIcons[name]; ok {
