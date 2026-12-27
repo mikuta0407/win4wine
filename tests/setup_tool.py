@@ -301,6 +301,29 @@ class SetupTool(unittest.TestCase):
         self.tool('switch', 'shell=win2k', XDG_SESSION_TYPE='wayland')
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
 
+    def test_switch_display(self):
+        """The same shell on X11 or Wayland, asked for by name."""
+        self.greeters()
+        session = self.system / 'etc/win4wine/login-session'
+        # Without a Wayland session: the answer says how to get one, and nothing changes.
+        self.assertIn('--shell xp --wayland', self.tool('switch', 'shell=xp', 'display=wayland')['error'])
+        self.assertFalse(session.exists())
+        self.assertIn('error', self.tool('switch', 'shell=xp', 'display=../x'))
+        self.assertNotIn('wayland', self.tool('status'))
+        self.put(self.system / 'usr/share/wayland-sessions/xp-shell-wayland.desktop', '')
+        answer = self.tool('status', 'lang=ja')
+        self.assertEqual((answer['current'], answer['display'], answer['wayland']), ('xp', 'x11', 'xp'))
+        self.assertIn('xp|Windows XP|日本語|使用中（X11）|', answer['shell'])
+        self.assertNotIn('error', self.tool('switch', 'shell=xp', 'display=wayland'))
+        self.assertEqual(session.read_text(), 'xp-shell-wayland\n')
+        self.assertIn('xp|Windows XP|日本語|使用中（次回は Wayland）|', self.tool('status', 'lang=ja')['shell'])
+        # And back, from the Wayland session.
+        answer = self.tool('status', 'lang=en', XDG_SESSION_TYPE='wayland')
+        self.assertEqual(answer['display'], 'wayland')
+        self.assertIn('xp|Windows XP|Japanese|In use (Wayland)|', answer['shell'])
+        self.assertNotIn('error', self.tool('switch', 'shell=xp', 'display=x11', XDG_SESSION_TYPE='wayland'))
+        self.assertEqual(session.read_text(), 'xp-shell\n')
+
     def test_switch_without_its_login_screen(self):
         """A shell set up without --greeter: the session changes, the screen stays, and the user is told."""
         self.install('xp', greeter=True)

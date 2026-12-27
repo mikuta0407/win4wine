@@ -362,6 +362,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   v0.20 までは `greeter-session` がシェルごとの名前（`xp-greeter` など）でした。その頃に起動したままの LightDM のために、
   インストール済みのシェルごとの desktop ファイルにも同じ中身を書きます。
   ログイン画面は、始めるセッションを `/etc/win4wine/login-session` で知ります。
+  依頼の `display=x11|wayland` は画面の方式です。無ければ、今のセッションと同じ方式にします（そのシェルに Wayland のセッションがあるとき）。
+  窓は、`status` の答えの `current`、`display`（今の方式）、`wayland`（Wayland のセッションがあるシェル。シェルごとに 1 行）で選べるものを決めます。
   切り替え先のシェルのログイン画面が入っていない（シェルごとの desktop ファイルが無い）ときは、`login-session` だけを書いて終了コード 3 で終わり、
   `setup-tool` は答えの `notice` で、窓はメッセージで知らせます。ファイルのコピーは、パスワードなしのこの操作ではしません。
 - 更新とシェルの追加は、win4wine の LightDM の設定（`95-xp-greeter.conf`）があれば `setup.sh` に `--greeter-keep` を渡します。

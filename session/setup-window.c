@@ -33,7 +33,7 @@ enum { ICON = 1 };
 
 enum {
     ID_TABS = 100, ID_HEAD, ID_VERSION, ID_NEW, ID_LATEST, ID_NOTES, ID_UPDATE, ID_CHECK, ID_DAILY, ID_MASTER,
-    ID_LIST, ID_SWITCH, ID_NEXT, ID_ADD,
+    ID_LIST, ID_X11, ID_WAYLAND, ID_SWITCH, ID_NEXT, ID_ADD,
     ID_KIND, ID_ISO, ID_BROWSE, ID_FOUND, ID_AFTER,
     ID_BAR, ID_TEXT, ID_LOG,
     ID_STATE = 200, /* five of them, and their texts */
@@ -401,7 +401,8 @@ static void open_progress(void)
 
 /* Another shell ---------------------------------------------------------------- */
 
-static struct { WCHAR key[16], name[64], state[64], media[MAX_PATH]; } shells[8];
+static struct { WCHAR key[16], name[64], state[64], media[MAX_PATH]; BOOL current, wayland; } shells[8];
+static BOOL on_wayland; /* the running session */
 static int shell_count, added[8], added_count;
 static WCHAR probed[MAX_PATH];
 
@@ -650,13 +651,13 @@ static void make_update_page(HWND page)
 
 static void make_shell_page(HWND page)
 {
-    static const int widths[] = { 230, 100, 130 };
+    static const int widths[] = { 210, 80, 180 };
     HWND list;
     int i;
 
     heading(page, T("使うシェルを選んでください", "Choose the shell to use"));
     list = control(page, WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                   16, 46, 490, 104, ID_LIST);
+                   16, 46, 490, 88, ID_LIST);
     SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_FULLROWSELECT, LVS_EX_FULLROWSELECT);
     SendMessageW(list, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)radio_buttons());
     for (i = 0; i < 3; i++)
@@ -665,15 +666,20 @@ static void make_shell_page(HWND page)
 
         SendMessageW(list, LVM_INSERTCOLUMNW, i, (LPARAM)&column);
     }
-    button(page, T("ログアウトして切り替える", "Log Off and Switch"), BS_DEFPUSHBUTTON, 16, 162, 170, ID_SWITCH);
-    button(page, T("次のログインから使う", "Use From the Next Login"), 0, 192, 162, 160, ID_NEXT);
-    button(page, T("シェルを追加...", "Add a Shell..."), 0, 358, 162, 148, ID_ADD);
+    label(page, T("画面の方式", "Display"), 16, 145, 80, 18, 0);
+    control(page, L"BUTTON", L"X11", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, 100, 143, 70, 20, ID_X11);
+    control(page, L"BUTTON", T("Wayland（実験的）", "Wayland (experimental)"), BS_AUTORADIOBUTTON, 176, 143, 200, 20, ID_WAYLAND);
+    EnableWindow(GetDlgItem(page, ID_X11), FALSE);
+    EnableWindow(GetDlgItem(page, ID_WAYLAND), FALSE);
+    button(page, T("ログアウトして切り替える", "Log Off and Switch"), BS_DEFPUSHBUTTON | WS_GROUP, 16, 174, 170, ID_SWITCH);
+    button(page, T("次のログインから使う", "Use From the Next Login"), 0, 192, 174, 160, ID_NEXT);
+    button(page, T("シェルを追加...", "Add a Shell..."), 0, 358, 174, 148, ID_ADD);
     EnableWindow(GetDlgItem(page, ID_SWITCH), FALSE);
     EnableWindow(GetDlgItem(page, ID_NEXT), FALSE);
     EnableWindow(GetDlgItem(page, ID_ADD), FALSE);
     label(page, T("ログイン画面も、選んだシェルのものに変更されます。ファイルとシェルに依存しないアプリケーションと設定は共通です。",
                   "The login screen changes to the chosen shell's too. Files, and the programs and settings that do not belong to a shell, are the same in all of them."),
-          16, 202, 490, 40, 0);
+          16, 212, 490, 40, 0);
 }
 
 static int selected_shell(void)
@@ -681,10 +687,23 @@ static int selected_shell(void)
     return (int)SendDlgItemMessageW(pages[1], ID_LIST, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
 }
 
+/* The buttons for the chosen shell and kind of session. */
+static void choice_changed(void)
+{
+    int chosen = selected_shell();
+    BOOL there = chosen >= 0 && *shells[chosen].state;
+    BOOL other = there && (!shells[chosen].current || IsDlgButtonChecked(pages[1], ID_WAYLAND) != (UINT)on_wayland);
+
+    /* What is in use can only be kept for the next login. */
+    EnableWindow(GetDlgItem(pages[1], ID_SWITCH), other && !updating);
+    EnableWindow(GetDlgItem(pages[1], ID_NEXT), there);
+}
+
 static void selection_changed(void)
 {
+    static int before = -1;
     int chosen = selected_shell(), i;
-    BOOL there = chosen >= 0 && *shells[chosen].state;
+    BOOL there = chosen >= 0 && *shells[chosen].state, wayland = there && shells[chosen].wayland;
 
     for (i = 0; i < shell_count; i++)
     {
@@ -692,15 +711,19 @@ static void selection_changed(void)
 
         SendDlgItemMessageW(pages[1], ID_LIST, LVM_SETITEMW, 0, (LPARAM)&item);
     }
-    /* The shell in use can only be kept for the next login. */
-    EnableWindow(GetDlgItem(pages[1], ID_SWITCH), there && !updating && wcscmp(shells[chosen].state, T("使用中", "In use")));
-    EnableWindow(GetDlgItem(pages[1], ID_NEXT), there);
+    /* Another shell starts with the running kind of session, where it has it. */
+    if (chosen != before || !wayland)
+        CheckRadioButton(pages[1], ID_X11, ID_WAYLAND, wayland && on_wayland ? ID_WAYLAND : ID_X11);
+    before = chosen;
+    EnableWindow(GetDlgItem(pages[1], ID_X11), there);
+    EnableWindow(GetDlgItem(pages[1], ID_WAYLAND), wayland);
+    choice_changed();
 }
 
 static void show_status(const struct reply *reply)
 {
     const char *position = reply->text;
-    WCHAR text[1024], language[64], last[16] = L"";
+    WCHAR text[1024], language[64], last[16] = L"", in_use[16];
     HWND list = GetDlgItem(pages[1], ID_LIST);
     int chosen = selected_shell(), current = 0, missing = 0;
 
@@ -708,6 +731,9 @@ static void show_status(const struct reply *reply)
     SetDlgItemTextW(pages[0], ID_VERSION, text);
     CheckDlgButton(pages[0], ID_DAILY, number(reply, "daily"));
     CheckDlgButton(pages[0], ID_MASTER, number(reply, "master"));
+    value(reply, "current", in_use, ARRAYSIZE(in_use));
+    value(reply, "display", text, ARRAYSIZE(text));
+    on_wayland = !wcscmp(text, L"wayland");
     if (chosen >= 0) lstrcpyW(last, shells[chosen].key);
     SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
     for (shell_count = 0; shell_count < (int)ARRAYSIZE(shells) && next_value(&position, "shell", text, ARRAYSIZE(text));
@@ -723,6 +749,8 @@ static void show_status(const struct reply *reply)
         PART(3, shells[shell_count].state);
         PART(4, shells[shell_count].media);
 #undef PART
+        shells[shell_count].current = *in_use && !wcscmp(in_use, shells[shell_count].key);
+        shells[shell_count].wayland = FALSE;
         item.pszText = shells[shell_count].name;
         SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&item);
         item.mask = LVIF_TEXT;
@@ -732,10 +760,12 @@ static void show_status(const struct reply *reply)
         item.iSubItem = 2;
         item.pszText = shells[shell_count].state;
         SendMessageW(list, LVM_SETITEMW, 0, (LPARAM)&item);
-        if (*last ? !wcscmp(last, shells[shell_count].key) : !wcscmp(shells[shell_count].state, T("使用中", "In use")))
-            current = shell_count;
+        if (*last ? !wcscmp(last, shells[shell_count].key) : shells[shell_count].current) current = shell_count;
         missing += !*shells[shell_count].state;
     }
+    for (position = reply->text; next_value(&position, "wayland", text, ARRAYSIZE(text)); )
+        for (chosen = 0; chosen < shell_count; chosen++)
+            if (!wcscmp(text, shells[chosen].key)) shells[chosen].wayland = TRUE;
     if (shell_count)
     {
         LVITEMW item = { .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
@@ -904,10 +934,15 @@ static INT_PTR CALLBACK main_procedure(HWND hwnd, UINT message, WPARAM wparam, L
                 IsDlgButtonChecked(pages[0], ID_DAILY) ? L"1" : L"0", "master",
                 IsDlgButtonChecked(pages[0], ID_MASTER) ? L"1" : L"0", NULL);
             break;
+        case ID_X11:
+        case ID_WAYLAND:
+            choice_changed();
+            break;
         case ID_SWITCH:
         case ID_NEXT:
             if ((i = selected_shell()) >= 0)
-                ask(hwnd, LOWORD(wparam) == ID_SWITCH ? OP_SWITCH_NOW : OP_SWITCH, L"switch", "shell", shells[i].key, NULL);
+                ask(hwnd, LOWORD(wparam) == ID_SWITCH ? OP_SWITCH_NOW : OP_SWITCH, L"switch", "shell", shells[i].key,
+                    "display", IsDlgButtonChecked(pages[1], ID_WAYLAND) ? L"wayland" : L"x11", NULL);
             break;
         case ID_ADD:
             open_adding();
