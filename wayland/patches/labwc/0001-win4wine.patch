@@ -120,6 +120,10 @@ As bridge-wm does, also for Windows 7's shell:
   bridge-wm writes it, from a second later until it answers or goes: the
   close button, Alt+F4 and the taskbar's "Close" showed no End Program for
   one that does not respond.
+- When the pointer goes from an X window into a Wayland window, X is told
+  where it went before it leaves. X's pointer stayed at the last motion in
+  the window it left, and Explorer, which asks for the pointer when it has
+  left, kept the Start button lit (Windows 7, a maximized Linux window).
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
@@ -132,7 +136,7 @@ As bridge-wm does, also for Windows 7's shell:
  src/action.c               |    4 +-
  src/desktop.c              |   20 +-
  src/edges.c                |    8 +-
- src/input/cursor.c         |   23 +-
+ src/input/cursor.c         |   52 +-
  src/input/keyboard.c       |   13 +
  src/meson.build            |    2 +
  src/output.c               |  151 ++-
@@ -149,7 +153,7 @@ As bridge-wm does, also for Windows 7's shell:
  src/xwayland-scale.c       |  566 ++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 +++++-
- 28 files changed, 4518 insertions(+), 131 deletions(-)
+ 28 files changed, 4547 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -652,7 +656,7 @@ index e0c6b29..2d444ba 100644
  		use_pending ? &view->pending : &view->current;
  
 diff --git a/src/input/cursor.c b/src/input/cursor.c
-index e9ae9ad..050fa51 100644
+index e9ae9ad..72b6c18 100644
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
 @@ -29,7 +29,12 @@
@@ -698,7 +702,50 @@ index e9ae9ad..050fa51 100644
  		wlr_scene_node_coords(node, &lx, &ly);
  #endif
  	} else {
-@@ -1016,6 +1035,8 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+@@ -484,6 +503,34 @@ process_cursor_motion_out_of_surface(struct server *server,
+ 	return true;
+ }
+ 
++/*
++ * win4wine: the pointer goes from an X window to something that X does not
++ * know, a Wayland window or labwc's own. X's pointer stays where the last
++ * motion was, inside the window it left: a taskbar button of Wine's stayed
++ * lit, for the shell hears that the pointer left and then asks where it is. Tell X where it went before it leaves.
++ */
++static void
++x_pointer_leaves(struct server *server, struct wlr_surface *to, uint32_t time_msec)
++{
++#if HAVE_XWAYLAND
++	struct seat *seat = &server->seat;
++	struct wlr_surface *from = seat->seat->pointer_state.focused_surface;
++	if (!win4wine_enabled() || !from || from == to || seat->drag.active
++			|| (to && wlr_xwayland_surface_try_from_wlr_surface(to))) {
++		return;
++	}
++	struct wlr_xwayland_surface *xsurface =
++		wlr_xwayland_surface_try_from_wlr_surface(from);
++	if (!xsurface) {
++		return;
++	}
++	double x, y;
++	xwayland_scale_point_to_x(server, seat->cursor->x, seat->cursor->y, &x, &y);
++	wlr_seat_pointer_send_motion(seat->seat, time_msec, x - xsurface->x, y - xsurface->y);
++	wlr_seat_pointer_send_frame(seat->seat);
++#endif
++}
++
+ /*
+  * Common logic shared by cursor_update_focus(), process_cursor_motion()
+  * and cursor_axis()
+@@ -523,6 +570,7 @@ cursor_update_common(struct server *server, struct cursor_context *ctx,
+ 		return false;
+ 	}
+ 
++	x_pointer_leaves(server, ctx->surface, time_msec);
+ 	if (ctx->surface) {
+ 		/*
+ 		 * Cursor is over an input-enabled client surface.  The
+@@ -1016,6 +1064,8 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
  	struct server *server = seat->server;
  	struct cursor_context ctx = get_cursor_context(server);
  

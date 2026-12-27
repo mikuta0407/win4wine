@@ -22,6 +22,7 @@ applications):
 - the taskbar's activation after a click out of the Start menu, dropped
 - pids.tsv: the process of an X client and of a Wayland client (foot, when installed)
 - "kill ID PID": ends the window's process only when PID is that process
+- the pointer from an X window into a Wayland window: X knows where it went
 - hung.tsv: a Linux window that does not answer after "close", until it answers or goes
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
@@ -149,6 +150,11 @@ def run(d, ipc):
     def focus():
         f = d.get_input_focus().focus
         return f.id if hasattr(f, 'id') else f
+
+    def move(x, y):
+        """The pointer of the nested compositor's output to pixel X Y."""
+        subprocess.run([sys.executable, '-c', MOVE, str(x), str(y)], check=True)
+        time.sleep(.1)
 
     def click(x, y):
         """A click at X, Y of the output (the pointer of DISPLAY; a press right after
@@ -586,6 +592,20 @@ def run(d, ipc):
         try:
             wid = wait(wayland_id, 'a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
             wait(lambda: pids().get(wid) == str(client.pid), 'pids.tsv: a Wayland client', show=pids)
+            # Out of an X window (a Wine tooltip or taskbar button) into the
+            # Wayland one: X's pointer goes along (Wine asks where it is), and
+            # does not stay where the last motion in the window was.
+            box = next(line.split() for line in read('geometry.tsv').splitlines() if line.startswith(wid))
+            inside = int(box[1]) + int(box[3]) // 2, int(box[2]) + int(box[4]) // 2
+            button = make('button', 20, 20, 60, 40, cls='Button', hwnd=0x777, override=True)
+            move(30, 30)
+            move(40, 40)
+            wait(lambda: (root.query_pointer().root_x, root.query_pointer().root_y) == (40, 40), 'pointer in the X window')
+            move(*inside)
+            wait(lambda: abs(root.query_pointer().root_x - inside[0]) <= 1
+                 and abs(root.query_pointer().root_y - inside[1]) <= 1, 'pointer in the Wayland window',
+                 show=lambda: (root.query_pointer(), inside))
+            button.unmap(); d.flush()
         finally:
             client.terminate()
             client.wait(10)
@@ -730,6 +750,14 @@ xtest.fake_input(d, X.ButtonPress, 1)
 d.sync()
 time.sleep(.05)
 xtest.fake_input(d, X.ButtonRelease, 1)
+d.sync()
+'''
+
+MOVE = '''import sys
+from Xlib import X, display
+from Xlib.ext import xtest
+d = display.Display()
+xtest.fake_input(d, X.MotionNotify, x=int(sys.argv[1]), y=int(sys.argv[2]))
 d.sync()
 '''
 
