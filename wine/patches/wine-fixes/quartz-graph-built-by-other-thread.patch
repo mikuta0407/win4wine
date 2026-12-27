@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] quartz: The video window outlives the thread that builds a non-threaded graph
+
+Purpose: Windows Media Player 6.4 (Windows 2000) shows video.
+Before: a graph of CLSID_FilterGraphNoThread creates its filters on the
+calling thread, and a video renderer creates its window with itself. The
+player calls RenderFile() from a thread that ends afterwards: its window went
+with it, and the video played into nothing, beside a white rectangle.
+Change: such a graph that gets a filter from another thread than its
+creator's makes it, and all later ones, on the message thread that threaded
+graphs share, which runs for as long as the graph exists.
+Scope: graphs without a thread that another thread builds. Wine's tests of
+quartz (filtergraph, videorenderer, vmr7, vmr9) have the same results.
+---
+diff --git a/dlls/quartz/filtergraph.c b/dlls/quartz/filtergraph.c
+--- a/dlls/quartz/filtergraph.c
++++ b/dlls/quartz/filtergraph.c
+@@ -151,6 +151,7 @@
+ 
+     unsigned int needs_async_run : 1;
+     unsigned int threaded : 1;
++    DWORD creator_thread;
+ };
+ 
+ struct enum_filters
+@@ -1066,8 +1067,29 @@
+     return 0;
+ }
+ 
++static void use_message_thread(struct filter_graph *graph)
++{
++    EnterCriticalSection(&message_cs);
++    if (!graph->threaded)
++    {
++        graph->threaded = 1;
++        if (!message_thread_refcount++)
++        {
++            message_thread_ret = CreateEventW(NULL, FALSE, FALSE, NULL);
++            message_thread = CreateThread(NULL, 0, message_thread_run, graph, 0, &message_thread_id);
++            WaitForSingleObject(message_thread_ret, INFINITE);
++        }
++    }
++    LeaveCriticalSection(&message_cs);
++}
++
+ static HRESULT create_filter(struct filter_graph *graph, IMoniker *moniker, IBaseFilter **filter)
+ {
++    /* A renderer's window belongs to the thread that creates the filter. A
++     * thread that only builds the graph may end before it is played. */
++    if (!graph->threaded && GetCurrentThreadId() != graph->creator_thread)
++        use_message_thread(graph);
++
+     if (graph->threaded)
+     {
+         struct filter_create_params params;
+@@ -5730,16 +5752,9 @@
+     object->name_index = 1;
+     object->timeformatseek = TIME_FORMAT_MEDIA_TIME;
+ 
+-    object->threaded = !!threaded;
+-
+-    EnterCriticalSection(&message_cs);
+-    if (threaded && !message_thread_refcount++)
+-    {
+-        message_thread_ret = CreateEventW(NULL, FALSE, FALSE, NULL);
+-        message_thread = CreateThread(NULL, 0, message_thread_run, object, 0, &message_thread_id);
+-        WaitForSingleObject(message_thread_ret, INFINITE);
+-    }
+-    LeaveCriticalSection(&message_cs);
++    object->creator_thread = GetCurrentThreadId();
++    if (threaded)
++        use_message_thread(object);
+ 
+     TRACE("Created %sthreaded filter graph %p.\n", threaded ? "" : "non-", object);
+     *out = &object->IUnknown_inner;

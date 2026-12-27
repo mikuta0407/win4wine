@@ -495,3 +495,4 @@ window/winex11-external-owned-window-stays-active.patch
 win7-shell/ntdll-comdlg32-win7-file-dialog-wine-controls.patch
 window/win32u-external-xp-system-menu-marks.patch
 wine-fixes/quartz-vmr7-null-notify.patch
+wine-fixes/quartz-graph-built-by-other-thread.patch
