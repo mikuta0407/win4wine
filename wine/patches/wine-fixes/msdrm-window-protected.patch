@@ -1,0 +1,46 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] msdrm: Implement DRMIsWindowProtected
+
+Purpose: Windows 7's Snipping Tool takes a snip (it asks for each window below it).
+Windows behavior: tells whether a window shows content protected with
+DRMRegisterContent.
+Wine before: a stub that ended the program.
+Change: no window is protected, as DRMRegisterContent does nothing here.
+Scope: every shell.
+---
+diff --git a/dlls/msdrm/main.c b/dlls/msdrm/main.c
+--- a/dlls/msdrm/main.c
++++ b/dlls/msdrm/main.c
+@@ -26,6 +26,20 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msdrm);
+ 
++/***********************************************************************
++ *           DRMIsWindowProtected   (MSDRM.@)
++ *
++ * No window has protected content, as DRMRegisterContent does nothing.
++ */
++HRESULT WINAPI DRMIsWindowProtected(HWND hwnd, BOOL *protected)
++{
++     TRACE("(%p, %p)\n", hwnd, protected);
++
++     if (!protected) return E_INVALIDARG;
++     *protected = FALSE;
++     return S_OK;
++}
++
+ HRESULT WINAPI DRMRegisterContent(BOOL value)
+ {
+      FIXME("(%u): stub\n", value);
+diff --git a/dlls/msdrm/msdrm.spec b/dlls/msdrm/msdrm.spec
+--- a/dlls/msdrm/msdrm.spec
++++ b/dlls/msdrm/msdrm.spec
+@@ -67,7 +67,7 @@
+ @ stub DRMGetUsers
+ @ stub DRMInitEnvironment
+ @ stub DRMIsActivated
+-@ stub DRMIsWindowProtected
++@ stdcall DRMIsWindowProtected(long ptr)
+ @ stub DRMLoadLibrary
+ @ stub DRMParseUnboundLicense
+ @ stdcall DRMRegisterContent(long)

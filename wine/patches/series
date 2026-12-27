@@ -501,3 +501,10 @@ win7-control-panel/shell32-win7-applet-wait-answers.patch
 win7-control-panel/control-win7-theme-file-page.patch
 win7-shell/dwmapi-win7-programs-no-composition.patch
 win7-shell/uxtheme-win7-ribbon-title-bar.patch
+wine-fixes/ole32-single-writer-storage.patch
+wine-fixes/kernel32-unregister-recovery-callback.patch
+wine-fixes/msdrm-window-protected.patch
+win7-shell/user32-win7-ordinal-2002.patch
+win7-shell/wineboot-win7-session-info.patch
+win7-shell/comctl32-win7-shell-controls-in-programs.patch
+win7-shell/kernelbase-win7-about-version.patch

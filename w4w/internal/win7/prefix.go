@@ -23,7 +23,7 @@ const (
 	// shellPath: the session's shell, Windows 7's explorer.exe.
 	shellPath = `C:\w7\w7-explorer.exe`
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 28
+	VERSION = 29
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 	sxs        = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
 	tempPrefix = ".w7-stage-"
@@ -41,13 +41,13 @@ var names = [][2]string{
 
 // Windows 7's shell DLLs native in every program but Wine's own.
 var native = []string{"explorerframe", "shell32", "shlwapi", "propsys", "shdocvw", "dui70", "duser", "profapi",
-	"thumbcache", "linkinfo"}
+	"thumbcache", "linkinfo", "winbrand"}
 
 // Those of native that Wine has no DLL of.
 var noBuiltin = []string{"dui70", "duser", "thumbcache", "linkinfo"}
 
 // Native in the shell only.
-var shellOnly = []string{"sndvolsso", "winbrand", "shacct", "authui", "printui", "compstui"}
+var shellOnly = []string{"sndvolsso", "shacct", "authui", "printui", "compstui"}
 
 // Wine's programs that keep Wine's shell DLLs.
 var winePrograms = []string{"explorer.exe", "winemenubuilder.exe", "winebrowser.exe", "wineboot.exe", "services.exe",
@@ -319,6 +319,13 @@ func (p *prefix) registrations() {
 		p.reg(`HKCU\Software\Wine\X11 Driver`, kv[0], kv[1])
 	}
 	nt := `HKLM\Software\Microsoft\Windows NT\CurrentVersion`
+	// Whom the About dialogs name.
+	if owner := shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"),
+		`Software\\Microsoft\\Windows NT\\CurrentVersion`)["RegisteredOwner"]; owner == "" || owner == `""` {
+		for _, view := range []string{"/reg:64", "/reg:32"} {
+			p.Run("reg", "add", nt, "/v", "RegisteredOwner", "/d", winerun.LoginName(), "/f", view)
+		}
+	}
 	if p.Lang == "ja" && windowsFonts(p.Path) {
 		for _, name := range []string{"MS Shell Dlg", "MS Shell Dlg 2"} {
 			p.Try("reg", "delete", nt+`\FontLink\SystemLink`, "/v", name, "/f")

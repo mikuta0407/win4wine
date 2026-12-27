@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Add ordinal 2002, which Windows 7's wisptis.exe calls
+
+Purpose: Windows 7's Snipping Tool starts: its ink object runs wisptis.exe.
+Windows behavior: wisptis.exe calls the ordinal once, with a block of 40
+bytes. On Windows 7 without a tablet it returns 0.
+Wine before: the missing ordinal ended wisptis.exe, and Snipping Tool with it.
+Change: returns FALSE.
+---
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -809,3 +809,17 @@
+     FIXME("(%p), stub!\n", transform);
+     return TRUE;
+ }
++
++/***********************************************************************
++ *		User32Ordinal2002 (USER32.2002)
++ *
++ * win4wine: an unnamed export of Windows 7's user32, which its pen service
++ * (wisptis.exe) calls once at its start, with a 40-byte block: its size and
++ * zeros. It returns FALSE on the reference Windows 7, which has no pen or
++ * touch device (recorded at the call).
++ */
++BOOL WINAPI User32Ordinal2002(void *device)
++{
++    TRACE("(%p)\n", device);
++    return FALSE;
++}
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -9,7 +9,7 @@
+ 
+ 2000 stdcall -noname User32Ordinal2000()
+ 2001 stdcall -noname User32Ordinal2001(ptr)
+-2002 stub @
++2002 stdcall -noname User32Ordinal2002(ptr)
+ 
+ 2005 stub -noname SetChildWindowNoActivate  # NtUserSetChildWindowNoActivate
+ 

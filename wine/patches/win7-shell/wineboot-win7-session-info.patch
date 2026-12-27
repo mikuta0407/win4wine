@@ -1,0 +1,52 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wineboot: Create the session's key for Windows 7's explorer
+
+Purpose: in the Windows 7 shell, the programs of the Run keys and the Startup
+folders start at log on. None did; only those of RunOnce.
+Windows behavior: explorer.exe marks in
+HKCU\...\Explorer\SessionInfo\SESSION that it has run them
+(RunStuffHasBeenRun, StartupHasBeenRun), so that a restarted explorer.exe
+does not run them again. The key is there when it starts.
+Wine before: the key was missing, explorer.exe could not write the marks and
+left the programs out.
+Change: wineboot --init creates the key, volatile and without the marks.
+Explorer starts the 32-bit view's programs with SysWOW64\runonce.exe, which
+the setup now takes from the media.
+Scope: only with WIN4WINE_SHELL=win7.
+---
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1883,6 +1883,24 @@
+     win4wine_quote_run_key( HKEY_CURRENT_USER, run_once, 0 );
+ }
+ 
++/* win4wine: the key of this session below Explorer's settings. Windows 7's
++ * explorer marks there that it has run the Run keys and the StartUp folders,
++ * and leaves them out when it cannot. The key is volatile, as the marks are for
++ * one login. */
++static void win4wine_create_session_info(void)
++{
++    static const WCHAR info[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo";
++    WCHAR path[ARRAY_SIZE(info) + 12];
++    DWORD session = 1;
++    HKEY key;
++
++    ProcessIdToSessionId( GetCurrentProcessId(), &session );
++    swprintf( path, ARRAY_SIZE(path), L"%s\\%u", info, session );
++    RegDeleteTreeW( HKEY_CURRENT_USER, path );
++    if (!RegCreateKeyExW( HKEY_CURRENT_USER, path, 0, NULL, REG_OPTION_VOLATILE, KEY_WRITE, NULL, &key, NULL ))
++        RegCloseKey( key );
++}
++
+ /* Process items in the StartUp group of the user's Programs under the Start Menu. Some installers put
+  * shell links here to restart themselves after boot. */
+ static BOOL ProcessStartupItems(void)
+@@ -2111,6 +2129,7 @@
+         ProcessStartupItems();
+     }
+     if (init && win4wine_external_shell()) win4wine_quote_run_keys();
++    if (init && win4wine_shell() == WIN4WINE_SHELL_WIN7) win4wine_create_session_info();
+ 
+     WINE_TRACE("Operation done\n");
+ 

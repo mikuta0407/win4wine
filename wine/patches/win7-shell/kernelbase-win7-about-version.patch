@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Give Windows 7's shell32 Windows 7's version
+
+Purpose: ShellAbout shows "Version 6.1 (Build 7601: Service Pack 1)", as on
+Windows 7.
+Wine before: shell32 got the version that the program gets: 6.2 (Build 9200)
+without a manifest for later Windows versions, or 10.0.
+Change: GetVersionExW, called from shell32.dll, returns 6.1.7601.
+Scope: only with WIN4WINE_SHELL=win7.
+---
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -41,6 +41,7 @@
+ 
+ #include "kernelbase.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ver);
+ 
+@@ -1514,6 +1515,17 @@
+ }
+ 
+ 
++/* win4wine: whether RET is in shell32, in the Windows 7 shell. That is Windows
++ * 7's own, and ShellAbout shows the version it gets here. */
++static BOOL is_win7_shell32( void *ret )
++{
++    HMODULE module;
++
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 &&
++           GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                               ret, &module ) && module == GetModuleHandleW( L"shell32.dll" );
++}
++
+ /***********************************************************************
+  *         GetVersionExW   (kernelbase.@)
+  */
+@@ -1544,6 +1556,14 @@
+         vex->wSuiteMask        = current_version.wSuiteMask;
+         vex->wProductType      = current_version.wProductType;
+     }
++
++    if ((info->dwMajorVersion > 6 || (info->dwMajorVersion == 6 && info->dwMinorVersion > 1)) &&
++        is_win7_shell32( __builtin_return_address(0) ))
++    {
++        info->dwMajorVersion = 6;
++        info->dwMinorVersion = 1;
++        info->dwBuildNumber  = 7601;
++    }
+     return TRUE;
+ }
+ 

@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 43
+const ExtractVersion = 44
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -192,8 +192,9 @@ var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windo
 
 // settingsWow64: the 32-bit ones of settings, with their registrations
 // (registry-settings-wow64.reg): Programs and Features uninstalls 32-bit
-// programs in a 32-bit dllhost.exe. Placed in syswow64.
-var settingsWow64 = []string{"appwiz.cpl", "osbaseln.dll"}
+// programs in a 32-bit dllhost.exe. And runonce.exe, with which explorer.exe
+// starts the 32-bit programs of the Run key. Placed in syswow64.
+var settingsWow64 = []string{"appwiz.cpl", "osbaseln.dll", "runonce.exe"}
 var settingsWow64Components = []string{"microsoft-windows-appwiz"}
 
 // network: Windows 7's Network Connections (ncpa.cpl opens the folder,
@@ -324,7 +325,10 @@ var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
 		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe",
-		"Magnify.exe", "taskmgr.exe"),
+		"Magnify.exe", "taskmgr.exe",
+		// The ink objects: Snipping Tool's pen and Sticky Notes' text
+		// (InkObj.dll starts wisptis.exe)
+		"InkObj.dll", "rtscom.dll", "InkDiv.dll", "tpcps.dll", "InkEd.dll", "wisptis.exe"),
 		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"}, app{"wow64", "taskmgr.exe"})},
 	{"games", archApps("amd64",
 		"Solitaire.exe", "SpiderSolitaire.exe", "FreeCell.exe", "Hearts.exe", "MineSweeper.exe", "PurblePlace.exe",

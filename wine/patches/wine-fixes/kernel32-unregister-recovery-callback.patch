@@ -1,0 +1,41 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernel32: Implement UnregisterApplicationRecoveryCallback
+
+Purpose: Windows 7's Sticky Notes closes without a crash.
+Windows behavior: returns S_OK.
+Wine before: a stub that ended the program. RegisterApplicationRecoveryCallback
+already accepts the callback without using it, so there is nothing to undo.
+Scope: every shell.
+---
+diff --git a/dlls/kernel32/process.c b/dlls/kernel32/process.c
+--- a/dlls/kernel32/process.c
++++ b/dlls/kernel32/process.c
+@@ -851,6 +851,16 @@
+ }
+ 
+ /***********************************************************************
++ *           UnregisterApplicationRecoveryCallback       (KERNEL32.@)
++ */
++HRESULT WINAPI UnregisterApplicationRecoveryCallback(void)
++{
++    /* RegisterApplicationRecoveryCallback keeps nothing. */
++    TRACE("\n");
++    return S_OK;
++}
++
++/***********************************************************************
+  *           UnregisterApplicationRestart       (KERNEL32.@)
+  */
+ HRESULT WINAPI UnregisterApplicationRestart(void)
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1584,7 +1584,7 @@
+ @ stdcall -import UnlockFileEx(long long long long ptr)
+ @ stdcall -import UnmapViewOfFile(ptr)
+ @ stdcall -import UnmapViewOfFileEx(ptr long)
+-# @ stub UnregisterApplicationRecoveryCallback
++@ stdcall UnregisterApplicationRecoveryCallback()
+ @ stdcall UnregisterApplicationRestart()
+ # @ stub UnregisterConsoleIME
+ @ stdcall UnregisterWait(long)

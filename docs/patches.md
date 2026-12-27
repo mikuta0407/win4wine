@@ -134,6 +134,9 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-track-mouse-leave-over-other-window` | win32u: TrackMouseEvent を頼まれたとき、カーソルが別の窓の上にあれば、すぐに WM_MOUSELEAVE を送る。`win32u-mouse-leave-over-other-windows` でカーソルの下の窓をすべての窓から探すようにした後、「追跡する窓の中にいない」の判定が当たらなくなっていた。Windows 7 のスタートボタンから素早く離れたときや、重いときにスタートメニューを閉じた後、ボタンが光ったままになっていた | なし |
 | `quartz-vmr7-null-notify` | quartz: VMR-7 の既定のサーフェス アロケーターで `AdviseNotify(NULL)`（通知の解除）を受け付ける。XP の Windows Media Player 9 が動画を開く途中で呼び、NULL を読んでどの動画でも落ちていた | なし |
 | `quartz-graph-built-by-other-thread` | quartz: スレッドを持たないグラフ（`CLSID_FilterGraphNoThread`）に、作ったのと別のスレッドからフィルターを足すとき、スレッドを持つグラフと同じ共有のスレッドでフィルターを作る。Windows 2000 の Windows Media Player はすぐ終わるスレッドでファイルを開くので、映像の窓が一緒に消え、白い四角だけが見えていた | なし |
+| `ole32-single-writer-storage` | ole32, coml2: 書き手 1 つで読み手を許す直接モードの複合ファイル（`STGM_DIRECT_SWMR`）の作成と `IDirectWriterLock` を実装する。Windows 7 の付箋がこのファイルを作れず、起動してすぐ終わっていた（結果は Windows 7 と 2 プロセスのプローブで比べた） | なし |
+| `kernel32-unregister-recovery-callback` | kernel32: `UnregisterApplicationRecoveryCallback` を実装する（S_OK を返すだけ。登録のほうも何もしない）。Windows 7 の付箋が、閉じるときに落ちていた | なし |
+| `msdrm-window-protected` | msdrm: `DRMIsWindowProtected` を実装する（保護された窓は無いと答える）。Windows 7 の Snipping Tool が、切り取った直後に落ちていた | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -391,6 +394,10 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `ntdll-comdlg32-win7-file-dialog-wine-controls` | ntdll, comdlg32: Wine の「開く」「名前を付けて保存」（`GetOpenFileName`）を comdlg32 自身の activation context で作り、Wine の DLL 自身の context では Windows 7 のプログラムの中でも comctl32 を Wine のものにする。ペイントは UIRibbon.dll の中からこのダイアログを呼ぶので、Windows 7 の ComboBoxEx32 が Wine の ComboBox を抱え、ファイル名の入力欄の幅が 0 になっていた（打った文字が見えない。場所の一覧も空） | あり（`WIN4WINE_SHELL=win7`） |
 | `dwmapi-win7-programs-no-composition` | dwmapi: Windows 7 のシェルでは、Windows 8.1 以降への対応を宣言していないすべてのプログラムに、DwmIsCompositionEnabled が FALSE を返す（Windows 7 ベーシックと同じ。前は w7-explorer.exe だけ）。ペイントとワードパッドのリボンが、ガラスのタイトルバーの分だけ下がって空の帯を残していた | あり（`WIN4WINE_SHELL=win7`） |
 | `uxtheme-win7-ribbon-title-bar` | uxtheme: ペイントとワードパッドのクイック アクセス ツール バーをタイトルバーに出す。UIRibbon.dll が窓のプロパティに置くオブジェクトに、枠を描くときの配置と描画、当たり判定、マウスを任せる（呼び出しは Windows 7 SP1 のペイントで記録した） | あり（`WIN4WINE_SHELL=win7`、64bit のプログラム） |
+| `user32-win7-ordinal-2002` | user32: Windows 7 の wisptis.exe が 1 回呼ぶ序数 2002 を足し、FALSE を返す（タブレットの無い Windows 7 と同じ）。無いと wisptis.exe が落ち、Snipping Tool が起動しなかった | なし |
+| `wineboot-win7-session-info` | wineboot: Windows 7 の explorer.exe が「Run キーとスタートアップを実行した」と印を付けるキー（`Explorer\SessionInfo\セッション`）を、ログオンごとに空で作る。無いと explorer.exe は RunOnce のほかを何も起動しなかった | あり（`WIN4WINE_SHELL=win7`） |
+| `comctl32-win7-shell-controls-in-programs` | comctl32: Common Controls 6 を使うプログラムの中でも、Windows 7 の DLL のダイアログに Wine の Static やボタンを渡す（win4wine-controls.dll が、読み込み済みの Wine の comctl32 と同じモジュールになるため登録を断っていた）。「バージョン情報」で、メモ帳は何も出さず、電卓は落ちていた | あり（`WIN4WINE_SHELL=win7`） |
+| `kernelbase-win7-about-version` | kernelbase: shell32.dll から呼ばれた GetVersionExW は 6.1.7601 を返す。「バージョン情報」が 6.2（ビルド 9200）と出していた | あり（`WIN4WINE_SHELL=win7`） |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 

@@ -368,6 +368,7 @@ func stage(dest, wine string) {
 		pointerSchemes(p, assets)
 		apps(p, assets)
 		settingsDialogs(p, assets)
+		licenses(p, assets)
 		registerFonts(p, assets)
 		inputLanguages(p, assets)
 		network(p, assets)
