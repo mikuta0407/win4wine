@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "63"
+const Version = "64"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -822,6 +822,12 @@ func installSearch(assets, prefix, wine string) {
 
 var regSZ = regexp.MustCompile(`REG_(?:EXPAND_)?SZ[ \t]+(.*)`)
 
+// unset says whether reg.exe's text for a default value is "(value not set)": a
+// key without one. The text is in the user's language, in parentheses in all.
+func unset(value string) bool {
+	return strings.HasPrefix(value, "(") && strings.HasSuffix(value, ")")
+}
+
 // setClass makes files with EXTENSION those of CLASS, unless a program has
 // given them a class of its own.
 func setClass(wine, prefix, extension, class string) {
@@ -831,8 +837,7 @@ func setClass(wine, prefix, extension, class string) {
 	if status == 0 {
 		value = regSZ.FindStringSubmatch(out)
 	}
-	// "(value not set)": a key without a default value.
-	if value == nil || contains([]string{"", "(value not set)", class}, pystr.Strip(value[1])) {
+	if value == nil || contains([]string{"", class}, pystr.Strip(value[1])) || unset(pystr.Strip(value[1])) {
 		regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
 			"[HKEY_CLASSES_ROOT\\"+extension+"]\r\n@=\""+class+"\"\r\n")
 	}
@@ -1060,9 +1065,16 @@ func installComponents(assets, prefix, wine string) {
 	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
 		verbs.Add(`HKCR\SoundRec\shell\`+vo[0]+`\command`, def, player+" "+vo[1]+` "%1"`, "REG_EXPAND_SZ")
 	}
-	// The same for MIDI Sequence (MIDFile, .mid and .rmi), but with Media Player
-	// 5.1's command (HIVECLS.INF's for MPlayer): Windows Media Player 9 does
-	// not start here (BUGS.md), and Media Player 5.1 plays MIDI through the
+	// The same for Video Clip (AVIFile, .avi), with the icon that .avi files have
+	// from their kind (video).
+	verbs.Add(`HKCR\AVIFile\DefaultIcon`, def, `%ProgramFiles%\Windows Media Player\wmplayer.exe,-120`, "REG_EXPAND_SZ")
+	verbs.Add(`HKCR\AVIFile\shell`, def, "play")
+	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
+		verbs.Add(`HKCR\AVIFile\shell\`+vo[0]+`\command`, def, player+" "+vo[1]+` "%1"`, "REG_EXPAND_SZ")
+	}
+	// MIDI Sequence (MIDFile, .mid and .rmi) with Media Player 5.1's command
+	// (HIVECLS.INF's for MPlayer): Windows Media Player 9 cannot play MIDI here
+	// (quartz has no parser for it); Media Player 5.1 plays it through the
 	// synth (swsynth.dll) and closes at the end.
 	verbs.Add(`HKCR\MIDFile\shell`, def, "play")
 	verbs.Add(`HKCR\MIDFile\shell\play`, def, "&Play")
@@ -1612,6 +1624,13 @@ func apply(prefix, wine string) error {
 	}
 	setClass(wine, prefix, ".iso", isoClass)
 	setClass(wine, prefix, ".desktop", desktopClass)
+	// HIVECLS.INF's classes. Without one, the kind (audio) sends MIDI files to
+	// Windows Media Player, which cannot play them here. Media Player 5.1 asks
+	// to repair its settings at each start while .avi is not AVIFile.
+	for _, extension := range []string{".mid", ".midi", ".rmi"} {
+		setClass(wine, prefix, extension, "MIDFile")
+	}
+	setClass(wine, prefix, ".avi", "AVIFile")
 	screenSaverMapping(wine, prefix)
 	timeZones(assets, prefix, wine, language)
 	powerSchemes(assets, prefix, wine)

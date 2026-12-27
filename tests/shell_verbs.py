@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL_VERBS = ROOT / '.local/bridge/shell-verbs'
-VERSION = 5
+VERSION = 6
 STATE = 'drive_c/xp/linux-apps'
 ISO_CLASS = 'Win4Wine.DiscImage'
 LINUX_TERMINAL = '{8524E83F-A4B4-4B25-8120-520029CC6172}'
@@ -138,6 +138,14 @@ class ShellVerbs(unittest.TestCase):
         text = self.regs()[0]
         self.assertNotIn('[HKEY_CLASSES_ROOT\\.iso]', text)
         self.assertIn('[HKEY_CLASSES_ROOT\\Win4Wine.DiscImage\\shell\\mount\\command]', text)
+
+    def test_key_without_a_class(self):
+        # reg.exe says so in the user's language.
+        for text in ('(value not set)', '(値の設定なし)'):
+            os.environ['ISO_CLASS'] = text
+            (self.prefix / STATE / 'shell-verbs.json').unlink(missing_ok=True)
+            self.install()
+            self.assertIn('[HKEY_CLASSES_ROOT\\.iso]', self.regs()[-1], text)
 
     def test_own_class_taken_again(self):
         os.environ['ISO_CLASS'] = ISO_CLASS

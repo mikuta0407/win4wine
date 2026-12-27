@@ -40,7 +40,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define VERSION 5
+#define VERSION 6
 #define STATE "drive_c/xp/linux-apps"
 #define WINDOWS_STATE "C:\\xp\\linux-apps"
 #define ISO_CLASS "Win4Wine.DiscImage"
@@ -278,8 +278,9 @@ static char *class_of(const char *prefix, const char *wine, const char *extensio
         GMatchInfo *match;
         if (g_regex_match(value, text, 0, &match)) {
             char *found = g_strstrip(g_match_info_fetch(match, 1));
-            /* "(value not set)": a key without a default value. */
-            if (strcmp(found, "(value not set)")) {
+            /* "(value not set)": a key without a default value. The text is in
+             * the user's language, in parentheses in all. */
+            if (!(g_str_has_prefix(found, "(") && g_str_has_suffix(found, ")"))) {
                 g_free(result);
                 result = g_strdup(found);
             }
