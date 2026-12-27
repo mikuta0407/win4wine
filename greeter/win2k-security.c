@@ -144,11 +144,6 @@ static void activate(guint32 id)
     }
 }
 
-static gboolean is(const char *name, const char *a, const char *b)
-{
-    return !strcmp(name, a) || (b && !strcmp(name, b));
-}
-
 static void key(const char *name, gunichar character, unsigned int state)
 {
     W2kScreen *s = screen;
