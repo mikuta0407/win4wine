@@ -434,7 +434,10 @@ build_packages() {
         # (i686 and x86_64 MinGW: Wine's PE modules, the Win32 helpers)
         arch_install base-devel flex bison pkgconf gettext mingw-w64-gcc
     elif [[ $distro == fedora ]]; then
-        fedora_install gcc gcc-c++ make flex bison pkgconf-pkg-config gettext mingw32-gcc mingw64-gcc \
+        # (glibc-static: libc.a, which Debian and Arch have with their C library's
+        # headers. Wine's configure links wine-preloader with -static-pie only
+        # where an empty program links so; its other way is the likely cause of the failed link here)
+        fedora_install gcc gcc-c++ glibc-static make flex bison pkgconf-pkg-config gettext mingw32-gcc mingw64-gcc \
             libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel \
             libXinerama-devel libXcomposite-devel \
             freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel \
@@ -674,14 +677,32 @@ w4w_release() {
     printf 'w4w: the %s release'"'"'s build\n' "$release_tag"
 }
 if ! w4w_release; then
-    if ! command -v go >/dev/null; then
+    # (w4w/build.sh --go: a Go as new as w4w/go.mod asks, in PATH or one of the
+    # distribution's versioned ones)
+    if ! "$root/w4w/build.sh" --go >/dev/null; then
         printf 'Installing Go to build w4w\n'
+        go_need=$(sed -n 's/^go \(1\.[0-9]*\).*/\1/p' "$root/w4w/go.mod")
         if [[ $distro == arch ]]; then
             sudo pacman -S --needed --noconfirm go
         elif [[ $distro == fedora ]]; then
             sudo dnf install -y golang
         else
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends golang-go
+            # Where golang-go is older (Ubuntu 24.04: 1.22; Debian 12: 1.19), the
+            # versioned package if the system has one (Ubuntu 24.04's updates)
+            go_package=golang-go
+            go_candidate=$(apt-cache policy golang-go | sed -n 's/^ *Candidate: \([0-9]*:\)\{0,1\}1\.\([0-9][0-9]*\).*/\2/p')
+            [[ -z $go_candidate ]] || ((go_candidate >= ${go_need#1.})) || go_package=golang-$go_need-go
+            # (waits for another apt, such as the unattended upgrades just after a boot)
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y \
+                --no-install-recommends "$go_package" ||
+                { printf 'Installing %s failed (see above); run this again when apt works\n' "$go_package" >&2; exit 1; }
+        fi
+        if ! "$root/w4w/build.sh" --go >/dev/null; then
+            printf 'Building w4w needs Go %s or later, which the packages of this system (%s) do not have.\n' \
+                "$go_need" "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
+            printf '  Either set up from a release, which has w4w built: git fetch --tags && git checkout vX.Y.Z\n' >&2
+            printf '  or install Go from https://go.dev/dl/ and put its bin directory in PATH, then run this again.\n' >&2
+            exit 1
         fi
     fi
     "$root/w4w/build.sh"
