@@ -17,6 +17,9 @@ applications):
 - X shapes (Wine's window regions) and exact pixel positions at scale 1.5,
   read from the output (the nested compositor's window on DISPLAY)
 - Wine's override-redirect windows (tooltips) leaving a Linux window the keyboard
+- a Linux window minimized and activated again within milliseconds
+- the owner of a modal dialog, clicked or chosen: the dialog keeps the keyboard
+- the taskbar's activation after a click out of the Start menu, dropped
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
 """
@@ -97,7 +100,7 @@ def run(d, ipc):
         return list(p.value) if p else []
 
     def make(title, x, y, width, height, cls=None, hwnd=None, pixel=0x406080, positioned=True, override=False,
-             mapped=True):
+             mapped=True, functions=None, transient=None, modal=False):
         w = root.create_window(x, y, width, height, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
                                background_pixel=pixel, override_redirect=override)
         w.set_wm_name(title)
@@ -106,9 +109,15 @@ def run(d, ipc):
                               x=x, y=y, width=width, height=height)
         if cls:
             # Wine's windows draw their own frames (no decorations)
-            w.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
+            # (and, as winex11, the functions: all but "close" for a disabled window)
+            flags, allowed = (2, 0) if functions is None else (3, functions)
+            w.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [flags, allowed, 0, 0, 0])
             w.change_property(atom('_WIN4WINE_CLASS'), Xatom.STRING, 8, cls.encode())
             w.change_property(atom('_WIN4WINE_HWND'), Xatom.CARDINAL, 32, [hwnd or w.id])
+        if transient:
+            w.set_wm_transient_for(transient)
+        if modal:
+            w.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_MODAL')])
         if mapped:
             w.map()
         d.flush()
@@ -133,6 +142,18 @@ def run(d, ipc):
         another connection in a process of its own, which python-xlib needs)"""
         return int(subprocess.run([sys.executable, '-c', PIXEL, str(x), str(y)], check=True,
                                   capture_output=True, text=True).stdout)
+
+    def focus():
+        f = d.get_input_focus().focus
+        return f.id if hasattr(f, 'id') else f
+
+    def click(x, y):
+        """A click at X, Y of the output (the pointer of DISPLAY; a press right after
+        the motion, in one batch of events, did not always reach the window)"""
+        subprocess.run([sys.executable, '-c', CLICK, str(x), str(y)], check=True)
+
+    def minimized(w):
+        return f'{w.id:x}\t1\t' in read('windows.tsv')
 
     def command(text):
         temporary = ipc / 'test.tmp'
@@ -354,6 +375,189 @@ def run(d, ipc):
     time.sleep(.5)
     assert d.get_input_focus().focus == native, ('the keyboard stays', d.get_input_focus().focus, tip)
 
+    # The windows so far go: the next tests click.
+    for child in root.query_tree().children:
+        if child.id not in (desktop.id, dock.id) and child.get_attributes().map_state == X.IsViewable:
+            child.unmap()
+    d.flush()
+    time.sleep(.5)
+
+    # A Linux window minimized and activated again within milliseconds
+    # (its taskbar button): shown and active, not left minimized.
+    other = make('other', 700, 100, 300, 200)
+    wait(lambda: f'{other.id:x}\t0\t' in read('windows.tsv'), 'other')
+    native = make('native', 300, 200, 300, 200)
+    wait(lambda: f'{native.id:x}\t0\t' in read('windows.tsv'), 'native')
+    command(f'activate {native.id:x}')
+    wait(lambda: focus() == native.id, 'native has the keyboard', show=focus)
+    bad = 0
+    for i in range(10):
+        command(f'minimize {native.id:x}')
+        time.sleep(.003)
+        command(f'activate {native.id:x}')
+        time.sleep(.5)
+        if minimized(native) or focus() != native.id:
+            bad += 1
+            command(f'activate {native.id:x}')
+            wait(lambda: focus() == native.id, 'native has the keyboard again', show=focus)
+    assert not bad, ('left minimized or inactive', bad, 'of 10')
+    # An activation older than the user's move to another window is still dropped
+    temporary = ipc / 'test.tmp'
+    temporary.write_text(f'activate {native.id:x}\n')
+    time.sleep(.05)
+    click(800, 200)
+    wait(lambda: focus() == other.id, 'a click gives the keyboard', show=focus)
+    temporary.replace(ipc / f'{time.monotonic_ns()}.cmd')
+    time.sleep(.4)
+    assert focus() == other.id, ('an older activation is dropped', focus())
+    other.unmap(); native.unmap(); d.flush()
+    time.sleep(.3)
+
+    def activate_message(w):
+        """Wine asks the window manager to activate W"""
+        from Xlib.protocol import event
+        root.send_event(event.ClientMessage(window=w, client_type=atom('_NET_ACTIVE_WINDOW'),
+                                            data=(32, [1, X.CurrentTime, 0, 0, 0])),
+                        event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        d.flush()
+
+    def above(a, b):
+        order = stacking()
+        return order.index(a.id) > order.index(b.id)
+
+    # The owner of a modal dialog, clicked: it comes to the front with the
+    # dialog, which keeps the keyboard. A Wine owner is disabled (no "close"
+    # among _MOTIF_WM_HINTS's functions); a Linux dialog is _NET_WM_STATE_MODAL.
+    bystander = make('bystander', 850, 400, 300, 200)
+    for kind in ('wine', 'linux'):
+        wine = kind == 'wine'
+        owner = make('owner', 100, 100, 500, 400, 'Notepad' if wine else None, functions=0x3e if wine else None)
+        wait(lambda: owner.id in stacking(), 'owner')
+        if wine:
+            activate_message(owner)
+        else:
+            wait(lambda: f'{owner.id:x}\t0\t' in read('windows.tsv'), 'owner is a task')
+            command(f'activate {owner.id:x}')
+        wait(lambda: focus() == owner.id, f'{kind}: the owner has the keyboard', show=focus)
+        if wine:
+            owner.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [3, 0x1e, 0, 0, 0])
+        dialog = make('dialog', 250, 200, 200, 150, '#32770' if wine else None, pixel=0x804020,
+                      functions=0x3e if wine else None, transient=owner, modal=not wine)
+        wait(lambda: dialog.id in stacking(), 'dialog')
+        if wine:
+            activate_message(dialog)
+        wait(lambda: focus() == dialog.id, f'{kind}: the dialog has the keyboard', show=focus)
+        for step in ('click', 'click again'):
+            click(120, 120)  # the owner, beside the dialog
+            time.sleep(.4)
+            assert focus() == dialog.id, (kind, step, 'the dialog keeps the keyboard', hex(focus()),
+                                          hex(owner.id), hex(dialog.id))
+            assert above(dialog, owner), (kind, step, 'the dialog stays above its owner')
+        # From another window: the owner's click brings both up, the dialog active
+        click(900, 450)
+        wait(lambda: focus() == bystander.id, f'{kind}: another window takes the keyboard', show=focus)
+        wait(lambda: above(bystander, dialog), f'{kind}: another window above')
+        click(120, 120)
+        wait(lambda: focus() == dialog.id, f'{kind}: back to the dialog by its owner', show=lambda: hex(focus()))
+        wait(lambda: above(dialog, owner) and above(owner, bystander), f'{kind}: both in front')
+        if not wine:
+            # the taskbar button and Alt+Tab choose the owner too
+            for op in ('activate', 'switch'):
+                click(900, 450)
+                wait(lambda: focus() == bystander.id, f'{kind}: another window again', show=focus)
+                command(f'{op} {owner.id:x}')
+                wait(lambda: focus() == dialog.id, f'{kind}: {op} of the owner gives the dialog',
+                     show=lambda: hex(focus()))
+        else:
+            # Wine's own request for the owner is Wine's business
+            activate_message(owner)
+            wait(lambda: focus() == owner.id, 'wine: Wine may activate the owner', show=lambda: hex(focus()))
+            time.sleep(.6)  # not an answer to the dialog's last activation (late_answer)
+            activate_message(dialog)
+            wait(lambda: focus() == dialog.id, 'wine: and the dialog again', show=lambda: hex(focus()))
+        # The dialog closes: the owner is enabled and active again
+        if wine:
+            owner.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [3, 0x3e, 0, 0, 0])
+        dialog.unmap()
+        d.flush()
+        if wine:
+            activate_message(owner)
+        wait(lambda: focus() == owner.id, f'{kind}: the owner after the dialog', show=lambda: hex(focus()))
+        click(120, 120)
+        time.sleep(.3)
+        assert focus() == owner.id, (kind, 'an enabled owner takes its click')
+        owner.unmap()
+        d.flush()
+        time.sleep(.3)
+    bystander.unmap()
+    d.flush()
+
+    # The Start menu open for a while, then a click on a window: Explorer
+    # closes the menu and activates the taskbar, and Wine asks for it just
+    # after the click. The clicked window keeps the keyboard.
+    app = make('app', 100, 100, 300, 200)
+    wait(lambda: f'{app.id:x}\t0\t' in read('windows.tsv'), 'app')
+    frame = make('frame', -32000, -32000, 1, 1, 'Win4WineProxy', 0x500a0)  # the proxy's, for the app
+    (ipc / 'frames.tmp').write_text(f'500a0 {app.id:x} 5 5 44 5 0 0 5 5\n')
+    (ipc / 'frames.tmp').replace(ipc / 'frames.tsv')
+    wait(lambda: frame.get_geometry().width == 310, 'the frame around the app')
+    wineapp = make('wineapp', 500, 100, 300, 200, 'Notepad')
+    wait(lambda: wineapp.id in stacking(), 'wineapp')
+    root.change_attributes(event_mask=X.PropertyChangeMask)
+
+    def named():
+        """How often the root's _NET_ACTIVE_WINDOW was written since"""
+        d.sync()
+        events = [d.next_event() for _ in range(d.pending_events())]
+        return sum(e.type == X.PropertyNotify and e.atom == atom('_NET_ACTIVE_WINDOW') for e in events)
+
+    for managed in (True, False):  # XP's menu takes the keyboard; ReactOS's leaves it to the taskbar
+        for target, x in ((app, 150), (wineapp, 550)):
+            label = f'menu {"managed" if managed else "unmanaged"}, {target.get_wm_name()}'
+            click(20, HEIGHT - 20)  # the Start button
+            wait(lambda: focus() == dock.id, f'{label}: the taskbar has the keyboard', show=lambda: hex(focus()))
+            menu = make('menu', 0, HEIGHT - 45 - 300, 200, 300, 'DV2ControlHost' if managed else 'BaseBar',
+                        pixel=0xc0c0c0, override=not managed)
+            wait(lambda: menu.id in stacking(), 'menu')
+            if managed:
+                activate_message(menu)
+                wait(lambda: focus() == menu.id, f'{label}: the menu has the keyboard', show=lambda: hex(focus()))
+            time.sleep(1.2)
+            click(x, 150)
+            wait(lambda: focus() == target.id, f'{label}: the clicked window has the keyboard',
+                 show=lambda: hex(focus()))
+            menu.unmap()
+            named()
+            activate_message(dock)
+            time.sleep(.4)
+            assert focus() == target.id, (label, 'the taskbar took the keyboard back', hex(focus()))
+            assert named(), (label, 'the window is named to Wine again')
+            # after the user's next move, the taskbar's request is its own again
+            click(x, 150)
+            time.sleep(.2)
+            activate_message(dock)
+            wait(lambda: focus() == dock.id, f'{label}: the taskbar asks later', show=lambda: hex(focus()))
+            click(x, 150)
+            wait(lambda: focus() == target.id, f'{label}: back', show=lambda: hex(focus()))
+            time.sleep(.6)
+    root.change_attributes(event_mask=0)
+    app.unmap(); frame.unmap(); wineapp.unmap(); d.flush()
+
+
+CLICK = '''import sys, time
+from Xlib import X, display
+from Xlib.ext import xtest
+x, y = map(int, sys.argv[1:])
+d = display.Display()
+xtest.fake_input(d, X.MotionNotify, x=x, y=y)
+d.sync()
+time.sleep(.1)
+xtest.fake_input(d, X.ButtonPress, 1)
+d.sync()
+time.sleep(.05)
+xtest.fake_input(d, X.ButtonRelease, 1)
+d.sync()
+'''
 
 PIXEL = '''import sys
 from Xlib import X, display

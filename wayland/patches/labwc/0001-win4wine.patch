@@ -78,18 +78,38 @@ As bridge-wm does, also for Windows 7's shell:
   one already there: an output left in the automatic layout moved right of
   the others when another one was placed (session.json's "outputs" with
   0,0 above 0,800 put the first output at 1024,800).
+- The proxy's "activate" for a Linux window is no longer dropped as older
+  than the keyboard's last move when an earlier command of the proxy's
+  made that move: a command's time is when it was written, the move's is
+  when it was run. A window minimized and activated again within
+  milliseconds (its taskbar button) stayed minimized.
+- A window with a modal dialog, chosen by the user (a click, its taskbar
+  button, Alt+Tab, its frame), comes to the front with the dialog, which
+  has the keyboard, as bridge-wm does: a disabled Wine window (no "close"
+  among _MOTIF_WM_HINTS's functions, read on the bridge's X connection)
+  with its topmost enabled owned window, a Linux X11 window with its
+  modal one. The clicked owner took the keyboard (a Wine one X's focus
+  though disabled), and Esc no longer closed the dialog. What Wine itself
+  asks for its windows is left alone.
+- The taskbar's request for the keyboard is dropped for a second after the
+  user chose another window from the taskbar or the Start menu, until the
+  next key or button, and the chosen window is named to Wine again
+  (bridge-wm's left_shell): Explorer activates the taskbar as the menu
+  closes, and with the menu open for more than half a second (the limit
+  for a late answer) the taskbar won over the clicked window.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  138 +++
+ include/win4wine.h         |  144 +++
  include/xwayland-scale.h   |   79 ++
  include/xwayland.h         |   15 +
  meson.build                |    4 +
  protocols/meson.build      |    1 +
+ src/action.c               |    4 +-
  src/desktop.c              |   20 +-
  src/edges.c                |    8 +-
- src/input/cursor.c         |   20 +-
+ src/input/cursor.c         |   23 +-
  src/input/keyboard.c       |   13 +
  src/meson.build            |    2 +
  src/output.c               |  151 ++-
@@ -102,11 +122,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2665 ++++++++++++++++++++++++++++++++++++++++++++
- src/xwayland-scale.c       |  566 ++++++++++
+ src/win4wine.c             | 2855 ++++++++++++++++++++++++++++++++++++++++++++
+ src/xwayland-scale.c       |  566 +++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 ++++--
- 27 files changed, 4073 insertions(+), 130 deletions(-)
+ 28 files changed, 4291 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -162,10 +182,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..e18403e
+index 0000000..868f879
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,144 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -234,6 +254,10 @@ index 0000000..e18403e
 +enum win4wine_kind win4wine_kind(struct view *view);
 +/* The view that takes the keyboard instead of VIEW (a frame's window), or NULL */
 +struct view *win4wine_focus_target(struct view *view);
++/* The view that takes the keyboard when the user chooses VIEW (its modal dialog) */
++struct view *win4wine_chosen(struct view *view);
++/* A key or a button was pressed: what waited for the user's next move ends */
++void win4wine_user_input(void);
 +/* Whether Wine, not labwc, chooses the window to activate after VIEW unmaps */
 +bool win4wine_activates_next(struct view *view);
 +/* Whether Wine's request to activate frame VIEW came too late (focus moved on) */
@@ -290,6 +314,8 @@ index 0000000..e18403e
 +static inline struct view *win4wine_frame_owner(struct view *view) { return NULL; }
 +static inline enum win4wine_kind win4wine_kind(struct view *view) { return WIN4WINE_UNKNOWN; }
 +static inline struct view *win4wine_focus_target(struct view *view) { return view; }
++static inline struct view *win4wine_chosen(struct view *view) { return view; }
++static inline void win4wine_user_input(void) {}
 +static inline bool win4wine_focus_on_map(struct view *view) { return true; }
 +static inline bool win4wine_late_activation(struct view *view) { return false; }
 +static inline bool win4wine_activation_before_map(struct view *view) { return false; }
@@ -478,6 +504,28 @@ index 9a90c09..b30af8b 100644
  	wl_protocol_dir / 'unstable/pointer-constraints/pointer-constraints-unstable-v1.xml',
  	wl_protocol_dir / 'stable/tablet/tablet-v2.xml',
  	wl_protocol_dir / 'staging/cursor-shape/cursor-shape-v1.xml',
+diff --git a/src/action.c b/src/action.c
+index 3b03558..79d1a61 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -22,6 +22,7 @@
+ #include "regions.h"
+ #include "ssd.h"
+ #include "view.h"
++#include "win4wine.h"
+ #include "workspaces.h"
+ #include "input/keyboard.h"
+ 
+@@ -1043,7 +1044,8 @@ actions_run(struct view *activator, struct server *server,
+ 			break;
+ 		case ACTION_TYPE_FOCUS:
+ 			if (view) {
+-				desktop_focus_view(view, /*raise*/ false);
++				/* win4wine: a window with a modal dialog */
++				desktop_focus_view(win4wine_chosen(view), /*raise*/ false);
+ 			}
+ 			break;
+ 		case ACTION_TYPE_UNFOCUS:
 diff --git a/src/desktop.c b/src/desktop.c
 index e338070..824c23d 100644
 --- a/src/desktop.c
@@ -578,12 +626,14 @@ index e0c6b29..2d444ba 100644
  		use_pending ? &view->pending : &view->current;
  
 diff --git a/src/input/cursor.c b/src/input/cursor.c
-index e9ae9ad..01a1769 100644
+index e9ae9ad..050fa51 100644
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
-@@ -30,6 +30,10 @@
+@@ -29,7 +29,12 @@
+ #include "resize-outlines.h"
  #include "ssd.h"
  #include "view.h"
++#include "win4wine.h"
  #include "xwayland.h"
 +#include "xwayland-scale.h"
 +#if HAVE_XWAYLAND
@@ -592,7 +642,7 @@ index e9ae9ad..01a1769 100644
  
  #define LAB_CURSOR_SHAPE_V1_VERSION 1
  
-@@ -455,6 +459,20 @@ process_cursor_motion_out_of_surface(struct server *server,
+@@ -455,6 +460,20 @@ process_cursor_motion_out_of_surface(struct server *server,
  	assert(surface);
  	int lx, ly;
  
@@ -613,7 +663,7 @@ index e9ae9ad..01a1769 100644
  	if (node && wlr_subsurface_try_from_wlr_surface(surface)) {
  		wlr_scene_node_coords(node, &lx, &ly);
  	} else if (view) {
-@@ -470,7 +488,7 @@ process_cursor_motion_out_of_surface(struct server *server,
+@@ -470,7 +489,7 @@ process_cursor_motion_out_of_surface(struct server *server,
  	} else if (node && wlr_layer_surface_v1_try_from_wlr_surface(surface)) {
  		wlr_scene_node_coords(node, &lx, &ly);
  #if HAVE_XWAYLAND
@@ -622,6 +672,15 @@ index e9ae9ad..01a1769 100644
  		wlr_scene_node_coords(node, &lx, &ly);
  #endif
  	} else {
+@@ -1016,6 +1035,8 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 	struct server *server = seat->server;
+ 	struct cursor_context ctx = get_cursor_context(server);
+ 
++	win4wine_user_input();
++
+ 	/* Used on next button release to check if it can close menu or select menu item */
+ 	press_msec = time_msec;
+ 
 diff --git a/src/input/keyboard.c b/src/input/keyboard.c
 index 0bf6e29..c311089 100644
 --- a/src/input/keyboard.c
@@ -1297,10 +1356,10 @@ index cc5af20..2bc1ecb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..cb2c115
+index 0000000..c100d19
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2665 @@
+@@ -0,0 +1,2855 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1385,6 +1444,7 @@ index 0000000..cb2c115
 +	unsigned int pending;       /* outstanding property replies */
 +	bool settled;               /* reclassified since its class or HWND last changed */
 +	bool no_activation;         /* _NET_WM_USER_TIME 0: Wine shows it without activating it */
++	bool disabled;              /* WS_DISABLED, as the owner of a modal dialog (_MOTIF_WM_HINTS) */
 +	bool activate_on_map;       /* Wine asked to activate it before it was mapped */
 +	bool show_without_focus;    /* restored by the proxy's "show": mapped without the focus */
 +	/* native windows */
@@ -1424,7 +1484,7 @@ index 0000000..cb2c115
 +	xcb_connection_t *x;
 +	xcb_window_t root;
 +	xcb_atom_t atom_hwnd, atom_class, atom_net_wm_icon, atom_gtk_workareas,
-+		atom_net_active_window, atom_user_time;
++		atom_net_active_window, atom_user_time, atom_motif;
 +	struct wl_list requests;    /* struct request, in sequence order */
 +	int origin_x, origin_y;     /* the primary output in X space: Win32's 0,0 */
 +	bool randr;
@@ -1434,10 +1494,16 @@ index 0000000..cb2c115
 +	struct wl_list shape_requests; /* struct shape_request, in sequence order */
 +	xcb_randr_output_t randr_primary;
 +	struct timespec focus_time; /* when the keyboard last went to another surface */
++	/* the proxy's command being run, and the one that moved the keyboard last */
++	const struct timespec *command_time;
++	struct timespec focus_command; /* 0: not a command (the user, a client) */
 +	struct view *active_frame;  /* the frame named active for its window */
 +	/* windows that labwc made Wine's foreground lately (late_answer) */
 +	struct named { uint32_t id; struct timespec time; } named[4];
 +	xcb_window_t x_focus;       /* the Wine window given X's focus */
++	/* the window chosen from the taskbar or the Start menu (left_the_shell) */
++	uint32_t left_shell;
++	struct timespec left_shell_until;
 +	struct wlr_surface *focused;
 +	struct wlr_box *workareas;  /* _GTK_WORKAREAS_D0, in X space */
 +	size_t workarea_count;
@@ -1858,6 +1924,7 @@ index 0000000..cb2c115
 +	request_property(data->id, w.atom_class, 8);
 +	request_property(data->id, w.atom_hwnd, 1);
 +	request_property(data->id, w.atom_user_time, 1);
++	request_property(data->id, w.atom_motif, 5);
 +	xcb_flush(w.x);
 +}
 +
@@ -1974,6 +2041,13 @@ index 0000000..cb2c115
 +		data->hwnd = length >= 4 ? *(uint32_t *)value : 0;
 +	} else if (request->atom == w.atom_user_time) {
 +		data->no_activation = length >= 4 && !*(uint32_t *)value;
++	} else if (request->atom == w.atom_motif) {
++		/*
++		 * winex11 takes "close" out of a disabled window's functions
++		 * (flags: 1 functions; functions: 1 all, 32 close)
++		 */
++		const uint32_t *hints = value;
++		data->disabled = length >= 8 && (hints[0] & 1) && !(hints[1] & (1 | 32));
 +	} else if (request->atom == w.atom_net_wm_icon) {
 +		if (reply && reply->format == 32 && !reply->bytes_after) {
 +			store_icon(data, value, length / 4);
@@ -1988,7 +2062,7 @@ index 0000000..cb2c115
 +	if (!data->pending && (!data->settled || classify(view, data) != data->kind)) {
 +		data->settled = true;
 +		reclassify(view);
-+	} else if (request->atom == w.atom_user_time) {
++	} else if (request->atom == w.atom_user_time || request->atom == w.atom_motif) {
 +		return;
 +	}
 +	win4wine_changed();
@@ -2087,6 +2161,8 @@ index 0000000..cb2c115
 +			xcb_property_notify_event_t *ev = (void *)event;
 +			if (ev->atom == w.atom_net_wm_icon) {
 +				request_property(ev->window, ev->atom, 262144);
++			} else if (ev->atom == w.atom_motif) {
++				request_property(ev->window, ev->atom, 5);
 +			} else if (ev->atom == w.atom_class || ev->atom == w.atom_hwnd
 +					|| ev->atom == w.atom_user_time) {
 +				request_property(ev->window, ev->atom, ev->atom == w.atom_class ? 8 : 32);
@@ -2175,6 +2251,7 @@ index 0000000..cb2c115
 +	w.atom_gtk_workareas = intern("_GTK_WORKAREAS_D0");
 +	w.atom_net_active_window = intern("_NET_ACTIVE_WINDOW");
 +	w.atom_user_time = intern("_NET_WM_USER_TIME");
++	w.atom_motif = intern("_MOTIF_WM_HINTS");
 +	const xcb_query_extension_reply_t *randr = xcb_get_extension_data(w.x, &xcb_randr_id);
 +	w.randr = randr && randr->present;
 +	w.randr_event = w.randr ? randr->first_event : 0;
@@ -2852,6 +2929,7 @@ index 0000000..cb2c115
 +	if (surface != w.focused) {
 +		w.focused = surface;
 +		clock_gettime(CLOCK_REALTIME, &w.focus_time);
++		w.focus_command = w.command_time ? *w.command_time : (struct timespec){0};
 +	}
 +	/* In order with the focus changes: a later idle could undo a newer one */
 +	focus_wine_window(surface);
@@ -2872,13 +2950,36 @@ index 0000000..cb2c115
 +}
 +
 +static bool
++earlier(const struct timespec *a, const struct timespec *b)
++{
++	return a->tv_sec < b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
++}
++
++static bool
 +before_focus_change(const struct timespec *t)
 +{
 +	if (!keyboard_taken()) {
 +		return false;
 +	}
-+	return t->tv_sec < w.focus_time.tv_sec
-+		|| (t->tv_sec == w.focus_time.tv_sec && t->tv_nsec < w.focus_time.tv_nsec);
++	return earlier(t, &w.focus_time);
++}
++
++/*
++ * Whether the proxy's command written at T is older than the keyboard's
++ * last move, and so no longer the latest wish. Not when an earlier command
++ * of the proxy's made that move: T is when the command was written, and the
++ * move is timed when it was run, later. A window's taskbar button minimized
++ * it and activated it again within milliseconds ("minimize", "activate");
++ * the keyboard went to the next window as the first was run, the second
++ * looked older than that, and the window stayed minimized.
++ */
++static bool
++command_outdated(const struct timespec *t)
++{
++	if (!before_focus_change(t)) {
++		return false;
++	}
++	return !w.focus_command.tv_sec || earlier(t, &w.focus_command);
 +}
 +
 +/*
@@ -2982,6 +3083,8 @@ index 0000000..cb2c115
 +	}
 +}
 +
++static bool left_the_shell(void);
++
 +bool
 +win4wine_late_activation(struct view *view)
 +{
@@ -2995,10 +3098,14 @@ index 0000000..cb2c115
 +		struct view *native = native_of_frame(view);
 +		return native && late_answer(native, &now);
 +	}
++	case WIN4WINE_DOCK:
++		if (left_the_shell()) {
++			return true;
++		}
++		return late_answer(view, &now);
 +	case WIN4WINE_WINE:
 +	case WIN4WINE_POPUP:
 +	case WIN4WINE_DESKTOP:
-+	case WIN4WINE_DOCK:
 +		return late_answer(view, &now);
 +	default:
 +		return false;
@@ -3045,7 +3152,7 @@ index 0000000..cb2c115
 +	}
 +	if (!strcmp(op, "switch")) {
 +		/* Alt+Tab chose this window, which may also be a Wine one */
-+		desktop_focus_view(view, /*raise*/ true);
++		desktop_focus_view(win4wine_chosen(view), /*raise*/ true);
 +		return;
 +	}
 +	if (!is_native(view)) {
@@ -3057,13 +3164,13 @@ index 0000000..cb2c115
 +		 * taken the keyboard since then (XP's log-off dialog after the
 +		 * Start menu closed) keeps it.
 +		 */
-+		if (before_focus_change(when) && w.server->active_view != view) {
++		if (command_outdated(when) && w.server->active_view != view) {
 +			return;
 +		}
 +		if (late_answer(view, when)) {
 +			return;
 +		}
-+		desktop_focus_view(view, /*raise*/ true);
++		desktop_focus_view(win4wine_chosen(view), /*raise*/ true);
 +	} else if (!strcmp(op, "show")) {
 +		/*
 +		 * Restored in Win32 without activation (Show Desktop's second
@@ -3185,7 +3292,9 @@ index 0000000..cb2c115
 +		int fields = sscanf(line, "%31s %x %d %d %d %d %d", op, &id, &args[0], &args[1],
 +			&args[2], &args[3], &args[4]);
 +		if (fields >= 2) {
++			w.command_time = &when;
 +			run_command(op, id, fields - 2, args, &when);
++			w.command_time = NULL;
 +		}
 +		free(names[i]);
 +	}
@@ -3471,6 +3580,143 @@ index 0000000..cb2c115
 +	win4wine_changed();
 +}
 +
++static bool
++owned_by(struct view *view, struct view *owner)
++{
++	if (view->type != LAB_XWAYLAND_VIEW || owner->type != LAB_XWAYLAND_VIEW) {
++		return false;
++	}
++	struct wlr_xwayland_surface *surface = xwayland_surface_from_view(view);
++	struct wlr_xwayland_surface *top = xwayland_surface_from_view(owner);
++	for (int depth = 0; surface && depth < 32; depth++) {
++		surface = surface->parent;
++		if (surface == top) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/*
++ * The dialog that keeps VIEW from input, as bridge-wm's modal_dialog: of
++ * the shown windows that a disabled Wine window owns, the topmost enabled
++ * one; for a Linux X11 window, its topmost modal one (_NET_WM_STATE_MODAL).
++ * NULL if there is none. (A Wayland window's dialogs are its client's
++ * business: there is no xdg-dialog here.)
++ */
++static struct view *
++modal_dialog(struct view *view)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!data || view->type != LAB_XWAYLAND_VIEW || !view->mapped || view->minimized
++			|| (data->kind != WIN4WINE_WINE && data->kind != WIN4WINE_NATIVE)
++			|| (data->kind == WIN4WINE_WINE && !data->disabled)) {
++		return NULL;
++	}
++	struct view *other;
++	wl_list_for_each(other, &w.server->views, link) {
++		struct win4wine_view *other_data = data_of(other);
++		if (other == view || !other_data || other_data->kind != data->kind
++				|| !other->mapped || other->minimized || !owned_by(other, view)) {
++			continue;
++		}
++		if (data->kind == WIN4WINE_WINE ? !other_data->disabled
++				: xwayland_surface_from_view(other)->modal) {
++			return other;
++		}
++	}
++	return NULL;
++}
++
++/*
++ * The user chose VIEW (a click, its taskbar button, Alt+Tab, its frame).
++ * As on Windows, a window with a modal dialog comes to the front with the
++ * dialog, which has the keyboard: the window took it, and Esc no longer
++ * closed the dialog (a Wine window was given X's focus though disabled).
++ * Not for what Wine itself asks for one of its windows.
++ */
++/*
++ * The window that the user's choice took the keyboard to from the taskbar
++ * or the Start menu, as bridge-wm's left_shell. Explorer closes the menu
++ * when it loses the keyboard and then activates the taskbar; Wine's request
++ * for it came just after the click and won over the clicked window (it was
++ * only dropped as an answer to labwc within 500 ms of the taskbar's own
++ * activation: late_answer). On Windows the clicked window stays active.
++ * For a second, or until the user does anything else.
++ */
++static void
++leaving_shell(struct view *view)
++{
++	enum win4wine_kind before = win4wine_kind(w.server->active_view);
++	enum win4wine_kind kind = win4wine_kind(view);
++	if ((before != WIN4WINE_DOCK && before != WIN4WINE_POPUP)
++			|| kind == WIN4WINE_DOCK || kind == WIN4WINE_POPUP || !data_of(view)) {
++		return;
++	}
++	w.left_shell = data_of(view)->id;
++	clock_gettime(CLOCK_MONOTONIC, &w.left_shell_until);
++	w.left_shell_until.tv_sec += 1;
++}
++
++/* A key or a button was pressed */
++void
++win4wine_user_input(void)
++{
++	w.left_shell = 0;
++}
++
++/*
++ * Whether the taskbar's request for the keyboard comes from the menu that
++ * the user has just left. Wine has made the taskbar its foreground window
++ * by then: the chosen window is named to it again.
++ */
++static bool
++left_the_shell(void)
++{
++	struct view *view = w.server->active_view;
++	struct win4wine_view *data = data_of(view);
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	if (!w.left_shell || !data || data->id != w.left_shell || !earlier(&now, &w.left_shell_until)
++			|| view->surface != w.server->seat.seat->keyboard_state.focused_surface) {
++		return false;
++	}
++	wlr_log(WLR_DEBUG, "win4wine: the taskbar's activation after %x was chosen: dropped", data->id);
++	if (data->kind == WIN4WINE_NATIVE) {
++		w.active_frame = NULL;  /* activate_frame names it again */
++		win4wine_changed();
++	} else if (view->type == LAB_XWAYLAND_VIEW) {
++		set_net_active_window(data->id);
++		w.x_focus = XCB_WINDOW_NONE;
++		focus_wine_window(view->surface);
++	}
++	return true;
++}
++
++struct view *
++win4wine_chosen(struct view *view)
++{
++	if (!w.ipc || !view) {
++		return view;
++	}
++	struct view *dialog = modal_dialog(view);
++	leaving_shell(dialog ? dialog : view);
++	if (!dialog) {
++		return view;
++	}
++	wlr_log(WLR_DEBUG, "win4wine: %x has the modal dialog %x", data_of(view)->id,
++		data_of(dialog)->id);
++	if (is_native(dialog) && w.server->active_view == dialog) {
++		/*
++		 * Win32 has activated the owner's frame (a click on it): name
++		 * the dialog's again
++		 */
++		w.active_frame = NULL;
++		win4wine_changed();
++	}
++	return dialog;
++}
++
 +struct view *
 +win4wine_focus_target(struct view *view)
 +{
@@ -3482,7 +3728,7 @@ index 0000000..cb2c115
 +	}
 +	/* Wine activates the frame; its window takes the keyboard */
 +	struct view *native = native_of_frame(view);
-+	return native && native->mapped && !native->minimized ? native : NULL;
++	return native && native->mapped && !native->minimized ? win4wine_chosen(native) : NULL;
 +}
 +
 +bool
@@ -3838,6 +4084,9 @@ index 0000000..cb2c115
 +{
 +	if (!w.ipc) {
 +		return false;
++	}
++	if (pressed) {
++		win4wine_user_input();
 +	}
 +	bool alt_key = has_sym(syms, nr_syms, XKB_KEY_Alt_L, XKB_KEY_Alt_R);
 +	bool super_key = has_sym(syms, nr_syms, XKB_KEY_Super_L, XKB_KEY_Super_R);
