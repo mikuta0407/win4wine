@@ -1,0 +1,61 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: The marks and texts of the system menu where Windows XP has them
+
+Purpose: the system menu's texts keep clear of its marks (Minimize, Close).
+Windows XP, measured (Japanese, 96 DPI): the texts begin 4 pixels and the
+wider of the check marks and the bitmaps from the item's left; the marks are
+Marlett at 11 pixels, 9 wide; a text beside a mark is one pixel lower.
+Wine before: the texts began behind the check marks' width only, 7 pixels
+further left, where the 10 pixel wide marks touched them.
+Change: these positions and this size, for menus with MNS_CHECKORBMP. The
+system menu of Notepad has the pixels of XP's from its border to 40 pixels
+in.
+Scope: external shell sessions with classic popup menus (xp_popup_menus).
+---
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2543,6 +2543,7 @@
+         BOOL down = FALSE, grayed = FALSE;
+         enum NONCLIENT_BUTTON_TYPE type;
+         WCHAR bmchr = 0;
++        int lower = 0;
+         RECT r;
+ 
+         switch ((INT_PTR)bmp_to_draw)
+@@ -2629,10 +2630,16 @@
+             LOGFONTW logfont = { 0, 0, 0, 0, FW_NORMAL, 0, 0, 0, SYMBOL_CHARSET, 0, 0, 0, 0,
+                                  {'M','a','r','l','e','t','t'}};
+             logfont.lfHeight =  min( h, w) - 5 ;
++            /* win4wine: as Windows XP draws them, smaller and lower */
++            if (xp_popup_menus())
++            {
++                logfont.lfHeight -= 2;
++                lower = 3;
++            }
+             TRACE( " height %d rect %s\n", logfont.lfHeight, wine_dbgstr_rect( rect ));
+             hfont = NtGdiHfontCreate( &logfont, sizeof(logfont), 0, 0, NULL );
+             prev_font = NtGdiSelectFont( hdc, hfont );
+-            NtGdiExtTextOutW( hdc, rect->left, rect->top + 2, 0, NULL, &bmchr, 1, NULL, 0 );
++            NtGdiExtTextOutW( hdc, rect->left, rect->top + 2 + lower, 0, NULL, &bmchr, 1, NULL, 0 );
+             NtGdiSelectFont( hdc, prev_font );
+             NtGdiDeleteObjectApp( hfont );
+         }
+@@ -3138,6 +3145,17 @@
+ 
+         if (!(menu->dwStyle & MNS_CHECKORBMP))
+             rect.left += menu->textOffset;
++        else if (!menu_bar && xp_popup_menus())
++        {
++            /* win4wine: the text begins behind the wider of the check marks and
++             * the bitmaps, which share a column (the system menu's marks), and
++             * is a pixel lower beside one of those marks */
++            int check = menu->dwStyle & MNS_NOCHECK ? 0 : get_system_metrics( SM_CXMENUCHECK );
++            if (menu->textOffset > check) rect.left += menu->textOffset - check;
++            if (item->hbmpItem == HBMMENU_POPUP_CLOSE || item->hbmpItem == HBMMENU_POPUP_RESTORE ||
++                item->hbmpItem == HBMMENU_POPUP_MAXIMIZE || item->hbmpItem == HBMMENU_POPUP_MINIMIZE)
++                OffsetRect( &rect, 0, 1 );
++        }
+ 
+         if (item->fState & MFS_DEFAULT)
+         {

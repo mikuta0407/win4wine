@@ -493,3 +493,4 @@ speed/edit-wrap-long-paragraph-item-widths.patch
 taskmgr/taskmgr-linux-window-process.patch
 window/winex11-external-owned-window-stays-active.patch
 win7-shell/ntdll-comdlg32-win7-file-dialog-wine-controls.patch
+window/win32u-external-xp-system-menu-marks.patch
