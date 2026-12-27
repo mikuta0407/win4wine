@@ -10,8 +10,8 @@ ReactOS's netcfgx.dll reads the choice from there (its source,
 dll/win32/netcfgx/tcpipconf_notify.c).
 Wine before: DhcpEnabled was TRUE for every adapter ("FIXME").
 Change: DhcpEnabled is that EnableDHCP value when the adapter has one, TRUE
-as before otherwise. Wine setupapi-reactos-network-adapters writes it in the
-ReactOS shell's session from the interface's NetworkManager profile.
+as before otherwise. Wine patch setupapi-reactos-network-adapters writes it
+in the ReactOS shell's session from the interface's NetworkManager profile.
 Scope: every program; nothing changes where the value is absent, which is
 everywhere but the ReactOS shell's prefix.
 ---

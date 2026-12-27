@@ -180,7 +180,7 @@ func Main(args []string) int {
 	if smoothing != "" {
 		// What XP's Display Properties write (SPI_SETFONTSMOOTHING and
 		// SPI_SETFONTSMOOTHINGTYPE): ClearType with XP's RGB order. The shell's
-		// session reads them when it starts (Wine patch 0062, session/dpi.c).
+		// session reads them when it starts (Wine patch win32u-external-cleartype, session/dpi.c).
 		desktop := `HKCU\Control Panel\Desktop`
 		reg(desktop, "FontSmoothing", "2", "REG_SZ")
 		kind := "1"

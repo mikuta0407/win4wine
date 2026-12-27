@@ -1,4 +1,5 @@
-/* ReplaceFileW: the attributes and the times of the file that stays (Wine patch 0234).
+/* ReplaceFileW: the attributes and the times of the file that stays (Wine patch
+ * kernelbase-replacefile-keep-attributes).
  *
  * Windows 7 SP1: the attributes and the creation time of the file that was
  * there, whatever the new one has; the contents and their time are the new one's.

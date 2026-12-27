@@ -1,8 +1,9 @@
 /* ole-clipboard-thread: the OLE clipboard still works after the thread that used it first has ended.
  *   ole-clipboard-thread-test
- * Wine patch 0164. XP Explorer calls OleFlushClipboard when a folder window closes, and the
- * window's thread then ends. Every call should give 0. Without the patch, OleSetClipboard after
- * that thread gives 0x800401d0 (CLIPBRD_E_CANT_OPEN). The program empties the clipboard. */
+ * Wine patch ole32-clipboard-window-thread-exit. XP Explorer calls OleFlushClipboard when a folder
+ * window closes, and the window's thread then ends. Every call should give 0. Without the patch,
+ * OleSetClipboard after that thread gives 0x800401d0 (CLIPBRD_E_CANT_OPEN). The program empties the
+ * clipboard. */
 #define COBJMACROS
 #include <windows.h>
 #include <ole2.h>

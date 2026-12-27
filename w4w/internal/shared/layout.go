@@ -206,7 +206,7 @@ func relative(from, to string) string {
 
 // programVersion lets the user's programs find the same Windows in every
 // shell, Wine's default, while the shell's own programs keep theirs (Wine
-// patch 0481): the folders of all programs in the template are the shell's.
+// patch ntdll-program-windows-version): the folders of all programs in the template are the shell's.
 func programVersion(user *Registry, manifest Manifest) {
 	folders := map[string]string{}
 	for low, e := range manifest {

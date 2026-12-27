@@ -1,7 +1,7 @@
 /*
- * theme-parts [FILE]: draws every part and state of the usual theme classes once and prints the time (patch 0114).
- * FILE gets a checksum of the pictures for each class, to compare two builds of Wine with one theme.
- * Build as the other probes (tests/build.sh): theme-parts-test.exe.
+ * theme-parts [FILE]: draws every part and state of the usual theme classes once and prints the time (patch
+ * uxtheme-msstyles-format-4). FILE gets a checksum of the pictures for each class, to compare two builds of Wine with
+ * one theme. Build as the other probes (tests/build.sh): theme-parts-test.exe.
  */
 #include <windows.h>
 #include <uxtheme.h>

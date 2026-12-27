@@ -186,7 +186,7 @@ func (p *prefix) placeFiles() {
 			p.place(source, filepath.Join(system, filepath.Base(filepath.Dir(source)), filepath.Base(source)))
 		}
 	}
-	// The name that the shell gets for itself (Wine patch 0021): Windows 7's
+	// The name that the shell gets for itself (Wine patch kernelbase-xp-shell-module-alias): Windows 7's
 	// Start menu lists frequently used programs only in explorer.exe. A
 	// folder of its own, so that no program finds it instead of Wine's.
 	shell := filepath.Join(p.Path, "drive_c/w7/w7-explorer.exe")
@@ -198,8 +198,8 @@ func (p *prefix) placeFiles() {
 		}
 	}
 	// Copies of Wine's rundll32 and control that get Windows 7's DLLs (Wine
-	// patches 0372 and 0386): its rundll32 entry points, and its Control
-	// Panel pages that Wine's shell32 cannot open (a .theme file's).
+	// patches rundll32-shell32-entry-points and shell32-win7-cp-item-commands): its rundll32 entry points, and its
+	// Control Panel pages that Wine's shell32 cannot open (a .theme file's).
 	for _, program := range []string{"rundll32", "control"} {
 		source := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows", program+".exe")
 		if shellprefix.IsFile(source) {
@@ -375,7 +375,7 @@ func (p *prefix) registrations() {
 		p.regDword(icons, clsid, 1)
 	}
 	// The desktop's Internet item, which parses URLs for Windows 7's shell32
-	// (Wine patch 0097): Windows 7's registration in both views. Wine's
+	// (Wine patch dlls-win7-folder-window-modules): Windows 7's registration in both views. Wine's
 	// (iexplore.inf) has the attributes as the key's default value and no
 	// WantsParseDisplayName, so ShellExecute found no URL.
 	internet := `HKCR\CLSID\{871C5380-42A0-1069-A2EA-08002B30309D}\ShellFolder`

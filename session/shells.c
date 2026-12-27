@@ -70,10 +70,11 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
         env = g_environ_setenv(env, "WIN4WINE_SWITCHER", shell->switcher, TRUE);
     /* Wine leaves ReactOS's own controls to it (Start button, dialogs); with
      * Windows 7's shell the XP shell's taskbar replacements are left out and
-     * the Windows 7 changes apply (patches 0121 to 0142). */
+     * the Windows 7 changes apply (wine/patches/win7-shell). */
     if (shell->name)
         env = g_environ_setenv(env, "WIN4WINE_SHELL", shell->name, TRUE);
-    /* Windows' settings dialogs change the Linux system through this helper (Wine patch 0302). */
+    /* Windows' settings dialogs change the Linux system through this helper (Wine patch
+     * dlls-date-time-to-linux). */
     env = g_environ_setenv(env, "WIN4WINE_SETTINGS", settings, TRUE);
     /* The prefix decides its architecture; the recovery prefix takes Wine's default. */
     env = g_environ_unsetenv(env, "WINEARCH");

@@ -1,10 +1,10 @@
-/* Times reading the security of every entry of a folder, which Wine 0121 makes
+/* Times reading the security of every entry of a folder, which Wine patch server-external-stored-dacl makes
  * read an extended attribute as well.
  *
  *   security-time-test.exe [DIR [ROUNDS]]     DIR defaults to C:\windows\system32
  *
  * Prints the entries and the best round's time in total and per entry. Compare
- * a wineserver started with WIN4WINE_EXTERNAL_SHELL=1 (0121 acts) with one
+ * a wineserver started with WIN4WINE_EXTERNAL_SHELL=1 (server-external-stored-dacl acts) with one
  * started without it. */
 #include <windows.h>
 #include <stdio.h>

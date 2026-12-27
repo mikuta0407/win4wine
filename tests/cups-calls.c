@@ -1,7 +1,7 @@
 /*
- * cups-calls CMD [QUEUE [JOB]]: the CUPS requests Wine patches 0293 to 0299 make, made as Wine's Unix side
- * makes them, over a connection of its own with a limit of 2 s (never CUPS_HTTP_DEFAULT, which can
- * wait for ever).
+ * cups-calls CMD [QUEUE [JOB]]: the CUPS requests Wine's winspool patches (wine/patches/printing) make,
+ * made as Wine's Unix side makes them, over a connection of its own with a limit of 2 s (never
+ * CUPS_HTTP_DEFAULT, which can wait for ever).
  *
  *   cups-calls dests                 the printers: name, default, state (3 idle, 4 printing, 5 paused)
  *   cups-calls jobs QUEUE            the active jobs of a queue

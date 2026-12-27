@@ -178,7 +178,7 @@ static BOOL frame_at_client(const struct client *c)
     return pt.x == c->x && pt.y == c->y && r.right == c->width && r.bottom == c->height;
 }
 
-/* Whether Wine's move loop drags this window now (Wine 0038: "Win4WineSizeMove"
+/* Whether Wine's move loop drags this window now (Wine patch win32u-external-window-snap: "Win4WineSizeMove"
  * without SIZE_MOVE_ENDED; see window snapping below). */
 static BOOL snap_moving(HWND hwnd)
 {
@@ -380,7 +380,7 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-/* The windows that take shell hook messages (Wine 0026 marks them). Finding
+/* The windows that take shell hook messages (Wine patch user32-shell-hook-subscriptions marks them). Finding
  * them asks wineserver about every window, a request each, and a window that
  * opens sends several messages: about 40 ms each on an Atom N550. They are
  * looked for again when one has lost its mark (the shell restarted), and at
@@ -442,7 +442,7 @@ static void key_input(INPUT *input, WORD vk, BOOL up)
 /* The keys that Wine takes as held, released: under a native client Wine has
  * no keyboard, so they are stale. A key released after the keyboard went to
  * a native client stays down in Wine (Escape, when it closed the Start menu
- * and the native window got the keyboard back), and Wine 0029 opens the
+ * and the native window got the keyboard back), and Wine patch win32u-external-task-list-keys opens the
  * Start menu only for a Windows key with no other key down. Ctrl of Ctrl+Esc
  * is held too, and the Windows key that stands for it would not be alone.
  * The mouse buttons are left as they are. Returns the inputs written, at
@@ -945,7 +945,7 @@ static void frame_geometry(void)
                 if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd))
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
                 c->x = x; c->y = y; c->width = width; c->height = height;
-                /* Wine sizes a maximized frame itself (Wine 0031) and the WM
+                /* Wine sizes a maximized frame itself (Wine patch winex11-external-owner-maximize) and the WM
                  * fits the client into it: placing the frame around the
                  * client's rectangle of the moment made the frame jump
                  * between that and its maximized size while it maximized. */
@@ -1144,7 +1144,7 @@ static unsigned long owner_of(unsigned long xid)
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0239). Never share the
+ * not refused and waits for no other thread (Wine patch user32-hung-windows). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
@@ -1211,7 +1211,7 @@ static BOOL minimized_frame(HWND hwnd)
  *
  * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
  * taskbar button, which gave the taskbar the X focus, so the WM chose no
- * window): as on Windows, and as Wine 0251 does for Wine windows, the next
+ * window): as on Windows, and as Wine patch win32u-external-minimize-activates-next does for Wine windows, the next
  * window in the Z order becomes active. The minimized frame stayed the
  * foreground window and took the keys. Not for a frame that is minimized
  * already: the taskbar activates it first to restore it. On Wayland the
@@ -3047,7 +3047,7 @@ static void notice_start(void)
  * work area, Win+Up maximizes it and Win+Down restores or minimizes it.
  * Dragging a caption to the left or right edge of the screen snaps the
  * window there, to the top edge maximizes it; an outline shows where.
- * Wine's move loop reports drags (Wine 0038: EVENT_SYSTEM_MOVESIZESTART/END
+ * Wine's move loop reports drags (Wine patch win32u-external-window-snap: EVENT_SYSTEM_MOVESIZESTART/END
  * and "Win4WineSizeMove") and gives a snapped window its size back when its
  * caption is dragged away ("Win4WineSnapRestore"), and restores a maximized
  * window dragged by its caption. Native clients' frames snap like Wine's
@@ -3296,7 +3296,7 @@ static unsigned stretched_find(HWND hwnd)
 
 /* Windows 7's vertical maximizing: the work area's height, the same left and
  * width; again (or Win+Down) gives the height back. Dragging the caption
- * gives it back too (Wine 0038, "Win4WineSnapRestore"). */
+ * gives it back too (Wine patch win32u-external-window-snap, "Win4WineSnapRestore"). */
 static void stretch_toggle(HWND hwnd, BOOL only_restore)
 {
     MONITORINFO info = {.cbSize = sizeof(info)};
