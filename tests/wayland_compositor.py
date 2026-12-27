@@ -20,6 +20,7 @@ applications):
 - a Linux window minimized and activated again within milliseconds
 - the owner of a modal dialog, clicked or chosen: the dialog keeps the keyboard
 - the taskbar's activation after a click out of the Start menu, dropped
+- pids.tsv: the process of an X client and of a Wayland client (foot, when installed)
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
 """
@@ -543,6 +544,69 @@ def run(d, ipc):
     root.change_attributes(event_mask=0)
     app.unmap(); frame.unmap(); wineapp.unmap(); d.flush()
 
+    # pids.tsv: each Linux window's process (Task Manager's "Go To Process"),
+    # as the X server and the compositor know it, not as the client says
+    # (_NET_WM_PID); Wine's windows are not in it; a closed window's line goes.
+    def pids():
+        return dict(line.split('\t') for line in read('pids.tsv').splitlines())
+
+    def listed():
+        return [line.split('\t')[0] for line in read('windows.tsv').splitlines()]
+
+    mine = make('mine', 100, 100, 200, 100)
+    wait(lambda: pids().get(f'{mine.id:x}') == str(os.getpid()), 'pids.tsv: this process', show=pids)
+    assert f'{dock.id:x}' not in pids() and f'{desktop.id:x}' not in pids(), ('Wine windows in pids.tsv', pids())
+    client = subprocess.Popen([sys.executable, '-c', XCLIENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=dict(os.environ, DISPLAY=d.get_display_name()))
+    try:
+        xid = f'{int(client.stdout.readline()):x}'
+        wait(lambda: pids().get(xid) == str(client.pid), 'pids.tsv: an X client', show=pids)
+        assert sorted(pids()) == sorted(listed()), ('pids.tsv has the windows of windows.tsv', pids(), listed())
+    finally:
+        client.stdin.close()
+        client.wait(10)
+    wait(lambda: xid not in pids() and xid not in listed(), 'pids.tsv: the closed X window goes', show=pids)
+    assert pids().get(f'{mine.id:x}') == str(os.getpid()), pids()
+
+    foot = shutil.which('foot')
+    if foot:
+        runtime = ipc.parent / 'runtime'
+        socket = [p.name for p in runtime.glob('wayland-*') if not p.name.endswith('.lock')][0]
+        app_id = 'w4w-pid-test'
+
+        def wayland_id():
+            return [line.split('\t')[0] for line in read('classes.tsv').splitlines() if line.endswith('\t' + app_id)]
+
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY=socket)
+        env.pop('DISPLAY', None)
+        client = subprocess.Popen([foot, '--config=/dev/null', f'--app-id={app_id}', 'sleep', '600'], env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            wid = wait(wayland_id, 'a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
+            wait(lambda: pids().get(wid) == str(client.pid), 'pids.tsv: a Wayland client', show=pids)
+        finally:
+            client.terminate()
+            client.wait(10)
+        wait(lambda: wid not in pids() and wid not in listed(), 'pids.tsv: the closed Wayland window goes',
+             show=pids)
+    else:
+        print('pids.tsv: no foot, a Wayland client is not checked')
+    mine.unmap(); d.flush()
+    wait(lambda: f'{mine.id:x}' not in pids(), 'pids.tsv: the unmapped window goes', show=pids)
+
+
+XCLIENT = '''import sys
+from Xlib import X, Xatom, display
+d = display.Display()
+w = d.screen().root.create_window(700, 100, 200, 100, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
+                                  background_pixel=0x804020)
+w.set_wm_name('xclient')
+w.change_property(d.intern_atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [1])  # not what it says
+w.map()
+d.sync()
+print(w.id, flush=True)
+sys.stdin.read()
+'''
 
 CLICK = '''import sys, time
 from Xlib import X, display

@@ -55,6 +55,11 @@ As bridge-wm does, also for Windows 7's shell:
   an application under one taskbar button of Windows 7's and gives them
   that application's jump list title and pinning (each window had a
   button of its own).
+- Each Linux window's process goes to pids.tsv, as bridge-wm writes it:
+  Task Manager's "Go To Process" selects it. The process at the other end
+  of the client's connection (the Wayland client's credentials; for an X
+  window X-Resource's LocalClientPID, as wlroots reads it), not what the
+  application says (_NET_WM_PID).
 - A window that asks for no decorations (a GTK header bar, through the
   xdg and KDE decoration protocols, or _MOTIF_WM_HINTS) has no XP frame;
   it stays a task, and may ask again at any time (windows.tsv's fourth
@@ -122,11 +127,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2855 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2889 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++++
  src/xwayland-unmanaged.c   |   52 +-
- src/xwayland.c             |  358 ++++--
- 28 files changed, 4291 insertions(+), 131 deletions(-)
+ src/xwayland.c             |  358 +++++-
+ 28 files changed, 4325 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1356,10 +1361,10 @@ index cc5af20..2bc1ecb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..c100d19
+index 0000000..000e940
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2855 @@
+@@ -0,0 +1,2889 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1369,6 +1374,8 @@ index 0000000..c100d19
 + *
 + * Files in the IPC directory (WIN4WINE_IPC):
 + *  - windows.tsv (written here): native top-level windows, "id hidden active decorated title"
++ *  - classes.tsv, pids.tsv (here): their application and its process, "id name"
++ *    and "id pid"
 + *  - geometry.tsv (here): their geometry and the work area, in Win32 screen
 + *    coordinates (X space less the primary output's origin, xwayland-scale.h)
 + *  - frames.tsv (proxy): each XP frame's HWND, its window's id and borders
@@ -1457,6 +1464,7 @@ index 0000000..c100d19
 +	bool margin_changed;        /* frames.tsv changed its borders */
 +	uint32_t last_frame_hwnd;   /* frame_hwnd before frames.tsv was read again */
 +	struct wlr_box dock_box;    /* a taskbar's box when the work area was last set */
++	uint32_t pid;               /* its process, once known (pids.tsv) */
 +	bool icon_dirty;
 +	char *icon;                 /* the last icon written, and its size */
 +	size_t icon_size;
@@ -1475,7 +1483,7 @@ index 0000000..c100d19
 +	struct wl_event_source *idle, *inotify_source, *x_source;
 +	int inotify_fd;
 +	uint32_t next_native;
-+	char *windows_text, *geometry_text, *tiled_text, *classes_text;
++	char *windows_text, *geometry_text, *tiled_text, *classes_text, *pids_text;
 +	unsigned int snapping_seq;
 +	int cascade_slot;           /* the last default-window slot (cascade) */
 +	bool dock_moved;            /* the taskbar changed: the work area follows */
@@ -2629,11 +2637,37 @@ index 0000000..c100d19
 +
 +/* Sync */
 +
++/*
++ * The process of a native window, for Task Manager's "Go To Process"
++ * (pids.tsv, as the X11 session's WM writes it): the one at the other end of
++ * the client's connection, as the kernel names it here (so also for an
++ * application in a sandbox, whose own number is its sandbox's). An X window's
++ * comes from the X server in the same way (X-Resource's LocalClientPID, which
++ * wlroots asks for; never the application's own _NET_WM_PID). 0: not known.
++ */
++static uint32_t
++native_pid(struct view *view)
++{
++	struct win4wine_view *data = data_of(view);
++	if (data->pid) {
++		return data->pid;
++	}
++	pid_t pid = 0;
++	if (view->type == LAB_XWAYLAND_VIEW) {
++		pid = xwayland_surface_from_view(view)->pid;
++	} else if (view->surface && view->surface->resource) {
++		wl_client_get_credentials(wl_resource_get_client(view->surface->resource),
++			&pid, NULL, NULL);
++	}
++	data->pid = pid > 0 ? pid : 0;
++	return data->pid;
++}
++
 +static void
 +write_windows(void)
 +{
-+	char *text = NULL, *classes = NULL;
-+	size_t size = 0, classes_size = 0;
++	char *text = NULL, *classes = NULL, *pids = NULL;
++	size_t size = 0, classes_size = 0, pids_size = 0;
 +	FILE *f = open_memstream(&text, &size);
 +	/*
 +	 * Each window's application (Wayland app_id, X11 WM_CLASS class), as
@@ -2642,6 +2676,7 @@ index 0000000..c100d19
 +	 * before windows.tsv, which makes the proxy create the frames.
 +	 */
 +	FILE *c = open_memstream(&classes, &classes_size);
++	FILE *p = open_memstream(&pids, &pids_size);
 +	struct wlr_surface *focused = w.server->seat.seat->keyboard_state.focused_surface;
 +	struct view *view;
 +	wl_list_for_each_reverse(view, &w.server->views, link) {
@@ -2676,9 +2711,12 @@ index 0000000..c100d19
 +			fputc(*p == '\t' || *p == '\n' || *p == '\r' ? ' ' : *p, c);
 +		}
 +		fputc('\n', c);
++		fprintf(p, "%x\t%u\n", data->id, native_pid(view));
 +	}
 +	fclose(c);
 +	write_if_changed("classes.tsv", classes, &w.classes_text);
++	fclose(p);
++	write_if_changed("pids.tsv", pids, &w.pids_text);
 +	fclose(f);
 +	write_if_changed("windows.tsv", text, &w.windows_text);
 +}
@@ -4209,6 +4247,7 @@ index 0000000..c100d19
 +	}
 +	free(w.windows_text);
 +	free(w.classes_text);
++	free(w.pids_text);
 +	free(w.geometry_text);
 +	free(w.tiled_text);
 +	free(w.workareas);
