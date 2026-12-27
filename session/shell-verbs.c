@@ -1,4 +1,4 @@
-/* "Open in Linux Terminal" and "Mount" on .iso files for the ReactOS, Windows 7 and Windows 2000 shells.
+/* "Open in Linux Terminal", "Mount" on .iso files and "Open" on .desktop files for the ReactOS, Windows 7 and Windows 2000 shells.
  *
  *   shell-verbs PREFIX [--wine WINE] [--remove]
  *
@@ -21,10 +21,12 @@
  * - "Mount" on .iso files: linux-launch.exe --mount-iso, which runs iso-mount
  *   beside it. Wine's mountmgr.sys (patches mountmgr-udisks2-signals-only, mountmgr-drive-change-notifications,
  *   mountmgr-eject-disc-images) makes the mounted image a CD drive, whatever the shell.
+ * - "Open" on .desktop files: linux-launch.exe --desktop, which starts what the
+ *   file names (session/linux-apps.c --open).
  *
  * The session (session/supervisor.c) runs it once the shell is up. VERSION in
  * C:\xp\linux-apps\shell-verbs.json says what was registered; nothing is done
- * while it is current. A class that a program gave .iso files stays theirs.
+ * while it is current. A class that a program gave .iso or .desktop files stays theirs.
  * The files come from .local/bridge ($WIN4WINE_BRIDGE for tests).
  *
  * bridge-wm/build.sh builds it into .local/bridge/shell-verbs. */
@@ -38,10 +40,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define VERSION 4
+#define VERSION 5
 #define STATE "drive_c/xp/linux-apps"
 #define WINDOWS_STATE "C:\\xp\\linux-apps"
 #define ISO_CLASS "Win4Wine.DiscImage"
+#define DESKTOP_CLASS "Win4Wine.DesktopEntry"
 #define LINUX_TERMINAL "{8524E83F-A4B4-4B25-8120-520029CC6172}"
 #define APPROVED "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved"
 
@@ -60,12 +63,13 @@ static const char *const TERMINAL_KEYS[][2] = { { "Directory\\Background", "%V" 
 /* The verbs are win4wine's own words, in the shell's language (its marker's
  * "lang"); English for a language without them. */
 typedef struct {
-    const char *lang, *terminal, *image, *mount;
+    const char *lang, *terminal, *image, *mount, *application;
 } Words;
 
 static const Words WORDS[] = {
-    { "en", "Open in Linux Terminal", "Disc Image File", "&Mount" },
-    { "ja", "Linux の端末で開く", "ディスク イメージ ファイル", "マウント(&M)" },
+    { "en", "Open in Linux Terminal", "Disc Image File", "&Mount", "Linux Application" },
+    { "ja", "Linux の端末で開く", "ディスク イメージ ファイル", "マウント(&M)",
+      "Linux アプリケーション" },
 };
 
 static char *reg_string(const char *value)
@@ -150,7 +154,7 @@ static void terminal_removal(GString *out)
 
 /* The .reg text of the verbs. HANDLER: the terminal item from linuxcols.dll
  * (the ReactOS shell) instead of a static verb. */
-static char *registry(bool iso_class_free, const char *lang, bool handler)
+static char *registry(bool iso_class_free, bool desktop_class_free, const char *lang, bool handler)
 {
     const char *launcher = WINDOWS_STATE "\\linux-launch.exe";
     const Words *words = words_for(lang);
@@ -214,6 +218,24 @@ static char *registry(bool iso_class_free, const char *lang, bool handler)
         value_line(out, "@", ISO_CLASS);
         line(out, "");
     }
+    /* .desktop files: linux-launch.exe --desktop, through linux-apps --open. */
+    const char *desktop = "HKEY_CLASSES_ROOT\\" DESKTOP_CLASS;
+    g_string_append_printf(out, "[%s]\r\n", desktop);
+    value_line(out, "@", words->application);
+    line(out, "");
+    g_string_append_printf(out, "[%s\\DefaultIcon]\r\n", desktop);
+    value_line(out, "@", "shell32.dll,2");
+    line(out, "");
+    g_string_append_printf(out, "[%s\\shell\\open\\command]\r\n", desktop);
+    command = g_strdup_printf("\"%s\" --desktop \"%%1\"", launcher);
+    value_line(out, "@", command);
+    g_free(command);
+    line(out, "");
+    if (desktop_class_free) {
+        line(out, "[HKEY_CLASSES_ROOT\\.desktop]");
+        value_line(out, "@", DESKTOP_CLASS);
+        line(out, "");
+    }
     return g_string_free(out, FALSE);
 }
 
@@ -224,6 +246,7 @@ static char *removal(void)
     line(out, "");
     terminal_removal(out);
     line(out, "[-HKEY_CLASSES_ROOT\\" ISO_CLASS "]");
+    line(out, "[-HKEY_CLASSES_ROOT\\" DESKTOP_CLASS "]");
     line(out, "");
     return g_string_free(out, FALSE);
 }
@@ -239,11 +262,12 @@ static char **wine_env(const char *prefix)
     return g_environ_unsetenv(env, "WINEARCH");
 }
 
-/* The class .iso files have now, "" for none. */
-static char *iso_class(const char *prefix, const char *wine)
+/* The class files with EXTENSION have now, "" for none. */
+static char *class_of(const char *prefix, const char *wine, const char *extension)
 {
     char **env = wine_env(prefix);
-    char *argv[] = { (char *)wine, "reg", "query", "HKCR\\.iso", "/ve", NULL };
+    char *key = g_strdup_printf("HKCR\\%s", extension);
+    char *argv[] = { (char *)wine, "reg", "query", key, "/ve", NULL };
     char *out = NULL, *result = g_strdup("");
     int status = 0;
     if (g_spawn_sync(NULL, argv, env, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
@@ -266,6 +290,7 @@ static char *iso_class(const char *prefix, const char *wine)
         g_free(text);
     }
     g_free(out);
+    g_free(key);
     g_strfreev(env);
     return result;
 }
@@ -422,11 +447,13 @@ static int install(const char *prefix, const char *wine)
             g_free(old);
         }
         if (result > 0) {
-            char *class = iso_class(prefix, wine);
-            char *text = registry(!*class || !strcmp(class, ISO_CLASS), lang, handler_shell(prefix));
+            char *class = class_of(prefix, wine, ".iso"), *desktop = class_of(prefix, wine, ".desktop");
+            char *text = registry(!*class || !strcmp(class, ISO_CLASS),
+                                  !*desktop || !strcmp(desktop, DESKTOP_CLASS), lang, handler_shell(prefix));
             if (!regedit(prefix, wine, text))
                 result = -1;
             g_free(text);
+            g_free(desktop);
             g_free(class);
         }
         if (result > 0) {

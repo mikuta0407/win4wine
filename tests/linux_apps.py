@@ -81,6 +81,50 @@ def fixture(base, marker):
     return home, system
 
 
+def check_open(base, system):
+    """--open FILE REPLY: a .desktop file that the user opens (linux-launch.exe --desktop)"""
+    place, reply, ran = base / 'opened files', base / 'reply', base / 'ran'
+    place.mkdir()
+
+    def opened(name, text, *trusted, mode=0o644, where=place):
+        path = where / name
+        path.write_text(f'[Desktop Entry]\n{text}')
+        path.chmod(mode)
+        reply.unlink(missing_ok=True)
+        ran.unlink(missing_ok=True)
+        code = linux_apps('--open', str(path), str(reply), *trusted, check=False).returncode
+        kind, _, rest = reply.read_text().partition('\n')
+        end = time.monotonic() + (3 if kind == 'ok' else .3)
+        while not ran.exists() and time.monotonic() < end:
+            time.sleep(.02)
+        time.sleep(.05)
+        assert (code == 0) == (kind != 'error'), (name, code, kind)
+        return kind, rest.strip(), ran.read_text().strip() if ran.exists() else None
+
+    run = f'Type=Application\nName=Run\nExec=sh -c "pwd > \'{ran}\'"\n'
+    os.makedirs(os.environ['HOME'], exist_ok=True)
+    home = os.path.realpath(os.environ['HOME'])
+    # Not a program and not installed: the command is shown, nothing runs until the user agrees.
+    kind, command, out = opened('from the web 日本.desktop', run)
+    assert (kind, out) == ('ask', None) and str(ran) in command, (kind, command, out)
+    assert opened('from the web 日本.desktop', run, 'trusted') == ('ok', '', home)
+    # Executable, or among the installed applications.
+    assert opened('mine.desktop', run, mode=0o755) == ('ok', '', home)
+    assert opened('installed.desktop', run, where=system / 'applications') == ('ok', '', home)
+    (system / 'applications/installed.desktop').unlink()
+    link = place / 'link.desktop'
+    link.symlink_to(system / 'applications/plain.desktop')
+    assert linux_apps('--open', str(link), str(reply), check=False).returncode == 0 and reply.read_text() == 'ok\n\n'
+    assert opened('path.desktop', run + f'Path={place}\n', mode=0o755) == ('ok', '', os.path.realpath(place))
+    assert opened('web.desktop', 'Type=Link\nURL=https://example.org/\n')[:2] == ('ask', 'https://example.org/') \
+        or not shutil.which('xdg-open')
+    # What cannot be started says why.
+    for name, text in (('directory', 'Type=Directory\nName=x\n'), ('quote', 'Type=Application\nExec="open\n'),
+                       ('missing', 'Type=Application\nExec=w4w-no-such-program\n'), ('empty', '')):
+        kind, reason, out = opened(f'{name}.desktop', text, mode=0o755)
+        assert kind == 'error' and reason and out is None, (name, kind, reason, out)
+
+
 def check_offline(base):
     marker = base / 'marker'
     home, system = fixture(base, marker)
@@ -118,6 +162,7 @@ def check_offline(base):
         f'sh -c "echo ${{WINEDEBUG-unset}} > {marker}"', wanted['launch.desktop']
     assert linux_apps('--split-exec', 'a "b c" "d\\"e" f\\g').stdout.splitlines() == ['a', 'b c', 'd"e', 'f\\g']
     assert linux_apps('--split-exec', '"open', check=False).returncode == 1
+    check_open(base, system)
     icon = base / 'test.ico'
     assert linux_apps('--icon', 'w4w-test', str(icon), check=False).returncode == 0
     data = icon.read_bytes()

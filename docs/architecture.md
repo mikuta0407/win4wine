@@ -531,6 +531,9 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 ### ネットワーク
 
+- .desktop ファイルの「開く」は `linux-launch.exe --desktop` が、隣の `desktop-entry`（`linux-apps --open` を呼ぶスクリプト）で起動します。
+  実行の許可が付いておらず、アプリの置き場所（XDG の `applications`）にも無いファイルは、実行する内容を見せて確かめてから起動します
+  （Web から来たファイルは何でも実行できるため）。`Type=Link` は `xdg-open` で開きます。
 - マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
   `.local/bridge/network-shortcuts --write`（`session/network-shortcuts.c`）を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
   （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
@@ -585,7 +588,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - Linux の列: `linuxcols.dll`（XP の列ハンドラー）が NtQueryInformationByName（`ntdll-query-information-by-name`）でパーミッション、所有者、グループ、
   Linux のパスを出します。同じ DLL の「Linux の端末で開く」は `linux-launch.exe --terminal` を起動します。
-- ReactOS と Windows 7 のシェルでは、`session/shell-verbs.c` が .iso の「マウント」と「Linux の端末で開く」を登録します
+- ReactOS と Windows 7 のシェルでは、`session/shell-verbs.c` が .iso の「マウント」、.desktop の「開く」、「Linux の端末で開く」を登録します
   （`C:\xp\linux-apps` の `linux-launch.exe` を使います）。Windows 7 の端末は静的な動詞で、フォルダの窓の背景だけです。
   フォルダそのものに付けると、既定の動詞の無いクラスでダブルクリックがそれになるためです。ReactOS（0.4.16）は背景の静的な
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
@@ -627,7 +630,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 |---|---|---|
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
 | ログオン・ログオフ・終了とメッセージ ボックスのサウンド | ○ | Windows 7 は ○（Windows 7 の起動音とスキーム）、ReactOS は ×（X のベル） |
-| .iso の「マウント」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
+| .iso の「マウント」、.desktop の「開く」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います。Windows 2000 はネットワーク ドライブ、マイ ネットワーク、共有が ○） |
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |

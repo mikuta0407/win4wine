@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "62"
+const Version = "63"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -122,8 +122,10 @@ const (
 	linuxTerminal = "{8524E83F-A4B4-4B25-8120-520029CC6172}"
 	comProxy      = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
 	// The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
-	isoClass   = "win4wine.isoimage"
-	layoutsKey = `System\CurrentControlSet\Control\Keyboard Layouts`
+	isoClass = "win4wine.isoimage"
+	// The class of .desktop files, which linux-launch.exe --desktop starts.
+	desktopClass = "win4wine.desktopentry"
+	layoutsKey   = `System\CurrentControlSet\Control\Keyboard Layouts`
 	// XP's Sharing tab, "Sharing and Security..." and the hand on a shared folder's
 	// icon (assets/network): ntshrui.dll, native in XP Explorer only, and its
 	// classes for sharing and for a shared folder that is moved or deleted.
@@ -267,7 +269,7 @@ func concat(lists ...[]string) []string {
 // language (xp-shell.json), English when it has none of these.
 var words = map[string]map[string]string{
 	"ja": {"Open in Linux Terminal": "Linux の端末で開く", "Disc Image File": "ディスク イメージ ファイル",
-		"&Mount": "マウント(&M)"},
+		"&Mount": "マウント(&M)", "Linux Application": "Linux アプリケーション"},
 }
 
 const def = xpprefix.Default
@@ -412,6 +414,11 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(iso+`\shell`, def, "mount")
 	r.Add(iso+`\shell\mount`, def, word("&Mount"))
 	r.Add(iso+`\shell\mount\command`, def, `"C:\xp\bin\linux-launch.exe" --mount-iso "%1"`)
+	// linux-apps puts this launcher there, with desktop-entry beside it.
+	desktop := `HKCR\` + desktopClass
+	r.Add(desktop, def, word("Linux Application"))
+	r.Add(desktop+`\DefaultIcon`, def, "shell32.dll,2")
+	r.Add(desktop+`\shell\open\command`, def, `"C:\xp\linux-apps\linux-launch.exe" --desktop "%1"`)
 	// Network drives: Wine's mpr.dll loads the providers of this list.
 	service := `HKLM\System\CurrentControlSet\Services\` + networkProvider
 	r.Add(service+`\NetworkProvider`, "Name", "Microsoft Windows Network")
@@ -815,19 +822,19 @@ func installSearch(assets, prefix, wine string) {
 
 var regSZ = regexp.MustCompile(`REG_(?:EXPAND_)?SZ[ \t]+(.*)`)
 
-// isoClass makes .iso files ISO_CLASS's, unless a program has given them a
-// class of its own.
-func setISOClass(wine, prefix string) {
+// setClass makes files with EXTENSION those of CLASS, unless a program has
+// given them a class of its own.
+func setClass(wine, prefix, extension, class string) {
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
-	out, _, status := xputil.Capture(e, 0, nil, true, wine, "reg", "query", `HKCR\.iso`, "/ve")
+	out, _, status := xputil.Capture(e, 0, nil, true, wine, "reg", "query", `HKCR\`+extension, "/ve")
 	var value []string
 	if status == 0 {
 		value = regSZ.FindStringSubmatch(out)
 	}
 	// "(value not set)": a key without a default value.
-	if value == nil || contains([]string{"", "(value not set)", isoClass}, pystr.Strip(value[1])) {
+	if value == nil || contains([]string{"", "(value not set)", class}, pystr.Strip(value[1])) {
 		regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
-			"[HKEY_CLASSES_ROOT\\.iso]\r\n@=\""+isoClass+"\"\r\n")
+			"[HKEY_CLASSES_ROOT\\"+extension+"]\r\n@=\""+class+"\"\r\n")
 	}
 }
 
@@ -1603,7 +1610,8 @@ func apply(prefix, wine string) error {
 	} else {
 		fmt.Println("* Left out: XP's database components (Jet, ADO), which were not extracted")
 	}
-	setISOClass(wine, prefix)
+	setClass(wine, prefix, ".iso", isoClass)
+	setClass(wine, prefix, ".desktop", desktopClass)
 	screenSaverMapping(wine, prefix)
 	timeZones(assets, prefix, wine, language)
 	powerSchemes(assets, prefix, wine)

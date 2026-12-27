@@ -1358,6 +1358,21 @@ static bool install_program(const char *target, const char *data, gsize length)
 /* win4wine's settings window into the state folder and, as one more entry, into
  * LINKS; without the menu (NULL) only the program, which the session's daily
  * check opens. */
+/* "desktop-entry" beside the launcher: its --desktop starts .desktop files with it. */
+static void add_opener(const Menu *m)
+{
+    char *self = g_file_read_link("/proc/self/exe", NULL);
+    if (self) {
+        char *target = g_build_filename(m->state_dir, "desktop-entry", NULL), *quoted = g_shell_quote(self);
+        char *script = g_strdup_printf("#!/bin/sh\nexec %s --open \"$@\"\n", quoted);
+        install_program(target, script, strlen(script));
+        g_free(script);
+        g_free(quoted);
+        g_free(target);
+    }
+    g_free(self);
+}
+
 static void add_settings(const Menu *m, GHashTable *links)
 {
     char *source = g_build_filename(checkout_root(), ".local/bridge/" SETTINGS, NULL), *data = NULL;
@@ -1522,6 +1537,8 @@ static void sync_menu(const Menu *m, bool remove, int *written, int *removed)
     GHashTable *new = remove ? g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)item_free)
                              : wanted();
     add_settings(m, remove ? NULL : new);
+    if (!remove)
+        add_opener(m);
     GHashTable *launchers = g_hash_table_new(g_str_hash, g_str_equal);
     GHashTableIter it;
     gpointer key, value;
@@ -1656,6 +1673,92 @@ static int usage(void)
     return 2;
 }
 
+/* A .desktop file that the user opens ------------------------------------------- */
+
+/* Whether the user has made FILE a program, or it is one of the installed
+ * applications. One that came by mail or from the web is neither, and may look
+ * like a document: Linux desktops ask before they start it. */
+static bool trusted_entry(const char *file)
+{
+    struct stat st;
+    if (!stat(file, &st) && (st.st_mode & S_IXUSR))
+        return true;
+    bool found = false;
+    char *real = realpath(file, NULL);
+    GPtrArray *dirs = data_dirs();
+    for (guint i = 0; real && i < dirs->len && !found; i++) {
+        char *joined = g_build_filename(dirs->pdata[i], "applications", NULL), *apps = realpath(joined, NULL);
+        size_t length = apps ? strlen(apps) : 0;
+        found = apps && !strncmp(real, apps, length) && real[length] == '/';
+        free(apps);
+        g_free(joined);
+    }
+    g_ptr_array_free(dirs, TRUE);
+    free(real);
+    return found;
+}
+
+static int answer(const char *reply, const char *kind, const char *text)
+{
+    char *out = g_strdup_printf("%s\n%s\n", kind, text);
+    bool ok = g_file_set_contents(reply, out, -1, NULL);
+    g_free(out);
+    return ok && strcmp(kind, "error") ? 0 : 1;
+}
+
+/* linux-apps --open FILE REPLY [trusted]: start the .desktop file FILE, for
+ * linux-launch.exe. REPLY gets "ok", "ask" and the command (it is not trusted:
+ * the user is to decide), or "error" and the reason. */
+static int open_entry(const char *file, const char *reply, bool trusted)
+{
+    GHashTable *entry = parse(file);
+    const char *type = entry ? get(entry, "Type") : NULL;
+    char **args = NULL;
+    char *shown_command = NULL, *directory = NULL;
+    int result;
+    if (type && !strcmp(type, "Link") && get(entry, "URL") && *get(entry, "URL")) {
+        char *url = unescape(get(entry, "URL"));
+        args = strv_new("xdg-open", url, NULL);
+        shown_command = g_strdup(url);
+        g_free(url);
+    } else if (type && !strcmp(type, "Application") && get(entry, "Exec")) {
+        args = command(entry, file);
+        shown_command = unescape(get(entry, "Exec"));
+        if (get(entry, "Path") && *get(entry, "Path"))
+            directory = unescape(get(entry, "Path"));
+    }
+    if (!directory)
+        directory = g_strdup(g_get_home_dir());
+    if (!shown_command)
+        result = answer(reply, "error", JAPANESE ? "起動できるアプリケーションの .desktop ファイルではありません。"
+                                                 : "It is not a .desktop file of an application that can be started.");
+    else if (!args) {
+        char *text = g_strdup_printf(JAPANESE ? "プログラムが見つかりません: %s" : "Its program was not found: %s", shown_command);
+        result = answer(reply, "error", text);
+        g_free(text);
+    } else if (!trusted && !trusted_entry(file))
+        result = answer(reply, "ask", shown_command);
+    else {
+        GError *error = NULL;
+        /* The session's debug channels are for its own logs. */
+        char **env = g_environ_unsetenv(g_get_environ(), "WINEDEBUG");
+        if (g_spawn_async(directory, args, env, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                          G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, &error))
+            result = answer(reply, "ok", "");
+        else {
+            result = answer(reply, "error", error->message);
+            g_error_free(error);
+        }
+        g_strfreev(env);
+    }
+    g_free(directory);
+    g_free(shown_command);
+    g_strfreev(args);
+    if (entry)
+        g_hash_table_destroy(entry);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     LOCALES = locale_names();
@@ -1666,6 +1769,8 @@ int main(int argc, char **argv)
     }
     if (argc == 4 && !strcmp(argv[1], "--icon"))
         return make_icon(argv[2], argv[3]) ? 0 : 1;
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--open"))
+        return open_entry(argv[2], argv[3], argc == 5 && !strcmp(argv[4], "trusted"));
     if (argc == 3 && !strcmp(argv[1], "--split-exec")) {
         char **args = split_exec(argv[2]);
         if (!args)
