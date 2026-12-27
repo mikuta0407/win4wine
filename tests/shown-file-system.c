@@ -1,7 +1,7 @@
 /*
- * The name of a drive's file system (Wine patch 0273): a program is told NTFS as
- * before, with access rights; the name that the shell's drive properties show is
- * Linux's own.
+ * The name of a drive's file system (Wine patch kernelbase-ntdll-external-shown-file-system): a
+ * program is told NTFS as before, with access rights; the name that the shell's drive properties show
+ * is Linux's own.
  *
  * Usage: shown-file-system-test.exe [DIRECTORY EXPECTED]...
  *   e.g. C:\ ext4 Z:\dev\shm tmpfs

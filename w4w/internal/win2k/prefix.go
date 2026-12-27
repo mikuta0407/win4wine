@@ -17,6 +17,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/win2kdefaults"
 	"win4wine/w4w/internal/winerun"
@@ -94,6 +95,15 @@ func (p *prefix) runWith(o runOpts, args ...string) int {
 }
 
 func (p *prefix) run(args ...string) { p.runWith(runOpts{}, args...) }
+
+// updateWine is the prefix's Wine update, once (shellprefix.UpdateWine); O
+// is for the wineboot it runs.
+func (p *prefix) updateWine(o runOpts) {
+	must(shellprefix.UpdateWine(p.path, p.wine, func(args ...string) error {
+		p.runWith(o, args...)
+		return nil
+	}))
+}
 
 // runUnchecked is Prefix.run(..., check=False).
 func (p *prefix) runUnchecked(args ...string) { p.runWith(runOpts{noCheck: true}, args...) }
@@ -193,7 +203,7 @@ func (p *prefix) placeFiles() {
 		place(filepath.Join(bridge, "xptray.exe"), filepath.Join(win2k, "xptray.exe"))
 	}
 	// Users and Passwords over the Linux users, as XP's User Accounts:
-	// Wine's netapi32 passes them to the provider (Wine patch 0281), which
+	// Wine's netapi32 passes them to the provider (Wine patch netapi32-local-accounts), which
 	// asks the "account" helper beside it. The applet runs in the 32-bit
 	// rundll32, so the provider is the 32-bit build.
 	for _, h := range binHelpers {
@@ -207,7 +217,7 @@ func (p *prefix) placeFiles() {
 		}
 	}
 	// Not hosted on its own any more: rundll32 runs the applets in
-	// win2k-rundll32.exe (Wine patch 0372).
+	// win2k-rundll32.exe (Wine patch rundll32-shell32-entry-points).
 	unlinkMissingOK(filepath.Join(win2k, "win2k-system.exe"))
 	if rundll := filepath.Join(p.system(), "rundll32.exe"); isFile(rundll) {
 		place(rundll, filepath.Join(win2k, "win2k-rundll32.exe"))

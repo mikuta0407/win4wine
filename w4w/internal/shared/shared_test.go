@@ -140,6 +140,68 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+// Wine's record of its update is the template's, whatever was in the prefix,
+// and none comes back with a shell; only the user's "disable" stays.
+func TestUpdateRecord(t *testing.T) {
+	p, a, b := templates(t)
+	const record = ".update-timestamp"
+	put(t, a, map[string]string{record: "1\n"})
+	put(t, b, map[string]string{record: "2\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "1\n")
+	put(t, a, map[string]string{record: "3\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "3\n")
+	put(t, p.Dir, map[string]string{record: "9\n"}) // another Wine, or a session that updated by itself
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "3\n")
+	put(t, p.Dir, map[string]string{record: "9\n"})
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "2\n")
+	put(t, a, map[string]string{record: "disable:w4w-update\n"}) // its stage was cut off
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "disable:w4w-update\n")
+	put(t, a, map[string]string{record: "4\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "4\n")
+	for _, shell := range []string{"a", "b"} {
+		if _, err := os.Lstat(p.stash(shell, record)); err == nil {
+			t.Errorf("the %s shell's %s was kept", shell, record)
+		}
+	}
+	put(t, p.Dir, map[string]string{record: "disable\n"})
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "disable\n")
+	put(t, p.Dir, map[string]string{record: "5\n"})
+	put(t, a, map[string]string{record: "disable\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "5\n")
+}
+
+// A manifest of an earlier version has the record as a file of the shell's:
+// it is not taken away or kept with it.
+func TestUpdateRecordOfOldManifest(t *testing.T) {
+	p, a, b := templates(t)
+	const record = ".update-timestamp"
+	put(t, a, map[string]string{record: "1\n"})
+	put(t, b, map[string]string{record: "2\n"})
+	use(t, p, "a", a)
+	var m Manifest
+	if err := readJSON(p.layer("a", "files.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := identify(filepath.Join(a, record))
+	m[record] = Entry{Path: record, ID: id}
+	if err := writeJSON(p.layer("a", "files.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "2\n")
+	if _, err := os.Lstat(p.stash("a", record)); err == nil {
+		t.Error("the record was kept for the shell's return")
+	}
+}
+
 // The power goes at any step of a change: the next start completes it.
 func TestInterrupted(t *testing.T) {
 	for stop := 1; ; stop++ {
@@ -464,8 +526,103 @@ func TestCase(t *testing.T) {
 		check(t, p.Dir, "drive_c/windows/resources/Themes/a.txt", "a")
 		use(t, p, "b", b)
 		check(t, p.Dir, "drive_c/windows/Resources/themes/A.TXT", "b")
-		check(t, p.Dir, "drive_c/windows/Resources/themes/mine.txt", "mine")
+		check(t, p.Dir, "drive_c/windows/Resources/themes/mine.txt", "(none)") // a's: TestThemes
 		check(t, p.Dir, "drive_c/windows/resources/Themes/a.txt", "(none)")
+		use(t, p, "a", a)
+		check(t, p.Dir, "drive_c/windows/resources/Themes/mine.txt", "mine")
+	}
+}
+
+// A visual style that the user added is there in the shell that it was added
+// in: another shell would list it as one of its own. A wallpaper is everywhere.
+func TestThemes(t *testing.T) {
+	const dir = "drive_c/windows/Resources/Themes/"
+	p, a, b := templates(t)
+	put(t, a, map[string]string{dir + "Luna/luna.msstyles": "luna", dir + "luna.theme": "luna"})
+	put(t, b, map[string]string{dir + "Aero/aero.msstyles": "aero"})
+	use(t, p, "a", a)
+	put(t, p.Dir, map[string]string{dir + "Water/Water.msstyles": "water", dir + "Water.theme": "water",
+		dir + "Both.theme": "of a", "drive_c/windows/Web/Wallpaper/mine.jpg": "mine"})
+	for i := 0; i < 2; i++ {
+		use(t, p, "b", b)
+		check(t, p.Dir, dir+"Water/Water.msstyles", "(none)")
+		check(t, p.Dir, dir+"Water.theme", "(none)")
+		check(t, p.Dir, dir+"Aero/aero.msstyles", "aero")
+		check(t, p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg", "mine")
+		if i == 0 {
+			check(t, p.Dir, dir+"Both.theme", "(none)")
+			put(t, p.Dir, map[string]string{dir + "Glass/Glass.msstyles": "glass", dir + "Both.theme": "of b"})
+		}
+		check(t, p.Dir, dir+"Both.theme", "of b")
+		use(t, p, "a", a)
+		check(t, p.Dir, dir+"Water/Water.msstyles", "water")
+		check(t, p.Dir, dir+"Water.theme", "water")
+		check(t, p.Dir, dir+"Both.theme", "of a")
+		check(t, p.Dir, dir+"Glass/Glass.msstyles", "(none)")
+		check(t, p.Dir, dir+"luna.theme", "luna")
+	}
+	use(t, p, "b", b)
+	check(t, p.Dir, dir+"Glass/Glass.msstyles", "glass")
+}
+
+// The visual styles and wallpapers of an old prefix come too, also from one
+// that was imported when they were left out.
+func TestImportLooks(t *testing.T) {
+	const dir = "drive_c/windows/Resources/Themes/"
+	p, a, b := templates(t)
+	put(t, a, map[string]string{dir + "luna.theme": "luna"})
+	old := filepath.Join(filepath.Dir(a), "old")
+	put(t, old, map[string]string{"system.reg": hive(""), "user.reg": hive("\n[Look] 1\n\"c\"=\"old\"\n"),
+		dir + "luna.theme": "an old luna", dir + "Water/Water.msstyles": "water", "drive_c/windows/Web/Wallpaper/mine.jpg": "mine",
+		// Wine's own folder beside XP's, as v0.20's prefixes have them
+		"drive_c/windows/resources/themes/Whistler.theme": "whistler", "drive_c/windows/resources/themes/both.theme": "used",
+		dir + "both.theme": "not used", "drive_c/windows/resources/themes/luna.theme": "wine's luna",
+		"drive_c/App/app.exe": "app"})
+	use(t, p, "a", a)
+	use(t, p, "b", b)
+	if err := writeJSON(p.in("import.json"), []pending{{Shell: "a", Template: a, Old: old, Done: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := p.Prepare("b", b); err != nil {
+			t.Fatal(err)
+		}
+		check(t, p.Dir, dir+"Water/Water.msstyles", "(none)")
+		check(t, p.Dir, "drive_c/App/app.exe", "(none)") // uninstalled since
+		if i == 0 {
+			check(t, p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg", "mine")
+			os.Remove(filepath.Join(p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg")) // deleted: it does not come back
+		}
+	}
+	check(t, p.Dir, "drive_c/windows/Web/Wallpaper/mine.jpg", "(none)")
+	use(t, p, "a", a)
+	check(t, p.Dir, dir+"Water/Water.msstyles", "water")
+	check(t, p.Dir, dir+"luna.theme", "luna")
+	check(t, p.Dir, dir+"Whistler.theme", "whistler")
+	check(t, p.Dir, dir+"both.theme", "used")
+	if c := value(t, p.Dir, "Look", `"c"`); c != `"a"` {
+		t.Errorf("c is %s", c)
+	}
+	// A new import takes them with the rest.
+	q := Prefix{filepath.Join(filepath.Dir(a), "q")}
+	if _, err := q.Import("a", a, old); err != nil {
+		t.Fatal(err)
+	}
+	check(t, q.Dir, dir+"Water/Water.msstyles", "water")
+	check(t, q.Dir, dir+"Whistler.theme", "whistler")
+	check(t, q.Dir, dir+"both.theme", "used")
+	check(t, q.Dir, "drive_c/App/app.exe", "app")
+	// One without any is left alone: the shell stays.
+	put(t, old, map[string]string{"system.reg": hive("")})
+	os.RemoveAll(filepath.Join(old, "drive_c/windows"))
+	if err := writeJSON(p.in("import.json"), []pending{{Shell: "b", Template: b, Old: old, Done: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.importLooks("b", b, old); err != nil || got.Files != 0 {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if active, _ := p.Active(); active != "a" {
+		t.Errorf("%s is active", active)
 	}
 }
 

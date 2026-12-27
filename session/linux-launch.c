@@ -25,7 +25,12 @@
  * autoplay.exe --watch runs it). PATH is the
  * rest of the command line, as for --terminal. iso-mount beside this program
  * (session/iso-mount.c) asks UDisks2 and writes what came of it into a file;
- * Wine's mountmgr.sys, which follows UDisks2, gives the disc a drive letter. */
+ * Wine's mountmgr.sys, which follows UDisks2, gives the disc a drive letter.
+ *
+ * linux-launch.exe --desktop PATH starts the .desktop file PATH, "Open" on such
+ * files, through desktop-entry beside this program (session/linux-apps.c
+ * --open). It shows the command and asks first when the file is neither
+ * executable nor an installed application's: one from the web can run anything. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -464,11 +469,80 @@ static int mount_iso(WCHAR *path)
     return not_mounted(message);
 }
 
+/* Run HELPER beside this program for the Unix file IMAGE; its answer in RESULT. */
+static BOOL ask_helper(const WCHAR *helper_name, const char *image, const char *option, char *result, DWORD size)
+{
+    static WCHAR line[20000];
+    WCHAR script[MAX_PATH], temp[MAX_PATH], answer[MAX_PATH];
+    char *helper = NULL, *reply = NULL;
+    DWORD length = GetModuleFileNameW(NULL, script, MAX_PATH);
+    BOOL done = FALSE;
+
+    if (length && length < MAX_PATH - 24 && wcsrchr(script, '\\'))
+    {
+        wcscpy(wcsrchr(script, '\\') + 1, helper_name);
+        helper = unix_name(script);
+    }
+    if (GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"w4w", 0, answer)) reply = unix_name(answer);
+    wcscpy(line, L"/usr/bin/env -u WINEDEBUG");
+    if (helper && reply && append_argument(line, 20000, helper) && append_argument(line, 20000, image) &&
+        append_argument(line, 20000, reply) && (!option || append_argument(line, 20000, option)) &&
+        !start(line, L"C:\\"))
+        done = read_result(answer, result, size);
+    if (reply) DeleteFileW(answer);
+    return done;
+}
+
+static int desktop_entry(WCHAR *path)
+{
+    static char result[8192];
+    static WCHAR text[6000], message[7000];
+    WCHAR full[MAX_PATH], *name;
+    char *image = NULL, *rest, *end;
+    DWORD size;
+    BOOL answered;
+
+    path = unquoted(path);
+    if (!*path) return 2;
+    size = GetFullPathNameW(path, MAX_PATH, full, NULL);
+    if (size && size < MAX_PATH && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) image = unix_name(full);
+    name = image && wcsrchr(full, '\\') ? wcsrchr(full, '\\') + 1 : path;
+    answered = image && ask_helper(L"desktop-entry", image, NULL, result, sizeof(result));
+    if (answered && !strncmp(result, "ask\n", 4))
+    {
+        rest = result + 4;
+        if ((end = strrchr(rest, '\n'))) *end = 0;
+        if (!MultiByteToWideChar(CP_UTF8, 0, rest, -1, text, 4000)) wcscpy(text, L"?");
+        _snwprintf(message, 7000, T("%.400ls is not marked as a program. If you did not make it yourself or do not trust "
+                                    "where it comes from, do not start it.\n\nIt runs:\n%.3000ls\n\nStart it?",
+                                    "%.400ls には実行の許可が付いていません。自分で作ったものでない場合や、入手元を信頼できない"
+                                    "場合は、起動しないでください。\n\n実行する内容:\n%.3000ls\n\n起動しますか?"), name, text);
+        message[6999] = 0;
+        if (MessageBoxW(NULL, message, T("Linux Application", "Linux アプリケーション"),
+                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND) != IDYES)
+        {
+            HeapFree(GetProcessHeap(), 0, image);
+            return 0;
+        }
+        answered = ask_helper(L"desktop-entry", image, "trusted", result, sizeof(result));
+    }
+    if (image) HeapFree(GetProcessHeap(), 0, image);
+    if (answered && !strncmp(result, "ok\n", 3)) return 0;
+    rest = answered && !strncmp(result, "error\n", 6) ? result + 6 : NULL;
+    if (!rest || !MultiByteToWideChar(CP_UTF8, 0, rest, -1, text, 4000))
+        wcscpy(text, T("There was no answer.", "応答がありませんでした。"));
+    _snwprintf(message, 7000, T("%.400ls could not be started:\n\n%ls", "%.400ls を起動できませんでした:\n\n%ls"), name, text);
+    message[6999] = 0;
+    MessageBoxW(NULL, message, T("Linux Application", "Linux アプリケーション"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return 1;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int show)
 {
     static const WCHAR unreachable_option[] = L"--unreachable ";
     static const WCHAR terminal_option[] = L"--terminal ";
     static const WCHAR mount_option[] = L"--mount-iso ";
+    static const WCHAR desktop_option[] = L"--desktop ";
     /* The XP session's debug channels are for its own logs, not for Linux programs. */
     static const WCHAR prefix[] = L"/usr/bin/env -u WINEDEBUG ";
     WCHAR *rest = arguments(GetCommandLineW()), *line;
@@ -481,6 +555,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int s
         return terminal(rest + wcslen(terminal_option));
     if (!wcsncmp(rest, mount_option, wcslen(mount_option)))
         return mount_iso(rest + wcslen(mount_option));
+    if (!wcsncmp(rest, desktop_option, wcslen(desktop_option)))
+        return desktop_entry(rest + wcslen(desktop_option));
     if (!*rest || !(line = malloc(length * sizeof(WCHAR)))) return 2;
     wcscpy(line, prefix);
     wcscat(line, rest);

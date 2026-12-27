@@ -4,8 +4,8 @@
  * computer's accounts with netapi32's NetUser*, NetLocalGroup* and
  * NetUserGetLocalGroups, and names their SIDs with advapi32's LookupAccount*.
  * Wine's netapi32 passes those calls for the local computer to this DLL
- * (patch 0281), named by the value AccountProvider of HKLM\Software\win4wine,
- * and advapi32 asks it for names of accounts (patch 0282).
+ * (patch netapi32-local-accounts), named by the value AccountProvider of HKLM\Software\win4wine,
+ * and advapi32 asks it for names of accounts (patch advapi32-local-account-names).
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
  * or nologin's, as those of earlier versions have: for sharing only

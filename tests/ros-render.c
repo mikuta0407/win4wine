@@ -6,7 +6,8 @@
  * STATE is a JSON object: "page" (welcome, logon, shutdown, locked, unlock or
  * none), "user", "domain", "password", "focus" and "pressed" (controls' ids),
  * "caret", "message" [title, text] or "message_strings" (the numbers of
- * msgina's strings), "action", "can_sleep", "lock_message";
+ * msgina's strings), "action", "can_sleep", "lock_message" or "lock_names"
+ * [computer, user] (msgina's IDS_LOCKMSG with them);
  * what is left out is as a new screen has it. It prints, as JSON, the dialog's
  * outer rectangle and client origin, its caption's length, the banner's width,
  * the controls that Tab visits, and with "points" [[x, y]] the control at each.
@@ -68,6 +69,17 @@ int main(int argc, char **argv)
     if (json_get(state, "lock_message")) {
         g_free(s->lock_message);
         s->lock_message = g_strdup(json_str(state, "lock_message", ""));
+    }
+    if ((v = json_get(state, "lock_names")) && v->type == J_ARRAY && v->items->len == 2) {
+        char *format = ros_string(assets, ROS_IDS_LOCKMSG);
+        char **parts = g_strsplit(format, "%s", 3);
+        Json *computer = v->items->pdata[0], *user = v->items->pdata[1];
+        g_free(s->lock_message);
+        s->lock_message = g_strconcat(parts[0], parts[1] ? computer->string : "", parts[1] ? parts[1] : "",
+                                      parts[1] && parts[2] ? user->string : "", parts[1] && parts[2] ? parts[2] : "",
+                                      NULL);
+        g_strfreev(parts);
+        g_free(format);
     }
 
     cairo_surface_t *surface = ros_render(s, width, height);

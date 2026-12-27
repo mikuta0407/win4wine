@@ -4,16 +4,7 @@
  * the separators of shell32's MENUEX menus and Wine 0. Public user32 calls
  * only; the resources are built in memory, as an RC compiler writes them. */
 #include <windows.h>
-#include <stdio.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, lstrlenA(text), &written, NULL);
-}
+#include "probe-output.h"
 
 static void dump(const char *name, HMENU menu)
 {
@@ -46,23 +37,12 @@ static WORD *item_ex(WORD *p, DWORD type, DWORD state, DWORD id, WORD flags, con
     return p;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
     static WORD ex[256], old[128];
     WORD *p;
     HMENU menu;
-    if (argc > 1)
-    {
-        int serial = !lstrcmpiA(argv[1], "COM1");
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, serial ? OPEN_EXISTING : CREATE_ALWAYS, 0, NULL);
-        if (serial && out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200; dcb.ByteSize = 8; dcb.Parity = NOPARITY; dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     emit("MENUSEPARATOR\r\n");
 
     /* MENUEX: item, separator (state 0), separator with id, grayed item, separator stated disabled, last item. */
@@ -102,6 +82,5 @@ int main(int argc, char **argv)
     dump("functions", menu);
     DestroyMenu(menu);
     emit("MENUSEPARATOR complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     return 0;
 }

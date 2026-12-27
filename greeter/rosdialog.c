@@ -196,7 +196,7 @@ static int text_height(RosScreen *s)
 typedef struct {
     const guint8 *color;   /* NULL: the text's */
     gboolean bold, center, wrap;
-    int width, height;     /* -1: none */
+    int width, height;     /* -1: none; a wrapped text's height is where it ends, with "..." */
 } Style;
 #define STYLE ((Style){NULL, FALSE, FALSE, FALSE, -1, -1})
 
@@ -215,8 +215,33 @@ static int text_at(RosScreen *s, cairo_t *cr, const char *text, int x, int y, St
     if (style.height >= 0 && !style.wrap)
         y += floor_div(style.height - extent.height, 2);
     classic_rgb(cr, style.color ? style.color : CLASSIC_TEXT);
-    cairo_move_to(cr, x, y);
-    pango_cairo_show_layout(cr, layout);
+    if (style.wrap && style.width > 0 && style.height > 0) {
+        /* A static control's lines are the font's height apart (also those with letters
+         * of another font, which Pango alone puts further apart), as many as end inside
+         * the height and at least one; where there are more, the last of them is the rest
+         * of the text on one line, ending with "...". */
+        int count = pango_layout_get_line_count(layout), fit = CLAMP(style.height / s->base_y, 1, count);
+        int baseline = PANGO_PIXELS(pango_layout_get_baseline(layout));
+        for (int i = 0; i < fit; i++) {
+            PangoLayoutLine *line = pango_layout_get_line_readonly(layout, i);
+            PangoLayout *rest = NULL;
+            if (i == fit - 1 && fit < count) {
+                char *joined = g_strdup(pango_layout_get_text(layout) + line->start_index);
+                rest = pango_layout_copy(layout);
+                pango_layout_set_text(rest, g_strdelimit(joined, "\r\n", ' '), -1);
+                pango_layout_set_ellipsize(rest, PANGO_ELLIPSIZE_END);
+                line = pango_layout_get_line_readonly(rest, 0);
+                g_free(joined);
+            }
+            cairo_move_to(cr, x, y + baseline + i * s->base_y);
+            pango_cairo_show_layout_line(cr, line);
+            if (rest)
+                g_object_unref(rest);
+        }
+    } else {
+        cairo_move_to(cr, x, y);
+        pango_cairo_show_layout(cr, layout);
+    }
     g_object_unref(layout);
     return extent.width;
 }
@@ -443,6 +468,11 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
         return;
     ros_geometry(s, width, height, &outer, &cx, &cy);
     window(s, cr, outer.x, outer.y, outer.w, outer.h, t->caption);
+    /* As a window's controls, nothing is drawn outside the client area. */
+    int client_w = outer.w - 2 * FRAME;
+    cairo_save(cr);
+    cairo_rectangle(cr, cx, cy, client_w, outer.y + outer.h - FRAME - cy);
+    cairo_clip(cr);
     for (int i = 0; i < t->count; i++) {
         const ResControl *c = &t->controls[i];
         Rect r = place(s, c);
@@ -472,6 +502,19 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
             gboolean message = id == ROS_IDC_LOCKED_MESSAGE || id == ROS_IDC_UNLOCK_MESSAGE;
             char *described = id == ROS_IDC_DESCRIPTION ? ros_string(s->assets, s->actions[s->action][1]) : NULL;
             style.width = pw, style.wrap = id == ROS_IDC_DESCRIPTION || message;
+            if (message) {
+                /* The Japanese templates' field is wider than its dialog, or reaches below
+                 * the next controls' top: the lines break inside the dialog, a dialog's
+                 * 7-unit margin from its edge, and names too long for the field end with
+                 * "..." above the control below. */
+                style.width = MIN(pw, client_w - r.x - muldiv(7, s->base_x, 4));
+                style.height = ph;
+                for (int k = 0; k < t->count; k++) {
+                    Rect below = place(s, &t->controls[k]);
+                    if (below.y > r.y && below.x < r.x + style.width && below.x + below.w > r.x)
+                        style.height = MIN(style.height, below.y - r.y);
+                }
+            }
             text_at(s, cr, described ? described : message ? s->lock_message : c->label, px, py, style);
             g_free(described);
         } else if (is_kind(c, "edit")) {
@@ -480,10 +523,21 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
             gboolean user = id == ROS_IDC_USERNAME || id == ROS_IDC_UNLOCK_USERNAME;
             char *stars = g_strnfill((gsize)g_utf8_strlen(s->password->str, -1), '*');
             const char *value = user ? s->user->str : stars;
-            /* A single-line edit's text starts below its 2-pixel border and 1-pixel margin. */
-            int end = *value ? text_at(s, cr, value, px + 4, py + 3, style) : 0;
+            /* A single-line edit's text starts below its 2-pixel border and 1-pixel margin,
+             * and scrolls so that the caret at its end shows (ES_AUTOHSCROLL). */
+            PangoLayout *probe = layout_of(s, cr, value, FALSE);
+            PangoRectangle extent;
+            pango_layout_get_pixel_extents(probe, NULL, &extent);
+            g_object_unref(probe);
+            int end = *value ? extent.width : 0, scroll = MAX(0, end - (pw - 8));
+            cairo_save(cr);
+            cairo_rectangle(cr, px + 2, py + 2, pw - 4, ph - 4);
+            cairo_clip(cr);
+            if (*value)
+                text_at(s, cr, value, px + 4 - scroll, py + 3, style);
             if (s->focus == id && s->caret && !s->message)
-                classic_fill(cr, CLASSIC_TEXT, px + 4 + end, py + 3, 1, s->base_y);
+                classic_fill(cr, CLASSIC_TEXT, px + 4 - scroll + end, py + 3, 1, s->base_y);
+            cairo_restore(cr);
             g_free(stars);
         } else if (is_kind(c, "combobox")) {
             ph = s->base_y + 8;   /* the selection field's height */
@@ -500,6 +554,9 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
             char *value = id == ROS_IDC_DOMAIN ? g_strdup(s->domain) : ros_string(s->assets, s->actions[s->action][0]);
             int field_w = pw - arrow - 6;
             style.height = ph;
+            cairo_save(cr);   /* a long computer's name stops at the arrow */
+            cairo_rectangle(cr, px + 2, py + 2, field_w + 2, ph - 4);
+            cairo_clip(cr);
             if (s->focus == id && !s->message) {
                 classic_fill(cr, CLASSIC_SELECTION, px + 3, py + 3, field_w, ph - 6);
                 style.color = CLASSIC_HIGHLIGHT;
@@ -507,6 +564,7 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
                 classic_focus_rect(cr, px + 3, py + 3, field_w, ph - 6);
             } else
                 text_at(s, cr, value, px + 4, py, style);
+            cairo_restore(cr);
             g_free(value);
         } else if (is_kind(c, "button")) {
             gboolean is_default = c->style & 1;   /* BS_DEFPUSHBUTTON */
@@ -525,6 +583,7 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
                 classic_focus_rect(cr, px + 4, py + 4, pw - 8, ph - 8);
         }
     }
+    cairo_restore(cr);
 }
 
 /* A message box (MB_ICONERROR style without the icon) over the logon dialog. */

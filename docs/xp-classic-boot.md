@@ -15,7 +15,7 @@ downloaded ready built. Run only on the patched checkout, which is no release, i
 source (hours, and 40 GB or more of disk).
 
 ```sh
-git clone https://github.com/mikuta0407/win4wine ~/win4wine
+git clone https://github.com/win4wine/win4wine ~/win4wine
 cd ~/win4wine
 git checkout v0.21.0
 scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter

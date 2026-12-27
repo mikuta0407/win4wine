@@ -6,7 +6,8 @@
  * picture and "(Not Responding)" in the title, which can be moved, minimized
  * and closed. Closing it asks with XP's "End Program" dialog, XP's own
  * template and texts (winsrv.dll, dialog 10 and its message table), whether
- * to end the program.
+ * to end the program. The other shells have no such file: Windows 2000 and
+ * ReactOS get the same dialog from here, Windows 7 its task dialog.
  *
  * The WM pings a window when the user turns to it and lists those that do
  * not answer within a second in hung.tsv ("XID HWND CLOSES ACTIVE": CLOSES
@@ -20,10 +21,19 @@
  * holds the mouse, so that no click reaches the WM: such a loop is watched
  * from its start (WinEvents). Nothing is polled while all programs answer.
  *
- * Wine's user32 (0239) posts to the window Win4WineHungWindows: WM_APP for
+ * Wine's user32 (user32-hung-windows) posts to the window Win4WineHungWindows: WM_APP for
  * EndTask ("Close" on a hung window's taskbar button, "End Task" in Task
  * Manager), WM_APP + 1 for a window that SwitchToThisWindow (the taskbar) got
  * no answer from.
+ *
+ * A Linux window's frame is the proxy's own window, which always answers.
+ * EndTask for it asks the window to close as the frame's close button does.
+ * The WM pings a Linux window that it asks to close, if the window answers
+ * pings, and lists one that does not in hung.tsv with HWND 0. "End Program"
+ * shows for one that is listed, or that is still there after CLOSE_TIMEOUT,
+ * and "End Now" has the WM end the window's Linux process (the frame's
+ * property Win4WineUnixPid). Without a known process it is refused as the
+ * shell's windows are. The proxy's process is never ended.
  *
  * All of this has a thread of its own, which never waits for another one:
  * the rest of the proxy and the ghosts do not hold each other up. */
@@ -37,6 +47,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "hung.h"
+#include <commctrl.h>
 
 #define WM_HUNG_CHANGED (WM_APP + 2)
 #define CHECK_TIMER 1
@@ -125,6 +136,30 @@ void hung_changed(void)
     if (helper) PostMessageW(helper, WM_HUNG_CHANGED, 0, 0);
 }
 
+/* The X window that HWND is the proxy's frame of, or 0: a Linux window. */
+static unsigned long frame_xid(HWND hwnd)
+{
+    WCHAR name[32];
+    if (!hwnd || window_process(hwnd) != GetCurrentProcessId() || !GetClassNameW(hwnd, name, ARRAYSIZE(name)) ||
+        wcscmp(name, L"Win4WineProxy"))
+        return 0;
+    return (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+}
+
+static HWND find_frame(unsigned long xid)
+{
+    HWND hwnd = NULL;
+    while (xid && (hwnd = FindWindowExW(NULL, hwnd, L"Win4WineProxy", NULL)))
+        if (frame_xid(hwnd) == xid) return hwnd;
+    return NULL;
+}
+
+/* The Linux process of a frame's window, or 0 when it is not known. */
+static unsigned long unix_pid(HWND hwnd)
+{
+    return (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"Win4WineUnixPid");
+}
+
 static struct ghost *find_ghost(HWND hung, HWND window)
 {
     unsigned i;
@@ -135,9 +170,17 @@ static struct ghost *find_ghost(HWND hung, HWND window)
 
 static const struct listed *find_listed(HWND hwnd)
 {
+    unsigned long xid = frame_xid(hwnd);
     unsigned i;
-    for (i = 0; i < listed_count; ++i) if (listed[i].hwnd == hwnd) return &listed[i];
+    for (i = 0; i < listed_count; ++i)
+        if (xid ? !listed[i].hwnd && listed[i].xid == xid : hwnd && listed[i].hwnd == hwnd) return &listed[i];
     return NULL;
+}
+
+/* A Linux window hangs when it leaves the WM's ping; nothing else is known of it. */
+static BOOL hangs(HWND hwnd)
+{
+    return frame_xid(hwnd) ? find_listed(hwnd) != NULL : IsHungAppWindow(hwnd);
 }
 
 static void read_listed(void)
@@ -161,6 +204,8 @@ static void read_listed(void)
         for (i = 0; i < before_count; ++i) if (before[i].hwnd == entry->hwnd) entry->since = before[i].since;
     }
     fclose(file);
+    /* A window that answered since counts its closes from the start again. */
+    for (i = 0; i < ARRAYSIZE(closed); ++i) if (closed[i].hwnd && !find_listed(closed[i].hwnd)) closed[i].hwnd = NULL;
 }
 
 static void write_ghosts(void)
@@ -195,14 +240,21 @@ static HICON hung_icon(HWND hwnd, BOOL small_icon)
     WCHAR path[MAX_PATH + 40];
     WIN32_FILE_ATTRIBUTE_DATA attrs;
     HICON icon = NULL;
+    unsigned long xid = frame_xid(hwnd);
+    DWORD_PTR own = 0;
     swprintf(path, ARRAYSIZE(path), L"%ls\\icon-%lx%ls.argb", directory,
-             (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window"), small_icon ? L"-small" : L"");
+             xid ? xid : (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window"),
+             small_icon ? L"-small" : L"");
     if (GetFileAttributesExW(path, GetFileExInfoStandard, &attrs) && !attrs.nFileSizeHigh &&
         attrs.nFileSizeLow <= 12 + 256 * 256 * 4)
         icon = read_icon(path, attrs.nFileSizeLow);
     if (!icon)
     {
         HICON shared = small_icon ? (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM) : NULL;
+        /* A frame has its window's icon, and the proxy's thread answers. */
+        if (xid && SendMessageTimeoutW(hwnd, WM_GETICON, small_icon ? ICON_SMALL : ICON_BIG, 0, SMTO_ABORTIFHUNG, 200,
+                                       &own) && own)
+            shared = (HICON)own;
         if (!shared) shared = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
         if (!shared) shared = LoadIconW(NULL, IDI_APPLICATION);
         icon = CopyIcon(shared);
@@ -211,6 +263,12 @@ static HICON hung_icon(HWND hwnd, BOOL small_icon)
 }
 
 /* ---- "End Program" ------------------------------------------------------ */
+
+/* The texts without XP's file, in the session's language. */
+static const WCHAR *words(const WCHAR *english, const WCHAR *japanese)
+{
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE ? japanese : english;
+}
 
 static const WCHAR *reason_text(DWORD id, const WCHAR *fallback, WCHAR *text, DWORD size)
 {
@@ -227,16 +285,29 @@ static void window_title(HWND hwnd, WCHAR *title, int size)
 }
 
 /* The shell's windows belong to the session, as do the proxy's: the
- * supervisor starts Wine anew without them, which ends every program. */
+ * supervisor starts Wine anew without them, which ends every program. A
+ * Linux window's frame stands for a process of its own, if that is known. */
 static BOOL locked(HWND hwnd)
 {
     DWORD pid = window_process(hwnd);
+    if (frame_xid(hwnd)) return unix_pid(hwnd) <= 1;
     return !pid || pid == GetCurrentProcessId() || pid == window_process(GetShellWindow());
 }
 
 static void end_now(HWND hwnd)
 {
-    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, window_process(hwnd));
+    unsigned long xid = frame_xid(hwnd);
+    HANDLE process;
+    if (xid || window_process(hwnd) == GetCurrentProcessId())
+    {
+        /* Never this process: the WM ends the Linux one, if the window's is
+         * still the one that the frame has now. */
+        unsigned long pid = xid ? unix_pid(hwnd) : 0;
+        fprintf(stderr, "end program: frame %p, window %lx, Linux process %lu\n", (void *)hwnd, xid, pid);
+        if (pid > 1) kill_command(xid, pid);
+        return;
+    }
+    process = OpenProcess(PROCESS_TERMINATE, FALSE, window_process(hwnd));
     fprintf(stderr, "end program: window %p, process %lu\n", (void *)hwnd, window_process(hwnd));
     if (!process || !TerminateProcess(process, 1))
         fprintf(stderr, "end program: failed, error %lu\n", GetLastError());
@@ -278,8 +349,10 @@ static INT_PTR CALLBACK end_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
         window_title(e->hwnd, title + wcslen(title), 256);
         SetWindowTextW(dialog, title);
         SetDlgItemTextW(dialog, IDC_REASON, e->responding
-            ? reason_text(MSG_WAITING, L"The program is waiting for a response from you.", text, ARRAYSIZE(text))
-            : reason_text(MSG_NOT_RESPONDING, L"This program is not responding.", text, ARRAYSIZE(text)));
+            ? reason_text(MSG_WAITING, words(L"The program is waiting for a response from you.",
+                                             L"プログラムはユーザーの応答を待っています。"), text, ARRAYSIZE(text))
+            : reason_text(MSG_NOT_RESPONDING, words(L"This program is not responding.",
+                                                    L"このプログラムは応答していません。"), text, ARRAYSIZE(text)));
         MapDialogRect(dialog, &place);
         icon = CreateWindowExW(0, L"Static", NULL, WS_CHILD | WS_VISIBLE | SS_ICON, place.left, place.top, 32, 32,
                                dialog, NULL, NULL, NULL);
@@ -300,6 +373,121 @@ static INT_PTR CALLBACK end_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
+/* A dialog template in memory: words, each control on a multiple of four bytes. */
+static void put_text(WORD **at, const WCHAR *text)
+{
+    do *(*at)++ = *text; while (*text++);
+}
+
+static void put_control(WORD **at, DWORD style, int x, int y, int cx, int cy, int id, WORD class, const WCHAR *text)
+{
+    DLGITEMTEMPLATE item = {WS_CHILD | WS_VISIBLE | style, 0, x, y, cx, cy, id};
+    *at = (WORD *)(((ULONG_PTR)*at + 3) & ~(ULONG_PTR)3);
+    memcpy(*at, &item, sizeof(item));
+    *at += sizeof(item) / sizeof(WORD);
+    *(*at)++ = 0xffff;
+    *(*at)++ = class;
+    put_text(at, text);
+    *(*at)++ = 0;
+}
+
+/* The "End Program" dialog, laid out as winsrv.dll's, from that file or from here. */
+static HWND create_dialog(HWND owner, struct ending *e)
+{
+    enum { BUTTON = 0x80, STATIC = 0x82 };
+    static DWORD buffer[512];
+    DLGTEMPLATE box = {WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT | DS_NOIDLEMSG,
+                       0, 5, 20, 20, 232, 134};
+    WORD *at = (WORD *)buffer;
+    if (winsrv) return CreateDialogParamW(winsrv, MAKEINTRESOURCEW(IDD_END_PROGRAM), owner, end_proc, (LPARAM)e);
+    memcpy(at, &box, sizeof(box));
+    at += sizeof(box) / sizeof(WORD);
+    *at++ = 0; /* no menu, the dialog class */
+    *at++ = 0;
+    put_text(&at, words(L"End Program - ", L"プログラムの終了 - "));
+    *at++ = 8;
+    put_text(&at, L"MS Shell Dlg");
+    put_control(&at, SS_LEFT | WS_GROUP, 36, 8, 185, 16, IDC_REASON, STATIC, L"");
+    put_control(&at, SS_LEFT | WS_GROUP, 36, 32, 185, 16, IDC_REASON + 1, STATIC,
+                words(L"To go back and check the status of the program, click Cancel.",
+                      L"プログラムの状態を確かめるには、[キャンセル] をクリックしてください。"));
+    put_control(&at, SS_LEFT | WS_GROUP, 36, 60, 185, 30, 0xffff, STATIC,
+                words(L"If you end the program now, you will lose any unsaved data. To end it now, click End Now.",
+                      L"今すぐ終了すると、保存していないデータは失われます。終了するには、[すぐに終了] を"
+                      L"クリックしてください。"));
+    put_control(&at, WS_TABSTOP | BS_PUSHBUTTON, 123, 112, 46, 14, IDC_END_NOW, BUTTON, words(L"&End Now", L"すぐに終了(&E)"));
+    put_control(&at, WS_TABSTOP | BS_DEFPUSHBUTTON, 175, 112, 46, 14, IDCANCEL, BUTTON, words(L"Cancel", L"キャンセル"));
+    return CreateDialogIndirectParamW(NULL, (DLGTEMPLATE *)buffer, owner, end_proc, (LPARAM)e);
+}
+
+/* Windows 7's: a task dialog with two choices. FALSE when it cannot be shown.
+ * This program has no manifest of its own; Wine's comdlg32 has one for Common
+ * Controls 6 (resource 123), which has task dialogs. */
+static HRESULT CALLBACK task_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR data)
+{
+    struct ending *e = find_ending((HWND)data, NULL);
+    (void)wp; (void)lp;
+    if (msg == TDN_CREATED && e)
+    {
+        e->dialog = dialog;
+        SetWindowLongW(dialog, GWL_EXSTYLE, GetWindowLongW(dialog, GWL_EXSTYLE) | WS_EX_APPWINDOW);
+        SwitchToThisWindow(dialog, TRUE);
+    }
+    return S_OK;
+}
+
+static BOOL end_task_dialog(HWND hwnd, HWND owner, const WCHAR *title)
+{
+    HRESULT (WINAPI *show)(const TASKDIALOGCONFIG *, int *, int *, BOOL *) = NULL;
+    TASKDIALOG_BUTTON buttons[] = {
+        {IDC_END_NOW, words(L"Close the program", L"プログラムを終了します")},
+        {IDCANCEL, words(L"Wait for the program to respond", L"プログラムの応答を待ちます")},
+    };
+    TASKDIALOGCONFIG config = {.cbSize = sizeof(config)};
+    ACTCTXW manifest = {.cbSize = sizeof(manifest)};
+    HMODULE module = LoadLibraryW(L"comdlg32.dll"), controls;
+    WCHAR text[512];
+    HANDLE context;
+    ULONG_PTR cookie;
+    int pressed = 0;
+    BOOL shown = FALSE;
+
+    if (!module) return FALSE;
+    manifest.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    manifest.hModule = module;
+    manifest.lpResourceName = MAKEINTRESOURCEW(123);
+    context = CreateActCtxW(&manifest);
+    if (context == INVALID_HANDLE_VALUE) return FALSE;
+    if (ActivateActCtx(context, &cookie))
+    {
+        if ((controls = LoadLibraryW(L"comctl32.dll")))
+            show = (HRESULT (WINAPI *)(const TASKDIALOGCONFIG *, int *, int *, BOOL *))(void *)
+                GetProcAddress(controls, "TaskDialogIndirect");
+        swprintf(text, ARRAYSIZE(text), words(L"%ls is not responding", L"%ls は応答していません"), title);
+        config.hwndParent = owner;
+        config.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+        config.pszWindowTitle = L"Microsoft Windows";
+        config.pszMainInstruction = text;
+        config.pszContent = words(L"If you close the program, you might lose information.",
+                                  L"プログラムを閉じると、情報が失われる可能性があります。");
+        config.cButtons = ARRAYSIZE(buttons);
+        config.pButtons = buttons;
+        config.pfCallback = task_proc;
+        config.lpCallbackData = (LONG_PTR)hwnd;
+        shown = show && SUCCEEDED(show(&config, &pressed, NULL, NULL));
+        DeactivateActCtx(0, cookie);
+    }
+    ReleaseActCtx(context);
+    if (pressed == IDC_END_NOW) end_now(hwnd);
+    return shown;
+}
+
+static BOOL shell_is_win7(void)
+{
+    WCHAR shell[16];
+    return GetEnvironmentVariableW(L"WIN4WINE_SHELL", shell, ARRAYSIZE(shell)) == 4 && !_wcsicmp(shell, L"win7");
+}
+
 static void end_program(HWND hwnd, BOOL responding)
 {
     struct ghost *ghost = find_ghost(hwnd, NULL);
@@ -309,9 +497,11 @@ static void end_program(HWND hwnd, BOOL responding)
 
     if (locked(hwnd))
     {
+        /* Asked once: the message box below runs the timer's checks. */
+        if ((e = find_ending(hwnd, NULL)) && !e->dialog) memset(e, 0, sizeof(*e));
         window_title(hwnd, title, ARRAYSIZE(title));
-        reason_text(MSG_LOCKED, L"This program cannot be closed because it is locked by the system.", text,
-                    ARRAYSIZE(text));
+        reason_text(MSG_LOCKED, words(L"This program cannot be closed because it is locked by the system.",
+                                      L"このプログラムはシステムで使われているため、終了できません。"), text, ARRAYSIZE(text));
         MessageBoxW(owner, text, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
         return;
     }
@@ -319,15 +509,19 @@ static void end_program(HWND hwnd, BOOL responding)
     if (!(dialog = e->dialog))
     {
         e->responding = responding;
-        if (!winsrv || !(dialog = CreateDialogParamW(winsrv, MAKEINTRESOURCEW(IDD_END_PROGRAM), owner, end_proc,
-                                                     (LPARAM)e)))
+        if (shell_is_win7())
         {
-            /* Without XP's file */
-            memset(e, 0, sizeof(*e));
+            BOOL shown;
             window_title(hwnd, title, ARRAYSIZE(title));
-            if (MessageBoxW(owner, L"This program is not responding. End it now? Unsaved data will be lost.", title,
-                            MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES)
-                end_now(hwnd);
+            shown = end_task_dialog(hwnd, owner, title);
+            if ((e = find_ending(hwnd, NULL))) memset(e, 0, sizeof(*e));
+            if (shown || !(e = new_ending(hwnd))) return;
+            e->responding = responding;
+        }
+        if (!(dialog = create_dialog(owner, e)))
+        {
+            fprintf(stderr, "end program: no dialog, error %lu\n", GetLastError());
+            memset(e, 0, sizeof(*e));
             return;
         }
         ShowWindow(dialog, SW_SHOW);
@@ -516,11 +710,16 @@ static void check(void)
     }
     for (i = 0; i < listed_count; ++i)
     {
-        HWND hwnd = listed[i].hwnd;
-        unsigned *handled = handled_closes(hwnd), closes = listed[i].closes;
-        BOOL ghost = find_ghost(hwnd, NULL) != NULL, wanted = !ghost && can_have_ghost(hwnd);
+        /* A Linux window (no HWND) has a frame, which needs no ghost. */
+        HWND hwnd = listed[i].hwnd ? listed[i].hwnd : find_frame(listed[i].xid);
+        unsigned *handled, closes = listed[i].closes;
+        BOOL ghost, wanted;
+        if (!hwnd) continue;
+        handled = handled_closes(hwnd);
+        ghost = find_ghost(hwnd, NULL) != NULL;
+        wanted = !ghost && can_have_ghost(hwnd);
         if (!IsWindow(hwnd) || (!wanted && closes <= *handled)) continue;
-        if (!IsHungAppWindow(hwnd))
+        if (!hangs(hwnd))
         {
             /* It may answer soon, or hang (5 s without reading its messages);
              * one that reads them but leaves the ping is no longer asked. */
@@ -531,7 +730,9 @@ static void check(void)
         if (closes > *handled)
         {
             *handled = closes;
-            end_program(hwnd, FALSE);
+            /* The close button of a Linux window whose process is not known
+             * says nothing, as before; EndTask says that it cannot. */
+            if (!frame_xid(hwnd) || !locked(hwnd)) end_program(hwnd, FALSE);
         }
     }
     for (i = 0; i < ARRAYSIZE(endings); ++i)
@@ -539,18 +740,20 @@ static void check(void)
         struct ending *e = &endings[i];
         HWND hwnd = e->hwnd;
         if (!hwnd) continue;
-        if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || (e->dialog && !e->responding && !IsHungAppWindow(hwnd)))
+        if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || (e->dialog && !e->responding && !hangs(hwnd)))
         {
             /* It closed, or it answers again. */
-            if (e->dialog) DestroyWindow(e->dialog);
+            /* (a task dialog ends by its button) */
+            if (e->dialog && shell_is_win7()) PostMessageW(e->dialog, TDM_CLICK_BUTTON, IDCANCEL, 0);
+            else if (e->dialog) DestroyWindow(e->dialog);
             else memset(e, 0, sizeof(*e));
             continue;
         }
         watch = TRUE;
         if (!e->dialog)
         {
-            BOOL hangs = IsHungAppWindow(hwnd);
-            if (hangs || GetTickCount() - e->since >= CLOSE_TIMEOUT) end_program(hwnd, !hangs);
+            BOOL hung = hangs(hwnd);
+            if (hung || GetTickCount() - e->since >= CLOSE_TIMEOUT) end_program(hwnd, !hung);
         }
     }
     if (watch) SetTimer(helper, CHECK_TIMER, 500, NULL);
@@ -570,7 +773,9 @@ static LRESULT CALLBACK helper_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         check();
         return 0;
     case WM_APP: /* EndTask */
-        if (!IsWindow(target) || locked(target) || IsHungAppWindow(target))
+        /* A Linux window's frame is asked first, whatever is known of its
+         * process: its close button does the same. */
+        if (!IsWindow(target) || (frame_xid(target) ? hangs(target) : locked(target) || IsHungAppWindow(target)))
         {
             if (IsWindow(target)) end_program(target, FALSE);
         }
@@ -615,11 +820,11 @@ static DWORD WINAPI hung_thread(void *unused)
     (void)unused;
 
     winsrv = LoadLibraryExW(L"C:\\xp\\tray\\winsrv.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
-    if (!winsrv) fprintf(stderr, "hung windows: no winsrv.dll, plain messages instead of End Program\n");
+    if (!winsrv) fprintf(stderr, "hung windows: no winsrv.dll, End Program with texts of its own\n");
     win32k = LoadLibraryExW(L"C:\\xp\\tray\\win32k.sys", NULL, LOAD_LIBRARY_AS_DATAFILE);
     if (!win32k || !FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, win32k, MSG_GHOST_TITLE,
                                    0, ghost_suffix, ARRAYSIZE(ghost_suffix), NULL))
-        lstrcpynW(ghost_suffix, L" (Not Responding)", ARRAYSIZE(ghost_suffix));
+        lstrcpynW(ghost_suffix, words(L" (Not Responding)", L" (応答なし)"), ARRAYSIZE(ghost_suffix));
     ghost_suffix[wcscspn(ghost_suffix, L"\r\n")] = 0;
     cls.hInstance = GetModuleHandleW(NULL);
     cls.hCursor = LoadCursorW(NULL, IDC_WAIT);

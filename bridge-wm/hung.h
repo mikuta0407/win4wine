@@ -14,6 +14,8 @@ HWND hung_window(HWND ghost);
 
 /* proxy.c */
 void command(const char *op, unsigned long xid);
+/* Have the WM end the Linux process PID, if it is still that of window XID. */
+void kill_command(unsigned long xid, unsigned long pid);
 HICON read_icon(const WCHAR *path, DWORD expected_size);
 
 #endif

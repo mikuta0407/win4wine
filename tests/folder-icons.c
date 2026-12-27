@@ -4,10 +4,8 @@
  * icon indexes are printed. */
 #include <windows.h>
 #include <shlobj.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
+#include "probe-output.h"
 
 /* mingw's C declaration of IExtractIconW leaves out the IUnknown methods. */
 typedef struct extract_icon { const struct extract_icon_vtbl *lpVtbl; } extract_icon;
@@ -18,16 +16,6 @@ struct extract_icon_vtbl
     ULONG (WINAPI *Release)(extract_icon *);
     HRESULT (WINAPI *GetIconLocation)(extract_icon *, UINT, WCHAR *, UINT, int *, UINT *);
 };
-
-static void emit(const WCHAR *text)
-{
-    char utf8[2048];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
 
 static void icon_location(IShellFolder *desktop, LPITEMIDLIST pidl, WCHAR *text, int size)
 {
@@ -64,23 +52,9 @@ int wmain(int argc, WCHAR **argv)
     WCHAR line[2048], path[MAX_PATH], location[MAX_PATH + 64];
     IShellFolder *desktop;
 
-    if (argc > 1)
-    {
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL,
-                          wcsncmp(argv[1], L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE && !wcsncmp(argv[1], L"COM", 3))
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     CoInitialize(NULL);
-    emit(L"FOLDERICONS\r\n");
+    emit_wide(L"FOLDERICONS\r\n");
     if (FAILED(SHGetDesktopFolder(&desktop))) return 1;
     for (unsigned i = 0; i < ARRAYSIZE(folders); i++)
     {
@@ -93,7 +67,7 @@ int wmain(int argc, WCHAR **argv)
         if (FAILED(SHGetSpecialFolderLocation(NULL, folders[i].csidl, &pidl)))
         {
             swprintf(line, ARRAYSIZE(line), L"%ls missing path='%ls'\r\n", folders[i].name, path);
-            emit(line);
+            emit_wide(line);
             continue;
         }
         SHGetFileInfoW((LPCWSTR)pidl, 0, &info, sizeof(info), SHGFI_PIDL | SHGFI_DISPLAYNAME | SHGFI_SYSICONINDEX);
@@ -101,7 +75,7 @@ int wmain(int argc, WCHAR **argv)
         attributes = path[0] ? GetFileAttributesW(path) : 0;
         swprintf(line, ARRAYSIZE(line), L"%ls path='%ls' attr=%lx name='%ls' icon='%ls'\r\n", folders[i].name, path,
                  (unsigned long)attributes, info.szDisplayName, location);
-        emit(line);
+        emit_wide(line);
         if (path[0])
         {
             WCHAR ini[MAX_PATH + 16], sections[2048], entries[4096];
@@ -110,19 +84,18 @@ int wmain(int argc, WCHAR **argv)
                 for (WCHAR *section = sections; *section; section += wcslen(section) + 1)
                 {
                     swprintf(line, ARRAYSIZE(line), L"  [%ls]\r\n", section);
-                    emit(line);
+                    emit_wide(line);
                     if (!GetPrivateProfileSectionW(section, entries, ARRAYSIZE(entries), ini)) continue;
                     for (WCHAR *entry = entries; *entry; entry += wcslen(entry) + 1)
                     {
                         swprintf(line, ARRAYSIZE(line), L"    %ls\r\n", entry);
-                        emit(line);
+                        emit_wide(line);
                     }
                 }
         }
         CoTaskMemFree(pidl);
     }
     desktop->lpVtbl->Release(desktop);
-    emit(L"FOLDERICONS complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    emit_wide(L"FOLDERICONS complete\r\n");
     return 0;
 }

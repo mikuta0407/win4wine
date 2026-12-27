@@ -15,6 +15,7 @@
  * Built as .local/bridge/win4wine-wine; session/install.sh puts a wrapper
  * into ~/.local/bin. */
 #define _GNU_SOURCE
+#include "prefix-update.h"
 #include "shells.h"
 #include "w4w.h"
 
@@ -23,7 +24,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 static const char HELP[] =
@@ -86,29 +86,6 @@ static char *resolve(const char *value)
     return result;
 }
 
-/* Whether Wine updates PREFIX when its next program starts: .update-timestamp
- * has the time of the wine.inf it was last updated from (or "disable"). */
-static bool prefix_outdated(const char *wine, const char *prefix)
-{
-    char *bin = g_path_get_dirname(wine), *root = g_path_get_dirname(bin);
-    char *inf = g_build_filename(root, "share/wine/wine.inf", NULL);
-    char *file = g_build_filename(prefix, ".update-timestamp", NULL), *text = NULL;
-    struct stat info;
-    bool outdated = false;
-    if (!stat(inf, &info)) {
-        if (!g_file_get_contents(file, &text, NULL, NULL))
-            outdated = true;
-        else if (!g_str_has_prefix(text, "disable"))
-            outdated = g_ascii_strtoll(text, NULL, 10) != (gint64)info.st_mtime;
-    }
-    g_free(text);
-    g_free(file);
-    g_free(inf);
-    g_free(root);
-    g_free(bin);
-    return outdated;
-}
-
 static const Shell *active_in(const char *prefix)
 {
     char *file = g_build_filename(prefix, ".win4wine/state.json", NULL), *problem = NULL;
@@ -148,6 +125,18 @@ static int use_shell(const Shell *shell, const char *prefix, const char *templat
 {
     char *w4w = g_build_filename(checkout_root(), ".local/bin/w4w", NULL);
     char *command[] = { w4w, "shared", "use", (char *)prefix, (char *)shell->key, (char *)template, NULL };
+    int status = 1;
+    if (!g_spawn_sync(NULL, command, NULL, G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL, NULL, &status, NULL))
+        status = 1;
+    g_free(w4w);
+    return status;
+}
+
+/* Has Wine leave an outdated prefix alone (w4w wine-hold); 0 when done. */
+static int hold_update(const char *wine, const char *prefix)
+{
+    char *w4w = g_build_filename(checkout_root(), ".local/bin/w4w", NULL);
+    char *command[] = { w4w, "wine-hold", (char *)prefix, "--wine", (char *)wine, NULL };
     int status = 1;
     if (!g_spawn_sync(NULL, command, NULL, G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL, NULL, &status, NULL))
         status = 1;
@@ -252,11 +241,22 @@ int main(int argc, char **argv)
         return fail("another shell's session uses the programs' prefix; leave out --shell");
     char *settings = g_build_filename(checkout_root(), ".local/bridge/settings", NULL);
     base = shell_environment(base, shell, paths[0], paths[1], json_str(config, "locale", NULL), settings);
-    if (prefix_outdated(paths[0], paths[1])) {
-        /* The update registers mscoree, which would offer to install Wine Mono. */
-        char *overrides = g_strconcat("mscoree=;", g_environ_getenv(base, "WINEDLLOVERRIDES"), NULL);
-        base = g_environ_setenv(base, "WINEDLLOVERRIDES", overrides, TRUE);
-        g_free(overrides);
+    PrefixUpdate update = prefix_update(paths[0], paths[1]);
+    if (update == PREFIX_UPDATING)
+        fprintf(stderr, "win4wine-wine: the update of %s to this Wine is not finished; the next login finishes it\n",
+                paths[1]);
+    if (update == PREFIX_OUTDATED) {
+        /* Wine would update the prefix by itself and put its registrations over
+         * the shell's: the update is the next login's (the supervisor's note). */
+        if (hold_update(paths[0], paths[1])) {
+            fprintf(stderr, "win4wine-wine: %s is not up to date with this Wine; Wine updates it now\n", paths[1]);
+            /* Registering mscoree would offer to install Wine Mono. */
+            char *overrides = g_strconcat("mscoree=;", g_environ_getenv(base, "WINEDLLOVERRIDES"), NULL);
+            base = g_environ_setenv(base, "WINEDLLOVERRIDES", overrides, TRUE);
+            g_free(overrides);
+        } else
+            fprintf(stderr, "win4wine-wine: %s is not up to date with this Wine; the next login updates it\n",
+                    paths[1]);
     }
     char *marker = g_build_filename(paths[1], shell->marker, NULL);
     if (!is_file(marker))

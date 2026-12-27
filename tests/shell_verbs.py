@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL_VERBS = ROOT / '.local/bridge/shell-verbs'
-VERSION = 4
+VERSION = 6
 STATE = 'drive_c/xp/linux-apps'
 ISO_CLASS = 'Win4Wine.DiscImage'
 LINUX_TERMINAL = '{8524E83F-A4B4-4B25-8120-520029CC6172}'
@@ -86,8 +86,9 @@ class ShellVerbs(unittest.TestCase):
         self.assertTrue(self.install())
         calls = self.log.read_text().splitlines()
         self.assertTrue(calls[0].startswith('reg query HKCR\\.iso'))
-        self.assertTrue(calls[1].startswith('regedit /S '))
-        self.assertTrue(calls[2].startswith('C:\\windows\\syswow64\\regedit.exe /S '))
+        self.assertTrue(calls[1].startswith('reg query HKCR\\.desktop'))
+        self.assertTrue(calls[2].startswith('regedit /S '))
+        self.assertTrue(calls[3].startswith('C:\\windows\\syswow64\\regedit.exe /S '))
         regs = self.regs()
         self.assertEqual(len(regs), 2)
         text = regs[0]
@@ -96,6 +97,8 @@ class ShellVerbs(unittest.TestCase):
         self.assertIn('--terminal \\"%V\\"', text)
         self.assertIn('--mount-iso \\"%1\\"', text)
         self.assertIn('[HKEY_CLASSES_ROOT\\.iso]\r\n@="Win4Wine.DiscImage"', text)
+        self.assertIn('--desktop \\"%1\\"', text)
+        self.assertIn('[HKEY_CLASSES_ROOT\\.desktop]\r\n@="Win4Wine.DesktopEntry"', text)
         # Never on folders or drives themselves: it would become their default verb.
         self.assertNotIn('[HKEY_CLASSES_ROOT\\Directory\\shell', text)
         self.assertNotIn('[HKEY_CLASSES_ROOT\\Drive\\shell', text)
@@ -136,6 +139,14 @@ class ShellVerbs(unittest.TestCase):
         self.assertNotIn('[HKEY_CLASSES_ROOT\\.iso]', text)
         self.assertIn('[HKEY_CLASSES_ROOT\\Win4Wine.DiscImage\\shell\\mount\\command]', text)
 
+    def test_key_without_a_class(self):
+        # reg.exe says so in the user's language.
+        for text in ('(value not set)', '(値の設定なし)'):
+            os.environ['ISO_CLASS'] = text
+            (self.prefix / STATE / 'shell-verbs.json').unlink(missing_ok=True)
+            self.install()
+            self.assertIn('[HKEY_CLASSES_ROOT\\.iso]', self.regs()[-1], text)
+
     def test_own_class_taken_again(self):
         os.environ['ISO_CLASS'] = ISO_CLASS
         self.install()
@@ -147,6 +158,7 @@ class ShellVerbs(unittest.TestCase):
         text = self.regs()[-1]
         self.assertIn('[-HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
         self.assertIn('[-HKEY_CLASSES_ROOT\\Win4Wine.DiscImage]', text)
+        self.assertIn('[-HKEY_CLASSES_ROOT\\Win4Wine.DesktopEntry]', text)
         for name in ('shell-verbs.json', 'iso-mount', 'iso-disc.ico'):
             self.assertFalse((self.prefix / STATE / name).exists(), name)
 

@@ -1,8 +1,8 @@
 /*
- * mui-file-of-module WITHOUT WITH [data]: the strings of a module come from its own MUI file (patch 0102).
- * WITHOUT and WITH are full paths of two copies of one language neutral DLL that has strings (Windows 7's
- * shell32.dll), the second with its <language>\\<name>.mui beside it. They are loaded in turn, usually at one
- * address, as images or as data files. Exit 0 when each gives what its folder has.
+ * mui-file-of-module WITHOUT WITH [data]: the strings of a module come from its own MUI file (patch
+ * ntdll-mui-files). WITHOUT and WITH are full paths of two copies of one language neutral DLL that has
+ * strings (Windows 7's shell32.dll), the second with its <language>\\<name>.mui beside it. They are loaded in
+ * turn, usually at one address, as images or as data files. Exit 0 when each gives what its folder has.
  * Build as the other probes (tests/build.sh): mui-file-of-module-test.exe.
  */
 #include <windows.h>

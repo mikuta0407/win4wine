@@ -1,7 +1,6 @@
 #!/bin/bash
 # The XP shell's session in a window of the current desktop, for debugging
-# (Arch / CachyOS, no system files touched; scripts/setup.sh installs the real session,
-# xp-explorer/xp.sh runs XP Explorer in a Wine virtual desktop instead).
+# (Arch / CachyOS, no system files touched; scripts/setup.sh installs the real session).
 #
 #   ./xp.sh setup ISO       build Wine and the bridge, extract the XP files, create the prefix
 #   ./xp.sh run [WxH]       open the XP session in a Xephyr window (default: 1280x800)

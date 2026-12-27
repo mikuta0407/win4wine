@@ -35,8 +35,8 @@ prefix's: Japanese or English).
 Windows 7's x64 explorer runs as C:\w7\w7-explorer.exe, a 64-bit process.
 Its shell DLLs are kept in C:\w7\native and placed in system32, each with
 its MUI file in the language's folder (system32\ja-JP\shell32.dll.mui), as
-Windows 7 keeps them; Wine reads MUI files (patch 0102). Windows 7's Common
-Controls 6 is C:\w7\comctl32.dll, beside the shell (patch 0127); Wine's own
+Windows 7 keeps them; Wine reads MUI files (patch ntdll-mui-files). Windows 7's Common
+Controls 6 is C:\w7\comctl32.dll, beside the shell (patch ntdll-external-win7-comctl32); Wine's own
 assembly stays every other program's. The files are placed as they are on
 the media, under the names the prefix uses. Every program of the prefix gets
 the DLLs that a file dialog needs (DllOverrides native,builtin: Windows
@@ -75,8 +75,9 @@ func create(assets, dest, home, wine, theme string) {
 	lang, ui := str(media, "lang"), str(media, "ui_language")
 	p := newPrefix(dest, wine, lang)
 	shellprefix.Must(os.MkdirAll(filepath.Dir(dest), 0o777))
-	p.Call(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")}, "wineboot", "-u")
-	p.wait()
+	p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")})
+	// The update is Wine's own first one, which may go on after wineboot.
+	p.ServerRun("-w", 900*time.Second)
 	if !shellprefix.IsDir(filepath.Join(dest, "drive_c/windows/syswow64")) {
 		panic(exit.Fail("Expected a 64-bit prefix: use the WoW64 build of the patched Wine"))
 	}
@@ -166,6 +167,11 @@ func setTheme(path, theme, wine string) {
 	}
 	func() {
 		defer p.stop()
+		// The first Wine program in a prefix of another Wine build has Wine
+		// update it (setup.sh sets the theme before the stage): once.
+		if !p.live && shellprefix.WineOutdated(p.Path, p.Wine) {
+			p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
+		}
 		p.wallpaper()
 		appearance(p)
 	}()
@@ -297,6 +303,13 @@ func fontsCurrent(dest, lang string) bool {
 	return true
 }
 
+// fontsSettled tells whether the fonts need no update before this login. In a
+// session of another locale than the prefix's Wine clears the font links at
+// each start, and an update here would only be undone, at every login.
+func fontsSettled(dest, lang string) bool {
+	return shellprefix.OtherLocale(locales[lang]) || fontsCurrent(dest, lang)
+}
+
 // mtime is str(int(path.stat().st_mtime)).
 func mtime(info os.FileInfo) string {
 	t := info.ModTime()
@@ -325,6 +338,14 @@ func stage(dest, wine string) {
 	wineCurrent := false
 	if info, err := os.Stat(inf); err == nil && info.Mode().IsRegular() {
 		wineCurrent = current == mtime(info)
+	}
+	if !wineCurrent {
+		// Before any other Wine program, which would start an update by itself.
+		fmt.Println("Updating the Windows 7 shell prefix to this Wine")
+		func() {
+			defer p.stop()
+			p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
+		}()
 	}
 	var applied []string
 	if shellprefix.IsFile(version) {
@@ -372,7 +393,7 @@ func stage(dest, wine string) {
 	accounts(p)
 	shellprefix.MarkFolders(dest)
 	versionString := strconv.Itoa(VERSION)
-	if wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsCurrent(dest, p.Lang) {
+	if wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsSettled(dest, p.Lang) {
 		p.placeFiles()
 		return
 	}
@@ -381,9 +402,6 @@ func stage(dest, wine string) {
 	number, numbered := appliedNumber(applied)
 	func() {
 		defer p.stop()
-		if !wineCurrent {
-			p.timed(900, "wineboot", "-u")
-		}
 		if !firstIsVersion && haveAssets {
 			if !(numbered && number >= 7) {
 				p.wow64Registry(assets)
@@ -420,7 +438,7 @@ func stage(dest, wine string) {
 	if numbered && number < 27 {
 		// Once: Windows 7 seeds the list of frequently used programs at
 		// the next logon, now that it finds them (englishFolders) and
-		// shows the list (Wine patch 0021).
+		// shows the list (Wine patch kernelbase-xp-shell-module-alias).
 		func() {
 			defer p.stop()
 			p.Try("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "/v", "StartMenuInit", "/f")

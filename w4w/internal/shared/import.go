@@ -27,6 +27,72 @@ type Imported struct {
 // the shared prefix. OLD is only read. What is there already (from another
 // shell's old prefix) stays. SHELL is the active shell afterwards.
 func (p Prefix) Import(shell, template, old string) (*Imported, error) {
+	return p.take(shell, template, old, []string{"drive_c"})
+}
+
+// looks are the folders of visual styles and wallpapers, which the first
+// version of Import left out.
+var looks = []string{"drive_c/windows/resources", "drive_c/windows/web"}
+
+// importLooks takes the user's visual styles and wallpapers from OLD, a prefix
+// that was imported without them. Nothing changes when OLD has none.
+func (p Prefix) importLooks(shell, template, old string) (*Imported, error) {
+	var manifest Manifest
+	if err := readJSON(p.layer(shell, "files.json"), &manifest); err != nil {
+		return nil, err
+	}
+	if !added(old, manifest) {
+		return &Imported{}, nil
+	}
+	return p.take(shell, template, old, looks)
+}
+
+// added tells whether OLD has a file in looks that MANIFEST, its shell's, has
+// not.
+func added(old string, manifest Manifest) (yes bool) {
+	for _, root := range looks {
+		for _, dir := range spellings(old, root) {
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || yes {
+					return filepath.SkipAll
+				}
+				rel, _ := filepath.Rel(dir, path)
+				if _, had := manifest[strings.ToLower(filepath.Join(root, rel))]; !had && !d.IsDir() {
+					yes = true
+				}
+				return nil
+			})
+		}
+	}
+	return yes
+}
+
+// spellings are all folders that REL can mean below DIR, in upper and lower
+// case: prefixes of earlier versions have both Wine's windows/resources and
+// XP's windows/Resources. The one that Wine uses comes last, and so wins.
+func spellings(dir, rel string) []string {
+	paths := []string{dir}
+	for _, part := range strings.Split(rel, "/") {
+		var next []string
+		for _, path := range paths {
+			entries, _ := os.ReadDir(path)
+			for _, e := range entries {
+				if e.IsDir() && strings.EqualFold(e.Name(), part) {
+					next = append(next, filepath.Join(path, e.Name()))
+				}
+			}
+		}
+		paths = next
+	}
+	if used := find(dir, rel); len(paths) > 1 {
+		sort.SliceStable(paths, func(i, j int) bool { return paths[i] != used && paths[j] == used })
+	}
+	return paths
+}
+
+// take imports what is below ROOTS of OLD, with the settings when that is all
+// of drive C.
+func (p Prefix) take(shell, template, old string, roots []string) (*Imported, error) {
 	if wineinstall.PrefixInUse(old) {
 		return nil, exit.Fail("%s is in use", old)
 	}
@@ -46,8 +112,11 @@ func (p Prefix) Import(shell, template, old string) (*Imported, error) {
 		return nil, err
 	}
 	result := &Imported{Programs: programs(system, user)}
-	if err := p.importFiles(old, manifest, system, user, result); err != nil {
+	if err := p.importFiles(old, roots, manifest, system, user, result); err != nil {
 		return nil, err
+	}
+	if roots[0] != "drive_c" {
+		return result, nil
 	}
 	for name, from := range map[string]*Registry{"system.reg": system, "user.reg": user} {
 		current, err := ReadRegistry(filepath.Join(p.Dir, name))
@@ -155,14 +224,13 @@ type found struct {
 	info     fs.FileInfo
 }
 
-func (p Prefix) importFiles(old string, manifest Manifest, system, user *Registry, result *Imported) error {
+func (p Prefix) importFiles(old string, roots []string, manifest Manifest, system, user *Registry, result *Imported) error {
 	moves, _ := layout(system, user)
 	skip := linuxApps(old, system)
 	const installer = "drive_c/windows/installer/"
 	var packages map[int64][]string
 	var list []found
-	root := filepath.Join(old, "drive_c")
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	walk := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -211,9 +279,13 @@ func (p Prefix) importFiles(old string, manifest Manifest, system, user *Registr
 		list = append(list, found{path, target, info})
 		result.Bytes += info.Size()
 		return nil
-	})
-	if err != nil {
-		return err
+	}
+	for _, root := range roots {
+		for _, dir := range spellings(old, root) {
+			if err := filepath.WalkDir(dir, walk); err != nil {
+				return err
+			}
+		}
 	}
 	// Large files are shared with OLD, which can so be larger than what is free.
 	var need int64
@@ -276,7 +348,7 @@ func private(low string) bool {
 	case "drive_c/xp", "drive_c/w7", "drive_c/win2k", "drive_c/ros", "drive_c/reactos",
 		"drive_c/$recycle.bin", "drive_c/recycler", "drive_c/recycled",
 		"drive_c/windows/inf", "drive_c/windows/prefetch", "drive_c/windows/cursors", "drive_c/windows/media",
-		"drive_c/windows/resources", "drive_c/windows/web", "drive_c/windows/help":
+		"drive_c/windows/help":
 		return true
 	}
 	return false

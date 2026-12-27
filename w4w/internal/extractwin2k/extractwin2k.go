@@ -39,7 +39,7 @@ downloaded; the ISO and the extracted files stay on this machine.
 
 // The power component: the Power Options applet and the battery meter it
 // takes its battery page from. The power profile library stays Wine's
-// builtin powrprof (Wine patch 0305 gives it the schemes).
+// builtin powrprof (Wine patch dlls-power-options-to-linux gives it the schemes).
 const (
 	powerApplet  = "powercfg.cpl"
 	powerBattery = "batmeter.dll"
@@ -122,7 +122,7 @@ var files = concat(
 		// needs syssetup (which itself needs sfcfiles),
 		// main.cpl and mmsys.cpl need devmgr, powercfg.cpl
 		// needs batmeter (and powrprof, Wine's builtin with
-		// patch 0305). Without the
+		// patch dlls-power-options-to-linux). Without the
 		// files the loader refuses the applet and the
 		// panel silently shows no item for it (measured
 		// in the shell log).
@@ -159,7 +159,7 @@ var files = concat(
 		"printui.dll", "ntprint.dll",
 		// Network drives: Wine's mpr.dll shows mprui.dll's
 		// Map Network Drive and Disconnect dialogs (patch
-		// 0275), which load the LAN Manager libraries.
+		// mpr-external-connect-dialogs), which load the LAN Manager libraries.
 		"mprui.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		// The Sharing tab of folders and drives.
 		"ntshrui.dll",
@@ -307,7 +307,7 @@ var files = concat(
 		// hivesft.inf registers as desk.cpl's extensions.
 		"plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll",
 		// The console windows' Properties and Defaults, which Wine's
-		// conhost opens (patch 0478).
+		// conhost opens (patch conhost-rundll32-windows-property-sheet).
 		"console.dll"), "system32"),
 	// The control panel applets of a default Windows 2000 Professional
 	// install, and its logon screen saver. `w4w win2k` stages them

@@ -21,9 +21,9 @@ win4wine の主な判断とその理由を、話題ごとにまとめたもの�
 | explorer.exe | XP | タスクバー、スタートメニュー、デスクトップの本体です |
 | shell32、browseui、shdocvw、shlwapi | XP | Wine の browseui は XP の explorer が使う機能（序数 107 など）が未実装で、同じ世代の組で使う必要があります（調査 1） |
 | browselc、shdoclc、linkinfo、msgina、mydocs | XP（資源・一部の機能） | 日本語のメニューと文字、ショートカット、ログオフ・終了のダイアログ、アイコン（調査 8・14・36・39） |
-| comctl32 | XP の v6（XP のシェルのプロセスだけ） | Wine の comctl32 では XP の explorer の toolbar が動きません。ボタンなどは Wine のテーマ付きの実装を別名で使います（調査 7、パッチ 0066・0067） |
+| comctl32 | XP の v6（XP のシェルのプロセスだけ） | Wine の comctl32 では XP の explorer の toolbar が動きません。ボタンなどは Wine のテーマ付きの実装を別名で使います（調査 7、パッチ `comctl32-external-start-button`・`comctl32-external-themed-shell-controls`） |
 | uxtheme | Wine | 利用者の Luna のテーマファイルを Wine の uxtheme で描きます。XP のテーマのサービスは入れません |
-| user32.dll（データとして） | XP（アイコンだけ） | アプリの既定のアイコンやメッセージ ボックスのアイコンを XP のものにします。`C:\xp\res\user32-xp.dll` に置いて資源だけを読みます（パッチ 0146。カーソルもここから取り出しています） |
+| user32.dll（データとして） | XP（アイコンだけ） | アプリの既定のアイコンやメッセージ ボックスのアイコンを XP のものにします。`C:\xp\res\user32-xp.dll` に置いて資源だけを読みます（パッチ `user32-external-xp-system-icons`。カーソルもここから取り出しています） |
 | kernel32、ntdll、user32、gdi32 など | Wine | Linux の上で動かす基盤です |
 | mshtml | XP の（Internet Explorer 6）を iexplore.exe、wmplayer.exe、rundll32.exe と XP の explorer で。ほかでは無効 | Gecko は使いません。環境変数ではなくレジストリで無効にします（環境変数はプログラムごとの設定に勝つため）。rundll32.exe と XP の explorer では urlmon、wininet、mlang は Wine のままです（IE のものは探す道に無く、IE の urlmon には Wine の DLL が呼ぶものがありません）。XP のウィザード（ネットワーク プレースの追加、写真の印刷）がこれを使います |
 | mscoree | Wine（prefix を作るときと更新するときだけ無効） | .NET 5 以降は自分のランタイムを持ちますが、Wine はその DLL を mscoree を通して読みます。登録のときに Wine Mono の導入を求めるので、`w4w` が prefix を作る間と更新する間は止めます。.NET 10 は Windows 7 以降を求めるので、XP・2000・ReactOS の prefix では、導入のプログラムと使うプログラムの Windows の版を winecfg で Windows 10 にします。.NET Framework のプログラムは Wine Mono が無ければ動きません |
@@ -36,7 +36,7 @@ Wine 自身の管理のプロセスや復旧の経路まで XP の DLL に頼る
 - 入れたアプリ、デスクトップ、ドキュメントはどのシェルでも同じであるべきなので、全シェルのセッションを一つの prefix
   （`.local/shared`）で動かします。シェルごとの prefix（`.local/shells`）はひな形で、その中ではセッションを動かしません。
   シェルを替えるログインで、二つのひな形の違うところだけを入れ替えます（`w4w shared`、[architecture.md](architecture.md)）。
-  Windows の版も、シェルのプログラムにだけそのシェルのものを答えます（パッチ 0481）。
+  Windows の版も、シェルのプログラムにだけそのシェルのものを答えます（パッチ `ntdll-program-windows-version`）。
 - XP のシェルのための専用のひな形を作ります。COM の登録やレジストリの値は、必要と確かめたものだけを自分で書き
   （`w4w/internal/registry` の registry profile）、実際の XP のレジストリを丸ごと移すことはしません（調査 6）。
 - Wine は自分の版が変わると prefix を更新して登録を書き戻すので、`w4w stage` が更新の印を見て、XP の DLL と登録を
@@ -86,7 +86,7 @@ XP のシェルと同じ Wine、bridge、supervisor で、ほかの Windows 系�
 - 入力モードは、fcitx5 のアイコンを XP の通知領域に出して示します。
 - 変換中の文字は、XP の IME と同じく入力欄の中に出します（XIM の on-the-spot）。fcitx5 は XIM の利用者に on-the-spot を
   `~/.config/fcitx5/conf/xim.conf` の `UseOnTheSpot=True` のときだけ出すので、supervisor が（利用者が決めていなければ）書きます。
-  Wine はキャレットの行の下端を fcitx5 に渡し、候補の窓はその下に出ます（パッチ 0035）。xterm などは今までどおり over-the-spot です。
+  Wine はキャレットの行の下端を fcitx5 に渡し、候補の窓はその下に出ます（パッチ `winex11-external-xim-spot`）。xterm などは今までどおり over-the-spot です。
 - fcitx5 の 5.1.13 より前（Debian 13 は 5.1.12）は、届いた要求を次の通信まで置き去りにすることがあり、フォーカスを受けた Wine の
   アプリが `XCreateIC` で固まりました。WM が、フォーカスの変化の 0.15 秒後と 1 秒後に、意味の無いメッセージを送って起こします。
 
@@ -99,7 +99,7 @@ XP のシェルと同じ Wine、bridge、supervisor で、ほかの Windows 系�
 ## DPI
 
 - XP と同じく `LogPixels` 1 つで決めます。XP には DPI の仮想化が無く、どのアプリも自分で大きく描くので、Wine の画像の拡大
-  （ぼける）を止め、XP のシェルのプロセスを system DPI aware にしています（パッチ 0061）。
+  （ぼける）を止め、XP のシェルのプロセスを system DPI aware にしています（パッチ `win32u-external-xp-dpi`）。
 - アイコンやカーソルの大きさなど、XP が独自の規則を持つものは、実際の XP を 96〜216 DPI にして測りました（「DPI の拡大」）。
 - Linux のアプリには同じ DPI を `Xft.dpi` などで渡します。
 
@@ -122,4 +122,4 @@ XP のシェルと同じ Wine、bridge、supervisor で、ほかの Windows 系�
 - 測るのは寸法、色、規則などの数値だけで、XP の画素そのものはリポジトリに入れません。
 - 試験は `tests/` にあり、同じプローブを実際の XP と Wine の両方で動かして結果を比べます（[development.md](development.md)）。
 - コントロールやメッセージ ボックスは、同じ窓を実際の XP と XP のセッションの両方に出して画素で比べ、Wine の側を XP に合わせています
-  （パッチ 0063、0143〜0147。Windows 7 は 0130〜0136）。
+  （パッチ `win32u-external-xp-bitmap-metrics`、`win32u-external-xp-menu-bar` から `user32-external-xp-message-boxes` までの 5 本。Windows 7 は `winex11-external-win7-shadow-rounding` から `win32u-external-win7-linked-fonts` までの 7 本）。

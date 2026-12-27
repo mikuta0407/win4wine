@@ -21,7 +21,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 W4W = os.environ.get('WIN4WINE_W4W', str(ROOT / '.local/bin/w4w'))
 HELPER = os.environ.get('WIN4WINE_SETUP_ROOT', str(ROOT / '.local/bridge/win4wine-setup-root'))
-# Stands for scripts/setup.sh: its headings, sudo with its status, output and folder, a download.
+# Stands for scripts/setup.sh: its headings, sudo with its status, output and folder, a download,
+# and the sessions of a shell that it adds (.local/sessions: one that has no Wayland session).
 SETUP = r'''#!/bin/bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -38,6 +39,13 @@ printf '\r##   10.0%%\r#####   62.4%%\r' >&2
 [ ! -f "$root/.local/fail" ] || { echo 'It is broken' >&2; exit 3; }
 echo; echo '=== XP prefix'
 echo '=== Login screen and cursors'
+if [ -f "$root/.local/sessions" ]; then
+    mkdir -p "$WIN4WINE_TEST_ROOT/usr/share/xsessions" "$WIN4WINE_TEST_ROOT/usr/share/wayland-sessions"
+    touch "$WIN4WINE_TEST_ROOT/usr/share/xsessions/$2-shell.desktop"
+    case "$(cat "$root/.local/sessions") $*" in
+    'wayland '*' --wayland') touch "$WIN4WINE_TEST_ROOT/usr/share/wayland-sessions/$2-shell-wayland.desktop" ;;
+    esac
+fi
 sleep 100 & # what stays behind does not hold the job up
 git -C "$root" rev-parse HEAD > "$root/.local/setup-tool/installed"
 '''
@@ -279,7 +287,11 @@ class SetupTool(unittest.TestCase):
         self.greeters()
         self.assertNotIn('error', self.tool('switch', 'shell=win2k'))
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
-        self.assertEqual((self.system / 'usr/share/xgreeters/win4wine-greeter.desktop').read_text(), 'Exec=win2k\n')
+        # The fixed name, and the shells' own names for a LightDM started before the fixed name came.
+        for name in ('win4wine', 'xp', 'win2k'):
+            self.assertIn('\nExec=/usr/local/libexec/win4wine-win2k-greeter\n',
+                          (self.system / f'usr/share/xgreeters/{name}-greeter.desktop').read_text(), name)
+        self.assertFalse((self.system / 'usr/share/xgreeters/win7-greeter.desktop').exists())
         self.assertIn('user-session=win2k-shell',
                       (self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf').read_text())
         # A Wayland session goes to one, where there is one.
@@ -288,6 +300,64 @@ class SetupTool(unittest.TestCase):
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'xp-shell-wayland\n')
         self.tool('switch', 'shell=win2k', XDG_SESSION_TYPE='wayland')
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
+
+    def test_switch_display(self):
+        """The same shell on X11 or Wayland, asked for by name."""
+        self.greeters()
+        session = self.system / 'etc/win4wine/login-session'
+        # Without a Wayland session: the answer says how to get one, and nothing changes.
+        self.assertIn('--shell xp --wayland', self.tool('switch', 'shell=xp', 'display=wayland')['error'])
+        self.assertFalse(session.exists())
+        self.assertIn('error', self.tool('switch', 'shell=xp', 'display=../x'))
+        self.assertNotIn('wayland', self.tool('status'))
+        self.put(self.system / 'usr/share/wayland-sessions/xp-shell-wayland.desktop', '')
+        answer = self.tool('status', 'lang=ja')
+        self.assertEqual((answer['current'], answer['display'], answer['wayland']), ('xp', 'x11', 'xp'))
+        self.assertIn('xp|Windows XP|日本語|使用中（X11）|', answer['shell'])
+        self.assertNotIn('error', self.tool('switch', 'shell=xp', 'display=wayland'))
+        self.assertEqual(session.read_text(), 'xp-shell-wayland\n')
+        self.assertIn('xp|Windows XP|日本語|使用中（次回は Wayland）|', self.tool('status', 'lang=ja')['shell'])
+        # And back, from the Wayland session.
+        answer = self.tool('status', 'lang=en', XDG_SESSION_TYPE='wayland')
+        self.assertEqual(answer['display'], 'wayland')
+        self.assertIn('xp|Windows XP|Japanese|In use (Wayland)|', answer['shell'])
+        self.assertNotIn('error', self.tool('switch', 'shell=xp', 'display=x11', XDG_SESSION_TYPE='wayland'))
+        self.assertEqual(session.read_text(), 'xp-shell\n')
+
+    def test_switch_without_its_login_screen(self):
+        """A shell set up without --greeter: the session changes, the screen stays, and the user is told."""
+        self.install('xp', greeter=True)
+        seat = self.put(self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf',
+                        '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=xp-shell\n')
+        shown = self.put(self.system / 'usr/share/xgreeters/win4wine-greeter.desktop', 'Exec=xp\n')
+        done = subprocess.run([HELPER, 'login-screen', 'win2k-shell'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        for language, words in (('ja', 'Windows 2000 のログイン画面が入っていない'),
+                                ('en', 'The login screen of Windows 2000 is not installed')):
+            answer = self.tool('switch', 'shell=win2k', f'lang={language}')
+            self.assertNotIn('error', answer)
+            self.assertIn(words, answer['notice'])
+            self.assertIn('scripts/setup.sh --shell win2k --greeter', answer['notice'])
+        self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
+        self.assertIn('win2k|Windows 2000|Japanese|From the next login|', self.tool('status')['shell'])
+        self.assertEqual(shown.read_text(), 'Exec=xp\n')
+        self.assertEqual((self.system / 'usr/share/xgreeters/xp-greeter.desktop').read_text(), 'Exec=xp\n')
+        self.assertFalse((self.system / 'usr/share/xgreeters/win2k-greeter.desktop').exists())
+        self.assertIn('user-session=xp-shell', seat.read_text())
+        # With its screen there is nothing to tell.
+        self.assertNotIn('notice', self.tool('switch', 'shell=xp'))
+
+    def test_update_adds_login_screens(self):
+        """Where win4wine's login screens are used, every shell's setup is asked for
+        its files, the screen shown staying; a shell still without one ends the job well."""
+        self.install('xp', greeter=True)
+        self.put(self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf',
+                 '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=xp-shell\n')
+        self.put(self.system / 'etc/win4wine/login-session', 'win2k-shell\n')
+        self.release('v1.1.0')
+        self.tool('update')
+        self.assertEqual(self.finish()['jobstatus'], 'done', (self.checkout / '.local/setup-tool/job.log').read_text())
+        self.assertEqual(self.runs(), ['--shell xp --greeter-keep', '--shell win2k --greeter-keep'])
 
     def test_login_screen_names(self):
         self.greeters()
@@ -305,9 +375,24 @@ class SetupTool(unittest.TestCase):
         answer = self.finish()
         self.assertEqual((answer['job'], answer['jobstatus'], answer['target'], len(answer['step'])),
                          ('add', 'done', 'ReactOS', 4))
-        self.assertEqual(self.runs(), ['--shell reactos --lang ja --dpi 120 --greeter'])
+        self.assertEqual(self.runs(), ['--shell reactos --lang ja --dpi 120 --greeter-keep'])
         # The login screen stays the present shell's.
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'xp-shell\n')
+
+    def test_add_and_switch(self):
+        """The new shell starts like the running session, whose file comes with the shell."""
+        self.greeters()
+        self.put(self.system / 'usr/share/wayland-sessions/xp-shell-wayland.desktop', '')
+        for sessions, expected in (('wayland', 'reactos-shell-wayland'), ('x11', 'reactos-shell')):
+            self.put(self.checkout / '.local/sessions', sessions)
+            self.assertNotIn('error', self.tool('add', 'shell=reactos', 'switch=1', XDG_SESSION_TYPE='wayland'))
+            self.assertEqual(self.finish()['jobstatus'], 'done',
+                             (self.checkout / '.local/setup-tool/job.log').read_text())
+            self.assertEqual(self.runs()[-1], '--shell reactos --lang en --greeter-keep --wayland')
+            self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), expected + '\n', sessions)
+            self.assertEqual((self.checkout / '.local/setup-tool/next').read_text(), expected + '\n', sessions)
+            self.tool('seen')
+            (self.system / 'usr/share/wayland-sessions/reactos-shell-wayland.desktop').unlink(missing_ok=True)
 
     def test_broker_ends_with_the_tool(self):
         """What setup.sh leaves behind holds the socket, not the broker."""

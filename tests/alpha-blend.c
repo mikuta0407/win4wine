@@ -1,18 +1,8 @@
 /* Print AlphaBlend's result for one premultiplied source pixel over one
  * destination pixel, over a grid of alpha, source and destination values.
- * Usage: alpha-blend [COM1]. Self-authored 1x1 bitmaps only. */
+ * Usage: alpha-blend [COM1|FILE]. Self-authored 1x1 bitmaps only. */
 #include <windows.h>
-#include <stdio.h>
-#include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
+#include "probe-output.h"
 
 static HDC pixel(DWORD **bits)
 {
@@ -27,27 +17,14 @@ static HDC pixel(DWORD **bits)
     return dc;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
     BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     DWORD *src_bits, *dst_bits;
     HDC src = pixel(&src_bits), dst = pixel(&dst_bits);
     char line[2048];
 
-    if (argc > 1)
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     emit("ALPHABLEND\r\n");
     for (int a = 1; a < 255; a += 7)
     {

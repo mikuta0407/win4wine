@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
 #include "hung.h"
 
 #define MAX_CLIENTS 2048
@@ -46,6 +47,12 @@ static HICON default_icon;
 static int syncing;
 static LONG sequence; /* also counted up by hung.c's thread */
 static BOOL dirty = TRUE;
+static void notice_balloon(UINT owner_id, UINT event);
+static void notice_tray_removed(unsigned id);
+static void notice_remove_icon(void);
+static void notice_show_next(void);
+static void notice_cancel_pending_click(UINT owner_id);
+static int notice_consume_pending_click(UINT owner_id);
 /* Only geometry.tsv changed, or a frame moved: frame_geometry alone. A whole
  * pass (windows.tsv, icons, every top-level window for the shell, the tray)
  * cost about 9 ms on an Atom N550, and a Linux window that moved itself
@@ -95,6 +102,13 @@ void command(const char *op, unsigned long xid)
     write_command(data);
 }
 
+void kill_command(unsigned long xid, unsigned long pid)
+{
+    char data[80];
+    snprintf(data, sizeof(data), "kill %lx %lu\n", xid, pid);
+    write_command(data);
+}
+
 /* Whether Wine is taking a message from the queue. Its X11 driver then turns
  * a WM_STATE that the WM gave a frame into SC_MINIMIZE or SC_RESTORE for it:
  * the WM's own doing, not a request to it. Sent back as one, a late report
@@ -121,6 +135,26 @@ static struct client *find_client(unsigned long xid)
     return NULL;
 }
 
+static void utf8_to_wchar(const char *src, WCHAR *dst, int dst_len)
+{
+    WCHAR *tmp;
+    int n, len;
+    if (dst_len <= 0) return;
+    src = src ? src : "";
+    n = MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, dst_len);
+    if (n > 0) return;
+    len = (int)strlen(src) + 1;
+    tmp = (WCHAR *)malloc(len * sizeof(WCHAR));
+    if (!tmp) { dst[0] = 0; return; }
+    n = MultiByteToWideChar(CP_UTF8, 0, src, -1, tmp, len);
+    if (n <= 0) { free(tmp); dst[0] = 0; return; }
+    if (n > dst_len) n = dst_len;
+    memcpy(dst, tmp, (n - 1) * sizeof(WCHAR));
+    dst[n - 1] = 0;
+    if (n > 1 && dst[n - 2] >= 0xD800 && dst[n - 2] <= 0xDBFF) dst[n - 2] = 0;
+    free(tmp);
+}
+
 static void geometry_command(HWND hwnd, unsigned long xid)
 {
     RECT r;
@@ -144,7 +178,7 @@ static BOOL frame_at_client(const struct client *c)
     return pt.x == c->x && pt.y == c->y && r.right == c->width && r.bottom == c->height;
 }
 
-/* Whether Wine's move loop drags this window now (Wine 0038: "Win4WineSizeMove"
+/* Whether Wine's move loop drags this window now (Wine patch win32u-external-window-snap: "Win4WineSizeMove"
  * without SIZE_MOVE_ENDED; see window snapping below). */
 static BOOL snap_moving(HWND hwnd)
 {
@@ -346,7 +380,7 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-/* The windows that take shell hook messages (Wine 0026 marks them). Finding
+/* The windows that take shell hook messages (Wine patch user32-shell-hook-subscriptions marks them). Finding
  * them asks wineserver about every window, a request each, and a window that
  * opens sends several messages: about 40 ms each on an Atom N550. They are
  * looked for again when one has lost its mark (the shell restarted), and at
@@ -408,7 +442,7 @@ static void key_input(INPUT *input, WORD vk, BOOL up)
 /* The keys that Wine takes as held, released: under a native client Wine has
  * no keyboard, so they are stale. A key released after the keyboard went to
  * a native client stays down in Wine (Escape, when it closed the Start menu
- * and the native window got the keyboard back), and Wine 0029 opens the
+ * and the native window got the keyboard back), and Wine patch win32u-external-task-list-keys opens the
  * Start menu only for a Windows key with no other key down. Ctrl of Ctrl+Esc
  * is held too, and the Windows key that stands for it would not be alone.
  * The mouse buttons are left as they are. Returns the inputs written, at
@@ -623,8 +657,9 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
  * that of its hung window, or the other way round once the program answers.
  * XP's taskbar then keeps the button where it is (winuser.h: REPLACING with
  * the new window, then REPLACED with the old one). ReactOS's taskbar ignores
- * these two (taskswnd.cpp), and Windows 7's showed a button for each window
- * too: they are told that the old one went and the new one came. */
+ * these two (taskswnd.cpp), Windows 2000 does not know them, and Windows 7's
+ * showed a button for each window too: they are told that the old one went
+ * and the new one came. */
 static BOOL replaces_task(HWND window)
 {
     static struct { HWND ghost, hung; } pairs[16];
@@ -645,7 +680,7 @@ static BOOL replaces_task(HWND window)
         memset(&pairs[i], 0, sizeof(pairs[i]));
     }
     if (!contains(previous, previous_count, old)) return FALSE;
-    if (shell_named(L"reactos") || windows7_shell())
+    if (shell_named(L"reactos") || shell_named(L"win2k") || windows7_shell())
     {
         notify(HSHELL_WINDOWDESTROYED, old);
         notify(HSHELL_WINDOWCREATED, window);
@@ -911,7 +946,7 @@ static void frame_geometry(void)
                 if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd))
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
                 c->x = x; c->y = y; c->width = width; c->height = height;
-                /* Wine sizes a maximized frame itself (Wine 0031) and the WM
+                /* Wine sizes a maximized frame itself (Wine patch winex11-external-owner-maximize) and the WM
                  * fits the client into it: placing the frame around the
                  * client's rectangle of the moment made the frame jump
                  * between that and its maximized size while it maximized. */
@@ -1053,6 +1088,33 @@ static void client_app_id(struct client *c)
     c->app_id = atom;
 }
 
+/* The Linux process of the window (pids.tsv from the WM or labwc: XID TAB PID,
+ * 0 when it is not known), as a window property in every shell: Task Manager's
+ * "Go To Process" selects that process with it (Wine's taskmgr reads it, and
+ * win32u answers Windows' Task Manager with it), not this one, which owns the
+ * frames of all Linux windows. */
+static void client_unix_pid(struct client *c)
+{
+    WCHAR path[MAX_PATH + 32];
+    char line[64];
+    unsigned long xid, pid = 0, found;
+    FILE *file;
+
+    swprintf(path, MAX_PATH + 32, L"%ls\\pids.tsv", directory);
+    if ((file = _wfopen(path, L"rb")))
+    {
+        while (fgets(line, sizeof(line), file))
+        {
+            if (sscanf(line, "%lx\t%lu", &xid, &found) != 2 || xid != c->xid) continue;
+            pid = found;
+            break;
+        }
+        fclose(file);
+    }
+    if (pid) SetPropW(c->hwnd, L"Win4WineUnixPid", (HANDLE)(ULONG_PTR)pid);
+    else RemovePropW(c->hwnd, L"Win4WineUnixPid");
+}
+
 /* The owners of owned Linux windows (dialogs), from owners.tsv: XID TAB OWNER. */
 static struct { unsigned long xid, owner; } owners[MAX_CLIENTS];
 static unsigned owner_count;
@@ -1083,7 +1145,7 @@ static unsigned long owner_of(unsigned long xid)
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0239). Never share the
+ * not refused and waits for no other thread (Wine patch user32-hung-windows). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
@@ -1150,7 +1212,7 @@ static BOOL minimized_frame(HWND hwnd)
  *
  * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
  * taskbar button, which gave the taskbar the X focus, so the WM chose no
- * window): as on Windows, and as Wine 0251 does for Wine windows, the next
+ * window): as on Windows, and as Wine patch win32u-external-minimize-activates-next does for Wine windows, the next
  * window in the Z order becomes active. The minimized frame stayed the
  * foreground window and took the keys. Not for a frame that is minimized
  * already: the taskbar activates it first to restore it. On Wayland the
@@ -1253,6 +1315,7 @@ static void snapshot(void)
                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 if (!c->hwnd) { c->xid = 0; continue; }
                 client_app_id(c);
+                client_unix_pid(c);
                 /* before the taskbar sees the window: Windows 7's keeps the icon of an
                  * application's first window for its button */
                 client_icon(c);
@@ -1931,6 +1994,8 @@ static struct tray_icon
     unsigned id;
     int seen, added, failed, menu_pending;
     char status;
+    unsigned pid; /* the application process, for its notifications */
+    WCHAR app_id[128], icon_name[128];
     HICON icon, retired;
     FILETIME icon_time;
     DWORD icon_size;
@@ -2023,7 +2088,7 @@ static void tray_menu(struct tray_icon *t)
         line[strcspn(line, "\r\n")] = 0;
         if (sscanf(line, "%d\t%d\t%7s\t%n", &depth, &item, flags, &offset) != 3 || depth < 0 || depth > 7) continue;
         if (!offset) offset = strlen(line);
-        if (!MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, label, ARRAYSIZE(label))) label[0] = 0;
+        utf8_to_wchar(line + offset, label, ARRAYSIZE(label));
         while (depth > 0 && !stack[depth]) --depth;
         if (strchr(flags, 's')) { AppendMenuW(stack[depth], MF_SEPARATOR, 0, NULL); continue; }
         if (strchr(flags, 'd')) mf |= MF_GRAYED;
@@ -2063,6 +2128,42 @@ static void tray_menu(struct tray_icon *t)
     }
 }
 
+static void tray_metadata(void)
+{
+    WCHAR path[MAX_PATH + 32];
+    char line[1024];
+    FILE *file;
+    unsigned i;
+    for (i = 0; i < MAX_TRAY; ++i)
+    {
+        tray_icons[i].pid = 0;
+        tray_icons[i].app_id[0] = 0;
+        tray_icons[i].icon_name[0] = 0;
+    }
+    swprintf(path, MAX_PATH + 32, L"%ls\\tray-ids.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return;
+    while (fgets(line, sizeof(line), file))
+    {
+        unsigned id, pid;
+        int offset = 0;
+        char *rest, *tab;
+        line[strcspn(line, "\r\n")] = 0;
+        if (sscanf(line, "%u\t%u\t%n", &id, &pid, &offset) != 2) continue;
+        rest = line + offset;
+        if (!(tab = strchr(rest, '\t'))) continue;
+        *tab = 0;
+        for (i = 0; i < MAX_TRAY; ++i)
+            if (tray_icons[i].id == id)
+            {
+                tray_icons[i].pid = pid;
+                utf8_to_wchar(rest, tray_icons[i].app_id, ARRAYSIZE(tray_icons[i].app_id));
+                utf8_to_wchar(tab + 1, tray_icons[i].icon_name, ARRAYSIZE(tray_icons[i].icon_name));
+                break;
+            }
+    }
+    fclose(file);
+}
+
 static void tray_sync(void)
 {
     WCHAR path[MAX_PATH + 32];
@@ -2084,7 +2185,7 @@ static void tray_sync(void)
             line[strcspn(line, "\r\n")] = 0;
             if (sscanf(line, "%u\t%c\t%n", &id, &status, &offset) != 2 || !id) continue;
             if (!offset) offset = strlen(line);
-            if (!MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, tip, ARRAYSIZE(tip))) tip[0] = 0;
+            utf8_to_wchar(line + offset, tip, ARRAYSIZE(tip));
             for (i = 0; i < MAX_TRAY && !t; ++i) if (tray_icons[i].id == id) t = &tray_icons[i];
             for (i = 0; i < MAX_TRAY && !t; ++i) if (!tray_icons[i].id) { t = &tray_icons[i]; t->id = id; }
             if (!t) continue;
@@ -2104,9 +2205,15 @@ static void tray_sync(void)
     }
     for (i = 0; i < MAX_TRAY; ++i)
     {
-        if (tray_icons[i].id && !tray_icons[i].seen) tray_remove(&tray_icons[i]);
+        if (tray_icons[i].id && !tray_icons[i].seen)
+        {
+            unsigned gone = tray_icons[i].id;
+            tray_remove(&tray_icons[i]);
+            notice_tray_removed(gone);
+        }
         else if (tray_icons[i].menu_pending) tray_menu(&tray_icons[i]);
     }
+    tray_metadata();
 }
 
 static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -2116,8 +2223,19 @@ static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const char *op = NULL;
         unsigned i;
         POINT pt;
+        UINT event = LOWORD(lp);
+        if (event == NIN_BALLOONSHOW || event == NIN_BALLOONUSERCLICK || event == NIN_BALLOONTIMEOUT ||
+            event == NIN_BALLOONHIDE)
+        {
+            notice_balloon(wp, event);
+            return 0;
+        }
+        if (event == WM_RBUTTONUP)
+            notice_cancel_pending_click(wp);
+        if (event == WM_LBUTTONUP && notice_consume_pending_click(wp))
+            return 0;
         GetCursorPos(&pt);
-        switch (LOWORD(lp))
+        switch (event)
         {
         case WM_LBUTTONUP: op = "activate"; break;
         case WM_MBUTTONUP: op = "secondary"; break;
@@ -2175,12 +2293,762 @@ static void tray_start(void)
     }
 }
 
+/* Linux notifications. session/notify.c owns org.freedesktop.Notifications
+ * and writes notify.tsv, one line per notification:
+ * "ID TAB SEQ TAB TIMEOUT TAB FLAGS TAB PID TAB APP TAB TITLE TAB BODY TAB DESKTOP",
+ * where FLAGS has any of a (actions), e (error), l (low urgency), s (silent).
+ * A notification whose process (or Id/IconName) matches a tray item is shown
+ * on that item's icon; otherwise a temporary notification-area icon uses the
+ * application icon. Windows 7 gets its large balloon icon through
+ * NIIF_LARGE_ICON. Clicks go back as *.notify files. */
+#define MAX_NOTICES 32
+#define MAX_NOTICE_ACTIONS 8
+#define NOTICE_CALLBACK (WM_APP + 0x11)
+#define NOTICE_ADVANCE (WM_APP + 0x12)
+#define NOTICE_RETRY_TIMER 0x574f
+#define NOTICE_TIMEOUT_TIMER 0x5750
+#define NOTICE_CLICK_TIMER 0x5751
+#define NOTICE_ID 0x4e54
+#define NOTICE_ACTIONS 0x01
+#define NOTICE_ERROR 0x02
+#define NOTICE_LOW 0x04
+#define NOTICE_SILENT 0x08
+
+struct notice_action
+{
+    WCHAR label[128];
+};
+
+struct notice
+{
+    unsigned id, seq, shown_seq;
+    int active, seen, current, done, tied;
+    int up; /* the shell has said that this balloon is on the screen, */
+    DWORD up_time; /* and when */
+    int waiting; /* critical: its balloon has ended, but nobody has closed it */
+    unsigned line;
+    DWORD timeout, flags;
+    unsigned pid;
+    HICON icon, retired;
+    HICON image, retired_image;
+    FILETIME icon_time, image_time;
+    DWORD icon_size, image_size;
+    HWND owner; /* the notification area icon the balloon belongs to */
+    UINT owner_id;
+    unsigned action_seq, action_count;
+    struct notice_action actions[MAX_NOTICE_ACTIONS];
+    WCHAR app[128], title[128], body[256], tip[256], desktop[128];
+};
+
+static struct notice notices[MAX_NOTICES];
+static HWND notice_window;
+static int notice_added;
+static int notice_hiding;
+static unsigned notice_menu_open; /* the ID of the notification whose menu is open */
+static int notice_win7;
+static struct { unsigned id, seq, owner_id; int pending; } notice_click;
+
+static struct notice *notice_find(unsigned id)
+{
+    unsigned i;
+    for (i = 0; i < MAX_NOTICES; ++i)
+        if (notices[i].active && notices[i].id == id) return &notices[i];
+    return NULL;
+}
+
+static struct notice *notice_current(void)
+{
+    unsigned i;
+    for (i = 0; i < MAX_NOTICES; ++i)
+        if (notices[i].active && notices[i].current) return &notices[i];
+    return NULL;
+}
+
+static void notice_cancel_pending_click(UINT owner_id)
+{
+    if (notice_click.pending && notice_click.owner_id == owner_id)
+    {
+        KillTimer(notice_window, NOTICE_CLICK_TIMER);
+        notice_click.pending = 0;
+    }
+}
+
+static int notice_consume_pending_click(UINT owner_id)
+{
+    struct notice *n;
+    char data[80];
+    if (!notice_click.pending || notice_click.owner_id != owner_id) return 0;
+    KillTimer(notice_window, NOTICE_CLICK_TIMER);
+    notice_click.pending = 0;
+    n = notice_find(notice_click.id);
+    if (!n || n->done || n->seq != notice_click.seq || !n->current) return 1;
+    snprintf(data, sizeof(data), "click %u %u\n", n->id, n->seq);
+    write_file_command(data, L"notify");
+    n->done = 1;
+    PostMessageW(notice_window, NOTICE_ADVANCE, 0, 0);
+    return 1;
+}
+
+static void notice_release(struct notice *notice)
+{
+    if (notice->icon) DestroyIcon(notice->icon);
+    if (notice->retired) DestroyIcon(notice->retired);
+    if (notice->image) DestroyIcon(notice->image);
+    if (notice->retired_image) DestroyIcon(notice->retired_image);
+    memset(notice, 0, sizeof(*notice));
+}
+
+static void notice_load(unsigned id, const WCHAR *suffix, HICON *icon, HICON *retired, FILETIME *time, DWORD *size)
+{
+    WCHAR path[MAX_PATH + 40];
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    HICON loaded = NULL;
+    int present;
+    swprintf(path, MAX_PATH + 40, L"%ls\\notify-%u%ls.argb", directory, id, suffix);
+    present = GetFileAttributesExW(path, GetFileExInfoStandard, &attrs) &&
+              !(attrs.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+              !attrs.nFileSizeHigh && attrs.nFileSizeLow <= 12 + 256 * 256 * 4;
+    if (present && (!*icon || CompareFileTime(&attrs.ftLastWriteTime, time) || attrs.nFileSizeLow != *size))
+    {
+        if (!(loaded = read_icon(path, attrs.nFileSizeLow))) return;
+        if (*retired) DestroyIcon(*retired);
+        *retired = *icon;
+        *icon = loaded;
+        *time = attrs.ftLastWriteTime;
+        *size = attrs.nFileSizeLow;
+    }
+    else if (!present && *icon)
+    {
+        if (*retired) DestroyIcon(*retired);
+        *retired = *icon;
+        *icon = NULL;
+    }
+}
+
+static void notice_icon(struct notice *notice)
+{
+    notice_load(notice->id, L"", &notice->icon, &notice->retired, &notice->icon_time, &notice->icon_size);
+}
+
+static void notice_image(struct notice *notice)
+{
+    notice_load(notice->id, L"-image", &notice->image, &notice->retired_image, &notice->image_time,
+                &notice->image_size);
+}
+
+static void notice_actions(struct notice *notice)
+{
+    WCHAR path[MAX_PATH + 40], raw[128], escaped[128];
+    char line[1024];
+    unsigned seq, index;
+    FILE *file;
+    if (notice->action_seq == notice->seq) return;
+    notice->action_count = 0;
+    notice->action_seq = notice->seq;
+    if (!(notice->flags & NOTICE_ACTIONS)) return;
+    swprintf(path, MAX_PATH + 40, L"%ls\\notify-%u.actions", directory, notice->id);
+    if (!(file = _wfopen(path, L"rb"))) return;
+    if (!fgets(line, sizeof(line), file) || sscanf(line, "%u", &seq) != 1 || seq != notice->seq)
+    {
+        fclose(file);
+        return;
+    }
+    while (notice->action_count < MAX_NOTICE_ACTIONS && fgets(line, sizeof(line), file))
+    {
+        int offset = 0, i = 0, j = 0;
+        line[strcspn(line, "\r\n")] = 0;
+        if (sscanf(line, "%u\t%n", &index, &offset) != 1) continue;
+        if (!offset) offset = strlen(line);
+        utf8_to_wchar(line + offset, raw, ARRAYSIZE(raw)); if (!raw[0] && line[offset]) continue;
+        /* '&' is a mnemonic in a Win32 menu. */
+        while (raw[i] && j < (int)ARRAYSIZE(escaped) - 1)
+        {
+            if (raw[i] == L'&' && j < (int)ARRAYSIZE(escaped) - 2) escaped[j++] = L'&';
+            escaped[j++] = raw[i++];
+        }
+        escaped[j] = 0;
+        wcscpy(notice->actions[notice->action_count++].label, escaped);
+    }
+    fclose(file);
+}
+
+static const WCHAR *wcsistr(const WCHAR *hay, const WCHAR *needle)
+{
+    if (!*needle) return hay;
+    for (; *hay; ++hay)
+    {
+        const WCHAR *h = hay, *n = needle;
+        while (*h && *n && towlower(*h) == towlower(*n))
+        {
+            ++h;
+            ++n;
+        }
+        if (!*n) return hay;
+    }
+    return NULL;
+}
+
+/* The tray icon of the application that sent this notification. The process
+ * is the surest match; an application's tray item and its notifications often
+ * come from different connections in the same process. The item's Id and
+ * IconName, and the tooltip, are the fallback for helper processes. */
+static struct tray_icon *notice_tray(struct notice *notice)
+{
+    unsigned i;
+    WCHAR desktop[128];
+    lstrcpynW(desktop, notice->desktop, ARRAYSIZE(desktop));
+    {
+        size_t length = wcslen(desktop), suffix = wcslen(L".desktop");
+        if (length > suffix && !wcsicmp(desktop + length - suffix, L".desktop")) desktop[length - suffix] = 0;
+    }
+    for (i = 0; i < MAX_TRAY; ++i)
+        if (tray_icons[i].id && tray_icons[i].added && notice->pid && tray_icons[i].pid == notice->pid)
+            return &tray_icons[i];
+    for (i = 0; i < MAX_TRAY; ++i)
+    {
+        if (!tray_icons[i].id || !tray_icons[i].added) continue;
+        if (*desktop && (!wcsicmp(desktop, tray_icons[i].app_id) || !wcsicmp(desktop, tray_icons[i].icon_name)))
+            return &tray_icons[i];
+        if (*notice->app && wcsicmp(notice->app, L"Notification") &&
+            (!wcsicmp(notice->app, tray_icons[i].app_id) || !wcsicmp(notice->app, tray_icons[i].icon_name) ||
+             wcsistr(tray_icons[i].tip, notice->app)))
+            return &tray_icons[i];
+    }
+    return NULL;
+}
+
+/* The shell should end the balloon itself; this timer keeps a missing callback
+ * from stopping the queue. */
+static void notice_start_timeout(struct notice *notice)
+{
+    UINT timeout = notice->timeout ? (notice->timeout < 10000 ? 10000 :
+                                     notice->timeout > 30000 ? 30000 : notice->timeout) : 30000;
+    SetTimer(notice_window, NOTICE_TIMEOUT_TIMER, timeout + 2000, NULL);
+}
+
+static void notice_dismiss(struct notice *notice)
+{
+    NOTIFYICONDATAW data = {0};
+    KillTimer(notice_window, NOTICE_TIMEOUT_TIMER);
+    if (notice_click.pending && notice_click.id == notice->id && notice_click.seq == notice->seq)
+    {
+        KillTimer(notice_window, NOTICE_CLICK_TIMER);
+        notice_click.pending = 0;
+    }
+    if (!notice->tied)
+    {
+        notice_remove_icon();
+        return;
+    }
+    data.cbSize = notice_win7 ? sizeof(data) : NOTIFYICONDATAW_V3_SIZE;
+    data.hWnd = notice->owner;
+    data.uID = notice->owner_id;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_NONE;
+    notice_hiding = 1;
+    Shell_NotifyIconW(NIM_MODIFY, &data);
+    notice_hiding = 0;
+}
+
+static void notice_balloon(UINT owner_id, UINT event)
+{
+    struct notice *notice;
+    char data[80];
+    if (notice_hiding || notice_menu_open || !(notice = notice_current()) || notice->owner_id != owner_id || notice->done) return;
+    /* Windows 7 tells the end of a balloon taken away with its icon later, when
+     * the next one, with the same icon ID, is already current: an end before
+     * this balloon's NIN_BALLOONSHOW is the previous one's. */
+    if ((event == NIN_BALLOONHIDE || event == NIN_BALLOONTIMEOUT) && !notice->up) return;
+    /* The balloon's close button gives NIN_BALLOONTIMEOUT too. A balloon left
+     * alone stays for 9 seconds or more, so an earlier end is the user's. */
+    if (event == NIN_BALLOONTIMEOUT && GetTickCount() - notice->up_time < 8000) event = NIN_BALLOONHIDE;
+    switch (event)
+    {
+    case NIN_BALLOONSHOW:
+        notice->up = 1;
+        notice->up_time = GetTickCount();
+        break;
+    case NIN_BALLOONUSERCLICK:
+        /* XP sends NIN_BALLOONUSERCLICK before WM_RBUTTONUP for a right-click
+         * on the balloon. Wait briefly so a right-click can open the menu. */
+        KillTimer(notice_window, NOTICE_CLICK_TIMER);
+        notice_click.id = notice->id;
+        notice_click.seq = notice->seq;
+        notice_click.owner_id = owner_id;
+        notice_click.pending = 1;
+        SetTimer(notice_window, NOTICE_CLICK_TIMER, 350, NULL);
+        break;
+    case NIN_BALLOONTIMEOUT:
+        KillTimer(notice_window, NOTICE_CLICK_TIMER);
+        notice_click.pending = 0;
+        KillTimer(notice_window, NOTICE_TIMEOUT_TIMER);
+        if (notice->flags & NOTICE_ERROR)
+        {
+            /* Critical: it does not expire. Its icon stays, but gives way to
+             * the notifications behind it, and comes back after them. */
+            notice->waiting = 1;
+            notice_show_next();
+            break;
+        }
+        if (notice->timeout)
+        {
+            snprintf(data, sizeof(data), "closed %u %u 1\n", notice->id, notice->seq);
+            write_file_command(data, L"notify");
+        }
+        notice->done = 1;
+        PostMessageW(notice_window, NOTICE_ADVANCE, 0, 0);
+        break;
+    case NIN_BALLOONHIDE:
+        KillTimer(notice_window, NOTICE_CLICK_TIMER);
+        notice_click.pending = 0;
+        snprintf(data, sizeof(data), "closed %u %u 2\n", notice->id, notice->seq);
+        write_file_command(data, L"notify");
+        notice->done = 1;
+        PostMessageW(notice_window, NOTICE_ADVANCE, 0, 0);
+        break;
+    }
+}
+
+static void notice_tray_removed(unsigned id)
+{
+    struct notice *notice = notice_current();
+    if (!notice || !notice->tied || notice->owner_id != id) return;
+    notice->tied = 0;
+    notice->current = 0;
+    notice->done = 1;
+    notice->owner = NULL;
+    notice->owner_id = 0;
+    notice_remove_icon();
+    notice_show_next();
+}
+
+static void notice_remove_icon(void)
+{
+    NOTIFYICONDATAW data = {0};
+    if (!notice_added) return;
+    data.cbSize = NOTIFYICONDATAW_V3_SIZE;
+    data.hWnd = notice_window;
+    data.uID = NOTICE_ID;
+    notice_hiding = 1;
+    Shell_NotifyIconW(NIM_DELETE, &data);
+    notice_hiding = 0;
+    notice_added = 0;
+}
+
+static void notice_show(struct notice *notice)
+{
+    NOTIFYICONDATAW data = {0};
+    struct tray_icon *tied;
+    notice_icon(notice);
+    notice_image(notice);
+    notice_actions(notice);
+    notice->up = 0;
+    tied = notice_tray(notice);
+    if (tied)
+    {
+        notice->tied = 1;
+        notice->owner = tray_window;
+        notice->owner_id = tied->id;
+        notice_remove_icon();
+        data.cbSize = notice_win7 ? sizeof(data) : NOTIFYICONDATAW_V3_SIZE;
+        data.hWnd = tray_window;
+        data.uID = tied->id;
+        data.uFlags = NIF_INFO;
+        data.uCallbackMessage = TRAY_CALLBACK;
+        data.hIcon = tied->icon ? tied->icon : default_icon;
+    }
+    else
+    {
+        notice->tied = 0;
+        notice->owner = notice_window;
+        notice->owner_id = NOTICE_ID;
+        notice_remove_icon();
+        if (*notice->title && *notice->app)
+            swprintf(notice->tip, ARRAYSIZE(notice->tip), L"%ls - %ls", notice->app, notice->title);
+        else
+            lstrcpynW(notice->tip, *notice->title ? notice->title : notice->app, ARRAYSIZE(notice->tip));
+        data.cbSize = notice_win7 ? sizeof(data) : NOTIFYICONDATAW_V3_SIZE;
+        data.hWnd = notice_window;
+        data.uID = NOTICE_ID;
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = NOTICE_CALLBACK;
+        data.hIcon = notice->icon ? notice->icon : default_icon;
+        lstrcpynW(data.szTip, notice->tip, ARRAYSIZE(data.szTip));
+        if (!Shell_NotifyIconW(NIM_ADD, &data))
+        {
+            /* The shell's taskbar may still be starting; TaskbarCreated or the
+             * retry timer brings the notification then. */
+            SetTimer(notice_window, NOTICE_RETRY_TIMER, 1000, NULL);
+            return;
+        }
+        notice_added = 1;
+        data.uFlags |= NIF_INFO;
+    }
+    if (notice_win7)
+    {
+        /* Windows 7 shows a large picture in the balloon, apart from the
+         * notification area's small icon. */
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        data.hBalloonIcon = notice->image ? notice->image :
+                            notice->icon ? notice->icon : tied && tied->icon ? tied->icon : default_icon;
+        if (notice->flags & NOTICE_SILENT) data.dwInfoFlags |= NIIF_NOSOUND;
+    }
+    else
+    {
+        data.dwInfoFlags = notice->flags & NOTICE_ERROR ? NIIF_ERROR :
+                           notice->flags & NOTICE_LOW ? NIIF_NONE : NIIF_INFO;
+        if (notice->flags & NOTICE_SILENT) data.dwInfoFlags |= NIIF_NOSOUND;
+    }
+    /* XP's balloon stays between 10 and 30 seconds whatever it is asked. */
+    data.uTimeout = notice->timeout ? (notice->timeout < 10000 ? 10000 :
+                                       notice->timeout > 30000 ? 30000 : notice->timeout) : 30000;
+    lstrcpynW(data.szInfoTitle, notice->title, ARRAYSIZE(data.szInfoTitle));
+    lstrcpynW(data.szInfo, notice->body, ARRAYSIZE(data.szInfo));
+    notice->current = 1;
+    notice->done = 0;
+    notice->waiting = 0;
+    if (!Shell_NotifyIconW(NIM_MODIFY, &data))
+        fprintf(stderr, "Shell_NotifyIcon balloon for notice %u failed\n", notice->id);
+    notice->shown_seq = notice->seq;
+    {
+        char cmd[80];
+        /* Tell the notification host when the real timeout starts. */
+        snprintf(cmd, sizeof(cmd), "shown %u %u\n", notice->id, notice->seq);
+        write_file_command(cmd, L"notify");
+    }
+    notice_start_timeout(notice);
+}
+
+static void notice_show_next(void)
+{
+    struct notice *best = NULL;
+    unsigned i;
+    struct notice *current = notice_current();
+    if (notice_menu_open || (current && !current->waiting)) return;
+    for (i = 0; i < MAX_NOTICES; ++i)
+    {
+        struct notice *n = &notices[i];
+        if (!n->active || n->done || (current && n->waiting)) continue;
+        if (!best || n->waiting < best->waiting || (n->waiting == best->waiting && n->line < best->line)) best = n;
+    }
+    if (current)
+    {
+        if (!best) return;
+        notice_dismiss(current);
+        current->current = 0;
+        current->tied = 0;
+        current->owner = NULL;
+        current->owner_id = 0;
+    }
+    if (best) notice_show(best);
+    else notice_remove_icon();
+}
+
+static void notice_advance(void)
+{
+    unsigned i;
+    KillTimer(notice_window, NOTICE_TIMEOUT_TIMER);
+    KillTimer(notice_window, NOTICE_CLICK_TIMER);
+    notice_click.pending = 0;
+    for (i = 0; i < MAX_NOTICES; ++i)
+        if (notices[i].active && notices[i].current)
+        {
+            notice_dismiss(&notices[i]);
+            notices[i].current = 0;
+            notices[i].done = 1;
+            notices[i].tied = 0;
+            notices[i].owner = NULL;
+            notices[i].owner_id = 0;
+        }
+    notice_remove_icon();
+    notice_show_next();
+}
+
+static void notice_menu(struct notice *notice)
+{
+    HMENU menu;
+    POINT point;
+    char data[96];
+    unsigned i, id = notice->id, seq = notice->seq;
+    int chosen;
+    if (notice->done) return;
+    notice_actions(notice);
+    if (!notice->action_count)
+    {
+        snprintf(data, sizeof(data), "closed %u %u 2\n", notice->id, notice->seq);
+        write_file_command(data, L"notify");
+        notice->done = 1;
+        PostMessageW(notice_window, NOTICE_ADVANCE, 0, 0);
+        return;
+    }
+    menu = CreatePopupMenu();
+    if (!menu) return;
+    for (i = 0; i < notice->action_count; ++i) AppendMenuW(menu, MF_STRING, i + 1, notice->actions[i].label);
+    GetCursorPos(&point);
+    /* Neither timeout may close the notification while the menu is open: ours,
+     * and the notification host's. */
+    KillTimer(notice_window, NOTICE_TIMEOUT_TIMER);
+    KillTimer(notice_window, NOTICE_CLICK_TIMER);
+    notice_click.pending = 0;
+    snprintf(data, sizeof(data), "menu %u %u\n", id, seq);
+    write_file_command(data, L"notify");
+    SetForegroundWindow(notice_window);
+    notice_menu_open = id;
+    chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, notice_window,
+                              NULL);
+    notice_menu_open = 0;
+    PostMessageW(notice_window, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    /* Its program may have closed or replaced it meanwhile, and another
+     * notification may have its place in the list. */
+    notice = notice_find(id);
+    if (!notice || notice->seq != seq || !notice->current || notice->done)
+    {
+        notice_show_next();
+        return;
+    }
+    if (chosen > 0 && (unsigned)chosen <= notice->action_count)
+    {
+        snprintf(data, sizeof(data), "action %u %u %d\n", id, seq, chosen - 1);
+        write_file_command(data, L"notify");
+        notice->done = 1;
+        PostMessageW(notice_window, NOTICE_ADVANCE, 0, 0);
+        return;
+    }
+    /* No action was chosen: the timeouts start again. */
+    snprintf(data, sizeof(data), "shown %u %u\n", id, seq);
+    write_file_command(data, L"notify");
+    if (!notice->waiting) notice_start_timeout(notice);
+    notice_show_next();
+}
+
+static int notice_fields(char *line, char **field, int count)
+{
+    char *start = line;
+    int i;
+    for (i = 0; i < count; ++i)
+    {
+        char *tab;
+        if (i == count - 1)
+        {
+            field[i] = start;
+            return 1;
+        }
+        if (!(tab = strchr(start, '\t'))) return 0;
+        *tab = 0;
+        field[i] = start;
+        start = tab + 1;
+    }
+    return 1;
+}
+
+static void notice_sync(void)
+{
+    WCHAR path[MAX_PATH + 32];
+    char line[4096];
+    FILE *file;
+    unsigned i, number = 0;
+    if (!notice_window) return;
+    for (i = 0; i < MAX_NOTICES; ++i) notices[i].seen = 0;
+    swprintf(path, MAX_PATH + 32, L"%ls\\notify.tsv", directory);
+    if ((file = _wfopen(path, L"rb")))
+    {
+        while (fgets(line, sizeof(line), file) && number < MAX_NOTICES)
+        {
+            char *field[9], *end;
+            unsigned id, seq, pid;
+            unsigned long timeout;
+            struct notice *notice = NULL;
+            line[strcspn(line, "\r\n")] = 0;
+            /* ID, SEQ, TIMEOUT, FLAGS, PID, APP, TITLE, BODY, DESKTOP.
+             * FLAGS and DESKTOP may be empty, so the fields are split rather
+             * than read with sscanf. */
+            if (!notice_fields(line, field, 9)) continue;
+            id = strtoul(field[0], &end, 10);
+            if (end == field[0] || *end || !id) continue;
+            seq = strtoul(field[1], &end, 10);
+            if (end == field[1] || *end) continue;
+            timeout = strtoul(field[2], &end, 10);
+            if (end == field[2] || *end) continue;
+            pid = strtoul(field[4], &end, 10);
+            if (end == field[4] || *end) pid = 0;
+            if (!(notice = notice_find(id)))
+                for (i = 0; i < MAX_NOTICES && !notice; ++i)
+                    if (!notices[i].active) notice = &notices[i];
+            if (!notice) continue;
+            if (!notice->active)
+            {
+                memset(notice, 0, sizeof(*notice));
+                notice->id = id;
+                notice->active = 1;
+            }
+            notice->seen = 1;
+            notice->line = number++;
+            if (notice->seq != seq)
+            {
+                if (notice->current)
+                {
+                    notice_dismiss(notice);
+                    notice->current = 0;
+                }
+                if (notice_menu_open == id) EndMenu();
+                notice->seq = seq;
+                notice->done = 0;
+                notice->waiting = 0;
+                notice->tied = 0;
+                notice->owner = NULL;
+                notice->owner_id = 0;
+                notice->pid = pid;
+                notice->timeout = (DWORD)timeout;
+                notice->flags = 0;
+                if (strchr(field[3], 'a')) notice->flags |= NOTICE_ACTIONS;
+                if (strchr(field[3], 'e')) notice->flags |= NOTICE_ERROR;
+                if (strchr(field[3], 'l')) notice->flags |= NOTICE_LOW;
+                if (strchr(field[3], 's')) notice->flags |= NOTICE_SILENT;
+                utf8_to_wchar(field[5], notice->app, ARRAYSIZE(notice->app));
+                utf8_to_wchar(field[6], notice->title, ARRAYSIZE(notice->title));
+                utf8_to_wchar(field[7], notice->body, ARRAYSIZE(notice->body));
+                utf8_to_wchar(field[8], notice->desktop, ARRAYSIZE(notice->desktop));
+                notice->action_seq = 0;
+                notice->icon_size = 0;
+                notice->image_size = 0;
+            }
+        }
+        fclose(file);
+    }
+    for (i = 0; i < MAX_NOTICES; ++i)
+    {
+        if (!notices[i].active || notices[i].seen) continue;
+        if (notice_menu_open == notices[i].id) EndMenu();
+        if (notices[i].current)
+        {
+            notice_dismiss(&notices[i]);
+            notices[i].current = 0;
+        }
+        notice_release(&notices[i]);
+    }
+    notice_show_next();
+}
+
+static LRESULT CALLBACK notice_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    struct notice *notice;
+    if (msg == NOTICE_ADVANCE)
+    {
+        notice_advance();
+        return 0;
+    }
+    if (msg == taskbar_created && msg)
+    {
+        /* A restarted shell has neither our icon nor its balloon. */
+        notice_added = 0;
+        KillTimer(notice_window, NOTICE_CLICK_TIMER);
+        notice_click.pending = 0;
+        for (unsigned i = 0; i < MAX_NOTICES; ++i)
+            if (notices[i].active && notices[i].current)
+            {
+                notices[i].current = 0;
+                notices[i].done = 0;
+                notices[i].tied = 0;
+                notices[i].owner = NULL;
+                notices[i].owner_id = 0;
+            }
+        dirty = TRUE;
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == NOTICE_RETRY_TIMER)
+    {
+        KillTimer(hwnd, NOTICE_RETRY_TIMER);
+        dirty = TRUE;
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == NOTICE_TIMEOUT_TIMER)
+    {
+        struct notice *current;
+        KillTimer(hwnd, NOTICE_TIMEOUT_TIMER);
+        if ((current = notice_current()) && !current->done)
+        {
+            current->up = 1; /* whether or not the shell said so */
+            current->up_time = GetTickCount() - 30000;
+            notice_balloon(current->owner_id, NIN_BALLOONTIMEOUT);
+        }
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == NOTICE_CLICK_TIMER)
+    {
+        KillTimer(hwnd, NOTICE_CLICK_TIMER);
+        if (notice_click.pending)
+        {
+            struct notice *n = notice_find(notice_click.id);
+            notice_click.pending = 0;
+            if (n && !n->done && n->seq == notice_click.seq && n->current)
+            {
+                char data[80];
+                snprintf(data, sizeof(data), "click %u %u\n", n->id, n->seq);
+                write_file_command(data, L"notify");
+                n->done = 1;
+                PostMessageW(hwnd, NOTICE_ADVANCE, 0, 0);
+            }
+        }
+        return 0;
+    }
+    if (msg != NOTICE_CALLBACK || notice_hiding) return DefWindowProcW(hwnd, msg, wp, lp);
+    if (notice_menu_open) return 0;
+    if (LOWORD(lp) == NIN_BALLOONSHOW || LOWORD(lp) == NIN_BALLOONUSERCLICK || LOWORD(lp) == NIN_BALLOONTIMEOUT ||
+        LOWORD(lp) == NIN_BALLOONHIDE)
+    {
+        notice_balloon(NOTICE_ID, LOWORD(lp));
+        return 0;
+    }
+    if (!(notice = notice_current()) || notice->tied || notice->done) return 0;
+    if (notice_click.pending && notice_click.id == notice->id && notice_click.seq == notice->seq &&
+        LOWORD(lp) == WM_RBUTTONUP)
+    {
+        KillTimer(hwnd, NOTICE_CLICK_TIMER);
+        notice_click.pending = 0;
+        notice_menu(notice);
+        return 0;
+    }
+    switch (LOWORD(lp))
+    {
+    case WM_LBUTTONUP:
+    {
+        char data[80];
+        if (notice_click.pending && notice_click.id == notice->id && notice_click.seq == notice->seq)
+        {
+            KillTimer(hwnd, NOTICE_CLICK_TIMER);
+            notice_click.pending = 0;
+        }
+        snprintf(data, sizeof(data), "click %u %u\n", notice->id, notice->seq);
+        write_file_command(data, L"notify");
+        notice->done = 1;
+        PostMessageW(hwnd, NOTICE_ADVANCE, 0, 0);
+        break;
+    }
+    case WM_RBUTTONUP:
+        notice_menu(notice);
+        break;
+    }
+    return 0;
+}
+
+static void notice_start(void)
+{
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = notice_proc;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.lpszClassName = L"Win4WineNotice";
+    if (!RegisterClassW(&cls)) return;
+    notice_window = CreateWindowExW(WS_EX_TOOLWINDOW, L"Win4WineNotice", L"", WS_POPUP, 0, 0, 0, 0,
+                                    NULL, NULL, GetModuleHandleW(NULL), NULL);
+}
+
 /* Window snapping (session.json "window_snap", on by default), as Windows 7 does:
  * Win+Left and Win+Right put the foreground window on half of its monitor's
  * work area, Win+Up maximizes it and Win+Down restores or minimizes it.
  * Dragging a caption to the left or right edge of the screen snaps the
  * window there, to the top edge maximizes it; an outline shows where.
- * Wine's move loop reports drags (Wine 0038: EVENT_SYSTEM_MOVESIZESTART/END
+ * Wine's move loop reports drags (Wine patch win32u-external-window-snap: EVENT_SYSTEM_MOVESIZESTART/END
  * and "Win4WineSizeMove") and gives a snapped window its size back when its
  * caption is dragged away ("Win4WineSnapRestore"), and restores a maximized
  * window dragged by its caption. Native clients' frames snap like Wine's
@@ -2429,7 +3297,7 @@ static unsigned stretched_find(HWND hwnd)
 
 /* Windows 7's vertical maximizing: the work area's height, the same left and
  * width; again (or Win+Down) gives the height back. Dragging the caption
- * gives it back too (Wine 0038, "Win4WineSnapRestore"). */
+ * gives it back too (Wine patch win32u-external-window-snap, "Win4WineSnapRestore"). */
 static void stretch_toggle(HWND hwnd, BOOL only_restore)
 {
     MONITORINFO info = {.cbSize = sizeof(info)};
@@ -3157,6 +4025,8 @@ int wmain(int argc, WCHAR **argv)
         DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SWITCHER", style, ARRAYSIZE(style));
         switcher.reactos = len && len < ARRAYSIZE(style) && !wcscmp(style, L"reactos");
         switcher.win7 = len && len < ARRAYSIZE(style) && !wcscmp(style, L"win7");
+        len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", style, ARRAYSIZE(style));
+        notice_win7 = len && len < ARRAYSIZE(style) && !wcsicmp(style, L"win7");
     }
     shell_message = RegisterWindowMessageW(L"SHELLHOOK");
     default_icon = LoadIconW(NULL, IDI_APPLICATION);
@@ -3171,6 +4041,7 @@ int wmain(int argc, WCHAR **argv)
     cls.lpszClassName = L"Win4WineSwitch";
     if (!RegisterClassW(&cls)) return 3;
     tray_start();
+    notice_start();
     wm_follows_frames = !GetEnvironmentVariableW(L"WAYLAND_DISPLAY", NULL, 0);
     /* The WM tests this lock to know whether the proxy is running.
      * wineserver backs it with a POSIX lock that ends with this process. */
@@ -3233,6 +4104,7 @@ int wmain(int argc, WCHAR **argv)
             snapshot();
             shell_events();
             tray_sync();
+            notice_sync();
         }
         else if (geometry_dirty)
         {
@@ -3262,6 +4134,8 @@ int wmain(int argc, WCHAR **argv)
                     if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
                 }
                 for (i = 0; i < MAX_TRAY; ++i) if (tray_icons[i].id) tray_remove(&tray_icons[i]);
+                notice_remove_icon();
+                for (i = 0; i < MAX_NOTICES; ++i) notice_release(&notices[i]);
                 return 0;
             }
             if (msg.message == WM_HOTKEY && !msg.hwnd)
@@ -3309,7 +4183,11 @@ int wmain(int argc, WCHAR **argv)
                      * files, which are renamed to their real names, change
                      * nothing here. */
                     if ((n > 4 && (!_wcsicmp(name + n - 4, L".cmd") || !_wcsicmp(name + n - 4, L".tmp"))) ||
-                        (n > 5 && !_wcsicmp(name + n - 5, L".tray")) || !_wcsicmp(name, L"frames.tsv") ||
+                        (n > 5 && !_wcsicmp(name + n - 5, L".tray")) ||
+                        (n > 7 && !_wcsicmp(name + n - 7, L".notify")) ||
+                        (n > 9 && !_wcsicmp(name + n - 9, L".tmp-tray")) ||
+                        (n > 11 && !_wcsicmp(name + n - 11, L".tmp-notify")) ||
+                        !_wcsicmp(name, L"frames.tsv") ||
                         !_wcsicmp(name, L"proxy.lock") || !_wcsicmp(name, L"ghosts.tsv")) {}
                     else if (!_wcsicmp(name, L"hung.tsv")) hung_changed();
                     else if (!_wcsicmp(name, L"geometry.tsv")) geometry_dirty = TRUE;

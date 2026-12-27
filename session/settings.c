@@ -18,7 +18,7 @@
  *   settings ntp-sync            synchronize now; exit status 0 when it did
  *   settings zones               the Linux zones of the Windows ones it knows (tests)
  *
- * The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0302)
+ * The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch dlls-date-time-to-linux)
  * when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
  * (SetTimeZoneInformation, SetDynamicTimeZoneInformation), as Date and Time
  * Properties does. systemd-timedated makes the change; polkit asks for an
@@ -31,7 +31,7 @@
  * service, so Internet Time shows it off), and on again if the time is not set
  * after all.
  *
- * Mouse and Keyboard Properties (Wine patch 0304 passes their values whenever
+ * Mouse and Keyboard Properties (Wine patch dlls-mouse-keyboard-to-linux passes their values whenever
  * one changes): speed (pointer speed 1 to 20), accel ("Enhance pointer
  * precision", 0 or 1), swap (the primary and secondary buttons swapped), delay
  * (keyboard repeat delay 0 to 3) and rate (repeat rate 0 to 31). On X they
@@ -41,10 +41,10 @@
  * alike; Wine leaves the buttons to the X server then.
  *
  * Standby and hibernation from Windows (SetSuspendState, as XP's Turn Off
- * Computer calls it; Wine patch 0305) go to logind through systemctl; logind
+ * Computer calls it; Wine patch dlls-power-options-to-linux) go to logind through systemctl; logind
  * has the session lock the screen first (session/logind-watch.c).
  *
- * Display Properties' screen resolution (Wine patch 0307): Wine sets the mode
+ * Display Properties' screen resolution (Wine patch dlls-screen-resolution-to-linux): Wine sets the mode
  * through XRandR itself and runs "display" when the mode is kept in the
  * registry; the outputs' modes, rates and places then go to displays.json in
  * the session's state directory, and the session sets them again at the next
@@ -57,7 +57,7 @@
  * Linux is recorded at the log off ("display-logoff"). Monitors plugged in or
  * out during the session are set as Windows does ("display-hotplug").
  *
- * System Properties' Computer Name (SetComputerNameEx; Wine patch 0308) renames
+ * System Properties' Computer Name (SetComputerNameEx; Wine patch dlls-computer-name-to-linux) renames
  * the Linux system through systemd-hostnamed, its static host name, which a
  * host name that DHCP gives does not override. Linux takes letters, digits and
  * hyphens only, where Windows takes more: the others end with exit status 3,
@@ -83,7 +83,7 @@
  *
  * ReactOS's Network Connections (its netshell.dll and netcfgx.dll) list the
  * network adapters that Wine's setupapi.dll makes of the Linux interfaces
- * (Wine patch 0322), from adapters: a block of KEY=VALUE lines for each
+ * (Wine patch setupapi-reactos-network-adapters), from adapters: a block of KEY=VALUE lines for each
  * Ethernet or wireless interface, the blocks apart by an empty line, with
  * index (the interface's index, which Wine's adapter has too), name, model
  * (the device's, from udev), uuid (the NetworkManager profile that the
@@ -105,7 +105,21 @@
  * (session/network-root.c, installed by session/account-setup.c), which
  * pkexec runs after an administrator's password. Exit status 0 when it was done.
  *
- * Internet Time (Wine's w32time.dll, Wine patch 0311, the Windows Time
+ * XP's Wireless Network Connection window (xp-explorer/helpers/xptray.c, in
+ * the Windows 2000 session too): wifi-connect SSID BSSID activates the saved
+ * NetworkManager profile of the network, or connects to an open network
+ * without one. With METHOD (wpa-psk, sae or none, which is WEP) and KEYFILE
+ * (the key in a line, deleted as soon as it is read) it makes a profile with
+ * that key and activates it; the profile goes again only when NetworkManager
+ * says that the activation failed, not when it is merely slow. Exit status 0
+ * when connected, 4 when NetworkManager was still at it after 60 seconds
+ * (WIN4WINE_WIFI_WAIT), 5 when the access point did not accept the key (known
+ * within seconds; the profile goes), otherwise 1 with error=NetworkManager's words on the
+ * standard output. wifi-disconnect SSID takes down the active connection of
+ * that network, whatever its profile is called. wifi-active prints the SSID
+ * of each activated wireless connection.
+ *
+ * Internet Time (Wine's w32time.dll, Wine patch w32time-linux-ntp-service, the Windows Time
  * service that Date and Time asks): ntp-status writes can (the system has an
  * NTP client that systemd-timedated drives), enabled (it runs), synchronized
  * (the kernel's clock is), server (the server systemd-timesyncd uses, or the
@@ -136,6 +150,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static const char USAGE[] =
@@ -153,6 +168,9 @@ static const char USAGE[] =
     "  settings description TEXT    describe it (its \"pretty\" host name)\n"
     "  settings ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line\n"
     "  settings ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)\n"
+    "  settings wifi-connect SSID BSSID [METHOD KEYFILE]  connect to a wireless network\n"
+    "  settings wifi-disconnect SSID  disconnect from it\n"
+    "  settings wifi-active         the wireless networks in use, an SSID a line\n"
     "  settings adapters FILE       the network adapters and their TCP/IP settings, into FILE\n"
     "  settings ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE\n"
     "  settings ntp on|off          synchronize with network time servers, or not\n"
@@ -321,7 +339,7 @@ static bool set_ntp(bool on)
 /* Set the clock; the exit status: 0 when set, 2 when set with network
  * time synchronization turned off, 1 when not set. timedated refuses while
  * NTP is on ("Automatic time synchronization is enabled"): a time set by
- * hand turns synchronization off first (Wine patch 0303 then writes the
+ * hand turns synchronization off first (Wine patch ntdll-time-set-turns-sync-off then writes the
  * time service's setting, which Internet Time shows), and on again if the
  * time is not set after all. */
 static int set_time(const char *seconds)
@@ -2210,6 +2228,313 @@ static bool neigh_flush(const char *name)
     return status == 0;
 }
 
+/* ---- Wireless networks --------------------------------------------------- */
+
+/* The last line of what nmcli said, without its "Error: ". */
+static char *nm_words(const char *err)
+{
+    char **lines = g_strsplit(err ? err : "", "\n", -1), *words = NULL;
+    /* Its "Error:" line, which a "Hint:" may follow; else the last line. */
+    for (guint i = 0; lines[i] && !words; i++)
+        if (g_str_has_prefix(g_strstrip(lines[i]), "Error: "))
+            words = g_strdup(lines[i] + 7);
+    for (guint i = g_strv_length(lines); i-- > 0 && !words;)
+        if (*g_strstrip(lines[i]))
+            words = g_strdup(lines[i]);
+    g_strfreev(lines);
+    return words ? words : g_strdup("");
+}
+
+/* What xptray shows when the connection fails. */
+static int wifi_failed(const char *what, const char *err)
+{
+    char *words = nm_words(err);
+    log_("%s: %s", what, words);
+    printf("error=%s\n", words);
+    g_free(words);
+    return 1;
+}
+
+static char *wifi_ssid(const char *uuid)
+{
+    char *out = NULL;
+    if (nmcli(&out, NULL, "--escape", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", uuid, NULL)) {
+        g_free(out);
+        return NULL;
+    }
+    char *end = strpbrk(out, "\r\n");
+    if (end)
+        *end = 0;
+    return out;
+}
+
+/* The UUIDs of the wireless profiles for SSID: the saved ones, or the active
+ * ones (ACTIVATED_ONLY: only those that NetworkManager has finished activating). */
+static char **wifi_profiles(const char *ssid, bool active, bool activated_only)
+{
+    char **found = strv_new(NULL, NULL), *out = NULL;
+    int status = active ? nmcli(&out, NULL, "-t", "-f", "UUID,TYPE,STATE", "connection", "show", "--active", NULL)
+                        : nmcli(&out, NULL, "-t", "-f", "UUID,TYPE", "connection", "show", NULL);
+    if (status) {
+        g_free(out);
+        return found;
+    }
+    char **lines = g_strsplit(out, "\n", -1);
+    for (char **line = lines; *line; line++) {
+        char **parts = g_strsplit(g_strstrip(*line), ":", 3);
+        if (g_strv_length(parts) >= 2 && uuid_word(parts[0]) && !strcmp(parts[1], "802-11-wireless") &&
+            (!activated_only || (parts[2] && !strcmp(parts[2], "activated")))) {
+            char *name = wifi_ssid(parts[0]);
+            if (name && (!ssid ? *name != 0 : !strcmp(name, ssid)))
+                strv_append(&found, ssid ? parts[0] : name);
+            g_free(name);
+        }
+        g_strfreev(parts);
+    }
+    g_strfreev(lines);
+    g_free(out);
+    return found;
+}
+
+/* NetworkManager's state of the device that has the connection UUID (50
+ * configuring, which is where it associates; 70 getting its addresses; 100
+ * connected), or -1 when no device has it. */
+static int wifi_device_state(const char *uuid)
+{
+    char *out = NULL, *device = NULL;
+    int state = -1;
+    if (!nmcli(&out, NULL, "-t", "-f", "CON-UUID,DEVICE", "device", "status", NULL)) {
+        char **lines = g_strsplit(out, "\n", -1);
+        for (char **line = lines; *line && !device; line++)
+            if (g_str_has_prefix(*line, uuid) && (*line)[strlen(uuid)] == ':')
+                device = g_strdup(g_strstrip(*line + strlen(uuid) + 1));
+        g_strfreev(lines);
+    }
+    g_free(out);
+    out = NULL;
+    if (device && !nmcli(&out, NULL, "-t", "-f", "GENERAL.STATE", "device", "show", device, NULL) &&
+        g_str_has_prefix(out, "GENERAL.STATE:"))
+        state = atoi(out + strlen("GENERAL.STATE:"));
+    g_free(out);
+    g_free(device);
+    return state;
+}
+
+/* "nmcli connection up uuid UUID passwd-file /dev/stdin" (ARGV) with the key
+ * (INPUT): 0 connected, 3 still at it after WAIT seconds, WIFI_KEY_REFUSED,
+ * or nmcli's own failure with its words in ERR.
+ *
+ * nmcli is NetworkManager's source of the key for this activation. When the
+ * access point refuses the key, NetworkManager asks for it again, nmcli
+ * gives the same one, and that goes round until nmcli's time is up: a wrong
+ * key looked like a slow network, for a minute. So nmcli goes once the device
+ * has the key (it is configuring): a refused key then ends the activation by
+ * itself, in a few seconds, and the device's state tells the rest. */
+#define WIFI_KEY_REFUSED 1000
+static int wifi_up_with_key(char **argv, const char *input, const char *uuid, int wait, char **err)
+{
+    GPid pid;
+    int in = -1, error_fd = -1, status = 0, result = 3, gone = 0, configuring = 0;
+    bool running = true, dismissed = false, addresses = false;
+    *err = NULL;
+    if (!g_spawn_async_with_pipes(NULL, argv, NULL,
+                                  G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL, NULL,
+                                  NULL, &pid, &in, NULL, &error_fd, NULL))
+        return -1;
+    signal(SIGPIPE, SIG_IGN);
+    for (size_t left = strlen(input); left;) {
+        ssize_t n = write(in, input + strlen(input) - left, left);
+        if (n <= 0)
+            break;
+        left -= (size_t)n;
+    }
+    close(in);
+    gint64 end = g_get_monotonic_time() + (gint64)wait * G_USEC_PER_SEC;
+    while (g_get_monotonic_time() < end) {
+        if (running && waitpid(pid, &status, WNOHANG) == pid) {
+            running = false;
+            if (!dismissed) {
+                /* nmcli's own end: connected, or what it says */
+                result = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+                break;
+            }
+        }
+        int state = wifi_device_state(uuid);
+        if (state >= 100) {
+            result = 0;
+            break;
+        }
+        addresses = addresses || state >= 70;
+        configuring = state >= 50 ? configuring + 1 : 0;
+        if (running && !dismissed && configuring >= 2) {
+            kill(pid, SIGTERM);
+            dismissed = true;
+        }
+        gone = dismissed && state < 0 ? gone + 1 : 0;
+        if (gone >= 2) {
+            /* The activation ended without getting there: before any address,
+             * it is the key (or the access point would not have us). */
+            result = addresses ? 1 : WIFI_KEY_REFUSED;
+            break;
+        }
+        g_usleep(300000);
+    }
+    if (running) {
+        kill(pid, SIGTERM);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    }
+    GString *text = g_string_new(NULL);
+    char buffer[512];
+    ssize_t n;
+    while ((n = read(error_fd, buffer, sizeof(buffer))) > 0)
+        g_string_append_len(text, buffer, n);
+    close(error_fd);
+    g_spawn_close_pid(pid);
+    *err = g_string_free(text, FALSE);
+    if (result == 1 && dismissed) {
+        g_free(*err);
+        *err = g_strdup("Error: the network did not give an address");
+    }
+    return result;
+}
+
+/* How long nmcli waits for an activation, in seconds. A slow machine or a
+ * slow DHCP server takes more than the 20 that this once was. */
+static const char *wifi_wait(void)
+{
+    const char *wait = g_getenv("WIN4WINE_WIFI_WAIT");
+    return wait && digits(wait) ? wait : "60";
+}
+
+/* nmcli's exit status for an activation: 0 connected, 4 still going on when
+ * nmcli stopped waiting (its 3), 1 failed. */
+static int wifi_result(int status, const char *err)
+{
+    if (!status)
+        return 0;
+    if (status == 3) {
+        log_("wifi-connect: not connected after %s seconds, NetworkManager goes on", wifi_wait());
+        return 4;
+    }
+    return wifi_failed("wifi-connect", err);
+}
+
+static int wifi_connect(const char *ssid, const char *bssid, const char *method, const char *key_file)
+{
+    char *err = NULL, *key = NULL;
+    int status, result;
+    if (key_file) {
+        /* The key leaves the disk before anything else can fail. */
+        bool read = g_file_get_contents(key_file, &key, NULL, NULL);
+        unlink(key_file);
+        if (!read)
+            return wifi_failed("wifi-connect", "the key could not be read");
+        key[strcspn(key, "\r\n")] = 0;
+    }
+    if (!key) {
+        /* A saved profile by its UUID, which leaves nmcli nothing to choose:
+         * "device wifi connect" with a BSSID may make a new profile, without
+         * the key, beside one that is not bound to that access point. */
+        char **saved = wifi_profiles(ssid, false, false);
+        /* Of several, the one that was connected last. */
+        const char *best = saved[0];
+        gint64 newest = -1;
+        for (char **uuid = saved; *uuid && saved[1]; uuid++) {
+            char *out = NULL;
+            if (!nmcli(&out, NULL, "-g", "connection.timestamp", "connection", "show", "uuid", *uuid, NULL) &&
+                g_ascii_strtoll(out, NULL, 10) > newest) {
+                newest = g_ascii_strtoll(out, NULL, 10);
+                best = *uuid;
+            }
+            g_free(out);
+        }
+        if (best)
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "connection", "up", "uuid", best, NULL);
+        else if (*bssid)
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, "bssid", bssid, NULL);
+        else
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, NULL);
+        g_strfreev(saved);
+        result = wifi_result(status, err);
+        g_free(err);
+        return result;
+    }
+    /* A new protected network: a profile of its own, which NetworkManager
+     * connects to by itself only once the key has worked. The key goes to
+     * nmcli's standard input, never on a command line. */
+    bool wep = !strcmp(method, "none");
+    char *uuid = g_uuid_string_random();
+    char **add = strv_new("nmcli", "connection", "add", "type", "wifi", "con-name", ssid, "ssid", ssid,
+                          "connection.uuid", uuid, "connection.autoconnect", "no", "wifi-sec.key-mgmt", method, NULL);
+    if (wep) {
+        strv_append(&add, "wifi-sec.wep-key-type");
+        strv_append(&add, "1");
+    }
+    status = capture(add, NULL, &err);
+    g_strfreev(add);
+    if (status) {
+        result = wifi_failed("wifi-connect", status < 0 ? "nmcli could not be run" : err);
+    } else {
+        g_free(err);
+        char *secret = g_strdup_printf("802-11-wireless-security.%s:%s\n", wep ? "wep-key0" : "psk", key);
+        char **up = strv_new("nmcli", "--wait", wifi_wait(), "connection", "up", "uuid", uuid, "passwd-file",
+                             "/dev/stdin", NULL);
+        status = wifi_up_with_key(up, secret, uuid, atoi(wifi_wait()), &err);
+        g_strfreev(up);
+        memset(secret, 0, strlen(secret));
+        g_free(secret);
+        if (status == WIFI_KEY_REFUSED) {
+            /* 5: the key was not accepted; the profile with it goes (below). */
+            log_("wifi-connect: the access point did not accept the key");
+            nmcli(NULL, NULL, "connection", "down", "uuid", uuid, NULL);
+            result = 5;
+        } else
+            result = wifi_result(status, err);
+        if (!result)
+            nmcli(NULL, NULL, "connection", "modify", "uuid", uuid, "connection.autoconnect", "yes", NULL);
+        else if (result != 4)
+            /* Only what this attempt made, and only when it failed for certain. */
+            nmcli(NULL, NULL, "connection", "delete", "uuid", uuid, NULL);
+    }
+    memset(key, 0, strlen(key));
+    g_free(key);
+    g_free(uuid);
+    g_free(err);
+    return result;
+}
+
+/* The active connection of the network goes down by its UUID: its profile
+ * need not have the SSID as its name. */
+static int wifi_disconnect(const char *ssid)
+{
+    char **active = wifi_profiles(ssid, true, false), *err = NULL;
+    int result = 0;
+    if (!active[0])
+        result = wifi_failed("wifi-disconnect", "no active connection of this network");
+    for (char **uuid = active; *uuid; uuid++) {
+        if (nmcli(NULL, &err, "connection", "down", "uuid", *uuid, NULL))
+            result = wifi_failed("wifi-disconnect", err);
+        g_free(err);
+    }
+    g_strfreev(active);
+    return result;
+}
+
+static int wifi_active(void)
+{
+    char **active = wifi_profiles(NULL, true, true);
+    for (char **ssid = active; *ssid; ssid++)
+        printf("%s\n", *ssid);
+    g_strfreev(active);
+    return 0;
+}
+
+static bool bssid_word(const char *text)
+{
+    return strlen(text) <= 17 && strspn(text, "0123456789abcdefABCDEF:") == strlen(text);
+}
+
 static bool sleep_(const char *action)
 {
     char *err;
@@ -2253,6 +2578,13 @@ int main(int argc, char **argv)
         return set_device(a[1], strcmp(a[2], "down")) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "neigh-flush") && interface_word(a[1]))
         return neigh_flush(a[1]) ? 0 : 1;
+    if ((n == 3 || n == 5) && !strcmp(a[0], "wifi-connect") && *a[1] && bssid_word(a[2]) &&
+        (n == 3 || !strcmp(a[3], "wpa-psk") || !strcmp(a[3], "sae") || !strcmp(a[3], "none")))
+        return wifi_connect(a[1], a[2], n == 5 ? a[3] : NULL, n == 5 ? a[4] : NULL);
+    if (n == 2 && !strcmp(a[0], "wifi-disconnect") && *a[1])
+        return wifi_disconnect(a[1]);
+    if (n == 1 && !strcmp(a[0], "wifi-active"))
+        return wifi_active();
     if (n == 2 && !strcmp(a[0], "adapters"))
         return adapters(a[1]) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "ntp-status"))

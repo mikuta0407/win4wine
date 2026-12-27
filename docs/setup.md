@@ -120,7 +120,7 @@ XP の設定ファイルは `~/.config/win4wine/session.json` です。ほかの
 
 | キー | 既定 | 説明 |
 |---|---|---|
-| `locale` | シェルの言語 | ロケール（`ja_JP.UTF-8` など） |
+| `locale` | シェルの言語 | ロケール（`ja_JP.UTF-8` など）。Windows 7 は、メディアの言語か、英語のメディアなら任意のロケールのときだけ起動します（合わないときは、ログと復旧用の端末に、使えるロケールが出ます） |
 | `input_method` | 日本語は `fcitx5` | 日本語入力。項目を消すと起動しません |
 | `linux_font` | 日本語は `MS UI Gothic`、英語は `Tahoma` | Linux アプリのフォント。`null` で変更しない |
 | `cursor_theme` | `win4wine-xp` | カーソルのテーマ。`null` で変更しない |

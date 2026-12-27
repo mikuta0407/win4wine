@@ -1,0 +1,242 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: Loading the DLL does not wait for the printers
+
+Purpose: a program does not stop while winspool.drv loads. The loader lock is
+held during DllMain, so every other thread that loads a DLL, looks one up or
+starts stands still for as long as DllMain takes.
+Windows behavior: winspool.drv is a client of the spooler service and its
+loading does not ask for the printers (from the public description of the
+spooler's architecture; not measured on the reference VM).
+Wine before: DllMain called WINSPOOL_LoadSystemPrinters, which waited without
+limit for the mutex __WINE_WINSPOOL_MUTEX__ when another process had winspool
+loaded, and otherwise asked CUPS (up to 2 seconds for each request that gets
+no answer, several requests) and imported the printers, all under the loader
+lock.
+Change: DllMain only creates the mutex and starts a thread. The printers are
+loaded once per process by whoever comes first: that thread, which runs once
+the loader lock is free, or the first call that reads or changes the printers,
+the drivers, the ports or the default (OpenPrinter, EnumPrinters,
+GetDefaultPrinter, SetDefaultPrinter, AddPrinter, EnumPrinterDrivers,
+AddPrinterDriverEx, DeletePrinterDriverEx, EnumPorts, DeviceCapabilities and
+DocumentProperties by name). Other callers wait until it is done, so a list
+asked for right after LoadLibrary is the same as before. "Somebody has
+loaded them" is now a named event of its own, kept by each process that
+loaded or found them, since the mutex exists from DllMain on.
+Difference: a call made from another DLL's DllMain still waits under the
+loader lock, as before. A process that only loads winspool and ends at once
+may end during the import; the import state is deleted before an import, so
+the next process imports again (as it already did for a process that died).
+Evidence: probes in .local/wb-work (load.c: one thread loads winspool.drv,
+another loads a DLL 300 ms later; fakecups.py: a CUPS that answers with two
+queues, or accepts and stays silent; hold.c owns the mutex for 20 s).
+The other thread's LoadLibrary / LoadLibrary(winspool) / first EnumPrinters, ms:
+CUPS silent 8785 / 9058 / 5 before, 21 / 50 / 8752 after; mutex owned
+elsewhere 18607 / 18877 / 4 before, 25 / 48 / 18744 after; CUPS answering,
+first start 31 / 268 / 4 before, 25 / 48 / 5 after; CUPS absent 17 / 55 / 0
+before, 22 / 66 / 5 after. tests/print-list.c (EnumPrinters first thing
+after LoadLibrary) after CUPS's queues were changed: the new queues, comments
+and default at once, also with four programs started together.
+Scope: every program that loads winspool.drv.
+---
+ 3 files changed, 74 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -405,6 +405,7 @@ static config_module_t *get_config_modul
+     DWORD r, type;
+     LSTATUS res;
+ 
++    WINSPOOL_LoadSystemPrinters();
+     EnterCriticalSection(&config_modules_cs);
+     entry = wine_rb_get(&config_modules, device);
+     if (entry) {
+@@ -1135,6 +1136,7 @@ static HANDLE get_opened_printer_entry(L
+     UINT_PTR handle;
+ 
+     if ((backend == NULL)  && !load_backend()) return NULL;
++    WINSPOOL_LoadSystemPrinters();
+ 
+     servername = get_servername_from_name(name);
+     if (servername) {
+@@ -1462,8 +1464,13 @@ static void start_import_refresh(void)
+     else FreeLibrary( module );
+ }
+ 
+-void WINSPOOL_LoadSystemPrinters(void)
++/* Makes the registry's printers those of the system, once for the programs that have winspool in
++ * use together.  This waits for init_mutex, which another process may hold for as long as CUPS
++ * takes, and asks CUPS itself: so it is never called from DllMain, where the loader lock would be
++ * held all that time and every other thread of the process that loads or looks up a DLL would stop. */
++static void load_system_printers(void)
+ {
++    static HANDLE init_done; /* named, and kept: it is there while a process that loaded the printers lives */
+     HKEY printers_key, printer_key;
+     DWORD               needed, num, i;
+     WCHAR               PrinterName[256];
+@@ -1471,15 +1478,15 @@ void WINSPOOL_LoadSystemPrinters(void)
+     BOOL                stale;
+ 
+     /* FIXME: The init code should be moved to spoolsv.exe */
+-    init_mutex = CreateMutexW( NULL, TRUE, L"__WINE_WINSPOOL_MUTEX__" );
+     if (!init_mutex)
+     {
+-        ERR( "Failed to create mutex\n" );
++        ERR( "No mutex\n" );
+         return;
+     }
+-    if (GetLastError() == ERROR_ALREADY_EXISTS)
++    WaitForSingleObject( init_mutex, INFINITE );
++    init_done = CreateEventW( NULL, TRUE, TRUE, L"__WINE_WINSPOOL_INIT_DONE__" );
++    if (init_done && GetLastError() == ERROR_ALREADY_EXISTS)
+     {
+-        WaitForSingleObject( init_mutex, INFINITE );
+         ReleaseMutex( init_mutex );
+         TRACE( "Init already done\n" );
+         return;
+@@ -1513,6 +1520,56 @@ void WINSPOOL_LoadSystemPrinters(void)
+     return;
+ }
+ 
++static SRWLOCK load_lock = SRWLOCK_INIT;
++static LONG printers_loaded;
++static DWORD load_thread; /* the thread that is in load_system_printers */
++
++/* Before anything that reads or changes the printers, the drivers or the default: the system's
++ * printers are loaded, by the first caller, in its own thread.  Others wait until it is done. */
++void WINSPOOL_LoadSystemPrinters(void)
++{
++    if (ReadNoFence( &printers_loaded )) return;
++    if (load_thread == GetCurrentThreadId()) return; /* a call of the import itself */
++    AcquireSRWLockExclusive( &load_lock );
++    if (!printers_loaded)
++    {
++        DWORD err = GetLastError();
++
++        load_thread = GetCurrentThreadId();
++        load_system_printers();
++        load_thread = 0;
++        SetLastError( err );
++        WriteNoFence( &printers_loaded, 1 );
++    }
++    ReleaseSRWLockExclusive( &load_lock );
++}
++
++static DWORD WINAPI load_printers_proc( void *module )
++{
++    WINSPOOL_LoadSystemPrinters();
++    FreeLibraryAndExitThread( module, 0 );
++}
++
++/* From DllMain.  Nothing here waits: the mutex is only created, and the printers are loaded by a
++ * thread, which starts once the loader lock is free.  So a program that never calls winspool but
++ * reads the default printer from win.ini has it as before, and a print dialog seldom has to wait. */
++void WINSPOOL_InitSystemPrinters(void)
++{
++    HMODULE module;
++    HANDLE thread;
++
++    if (!(init_mutex = CreateMutexW( NULL, FALSE, L"__WINE_WINSPOOL_MUTEX__" )))
++    {
++        ERR( "Failed to create mutex\n" );
++        return;
++    }
++    /* the DLL stays while the thread runs */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)load_printers_proc, &module ))
++        return;
++    if ((thread = CreateThread( NULL, 0, load_printers_proc, module, 0, NULL ))) CloseHandle( thread );
++    else FreeLibrary( module );
++}
++
+ /******************************************************************
+  * convert_printerinfo_W_to_A [internal]
+  *
+@@ -3045,6 +3102,7 @@ HANDLE WINAPI AddPrinterW(LPWSTR pName,
+ 
+     TRACE("(%s,%ld,%p)\n", debugstr_w(pName), Level, pPrinter);
+ 
++    WINSPOOL_LoadSystemPrinters();
+     if(pName && *pName) {
+         ERR("pName = %s - unsupported\n", debugstr_w(pName));
+ 	SetLastError(ERROR_INVALID_PARAMETER);
+@@ -4566,6 +4624,8 @@ static BOOL WINSPOOL_EnumPrintersW(DWORD
+     if(dwType == PRINTER_ENUM_DEFAULT)
+ 	return TRUE;
+ 
++    WINSPOOL_LoadSystemPrinters();
++
+     if (dwType & PRINTER_ENUM_CONNECTIONS) {
+         TRACE("ignoring PRINTER_ENUM_CONNECTIONS\n");
+         dwType &= ~PRINTER_ENUM_CONNECTIONS; /* we don't handle that */
+@@ -5608,6 +5668,7 @@ static BOOL WINSPOOL_EnumPrinterDrivers(
+ 
+     *pcFound = 0;
+ 
++    WINSPOOL_LoadSystemPrinters();
+     hkeyDrivers = WINSPOOL_OpenDriverReg(pEnvironment);
+     if(!hkeyDrivers) {
+         ERR("Can't open Drivers key\n");
+@@ -5944,6 +6005,7 @@ BOOL WINAPI EnumPortsW(LPWSTR pName, DWO
+           cbBuf, pcbNeeded, pcReturned);
+ 
+     if ((backend == NULL)  && !load_backend()) return FALSE;
++    WINSPOOL_LoadSystemPrinters();
+ 
+     /* Level is not checked in win9x */
+     if (!Level || (Level > 2)) {
+@@ -5978,6 +6040,8 @@ BOOL WINAPI GetDefaultPrinterW(LPWSTR na
+         return FALSE;
+     }
+ 
++    WINSPOOL_LoadSystemPrinters();
++
+     /* make the buffer big enough for the stuff from the profile/registry,
+      * the content must fit into the local buffer to compute the correct
+      * size even if the extern buffer is too small or not given.
+@@ -6169,6 +6233,7 @@ BOOL WINAPI SetDefaultPrinterW(LPCWSTR p
+     HKEY hreg;
+ 
+     TRACE("(%s)\n", debugstr_w(pszPrinter));
++    WINSPOOL_LoadSystemPrinters();
+     if (!pszPrinter || !pszPrinter[0])
+     {
+         /* with a default printer this changes nothing */
+@@ -7026,6 +7091,7 @@ BOOL WINAPI AddPrinterDriverExW( LPWSTR
+     TRACE("(%s, %ld, %p, 0x%lx)\n", debugstr_w(pName), level, pDriverInfo, dwFileCopyFlags);
+ 
+     if ((backend == NULL)  && !load_backend()) return FALSE;
++    WINSPOOL_LoadSystemPrinters();
+ 
+     if (level < 2 || level == 5 || level == 7 || level > 8) {
+         SetLastError(ERROR_INVALID_LEVEL);
+@@ -7340,6 +7406,7 @@ BOOL WINAPI DeletePrinterDriverExW( LPWS
+     TRACE("%s %s %s %lx %lx\n", debugstr_w(pName), debugstr_w(pEnvironment),
+           debugstr_w(pDriverName), dwDeleteFlag, dwVersionFlag);
+ 
++    WINSPOOL_LoadSystemPrinters();
+     if(pName && pName[0])
+     {
+         FIXME("pName = %s - unsupported\n", debugstr_w(pName));
+diff --git a/dlls/winspool.drv/wspool.c b/dlls/winspool.drv/wspool.c
+--- a/dlls/winspool.drv/wspool.c
++++ b/dlls/winspool.drv/wspool.c
+@@ -116,7 +116,7 @@ BOOL WINAPI DllMain( HINSTANCE instance,
+         DisableThreadLibraryCalls( instance );
+         if (!__wine_init_unix_call())
+             UNIX_CALL( process_attach, NULL );
+-        WINSPOOL_LoadSystemPrinters();
++        WINSPOOL_InitSystemPrinters();
+         break;
+ 
+     case DLL_PROCESS_DETACH:
+diff --git a/dlls/winspool.drv/wspool.h b/dlls/winspool.drv/wspool.h
+--- a/dlls/winspool.drv/wspool.h
++++ b/dlls/winspool.drv/wspool.h
+@@ -29,6 +29,7 @@ extern PRINTPROVIDOR * backend;
+ extern BOOL load_backend(void);
+ 
+ extern void WINSPOOL_LoadSystemPrinters(void);
++extern void WINSPOOL_InitSystemPrinters(void);
+ 
+ #define IDS_CAPTION       10
+ #define IDS_FILE_EXISTS   11

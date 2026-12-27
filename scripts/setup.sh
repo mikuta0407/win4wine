@@ -34,6 +34,9 @@
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
 #                  Windows 7's logon screen; with --shell win2k, Windows 2000's
+#   --greeter-keep the same files as --greeter, but LightDM goes on showing the screen
+#                  it shows now, with its default session (what the settings tool
+#                  passes where --greeter was used: the screen is chosen there)
 #   --classic-logon, --no-classic-logon
 #                  XP only: the "Log On to Windows" dialog of a PC with the
 #                  Welcome screen turned off, or the Welcome screen again. Needs
@@ -101,6 +104,7 @@ media=
 shell=xp
 lang=
 greeter=no
+greeter_keep=()
 classic=
 boot_screen=
 cad=
@@ -122,8 +126,9 @@ while (($#)); do
         --media) media=${2:?--media needs a path}; shift 2 ;;
         --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
-        --greeter) greeter=yes; shift ;;
-        --no-greeter) greeter=no; shift ;;
+        --greeter) greeter=yes; greeter_keep=(); shift ;;
+        --greeter-keep) greeter=yes; greeter_keep=(--keep); shift ;;
+        --no-greeter) greeter=no; greeter_keep=(); shift ;;
         --classic-logon) classic=on; shift ;;
         --no-classic-logon) classic=off; shift ;;
         --boot-screen) boot_screen=on; shift ;;
@@ -482,7 +487,10 @@ build_packages() {
         # (i686 and x86_64 MinGW: Wine's PE modules, the Win32 helpers)
         arch_install base-devel flex bison pkgconf gettext mingw-w64-gcc
     elif [[ $distro == fedora ]]; then
-        fedora_install gcc gcc-c++ make flex bison pkgconf-pkg-config gettext mingw32-gcc mingw64-gcc \
+        # (glibc-static: libc.a, which Debian and Arch have with their C library's
+        # headers. Wine's configure links wine-preloader with -static-pie only
+        # where an empty program links so; its other way is the likely cause of the failed link here)
+        fedora_install gcc gcc-c++ glibc-static make flex bison pkgconf-pkg-config gettext mingw32-gcc mingw64-gcc \
             libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel \
             libXinerama-devel libXcomposite-devel \
             freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel \
@@ -686,7 +694,7 @@ step 'Tools'
 # Anything else, or a failed download, builds them here.
 w4w=$local/bin/w4w
 release_tag=$(git -C "$root" describe --tags --exact-match 2>/dev/null) || release_tag=
-release_url=https://github.com/mikuta0407/win4wine/releases/download/$release_tag
+release_url=https://github.com/win4wine/win4wine/releases/download/$release_tag
 # release_asset NAME DEST: the release's file NAME at DEST, checked against the
 # release's SHA256SUMS
 release_asset() {
@@ -723,14 +731,32 @@ w4w_release() {
     printf 'w4w: the %s release'"'"'s build\n' "$release_tag"
 }
 if ! w4w_release; then
-    if ! command -v go >/dev/null; then
+    # (w4w/build.sh --go: a Go as new as w4w/go.mod asks, in PATH or one of the
+    # distribution's versioned ones)
+    if ! "$root/w4w/build.sh" --go >/dev/null; then
         printf 'Installing Go to build w4w\n'
+        go_need=$(sed -n 's/^go \(1\.[0-9]*\).*/\1/p' "$root/w4w/go.mod")
         if [[ $distro == arch ]]; then
             sudo pacman -S --needed --noconfirm go
         elif [[ $distro == fedora ]]; then
             sudo dnf install -y golang
         else
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends golang-go
+            # Where golang-go is older (Ubuntu 24.04: 1.22; Debian 12: 1.19), the
+            # versioned package if the system has one (Ubuntu 24.04's updates)
+            go_package=golang-go
+            go_candidate=$(apt-cache policy golang-go | sed -n 's/^ *Candidate: \([0-9]*:\)\{0,1\}1\.\([0-9][0-9]*\).*/\2/p')
+            [[ -z $go_candidate ]] || ((go_candidate >= ${go_need#1.})) || go_package=golang-$go_need-go
+            # (waits for another apt, such as the unattended upgrades just after a boot)
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y \
+                --no-install-recommends "$go_package" ||
+                { printf 'Installing %s failed (see above); run this again when apt works\n' "$go_package" >&2; exit 1; }
+        fi
+        if ! "$root/w4w/build.sh" --go >/dev/null; then
+            printf 'Building w4w needs Go %s or later, which the packages of this system (%s) do not have.\n' \
+                "$go_need" "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
+            printf '  Either set up from a release, which has w4w built: git fetch --tags && git checkout vX.Y.Z\n' >&2
+            printf '  or install Go from https://go.dev/dl/ and put its bin directory in PATH, then run this again.\n' >&2
+            exit 1
         fi
     fi
     "$root/w4w/build.sh"
@@ -1408,7 +1434,7 @@ if [[ $shell == win7 ]]; then
     rm -rf "$theme"
     printf 'Installed Windows 7 cursors\n'
     if [[ $greeter == yes ]]; then
-        "$root/greeter/install.sh" --win7 "$assets" \
+        "$root/greeter/install.sh" "${greeter_keep[@]}" --win7 "$assets" \
             "$([[ $wayland == yes ]] && echo windows7-shell-wayland || echo windows7-shell)"
     fi
 elif [[ $shell == win2k ]]; then
@@ -1421,14 +1447,14 @@ elif [[ $shell == win2k ]]; then
     rm -rf "$theme"
     if [[ $greeter == yes ]]; then
         printf 'Installed Windows 2000 cursors\n'
-        "$root/greeter/install.sh" --win2k "$assets" \
+        "$root/greeter/install.sh" "${greeter_keep[@]}" --win2k "$assets" \
             "$([[ $wayland == yes ]] && echo win2k-shell-wayland || echo win2k-shell)"
     else
         printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
     fi
 elif [[ $shell == reactos ]]; then
     if [[ $greeter == yes ]]; then
-        "$root/greeter/install.sh" --reactos "$assets" "$lang" \
+        "$root/greeter/install.sh" "${greeter_keep[@]}" --reactos "$assets" "$lang" \
             "$([[ $wayland == yes ]] && echo reactos-shell-wayland || echo reactos-shell)"
     fi
     # ReactOS's cursors for the session (and the logon screen).
@@ -1440,7 +1466,7 @@ elif [[ $shell == reactos ]]; then
     rm -rf "$theme"
     printf 'Installed ReactOS cursors\n'
 elif [[ $greeter == yes ]]; then
-    "$root/greeter/install.sh" "$assets" "$([[ $wayland == yes ]] && echo xp-shell-wayland || echo xp-shell)"
+    "$root/greeter/install.sh" "${greeter_keep[@]}" "$assets" "$([[ $wayland == yes ]] && echo xp-shell-wayland || echo xp-shell)"
     if [[ -n $dpi ]]; then
         # XP's Welcome screen takes the machine's DPI.
         sudo "$w4w" greeter-dpi /etc/win4wine/greeter.json "$dpi"
@@ -1480,7 +1506,9 @@ elif [[ -z $boot_screen && -n $classic && -d $boot_theme ]]; then
 fi
 
 step 'Done'
-if [[ $shell == reactos && $greeter == yes ]]; then
+if [[ ${#greeter_keep[@]} -gt 0 ]]; then
+    printf 'The login screen stays the one it was: "Shell" in win4wine Settings changes it.\n'
+elif [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
 elif [[ $shell == reactos ]]; then
     printf 'Restart the display manager (or reboot) and choose "ReactOS Shell (Wine, X11)" at the login screen.\n'

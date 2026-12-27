@@ -36,11 +36,11 @@
 ### 1. ダウンロード
 
 ```sh
-git clone --branch v0.21.0 https://github.com/mikuta0407/win4wine.git ~/win4wine
+git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-`v0.21.0` は最新のリリースです。過去のバージョンは [Releases](https://github.com/mikuta0407/win4wine/releases) にあります。保存先のパスに空白は使えません。
+`v0.21.0` は最新のリリースです。過去のバージョンは [Releases](https://github.com/win4wine/win4wine/releases) にあります。保存先のパスに空白は使えません。
 
 ### 2. セットアップ
 
@@ -84,7 +84,8 @@ cd ~/win4wine
 
 ### シェルの切り替え
 
-「win4wine の設定」の「シェル選択」で切り替えます。`--greeter` を使っている場合は、ログイン画面のデザインも一緒に切り替わります。
+「win4wine の設定」の「シェル選択」で切り替えます。Wayland のセッションも入れたシェルでは、「画面の方式」で X11 と Wayland を選べます（使用中のシェルのまま方式だけを変えることもできます）。`--greeter` を使っている場合は、ログイン画面のデザインも一緒に切り替わります。
+`--greeter` なしで入れたシェルのログイン画面は、「win4wine の設定」での更新のときに入ります。それまでは、切り替えてもログイン画面は前のままです（切り替えのときに表示されます）。
 
 同時に使えるシェルは 1 つです。別のシェルにログインするときは、先にログアウトしてください。
 
@@ -171,7 +172,7 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
 | ログインしてもすぐログイン画面に戻る | 初回と同じオプションで `scripts/setup.sh` をもう一度実行する |
 | 見慣れない簡素なデスクトップと端末が表示される | シェルが続けてクラッシュしたときの代替画面です。ログを確認してください |
 
-解決しない場合は、ログを添えて [Issue](https://github.com/mikuta0407/win4wine/issues) でお知らせください。
+解決しない場合は、ログを添えて [Issue](https://github.com/win4wine/win4wine/issues) でお知らせください。
 
 ## アンインストール
 

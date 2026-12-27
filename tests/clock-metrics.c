@@ -7,11 +7,7 @@
 #include <windows.h>
 #include <uxtheme.h>
 #include <vssym32.h>
-#include <stdio.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
-static FILE *out;
+#include "probe-output.h"
 static WCHAR clock_text[128]=L"12:34";
 static void font(const char *label,const LOGFONTW*f)
 {
@@ -56,24 +52,7 @@ static void theme(const char*label,HWND owner,const WCHAR*name)
 int wmain(int argc,WCHAR**argv)
 {
     HDC screen;HWND owner,tray;NONCLIENTMETRICSW ncm={0};LOGFONTW icon={0};
-    if(argc>1&&!lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB state={0};COMMTIMEOUTS timeouts={0};int descriptor;
-        if(port==INVALID_HANDLE_VALUE)return 2;
-        state.DCBlength=sizeof(state);
-        if(!GetCommState(port,&state))return 2;
-        state.BaudRate=115200;state.ByteSize=8;state.Parity=NOPARITY;state.StopBits=ONESTOPBIT;
-        state.fOutxCtsFlow=FALSE;state.fOutxDsrFlow=FALSE;state.fOutX=FALSE;state.fInX=FALSE;
-        state.fDtrControl=DTR_CONTROL_DISABLE;state.fRtsControl=RTS_CONTROL_DISABLE;
-        timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&state)||!SetCommTimeouts(port,&timeouts))return 2;
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);
-        if(descriptor<0)return 2;
-        out=_fdopen(descriptor,"wb");
-    }
-    else out=argc>1?_wfopen(argv[1],L"wb"):stdout;
-    if(!out)return 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
 
     owner=CreateWindowW(L"STATIC",L"Clock public API probe",WS_OVERLAPPEDWINDOW|WS_VISIBLE,40,40,360,180,NULL,NULL,GetModuleHandleW(NULL),NULL);
     if(!owner)return 2;

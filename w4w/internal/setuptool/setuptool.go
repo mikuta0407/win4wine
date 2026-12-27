@@ -11,11 +11,13 @@
 //	                              which the window's request starts
 //	w4w setup-tool daily          the session's daily look for a newer version
 //
-// An answer is lines of "key=value" too; "error" is a text for the user.
+// An answer is lines of "key=value" too; "error" is a text for the user, and so
+// is "notice" about something that was done.
 package setuptool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -256,19 +258,35 @@ func (t *Tool) loginSession() string {
 	return ""
 }
 
-// next is the shell of the next login, "" when nothing says so.
-func (t *Tool) next() string {
+// next is the shell of the next login, "" when nothing says so, and whether
+// its session is the Wayland one.
+func (t *Tool) next() (key string, wayland bool) {
 	name := t.loginSession()
 	if name == "" {
 		name = t.text(t.state("next"))
 	}
-	name = strings.TrimSuffix(name, "-wayland")
+	name, wayland = strings.CutSuffix(name, "-wayland")
 	for _, s := range shells {
 		if s.session == name {
-			return s.key
+			return s.key, wayland
 		}
 	}
-	return ""
+	return "", false
+}
+
+// onWayland tells whether the running session is a Wayland one.
+func onWayland() bool { return os.Getenv("XDG_SESSION_TYPE") == "wayland" }
+
+// hasWayland tells whether SH has a Wayland session beside its X11 one.
+func (t *Tool) hasWayland(sh *shell) bool {
+	return t.exists("/usr/share/wayland-sessions/" + sh.session + "-wayland.desktop")
+}
+
+func display(wayland bool) string {
+	if wayland {
+		return "Wayland"
+	}
+	return "X11"
 }
 
 func (t *Tool) status(w words, a *answer) {
@@ -276,16 +294,32 @@ func (t *Tool) status(w words, a *answer) {
 	a.add("version", t.inUse())
 	a.add("daily", flag(s.Daily))
 	a.add("master", flag(s.Master))
-	current, next := t.current(), t.next()
+	current := t.current()
+	next, wayland := t.next()
+	a.add("current", current)
+	a.add("display", strings.ToLower(display(onWayland())))
+	for i := range shells {
+		if t.installed(&shells[i]) && t.hasWayland(&shells[i]) {
+			a.add("wayland", shells[i].key)
+		}
+	}
 	for i := range shells {
 		sh := &shells[i]
 		state := ""
 		switch {
 		case !t.installed(sh):
+		case sh.key == current && sh.key == next && wayland != onWayland():
+			state = fmt.Sprintf(w.say("使用中（次回は %s）", "In use (next: %s)"), display(wayland))
 		case sh.key == current:
 			state = w.say("使用中", "In use")
+			if t.hasWayland(sh) {
+				state = fmt.Sprintf(w.say("使用中（%s）", "In use (%s)"), display(onWayland()))
+			}
 		case sh.key == next:
 			state = w.say("次回から使用", "From the next login")
+			if t.hasWayland(sh) {
+				state = fmt.Sprintf(w.say("次回から使用（%s）", "Next login (%s)"), display(wayland))
+			}
 		default:
 			state = w.say("導入済み", "Installed")
 		}
@@ -306,26 +340,59 @@ func (t *Tool) status(w words, a *answer) {
 	t.progress(w, a)
 }
 
+// noScreen is the root helper's status for a shell without a login screen
+// (session/setup-root.c NO_SCREEN): the session is chosen, the screen stays.
+const noScreen = 3
+
+func isNoScreen(err error) bool {
+	var status *exec.ExitError
+	return errors.As(err, &status) && status.ExitCode() == noScreen
+}
+
 // switchTo makes KEY the shell of the next login: for the login screens that
-// remember each user's session, and for win4wine's own.
-func (t *Tool) switchTo(w words, key string) string {
+// remember each user's session, and for win4wine's own. The problem, or "" and
+// what the user should know about a switch that was done. WANTED is "x11" or
+// "wayland", or "" for the kind of session that runs now.
+func (t *Tool) switchTo(w words, key, wanted string) (problem, notice string) {
 	sh := find(key)
 	if sh == nil || !t.installed(sh) {
-		return w.say("このシェルは導入されていません。", "This shell is not installed.")
+		return w.say("このシェルは導入されていません。", "This shell is not installed."), ""
 	}
 	session := t.session(sh)
+	switch wanted {
+	case "":
+	case "x11":
+		session = sh.session
+	case "wayland":
+		if !t.hasWayland(sh) {
+			return fmt.Sprintf(w.say(
+				"%[1]s の Wayland のセッションは入っていません。win4wine のフォルダーで scripts/setup.sh --shell %[2]s --wayland を実行すると入ります。",
+				"%[1]s has no Wayland session. To add it, run scripts/setup.sh --shell %[2]s --wayland in win4wine's folder."),
+				sh.name, sh.key), ""
+		}
+		session = sh.session + "-wayland"
+	default:
+		return "unknown display " + wanted, ""
+	}
 	if t.exists(seat) {
 		out, err := t.asked("login-screen", session).CombinedOutput()
-		if err != nil {
+		if isNoScreen(err) {
+			notice = fmt.Sprintf(w.say(
+				"%[1]s のログイン画面が入っていないため、ログイン画面は今のままです（シェルは %[1]s に切り替わります）。"+
+					"ログイン画面は、win4wine を更新するか、win4wine のフォルダーで scripts/setup.sh --shell %[2]s --greeter を実行すると入ります。",
+				"The login screen of %[1]s is not installed, so the login screen stays as it is (the shell does change to %[1]s). "+
+					"To add it, update win4wine, or run scripts/setup.sh --shell %[2]s --greeter in win4wine's folder."),
+				sh.name, sh.key)
+		} else if err != nil {
 			fmt.Fprintf(os.Stderr, "setup-tool: %s: %v %s\n", session, err, out)
-			return w.say("ログイン画面を変更できませんでした。", "The login screen could not be changed.")
+			return w.say("ログイン画面を変更できませんでした。", "The login screen could not be changed."), ""
 		}
 	}
 	t.remember(session)
 	if err := write(t.state("next"), []byte(session+"\n")); err != nil {
-		return err.Error()
+		return err.Error(), ""
 	}
-	return ""
+	return "", notice
 }
 
 // asked is the root helper through pkexec, whose question polkit's agent of the
@@ -348,9 +415,8 @@ func (t *Tool) helper() string {
 
 // session is the session of SH like the running one: Wayland or X11.
 func (t *Tool) session(sh *shell) string {
-	wayland := sh.session + "-wayland"
-	if os.Getenv("XDG_SESSION_TYPE") == "wayland" && t.exists("/usr/share/wayland-sessions/"+wayland+".desktop") {
-		return wayland
+	if onWayland() && t.hasWayland(sh) {
+		return sh.session + "-wayland"
 	}
 	return sh.session
 }
@@ -426,14 +492,17 @@ func (t *Tool) serve(r request) *answer {
 				break
 			}
 		}
-		fail(t.start(w, Job{Kind: "add", Shell: sh.key, Media: r["media"], Switch: r["switch"] == "1", Japanese: w.ja,
-			Session: t.session(sh)}))
+		fail(t.start(w, Job{Kind: "add", Shell: sh.key, Media: r["media"], Switch: r["switch"] == "1", Japanese: w.ja}))
 	case "progress":
 		t.progress(w, a)
 	case "seen":
 		t.seen()
 	case "switch":
-		fail(t.switchTo(w, r["shell"]))
+		problem, notice := t.switchTo(w, r["shell"], r["display"])
+		fail(problem)
+		if notice != "" {
+			a.add("notice", notice)
+		}
 	default:
 		fail("unknown operation " + r["op"])
 	}

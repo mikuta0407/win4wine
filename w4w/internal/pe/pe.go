@@ -66,22 +66,6 @@ func (f *File) Offset(rva uint32) (int, bool) {
 	return 0, false
 }
 
-// LastOffset is like Offset but takes the last section holding RVA, as a
-// loop that does not stop at the first did.
-func (f *File) LastOffset(rva uint32) (int, bool) {
-	found, ok := 0, false
-	for _, s := range f.Sections {
-		size := s.Size
-		if s.RawSize > size {
-			size = s.RawSize
-		}
-		if s.Address <= rva && uint64(rva) < uint64(s.Address)+uint64(size) {
-			found, ok = int(rva-s.Address)+int(s.Raw), true
-		}
-	}
-	return found, ok
-}
-
 // Entry is a resource directory entry: a name or ID, and its target.
 type Entry struct {
 	Name, Target uint32

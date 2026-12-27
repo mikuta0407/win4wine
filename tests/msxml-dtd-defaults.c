@@ -1,4 +1,4 @@
-/* Attributes with a default value in the DTD (Wine 0198).
+/* Attributes with a default value in the DTD (Wine patch msxml3-dtd-default-attributes).
  *
  * MSXML gives an element the attributes that its document's DTD declares
  * with a default value, though the element does not have them: Windows 7's

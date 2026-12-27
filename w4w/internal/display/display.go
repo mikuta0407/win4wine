@@ -14,6 +14,7 @@ import (
 	"win4wine/w4w/internal/pyint"
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/winerun"
 )
@@ -138,6 +139,16 @@ func Main(args []string) int {
 	reg := func(key, name, value, kind string) {
 		run(env, wine, "reg", "add", key, "/v", name, "/t", kind, "/d", value, "/f")
 	}
+	// The first Wine program in a prefix of another Wine build has Wine
+	// update it (setup.sh changes the settings before the stage): once.
+	if shellprefix.WineOutdated(prefix, wine) {
+		if err := shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			run(env, append([]string{wine}, args...)...)
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+	}
 	if rendering != "" {
 		value := "Y"
 		if rendering == "xp" {
@@ -169,7 +180,7 @@ func Main(args []string) int {
 	if smoothing != "" {
 		// What XP's Display Properties write (SPI_SETFONTSMOOTHING and
 		// SPI_SETFONTSMOOTHINGTYPE): ClearType with XP's RGB order. The shell's
-		// session reads them when it starts (Wine patch 0062, session/dpi.c).
+		// session reads them when it starts (Wine patch win32u-external-cleartype, session/dpi.c).
 		desktop := `HKCU\Control Panel\Desktop`
 		reg(desktop, "FontSmoothing", "2", "REG_SZ")
 		kind := "1"

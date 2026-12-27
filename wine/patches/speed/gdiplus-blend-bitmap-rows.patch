@@ -1,0 +1,227 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdiplus: Blend onto 24 and 32 bit bitmaps a row at a time
+
+Purpose: filling and drawing images on a Graphics made from a Bitmap
+(GdipGetImageGraphicsContext) is faster. The pixels are the same.
+Wine before: alpha_blend_bmp_pixels called GdipBitmapGetPixel and
+GdipBitmapSetPixel for every pixel; each call checks the bounds and switches
+on the pixel format, and blending onto an opaque pixel divided by a variable
+that is always 255.
+Change: for 24bppRGB, 32bppRGB, 32bppARGB and 32bppPARGB destinations the
+rectangle is clipped to the bitmap once and each row is blended by a loop for
+that format. Opaque source pixels are stored without reading the
+destination. Onto an opaque destination pixel (always for the RGB formats)
+the background weight is 255 - alpha and the divisor is the constant 255,
+which is what color_over and color_over_fgpremult compute there. Destination
+pixels that are not opaque go through color_over as before. Other formats
+keep the per-pixel calls.
+Evidence: gpbench.c (640x480; solid, semi-transparent, gradient, clipped and
+off-bitmap fills, Clear, ellipses, lines, strings, DrawImage of ARGB, PARGB
+and 24 bit sources unscaled and scaled, in both compositing modes, onto the
+four formats with opaque, random and transparent contents) prints the same
+hash for every case before and after, 64 and 32 bit. Times, 64 bit,
+32bppARGB, ms: opaque fill 4.1 -> 1.4, semi-transparent fill 6.5 -> 2.3,
+ARGB image 5.4 -> 2.3, 24 bit image 4.7 -> 1.5, SourceCopy fill 2.4 -> 1.5;
+onto a 32bppPARGB bitmap whose pixels are not opaque, semi-transparent fill
+8.7 -> 6.3. exh.c compares the opaque formulas with color_over for every
+channel value and alpha.
+Scope: every program; only a Graphics on a Bitmap. Drawing to a window or
+another HDC does not come here.
+---
+ dlls/gdiplus/graphics.c | 177
+ 1 file changed, 177 insertions(+), 0 deletions(-)
+
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -511,6 +511,157 @@ static GpStatus get_clip_hrgn(GpGraphics
+     return stat;
+ }
+ 
++/* Blend one colour channel onto an opaque destination. The result of
++ * color_over() and color_over_fgpremult() when the destination alpha is 255:
++ * the background weight is 255 - fg_alpha and the divisor is always 255. */
++static inline BYTE blend_opaque_channel(UINT bg, UINT fg, UINT bg_alpha, UINT fg_weight)
++{
++    return (bg * bg_alpha + fg * fg_weight) / 0xff;
++}
++
++/* src over an opaque dst; the alpha of the result is 255 and is not returned */
++static inline ARGB color_over_opaque(ARGB bg, ARGB fg, BOOL fg_premult)
++{
++    UINT fg_alpha = fg >> 24;
++    UINT bg_alpha = 0xff - fg_alpha;
++    UINT fg_weight = fg_premult ? 0xff : fg_alpha;
++
++    return (blend_opaque_channel((bg >> 16) & 0xff, (fg >> 16) & 0xff, bg_alpha, fg_weight) << 16) |
++           (blend_opaque_channel((bg >> 8) & 0xff, (fg >> 8) & 0xff, bg_alpha, fg_weight) << 8) |
++           blend_opaque_channel(bg & 0xff, fg & 0xff, bg_alpha, fg_weight);
++}
++
++/* same as getpixel_32bppPARGB() */
++static inline ARGB pargb_to_argb(ARGB color)
++{
++    BYTE a = color >> 24, r = color >> 16, g = color >> 8, b = color;
++
++    if (a)
++    {
++        DWORD scaled_q = (255 << 15) / a;
++        r = (r > a) ? 0xff : (r * scaled_q) >> 15;
++        g = (g > a) ? 0xff : (g * scaled_q) >> 15;
++        b = (b > a) ? 0xff : (b * scaled_q) >> 15;
++    }
++    return (a << 24) | (r << 16) | (g << 8) | b;
++}
++
++/* same as setpixel_32bppPARGB() */
++static inline ARGB argb_to_pargb(ARGB color)
++{
++    BYTE a = color >> 24, r = color >> 16, g = color >> 8, b = color;
++
++    if (a == 0xff) return color;
++    r = (r * a + 127) / 255;
++    g = (g * a + 127) / 255;
++    b = (b * a + 127) / 255;
++    return (a << 24) | (r << 16) | (g << 8) | b;
++}
++
++/* One row of alpha_blend_bmp_pixels for the common destination formats.
++ * Gives the same bytes as GdipBitmapGetPixel, color_over and
++ * GdipBitmapSetPixel for every pixel. */
++static void alpha_blend_bmp_row(BYTE *dst_row, PixelFormat dst_format, const ARGB *src,
++    INT width, CompositingMode comp_mode, BOOL fg_premult)
++{
++    INT x;
++
++    if (comp_mode == CompositingModeSourceCopy)
++    {
++        switch (dst_format)
++        {
++        case PixelFormat24bppRGB:
++            for (x = 0; x < width; x++, dst_row += 3)
++            {
++                ARGB color = (src[x] & 0xff000000) ? src[x] : 0;
++                dst_row[0] = color;
++                dst_row[1] = color >> 8;
++                dst_row[2] = color >> 16;
++            }
++            break;
++        case PixelFormat32bppRGB:
++            for (x = 0; x < width; x++)
++                ((ARGB *)dst_row)[x] = (src[x] & 0xff000000) ? (src[x] & 0xffffff) : 0;
++            break;
++        case PixelFormat32bppARGB:
++            for (x = 0; x < width; x++)
++                ((ARGB *)dst_row)[x] = (src[x] & 0xff000000) ? src[x] : 0;
++            break;
++        default: /* PixelFormat32bppPARGB */
++            for (x = 0; x < width; x++)
++                ((ARGB *)dst_row)[x] = (src[x] & 0xff000000) ? argb_to_pargb(src[x]) : 0;
++            break;
++        }
++        return;
++    }
++
++    switch (dst_format)
++    {
++    case PixelFormat24bppRGB:
++        for (x = 0; x < width; x++, dst_row += 3)
++        {
++            ARGB color = src[x];
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++                color = color_over_opaque(dst_row[0] | (dst_row[1] << 8) | (dst_row[2] << 16), color, fg_premult);
++            dst_row[0] = color;
++            dst_row[1] = color >> 8;
++            dst_row[2] = color >> 16;
++        }
++        break;
++    case PixelFormat32bppRGB:
++        for (x = 0; x < width; x++)
++        {
++            ARGB color = src[x];
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++                color = color_over_opaque(((ARGB *)dst_row)[x], color, fg_premult);
++            ((ARGB *)dst_row)[x] = color & 0xffffff;
++        }
++        break;
++    case PixelFormat32bppARGB:
++        for (x = 0; x < width; x++)
++        {
++            ARGB color = src[x], dst_color;
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++            {
++                dst_color = ((ARGB *)dst_row)[x];
++                if ((dst_color >> 24) == 0xff)
++                    color = 0xff000000 | color_over_opaque(dst_color, color, fg_premult);
++                else if (fg_premult)
++                    color = color_over_fgpremult(dst_color, color);
++                else
++                    color = color_over(dst_color, color);
++            }
++            ((ARGB *)dst_row)[x] = color;
++        }
++        break;
++    default: /* PixelFormat32bppPARGB */
++        for (x = 0; x < width; x++)
++        {
++            ARGB color = src[x], dst_color;
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++            {
++                dst_color = ((ARGB *)dst_row)[x];
++                if ((dst_color >> 24) == 0xff)
++                    color = 0xff000000 | color_over_opaque(dst_color, color, fg_premult);
++                else if (fg_premult)
++                    color = argb_to_pargb(color_over_fgpremult(pargb_to_argb(dst_color), color));
++                else
++                    color = argb_to_pargb(color_over(pargb_to_argb(dst_color), color));
++            }
++            ((ARGB *)dst_row)[x] = color;
++        }
++        break;
++    }
++}
++
+ /* Draw ARGB data to the given graphics object */
+ static GpStatus alpha_blend_bmp_pixels(GpGraphics *graphics, INT dst_x, INT dst_y,
+     const BYTE *src, INT src_width, INT src_height, INT src_stride, const PixelFormat fmt)
+@@ -519,6 +670,32 @@ static GpStatus alpha_blend_bmp_pixels(G
+     INT x, y;
+     CompositingMode comp_mode = graphics->compmode;
+ 
++    switch (dst_bitmap->format)
++    {
++    case PixelFormat24bppRGB:
++    case PixelFormat32bppRGB:
++    case PixelFormat32bppARGB:
++    case PixelFormat32bppPARGB:
++    {
++        /* pixels outside the bitmap are dropped, as GdipBitmapSetPixel does */
++        INT left = max(dst_x, 0), top = max(dst_y, 0);
++        INT right = min(dst_x + src_width, dst_bitmap->width);
++        INT bottom = min(dst_y + src_height, dst_bitmap->height);
++        INT bytes = PIXELFORMATBPP(dst_bitmap->format) / 8;
++
++        if (left >= right) return Ok;
++
++        for (y = top; y < bottom; y++)
++            alpha_blend_bmp_row(dst_bitmap->bits + dst_bitmap->stride * y + left * bytes,
++                dst_bitmap->format,
++                (const ARGB *)(src + src_stride * (y - dst_y)) + (left - dst_x),
++                right - left, comp_mode, (fmt & PixelFormatPAlpha) != 0);
++        return Ok;
++    }
++    default:
++        break;
++    }
++
+     for (y=0; y<src_height; y++)
+     {
+         for (x=0; x<src_width; x++)

@@ -1,0 +1,261 @@
+From: Codex <codex@localhost>
+Subject: [PATCH] uxtheme: resize, place and select theme images like XP in the external shell
+
+Purpose: match XP's pixels wherever a theme image is resized or a glyph
+placed.
+XP behavior:
+- the theme manager resizes images itself, taking for each destination
+  pixel the source pixel under its centre, and the lower one when the
+  centre falls on a boundary (the Start button keeps rows 0, 2 and 4 of its
+  six middle rows shrunk to three, which neither StretchBlt nor
+  TransparentBlt does);
+- when a destination is smaller than both sizing margins, it shrinks them
+  in proportion to each other and scales the source margins into them;
+  when the margins leave no source rows (or columns) between them, it
+  grows them the same way to fill a larger destination (Luna Silver's
+  maximized caption, 26 rows with margins of 9 and 17, is drawn 30 high
+  with Large Fonts as 10 and 20 rows);
+- when a destination pixel's centre falls between two source columns, it
+  takes the right one (between two rows, the upper one): Luna's window
+  frame, 5 columns with margins of 2 and 2, keeps columns 1, 3 and 4 in a
+  dialog's 3 pixel frame;
+- size-selected glyphs are chosen and centred inside the content margins
+  (a 21x21 Luna caption button uses its 13x13 glyph), on the difference
+  between the rectangle and the glyph.
+Wine before: stretched with HALFTONE, divided the margins by the whole image
+width and cropped the corners (a 6 pixel toolbar separator had its line one
+pixel right, narrower ones lost it), chose glyphs by the outer rectangle
+(19x19) and centred each size separately (an odd glyph in an even rectangle
+sat one pixel lower), and left the middle of such a larger destination
+unpainted: with Silver at 120 DPI or with Large Fonts, a maximized
+window's caption had a see-through band (tslmy's PR #46 and #43).
+Change: the same as XP. A resized part is copied once in 32 bpp and picked
+pixel by pixel from that copy.
+Evidence: tests/margin-shrink.c prints XP's pixels for Luna's separators and
+gripper at widths 1 to 12, and tests/part-shrink.c equals XP's output for
+Luna's frames, push button, separators, grippers and scroll bar parts at
+every size up to 14; the folder window's separators, the Start button
+background, the address bar's drop-down button and an active close button
+equal XP's on screen. The background of Notepad's maximized caption in
+Silver with Large Fonts is pixel-identical to the reference XP machine's
+(with uxtheme-external-xp-details).
+Scope: only with WIN4WINE_EXTERNAL_SHELL; growing the margins and taking the
+right column on a boundary only in the XP shell session.
+Old patches: 0046, 0061, 0063.
+---
+ dlls/uxtheme/draw.c | 156 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 153 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index e205736..2b02696 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -336,14 +336,83 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
+     return S_OK;
+ }
+ 
++static BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginDst, int nWidthDst, int nHeightDst,
++                               HDC hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc,
++                               INT transparent, COLORREF transcolor);
++
++/* XP's theme manager resizes images itself: each destination pixel takes the
++ * source pixel under its centre, the lower one when the centre falls on a
++ * boundary. That keeps rows 0, 2 and 4 of six shrunk to three, as XP's Start
++ * button shows, where GDI's colour-keyed stretch keeps rows 1, 3 and 5. */
++static int xp_stretch_source(int d, int src, int dst)
++{
++    return (int)(((2LL * d + 1) * src + 2LL * dst - 1) / (2LL * dst)) - 1;
++}
++
++/* Across, XP's theme manager takes the right one of two source columns on a
++ * boundary: the later one in memory, as the upper row is in its bottom-up
++ * bitmaps. Luna's window frame, 2 by 2 margins of 5 columns drawn 3 wide for
++ * a dialog, keeps columns 1, 3 and 4, and its push button narrower than its
++ * margins the same way (tests/part-shrink.c on the reference XP machine). */
++static int xp_stretch_column(int d, int src, int dst)
++{
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return xp_stretch_source(d, src, dst);
++    return (int)(((2LL * d + 1) * src) / (2LL * dst));
++}
++
++static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
++                       int src_width, int src_height, INT transparent, COLORREF transcolor)
++{
++    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER)}};
++    HDC source = CreateCompatibleDC(hdcSrc), rows = CreateCompatibleDC(hdcSrc);
++    HBITMAP source_bitmap = NULL, row_bitmap = NULL;
++    HGDIOBJ old_source = NULL, old_rows = NULL;
++    DWORD *source_bits, *row_bits;
++    int *columns = NULL, i, j;
++    BOOL ret = FALSE;
++
++    /* The part is copied once in 32 bpp, which converts it as a blit of each
++     * column and row would, and then picked pixel by pixel. */
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    info.bmiHeader.biWidth = src_width;
++    info.bmiHeader.biHeight = -src_height;
++    if (!source || !rows || !(columns = malloc(width * sizeof(*columns))) ||
++        !(source_bitmap = CreateDIBSection(source, &info, DIB_RGB_COLORS, (void **)&source_bits, NULL, 0)))
++        goto done;
++    info.bmiHeader.biWidth = width;
++    info.bmiHeader.biHeight = -height;
++    if (!(row_bitmap = CreateDIBSection(rows, &info, DIB_RGB_COLORS, (void **)&row_bits, NULL, 0))) goto done;
++    old_source = SelectObject(source, source_bitmap);
++    old_rows = SelectObject(rows, row_bitmap);
++    if (!BitBlt(source, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
++    GdiFlush();
++    for (i = 0; i < width; i++) columns[i] = xp_stretch_column(i, src_width, width);
++    for (j = 0; j < height; j++)
++    {
++        const DWORD *line = source_bits + xp_stretch_source(j, src_height, height) * src_width;
++        for (i = 0; i < width; i++) row_bits[j * width + i] = line[columns[i]];
++    }
++    ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows, 0, 0, width, height, transparent, transcolor);
++done:
++    free(columns);
++    if (old_source) SelectObject(source, old_source);
++    if (old_rows) SelectObject(rows, old_rows);
++    if (source_bitmap) DeleteObject(source_bitmap);
++    if (row_bitmap) DeleteObject(row_bitmap);
++    if (source) DeleteDC(source);
++    if (rows) DeleteDC(rows);
++    return ret;
++}
++
+ /***********************************************************************
+  *      UXTHEME_StretchBlt
+  *
+  * Pseudo TransparentBlt/StretchBlt
+  */
+-static inline BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginDst, int nWidthDst, int nHeightDst,
+-                                      HDC hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc,
+-                                      INT transparent, COLORREF transcolor)
++static BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginDst, int nWidthDst, int nHeightDst,
++                               HDC hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc,
++                               INT transparent, COLORREF transcolor)
+ {
+     static const BLENDFUNCTION blendFunc = 
+     {
+@@ -357,6 +426,11 @@ static inline BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginD
+     int old_stretch_mode;
+     POINT old_brush_org;
+ 
++    if ((nWidthDst != nWidthSrc || nHeightDst != nHeightSrc) && nWidthDst > 0 && nHeightDst > 0
++        && nWidthSrc > 0 && nHeightSrc > 0 && win4wine_external_shell())
++        return xp_stretch(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, hdcSrc, nXOriginSrc,
++                          nYOriginSrc, nWidthSrc, nHeightSrc, transparent, transcolor);
++
+     old_stretch_mode = SetStretchBltMode(hdcDst, HALFTONE);
+     SetBrushOrgEx(hdcDst, nXOriginDst, nYOriginDst, &old_brush_org);
+ 
+@@ -594,6 +668,21 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
+     POINT srcSize;
+     POINT topleft;
+     BOOL hasAlpha, hasDefaultTransparentColour;
++    RECT content;
++    MARGINS margins;
++
++    /* XP chooses and centres size-selected glyphs inside the content rectangle.
++     * A 21x21 Luna caption button has 2px content margins and uses its 13x13
++     * glyph; choosing by the outer rectangle selected the 19x19 glyph. */
++    if (win4wine_external_shell() &&
++        SUCCEEDED(GetThemeMargins(hTheme, hdc, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins)))
++    {
++        content.left = pRect->left + margins.cxLeftWidth;
++        content.top = pRect->top + margins.cyTopHeight;
++        content.right = pRect->right - margins.cxRightWidth;
++        content.bottom = pRect->bottom - margins.cyBottomHeight;
++        if (content.right > content.left && content.bottom > content.top) pRect = &content;
++    }
+ 
+     hr = UXTHEME_LoadImage(hTheme, iPartId, iStateId, pRect, TRUE, &bmpSrc, &rcSrc, &hasAlpha,
+                            &hasDefaultTransparentColour, NULL);
+@@ -622,6 +711,13 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
+     else if(halign == HA_RIGHT)  topleft.x += dstSize.x-srcSize.x;
+     if(valign == VA_CENTER)      topleft.y += (dstSize.y/2)-(srcSize.y/2);
+     else if(valign == VA_BOTTOM) topleft.y += dstSize.y-srcSize.y;
++    /* XP centres on the difference: an odd glyph in an even rectangle sits a
++     * pixel higher, as the ComboBox drop-down arrow does. */
++    if (pRect == &content)
++    {
++        if (halign == HA_CENTER) topleft.x = pRect->left + (dstSize.x - srcSize.x) / 2;
++        if (valign == VA_CENTER) topleft.y = pRect->top + (dstSize.y - srcSize.y) / 2;
++    }
+ 
+     if(!UXTHEME_Blt(hdc, topleft.x, topleft.y, srcSize.x, srcSize.y,
+                     hdcSrc, rcSrc.left, rcSrc.top,
+@@ -829,12 +925,65 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+         HDC hdcDst = NULL;
+         MARGINS sm;
+         POINT org;
++        BOOL fill_x, fill_y;
+ 
+         dstSize.x = abs(dstSize.x);
+         dstSize.y = abs(dstSize.y);
+ 
+         GetThemeMargins(hTheme, hdc, iPartId, iStateId, TMT_SIZINGMARGINS, NULL, &sm);
+ 
++        /* XP shrinks the margins in proportion to each other when the destination
++         * is smaller than both of them, and scales the source margins into them;
++         * measured with Luna's toolbar separator, which XP draws narrower than 7.
++         * When the margins leave no source rows (or columns) between them, it
++         * grows them the same way to fill a larger destination: Luna Silver's
++         * maximized caption, 26 rows with margins of 9 and 17, is 10 and 20 rows
++         * drawn 30 high (Large Fonts on the reference XP machine). */
++        fill_x = sm.cxLeftWidth + sm.cxRightWidth >= srcSize.x && dstSize.x > sm.cxLeftWidth + sm.cxRightWidth
++                 && win4wine_shell() == WIN4WINE_SHELL_XP;
++        fill_y = sm.cyTopHeight + sm.cyBottomHeight >= srcSize.y && dstSize.y > sm.cyTopHeight + sm.cyBottomHeight
++                 && win4wine_shell() == WIN4WINE_SHELL_XP;
++
++        if ((sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || sm.cxLeftWidth + sm.cxRightWidth > dstSize.x
++             || fill_x || fill_y) && win4wine_external_shell()) {
++            BOOL shrink_x = sm.cxLeftWidth + sm.cxRightWidth > dstSize.x || fill_x;
++            BOOL shrink_y = sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || fill_y;
++            BOOL borderonly = FALSE;
++            int src_x[4], src_y[4], dst_x[4], dst_y[4], i, j;
++
++            src_x[0] = 0; src_x[1] = sm.cxLeftWidth; src_x[2] = srcSize.x - sm.cxRightWidth; src_x[3] = srcSize.x;
++            src_y[0] = 0; src_y[1] = sm.cyTopHeight; src_y[2] = srcSize.y - sm.cyBottomHeight; src_y[3] = srcSize.y;
++            dst_x[0] = 0; dst_x[3] = dstSize.x;
++            dst_y[0] = 0; dst_y[3] = dstSize.y;
++            dst_x[1] = shrink_x ? sm.cxLeftWidth * dstSize.x / (sm.cxLeftWidth + sm.cxRightWidth) : sm.cxLeftWidth;
++            dst_x[2] = shrink_x ? dst_x[1] : dstSize.x - sm.cxRightWidth;
++            dst_y[1] = shrink_y ? sm.cyTopHeight * dstSize.y / (sm.cyTopHeight + sm.cyBottomHeight) : sm.cyTopHeight;
++            dst_y[2] = shrink_y ? dst_y[1] : dstSize.y - sm.cyBottomHeight;
++            GetThemeBool(hTheme, iPartId, iStateId, TMT_BORDERONLY, &borderonly);
++
++            OffsetViewportOrgEx(hdc, rcDst.left, rcDst.top, &org);
++            for (j = 0; j < 3; j++)
++                for (i = 0; i < 3; i++)
++                {
++                    int dw = dst_x[i + 1] - dst_x[i], dh = dst_y[j + 1] - dst_y[j];
++                    int sw = src_x[i + 1] - src_x[i], sh = src_y[j + 1] - src_y[j];
++                    BOOL ok;
++                    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || (i == 1 && j == 1 && borderonly)) continue;
++                    if (dw == sw && dh == sh)
++                        ok = UXTHEME_Blt(hdc, dst_x[i], dst_y[j], dw, dh, hdcSrc, rcSrc.left + src_x[i],
++                                         rcSrc.top + src_y[j], transparent, transparentcolor);
++                    else if ((i == 1 || j == 1) && !(shrink_x && i != 1) && !(shrink_y && j != 1))
++                        ok = UXTHEME_SizedBlt(hdc, dst_x[i], dst_y[j], dw, dh, hdcSrc, rcSrc.left + src_x[i],
++                                              rcSrc.top + src_y[j], sw, sh, sizingtype, transparent, transparentcolor);
++                    else
++                        ok = UXTHEME_StretchBlt(hdc, dst_x[i], dst_y[j], dw, dh, hdcSrc, rcSrc.left + src_x[i],
++                                                rcSrc.top + src_y[j], sw, sh, transparent, transparentcolor);
++                    if (!ok && SUCCEEDED(hr)) hr = HRESULT_FROM_WIN32(GetLastError());
++                }
++            SetViewportOrgEx(hdc, org.x, org.y, NULL);
++            goto done;
++        }
++
+         /* Resize sizing margins if destination is smaller */
+         if (sm.cyTopHeight + sm.cyBottomHeight > dstSize.y || sm.cxLeftWidth + sm.cxRightWidth > dstSize.x) {
+             if (sm.cyTopHeight + sm.cyBottomHeight > dstSize.y) {
+@@ -948,6 +1097,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
+ draw_error:
+         SetViewportOrgEx (hdcDst, org.x, org.y, NULL);
+     }
++done:
+     SelectObject(hdcSrc, oldSrc);
+     LeaveCriticalSection(&image_section);
+     DeleteDC(hdcSrc);

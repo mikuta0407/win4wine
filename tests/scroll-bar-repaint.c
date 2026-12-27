@@ -1,8 +1,8 @@
 /*
- * scroll-bar-repaint [FILE]: what SetScrollInfo draws when nothing changed (patch 0444).
- * Paints magenta over a scroll bar, calls, and prints how much magenta is left along its middle and the
- * WinEvents that came. On Windows XP the same values with redraw leave the arrows only (9% of the window's bar
- * here, 13% of the control); without redraw everything stays; enabling and disabling draw all of it.
+ * scroll-bar-repaint [FILE]: what SetScrollInfo draws when nothing changed (patch
+ * win32u-scroll-bar-arrows-when-changed). Paints magenta over a scroll bar, calls, and prints how much magenta is left
+ * along its middle and the WinEvents that came. On Windows XP the same values with redraw leave the arrows only (9% of
+ * the window's bar here, 13% of the control); without redraw everything stays; enabling and disabling draw all of it.
  * Build as the other probes (tests/build.sh): scroll-bar-repaint-test.exe.
  */
 #include <windows.h>

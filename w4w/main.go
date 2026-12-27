@@ -31,11 +31,10 @@ import (
 	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/win2k"
 	"win4wine/w4w/internal/win7"
+	"win4wine/w4w/internal/winehold"
 	"win4wine/w4w/internal/wineinstall"
 	"win4wine/w4w/internal/xpcomponents"
-	"win4wine/w4w/internal/xpmedia"
 	"win4wine/w4w/internal/xpnetwork"
-	"win4wine/w4w/internal/xpprefix"
 	"win4wine/w4w/internal/xpreg"
 	"win4wine/w4w/internal/xpschemes"
 )
@@ -65,9 +64,7 @@ var commands = []command{
 	{"xp-components", "XP's accessories and games", xpcomponents.Main},
 	{"xp-network", "XP's network components", xpnetwork.Main},
 	{"xp-schemes", "XP's color schemes for Display Properties", xpschemes.Main},
-	{"xp-prefix", "XP Explorer's prefix for a stock Wine", xpprefix.Main},
 	{"pins", "the left column of XP's Start menu", pins.Main},
-	{"xp-media", "the language of extracted XP files (XP Explorer)", xpmedia.Main},
 	{"xpreg", "registry entries of XP's self-registration", xpreg.Main},
 	{"patch-state", "find and apply the missing patches of a series", patchstate.Main},
 	{"progress", "run a build and show only how far it is", progress.Main},
@@ -83,6 +80,7 @@ var commands = []command{
 	{"xattr-probe", "scripts/setup.sh's ea_inode check", scripttools.XattrProbe},
 	{"shared", "one prefix for the programs of all shells", shared.Main},
 	{"wine-install", "replace .local/wine-install once nothing runs from it", wineinstall.Main},
+	{"wine-hold", "keep Wine from updating an outdated prefix by itself", winehold.Main},
 	{"extract-version", "EXTRACT_VERSION of extract-win7 and extract-win2k", scripttools.ExtractVersion},
 }
 

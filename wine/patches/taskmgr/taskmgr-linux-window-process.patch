@@ -1,0 +1,174 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, ntdll, taskmgr: Task Manager's "Go To Process" on a Linux window selects the Linux process
+
+Purpose: in an external shell's session the frames of all Linux windows are
+  windows of one process, the bridge's proxy.exe (class Win4WineProxy).
+  "Go To Process" on such a window must select the Linux application, and
+  nothing Task Manager does with that window's process id may end proxy.exe,
+  which every Linux window's frame would go with.
+Windows behavior: GetWindowThreadProcessId gives the process that owns the
+  window; Task Manager selects that process in its list.
+Wine before: Windows' Task Manager (XP, 7, 2000) got proxy.exe's id and
+  selected proxy.exe (seen in the XP session); Wine's taskmgr (ReactOS
+  shell) selected nothing for such a window.
+Change: the proxy keeps the Linux process id of each frame in the window
+  property Win4WineUnixPid. ntdll: new class SystemWineUnixProcessIdInformation
+  (1002) gives the id under which Windows' Task Manager was last told a
+  Linux process (the Unix id, plus 0x40000000 when a Wine process has it
+  too); STATUS_INVALID_INFO_CLASS for every caller that is not it
+  (is_windows_task_manager, the one test). win32u: GetWindowThreadProcessId
+  asked by that Task Manager about another process's Win4WineProxy window
+  gives that id, and 0x7ffffffc, an id no process has, when the property is
+  missing or the process is not in its list; the thread id is unchanged.
+  taskmgr: selects the Linux process from the property.
+Evidence: probe (x86_64) in the chroot: as probe.exe the four windows give
+  their owner's id; as a non-builtin taskmgr.exe with WIN4WINE_EXTERNAL_SHELL
+  the proxy-class window with the property gives the id of the listed
+  "sleep" process, those without it or with an id of no process give
+  0x7ffffffc (OpenProcess fails), a window of another class its owner's id.
+  Wine's taskmgr under Xvfb: "Go To Process" selects the "sleep" row.
+Scope: only a non-builtin taskmgr.exe under WIN4WINE_EXTERNAL_SHELL, and only
+  windows of class Win4WineProxy of another process; all other callers
+  pay one cached check. Wine's taskmgr: only that class.
+---
+
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -2317,12 +2317,17 @@
+ #ifdef __WINESRC__
+     SystemWineVersionInformation = 1000,
+     SystemWineUnixProcessInformation = 1001, /* win4wine */
++    SystemWineUnixProcessIdInformation = 1002, /* win4wine */
+ #endif
+ } SYSTEM_INFORMATION_CLASS, *PSYSTEM_INFORMATION_CLASS;
+ 
+ /* win4wine: SystemWineUnixProcessInformation. The query gives an array with the
+  * Unix processes that are no Wine processes of this session (nothing without
+  * WIN4WINE_EXTERNAL_SHELL); setting it with one of them ends that process. */
++/* win4wine: SystemWineUnixProcessIdInformation. The query takes a Unix process
++ * id in a ULONG and gives the id under which that process is in the list of
++ * processes of the caller, Windows' own Task Manager (STATUS_NOT_FOUND when it
++ * is not in the list; STATUS_INVALID_INFO_CLASS for every other caller). */
+ typedef struct _SYSTEM_WINE_UNIX_PROCESS
+ {
+     ULONGLONG StartTime;            /* since boot; with the id, names one process */
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -3791,6 +3791,22 @@
+     return STATUS_SUCCESS;
+ }
+ 
++/* SystemWineUnixProcessIdInformation: the id that the Linux process *INFO was listed with. */
++static NTSTATUS get_listed_unix_process_id( ULONG *info, ULONG size, ULONG *len )
++{
++    ULONG id;
++
++    if (!is_windows_task_manager()) return STATUS_INVALID_INFO_CLASS;
++    *len = sizeof(*info);
++    if (size != sizeof(*info)) return STATUS_INFO_LENGTH_MISMATCH;
++    mutex_lock( &unix_process_mutex );
++    id = find_listed_id( listed_processes, listed_count, *info );
++    mutex_unlock( &unix_process_mutex );
++    if (!id) return STATUS_NOT_FOUND;
++    *info = id;
++    return STATUS_SUCCESS;
++}
++
+ /* NtOpenProcess: STATUS_NOT_FOUND if ID is no Linux process that was listed. */
+ NTSTATUS open_unix_process( HANDLE *handle, ACCESS_MASK access, ULONG id )
+ {
+@@ -3941,6 +3957,11 @@
+     return STATUS_INVALID_INFO_CLASS;
+ }
+ 
++static NTSTATUS get_listed_unix_process_id( ULONG *info, ULONG size, ULONG *len )
++{
++    return STATUS_INVALID_INFO_CLASS;
++}
++
+ #endif
+ 
+ /******************************************************************************
+@@ -4732,6 +4753,10 @@
+         ret = get_unix_processes( info, size, &len );
+         break;
+ 
++    case SystemWineUnixProcessIdInformation:  /* 1002 */
++        ret = get_listed_unix_process_id( info, size, &len );
++        break;
++
+     default:
+ 	FIXME( "(0x%08x,%p,0x%08x,%p) stub\n", class, info, size, ret_size );
+ 
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -605,6 +605,44 @@
+     return entry.tid;
+ }
+ 
++/* win4wine: GetWindowThreadProcessId for Windows' own Task Manager (ntdll knows
++ * it, and lists the Linux processes for it). The frames of all Linux windows
++ * are windows of one process, the bridge's proxy.exe (class Win4WineProxy),
++ * which keeps the Linux process of each in the property Win4WineUnixPid. Task
++ * Manager gets that process, by the id that it has in its list, so that "Go To
++ * Process" selects it; and an id that no process has when it is not known or
++ * not in the list, so that nothing Task Manager does with the id of such a
++ * window selects or ends the proxy, which every Linux window's frame would
++ * go with. */
++#define NO_PROCESS_ID 0x7ffffffc
++
++static DWORD get_task_manager_window_thread( HWND hwnd, DWORD *process )
++{
++    static const WCHAR proxyW[] = {'W','i','n','4','W','i','n','e','P','r','o','x','y',0};
++    static const WCHAR pidW[] = {'W','i','n','4','W','i','n','e','U','n','i','x','P','i','d',0};
++    static LONG task_manager = -1;
++    WCHAR buffer[ARRAY_SIZE(proxyW) + 1];
++    UNICODE_STRING name = { 0, sizeof(buffer), buffer };
++    DWORD tid = get_window_thread( hwnd, process );
++    ULONG id = 0;
++
++    if (!tid || !process || !task_manager) return tid;
++    if (task_manager < 0)
++    {
++        task_manager = NtQuerySystemInformation( SystemWineUnixProcessIdInformation, &id, sizeof(id),
++                                                 NULL ) != STATUS_INVALID_INFO_CLASS;
++        if (!task_manager) return tid;
++    }
++    if (*process == GetCurrentProcessId()) return tid;
++    if (NtUserGetClassName( hwnd, FALSE, &name ) != ARRAY_SIZE(proxyW) - 1 ||
++        memcmp( buffer, proxyW, sizeof(proxyW) )) return tid;
++    id = HandleToULong( NtUserGetProp( hwnd, pidW ));
++    if (!id || NtQuerySystemInformation( SystemWineUnixProcessIdInformation, &id, sizeof(id), NULL ))
++        id = NO_PROCESS_ID;
++    *process = id;
++    return tid;
++}
++
+ /* see GetParent */
+ HWND get_parent( HWND hwnd )
+ {
+@@ -7209,7 +7247,7 @@
+         return HandleToUlong( get_window_relative( hwnd, param ));
+ 
+     case NtUserCallHwndParam_GetWindowThread:
+-        return get_window_thread( hwnd, (DWORD *)param );
++        return get_task_manager_window_thread( hwnd, (DWORD *)param );
+ 
+     case NtUserCallHwndParam_GetWindowWord:
+         return get_window_word( hwnd, param );
+--- a/programs/taskmgr/applpage.c
++++ b/programs/taskmgr/applpage.c
+@@ -803,9 +803,12 @@
+          * Switch to the process tab
+          */
+         SendMessageW(hTabWnd, TCM_SETCURFOCUS, 1, 0);
+-        /* The bridge's window of a Linux application is not a process to end */
++        /* The bridge's window of a Linux application is not a process to end:
++         * the Linux process is, which the bridge tells in a property when it knows */
+         if (!GetClassNameW(pAPLI->hWnd, wszClass, ARRAY_SIZE(wszClass)) || wcscmp(wszClass, L"Win4WineProxy"))
+             ProcessPage_Select(dwProcessId, FALSE);
++        else if ((dwProcessId = HandleToULong(GetPropW(pAPLI->hWnd, L"Win4WineUnixPid"))))
++            ProcessPage_Select(dwProcessId, TRUE);
+     }
+ }
+ 

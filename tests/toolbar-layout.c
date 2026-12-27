@@ -3,18 +3,10 @@
  * the folder window and values that messages return directly are printed. */
 #include <windows.h>
 #include <commctrl.h>
-#include <stdio.h>
 #include <string.h>
+#include "probe-output.h"
 
-static HANDLE out = INVALID_HANDLE_VALUE;
 static HWND top;
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
 
 /* Each button of a toolbar in another process: command, style, state,
  * rectangle and text, read through a buffer allocated in that process. */
@@ -114,23 +106,9 @@ static BOOL CALLBACK child(HWND hwnd, LPARAM param)
     return TRUE;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
-    if (argc > 1)
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, _strnicmp(argv[1], "COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING,
-                          0, NULL);
-        if (out != INVALID_HANDLE_VALUE && !_strnicmp(argv[1], "COM", 3))
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     emit("TOOLBARLAYOUT\r\n");
     if ((top = FindWindowA("CabinetWClass", NULL)))
     {
@@ -142,6 +120,5 @@ int main(int argc, char **argv)
         EnumChildWindows(top, child, 0);
     }
     emit("TOOLBARLAYOUT complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     return 0;
 }

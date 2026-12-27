@@ -6,11 +6,7 @@
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <vssym32.h>
-#include <stdio.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
-static FILE *out;
+#include "probe-output.h"
 static void box(const char *label,const RECT *r)
 {fprintf(out,"%s=%ld,%ld..%ld,%ld ",label,r->left,r->top,r->right,r->bottom);}
 static void font(const char *label,const LOGFONTW *f)
@@ -68,31 +64,11 @@ static void theme(const char *label,HWND owner,const WCHAR *class_name,const WCH
     }
     CloseThemeData(handle);ReleaseDC(owner,dc);
 }
-static FILE *output(int argc,WCHAR **argv)
-{
-    if(argc>1&&!lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB state={0};COMMTIMEOUTS timeouts={0};int descriptor;FILE *stream;
-        if(port==INVALID_HANDLE_VALUE)return NULL;
-        state.DCBlength=sizeof(state);
-        if(!GetCommState(port,&state)){CloseHandle(port);return NULL;}
-        state.BaudRate=115200;state.ByteSize=8;state.Parity=NOPARITY;state.StopBits=ONESTOPBIT;
-        state.fOutxCtsFlow=FALSE;state.fOutxDsrFlow=FALSE;state.fOutX=FALSE;state.fInX=FALSE;
-        state.fDtrControl=DTR_CONTROL_DISABLE;state.fRtsControl=RTS_CONTROL_DISABLE;
-        timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&state)||!SetCommTimeouts(port,&timeouts)){CloseHandle(port);return NULL;}
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);
-        if(descriptor<0){CloseHandle(port);return NULL;}
-        stream=_fdopen(descriptor,"wb");if(!stream)_close(descriptor);return stream;
-    }
-    return argc>1?_wfopen(argv[1],L"wb"):stdout;
-}
 int wmain(int argc,WCHAR **argv)
 {
     HWND tray,button,owner,fixture;RECT r;LOGFONTW f={0};HFONT hfont;WCHAR text[128]={0},cls[128];
     BUTTON_IMAGELIST images={0};RECT margin={0};const LONG widths[]={0,99,112,200};int i;HDC dc;
-    out=output(argc,argv);if(!out)return 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     tray=FindWindowW(L"Shell_TrayWnd",NULL);button=FindWindowExW(tray,NULL,L"Button",NULL);
     if(!button)button=FindWindowExW(tray,NULL,L"Win4WineStartButton",NULL);
     fprintf(out,"START-METRICS theme=%d app-themed=%d screen=%dx%d\n",IsThemeActive(),IsAppThemed(),GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN));
