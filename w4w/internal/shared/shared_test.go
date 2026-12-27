@@ -574,6 +574,9 @@ func TestImportLooks(t *testing.T) {
 	old := filepath.Join(filepath.Dir(a), "old")
 	put(t, old, map[string]string{"system.reg": hive(""), "user.reg": hive("\n[Look] 1\n\"c\"=\"old\"\n"),
 		dir + "luna.theme": "an old luna", dir + "Water/Water.msstyles": "water", "drive_c/windows/Web/Wallpaper/mine.jpg": "mine",
+		// Wine's own folder beside XP's, as v0.20's prefixes have them
+		"drive_c/windows/resources/themes/Whistler.theme": "whistler", "drive_c/windows/resources/themes/both.theme": "used",
+		dir + "both.theme": "not used", "drive_c/windows/resources/themes/luna.theme": "wine's luna",
 		"drive_c/App/app.exe": "app"})
 	use(t, p, "a", a)
 	use(t, p, "b", b)
@@ -595,6 +598,8 @@ func TestImportLooks(t *testing.T) {
 	use(t, p, "a", a)
 	check(t, p.Dir, dir+"Water/Water.msstyles", "water")
 	check(t, p.Dir, dir+"luna.theme", "luna")
+	check(t, p.Dir, dir+"Whistler.theme", "whistler")
+	check(t, p.Dir, dir+"both.theme", "used")
 	if c := value(t, p.Dir, "Look", `"c"`); c != `"a"` {
 		t.Errorf("c is %s", c)
 	}
@@ -604,6 +609,8 @@ func TestImportLooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, q.Dir, dir+"Water/Water.msstyles", "water")
+	check(t, q.Dir, dir+"Whistler.theme", "whistler")
+	check(t, q.Dir, dir+"both.theme", "used")
 	check(t, q.Dir, "drive_c/App/app.exe", "app")
 	// One without any is left alone: the shell stays.
 	put(t, old, map[string]string{"system.reg": hive("")})

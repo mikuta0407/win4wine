@@ -51,19 +51,43 @@ func (p Prefix) importLooks(shell, template, old string) (*Imported, error) {
 // not.
 func added(old string, manifest Manifest) (yes bool) {
 	for _, root := range looks {
-		dir := find(old, root)
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || yes {
-				return filepath.SkipAll
-			}
-			rel, _ := filepath.Rel(dir, path)
-			if _, had := manifest[strings.ToLower(filepath.Join(root, rel))]; !had && !d.IsDir() {
-				yes = true
-			}
-			return nil
-		})
+		for _, dir := range spellings(old, root) {
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || yes {
+					return filepath.SkipAll
+				}
+				rel, _ := filepath.Rel(dir, path)
+				if _, had := manifest[strings.ToLower(filepath.Join(root, rel))]; !had && !d.IsDir() {
+					yes = true
+				}
+				return nil
+			})
+		}
 	}
 	return yes
+}
+
+// spellings are all folders that REL can mean below DIR, in upper and lower
+// case: prefixes of earlier versions have both Wine's windows/resources and
+// XP's windows/Resources. The one that Wine uses comes last, and so wins.
+func spellings(dir, rel string) []string {
+	paths := []string{dir}
+	for _, part := range strings.Split(rel, "/") {
+		var next []string
+		for _, path := range paths {
+			entries, _ := os.ReadDir(path)
+			for _, e := range entries {
+				if e.IsDir() && strings.EqualFold(e.Name(), part) {
+					next = append(next, filepath.Join(path, e.Name()))
+				}
+			}
+		}
+		paths = next
+	}
+	if used := find(dir, rel); len(paths) > 1 {
+		sort.SliceStable(paths, func(i, j int) bool { return paths[i] != used && paths[j] == used })
+	}
+	return paths
 }
 
 // take imports what is below ROOTS of OLD, with the settings when that is all
@@ -257,12 +281,10 @@ func (p Prefix) importFiles(old string, roots []string, manifest Manifest, syste
 		return nil
 	}
 	for _, root := range roots {
-		dir := find(old, root)
-		if _, err := os.Lstat(dir); err != nil {
-			continue
-		}
-		if err := filepath.WalkDir(dir, walk); err != nil {
-			return err
+		for _, dir := range spellings(old, root) {
+			if err := filepath.WalkDir(dir, walk); err != nil {
+				return err
+			}
 		}
 	}
 	// Large files are shared with OLD, which can so be larger than what is free.
