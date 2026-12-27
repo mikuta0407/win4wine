@@ -132,6 +132,18 @@ static int use_shell(const Shell *shell, const char *prefix, const char *templat
     return status;
 }
 
+/* Has Wine leave an outdated prefix alone (w4w wine-hold); 0 when done. */
+static int hold_update(const char *wine, const char *prefix)
+{
+    char *w4w = g_build_filename(checkout_root(), ".local/bin/w4w", NULL);
+    char *command[] = { w4w, "wine-hold", (char *)prefix, "--wine", (char *)wine, NULL };
+    int status = 1;
+    if (!g_spawn_sync(NULL, command, NULL, G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL, NULL, &status, NULL))
+        status = 1;
+    g_free(w4w);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     char **args = argv + 1;
@@ -234,10 +246,17 @@ int main(int argc, char **argv)
         fprintf(stderr, "win4wine-wine: the update of %s to this Wine is not finished; the next login finishes it\n",
                 paths[1]);
     if (update == PREFIX_OUTDATED) {
-        /* Wine updates the prefix now; registering mscoree would offer to install Wine Mono. */
-        char *overrides = g_strconcat("mscoree=;", g_environ_getenv(base, "WINEDLLOVERRIDES"), NULL);
-        base = g_environ_setenv(base, "WINEDLLOVERRIDES", overrides, TRUE);
-        g_free(overrides);
+        /* Wine would update the prefix by itself and put its registrations over
+         * the shell's: the update is the next login's (the supervisor's note). */
+        if (hold_update(paths[0], paths[1])) {
+            fprintf(stderr, "win4wine-wine: %s is not up to date with this Wine; Wine updates it now\n", paths[1]);
+            /* Registering mscoree would offer to install Wine Mono. */
+            char *overrides = g_strconcat("mscoree=;", g_environ_getenv(base, "WINEDLLOVERRIDES"), NULL);
+            base = g_environ_setenv(base, "WINEDLLOVERRIDES", overrides, TRUE);
+            g_free(overrides);
+        } else
+            fprintf(stderr, "win4wine-wine: %s is not up to date with this Wine; the next login updates it\n",
+                    paths[1]);
     }
     char *marker = g_build_filename(paths[1], shell->marker, NULL);
     if (!is_file(marker))
