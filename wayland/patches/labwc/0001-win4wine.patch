@@ -115,11 +115,16 @@ As bridge-wm does, also for Windows 7's shell:
   keyboard at its map, it deactivated the dialog, which closes then (Log
   Off from the Start menu showed nothing, three times in four), and
   mapping second without it, it covered the dialog.
+- A Linux window that is asked to close is pinged (xdg_wm_base's ping, or
+  _NET_WM_PING where the X window takes it) and is in hung.tsv, as
+  bridge-wm writes it, from a second later until it answers or goes: the
+  close button, Alt+F4 and the taskbar's "Close" showed no End Program for
+  one that does not respond.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  144 +++
+ include/win4wine.h         |  147 +++
  include/xwayland-scale.h   |   79 ++
  include/xwayland.h         |   15 +
  meson.build                |    4 +
@@ -139,12 +144,12 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/resize-indicator.c |    2 +-
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
- src/view.c                 |   41 +-
- src/win4wine.c             | 2955 ++++++++++++++++++++++++++++++++++++++++++++
- src/xwayland-scale.c       |  566 +++++++++
+ src/view.c                 |   42 +-
+ src/win4wine.c             | 3078 ++++++++++++++++++++++++++++++++++++++++++++
+ src/xwayland-scale.c       |  566 ++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 +++++-
- 28 files changed, 4391 insertions(+), 131 deletions(-)
+ 28 files changed, 4518 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -200,10 +205,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..868f879
+index 0000000..86b109b
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,147 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -268,6 +273,8 @@ index 0000000..868f879
 +void win4wine_view_raised(struct view *view);
 +/* VIEW was minimized or shown again: X's stacking follows */
 +void win4wine_view_minimized(struct view *view);
++/* a window was asked to close: list it in hung.tsv if it does not answer */
++void win4wine_view_closing(struct view *view);
 +
 +enum win4wine_kind win4wine_kind(struct view *view);
 +/* The view that takes the keyboard instead of VIEW (a frame's window), or NULL */
@@ -325,6 +332,7 @@ index 0000000..868f879
 +static inline void win4wine_view_destroy(struct view *view) {}
 +static inline void win4wine_view_raised(struct view *view) {}
 +static inline void win4wine_view_minimized(struct view *view) {}
++static inline void win4wine_view_closing(struct view *view) {}
 +static inline void win4wine_view_moved(struct view *view) {}
 +static inline void win4wine_view_app_id(struct view *view) {}
 +static inline void win4wine_watch_shape(uint32_t window) {}
@@ -1199,7 +1207,7 @@ index 0731122..d933554 100644
  		server->last_raised_view = NULL;
  	}
 diff --git a/src/view.c b/src/view.c
-index cc5af20..2bc1ecb 100644
+index cc5af20..3b3909f 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -23,6 +23,7 @@
@@ -1227,7 +1235,15 @@ index cc5af20..2bc1ecb 100644
  
  	if (rc.kb_layout_per_window) {
  		if (!activated) {
-@@ -602,6 +604,7 @@ view_moved(struct view *view)
+@@ -538,6 +540,7 @@ view_close(struct view *view)
+ 	assert(view);
+ 	if (view->impl->close) {
+ 		view->impl->close(view);
++		win4wine_view_closing(view);
+ 	}
+ }
+ 
+@@ -602,6 +605,7 @@ view_moved(struct view *view)
  	if (rc.resize_indicator && view->server->grabbed_view == view) {
  		resize_indicator_update(view);
  	}
@@ -1235,7 +1251,7 @@ index cc5af20..2bc1ecb 100644
  }
  
  void
-@@ -816,6 +819,8 @@ view_minimize(struct view *view, bool minimized)
+@@ -816,6 +820,8 @@ view_minimize(struct view *view, bool minimized)
  	if (view->fullscreen && view->output) {
  		desktop_update_top_layer_visibility(view->server);
  	}
@@ -1244,7 +1260,7 @@ index cc5af20..2bc1ecb 100644
  }
  
  bool
-@@ -832,7 +837,7 @@ view_compute_centered_position(struct view *view, const struct wlr_box *ref,
+@@ -832,7 +838,7 @@ view_compute_centered_position(struct view *view, const struct wlr_box *ref,
  		return false;
  	}
  
@@ -1253,7 +1269,7 @@ index cc5af20..2bc1ecb 100644
  	struct wlr_box usable = output_usable_area_in_layout_coords(view->output);
  	int width = w + margin.left + margin.right;
  	int height = h + margin.top + margin.bottom;
-@@ -879,12 +884,17 @@ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
+@@ -879,12 +885,17 @@ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
  		return false;
  	}
  
@@ -1272,7 +1288,7 @@ index cc5af20..2bc1ecb 100644
  		struct wlr_box usable =
  			output_usable_area_in_layout_coords(view->output);
  
-@@ -996,7 +1006,7 @@ view_cascade(struct view *view)
+@@ -996,7 +1007,7 @@ view_cascade(struct view *view)
  	struct wlr_box center = view->pending;
  	view_compute_centered_position(view, NULL,
  		center.width, center.height, &center.x, &center.y);
@@ -1281,7 +1297,7 @@ index cc5af20..2bc1ecb 100644
  	center.x -= margin.left;
  	center.y -= margin.top;
  	center.width += margin.left + margin.right;
-@@ -1103,7 +1113,7 @@ view_constrain_size_to_that_of_usable_area(struct view *view)
+@@ -1103,7 +1114,7 @@ view_constrain_size_to_that_of_usable_area(struct view *view)
  
  	struct wlr_box usable_area =
  			output_usable_area_in_layout_coords(view->output);
@@ -1290,7 +1306,7 @@ index cc5af20..2bc1ecb 100644
  
  	int available_width = usable_area.width - margin.left - margin.right;
  	int available_height = usable_area.height - margin.top - margin.bottom;
-@@ -1215,7 +1225,7 @@ view_apply_region_geometry(struct view *view)
+@@ -1215,7 +1226,7 @@ view_apply_region_geometry(struct view *view)
  	}
  
  	/* And adjust for current view */
@@ -1299,7 +1315,7 @@ index cc5af20..2bc1ecb 100644
  	geo.x += margin.left;
  	geo.y += margin.top;
  	geo.width -= margin.left + margin.right;
-@@ -1285,7 +1295,8 @@ view_apply_maximized_geometry(struct view *view)
+@@ -1285,7 +1296,8 @@ view_apply_maximized_geometry(struct view *view)
  			&natural.x, &natural.y);
  	}
  
@@ -1309,7 +1325,7 @@ index cc5af20..2bc1ecb 100644
  		struct border border = ssd_thickness(view);
  		box.x += border.left;
  		box.y += border.top;
-@@ -1640,11 +1651,21 @@ view_get_ssd_mode(struct view *view)
+@@ -1640,11 +1652,21 @@ view_get_ssd_mode(struct view *view)
  	}
  }
  
@@ -1331,7 +1347,7 @@ index cc5af20..2bc1ecb 100644
  	if (view->shaded || view->fullscreen
  			|| mode == view_get_ssd_mode(view)) {
  		return;
-@@ -1957,7 +1978,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
+@@ -1957,7 +1979,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
  
  	/* When jumping to next output, attach to edge nearest the motion */
  	struct wlr_box usable = output_usable_area_in_layout_coords(output);
@@ -1340,7 +1356,7 @@ index cc5af20..2bc1ecb 100644
  
  	/* Bounds of the possible placement zone in this output */
  	int left = usable.x + rc.gap + margin.left;
-@@ -2289,6 +2310,7 @@ view_move_to_front(struct view *view)
+@@ -2289,6 +2311,7 @@ view_move_to_front(struct view *view)
  	if (view != root) {
  		move_to_front(view);
  	}
@@ -1348,7 +1364,7 @@ index cc5af20..2bc1ecb 100644
  
  	cursor_update_focus(view->server);
  	desktop_update_top_layer_visibility(view->server);
-@@ -2354,6 +2376,7 @@ view_update_title(struct view *view)
+@@ -2354,6 +2377,7 @@ view_update_title(struct view *view)
  	assert(view);
  	ssd_update_title(view->ssd);
  	wl_signal_emit_mutable(&view->events.new_title, NULL);
@@ -1356,7 +1372,7 @@ index cc5af20..2bc1ecb 100644
  }
  
  void
-@@ -2364,6 +2387,7 @@ view_update_app_id(struct view *view)
+@@ -2364,6 +2388,7 @@ view_update_app_id(struct view *view)
  		ssd_update_window_icon(view->ssd);
  	}
  	wl_signal_emit_mutable(&view->events.new_app_id, NULL);
@@ -1364,7 +1380,7 @@ index cc5af20..2bc1ecb 100644
  }
  
  void
-@@ -2502,6 +2526,7 @@ view_destroy(struct view *view)
+@@ -2502,6 +2527,7 @@ view_destroy(struct view *view)
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
@@ -1374,10 +1390,10 @@ index cc5af20..2bc1ecb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..aecd16d
+index 0000000..c63f525
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2955 @@
+@@ -0,0 +1,3078 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1402,6 +1418,7 @@ index 0000000..aecd16d
 + *  - snapping.tsv (here): "SEQUENCE X Y WIDTH HEIGHT", where a window being dragged
 + *    would snap (all 0 for none); the proxy draws XP's outline there
 + *  - switch.tsv (here): XP's Alt+Tab window, "session steps state"
++ *  - hung.tsv (here): Linux windows that were asked to close and do not answer
 + *  - shellkeys.tsv (here): the Windows key and Ctrl+Esc under a native window
 + *  - icon-ID.argb (here): a native window's icon ("W4I1", width, height, ARGB)
 + *  - primary (supervisor): the name of the output that is Win32's primary monitor
@@ -1483,6 +1500,10 @@ index 0000000..aecd16d
 +	bool icon_dirty;
 +	char *icon;                 /* the last icon written, and its size */
 +	size_t icon_size;
++	/* asked to close: when it was last pinged (ms, 0: it answered), whether hung.tsv has it */
++	int64_t pinged;
++	bool unanswered;
++	unsigned int closes;
 +};
 +
 +struct request {
@@ -1498,7 +1519,8 @@ index 0000000..aecd16d
 +	struct wl_event_source *idle, *inotify_source, *x_source;
 +	int inotify_fd;
 +	uint32_t next_native;
-+	char *windows_text, *geometry_text, *tiled_text, *classes_text, *pids_text;
++	char *windows_text, *geometry_text, *tiled_text, *classes_text, *pids_text, *hung_text;
++	struct wl_event_source *ping_source; /* runs while a window owes an answer */
 +	unsigned int snapping_seq;
 +	int cascade_slot;           /* the last default-window slot (cascade) */
 +	bool dock_moved;            /* the taskbar changed: the work area follows */
@@ -1507,7 +1529,7 @@ index 0000000..aecd16d
 +	xcb_connection_t *x;
 +	xcb_window_t root;
 +	xcb_atom_t atom_hwnd, atom_class, atom_net_wm_icon, atom_gtk_workareas,
-+		atom_net_active_window, atom_user_time, atom_motif;
++		atom_net_active_window, atom_user_time, atom_motif, atom_ping;
 +	struct wl_list requests;    /* struct request, in sequence order */
 +	int origin_x, origin_y;     /* the primary output in X space: Win32's 0,0 */
 +	bool randr;
@@ -2275,6 +2297,7 @@ index 0000000..aecd16d
 +	w.atom_net_active_window = intern("_NET_ACTIVE_WINDOW");
 +	w.atom_user_time = intern("_NET_WM_USER_TIME");
 +	w.atom_motif = intern("_MOTIF_WM_HINTS");
++	w.atom_ping = intern("_NET_WM_PING");
 +	const xcb_query_extension_reply_t *randr = xcb_get_extension_data(w.x, &xcb_randr_id);
 +	w.randr = randr && randr->present;
 +	w.randr_event = w.randr ? randr->first_event : 0;
@@ -2706,6 +2729,122 @@ index 0000000..aecd16d
 +	if (kill(pid, SIGKILL)) {
 +		wlr_log_errno(WLR_ERROR, "win4wine: kill");
 +	}
++}
++
++/*
++ * Linux windows that do not answer, as bridge-wm does it: one that is asked
++ * to close is pinged, and is in hung.tsv ("XID HWND CLOSES ACTIVE", HWND 0)
++ * from PING_WAIT_MS later until it answers or goes; the proxy then shows "End
++ * Program" (bridge-wm/hung.c). Wine's own windows are not pinged.
++ */
++#define PING_WAIT_MS 1000
++/* wlroots gives a ping up after 10 s, which looks like an answer */
++#define PING_EXPIRED_MS 9900
++
++static int64_t
++now_ms(void)
++{
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++static bool
++answers_pings(struct view *view)
++{
++	if (view->type != LAB_XWAYLAND_VIEW) {
++		return true; /* xdg_wm_base's ping is not optional */
++	}
++	struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
++	for (size_t i = 0; i < xsurface->protocols_len; i++) {
++		if (w.atom_ping && xsurface->protocols[i] == w.atom_ping) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static void
++send_ping(struct view *view)
++{
++	if (view->type == LAB_XWAYLAND_VIEW) {
++		wlr_xwayland_surface_ping(xwayland_surface_from_view(view));
++	} else {
++		wlr_xdg_surface_ping(xdg_surface_from_view(view));
++	}
++	data_of(view)->pinged = now_ms();
++}
++
++static bool
++ping_pending(struct view *view)
++{
++	return view->type == LAB_XWAYLAND_VIEW
++		? xwayland_surface_from_view(view)->pinging
++		: xdg_surface_from_view(view)->client->ping_serial != 0;
++}
++
++static int
++check_pings(void *unused)
++{
++	int64_t now = now_ms(), next = -1;
++	char *text = NULL;
++	size_t size = 0;
++	FILE *f = open_memstream(&text, &size);
++	struct view *view;
++	wl_list_for_each(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (!data || !data->pinged) {
++			continue;
++		}
++		if (!view->mapped && !view->minimized) {
++			data->pinged = 0;
++			data->unanswered = false;
++			continue;
++		}
++		if (!ping_pending(view)) {
++			if (now - data->pinged < PING_EXPIRED_MS) {
++				data->pinged = 0;
++				data->unanswered = false;
++				continue;
++			}
++			send_ping(view);
++		}
++		if (data->unanswered || now - data->pinged >= PING_WAIT_MS) {
++			data->unanswered = true;
++			fprintf(f, "%x\t0\t%u\t0\n", data->id, data->closes);
++		}
++		int64_t left = data->unanswered ? PING_WAIT_MS / 2 : data->pinged + PING_WAIT_MS - now;
++		if (next < 0 || left < next) {
++			next = left;
++		}
++	}
++	fclose(f);
++	if (*text || w.hung_text) {
++		write_if_changed("hung.tsv", text, &w.hung_text);
++	} else {
++		free(text);
++	}
++	if (next >= 0) {
++		wl_event_source_timer_update(w.ping_source, next > 0 ? (int)next : 1);
++	}
++	return 0;
++}
++
++void
++win4wine_view_closing(struct view *view)
++{
++	if (!w.ipc || win4wine_kind(view) != WIN4WINE_NATIVE || !answers_pings(view)) {
++		return;
++	}
++	struct win4wine_view *data = data_of(view);
++	data->closes++;
++	if (!data->pinged) {
++		send_ping(view);
++	}
++	if (!w.ping_source) {
++		w.ping_source = wl_event_loop_add_timer(w.server->wl_event_loop, check_pings, NULL);
++	}
++	check_pings(NULL);
 +}
 +
 +static void

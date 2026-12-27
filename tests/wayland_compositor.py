@@ -22,6 +22,7 @@ applications):
 - the taskbar's activation after a click out of the Start menu, dropped
 - pids.tsv: the process of an X client and of a Wayland client (foot, when installed)
 - "kill ID PID": ends the window's process only when PID is that process
+- hung.tsv: a Linux window that does not answer after "close", until it answers or goes
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
 """
@@ -631,6 +632,56 @@ def run(d, ipc):
     else:
         print('kill: no foot, a Wayland client is not checked')
     wait(lambda: pids().get(f'{mine.id:x}') == str(os.getpid()), 'kill: the other windows stay', show=pids)
+
+    # hung.tsv: a window that is asked to close and does not answer the ping
+    # after it within a second, as "ID 0 CLOSES 0", until it answers or goes.
+    # Neither one that answers but stays open, nor one that knows no pings.
+    def hung():
+        return {line.split('\t')[0]: line.split('\t')[1:] for line in read('hung.tsv').splitlines()} \
+            if (ipc / 'hung.tsv').exists() else {}
+
+    clients = {}
+    try:
+        for kind, program in (('answers', XPING), ('no pings', XCLIENT)):
+            client = subprocess.Popen([sys.executable, '-c', program], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True,
+                                      env=dict(os.environ, DISPLAY=d.get_display_name()))
+            clients[f'{int(client.stdout.readline()):x}'] = client
+        xid, silent = clients
+        if foot:
+            client = subprocess.Popen([foot, '--config=/dev/null', f'--app-id={app_id}', 'sleep', '600'], env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wid = wait(wayland_id, 'hung: a Wayland client is a task', 20, show=lambda: read('classes.tsv'))[0]
+            clients[wid] = client
+        wait(lambda: all(c in listed() for c in clients), 'hung: the clients are tasks', show=listed)
+        command(f'close {xid}')
+        time.sleep(1.5)
+        assert not hung() and clients[xid].poll() is None, ('hung: a window that answers', hung())
+        stopped = [c for c in clients if c != silent]
+        for client in clients.values():
+            client.send_signal(signal.SIGSTOP)
+        time.sleep(.2)
+        # (a window without WM_DELETE_WINDOW is not asked but killed by the X server)
+        for c in stopped:
+            command(f'close {c}')
+        wait(lambda: sorted(hung()) == sorted(stopped), 'hung: the stopped windows', 4, show=hung)
+        assert hung()[xid] == ['0', '2', '0'], hung()
+        command(f'close {xid}')
+        wait(lambda: hung()[xid] == ['0', '3', '0'], 'hung: asked again', 4, show=hung)
+        until = time.monotonic() + 11  # wlroots gives a ping up after 10 seconds
+        while time.monotonic() < until:
+            assert sorted(hung()) == sorted(stopped), ('hung: still stopped', hung())
+            time.sleep(.1)
+        clients[xid].send_signal(signal.SIGCONT)
+        wait(lambda: xid not in hung(), 'hung: it answers again', 4, show=hung)
+        if foot:
+            assert wid in hung(), hung()
+            clients[wid].kill()
+        wait(lambda: not hung(), 'hung: the killed window goes', 4, show=hung)
+    finally:
+        for client in clients.values():
+            client.kill()
+            client.wait(10)
     mine.unmap(); d.flush()
     wait(lambda: f'{mine.id:x}' not in pids(), 'pids.tsv: the unmapped window goes', show=pids)
 
@@ -646,6 +697,25 @@ w.map()
 d.sync()
 print(w.id, flush=True)
 sys.stdin.read()
+'''
+
+XPING = '''from Xlib import X, display
+from Xlib.protocol import event
+d = display.Display()
+root = d.screen().root
+w = root.create_window(300, 300, 200, 100, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent,
+                       background_pixel=0x208040)
+w.set_wm_name('xping')
+w.set_wm_protocols([d.intern_atom('WM_DELETE_WINDOW'), d.intern_atom('_NET_WM_PING')])
+w.map()
+d.sync()
+print(w.id, flush=True)
+while True:
+    e = d.next_event()
+    if e.type == X.ClientMessage and e.data[1][0] == d.intern_atom('_NET_WM_PING'):
+        root.send_event(event.ClientMessage(window=root, client_type=e.client_type, data=e.data),
+                        event_mask=X.SubstructureNotifyMask | X.SubstructureRedirectMask)
+        d.flush()
 '''
 
 CLICK = '''import sys, time

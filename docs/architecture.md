@@ -130,7 +130,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `pids.tsv` | WM・labwc → proxy | Linux の窓のプロセス。`XID(16進) TAB PID(10進)`、分からないときは 0。X サーバーが知っている番号（X-Resource の `QueryClientIds`。Flatpak などサンドボックスの中のアプリでも外から見た番号）を使い、取れないときだけ、同じホストの `_NET_WM_PID` を使います。proxy は枠の窓のプロパティ `Win4WineUnixPid` に置き、タスク マネージャーの「プロセスの表示」がそのプロセスを選びます（無ければ何も選びません。proxy.exe は選ばせません）。`windows.tsv` より先に書きます Wayland のセッションでは labwc が同じ形式で書きます（Wayland のクライアントは接続の相手の番号） |
 | `geometry.tsv` | WM → proxy | `XID x y 幅 高さ 最大化(0/1) 作業領域x 作業領域y 作業領域幅 作業領域高さ`（Linux の窓の中身の位置） |
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
-| `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`、`kill XID PID`（「プログラムの終了」の「すぐに終了」。Linux の窓のプロセスに SIGKILL を送ります。その窓のプロセスを調べ直し、PID と同じときだけ。Wine の窓、PID 1、WM 自身とその親には送りません。labwc はまだ読みません）。WM はプロセスごとに番号の順に読みます |
+| `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`、`kill XID PID`（「プログラムの終了」の「すぐに終了」。Linux の窓のプロセスに SIGKILL を送ります。その窓のプロセスを調べ直し、PID と同じときだけ。Wine の窓、PID 1、WM 自身とその親には送りません）。WM はプロセスごとに番号の順に読みます |
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
 | `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`（Shift を押していれば VK に 100 を足す）、`番号 ctrl-escape` または `番号 alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
@@ -196,7 +196,7 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   HWND 0 で載せます。載った窓と、5 秒たっても残っている窓に「プログラムの終了」を出し（載っていれば「応答していません」、
   そうでなければ応答を待っているという文面）、「すぐに終了」で WM にそのプロセスを終わらせます（`kill XID PID`。PID は枠の
   プロパティ `Win4WineUnixPid`）。プロセスが分からない窓は、シェルの窓と同じメッセージで断ります。proxy.exe は終わらせません。
-  Wayland のセッション（labwc）は ping が無いので、ダイアログは 5 秒後に「応答を待っている」の文面で出ます。`kill` は同じ条件で扱います。
+  Wayland のセッション（labwc）も、閉じるよう頼んだ Linux の窓に ping し（Wayland のクライアントは `xdg_wm_base` の ping）、同じ形で `hung.tsv` に載せます。`kill` は同じ条件で扱います。
 - **気づき方**: WM は、Wine の窓を有効にするとき（クリック、Alt+Tab、タスクバー）と閉じるように頼むときに ping します
   （`_NET_WM_PING`。Wine はスレッドのメッセージ ループから答えます）。1 秒たっても答えない窓は、答えるまで `hung.tsv` に載せます。
   WM が起きるのはその 1 秒の間だけです。proxy の応答しない窓のためのスレッドは、それから `IsHungAppWindow`（5 秒間メッセージを
