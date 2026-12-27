@@ -132,11 +132,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2922 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2924 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 +++++-
- 28 files changed, 4358 insertions(+), 131 deletions(-)
+ 28 files changed, 4360 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1366,10 +1366,10 @@ index cc5af20..2bc1ecb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..505e7f2
+index 0000000..cf30132
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2922 @@
+@@ -0,0 +1,2924 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1400,8 +1400,9 @@ index 0000000..505e7f2
 + *
 + * Native windows are xdg-shell toplevels (ids from 0x7f000000, which X never
 + * gives) and X11 windows that are not Wine's (their X window id). Wine's
-+ * windows carry _WIN4WINE_CLASS and _WIN4WINE_HWND (Wine patch 0025); this
-+ * reads them over an X connection of its own, without blocking on replies.
++ * windows carry _WIN4WINE_CLASS and _WIN4WINE_HWND (Wine patch
++ * winex11-export-window-identity); this reads them over an X connection of
++ * its own, without blocking on replies.
 + */
 +#include <assert.h>
 +#include <ctype.h>
@@ -3110,7 +3111,8 @@ index 0000000..505e7f2
 +
 +/*
 + * Wine asks to activate a window that it shows without activation once
-+ * it gets the foreground (a starting program's window: Wine 0250), and
++ * it gets the foreground (a starting program's window: Wine patch
++ * server-external-starting-program-foreground-lock), and
 + * may do so after X mapped it but before the view maps (its first
 + * buffer); the request then activates it as it maps. The desktop and the
 + * taskbar too: Windows 2000's desktop (Progman) maps after its taskbar,
