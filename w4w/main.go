@@ -32,6 +32,7 @@ import (
 	"win4wine/w4w/internal/win2k"
 	"win4wine/w4w/internal/win7"
 	"win4wine/w4w/internal/wineinstall"
+	"win4wine/w4w/internal/wineupdate"
 	"win4wine/w4w/internal/xpcomponents"
 	"win4wine/w4w/internal/xpmedia"
 	"win4wine/w4w/internal/xpnetwork"
@@ -83,6 +84,7 @@ var commands = []command{
 	{"xattr-probe", "scripts/setup.sh's ea_inode check", scripttools.XattrProbe},
 	{"shared", "one prefix for the programs of all shells", shared.Main},
 	{"wine-install", "replace .local/wine-install once nothing runs from it", wineinstall.Main},
+	{"wine-update", "update an outdated prefix before a session runs in it", wineupdate.Main},
 	{"extract-version", "EXTRACT_VERSION of extract-win7 and extract-win2k", scripttools.ExtractVersion},
 }
 

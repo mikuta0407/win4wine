@@ -30,6 +30,9 @@ const patience = 10 * time.Second
 
 const stateDir = ".win4wine"
 
+// updateRecord is where Wine notes the wine.inf a prefix was updated from.
+const updateRecord = ".update-timestamp"
+
 var hives = []string{"system.reg", "user.reg", "userdef.reg"}
 
 type state struct {
@@ -449,6 +452,14 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			return nil, err
 		}
 		s := step{Path: rel}
+		// Wine's record of the update is the shell's only as its template
+		// gave it: another one says what Wine made of this prefix, and stays
+		// until the prefix is updated (w4w wine-update). None is kept for a
+		// shell's return, when its Wine may be gone.
+		record := k == updateRecord
+		if record && (oOK && c != o.ID || !oOK && c != "") {
+			continue
+		}
 		if active == shell {
 			// The template was updated: what the user changed stays.
 			if oOK && c != o.ID || !oOK && c != "" && c != "dir" {
@@ -465,6 +476,8 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				}
 			case oOK && c == o.ID && strings.HasPrefix(c, "link:"):
 				s.Drop = true
+			case record:
+				s.Drop = true
 			default:
 				s.Out = p.stash(active, rel)
 			}
@@ -473,7 +486,7 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			e := n
 			s.Entry = &e
 			s.From = filepath.Join(template, n.source())
-			if kept := find(p.stash(shell, ""), rel); active != shell {
+			if kept := find(p.stash(shell, ""), rel); active != shell && !record {
 				if id, err := p.current(kept, last[k]); err != nil {
 					return nil, err
 				} else if id != "" && id != "dir" && (id == n.ID || id != last[k].ID) {
@@ -481,7 +494,7 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				}
 			}
 		}
-		if !nOK && active != shell {
+		if !nOK && active != shell && !record {
 			// A file of the user's that gave way to another shell's.
 			kept := find(p.stash(shell, ""), rel)
 			id, err := identify(kept)

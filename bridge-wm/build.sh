@@ -231,10 +231,11 @@ helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter"
 # The session's supervisor, with its screen savers, lock screen and permission
 # prompt (session/screen.c), the shell's DPI for Linux applications
 # (session/dpi.c), its log off (session/logoff.c), its XSETTINGS manager
-# (session/xsettings.c) and what the session's programs in C share (session/w4w.c).
+# (session/xsettings.c), whether the prefix needs Wine's update
+# (session/prefix-update.c) and what the session's programs in C share (session/w4w.c).
 helper supervisor session/supervisor.c "xcb xcb-randr glib-2.0" -I"$root/session" "$root/session/screen.c" \
     "$root/session/dpi.c" "$root/session/logoff.c" "$root/session/xsettings.c" "$root/session/shells.c" \
-    "$root/session/w4w.c" -lm
+    "$root/session/prefix-update.c" "$root/session/w4w.c" -lm
 # The keyboard layout of XP's input languages (session/keyboard.c), for the
 # supervisor, proxy.exe, the Wayland session and w4w extras.
 helper keyboard session/keyboard.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
@@ -243,7 +244,8 @@ helper keyboard session/keyboard.c glib-2.0 -I"$root/session" "$root/session/w4w
 helper settings session/settings.c glib-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # win4wine-wine (session/wine.c): "wine" as the session runs it, from outside
 # the session; session/install.sh puts it into ~/.local/bin.
-helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/shells.c" "$root/session/w4w.c" -lm
+helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/shells.c" \
+    "$root/session/prefix-update.c" "$root/session/w4w.c" -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too;
 # not -Werror, as the WM (GCC 15 with glibc 2.43's fortified read() warns).
 if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then

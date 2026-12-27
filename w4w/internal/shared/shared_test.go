@@ -140,6 +140,36 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+// Wine's record of the update comes with the shell's template; one that Wine
+// wrote in the prefix stays, and none comes back with a shell.
+func TestUpdateRecord(t *testing.T) {
+	p, a, b := templates(t)
+	const record = ".update-timestamp"
+	put(t, a, map[string]string{record: "1\n"})
+	put(t, b, map[string]string{record: "2\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "1\n")
+	put(t, a, map[string]string{record: "3\n"})
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "3\n")
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "2\n")
+	put(t, p.Dir, map[string]string{record: "9\n"}) // Wine updated the prefix by itself
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "9\n")
+	put(t, p.Dir, map[string]string{record: "3\n"}) // w4w wine-update
+	put(t, b, map[string]string{record: "4\n"})
+	use(t, p, "b", b)
+	check(t, p.Dir, record, "4\n")
+	use(t, p, "a", a)
+	check(t, p.Dir, record, "3\n")
+	for _, shell := range []string{"a", "b"} {
+		if _, err := os.Lstat(p.stash(shell, record)); err == nil {
+			t.Errorf("the %s shell's %s was kept", shell, record)
+		}
+	}
+}
+
 // The power goes at any step of a change: the next start completes it.
 func TestInterrupted(t *testing.T) {
 	for stop := 1; ; stop++ {
