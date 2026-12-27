@@ -1,0 +1,23 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] quartz: Accept a NULL notify in the VMR-7 presenter's AdviseNotify()
+
+Purpose: Windows Media Player 9 (Windows XP) plays video.
+Before: it takes its notify interface back from the default allocator with
+AdviseNotify(NULL) while it opens a video, and the presenter called
+SetDDrawDevice() on NULL: the player crashed with every video file.
+Change: a NULL notify is stored, and nothing is called.
+Scope: every program that uses the VMR-7's default allocator.
+---
+diff --git a/dlls/quartz/vmr7_presenter.c b/dlls/quartz/vmr7_presenter.c
+--- a/dlls/quartz/vmr7_presenter.c
++++ b/dlls/quartz/vmr7_presenter.c
+@@ -283,6 +283,9 @@
+     TRACE("presenter %p, notify %p.\n", presenter, notify);
+ 
+     presenter->notify = notify;
++    if (!notify)
++        return S_OK;
++
+     IVMRSurfaceAllocatorNotify_SetDDrawDevice(notify, presenter->ddraw,
+             MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY));
+     return S_OK;
