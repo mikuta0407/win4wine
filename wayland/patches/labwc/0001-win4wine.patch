@@ -107,6 +107,14 @@ As bridge-wm does, also for Windows 7's shell:
   (bridge-wm's left_shell): Explorer activates the taskbar as the menu
   closes, and with the menu open for more than half a second (the limit
   for a late answer) the taskbar won over the clicked window.
+- A Wine window that maps while a window it owns is already mapped in X
+  takes no keyboard, and stays under that window when it is the active
+  one. A view maps with its first buffer, so XP's dimmed log-off screen,
+  which draws the whole desktop, could map before or after the dialog it
+  owns, which Wine shows second and makes its active window; taking the
+  keyboard at its map, it deactivated the dialog, which closes then (Log
+  Off from the Start menu showed nothing, three times in four), and
+  mapping second without it, it covered the dialog.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
@@ -132,11 +140,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   41 +-
- src/win4wine.c             | 2924 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 2955 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++++
  src/xwayland-unmanaged.c   |   52 +-
  src/xwayland.c             |  358 +++++-
- 28 files changed, 4360 insertions(+), 131 deletions(-)
+ 28 files changed, 4391 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1366,10 +1374,10 @@ index cc5af20..2bc1ecb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..cf30132
+index 0000000..aecd16d
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2924 @@
+@@ -0,0 +1,2955 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -3909,6 +3917,37 @@ index 0000000..cf30132
 +		bool asked = data->activate_on_map;
 +		data->activate_on_map = false;
 +		data->show_without_focus = false;
++		/*
++		 * A view maps with its first buffer, so an owner that draws
++		 * more (that dimmed screen) can map before or after the dialog
++		 * it owns, which Wine showed later and has made its active
++		 * window: the owner does not take the keyboard from it, and
++		 * stays under it. (X has the owned window mapped once it has
++		 * a surface.)
++		 */
++		struct view *owned;
++		wl_list_for_each(owned, &w.server->views, link) {
++			if (owned == view || owned->type != LAB_XWAYLAND_VIEW) {
++				continue;
++			}
++			struct wlr_xwayland_surface *o = xwayland_surface_from_view(owned);
++			if (!o || !o->surface) {
++				continue;
++			}
++			for (struct wlr_xwayland_surface *x = o->parent; x; x = x->parent) {
++				if (x != xsurface) {
++					continue;
++				}
++				wlr_log(WLR_DEBUG, "win4wine: %x maps under %x, which it owns",
++					data->id, o->window_id);
++				if (owned == w.server->active_view) {
++					/* again, though it was the last one raised */
++					w.server->last_raised_view = NULL;
++					view_move_to_front(owned);
++				}
++				return false;
++			}
++		}
 +		return (!data->no_activation || view->been_mapped || asked)
 +			&& !(xsurface->fullscreen && xsurface->above);
 +	}
