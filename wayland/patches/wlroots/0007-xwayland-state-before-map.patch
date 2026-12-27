@@ -1,0 +1,41 @@
+From: win4wine
+Subject: [PATCH] xwayland: read _NET_WM_STATE before a window is mapped
+
+Purpose: a window keeps the state it asks for when it is mapped: XP's
+dimmed log off screen (topmost, full screen) covers the taskbar.
+Before: the XWM asks for a window's property changes when it handles its
+creation. A client that writes _NET_WM_STATE before that is not heard, and
+the map notify then wrote the empty state that the XWM knew over it, before
+the window's properties are read (at its first surface). It depends on
+timing: three of five log off screens lost _NET_WM_STATE_ABOVE, and the
+taskbar kept its colours above them.
+Change: the map request reads _NET_WM_STATE first. That also gives the
+compositor's map_request handler the state it is to honour.
+---
+ xwayland/xwm.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/xwayland/xwm.c b/xwayland/xwm.c
+index 0cbd579..cab5f09 100644
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -1226,6 +1226,19 @@ static void xwm_handle_map_request(struct wlr_xwm *xwm,
+ 		return;
+ 	}
+ 
++	/*
++	 * win4wine: a client can set _NET_WM_STATE right after it creates its
++	 * window, before this XWM has asked for the window's property changes.
++	 * Read it now: the map notify below writes the known state back.
++	 */
++	xcb_get_property_reply_t *reply = xcb_get_property_reply(xwm->xcb_conn,
++		xcb_get_property(xwm->xcb_conn, 0, ev->window, xwm->atoms[NET_WM_STATE],
++			XCB_ATOM_ANY, 0, 2048), NULL);
++	if (reply != NULL) {
++		read_surface_net_wm_state(xwm, xsurface, reply);
++		free(reply);
++	}
++
+ 	wl_signal_emit_mutable(&xsurface->events.map_request, NULL);
+ 	xcb_map_window(xwm->xcb_conn, ev->window);
+ }

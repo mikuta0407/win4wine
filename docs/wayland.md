@@ -35,6 +35,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 | `wayland/patches/wlroots/0002` | XWM が `_NET_WM_STATE_ABOVE`（Win32 の最前面の窓）を落とさずに保ち、変化を知らせます |
 | `wayland/patches/wlroots/0003` | scene の surface を形（X の窓の SHAPE）の中だけ描き、入力もその中だけで受けます。倍率が整数でない出力でも、X の窓を出力の画素の正しい位置に描きます |
 | `wayland/patches/wlroots/0004` | XWM が `_NET_ACTIVE_WINDOW` に、活性化した窓をいつも書きます（その窓のクライアントが先に X のフォーカスを移していたときも） |
+| `wayland/patches/wlroots/0007` | XWM が、窓をマップする前に `_NET_WM_STATE` を読みます。前は、クライアントが窓を作ってすぐに書いた状態を見落とし、マップのときに空で上書きすることがありました（XP のログオフの暗い画面が最前面でなくなり、タスクバーだけ暗くならない） |
 | `wayland/patches/labwc/0001` | `xwayland-scale.c`（Xwayland を出力の画素で動かす）と `win4wine.c`（bridge-wm の役） |
 | `wayland/labwc/` | labwc の設定（Alt+F4 だけのキー、空のメニュー、XP の Luna に近い色の枠） |
 | `wayland/session.sh` | IPC の場所（`WIN4WINE_IPC`）を決めて labwc を起動し、その中で supervisor を動かします。supervisor が終わるとセッションも終わります |
