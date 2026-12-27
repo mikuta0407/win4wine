@@ -657,8 +657,9 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
  * that of its hung window, or the other way round once the program answers.
  * XP's taskbar then keeps the button where it is (winuser.h: REPLACING with
  * the new window, then REPLACED with the old one). ReactOS's taskbar ignores
- * these two (taskswnd.cpp), and Windows 7's showed a button for each window
- * too: they are told that the old one went and the new one came. */
+ * these two (taskswnd.cpp), Windows 2000 does not know them, and Windows 7's
+ * showed a button for each window too: they are told that the old one went
+ * and the new one came. */
 static BOOL replaces_task(HWND window)
 {
     static struct { HWND ghost, hung; } pairs[16];
@@ -679,7 +680,7 @@ static BOOL replaces_task(HWND window)
         memset(&pairs[i], 0, sizeof(pairs[i]));
     }
     if (!contains(previous, previous_count, old)) return FALSE;
-    if (shell_named(L"reactos") || windows7_shell())
+    if (shell_named(L"reactos") || shell_named(L"win2k") || windows7_shell())
     {
         notify(HSHELL_WINDOWDESTROYED, old);
         notify(HSHELL_WINDOWCREATED, window);
