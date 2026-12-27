@@ -39,7 +39,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | Common Controls 6（amd64 と x86） | Windows 7 の DLL だけが使う comctl32。`C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`） |
 | user32.dll（データ） | システム アイコンだけを読む。`C:\w7\res\user32-w7.dll`（Wine の `user32-external-win7-system-icons`） |
 | `ja-JP\notepad.exe.mui`（データ） | テキスト ファイルの種類名（「テキスト ドキュメント」、新規作成の名前）だけを読む。`C:\w7\res\notepad.exe.mui`。メモ帳そのものは Wine のもの |
-| Segoe UI、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント |
+| Segoe UI（Segoe UI Symbol も）、Consolas、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント。Segoe UI Symbol と Consolas は電卓が「←」のキーと表示部に使います |
 | Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の `uxtheme-msstyles-format-4` で読みます） |
 | `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。イメージは Windows を D: に置いて作られていて、スキームの音が `D:\Windows\Media\…` なので、インストールした Windows 7 と同じく `C:\Windows\Media\…` に直します（前の版が D: のまま入れた prefix は、次の `setup.sh` で C: に直します）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
@@ -473,6 +473,7 @@ Windows 7 のシェルのために足した Wine のパッチは、`wine/patches
 - 自動再生（CD や USB メモリを入れたときのダイアログ）はありません。Windows 7 のダイアログは DirectUI の窓で、XP のように
   Windows 自身のダイアログのテンプレートを使って出すことができないためです（Windows 7 は autorun.inf を直接は実行しないので、
   Windows 2000 のような AutoRun だけの形にもしていません）。今後の候補です。
+- 電卓の「1/x」のキーは「1/□□」になります（Wine の GDI が、その x（U+1D465）のような U+10000 以上の文字を描けません）。
 - Snipping Tool で「名前を付けて保存」のボタンを押すと、その下のキャンバスにペンの点が付くことがあります（保存したファイルには入りません）。
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。

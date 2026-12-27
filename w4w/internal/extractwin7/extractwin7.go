@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 44
+const ExtractVersion = 45
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -259,13 +259,15 @@ const (
 
 // fonts: Segoe UI, Tahoma and Microsoft Sans Serif (MS Shell Dlg 2, MS
 // Shell Dlg), and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
+// Segoe UI Symbol (Calculator's Backspace and 1/x keys) and Consolas
+// (Calculator's display and worksheets).
 // Marlett: its hinted glyphs are the Windows Classic caption buttons' and
 // the Start menu's arrows (Wine's own Marlett has no hinting, and crosses
 // for those arrows). And the raster fonts of the console's Properties: the
 // OEM font and those that it loads for the code page.
 var fonts = map[string]*regexp.Regexp{
-	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|vga932\.fon|app932\.fon)$`),
-	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|vgaoem\.fon|dosapp\.fon|[ce]ga[48]0woa\.fon)$`),
+	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|segui(sb|sym)\.ttf|consola` + word + `?\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|vga932\.fon|app932\.fon)$`),
+	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|segui(sb|sym)\.ttf|consola` + word + `?\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|vgaoem\.fon|dosapp\.fon|[ce]ga[48]0woa\.fon)$`),
 }
 
 // fontComponents: the components of those fonts: only their names in the
@@ -273,6 +275,7 @@ var fonts = map[string]*regexp.Regexp{
 // (`w4w win7`). Their other values (font substitutes, the console's
 // font) are left out.
 var fontComponents = []string{"microsoft-windows-font-truetype-segoeui", "microsoft-windows-font-truetype-tahoma",
+	"microsoft-windows-font-truetype-consolas",
 	"microsoft-windows-f..-microsoftsansserif", "microsoft-windows-font-truetype-meiryo",
 	"microsoft-windows-f..truetype-meiryobold", "microsoft-windows-font-truetype-msgothic"}
 
