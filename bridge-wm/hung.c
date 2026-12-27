@@ -25,6 +25,15 @@
  * Manager), WM_APP + 1 for a window that SwitchToThisWindow (the taskbar) got
  * no answer from.
  *
+ * A Linux window's frame is the proxy's own window, which always answers.
+ * EndTask for it asks the window to close as the frame's close button does.
+ * The WM pings a Linux window that it asks to close, if the window answers
+ * pings, and lists one that does not in hung.tsv with HWND 0. "End Program"
+ * shows for one that is listed, or that is still there after CLOSE_TIMEOUT,
+ * and "End Now" has the WM end the window's Linux process (the frame's
+ * property Win4WineUnixPid). Without a known process it is refused as the
+ * shell's windows are. The proxy's process is never ended.
+ *
  * All of this has a thread of its own, which never waits for another one:
  * the rest of the proxy and the ghosts do not hold each other up. */
 #ifndef UNICODE
@@ -125,6 +134,30 @@ void hung_changed(void)
     if (helper) PostMessageW(helper, WM_HUNG_CHANGED, 0, 0);
 }
 
+/* The X window that HWND is the proxy's frame of, or 0: a Linux window. */
+static unsigned long frame_xid(HWND hwnd)
+{
+    WCHAR name[32];
+    if (!hwnd || window_process(hwnd) != GetCurrentProcessId() || !GetClassNameW(hwnd, name, ARRAYSIZE(name)) ||
+        wcscmp(name, L"Win4WineProxy"))
+        return 0;
+    return (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+}
+
+static HWND find_frame(unsigned long xid)
+{
+    HWND hwnd = NULL;
+    while (xid && (hwnd = FindWindowExW(NULL, hwnd, L"Win4WineProxy", NULL)))
+        if (frame_xid(hwnd) == xid) return hwnd;
+    return NULL;
+}
+
+/* The Linux process of a frame's window, or 0 when it is not known. */
+static unsigned long unix_pid(HWND hwnd)
+{
+    return (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"Win4WineUnixPid");
+}
+
 static struct ghost *find_ghost(HWND hung, HWND window)
 {
     unsigned i;
@@ -135,9 +168,17 @@ static struct ghost *find_ghost(HWND hung, HWND window)
 
 static const struct listed *find_listed(HWND hwnd)
 {
+    unsigned long xid = frame_xid(hwnd);
     unsigned i;
-    for (i = 0; i < listed_count; ++i) if (listed[i].hwnd == hwnd) return &listed[i];
+    for (i = 0; i < listed_count; ++i)
+        if (xid ? !listed[i].hwnd && listed[i].xid == xid : hwnd && listed[i].hwnd == hwnd) return &listed[i];
     return NULL;
+}
+
+/* A Linux window hangs when it leaves the WM's ping; nothing else is known of it. */
+static BOOL hangs(HWND hwnd)
+{
+    return frame_xid(hwnd) ? find_listed(hwnd) != NULL : IsHungAppWindow(hwnd);
 }
 
 static void read_listed(void)
@@ -195,14 +236,21 @@ static HICON hung_icon(HWND hwnd, BOOL small_icon)
     WCHAR path[MAX_PATH + 40];
     WIN32_FILE_ATTRIBUTE_DATA attrs;
     HICON icon = NULL;
+    unsigned long xid = frame_xid(hwnd);
+    DWORD_PTR own = 0;
     swprintf(path, ARRAYSIZE(path), L"%ls\\icon-%lx%ls.argb", directory,
-             (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window"), small_icon ? L"-small" : L"");
+             xid ? xid : (unsigned long)(ULONG_PTR)GetPropW(hwnd, L"__wine_x11_whole_window"),
+             small_icon ? L"-small" : L"");
     if (GetFileAttributesExW(path, GetFileExInfoStandard, &attrs) && !attrs.nFileSizeHigh &&
         attrs.nFileSizeLow <= 12 + 256 * 256 * 4)
         icon = read_icon(path, attrs.nFileSizeLow);
     if (!icon)
     {
         HICON shared = small_icon ? (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM) : NULL;
+        /* A frame has its window's icon, and the proxy's thread answers. */
+        if (xid && SendMessageTimeoutW(hwnd, WM_GETICON, small_icon ? ICON_SMALL : ICON_BIG, 0, SMTO_ABORTIFHUNG, 200,
+                                       &own) && own)
+            shared = (HICON)own;
         if (!shared) shared = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
         if (!shared) shared = LoadIconW(NULL, IDI_APPLICATION);
         icon = CopyIcon(shared);
@@ -227,16 +275,29 @@ static void window_title(HWND hwnd, WCHAR *title, int size)
 }
 
 /* The shell's windows belong to the session, as do the proxy's: the
- * supervisor starts Wine anew without them, which ends every program. */
+ * supervisor starts Wine anew without them, which ends every program. A
+ * Linux window's frame stands for a process of its own, if that is known. */
 static BOOL locked(HWND hwnd)
 {
     DWORD pid = window_process(hwnd);
+    if (frame_xid(hwnd)) return unix_pid(hwnd) <= 1;
     return !pid || pid == GetCurrentProcessId() || pid == window_process(GetShellWindow());
 }
 
 static void end_now(HWND hwnd)
 {
-    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, window_process(hwnd));
+    unsigned long xid = frame_xid(hwnd);
+    HANDLE process;
+    if (xid || window_process(hwnd) == GetCurrentProcessId())
+    {
+        /* Never this process: the WM ends the Linux one, if the window's is
+         * still the one that the frame has now. */
+        unsigned long pid = xid ? unix_pid(hwnd) : 0;
+        fprintf(stderr, "end program: frame %p, window %lx, Linux process %lu\n", (void *)hwnd, xid, pid);
+        if (pid > 1) kill_command(xid, pid);
+        return;
+    }
+    process = OpenProcess(PROCESS_TERMINATE, FALSE, window_process(hwnd));
     fprintf(stderr, "end program: window %p, process %lu\n", (void *)hwnd, window_process(hwnd));
     if (!process || !TerminateProcess(process, 1))
         fprintf(stderr, "end program: failed, error %lu\n", GetLastError());
@@ -309,6 +370,8 @@ static void end_program(HWND hwnd, BOOL responding)
 
     if (locked(hwnd))
     {
+        /* Asked once: the message box below runs the timer's checks. */
+        if ((e = find_ending(hwnd, NULL)) && !e->dialog) memset(e, 0, sizeof(*e));
         window_title(hwnd, title, ARRAYSIZE(title));
         reason_text(MSG_LOCKED, L"This program cannot be closed because it is locked by the system.", text,
                     ARRAYSIZE(text));
@@ -516,11 +579,16 @@ static void check(void)
     }
     for (i = 0; i < listed_count; ++i)
     {
-        HWND hwnd = listed[i].hwnd;
-        unsigned *handled = handled_closes(hwnd), closes = listed[i].closes;
-        BOOL ghost = find_ghost(hwnd, NULL) != NULL, wanted = !ghost && can_have_ghost(hwnd);
+        /* A Linux window (no HWND) has a frame, which needs no ghost. */
+        HWND hwnd = listed[i].hwnd ? listed[i].hwnd : find_frame(listed[i].xid);
+        unsigned *handled, closes = listed[i].closes;
+        BOOL ghost, wanted;
+        if (!hwnd) continue;
+        handled = handled_closes(hwnd);
+        ghost = find_ghost(hwnd, NULL) != NULL;
+        wanted = !ghost && can_have_ghost(hwnd);
         if (!IsWindow(hwnd) || (!wanted && closes <= *handled)) continue;
-        if (!IsHungAppWindow(hwnd))
+        if (!hangs(hwnd))
         {
             /* It may answer soon, or hang (5 s without reading its messages);
              * one that reads them but leaves the ping is no longer asked. */
@@ -531,7 +599,9 @@ static void check(void)
         if (closes > *handled)
         {
             *handled = closes;
-            end_program(hwnd, FALSE);
+            /* The close button of a Linux window whose process is not known
+             * says nothing, as before; EndTask says that it cannot. */
+            if (!frame_xid(hwnd) || !locked(hwnd)) end_program(hwnd, FALSE);
         }
     }
     for (i = 0; i < ARRAYSIZE(endings); ++i)
@@ -539,7 +609,7 @@ static void check(void)
         struct ending *e = &endings[i];
         HWND hwnd = e->hwnd;
         if (!hwnd) continue;
-        if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || (e->dialog && !e->responding && !IsHungAppWindow(hwnd)))
+        if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || (e->dialog && !e->responding && !hangs(hwnd)))
         {
             /* It closed, or it answers again. */
             if (e->dialog) DestroyWindow(e->dialog);
@@ -549,8 +619,8 @@ static void check(void)
         watch = TRUE;
         if (!e->dialog)
         {
-            BOOL hangs = IsHungAppWindow(hwnd);
-            if (hangs || GetTickCount() - e->since >= CLOSE_TIMEOUT) end_program(hwnd, !hangs);
+            BOOL hung = hangs(hwnd);
+            if (hung || GetTickCount() - e->since >= CLOSE_TIMEOUT) end_program(hwnd, !hung);
         }
     }
     if (watch) SetTimer(helper, CHECK_TIMER, 500, NULL);
@@ -570,7 +640,9 @@ static LRESULT CALLBACK helper_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         check();
         return 0;
     case WM_APP: /* EndTask */
-        if (!IsWindow(target) || locked(target) || IsHungAppWindow(target))
+        /* A Linux window's frame is asked first, whatever is known of its
+         * process: its close button does the same. */
+        if (!IsWindow(target) || (frame_xid(target) ? hangs(target) : locked(target) || IsHungAppWindow(target)))
         {
             if (IsWindow(target)) end_program(target, FALSE);
         }

@@ -43,6 +43,7 @@ d = display.Display()
 root = d.screen().root
 atom = d.intern_atom
 names = {}
+processes = {} # other processes with windows, and what pids.tsv shows for them
 sequence = 0
 
 
@@ -110,6 +111,8 @@ def ipc_text(file):
     if file == 'pids.tsv':
         # the windows are this process's, as the X server tells the WM (X-Resource)
         text = text.replace(f'\t{os.getpid()}\n', '\tPID\n')
+        for pid, label in processes.items():
+            text = text.replace(f'\t{pid}\n', f'\t{label}\n')
     for i, n in names.items():
         text = text.replace(f'{i:x}', n)
     return text
@@ -440,6 +443,45 @@ try:
     dump('a window asks for no decorations')
     plain.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 1, 0, 0])
     dump('and asks for them again')
+
+    # A Linux program that does not answer (bridge-wm/hung.c): a process of
+    # its own, which reads nothing. Asked to close, it is pinged and listed
+    # with HWND 0; "kill" ends it only with the process that pids.tsv has.
+    stopped = subprocess.Popen([sys.executable, '-c', '''
+import sys, time
+from Xlib import X, Xatom, display
+d = display.Display()
+w = d.screen().root.create_window(500, 300, 200, 120, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent)
+w.change_property(d.intern_atom('WM_PROTOCOLS'), Xatom.ATOM, 32,
+                  [d.intern_atom('WM_DELETE_WINDOW'), d.intern_atom('_NET_WM_PING')])
+w.map()
+d.sync()
+print(w.id, flush=True)
+time.sleep(60)
+'''], stdout=subprocess.PIPE, text=True)
+    try:
+        stopped_id = int(stopped.stdout.readline())
+        names[stopped_id] = 'stopped'
+        processes[stopped.pid] = 'STOPPED'
+        dump('a window of another process')
+        command(f'close {stopped_id:x}\n')
+        time.sleep(1.2)
+        dump('asked to close, it does not answer')
+        command(f'kill {stopped_id:x} {os.getpid()}\n')  # not its process
+        command(f'kill {stopped_id:x} 1\n')
+        command(f'kill {stopped_id:x}\n')
+        command(f'kill {plain.id:x} {stopped.pid}\n')    # not that window's process
+        command(f'kill {wine_like.id:x} {os.getpid()}\n') # a Wine window, of this process
+        print('after the wrong kills', stopped.poll())
+        command(f'kill {stopped_id:x} {stopped.pid}\n')
+        try:
+            print('after kill', stopped.wait(5))
+        except subprocess.TimeoutExpired:
+            print('after kill', None)
+        dump('its process ended')
+    finally:
+        stopped.kill()
+        stopped.wait()
 finally:
     wm.terminate()
     wm.wait()

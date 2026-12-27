@@ -2145,6 +2145,16 @@ static void close_window(xcb_window_t w)
             c->closes++;
             write_hung();
         }
+        /* A Linux window is pinged too, if it answers pings: one that does not
+         * is in hung.tsv with HWND 0 until it does, and "End Program" for its
+         * frame then says that it does not respond (bridge-wm/hung.c). */
+        else if ((c = find_client(w)) && c->kind == KIND_NORMAL && !c->hwnd &&
+                 has_atom(w, A.WM_PROTOCOLS, A._NET_WM_PING))
+        {
+            send_ping(c);
+            c->closes++;
+            if (c->unanswered) write_hung();
+        }
     }
     else xcb_kill_client(conn, w);
 }
@@ -3617,6 +3627,26 @@ static uint32_t window_pid(xcb_window_t w)
     return pid;
 }
 
+/* "End Now" in "End Program" for the Linux window C (kill XID PID, from
+ * bridge-wm/hung.c): end its process, if that is still the process that
+ * pids.tsv gave the proxy. Asked anew, as the number of a process that ended
+ * may be another one's by now. Never a Wine window's (the caller), init or
+ * this process. */
+static void kill_process(struct client *c, const char *expected)
+{
+    long long wanted;
+    uint32_t pid;
+    if (!parse_int(expected, 10, &wanted) || wanted <= 1 || wanted > INT32_MAX) return;
+    pid = window_pid(c->id);
+    if (pid != wanted || (pid_t)pid == getpid() || (pid_t)pid == getppid())
+    {
+        fprintf(stderr, "wm: kill %x: process %lld is not its process (%u), or is the session's\n", c->id, wanted, pid);
+        return;
+    }
+    fprintf(stderr, "wm: kill %x: process %u\n", c->id, pid);
+    if (kill((pid_t)pid, SIGKILL)) perror("wm: kill");
+}
+
 static void snapshot(void)
 {
     struct text lines = {0}, classes = {0}, owners = {0}, pids = {0};
@@ -4110,6 +4140,7 @@ static void commands(void)
                 minimize(c->id);
             }
             else if (!strcmp(op, "close")) close_window(c->id);
+            else if (!strcmp(op, "kill") && n == 3) kill_process(c, fields[2]);
             else if (!strcmp(op, "maximize")) maximize(c->id, 0);
         }
         free(text);
