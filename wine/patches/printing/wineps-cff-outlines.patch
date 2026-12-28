@@ -1,0 +1,152 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wineps: glyphs of CFF fonts are printed
+
+Purpose: text in an OpenType font with CFF outlines (Noto Sans CJK and Noto Serif
+CJK, the usual Japanese fonts on Linux) appears on paper. XP's Notepad with its
+default font printed a blank page when that font stood in for Fixedsys.
+Wine before: T1_download_glyph reads outlines from the glyf table only. A CFF font
+has none ("CFF tables not supported yet"), so every glyph was sent empty, with its
+width.
+Change: for a font without loca and with CFF, the outline comes from
+GetGlyphOutlineW (GGO_BEZIER, unhinted) with the font as high as its em square, in a
+memory DC. The font is chosen by the name of the font that the printer's DC took,
+since a raster font's name gives the raster font in a memory DC, and is used only
+if its head table is the same. A slant that the matrix makes is not made twice.
+Fonts with a glyf table are sent as before.
+Evidence: Debian 13 for ARM64, XP: a page with Noto Sans CJK JP, Noto Serif CJK JP,
+MS Gothic, Tahoma and Arial in regular, bold, italic and both, and Notepad's page
+with Japanese text, rendered from the PDF printer's files.
+
+diff --git a/dlls/wineps.drv/type1.c b/dlls/wineps.drv/type1.c
+--- a/dlls/wineps.drv/type1.c
++++ b/dlls/wineps.drv/type1.c
+@@ -528,6 +528,101 @@
+ static inline BOOL on_point(const glyph_outline *outline, WORD pt)
+ {
+     return outline->flags[pt] & 1;
++}
++
++static BOOL has_cff_outlines(HDC hdc)
++{
++    return GetFontData(hdc, MS_MAKE_TAG('l','o','c','a'), 0, NULL, 0) == GDI_ERROR &&
++           GetFontData(hdc, MS_MAKE_TAG('C','F','F',' '), 0, NULL, 0) != GDI_ERROR;
++}
++
++static inline POINT point_from_fixed(const POINTFX *pt)
++{
++    POINT ret;
++
++    ret.x = pt->x.value + (pt->x.fract >= 0x8000);
++    ret.y = pt->y.value + (pt->y.fract >= 0x8000);
++    return ret;
++}
++
++/* The outline of a glyph of a CFF font, which has no glyf table: GDI gives it, for a font as
++ * high as the em square, in the font's own units. */
++static BOOL append_cff_outline(HDC hdc, DWORD index, STR *charstring, POINT *curpos)
++{
++    static const MAT2 identity = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
++    const UINT format = GGO_BEZIER | GGO_GLYPH_INDEX | GGO_UNHINTED;
++    HFONT font = NULL, old = NULL;
++    BYTE head[54], mem_head[54], *buf = NULL;
++    GLYPHMETRICS gm;
++    BOOL ret = FALSE;
++    OUTLINETEXTMETRICW *otm;
++    DWORD len, pos;
++    LOGFONTW lf;
++    HDC mem_dc;
++
++    if (GetFontData(hdc, MS_MAKE_TAG('h','e','a','d'), 0, head, sizeof(head)) != sizeof(head)) return FALSE;
++    if (!GetObjectW(GetCurrentObject(hdc, OBJ_FONT), sizeof(lf), &lf)) return FALSE;
++    lf.lfHeight = -(LONG)get_be_word(head + 18); /* unitsPerEm */
++    lf.lfWidth = lf.lfEscapement = lf.lfOrientation = 0;
++    /* The font that the printer's DC took: for a raster font's name (Fixedsys), a memory DC
++     * takes the raster font. */
++    if (!(len = GetOutlineTextMetricsW(hdc, 0, NULL)) || !(otm = HeapAlloc(GetProcessHeap(), 0, len)))
++        return FALSE;
++    if (GetOutlineTextMetricsW(hdc, len, otm))
++    {
++        lstrcpynW(lf.lfFaceName, (WCHAR *)((char *)otm + (UINT_PTR)otm->otmpFamilyName), LF_FACESIZE);
++        lf.lfCharSet = otm->otmTextMetrics.tmCharSet;
++        lf.lfOutPrecision = OUT_OUTLINE_PRECIS;
++    }
++    HeapFree(GetProcessHeap(), 0, otm);
++    /* A font without an italic face is slanted by its matrix, see is_fake_italic */
++    if (!(get_be_word(head + 44) & 2)) lf.lfItalic = FALSE;
++
++    if (!(mem_dc = CreateCompatibleDC(0))) return FALSE;
++    if (!(font = CreateFontIndirectW(&lf))) goto done;
++    old = SelectObject(mem_dc, font);
++    /* The glyph's index is of no use in another font */
++    if (GetFontData(mem_dc, MS_MAKE_TAG('h','e','a','d'), 0, mem_head, sizeof(mem_head)) != sizeof(mem_head) ||
++        memcmp(head, mem_head, sizeof(head))) goto done;
++
++    len = GetGlyphOutlineW(mem_dc, index, format, &gm, 0, NULL, &identity);
++    if (len == GDI_ERROR) goto done;
++    if (len)
++    {
++        if (!(buf = HeapAlloc(GetProcessHeap(), 0, len))) goto done;
++        if (GetGlyphOutlineW(mem_dc, index, format, &gm, len, buf, &identity) == GDI_ERROR) goto done;
++    }
++
++    for (pos = 0; pos < len;)
++    {
++        const TTPOLYGONHEADER *header = (const TTPOLYGONHEADER *)(buf + pos);
++        DWORD end = pos + header->cb;
++
++        str_add_point(charstring, point_from_fixed(&header->pfxStart), curpos);
++        str_add_cmd(charstring, rmoveto);
++        for (pos += sizeof(*header); pos < end;)
++        {
++            const TTPOLYCURVE *curve = (const TTPOLYCURVE *)(buf + pos);
++            WORD i;
++
++            for (i = 0; i < curve->cpfx; i++)
++            {
++                str_add_point(charstring, point_from_fixed(&curve->apfx[i]), curpos);
++                if (curve->wType == TT_PRIM_LINE) str_add_cmd(charstring, rlineto);
++                else if (i % 3 == 2) str_add_cmd(charstring, rrcurveto);
++            }
++            pos += FIELD_OFFSET(TTPOLYCURVE, apfx[curve->cpfx]);
++        }
++        str_add_cmd(charstring, closepath);
++    }
++    ret = TRUE;
++
++done:
++    HeapFree(GetProcessHeap(), 0, buf);
++    if (old) SelectObject(mem_dc, old);
++    if (font) DeleteObject(font);
++    DeleteDC(mem_dc);
++    return ret;
+ }
+ 
+ BOOL T1_download_glyph(print_ctx *ctx, DOWNLOAD *pdl, DWORD index, char *glyph_name)
+@@ -540,6 +635,7 @@
+     BYTE *bytes;
+     POINT curpos;
+     glyph_outline outline;
++    BOOL cff;
+ 
+     static const char glyph_def_begin[] =
+       "/%s findfont dup\n"
+@@ -570,7 +666,8 @@
+     outline.pts = NULL;
+     get_hmetrics(ctx->hdc, index, &outline.lsb, &outline.advance);
+ 
+-    if(!append_glyph_outline(ctx->hdc, index, &outline)) return FALSE;
++    cff = has_cff_outlines(ctx->hdc);
++    if(!cff && !append_glyph_outline(ctx->hdc, index, &outline)) return FALSE;
+ 
+     charstring = str_init(100);
+     curpos.x = outline.lsb;
+@@ -580,6 +677,9 @@
+     str_add_num(charstring, outline.advance);
+     str_add_cmd(charstring, hsbw);
+ 
++    if (cff && !append_cff_outline(ctx->hdc, index, charstring, &curpos))
++        WARN("no outline for glyph %04lx\n", index);
++
+     for(cur_pt = 0, cont = 0; cont < outline.num_conts; cont++)
+     {
+         POINT start_pos = outline.pts[cur_pt++];

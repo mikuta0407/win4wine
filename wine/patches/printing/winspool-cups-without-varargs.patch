@@ -1,0 +1,82 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: CUPS is used without httpAssembleURIf and httpSetTimeout
+
+Purpose: printing works on ARM64, under Box64.
+Wine before: winspool-cups-changes uses httpAssembleURIf and winspool-follow-cups
+httpSetTimeout, and both are required. Box64 0.4.4 passes neither to the ARM64
+libcups (one takes a variable list of arguments, the other a callback), so winspool
+gave up CUPS ("failed to load symbol httpAssembleURIf"): no printing at all.
+Change: httpAssembleURI with a resource made by snprintf, which is what
+httpAssembleURIf does; httpSetTimeout is optional. Without it, a server that accepts
+a connection and does not answer is waited for as long as libcups does; on x86-64
+nothing changes.
+Evidence: Debian 13 for ARM64, Box64 0.4.4, XP: before, Notepad's print gave an
+error and no job; after, the job is in CUPS, and SetPrinter pauses and resumes the
+queue (lpstat -p).
+
+diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
+--- a/dlls/winspool.drv/cups.c
++++ b/dlls/winspool.drv/cups.c
+@@ -94,7 +94,7 @@
+     DO_FUNC(cupsServer); \
+     DO_FUNC(cupsSetPasswordCB2); \
+     DO_FUNC(cupsUser); \
+-    DO_FUNC(httpAssembleURIf); \
++    DO_FUNC(httpAssembleURI); \
+     DO_FUNC(httpClose); \
+     DO_FUNC(httpClearFields); \
+     DO_FUNC(httpConnect2); \
+@@ -102,7 +102,6 @@
+     DO_FUNC(httpGetFd); \
+     DO_FUNC(httpGetLength2); \
+     DO_FUNC(httpRead2); \
+-    DO_FUNC(httpSetTimeout); \
+     DO_FUNC(httpUpdate); \
+     DO_FUNC(httpWait); \
+     DO_FUNC(ippAddInteger); \
+@@ -119,13 +118,15 @@
+     DO_FUNC(ippPort);
+ #define CUPS_OPT_FUNCS \
+     DO_FUNC(cupsGetPPD); \
+-    DO_FUNC(cupsGetPPD3);
++    DO_FUNC(cupsGetPPD3); \
++    DO_FUNC(httpSetTimeout);
+ 
+ #define DO_FUNC(f) static typeof(f) *p##f
+ CUPS_FUNCS;
+ #undef DO_FUNC
+ static const char *  (*pcupsGetPPD)(const char *);
+ static http_status_t (*pcupsGetPPD3)(http_t *, const char *, time_t *, char *, size_t);
++static typeof(httpSetTimeout) *phttpSetTimeout;
+ 
+ #endif /* SONAME_LIBCUPS */
+ 
+@@ -214,7 +215,7 @@
+         phttpClose( http );
+         return NULL;
+     }
+-    phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
++    if (phttpSetTimeout) phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
+     return http;
+ }
+ 
+@@ -640,7 +641,7 @@
+ {
+     const struct cups_request_params *params = args;
+ #ifdef SONAME_LIBCUPS
+-    char *queue, uri[1024];
++    char *queue, uri[1024], resource[1024];
+     ipp_status_t error;
+     BOOL job_op, ok;
+     ipp_op_t op = 0;
+@@ -683,8 +684,8 @@
+     {
+         ipp_t *request = pippNewRequest( op ), *response;
+ 
+-        phttpAssembleURIf( HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, "localhost", 0,
+-                           "/printers/%s", queue );
++        snprintf( resource, sizeof(resource), "/printers/%s", queue );
++        phttpAssembleURI( HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, "localhost", 0, resource );
+         pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri );
+         if (job_op) pippAddInteger( request, IPP_TAG_OPERATION, IPP_TAG_INTEGER, "job-id", params->job );
+         pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
