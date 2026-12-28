@@ -39,9 +39,9 @@ mixer as XP's do), and only when the endpoint volume is the system's.
  dlls/winealsa.drv/alsa.c           |   4 +
  dlls/winecoreaudio.drv/coreaudio.c |   4 +
  dlls/wineoss.drv/oss.c             |   4 +
- dlls/winepulse.drv/pulse.c         | 181 +++++++++++++++++++++++++
+ dlls/winepulse.drv/pulse.c         | 185 +++++++++++++++++++++++++
  dlls/winmm/waveform.c              | 240 +++++++++++++++++++++++++++++++--
- 8 files changed, 710 insertions(+), 14 deletions(-)
+ 8 files changed, 714 insertions(+), 14 deletions(-)
 
 diff --git a/dlls/mmdevapi/audiovolume.c b/dlls/mmdevapi/audiovolume.c
 index 61efcc8..90ed9ea 100644
@@ -558,7 +558,7 @@ diff --git a/dlls/winepulse.drv/pulse.c b/dlls/winepulse.drv/pulse.c
 index 7c8d872..5e92093 100644
 --- a/dlls/winepulse.drv/pulse.c
 +++ b/dlls/winepulse.drv/pulse.c
-@@ -2518,6 +2518,183 @@ static NTSTATUS pulse_midi_get_driver(void *args)
+@@ -2518,6 +2518,187 @@ static NTSTATUS pulse_midi_get_driver(void *args)
      return STATUS_SUCCESS;
  }
  
@@ -569,6 +569,7 @@ index 7c8d872..5e92093 100644
 + * PulseAudio's slider position (its volume over the normal volume, at most 1). */
 +struct endpoint_state
 +{
++    uint32_t index;
 +    pa_cvolume volume;
 +    int mute;
 +    BOOL found;
@@ -580,6 +581,7 @@ index 7c8d872..5e92093 100644
 +
 +    if (!eol && info)
 +    {
++        state->index = info->index;
 +        state->volume = info->volume;
 +        state->mute = info->mute;
 +        state->found = TRUE;
@@ -593,6 +595,7 @@ index 7c8d872..5e92093 100644
 +
 +    if (!eol && info)
 +    {
++        state->index = info->index;
 +        state->volume = info->volume;
 +        state->mute = info->mute;
 +        state->found = TRUE;
@@ -658,6 +661,7 @@ index 7c8d872..5e92093 100644
 +        params->result = E_FAIL;
 +        return STATUS_SUCCESS;
 +    }
++    /* Set by index: Box64 (ARM64) does not have all of PulseAudio's calls by name. */
 +    if (params->set & ENDPOINT_VOLUME_LEVEL)
 +    {
 +        float level = params->level < 0.0f ? 0.0f : params->level > 1.0f ? 1.0f : params->level;
@@ -669,21 +673,21 @@ index 7c8d872..5e92093 100644
 +        else if (!highest) pa_cvolume_set(&state.volume, state.volume.channels, volume);
 +        else pa_cvolume_scale(&state.volume, volume);
 +        if (render)
-+            wait_pa_operation_complete(pa_context_set_sink_volume_by_name(pulse_ctx, name, &state.volume,
-+                                                                          endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_sink_volume_by_index(pulse_ctx, state.index, &state.volume,
++                                                                           endpoint_success_cb, &done));
 +        else
-+            wait_pa_operation_complete(pa_context_set_source_volume_by_name(pulse_ctx, name, &state.volume,
-+                                                                            endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_source_volume_by_index(pulse_ctx, state.index, &state.volume,
++                                                                             endpoint_success_cb, &done));
 +    }
 +    if (params->set & ENDPOINT_VOLUME_MUTE)
 +    {
 +        state.mute = !!params->mute;
 +        if (render)
-+            wait_pa_operation_complete(pa_context_set_sink_mute_by_name(pulse_ctx, name, state.mute,
-+                                                                        endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_sink_mute_by_index(pulse_ctx, state.index, state.mute,
++                                                                         endpoint_success_cb, &done));
 +        else
-+            wait_pa_operation_complete(pa_context_set_source_mute_by_name(pulse_ctx, name, state.mute,
-+                                                                          endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_source_mute_by_index(pulse_ctx, state.index, state.mute,
++                                                                           endpoint_success_cb, &done));
 +    }
 +    pulse_unlock();
 +
@@ -742,7 +746,7 @@ index 7c8d872..5e92093 100644
  const unixlib_entry_t __wine_unix_call_funcs[] =
  {
      pulse_process_attach,
-@@ -2557,6 +2734,8 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+@@ -2557,6 +2738,8 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
      pulse_not_implemented,
      pulse_not_implemented,
      pulse_not_implemented,
@@ -751,7 +755,7 @@ index 7c8d872..5e92093 100644
  };
  
  C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
-@@ -3054,6 +3233,8 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+@@ -3054,6 +3237,8 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
      pulse_not_implemented,
      pulse_not_implemented,
      pulse_not_implemented,
