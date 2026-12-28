@@ -770,6 +770,43 @@ static void shell_events(void)
     previous_count = current_count;
 }
 
+/* The programs of the tasks in the last list. The windows of a program that is
+ * killed go without a WinEvent, and its button stayed until something else
+ * changed: the main loop waits for the end of these processes too. */
+static HANDLE task_process[MAXIMUM_WAIT_OBJECTS - 2]; /* besides the files and the messages */
+static DWORD task_pid[ARRAYSIZE(task_process)];
+static unsigned task_process_count;
+
+static void forget_task_process(unsigned i)
+{
+    CloseHandle(task_process[i]);
+    --task_process_count;
+    task_process[i] = task_process[task_process_count];
+    task_pid[i] = task_pid[task_process_count];
+}
+
+static void watch_task_processes(void)
+{
+    BOOL used[ARRAYSIZE(task_process)] = { FALSE };
+    unsigned i, j;
+    for (i = 0; i < previous_count; ++i)
+    {
+        DWORD pid = 0;
+        HANDLE process;
+        if (!GetWindowThreadProcessId(previous[i], &pid) || pid == GetCurrentProcessId()) continue;
+        for (j = 0; j < task_process_count && task_pid[j] != pid; ++j) {}
+        if (j == task_process_count)
+        {
+            if (j == ARRAYSIZE(task_process) || !(process = OpenProcess(SYNCHRONIZE, FALSE, pid))) continue;
+            task_process[j] = process;
+            task_pid[j] = pid;
+            ++task_process_count;
+        }
+        used[j] = TRUE;
+    }
+    for (i = task_process_count; i--;) if (!used[i]) forget_task_process(i);
+}
+
 /* A window's title changed. The taskbar's list does not depend on titles, but a
  * window whose styles changed before shows it here first: then a whole pass. */
 static void title_changed(HWND hwnd)
@@ -4112,6 +4149,9 @@ int wmain(int argc, WCHAR **argv)
     }
     for (;;)
     {
+        HANDLE waits[1 + ARRAYSIZE(task_process)];
+        DWORD waited;
+
         if (files_changed)
         {
             files_changed = FALSE;
@@ -4126,6 +4166,7 @@ int wmain(int argc, WCHAR **argv)
             renamed_count = 0;
             snapshot();
             shell_events();
+            watch_task_processes();
             tray_sync();
             notice_sync();
         }
@@ -4175,7 +4216,15 @@ int wmain(int argc, WCHAR **argv)
             DispatchMessageW(&msg);
         }
         if (dirty || geometry_dirty || renamed_count) continue; /* Changes made by this pass. */
-        if (MsgWaitForMultipleObjects(1, &changes, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0)
+        waits[0] = changes;
+        memcpy(waits + 1, task_process, task_process_count * sizeof(HANDLE));
+        waited = MsgWaitForMultipleObjects(1 + task_process_count, waits, FALSE, INFINITE, QS_ALLINPUT);
+        if (waited > WAIT_OBJECT_0 && waited <= WAIT_OBJECT_0 + task_process_count)
+        {
+            forget_task_process(waited - WAIT_OBJECT_0 - 1);
+            dirty = TRUE;
+        }
+        else if (waited == WAIT_OBJECT_0)
         {
             DWORD size = 0;
             BOOL done = watch != INVALID_HANDLE_VALUE && GetOverlappedResult(watch, &watching, &size, FALSE);
