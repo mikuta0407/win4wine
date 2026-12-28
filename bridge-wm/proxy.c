@@ -695,8 +695,25 @@ static BOOL replaces_task(HWND window)
     return TRUE;
 }
 
+/* Windows 7's Explorer gathers a new button's details in another thread. When it is
+ * slow to take HSHELL_WINDOWCREATED, they are there before HSHELL_WINDOWACTIVATED
+ * and the button stays drawn as inactive until another window is activated. Told
+ * once more, it draws the button as active. */
+static HWND confirmed_task;
+static UINT_PTR confirm_timer;
+
+static void CALLBACK confirm_task(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    (void)hwnd; (void)msg; (void)time;
+    KillTimer(NULL, id);
+    confirm_timer = 0;
+    if (confirmed_task && confirmed_task == last_foreground) notify(HSHELL_WINDOWACTIVATED, confirmed_task);
+    confirmed_task = NULL;
+}
+
 static void shell_events(void)
 {
+    static HWND created;
     unsigned i;
     HWND foreground;
     current_count = 0;
@@ -707,7 +724,7 @@ static void shell_events(void)
         for (j = 0; j < previous_count && previous[j] != current[i]; ++j) {}
         if (j == previous_count)
         {
-            if (!replaces_task(current[i])) notify(HSHELL_WINDOWCREATED, current[i]);
+            if (!replaces_task(current[i])) notify(HSHELL_WINDOWCREATED, created = current[i]);
         }
         else if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
     }
@@ -741,6 +758,12 @@ static void shell_events(void)
         note_recent(foreground);
         notify(HSHELL_WINDOWACTIVATED, foreground);
         last_foreground = foreground;
+        if (foreground && foreground == created && shell_named(L"win7"))
+        {
+            confirmed_task = foreground;
+            confirm_timer = SetTimer(NULL, confirm_timer, 500, confirm_task);
+        }
+        created = NULL;
     }
     memcpy(previous, current, current_count * sizeof(HWND));
     memcpy(previous_titles, current_titles, current_count * sizeof(current_titles[0]));
