@@ -10,7 +10,8 @@
 #                 scripts/setup.sh --wine-install, or its bin/wine to
 #                 session.json's "wine" and the prefix tools' --wine
 #   --libs DIR    x86-64 libraries that Box64 does not replace with the native
-#                 ones (libgcc_s.so.1 and others): for example the
+#                 ones (libunwind.so.8, libgcc_s.so.1): what
+#                 scripts/box64-libs.sh downloads, or the
 #                 usr/lib/x86_64-linux-gnu of that Debian 13 (Box64's
 #                 BOX64_LD_LIBRARY_PATH)
 #   --box64 PATH  the box64 program (default: box64 in PATH)

@@ -1121,3 +1121,10 @@ truncated」、import の不足、`InternetOpenW` の未実装などのエラー
 通す `wine` と `wineserver` のスクリプトを置いたディレクトリの `bin/wine` を指す。セッションと prefix の道具は `wine` のパスを
 たどって、同じディレクトリの wineserver と、その上の `lib/`・`share/` を使い、そのディレクトリを PATH の先頭に置くので、それで
 足りる。スクリプトはリンクにしない（`resolve()` が x86-64 の Wine の本体にたどり着き、Box64 を通らない）。
+
+2026-12 に ARM64 の Debian 13（Apple M6 の Mac の仮想マシン）で `setup.sh` を通した。v0.21.0 の `setup.sh` は、ダウンロードした Wine を
+Box64 のライブラリの場所を渡さずに試し、「glibc が古い」として止まった。動いているセッションが実際に読み込んでいた x86-64 の
+ライブラリは `libunwind.so.8` だけだったので、`scripts/box64-libs.sh` がそれと `libgcc_s.so.1` を Debian の deb から取る。
+Box64 の版は、新しい prefix の `wineboot -u` と 32 ビットの `cmd.exe` で比べた: 0.3.4（Debian 13 のパッケージ）は `wine --version` は
+動くが、wineserver との接続がすぐ切れて prefix を作れない。0.3.6、0.3.8、0.4.0、0.4.4 は作れた。シェルのセッションまで動かしたのは
+0.4.4 だけ。

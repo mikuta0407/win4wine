@@ -110,7 +110,7 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
-| `--box64-libs DIR` | where the x86-64 libraries for ARM64 are |
+| `--box64-libs DIR` | on ARM64, x86-64 libraries to use instead of the downloaded ones |
 
 ## Configuration file
 
@@ -257,34 +257,41 @@ It is used from the next login. To stop using it, delete `/etc/modules-load.d/nt
 ## ARM64 machines
 
 > [!NOTE]
-> This is experimental. `setup.sh` has not been tested on Debian 13 for ARM64.
+> This is experimental.
 
-Wine for x86-64 runs under [Box64](https://github.com/ptitSeb/box64). It worked, set up by hand, with:
+Wine for x86-64 runs under [Box64](https://github.com/ptitSeb/box64). It worked with:
 
-- AYN Thor (Snapdragon 8 Gen 2), an OS based on Fedora 44, Box64 0.4.5
-- Wayland sessions of ReactOS, English XP and English Windows 7
+| System | Box64 | Shells |
+|---|---|---|
+| Debian 13 (a virtual machine on an Apple M6 Mac), `setup.sh` | 0.4.4 | X11 sessions of ReactOS (Japanese) and Japanese XP |
+| AYN Thor (Snapdragon 8 Gen 2), an OS based on Fedora 44, by hand | 0.4.5 | Wayland sessions of ReactOS, English XP and English Windows 7 |
 
 Under FEX, the 32-bit shells did not run ([notes](../../docs/history/investigations.md), in Japanese).
 
 ### From a release
 
-1. [Install Box64](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md).
-2. Get an x86-64 Debian 13 file system (the chroot of `scripts/debian.sh` will do).
-3. Pass the place of its libraries.
+1. Install Box64 0.3.6 or later. Debian 13's package (0.3.4) is too old to run Wine. On Debian, build it like this ([other systems](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)):
 
    ```sh
-   scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   sudo apt install git build-essential cmake python3
+   git clone --depth 1 --branch v0.4.4 https://github.com/ptitSeb/box64.git
+   cd box64
+   cmake -B build -D ARM_DYNAREC=ON -D CMAKE_BUILD_TYPE=RelWithDebInfo
+   make -C build -j"$(nproc)"
+   sudo make -C build install
    ```
+
+2. Run `setup.sh` as in [INSTALL.en.md](INSTALL.en.md). It downloads the x86-64 libraries that Wine needs (Debian 13's `libunwind8` and `libgcc-s1`) to `.local/box64-libs`.
 
 ### With a Wine you built
 
 1. Run `./wine/build.sh` on x86-64 Debian 13.
-2. Copy its `.local/wine-install` and the Debian 13 file system to the ARM64 machine.
-3. Make a folder that runs it under Box64.
+2. Copy its `.local/wine-install` to the ARM64 machine.
+3. Download the libraries, and make a folder that runs it under Box64.
 
    ```sh
-   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 \
-       --libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   scripts/box64-libs.sh .local/box64-libs
+   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 --libs .local/box64-libs
    ```
 
 4. Run `setup.sh` with `--wine-install .local/wine-box64`. To set everything up by hand, see "手作業での導入" in [development.md](../../docs/development.md).
