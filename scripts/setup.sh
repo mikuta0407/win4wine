@@ -958,10 +958,15 @@ bridge_current() {
 # The release's .local/bridge. Each program is replaced by a new file: a
 # running session keeps its own.
 bridge_release() {
-    local name=win4wine-bridge-$release_tag archive unpack=$local/bridge.unpack
-    [[ -n $release_tag && -n $bridge_state && $(uname -m) == x86_64 ]] || return 1
-    archive=$local/release-bridge/$name-linux-amd64.tar.xz
-    release_asset "$name-linux-amd64.tar.xz" "$archive" || return 1
+    local name=win4wine-bridge-$release_tag arch archive unpack=$local/bridge.unpack
+    [[ -n $release_tag && -n $bridge_state ]] || return 1
+    case $(uname -m) in
+        x86_64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) return 1 ;;
+    esac
+    archive=$local/release-bridge/$name-linux-$arch.tar.xz
+    release_asset "$name-linux-$arch.tar.xz" "$archive" || return 1
     rm -rf "$unpack"
     mkdir -p "$unpack" "$local/bridge"
     tar -C "$unpack" -xJf "$archive" || { rm -rf "$unpack"; return 1; }

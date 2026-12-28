@@ -1,7 +1,7 @@
 # A release's builds, made on Debian 13 (trixie): Wine with win4wine's patches
 # for amd64 (also run on ARM64 under Box64) and 386 (untested), w4w for
-# amd64, 386 and arm64, and .local/bridge (bridge-wm/build.sh) for amd64. scripts/setup.sh run from a release's tag
-# downloads them instead of building them (Wine takes hours on a slow machine).
+# amd64, 386 and arm64, and .local/bridge (bridge-wm/build.sh) for amd64 and
+# arm64. scripts/setup.sh run from a release's tag downloads them instead of building them (Wine takes hours on a slow machine).
 #
 # - a tag vX.Y.Z: attached to that tag's release (made as a draft if there is none)
 # - by hand (Actions > Wine > Run workflow): an artifact of the run
@@ -126,9 +126,45 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  arm64:
+    # Only .local/bridge: Wine on ARM64 is amd64's, under Box64
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 60
+    steps:
+      - name: Packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config git ca-certificates \
+            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
+            libfreetype-dev libfontconfig-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
+            gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
+            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
+            libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
+            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev libwayland-dev \
+            golang-go xz-utils
+
+      - uses: actions/checkout@v4
+
+      - name: Bridge
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bridge-wm/build.sh
+          scripts/bridge-package.sh "$(scripts/wine-label.sh)" dist
+          mv dist/SHA256SUMS dist/SHA256SUMS.arm64
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-arm64
+          path: dist/
+          retention-days: 14
+          compression-level: 0
+
   release:
     if: github.ref_type == 'tag'
-    needs: [amd64, i386]
+    needs: [amd64, i386, arm64]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -144,8 +180,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # One SHA256SUMS for all the files, which setup.sh checks
-          cat dist/SHA256SUMS.amd64 dist/SHA256SUMS.386 > dist/SHA256SUMS
-          rm dist/SHA256SUMS.amd64 dist/SHA256SUMS.386
+          cat dist/SHA256SUMS.amd64 dist/SHA256SUMS.386 dist/SHA256SUMS.arm64 > dist/SHA256SUMS
+          rm dist/SHA256SUMS.amd64 dist/SHA256SUMS.386 dist/SHA256SUMS.arm64
           (cd dist && sha256sum -c SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
