@@ -1,0 +1,48 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: a SysLink link may have other attributes
+
+Purpose: XP's On-Screen Keyboard shows the link in its introduction as a
+link: <A HREF="..." TITLE="..." TARGET="_new">.
+Windows behavior: XP shows that text as a link.
+Wine before: a tag with an attribute other than href and id was not taken
+for a link, and all of the markup was shown as text.
+Change: an attribute with another name and a value in quotes is skipped.
+Scope: SysLink controls whose text has such attributes.
+---
+ dlls/comctl32_v6/syslink.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/comctl32_v6/syslink.c b/dlls/comctl32_v6/syslink.c
+index ecf9b24..019dd32 100644
+--- a/dlls/comctl32_v6/syslink.c
++++ b/dlls/comctl32_v6/syslink.c
+@@ -735,8 +735,8 @@ static UINT SYSLINK_ParseText (SYSLINK_INFO *infoPtr, LPCWSTR Text)
+     int taglen = 0, textlen = 0, linklen = 0, docitems = 0;
+     PDOC_ITEM Last = NULL;
+     SL_ITEM_TYPE CurrentType = slText;
+-    LPCWSTR lpID, lpUrl;
+-    UINT lenId, lenUrl;
++    LPCWSTR lpID, lpUrl, lpOther;
++    UINT lenId, lenUrl, lenOther;
+ 
+     TRACE("(%p %s)\n", infoPtr, debugstr_w(Text));
+ 
+@@ -788,7 +788,17 @@ CheckParameter:
+                     }
+                     else
+                     {
+-                        ValidParam = FALSE;
++                        /* win4wine: other attributes (title, target) are skipped */
++                        UINT len = 0;
++
++                        while((tmp[len] >= 'a' && tmp[len] <= 'z') || (tmp[len] >= 'A' && tmp[len] <= 'Z')) len++;
++                        ValidParam = len && tmp[len] == '=' && tmp[len + 1] == '\"';
++                        if(ValidParam)
++                        {
++                            taglen += len + 2;
++                            CurrentParameter = &lpOther;
++                            CurrentParameterLen = &lenOther;
++                        }
+                     }
+                     
+                     if(ValidParam)
