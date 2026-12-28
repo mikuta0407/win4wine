@@ -80,7 +80,7 @@ Wine and the bridge come from:
 |---|---|---|
 | A release (x86_64) | downloaded | downloaded |
 | A release (Debian 12) | built | built |
-| A release (ARM64) | downloaded (for x86-64) | built |
+| A release (ARM64) | downloaded (for x86-64) | downloaded |
 | master | built (about 90 minutes on 4 cores) | built |
 
 - Downloads are checked against the release's SHA256SUMS.
