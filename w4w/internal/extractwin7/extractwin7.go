@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 46
+const ExtractVersion = 47
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -324,7 +324,8 @@ type appGroup struct {
 // each with the component of its strings in the language (FILE.mui). A
 // component's manifest says where its files go, its Start menu shortcuts
 // and its registry entries.
-// accessories: Calculator, Character Map, Paint, WordPad, Sound Recorder,
+// accessories: Calculator, Character Map (and the characters' names, a DLL
+// without which it does not start), Paint, WordPad, Sound Recorder,
 // Snipping Tool, Sticky Notes, Private Character Editor (and the help
 // pane's proxy, which it creates at startup and stops without), the ribbon
 // of Paint and WordPad, the Briefcase, MFC (WordPad), Command Prompt (64-bit
@@ -344,7 +345,7 @@ type appGroup struct {
 // objects; they are left out.
 var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
-		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
+		"calc.exe", "charmap.exe", "getuname.dll", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
 		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe",
 		"Magnify.exe", "taskmgr.exe",
 		// The ink objects: Snipping Tool's pen and Sticky Notes' text
