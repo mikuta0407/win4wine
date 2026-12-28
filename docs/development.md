@@ -13,7 +13,7 @@
 | `w4w/` | Go で書いた道具の `w4w`（`w4w/build.sh` が `.local/bin/w4w` にビルド）: ISO から必要なファイルだけを取り出す（`w4w extract` など）、XP の言語の判断（`w4w media`）、prefix の作成（`w4w create`）、更新（`w4w stage`）、見た目と DPI（`w4w display`）、レジストリの設定（registry profile）、パッチの適用（`w4w patch-state`）、手で使う道具（保存された DACL の保存と復元の `w4w dacl-backup`、パスの権限の表示の `w4w show-rights`、前からある共有の権限の直しの `w4w share-rights`）。詳しくは [w4w/README.md](../w4w/README.md) |
 | `prefix/` | prefix の中で動かす補助プログラム（`theme-settings.c` など。`bridge-wm/build.sh` がビルド）と、XP の prefix の DLL の組み合わせの切り替え（`profile.sh`） |
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
-| `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`） |
+| `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）と、それに要る x86-64 のライブラリ（`box64-libs.sh`） |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
 | `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、ReactOS の入力候補（`roscomplete.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
 | `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |

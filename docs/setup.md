@@ -110,7 +110,7 @@ Wine と bridge は、次のように用意します。
 | `--build-wine` | リリースでも Wine をビルドする |
 | `--jobs N` | ビルドの並列数（既定は CPU の数） |
 | `--no-shadowfb` | 仮想マシンの画面設定を変更しない |
-| `--box64-libs DIR` | ARM64 で使う x86-64 のライブラリの場所 |
+| `--box64-libs DIR` | ARM64 で、ダウンロードするライブラリの代わりに使う x86-64 のライブラリの場所 |
 
 ## 設定ファイル
 
@@ -257,34 +257,41 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # 次回起動時か�
 ## ARM64 のマシン
 
 > [!NOTE]
-> 実験的な機能です。ARM64 の Debian 13 での `setup.sh` は動作確認していません。
+> 実験的な機能です。
 
-x86-64 用の Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。次の環境で、手作業でのセットアップによる動作を確認しています。
+x86-64 用の Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。次の環境で動作を確認しています。
 
-- AYN Thor（Snapdragon 8 Gen 2）、Fedora 44 系の OS、Box64 0.4.5
-- Wayland セッションの ReactOS、英語版の XP、英語版の Windows 7
+| 環境 | Box64 | シェル |
+|---|---|---|
+| Debian 13（Apple M6 の Mac の仮想マシン）、`setup.sh` | 0.4.4 | X11 セッションの ReactOS（日本語）、日本語版の XP |
+| AYN Thor（Snapdragon 8 Gen 2）、Fedora 44 系の OS、手作業 | 0.4.5 | Wayland セッションの ReactOS、英語版の XP、英語版の Windows 7 |
 
 FEX では 32 ビットのシェルが動きませんでした（[調査の記録](history/investigations.md)の「ARM64 の Box64 と FEX」）。
 
 ### リリースから
 
-1. [Box64 をインストール](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)します。
-2. x86-64 の Debian 13 のファイルシステムを用意します（`scripts/debian.sh` の chroot でも可）。
-3. そのライブラリの場所を渡して実行します。
+1. Box64 0.3.6 以降をインストールします。Debian 13 のパッケージ（0.3.4）は古く、Wine を動かせません。Debian では次のようにビルドします（[ほかの環境](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)）。
 
    ```sh
-   scripts/setup.sh --shell reactos --box64-libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   sudo apt install git build-essential cmake python3
+   git clone --depth 1 --branch v0.4.4 https://github.com/ptitSeb/box64.git
+   cd box64
+   cmake -B build -D ARM_DYNAREC=ON -D CMAKE_BUILD_TYPE=RelWithDebInfo
+   make -C build -j"$(nproc)"
+   sudo make -C build install
    ```
+
+2. [INSTALL.md](../INSTALL.md) のとおりに `setup.sh` を実行します。Wine が必要とする x86-64 のライブラリ（Debian 13 の `libunwind8` と `libgcc-s1`）は、`setup.sh` が `.local/box64-libs` にダウンロードします。
 
 ### 自分でビルドした Wine を使う
 
 1. x86-64 の Debian 13 で `./wine/build.sh` を実行します。
-2. できた `.local/wine-install` と、Debian 13 のファイルシステムを ARM64 のマシンにコピーします。
-3. Box64 で動かすためのフォルダを作ります。
+2. できた `.local/wine-install` を ARM64 のマシンにコピーします。
+3. ライブラリをダウンロードし、Box64 で動かすためのフォルダを作ります。
 
    ```sh
-   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 \
-       --libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   scripts/box64-libs.sh .local/box64-libs
+   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 --libs .local/box64-libs
    ```
 
 4. `setup.sh` に `--wine-install .local/wine-box64` を付けて実行します。手作業でセットアップする場合は、[development.md](development.md) の「手作業での導入」を見てください。

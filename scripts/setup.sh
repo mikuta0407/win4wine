@@ -65,9 +65,10 @@
 #                  has it built (downloaded otherwise; about 1.5 hours on 4 cores)
 #   --jobs N       parallel jobs for the Wine build (default: the number of CPUs)
 #   --box64-libs DIR
-#                  on ARM64 (experimental), x86-64 libraries for Box64, which runs
-#                  the release's x86-64 Wine there: for example the
-#                  usr/lib/x86_64-linux-gnu of an x86-64 Debian 13 (see INSTALL.md)
+#                  on ARM64 (experimental), other x86-64 libraries for Box64, which
+#                  runs the release's x86-64 Wine there, than those that
+#                  scripts/box64-libs.sh downloads: for example the
+#                  usr/lib/x86_64-linux-gnu of an x86-64 Debian 13
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
@@ -216,6 +217,26 @@ else
     fi
 fi
 step() { printf '\n=== %s\n' "$*"; }
+# On ARM64, Box64 runs the x86-64 Wine. Asked for first, before the packages
+# and downloads; not for --wine-install, whose bin/wine names its own Box64.
+# BOX64_MIN: Debian 13's 0.3.4 prints Wine's version, but the first Windows
+# program loses its connection to wineserver.
+BOX64_MIN=0.3.6
+arm64=no
+[[ $(uname -m) != aarch64 && $(uname -m) != arm64 ]] || arm64=yes
+if [[ $arm64 == yes && -z $prebuilt ]]; then
+    if ! command -v box64 >/dev/null; then
+        printf 'Wine runs under Box64 on ARM64: install Box64 %s or later and run this again (see docs/setup.md, "ARM64")\n' \
+            "$BOX64_MIN" >&2
+        exit 1
+    fi
+    box64_version=$(box64 --version 2>/dev/null | grep -om1 'v[0-9][0-9.]*' | tr -d v) || box64_version=
+    if [[ -n $box64_version && $(printf '%s\n' "$BOX64_MIN" "$box64_version" | sort -V | head -n 1) != "$BOX64_MIN" ]]; then
+        printf '%s is Box64 %s, which cannot run this Wine: install %s or later and run this again (see docs/setup.md, "ARM64")\n' \
+            "$(command -v box64)" "$box64_version" "$BOX64_MIN" >&2
+        exit 1
+    fi
+fi
 need_media() {
     [[ -n $media ]] || { printf 'This version needs more files from the ISO: give it with --media\n' >&2; exit 2; }
 }
@@ -803,6 +824,22 @@ leave_settings() {
     dpi= smoothing=
     [[ $shell == win7 ]] || theme_given=no theme_asked=no
 }
+# The x86-64 libraries for Box64, unless --box64-libs gave others
+box64_libraries() {
+    [[ -z $box64_libs ]] || return 0
+    "$root/scripts/box64-libs.sh" "$local/box64-libs" ||
+        { printf 'The x86-64 libraries for Box64 could not be downloaded; run this again\n' >&2; exit 1; }
+    box64_libs=$local/box64-libs
+}
+# wine_runs DIR: the Wine in DIR runs here; what it printed is in wine_output
+wine_runs() {
+    if [[ $arm64 == yes ]]; then
+        box64_libraries
+        wine_output=$(BOX64_LOG=0 BOX64_LD_LIBRARY_PATH=$box64_libs box64 "$1/bin/wine" --version 2>&1)
+    else
+        wine_output=$("$1/bin/wine" --version 2>&1)
+    fi
+}
 # The release's Wine, built with this checkout's patches, as .local/wine-install
 wine_release() {
     local name=win4wine-wine-$release_tag archive unpack
@@ -823,7 +860,14 @@ wine_release() {
     fi
     # Built on Debian 13: an older system's C library (Debian 12's glibc 2.36)
     # cannot run it, and Wine is built here instead.
-    if ! "$unpack/$name/bin/wine" --version >/dev/null 2>&1; then
+    if ! wine_runs "$unpack/$name"; then
+        if [[ $arm64 == yes ]]; then
+            # (Wine is not built on ARM64)
+            printf '%s\nThe release'"'"'s Wine does not run under Box64 %s with the libraries in %s\n' \
+                "$wine_output" "$box64_version" "$box64_libs" >&2
+            rm -rf "$unpack"
+            exit 1
+        fi
         printf 'The release'"'"'s Wine does not run on this system (it needs glibc %s or newer); building it here\n' 2.38 >&2
         rm -rf "$unpack"
         return 1
@@ -839,14 +883,12 @@ patches=$("$w4w" patch-state --digest "$root/wine/patches")
 # On ARM64, .local/wine-box64 runs the x86-64 Wine in .local/wine-install
 # under Box64 (scripts/box64-wine.sh), and becomes the session's Wine.
 box64_wine() {
-    [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] || return 0
-    command -v box64 >/dev/null ||
-        { printf 'Box64 runs Wine on ARM64: install box64 (see INSTALL.md) and run this again\n' >&2; exit 1; }
+    [[ $arm64 == yes ]] || return 0
     # Its programs name .local/wine-install, whichever Wine that is.
     [[ $wine_waits == no || ! -x $local/wine-box64/bin/wine ]] || { wine=$local/wine-box64/bin/wine; return 0; }
+    box64_libraries
     rm -rf "$local/wine-box64"
-    "$root/scripts/box64-wine.sh" "$local/wine-install" "$local/wine-box64" \
-        ${box64_libs:+--libs "$box64_libs"}
+    "$root/scripts/box64-wine.sh" "$local/wine-install" "$local/wine-box64" --libs "$box64_libs"
     wine=$local/wine-box64/bin/wine
 }
 # wine_current DIR: DIR is a Wine with this checkout's patches
