@@ -1128,3 +1128,7 @@ Box64 のライブラリの場所を渡さずに試し、「glibc が古い」�
 Box64 の版は、新しい prefix の `wineboot -u` と 32 ビットの `cmd.exe` で比べた: 0.3.4（Debian 13 のパッケージ）は `wine --version` は
 動くが、wineserver との接続がすぐ切れて prefix を作れない。0.3.6、0.3.8、0.4.0、0.4.4 は作れた。シェルのセッションまで動かしたのは
 0.4.4 だけ。
+
+日本語入力の変換中の文字は、Box64 では入力欄に出なかった（確定した文字は入る）。Wine が XIM に渡す `XICCallback` は、関数と引数を
+入れた構造体だが、Box64（`src/wrapped/wrappedlibx11.c`）は構造体のアドレスを関数として扱い、コールバックが 1 度も呼ばれない。
+構造体の中の関数を包むように直すと（`scripts/box64-xim.patch`）、XP のメモ帳で変換中の文字が中に出た（fcitx5 と Mozc）。

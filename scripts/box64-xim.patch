@@ -1,0 +1,153 @@
+Box64: the callbacks of an X input context are called
+
+An XIM client passes XICCallback and XIMCallback structures, but Box64 took
+the structure itself for the function. Xlib then never called the program's
+functions, and Wine did not show the text that is being composed (Japanese
+input, "on the spot"). The function in the structure is wrapped instead; one
+that is already wrapped, because the structure is used again, is kept.
+
+For Box64 v0.4.4 (its main branch of 2026-12-28 has the same code). See
+docs/setup.md, "ARM64 のマシン".
+
+diff --git a/src/wrapped/wrappedlibx11.c b/src/wrapped/wrappedlibx11.c
+index 502cd85..dd5ba73 100644
+--- a/src/wrapped/wrappedlibx11.c
++++ b/src/wrapped/wrappedlibx11.c
+@@ -796,6 +796,9 @@ static void* findXNGeometryCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNGeometryCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNGeometryCallback_fct_##A == (uintptr_t)fct) return my_XNGeometryCallback_##A;
+     SUPER()
+     #undef GO
+@@ -819,6 +822,9 @@ static void* findXNDestroyCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNDestroyCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNDestroyCallback_fct_##A == (uintptr_t)fct) return my_XNDestroyCallback_##A;
+     SUPER()
+     #undef GO
+@@ -842,6 +848,9 @@ static void* findXNPreeditStartCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNPreeditStartCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNPreeditStartCallback_fct_##A == (uintptr_t)fct) return my_XNPreeditStartCallback_##A;
+     SUPER()
+     #undef GO
+@@ -865,6 +874,9 @@ static void* findXNPreeditDoneCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNPreeditDoneCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNPreeditDoneCallback_fct_##A == (uintptr_t)fct) return my_XNPreeditDoneCallback_##A;
+     SUPER()
+     #undef GO
+@@ -888,6 +900,9 @@ static void* findXNPreeditDrawCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNPreeditDrawCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNPreeditDrawCallback_fct_##A == (uintptr_t)fct) return my_XNPreeditDrawCallback_##A;
+     SUPER()
+     #undef GO
+@@ -911,6 +926,9 @@ static void* findXNPreeditCaretCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNPreeditCaretCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNPreeditCaretCallback_fct_##A == (uintptr_t)fct) return my_XNPreeditCaretCallback_##A;
+     SUPER()
+     #undef GO
+@@ -934,6 +952,9 @@ static void* findXNPreeditStateNotifyCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNPreeditStateNotifyCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNPreeditStateNotifyCallback_fct_##A == (uintptr_t)fct) return my_XNPreeditStateNotifyCallback_##A;
+     SUPER()
+     #undef GO
+@@ -957,6 +978,9 @@ static void* findXNStatusStartCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNStatusStartCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNStatusStartCallback_fct_##A == (uintptr_t)fct) return my_XNStatusStartCallback_##A;
+     SUPER()
+     #undef GO
+@@ -980,6 +1004,9 @@ static void* findXNStatusDoneCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNStatusDoneCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNStatusDoneCallback_fct_##A == (uintptr_t)fct) return my_XNStatusDoneCallback_##A;
+     SUPER()
+     #undef GO
+@@ -1003,6 +1030,9 @@ static void* findXNStatusDrawCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNStatusDrawCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNStatusDrawCallback_fct_##A == (uintptr_t)fct) return my_XNStatusDrawCallback_##A;
+     SUPER()
+     #undef GO
+@@ -1026,6 +1056,9 @@ static void* findXNR6PreeditCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNR6PreeditCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNR6PreeditCallback_fct_##A == (uintptr_t)fct) return my_XNR6PreeditCallback_##A;
+     SUPER()
+     #undef GO
+@@ -1049,6 +1082,9 @@ static void* findXNStringConversionCallbackFct(void* fct)
+     if(!fct) return NULL;
+     void* p;
+     if((p = GetNativeFnc((uintptr_t)fct))) return p;
++    #define GO(A) if((void*)my_XNStringConversionCallback_##A == fct) return fct;
++    SUPER()
++    #undef GO
+     #define GO(A) if(my_XNStringConversionCallback_fct_##A == (uintptr_t)fct) return my_XNStringConversionCallback_##A;
+     SUPER()
+     #undef GO
+@@ -1116,7 +1152,7 @@ default:
+ #define GO(A)                                                                       \
+ if (getVArgs(emu, 1, va, i) && strcmp((char*)getVArgs(emu, 1, va, i), A) == 0) {    \
+     XICCallback* origin = (XICCallback*)getVArgs(emu, 1, va, i+1);                  \
+-    setVArgs(emu, 1, va, i+1, (uintptr_t)find##A##Fct(origin));                     \
++    if(origin) origin->callback = (XICProc)find##A##Fct(origin->callback);          \
+ }
+ 
+ EXPORT void* my_XVaCreateNestedList(x64emu_t* emu, int unused, uintptr_t* va) {
+@@ -1166,7 +1202,7 @@ EXPORT void* my_XSetIMValues(x64emu_t* emu, void* xim, uintptr_t* va) {
+     #define GO(A)                                                                       \
+     if (getVArgs(emu, 1, va, i) && strcmp((char*)getVArgs(emu, 1, va, i), A) == 0) {    \
+         XIMCallback* origin = (XIMCallback*)getVArgs(emu, 1, va, i+1);                  \
+-        setVArgs(emu, 1, va, i+1, (uintptr_t)find##A##Fct(origin));                     \
++        if(origin) origin->callback = (XIMProc)find##A##Fct(origin->callback);          \
+     }
+     for (int i = 0; i < n; i += 2) {
+         SUPER()
