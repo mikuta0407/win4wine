@@ -263,7 +263,7 @@ Wine for x86-64 runs under [Box64](https://github.com/ptitSeb/box64). It worked 
 
 | System | Box64 | Shells |
 |---|---|---|
-| Debian 13 (a virtual machine on an Apple M6 Mac), `setup.sh` | 0.4.4 | X11 sessions of ReactOS (Japanese) and Japanese XP |
+| Debian 13 (a virtual machine on an Apple M6 Mac), `setup.sh` | 0.4.4 | X11 sessions of ReactOS (Japanese), Japanese XP and Japanese Windows 7 |
 | AYN Thor (Snapdragon 8 Gen 2), an OS based on Fedora 44, by hand | 0.4.5 | Wayland sessions of ReactOS, English XP and English Windows 7 |
 
 Under FEX, the 32-bit shells did not run ([notes](../../docs/history/investigations.md), in Japanese).

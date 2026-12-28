@@ -263,7 +263,7 @@ x86-64 用の Wine を [Box64](https://github.com/ptitSeb/box64) で動かしま
 
 | 環境 | Box64 | シェル |
 |---|---|---|
-| Debian 13（Apple M6 の Mac の仮想マシン）、`setup.sh` | 0.4.4 | X11 セッションの ReactOS（日本語）、日本語版の XP |
+| Debian 13（Apple M6 の Mac の仮想マシン）、`setup.sh` | 0.4.4 | X11 セッションの ReactOS（日本語）、日本語版の XP、日本語版の Windows 7 |
 | AYN Thor（Snapdragon 8 Gen 2）、Fedora 44 系の OS、手作業 | 0.4.5 | Wayland セッションの ReactOS、英語版の XP、英語版の Windows 7 |
 
 FEX では 32 ビットのシェルが動きませんでした（[調査の記録](history/investigations.md)の「ARM64 の Box64 と FEX」）。
