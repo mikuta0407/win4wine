@@ -587,6 +587,8 @@ winspool を CUPS のキュー、ジョブ、設定に合わせるものです�
 | `localspl-cups-job-title-length` | localspl: CUPS の印刷ジョブに、ASCII でない題名も全部渡す（変換先の大きさを len + 3 + 1 と渡していて、XP のテスト ページ「テスト ページ」が「テスト 」になっていた）。cups-pdf のファイル名は既定では PostScript の %%Title（wineps が ANSI のコード ページで書く）から付くので、`scripts/setup.sh` が PDF のプリンタの TitlePref を 1 にし、ジョブの題名から付けます（「テスト_ページ-job_23.pdf」。取り込みの確認で直したもの） | なし |
 | `winspool-no-network-look-at-start` | winspool: 印刷の部品を読むプログラム（メモ帳、ワードパッドなど）が、起動のたびにネットワークのプリンターを 1 秒探すのをやめる。CUPS が持つキューと既定のプリンターだけを尋ね、前に取り込んだときと同じなら取り込まない。ネットワークは 5 分に 1 回まで、プログラムを待たせずに裏で探す。キューの追加・変更・削除は今までどおり次の起動で反映される（`tests/print-list.c`）。メモ帳の起動が 1.28 → 0.29 秒（Fedora 45） | winspool.drv を読むすべてのプログラム |
 | `winspool-load-printers-outside-dllmain` | winspool: DLL の読み込み（DllMain）ではプリンターを読み込まず、別スレッドか最初のプリンターの呼び出しで 1 回だけ読み込む。前はローダーのロックを持ったまま、ほかのプロセスが持つミューテックスを無期限に待ち、CUPS の応答も待っていた（その間、ほかのスレッドは DLL を読み込めない）。読み込み直後の EnumPrinters の結果は前と同じ（`tests/print-list.c`）。`winspool-no-network-look-at-start` の続き | なし |
+| `winspool-cups-without-varargs` | winspool: `httpAssembleURIf` を使わず、`httpSetTimeout` は無くてもよいことにする。Box64 0.4.4 がこの 2 つを ARM64 の libcups に渡せず、CUPS を全く使えなかった（ARM64 で印刷できなかった） | なし |
+| `wineps-cff-outlines` | wineps: CFF の輪郭を持つ OpenType フォント（Noto Sans CJK など）の字を印刷する。前は `glyf` テーブルしか読まず、字が幅だけの空白になった（XP のメモ帳の既定のフォントがこのフォントで代用されると、白紙が出た） | なし |
 
 ### `settings`: シェルの設定を Linux へ
 

@@ -486,6 +486,8 @@ win7-shell/win32u-external-win7-menu-bitmap-alpha.patch
 sound/winmm-mmio-open-unicode-name.patch
 sound/winmm-playsound-current-first.patch
 printing/winspool-load-printers-outside-dllmain.patch
+printing/winspool-cups-without-varargs.patch
+printing/wineps-cff-outlines.patch
 speed/gdiplus-blend-bitmap-rows.patch
 speed/gdiplus-sample-fewer-rounding-switches.patch
 win2k/shell32-external-win2k-no-vista-folders.patch
