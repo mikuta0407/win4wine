@@ -1,0 +1,32 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] quartz: a graph starts when a filter says late that it cannot cue
+
+Purpose: MP3 and WMV files play in XP's Windows Media Player 9. It showed "playing"
+and stayed at 0:00, without picture or sound.
+Wine before: MediaControl_Run does not wait for the paused state if a filter returns
+VFW_S_CANT_CUE. When the filter answers S_OK or VFW_S_STATE_INTERMEDIATE at first
+and VFW_S_CANT_CUE later, as the player's own source does, async_run_cb stopped
+waiting and never started the graph.
+Change: async_run_cb starts the graph then, as MediaControl_Run does.
+Evidence: a trace of the player (GetState of its source gives 0x40268, the audio
+renderer gets four samples and waits). MP3 and WMV play with the change; MPEG and
+uncompressed AVI as before. XP on Debian 13 for ARM64.
+
+diff --git a/dlls/quartz/filtergraph.c b/dlls/quartz/filtergraph.c
+--- a/dlls/quartz/filtergraph.c
++++ b/dlls/quartz/filtergraph.c
+@@ -1877,6 +1877,14 @@
+             if (SUCCEEDED(hr) && state != State_Paused)
+                 ERR("Filter %p reported incorrect state %u.\n", filter->filter, state);
+ 
++            /* A filter that cannot cue may say so only after it was paused. As
++             * in MediaControl_Run(), the graph then starts without waiting. */
++            if (hr == VFW_S_CANT_CUE)
++            {
++                hr = S_OK;
++                break;
++            }
++
+             if (hr != S_OK)
+                 break;
+         }
