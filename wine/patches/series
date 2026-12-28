@@ -514,3 +514,4 @@ wine-fixes/kernelbase-get-file-mui-path.patch
 wine-fixes/services-query-failure-actions.patch
 win7-control-panel/setupapi-win7-device-manager-classes.patch
 shell-base/win32u-external-layered-shadow.patch
+win7-shell/uxtheme-win7-ribbon-classic-title-bar.patch

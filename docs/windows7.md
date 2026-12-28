@@ -499,8 +499,6 @@ Windows 7 のシェルのために足した Wine のパッチは、`wine/patches
   すぐ変わります。「スクリーン セーバー」は Windows 7 の「スクリーン セーバーの設定」で、一覧、プレビュー、設定、待ち時間、
   「再開時にログオン画面に戻る」が Windows 7 と同じく保存されます（Wine の `win32u-screen-saver-secure`、`winex11-external-screen-saver-setting`、`winex11-external-child-of-other-process`、`comctl32-win7-sheet-button-pressed`。`.scr` は `w4w win7 stage` が置きます）。
   プレビューの窓にはスクリーン セーバーが別のプロセスから自分の窓を入れ、「ブランク」も Windows 7 と同じく黒く出ます（`win32u-win7-other-process-children`）。
-- 「Windows クラシック」のテーマでは、ペイントとワードパッドのクイック アクセス ツール バー（保存、元に戻す、やり直し）が
-  出ません。リボンがクラシックでだけ使う uxtheme の序数 85 番がまだ無いためです。
 - Windows 7 のゲーム（ソリティアなど）は、効果音（.wma）を Windows Media の読み込み（wmvcore）で開くので、Wine が GStreamer と
   組んでビルドされ、ASF と WMA を読むプラグインがある必要があります（`scripts/setup.sh` が入れ、`wine/build.sh` は GStreamer が
   無いと止まります）。ソリティアなどのカード ゲームと上海、マインスイーパは、窓の中の子窓に Direct3D で描くので、Wine が

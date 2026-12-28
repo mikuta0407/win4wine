@@ -1,0 +1,192 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: The ribbon's quick access toolbar in the title bar of the Classic theme
+
+Purpose: Windows 7's Paint and WordPad under "Windows Classic".
+Windows behavior: without a visual style UIRibbon.dll calls uxtheme's ordinal
+85 for each message of its window, and takes its answer when it is TRUE. The
+toolbar is between the icon and the title. The title bar stays active although
+Paint sends itself WM_NCACTIVATE with FALSE while it is activated.
+Wine before: ordinal 85 was GetWindowTheme, which Wine had numbered so by
+itself. The toolbar was not shown.
+Change: ordinal 85 draws the classic frame and then the title bar with the
+toolbar, answers hit tests and passes the mouse on. GetWindowTheme is exported
+by name only.
+Evidence: the calls, messages and rectangles recorded in Paint on Windows 7
+SP1 (a hook that logged them; nothing was disassembled), and its screen. The name ClassicWndProc is ours. The bar under an open menu was
+not looked at on Windows.
+Scope: WIN4WINE_SHELL=win7, 64-bit programs, no visual style. The ordinal of
+GetWindowTheme changes for all; no file of the four shells imports ordinal 85.
+---
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -111,7 +111,8 @@
+ 83 stdcall GetThemeTextExtent(ptr ptr long long wstr long long ptr ptr)
+ 84 stdcall GetThemeTextMetrics(ptr ptr long long ptr)
+ @ stdcall GetThemeTransitionDuration(ptr long long long long ptr)
+-85 stdcall GetWindowTheme(ptr)
++85 stdcall -noname ClassicWndProc(ptr long long long long ptr)
++@ stdcall GetWindowTheme(ptr)
+ 86 stdcall HitTestThemeBackground(ptr long long long long ptr long int64 ptr)
+ 87 stdcall IsAppThemed()
+ @ stdcall IsCompositionActive()
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -162,14 +162,14 @@
+     return hit;
+ }
+ 
+-static BOOL ribbon_caption_mouse(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++static BOOL ribbon_caption_mouse(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL classic)
+ {
+     struct ribbon_caption *ribbon;
+     POINT point = {0, 0};
+     RECT window;
+ 
+     if (msg != WM_NCMOUSELEAVE && (msg < WM_NCMOUSEMOVE || msg > WM_NCMBUTTONDBLCLK)) return FALSE;
+-    if (!(ribbon = get_ribbon_caption(hwnd)) || !themed_frame(hwnd)) return FALSE;
++    if (!(ribbon = get_ribbon_caption(hwnd)) || (!classic && !themed_frame(hwnd))) return FALSE;
+     GetWindowRect(hwnd, &window);
+     if (msg != WM_NCMOUSELEAVE)
+     {
+@@ -190,9 +190,129 @@
+ static BOOL ribbon_caption_layout(HWND hwnd, const RECT *available, RECT *used) { return FALSE; }
+ static void ribbon_caption_draw(HWND hwnd, HDC hdc) { }
+ static LRESULT ribbon_caption_hit(HWND hwnd, POINT point) { return HTNOWHERE; }
+-static BOOL ribbon_caption_mouse(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) { return FALSE; }
++static BOOL ribbon_caption_mouse(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL classic) { return FALSE; }
+ #endif
+ 
++static const WCHAR ribbon_inactiveW[] = L"Win4WineRibbonInactive";
++
++/* Paint sends itself WM_NCACTIVATE with FALSE while it is activated, and its title bar
++ * stays active on Windows, so the state is that of WM_ACTIVATE. The bar also stays
++ * active under a menu of the ribbon, as with a visual style (that case was not
++ * looked at on Windows). */
++static BOOL ribbon_classic_activate(HWND hwnd, BOOL active, HWND other)
++{
++    BOOL was = !GetPropW(hwnd, ribbon_inactiveW);
++
++    if (!active && other && GetWindow(other, GW_OWNER) == hwnd && !(GetWindowLongW(other, GWL_STYLE) & WS_CAPTION))
++        active = TRUE;
++    if (active) RemovePropW(hwnd, ribbon_inactiveW);
++    else SetPropW(hwnd, ribbon_inactiveW, (HANDLE)1);
++    return was != active;
++}
++
++/* The classic title bar has been drawn: draw all of it but the buttons again, with
++ * the toolbar. The rectangles are those of Windows 7. */
++static void ribbon_classic_caption_draw(HWND hwnd, const WINDOWINFO *info)
++{
++    BOOL active = !GetPropW(hwnd, ribbon_inactiveW);
++    NONCLIENTMETRICSW ncm = {sizeof(ncm)};
++    int button = GetSystemMetrics(SM_CXSIZE) - 2;
++    RECT bar, available, used, text;
++    HDC window_dc, dc;
++    HBITMAP bitmap;
++    HFONT font = NULL;
++    BOOL gradient = FALSE;
++    WCHAR title[256];
++
++    bar.left = info->cxWindowBorders;
++    bar.top = info->cyWindowBorders;
++    bar.right = info->rcWindow.right - info->rcWindow.left - bar.left;
++    bar.bottom = bar.top + GetSystemMetrics(SM_CYCAPTION) - 1;
++    SetRect(&available, bar.left + GetSystemMetrics(SM_CXSMICON) + 6, 0, bar.right - 3 * button - 6, bar.bottom + 1);
++    if (IsRectEmpty(&available) || !ribbon_caption_layout(hwnd, &available, &used)) return;
++
++    if (!(window_dc = GetWindowDC(hwnd))) return;
++    dc = CreateCompatibleDC(window_dc);
++    bitmap = CreateCompatibleBitmap(window_dc, bar.right, bar.bottom);
++    if (dc && bitmap)
++    {
++        HGDIOBJ old_bitmap = SelectObject(dc, bitmap), old_font = NULL;
++
++        SystemParametersInfoW(SPI_GETGRADIENTCAPTIONS, 0, &gradient, 0);
++        DrawCaptionTempW(hwnd, dc, &bar, NULL, NULL, NULL, DC_ICON | (active ? DC_ACTIVE : 0) | (gradient ? DC_GRADIENT : 0));
++        ribbon_caption_draw(hwnd, dc);
++        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0) &&
++            (font = CreateFontIndirectW(&ncm.lfCaptionFont)))
++            old_font = SelectObject(dc, font);
++        if (!GetWindowTextW(hwnd, title, ARRAY_SIZE(title))) title[0] = 0;
++        SetTextColor(dc, GetSysColor(active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT));
++        SetBkMode(dc, TRANSPARENT);
++        SetRect(&text, used.right + 1, bar.top, available.right, bar.bottom);
++        DrawTextW(dc, title, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
++        ExcludeClipRect(window_dc, bar.right - 2 - button, bar.top + 2, bar.right - 2, bar.bottom - 2);
++        ExcludeClipRect(window_dc, bar.right - 4 - 3 * button, bar.top + 2, bar.right - 4 - button, bar.bottom - 2);
++        BitBlt(window_dc, bar.left, bar.top, bar.right - bar.left, bar.bottom - bar.top, dc, bar.left, bar.top, SRCCOPY);
++        if (old_font) SelectObject(dc, old_font);
++        SelectObject(dc, old_bitmap);
++    }
++    if (font) DeleteObject(font);
++    if (bitmap) DeleteObject(bitmap);
++    if (dc) DeleteDC(dc);
++    ReleaseDC(hwnd, window_dc);
++}
++
++/***********************************************************************
++ *      ClassicWndProc                                    (UXTHEME.85)
++ *
++ * UIRibbon.dll gives every message of its window to it while there is no
++ * visual style. TRUE: the message is handled, with that result.
++ */
++BOOL WINAPI ClassicWndProc(void *object, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT *result)
++{
++    WINDOWINFO info = {sizeof(info)};
++    POINT point;
++    LRESULT hit;
++
++    switch (msg)
++    {
++    case WM_NCPAINT:
++    case WM_NCACTIVATE:
++    case WM_SETTEXT:
++    case WM_NCHITTEST:
++    case WM_ACTIVATE:
++        break;
++    case WM_NCDESTROY:
++        RemovePropW(hwnd, ribbon_inactiveW);
++        return FALSE;
++    default:
++        if (!ribbon_caption_mouse(hwnd, msg, wparam, lparam, TRUE)) return FALSE;
++        *result = 0;
++        return TRUE;
++    }
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || IsThemeActive() || !GetWindowInfo(hwnd, &info) ||
++        (info.dwStyle & (WS_CAPTION | WS_SYSMENU)) != (WS_CAPTION | WS_SYSMENU) || (info.dwExStyle & WS_EX_TOOLWINDOW))
++        return FALSE;
++    if (msg == WM_ACTIVATE)
++    {
++        if (ribbon_classic_activate(hwnd, LOWORD(wparam) != WA_INACTIVE, (HWND)lparam) &&
++            !IsIconic(hwnd) && IsWindowVisible(hwnd))
++            ribbon_classic_caption_draw(hwnd, &info);
++        return FALSE;
++    }
++    *result = DefWindowProcW(hwnd, msg, wparam, lparam);
++    if (msg == WM_NCHITTEST)
++    {
++        if (*result != HTCAPTION) return TRUE;
++        point.x = (short)LOWORD(lparam) - info.rcWindow.left;
++        point.y = (short)HIWORD(lparam) - info.rcWindow.top;
++        if ((hit = ribbon_caption_hit(hwnd, point)) != HTNOWHERE) *result = hit;
++    }
++    else if (!IsIconic(hwnd) && IsWindowVisible(hwnd))
++        ribbon_classic_caption_draw(hwnd, &info);
++    return TRUE;
++}
++
+ static LRESULT CALLBACK caption_region_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+ {
+     struct caption_region *region = find_region(hwnd);
+@@ -209,7 +329,7 @@
+         return CallWindowProcW(original, hwnd, msg, wparam, lparam);
+     }
+ 
+-    if (ribbon_caption_mouse(hwnd, msg, wparam, lparam)) return 0;
++    if (ribbon_caption_mouse(hwnd, msg, wparam, lparam, FALSE)) return 0;
+     if (msg == WM_THEMECHANGED) region->shape_part = 0;
+     result = CallWindowProcW(original, hwnd, msg, wparam, lparam);
+     if ((msg == WM_WINDOWPOSCHANGED || msg == WM_STYLECHANGED || msg == WM_DPICHANGED ||

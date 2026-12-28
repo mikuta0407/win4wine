@@ -12,7 +12,8 @@ toolbar were Wine's version 5 and did not take the image lists of version 6.
 Change: user32 keeps the context of a window that is created in one, activates
 it around the window's procedure, and drops it at WM_NCDESTROY.
 Evidence: Services and Device Manager open with their lists and icons; without
-the patch the message is back.
+the patch the message is back. A probe that creates windows in and out of such
+a context reports the same active contexts as on Windows 7 SP1.
 Scope: Windows 7 shell session only, and only contexts of a manifest in an
 .exe file, so that a DLL's own context is not extended.
 ---
