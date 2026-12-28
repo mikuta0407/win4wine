@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question / 質問
+    url: https://github.com/win4wine/win4wine/discussions/categories/q-a
+    about: Ask how to install or use win4wine. / 入れ方や使い方の質問はこちらへ。
+  - name: Idea to talk over / 相談したい案
+    url: https://github.com/win4wine/win4wine/discussions/categories/ideas
+    about: Ideas that are not a concrete request yet. / まだ具体的でない案はこちらへ。

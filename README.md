@@ -199,9 +199,12 @@ LightDM ─ ログオン画面 (greeter/)
 
 - Windows 由来のバイナリには手を加えません。違いは Wine とその周辺で吸収します。
 - Microsoft のバイナリを逆アセンブルしません。挙動は公開 API と、実際の Windows の上で動かす自作のプローブで調べています。
+- 流出した Windows のソースコードを使いません。
 - Microsoft のファイル、取り出したもの、Wine の prefix は、Git 管理外の `localres/` と `.local/` にだけ置きます。
 
 ## 貢献してくださった方
+
+不具合の報告や PR の出し方は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。
 
 - [AshesTom](https://github.com/AshesTom) さん（[フォーク](https://github.com/AshesTom/win4wine)）: XP の画面のプロパティ、
   サウンド、キーボードの配列、通知領域の XP のアイコン、スタートメニューの左の列、Internet Explorer 6 と Windows Media Player 9、

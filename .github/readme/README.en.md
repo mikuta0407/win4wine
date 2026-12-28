@@ -199,9 +199,12 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
 
 - Binaries from Windows are never modified; differences are handled in Wine and around it.
 - Microsoft binaries are never disassembled. Behavior is studied through public APIs and our own probes on real Windows.
+- Leaked Windows source code is never used.
 - Microsoft files, extracted files and prefixes live only in `localres/` and `.local/`, which Git ignores.
 
 ## Contributors
+
+[CONTRIBUTING.md](../../CONTRIBUTING.md) tells how to report a bug or send a pull request.
 
 - [AshesTom](https://github.com/AshesTom) ([fork](https://github.com/AshesTom/win4wine)): XP's Display Properties,
   sounds, keyboard layouts, XP's own notification area icons, the Start menu's left column, Internet Explorer 6 and
