@@ -134,6 +134,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-track-mouse-leave-over-other-window` | win32u: TrackMouseEvent を頼まれたとき、カーソルが別の窓の上にあれば、すぐに WM_MOUSELEAVE を送る。`win32u-mouse-leave-over-other-windows` でカーソルの下の窓をすべての窓から探すようにした後、「追跡する窓の中にいない」の判定が当たらなくなっていた。Windows 7 のスタートボタンから素早く離れたときや、重いときにスタートメニューを閉じた後、ボタンが光ったままになっていた | なし |
 | `quartz-vmr7-null-notify` | quartz: VMR-7 の既定のサーフェス アロケーターで `AdviseNotify(NULL)`（通知の解除）を受け付ける。XP の Windows Media Player 9 が動画を開く途中で呼び、NULL を読んでどの動画でも落ちていた | なし |
 | `quartz-graph-built-by-other-thread` | quartz: スレッドを持たないグラフ（`CLSID_FilterGraphNoThread`）に、作ったのと別のスレッドからフィルターを足すとき、スレッドを持つグラフと同じ共有のスレッドでフィルターを作る。Windows 2000 の Windows Media Player はすぐ終わるスレッドでファイルを開くので、映像の窓が一緒に消え、白い四角だけが見えていた | なし |
+| `quartz-late-cant-cue` | quartz: フィルターが一時停止の後になって「頭出しできない」（`VFW_S_CANT_CUE`）と答えたときも、グラフを始める。前は待つのをやめるだけで始めず、XP の Windows Media Player 9 で MP3 と WMV が「再生中」のまま 0 秒から進まなかった | なし |
 | `ole32-single-writer-storage` | ole32, coml2: 書き手 1 つで読み手を許す直接モードの複合ファイル（`STGM_DIRECT_SWMR`）の作成と `IDirectWriterLock` を実装する。Windows 7 の付箋がこのファイルを作れず、起動してすぐ終わっていた（結果は Windows 7 と 2 プロセスのプローブで比べた） | なし |
 | `kernel32-unregister-recovery-callback` | kernel32: `UnregisterApplicationRecoveryCallback` を実装する（S_OK を返すだけ。登録のほうも何もしない）。Windows 7 の付箋が、閉じるときに落ちていた | なし |
 | `msdrm-window-protected` | msdrm: `DRMIsWindowProtected` を実装する（保護された窓は無いと答える）。Windows 7 の Snipping Tool が、切り取った直後に落ちていた | なし |

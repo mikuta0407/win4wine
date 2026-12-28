@@ -628,7 +628,10 @@ func installWMP(assets, prefix, wine string, env []string) {
 	for _, program := range []string{"wmplayer.exe", "setup_wm.exe", "unregmp2.exe", "mplayer2.exe", "regsvr32.exe"} {
 		for _, dll := range natives {
 			value := "native"
-			if program == "regsvr32.exe" {
+			// The decoders (wmadmod, wmvdmod, ...) that COM loads are Wine's, by
+			// their path in system32: as "native" they were refused, and the
+			// player asked for a codec for every WMV file.
+			if program == "regsvr32.exe" || strings.HasSuffix(strings.ToLower(dll), "dmod") {
 				value = "native,builtin"
 			}
 			r.Add(`HKCU\Software\Wine\AppDefaults\`+program+`\DllOverrides`, dll, value)
