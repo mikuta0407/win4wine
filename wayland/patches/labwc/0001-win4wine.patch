@@ -138,7 +138,7 @@ As bridge-wm does, also for Windows 7's shell:
  include/ssd.h              |    2 +
  include/view.h             |    5 +
  include/win4wine.h         |  150 ++
- include/xwayland-scale.h   |   79 ++
+ include/xwayland-scale.h   |   79 +
  include/xwayland.h         |   15 +
  meson.build                |    4 +
  protocols/meson.build      |    1 +
@@ -158,11 +158,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   42 +-
- src/win4wine.c             | 3387 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 3399 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 ++++++++
  src/xwayland-unmanaged.c   |   53 +-
  src/xwayland.c             |  358 ++++-
- 28 files changed, 4860 insertions(+), 131 deletions(-)
+ 28 files changed, 4872 insertions(+), 131 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1449,10 +1449,10 @@ index cc5af20..3b3909f 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..c2fc1a5
+index 0000000..e0ceb61
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3387 @@
+@@ -0,0 +1,3399 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -2338,8 +2338,20 @@ index 0000000..c2fc1a5
 +		 * Start menu, Win+E). Give it back to the window with the
 +		 * keyboard, if a Wine one has it.
 +		 */
++		struct wlr_surface *focused = w.server->seat.seat->keyboard_state.focused_surface;
++		struct view *view = w.server->active_view;
++		if (focused && view && view->surface == focused && view->type == LAB_XWAYLAND_VIEW
++				&& data_of(view) && !is_native(view)) {
++			/*
++			 * A menu of the window had X's focus and closed: wlroots
++			 * took the menu for the focused window, has none now, and
++			 * would clear the focus again as soon as it is given back,
++			 * without end (Paint's ribbon menus, closed with Esc).
++			 */
++			wlr_xwayland_surface_activate(xwayland_surface_from_view(view), true);
++		}
 +		w.x_focus = XCB_WINDOW_NONE;
-+		focus_wine_window(w.server->seat.seat->keyboard_state.focused_surface);
++		focus_wine_window(focused);
 +	}
 +	xcb_flush(w.x);
 +	return 0;
