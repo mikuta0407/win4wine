@@ -186,6 +186,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-external-activate-below-topmost` | win32u: 閉じた（最小化した）窓の次にアクティブにする窓を選ぶとき、タスクバーやデスクトップなどのツール ウィンドウより、普通の窓を先にする。前は、常に手前に表示されるタスク マネージャーを閉じるとタスクバーが選ばれ、どの窓もアクティブにならなかった（続けて Alt+F4 を押すと「コンピュータの電源を切る」が出た） | 外部シェル |
 | `win32u-end-menu-of-minimized-window` | win32u: 窓を最小化したら、その窓（子の窓を含む）が開いたメニューを閉じる。メニューを開いたまま Win+D を押すと、メニューだけがデスクトップに残り、次のメニューも開けなかった。Windows 7 SP1 で、Win+D では閉じ、ほかの窓が開くだけ（Win+E）では閉じないことを確認 | 外部シェル |
 | `ntdll-program-windows-version` | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
+| `win32u-external-layered-shadow` | win32u: 合成のない X11 では、`UpdateLayeredWindow` のウィンドウの半透明の影を描かない。前は黒い帯になっていた（Windows 7 の付箋、ペイントとワードパッドのリボンのメニュー）。全体が半透明の絵（ドラッグ中のアイコン）は今までどおり | 外部シェルの X11 のセッション（Wayland は影を合成する） |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 

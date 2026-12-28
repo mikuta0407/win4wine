@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: No black band for the shadow of a layered window without a compositor
+
+Purpose: the shadows of Windows 7's Sticky Notes and of the menus of Paint's and
+WordPad's ribbon are not black bands in the X11 session.
+Windows behavior: UpdateLayeredWindow blends the image with what is under it.
+Wine before: an X server without a compositor shows the premultiplied image as
+it is, and only the pixels with alpha 0 are left out, so a shadow is black.
+Change: after UpdateLayeredWindow with per-pixel alpha, the translucent black
+pixels and those with alpha below 128 are left out too, and the others are shown
+unpremultiplied, as already done for Windows 7's Start button where what is
+under it is not known. The shadow is therefore not shown at all. A click on it
+goes to the window beneath. An image that is mostly translucent, such as a
+dragged icon, stays as it is.
+Evidence: Sticky Notes (also moved and resized), Paint's menu, a dragged icon,
+the Start menu, the clock and Snipping Tool in the Windows 7 session; the win
+test of user32 has no new failures.
+Scope: only with WIN4WINE_EXTERNAL_SHELL and without WIN4WINE_COMPOSITED (the
+Wayland session blends the shadow).
+---
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -3288,6 +3288,32 @@
+     }
+ }
+ 
++/* win4wine: another window with per-pixel alpha, on an X server without a compositor.
++ * Its shadow would be a black band: leave out the mostly transparent pixels, and the
++ * translucent black ones. An image that is mostly translucent itself, such as a dragged
++ * one, stays as it is. */
++static void leave_out_translucent_edge( struct window_surface *surface, const RECT *rect )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    UINT i, count, translucent = 0, solid = 0;
++    static const SIZE no_size;
++    static const POINT no_offset;
++    DWORD *color;
++
++    if (!(color = window_surface_get_color( surface, info ))) return;
++    if (info->bmiHeader.biBitCount != 32) return;
++    count = info->bmiHeader.biWidth * abs( info->bmiHeader.biHeight );
++    for (i = 0; i < count; i++)
++    {
++        if (color[i] >> 24 >= 0x80) solid++;
++        else if (color[i] >> 24) translucent++;
++    }
++    if (translucent >= solid) return;
++    for (i = 0; i < count; i++) if (!(color[i] & 0xffffff) && color[i] >> 24 != 0xff) color[i] = 0;
++    blend_tray_background( surface, rect, rect, no_offset, no_size, NULL );
++}
++
+ /* The premultiplied images of those windows, to blend them again when their owner
+  * shows new pixels: the Start menu's user picture is made before the menu draws. */
+ struct shell_overlay
+@@ -3524,6 +3550,9 @@
+             blend_tray_background( surface, &rect, &new_rects.window, background_offset, background_size,
+                                    background );
+         }
++        else if (ret && (flags & ULW_ALPHA) && blend && (blend->AlphaFormat & AC_SRC_ALPHA) &&
++                 win4wine_external_shell() && !getenv( "WIN4WINE_COMPOSITED" ))
++            leave_out_translucent_edge( surface, &rect );
+         window_surface_unlock( surface );
+         if (overlay_bits) save_shell_overlay( tray, surface, &rect, &new_rects.window, overlay_bits );
+         free( background );
