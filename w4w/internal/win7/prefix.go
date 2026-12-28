@@ -23,7 +23,7 @@ const (
 	// shellPath: the session's shell, Windows 7's explorer.exe.
 	shellPath = `C:\w7\w7-explorer.exe`
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 29
+	VERSION = 30
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 	sxs        = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
 	tempPrefix = ".w7-stage-"

@@ -1,0 +1,80 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] sechost, services: Answer queries of a service's failure actions.
+
+Purpose: the properties of a service open in Windows 7's Services. They said
+"The level is incorrect".
+Windows behavior: QueryServiceConfig2 gives SERVICE_CONFIG_FAILURE_ACTIONS and
+SERVICE_CONFIG_FAILURE_ACTIONS_FLAG for every service; one that has none
+gets an empty structure.
+Wine before: ERROR_INVALID_LEVEL.
+Change: every service has none. Wine does not store or do them:
+ChangeServiceConfig2 accepts the actions and ignores them, as before.
+Evidence: the Properties of a service open, with the Recovery page; the
+service tests pass in the Windows XP session.
+Scope: every shell.
+---
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -797,8 +797,10 @@
+                 else configA->lpDescription = NULL;
+             }
+             break;
++        case SERVICE_CONFIG_FAILURE_ACTIONS: /* has no strings */
+         case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+         case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+             if (buffer && bufferW && *ret_size <= size)
+                 memcpy(buffer, bufferW, *ret_size);
+             break;
+@@ -839,8 +841,10 @@
+         }
+         break;
+ 
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
+     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+         bufptr = buffer;
+         break;
+ 
+@@ -905,8 +909,17 @@
+         free( bufptr );
+         break;
+     }
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
++        if (err) return set_error( err );
++        /* the server has none, and the size of the structure is this process's */
++        *ret_size = sizeof(SERVICE_FAILURE_ACTIONSW);
++        if (size < *ret_size) return set_error( ERROR_INSUFFICIENT_BUFFER );
++        memset( buffer, 0, *ret_size );
++        break;
++
+     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+         return set_error( err );
+ 
+     default:
+diff --git a/programs/services/rpc.c b/programs/services/rpc.c
+--- a/programs/services/rpc.c
++++ b/programs/services/rpc.c
+@@ -1063,6 +1063,18 @@
+         service_unlock(service->service_entry);
+         break;
+ 
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
++        /* they are not stored: every service has none */
++        *needed = 0;
++        break;
++
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
++        *needed = sizeof(SERVICE_FAILURE_ACTIONS_FLAG);
++        if (size >= *needed)
++            ((SERVICE_FAILURE_ACTIONS_FLAG *)buffer)->fFailureActionsOnNonCrashFailures = FALSE;
++        else err = ERROR_INSUFFICIENT_BUFFER;
++        break;
++
+     default:
+         WINE_FIXME("level %lu not implemented\n", level);
+         err = ERROR_INVALID_LEVEL;

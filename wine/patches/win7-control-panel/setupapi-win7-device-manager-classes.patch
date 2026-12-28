@@ -1,0 +1,129 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi, win32u: Device classes have their names and icons in Windows 7's Device Manager.
+
+Purpose: Windows 7's Device Manager shows the classes with their icons and
+translated names.
+Wine before: SetupDiGetClassImageList made its image list with Wine's comctl32,
+which the tree of Windows 7's Common Controls does not take: no icon at all.
+win32u deleted the values of the display adapter and monitor classes whenever
+it read the monitors again, so a name and icon registered for them were lost.
+Change: the image list is made with Windows 7's comctl32 in a program that has
+it loaded, and destroyed with the same one. A class's ClassDesc may be the name
+itself, not only a reference to a string. win32u deletes the classes' devices
+only.
+Evidence: Device Manager has the icons and names of the reference machine; the
+setupapi devinst test fails in the same places with and without the patch.
+Scope: the comctl32 choice applies to the Windows 7 shell's prefix only (the
+file is in no other); the rest to every shell.
+---
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -2199,8 +2199,9 @@
+         DWORD size = sizeof(spec) - sizeof(WCHAR), len;
+ 
+         memset(spec, 0, sizeof(spec));
+-        if (!RegQueryValueExW(hKey, L"ClassDesc", NULL, NULL, (BYTE *)spec, &size) &&
+-            pSetupLoadIndirectString(spec, text, ARRAY_SIZE(text), &len))
++        if (!RegQueryValueExW(hKey, L"ClassDesc", NULL, NULL, (BYTE *)spec, &size) && spec[0] &&
++            (spec[0] == '@' ? pSetupLoadIndirectString(spec, text, ARRAY_SIZE(text), &len)
++                            : (len = lstrlenW(lstrcpynW(text, spec, ARRAY_SIZE(text))) + 1) > 1))
+         {
+             RegCloseKey(hKey);
+             if (RequiredSize) *RequiredSize = len;
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -190,6 +190,7 @@
+ 
+ struct class_images
+ {
++    HMODULE comctl32; /* that made the image list */
+     unsigned int count;
+     GUID         classes[1];
+ };
+@@ -251,8 +252,12 @@
+     TRACE("(%p)\n", ClassListImageData);
+     if (ClassListImageData && ClassListImageData->Reserved)
+     {
+-        ImageList_Destroy( ClassListImageData->ImageList );
+-        free( (void *)ClassListImageData->Reserved );
++        struct class_images *images = (struct class_images *)ClassListImageData->Reserved;
++        BOOL (WINAPI *destroy)(HIMAGELIST) = (void *)GetProcAddress( images->comctl32, "ImageList_Destroy" );
++
++        destroy( ClassListImageData->ImageList );
++        FreeLibrary( images->comctl32 );
++        free( images );
+         ClassListImageData->Reserved = 0;
+     }
+     return TRUE;
+@@ -261,10 +266,14 @@
+ /***********************************************************************
+  *      SetupDiGetClassImageList (SETUPAPI.@)
+  *
+- * The image list's first image is that of an unknown class.
++ * The image list's first image is that of an unknown class.  It is made with
++ * Windows 7's comctl32 if the program has it (win4wine), which its Device
++ * Manager's tree is of: that one does not take an image list of Wine's.
+  */
+ BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+ {
++    HIMAGELIST (WINAPI *create)(INT, INT, UINT, INT, INT);
++    INT (WINAPI *replace_icon)(HIMAGELIST, INT, HICON);
+     struct class_images *images;
+     WCHAR name[40];
+     DWORD i, subkeys = 0;
+@@ -286,11 +295,20 @@
+         SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+         return FALSE;
+     }
+-    ClassImageListData->ImageList = ImageList_Create( GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
+-                                                      ILC_COLOR32 | ILC_MASK, subkeys + 1, 8 );
++    if (!GetModuleHandleExW( 0, L"C:\\w7\\comctl32.dll", &images->comctl32 ) &&
++        !(images->comctl32 = LoadLibraryW( L"comctl32.dll" )))
++    {
++        free( images );
++        RegCloseKey( key );
++        return FALSE;
++    }
++    create = (void *)GetProcAddress( images->comctl32, "ImageList_Create" );
++    replace_icon = (void *)GetProcAddress( images->comctl32, "ImageList_ReplaceIcon" );
++    ClassImageListData->ImageList = create( GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
++                                            ILC_COLOR32 | ILC_MASK, subkeys + 1, 8 );
+     icon = LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, GetSystemMetrics( SM_CXSMICON ),
+                        GetSystemMetrics( SM_CYSMICON ), LR_SHARED );
+-    ImageList_AddIcon( ClassImageListData->ImageList, icon );
++    replace_icon( ClassImageListData->ImageList, -1, icon );
+     for (i = 0; i < subkeys && !RegEnumKeyW( key, i, name, ARRAY_SIZE(name) ); i++)
+     {
+         UNICODE_STRING str;
+@@ -298,7 +316,7 @@
+         RtlInitUnicodeString( &str, name );
+         if (RtlGUIDFromString( &str, &guid )) continue;
+         if (!(icon = load_class_icon( &guid, GetSystemMetrics( SM_CXSMICON ) ))) continue;
+-        if (ImageList_AddIcon( ClassImageListData->ImageList, icon ) != -1) images->classes[images->count++] = guid;
++        if (replace_icon( ClassImageListData->ImageList, -1, icon ) != -1) images->classes[images->count++] = guid;
+         DestroyIcon( icon );
+     }
+     RegCloseKey( key );
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -867,7 +867,7 @@
+     reg_empty_key( enum_key, "DISPLAY", FALSE );
+     snprintf( buffer, sizeof(buffer), "Class\\%s", guid_devclass_monitorA );
+     hkey = reg_create_ascii_key( control_key, buffer, 0, NULL );
+-    reg_empty_key( hkey, NULL, FALSE );
++    reg_empty_key( hkey, NULL, TRUE ); /* the class keeps its name and icon */
+     set_reg_ascii_value( hkey, "", "Monitors" );
+     set_reg_ascii_value( hkey, "Class", "Monitor" );
+     NtClose( hkey );
+@@ -878,7 +878,7 @@
+     /* clean GPUs */
+     snprintf( buffer, sizeof(buffer), "Class\\%s", guid_devclass_displayA );
+     hkey = reg_create_ascii_key( control_key, buffer, 0, NULL );
+-    reg_empty_key( hkey, NULL, FALSE );
++    reg_empty_key( hkey, NULL, TRUE );
+     set_reg_ascii_value( hkey, "", "Display adapters" );
+     set_reg_ascii_value( hkey, "Class", "Display" );
+     NtClose( hkey );

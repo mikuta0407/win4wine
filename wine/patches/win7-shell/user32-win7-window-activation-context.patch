@@ -1,0 +1,190 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: A window's procedure runs in the activation context that the window was created in (Windows 7).
+
+Purpose: Windows 7's management console (mmc.exe: Services, Device Manager)
+opens its consoles. It said "Cannot create a new document".
+Windows behavior: mmc.exe's own manifest does not ask for Common Controls 6.
+It makes a context from a second manifest of its .exe, has it active while it
+creates its main window, and what the window procedures create afterwards is
+of version 6 too.
+Wine before: the procedures ran without the context, so the tree, list and
+toolbar were Wine's version 5 and did not take the image lists of version 6.
+Change: user32 keeps the context of a window that is created in one, activates
+it around the window's procedure, and drops it at WM_NCDESTROY.
+Evidence: Services and Device Manager open with their lists and icons; without
+the patch the message is back.
+Scope: Windows 7 shell session only, and only contexts of a manifest in an
+.exe file, so that a DLL's own context is not extended.
+---
+diff --git a/dlls/user32/user_private.h b/dlls/user32/user_private.h
+--- a/dlls/user32/user_private.h
++++ b/dlls/user32/user_private.h
+@@ -79,6 +79,7 @@
+ extern INT_PTR WINPROC_CallDlgProcW( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam );
+ extern void winproc_init(void);
+ extern LRESULT dispatch_win_proc_params( struct win_proc_params *params );
++extern void set_window_context( HWND hwnd );
+ 
+ extern DWORD get_app_version(void);
+ 
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -447,6 +447,7 @@
+     hwnd = NtUserCreateWindowEx( cs->dwExStyle, &class, NULL, &window_name, cs->style,
+                                  cs->x, cs->y, cs->cx, cs->cy, cs->hwndParent, menu, module,
+                                  cs->lpCreateParams, 0, cs->hInstance, className, !unicode );
++    if (hwnd) set_window_context( hwnd );
+     if (!hwnd && menu && menu != cs->hMenu) NtUserDestroyMenu( menu );
+     if (!unicode && window_name.Buffer != name_buf) RtlFreeUnicodeString( &window_name );
+     return hwnd;
+diff --git a/dlls/user32/winproc.c b/dlls/user32/winproc.c
+--- a/dlls/user32/winproc.c
++++ b/dlls/user32/winproc.c
+@@ -26,6 +26,7 @@
+ #include "dbt.h"
+ #include "wine/asm.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msg);
+ WINE_DECLARE_DEBUG_CHANNEL(relay);
+@@ -696,13 +697,100 @@
+ }
+ 
+ 
+-LRESULT dispatch_win_proc_params( struct win_proc_params *params )
++/* win4wine: the activation contexts that windows were created in. Windows
++ * has a window's again while its procedure runs, so that what the procedure
++ * creates is of the same Common Controls. Kept only for a context that a
++ * program made from a manifest of its own .exe, as Windows 7's mmc.exe does:
++ * it has it active only while it creates its main window. */
++struct window_context
++{
++    struct window_context *next;
++    HWND   hwnd;
++    HANDLE context;
++};
++
++static struct window_context *window_contexts[64];
++static LONG window_context_count;
++static SRWLOCK window_context_lock = SRWLOCK_INIT;
++
++static BOOL is_program_context( HANDLE context )
++{
++    ACTIVATION_CONTEXT_DETAILED_INFORMATION *info;
++    SIZE_T size = 0;
++    BOOL ret = FALSE;
++
++    QueryActCtxW( 0, context, NULL, ActivationContextDetailedInformation, NULL, 0, &size );
++    if (!size || !(info = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
++    if (QueryActCtxW( 0, context, NULL, ActivationContextDetailedInformation, info, size, &size ) &&
++        info->lpRootManifestPath)
++    {
++        size_t len = wcslen( info->lpRootManifestPath );
++        ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".exe" );
++    }
++    HeapFree( GetProcessHeap(), 0, info );
++    return ret;
++}
++
++void set_window_context( HWND hwnd )
+ {
+-    DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext( ULongToHandle( params->dpi_context ) );
+-    LRESULT result = 0;
++    struct window_context *entry, **bucket = &window_contexts[LOWORD(hwnd) / 2 % ARRAY_SIZE(window_contexts)];
++    HANDLE context;
+ 
+-    /* win4wine: a new pointer scheme, before the window sees it */
+-    if (params->msg == WM_SETTINGCHANGE && params->wparam == SPI_SETCURSORS) reload_scheme_cursors();
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    if (!GetCurrentActCtx( &context ) || !context) return;
++    if (!is_program_context( context ) || !(entry = HeapAlloc( GetProcessHeap(), 0, sizeof(*entry) )))
++    {
++        ReleaseActCtx( context );
++        return;
++    }
++    entry->hwnd = hwnd;
++    entry->context = context;
++    AcquireSRWLockExclusive( &window_context_lock );
++    entry->next = *bucket;
++    *bucket = entry;
++    window_context_count++;
++    ReleaseSRWLockExclusive( &window_context_lock );
++}
++
++/* the context of a window, with a reference */
++static HANDLE get_window_context( HWND hwnd )
++{
++    struct window_context *entry;
++    HANDLE ret = 0;
++
++    if (!window_context_count) return 0;
++    AcquireSRWLockShared( &window_context_lock );
++    for (entry = window_contexts[LOWORD(hwnd) / 2 % ARRAY_SIZE(window_contexts)]; entry; entry = entry->next)
++    {
++        if (entry->hwnd != hwnd) continue;
++        AddRefActCtx( ret = entry->context );
++        break;
++    }
++    ReleaseSRWLockShared( &window_context_lock );
++    return ret;
++}
++
++static void remove_window_context( HWND hwnd )
++{
++    struct window_context *entry, **ptr;
++
++    AcquireSRWLockExclusive( &window_context_lock );
++    for (ptr = &window_contexts[LOWORD(hwnd) / 2 % ARRAY_SIZE(window_contexts)]; (entry = *ptr); ptr = &entry->next)
++    {
++        if (entry->hwnd != hwnd) continue;
++        *ptr = entry->next;
++        window_context_count--;
++        break;
++    }
++    ReleaseSRWLockExclusive( &window_context_lock );
++    if (!entry) return;
++    ReleaseActCtx( entry->context );
++    HeapFree( GetProcessHeap(), 0, entry );
++}
++
++static LRESULT call_win_proc_params( struct win_proc_params *params )
++{
++    LRESULT result = 0;
+ 
+     if (!params->ansi)
+     {
+@@ -729,6 +817,32 @@
+                               &result, params->procA );
+     }
+ 
++    return result;
++}
++
++LRESULT dispatch_win_proc_params( struct win_proc_params *params )
++{
++    DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext( ULongToHandle( params->dpi_context ) );
++    HANDLE actctx = get_window_context( params->hwnd );
++    ULONG_PTR cookie;
++    LRESULT result;
++
++    /* win4wine: a new pointer scheme, before the window sees it */
++    if (params->msg == WM_SETTINGCHANGE && params->wparam == SPI_SETCURSORS) reload_scheme_cursors();
++
++    if (actctx && ActivateActCtx( actctx, &cookie ))
++    {
++        HWND hwnd = params->hwnd;
++        BOOL destroyed = params->msg == WM_NCDESTROY;
++
++        result = call_win_proc_params( params );
++        /* an exception may have left contexts of the procedure active */
++        DeactivateActCtx( DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION, cookie );
++        if (destroyed) remove_window_context( hwnd );
++    }
++    else result = call_win_proc_params( params );
++    if (actctx) ReleaseActCtx( actctx );
++
+     SetThreadDpiAwarenessContext( context );
+     return result;
+ }

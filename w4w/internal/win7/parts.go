@@ -949,6 +949,9 @@ func wow64Files(p *prefix, assets, ui string) {
 
 func controlsStrings(p *prefix, assets string) {
 	ui := uiLanguage(assets)
+	if manifest := pypath.Join(assets, "sxs/WindowsShell.Manifest"); shellprefix.IsFile(manifest) {
+		p.place(manifest, filepath.Join(p.Path, "drive_c/windows/WindowsShell.Manifest"))
+	}
 	for _, sf := range [][2]string{{pypath.Join(assets, "sxs", ui, "comctl32.dll.mui"), "drive_c/w7"},
 		{pypath.Join(assets, "sxs/wow64", ui, "comctl32.dll.mui"), "drive_c/w7/wow64"}} {
 		if shellprefix.IsFile(sf[0]) && shellprefix.IsFile(filepath.Join(p.Path, sf[1], "comctl32.dll")) {
@@ -1271,7 +1274,7 @@ func mergeNames(old, new string) {
 }
 
 // Those that Wine has too: Windows 7's, where they are.
-var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
+var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}, "console": {"mmcndmgr"}}
 
 // appDefaults: settings of Windows 7's programs (AppDefaults\PROGRAM,
 // subkey, name, value). Command Prompt's banner and ver show the Windows

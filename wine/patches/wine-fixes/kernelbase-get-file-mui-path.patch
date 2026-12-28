@@ -1,0 +1,111 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Implement GetFileMUIPath.
+
+Purpose: programs find the language file of a file that has one. Windows 7's
+management console opens the console file of the user's language with it
+(system32\ja-JP\services.msc), whose title and columns are translated.
+Windows behavior: the files of the preferred languages, best first, one for
+each call: "folder\language\name.mui" or, for a file that is not a language
+neutral one, "folder\language\name". ERROR_NO_MORE_FILES ends the list, or is
+the answer for a name without a folder. Asking for the sizes gives the path's
+length and 85 for the language, and does not move on.
+Wine before: a stub that failed with ERROR_CALL_NOT_IMPLEMENTED.
+Change: implemented as above.
+Evidence: a probe of 87 calls (flags, buffers, files that do not exist) gives
+the same results on Windows 7 and Wine, but for the opaque enumerator.
+Scope: every shell.
+---
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -6120,10 +6120,87 @@
+                                                     WCHAR *muipath, ULONG *muipathlen,
+                                                     ULONGLONG *enumerator )
+ {
+-    FIXME( "stub: 0x%lx, %s, %s, %p, %p, %p, %p\n", flags, debugstr_w(filepath),
++    const DWORD filter = flags & (MUI_USER_PREFERRED_UI_LANGUAGES | MUI_USE_INSTALLED_LANGUAGES |
++                                  MUI_USE_SEARCH_ALL_LANGUAGES);
++    WCHAR *languages = NULL, *path = NULL, *lang;
++    const WCHAR *name;
++    ULONG count, size = 0, index = 0;
++    DWORD dir_len, needed, error = GetLastError();
++    BOOL ret = FALSE;
++
++    TRACE( "0x%lx, %s, %s, %p, %p, %p, %p\n", flags, debugstr_w(filepath),
+            debugstr_w(language), languagelen, muipath, muipathlen, enumerator );
+-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+-    return FALSE;
++
++    if (!filepath || !muipathlen || !enumerator || (language && !languagelen) || (filter & (filter - 1)) ||
++        (flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME)) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) ||
++        (flags & (MUI_LANG_NEUTRAL_PE_FILE | MUI_NON_LANG_NEUTRAL_FILE)) ==
++            (MUI_LANG_NEUTRAL_PE_FILE | MUI_NON_LANG_NEUTRAL_FILE))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++
++    /* the languages of the user and the system, best first */
++    if (!GetThreadPreferredUILanguages( MUI_LANGUAGE_NAME | MUI_UI_FALLBACK, &count, NULL, &size )) return FALSE;
++    if (!(languages = HeapAlloc( GetProcessHeap(), 0, size * sizeof(WCHAR) )) ||
++        !(path = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( filepath ) + LOCALE_NAME_MAX_LENGTH + 6) * sizeof(WCHAR) )))
++    {
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        goto done;
++    }
++    if (!GetThreadPreferredUILanguages( MUI_LANGUAGE_NAME | MUI_UI_FALLBACK, &count, languages, &size )) goto done;
++
++    if ((name = wcsrchr( filepath, '\\' )))
++    {
++        name++;
++        dir_len = name - filepath;
++        memcpy( path, filepath, dir_len * sizeof(WCHAR) );
++        for (lang = languages; *lang; lang += lstrlenW( lang ) + 1)
++        {
++            swprintf( path + dir_len, lstrlenW( name ) + LOCALE_NAME_MAX_LENGTH + 6, L"%s\\%s.mui", lang, name );
++            if ((flags & MUI_NON_LANG_NEUTRAL_FILE) || GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES)
++            {
++                path[lstrlenW( path ) - 4] = 0;
++                if ((flags & MUI_LANG_NEUTRAL_PE_FILE) || GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES)
++                    continue;
++            }
++            if (index++ == *enumerator) break;
++        }
++        if (!*lang) name = NULL;
++    }
++    if (!name)
++    {
++        SetLastError( ERROR_NO_MORE_FILES );
++        goto done;
++    }
++
++    ret = TRUE;
++    needed = lstrlenW( path ) + 1;
++    if (!muipath || !*muipathlen) *muipathlen = needed;
++    else if (*muipathlen >= needed) lstrcpyW( muipath, path );
++    else ret = FALSE;
++    if (language && *languagelen)
++    {
++        WCHAR id[LOCALE_NAME_MAX_LENGTH];
++
++        if (flags & MUI_LANGUAGE_ID) swprintf( id, ARRAY_SIZE(id), L"%04x", LocaleNameToLCID( lang, 0 ));
++        else lstrcpyW( id, lang );
++        if (*languagelen > lstrlenW( id )) lstrcpyW( language, id );
++        else ret = FALSE;
++    }
++    else if (languagelen) *languagelen = LOCALE_NAME_MAX_LENGTH;
++
++    if (!ret) SetLastError( ERROR_INSUFFICIENT_BUFFER );
++    else
++    {
++        SetLastError( error );  /* not that of a file that is not there */
++        if (muipath && language) *enumerator = index;  /* asking for the sizes does not move on */
++    }
++
++done:
++    HeapFree( GetProcessHeap(), 0, languages );
++    HeapFree( GetProcessHeap(), 0, path );
++    return ret;
+ }
+ 
+ 

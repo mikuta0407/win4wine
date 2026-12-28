@@ -138,6 +138,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `kernel32-unregister-recovery-callback` | kernel32: `UnregisterApplicationRecoveryCallback` を実装する（S_OK を返すだけ。登録のほうも何もしない）。Windows 7 の付箋が、閉じるときに落ちていた | なし |
 | `msdrm-window-protected` | msdrm: `DRMIsWindowProtected` を実装する（保護された窓は無いと答える）。Windows 7 の Snipping Tool が、切り取った直後に落ちていた | なし |
 | `win32u-surrogate-pairs` | win32u, winex11, gdi32: サロゲート ペア（U+10000 以上の文字）を 1 文字として幅を計算し、描く。前は半分ずつフォントを引いて、必ず「□□」になっていた（ファイル名の「𠮷」、Windows 7 の電卓の「1/x」のキー）。フォントに無い文字は「□」1 つになる | なし |
+| `kernelbase-get-file-mui-path` | kernelbase: `GetFileMUIPath`（ファイルの言語別ファイルの場所）を実装する。前はスタブ。Windows 7 の管理コンソールが、使う言語のコンソール（`ja-JP\services.msc`）を開くのに使う。87 通りの呼び出しで Windows 7 と同じ結果 | なし |
+| `services-query-failure-actions` | sechost, services: サービスの「回復」の設定の問い合わせに「なし」と答える。前は失敗し、Windows 7 の「サービス」でプロパティが開かなかった。設定の保存と実行は、前と同じくしない | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -399,6 +401,7 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `wineboot-win7-session-info` | wineboot: Windows 7 の explorer.exe が「Run キーとスタートアップを実行した」と印を付けるキー（`Explorer\SessionInfo\セッション`）を、ログオンごとに空で作る。無いと explorer.exe は RunOnce のほかを何も起動しなかった | あり（`WIN4WINE_SHELL=win7`） |
 | `comctl32-win7-shell-controls-in-programs` | comctl32: Common Controls 6 を使うプログラムの中でも、Windows 7 の DLL のダイアログに Wine の Static やボタンを渡す（win4wine-controls.dll が、読み込み済みの Wine の comctl32 と同じモジュールになるため登録を断っていた）。「バージョン情報」で、メモ帳は何も出さず、電卓は落ちていた | あり（`WIN4WINE_SHELL=win7`） |
 | `kernelbase-win7-about-version` | kernelbase: shell32.dll から呼ばれた GetVersionExW は 6.1.7601 を返す。「バージョン情報」が 6.2（ビルド 9200）と出していた | あり（`WIN4WINE_SHELL=win7`） |
+| `user32-win7-window-activation-context` | user32: ウィンドウの処理を、そのウィンドウを作ったときのアクティブ化コンテキスト（コモン コントロール 6 の指定）で実行する。Windows 7 の mmc.exe はメイン ウィンドウを作る間だけコンテキストを有効にするので、前は中のツリーや一覧が Wine のバージョン 5 になり、「新しいドキュメントを作成できません」で止まった | Windows 7 のシェル。.exe の中のマニフェストから作ったコンテキストだけ |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 
@@ -469,6 +472,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | `winsta-win7-console-session` | winsta: Windows 7 のシェルでは、セッションの利用者の「Console」のセッション 1 つを `WinStationEnumerateW` と `WinStationQueryInformationW`（WinStationInformation。構造体は phnt の winsta.h）で返す。`WinStationFreeMemory` を実装。「ユーザー アカウント」がアカウントの削除の前にログオン中かを見る | セッションは Windows 7 のシェル、FreeMemory はすべてのプログラム |
 | `winbio-no-units` | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | `vaultcli-no-service` | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
+| `setupapi-win7-device-manager-classes` | setupapi, win32u: Windows 7 の「デバイス マネージャー」で、デバイスの種類にアイコンと訳した名前を出す。画像リストを Windows 7 の comctl32 で作り、画面を調べ直すときにディスプレイとモニターの種類の名前とアイコンを消さない | comctl32 の選択は Windows 7 のシェル。ほかはなし |
 
 ### `win2k`: Windows 2000 のシェル
 
