@@ -263,7 +263,7 @@ x86-64 用の Wine を [Box64](https://github.com/ptitSeb/box64) で動かしま
 
 | 環境 | Box64 | シェル |
 |---|---|---|
-| Debian 13（Apple M6 の Mac の仮想マシン）、`setup.sh` | 0.4.4 | X11 セッションの ReactOS（日本語）、日本語版の XP |
+| Debian 13（Apple M6 の Mac の仮想マシン）、`setup.sh` | 0.4.4 | X11 セッションの ReactOS（日本語）、日本語版の XP、日本語版の Windows 7。Wayland セッションの XP と Windows 7 |
 | AYN Thor（Snapdragon 8 Gen 2）、Fedora 44 系の OS、手作業 | 0.4.5 | Wayland セッションの ReactOS、英語版の XP、英語版の Windows 7 |
 
 FEX では 32 ビットのシェルが動きませんでした（[調査の記録](history/investigations.md)の「ARM64 の Box64 と FEX」）。
@@ -273,13 +273,16 @@ FEX では 32 ビットのシェルが動きませんでした（[調査の記�
 1. Box64 0.3.6 以降をインストールします。Debian 13 のパッケージ（0.3.4）は古く、Wine を動かせません。Debian では次のようにビルドします（[ほかの環境](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)）。
 
    ```sh
-   sudo apt install git build-essential cmake python3
+   sudo apt install curl git build-essential cmake python3
    git clone --depth 1 --branch v0.4.4 https://github.com/ptitSeb/box64.git
    cd box64
+   curl -fsSL https://raw.githubusercontent.com/win4wine/win4wine/master/scripts/box64-xim.patch | git apply
    cmake -B build -D ARM_DYNAREC=ON -D CMAKE_BUILD_TYPE=RelWithDebInfo
    make -C build -j"$(nproc)"
    sudo make -C build install
    ```
+
+   `box64-xim.patch` は、日本語入力で変換中の文字を入力欄に表示するための修正です。当てなくても、確定した文字は入力できます。
 
 2. [INSTALL.md](../INSTALL.md) のとおりに `setup.sh` を実行します。Wine が必要とする x86-64 のライブラリ（Debian 13 の `libunwind8` と `libgcc-s1`）は、`setup.sh` が `.local/box64-libs` にダウンロードします。
 

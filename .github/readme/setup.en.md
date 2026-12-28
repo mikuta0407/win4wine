@@ -263,7 +263,7 @@ Wine for x86-64 runs under [Box64](https://github.com/ptitSeb/box64). It worked 
 
 | System | Box64 | Shells |
 |---|---|---|
-| Debian 13 (a virtual machine on an Apple M6 Mac), `setup.sh` | 0.4.4 | X11 sessions of ReactOS (Japanese) and Japanese XP |
+| Debian 13 (a virtual machine on an Apple M6 Mac), `setup.sh` | 0.4.4 | X11 sessions of ReactOS (Japanese), Japanese XP and Japanese Windows 7; Wayland sessions of the latter two |
 | AYN Thor (Snapdragon 8 Gen 2), an OS based on Fedora 44, by hand | 0.4.5 | Wayland sessions of ReactOS, English XP and English Windows 7 |
 
 Under FEX, the 32-bit shells did not run ([notes](../../docs/history/investigations.md), in Japanese).
@@ -273,13 +273,16 @@ Under FEX, the 32-bit shells did not run ([notes](../../docs/history/investigati
 1. Install Box64 0.3.6 or later. Debian 13's package (0.3.4) is too old to run Wine. On Debian, build it like this ([other systems](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)):
 
    ```sh
-   sudo apt install git build-essential cmake python3
+   sudo apt install curl git build-essential cmake python3
    git clone --depth 1 --branch v0.4.4 https://github.com/ptitSeb/box64.git
    cd box64
+   curl -fsSL https://raw.githubusercontent.com/win4wine/win4wine/master/scripts/box64-xim.patch | git apply
    cmake -B build -D ARM_DYNAREC=ON -D CMAKE_BUILD_TYPE=RelWithDebInfo
    make -C build -j"$(nproc)"
    sudo make -C build install
    ```
+
+   `box64-xim.patch` shows the text you are composing (Japanese input, for example) in the text field. Without it, only the finished text appears.
 
 2. Run `setup.sh` as in [INSTALL.en.md](INSTALL.en.md). It downloads the x86-64 libraries that Wine needs (Debian 13's `libunwind8` and `libgcc-s1`) to `.local/box64-libs`.
 
