@@ -1,0 +1,77 @@
+name: Bug report / 不具合の報告
+description: Something does not work or looks wrong. / 動かない、表示がおかしいなど。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One problem per issue, please. English or Japanese. Do not attach Microsoft files (DLLs, ISOs and so on); screenshots are fine.
+        1 件に 1 つの問題を、日本語か英語で書いてください。Microsoft のファイル（DLL や ISO など）は添付しないでください。スクリーンショットはかまいません。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect? / 何が起き、どうなるはずでしたか
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 再現の手順
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: dropdown
+    id: shell
+    attributes:
+      label: Shell / シェル
+      multiple: true
+      options:
+        - Windows XP
+        - Windows 7
+        - Windows 2000
+        - ReactOS
+        - Setup, before any shell / セットアップ（シェルの前）
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: Session / セッション
+      multiple: true
+      options:
+        - X11
+        - Wayland
+        - Logon screen / ログイン画面
+        - Not started yet / まだ始められない
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: win4wine version / win4wine のバージョン
+      description: "The output of `git describe --tags` in the win4wine directory. / win4wine のディレクトリでの `git describe --tags` の出力"
+      placeholder: v0.21.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, CPU and GPU / ディストリビューション、CPU、GPU
+      placeholder: Debian 13, Ryzen 7 3700X (x86_64), Radeon RX 580
+    validations:
+      required: true
+  - type: input
+    id: media
+    attributes:
+      label: Windows media / Windows のメディア
+      description: Edition, service pack and language. No links. / エディション、サービスパック、言語。リンクは書かないでください
+      placeholder: Windows XP Professional SP3, English
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots / ログとスクリーンショット
+      description: |
+        Session: `~/.local/state/win4wine/` (`*.log.1` is the session before). Logon screen: `/var/log/lightdm/seat0-greeter.log`. Setup: what the terminal shows. Please remove personal data such as user names.
+        セッションは `~/.local/state/win4wine/`（`*.log.1` は前回の分）、ログイン画面は `/var/log/lightdm/seat0-greeter.log`、セットアップは端末の表示です。ユーザー名などの個人の情報は消してください。

@@ -1,0 +1,39 @@
+name: Feature request / 機能の要望
+description: Something you would like win4wine to do. / win4wine にほしい機能。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One request per issue, please. English or Japanese. Windows 3.1 is on hold for now ([why](https://github.com/win4wine/win4wine/blob/master/CONTRIBUTING.md#windows-31)).
+        1 件に 1 つの要望を、日本語か英語で書いてください。Windows 3.1 は当面保留です（[理由](https://github.com/win4wine/win4wine/blob/master/CONTRIBUTING.md#windows-31)）。
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like, and what for? / ほしい機能と、その目的
+    validations:
+      required: true
+  - type: dropdown
+    id: shell
+    attributes:
+      label: Shell / シェル
+      multiple: true
+      options:
+        - Windows XP
+        - Windows 7
+        - Windows 2000
+        - ReactOS
+        - All, or something else / すべて、またはその他
+    validations:
+      required: true
+  - type: textarea
+    id: windows
+    attributes:
+      label: How does real Windows do it? / 本物の Windows ではどう動きますか
+      description: If it applies. Screenshots or public documentation help. / 当てはまる場合だけ。スクリーンショットや公開文書があると助かります
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help / 協力
+      options:
+        - label: I can work on this myself. / 自分で実装できます
