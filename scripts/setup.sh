@@ -77,7 +77,11 @@
 # for packages and system files. It builds Wine with this repository's patches,
 # extracts the XP files, creates the XP prefix and registers the "XP Shell"
 # session. Steps already done are skipped, so it can be run again after a failure.
-# Everything it builds stays in .local/ of this checkout.
+# Everything it builds stays in .local/ of this checkout. The XP shell's session
+# runs from a copy of it for all users of the computer in /opt/win4wine
+# (scripts/system-install.sh); each user's own part, with links to it, is in
+# ~/.local/share/win4wine. With --this-user-only there is no such copy, and the
+# session runs from the checkout, for this user alone.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
@@ -96,6 +100,7 @@ prebuilt=
 build_wine=no
 box64_libs=
 shadowfb=yes
+system=yes
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
@@ -110,6 +115,7 @@ while (($#)); do
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
+        --this-user-only) system=no; shift ;;
         --build-wine) build_wine=yes; shift ;;
         --box64-libs) box64_libs=$(realpath -e -- "${2:?--box64-libs needs a directory}"); shift 2 ;;
         --wine-install) prebuilt=$(realpath -e -- "${2:?--wine-install needs a directory}"); shift 2 ;;
@@ -1264,7 +1270,26 @@ fi
 # The prefix that the sessions run in: this shell's part, and once the programs
 # of the prefix that it had for itself, which stays as it is.
 import_waits=no
-if [[ -n $template ]]; then
+# The XP shell for all users: this user's prefix is made at the login, and
+# after that it is the one to change; the checkout's stays as it was.
+[[ $shell == xp && $wayland == no && -n $template ]] || system=no
+personal=${XDG_DATA_HOME:-$HOME/.local/share}/win4wine/prefix
+if [[ $system == yes && ! -f $old/system.reg && ( -f $personal/system.reg || ! -f $shared/system.reg ) ]]; then
+    if [[ -f $personal/system.reg && $theme_asked$dpi$smoothing != no ]]; then
+        if in_use "$personal"; then
+            printf 'A session is running: log off, and the next login takes the changes\n'
+        else
+            change() {
+                WINEPREFIX=$personal WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" display "$@" >> "$prefix_log" 2>&1 ||
+                    { tail -20 "$prefix_log" >&2; printf 'Changing the settings failed; see %s\n' "$prefix_log" >&2; exit 1; }
+                WINEPREFIX=$personal "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+            }
+            [[ -z $dpi || -n $dpi_old ]] || change --dpi "$dpi"
+            [[ -z $smoothing ]] || change --font-smoothing "$smoothing"
+            [[ $theme_asked == no ]] || change --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)"
+        fi
+    fi
+elif [[ -n $template ]]; then
     step 'Programs of all shells'
     mkdir -p "$shared"
     moved=no
@@ -1321,7 +1346,23 @@ esac
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
 # Kept, with the Wine and the language of the prefix brought up to date (a
 # new prefix may be made with another Wine, or in another language); else new.
-if [[ -n $template ]]; then
+if [[ $system == yes ]]; then
+    # A Wine or additions that wait for the end of a session are not in the
+    # checkout yet, and all users would get them half.
+    if [[ $wine_waits == yes || $additions_wait == yes ]]; then
+        printf '*** A session runs from the checkout: log off, log in and run this again to install for all users ***\n' >&2
+        [[ -f $config || -d /opt/win4wine ]] ||
+            "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
+        [[ ! -d /opt/win4wine ]] || export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+    else
+        "$root/scripts/system-install.sh" "$locale"
+        export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+    fi
+elif [[ $shell == xp && -f $config.before-system ]]; then
+    # --this-user-only after an install for all users: back to the checkout's prefix.
+    mv -f -- "$config.before-system" "$config"
+    printf 'The session uses the prefix of the checkout again\n'
+elif [[ -n $template ]]; then
     "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
 else
     "$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale"

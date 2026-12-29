@@ -206,8 +206,17 @@ func (p Prefix) Use(shell, template string) error {
 	if err != nil {
 		return err
 	}
+	sys, err := readSystem(template)
+	if err != nil {
+		return err
+	}
 	if err := drives(template, p.Dir); err != nil {
 		return err
+	}
+	if sys != nil {
+		if err := sys.homeDrive(p.Dir); err != nil {
+			return err
+		}
 	}
 	var last Manifest
 	if err := readJSON(p.layer(shell, "files.json"), &last); err != nil {
@@ -215,12 +224,27 @@ func (p Prefix) Use(shell, template string) error {
 	}
 	registries := map[string]*Registry{}
 	for _, name := range hives {
-		if registries[name], err = ReadRegistry(filepath.Join(template, name)); err != nil {
+		if sys == nil {
+			registries[name], err = ReadRegistry(filepath.Join(template, name))
+		} else if text, e := os.ReadFile(filepath.Join(template, name)); e == nil {
+			registries[name] = ParseRegistry(sys.registry(text))
+		} else {
+			err = e
+		}
+		if err != nil {
 			return err
 		}
 	}
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
-	manifest, err := Scan(template, last, moves, linuxApps(template, registries["system.reg"]))
+	if sys != nil {
+		moves = append(sys.moves(), moves...)
+		if active == shell {
+			if err := sys.moveOut(p.Dir, last); err != nil {
+				return err
+			}
+		}
+	}
+	manifest, err := scan(template, last, moves, linuxApps(template, registries["system.reg"]), sys)
 	if err != nil {
 		return err
 	}
@@ -787,7 +811,8 @@ func (p Prefix) ready(shell string, err error) error {
 const usage = `usage: w4w shared use PREFIX SHELL TEMPLATE       make SHELL the active one
        w4w shared prepare PREFIX SHELL TEMPLATE   the same, after the imports that wait
        w4w shared later PREFIX SHELL TEMPLATE OLD let the next "prepare" import OLD
-       w4w shared active PREFIX                   the active shell`
+       w4w shared active PREFIX                   the active shell
+       w4w shared personal DEFAULTS CONFIG        the user's session.json with an install for all users`
 
 // Main runs `w4w shared`.
 func Main(args []string) int {
@@ -804,6 +829,10 @@ func Main(args []string) int {
 		path, err := filepath.Abs(path)
 		check(err)
 		return path
+	}
+	if args[0] == "personal" && len(args) == 3 {
+		check(Personal(absolute(args[1]), absolute(args[2])))
+		return 0
 	}
 	p := Prefix{absolute(args[1])}
 	if args[0] == "active" && len(args) == 2 {

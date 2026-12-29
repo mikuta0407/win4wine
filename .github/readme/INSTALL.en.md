@@ -55,6 +55,7 @@ Run the command for the shell you want.
 
 - `--greeter` gives the login screen that shell's look. Leave it out to keep your present login screen.
 - For several shells, run it once for each.
+- XP (X11) is installed for all users of the computer, in `/opt/win4wine`. Add `--this-user-only` to have it for yourself alone ([details](setup.en.md#installing-for-all-users-xp)).
 - If it fails, run the same command again. Finished steps are skipped.
 
 ### 3. Restart and log in
@@ -97,6 +98,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 
 - It updates all installed shells.
 - You can go on working. The new version is used from the next login.
+- Not for XP installed for all users: update it from a terminal as below.
 - If your version has no win4wine Settings, update from a terminal as below.
 
 ### From a terminal
@@ -159,6 +161,7 @@ scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 | `--theme NAME` | the theme<br>XP: `luna` (default), `classic`<br>Windows 7: `basic` (default), `classic`<br>ReactOS: `classic` (default), `lautus`, `lunar`, `mizu` |
 | `--dpi N` | the screen's DPI: 96 (normal), 120 and so on, from 19 to 480 |
 | `--font-smoothing NAME` | font smoothing (XP only): `standard` (default), `cleartype` |
+| `--this-user-only` | install for yourself, not for all users (XP only) |
 | `--lang ja\|en` | ReactOS's language (your system's without this option) |
 
 The remaining options, about building for example, are in [setup.en.md](setup.en.md#other-options).
@@ -191,9 +194,11 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # Remove the installation for all users
+   sudo rm -rf /opt/win4wine /opt/win4wine-2*
    ```
 
-3. Delete `~/win4wine`. **Your installed Windows programs, their settings and files saved only on the Windows side go with it.** Move what you need first.
+3. Delete `~/win4wine`. **Your installed Windows programs, their settings and files saved only on the Windows side go with it.** Move what you need first. With the installation for all users they are in each user's `~/.local/share/win4wine`; delete that too.
 
 These stay; undo them by hand if you like.
 
