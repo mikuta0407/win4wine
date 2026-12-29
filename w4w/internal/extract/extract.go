@@ -208,12 +208,13 @@ func filesMap() *omap.Map[string, string] {
 // westernFonts: Western XP fonts where Japanese XP uses MS UI Gothic: the
 // Luna theme's Franklin Gothic Medium (Start panel), the Welcome screen's
 // Arial with its bold and italic faces, Microsoft Sans Serif behind MS Shell
-// Dlg, and the console's raster Terminal fonts, which Wine does not have.
+// Dlg, and the console's fonts: Lucida Console and the raster Terminal fonts,
+// which Wine does not have.
 // With them, the bitmap fonts that font.inf installs for the code page
 // (Font.CP437.96 and .120): Display Properties' Large size (120 DPI)
 // switches the system, fixed and OEM fonts to the 120 DPI ones.
 var westernFonts = group("fonts", "framd.ttf", "framdit.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf",
-	"micross.ttf", "vgaoem.fon", "vgafix.fon", "vgasys.fon", "8514oem.fon", "8514fix.fon", "8514sys.fon",
+	"micross.ttf", "lucon.ttf", "vgaoem.fon", "vgafix.fon", "vgasys.fon", "8514oem.fon", "8514fix.fon", "8514sys.fon",
 	"coure.fon", "courf.fon", "serife.fon", "seriff.fon", "smalle.fon", "smallf.fon", "sserife.fon",
 	"sseriff.fon", "dosapp.fon", "cga40woa.fon", "cga80woa.fon", "ega40woa.fon", "ega80woa.fon")
 
@@ -328,7 +329,10 @@ func missingGroups(output string) []string {
 	}
 	fonts := []string{}
 	for _, f := range languageFilesOf(output) {
-		fonts = append(fonts, "fonts/"+f.name)
+		// Not worth asking for the medium again.
+		if f.name != "lucon.ttf" {
+			fonts = append(fonts, "fonts/"+f.name)
+		}
 	}
 	checks := map[string][]string{
 		"cpl":  {"cpl/desk.cpl"},
