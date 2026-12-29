@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 48
+const ExtractVersion = 49
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -198,7 +198,7 @@ var settingsWow64 = []string{"appwiz.cpl", "osbaseln.dll", "runonce.exe"}
 var settingsWow64Components = []string{"microsoft-windows-appwiz"}
 
 // network: Windows 7's Network Connections (ncpa.cpl opens the folder,
-// netshell.dll, which loads nlaapi.dll and wlanutil.dll), a connection's
+// netshell.dll, which loads wlanutil.dll), a connection's
 // properties (netcfgx.dll: the network components and their bindings) and
 // the TCP/IP properties (tcpipcfg.dll): Wine patches setupapi-win7-network-components and the
 // seven from rasdlg-win7-manual-dial to netman-win7-rename in the series
@@ -209,17 +209,23 @@ var settingsWow64Components = []string{"microsoft-windows-appwiz"}
 // settings"), with its network map and its networks from Wine patch netprofm-win7-private-list-manager's
 // Network List Manager; the notification area's network icon (pnidui.dll,
 // netshell's component registers it) with its flyout (VAN.dll, View
-// Available Networks; it closes unless a media manager such as RASMM.dll is
-// registered). Placed in system32 as devices, netcfgx.dll over Wine's own.
-var network = []string{"ncpa.cpl", "netshell.dll", "nlaapi.dll", "wlanutil.dll", "netcfgx.dll", "tcpipcfg.dll",
-	"netcenter.dll", "qutil.dll", "pnidui.dll", "VAN.dll", "RASMM.dll",
+// Available Networks) and its media managers, for dial-up and VPN (RASMM.dll)
+// and wireless networks (WlanMM.dll). Placed in system32 as devices, netcfgx.dll over Wine's own.
+var network = []string{"ncpa.cpl", "netshell.dll", "wlanutil.dll", "netcfgx.dll", "tcpipcfg.dll",
+	"netcenter.dll", "qutil.dll", "pnidui.dll", "VAN.dll", "RASMM.dll", "WlanMM.dll",
+	// connecting to a wireless network: a wizard of the extensible wizards'
+	// host; of wlandlg.dll only the key's dialog is read (Wine's wlanapi.dll)
+	"WLanConn.dll", "wlandlg.dll",
+	"xwizards.dll", "xwizard.dtd", "xwreg.dll", "xwtpdui.dll", "xwtpw32.dll",
 	// the device classes' names (their keys' ClassDesc, SysClass.dll's strings)
 	"SysClass.dll"}
 
 // networkComponents: their registrations (registry-network.reg), with the
 // network components' keys from the image's SYSTEM hive (networkRegistry).
 var networkComponents = []string{"microsoft-windows-netshell", "microsoft-windows-networkcenter", "microsoft-windows-van",
-	"microsoft-windows-rasmm"}
+	"microsoft-windows-rasmm", "microsoft-windows-wlanmediamanager", "microsoft-windows-wlanconnectionflow",
+	"microsoft-windows-wlan-dialog", "microsoft-windows-xwizards", "microsoft-windows-xwizards-registration",
+	"microsoft-windows-xwizards-duiplugin", "microsoft-windows-xwizards-win32plugin"}
 
 // networkClasses: the network components' classes, their keys in the SYSTEM hive.
 var networkClasses = []string{"{4D36E973-E325-11CE-BFC1-08002BE10318}", "{4D36E974-E325-11CE-BFC1-08002BE10318}",

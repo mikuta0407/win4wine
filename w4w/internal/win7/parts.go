@@ -813,6 +813,10 @@ func network(p *prefix, assets string) {
 		return
 	}
 	systemFiles(p, assets, "network", "Network Connections")
+	// Wine's, in the place of Windows 7's that earlier versions put there
+	if nla := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/nlaapi.dll"); shellprefix.IsFile(nla) {
+		p.place(nla, filepath.Join(p.system(), "nlaapi.dll"))
+	}
 	for _, path := range shellprefix.Glob(pypath.Join(assets, "network/DriverStore"), "*/*.inf_loc") {
 		p.place(path, filepath.Join(p.system(), "DriverStore", filepath.Base(filepath.Dir(path)), filepath.Base(path)))
 	}

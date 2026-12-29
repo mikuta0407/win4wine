@@ -591,6 +591,7 @@ XP、ReactOS、Windows 7 と Windows 2000 の「ネットワーク接続」と T
 | `netman-static-client-security` | netman: 接続ポイント コンテナ・接続ポイント・列挙子にも `IClientSecurity` を付ける（プロセス内なので何も変えない）。ネットワークのフライアウト（VAN.dll）の RasMM.dll がこれで止まっていた | Windows 7 のシェル（クラスの登録は Windows 7 のみ） |
 | `ndis-query-selected-stats` | ndis.sys: Windows 2000 の接続の「状態」が使う `IOCTL_NDIS_QUERY_SELECTED_STATS` に、`ndis-xp-connection-statistics` の `IOCTL_NDIS_RESERVED7` と同じ形（ntddndis.h の `NDIS_STATISTICS_VALUE` を並べたもの）で答える。聞く OID は XP と同じ 14 個（トレースで確かめた）。前は失敗して「状態」のウィンドウが出なかった | なし |
 | `netcfgx-class-installer` | netcfgx: `NetClassInstaller`（すべての要求を SetupAPI の既定の処理に任せる `ERROR_DI_DO_DEFAULT`）と `NetPropPageProvider`（ページを足さない）。Windows 2000 の prefix はネットワークのクラスのインストーラにこの名前を書き（Windows と同じ）、64 ビットのプロセスが Linux のインターフェイスのデバイスのためにそれを呼ぶと、Wine のスタブで止まり、prefix の更新も止まっていた | なし |
+| `wlanapi-win7-wireless-networks` | wlanapi・wlanhlp・nlaapi・wlansvc: ネットワークのフライアウトの無線の一覧（信号の強さ、保護の有無）と更新、接続・切断・「自動的に接続する」。一覧と操作は設定の補助（`wifi-list`、`wifi-scan`、`wifi-connect`、`wifi-disconnect`、`wifi-autoconnect`。NetworkManager）で、キーは Windows 7 の wlandlg.dll の画面と文で wlanapi が聞く（補助には、利用者だけが読めるファイルで渡す）。wlanhlp.dll と nlaapi.dll（アダプターがつながっているか）は、Windows 7 の DLL が呼ぶ機能だけ。wlansvc は動いているだけのサービス（一覧がサービスの動作を求める。Dnscache と同じ svchost） | Windows 7 のシェル（wlanhlp、nlaapi、wlansvc は常にある） |
 | `wlanapi-win7-connection-state` | wlanapi: 無線のインターフェイスと、つながっている接続（名前、品質、信号の強さ、チャンネル）を Linux の無線の ioctl から読み、3 秒ごとに見て変化を知らせる（`WlanRegisterNotification`）。前は無線だけでつながっていると、通知領域のネットワーク アイコンに赤い × が付いた | Windows 7 のシェル |
 
 ### `printing`: 印刷
