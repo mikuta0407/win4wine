@@ -267,7 +267,8 @@ func TestFileTypes(t *testing.T) {
 	p.registerFileTypes(assets)
 	regs := imported(t, wine)
 	if len(regs) != 1 || !strings.Contains(regs[0], `CLASSES_ROOT\.txt]`) || strings.Contains(regs[0], "batfile") ||
-		!strings.Contains(regs[0], `@="C:\\reactos\\apps\\mspaint.exe \"%1\""`) {
+		!strings.Contains(regs[0], `@="C:\\reactos\\apps\\mspaint.exe \"%1\""`) ||
+		!strings.Contains(regs[0], "\n[HKEY_CLASSES_ROOT\\Applications\\notepad.exe\\shell\\open\\command]\r\n@=\"C:") {
 		t.Errorf("%q", regs)
 	}
 }
