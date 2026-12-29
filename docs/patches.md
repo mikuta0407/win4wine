@@ -141,6 +141,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-surrogate-pairs` | win32u, winex11, gdi32: サロゲート ペア（U+10000 以上の文字）を 1 文字として幅を計算し、描く。前は半分ずつフォントを引いて、必ず「□□」になっていた（ファイル名の「𠮷」、Windows 7 の電卓の「1/x」のキー）。フォントに無い文字は「□」1 つになる | なし |
 | `kernelbase-get-file-mui-path` | kernelbase: `GetFileMUIPath`（ファイルの言語別ファイルの場所）を実装する。前はスタブ。Windows 7 の管理コンソールが、使う言語のコンソール（`ja-JP\services.msc`）を開くのに使う。87 通りの呼び出しで Windows 7 と同じ結果 | なし |
 | `services-query-failure-actions` | sechost, services: サービスの「回復」の設定の問い合わせに「なし」と答える。前は失敗し、Windows 7 の「サービス」でプロパティが開かなかった。設定の保存と実行は、前と同じくしない | なし |
+| `shell32-link-window` | shell32: 序数 258・259（`LinkWindow_RegisterClass`・`LinkWindow_UnregisterClass`）で、リンク付きの文字のコントロール「Link Window」を登録・解除する（comctl32 6 の SysLink を別名で使う）。前は登録せずに TRUE を返し、XP のスクリーン キーボードの最初の説明とバージョン情報が「ダイアログが作成できません」になっていた | なし |
+| `comctl32-syslink-other-attributes` | comctl32: SysLink のリンクに `href` と `id` 以外の属性があっても、リンクとして扱う | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
