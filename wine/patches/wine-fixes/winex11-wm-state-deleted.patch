@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: a WM_STATE deleted before it is read is not a state
+
+Purpose: of several Linux windows restored at the same time, one often stayed
+without its frame.
+Wine before: to restore a window, Wine withdraws it, waits for WM_STATE to go
+and maps it again. When the window manager wrote WM_STATE just before it
+answered, Wine read it for that first event after the deletion, found nothing
+(-1), took that for an unexpected state and gave up the mapping.
+Change: such an event is ignored; the one for the deletion follows.
+Evidence: WINEDEBUG=+x11drv ("mismatch WM_STATE 0xffffffff, expected 0").
+Scope: every program.
+---
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -1315,6 +1315,13 @@
+ 
+     if (!(data = get_win_data( hwnd ))) return;
+     if (event->state == PropertyNewValue) value = get_window_wm_state( event->display, event->window );
++    if (value == ~0u)
++    {
++        /* Deleted since: the event for that follows. Taken for a state of its own, it was not the
++         * WithdrawnState that a window waits for before it is mapped again, and it stayed unmapped. */
++        release_win_data( data );
++        return;
++    }
+     window_wm_state_notify( data, event->serial, value, event->time );
+     activate = value == NormalState && !data->wm_state_serial && data->current_state.activate;
+     release_win_data( data );

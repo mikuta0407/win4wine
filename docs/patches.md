@@ -129,6 +129,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-query-registry-table-end` | ntdll: `RtlQueryRegistryValues` の表を、名前が何でも、関数がなく SUBKEY・DIRECT のフラグもない項目で終える（XP で測った）。XP の query.dll は最後の項目の名前を入れないので、含まれる文字列での検索が例外で終わり、何も見つからなかった | なし |
 | `win32u-registry-link-reopen` | win32u: 既にあるレジストリのリンクを付け替えるとき、リンク先ではなくリンクそのものを開く。前は主モニターを抜くと、残ったモニターの位置と大きさとして抜いたモニターのものを読み、タスクバーが元の位置に残った | なし |
 | `winex11-unplugged-primary` | winex11: 抜かれたモニターの CRTC（消されるまで残る）を主モニターと見なさない。前はモニターの一覧を読めず、`WM_DISPLAYCHANGE` も届かなかった | なし |
+| `winex11-wm-state-deleted` | winex11: 読む前に消された `WM_STATE` を、窓の状態と受け取らない。前は、Linux の窓をいくつも同時に元に戻すと、枠の無い窓がよく残った | なし |
 | `kernelbase-replacefile-keep-attributes` | kernelbase: `ReplaceFile` で入れ替えたファイルに、元のファイルの属性を残す（Windows 7 SP1 で、隠し・システム・一時の組み合わせを測った。`tests/replace-attributes.c`）。前は新しいファイルの属性になり、Windows 7 のシェルが隠しの一時ファイルに書いて入れ替えるショートカット（「新規作成」の「ショートカット」）が見えなくなっていた | すべてのプログラム |
 | `server-keep-window-dpi` | server: プログラムを起動するたびに画面全体が描き直されることがあるのを直す。ドライバーがデスクトップの大きさを DPI なしで設定すると、サーバーが DPI を 0 と覚え、次のプログラムには大きさが 0 に見えて、また設定し直していた。起きるかどうかはセッションの起動の順番による | なし |
 | `win32u-track-mouse-leave-over-other-window` | win32u: TrackMouseEvent を頼まれたとき、カーソルが別の窓の上にあれば、すぐに WM_MOUSELEAVE を送る。`win32u-mouse-leave-over-other-windows` でカーソルの下の窓をすべての窓から探すようにした後、「追跡する窓の中にいない」の判定が当たらなくなっていた。Windows 7 のスタートボタンから素早く離れたときや、重いときにスタートメニューを閉じた後、ボタンが光ったままになっていた | なし |
