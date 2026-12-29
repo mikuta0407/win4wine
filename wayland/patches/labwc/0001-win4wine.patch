@@ -107,6 +107,13 @@ As bridge-wm does, also for Windows 7's shell:
   (bridge-wm's left_shell): Explorer activates the taskbar as the menu
   closes, and with the menu open for more than half a second (the limit
   for a late answer) the taskbar won over the clicked window.
+- A left click on the taskbar no longer gives it the keyboard at once: Wine
+  asks for it when Explorer lets the click activate the taskbar (its empty
+  part, not its buttons). Made Wine's foreground window first, the taskbar
+  brought the active window forward instead of minimizing it (Windows 7:
+  2 clicks in 10 minimized it). As before while the Start menu is open
+  (Explorer activates the taskbar as the menu closes, then the window) and
+  for the right button (the taskbar's own menu closed).
 - A Wine window that maps while a window it owns is already mapped in X
   takes no keyboard, and stays under that window when it is the active
   one. A view maps with its first buffer, so XP's dimmed log-off screen,
@@ -137,12 +144,12 @@ As bridge-wm does, also for Windows 7's shell:
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  150 ++
+ include/win4wine.h         |  153 ++
  include/xwayland-scale.h   |   79 +
  include/xwayland.h         |   15 +
  meson.build                |    4 +
  protocols/meson.build      |    1 +
- src/action.c               |    4 +-
+ src/action.c               |    7 +-
  src/desktop.c              |   20 +-
  src/edges.c                |    8 +-
  src/input/cursor.c         |   52 +-
@@ -158,11 +165,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   14 +-
  src/view.c                 |   42 +-
- src/win4wine.c             | 3399 ++++++++++++++++++++++++++++++++++++++++++++
- src/xwayland-scale.c       |  566 ++++++++
+ src/win4wine.c             | 3422 ++++++++++++++++++++++++++++++++++++++++++
+ src/xwayland-scale.c       |  566 +++++++
  src/xwayland-unmanaged.c   |   53 +-
  src/xwayland.c             |  358 ++++-
- 28 files changed, 4872 insertions(+), 131 deletions(-)
+ 28 files changed, 4900 insertions(+), 132 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -218,10 +225,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..3962e4f
+index 0000000..7ba140f
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,153 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -292,12 +299,14 @@ index 0000000..3962e4f
 +void win4wine_view_closing(struct view *view);
 +
 +enum win4wine_kind win4wine_kind(struct view *view);
++/* Whether a click leaves it to Wine to activate VIEW (the taskbar) */
++bool win4wine_activates_itself(struct view *view);
 +/* The view that takes the keyboard instead of VIEW (a frame's window), or NULL */
 +struct view *win4wine_focus_target(struct view *view);
 +/* The view that takes the keyboard when the user chooses VIEW (its modal dialog) */
 +struct view *win4wine_chosen(struct view *view);
 +/* A key or a button was pressed: what waited for the user's next move ends */
-+void win4wine_user_input(void);
++void win4wine_user_input(uint32_t button);
 +/* Whether Wine, not labwc, chooses the window to activate after VIEW unmaps */
 +bool win4wine_activates_next(struct view *view);
 +/* Whether Wine's request to activate frame VIEW came too late (focus moved on) */
@@ -355,9 +364,10 @@ index 0000000..3962e4f
 +static inline void win4wine_adjust_x_area(struct output *output, const struct wlr_box *xob, struct wlr_box *xarea) {}
 +static inline struct view *win4wine_frame_owner(struct view *view) { return NULL; }
 +static inline enum win4wine_kind win4wine_kind(struct view *view) { return WIN4WINE_UNKNOWN; }
++static inline bool win4wine_activates_itself(struct view *view) { return false; }
 +static inline struct view *win4wine_focus_target(struct view *view) { return view; }
 +static inline struct view *win4wine_chosen(struct view *view) { return view; }
-+static inline void win4wine_user_input(void) {}
++static inline void win4wine_user_input(uint32_t button) {}
 +static inline bool win4wine_focus_on_map(struct view *view) { return true; }
 +static inline bool win4wine_late_activation(struct view *view) { return false; }
 +static inline bool win4wine_activation_before_map(struct view *view) { return false; }
@@ -547,7 +557,7 @@ index 9a90c09..b30af8b 100644
  	wl_protocol_dir / 'stable/tablet/tablet-v2.xml',
  	wl_protocol_dir / 'staging/cursor-shape/cursor-shape-v1.xml',
 diff --git a/src/action.c b/src/action.c
-index 3b03558..79d1a61 100644
+index 3b03558..f0c7e97 100644
 --- a/src/action.c
 +++ b/src/action.c
 @@ -22,6 +22,7 @@
@@ -558,11 +568,14 @@ index 3b03558..79d1a61 100644
  #include "workspaces.h"
  #include "input/keyboard.h"
  
-@@ -1043,7 +1044,8 @@ actions_run(struct view *activator, struct server *server,
+@@ -1042,8 +1043,10 @@ actions_run(struct view *activator, struct server *server,
+ 			}
  			break;
  		case ACTION_TYPE_FOCUS:
- 			if (view) {
+-			if (view) {
 -				desktop_focus_view(view, /*raise*/ false);
++			/* win4wine: a click on the taskbar activates what Explorer says */
++			if (view && !win4wine_activates_itself(view)) {
 +				/* win4wine: a window with a modal dialog */
 +				desktop_focus_view(win4wine_chosen(view), /*raise*/ false);
  			}
@@ -668,7 +681,7 @@ index e0c6b29..2d444ba 100644
  		use_pending ? &view->pending : &view->current;
  
 diff --git a/src/input/cursor.c b/src/input/cursor.c
-index e9ae9ad..72b6c18 100644
+index e9ae9ad..571bd0e 100644
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
 @@ -29,7 +29,12 @@
@@ -761,7 +774,7 @@ index e9ae9ad..72b6c18 100644
  	struct server *server = seat->server;
  	struct cursor_context ctx = get_cursor_context(server);
  
-+	win4wine_user_input();
++	win4wine_user_input(button);
 +
  	/* Used on next button release to check if it can close menu or select menu item */
  	press_msec = time_msec;
@@ -1449,10 +1462,10 @@ index cc5af20..3b3909f 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..e0ceb61
+index 0000000..2ff4235
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3399 @@
+@@ -0,0 +1,3422 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1489,6 +1502,7 @@ index 0000000..e0ceb61
 + * winex11-export-window-identity); this reads them over an X connection of
 + * its own, without blocking on replies.
 + */
++#include <linux/input-event-codes.h>
 +#include <assert.h>
 +#include <ctype.h>
 +#include <dirent.h>
@@ -1615,6 +1629,7 @@ index 0000000..e0ceb61
 +	/* windows that labwc made Wine's foreground lately (late_answer) */
 +	struct named { uint32_t id; struct timespec time; } named[4];
 +	xcb_window_t x_focus;       /* the Wine window given X's focus */
++	uint32_t pressed_button;    /* the last one, or 0 for a key */
 +	/* the window chosen from the taskbar or the Start menu (left_the_shell) */
 +	uint32_t left_shell;
 +	struct timespec left_shell_until;
@@ -4256,10 +4271,11 @@ index 0000000..e0ceb61
 +	w.left_shell_until.tv_sec += 1;
 +}
 +
-+/* A key or a button was pressed */
++/* A key (BUTTON 0) or a button was pressed */
 +void
-+win4wine_user_input(void)
++win4wine_user_input(uint32_t button)
 +{
++	w.pressed_button = button;
 +	w.left_shell = 0;
 +	if (w.ipc) {
 +		ping_wine(w.server->active_view);
@@ -4320,6 +4336,26 @@ index 0000000..e0ceb61
 +		win4wine_changed();
 +	}
 +	return dialog;
++}
++
++/*
++ * On Windows a left click on a taskbar button does not activate the taskbar
++ * (WM_MOUSEACTIVATE: MA_NOACTIVATE), one on its empty part does; Wine asks
++ * for the keyboard then. Given it at once, the taskbar was Wine's foreground
++ * window before the button saw the click, and Explorer brought the active
++ * window forward instead of minimizing it.
++ *
++ * Not while the Start menu has the keyboard: Explorer activates the taskbar
++ * as the menu closes and then the button's window, and the answer to the
++ * first took the foreground back from the second. Nor for the right button:
++ * the taskbar's own menu closed when the taskbar was activated after it.
++ */
++bool
++win4wine_activates_itself(struct view *view)
++{
++	return w.ipc && w.pressed_button == BTN_LEFT
++		&& win4wine_kind(view) == WIN4WINE_DOCK && bridge_alive()
++		&& win4wine_kind(w.server->active_view) != WIN4WINE_POPUP;
 +}
 +
 +struct view *
@@ -4722,7 +4758,7 @@ index 0000000..e0ceb61
 +		return false;
 +	}
 +	if (pressed) {
-+		win4wine_user_input();
++		win4wine_user_input(0);
 +	}
 +	bool alt_key = has_sym(syms, nr_syms, XKB_KEY_Alt_L, XKB_KEY_Alt_R);
 +	bool super_key = has_sym(syms, nr_syms, XKB_KEY_Super_L, XKB_KEY_Super_R);
