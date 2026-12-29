@@ -282,6 +282,43 @@ class Guard(unittest.TestCase):
             self.tell('lock', 'exit 0')
             self.pump(lambda: heard() == ['switch', 'return'])
 
+    def lock_goes_to_logon(self, **options):
+        """Whether a lock (Win+L) runs dm-tool, here a stand-in, once the screen is locked."""
+        ran = self.root / 'ran'
+        tool = self.root / 'bin/dm-tool'
+        tool.parent.mkdir()
+        tool.write_text(f'#!/bin/sh\necho "$1" >> "{ran}"\n')
+        tool.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}"):
+            self.start(**options)
+            self.request()
+            self.pump(lambda: self.read('lock.args'))
+            self.settle()
+            self.assertFalse(ran.exists())
+            self.tell('lock', 'say locked')
+            self.pump(lambda: self.locked)
+            self.settle()
+        return ran.exists() and ran.read_text().split() == ['switch-to-greeter']
+
+    def test_lock_with_fast_user_switching(self):
+        self.assertTrue(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+
+    def test_xp_lock_is_black_before_the_logon_screen(self):
+        """XP's own lock screen is told that the logon screen takes over, also one that waits."""
+        program = self.root / 'xp-lock'
+        program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        program.chmod(0o755)
+        fake = self.fake
+        self.fake = lambda role: [str(program)] + fake(role)[1:] if role == 'lock' else fake(role)
+        self.assertTrue(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+        self.assertIn('--switch', ' '.join(self.read('lock.args')))
+
+    def test_lock_without_fast_user_switching(self):
+        self.assertFalse(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json', no_switch=True))
+
+    def test_lock_of_the_other_shells(self):
+        self.assertFalse(self.lock_goes_to_logon())
+
     def test_no_switching_only_locks(self):
         played = self.root / 'played'
         self.start(switch_sound=['/bin/sh', '-c', f'echo switch >> "{played}"'], no_switch=True)

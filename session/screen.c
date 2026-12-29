@@ -640,8 +640,10 @@ void screen_handle(Screen *s)
         g_file_get_contents(s->request, &text, NULL, NULL);
         unlink(s->request);
         /* "switch" (Wine's WinStationDisconnect, Windows 7's Switch User):
-         * locked first, then the display manager's logon screen. */
-        if (text && g_str_has_prefix(text, "switch") && !s->no_switch)
+         * locked first, then the display manager's logon screen. With XP's
+         * Fast User Switching a lock (Win+L) is the same, as on XP: the Welcome
+         * screen with every account. */
+        if (!s->no_switch && (s->logon_config || (text && g_str_has_prefix(text, "switch"))))
             s->switch_wanted = true;
         g_free(text);
         request_lock(s);
@@ -933,6 +935,8 @@ static void switch_user(Screen *s)
         say("no dm-tool: Switch User only locks the screen");
         return;
     }
+    if (s->lock && g_str_has_suffix(s->lock_command[0], "xp-lock"))
+        helper_send(s->lock, "switch"); /* one that was there already */
     sound(s, s->switch_sound_command);
     s->switched = true;
     char *argv[] = {tool, "switch-to-greeter", NULL};
@@ -960,8 +964,20 @@ static void request_lock(Screen *s)
     }
 }
 
+/* Whether the lock screen is to be black, as the logon screen takes over next:
+ * XP's own lock screen can. */
+static bool lock_for_switch(Screen *s)
+{
+    if (!s->switch_wanted || !g_str_has_suffix(s->lock_command[0], "xp-lock"))
+        return false;
+    char *tool = g_find_program_in_path("dm-tool");
+    g_free(tool);
+    return tool != NULL;
+}
+
 static void start_lock(Screen *s, bool behind, int grace)
 {
+    bool switching = lock_for_switch(s);
     hide_agent(s); /* first: nothing else may be reading the keyboard */
     s->lock_ready = false;
     write_atomic(s->lock_file, "locked\n", NULL);
@@ -972,7 +988,8 @@ static void start_lock(Screen *s, bool behind, int grace)
     if (waiting) {
         if (!proc_poll(waiting->proc)) {
             /* Should it die now, handle_lock starts another. */
-            char *word = g_strdup_printf("start --grace %s%s", grace_text, behind ? " --behind" : "");
+            char *word = g_strdup_printf("start --grace %s%s%s", grace_text, behind ? " --behind" : "",
+                                         switching ? " --switch" : "");
             helper_send(waiting, word);
             g_free(word);
             s->lock = waiting;
@@ -985,6 +1002,8 @@ static void start_lock(Screen *s, bool behind, int grace)
     strv_append(&command, grace_text);
     if (behind)
         strv_append(&command, "--behind");
+    if (switching)
+        strv_append(&command, "--switch");
     char *log = log_path(s, "lock.log");
     s->lock = helper_start(command, log, s->env);
     g_free(log);

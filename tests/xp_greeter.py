@@ -97,7 +97,7 @@ class Greeter(screens.Greeter):
         self.check('logon', mode='logon', selected=1, prompt=False, status=self.status_line())
 
     def status_line(self):
-        """winlogon's "Loading your personal settings..." (string 1682), as xp-splash shows its lines."""
+        """winlogon's status line at a logon (string 1682), as xp-splash shows its lines."""
         done = subprocess.run([str(ROOT / '.local/bridge/xp-splash'), 'logoff', '--assets', str(ASSETS),
                                '--print-string', '1682'], env=self.env, capture_output=True, text=True, check=True)
         return done.stdout.rstrip('\n')
