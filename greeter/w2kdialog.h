@@ -9,6 +9,7 @@
 #include <cairo.h>
 #include <glib.h>
 
+#include "luna.h"
 #include "welcome.h"
 
 #define W2K_CONFIG "/etc/win4wine/win2k-greeter.json"
@@ -16,7 +17,7 @@
 enum {
     /* msgina's dialogs: "Press Ctrl+Alt+Delete", Logon, Windows Security,
      * Computer Locked, Unlock Computer, Shut Down, Log Off, the status dialog. */
-    W2K_IDD_WELCOME = 1400, W2K_IDD_LOGON = 1500, W2K_IDD_SECURITY = 1800, W2K_IDD_LOCKED = 1900,
+    W2K_IDD_WELCOME = 1400, W2K_IDD_LOGON = 1500, W2K_IDD_PASSWORD = 1700, W2K_IDD_SECURITY = 1800, W2K_IDD_LOCKED = 1900,
     W2K_IDD_UNLOCK = 1950, W2K_IDD_SHUTDOWN = 2200, W2K_IDD_LOGOFF = 2250, W2K_IDD_STATUS = 2450,
     W2K_IDOK = 1, W2K_IDCANCEL = 2,
     /* Logon */
@@ -30,6 +31,10 @@ enum {
     W2K_IDC_UNLOCK_MESSAGE = 1952, W2K_IDC_UNLOCK_USERNAME = 1953, W2K_IDC_UNLOCK_PASSWORD = 1954,
     W2K_IDC_UNLOCK_DOMAIN_LABEL = 1957, W2K_IDC_UNLOCK_DOMAIN = 1956, W2K_IDC_UNLOCK_OPTIONS = 2401,
     W2K_IDC_SMARTCARD = 2406,
+    /* "Press Ctrl+Alt+Delete": the reader's picture, the keyboard's and the line beside it;
+     * XP's groups around these and around Computer Locked's controls, in the same template */
+    W2K_IDC_READER = 2407, W2K_IDC_KEYBOARD = 2408, W2K_IDC_CAD = 2409, W2K_IDC_WELCOME_GROUP = 2418,
+    W2K_IDC_LOCKED_GROUP = 2419,
     /* Shut Down, the status dialog */
     W2K_IDC_ACTION = 2201, W2K_IDC_DESCRIPTION = 2202, W2K_IDC_STATUS = 2451,
     /* msgina's strings */
@@ -37,6 +42,7 @@ enum {
     W2K_IDS_LOGGED_ON_FULL = 1519, W2K_IDS_LOCKED_BY = 1550, W2K_IDS_LOGGED_ON = 1551,
     W2K_IDS_LOCKED_OTHER = 1552, W2K_IDS_UNLOCK_WRONG = 1553,
     W2K_IDS_OPTIONS_MORE = 1800, W2K_IDS_OPTIONS_LESS = 1801, W2K_IDS_CAD = 1810,
+    W2K_IDS_CAD_POINTS = 1820,
     W2K_IDS_SHUTDOWN = 8000, W2K_IDS_SHUTDOWN_DESC = 8001, W2K_IDS_RESTART = 8002, W2K_IDS_RESTART_DESC = 8003,
     W2K_IDS_SLEEP = 8004, W2K_IDS_SLEEP_DESC = 8005, W2K_IDS_HIBERNATE = 8008, W2K_IDS_HIBERNATE_DESC = 8009,
     W2K_IDS_LOGOFF_USER = 8010, W2K_IDS_LOGOFF_DESC = 8011, W2K_IDS_TAGLINE = 8100,
@@ -48,10 +54,14 @@ enum {
     W2K_IDB_SHUTDOWN = 101, W2K_IDB_STRIP = 103, W2K_IDB_LOGON = 107,
 };
 
-/* The winlogon desktop's colour: the "Windows Standard" scheme's Background. */
-extern const guint8 W2K_DESKTOP[3];
+/* The winlogon desktop's colour: the "Windows Standard" scheme's Background,
+ * or XP's when the files are XP's. */
+extern guint8 W2K_DESKTOP[3];
 
 /* A run of the tagline under the banner ("Built on <B>NT</B> Technology"). */
+/* What a message box says it is: its icon and, on XP, its sound. */
+typedef enum { W2K_MESSAGE_WARNING, W2K_MESSAGE_INFORMATION, W2K_MESSAGE_STOP } W2kMessage;
+
 typedef struct {
     char *text;
     gboolean bold, italic;
@@ -63,6 +73,16 @@ typedef struct {
     guint32 language;
     Resources *msgina, *winlogon;   /* winlogon: NULL without it (the status lines) */
     Bitmap *banner_logon, *banner_shutdown, *strip;
+    gboolean xp;                    /* Windows XP's msgina.dll: its classic logon */
+    /* XP's only: the Luna window frames ("classic_logon_theme", NULL for the
+     * classic ones), Shut Down's event tracker ("shutdown_event_tracker") and
+     * user32's warning icon. */
+    Luna *luna;
+    gboolean tracker;
+    cairo_antialias_t smoothing;    /* "font_smoothing"; none without it, as XP's logon */
+    cairo_surface_t *warning;
+    cairo_surface_t *information;   /* and its information icon */
+    cairo_surface_t *stop;          /* and its critical stop icon */
     W2kRun *tagline;
     int tagline_count;
     /* private */
@@ -73,6 +93,9 @@ typedef struct {
  * fontconfig pointed at Windows 2000's fonts, its file written in CACHE; NULL
  * with *PROBLEM (to be freed) when one is missing. Before any text is drawn. */
 W2kAssets *w2k_assets_open(const char *root, const char *lang, const char *cache, char **problem);
+/* XP's classic logon from ROOT (w4w extract's output): the same msgina
+ * dialogs, in the language of XP's own msgina.dll. */
+W2kAssets *w2k_assets_open_xp(const char *root, const char *cache, char **problem);
 /* String NUMBER of msgina in the language; "" without it. It stays (never NULL). */
 const char *w2k_string(W2kAssets *assets, guint32 number);
 /* String NUMBER of winlogon.exe; "" without it (to be freed). */
@@ -83,8 +106,11 @@ char *w2k_winlogon_string(W2kAssets *assets, guint32 number);
 gboolean w2k_session_assets(char **root, char **lang);
 
 typedef enum {
-    W2K_NONE, W2K_WELCOME, W2K_LOGON, W2K_SHUTDOWN, W2K_LOCKED, W2K_UNLOCK, W2K_SECURITY, W2K_LOGOFF
+    W2K_NONE, W2K_WELCOME, W2K_LOGON, W2K_SHUTDOWN, W2K_LOCKED, W2K_UNLOCK, W2K_SECURITY, W2K_LOGOFF, W2K_PASSWORD
 } W2kPage;
+
+/* Change Password's three fields, whatever the template calls them. */
+enum { W2K_IDC_OLD_PASSWORD = 0x7001, W2K_IDC_NEW_PASSWORD, W2K_IDC_CONFIRM_PASSWORD };
 
 #define W2K_ACTIONS 6
 
@@ -97,9 +123,13 @@ typedef struct {
     guint32 focus;            /* a control's id */
     gboolean caret;
     guint32 pressed;          /* a button's id, or 0 */
+    guint32 hot;              /* the control under the pointer, or 0 (Luna lights it) */
+    gboolean message_hot;     /* and whether it is over the message box's OK */
     char *message_title, *message;   /* a message box over the dialog; NULL without one */
+    W2kMessage message_kind;
     gboolean message_pressed;
     gboolean expanded;        /* the logon dialog's Options */
+    gboolean no_cancel;       /* Unlock Computer's Cancel greyed */
     gboolean dialup;          /* its dial-up check box */
     gboolean authenticating;  /* LightDM checks the password: every control is disabled */
     /* Shut Down: the names' and descriptions' strings; the drop-down list */
@@ -109,14 +139,21 @@ typedef struct {
     int combo_highlight;
     /* The texts msgina sets at run time: who can unlock, who is logged on and since when */
     char *lock_message, *logon_name, *logon_date, *logoff_user;
+    GString *change[3];       /* Change Password's old, new and confirmed password */
+    cairo_surface_t *desktop; /* behind the dialog; NULL for the desktop's colour */
     /* private */
     const char *family;
     int px, base_x, base_y;
 } W2kScreen;
 
 W2kScreen *w2k_screen_new(W2kAssets *assets, const char *user, const char *domain);
-/* A message box over the dialog (copies); NULL takes it away. */
+/* A message box over the dialog (copies); NULL takes it away. On XP a warning
+ * box sounds XP's exclamation, an information box its asterisk, a stop box its
+ * critical stop. */
 void w2k_set_message(W2kScreen *screen, const char *title, const char *text);
+void w2k_set_information(W2kScreen *screen, const char *title, const char *text);
+/* XP's (X): its critical stop icon and sound. */
+void w2k_set_stop(W2kScreen *screen, const char *title, const char *text);
 /* Shut Down's choices: as at the logon screen (shut down, restart, and
  * standby and hibernate when they can be had), or in the session (log off
  * first). Resets the choice. */
@@ -130,7 +167,11 @@ void w2k_geometry(W2kScreen *screen, int width, int height, Rect *outer, int *cl
 /* The id of the enabled control at the point, or 0. */
 guint32 w2k_hit(W2kScreen *screen, int width, int height, int x, int y);
 /* The controls that Tab visits, in order: at most MOST ids into IDS; their number. */
+/* Whether msgina has a Change Password dialog that the screen can show. */
+gboolean w2k_has_password_page(W2kScreen *screen);
 int w2k_tab_order(W2kScreen *screen, guint32 *ids, int most);
+/* The pointer is at x, y; whether what is lit changed. */
+gboolean w2k_hover(W2kScreen *screen, int width, int height, int x, int y);
 /* The button whose mnemonic (the letter after "&") is CHARACTER, or 0. */
 guint32 w2k_mnemonic(W2kScreen *screen, gunichar character);
 /* Whether the point is on the message box's OK button. */

@@ -4,7 +4,7 @@
  * ('logoff', 'updating', 'saving', 'shutdown'). After yuyukkuri's greeter/w2k-splash.py in
  * PR #14.
  *
- *   w2k-splash logon|logoff [--dpi N]
+ *   w2k-splash logon|logoff [--dpi N] [--xp [--assets DIR]]
  *
  * msgina's status dialog (2450) on the winlogon desktop's colour, one third
  * down the screen, with Shut Down's banner and the strip under it moving, as
@@ -18,22 +18,35 @@
  * above the windows mapped after it. The DPI is not used: msgina's dialogs are
  * drawn at 96.
  *
+ * --xp is XP's with the Welcome screen turned off (greeter/xp-splash.c runs it
+ * so): XP's msgina and winlogon.exe, from --assets or the greeter's
+ * configuration (/etc/win4wine/greeter.json). When they cannot draw it, XP's
+ * Welcome screen is shown after all.
+ *
  * For tests: --assets DIR [--lang LANG] stands for those files; --render
  * FILE.png --size WxH [--word WORD] [--phase N] draws the screen into a PNG file
  * and ends, without a display.
  *
  * bridge-wm/build.sh builds it into .local/bridge/w2k-splash. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <glib.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "splash.h"
 #include "w2kdialog.h"
+#include "welcome.h"
 
 static W2kScreen *screen;
 static W2kStatus *status;
 static char *assets_option, *lang_option;
+static gboolean xp;
+static char **given;   /* the command line: parsing takes the options out of argv */
+
+/* XP's winlogon has the "Logging off..." line that Windows 2000's has not. */
+enum { XP_IDS_STATUS_LOGOFF = 1691 };
 
 /* winlogon.exe's lines (Windows 2000's has no "Logging off..." of XP's: the
  * log off takes the first step of its own sequence). */
@@ -41,6 +54,8 @@ static char *line(SplashWord word)
 {
     static const guint32 numbers[] = {W2K_IDS_STATUS_PERSONAL, W2K_IDS_STATUS_LOGOFF, W2K_IDS_STATUS_SAVING,
                                       W2K_IDS_STATUS_SHUTDOWN};
+    if (xp && word == SPLASH_LOGOFF)
+        return w2k_winlogon_string(screen->assets, XP_IDS_STATUS_LOGOFF);
     return word == SPLASH_UPDATING ? NULL : w2k_winlogon_string(screen->assets, numbers[word]);
 }
 
@@ -62,6 +77,24 @@ static cairo_surface_t *moving(gint64 phase, int *x, int *y)
     return part;
 }
 
+/* XP's Welcome screen in this program's place, with its arguments less --xp;
+ * returns only when it cannot be run. */
+static void run_welcome(void)
+{
+    char *program = sibling_program("xp-splash", "xp-splash");
+    GPtrArray *command = g_ptr_array_new();
+    g_ptr_array_add(command, program);
+    for (char **a = given + 1; *a; a++)
+        if (strcmp(*a, "--xp"))
+            g_ptr_array_add(command, *a);
+    g_ptr_array_add(command, NULL);
+    g_setenv("WIN4WINE_NO_CLASSIC", "1", TRUE);
+    execv(program, (char **)command->pdata);
+    fprintf(stderr, "w2k-splash: cannot run %s: %s\n", program, g_strerror(errno));
+    g_ptr_array_free(command, TRUE);
+    g_free(program);
+}
+
 static gboolean open_files(gboolean logoff, int dpi)
 {
     /* The logon screen's files, or the session prefix's. */
@@ -69,21 +102,25 @@ static gboolean open_files(gboolean logoff, int dpi)
     if (assets_option) {
         root = g_strdup(assets_option);
         lang = g_strdup(lang_option);
-    } else if (g_file_get_contents(W2K_CONFIG, &config, NULL, NULL)) {
+    } else if (g_file_get_contents(xp ? WELCOME_CONFIG : W2K_CONFIG, &config, NULL, NULL)) {
         root = json_value(config, "assets");
         lang = json_value(config, "lang");
-    } else
+    } else if (!xp)
         w2k_session_assets(&root, &lang);
     const char *xdg = g_getenv("XDG_CACHE_HOME");
     char *cache = xdg && *xdg ? g_build_filename(xdg, "win4wine/w2k-splash", NULL)
                               : g_build_filename(g_get_home_dir(), ".cache/win4wine/w2k-splash", NULL);
-    W2kAssets *assets = root ? w2k_assets_open(root, lang ? lang : "ja", cache, &problem) : NULL;
-    if (!assets) {
-        fprintf(stderr, "w2k-splash: %s\n", problem ? problem : "no Windows 2000 files (" W2K_CONFIG ", win2k-shell.json)");
-        return FALSE;
-    }
-    if (!assets->winlogon) {
-        fputs("w2k-splash: missing system32/winlogon.exe\n", stderr);
+    W2kAssets *assets = !root ? NULL
+                        : xp ? w2k_assets_open_xp(root, cache, &problem)
+                             : w2k_assets_open(root, lang ? lang : "ja", cache, &problem);
+    if (!assets || !assets->winlogon) {
+        fprintf(stderr, "w2k-splash: %s\n",
+                assets ? "missing system32/winlogon.exe"
+                : problem ? problem
+                : xp ? "no XP files (--assets, " WELCOME_CONFIG ")"
+                     : "no Windows 2000 files (" W2K_CONFIG ", win2k-shell.json)");
+        if (xp)
+            run_welcome();
         return FALSE;
     }
     screen = w2k_screen_new(assets, "", NULL);
@@ -94,14 +131,16 @@ int main(int argc, char **argv)
 {
     static const GOptionEntry options[] = {
         {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
+        {"xp", 0, 0, G_OPTION_ARG_NONE, &xp, "XP's, with the Welcome screen turned off", NULL},
         {"lang", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &lang_option, NULL, NULL},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
     static const Splash win2k = {
-        .name = "w2k-splash", .usage = "", .options = options,
+        .name = "w2k-splash", .usage = " [--xp [--assets DIR]]", .options = options,
         .summary = "Show Windows 2000's status dialog while its shell starts, or while the session ends.",
         .frame_ms = W2K_STATUS_FRAME_MS, .step = W2K_STATUS_STEP, .keeps_frame = TRUE,
         .open = open_files, .line = line, .render = render, .moving = moving,
     };
+    given = g_strdupv(argv);
     return splash_run(&win2k, argc, argv);
 }

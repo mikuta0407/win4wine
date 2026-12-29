@@ -12,6 +12,7 @@
  *   win4wine-account picture NAME FILE       the logon screen's picture of NAME: FILE is
  *                                            the caller's own, a 48x48 24-bit bitmap
  *   win4wine-account logon on|off on|off     the Welcome screen, Fast User Switching
+ *   win4wine-account cad on|off              Ctrl+Alt+Delete before the classic logon
  *
  * Installed as /usr/local/libexec/win4wine-account, a root-owned copy of
  * .local/bridge/win4wine-account (session/account-setup.c makes it). It runs
@@ -792,6 +793,20 @@ static bool write_logon_config(const char *config, char *text)
     return true;
 }
 
+/* XP's "Require users to press Ctrl+Alt+Delete". */
+static bool ctrl_alt_delete(const char *wanted)
+{
+    char config[PATH_MAX], *text;
+    if (strcmp(wanted, "on") && strcmp(wanted, "off"))
+        return refuse(INVALID_PARAMETER, "Not a logon option");
+    snprintf(config, sizeof(config), "%s%s", test_root ? test_root : "", LOGON_CONFIG);
+    if (!(text = read_logon_config(config)))
+        return false;
+    char *changed = with_flag(text, "ctrl_alt_del", !strcmp(wanted, "on"));
+    free(text);
+    return write_logon_config(config, changed);
+}
+
 static bool logon_options(const char *welcome, const char *switching)
 {
     if ((strcmp(welcome, "on") && strcmp(welcome, "off")) || (strcmp(switching, "on") && strcmp(switching, "off")))
@@ -842,6 +857,8 @@ static bool operate(uid_t caller_uid, int argc, char **argv, char *input)
         return group(argv[1], argv[2], argv[3]);
     if (!strcmp(op, "picture") && argc == 3)
         return picture(caller_uid, argv[1], argv[2]);
+    if (!strcmp(op, "cad") && argc == 2)
+        return ctrl_alt_delete(argv[1]);
     if (!strcmp(op, "logon") && argc == 3)
         return logon_options(argv[1], argv[2]);
     return refuse(INVALID_PARAMETER, "Not an operation of win4wine-account");

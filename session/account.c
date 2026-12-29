@@ -147,6 +147,12 @@ static char **arguments(GHashTable *request, const char **input, Refusal *why)
             refuse(why, INVALID_PARAMETER, "Not a logon option");
         else
             argv = strv_new("logon", welcome, switching, NULL);
+    } else if (!g_strcmp0(op, "cad")) {   /* nor does Ctrl+Alt+Delete */
+        const char *wanted = request_text(request, "wanted");
+        if (strcmp(wanted, "on") && strcmp(wanted, "off"))
+            refuse(why, INVALID_PARAMETER, "Not a logon option");
+        else
+            argv = strv_new("cad", wanted, NULL);
     } else if (!check_name(name, why))
         ;
     else if (!g_strcmp0(op, "picture")) {

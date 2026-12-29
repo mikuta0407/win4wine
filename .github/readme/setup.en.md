@@ -111,6 +111,7 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--wine-install DIR` | use a Wine built on another machine |
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
+| `--ctrl-alt-del`, `--no-ctrl-alt-del` | ask for Ctrl+Alt+Delete before the classic logon, or not (default; XP only) |
 | `--boot-palettes`, `--boot-palette N` | choose the boot screen's color table ([details](../../docs/xp-classic-boot.md)) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
 | `--box64-libs DIR` | on ARM64, x86-64 libraries to use instead of the downloaded ones |

@@ -101,7 +101,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 "$root/.local/bridge/boot-art" "${edition[@]}" "${palette[@]}" "$assets/boot/ntoskrnl.exe" "$work"
-# The Welcome screen's.
+# The Welcome screen's, or with the classic logon on, msgina's status dialog.
 "$root/.local/bridge/xp-splash" logoff --assets "$assets" --render "$work/shutdown.png" --size "$size" --word shutdown
 
 previous=$(current || true)

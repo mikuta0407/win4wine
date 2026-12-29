@@ -15,6 +15,12 @@
 #                                Windows 2000's logon screen (greeter/win2k-greeter.c) from
 #                                w4w extract-win2k's output, in its media's language; SESSION
 #                                defaults to win2k-shell
+#   greeter/install.sh --classic-logon on|off
+#                                XP's logon with the Welcome screen turned off (the "Log On
+#                                to Windows" dialog), for the logon screen and the session's
+#                                startup, log off and lock screens; after XP's was installed.
+#                                The greeter changes after LightDM's restart, the session's
+#                                screens with the next logon
 #   greeter/install.sh --keep ...
 #                                before any of the above: copy the files, and leave the
 #                                screen LightDM shows and its default session as they are
@@ -92,6 +98,64 @@ installed() {
         printf 'Installed %s as %s. Settings: %s\n' "$1" "$seat" "$2"
     fi
 }
+# set_flag KEY true|false: a flag of XP's greeter configuration.
+set_flag() {
+    local config=/etc/win4wine/greeter.json text
+    text=$(cat "$config")
+    if grep -q "\"$1\"" <<<"$text"; then
+        text=$(sed -E "s/\"$1\"[[:space:]]*:[[:space:]]*(true|false)/\"$1\": $2/" <<<"$text")
+    else
+        text=$(sed "0,/{/s//{\"$1\": $2, /" <<<"$text")
+    fi
+    printf '%s\n' "$text" | sudo install -Dm644 /dev/stdin "$config"
+}
+# The classic logon screen is Windows 2000's program (greeter/win2k-greeter.c),
+# which xp-greeter runs beside itself.
+install_classic_greeter() {
+    [[ -x $root/.local/bridge/win2k-greeter ]] ||
+        { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win2k-greeter" >&2; exit 1; }
+    sudo install -Dm755 "$root/.local/bridge/win2k-greeter" /usr/local/libexec/win4wine-xp-classic-greeter
+}
+# XP's exclamation, asterisk and critical stop, from the user's files, for the classic logon's message boxes.
+copy_sounds() {
+    local from=${1:-$assets} name
+    for name in 'Windows XP Exclamation.wav' 'Windows XP Error.wav' 'Windows XP Critical Stop.wav'; do
+        [[ ! -f $from/media/$name ]] || sudo install -Dm644 "$from/media/$name" "$share/assets/media/$name"
+    done
+}
+if [[ ${1:-} == --classic-logon ]]; then
+    case ${2:-} in
+        on)
+            [[ -f /etc/win4wine/greeter.json && -f $share/assets/fonts/tahoma.ttf &&
+                -f $share/assets/fonts/tahomabd.ttf ]] ||
+                { printf 'Install XP'\''s logon screen first: greeter/install.sh ASSETS\n' >&2; exit 1; }
+            # An install by an earlier version has neither program.
+            [[ -x $root/.local/bridge/xp-greeter ]] ||
+                { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/xp-greeter" >&2; exit 1; }
+            sudo install -Dm755 "$root/.local/bridge/xp-greeter" /usr/local/libexec/win4wine-xp-greeter
+            install_classic_greeter
+            set_flag classic_logon true
+            printf 'Classic logon is on. Restart LightDM and log in again.\n' ;;
+        off)
+            [[ ! -f /etc/win4wine/greeter.json ]] || set_flag classic_logon false
+            printf 'Classic logon is off. Restart LightDM and log in again.\n' ;;
+        *) printf 'Usage: greeter/install.sh --classic-logon on|off\n' >&2; exit 2 ;;
+    esac
+    exit 0
+fi
+# Whether XP's classic logon and lock want Ctrl+Alt+Delete first.
+if [[ ${1:-} == --ctrl-alt-del ]]; then
+    case ${2:-} in
+        on) flag=true ;;
+        off) flag=false ;;
+        *) printf 'Usage: greeter/install.sh --ctrl-alt-del on|off\n' >&2; exit 2 ;;
+    esac
+    [[ -f /etc/win4wine/greeter.json ]] ||
+        { printf 'Install XP'\''s logon screen first: greeter/install.sh ASSETS\n' >&2; exit 1; }
+    set_flag ctrl_alt_del "$flag"
+    printf 'Ctrl+Alt+Delete before the classic logon and unlock is %s.\n' "$2"
+    exit 0
+fi
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
@@ -206,7 +270,10 @@ sudo install -d -m755 "$share/assets/system32" "$share/assets/fonts" "$share/ass
     "$share/assets/themes/Luna"
 # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
 sudo install -Dm755 "$root/.local/bridge/xp-greeter" /usr/local/libexec/win4wine-xp-greeter
+install_classic_greeter
 sudo rm -rf "$share/code"
+# The classic logon's message boxes sound as XP's do.
+copy_sounds
 # The session's lock screen (greeter/xp-lock.c) checks the password with this.
 install_lock_pam
 sudo install -m644 "$assets"/system32/{logonui.exe,msgina.dll,winlogon.exe} "$share/assets/system32/"
@@ -215,7 +282,13 @@ if [[ $("$("$root/w4w/build.sh" --path)" media "$assets") != ja ]]; then
     # Western XP draws the screen in Arial, Tahoma and Franklin Gothic Medium with
     # their own bold and italic faces, its dialog in Microsoft Sans Serif.
     fonts+=(fonts/{arialbd,arialbi,ariali,tahoma,tahomabd,framd,framdit,micross}.ttf)
+else
+    # The classic logon's dialogs are drawn in Tahoma.
+    fonts+=(fonts/{tahoma,tahomabd}.ttf)
 fi
+# Luna's caption font, for the classic logon's window frames, and the warning icon of its messages.
+fonts+=(fonts/trebucbd.ttf)
+[[ ! -f $assets/resources/user32.dll ]] || sudo install -Dm644 "$assets/resources/user32.dll" "$share/assets/resources/user32.dll"
 # Only this media's fonts (another language's may be left from an earlier install).
 sudo find "$share/assets/fonts" -maxdepth 1 -type f -delete
 for f in "${fonts[@]}" themes/Luna/luna.msstyles; do

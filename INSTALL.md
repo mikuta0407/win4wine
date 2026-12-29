@@ -159,6 +159,7 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
 | `--theme NAME` | テーマ<br>XP: `luna`（既定）、`classic`<br>Windows 7: `basic`（既定）、`classic`<br>ReactOS: `classic`（既定）、`lautus`、`lunar`、`mizu` |
 | `--dpi N` | 画面の DPI。96（標準）、120 など、19〜480 |
 | `--font-smoothing NAME` | フォントのスムージング（XP のみ）。`standard`（既定）、`cleartype` |
+| `--classic-logon` / `--no-classic-logon` | ようこそ画面の代わりにクラシック ログオンを使う / ようこそ画面に戻す（XP のみ。[詳細](docs/xp-classic-boot.md)、英語） |
 | `--boot-screen` / `--no-boot-screen` | XP の起動・終了画面（Plymouth）を入れる / 元に戻す（XP のみ。initramfs を作り直します） |
 | `--lang ja\|en` | ReactOS の言語（省略すると OS の言語に合わせます） |
 

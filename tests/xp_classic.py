@@ -1,9 +1,10 @@
 #!/usr/bin/python3
-"""XP's boot screens, from synthetic resource files
+"""XP's classic logon and boot screens, from synthetic resource files
 (tests/lib/fake_xp.py): no Windows files are needed.
 
   tests/xp_classic.py      after bridge-wm/build.sh
 """
+import json
 import os
 import struct
 import subprocess
@@ -30,6 +31,38 @@ def png_size(path):
 
 with tempfile.TemporaryDirectory() as temporary:
     work = Path(temporary)
+    assets = work / 'assets'
+    fake_xp.classic_assets(assets)
+    environment = dict(os.environ, XDG_CACHE_HOME=str(work / 'cache'))
+
+    for page in ('logon', 'locked', 'unlock', 'shutdown', 'status'):
+        out = work / f'{page}.png'
+        state = '{"page":"%s","user":"alex","message":"Please wait"}' % page
+        done = run(programs / 'w2k-render', assets, 'xp', out, '800x600', state, env=environment)
+        assert done.returncode == 0, (page, done.stderr)
+        assert png_size(out) == (800, 600), page
+
+    # "Press Ctrl-Alt-Delete": only the template's lower half, moved up to the banner, is shown.
+    out = work / 'welcome.png'
+    done = run(programs / 'w2k-render', assets, 'xp', out, '800x600', '{"page":"welcome"}', env=environment)
+    assert done.returncode == 0, done.stderr
+    shown = json.loads(done.stdout)
+    # 274 x 126 units and the banner, less the locked half's 68, in the classic scheme's frame.
+    assert shown['base'] == [6, 13] and shown['outer'][2:] == [417, 212], shown
+
+    for word in ('logoff', 'saving', 'shutdown'):
+        out = work / f'splash-{word}.png'
+        done = run(programs / 'w2k-splash', 'logoff', '--xp', '--assets', assets, '--render', out,
+                   '--size', '800x600', '--word', word, env=environment)
+        assert done.returncode == 0, (word, done.stderr)
+        assert png_size(out) == (800, 600)
+
+    for state in ('locked', 'unlock', 'wrong'):
+        out = work / f'lock-{state}.png'
+        done = run(programs / 'shell-lock', '--shell', 'xp', '--assets', assets, '--render', out,
+                   '--state', state, env=environment)
+        assert done.returncode == 0, (state, done.stderr)
+
     for black in (False, True):
         kernel, out = work / f'ntoskrnl-{black}.exe', work / f'boot-{black}'
         fake_xp.ntoskrnl(kernel, black)
@@ -58,9 +91,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert done.returncode == 0, done.stderr
     assert (work / 'picked/background.png').read_bytes() == (work / 'one/background.png').read_bytes()
 
-    other = work / 'other.dll'
-    fake_xp.pe(other, {(6, 1): bytes(32)})
-    done = run(programs / 'boot-art', other, work / 'none')
+    done = run(programs / 'boot-art', assets / 'system32/msgina.dll', work / 'none')
     assert done.returncode == 1 and 'no bitmap' in done.stderr, done.stderr
 
 print('ok')

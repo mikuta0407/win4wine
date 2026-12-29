@@ -37,6 +37,13 @@
 #   --greeter-keep the same files as --greeter, but LightDM goes on showing the screen
 #                  it shows now, with its default session (what the settings tool
 #                  passes where --greeter was used: the screen is chosen there)
+#   --classic-logon, --no-classic-logon
+#                  XP only: the "Log On to Windows" dialog of a PC with the
+#                  Welcome screen turned off, or the Welcome screen again. Needs
+#                  XP's logon screen (--greeter, now or in an earlier run)
+#   --ctrl-alt-del, --no-ctrl-alt-del
+#                  XP's classic logon only: press Ctrl+Alt+Delete before logging on
+#                  and unlocking, or not (the default)
 #   --boot-screen, --no-boot-screen
 #                  XP only: XP's startup and shutdown screens for Plymouth
 #                  (boot/install.sh; installs Plymouth and rebuilds the initramfs),
@@ -95,7 +102,9 @@ shell=xp
 lang=
 greeter=no
 greeter_keep=()
+classic=
 boot_screen=
+cad=
 boot_palette=
 boot_palettes=no
 jobs=$(nproc)
@@ -116,7 +125,11 @@ while (($#)); do
         --greeter) greeter=yes; greeter_keep=(); shift ;;
         --greeter-keep) greeter=yes; greeter_keep=(--keep); shift ;;
         --no-greeter) greeter=no; greeter_keep=(); shift ;;
+        --classic-logon) classic=on; shift ;;
+        --no-classic-logon) classic=off; shift ;;
         --boot-screen) boot_screen=on; shift ;;
+        --ctrl-alt-del) cad=on; shift ;;
+        --no-ctrl-alt-del) cad=off; shift ;;
         --no-boot-screen) boot_screen=off; shift ;;
         --boot-palette) boot_palette=${2:?--boot-palette needs the number of a picture}; shift 2 ;;
         --boot-palettes) boot_palettes=yes; shift ;;
@@ -135,7 +148,11 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+[[ -z $classic || $shell == xp ]] || { printf -- '--classic-logon is for the XP shell\n' >&2; exit 2; }
 [[ -z $boot_screen || $shell == xp ]] || { printf -- '--boot-screen is for the XP shell\n' >&2; exit 2; }
+[[ -z $cad || $shell == xp ]] || { printf -- '--ctrl-alt-del is for the XP shell\n' >&2; exit 2; }
+[[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
+    { printf -- '--ctrl-alt-del needs --greeter\n' >&2; exit 2; }
 if [[ -n $boot_palette || $boot_palettes == yes ]]; then
     [[ $shell == xp ]] || { printf -- '--boot-palette is for the XP shell\n' >&2; exit 2; }
     [[ $boot_screen != off ]] || { printf -- '--no-boot-screen takes no palette\n' >&2; exit 2; }
@@ -145,6 +162,8 @@ if [[ -n $boot_palette || $boot_palettes == yes ]]; then
         { printf -- '--boot-palette is the number in a picture'\''s name, palette-N.png\n' >&2; exit 2; }
     [[ -z $boot_palette ]] || boot_screen=on
 fi
+[[ $classic != on || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
+    { printf -- '--classic-logon needs --greeter\n' >&2; exit 2; }
 # The medium of an earlier run, which needs not be named again; when it is gone,
 # what was extracted from it is enough until a version wants more (need_media).
 if [[ -z $media && $shell != reactos ]]; then
@@ -1469,6 +1488,12 @@ else
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+if [[ -n $classic ]]; then
+    "$root/greeter/install.sh" --classic-logon "$classic"
+fi
+[[ -z $cad ]] || "$root/greeter/install.sh" --ctrl-alt-del "$cad"
+
+# After the classic logon's setting: the shutdown screen's picture follows it.
 boot_failed=no
 boot_theme=/usr/share/plymouth/themes/win4wine-xp
 if [[ $boot_palettes == yes ]]; then
@@ -1482,6 +1507,8 @@ elif [[ $boot_screen == on ]]; then
 elif [[ $boot_screen == off && -d $boot_theme ]]; then
     step 'Startup and shutdown screens'
     "$root/boot/install.sh" --remove || boot_failed=yes
+elif [[ -z $boot_screen && -n $classic && -d $boot_theme ]]; then
+    printf 'The shutdown screen is as it was; --boot-screen draws it again for this logon setting\n'
 fi
 
 step 'Done'
@@ -1500,7 +1527,7 @@ elif [[ $shell == win2k && $greeter == yes ]]; then
 elif [[ $shell == win2k ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
 elif [[ $greeter == yes ]]; then
-    printf 'Restart the display manager (or reboot): the XP Welcome screen logs in to the XP shell.\n'
+    printf 'Restart the display manager (or reboot): the XP logon screen logs in to the XP shell.\n'
 else
     printf 'Restart the display manager (or reboot) and choose "XP Shell (Wine, X11)" at the login screen.\n'
 fi

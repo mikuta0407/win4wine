@@ -8,6 +8,9 @@
  * usual greeter instead (/etc/win4wine/greeter.json "fallback",
  * lightdm-gtk-greeter by default).
  *
+ * With "classic_logon": true in /etc/win4wine/greeter.json it starts XP's
+ * classic logon in its place (greeter/win2k-greeter.c --xp).
+ *
  * The mouse and the keyboard are XP's: an account is chosen with a click or
  * with the arrow keys and Enter, its password box takes the keys, and "Turn
  * off computer" opens XP's dialog over the screen, which fades behind it.
@@ -395,6 +398,7 @@ static void resized(void)
 
 static char *standard;   /* the picture of users without their own */
 static int dpi;
+static gboolean classic;
 
 /* The programs in NAME's locked session, as its lock screen counted them; 0
  * without one. A session that ended without unlocking leaves its file: the
@@ -422,6 +426,17 @@ static int programs_of(const char *name)
 
 static gboolean open_files(const char *root, const char *config, const char *cache, char **problem)
 {
+    /* The classic logon is another program; it comes back here, with the
+     * variable set, when it cannot be drawn. */
+    if ((classic || config_classic_logon(config)) && !g_getenv("WIN4WINE_NO_CLASSIC")) {
+        char *program = sibling_program("win4wine-xp-classic-greeter", "win2k-greeter");
+        if (!config)   /* ROOT is --assets */
+            execl(program, program, "--xp", "--assets", root, (char *)NULL);
+        else
+            execl(program, program, "--xp", (char *)NULL);
+        log_line("cannot start the classic logon (%s): the Welcome screen", program);
+        g_free(program);
+    }
     /* XP's beach.bmp, as the XP prefix gives them. */
     char *picture_name = config ? json_value(config, "picture") : NULL;
     standard = g_build_filename(root, "pictures", picture_name ? picture_name : "beach.bmp", NULL);
@@ -447,10 +462,14 @@ static void begin(void)
 
 int main(int argc, char **argv)
 {
+    static const GOptionEntry options[] = {
+        {"classic", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &classic, NULL, NULL},
+        {NULL, 0, 0, 0, NULL, NULL, NULL},
+    };
     static const GreeterScreen xp = {
         .name = "xp-greeter", .summary = "A LightDM greeter that looks like XP's Welcome screen.",
         .config = WELCOME_CONFIG, .unavailable = "the Welcome screen is not available", .cursor_theme = "win4wine-xp",
-        .large_cursors = TRUE, .needs_users = TRUE, .open = open_files, .begin = begin, .render = render,
+        .options = options, .large_cursors = TRUE, .needs_users = TRUE, .open = open_files, .begin = begin, .render = render,
         .caret = caret, .key = key, .motion = motion, .press = press, .release = release, .resized = resized,
         .ldm = {on_prompt, NULL, on_complete},
     };

@@ -216,6 +216,25 @@ char *json_value(const char *text, const char *key)
     return value;
 }
 
+gboolean config_classic_logon(const char *config)
+{
+    return config && g_regex_match_simple("\"classic_logon\"\\s*:\\s*true\\s*[,}]", config, 0, 0);
+}
+
+char *sibling_program(const char *installed, const char *built)
+{
+    char *self = g_file_read_link("/proc/self/exe", NULL);
+    char *directory = g_path_get_dirname(self ? self : ".");
+    char *program = g_build_filename(directory, installed, NULL);
+    if (!g_file_test(program, G_FILE_TEST_IS_EXECUTABLE)) {
+        g_free(program);
+        program = g_build_filename(directory, built, NULL);
+    }
+    g_free(directory);
+    g_free(self);
+    return program;
+}
+
 int config_dpi(const char *config)
 {
     GRegex *regex = g_regex_new("\"dpi\"\\s*:\\s*\"?(-?[0-9]+)\"?\\s*[,}]", 0, 0, NULL);

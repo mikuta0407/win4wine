@@ -15,6 +15,10 @@
  * missing, it starts the usual greeter instead ("fallback",
  * lightdm-gtk-greeter by default).
  *
+ * With --xp it is XP's classic logon: the same dialogs from XP's msgina.dll on
+ * XP's blue, with /etc/win4wine/greeter.json for its configuration; xp-greeter
+ * starts it, and it goes back to xp-greeter when XP's files cannot be used.
+ *
  * After a right password msgina's status dialog stays on the root window, so
  * that the session's greeter/w2k-splash.c takes over from it; Shut Down shows
  * its "Windows is shutting down..." line.
@@ -27,14 +31,17 @@
 #define _GNU_SOURCE
 #include <glib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "greeter.h"
 #include "w2kdialog.h"
+#include "welcome.h"
 #include "xwin.h"
 
 static W2kScreen *screen;
 static W2kAssets *assets;
 static gboolean ctrl_alt_del;
+static gboolean xp;
 static gboolean leaving;   /* the session starts, or the computer shuts down */
 
 static cairo_surface_t *render(void)
@@ -76,8 +83,11 @@ static void on_complete(void *data)
         char *session = session_of(screen->user->str);
         /* The status dialog, to which the session's splash (greeter/w2k-splash.c)
          * adds the line. Another shell's session gets the desktop's colour. */
-        if (session && g_str_has_prefix(session, "win2k-shell")) {
-            W2kStatus *status = w2k_status_new(screen, "", width, height);
+        if (session && g_str_has_prefix(session, xp ? "xp-shell" : "win2k-shell")) {
+            /* XP's has its first line at once; the splash keeps it. */
+            char *line = xp ? w2k_winlogon_string(screen->assets, W2K_IDS_STATUS_PERSONAL) : g_strdup("");
+            W2kStatus *status = w2k_status_new(screen, line, width, height);
+            g_free(line);
             leave_behind(cairo_surface_reference(status->base));
             w2k_status_free(status);
         } else
@@ -209,6 +219,8 @@ static void release(int x, int y)
 static gboolean motion(int x, int y)
 {
     W2kScreen *s = screen;
+    if (w2k_hover(s, width, height, x, y))
+        refresh();
     if (s->page == W2K_SHUTDOWN && s->combo_open) {
         int target = w2k_combo_target(s, width, height, x, y);
         if (target >= 0 && target != s->combo_highlight) {
@@ -305,6 +317,19 @@ static void key(const char *name, gunichar character, unsigned int state)
 
 static char *lang_option;
 
+/* XP's Welcome screen takes over where the classic logon cannot be drawn. */
+static void welcome_screen(const char *root, const char *reason)
+{
+    char *program = sibling_program("win4wine-xp-greeter", "xp-greeter");
+    log_line("the classic logon is not available (%s): the Welcome screen", reason);
+    g_setenv("WIN4WINE_NO_CLASSIC", "1", TRUE);
+    if (root)
+        execl(program, program, "--assets", root, (char *)NULL);
+    else
+        execl(program, program, (char *)NULL);
+    g_free(program);
+}
+
 static gboolean open_files(const char *root, const char *config, const char *cache, char **problem)
 {
     char *lang = config ? json_value(config, "lang") : lang_option;
@@ -313,7 +338,10 @@ static gboolean open_files(const char *root, const char *config, const char *cac
         ctrl_alt_del = g_regex_match_simple("\"ctrl_alt_del\"\\s*:", config, 0, 0) &&
                        !g_regex_match_simple("\"ctrl_alt_del\"\\s*:\\s*(false|null|0(\\.0*)?|\"\"|\\[\\s*\\]|"
                                              "\\{\\s*\\})\\s*[,}]", config, 0, 0);
-    assets = w2k_assets_open(root, lang ? lang : "ja", cache, problem);
+    assets = xp ? w2k_assets_open_xp(root, cache, problem)
+                : w2k_assets_open(root, lang ? lang : "ja", cache, problem);
+    if (!assets && xp)
+        welcome_screen(config ? NULL : root, *problem ? *problem : "its files cannot be read");
     return assets != NULL;
 }
 
@@ -328,15 +356,21 @@ static void begin(void)
 int main(int argc, char **argv)
 {
     static const GOptionEntry options[] = {
+        {"xp", 0, 0, G_OPTION_ARG_NONE, &xp, "XP's classic logon", NULL},
         {"lang", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &lang_option, NULL, NULL},
         {"ctrl-alt-del", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &ctrl_alt_del, NULL, NULL},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
-    static const GreeterScreen win2k = {
+    static GreeterScreen logon = {
         .name = "win2k-greeter", .summary = "A LightDM greeter that looks like Windows 2000's logon screen.",
         .config = W2K_CONFIG, .unavailable = "the logon screen is not available", .cursor_theme = "win4wine-win2k",
         .options = options, .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key,
         .motion = motion, .press = press, .release = release, .ldm = {answer_prompt, log_message, on_complete},
     };
-    return greeter_run(&win2k, argc, argv);
+    /* XP's configuration and cursors: greeter_run needs them as it starts. */
+    if (g_strv_contains((const char *const *)argv, "--xp")) {
+        logon.config = WELCOME_CONFIG;
+        logon.cursor_theme = "win4wine-xp";
+    }
+    return greeter_run(&logon, argc, argv);
 }

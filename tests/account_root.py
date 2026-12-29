@@ -408,6 +408,17 @@ class LogonOptions(unittest.TestCase):
             self.assertEqual(self.answer(['logon', welcome, switching])[0], 'ok')
             self.assertEqual(self.options(), expected)
 
+    def test_ctrl_alt_delete(self):
+        for wanted in ('on', 'off', 'on'):
+            self.assertEqual(self.answer(['cad', wanted])[0], 'ok')
+            data = json.loads(self.config.read_text())
+            self.assertEqual(data, {'assets': '/a', 'fallback': 'x', 'ctrl_alt_del': wanted == 'on'})
+        before = self.config.read_text()
+        self.assertEqual(self.answer(['cad', 'yes'])[:2], ['error', '87'])
+        self.assertEqual(self.config.read_text(), before)
+        self.config.unlink()
+        self.assertEqual(self.answer(['cad', 'on'])[:2], ['error', '50'])
+
     def test_picture(self):
         side = 48
         size = 54 + side * side * 3

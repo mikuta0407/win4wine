@@ -99,6 +99,8 @@ class Pkexec(unittest.TestCase):
         self.assertEqual(self.argv()[-4:], ['group', 'remove', 'sudo', 'anna'])
         self.run_request({'op': 'picture', 'name': 'anna', 'file': '/home/x/a b.bmp'})
         self.assertEqual(self.argv()[-3:], ['picture', 'anna', '/home/x/a b.bmp'])
+        self.run_request({'op': 'cad', 'wanted': 'on'})
+        self.assertEqual(self.argv()[-2:], ['cad', 'on'])
 
     def test_names_in_lower_case(self):
         # XP's names have no case: "Anna" in the wizard is the Linux user anna.
@@ -136,6 +138,7 @@ class Pkexec(unittest.TestCase):
                         {'op': 'group', 'action': 'upgrade', 'group': 'sudo', 'name': 'anna'},
                         {'op': 'picture', 'name': 'anna', 'file': 'a.bmp'},
                         {'op': 'picture', 'name': '../anna', 'file': '/a.bmp'},
+                        {'op': 'cad', 'wanted': 'yes'},
                         {'op': 'rename', 'name': 'anna'}):
             reply = self.run_request(request)
             self.assertEqual(reply[0], 'error', request)

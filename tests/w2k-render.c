@@ -3,6 +3,8 @@
  *
  *   w2k-render ASSETS LANG OUT.png WIDTHxHEIGHT STATE
  *
+ * LANG "xp" takes XP's files, for its classic logon.
+ *
  * STATE is a JSON object: "page" (welcome, logon, shutdown, locked, unlock,
  * security, logoff, none, or status with "line" and "phase"), "user",
  * "domain", "password", "focus" and "pressed" (controls' ids), "caret",
@@ -49,7 +51,8 @@ int main(int argc, char **argv)
         return 2;
     }
     cache = g_strdup_printf("%s.fonts", argv[3]);
-    W2kAssets *assets = w2k_assets_open(argv[1], argv[2], cache, &problem);
+    W2kAssets *assets = !strcmp(argv[2], "xp") ? w2k_assets_open_xp(argv[1], cache, &problem)
+                                             : w2k_assets_open(argv[1], argv[2], cache, &problem);
     if (!assets) {
         fprintf(stderr, "w2k-render: %s\n", problem);
         return 1;

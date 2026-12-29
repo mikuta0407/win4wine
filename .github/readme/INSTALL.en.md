@@ -159,6 +159,7 @@ scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 | `--theme NAME` | the theme<br>XP: `luna` (default), `classic`<br>Windows 7: `basic` (default), `classic`<br>ReactOS: `classic` (default), `lautus`, `lunar`, `mizu` |
 | `--dpi N` | the screen's DPI: 96 (normal), 120 and so on, from 19 to 480 |
 | `--font-smoothing NAME` | font smoothing (XP only): `standard` (default), `cleartype` |
+| `--classic-logon` / `--no-classic-logon` | the classic logon in place of the Welcome screen / the Welcome screen again (XP only; [details](../../docs/xp-classic-boot.md)) |
 | `--boot-screen` / `--no-boot-screen` | install XP's startup and shutdown screens for Plymouth / go back (XP only; rebuilds the initramfs) |
 | `--lang ja\|en` | ReactOS's language (your system's without this option) |
 

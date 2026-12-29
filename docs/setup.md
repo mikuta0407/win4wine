@@ -111,6 +111,7 @@ Wine と bridge は、次のように用意します。
 | `--wine-install DIR` | 別のマシンでビルドした Wine を使う |
 | `--build-wine` | リリースでも Wine をビルドする |
 | `--jobs N` | ビルドの並列数（既定は CPU の数） |
+| `--ctrl-alt-del`、`--no-ctrl-alt-del` | クラシック ログオンの前に Ctrl+Alt+Delete を求める / 求めない（既定。XP のみ） |
 | `--boot-palettes`、`--boot-palette N` | 起動画面の色の表を選ぶ（[詳細](xp-classic-boot.md)、英語） |
 | `--no-shadowfb` | 仮想マシンの画面設定を変更しない |
 | `--box64-libs DIR` | ARM64 で、ダウンロードするライブラリの代わりに使う x86-64 のライブラリの場所 |

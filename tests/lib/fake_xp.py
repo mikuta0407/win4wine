@@ -1,14 +1,16 @@
-"""Stand-ins for the XP files that the boot screen reads.
+"""Stand-ins for the XP files that the classic logon and the boot screen read.
 
 No Microsoft file is in the repository, so these PE files hold only resources,
-under XP's numbers, with made-up pictures. They test that the code
+under XP's numbers, with made-up pictures and texts. They test that the code
 reads and draws what it is given; they say nothing about how XP's own files
 look."""
 
 from pathlib import Path
+import shutil
 import struct
 
-RT_BITMAP = 2
+RT_BITMAP, RT_DIALOG, RT_STRING = 2, 5, 6
+FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
 
 
 def pe(path, resources, language=0x409):
@@ -54,6 +56,162 @@ def pe(path, resources, language=0x409):
     struct.pack_into('<II', header, optional + 96 + 2 * 8, base, len(section))
     struct.pack_into('<8sIIII', header, optional + 224, b'.rsrc', len(section), base, len(section), 0x400)
     Path(path).write_bytes(bytes(header) + section)
+
+
+def wide(text):
+    return text.encode('utf-16-le') + b'\0\0'
+
+
+def strings(table):
+    """RT_STRING resources of {number: text}."""
+    blocks = {}
+    for number, text in table.items():
+        blocks.setdefault(number // 16 + 1, [''] * 16)[number % 16] = text
+    return {(RT_STRING, block): b''.join(struct.pack('<H', len(t)) + t.encode('utf-16-le') for t in texts)
+            for block, texts in blocks.items()}
+
+
+BUTTON, EDIT, STATIC, COMBO = 0x80, 0x81, 0x82, 0x85
+
+
+def dialog(caption, width, height, controls):
+    """A DLGTEMPLATEEX in MS Shell Dlg 8 pt: controls (class, id, text, x, y, w, h, style)."""
+    out = struct.pack('<HHIIIHhhhhHH', 1, 0xffff, 0, 0, 0x90C800C8, len(controls), 0, 0, width, height, 0, 0)
+    out += wide(caption) + struct.pack('<HHBB', 8, 400, 0, 1) + wide('MS Shell Dlg')
+    for kind, number, text, x, y, w, h, style in controls:
+        out += b'\0' * (-len(out) % 4)
+        out += struct.pack('<IIIhhhhIHH', 0, 0, 0x50000000 | style, x, y, w, h, number & 0xffffffff, 0xffff, kind)
+        out += wide(text) + struct.pack('<H', 0)
+    return out
+
+
+def bitmap(width, height, palette, pixel):
+    """An uncompressed 4-bit DIB; pixel(x, y) is a palette index, y from the top."""
+    stride = (width * 4 + 31) // 32 * 4
+    rows = bytearray()
+    for y in reversed(range(height)):
+        row = bytearray(stride)
+        for x in range(width):
+            row[x // 2] |= (pixel(x, y) & 15) << (0 if x % 2 else 4)
+        rows += row
+    colors = list(palette) + [(0, 0, 0)] * (16 - len(palette))
+    return (struct.pack('<IiiHHIIiiII', 40, width, height, 1, 4, 0, len(rows), 0, 0, 16, 16)
+            + b''.join(bytes((b, g, r, 0)) for r, g, b in colors) + bytes(rows))
+
+
+def msgina(path):
+    banner = [(255, 255, 255), (0, 51, 153), (255, 102, 0)]
+    resources = {
+        (RT_BITMAP, 101): bitmap(413, 72, banner, lambda x, y: 1 if 20 < y < 50 and 20 < x < 260 else 0),
+        (RT_BITMAP, 103): bitmap(413, 5, banner, lambda x, y: 1 if x < 206 else 2),
+        (RT_BITMAP, 107): bitmap(413, 88, banner, lambda x, y: 1 if 20 < y < 66 and 20 < x < 300 else 0),
+        (RT_DIALOG, 1500): dialog('Test logon', 275, 134, [
+            (STATIC, 1506, '&Name:', 7, 68, 50, 8, 0),
+            (EDIT, 1502, '', 72, 65, 160, 12, 0x10080),
+            (STATIC, 1507, '&Secret:', 7, 85, 50, 8, 0),
+            (EDIT, 1503, '', 72, 82, 160, 12, 0x100a0),
+            (STATIC, 1508, '&Place:', 7, 102, 50, 8, 0),
+            (COMBO, 1504, '', 72, 99, 160, 60, 0x10003),
+            (BUTTON, 1505, 'Use a &modem', 72, 101, 160, 10, 0x10003),
+            (BUTTON, 1, 'OK', 37, 115, 54, 14, 0x10001),
+            (BUTTON, 2, 'Cancel', 95, 115, 56, 14, 0x10000),
+            (BUTTON, 1501, 'T&urn off', 155, 115, 56, 14, 0x10000),
+            (BUTTON, 1514, '&More', 215, 115, 56, 14, 0x10000)]),
+        # Computer Locked's controls in a group above the welcome dialog's own, as XP's template has them.
+        (RT_DIALOG, 1400): dialog('Test welcome', 274, 126, [
+            (STATIC, 2420, 'A long test note about the keys, wide enough that it does not fit into one line of it',
+             7, 98, 225, 16, 0),
+            (STATIC, 2409, '', 63, 71, 204, 20, 0),
+            (STATIC, 2408, '', 35, 71, 20, 20, 3),
+            (STATIC, 2407, '', 7, 71, 20, 20, 3),
+            (BUTTON, 2418, 'Test welcome group', 0, 64, 273, 62, 7),
+            (BUTTON, 2419, 'Test locked group', 0, 0, 273, 68, 7),
+            (STATIC, 1752, 'First line of the locked test dialog', 37, 7, 230, 8, 0),
+            (STATIC, 1902, 'Test', 37, 21, 230, 26, 0),
+            (STATIC, 1754, 'Second line of the locked test dialog', 37, 52, 230, 8, 0),
+            (STATIC, 2403, '', 7, 5, 20, 20, 3)]),
+        (RT_DIALOG, 1900): dialog('Test locked', 275, 80, [
+            (STATIC, 1901, 'First line of the locked test dialog', 36, 8, 230, 10, 0),
+            (STATIC, 1902, '', 36, 24, 230, 24, 0),
+            (STATIC, 1903, 'Second line of the locked test dialog', 36, 58, 230, 10, 0)]),
+        (RT_DIALOG, 1950): dialog('Test unlock', 275, 140, [
+            (STATIC, 1952, '', 36, 8, 230, 18, 0),
+            (STATIC, 1858, '&Name:', 7, 40, 50, 8, 0),
+            (EDIT, 1953, '', 72, 37, 160, 12, 0x10080),
+            (STATIC, 1931, '&Secret:', 7, 57, 50, 8, 0),
+            (EDIT, 1954, '', 72, 54, 160, 12, 0x100a0),
+            (STATIC, 1957, '&Place:', 7, 74, 50, 8, 0),
+            (COMBO, 1956, '', 72, 71, 160, 60, 0x10003),
+            (BUTTON, 1, 'OK', 109, 112, 50, 14, 0x10001),
+            (BUTTON, 2, 'Cancel', 163, 112, 50, 14, 0x10000),
+            (BUTTON, 2401, '&More', 217, 112, 50, 14, 0x10000)]),
+        # With the Shutdown Event Tracker's group, as XP's dialog has it.
+        (RT_DIALOG, 2200): dialog('Test turn off', 275, 190, [
+            (STATIC, -1, 'Choose one of the test entries', 30, 8, 200, 10, 0),
+            (COMBO, 2201, '', 30, 22, 220, 60, 0x10003),
+            (STATIC, 2202, '', 30, 40, 220, 20, 0),
+            (BUTTON, 2210, 'Test reasons', 7, 64, 261, 96, 7),
+            (STATIC, 2211, 'A long test line above the list of reasons, wider than the group around it',
+             14, 76, 300, 10, 0),
+            (STATIC, 2212, 'Reason:', 14, 92, 40, 8, 0),
+            (COMBO, 2213, '', 60, 90, 150, 60, 0x10003),
+            (EDIT, 2214, '', 14, 120, 240, 30, 0x10080),
+            (BUTTON, 1, 'OK', 109, 168, 50, 14, 0x10001),
+            (BUTTON, 2, 'Cancel', 163, 168, 50, 14, 0x10000),
+            (BUTTON, 9, '&Help', 217, 168, 50, 14, 0x10000)]),
+        (RT_DIALOG, 1700): dialog('Test new secret', 275, 130, [
+            (STATIC, 1, '&Name:', 7, 9, 70, 8, 0),
+            (EDIT, 1701, '', 90, 7, 170, 12, 0x10080),
+            (STATIC, 1, '&Place:', 7, 27, 70, 8, 0),
+            (COMBO, 1702, '', 90, 25, 170, 60, 0x10003),
+            (STATIC, 1, '&Old secret:', 7, 45, 70, 8, 0),
+            (EDIT, 1703, '', 90, 43, 170, 12, 0x100a0),
+            (STATIC, 1, '&New secret:', 7, 63, 70, 8, 0),
+            (EDIT, 1704, '', 90, 61, 170, 12, 0x100a0),
+            (STATIC, 1, '&Repeat secret:', 7, 81, 80, 8, 0),
+            (EDIT, 1705, '', 90, 79, 170, 12, 0x100a0),
+            (BUTTON, 1, 'OK', 163, 108, 50, 14, 0x10001),
+            (BUTTON, 2, 'Cancel', 217, 108, 50, 14, 0x10000)]),
+        (RT_DIALOG, 1800): dialog('Test security', 275, 140, [
+            (BUTTON, -1, 'Test session', 7, 7, 261, 50, 7),
+            (STATIC, 1501, '', 15, 20, 240, 10, 0),
+            (STATIC, -1, 'Since:', 15, 38, 50, 8, 0),
+            (STATIC, 1502, '', 75, 38, 180, 8, 0),
+            (BUTTON, 1800, 'Loc&k', 7, 92, 82, 14, 0x10001),
+            (BUTTON, 1801, '&Leave', 96, 92, 82, 14, 0x10000),
+            (BUTTON, 1802, 'T&urn off', 185, 92, 82, 14, 0x10000),
+            (BUTTON, 1803, '&Change secret', 7, 112, 82, 14, 0x10000),
+            (BUTTON, 1804, '&Tasks', 96, 112, 82, 14, 0x10000),
+            (BUTTON, 2, 'Cancel', 185, 112, 82, 14, 0x10000)]),
+        (RT_DIALOG, 2250): dialog('Test leave', 200, 50, [
+            (STATIC, -1, 'Question of the leave test dialog', 40, 10, 150, 10, 0),
+            (BUTTON, 1, '&Leave', 45, 30, 50, 14, 0x10001),
+            (BUTTON, 2, 'Cancel', 105, 30, 50, 14, 0x10000)]),
+        (RT_DIALOG, 2450): dialog('Test status', 275, 30, [(STATIC, 2451, '', 8, 10, 259, 10, 1)]),
+    }
+    resources.update(strings({
+        1505: 'Test text: wrong secret', 1501: 'Test message', 1518: 'Test locked',
+        1810: 'Test text: press the keys', 1820: '9',
+        1550: 'Test text: locked by %s\\%s',
+        1553: 'Test text: wrong unlock secret', 8000: 'Test off', 8001: 'Test text about off',
+        8002: 'Test again', 8003: 'Test text about again'}))
+    pe(path, resources)
+
+
+def winlogon(path):
+    pe(path, strings({1679: 'Test status: starting', 1684: 'Test status: turning off',
+                      1687: 'Test status: saving', 1691: 'Test status: leaving'}))
+
+
+def classic_assets(root):
+    """What `w4w extract` gives the classic logon, under ROOT."""
+    root = Path(root)
+    (root / 'system32').mkdir(parents=True, exist_ok=True)
+    (root / 'fonts').mkdir(exist_ok=True)
+    msgina(root / 'system32/msgina.dll')
+    winlogon(root / 'system32/winlogon.exe')
+    for name in ('tahoma.ttf', 'tahomabd.ttf'):
+        shutil.copy(FONT, root / 'fonts' / name)
 
 
 def ntoskrnl(path, black_logo_table=False, data_tables=0):
