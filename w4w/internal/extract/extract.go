@@ -58,6 +58,8 @@ func accessories() []string {
 // files is FILES: the file names and the group (folder) each goes to, in order.
 var files = concat(
 	group("windows", "explorer.exe"),
+	// The boot screen's bitmaps are read from the kernel (boot/boot-art.c).
+	group("boot", "ntoskrnl.exe"),
 	fromKeys(keys("shell32.dll", "browseui.dll", "shdocvw.dll", "shlwapi.dll",
 		"browselc.dll", "shdoclc.dll", "msgina.dll", "comctl32.dll", "linkinfo.dll", "uxtheme.dll", "shellstyle.dll", "explorer.exe.manifest",
 		// Only the icons of My Documents and My Pictures are read from mydocs.dll.
@@ -239,7 +241,7 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi", "search"}
+	"midi", "search", "boot"}
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
@@ -349,6 +351,7 @@ func missingGroups(output string) []string {
 		"data":        {"data/msado15.dll", "data/msjet40.dll", "data/msjetoledb40.dll"},
 		"accessories": {"accessories/accessor.inf", "accessories/mspaint.exe", "accessories/appwiz.cpl",
 			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe", "accessories/taskmgr.exe"},
+		"boot": {"boot/ntoskrnl.exe"},
 		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
 	}
 	var out []string
