@@ -114,6 +114,10 @@ As bridge-wm does, also for Windows 7's shell:
   2 clicks in 10 minimized it). As before while the Start menu is open
   (Explorer activates the taskbar as the menu closes, then the window) and
   for the right button (the taskbar's own menu closed).
+- When the active Wine window's process was killed or crashed, the topmost
+  window gets the keyboard half a second later: only the process itself
+  makes Wine activate another window. No window had the keyboard, and Win+R
+  did nothing until a click (3 times in 3, after "taskkill /f").
 - A Wine window that maps while a window it owns is already mapped in X
   takes no keyboard, and stays under that window when it is the active
   one. A view maps with its first buffer, so XP's dimmed log-off screen,
@@ -144,7 +148,7 @@ As bridge-wm does, also for Windows 7's shell:
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  153 ++
+ include/win4wine.h         |  156 ++
  include/xwayland-scale.h   |   79 +
  include/xwayland.h         |   15 +
  meson.build                |    4 +
@@ -163,13 +167,13 @@ As bridge-wm does, also for Windows 7's shell:
  src/server.c               |   25 +
  src/ssd/resize-indicator.c |    2 +-
  src/ssd/ssd.c              |   15 +-
- src/view-impl-common.c     |   14 +-
+ src/view-impl-common.c     |   15 +-
  src/view.c                 |   42 +-
- src/win4wine.c             | 3422 ++++++++++++++++++++++++++++++++++++++++++
- src/xwayland-scale.c       |  566 +++++++
+ src/win4wine.c             | 3476 ++++++++++++++++++++++++++++++++++++++++++++
+ src/xwayland-scale.c       |  566 ++++++++
  src/xwayland-unmanaged.c   |   53 +-
  src/xwayland.c             |  358 ++++-
- 28 files changed, 4900 insertions(+), 132 deletions(-)
+ 28 files changed, 4958 insertions(+), 132 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -225,10 +229,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..7ba140f
+index 0000000..5b050eb
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,156 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -309,6 +313,8 @@ index 0000000..7ba140f
 +void win4wine_user_input(uint32_t button);
 +/* Whether Wine, not labwc, chooses the window to activate after VIEW unmaps */
 +bool win4wine_activates_next(struct view *view);
++/* The active window VIEW went and Wine chooses the next: unless its process ended */
++void win4wine_await_next(struct view *view);
 +/* Whether Wine's request to activate frame VIEW came too late (focus moved on) */
 +bool win4wine_late_activation(struct view *view);
 +/* Whether Wine's request to activate VIEW came before it mapped (kept for its map) */
@@ -373,6 +379,7 @@ index 0000000..7ba140f
 +static inline bool win4wine_activation_before_map(struct view *view) { return false; }
 +static inline bool win4wine_unmanaged_keeps_keyboard(struct wlr_xwayland_surface *xsurface) { return false; }
 +static inline bool win4wine_activates_next(struct view *view) { return false; }
++static inline void win4wine_await_next(struct view *view) {}
 +static inline bool win4wine_margin(struct view *view, struct border *margin) { return false; }
 +static inline bool win4wine_client_maximizes(struct view *view) { return false; }
 +static inline void win4wine_set_workareas(const struct wlr_box *areas, size_t count) {}
@@ -1239,7 +1246,7 @@ index 65416ca..2cb001c 100644
  ssd_get_corner_width(void)
  {
 diff --git a/src/view-impl-common.c b/src/view-impl-common.c
-index 0731122..d933554 100644
+index 0731122..5e4a421 100644
 --- a/src/view-impl-common.c
 +++ b/src/view-impl-common.c
 @@ -6,6 +6,7 @@
@@ -1262,7 +1269,7 @@ index 0731122..d933554 100644
  	view_update_title(view);
  	view_update_app_id(view);
  	if (!view->been_mapped) {
-@@ -64,8 +68,14 @@ view_impl_unmap(struct view *view)
+@@ -64,8 +68,15 @@ view_impl_unmap(struct view *view)
  {
  	struct server *server = view->server;
  	if (view == server->active_view) {
@@ -1270,6 +1277,7 @@ index 0731122..d933554 100644
 +		if (win4wine_activates_next(view)) {
 +			/* Wine activates the next window itself, as Windows does */
 +			seat_focus_surface(&server->seat, NULL);
++			win4wine_await_next(view);
 +		} else {
 +			desktop_focus_topmost_view(server);
 +		}
@@ -1462,10 +1470,10 @@ index cc5af20..3b3909f 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..2ff4235
+index 0000000..b7c0788
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3422 @@
+@@ -0,0 +1,3476 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1603,6 +1611,8 @@ index 0000000..2ff4235
 +	uint32_t next_native;
 +	char *windows_text, *geometry_text, *tiled_text, *classes_text, *pids_text, *hung_text;
 +	struct wl_event_source *ping_source; /* runs while a window owes an answer */
++	struct wl_event_source *next_source; /* runs while Wine owes the next window */
++	pid_t gone_pid;             /* of the active window that went (win4wine_await_next) */
 +	unsigned int snapping_seq;
 +	int cascade_slot;           /* the last default-window slot (cascade) */
 +	bool dock_moved;            /* the taskbar changed: the work area follows */
@@ -4389,6 +4399,58 @@ index 0000000..2ff4235
 +	default:
 +		return false;
 +	}
++}
++
++static bool
++process_ended(pid_t pid)
++{
++	char path[64], state = 0;
++	snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return errno == ENOENT;
++	}
++	/* "PID (NAME) STATE ...": NAME may have spaces and brackets */
++	char text[256];
++	size_t size = fread(text, 1, sizeof(text) - 1, f);
++	fclose(f);
++	text[size] = '\0';
++	char *end = strrchr(text, ')');
++	if (end && end[1] == ' ') {
++		state = end[2];
++	}
++	return state == 'Z' || state == 'X';
++}
++
++/*
++ * Wine named no next window. A program that was killed or crashed did not
++ * live to choose one, and wineserver does not: no window was active, and
++ * Windows key shortcuts went nowhere until a click.
++ */
++#define NEXT_WAIT_MS 500
++
++static int
++choose_next(void *unused)
++{
++	if (!keyboard_taken() && w.server->input_mode == LAB_INPUT_STATE_PASSTHROUGH
++			&& process_ended(w.gone_pid)) {
++		desktop_focus_topmost_view(w.server);
++	}
++	return 0;
++}
++
++void
++win4wine_await_next(struct view *view)
++{
++	pid_t pid = view->type == LAB_XWAYLAND_VIEW ? xwayland_surface_from_view(view)->pid : 0;
++	if (pid <= 0) {
++		return;
++	}
++	w.gone_pid = pid;
++	if (!w.next_source) {
++		w.next_source = wl_event_loop_add_timer(w.server->wl_event_loop, choose_next, NULL);
++	}
++	wl_event_source_timer_update(w.next_source, NEXT_WAIT_MS);
 +}
 +
 +/*
