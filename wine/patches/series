@@ -526,3 +526,4 @@ win2k/win32u-external-win2k-inactive-press.patch
 wine-fixes/advapi32-installapplication.patch
 win7-shell/rundll32-shell32-open-with.patch
 win7-shell/ntdll-win7-windowsshell-manifest-context.patch
+wine-fixes/kernelbase-user-classes-root.patch

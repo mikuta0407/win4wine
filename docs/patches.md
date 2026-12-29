@@ -145,6 +145,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `comctl32-syslink-other-attributes` | comctl32: SysLink のリンクに `href` と `id` 以外の属性があっても、リンクとして扱う | なし |
 | `win32u-drawcaptiontemp-return` | win32u: `DrawCaptionTemp` が、文字（DC_TEXT）が幅に収まるかどうかを返す（収まらなければ FALSE）。前は常に FALSE で、Windows 2000 のタスク バーがどのボタンも「題名が切れている」とみなしていた（Windows 2000 SP4 の VM と同じ値になることを `tests/drawcaptiontemp-return.c` で確かめた） | なし |
 | `advapi32-installapplication` | advapi32: `InstallApplication`（グループ ポリシーで配布されたソフトを入れる公開 API）が、配布が無いときの `CS_E_PACKAGE_NOTFOUND` を返す（Windows 7 で `tests/install-application.c` の値と同じ）。前は未実装で、Windows 7 の Explorer が、関連付けのないファイルを開くと落ちていた | すべて |
+| `kernelbase-user-classes-root` | kernelbase: `HKEY_CLASSES_ROOT` に、利用者の `HKCU\Software\Classes` を `HKLM\Software\Classes` に重ねて見せる（文書どおり）。読み取りと一覧は利用者のものが先、値は利用者のキーがあればそこへ、新しいキーは `HKLM` へ書く。前は `HKLM` だけで、Windows 7 の「この種類のファイルを開くときは、選択したプログラムをいつも使う」が次から効かなかった。COM のクラスの検索は変えていない（`tests/classes-root.c` の結果が Windows 7 と同じ） | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 
