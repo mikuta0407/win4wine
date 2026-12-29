@@ -526,3 +526,9 @@ win2k/win32u-external-win2k-inactive-press.patch
 wine-fixes/advapi32-installapplication.patch
 win7-shell/rundll32-shell32-open-with.patch
 win7-shell/ntdll-win7-windowsshell-manifest-context.patch
+console/conhost-scroll-beyond-buffer.patch
+shell-base/server-external-last-press-foreground.patch
+printing/winspool-changed-queues-at-start.patch
+wine-fixes/comdlg32-documents-folder.patch
+display/winex11-win32u-flush-direct-drawing.patch
+window/winex11-external-own-move-loop.patch

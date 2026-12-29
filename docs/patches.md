@@ -145,6 +145,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `comctl32-syslink-other-attributes` | comctl32: SysLink のリンクに `href` と `id` 以外の属性があっても、リンクとして扱う | なし |
 | `win32u-drawcaptiontemp-return` | win32u: `DrawCaptionTemp` が、文字（DC_TEXT）が幅に収まるかどうかを返す（収まらなければ FALSE）。前は常に FALSE で、Windows 2000 のタスク バーがどのボタンも「題名が切れている」とみなしていた（Windows 2000 SP4 の VM と同じ値になることを `tests/drawcaptiontemp-return.c` で確かめた） | なし |
 | `advapi32-installapplication` | advapi32: `InstallApplication`（グループ ポリシーで配布されたソフトを入れる公開 API）が、配布が無いときの `CS_E_PACKAGE_NOTFOUND` を返す（Windows 7 で `tests/install-application.c` の値と同じ）。前は未実装で、Windows 7 の Explorer が、関連付けのないファイルを開くと落ちていた | すべて |
+| `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -192,6 +193,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-end-menu-of-minimized-window` | win32u: 窓を最小化したら、その窓（子の窓を含む）が開いたメニューを閉じる。メニューを開いたまま Win+D を押すと、メニューだけがデスクトップに残り、次のメニューも開けなかった。Windows 7 SP1 で、Win+D では閉じ、ほかの窓が開くだけ（Win+E）では閉じないことを確認 | 外部シェル |
 | `ntdll-program-windows-version` | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
 | `win32u-external-layered-shadow` | win32u: 合成のない X11 では、`UpdateLayeredWindow` のウィンドウの半透明の影を描かない。前は黒い帯になっていた（Windows 7 の付箋、ペイントとワードパッドのリボンのメニュー）。全体が半透明の絵（ドラッグ中のアイコン）は今までどおり | 外部シェルの X11 のセッション（Wayland は影を合成する） |
+| `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 
@@ -225,6 +227,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-unplugged-monitor-windows` | win32u: モニターが無くなったら、その上にあった窓を残ったモニターの同じ位置へ移す（最大化した窓はその作業領域へ）。最小化した窓は、元に戻すときに移す。Linux の窓は bridge-wm が移す | 外部シェル |
 | `win32u-external-maximized-on-one-monitor` | win32u: 最大化した窓の枠の外側を、その窓のあるモニターの端で切る（Vista 以降の Windows と同じ。本物の XP と 2000 では隣に見えていた）。前はモニターが 2 台のとき、隣のモニターに 8 ピクセルほど見えていた（Linux の窓の枠も） | 外部シェル、モニター 2 台以上 |
 | `win32u-external-host-modes-saved` | win32u: Linux 側（`xrandr`、Linux の画面の設定、モニターの抜き差し）で変わったモードを、レジストリの保存された設定にも書く。Windows 2000 のタスクバーは保存されたモードへの変更にだけついていく（本物も同じ。ゲームなどの一時的な変更では動かない）ので、前は Linux 側で解像度を変えると元の位置に残った。画面を元に戻すゲーム（`ChangeDisplaySettings(NULL)`）も、前はセッションの始めの解像度に戻していた。プログラム自身の変更から 3 秒以内の知らせは数えない | 外部シェル |
+| `winex11-win32u-flush-direct-drawing` | win32u, winex11: 窓のサーフェスを持たない窓（Direct3D、OpenGL、WPF など）に GDI で描いたものを、プログラムが待ちに入るときに X サーバーへ送る。送る前の描画が残り、タイトル バーが描きかけになっていた。`tests/direct-drawing.c` で確かめた（LunaticOS L0013） | なし |
 
 ### `window`: ウィンドウの配置と動き
 
@@ -250,6 +253,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-winex11-external-maximize-in-one-step` | win32u・winex11: 最大化・復元した窓は、描き終わってから位置・大きさと中身をまとめて画面に出す。前は真っ白や描きかけの窓全体を 4〜5 回送っていた。待つのは `win32u-external-hold-unpainted-surface` と同じ 300 ms まで | 外部シェル |
 | `win32u-external-no-half-painted-window-at-setcursor` | win32u: カーソルを同じ形に設定し直しても、描く予定の残っている窓はまだ画面に出さない。ポインターの下で窓の大きさが変わると、描きかけの窓が一瞬見えていた（`tests/cursor-while-drawing.c`） | 外部シェル |
 | `win32u-winex11-external-live-border-drag` | win32u・winex11: 枠をドラッグして大きさを変えるとき、前の絵を新しい大きさに合わせてすぐ出す（枠とタイトルバーのボタンは新しい端に、間は隣の画素を延ばす）。縮めるときは絵が画面に出てから窓を縮め、それまで古い端は隠す。背景は描くときに消し、100 ms 描いていなければその場で描く。前は伸びた部分が描かれるまで白く、XP のフォルダーのサイドバーとロゴがちらついた。X サーバーでは（Xwayland を除く）、画面に見せる大きさとプログラムに知らせる大きさを分ける。画面には、最後に描いた絵をポインターの位置に合わせた大きさで 12 ms ごとに出し（プログラムが描いている途中でも）、プログラムには、前の大きさの処理が終わって 40 ms 後か、メッセージが無いときに知らせる。大きさを変えるとマウスの捕捉を放すプログラム（XP のタスク マネージャ）でも、枠が最後までポインターに付いてくる | 外部シェル |
+| `winex11-external-own-move-loop` | winex11: X11 のセッションでは、WM が `_NET_WM_MOVERESIZE` に応じるときも、Windows のプログラムの窓は Win32 の処理で動かし、大きさを変える（端への吸着と、枠と中身を一緒に動かす処理のため）。WM は、Firefox のように自分でタイトル バーを描く Linux のプログラムのために応じる（LunaticOS L0056） | あり |
 
 ### `text-gdi`: 文字と GDI の画素
 
@@ -598,6 +602,7 @@ winspool を CUPS のキュー、ジョブ、設定に合わせるものです�
 | `winspool-load-printers-outside-dllmain` | winspool: DLL の読み込み（DllMain）ではプリンターを読み込まず、別スレッドか最初のプリンターの呼び出しで 1 回だけ読み込む。前はローダーのロックを持ったまま、ほかのプロセスが持つミューテックスを無期限に待ち、CUPS の応答も待っていた（その間、ほかのスレッドは DLL を読み込めない）。読み込み直後の EnumPrinters の結果は前と同じ（`tests/print-list.c`）。`winspool-no-network-look-at-start` の続き | なし |
 | `winspool-cups-without-varargs` | winspool: `httpAssembleURIf` を使わず、`httpSetTimeout` は無くてもよいことにする。Box64 0.4.4 がこの 2 つを ARM64 の libcups に渡せず、CUPS を全く使えなかった（ARM64 で印刷できなかった） | なし |
 | `wineps-cff-outlines` | wineps: CFF の輪郭を持つ OpenType フォント（Noto Sans CJK など）の字を印刷する。前は `glyf` テーブルしか読まず、字が幅だけの空白になった（XP のメモ帳の既定のフォントがこのフォントで代用されると、白紙が出た） | なし |
+| `winspool-changed-queues-at-start` | winspool: ほかのプログラムがプリンターを読み込んだ後でも、CUPS のキューが変わっていれば、起動したプログラムが読み込み直す。印刷できるプログラムが動いている間は、足したプリンターが出ず、消したプリンターが残っていた。CUPS が答えないときは 0.5 秒で諦める（LunaticOS L0058） | なし |
 
 ### `settings`: シェルの設定を Linux へ
 
@@ -661,6 +666,7 @@ Windows のタスク マネージャーに、Linux のプロセス、アプリ�
 | `conhost-rundll32-windows-property-sheet` | conhost・rundll32: コンソールの「プロパティ」と「既定値」を、各 Windows の console.dll の画面にする（前は Wine の別の画面）。conhost が rundll32 を補助のプロセスとして起動し（7 は 64 ビット、ほかは 32 ビット）、戻ってきたフォント・色・大きさ・位置・履歴などを窓に反映する。画面を開いている間もコンソールは止まらない。保存は Windows と同じレジストリの値で、フォントの大きさがピクセルで書かれた印に `Win4WineFontPixels` を使う。console.dll が無い prefix では前と同じ Wine の画面。ショートカットから開いた窓の設定も、.lnk ではなくレジストリに保存される | 外部シェル |
 | `gdi32-win32u-console-font-list` | gdi32・win32u: `conhost-rundll32-windows-property-sheet` の画面のフォントの一覧に要るもの。`SetFontEnumeration` を足し、ラスター フォントの列挙に NTM_NONNEGATIVE_AC を付け（無いと大きさの一覧が空になる）、Windows 7 のシェルでも日本語の OEM_FIXED_FONT を Terminal にする（前は MS ゴシックに落ち、大きさが 1 つしか出なかった） | 外部シェル（`SetFontEnumeration` は常に） |
 | `kernelbase-windows-codepage-names` | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
+| `conhost-scroll-beyond-buffer` | conhost: `ScrollConsoleScreenBuffer` の範囲と移動先が画面バッファーからはみ出したら、文書のとおりに切り取る。前は失敗し、XP のコマンド プロンプトの `cls` で文字が消えなかった。`tests/console-scroll.c` で確かめた（LunaticOS L0055） | なし |
 
 ### `speed`: 速さ
 

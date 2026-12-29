@@ -1,0 +1,221 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11, win32u: what is drawn directly to a window is sent when the program goes idle
+
+Purpose: the captions of Direct3D and OpenGL windows, WPF's among them,
+no longer stay half painted when the window gains or loses the focus.
+Windows behavior: what a program has drawn is on the screen by the time
+it waits for messages.
+Wine before: win32u flushes the window surfaces whenever a thread goes
+idle, but a window with a client window for OpenGL or Direct3D (and an
+embedded one) has no surface: GDI draws straight to its X window, frame
+included, and the requests wait in gdi_display's buffer. The driver sent
+them in ProcessEvents, which win32u calls only while X events are pending
+(QS_DRIVER), so they stayed there until the next event or until the
+16 KB buffer was full, which cut a caption off in its middle. Creating a
+memory DC flushed too, which hid some of it; winex11-external-gc-flush took that out.
+Change: a DC that drew without a surface is noted when it is released,
+and the flush of the surfaces then calls the new driver function
+FlushDrawing, an XFlush of gdi_display in winex11. The flush before a wait for
+input (flush_painted_window_surfaces) does the same. One flush for each time
+the program goes idle, and none for programs whose windows have surfaces.
+Evidence: tests/direct-drawing.c, an OpenGL window that fills parts of
+its client area and frame and goes idle, read by a second process:
+before, 20 of 20 rounds missing in both with the opt-in, 13 (client area)
+and 20 (frame) of 20 without it; after, none. A .NET 10 WPF window switched
+60 times on the bench: 30 half painted captions before, none after.
+Not changed: such a window can still show the classic frame for a moment
+under the themed one (nc-activate-flash.c "gl": 0.1% of the samples).
+Holding this flush back during the paint, as win32u-external-no-half-painted-window-at-setcursor does for surfaces, did
+not lower it, so it comes from requests that the paint itself sends.
+Scope: every window drawn to directly; no opt-in. A DC that a program
+keeps and never releases (CS_OWNDC) is not noted.
+Upstream: good: general and small, the case a Win32 probe shows on Wine 11
+without the opt-in; the probe can become a test.
+---
+ dlls/win32u/dce.c         | 18 ++++++++++++++++++
+ dlls/win32u/driver.c      |  6 ++++++
+ dlls/winex11.drv/event.c  | 10 ++++++++++
+ dlls/winex11.drv/init.c   |  1 +
+ dlls/winex11.drv/x11drv.h |  1 +
+ include/wine/gdi_driver.h |  3 ++-
+ 6 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 13d470d..0b5c440 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -55,8 +55,11 @@ struct dce
+     RECT        vis_win_rect;
+     RECT        vis_top_rect;
+     UINT        vis_change;    /* changed when the kept answer is dropped */
++    BOOL        direct;        /* no window surface: the driver draws directly to the window */
+ };
+ 
++static LONG direct_drawing;  /* a DC without a surface was released since the last flush */
++
+ /* changed when all kept visible regions are to be asked for again */
+ static LONG vis_rgn_serial;
+ 
+@@ -1642,6 +1645,14 @@ void register_window_surface( struct window_surface *old, struct window_surface
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+ 
++/* windows without a surface (OpenGL, Direct3D, embedded ones): their drawing
++ * may still wait in the driver, which has nothing else to send it */
++static void flush_direct_drawing(void)
++{
++    if (ReadNoFence( &direct_drawing ) && InterlockedExchange( &direct_drawing, FALSE ))
++        user_driver->pFlushDrawing();
++}
++
+ /*******************************************************************
+  *           flush_window_surfaces
+  *
+@@ -1652,6 +1663,7 @@ void flush_window_surfaces( BOOL idle )
+     static DWORD last_idle;
+     DWORD now;
+     struct window_surface *surface;
++    BOOL flush = FALSE;
+ 
+     pthread_mutex_lock( &surfaces_lock );
+     now = NtGetTickCount();
+@@ -1661,8 +1673,10 @@ void flush_window_surfaces( BOOL idle )
+ 
+     LIST_FOR_EACH_ENTRY( surface, &window_surfaces, struct window_surface, entry )
+         window_surface_flush( surface );
++    flush = TRUE;
+ done:
+     pthread_mutex_unlock( &surfaces_lock );
++    if (flush) flush_direct_drawing();
+ }
+ 
+ /*******************************************************************
+@@ -1682,6 +1696,7 @@ void flush_painted_window_surfaces(void)
+         if (!has_paint_pending( surface->hwnd )) window_surface_flush( surface );
+     }
+     pthread_mutex_unlock( &surfaces_lock );
++    flush_direct_drawing();
+ }
+ 
+ /***********************************************************************
+@@ -1909,6 +1924,7 @@ static void update_visible_region( struct dce *dce )
+     }
+ 
+     if (!surface) SetRectEmpty( &top_rect );
++    dce->direct = !surface;
+     set_visible_region( dce->hdc, vis_rgn, &win_rect, &top_rect, surface );
+     if (surface) window_surface_release( surface );
+ }
+@@ -2011,6 +2027,7 @@ static struct dce *alloc_dce(void)
+     dce->count     = 1;
+     dce->vis_rgn    = 0;
+     dce->vis_change = 0;
++    dce->direct     = FALSE;
+ 
+     set_dc_dce( dce->hdc, dce );
+     return dce;
+@@ -2279,6 +2296,7 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+     dce = get_dc_dce( hdc );
+     if (dce && dce->count && dce->hwnd)
+     {
++        if (dce->direct) InterlockedExchange( &direct_drawing, TRUE );
+         if (!(dce->flags & DCX_NORESETATTRS)) set_dce_flags( dce->hdc, DCHF_RESETDC );
+         if (end_paint || (dce->flags & DCX_CACHE)) delete_clip_rgn( dce );
+         if (dce->flags & DCX_CACHE)
+diff --git a/dlls/win32u/driver.c b/dlls/win32u/driver.c
+index 60aba70..bf42cdf 100644
+--- a/dlls/win32u/driver.c
++++ b/dlls/win32u/driver.c
+@@ -797,6 +797,10 @@ static BOOL nulldrv_ProcessEvents( DWORD mask )
+     return FALSE;
+ }
+ 
++static void nulldrv_FlushDrawing(void)
++{
++}
++
+ static void nulldrv_ReleaseDC( HWND hwnd, HDC hdc )
+ {
+ }
+@@ -1285,6 +1289,7 @@ static const struct user_driver_funcs lazy_load_driver =
+     loaderdrv_FlashWindowEx,
+     loaderdrv_GetDC,
+     nulldrv_ProcessEvents,
++    nulldrv_FlushDrawing,
+     nulldrv_ReleaseDC,
+     nulldrv_ScrollDC,
+     nulldrv_SetCapture,
+@@ -1384,6 +1389,7 @@ void __wine_set_user_driver( const struct user_driver_funcs *funcs, UINT version
+     SET_USER_FUNC(FlashWindowEx);
+     SET_USER_FUNC(GetDC);
+     SET_USER_FUNC(ProcessEvents);
++    SET_USER_FUNC(FlushDrawing);
+     SET_USER_FUNC(ReleaseDC);
+     SET_USER_FUNC(ScrollDC);
+     SET_USER_FUNC(SetCapture);
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index 15a9aeb..ea57c5e 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -509,6 +509,16 @@ static int check_fd_events( int fd, int events )
+     return pfd.revents;
+ }
+ 
++/***********************************************************************
++ *           FlushDrawing   (X11DRV.@)
++ *
++ * Send what was drawn directly to windows, which waits in the request buffer.
++ */
++void X11DRV_FlushDrawing(void)
++{
++    XFlush( gdi_display );
++}
++
+ /***********************************************************************
+  *           ProcessEvents   (X11DRV.@)
+  */
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 2c5ea8e..d73fc27 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -714,6 +714,7 @@ static const struct user_driver_funcs x11drv_funcs =
+     .pFlashWindowEx = X11DRV_FlashWindowEx,
+     .pGetDC = X11DRV_GetDC,
+     .pProcessEvents = X11DRV_ProcessEvents,
++    .pFlushDrawing = X11DRV_FlushDrawing,
+     .pReleaseDC = X11DRV_ReleaseDC,
+     .pScrollDC = X11DRV_ScrollDC,
+     .pSetCapture = X11DRV_SetCapture,
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index a30fe59..fd4da1f 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -774,6 +774,7 @@ extern void ungrab_clipping_window(void);
+ extern void move_resize_window( HWND hwnd, int dir, POINT pos );
+ extern void X11DRV_InitKeyboard( Display *display );
+ extern BOOL X11DRV_ProcessEvents( DWORD mask );
++extern void X11DRV_FlushDrawing(void);
+ 
+ typedef int (*x11drv_error_callback)( Display *display, XErrorEvent *event, void *arg );
+ 
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index 5f3314f..d8a8e9a 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -218,7 +218,7 @@ struct gdi_dc_funcs
+ };
+ 
+ /* increment this when you change the DC function table */
+-#define WINE_GDI_DRIVER_VERSION 108
++#define WINE_GDI_DRIVER_VERSION 109
+ 
+ #define GDI_PRIORITY_NULL_DRV        0  /* null driver */
+ #define GDI_PRIORITY_FONT_DRV      100  /* any font driver */
+@@ -429,6 +429,7 @@ struct user_driver_funcs
+     void    (*pFlashWindowEx)(FLASHWINFO*);
+     void    (*pGetDC)(HDC,HWND,HWND,const RECT *,const RECT *,DWORD);
+     BOOL    (*pProcessEvents)(DWORD);
++    void    (*pFlushDrawing)(void);
+     void    (*pReleaseDC)(HWND,HDC);
+     BOOL    (*pScrollDC)(HDC,INT,INT,HRGN);
+     void    (*pSetCapture)(HWND,UINT);

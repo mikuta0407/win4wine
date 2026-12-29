@@ -1,0 +1,97 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comdlg32: a first Save As opens in the documents folder
+
+Purpose: Save As of XP's Backup and Notepad opens in My Documents, not where the program is.
+XP behavior: without a folder from the program or an earlier dialog, the current directory is
+taken only if it holds files of the filter type, else the documents folder (as
+documented for lpstrInitialDir). XP's Notepad, which starts in the user's folder, saves to
+My Documents, so "All files" further down the list does not count.
+Wine before: every filter counted, and "*.*" fits every folder; a list ("*.a;*.b") was looked
+up as one name. Where nothing fitted, the test for the documents folder was the wrong way round
+and gave the current directory again.
+Change: only the selected filter counts, each of its patterns on its own; the test is right.
+Evidence: Backup and Notepad on the bench open in H:\ (My Documents), before in C:\xp\backup.
+Scope: every program's file dialogs without a folder of their own.
+Upstream: maybe: the reversed test is a plain bug; the selected filter is inferred from XP's Notepad
+---
+ dlls/comdlg32/filedlg.c | 41 ++++++++++++++++++++---------------------
+ 1 file changed, 20 insertions(+), 21 deletions(-)
+
+diff --git a/dlls/comdlg32/filedlg.c b/dlls/comdlg32/filedlg.c
+index 0517e75..ef43fe7 100644
+--- a/dlls/comdlg32/filedlg.c
++++ b/dlls/comdlg32/filedlg.c
+@@ -1769,53 +1769,52 @@ static LRESULT FILEDLG95_InitControls(HWND hwnd)
+           }
+       }
+ 
+-      /* 5. win98+ and win2000+ if any files of specified filter types in
++      /* 5. win98+ and win2000+ if any files of the selected filter type in
+             current directory, use it                                      */
+       if (win98plus && !handledPath && fodInfos->filter && *fodInfos->filter) {
+ 
+          LPCWSTR lpstrPos = fodInfos->filter;
++         DWORD index = max( fodInfos->ofnInfos->nFilterIndex, 1 );
++         WCHAR *patterns, *pattern, *next;
+          WIN32_FIND_DATAW FindFileData;
+          HANDLE hFind;
+ 
+-         while (1)
++         /* filter is a list...  title\0ext;ext\0......\0\0 */
++         while (*lpstrPos)
+          {
+-           /* filter is a list...  title\0ext\0......\0\0 */
+-
+-           /* Skip the title */
+-           if(! *lpstrPos) break;	/* end */
++           lpstrPos += lstrlenW(lpstrPos) + 1; /* Skip the title */
++           if (!*lpstrPos || !--index) break;
+            lpstrPos += lstrlenW(lpstrPos) + 1;
++         }
+ 
+-           /* See if any files exist in the current dir with this extension */
+-           if(! *lpstrPos) break;	/* end */
+-
+-           hFind = FindFirstFileW(lpstrPos, &FindFileData);
+-
+-           if (hFind == INVALID_HANDLE_VALUE) {
+-               /* None found - continue search */
+-               lpstrPos += lstrlenW(lpstrPos) + 1;
+-
+-           } else {
+-
++         /* See if any files exist in the current dir with this extension */
++         patterns = wcsdup(lpstrPos);
++         for (pattern = patterns; pattern && *pattern && !handledPath; pattern = next)
++         {
++           if ((next = wcschr(pattern, ';'))) *next++ = 0;
++           while (*pattern == ' ') pattern++;
++           if ((hFind = FindFirstFileW(pattern, &FindFileData)) != INVALID_HANDLE_VALUE)
++           {
+                free(fodInfos->initdir);
+                fodInfos->initdir = malloc(MAX_PATH * sizeof(WCHAR));
+                GetCurrentDirectoryW(MAX_PATH, fodInfos->initdir);
+ 
+                handledPath = TRUE;
+                TRACE("No initial dir specified, but files of type %s found in current, so using it\n",
+-                 debugstr_w(lpstrPos));
++                 debugstr_w(pattern));
+                FindClose(hFind);
+-               break;
+            }
+          }
++         free(patterns);
+       }
+ 
+       /* 6. Win98+ and 2000+: Use personal files dir, others use current dir */
+       if (!handledPath && (win2000plus || win98plus)) {
+           fodInfos->initdir = malloc(MAX_PATH * sizeof(WCHAR));
+ 
+-          if (SHGetFolderPathW(hwnd, CSIDL_PERSONAL, 0, 0, fodInfos->initdir) == S_OK)
++          if (SHGetFolderPathW(hwnd, CSIDL_PERSONAL, 0, 0, fodInfos->initdir) != S_OK)
+           {
+-              if (SHGetFolderPathW(hwnd, CSIDL_DESKTOPDIRECTORY|CSIDL_FLAG_CREATE, 0, 0, fodInfos->initdir) == S_OK)
++              if (SHGetFolderPathW(hwnd, CSIDL_DESKTOPDIRECTORY|CSIDL_FLAG_CREATE, 0, 0, fodInfos->initdir) != S_OK)
+               {
+                   /* last fallback */
+                   GetCurrentDirectoryW(MAX_PATH, fodInfos->initdir);
