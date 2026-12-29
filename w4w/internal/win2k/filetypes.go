@@ -223,6 +223,8 @@ func typesText(hivecls, mshtml, presentText, lang string) string {
 	}
 	if hivecls != "" {
 		names(xpreg.HiveEntries(hivecls, "HKCR", classes, xpreg.Options{}))
+		// A file of a type without a program: opening it asks for one.
+		add(xpreg.HiveEntries(hivecls, "HKCR", []string{"Unknown"}, xpreg.Options{}))
 		// There is no font viewer (fontview.exe).
 		fromINF(hivecls, hiveTypes, xpreg.Options{Exclude: []string{`fonfile\shell`, `otffile\shell`, `ttcfile\shell`,
 			`ttffile\shell`, `SoundRec\DefaultIcon`}})

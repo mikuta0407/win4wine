@@ -51,7 +51,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 18
+	VERSION = 19
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -454,15 +454,20 @@ func (p *prefix) registerFileTypes(assets string) {
 			keys = append(append(keys, missing...), t.class)
 		}
 	}
-	if len(keys) == 0 {
-		return
-	}
+	// A file of a type without a program: opening it asks for one.
+	keys = append(keys, "Unknown")
 	paint := `C:\reactos\apps\mspaint.exe`
-	p.regeditAll("types.reg", []string{xpreg.HiveEntries(text, "HKCR", keys, xpreg.Options{Renames: []xpreg.Rename{
+	types := xpreg.HiveEntries(text, "HKCR", keys, xpreg.Options{Renames: []xpreg.Rename{
 		// The image viewer is not extracted: Paint opens the pictures.
 		{Old: `rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1`, New: paint + ` "%1"`},
 		{Old: `%SystemRoot%\system32\mspaint.exe`, New: paint},
-	}})})
+	}})
+	// The programs it offers.
+	for _, program := range []string{`C:\windows\system32\notepad.exe`, `C:\reactos\apps\wordpad.exe`, paint} {
+		types += `[HKEY_CLASSES_ROOT\Applications\` + program[strings.LastIndex(program, `\`)+1:] + `\shell\open\command]` + "\r\n" +
+			`@="` + strings.ReplaceAll(program, `\`, `\\`) + ` \"%1\""` + "\r\n\r\n"
+	}
+	p.regeditAll("types.reg", []string{types})
 }
 
 func (p *prefix) network(assets string) {
