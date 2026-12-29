@@ -149,6 +149,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `kernelbase-user-classes-root` | kernelbase: `HKEY_CLASSES_ROOT` に、利用者の `HKCU\Software\Classes` を `HKLM\Software\Classes` に重ねて見せる（文書どおり）。読み取りと一覧は利用者のものが先、値は利用者のキーがあればそこへ、新しいキーは `HKLM` へ書く。前は `HKLM` だけで、Windows 7 の「この種類のファイルを開くときは、選択したプログラムをいつも使う」が次から効かなかった。COM のクラスの検索は `combase-ole32-user-classes`（`tests/classes-root.c` の結果が Windows 7 と同じ） | すべて |
 | `combase-ole32-user-classes` | combase・ole32: 利用者だけに登録された COM のクラス（`HKCU\Software\Classes`）も使う。前は `HKLM` だけを自分で開いていた。レジストリの関数に任せる（`kernelbase-user-classes-root`）。Windows Vista 以降は、昇格した管理者のプログラムには利用者の分を見せないが、ここでは区別しない | すべて |
 | `comctl32-dsa-deleteitem` | comctl32: `DSA_DeleteItem` の戻り値を TRUE / FALSE にし、余りが増分を超えたときだけ、増分ずつ縮める。空になった配列のメモリは残る（`tests/dsa.c` の値が XP と同じ）。前は最後の項目を消すと大きさ 0 に縮め、その項目をまだ読む XP の shell32 が、関連付けのないファイルの「一覧からプログラムを選択する」で落ちていた | すべて |
+| `shell32-shell-link-data-blocks` | shell32: ショートカット（.lnk）を保存しても、読んだ追加データのブロックとフラグを残す。相対パスをフラグなしで書いてファイルを壊す不具合も直す。`IShellLinkDataList` の追加・取得・削除・SetFlags を実装（XP SP3 と Windows 7 SP1 で測定。`tests/link-blocks.c`） | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -669,6 +670,7 @@ Windows のタスク マネージャーに、Linux のプロセス、アプリ�
 | `gdi32-win32u-console-font-list` | gdi32・win32u: `conhost-rundll32-windows-property-sheet` の画面のフォントの一覧に要るもの。`SetFontEnumeration` を足し、ラスター フォントの列挙に NTM_NONNEGATIVE_AC を付け（無いと大きさの一覧が空になる）、Windows 7 のシェルでも日本語の OEM_FIXED_FONT を Terminal にする（前は MS ゴシックに落ち、大きさが 1 つしか出なかった） | 外部シェル（`SetFontEnumeration` は常に） |
 | `win32u-external-oem-raster-fonts` | win32u: 文字セットに OEM_CHARSET（255）を指定すると、その文字セットのラスター フォントを高さ、幅の順で先に選び、選んだフォントの文字セットも 255 と答える（XP SP3 で測定。`tests/raster-charset.c`）。前は同じ高さの日本語のフォントを幅だけ変えて使い、128 と答えていたので、コンソールのプロパティのラスター フォントに 7x8 と 10x18 が余分に出ていた | 外部シェル |
 | `kernelbase-windows-codepage-names` | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
+| `conhost-external-shortcut-settings` | conhost・rundll32: ショートカットから開いたコンソールで、.lnk にあるコンソールの設定（フォント、色、レイアウトなど）を使う。プロパティの変更も、本物と同じく .lnk に保存する（XP・2000 は確認あり、Windows 7 は確認なし）。ReactOS の設定画面はショートカットを扱わないので、レジストリに保存したものを優先する | 外部シェル |
 
 ### `speed`: 速さ
 

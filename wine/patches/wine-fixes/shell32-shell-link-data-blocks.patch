@@ -1,0 +1,278 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Keep the data blocks of a shell link, and implement IShellLinkDataList
+
+Purpose: saving a shortcut does not damage it, and programs can keep data in
+it (the console's property sheet does).
+Windows behavior: a saved link has the blocks and flags that it was loaded
+with; the environment variable path and the tracker's block go when the target
+is changed. AddDataBlock appends, CopyDataBlock and RemoveDataBlock take the
+first block of a signature, and removing one that is not there succeeds.
+Wine before: Load ignored the blocks and Save left them out. Save wrote the
+relative path without its flag, so that all that followed was read wrongly.
+AddDataBlock, RemoveDataBlock and SetFlags were stubs.
+Change: the blocks are kept in shlwapi's data block list, with the flags that
+do not follow from the link's fields.
+Evidence: tests/link-blocks.c on Windows XP SP3 and Windows 7 SP1.
+Not done: Windows also writes blocks of its own (tracker, special and known
+folder, property store). After a change of the target the special and known
+folder blocks and the second item list are left out here.
+Scope: all programs.
+---
+diff --git a/dlls/shell32/shelllink.c b/dlls/shell32/shelllink.c
+--- a/dlls/shell32/shelllink.c
++++ b/dlls/shell32/shelllink.c
+@@ -147,6 +147,8 @@
+  	LPWSTR        sProduct;
+  	LPWSTR        sComponent;
+ 	volume_info   volume;
++	DATABLOCK_HEADER *blocks; /* the extra data blocks, a list of shlwapi's */
++	DWORD         flags;    /* the flags that do not follow from the fields above */
+ 
+ 	BOOL          bDirty;
+         INT           iIdOpen;  /* id of the "Open" entry in the context menu */
+@@ -155,6 +157,17 @@
+ 	LPOLESTR      filepath; /* file path returned by IPersistFile::GetCurFile */
+ } IShellLinkImpl;
+ 
++#define SLDF_OF_FIELDS (SLDF_HAS_ID_LIST | SLDF_HAS_LINK_INFO | SLDF_HAS_NAME | SLDF_HAS_RELPATH | SLDF_HAS_WORKINGDIR | \
++                        SLDF_HAS_ARGS | SLDF_HAS_ICONLOCATION | SLDF_UNICODE | SLDF_HAS_LOGO3ID | SLDF_HAS_DARWINID)
++
++/* shlwapi exports these without a name; its headers do not have them */
++extern HRESULT WINAPI SHWriteDataBlockList(IStream *stream, DATABLOCK_HEADER *list);
++extern HRESULT WINAPI SHReadDataBlockList(IStream *stream, DATABLOCK_HEADER **list);
++extern void WINAPI SHFreeDataBlockList(DATABLOCK_HEADER *list);
++extern BOOL WINAPI SHAddDataBlock(DATABLOCK_HEADER **list, const DATABLOCK_HEADER *block);
++extern BOOL WINAPI SHRemoveDataBlock(DATABLOCK_HEADER **list, DWORD signature);
++extern DATABLOCK_HEADER * WINAPI SHFindDataBlock(DATABLOCK_HEADER *list, DWORD signature);
++
+ static inline IShellLinkImpl *impl_from_IShellLinkA(IShellLinkA *iface)
+ {
+     return CONTAINING_RECORD(iface, IShellLinkImpl, IShellLinkA_iface);
+@@ -721,7 +734,6 @@
+     ULONG    dwBytesRead;
+     BOOL     unicode;
+     HRESULT  r;
+-    DWORD    zero;
+ 
+     IShellLinkImpl *This = impl_from_IPersistStream(iface);
+ 
+@@ -762,7 +774,10 @@
+     This->sProduct = NULL;
+     free(This->sComponent);
+     This->sComponent = NULL;
+-        
++    SHFreeDataBlockList(This->blocks);
++    This->blocks = NULL;
++
++    This->flags = hdr.dwFlags & ~SLDF_OF_FIELDS;
+     This->wHotKey = hdr.wHotKey;
+     This->iIcoNdx = hdr.nIcon;
+     FileTimeToSystemTime (&hdr.CreationTime, &This->CreationTime);
+@@ -851,16 +866,10 @@
+     if( FAILED( r ) )
+         goto end;
+ 
+-    r = IStream_Read(stm, &zero, sizeof zero, &dwBytesRead);
+-    if( FAILED( r ) || zero || dwBytesRead != sizeof zero )
+-    {
+-        /* Some lnk files have extra data blocks starting with a
+-         * DATABLOCK_HEADER. For instance EXP_SPECIAL_FOLDER and an unknown
+-         * one with a 0xa0000003 signature. However these don't seem to matter
+-         * too much.
+-         */
+-        WARN("Last word was not zero\n");
+-    }
++    /* The extra data blocks, up to a zero. They are kept for Save and
++     * IShellLinkDataList; a damaged list does not make the shortcut unusable. */
++    if( FAILED( SHReadDataBlockList( stm, &This->blocks ) ) )
++        WARN("Failed to read the data blocks\n");
+ 
+     TRACE("OK\n");
+ 
+@@ -998,7 +1007,6 @@
+ {
+     LINK_HEADER header;
+     ULONG   count;
+-    DWORD   zero;
+     HRESULT r;
+ 
+     IShellLinkImpl *This = impl_from_IPersistStream(iface);
+@@ -1012,13 +1020,15 @@
+ 
+     header.wHotKey = This->wHotKey;
+     header.nIcon = This->iIcoNdx;
+-    header.dwFlags = SLDF_UNICODE;   /* strings are in unicode */
++    header.dwFlags = This->flags | SLDF_UNICODE;   /* strings are in unicode */
+     if( This->pPidl )
+         header.dwFlags |= SLDF_HAS_ID_LIST;
+     if( This->sPath )
+         header.dwFlags |= SLDF_HAS_LINK_INFO;
+     if( This->sDescription )
+         header.dwFlags |= SLDF_HAS_NAME;
++    if( This->sPathRel )
++        header.dwFlags |= SLDF_HAS_RELPATH;
+     if( This->sWorkDir )
+         header.dwFlags |= SLDF_HAS_WORKINGDIR;
+     if( This->sArgs )
+@@ -1079,11 +1089,8 @@
+     if( This->sComponent )
+         r = Stream_WriteAdvertiseInfo( stm, This->sComponent, EXP_DARWIN_ID_SIG );
+ 
+-    /* the last field is a single zero dword */
+-    zero = 0;
+-    r = IStream_Write( stm, &zero, sizeof zero, &count );
+-
+-    return S_OK;
++    /* the other data blocks and, as the last field, a single zero dword */
++    return SHWriteDataBlockList( stm, This->blocks );
+ }
+ 
+ /************************************************************************
+@@ -1209,6 +1216,20 @@
+ /**************************************************************************
+  *  IShellLinkA_QueryInterface
+  */
++/* The blocks that describe the target are not true for another one */
++static void remove_target_blocks( IShellLinkImpl *This )
++{
++    static const DWORD signatures[] =
++    {
++        EXP_SZ_LINK_SIG, EXP_SPECIAL_FOLDER_SIG, 0xa0000003 /* tracker */,
++        0xa000000b /* known folder */, 0xa000000c /* second item list */
++    };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(signatures); i++) SHRemoveDataBlock( &This->blocks, signatures[i] );
++    This->flags &= ~SLDF_HAS_EXP_SZ;
++}
++
+ static HRESULT WINAPI IShellLinkA_fnQueryInterface(IShellLinkA *iface, REFIID riid, void **ppvObj)
+ {
+     IShellLinkImpl *This = impl_from_IShellLinkA(iface);
+@@ -1644,6 +1665,7 @@
+     free(This->sProduct);
+     free(This->sComponent);
+     free(This->filepath);
++    SHFreeDataBlockList(This->blocks);
+ 
+     if (This->site)
+         IUnknown_Release( This->site );
+@@ -1731,6 +1753,7 @@
+ 
+     TRACE("(%p)->(pidl=%p)\n",This, pidl);
+ 
++    remove_target_blocks( This );
+     if( This->pPidl )
+         ILFree( This->pPidl );
+     This->pPidl = ILClone( pidl );
+@@ -1916,6 +1939,8 @@
+ 
+     TRACE("(%p)->(path=%s icon=%u)\n", This, debugstr_w(path), icon);
+ 
++    SHRemoveDataBlock( &This->blocks, EXP_SZ_ICON_SIG );
++    This->flags &= ~SLDF_HAS_EXP_ICON_SZ;
+     free(This->sIcoPath);
+     if (path)
+     {
+@@ -2110,6 +2135,8 @@
+         return S_FALSE;
+     }
+ 
++    remove_target_blocks( This );
++
+     free(This->sPath);
+     This->sPath = NULL;
+ 
+@@ -2202,36 +2229,38 @@
+ static HRESULT WINAPI
+ ShellLink_AddDataBlock( IShellLinkDataList* iface, void* pDataBlock )
+ {
+-    FIXME("(%p)->(%p): stub\n", iface, pDataBlock);
+-    return E_NOTIMPL;
++    IShellLinkImpl *This = impl_from_IShellLinkDataList(iface);
++
++    TRACE("%p %p\n", iface, pDataBlock);
++
++    if (!SHAddDataBlock( &This->blocks, pDataBlock )) return E_FAIL;
++    This->bDirty = TRUE;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI
+ ShellLink_CopyDataBlock( IShellLinkDataList* iface, DWORD dwSig, void** ppDataBlock )
+ {
+     IShellLinkImpl *This = impl_from_IShellLinkDataList(iface);
++    DATABLOCK_HEADER *item;
+     LPVOID block = NULL;
+     HRESULT r = E_FAIL;
+ 
+     TRACE("%p %08lx %p\n", iface, dwSig, ppDataBlock );
+ 
+-    switch (dwSig)
++    if (dwSig == EXP_DARWIN_ID_SIG && This->sComponent)
+     {
+-    case EXP_DARWIN_ID_SIG:
+-        if (!This->sComponent)
+-            break;
+         block = shelllink_build_darwinid( This->sComponent, dwSig );
+         r = S_OK;
+-        break;
+-    case EXP_SZ_LINK_SIG:
+-    case NT_CONSOLE_PROPS_SIG:
+-    case NT_FE_CONSOLE_PROPS_SIG:
+-    case EXP_SPECIAL_FOLDER_SIG:
+-    case EXP_SZ_ICON_SIG:
+-        FIXME("valid but unhandled datablock %08lx\n", dwSig);
+-        break;
+-    default:
+-        ERR("unknown datablock %08lx\n", dwSig);
++    }
++    else if ((item = SHFindDataBlock( This->blocks, dwSig )))
++    {
++        if ((block = LocalAlloc( LMEM_FIXED, item->cbSize )))
++        {
++            memcpy( block, item, item->cbSize );
++            r = S_OK;
++        }
++        else r = E_OUTOFMEMORY;
+     }
+     *ppDataBlock = block;
+     return r;
+@@ -2240,15 +2269,19 @@
+ static HRESULT WINAPI
+ ShellLink_RemoveDataBlock( IShellLinkDataList* iface, DWORD dwSig )
+ {
+-    FIXME("(%p)->(%lu): stub\n", iface, dwSig);
+-    return E_NOTIMPL;
++    IShellLinkImpl *This = impl_from_IShellLinkDataList(iface);
++
++    TRACE("%p %08lx\n", iface, dwSig);
++
++    if (SHRemoveDataBlock( &This->blocks, dwSig )) This->bDirty = TRUE;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI
+ ShellLink_GetFlags( IShellLinkDataList* iface, DWORD* pdwFlags )
+ {
+     IShellLinkImpl *This = impl_from_IShellLinkDataList(iface);
+-    DWORD flags = 0;
++    DWORD flags = This->flags;
+ 
+     FIXME("(%p)->(%p): partially implemented\n", This, pdwFlags);
+ 
+@@ -2272,7 +2305,13 @@
+ static HRESULT WINAPI
+ ShellLink_SetFlags( IShellLinkDataList* iface, DWORD dwFlags )
+ {
+-    FIXME("(%p)->(%lu): stub\n", iface, dwFlags);
++    IShellLinkImpl *This = impl_from_IShellLinkDataList(iface);
++
++    TRACE("%p %#lx\n", iface, dwFlags);
++
++    /* the others say which fields the link has */
++    This->flags = dwFlags & ~SLDF_OF_FIELDS;
++    This->bDirty = TRUE;
+     return S_OK;
+ }
+ 
