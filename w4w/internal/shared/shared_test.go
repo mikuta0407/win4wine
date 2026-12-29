@@ -328,6 +328,19 @@ func TestLinuxApps(t *testing.T) {
 	check(t, p.Dir, programs+"Accessories/App.lnk", "app")
 }
 
+// The mark of the registered Linux commands goes with a switch, and only then.
+func TestShellVerbs(t *testing.T) {
+	p, a, b := templates(t)
+	mark := linuxAppsDir + "/shell-verbs.json"
+	use(t, p, "a", a)
+	put(t, p.Dir, map[string]string{mark: "{}"})
+	put(t, a, map[string]string{"drive_c/windows/x.dll": "a, new"})
+	use(t, p, "a", a)
+	check(t, p.Dir, mark, "{}")
+	use(t, p, "b", b)
+	check(t, p.Dir, mark, "(none)")
+}
+
 func TestImport(t *testing.T) {
 	p, a, b := templates(t)
 	old := filepath.Join(filepath.Dir(a), "old")

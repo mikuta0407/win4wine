@@ -30,7 +30,8 @@
  *
  * The session (session/supervisor.c) runs it once the shell is up. VERSION in
  * C:\xp\linux-apps\shell-verbs.json says what was registered; nothing is done
- * while it is current. A class that a program gave .iso or .desktop files stays theirs.
+ * while it is current; `w4w shared` removes the file when the shell changes.
+ * A class that a program gave .iso or .desktop files stays theirs.
  * The files come from .local/bridge ($WIN4WINE_BRIDGE for tests).
  *
  * bridge-wm/build.sh builds it into .local/bridge/shell-verbs. */

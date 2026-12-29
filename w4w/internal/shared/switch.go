@@ -733,6 +733,12 @@ func (p Prefix) finish() error {
 		if err := writeJSON(p.layer(todo.From, "deleted.json"), todo.Deleted); err != nil {
 			return err
 		}
+		// What session/shell-verbs.c registered can be gone with the shell
+		// that is left (XP's template has the same class): the next session
+		// registers it again.
+		if err := os.Remove(filepath.Join(p.Dir, linuxAppsDir, "shell-verbs.json")); err != nil && !os.IsNotExist(err) && !isNotDir(err) {
+			return err
+		}
 	}
 	if err := writeJSON(p.in("state.json"), state{todo.To}); err != nil {
 		return err

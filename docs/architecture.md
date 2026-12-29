@@ -536,6 +536,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （Web から来たファイルは何でも実行できるため）。`Type=Link` は `xdg-open` で開きます。
 - 「ファイル名を指定して実行」の Linux のコマンド: `linuxrun.dll`（`xp-explorer/helpers/linuxrun.c`。Windows 7 は `linuxrun64.dll`）を
   `ShellExecuteHooks` に登録します（XP は `w4w extras`、ほかは `session/shell-verbs.c`。Windows 7 では、ポリシー `EnableShellExecuteHooks` も要ります）。
+  同じクラスが XP のテンプレートにもあり、シェルを替えると登録が消えることがあるので、`w4w shared` は切り替えのたびに登録済みの印（`shell-verbs.json`）を消し、次のセッションが登録し直します。
   Windows に無い名前だけを `linux-launch.exe --run` に渡し、隣の `run-command`（`linux-apps --run` を呼ぶスクリプト）が探して起動します。
   `linux-launch.exe` が 3 で終わると「無かった」で、シェルがいつものエラーを出します。シェル以外のプロセスでは何もしません。
 - マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
