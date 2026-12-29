@@ -129,7 +129,7 @@ static void try_change(void)
     char *problem = NULL;
     if (strcmp(s->change[1]->str, s->change[2]->str)) {
         w2k_set_message(s, "Change Password",
-                        "The passwords you typed do not match. Type the new password in both text boxes.");
+                        "The two new passwords differ.");
         g_string_truncate(s->change[1], 0);
         g_string_truncate(s->change[2], 0);
         s->focus = W2K_IDC_NEW_PASSWORD;
@@ -140,7 +140,7 @@ static void try_change(void)
     changed_password = password_change(s->change[0]->str, s->change[1]->str, &problem);
     s->authenticating = FALSE;
     if (changed_password)
-        w2k_set_information(s, "Change Password", "Your password has been changed.");
+        w2k_set_information(s, "Change Password", "The password is changed.");
     else
         w2k_set_message(s, "Change Password", problem);
     g_free(problem);

@@ -21,6 +21,9 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
+| Installation for all users (XP) | copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
+| Boot screen (XP) | `--boot-screen` changes the Plymouth theme and rebuilds the initramfs |
+| Login screen pictures (XP) | `/var/lib/win4wine/pictures` is made, where every user can put their own picture |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
@@ -48,7 +51,7 @@ Besides installing packages, `setup.sh` makes these changes.
 
 Both ask for an administrator's password. Only switching to the login screen of an installed shell works without one.
 
-Accounts made in User Accounts are for shared folders. They are not on the login screen.
+Accounts made in User Accounts can log in to Linux too. They have no password until one is set.
 
 ### Printers
 
@@ -87,6 +90,15 @@ Wine and the bridge come from:
 - Building installs about 1.7 GB of further packages, such as compilers.
 - The build's log is `.local/wine-build.log`.
 
+### Installing for all users (XP)
+
+XP's X11 session runs from a copy, in `/opt/win4wine`, of what was built in `~/win4wine/.local` (owned by root; `scripts/system-install.sh`).
+
+- Each user gets a small prefix of their own at the first login, `~/.local/share/win4wine/prefix`. XP's and Wine's files in it are links to `/opt/win4wine`.
+- `/opt/win4wine` is a link to the newest `/opt/win4wine-DATE`. A later install removes the older ones that no session uses.
+- win4wine Settings and the daily check for updates are off. Update with `setup.sh`.
+- With `--this-user-only` there is no `/opt/win4wine`, and the session runs from `~/win4wine` for you alone.
+
 ### Files and sessions
 
 | Shell | Template | Configuration file (`~/.config/win4wine/`) | Session |
@@ -109,6 +121,8 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--wine-install DIR` | use a Wine built on another machine |
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
+| `--ctrl-alt-del`, `--no-ctrl-alt-del` | ask for Ctrl+Alt+Delete before the classic logon, or not (default; XP only) |
+| `--boot-palettes`, `--boot-palette N` | choose the boot screen's color table ([details](../../docs/xp-classic-boot.md)) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
 | `--box64-libs DIR` | where the x86-64 libraries for ARM64 are |
 

@@ -105,88 +105,88 @@ def msgina(path):
         (RT_BITMAP, 101): bitmap(413, 72, banner, lambda x, y: 1 if 20 < y < 50 and 20 < x < 260 else 0),
         (RT_BITMAP, 103): bitmap(413, 5, banner, lambda x, y: 1 if x < 206 else 2),
         (RT_BITMAP, 107): bitmap(413, 88, banner, lambda x, y: 1 if 20 < y < 66 and 20 < x < 300 else 0),
-        (RT_DIALOG, 1500): dialog('Log On to Windows', 275, 134, [
-            (STATIC, 1506, '&User name:', 7, 68, 50, 8, 0),
+        (RT_DIALOG, 1500): dialog('Test logon', 275, 134, [
+            (STATIC, 1506, '&Name:', 7, 68, 50, 8, 0),
             (EDIT, 1502, '', 72, 65, 160, 12, 0x10080),
-            (STATIC, 1507, '&Password:', 7, 85, 50, 8, 0),
+            (STATIC, 1507, '&Secret:', 7, 85, 50, 8, 0),
             (EDIT, 1503, '', 72, 82, 160, 12, 0x100a0),
-            (STATIC, 1508, '&Log on to:', 7, 102, 50, 8, 0),
+            (STATIC, 1508, '&Place:', 7, 102, 50, 8, 0),
             (COMBO, 1504, '', 72, 99, 160, 60, 0x10003),
-            (BUTTON, 1505, 'Log on using &dial-up connection', 72, 101, 160, 10, 0x10003),
+            (BUTTON, 1505, 'Use a &modem', 72, 101, 160, 10, 0x10003),
             (BUTTON, 1, 'OK', 37, 115, 54, 14, 0x10001),
             (BUTTON, 2, 'Cancel', 95, 115, 56, 14, 0x10000),
-            (BUTTON, 1501, '&Shut Down...', 155, 115, 56, 14, 0x10000),
-            (BUTTON, 1514, '&Options >>', 215, 115, 56, 14, 0x10000)]),
-        (RT_DIALOG, 1900): dialog('Computer Locked', 275, 80, [
-            (STATIC, 1901, 'This computer is in use and has been locked.', 36, 8, 230, 10, 0),
+            (BUTTON, 1501, 'T&urn off', 155, 115, 56, 14, 0x10000),
+            (BUTTON, 1514, '&More', 215, 115, 56, 14, 0x10000)]),
+        (RT_DIALOG, 1900): dialog('Test locked', 275, 80, [
+            (STATIC, 1901, 'First line of the locked test dialog', 36, 8, 230, 10, 0),
             (STATIC, 1902, '', 36, 24, 230, 24, 0),
-            (STATIC, 1903, 'Press Ctrl-Alt-Delete to unlock this computer.', 36, 58, 230, 10, 0)]),
-        (RT_DIALOG, 1950): dialog('Unlock Computer', 275, 140, [
+            (STATIC, 1903, 'Second line of the locked test dialog', 36, 58, 230, 10, 0)]),
+        (RT_DIALOG, 1950): dialog('Test unlock', 275, 140, [
             (STATIC, 1952, '', 36, 8, 230, 18, 0),
-            (STATIC, 1858, '&User name:', 7, 40, 50, 8, 0),
+            (STATIC, 1858, '&Name:', 7, 40, 50, 8, 0),
             (EDIT, 1953, '', 72, 37, 160, 12, 0x10080),
-            (STATIC, 1931, '&Password:', 7, 57, 50, 8, 0),
+            (STATIC, 1931, '&Secret:', 7, 57, 50, 8, 0),
             (EDIT, 1954, '', 72, 54, 160, 12, 0x100a0),
-            (STATIC, 1957, '&Log on to:', 7, 74, 50, 8, 0),
+            (STATIC, 1957, '&Place:', 7, 74, 50, 8, 0),
             (COMBO, 1956, '', 72, 71, 160, 60, 0x10003),
             (BUTTON, 1, 'OK', 109, 112, 50, 14, 0x10001),
             (BUTTON, 2, 'Cancel', 163, 112, 50, 14, 0x10000),
-            (BUTTON, 2401, '&Options >>', 217, 112, 50, 14, 0x10000)]),
+            (BUTTON, 2401, '&More', 217, 112, 50, 14, 0x10000)]),
         # With the Shutdown Event Tracker's group, as XP's dialog has it.
-        (RT_DIALOG, 2200): dialog('Shut Down Windows', 275, 190, [
-            (STATIC, -1, 'What do you want the computer to do?', 30, 8, 200, 10, 0),
+        (RT_DIALOG, 2200): dialog('Test turn off', 275, 190, [
+            (STATIC, -1, 'Choose one of the test entries', 30, 8, 200, 10, 0),
             (COMBO, 2201, '', 30, 22, 220, 60, 0x10003),
             (STATIC, 2202, '', 30, 40, 220, 20, 0),
-            (BUTTON, 2210, 'Shutdown Event Tracker', 7, 64, 261, 96, 7),
-            (STATIC, 2211, 'Select the option that best describes why you want to shut down the computer',
+            (BUTTON, 2210, 'Test reasons', 7, 64, 261, 96, 7),
+            (STATIC, 2211, 'A long test line above the list of reasons, wider than the group around it',
              14, 76, 300, 10, 0),
-            (STATIC, 2212, 'Option:', 14, 92, 40, 8, 0),
+            (STATIC, 2212, 'Reason:', 14, 92, 40, 8, 0),
             (COMBO, 2213, '', 60, 90, 150, 60, 0x10003),
             (EDIT, 2214, '', 14, 120, 240, 30, 0x10080),
             (BUTTON, 1, 'OK', 109, 168, 50, 14, 0x10001),
             (BUTTON, 2, 'Cancel', 163, 168, 50, 14, 0x10000),
             (BUTTON, 9, '&Help', 217, 168, 50, 14, 0x10000)]),
-        (RT_DIALOG, 1700): dialog('Change Password', 275, 130, [
-            (STATIC, 1, '&User name:', 7, 9, 70, 8, 0),
+        (RT_DIALOG, 1700): dialog('Test new secret', 275, 130, [
+            (STATIC, 1, '&Name:', 7, 9, 70, 8, 0),
             (EDIT, 1701, '', 90, 7, 170, 12, 0x10080),
-            (STATIC, 1, '&Log on to:', 7, 27, 70, 8, 0),
+            (STATIC, 1, '&Place:', 7, 27, 70, 8, 0),
             (COMBO, 1702, '', 90, 25, 170, 60, 0x10003),
-            (STATIC, 1, '&Old Password:', 7, 45, 70, 8, 0),
+            (STATIC, 1, '&Old secret:', 7, 45, 70, 8, 0),
             (EDIT, 1703, '', 90, 43, 170, 12, 0x100a0),
-            (STATIC, 1, '&New Password:', 7, 63, 70, 8, 0),
+            (STATIC, 1, '&New secret:', 7, 63, 70, 8, 0),
             (EDIT, 1704, '', 90, 61, 170, 12, 0x100a0),
-            (STATIC, 1, '&Confirm New Password:', 7, 81, 80, 8, 0),
+            (STATIC, 1, '&Repeat secret:', 7, 81, 80, 8, 0),
             (EDIT, 1705, '', 90, 79, 170, 12, 0x100a0),
             (BUTTON, 1, 'OK', 163, 108, 50, 14, 0x10001),
             (BUTTON, 2, 'Cancel', 217, 108, 50, 14, 0x10000)]),
-        (RT_DIALOG, 1800): dialog('Windows Security', 275, 140, [
-            (BUTTON, -1, 'Logon Information', 7, 7, 261, 50, 7),
+        (RT_DIALOG, 1800): dialog('Test security', 275, 140, [
+            (BUTTON, -1, 'Test session', 7, 7, 261, 50, 7),
             (STATIC, 1501, '', 15, 20, 240, 10, 0),
-            (STATIC, -1, 'Logon Date:', 15, 38, 50, 8, 0),
+            (STATIC, -1, 'Since:', 15, 38, 50, 8, 0),
             (STATIC, 1502, '', 75, 38, 180, 8, 0),
-            (BUTTON, 1800, 'Loc&k Computer', 7, 92, 82, 14, 0x10001),
-            (BUTTON, 1801, '&Log Off...', 96, 92, 82, 14, 0x10000),
-            (BUTTON, 1802, '&Shut Down...', 185, 92, 82, 14, 0x10000),
-            (BUTTON, 1803, '&Change Password...', 7, 112, 82, 14, 0x10000),
-            (BUTTON, 1804, '&Task Manager', 96, 112, 82, 14, 0x10000),
+            (BUTTON, 1800, 'Loc&k', 7, 92, 82, 14, 0x10001),
+            (BUTTON, 1801, '&Leave', 96, 92, 82, 14, 0x10000),
+            (BUTTON, 1802, 'T&urn off', 185, 92, 82, 14, 0x10000),
+            (BUTTON, 1803, '&Change secret', 7, 112, 82, 14, 0x10000),
+            (BUTTON, 1804, '&Tasks', 96, 112, 82, 14, 0x10000),
             (BUTTON, 2, 'Cancel', 185, 112, 82, 14, 0x10000)]),
-        (RT_DIALOG, 2250): dialog('Log Off Windows', 200, 50, [
-            (STATIC, -1, 'Are you sure you want to log off?', 40, 10, 150, 10, 0),
-            (BUTTON, 1, '&Log Off', 45, 30, 50, 14, 0x10001),
+        (RT_DIALOG, 2250): dialog('Test leave', 200, 50, [
+            (STATIC, -1, 'Question of the leave test dialog', 40, 10, 150, 10, 0),
+            (BUTTON, 1, '&Leave', 45, 30, 50, 14, 0x10001),
             (BUTTON, 2, 'Cancel', 105, 30, 50, 14, 0x10000)]),
-        (RT_DIALOG, 2450): dialog('Please wait...', 275, 30, [(STATIC, 2451, '', 8, 10, 259, 10, 1)]),
+        (RT_DIALOG, 2450): dialog('Test status', 275, 30, [(STATIC, 2451, '', 8, 10, 259, 10, 1)]),
     }
     resources.update(strings({
-        1505: 'The system could not log you on.', 1501: 'Logon Message', 1518: 'Computer Locked',
-        1550: 'Only %s\\%s or an administrator can unlock this computer.',
-        1553: 'The password is incorrect.', 8000: 'Shut down', 8001: 'Ends your session.',
-        8002: 'Restart', 8003: 'Ends your session and restarts.'}))
+        1505: 'Test text: wrong secret', 1501: 'Test message', 1518: 'Test locked',
+        1550: 'Test text: locked by %s\\%s',
+        1553: 'Test text: wrong unlock secret', 8000: 'Test off', 8001: 'Test text about off',
+        8002: 'Test again', 8003: 'Test text about again'}))
     pe(path, resources)
 
 
 def winlogon(path):
-    pe(path, strings({1679: 'Applying your personal settings...', 1684: 'Windows is shutting down...',
-                      1687: 'Saving your settings...', 1691: 'Logging off...'}))
+    pe(path, strings({1679: 'Test status: starting', 1684: 'Test status: turning off',
+                      1687: 'Test status: saving', 1691: 'Test status: leaving'}))
 
 
 def classic_assets(root):

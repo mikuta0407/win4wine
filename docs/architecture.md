@@ -558,9 +558,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - コントロール パネルの「ユーザー アカウント」は、利用者の XP から取り出した nusrmgr.cpl（HTML アプリケーション）です。XP の
   mshta.exe が Internet Explorer 6 のエンジンで開きます（システム フォルダの `mshta.exe` は、それを起動する
   `xp-explorer/helpers/mshta.c`）。ページのスクリプトが使う Shell.Users、Shell.User、Shell.LocalMachine は、XP の shgina.dll の
-  代わりに `useraccounts.dll`（`xp-explorer/helpers/useraccounts.c`）が Linux のユーザーで答えます。`w4w extras`
-  （`w4w/internal/extras/useraccounts.go`）は、ここにないもの（.NET Passport、パスワードのヒント、保存したネットワーク
-  パスワード、パスワード リセット ディスク）へのリンクを、プレフィックスに置くコピーのページから空白で消します。
+  代わりに `useraccounts.dll`（`xp-explorer/helpers/useraccounts.c`）が Linux のユーザーで答えます。nusrmgr.cpl には手を加えません。`w4w extras`
+  （`w4w/internal/extras/useraccounts.go`）は、ここにないもの（保存したネットワーク パスワード、パスワード リセット ディスク、
+  パスワードのヒント、暗号化したファイルの警告）を、Internet Explorer のユーザー スタイル シートの設定
+  （`Internet Explorer\Styles`、`C:\xp\useraccounts.css`）で隠します。Guest は、`useraccounts.dll` が有効かどうかを答えないので出ません。
   nusrmgr.cpl を取り出していないときは、自前の小さなもの（`xp-explorer/helpers/linuxusers.c`）が開きます。
 - 新しいアカウントは Linux にログオンできます（シェルは `/bin/bash`。以前の版が作ったものは `nologin` で共有専用のまま）。
   パスワードのないアカウントは、PAM が許せば（pam_unix の `nullok`）パスワードなしでログオンし、Samba の共有は開けません。
@@ -654,7 +655,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
-  XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
+  XP と同じく、ログオン画面の最後の絵（「ようこそ」と利用者の画像・名前・winlogon の状態の文）を続けて出します。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
   Windows 7 は `w7-splash`、Windows 2000 は `w2k-splash`、ReactOS は `ros-splash` で、プレフィックスの元のファイルから描きます。
 - XP のカーソルは `greeter/cursors.c`（`.local/bridge/cursor-theme`）が利用者の user32.dll から X のカーソルテーマ（`win4wine-xp`）として作ります。
   セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.c`。`Gtk/CursorThemeName`）でも

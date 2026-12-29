@@ -10,27 +10,15 @@ Arch: `plymouth`).
 
 ## Install
 
-Nothing to build by hand: `scripts/setup.sh` does it. Run it on the release first, so that Wine is
-downloaded ready built. Run only on the patched checkout, which is no release, it builds Wine from
-source (hours, and 40 GB or more of disk).
+`scripts/setup.sh` does it all, at the first setup or later:
 
 ```sh
-git clone https://github.com/win4wine/win4wine ~/win4wine
-cd ~/win4wine
-git checkout v0.21.0
-scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter
-
-git checkout -b xp-classic
-git -c user.name=me -c user.email=me@localhost am /path/to/win4wine-xp-classic-boot.patch
-scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter --classic-logon
+scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter --classic-logon   # the classic logon
+scripts/setup.sh --shell xp --media /path/to/xp.iso --boot-screen               # the boot screens
 ```
 
-The second run keeps Wine and builds the rest, which needs Go 1.24 or later (Debian 13 has it;
-Debian 12 and Ubuntu 24.04 ship an older one). Then, for the boot screen, with Plymouth installed
-(see above), run `boot/install.sh`, and reboot.
-
-Give `--media` to the second run too: the boot screen needs `ntoskrnl.exe`, which the first run
-does not extract.
+Give `--media` once more if XP was set up before the boot screens came: they need `ntoskrnl.exe`,
+which was not extracted then.
 
 ## Classic logon
 
@@ -40,7 +28,7 @@ desktop, "Computer Locked" and "Unlock Computer" when locked, and a status dialo
 Control Panel's User Accounts turns it on and off, with Fast User Switching, under **Log on and log off**:
 
 - **Use the Welcome screen**: cleared, the classic logon is used.
-- **Use Fast User Switching**: needs the Welcome screen, as in XP. Cleared, a Switch User request only locks, and the lock screen is the classic "Unlock Computer"
+- **Use Fast User Switching**: needs the Welcome screen, as in XP. Switch User in the Log Off dialog sets an event for XP's winlogon; `xptray.exe` waits for it and asks the session to switch. Cleared, a Switch User request only locks, and the lock screen is the classic "Unlock Computer"
   dialog, under the Welcome screen too.
 
 The change asks for an administrator's password. The running session takes it up at once: the lock screen,
@@ -85,6 +73,9 @@ Ctrl+Alt+Del before logging on and unlocking is off by default:
 ```sh
 greeter/install.sh --ctrl-alt-del on      # or off; setup.sh: --ctrl-alt-del, --no-ctrl-alt-del
 ```
+
+It is also "Require users to press Ctrl+Alt+Delete" under **Advanced** in `control userpasswords2`. As on XP it
+applies to the classic logon only: the Welcome screen never asks for it.
 
 Two more settings in `/etc/win4wine/greeter.json`:
 

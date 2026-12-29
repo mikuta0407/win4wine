@@ -289,20 +289,19 @@ static char *string_of(Resources *r, guint32 language, guint32 number)
     return text ? text : g_strdup("");
 }
 
-/* Lines that the screens cannot be without, should XP's msgina keep them
+/* win4wine's own lines for what the screens cannot be without, should XP's msgina keep them
  * under other numbers than Windows 2000's. */
 static const char *xp_default(guint32 number)
 {
     switch (number) {
-    case W2K_IDS_LOGONTITLE: return "Logon Message";
-    case W2K_IDS_WRONG: return "The system could not log you on. Make sure your User name is correct, then type "
-                               "your password again.";
-    case W2K_IDS_LOCKED: return "Computer Locked";
-    case W2K_IDS_UNLOCK_WRONG: return "The password is incorrect. Please retype your password.";
+    case W2K_IDS_LOGONTITLE: return "Logon";
+    case W2K_IDS_WRONG: return "Wrong user name or password.";
+    case W2K_IDS_LOCKED: return "Locked";
+    case W2K_IDS_UNLOCK_WRONG: return "Wrong password.";
     case W2K_IDS_LOCKED_BY: case W2K_IDS_LOCKED_BY_FULL:
-        return "This computer is in use and has been locked.";
-    case W2K_IDS_OPTIONS_MORE: return "&Options >>";
-    case W2K_IDS_OPTIONS_LESS: return "&Options <<";
+        return "Someone is logged on, and the screen is locked.";
+    case W2K_IDS_OPTIONS_MORE: return "&More >>";
+    case W2K_IDS_OPTIONS_LESS: return "&Less <<";
     case W2K_IDS_SHUTDOWN: return "Shut down";
     case W2K_IDS_RESTART: return "Restart";
     case W2K_IDS_SLEEP: return "Stand by";

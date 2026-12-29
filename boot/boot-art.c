@@ -1,6 +1,7 @@
 /* Cut XP's boot screen out of the user's own ntoskrnl.exe into the pictures of
- * a Plymouth theme (boot/install.sh runs it). Only its bitmap resources are
- * read; no code is read or run.
+ * a Plymouth theme (boot/install.sh runs it). It reads the bitmap resources
+ * and, for the colors (below), looks through the file's bytes for a table of 16
+ * colors. Nothing in the file is run or disassembled.
  *
  *   boot-art [--home] [--palette OFFSET] NTOSKRNL.EXE OUTDIR
  *   boot-art --palettes NTOSKRNL.EXE OUTDIR
