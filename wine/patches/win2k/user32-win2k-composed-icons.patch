@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Windows 2000's composed icons keep their page
+
+Purpose: in Windows 2000's folders, a file whose type has a program but no
+icon of its own had an empty place for an icon, or the small icon alone.
+Windows behavior: Windows 2000 has no icons with an alpha channel (XP brought
+them). For such a file its shell32 draws the program's small icon on an empty
+page, in a compatible bitmap, and makes an icon of that.
+Wine before: the drawing sets the alpha of some of the pixels, and
+CreateIconIndirect then took the bitmap for one with alpha: the page, with
+alpha 0, was transparent.
+Change: in Windows 2000's shell, the alpha of a device-dependent bitmap is not
+used. DIB sections, which the icons of Linux windows are made of, keep it.
+Evidence: trace (+relay) of Windows 2000's Explorer.
+Scope: Windows 2000's shell.
+---
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index be523a4c..5c1342d0 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2174,6 +2174,7 @@ HICON WINAPI CreateIconIndirect(PICONINFO iconinfo)
+     struct cursoricon_frame frame = { 0 };
+     struct cursoricon_desc desc = { .frames = &frame };
+     BITMAP bmpXor, bmpAnd;
++    DIBSECTION dib;
+     HICON ret;
+     HDC hdc;
+ 
+@@ -2221,7 +2222,10 @@ HICON WINAPI CreateIconIndirect(PICONINFO iconinfo)
+ 
+     DeleteDC( hdc );
+ 
+-    frame.alpha = create_alpha_bitmap( iconinfo->hbmColor, NULL, NULL );
++    /* Windows 2000 has no icons with alpha. Its shell32 draws a program's icon on a page: the
++     * drawing sets the alpha of some pixels, and those left at 0 are not transparent. */
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K || GetObjectW( iconinfo->hbmColor, sizeof(dib), &dib ) == sizeof(dib))
++        frame.alpha = create_alpha_bitmap( iconinfo->hbmColor, NULL, NULL );
+ 
+     if (iconinfo->fIcon)
+     {

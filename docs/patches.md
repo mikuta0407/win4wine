@@ -493,6 +493,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 名前 | 内容 | opt-in |
 |---|---|---|
 | `user32-win2k-system-icons` | user32: Windows 2000 のシェルでは、システムのアイコンを Windows 2000 の user32.dll（データとして `C:\win2k\res\user32-win2k.dll`）から読み、モジュール無しの番号 100〜105 もそのアイコンにする（explorer はスタート ボタンの旗を `LoadImageW(NULL, 105)` で読む） | Windows 2000 のシェル |
+| `user32-win2k-composed-icons` | user32: Windows 2000 のシェルでは、`CreateIconIndirect` が DIB セクションでないビットマップのアルファを使わない（2000 に半透明のアイコンは無い）。2000 の shell32 は、アイコンの登録が無い種類のファイルに、紙の上へプログラムの小さいアイコンを描いたものを使う。描いた一部だけにアルファが付き、紙が透明になって、フォルダーのアイコンが空白になっていた | Windows 2000 のシェル |
 | `shell32-win2k-registered-folders` | shell32: Windows 2000 のシェルでは、`_SHRegisterFolders` が既定の英語のパスでなく登録されたフォルダを作る。日本語の prefix で空の「Programs」がスタート メニューの項目として出ていた | Windows 2000 のシェル |
 | `shell32-win2k-profile-layout` | shell32, wineboot: Windows 2000 のシェルでは、Windows 2000 のプロファイルの配置にする。`%ALLUSERSPROFILE%`・`%PUBLIC%`・`%ProgramData%` は Documents and Settings\All Users、User Shell Folders に無いフォルダ（管理ツール）は Shell Folders から読み、セッションの環境は ALLUSERSPROFILE と HOMEPATH `\` を持ち LOCALAPPDATA を持たない。スタート メニューに All Users の項目と管理ツールが出る | Windows 2000 のシェル |
 | `win32u-win2k-display-mode-fields` | win32u: Windows 2000 のシェルでは、`EnumDisplaySettingsExW` の一覧のモードに深さ・大きさ・表示のフラグ・リフレッシュ レート（不明なら 1）だけを持たせる。Windows 2000 の「画面のプロパティ」の「設定」がこれで開く | Windows 2000 のシェル |
