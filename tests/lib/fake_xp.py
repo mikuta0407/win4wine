@@ -117,6 +117,19 @@ def msgina(path):
             (BUTTON, 2, 'Cancel', 95, 115, 56, 14, 0x10000),
             (BUTTON, 1501, 'T&urn off', 155, 115, 56, 14, 0x10000),
             (BUTTON, 1514, '&More', 215, 115, 56, 14, 0x10000)]),
+        # Computer Locked's controls in a group above the welcome dialog's own, as XP's template has them.
+        (RT_DIALOG, 1400): dialog('Test welcome', 274, 126, [
+            (STATIC, 2420, 'A long test note about the keys, wide enough that it does not fit into one line of it',
+             7, 98, 225, 16, 0),
+            (STATIC, 2409, '', 63, 71, 204, 20, 0),
+            (STATIC, 2408, '', 35, 71, 20, 20, 3),
+            (STATIC, 2407, '', 7, 71, 20, 20, 3),
+            (BUTTON, 2418, 'Test welcome group', 0, 64, 273, 62, 7),
+            (BUTTON, 2419, 'Test locked group', 0, 0, 273, 68, 7),
+            (STATIC, 1752, 'First line of the locked test dialog', 37, 7, 230, 8, 0),
+            (STATIC, 1902, 'Test', 37, 21, 230, 26, 0),
+            (STATIC, 1754, 'Second line of the locked test dialog', 37, 52, 230, 8, 0),
+            (STATIC, 2403, '', 7, 5, 20, 20, 3)]),
         (RT_DIALOG, 1900): dialog('Test locked', 275, 80, [
             (STATIC, 1901, 'First line of the locked test dialog', 36, 8, 230, 10, 0),
             (STATIC, 1902, '', 36, 24, 230, 24, 0),
@@ -178,6 +191,7 @@ def msgina(path):
     }
     resources.update(strings({
         1505: 'Test text: wrong secret', 1501: 'Test message', 1518: 'Test locked',
+        1810: 'Test text: press the keys', 1820: '9',
         1550: 'Test text: locked by %s\\%s',
         1553: 'Test text: wrong unlock secret', 8000: 'Test off', 8001: 'Test text about off',
         8002: 'Test again', 8003: 'Test text about again'}))

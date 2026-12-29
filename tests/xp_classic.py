@@ -4,6 +4,7 @@
 
   tests/xp_classic.py      after bridge-wm/build.sh
 """
+import json
 import os
 import struct
 import subprocess
@@ -40,6 +41,14 @@ with tempfile.TemporaryDirectory() as temporary:
         done = run(programs / 'w2k-render', assets, 'xp', out, '800x600', state, env=environment)
         assert done.returncode == 0, (page, done.stderr)
         assert png_size(out) == (800, 600), page
+
+    # "Press Ctrl-Alt-Delete": only the template's lower half, moved up to the banner, is shown.
+    out = work / 'welcome.png'
+    done = run(programs / 'w2k-render', assets, 'xp', out, '800x600', '{"page":"welcome"}', env=environment)
+    assert done.returncode == 0, done.stderr
+    shown = json.loads(done.stdout)
+    # 274 x 126 units and the banner, less the locked half's 68, in the classic scheme's frame.
+    assert shown['base'] == [6, 13] and shown['outer'][2:] == [417, 212], shown
 
     for word in ('logoff', 'saving', 'shutdown'):
         out = work / f'splash-{word}.png'
