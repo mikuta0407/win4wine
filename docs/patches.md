@@ -150,6 +150,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `combase-ole32-user-classes` | combase・ole32: 利用者だけに登録された COM のクラス（`HKCU\Software\Classes`）も使う。前は `HKLM` だけを自分で開いていた。レジストリの関数に任せる（`kernelbase-user-classes-root`）。Windows Vista 以降は、昇格した管理者のプログラムには利用者の分を見せないが、ここでは区別しない | すべて |
 | `comctl32-dsa-deleteitem` | comctl32: `DSA_DeleteItem` の戻り値を TRUE / FALSE にし、余りが増分を超えたときだけ、増分ずつ縮める。空になった配列のメモリは残る（`tests/dsa.c` の値が XP と同じ）。前は最後の項目を消すと大きさ 0 に縮め、その項目をまだ読む XP の shell32 が、関連付けのないファイルの「一覧からプログラムを選択する」で落ちていた | すべて |
 | `shell32-shell-link-data-blocks` | shell32: ショートカット（.lnk）を保存しても、読んだ追加データのブロックとフラグを残す。相対パスをフラグなしで書いてファイルを壊す不具合も直す。`IShellLinkDataList` の追加・取得・削除・SetFlags を実装（XP SP3 と Windows 7 SP1 で測定。`tests/link-blocks.c`） | すべて |
+| `quartz-reuse-spare-filters` | quartz: フィルターの自動接続で、あるピンにつながらなかったフィルターを捨てず、次のピンで使い回す（XP SP3 で測定。`tests/graph-callback.c`）。XP の Windows Media Player 9 は最初に作られた映像レンダラーを覚えるので、作り直すと Cinepak などの AVI が音声だけになっていた | すべて |
+| `ddraw-surface-desc-without-draw-texture` | ddraw: `SetSurfaceDesc` で 8 ビットなど描画に使えない形式にしても失敗しない（作成のときと同じ扱い）。XP の Windows Media Player 9 の視覚エフェクトが真っ黒だった | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 
