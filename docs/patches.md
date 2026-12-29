@@ -153,6 +153,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `quartz-reuse-spare-filters` | quartz: フィルターの自動接続で、あるピンにつながらなかったフィルターを捨てず、次のピンで使い回す（XP SP3 で測定。`tests/graph-callback.c`）。XP の Windows Media Player 9 は最初に作られた映像レンダラーを覚えるので、作り直すと Cinepak などの AVI が音声だけになっていた | すべて |
 | `ddraw-surface-desc-without-draw-texture` | ddraw: `SetSurfaceDesc` で 8 ビットなど描画に使えない形式にしても失敗しない（作成のときと同じ扱い）。XP の Windows Media Player 9 の視覚エフェクトが真っ黒だった | すべて |
 | `winegstreamer-avi-decoded-formats` | winegstreamer: GStreamer がデコードする AVI の映像（MPEG-4 v2・Xvid・H.264・Motion JPEG など）を、I420 のほかの形式でも提示する。Windows Media Player の映像レンダラーは I420 を受け取らず、音声だけになっていた。ファイルの中で無圧縮の映像は、Windows と同じく 1 つの形式だけ | すべて |
+| `services-query-dependencies` | services・sechost: `QueryServiceConfig` が、サービスの依存関係を返す（いつも空だった） | すべて |
+| `wbemprox-service-dependencies` | wbemprox: サービスの依存関係を WMI で答える（`Win32_DependentService`、`ASSOCIATORS OF` の `AssocClass`・`ResultClass`・`Role`）。`IWbemServices` を別のスレッドに渡せる。Windows 7 の「サービス」のプロパティの「依存関係」タブが使う | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 

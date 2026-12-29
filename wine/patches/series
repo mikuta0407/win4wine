@@ -539,3 +539,5 @@ console/conhost-external-shortcut-settings.patch
 wine-fixes/quartz-reuse-spare-filters.patch
 wine-fixes/ddraw-surface-desc-without-draw-texture.patch
 wine-fixes/winegstreamer-avi-decoded-formats.patch
+wine-fixes/services-query-dependencies.patch
+wine-fixes/wbemprox-service-dependencies.patch
