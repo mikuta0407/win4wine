@@ -213,6 +213,27 @@ static char **environment(char **env)
     return env;
 }
 
+/* ENV with session/app-defaults as the user's folder of X programs' defaults:
+ * xterm's own fonts have no Japanese. The X resources (~/.Xresources) go before
+ * these. Someone with such a folder or file of their own keeps it. */
+static char **terminal_defaults(char **env)
+{
+    static const char *const own[] = { "XTerm", "UXTerm" };
+    if (g_environ_getenv(env, "XAPPLRESDIR") || g_environ_getenv(env, "XUSERFILESEARCHPATH"))
+        return env;
+    for (size_t i = 0; i < G_N_ELEMENTS(own); i++) {
+        char *file = path(g_get_home_dir(), own[i], NULL);
+        bool there = is_file(file);
+        g_free(file);
+        if (there)
+            return env;
+    }
+    char *folder = path(checkout_root(), "session/app-defaults", NULL);
+    env = env_set(env, "XAPPLRESDIR", folder);
+    g_free(folder);
+    return env;
+}
+
 /* X ------------------------------------------------------------------------ */
 
 static xcb_atom_t atom(const char *name)
@@ -1554,7 +1575,7 @@ static void notice(const char *detail, const char *ja, const char *en)
     env = env_set(env, "KEY", japanese ? "Enter キーを押すとログイン画面に戻ります。" : "Press Enter to return to the login screen.");
     if (*locale)
         env = env_set(env, "LC_ALL", locale);
-    char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x12+80+80", "-title", "win4wine",
+    char **command = strv_new("xterm", "-u8", "-fa", "Monospace:lang=en", "-fs", "10", "-geometry", "80x12+80+80", "-title", "win4wine",
                               "-e", "sh", "-c", "printf '\\n %b\\n\\n %s\\n\\n %s\\n' \"$TEXT\" \"$DETAIL\" \"$KEY\"; "
                               "timeout --foreground 120 sh -c 'read -r _'", NULL);
     run_command(command, env, NULL, false, 130);
@@ -1797,7 +1818,7 @@ static void wait_for_update(void)
                                      : "win4wine is being updated. The log off goes on when it is finished.\n Please do not turn the computer off.");
             if (*locale)
                 env = env_set(env, "LC_ALL", locale);
-            char **command = strv_new("xterm", "-u8", "-fa", "Monospace", "-fs", "10", "-geometry", "80x8+80+80", "-title",
+            char **command = strv_new("xterm", "-u8", "-fa", "Monospace:lang=en", "-fs", "10", "-geometry", "80x8+80+80", "-title",
                                       "win4wine", "-e", "sh", "-c", "printf '\\n %b\\n' \"$TEXT\"; exec sleep infinity", NULL);
             window = spawn_env(command, "update-wait", env);
             g_strfreev(command);
@@ -1954,7 +1975,7 @@ static void fallback(void)
     char **xterm = strv_new("xterm", "-title", "win4wine shell recovery", NULL);
     if (S.language_notice) {
         /* The reason first, then the shell as without one. */
-        const char *more[] = { "-u8", "-fa", "Monospace", "-fs", "10", "-e", "sh", "-c",
+        const char *more[] = { "-u8", "-fa", "Monospace:lang=en", "-fs", "10", "-e", "sh", "-c",
                                "printf '\\n %s\\n\\n' \"$WIN4WINE_NOTICE\"; unset WIN4WINE_NOTICE; "
                                "exec \"${SHELL:-/bin/sh}\"", NULL };
         for (int i = 0; more[i]; i++)
@@ -2339,6 +2360,7 @@ static void setup(const char *config_path)
     S.env = g_get_environ();
     S.env = env_set(S.env, "WINEDEBUG", json_str(S.config, "debug", "+timestamp,fixme-all"));
     S.env = environment(S.env);
+    S.env = terminal_defaults(S.env);
     /* Under the compositor, layered windows' translucent pixels are blended by
      * it; Wine leaves them as they are (Windows 7's Start button, patch dlls-external-win7-start-button). */
     if (S.compositor)
