@@ -531,3 +531,4 @@ wine-fixes/comctl32-dsa-deleteitem.patch
 win2k/user32-win2k-composed-icons.patch
 wine-fixes/winex11-wm-state-deleted.patch
 wine-fixes/combase-ole32-user-classes.patch
+win7-shell/win32u-win7-start-menu-taskbar-click.patch
