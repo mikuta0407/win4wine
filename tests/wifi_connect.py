@@ -4,7 +4,8 @@ wifi-active), which the XP and Windows 2000 notification area's Wireless
 Network Connection window asks (xp-explorer/helpers/xptray.c), with a stand-in
 for nmcli: a wrong key is known in seconds and its profile goes, a connection that takes longer than nmcli waits keeps its profile, a
 saved profile is activated by its UUID, and a profile with another name than
-its SSID is disconnected. No NetworkManager, no radio, no root.
+its SSID is disconnected. And those of Windows 7's flyout (Wine's wlanapi.dll:
+wifi-list, wifi-scan, wifi-autoconnect). No NetworkManager, no radio, no root.
 
     tests/wifi_connect.py [.local/bridge/settings]
 """
@@ -121,6 +122,8 @@ elif a[:3] == ['connection', 'delete', 'uuid']:
 elif a[:3] == ['connection', 'down', 'uuid']:
     profiles[a[3]]['state'] = ''
     save()
+elif a[2:5] == ['SIGNAL,CHAN,RATE,SSID-HEX,BSSID,SECURITY', 'device', 'wifi']:
+    print(state['list'])
 elif a[:3] == ['device', 'wifi', 'connect']:
     profiles['aaaa0000-0000-0000-0000-000000000000'] = {
         'name': a[3], 'ssid': a[3], 'key': None, 'state': '', 'autoconnect': 'yes'}
@@ -275,9 +278,36 @@ class Wifi(unittest.TestCase):
         self.assertEqual(self.run_settings('wifi-active').stdout, '')
         self.assertEqual(self.run_settings('wifi-disconnect', 'Home').returncode, 1)
 
+    def test_list(self):
+        """A line for each access point with a name; the BSSID's colons come escaped."""
+        bssid = BSSID.replace(':', '\\:')
+        self.state(profiles={HOME: {'name': 'Living room', 'ssid': 'Home', 'key': 'k', 'state': '', 'autoconnect': 'yes'}},
+                   list=f'70:6:54 Mbit/s:486F6D65:{bssid}:WPA2 WPA3\n'
+                        f'55:36:540 Mbit/s:436166653A203246:{bssid}:\n'
+                        f'40:1:54 Mbit/s::{bssid}:WPA2')
+        path = self.dir / 'networks'
+        for command, rescan in (('wifi-list', 'no'), ('wifi-scan', 'yes')):
+            path.unlink(missing_ok=True)
+            done = self.run_settings(command, 'wlan0', str(path))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(f'device wifi list ifname wlan0 --rescan {rescan}', '\n'.join(self.calls()))
+            self.assertEqual(path.read_text(), f'70 6 54 {BSSID} 1 486F6D65 WPA2 WPA3\n'
+                                               f'55 36 540 {BSSID} 0 436166653A203246 \n')
+
+    def test_autoconnect(self):
+        profile = {'name': 'Living room', 'ssid': 'Home', 'key': 'k', 'state': 'activated', 'autoconnect': 'yes'}
+        self.state(profiles={HOME: profile})
+        for value in ('no', 'yes'):
+            self.assertEqual(self.run_settings('wifi-autoconnect', 'Home', value).returncode, 0)
+            self.assertEqual(self.profiles()[HOME]['autoconnect'], value)
+        self.state(profiles={HOME: dict(profile, state='')})
+        self.assertEqual(self.run_settings('wifi-autoconnect', 'Home', 'no').returncode, 1)
+        self.assertEqual(self.profiles()[HOME]['autoconnect'], 'yes')
+
     def test_arguments(self):
         for arguments in (('wifi-connect', 'Cafe'), ('wifi-connect', '', BSSID), ('wifi-connect', 'Cafe', 'not a bssid'),
-                          ('wifi-connect', 'Cafe', BSSID, 'wpa-eap', '/nonexistent'), ('wifi-disconnect', '')):
+                          ('wifi-connect', 'Cafe', BSSID, 'wpa-eap', '/nonexistent'), ('wifi-disconnect', ''),
+                          ('wifi-autoconnect', 'Cafe', 'maybe'), ('wifi-list', 'not an interface', '/nonexistent')):
             self.assertEqual(self.run_settings(*arguments).returncode, 2, arguments)
         self.assertEqual(self.calls(), [])
 

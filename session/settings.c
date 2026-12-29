@@ -117,7 +117,11 @@
  * within seconds; the profile goes), otherwise 1 with error=NetworkManager's words on the
  * standard output. wifi-disconnect SSID takes down the active connection of
  * that network, whatever its profile is called. wifi-active prints the SSID
- * of each activated wireless connection.
+ * of each activated wireless connection. Windows 7's network flyout (Wine's
+ * wlanapi.dll) asks for the networks with wifi-list INTERFACE FILE, after a
+ * scan with wifi-scan, and connects and disconnects the same way;
+ * wifi-autoconnect SSID yes|no tells whether NetworkManager joins the network
+ * in use by itself from now on ("Connect automatically").
  *
  * Internet Time (Wine's w32time.dll, Wine patch w32time-linux-ntp-service, the Windows Time
  * service that Date and Time asks): ntp-status writes can (the system has an
@@ -170,7 +174,10 @@ static const char USAGE[] =
     "  settings ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)\n"
     "  settings wifi-connect SSID BSSID [METHOD KEYFILE]  connect to a wireless network\n"
     "  settings wifi-disconnect SSID  disconnect from it\n"
+    "  settings wifi-autoconnect SSID yes|no  whether the network in use is joined by itself\n"
     "  settings wifi-active         the wireless networks in use, an SSID a line\n"
+    "  settings wifi-list INTERFACE FILE  the access points in range, a line each into FILE\n"
+    "  settings wifi-scan INTERFACE FILE  the same, after a new scan\n"
     "  settings adapters FILE       the network adapters and their TCP/IP settings, into FILE\n"
     "  settings ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE\n"
     "  settings ntp on|off          synchronize with network time servers, or not\n"
@@ -2521,6 +2528,19 @@ static int wifi_disconnect(const char *ssid)
     return result;
 }
 
+static int wifi_autoconnect(const char *ssid, const char *value)
+{
+    char **active = wifi_profiles(ssid, true, false), *err = NULL;
+    int result = active[0] ? 0 : wifi_failed("wifi-autoconnect", "no active connection of this network");
+    for (char **uuid = active; *uuid; uuid++) {
+        if (nmcli(NULL, &err, "connection", "modify", "uuid", *uuid, "connection.autoconnect", value, NULL))
+            result = wifi_failed("wifi-autoconnect", err);
+        g_free(err);
+    }
+    g_strfreev(active);
+    return result;
+}
+
 static int wifi_active(void)
 {
     char **active = wifi_profiles(NULL, true, true);
@@ -2528,6 +2548,63 @@ static int wifi_active(void)
         printf("%s\n", *ssid);
     g_strfreev(active);
     return 0;
+}
+
+/* The access points that the interface sees, a line each into PATH: signal
+ * (percent), channel, rate (Mbit/s), BSSID, whether the network has a saved
+ * profile, its SSID in hexadecimal and what protects it (nmcli's words, none
+ * for an open network). A hidden network has no name to show: left out. */
+static int wifi_list(const char *interface, const char *path, bool scan)
+{
+    char *out = NULL, *err = NULL;
+    if (nmcli(&out, &err, "-t", "-f", "SIGNAL,CHAN,RATE,SSID-HEX,BSSID,SECURITY", "device", "wifi", "list", "ifname",
+              interface, "--rescan", scan ? "yes" : "no", NULL)) {
+        int result = wifi_failed("wifi-list", err);
+        g_free(out);
+        g_free(err);
+        return result;
+    }
+    char **saved = wifi_profiles(NULL, false, false), **lines = g_strsplit(out, "\n", -1);
+    GHashTable *known = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (char **ssid = saved; *ssid; ssid++) {
+        GString *hex = g_string_new(NULL);
+        for (const char *p = *ssid; *p; p++)
+            g_string_append_printf(hex, "%02X", (unsigned char)*p);
+        g_hash_table_add(known, g_string_free(hex, FALSE));
+    }
+    GString *text = g_string_new(NULL);
+    for (char **line = lines; *line; line++) {
+        /* only the BSSID has colons of its own, after a backslash */
+        char **parts = g_strsplit(*line, ":", 5);
+        if (g_strv_length(parts) == 5 && *parts[3]) {
+            GString *bssid = g_string_new(NULL);
+            const char *p = parts[4];
+            for (; *p && *p != ':'; p++) {
+                if (*p == '\\' && p[1])
+                    p++;
+                g_string_append_c(bssid, *p);
+            }
+            const char *security = *p ? p + 1 : "";
+            g_string_append_printf(text, "%d %d %d %s %d %s %s\n", atoi(parts[0]), atoi(parts[1]), atoi(parts[2]),
+                                   bssid->str, g_hash_table_contains(known, parts[3]), parts[3],
+                                   strcmp(security, "--") ? security : "");
+            g_string_free(bssid, TRUE);
+        }
+        g_strfreev(parts);
+    }
+    GError *error = NULL;
+    bool ok = g_file_set_contents(path, text->str, -1, &error);
+    if (!ok) {
+        log_("wifi-list: %s", error->message);
+        g_error_free(error);
+    }
+    g_string_free(text, TRUE);
+    g_hash_table_destroy(known);
+    g_strfreev(lines);
+    g_strfreev(saved);
+    g_free(out);
+    g_free(err);
+    return ok ? 0 : 1;
 }
 
 static bool bssid_word(const char *text)
@@ -2583,8 +2660,12 @@ int main(int argc, char **argv)
         return wifi_connect(a[1], a[2], n == 5 ? a[3] : NULL, n == 5 ? a[4] : NULL);
     if (n == 2 && !strcmp(a[0], "wifi-disconnect") && *a[1])
         return wifi_disconnect(a[1]);
+    if (n == 3 && !strcmp(a[0], "wifi-autoconnect") && *a[1] && (!strcmp(a[2], "yes") || !strcmp(a[2], "no")))
+        return wifi_autoconnect(a[1], a[2]);
     if (n == 1 && !strcmp(a[0], "wifi-active"))
         return wifi_active();
+    if (n == 3 && (!strcmp(a[0], "wifi-list") || !strcmp(a[0], "wifi-scan")) && interface_word(a[1]))
+        return wifi_list(a[1], a[2], !strcmp(a[0], "wifi-scan"));
     if (n == 2 && !strcmp(a[0], "adapters"))
         return adapters(a[1]) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "ntp-status"))
