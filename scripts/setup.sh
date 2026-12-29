@@ -37,6 +37,15 @@
 #   --greeter-keep the same files as --greeter, but LightDM goes on showing the screen
 #                  it shows now, with its default session (what the settings tool
 #                  passes where --greeter was used: the screen is chosen there)
+#   --boot-screen, --no-boot-screen
+#                  XP only: XP's startup and shutdown screens for Plymouth
+#                  (boot/install.sh; installs Plymouth and rebuilds the initramfs),
+#                  or remove them. With neither, they stay as they are
+#   --boot-palettes, --boot-palette N
+#                  if the boot screen asks for a color table: --boot-palettes draws
+#                  the logo with each into ~/xp-palettes (and installs no screen),
+#                  --boot-palette installs the screens with the number of the right
+#                  picture, palette-N.png, which is remembered for later runs
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -86,6 +95,9 @@ shell=xp
 lang=
 greeter=no
 greeter_keep=()
+boot_screen=
+boot_palette=
+boot_palettes=no
 jobs=$(nproc)
 theme=luna
 theme_given=no
@@ -104,6 +116,10 @@ while (($#)); do
         --greeter) greeter=yes; greeter_keep=(); shift ;;
         --greeter-keep) greeter=yes; greeter_keep=(--keep); shift ;;
         --no-greeter) greeter=no; greeter_keep=(); shift ;;
+        --boot-screen) boot_screen=on; shift ;;
+        --no-boot-screen) boot_screen=off; shift ;;
+        --boot-palette) boot_palette=${2:?--boot-palette needs the number of a picture}; shift 2 ;;
+        --boot-palettes) boot_palettes=yes; shift ;;
         --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
         --theme) theme=${2:?--theme needs a theme name}; theme_given=yes; shift 2 ;;
         --dpi) dpi=${2:?--dpi needs a number}; shift 2 ;;
@@ -119,6 +135,16 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+[[ -z $boot_screen || $shell == xp ]] || { printf -- '--boot-screen is for the XP shell\n' >&2; exit 2; }
+if [[ -n $boot_palette || $boot_palettes == yes ]]; then
+    [[ $shell == xp ]] || { printf -- '--boot-palette is for the XP shell\n' >&2; exit 2; }
+    [[ $boot_screen != off ]] || { printf -- '--no-boot-screen takes no palette\n' >&2; exit 2; }
+    [[ $boot_palettes == no || ( -z $boot_palette && -z $boot_screen ) ]] ||
+        { printf -- '--boot-palettes only draws the pictures: give it without the other boot options\n' >&2; exit 2; }
+    [[ -z $boot_palette || $boot_palette =~ ^[0-9a-f]+$ ]] ||
+        { printf -- '--boot-palette is the number in a picture'\''s name, palette-N.png\n' >&2; exit 2; }
+    [[ -z $boot_palette ]] || boot_screen=on
+fi
 # The medium of an earlier run, which needs not be named again; when it is gone,
 # what was extracted from it is enough until a version wants more (need_media).
 if [[ -z $media && $shell != reactos ]]; then
@@ -333,6 +359,7 @@ arch_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth)
     arch_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
@@ -411,6 +438,7 @@ fedora_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk)
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth plymouth-plugin-script plymouth-plugin-label)
     fedora_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
@@ -558,6 +586,7 @@ else
     if [[ " ${packages[*]} " == *' libxcb-errors-dev '* ]] && ! apt-cache show libxcb-errors-dev >/dev/null 2>&1; then
         packages=("${packages[@]/libxcb-errors-dev}")
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth plymouth-themes)
     debian_install "${packages[@]}"
     # Samba runs only while something is shared (session/smb-share.c); Debian
     # starts it as soon as it is installed.
@@ -1440,6 +1469,21 @@ else
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+boot_failed=no
+boot_theme=/usr/share/plymouth/themes/win4wine-xp
+if [[ $boot_palettes == yes ]]; then
+    step 'Boot screen color tables'
+    "$root/boot/install.sh" --palettes "$assets" || boot_failed=yes
+    printf 'Then: scripts/setup.sh --shell xp --boot-palette NUMBER\n'
+elif [[ $boot_screen == on ]]; then
+    step 'Startup and shutdown screens'
+    # The rest is set up either way, so a failure here does not end the setup.
+    "$root/boot/install.sh" ${boot_palette:+--palette "$boot_palette"} "$assets" || boot_failed=yes
+elif [[ $boot_screen == off && -d $boot_theme ]]; then
+    step 'Startup and shutdown screens'
+    "$root/boot/install.sh" --remove || boot_failed=yes
+fi
+
 step 'Done'
 if [[ ${#greeter_keep[@]} -gt 0 ]]; then
     printf 'The login screen stays the one it was: "Shell" in win4wine Settings changes it.\n'
@@ -1475,6 +1519,8 @@ if head=$(git -C "$root" rev-parse HEAD 2>/dev/null); then
     printf '%s\n' "$head" > "$local/setup-tool/installed"
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+[[ $boot_failed == no ]] ||
+    printf '*** The startup and shutdown screens were not changed: see "Startup and shutdown screens" above ***\n' >&2
 # Last, so that it is not missed
 if [[ $wine_waits == yes || $additions_wait == yes || $import_waits == yes ]]; then
     printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes || $import_waits == yes ]] || echo ' to the XP shell')"

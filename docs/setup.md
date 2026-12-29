@@ -21,6 +21,7 @@
 |---|---|
 | ログイン画面 | `--greeter` を付けると LightDM に切り替わります。ログイン画面が無い環境では、付けなくても LightDM をインストールします |
 | セッション | `/usr/share/xsessions` などに各シェルのセッションを登録します |
+| 起動画面（XP） | `--boot-screen` を付けると、Plymouth のテーマを変更し、initramfs を作り直します |
 | ログイン画面の画像（XP） | `/var/lib/win4wine/pictures` を作ります。どのユーザーも自分の画像を置けます |
 | Samba（XP） | 共有用に `/etc/samba/smb.conf` を変更します（下記） |
 | ユーザーアカウント（XP、7） | Windows の画面から Linux のアカウントを変更するための補助プログラムを追加します |
@@ -110,6 +111,7 @@ Wine と bridge は、次のように用意します。
 | `--wine-install DIR` | 別のマシンでビルドした Wine を使う |
 | `--build-wine` | リリースでも Wine をビルドする |
 | `--jobs N` | ビルドの並列数（既定は CPU の数） |
+| `--boot-palettes`、`--boot-palette N` | 起動画面の色の表を選ぶ（[詳細](xp-classic-boot.md)、英語） |
 | `--no-shadowfb` | 仮想マシンの画面設定を変更しない |
 | `--box64-libs DIR` | ARM64 で、ダウンロードするライブラリの代わりに使う x86-64 のライブラリの場所 |
 
