@@ -666,6 +666,7 @@ Windows のタスク マネージャーに、Linux のプロセス、アプリ�
 | `conhost-external-paste-scroll-find` | conhost: 編集メニューを Windows 7 で調べたとおりに動かす。複数行の貼り付けは 1 行ずつ実行され、コピーの改行は CR+LF、「すべて選択」は文字のある最後の行まで。「スクロール」（矢印、PageUp・Down、Home・End。Enter か Esc で終わる）と「検索」のダイアログが使え、題名の頭に「範囲指定」「選択」「スクロール」が付く。Alt+Enter は何もしない（前は `^M` が入力された。XP の全画面は無い）（`tests/console-clipboard.c`、`tests/console-find-scroll.c`） | 外部シェル |
 | `conhost-rundll32-windows-property-sheet` | conhost・rundll32: コンソールの「プロパティ」と「既定値」を、各 Windows の console.dll の画面にする（前は Wine の別の画面）。conhost が rundll32 を補助のプロセスとして起動し（7 は 64 ビット、ほかは 32 ビット）、戻ってきたフォント・色・大きさ・位置・履歴などを窓に反映する。画面を開いている間もコンソールは止まらない。保存は Windows と同じレジストリの値で、フォントの大きさがピクセルで書かれた印に `Win4WineFontPixels` を使う。console.dll が無い prefix では前と同じ Wine の画面。ショートカットから開いた窓の設定も、.lnk ではなくレジストリに保存される | 外部シェル |
 | `gdi32-win32u-console-font-list` | gdi32・win32u: `conhost-rundll32-windows-property-sheet` の画面のフォントの一覧に要るもの。`SetFontEnumeration` を足し、ラスター フォントの列挙に NTM_NONNEGATIVE_AC を付け（無いと大きさの一覧が空になる）、Windows 7 のシェルでも日本語の OEM_FIXED_FONT を Terminal にする（前は MS ゴシックに落ち、大きさが 1 つしか出なかった） | 外部シェル（`SetFontEnumeration` は常に） |
+| `win32u-external-oem-raster-fonts` | win32u: 文字セットに OEM_CHARSET（255）を指定すると、その文字セットのラスター フォントを高さ、幅の順で先に選び、選んだフォントの文字セットも 255 と答える（XP SP3 で測定。`tests/raster-charset.c`）。前は同じ高さの日本語のフォントを幅だけ変えて使い、128 と答えていたので、コンソールのプロパティのラスター フォントに 7x8 と 10x18 が余分に出ていた | 外部シェル |
 | `kernelbase-windows-codepage-names` | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
 
 ### `speed`: 速さ
