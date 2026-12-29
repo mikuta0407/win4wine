@@ -16,7 +16,7 @@ Before a large change, please open an issue first, so that we can agree on the d
 
 ## What we cannot accept
 
-These rules keep the project legally safe. They apply to code, documents, issues and comments, whoever or whatever wrote them.
+Let's keep the project, and everyone involved, including **you**, legally safe. These rules apply to code, documents, issues and comments, whoever or whatever wrote them.
 
 - **No leaked source code**, of any version of Windows or other Microsoft software. Do not use it, quote it or link to it.
   If you have read leaked source of a component, please do not contribute to the part of win4wine that deals with it.
@@ -38,7 +38,7 @@ You may use AI tools; much of win4wine is written with them. Please:
 - say in the pull request that you used AI, and for what;
 - read the change and understand it before you send it, and be ready to answer questions about it;
 - write only what you really tested under "Tested", not what the AI expects to work;
-- keep the text short;
+- keep the codebase manageable by avoiding "AI slop": add only what the change needs, and keep the text short;
 - make sure that the tool follows the rules above. [AGENTS.md](AGENTS.md) has them for AI agents.
 
 ## Pull requests
@@ -49,7 +49,8 @@ You may use AI tools; much of win4wine is written with them. Please:
    For `w4w/`: `gofmt`, `go vet ./...` and `go test ./...` in that directory, and `go vet` with `GOARCH=386` and `GOARCH=arm64`.
 4. For Wine patches, follow the format in [docs/patches.md](docs/patches.md#書式): add the file, a line in `wine/patches/series` and a row in the table.
    Behavior that only the shells need must not change ordinary Wine applications.
-5. If users see a difference, update the documents. Japanese or English is enough; we will add the other.
+5. Keep the documents up to date: look for the ones that mention the parts you changed, including internals that users do not see.
+   Japanese or English is enough; we will add the other.
 6. Say what you tested, on what, and what you did not test. Untested is fine if you say so.
 
 Your contribution is licensed under [LGPL-2.1-or-later](LICENSE), except `wayland/patches/labwc/` (GPL-2.0-only)
@@ -73,7 +74,7 @@ and `wayland/patches/wlroots/` (MIT).
 
 ## 受け付けられないもの
 
-プロジェクトを法的に安全に保つための決まりです。コード、文書、Issue、コメントのすべてが対象で、書いたのが人でも AI でも同じです。
+プロジェクトと、**あなた**を含む関わる人みんなを、法的に安全に保つための決まりです。コード、文書、Issue、コメントのすべてが対象で、書いたのが人でも AI でも同じです。
 
 - **流出したソースコードを使わない。** Windows のどの版でも、ほかの Microsoft のソフトウェアでも同じです。引用もリンクもしないでください。
   ある部品の流出したソースを読んだことがある方は、win4wine でその部品に関わる部分への貢献を控えてください。
@@ -95,7 +96,7 @@ AI を使ってかまいません。win4wine も多くを AI と書いていま�
 - AI を使ったことと、何に使ったかを PR に書く
 - 送る前に変更を読んで理解し、質問に答えられるようにしておく
 - 「試したこと」には、AI の見込みではなく、実際に試したことだけを書く
-- 文章は短くする
+- コードを管理できる大きさに保つため、「AI slop」（AI が量産した中身の薄いもの）を避ける。変更に必要なものだけを足し、文章は短くする
 - 上の決まりを AI にも守らせる（AI エージェント向けは [AGENTS.md](AGENTS.md)）
 
 ## PR の出し方
@@ -106,7 +107,8 @@ AI を使ってかまいません。win4wine も多くを AI と書いていま�
    `w4w/` は、その中で `gofmt`、`go vet ./...`、`go test ./...` と、`GOARCH=386`・`GOARCH=arm64` の `go vet` を実行します。
 4. Wine のパッチは [docs/patches.md の書式](docs/patches.md#書式)に従い、ファイル、`wine/patches/series` の 1 行、表の 1 行を足します。
    シェルだけに要る挙動で、普通の Wine のアプリの動きを変えないでください。
-5. 利用者から見て変わることは、文書にも書きます。日本語か英語の片方でかまいません。もう片方はこちらで足します。
+5. 文書を最新に保ちます。変えた部分に触れている文書を探し、利用者から見えない内部の説明も含めて直してください。
+   日本語か英語の片方でかまいません。もう片方はこちらで足します。
 6. 何をどの環境で試し、何を試していないかを書きます。試していないことがあっても、そう書いてあればかまいません。
 
 貢献していただいたものは [LGPL-2.1-or-later](LICENSE) で公開します。ただし `wayland/patches/labwc/` は GPL-2.0-only、

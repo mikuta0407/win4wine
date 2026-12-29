@@ -1,7 +1,6 @@
 # Instructions for AI agents
 
 win4wine runs the real Windows shells (XP, 2000, 7) and ReactOS's on Linux, on a patched Wine.
-People's rules are in [CONTRIBUTING.md](CONTRIBUTING.md). They apply to you too.
 
 ## Never
 
@@ -43,9 +42,12 @@ for the main decisions, and [docs/history/investigations.md](docs/history/invest
 - Behavior that only the shells need is limited with `win4wine_external_shell()`. Ordinary Wine applications must not change.
 - `scripts/setup.sh` installs packages and changes the login screen and other system settings. Do not run it, or tests that change accounts or
   permissions, on the user's machine without asking; use a virtual machine or a container.
+- Add only what the change needs. Update the documents that mention the parts you changed, internals included.
 - Builds and tests: [docs/development.md](docs/development.md).
 
 ## Pull requests
+
+The rules for contributors are in [CONTRIBUTING.md](CONTRIBUTING.md). They apply to you too.
 
 - One topic, from `master`. Use the template. Short text: what changes for users, why, what was tested, what was not.
 - Report only tests that you really ran. Say which shell, architecture and session (X11 or Wayland).
