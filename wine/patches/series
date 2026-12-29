@@ -523,3 +523,6 @@ wine-fixes/comctl32-syslink-other-attributes.patch
 window/winex11-external-taskbar-drag.patch
 wine-fixes/win32u-drawcaptiontemp-return.patch
 win2k/win32u-external-win2k-inactive-press.patch
+wine-fixes/advapi32-installapplication.patch
+win7-shell/rundll32-shell32-open-with.patch
+win7-shell/ntdll-win7-windowsshell-manifest-context.patch

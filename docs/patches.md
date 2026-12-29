@@ -144,6 +144,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `shell32-link-window` | shell32: 序数 258・259（`LinkWindow_RegisterClass`・`LinkWindow_UnregisterClass`）で、リンク付きの文字のコントロール「Link Window」を登録・解除する（comctl32 6 の SysLink を別名で使う）。前は登録せずに TRUE を返し、XP のスクリーン キーボードの最初の説明とバージョン情報が「ダイアログが作成できません」になっていた | なし |
 | `comctl32-syslink-other-attributes` | comctl32: SysLink のリンクに `href` と `id` 以外の属性があっても、リンクとして扱う | なし |
 | `win32u-drawcaptiontemp-return` | win32u: `DrawCaptionTemp` が、文字（DC_TEXT）が幅に収まるかどうかを返す（収まらなければ FALSE）。前は常に FALSE で、Windows 2000 のタスク バーがどのボタンも「題名が切れている」とみなしていた（Windows 2000 SP4 の VM と同じ値になることを `tests/drawcaptiontemp-return.c` で確かめた） | なし |
+| `advapi32-installapplication` | advapi32: `InstallApplication`（グループ ポリシーで配布されたソフトを入れる公開 API）が、配布が無いときの `CS_E_PACKAGE_NOTFOUND` を返す（Windows 7 で `tests/install-application.c` の値と同じ）。前は未実装で、Windows 7 の Explorer が、関連付けのないファイルを開くと落ちていた | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -398,6 +399,8 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `win32u-win7-marlett-mono` | win32u: Windows 7 のシェルでは Marlett を ClearType でもどの品質でも滑らかにしない。実機では同じファイルを別の名前にすると ClearType になり、gasp ではなく名前で決まっている（marlct.exe、ctfont.exe）。前はクラシックのスタートメニューの矢印に ClearType の色が付いていた | Windows 7 のシェル |
 | `comctl32-win7-classic-buttons` | comctl32: Windows 7 のテーマの無いプッシュボタンと分割ボタン。BCM_GETIDEALSIZE は文字と 1 px の余白に横 5 px、縦 7 px を足し、分割ボタンは cx があっても分割の部分を足す（BS_DEFSPLITBUTTON はさらに 2 px。実機の ideal.exe）。分割の部分は記号より 1 px 広く、Marlett の矢印はその幅の高さ、文字はプッシュの部分の枠全体の中央。スタートメニューのシャットダウンのボタンが 5 px 狭く、矢印と文字が 1 px ずれていた | Windows 7 のシェルのテーマの無いボタン |
 | `user32-external-win7-control-class-version` | user32: Windows 7 の comctl32（`ntdll-external-win7-comctl32`）のクラスに、Wine のものと別の版の名前（`6.0.7601.2982!`）を付ける。前はどちらも同じ名前で、先に登録したほうだけが残り、リスト ビューを使うプログラムの「開く」の一覧が空だった（`tests/list-view-classes.c`） | Windows 7 のシェル |
+| `rundll32-shell32-open-with` | rundll32: 関連付けのないファイルを開いたときの「このファイルを開けません」と「ファイルを開くプログラムの選択」（`OpenAs_RunDLL`）を、シェル自身の shell32 で出す（`rundll32-shell32-entry-points` と同じ仕組み）。前は Wine の shell32 の空の関数が呼ばれ、何も出なかった | Windows 7 と ReactOS のシェル |
+| `ntdll-win7-windowsshell-manifest-context` | ntdll: Windows 7 の comctl32 が自分の部品を作るときの文脈（`C:\windows\WindowsShell.Manifest`）でも、Windows 7 の comctl32 を渡す。前は Explorer 以外で、Windows 7 のリスト ビューの見出しが Wine のものになり、「ファイルを開くプログラムの選択」が落ちていた | Windows 7 のシェル |
 | `win32u-external-win7-icon-size-dpi` | win32u: Windows 7 のシェルでは、大きいアイコンの寸法（SM_CXICON）を DPI に合わせる（`win32u-external-xp-dpi` は XP と同じ 32 に固定していた）。125% でタスクバーが 48 ピクセルになり、時計に日付も出る（参照用の Windows 7 と同じ高さ） | Windows 7 のシェル |
 | `win32u-external-win7-menu-bitmap-alpha` | win32u: メニューの項目のビットマップがアルファを持つとき（32bit の DIB セクション）、アルファで重ねて描き、選択中も反転しない。デスクトップのメニューの「画面の解像度」と「個人設定」のアイコンが、黒い下地で出て、マウスを乗せると色が反転していた | Windows 7 のシェル |
 | `ntdll-comdlg32-win7-file-dialog-wine-controls` | ntdll, comdlg32: Wine の「開く」「名前を付けて保存」（`GetOpenFileName`）を comdlg32 自身の activation context で作り、Wine の DLL 自身の context では Windows 7 のプログラムの中でも comctl32 を Wine のものにする。ペイントは UIRibbon.dll の中からこのダイアログを呼ぶので、Windows 7 の ComboBoxEx32 が Wine の ComboBox を抱え、ファイル名の入力欄の幅が 0 になっていた（打った文字が見えない。場所の一覧も空） | あり（`WIN4WINE_SHELL=win7`） |

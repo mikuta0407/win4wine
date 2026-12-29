@@ -1,0 +1,44 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rundll32: Run "Open with" with the shell's own shell32
+
+Purpose: the window that asks for a program for an unknown type of file.
+Windows behavior: the class Unknown runs "rundll32.exe shell32.dll,
+OpenAs_RunDLL FILE", which shows "Windows can't open this file" and the list
+of programs.
+Wine before: rundll32 has Wine's shell32 in the Windows 7 session, whose
+OpenAs_RunDLL is a stub: nothing appeared. rundll32-shell32-entry-points
+only hands over what Wine's shell32 does not have at all.
+Change: treat OpenAs_RunDLL as missing there.
+Evidence: "fixme:exec:OpenAs_RunDLLW" in the log; the same window on
+Windows 7 SP1.
+Scope: the Windows 7 and ReactOS shells (Windows 2000's already runs every
+entry point of shell32 with its own).
+---
+diff --git a/programs/rundll32/rundll32.c b/programs/rundll32/rundll32.c
+index f636fbd..cc88830 100644
+--- a/programs/rundll32/rundll32.c
++++ b/programs/rundll32/rundll32.c
+@@ -275,6 +275,14 @@ static void reexec_shell_dlls( WCHAR *args, const WCHAR *dll )
+     ExitProcess( exit_code );
+ }
+ 
++/* Entry points that Wine's shell32 only has as stubs: "Open with", which the
++ * shells run for a file that no program is registered for. */
++static BOOL is_shell32_stub( const WCHAR *entry )
++{
++    return !wcsicmp( entry, L"OpenAs_RunDLL" ) || !wcsicmp( entry, L"OpenAs_RunDLLA" ) ||
++           !wcsicmp( entry, L"OpenAs_RunDLLW" );
++}
++
+ static void reexec_self( WCHAR *args, WORD machine )
+ {
+     SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION machines[8];
+@@ -587,7 +595,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE hOldInstance, LPWSTR szCmdLine
+ #endif
+     }
+ 
+-    if ((!entry_point || win4wine_shell() == WIN4WINE_SHELL_WIN2K) && hDll)
++    if ((!entry_point || win4wine_shell() == WIN4WINE_SHELL_WIN2K || is_shell32_stub( szEntryPoint )) && hDll)
+         reexec_shell_dlls( szCmdLine, szDllName );
+ 
+     if (!entry_point)

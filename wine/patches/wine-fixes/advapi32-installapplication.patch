@@ -1,0 +1,91 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32: Implement InstallApplication for a machine without published applications
+
+Purpose: opening a file that no program is registered for ended Windows 7's
+Explorer.
+Windows behavior: InstallApplication (documented) installs what a domain's
+Group Policy offers for a file name extension or a class. With nothing on
+offer it returns CS_E_PACKAGE_NOTFOUND.
+Wine before: a stub that raises an exception ("Unimplemented function
+advapi32.dll.InstallApplication called").
+Evidence: tests/install-application.c on Windows 7 SP1: 0x80040164 for an
+extension and for a class.
+Scope: every program.
+---
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+index e5a5451..c19de80 100644
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -418,3 +418,17 @@ DWORD WINAPI GetManagedApplications( GUID *category, DWORD flags, DWORD level, D
+     *apps = NULL;
+     return ERROR_SUCCESS;
+ }
++
++/******************************************************************************
++ * InstallApplication [ADVAPI32.@]
++ *
++ * win4wine: install the application that a domain's Group Policy offers for a
++ * file name extension, a class, ...: there is none.
++ */
++DWORD WINAPI InstallApplication( PINSTALLDATA data )
++{
++    TRACE( "data %p, type %u\n", data, data ? data->Type : 0 );
++
++    if (!data) return ERROR_INVALID_PARAMETER;
++    return CS_E_PACKAGE_NOTFOUND;
++}
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+index ec8f885..15352d6 100644
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -411,7 +411,7 @@
+ @ stdcall InitiateSystemShutdownExA(str str long long long long)
+ @ stdcall InitiateSystemShutdownExW(wstr wstr long long long long)
+ @ stdcall InitiateSystemShutdownW(wstr wstr long long long)
+-@ stub InstallApplication
++@ stdcall InstallApplication(ptr)
+ @ stub IsProcessRestricted
+ @ stdcall IsTextUnicode(ptr long ptr)
+ @ stdcall -import IsTokenRestricted(long)
+diff --git a/include/appmgmt.h b/include/appmgmt.h
+index 37fc4d0..2ae740c 100644
+--- a/include/appmgmt.h
++++ b/include/appmgmt.h
+@@ -46,6 +46,37 @@ extern "C" {
+ 
+ DWORD WINAPI CommandLineFromMsiDescriptor(WCHAR*,WCHAR*,DWORD*);
+ void WINAPI GetLocalManagedApplicationData(WCHAR*,LPWSTR*,LPWSTR*);
++typedef enum _INSTALLSPECTYPE
++{
++    APPNAME = 1,
++    FILEEXT,
++    PROGID,
++    COMCLASS
++} INSTALLSPECTYPE;
++
++typedef union _INSTALLSPEC
++{
++    struct
++    {
++        WCHAR *Name;
++        GUID   GPOId;
++    } AppName;
++    WCHAR *FileExt;
++    WCHAR *ProgId;
++    struct
++    {
++        GUID  Clsid;
++        DWORD ClsCtx;
++    } COMClass;
++} INSTALLSPEC;
++
++typedef struct _INSTALLDATA
++{
++    INSTALLSPECTYPE Type;
++    INSTALLSPEC     Spec;
++} INSTALLDATA, *PINSTALLDATA;
++
++DWORD WINAPI InstallApplication(PINSTALLDATA);
+ DWORD WINAPI GetManagedApplications(GUID*,DWORD,DWORD,LPDWORD,PMANAGEDAPPLICATION*);
+ 
+ #ifdef __cplusplus

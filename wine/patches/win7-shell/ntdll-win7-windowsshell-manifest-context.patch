@@ -1,0 +1,34 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Give Windows 7's Common Controls their own header control
+
+Purpose: the list of programs in Windows 7's "Open with" ended rundll32.
+Windows behavior: Windows 7's comctl32 creates its own controls in the
+activation context of C:\windows\WindowsShell.Manifest (+actctx trace).
+Wine before: that context is not one of a Windows DLL's manifest for
+ntdll-external-win7-comctl32, so in programs other than Explorer the header
+of Windows 7's list view was Wine's. The list view reads its own data
+structure from the header's window and crashed.
+Evidence: +class trace: "6.0.7601.2982!SysListView32" creates
+"6.0.2600.2982!SysHeader32"; the access violation follows GetWindowLongPtr
+on the header.
+Scope: the Windows 7 shell, programs that do not load Wine's builtin
+comctl32.
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 28c3586..d462457 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3383,8 +3383,11 @@ static BOOL module_context( BOOL builtin )
+                                                    info, size, NULL ) && info->lpRootManifestPath)
+         {
+             size_t len = wcslen( info->lpRootManifestPath );
+-            ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
+-                  windows_place( info->lpRootManifestPath, len ) && pe_file( info->lpRootManifestPath, builtin );
++            /* Windows 7's comctl32 makes its own controls (a list view's header)
++             * in the context of this file, which Wine does not have */
++            if (!wcsicmp( info->lpRootManifestPath, L"C:\\windows\\WindowsShell.Manifest" )) ret = !builtin;
++            else ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
++                       windows_place( info->lpRootManifestPath, len ) && pe_file( info->lpRootManifestPath, builtin );
+         }
+         RtlFreeHeap( GetProcessHeap(), 0, info );
+     }
