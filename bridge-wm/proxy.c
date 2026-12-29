@@ -245,6 +245,7 @@ static LRESULT icon_readback(HWND hwnd, WPARAM field)
     return 0;
 }
 
+static void make_foreground(HWND hwnd);
 static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     unsigned long xid = (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -372,8 +373,18 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (msg == WM_TIMER && wp == ACTIVATE_TIMER)
         {
+            HWND foreground = GetForegroundWindow();
             KillTimer(hwnd, ACTIVATE_TIMER);
-            if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) command("activate", xid);
+            /* The button of a window that was active, with the Start menu
+             * open: Explorer activates the taskbar and then the frame, and
+             * Wine did not ask the WM for the second. No window was the
+             * foreground, and the taskbar kept the keyboard. */
+            if (!foreground && GetActiveWindow() == hwnd && !IsIconic(hwnd))
+            {
+                make_foreground(hwnd);
+                foreground = GetForegroundWindow();
+            }
+            if (foreground == hwnd && !IsIconic(hwnd)) command("activate", xid);
             return 0;
         }
     }
