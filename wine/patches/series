@@ -542,3 +542,4 @@ wine-fixes/winegstreamer-avi-decoded-formats.patch
 wine-fixes/services-query-dependencies.patch
 wine-fixes/wbemprox-service-dependencies.patch
 console/conhost-external-raster-font-width.patch
+win7-shell/win7-native-aero-composition.patch

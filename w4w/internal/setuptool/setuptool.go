@@ -289,11 +289,80 @@ func display(wayland bool) string {
 	return "X11"
 }
 
+func (t *Tool) aeroGlass() bool {
+	var cfg map[string]any
+	if !load(filepath.Join(t.Config, "win7-session.json"), &cfg) {
+		return true
+	}
+	v, ok := cfg["aero_glass"]
+	if !ok {
+		return true
+	}
+	b, ok := v.(bool)
+	return !ok || b
+}
+
+func (t *Tool) setAeroGlass(on bool) error {
+	path := filepath.Join(t.Config, "win7-session.json")
+	var cfg map[string]any
+	if !load(path, &cfg) || cfg == nil {
+		return nil
+	}
+	cfg["aero_glass"] = on
+	if on {
+		cfg["tear_free"] = true
+	}
+	return save(path, cfg)
+}
+
+func (t *Tool) aeroColor() string {
+	var cfg map[string]any
+	if load(filepath.Join(t.Config, "win7-session.json"), &cfg) {
+		if s, ok := cfg["aero_color"].(string); ok && len(s) == 6 {
+			return strings.ToLower(s)
+		}
+	}
+	return "1f8ceb"
+}
+
+func (t *Tool) setAeroColor(hex string) error {
+	hex = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(hex), "#"))
+	if len(hex) != 6 {
+		return nil
+	}
+	for _, c := range hex {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return nil
+		}
+	}
+	path := filepath.Join(t.Config, "win7-session.json")
+	var cfg map[string]any
+	prefix := ""
+	if load(path, &cfg) && cfg != nil {
+		cfg["aero_color"] = hex
+		if p, ok := cfg["prefix"].(string); ok {
+			prefix = p
+		}
+		if err := save(path, cfg); err != nil {
+			return err
+		}
+	}
+	if prefix == "" {
+		prefix = filepath.Join(t.Root, ".local/shared")
+	}
+	if t.exists(prefix) {
+		_ = write(filepath.Join(prefix, ".aero-color"), []byte(hex+" 45 0\n"))
+	}
+	return nil
+}
+
 func (t *Tool) status(w words, a *answer) {
 	s := t.settings()
 	a.add("version", t.inUse())
 	a.add("daily", flag(s.Daily))
 	a.add("master", flag(s.Master))
+	a.add("aero", flag(t.aeroGlass()))
+	a.add("aero_color", t.aeroColor())
 	current := t.current()
 	next, wayland := t.next()
 	a.add("current", current)
@@ -473,6 +542,16 @@ func (t *Tool) serve(r request) *answer {
 		s.Daily, s.Master = r["daily"] == "1", r["master"] == "1"
 		if err := save(t.state("settings.json"), s); err != nil {
 			fail(err.Error())
+		}
+		if v, ok := r["aero"]; ok {
+			if err := t.setAeroGlass(v == "1"); err != nil {
+				fail(err.Error())
+			}
+		}
+		if c, ok := r["aero_color"]; ok {
+			if err := t.setAeroColor(c); err != nil {
+				fail(err.Error())
+			}
 		}
 	case "probe":
 		key, text := Probe(r["media"], w.ja)

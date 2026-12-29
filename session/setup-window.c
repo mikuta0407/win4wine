@@ -33,11 +33,24 @@ enum { ICON = 1 };
 
 enum {
     ID_TABS = 100, ID_HEAD, ID_VERSION, ID_NEW, ID_LATEST, ID_NOTES, ID_UPDATE, ID_CHECK, ID_DAILY, ID_MASTER,
-    ID_LIST, ID_X11, ID_WAYLAND, ID_SWITCH, ID_NEXT, ID_ADD,
+    ID_LIST, ID_X11, ID_WAYLAND, ID_AERO, ID_AERO_COLOR, ID_SWITCH, ID_NEXT, ID_ADD,
     ID_KIND, ID_ISO, ID_BROWSE, ID_FOUND, ID_AFTER,
     ID_BAR, ID_TEXT, ID_LOG,
     ID_STATE = 200, /* five of them, and their texts */
     ID_STEP = 210,
+};
+
+static const struct { const WCHAR *hex; const WCHAR *ja; const WCHAR *en; DWORD dwm; } aero_colors[] = {
+    { L"1f8ceb", L"スカイ（既定）", L"Sky (Default)", 0xc41f8ceb },
+    { L"0063b1", L"コバルト",       L"Cobalt",        0xc40063b1 },
+    { L"3b4d9b", L"トワイライト",   L"Twilight",      0xc43b4d9b },
+    { L"0097a7", L"シー",           L"Sea",           0xc40097a7 },
+    { L"16a34a", L"エメラルド",     L"Emerald",       0xc416a34a },
+    { L"d92638", L"ルビー",         L"Ruby",          0xc4d92638 },
+    { L"8b3dff", L"バイオレット",   L"Violet",        0xc48b3dff },
+    { L"e58a00", L"アンバー",       L"Amber",         0xc4e58a00 },
+    { L"475569", L"グラファイト",   L"Graphite",      0xc4475569 },
+    { L"b8dcff", L"フロスト",       L"Frost",         0xc4b8dcff },
 };
 
 enum op { OP_STATUS = 1, OP_CHECK, OP_SETTINGS, OP_PROBE, OP_START, OP_PROGRESS, OP_SEEN, OP_SWITCH, OP_SWITCH_NOW };
@@ -666,20 +679,27 @@ static void make_shell_page(HWND page)
 
         SendMessageW(list, LVM_INSERTCOLUMNW, i, (LPARAM)&column);
     }
-    label(page, T("画面の方式", "Display"), 16, 145, 80, 18, 0);
-    control(page, L"BUTTON", L"X11", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, 100, 143, 70, 20, ID_X11);
-    control(page, L"BUTTON", T("Wayland（実験的）", "Wayland (experimental)"), BS_AUTORADIOBUTTON, 176, 143, 200, 20, ID_WAYLAND);
+    label(page, T("画面の方式", "Display"), 16, 141, 80, 18, 0);
+    control(page, L"BUTTON", L"X11", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, 100, 139, 70, 20, ID_X11);
+    control(page, L"BUTTON", T("Wayland（実験的）", "Wayland (experimental)"), BS_AUTORADIOBUTTON, 176, 139, 200, 20, ID_WAYLAND);
     EnableWindow(GetDlgItem(page, ID_X11), FALSE);
     EnableWindow(GetDlgItem(page, ID_WAYLAND), FALSE);
-    button(page, T("ログアウトして切り替える", "Log Off and Switch"), BS_DEFPUSHBUTTON | WS_GROUP, 16, 174, 170, ID_SWITCH);
-    button(page, T("次のログインから使う", "Use From the Next Login"), 0, 192, 174, 160, ID_NEXT);
-    button(page, T("シェルを追加...", "Add a Shell..."), 0, 358, 174, 148, ID_ADD);
+    check_box(page, T("Windows 7 で Aero ガラス効果を使う（X11）", "Use Aero glass effects in Windows 7 (X11)"), 16, 163, 290, ID_AERO);
+    EnableWindow(GetDlgItem(page, ID_AERO), FALSE);
+    HWND color_box = control(page, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 312, 161, 194, 180, ID_AERO_COLOR);
+    for (i = 0; i < (int)ARRAYSIZE(aero_colors); i++)
+        SendMessageW(color_box, CB_ADDSTRING, 0, (LPARAM)(japanese ? aero_colors[i].ja : aero_colors[i].en));
+    SendMessageW(color_box, CB_SETCURSEL, 0, 0);
+    EnableWindow(color_box, FALSE);
+    button(page, T("ログアウトして切り替える", "Log Off and Switch"), BS_DEFPUSHBUTTON | WS_GROUP, 16, 188, 170, ID_SWITCH);
+    button(page, T("次のログインから使う", "Use From the Next Login"), 0, 192, 188, 160, ID_NEXT);
+    button(page, T("シェルを追加...", "Add a Shell..."), 0, 358, 188, 148, ID_ADD);
     EnableWindow(GetDlgItem(page, ID_SWITCH), FALSE);
     EnableWindow(GetDlgItem(page, ID_NEXT), FALSE);
     EnableWindow(GetDlgItem(page, ID_ADD), FALSE);
     label(page, T("ログイン画面も、選んだシェルのものに変更されます。ファイルとシェルに依存しないアプリケーションと設定は共通です。",
                   "The login screen changes to the chosen shell's too. Files, and the programs and settings that do not belong to a shell, are the same in all of them."),
-          16, 212, 490, 40, 0);
+          16, 222, 490, 40, 0);
 }
 
 static int selected_shell(void)
@@ -717,6 +737,9 @@ static void selection_changed(void)
     before = chosen;
     EnableWindow(GetDlgItem(pages[1], ID_X11), there);
     EnableWindow(GetDlgItem(pages[1], ID_WAYLAND), wayland);
+    BOOL aero_ok = there && !wcscmp(shells[chosen].key, L"win7") && !IsDlgButtonChecked(pages[1], ID_WAYLAND);
+    EnableWindow(GetDlgItem(pages[1], ID_AERO), aero_ok);
+    EnableWindow(GetDlgItem(pages[1], ID_AERO_COLOR), aero_ok && IsDlgButtonChecked(pages[1], ID_AERO));
     choice_changed();
 }
 
@@ -731,6 +754,14 @@ static void show_status(const struct reply *reply)
     SetDlgItemTextW(pages[0], ID_VERSION, text);
     CheckDlgButton(pages[0], ID_DAILY, number(reply, "daily"));
     CheckDlgButton(pages[0], ID_MASTER, number(reply, "master"));
+    CheckDlgButton(pages[1], ID_AERO, number(reply, "aero"));
+    if (value(reply, "aero_color", text, ARRAYSIZE(text)))
+    {
+        int ci = 0;
+        for (int j = 0; j < (int)ARRAYSIZE(aero_colors); j++)
+            if (!_wcsicmp(text, aero_colors[j].hex)) { ci = j; break; }
+        SendDlgItemMessageW(pages[1], ID_AERO_COLOR, CB_SETCURSEL, ci, 0);
+    }
     value(reply, "current", in_use, ARRAYSIZE(in_use));
     value(reply, "display", text, ARRAYSIZE(text));
     on_wayland = !wcscmp(text, L"wayland");
@@ -934,8 +965,45 @@ static INT_PTR CALLBACK main_procedure(HWND hwnd, UINT message, WPARAM wparam, L
                 IsDlgButtonChecked(pages[0], ID_DAILY) ? L"1" : L"0", "master",
                 IsDlgButtonChecked(pages[0], ID_MASTER) ? L"1" : L"0", NULL);
             break;
+        case ID_AERO:
+        {
+            BOOL on = IsDlgButtonChecked(pages[1], ID_AERO);
+            EnableWindow(GetDlgItem(pages[1], ID_AERO_COLOR), on);
+            ask(hwnd, 0, L"settings", "daily", IsDlgButtonChecked(pages[0], ID_DAILY) ? L"1" : L"0",
+                "master", IsDlgButtonChecked(pages[0], ID_MASTER) ? L"1" : L"0",
+                "aero", on ? L"1" : L"0", NULL);
+            break;
+        }
+        case ID_AERO_COLOR:
+            if (HIWORD(wparam) == CBN_SELCHANGE)
+            {
+                int ci = (int)SendDlgItemMessageW(pages[1], ID_AERO_COLOR, CB_GETCURSEL, 0, 0);
+                if (ci >= 0 && ci < (int)ARRAYSIZE(aero_colors))
+                {
+                    HKEY hk;
+                    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS)
+                    {
+                        DWORD c = aero_colors[ci].dwm, bal = 45, opq = 0;
+                        RegSetValueExW(hk, L"ColorizationColor", 0, REG_DWORD, (const BYTE *)&c, sizeof(c));
+                        RegSetValueExW(hk, L"ColorizationColorBalance", 0, REG_DWORD, (const BYTE *)&bal, sizeof(bal));
+                        RegSetValueExW(hk, L"ColorizationOpaqueBlend", 0, REG_DWORD, (const BYTE *)&opq, sizeof(opq));
+                        RegCloseKey(hk);
+                    }
+                    ask(hwnd, 0, L"settings", "daily", IsDlgButtonChecked(pages[0], ID_DAILY) ? L"1" : L"0",
+                        "master", IsDlgButtonChecked(pages[0], ID_MASTER) ? L"1" : L"0",
+                        "aero", IsDlgButtonChecked(pages[1], ID_AERO) ? L"1" : L"0",
+                        "aero_color", aero_colors[ci].hex, NULL);
+                }
+            }
+            break;
         case ID_X11:
         case ID_WAYLAND:
+            if ((i = selected_shell()) >= 0)
+            {
+                BOOL aero_ok = *shells[i].state && !wcscmp(shells[i].key, L"win7") && !IsDlgButtonChecked(pages[1], ID_WAYLAND);
+                EnableWindow(GetDlgItem(pages[1], ID_AERO), aero_ok);
+                EnableWindow(GetDlgItem(pages[1], ID_AERO_COLOR), aero_ok && IsDlgButtonChecked(pages[1], ID_AERO));
+            }
             choice_changed();
             break;
         case ID_SWITCH:

@@ -1,7 +1,9 @@
 # Windows 7 のシェル（実験的）
 
 Windows 7 SP1（x64）の `explorer.exe` とその周りの DLL を、XP のシェルの代わりに動かすセッションです。見た目は
-「Windows 7 ベーシック」（Aero のテーマを、デスクトップの合成なしで描いたもの）か、「Windows クラシック」です。半透明のガラスなどの Aero の効果はまだありません。
+「Windows 7 ベーシック」（Aero のテーマを、デスクトップの合成なしで描いたもの）、「Windows クラシック」、または
+X11 の `bridge-wm/frames`（`--aero`）による半透明ガラス効果（`win7-session.json` の `"aero_glass": true`。`win4wine の設定` の「シェル選択」タブから切り替え可能）です。
+GPU がある環境では既定で有効になり、窓の枠・タスクバー・スタートメニューの背後をぼかし、レジストリの `ColorizationColor` の色・斜めの反射・影と 32bit 透過のスタートボタンを描きます。
 XP のシェルと同じ Wine、同じ bridge（ウィンドウマネージャー、代理ウィンドウ、トレイ）、同じ supervisor で動きます。
 
 ```sh

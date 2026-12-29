@@ -95,6 +95,7 @@ static struct {
     GArray *due;
     bool composite;
     bool tear_free;
+    bool aero_glass;
     GArray *wm_starts;
     char **shutdown_command, **reboot_command;
     Screen *guard;
@@ -1136,17 +1137,39 @@ static bool tear_free(Json *config)
     return value && value->type != J_NULL ? json_truthy(config, "tear_free", false) : real_gpu();
 }
 
+/* win7-session.json "aero_glass": frosted glass blur, tint, sheen and shadows
+ * in bridge-wm/frames.c on X11 when a real GPU draws the screen. */
+static bool aero_glass(Json *config)
+{
+    if (!S.win7 || S.compositor)
+        return false;
+    Json *value = json_get(config, "aero_glass");
+    return value && value->type != J_NULL ? json_truthy(config, "aero_glass", false) : real_gpu();
+}
+
 /* X draws straight into the picture that the monitor is showing, so a moving
  * window's edges are out of line between two parts of the screen (tearing).
- * bridge-wm/frames.c shows whole pictures in step with the monitor. */
+ * bridge-wm/frames.c shows whole pictures in step with the monitor (and draws
+ * Windows 7 Aero glass effects when run with --aero). */
 static Proc *start_frames(void)
 {
-    if (!S.tear_free || S.compositor)
+    if ((!S.tear_free && !S.aero_glass) || S.compositor)
         return NULL;
     char *program = bridge("frames");
     Proc *p = NULL;
     if (is_executable(program)) {
         char **command = strv_new(program, NULL);
+        if (S.aero_glass) {
+            strv_append(&command, "--aero");
+            if (S.ipc) {
+                strv_append(&command, "--ipc");
+                strv_append(&command, S.ipc);
+            }
+            if (S.prefix) {
+                strv_append(&command, "--prefix");
+                strv_append(&command, S.prefix);
+            }
+        }
         p = spawn(command, "frames");
         g_strfreev(command);
     } else
@@ -2462,6 +2485,9 @@ static void setup(const char *config_path)
      * greeter/shell-lock.c. */
     S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
     S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
+    S.aero_glass = aero_glass(S.config);
+    if (S.aero_glass)
+        S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     S.guarded = true;
     /* On Wayland only the permission prompt: an X client neither knows when the
      * user is idle nor can lock the screen there. */
