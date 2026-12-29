@@ -541,3 +541,4 @@ wine-fixes/ddraw-surface-desc-without-draw-texture.patch
 wine-fixes/winegstreamer-avi-decoded-formats.patch
 wine-fixes/services-query-dependencies.patch
 wine-fixes/wbemprox-service-dependencies.patch
+console/conhost-external-raster-font-width.patch
