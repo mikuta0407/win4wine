@@ -63,7 +63,7 @@
 #                  instead of building it here
 #   --build-wine   build Wine here even from a release's tag, whose release
 #                  has it built (downloaded otherwise; about 1.5 hours on 4 cores)
-#   --jobs N       parallel jobs for the Wine build (default: the number of CPUs)
+#   --jobs N       parallel jobs for the builds (default: the number of CPUs)
 #   --box64-libs DIR
 #                  on ARM64 (experimental), other x86-64 libraries for Box64, which
 #                  runs the release's x86-64 Wine there, than those that
@@ -988,7 +988,7 @@ elif bridge_release; then
 else
     build_packages
     printf 'Building .local/bridge\n'
-    "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
+    JOBS=$jobs "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
     printf 'Built .local/bridge\n'
 fi
 
