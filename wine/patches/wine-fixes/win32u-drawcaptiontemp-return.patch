@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: DrawCaptionTemp tells whether the text fits.
+
+Purpose: Windows 2000's taskbar shows a button's tooltip only when its
+title is cut off, as on Windows 2000.
+Windows behavior: DrawCaptionTemp returns TRUE, and FALSE when it is asked
+for text (DC_TEXT) that does not fit. The room for the small icon counts
+with and without DC_ICON: with text 81 pixels wide and a 16 pixel icon, it
+is TRUE from a width of 103. Windows 2000's taskbar marks the buttons for
+which it was FALSE.
+Wine before: it always returned FALSE.
+Change: measure the text and return whether it fits.
+Evidence: tests/drawcaptiontemp-return.c prints the same nine lines on
+Windows 2000 Professional SP4 (Japanese, in a virtual machine) and in the
+Windows 2000 session after the change. The mark on the taskbar's button for
+a short title, read from its tab control, is 0 on both (before: 2).
+Scope: every program (plain Win32 behaviour).
+---
+ dlls/win32u/defwnd.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 0ca71c9..75b04fc 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -2063,6 +2063,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+                                    HICON icon, const WCHAR *str, UINT flags )
+ {
+     RECT rc = *rect;
++    BOOL ret = TRUE;
+ 
+     TRACE( "(%p,%p,%p,%p,%p,%s,%08x)\n", hwnd, hdc, rect, font, icon, debugstr_w(str), flags );
+ 
+@@ -2115,6 +2116,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+         HFONT prev_font;
+         WCHAR text[128];
+         DWORD color;
++        RECT needed;
+ 
+         if (flags & DC_INBUTTON)
+             color = COLOR_BTNTEXT;
+@@ -2145,6 +2147,11 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+             str = text;
+         }
+         rc.left += 2;
++        /* FALSE tells that the text does not fit. The room for the icon counts
++         * with and without DC_ICON (tests/drawcaptiontemp-return.c on Windows 2000). */
++        SetRectEmpty( &needed );
++        DrawTextW( hdc, str, -1, &needed, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT );
++        ret = needed.right + get_system_metrics( SM_CXSMICON ) + 6 <= rect->right - rect->left;
+         DrawTextW( hdc, str, -1, &rc, ((flags & 0x4000) ? DT_CENTER : DT_LEFT) |
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS );
+ 
+@@ -2155,7 +2162,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+     }
+ 
+     if (flags & 0x2000) FIXME( "undocumented flag (0x2000)!\n" );
+-    return FALSE;
++    return ret;
+ }
+ 
+ /* Paint the non-client area for windows */

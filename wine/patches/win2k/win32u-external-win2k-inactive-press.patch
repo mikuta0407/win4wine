@@ -1,0 +1,108 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: no foreground window for a thread whose window refused a press's activation
+
+Purpose: on the Windows 2000 shell, a click on the active window's taskbar
+button minimizes the window, as on Windows 2000.
+Windows behavior: a mouse press makes the thread of the window under the
+pointer the foreground thread at once, before WM_MOUSEACTIVATE. When the
+window answers MA_NOACTIVATE, that thread has no active window, and
+GetForegroundWindow is NULL from then on. Windows 2000's taskbar answers
+MA_NOACTIVATE on its buttons. At the release it asks for the foreground
+window, and does nothing when that is still the button's window.
+Wine before: the window in front stayed the foreground window, so the
+taskbar never minimized it, on X11 and on Wayland.
+Change: after a press that was answered with MA_NOACTIVATE,
+GetForegroundWindow is NULL for the pressed thread when the foreground
+window is another thread's, until the thread has handled the release or has
+made a window the foreground window. Only that thread is told so: the
+foreground does not really change, so the window in front keeps the keyboard
+and its title bar's colour, which Windows takes from it.
+Evidence: tests/noactivate-click.c on Windows 2000 Professional SP4
+(Japanese, in a virtual machine): NULL at WM_MOUSEACTIVATE, while the button
+is held, at the release and 200 ms later, with and without SetCapture. A
+relay trace of Explorer's own calls at the click. In the Windows 2000
+session, X11 and Wayland, the active button minimizes and restores a folder
+window, Notepad and (Wayland) a Linux program's window; the button of a
+window behind brings it to the front; the window in front takes what is
+typed.
+Scope: only WIN4WINE_SHELL=win2k.
+---
+ dlls/win32u/input.c          | 11 +++++++++++
+ dlls/win32u/message.c        |  8 ++++++++
+ dlls/win32u/ntuser_private.h |  1 +
+ 3 files changed, 20 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 9e8bb1e..66a39e3 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -561,6 +561,16 @@ HWND WINAPI NtUserGetForegroundWindow(void)
+         hwnd = wine_server_ptr_handle( input_shm->active );
+     if (status) hwnd = 0;
+ 
++    /* win4wine: on Windows a mouse press makes the thread of the window under
++     * it the foreground thread at once; when the window answers
++     * WM_MOUSEACTIVATE with MA_NOACTIVATE the thread has no active window and
++     * there is no foreground window (tests/noactivate-click.c on Windows 2000).
++     * Windows 2000's taskbar minimizes the active task's window only when it
++     * is not told that the window is still the foreground window. Only the
++     * pressed thread is told so, until it has handled the release: the
++     * window in front keeps the keyboard. */
++    if (hwnd && get_user_thread_info()->inactive_press && !is_current_thread_window( hwnd )) return 0;
++
+     return hwnd;
+ }
+ 
+@@ -2377,6 +2387,7 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+ 
+     TRACE( "hwnd %p, mouse %u, internal %u -> ret %u, previous %p\n", hwnd, mouse, internal, ret, previous );
+ 
++    if (ret) get_user_thread_info()->inactive_press = 0;
+     if (ret && previous != hwnd)
+     {
+         if (send_msg_old)  /* old window belongs to other thread */
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 06a73cd..3c177a4 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -3010,6 +3010,12 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+ 
+     if (remove) accept_hardware_message( hw_id );
+ 
++    /* win4wine: see NtUserGetForegroundWindow */
++    if (remove && get_user_thread_info()->inactive_press &&
++        (msg->message == WM_LBUTTONUP || msg->message == WM_RBUTTONUP ||
++         msg->message == WM_MBUTTONUP || msg->message == WM_XBUTTONUP))
++        get_user_thread_info()->inactive_press = 2;
++
+     if (!remove || info.hwndCapture)
+     {
+         msg->message = message;
+@@ -3045,6 +3051,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+                     eat_msg = TRUE;
+                     /* fall through */
+                 case MA_NOACTIVATE:
++                    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) get_user_thread_info()->inactive_press = 1;
+                     break;
+                 case MA_ACTIVATEANDEAT:
+                     eat_msg = TRUE;
+@@ -3169,6 +3176,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+ 
+     if (!first && !last) last = ~0;
+     if (hwnd == HWND_BROADCAST) hwnd = HWND_TOPMOST;
++    if (thread_info->inactive_press == 2) thread_info->inactive_press = 0; /* the release was handled */
+ 
+     for (;;)
+     {
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index eca48c8..a4e3f25 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -133,6 +133,7 @@ struct user_thread_info
+     BOOL                          classic_menu_bar;       /* win4wine: DrawMenuBarTemp from a program draws a classic menu bar */
+     LONGLONG                      last_idle_poll;         /* win4wine: when DirectUser last asked for a message without waiting */
+     UINT                          idle_polls;             /* win4wine: how often it did in a row, with nothing there, up to 4 */
++    UINT                          inactive_press;         /* win4wine: a mouse button is held on a window that refused activation (1), or its release is being handled (2) */
+ };
+ 
+ C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
