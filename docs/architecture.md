@@ -534,6 +534,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - .desktop ファイルの「開く」は `linux-launch.exe --desktop` が、隣の `desktop-entry`（`linux-apps --open` を呼ぶスクリプト）で起動します。
   実行の許可が付いておらず、アプリの置き場所（XDG の `applications`）にも無いファイルは、実行する内容を見せて確かめてから起動します
   （Web から来たファイルは何でも実行できるため）。`Type=Link` は `xdg-open` で開きます。
+- 「ファイル名を指定して実行」の Linux のコマンド: `linuxrun.dll`（`xp-explorer/helpers/linuxrun.c`。Windows 7 は `linuxrun64.dll`）を
+  `ShellExecuteHooks` に登録します（XP は `w4w extras`、ほかは `session/shell-verbs.c`。Windows 7 では、ポリシー `EnableShellExecuteHooks` も要ります）。
+  Windows に無い名前だけを `linux-launch.exe --run` に渡し、隣の `run-command`（`linux-apps --run` を呼ぶスクリプト）が探して起動します。
+  `linux-launch.exe` が 3 で終わると「無かった」で、シェルがいつものエラーを出します。シェル以外のプロセスでは何もしません。
 - マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
   `.local/bridge/network-shortcuts --write`（`session/network-shortcuts.c`）を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
   （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
@@ -631,6 +635,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | USB メモリとディスク イメージのマウント、ドライブ文字、取り出し | ○ | ○（Wine の mountmgr.sys。暗号化した USB メモリ、接続の音とバルーン、自動再生は XP だけ） |
 | ログオン・ログオフ・終了とメッセージ ボックスのサウンド | ○ | Windows 7 は ○（Windows 7 の起動音とスキーム）、ReactOS は ×（X のベル） |
 | .iso の「マウント」、.desktop の「開く」、「Linux の端末で開く」 | ○ | ○（`session/shell-verbs.c`。Windows 7 の端末はフォルダの窓の背景だけ） |
+| 「ファイル名を指定して実行」から Linux のコマンド | ○ | ○（`session/shell-verbs.c`） |
 | プリンタ（CUPS） | ○ | ○（Wine の winspool。画面は各シェルのもの） |
 | ネットワーク ドライブ、マイ ネットワーク、共有、アクセス権の連動 | ○ | ×（XP の DLL と、XP の prefix に入れるプロバイダーを使います。Windows 2000 はネットワーク ドライブ、マイ ネットワーク、共有が ○） |
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |

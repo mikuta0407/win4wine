@@ -125,6 +125,73 @@ def check_open(base, system):
         assert kind == 'error' and reason and out is None, (name, kind, reason, out)
 
 
+def check_run(base, system):
+    """--run REPLY NAME ARGS: a command typed into the Run dialog (linux-launch.exe --run)"""
+    programs, reply, ran = base / 'programs', base / 'run reply', base / 'typed'
+    programs.mkdir()
+    apps = system / 'applications'
+    added = []
+
+    def program(name, text):
+        (programs / name).write_text(text)
+        (programs / name).chmod(0o755)
+
+    def entry(name, text):
+        added.append(apps / name)
+        added[-1].write_text(f'[Desktop Entry]\nType=Application\nName=x\n{text}')
+
+    def run(*typed):
+        reply.unlink(missing_ok=True)
+        ran.unlink(missing_ok=True)
+        linux_apps('--run', str(reply), *typed, check=False)
+        kind = reply.read_text().partition('\n')[0]
+        end = time.monotonic() + (3 if kind == 'ok' else .3)
+        while not (ran.exists() and ran.read_text().endswith('end\n')) and time.monotonic() < end:
+            time.sleep(.02)
+        return kind, ran.read_text().splitlines()[:-1] if ran.exists() else None
+
+    def how(name):
+        return linux_apps('--command', name, check=False).stdout.strip().replace(str(programs) + '/', '')
+
+    path = os.environ['PATH']
+    os.environ['PATH'] = f'{programs}:{path}'
+    try:
+        record = f'#!/bin/sh\nfor a in "$0" "$@"; do echo "$a"; done > "{ran}"; echo end >> "{ran}"\n'
+        program('w4w-window', record)
+        program('w4w-text', record)
+        program('w4w-plain', record)
+        # In place of the terminal: "-e" and the command, which it runs.
+        program('x-terminal-emulator', '#!/bin/sh\n[ "$1" = -e ] && shift && exec "$@" < /dev/null > /dev/null\n')
+        entry('w4w-window.desktop', 'Exec=w4w-window --new %U\n')
+        entry('w4w-text.desktop', 'Exec=w4w-text %F\nTerminal=true\n')
+        # A program that only runs a file is not that application.
+        entry('w4w-script.desktop', 'Exec=w4w-plain /usr/share/x.py\n')
+        entry('org.example.Elsewhere.desktop', 'Exec=/bin/true --flatpak org.example.Elsewhere %U\n')
+        assert how('w4w-window') == 'w4w-window'
+        assert how('W4W-Window') == 'w4w-window'
+        assert how('w4w-text') == 'terminal: w4w-text'
+        assert how('w4w-plain') == 'terminal, held: w4w-plain'
+        assert how('elsewhere') == '/bin/true --flatpak org.example.Elsewhere'
+        assert how('sh').startswith('terminal: '), how('sh')
+        assert how('w4w-no-such-program') == ''
+        assert how('../programs/w4w-plain') == ''
+        # No shell reads the arguments; "~/" is the home folder.
+        home = os.environ['HOME']
+        arguments = ('a b', '$HOME;x', '*', '~/日本', 'x~/y', '')
+        expected = ['a b', '$HOME;x', '*', f'{home}/日本', 'x~/y', '']
+        for name in ('w4w-window', 'w4w-text', 'w4w-plain'):
+            assert run(name, *arguments) == ('ok', [f'{programs}/{name}', *expected]), (name, run(name, *arguments))
+        assert run('w4w-no-such-program') == ('none', None)
+        # A shell with a command waits as well: the message comes after its output.
+        program('x-terminal-emulator', f'#!/bin/sh\nshift; "$@" < /dev/null > "{ran}.new"; printf "\\nend\\n" >> "{ran}.new"; mv "{ran}.new" "{ran}"\n')
+        kind, lines = run('sh', '-c', 'echo a | tr a b')
+        assert kind == 'ok' and lines[0].endswith('\x07b') and 'Enter' in lines[-1], lines
+    finally:
+        os.environ['PATH'] = path
+        for file in added:
+            file.unlink()
+
+
 def check_offline(base):
     marker = base / 'marker'
     home, system = fixture(base, marker)
@@ -163,6 +230,7 @@ def check_offline(base):
     assert linux_apps('--split-exec', 'a "b c" "d\\"e" f\\g').stdout.splitlines() == ['a', 'b c', 'd"e', 'f\\g']
     assert linux_apps('--split-exec', '"open', check=False).returncode == 1
     check_open(base, system)
+    check_run(base, system)
     icon = base / 'test.ico'
     assert linux_apps('--icon', 'w4w-test', str(icon), check=False).returncode == 0
     data = icon.read_bytes()
