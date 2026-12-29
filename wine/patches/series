@@ -521,3 +521,5 @@ win7-shell/uxtheme-win7-ribbon-classic-title-bar.patch
 wine-fixes/shell32-link-window.patch
 wine-fixes/comctl32-syslink-other-attributes.patch
 window/winex11-external-taskbar-drag.patch
+wine-fixes/win32u-drawcaptiontemp-return.patch
+win2k/win32u-external-win2k-inactive-press.patch

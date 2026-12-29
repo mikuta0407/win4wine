@@ -143,6 +143,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `services-query-failure-actions` | sechost, services: サービスの「回復」の設定の問い合わせに「なし」と答える。前は失敗し、Windows 7 の「サービス」でプロパティが開かなかった。設定の保存と実行は、前と同じくしない | なし |
 | `shell32-link-window` | shell32: 序数 258・259（`LinkWindow_RegisterClass`・`LinkWindow_UnregisterClass`）で、リンク付きの文字のコントロール「Link Window」を登録・解除する（comctl32 6 の SysLink を別名で使う）。前は登録せずに TRUE を返し、XP のスクリーン キーボードの最初の説明とバージョン情報が「ダイアログが作成できません」になっていた | なし |
 | `comctl32-syslink-other-attributes` | comctl32: SysLink のリンクに `href` と `id` 以外の属性があっても、リンクとして扱う | なし |
+| `win32u-drawcaptiontemp-return` | win32u: `DrawCaptionTemp` が、文字（DC_TEXT）が幅に収まるかどうかを返す（収まらなければ FALSE）。前は常に FALSE で、Windows 2000 のタスク バーがどのボタンも「題名が切れている」とみなしていた（Windows 2000 SP4 の VM と同じ値になることを `tests/drawcaptiontemp-return.c` で確かめた） | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -499,6 +500,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | `comctl32-win2k-start-button-bitmap` | comctl32: Windows 2000 のスタート ボタン（Win4WineStartButton）のビットマップを XP クラシックより 2 ピクセル右に描き、枠の内側で切る。押したときはビットマップを 1 ピクセル右下に動かし、フォーカスの四角形を縁から 3 ピクセル内側に描く（実機と同じ） | Windows 2000 のシェル |
 | `setupapi-win2k-disk-prompts` | setupapi: Windows 2000 と XP の「画面のプロパティ」のフォント サイズ（font.inf）が、Windows と同じく聞く。キューのファイルがすべてあれば、`SetupScanFileQueue` が `SPQ_SCAN_INFORM_USER` でシェルの setupapi.dll のメッセージ（0xEA68）で今のファイルを使うか聞く。既定のコールバックは、元にファイルが無いと `SetupPromptForDisk` で聞く（持ち主が隠れていれば飛ばす。wineboot は rundll32 の隠れた窓で wine.inf を入れる）。前は同じフォルダを答え続け、フォントが無いと「画面のプロパティ」が固まっていた | Windows 2000 と XP のセッション（スキャンの確認はシェルの setupapi.dll を名指す prefix） |
 | `shell32-external-win2k-no-vista-folders` | shell32: prefix の更新（`wineboot -u`）のとき、Windows 2000 に無いフォルダー（Music・Videos・Contacts・Downloads・Links・Saved Games・Searches、共通の Music・Pictures・Videos など）を作らず、登録もしない。Temp と Microsoft は、登録されている Windows 2000 の場所に作る。前は更新のたびに All Users とユーザーのフォルダーに増えていた（w4w が空のものを片付けていた）。`shell32-win2k-registered-folders`・`shell32-win2k-profile-layout` の続き | Windows 2000 のシェル |
+| `win32u-external-win2k-inactive-press` | win32u: Windows 2000 のシェルでは、マウスで押された窓が `MA_NOACTIVATE` と答えたら、そのスレッドには離す処理が終わるまで前面の窓を無し（`GetForegroundWindow` が NULL）と答える。Windows では押した時点でそうなる（`tests/noactivate-click.c`）。Windows 2000 のタスク バーは、前面の窓がボタンの窓のままだと何もしないので、作業中のボタンを押しても最小化されなかった。実際の前面とキーボードの行き先は変えない | `WIN4WINE_SHELL=win2k` |
 
 ### `storage`: ドライブとリムーバブル メディア
 
