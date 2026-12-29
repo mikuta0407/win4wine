@@ -520,3 +520,4 @@ shell-base/win32u-external-layered-shadow.patch
 win7-shell/uxtheme-win7-ribbon-classic-title-bar.patch
 wine-fixes/shell32-link-window.patch
 wine-fixes/comctl32-syslink-other-attributes.patch
+window/winex11-external-taskbar-drag.patch

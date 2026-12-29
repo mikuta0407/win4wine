@@ -1,0 +1,56 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: the taskbar's drags stay in Wine
+
+Purpose: on Wayland, a click on the empty part of an unlocked taskbar (XP
+and Windows 7) made it fill the lower half of the screen, and it could then
+be neither sized nor moved until the next login.
+Windows behavior: Explorer moves and sizes its taskbar with SC_MOVE and
+SC_SIZE and chooses the edge and the number of rows in WM_MOVING and
+WM_SIZING. A click moves nothing.
+Wine before: X11DRV_SysCommand gives a managed window's move or size to a
+window manager that has _NET_WM_MOVERESIZE. labwc, the Wayland session's
+compositor, moved the taskbar as any window: with the pointer at the
+bottom edge it snapped it to that half. bridge-wm, the X11 session's
+window manager, does not have _NET_WM_MOVERESIZE, so Wine's own loop ran.
+Change: the taskbar (Shell_TrayWnd) always takes Wine's own loop.
+Evidence: in the ARM64 test VM (Wayland, unlocked), three clicks leave
+Windows 7's taskbar at 1280x40 and XP's at 1280x34 (before: 1280x380 and
+1280x383 at the first), the top border makes it two rows and one again, and
+it goes to the left edge and back. Windows 7's rectangles are the same as in
+the X11 session.
+Scope: only with WIN4WINE_EXTERNAL_SHELL, only the window class
+Shell_TrayWnd.
+---
+ dlls/winex11.drv/window.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 52781dc..d3d700c 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -4219,6 +4219,17 @@ static LRESULT start_screensaver(void)
+ }
+ 
+ 
++/* win4wine: the genuine shell's taskbar. Only Explorer knows where it may go and how tall it is. */
++static BOOL is_external_taskbar( HWND hwnd )
++{
++    static const WCHAR shell_traywndW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
++    WCHAR buffer[32];
++    UNICODE_STRING name = { .MaximumLength = sizeof(buffer), .Buffer = buffer };
++
++    return win4wine_external_shell() && NtUserGetClassName( hwnd, FALSE, &name ) == ARRAY_SIZE(shell_traywndW) &&
++           !memcmp( buffer, shell_traywndW, sizeof(shell_traywndW) );
++}
++
+ /***********************************************************************
+  *           SysCommand   (X11DRV.@)
+  *
+@@ -4277,6 +4288,7 @@ LRESULT X11DRV_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT
+     }
+ 
+     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) goto failed;
++    if (is_external_taskbar( hwnd )) goto failed;
+ 
+     if (!is_net_supported( x11drv_atom(_NET_WM_MOVERESIZE) ))
+     {
