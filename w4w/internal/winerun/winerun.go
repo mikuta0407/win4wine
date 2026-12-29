@@ -175,6 +175,25 @@ func Run(o Opts, cmd ...string) (int, error) {
 	}
 }
 
+// withoutMenuBuilder is ENV (nil: os.Environ()) without winemenubuilder, which
+// writes a prefix's file types and Start menu into the user's Linux desktop
+// (~/.local/share/applications): a Linux program that opened a file by them
+// started another shell's prefix, with a "wine" that need not exist.
+func withoutMenuBuilder(env []string) []string {
+	const name, off = "WINEDLLOVERRIDES", "winemenubuilder.exe=d"
+	if env == nil {
+		env = os.Environ()
+	}
+	overrides, _ := Getenv(env, name)
+	if strings.Contains(overrides, "winemenubuilder.exe=") {
+		return env
+	}
+	if overrides != "" {
+		overrides += ";"
+	}
+	return Env(env, name+"="+overrides+off)
+}
+
 func runOnce(o Opts, cmd ...string) (int, error) {
 	ctx := context.Background()
 	if o.Timeout > 0 {
@@ -184,6 +203,9 @@ func runOnce(o Opts, cmd ...string) (int, error) {
 	}
 	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 	c.Env = o.Env
+	if filepath.Base(cmd[0]) == "wine" {
+		c.Env = withoutMenuBuilder(o.Env)
+	}
 	c.Dir = o.Dir
 	switch {
 	case o.Stdin != nil:
