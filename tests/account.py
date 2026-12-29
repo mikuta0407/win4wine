@@ -85,6 +85,11 @@ class Pkexec(unittest.TestCase):
         self.run_request({'op': 'delete', 'name': 'anna'})
         self.assertEqual(self.argv(), ['--disable-internal-agent', HELPER, 'delete', 'anna'])
         self.assertEqual(self.stdin(), '')
+        self.run_request({'op': 'delete', 'name': 'anna', 'files': 'delete'})
+        self.assertEqual(self.argv()[-3:], ['delete', 'anna', 'files'])
+        self.run_request({'op': 'nopassword', 'name': 'Anna'})
+        self.assertEqual(self.argv()[-2:], ['nopassword', 'anna'])
+        self.assertEqual(self.stdin(), '')
         self.run_request({'op': 'password', 'name': 'anna', 'password': 'x y'})
         self.assertEqual(self.argv()[-2:], ['password', 'anna'])
         self.assertEqual(self.stdin(), 'x y')
@@ -92,6 +97,8 @@ class Pkexec(unittest.TestCase):
         self.assertEqual(self.argv()[-3:], ['fullname', 'anna', 'Anna'])
         self.run_request({'op': 'group', 'action': 'remove', 'group': 'sudo', 'name': 'anna'})
         self.assertEqual(self.argv()[-4:], ['group', 'remove', 'sudo', 'anna'])
+        self.run_request({'op': 'picture', 'name': 'anna', 'file': '/home/x/a b.bmp'})
+        self.assertEqual(self.argv()[-3:], ['picture', 'anna', '/home/x/a b.bmp'])
 
     def test_names_in_lower_case(self):
         # XP's names have no case: "Anna" in the wizard is the Linux user anna.
@@ -127,6 +134,8 @@ class Pkexec(unittest.TestCase):
                         {'op': 'password', 'name': 'anna', 'password': 'a\rb'},
                         {'op': 'group', 'action': 'add', 'group': 'root', 'name': 'anna'},
                         {'op': 'group', 'action': 'upgrade', 'group': 'sudo', 'name': 'anna'},
+                        {'op': 'picture', 'name': 'anna', 'file': 'a.bmp'},
+                        {'op': 'picture', 'name': '../anna', 'file': '/a.bmp'},
                         {'op': 'rename', 'name': 'anna'}):
             reply = self.run_request(request)
             self.assertEqual(reply[0], 'error', request)

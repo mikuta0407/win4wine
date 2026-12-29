@@ -191,6 +191,8 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # Remove the login screen's pictures
+   sudo rm -rf /var/lib/win4wine/pictures
    ```
 
 3. Delete `~/win4wine`. **Your installed Windows programs, their settings and files saved only on the Windows side go with it.** Move what you need first.

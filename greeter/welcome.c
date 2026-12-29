@@ -9,9 +9,12 @@
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define TOP 80
 static const int BOTTOM_PARTS[] = {2, 20, 26, 2, 26, 20};   /* each scaled on its own above 96 DPI */
@@ -972,6 +975,34 @@ int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, co
     return s->count++;
 }
 
+char *welcome_chosen_picture(const char *name)
+{
+    struct passwd *entry = getpwnam(name);
+    char *path = g_build_filename(WELCOME_SHARED, name, NULL);
+    struct stat found;
+    if (entry && !lstat(path, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid && !access(path, R_OK))
+        return path;
+    g_free(path);
+    return NULL;
+}
+
+void welcome_set_programs(WelcomeScreen *s, int user, int count)
+{
+    char *text = assets_string(s->assets, MODULE_LOGONUI, count == 1 ? 29 : 30);
+
+    if (count > 0 && *text) {
+        char *number = g_strdup_printf("%d", count), **parts = g_strsplit(text, "%d", -1);
+        char *note = g_strjoinv(number, parts);
+        welcome_set_note(s, user, note);
+        g_free(note);
+        g_strfreev(parts);
+        g_free(number);
+    } else {
+        welcome_set_note(s, user, "");
+    }
+    g_free(text);
+}
+
 void welcome_set_note(WelcomeScreen *s, int user, const char *note)
 {
     g_free(s->users[user].note);
@@ -1047,6 +1078,8 @@ static Geometry geometry(const WelcomeScreen *s, int width, int height)
     } else
         g.shown = s->count;
     g.top = g.center - floor_div(px(ITEM) * g.shown, 2);
+    if (s->mode == MODE_LOGON && s->slide > 0)
+        g.top += (int)lround(s->slide * (g.center - floor_div(px(ITEM) * s->count, 2) + px(ITEM) * g.first - g.top));
     g.list_x = g.divider + px(1 + 26);
     return g;
 }

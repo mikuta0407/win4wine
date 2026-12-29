@@ -58,7 +58,7 @@ image a CD drive (linux-launch.exe, iso-mount); network drives over SMB, with
 XP's Map Network Drive and Disconnect dialogs and a network provider of ours
 (linuxnp.dll, smb-connect); XP's Sharing tab, which shares folders through
 Samba (ntshrui.dll, linuxshare.dll, smb-share); Control Panel's User
-Accounts, which opens XP's accounts dialog (our nusrmgr.cpl); and XP's Regional
+Accounts, over the Linux users (useraccounts.dll; our nusrmgr.cpl without XP's); and XP's Regional
 and Language Options, whose input languages the session's keyboard layout follows
 (session/keyboard.c); and XP's database components, ADO and the Jet 4.0 engine,
 for programs with an Access database; XP's accessories and games (Paint,
@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "65"
+const Version = "67"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -87,13 +87,14 @@ var (
 	// What goes from .local/bridge to C:\xp\bin.
 	helpers = []string{"xptray.exe", "autoplay.exe", "startmenu.exe", "iexplore.exe", "linux-links.exe", "linux-launch.exe",
 		"linuxcols.dll", "linuxrun.dll", "iso-mount", "iso-disc.ico", "linuxnp.dll", "smb-connect", "linuxshare.dll",
-		"smb-share", "linuxaccounts.dll", "account", "swsynth.dll"}
+		"smb-share", "linuxaccounts.dll", "account", "useraccounts.dll", "swsynth.dll"}
 	// The Python helpers that C programs took over, taken out of C:\xp\bin.
 	oldHelpers = []string{"iso_mount.py", "smb_connect.py", "smb_share.py", "posix_acl.py", "wine_dacl.py",
 		"account.py"}
 	// What goes from .local/bridge to the system directory: our nusrmgr.cpl
 	// (xp-explorer/helpers/linuxusers.c), Control Panel's User Accounts, which
-	// opens XP's dialog in netplwiz.dll in place of XP's HTML panel; and our
+	// opens XP's dialog in netplwiz.dll, until XP's own is over it (useraccounts.go);
+	// and our
 	// systray.exe (xp-explorer/helpers/systray.c), which Sounds and Audio Devices
 	// runs to show the volume icon.
 	systemHelpers = []string{"nusrmgr.cpl", "systray.exe"}
@@ -103,6 +104,9 @@ var (
 	// holds NOT_IMPLEMENTED). Set up a home or small office network (hnetwiz.dll)
 	// and Set up a wireless network (wzcdlg.dll).
 	standIns = []string{"hnetwiz.dll", "wzcdlg.dll"}
+	// Ours that starts XP's (xp-explorer/helpers/mshta.c), over Wine's in the
+	// system directory, where XP's User Accounts is.
+	accountsHelpers = []string{htmlHost}
 )
 
 const (
@@ -1370,6 +1374,7 @@ func copyFiles(assets, prefix string) {
 	if pyshutil.IsFile(filepath.Join(assets, "network", sharing)) {
 		copyIf(filepath.Join(assets, "network", sharing), filepath.Join(native, sharing))
 	}
+	copyUserAccounts(assets, prefix)
 	if hasPrint(assets) {
 		for _, name := range printDLLs {
 			copyIf(filepath.Join(assets, "print", name), filepath.Join(native, name))
@@ -1507,6 +1512,12 @@ func Stage(prefix string) {
 	for _, h := range systemHelpers {
 		pairs = append(pairs, pair{h, system})
 	}
+	// XP's User Accounts, if it is there, goes over our nusrmgr.cpl below.
+	if pyshutil.IsFile(filepath.Join(prefix, "drive_c/xp/native", accountsApplet)) {
+		for _, h := range accountsHelpers {
+			pairs = append(pairs, pair{h, system})
+		}
+	}
 	for _, p := range pairs {
 		source, target := filepath.Join(bridge(), p.helper), filepath.Join(p.folder, p.helper)
 		if pyshutil.IsFile(source) && pyshutil.IsDir(filepath.Dir(target)) && !samefile.Same(source, target) {
@@ -1535,7 +1546,7 @@ func Stage(prefix string) {
 			must(os.Rename(temporary, target))
 		}
 	}
-	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, searchSystem, []string{sharing, sp2Strings, photoWizard}) {
+	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, searchSystem, []string{sharing, sp2Strings, photoWizard, accountsApplet}) {
 		source, target := filepath.Join(prefix, "drive_c/xp/native", name), filepath.Join(system, name)
 		if pyshutil.IsFile(source) && !samefile.Same(source, target) {
 			temporary := filepath.Join(system, "."+name+".xp")
@@ -1591,7 +1602,7 @@ func apply(prefix, wine string) error {
 	must(err)
 	assets := configString(config, "assets")
 	var missing []string
-	for _, h := range concat(helpers, systemHelpers, standIns) {
+	for _, h := range concat(helpers, systemHelpers, standIns, accountsHelpers) {
 		if !pyshutil.IsFile(filepath.Join(bridge(), h)) {
 			missing = append(missing, h)
 		}
@@ -1622,6 +1633,11 @@ func apply(prefix, wine string) error {
 		fmt.Printf("* Left out: %s, which Printers and Faxes needs, were not both extracted\n", strings.Join(printDLLs, " and "))
 	}
 	regedit(wine, prefix, accountsRegistry().Text())
+	if hasUserAccounts(assets) {
+		regedit(wine, prefix, userAccountsRegistry().Text())
+	} else {
+		fmt.Println("* Left out: XP's User Accounts, which was not extracted; Control Panel opens ours")
+	}
 	for _, text := range wizards(assets) {
 		regedit(wine, prefix, text)
 	}

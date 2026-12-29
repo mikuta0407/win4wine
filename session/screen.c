@@ -458,15 +458,20 @@ struct Screen {
     bool agent_hidden;      /* told to hide its prompt */
     Proc *saver;            /* the screen saver's process */
     int watch;              /* inotify, -1 without */
-    int watch_prefix, watch_ipc;
+    int watch_prefix, watch_ipc, watch_logon;
+    char *logon_config;     /* XP's logon options' file */
+    bool logon_changed, no_switch;
     char *sent;             /* the idle command idle-watch has */
     bool have_power;
     Power power;            /* the Power Options times it has */
     Proc *sleeper;          /* systemctl suspend or hibernate */
     bool lock_ready;        /* the lock screen reported that it is up */
+    char **switch_sound_command, **return_sound_command;
+    Proc *sound;
     int lock_failures;
     bool suspending;        /* logind waits for the screen to be locked */
     bool switch_wanted;     /* Switch User: the logon screen once the screen is locked */
+    bool switched;          /* gone to the logon screen: the next unlock is a return */
     bool started;
     char *request, *lock_file;
 };
@@ -486,6 +491,8 @@ Screen *screen_new(const ScreenConfig *c)
     s->saver_command = strv_copy(c->saver_command);
     s->idle_command = strv_copy(c->idle_command);
     s->lock_command = strv_copy(c->lock_command);
+    s->switch_sound_command = strv_copy(c->switch_sound_command);
+    s->return_sound_command = strv_copy(c->return_sound_command);
     s->logind_command = strv_copy(c->logind_command);
     s->agent_command = strv_copy(c->agent_command);
     s->dpms = c->dpms;
@@ -495,7 +502,9 @@ Screen *screen_new(const ScreenConfig *c)
     s->standby_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     s->agent_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     s->idle_restarts = g_array_new(FALSE, FALSE, sizeof(double));
-    s->watch = -1;
+    s->watch = s->watch_logon = -1;
+    s->logon_config = g_strdup(c->logon_config);
+    s->no_switch = c->no_switch;
     s->request = g_build_filename(c->ipc, "lock-request", NULL);
     s->lock_file = g_build_filename(c->ipc, "lock", NULL);
     return s;
@@ -534,6 +543,11 @@ void screen_start(Screen *s)
     if (s->watch >= 0) {
         s->watch_prefix = inotify_add_watch(s->watch, s->prefix, IN_CLOSE_WRITE | IN_MOVED_TO);
         s->watch_ipc = inotify_add_watch(s->watch, s->ipc, IN_CLOSE_WRITE | IN_MOVED_TO);
+        if (s->logon_config) {
+            char *folder = g_path_get_dirname(s->logon_config);
+            s->watch_logon = inotify_add_watch(s->watch, folder, IN_CLOSE_WRITE | IN_MOVED_TO);
+            g_free(folder);
+        }
     }
     if (s->idle_command)
         start_idle(s);
@@ -602,6 +616,11 @@ static void changed_files(Screen *s, bool *registry, bool *request)
                     *registry = true;
                 if (e->wd == s->watch_ipc && !strcmp(e->name, "lock-request"))
                     *request = true;
+                if (e->wd == s->watch_logon) {
+                    char *name = g_path_get_basename(s->logon_config);
+                    s->logon_changed = s->logon_changed || !strcmp(e->name, name);
+                    g_free(name);
+                }
             }
             p += sizeof(struct inotify_event) + e->len;
         }
@@ -621,8 +640,10 @@ void screen_handle(Screen *s)
         g_file_get_contents(s->request, &text, NULL, NULL);
         unlink(s->request);
         /* "switch" (Wine's WinStationDisconnect, Windows 7's Switch User):
-         * locked first, then the display manager's logon screen. */
-        if (text && g_str_has_prefix(text, "switch"))
+         * locked first, then the display manager's logon screen. With XP's
+         * Fast User Switching a lock (Win+L) is the same, as on XP: the Welcome
+         * screen with every account. */
+        if (!s->no_switch && (s->logon_config || (text && g_str_has_prefix(text, "switch"))))
             s->switch_wanted = true;
         g_free(text);
         request_lock(s);
@@ -680,6 +701,29 @@ static void halting(Proc *p)
     }
 }
 
+bool screen_logon_changed(Screen *s)
+{
+    bool changed = s->logon_changed;
+    s->logon_changed = false;
+    return changed;
+}
+
+void screen_set_logon(Screen *s, char **lock_command, bool standby, bool no_switch)
+{
+    /* A lock screen kept waiting is of the old kind. */
+    if (s->standby) {
+        halting(s->standby->proc);
+        helper_free(s->standby);
+        s->standby = NULL;
+    }
+    g_strfreev(s->lock_command);
+    s->lock_command = strv_copy(lock_command);
+    s->standby_wanted = standby;
+    s->no_switch = no_switch;
+    if (s->started)
+        start_standby(s);
+}
+
 void screen_stop_saving(Screen *s)
 {
     if (s->idle) {
@@ -725,6 +769,9 @@ void screen_free(Screen *s)
     g_strfreev(s->saver_command);
     g_strfreev(s->idle_command);
     g_strfreev(s->lock_command);
+    g_strfreev(s->switch_sound_command);
+    g_strfreev(s->return_sound_command);
+    proc_free(s->sound);
     g_strfreev(s->logind_command);
     g_strfreev(s->agent_command);
     g_array_free(s->standby_restarts, TRUE);
@@ -734,6 +781,7 @@ void screen_free(Screen *s)
     proc_free(s->sleeper);
     g_free(s->request);
     g_free(s->lock_file);
+    g_free(s->logon_config);
     g_free(s);
 }
 
@@ -875,6 +923,8 @@ static void handle_idle(Screen *s)
 
 static void unlocked(Screen *s);
 
+static void sound(Screen *s, char **command);
+
 /* The display manager's logon screen beside the locked session (LightDM's
  * dm-tool, as the lock screens' Switch User button runs it). */
 static void switch_user(Screen *s)
@@ -885,6 +935,10 @@ static void switch_user(Screen *s)
         say("no dm-tool: Switch User only locks the screen");
         return;
     }
+    if (s->lock && g_str_has_suffix(s->lock_command[0], "xp-lock"))
+        helper_send(s->lock, "switch"); /* one that was there already */
+    sound(s, s->switch_sound_command);
+    s->switched = true;
     char *argv[] = {tool, "switch-to-greeter", NULL};
     GError *error = NULL;
     if (!g_spawn_async(NULL, argv, s->env, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL,
@@ -910,8 +964,20 @@ static void request_lock(Screen *s)
     }
 }
 
+/* Whether the lock screen is to be black, as the logon screen takes over next:
+ * XP's own lock screen can. */
+static bool lock_for_switch(Screen *s)
+{
+    if (!s->switch_wanted || !g_str_has_suffix(s->lock_command[0], "xp-lock"))
+        return false;
+    char *tool = g_find_program_in_path("dm-tool");
+    g_free(tool);
+    return tool != NULL;
+}
+
 static void start_lock(Screen *s, bool behind, int grace)
 {
+    bool switching = lock_for_switch(s);
     hide_agent(s); /* first: nothing else may be reading the keyboard */
     s->lock_ready = false;
     write_atomic(s->lock_file, "locked\n", NULL);
@@ -922,7 +988,8 @@ static void start_lock(Screen *s, bool behind, int grace)
     if (waiting) {
         if (!proc_poll(waiting->proc)) {
             /* Should it die now, handle_lock starts another. */
-            char *word = g_strdup_printf("start --grace %s%s", grace_text, behind ? " --behind" : "");
+            char *word = g_strdup_printf("start --grace %s%s%s", grace_text, behind ? " --behind" : "",
+                                         switching ? " --switch" : "");
             helper_send(waiting, word);
             g_free(word);
             s->lock = waiting;
@@ -935,6 +1002,8 @@ static void start_lock(Screen *s, bool behind, int grace)
     strv_append(&command, grace_text);
     if (behind)
         strv_append(&command, "--behind");
+    if (switching)
+        strv_append(&command, "--switch");
     char *log = log_path(s, "lock.log");
     s->lock = helper_start(command, log, s->env);
     g_free(log);
@@ -944,6 +1013,22 @@ static void start_lock(Screen *s, bool behind, int grace)
         fflush(stdout);
         unlocked(s);
     }
+}
+
+/* The sound of a user switch or the return from one, unless the one before it
+ * is still playing. A plain lock or unlock has none, as XP. */
+static void sound(Screen *s, char **command)
+{
+    if (!command)
+        return;
+    if (s->sound) {
+        if (!proc_poll(s->sound))
+            return;
+        proc_free(s->sound);
+        s->sound = NULL;
+    }
+    SpawnOptions o = { .new_session = true, .env = s->env };
+    s->sound = proc_spawn(command, &o);
 }
 
 static void handle_lock(Screen *s)
@@ -964,8 +1049,12 @@ static void handle_lock(Screen *s)
     int status = s->lock->proc->status;
     helper_free(s->lock);
     s->lock = NULL;
-    if (status == 0)
+    if (status == 0) {
+        if (s->switched)
+            sound(s, s->return_sound_command);
+        s->switched = false;
         unlocked(s);
+    }
     else if (status == 2) {
         s->standby_wanted = false;
         say("the lock screen cannot work here; see lock.log");

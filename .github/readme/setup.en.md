@@ -21,6 +21,7 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
+| Login screen pictures (XP) | `/var/lib/win4wine/pictures` is made, where every user can put their own picture |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
@@ -48,7 +49,7 @@ Besides installing packages, `setup.sh` makes these changes.
 
 Both ask for an administrator's password. Only switching to the login screen of an installed shell works without one.
 
-Accounts made in User Accounts are for shared folders. They are not on the login screen.
+Accounts made in User Accounts can log in to Linux too. They have no password until one is set.
 
 ### Printers
 

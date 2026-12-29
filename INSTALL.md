@@ -191,6 +191,8 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # ログイン画面の画像を削除する
+   sudo rm -rf /var/lib/win4wine/pictures
    ```
 
 3. `~/win4wine` を削除します。**インストールした Windows アプリとその設定、Windows 側だけに保存したファイルも消えます。** 必要なデータは先に移してください。

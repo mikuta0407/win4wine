@@ -20,8 +20,12 @@
  * bridge-wm/build.sh builds it into .local/bridge/xp-greeter. */
 #define _GNU_SOURCE
 #include <glib.h>
+#include <pwd.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "greeter.h"
@@ -100,6 +104,23 @@ static void on_prompt(const char *text, gboolean secret, void *data)
     }
 }
 
+/* XP moves the account from its place in the list to the middle, slowly at the
+ * start and the end (logonui's UIFILE: "rectangle | s | mediumfast"). */
+#define SLIDE_US 500000
+
+static void slide(void)
+{
+    gint64 start = g_get_monotonic_time(), passed;
+
+    while (screen->count > 1 && (passed = g_get_monotonic_time() - start) < SLIDE_US) {
+        double t = (double)passed / SLIDE_US;
+        screen->slide = 1 - t * t * (3 - 2 * t);
+        show_now(welcome_render(screen, width, height, 1.0));
+        g_usleep(8000);
+    }
+    screen->slide = 0;
+}
+
 static void logged_on(int index)
 {
     char *status = assets_string(screen->assets, MODULE_WINLOGON, 1682);
@@ -108,6 +129,7 @@ static void logged_on(int index)
     welcome_set_status(screen, status);
     g_free(status);
     screen->hover = -1;
+    slide();
     refresh();
     draw();
     leave_behind(welcome_render(screen, width, height, 1.0));
@@ -374,6 +396,30 @@ static void resized(void)
 static char *standard;   /* the picture of users without their own */
 static int dpi;
 
+/* The programs in NAME's locked session, as its lock screen counted them; 0
+ * without one. A session that ended without unlocking leaves its file: the
+ * user's runtime directory is gone then, and a file from before the start of
+ * this computer says nothing. */
+static int programs_of(const char *name)
+{
+    struct passwd *entry = getpwnam(name);
+    char *path = g_strdup_printf(WELCOME_SHARED "/.programs-%s", name), *text = NULL;
+    char *runtime = entry ? g_strdup_printf("/run/user/%lu", (unsigned long)entry->pw_uid) : NULL;
+    struct timespec up = {0};
+    struct stat found;
+    int count = 0;
+
+    clock_gettime(CLOCK_BOOTTIME, &up);
+    if (entry && !lstat(path, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid &&
+        found.st_size < 16 && found.st_mtime >= time(NULL) - up.tv_sec && !access(runtime, F_OK) &&
+        g_file_get_contents(path, &text, NULL, NULL))
+        count = CLAMP(atoi(text), 0, 9999);
+    g_free(text);
+    g_free(runtime);
+    g_free(path);
+    return count;
+}
+
 static gboolean open_files(const char *root, const char *config, const char *cache, char **problem)
 {
     /* XP's beach.bmp, as the XP prefix gives them. */
@@ -390,7 +436,10 @@ static void begin(void)
     for (int i = 0; i < account_count; i++) {
         const char *image = accounts[i].image;
         gboolean own = image && g_file_test(image, G_FILE_TEST_IS_REGULAR) && !access(image, R_OK);
-        welcome_add_user(screen, accounts[i].name, accounts[i].display, own ? image : standard);
+        char *chosen = own ? NULL : welcome_chosen_picture(accounts[i].name);
+        welcome_add_user(screen, accounts[i].name, accounts[i].display, own ? image : chosen ? chosen : standard);
+        welcome_set_programs(screen, i, programs_of(accounts[i].name));
+        g_free(chosen);
     }
     screen->prompt = FALSE;
     screen->can_standby = ldm_can_suspend();

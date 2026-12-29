@@ -224,6 +224,8 @@ done
 shopt -s nullglob
 pictures=("$assets"/pictures/*.bmp)
 [[ ${#pictures[@]} -eq 0 ]] || sudo install -m644 "${pictures[@]}" "$share/assets/pictures/"
+# Where XP's User Accounts puts the pictures the Welcome screen shows: each user writes their own.
+sudo install -d -m1777 /var/lib/win4wine/pictures
 if [[ ! -f /etc/win4wine/greeter.json ]]; then
     printf '{"assets": "%s/assets", "fallback": "lightdm-gtk-greeter"}\n' "$share" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/greeter.json

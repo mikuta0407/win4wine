@@ -562,6 +562,17 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   Linux と Samba のアカウントを変えます。Windows 7 の「ユーザー アカウント」（usercpl.dll）も同じプロバイダーの 64bit 版
   （`C:\w7\bin`）を使い、Wine の `oleaut32-expand-typelib-path`、`netapi32-win7-user-accounts` から `winbio-no-units` までの 7 本（`wine/patches/win7-control-panel`。一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
   （windows7.md）。
+- コントロール パネルの「ユーザー アカウント」は、利用者の XP から取り出した nusrmgr.cpl（HTML アプリケーション）です。XP の
+  mshta.exe が Internet Explorer 6 のエンジンで開きます（システム フォルダの `mshta.exe` は、それを起動する
+  `xp-explorer/helpers/mshta.c`）。ページのスクリプトが使う Shell.Users、Shell.User、Shell.LocalMachine は、XP の shgina.dll の
+  代わりに `useraccounts.dll`（`xp-explorer/helpers/useraccounts.c`）が Linux のユーザーで答えます。nusrmgr.cpl には手を加えません。`w4w extras`
+  （`w4w/internal/extras/useraccounts.go`）は、ここにないもの（保存したネットワーク パスワード、パスワード リセット ディスク、
+  パスワードのヒント、暗号化したファイルの警告）を、Internet Explorer のユーザー スタイル シートの設定
+  （`Internet Explorer\Styles`、`C:\xp\useraccounts.css`）で隠します。Guest は、`useraccounts.dll` が有効かどうかを答えないので出ません。
+  nusrmgr.cpl を取り出していないときは、自前の小さなもの（`xp-explorer/helpers/linuxusers.c`）が開きます。
+- 新しいアカウントは Linux にログオンできます（シェルは `/bin/bash`。以前の版が作ったものは `nologin` で共有専用のまま）。
+  パスワードのないアカウントは、PAM が許せば（pam_unix の `nullok`）パスワードなしでログオンし、Samba の共有は開けません。
+  「ファイルの削除」はホームフォルダごと消し、「ファイルの保持」はホームフォルダをその場所に残します（デスクトップには写しません）。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
@@ -603,7 +614,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - サウンド: XP と Windows 7 のセッションでは、supervisor が `playsound.exe`（`session/playsound.c`）でサウンド スキームの音を
   鳴らします。起動してから最初のログオン（カーネルの boot id を状態のフォルダの `boot-id` と比べます）は起動音（XP は
   `SystemStart`、Windows 7 は `imageres.dll` の起動音）、2 回目からは `WindowsLogon`、ログオフは `WindowsLogoff`、
-  シャットダウンと再起動は `SystemExit` です。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
+  シャットダウンと再起動は `SystemExit` です（XP は毎回の起動音が `SystemStart`、ログオフも `SystemExit` で、`WindowsLogoff` と `WindowsLogon` はユーザーの切り替えとその復帰にだけ鳴り、ロックと解除は無音です）。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`w4w extract` が利用者の CD から次のものも取り出し、`w4w extras` と
   `w4w xp-components` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、
@@ -652,7 +663,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
-  XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
+  XP と同じく、ログオン画面の最後の絵（「ようこそ」と利用者の画像・名前・winlogon の状態の文）を続けて出します。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
   Windows 7 は `w7-splash`、Windows 2000 は `w2k-splash`、ReactOS は `ros-splash` で、プレフィックスの元のファイルから描きます。
 - XP のカーソルは `greeter/cursors.c`（`.local/bridge/cursor-theme`）が利用者の user32.dll から X のカーソルテーマ（`win4wine-xp`）として作ります。
   セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.c`。`Gtk/CursorThemeName`）でも

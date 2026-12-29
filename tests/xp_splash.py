@@ -81,6 +81,23 @@ class Splash(screens.Display):
         self.assertNotIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
         d.close()
 
+    def test_logon_goes_on_with_the_logon_screen(self):
+        """The same picture as xp-greeter leaves: the account stays, as on XP."""
+        import json
+        import pwd
+        entry = pwd.getpwuid(os.getuid())
+        name, display = entry.pw_name, entry.pw_gecos.split(',')[0] or entry.pw_name
+        pictures = [f'/var/lib/AccountsService/icons/{name}', f'{entry.pw_dir}/.face',
+                    f'/var/lib/win4wine/pictures/{name}', str(ASSETS / 'pictures/beach.bmp')]
+        status = subprocess.run([SPLASH, 'logoff', '--assets', str(ASSETS), '--print-string', '1682'], env=self.env,
+                                capture_output=True, text=True, check=True).stdout.rstrip('\n')
+        state = {'mode': 'logon', 'selected': 0, 'prompt': False, 'status': status,
+                 'users': [[name, display, next(p for p in pictures if os.access(p, os.R_OK)), '']]}
+        path = self.dir / 'greeter.png'
+        subprocess.run([str(ROOT / '.local/bridge/welcome-render'), str(ASSETS), str(path), '%dx%d' % self.SIZE, '96',
+                        json.dumps(state)], env=self.env, check=True, capture_output=True)
+        self.assertEqual(pixels(self.rendered('logon')), pixels(path))
+
     def test_logoff_and_its_words(self):
         splash = self.start('logoff')
         self.wait_for(self.window, 'the window')
