@@ -112,6 +112,7 @@ Every shell works with Japanese and English media.
 
 **Working with Linux**
 - Linux applications get Windows' window design and work from the taskbar, Alt+Tab and the Start menu
+- Linux commands start from the Run dialog (Win+R): type `firefox`, for example
 - Tray icons (libappindicator's StatusNotifierItem and XEmbed) show in the notification area, with network, volume and battery icons
 - Linux applications' notifications (libnotify) appear on the application's tray icon, or with the application icon when it has none
 - Control Panel configures Linux: date and time, display, sound, mouse, keyboard, power, network, user accounts and more

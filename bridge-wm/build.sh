@@ -336,6 +336,14 @@ job compile iexplore.exe -std=gnu11 "$helpers/iexplore.c" -mwindows -lshell32
 # XP Explorer's Linux columns and "Open in Linux Terminal", in-process shell extensions.
 job compile linuxcols.dll -std=gnu11 -shared "$helpers/linuxcols.c" "$helpers/linuxcols.def" \
     -Wl,--kill-at -static-libgcc -lole32 -loleaut32 -ladvapi32 -lshell32 -luser32 -luuid
+# Linux commands in the Run dialog (a shell execute hook), and the same for
+# Windows 7's 64-bit explorer: its exports are undecorated.
+job compile linuxrun.dll -std=gnu11 -shared "$helpers/linuxrun.c" "$helpers/linuxrun.def" \
+    -Wl,--kill-at -static-libgcc -lole32 -luser32 -ladvapi32 -luuid
+def64=$work/linuxrun64.def
+sed 's/@[0-9]*\( PRIVATE\)*$/\1/' "$helpers/linuxrun.def" > "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc job compile linuxrun64.dll -std=gnu11 -shared "$helpers/linuxrun.c" "$def64" \
+    -static-libgcc -lole32 -luser32 -ladvapi32 -luuid
 # ReactOS's list of file names while typing, one call at a time (w4w reactos puts it in C:\ros).
 job compile roscomplete.dll -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
     -Wl,--kill-at -static-libgcc -lole32 -luuid

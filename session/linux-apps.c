@@ -23,13 +23,14 @@
  * application a Linux window belongs to (Windows 7's jump lists and pinning).
  *
  * For tests: linux-apps --wanted prints the shortcuts it would make (JSON),
- * --icon NAME FILE writes an icon, --split-exec TEXT prints Exec's arguments.
+ * --command NAME how --run would start NAME, --icon NAME FILE writes an icon, --split-exec TEXT prints Exec's arguments.
  *
  * bridge-wm/build.sh builds it into .local/bridge/linux-apps. */
 #define _GNU_SOURCE
 #include "w4w.h"
 
 #include <dirent.h>
+#include <elf.h>
 #include <errno.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gio/gio.h>
@@ -1358,17 +1359,22 @@ static bool install_program(const char *target, const char *data, gsize length)
 /* win4wine's settings window into the state folder and, as one more entry, into
  * LINKS; without the menu (NULL) only the program, which the session's daily
  * check opens. */
-/* "desktop-entry" beside the launcher: its --desktop starts .desktop files with it. */
+/* "desktop-entry" and "run-command" beside the launcher: its --desktop starts
+ * .desktop files with the one, its --run commands with the other. */
 static void add_opener(const Menu *m)
 {
     char *self = g_file_read_link("/proc/self/exe", NULL);
     if (self) {
-        char *target = g_build_filename(m->state_dir, "desktop-entry", NULL), *quoted = g_shell_quote(self);
-        char *script = g_strdup_printf("#!/bin/sh\nexec %s --open \"$@\"\n", quoted);
-        install_program(target, script, strlen(script));
-        g_free(script);
+        static const char *const programs[][2] = { { "desktop-entry", "--open" }, { "run-command", "--run" } };
+        char *quoted = g_shell_quote(self);
+        for (size_t i = 0; i < G_N_ELEMENTS(programs); i++) {
+            char *target = g_build_filename(m->state_dir, programs[i][0], NULL);
+            char *script = g_strdup_printf("#!/bin/sh\nexec %s %s \"$@\"\n", quoted, programs[i][1]);
+            install_program(target, script, strlen(script));
+            g_free(script);
+            g_free(target);
+        }
         g_free(quoted);
-        g_free(target);
     }
     g_free(self);
 }
@@ -1706,6 +1712,24 @@ static int answer(const char *reply, const char *kind, const char *text)
     return ok && strcmp(kind, "error") ? 0 : 1;
 }
 
+/* Start ARGS in DIRECTORY and answer. */
+static int start(const char *directory, char **args, const char *reply)
+{
+    GError *error = NULL;
+    int result;
+    /* The session's debug channels are for its own logs. */
+    char **env = g_environ_unsetenv(g_get_environ(), "WINEDEBUG");
+    if (g_spawn_async(directory, args, env, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                      G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, &error))
+        result = answer(reply, "ok", "");
+    else {
+        result = answer(reply, "error", error->message);
+        g_error_free(error);
+    }
+    g_strfreev(env);
+    return result;
+}
+
 /* linux-apps --open FILE REPLY [trusted]: start the .desktop file FILE, for
  * linux-launch.exe. REPLY gets "ok", "ask" and the command (it is not trusted:
  * the user is to decide), or "error" and the reason. */
@@ -1739,17 +1763,7 @@ static int open_entry(const char *file, const char *reply, bool trusted)
     } else if (!trusted && !trusted_entry(file))
         result = answer(reply, "ask", shown_command);
     else {
-        GError *error = NULL;
-        /* The session's debug channels are for its own logs. */
-        char **env = g_environ_unsetenv(g_get_environ(), "WINEDEBUG");
-        if (g_spawn_async(directory, args, env, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
-                          G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, &error))
-            result = answer(reply, "ok", "");
-        else {
-            result = answer(reply, "error", error->message);
-            g_error_free(error);
-        }
-        g_strfreev(env);
+        result = start(directory, args, reply);
     }
     g_free(directory);
     g_free(shown_command);
@@ -1757,6 +1771,203 @@ static int open_entry(const char *file, const char *reply, bool trusted)
     if (entry)
         g_hash_table_destroy(entry);
     return result;
+}
+
+/* A command typed into the Run dialog -------------------------------------------- */
+
+/* Libraries of programs that open windows. Not libX11 alone: xprop, xrandr and
+ * others with it write text. */
+static const char *const WINDOW_LIBRARIES[] = {
+    "libgtk-", "libgtk4", "libQt5Widgets", "libQt5Gui", "libQt5Quick", "libQt6Widgets", "libQt6Gui", "libQt6Quick",
+    "libKF5", "libKF6", "libXt.", "libXaw", "libXm.", "libXft.", "libSDL", "libGL.", "libGLX.", "libEGL.", "libfltk",
+    "libwx_", "libglfw", "libglut",
+};
+
+/* SIZE bytes at OFFSET of the LENGTH bytes DATA, or NULL. */
+static const void *piece(const char *data, gsize length, guint64 offset, guint64 size)
+{
+    return offset <= length && size <= length - offset ? data + offset : NULL;
+}
+
+/* Whether the ELF program PATH needs one of WINDOW_LIBRARIES. FALSE for all it
+ * cannot read, scripts among them. Of this computer's word size and byte order. */
+static bool opens_windows(const char *path)
+{
+    GMappedFile *file = g_mapped_file_new(path, FALSE, NULL);
+    const char *data = file ? g_mapped_file_get_contents(file) : NULL;
+    gsize length = data ? g_mapped_file_get_length(file) : 0;
+    const Elf64_Ehdr *header = data ? piece(data, length, 0, sizeof(*header)) : NULL;
+    bool found = false;
+    if (header && !memcmp(header->e_ident, ELFMAG, SELFMAG) && header->e_ident[EI_CLASS] == ELFCLASS64 &&
+        header->e_shentsize == sizeof(Elf64_Shdr) && header->e_shoff % 8 == 0) {
+        const Elf64_Shdr *sections = piece(data, length, header->e_shoff, (guint64)header->e_shnum * sizeof(*sections));
+        for (int i = 0; sections && i < header->e_shnum && !found; i++) {
+            if (sections[i].sh_type != SHT_DYNAMIC || sections[i].sh_link >= header->e_shnum || sections[i].sh_offset % 8)
+                continue;
+            const Elf64_Shdr *strings = &sections[sections[i].sh_link];
+            const Elf64_Dyn *dynamic = piece(data, length, sections[i].sh_offset, sections[i].sh_size);
+            const char *names = piece(data, length, strings->sh_offset, strings->sh_size);
+            if (!dynamic || !names || !strings->sh_size || names[strings->sh_size - 1])
+                continue;
+            for (guint64 j = 0; j < sections[i].sh_size / sizeof(*dynamic) && dynamic[j].d_tag != DT_NULL; j++)
+                for (size_t k = 0; dynamic[j].d_tag == DT_NEEDED && dynamic[j].d_un.d_val < strings->sh_size &&
+                                   k < G_N_ELEMENTS(WINDOW_LIBRARIES); k++)
+                    found |= g_str_has_prefix(names + dynamic[j].d_un.d_val, WINDOW_LIBRARIES[k]);
+        }
+    }
+    if (file)
+        g_mapped_file_unref(file);
+    return found;
+}
+
+/* Whether the application ENTRY is NAME itself: its Exec has only options and
+ * places for files beside the program ("python3 /usr/share/x.py" is not python3). */
+static bool entry_runs(GHashTable *entry, const char *name)
+{
+    char *exec = unescape(get(entry, "Exec")), **words = split_exec(exec);
+    bool same = false;
+    if (words && words[0]) {
+        char *base = g_path_get_basename(words[0]);
+        same = !strcmp(base, name);
+        for (char **w = words + 1; *w && same; w++)
+            same = **w == '-' || **w == '%';
+        g_free(base);
+    }
+    g_strfreev(words);
+    g_free(exec);
+    return same;
+}
+
+/* Whether ID, a desktop file's, is NAME: "org.mozilla.firefox.desktop" is firefox. */
+static bool id_names(const char *id, const char *name)
+{
+    char *stem = g_strndup(id, strlen(id) - strlen(".desktop"));
+    const char *dot = strrchr(stem, '.');
+    bool same = !g_ascii_strcasecmp(stem, name) || (dot && !g_ascii_strcasecmp(dot + 1, name));
+    g_free(stem);
+    return same;
+}
+
+static bool is_login_shell(const char *program)
+{
+    char *text = NULL, *base = g_path_get_basename(program);
+    bool found = false;
+    if (g_file_get_contents("/etc/shells", &text, NULL, NULL)) {
+        char **lines = g_strsplit(text, "\n", -1);
+        for (char **l = lines; *l && !found; l++)
+            if (**l == '/') {
+                char *shell = g_path_get_basename(g_strstrip(*l));
+                found = !strcmp(shell, base);
+                g_free(shell);
+            }
+        g_strfreev(lines);
+    }
+    g_free(text);
+    g_free(base);
+    return found;
+}
+
+/* The arguments that start the command NAME: its program, in a terminal if it
+ * opens no window. NULL: there is none. HOLD: the terminal waits for a key at
+ * the end, to let the output be read. An application's entry says what the
+ * program is; without one, its libraries. A terminal too many does no harm,
+ * while a program without the terminal it needs shows nothing at all. */
+static char **typed_command(const char *name, bool *terminal, bool *hold)
+{
+    char *lower = g_ascii_strdown(name, -1), *program = NULL, **args = NULL;
+    *terminal = *hold = false;
+    if (strchr(name, '/') || !(program = g_find_program_in_path(name)))
+        program = strchr(name, '/') ? NULL : g_find_program_in_path(lower);
+    GHashTable *apps = entries();
+    GPtrArray *ids = sorted_keys(apps);
+    if (program) {
+        bool window = false, text = false;
+        char *base = g_path_get_basename(program);
+        for (guint i = 0; i < ids->len; i++) {
+            Found *f = g_hash_table_lookup(apps, ids->pdata[i]);
+            if (entry_runs(f->entry, base))
+                *(boolean(f->entry, "Terminal") ? &text : &window) = true;
+        }
+        *terminal = !window && (text || !opens_windows(program));
+        *hold = *terminal && !text && !is_login_shell(program);
+        args = strv_new(program, NULL);
+        g_free(base);
+    } else
+        /* An application whose program is not in PATH (Flatpak). */
+        for (guint i = 0; i < ids->len && !args; i++) {
+            Found *f = g_hash_table_lookup(apps, ids->pdata[i]);
+            if (id_names(ids->pdata[i], lower))
+                args = command(f->entry, f->path);
+        }
+    g_ptr_array_free(ids, TRUE);
+    g_hash_table_destroy(apps);
+    g_free(program);
+    g_free(lower);
+    return args;
+}
+
+/* linux-apps --run REPLY NAME [ARGUMENTS...]: start a command for
+ * linux-launch.exe. REPLY gets "ok", "none" (no such program) or "error" and the
+ * reason. No shell reads the arguments; only "~/" at the start of one is the
+ * home folder. */
+static int run_typed(const char *reply, char **typed)
+{
+    bool terminal, hold;
+    char **args = typed_command(typed[0], &terminal, &hold);
+    if (!args)
+        return answer(reply, "none", "");
+    for (char **t = typed + 1; *t; t++) {
+        char *home = !strcmp(*t, "~") || g_str_has_prefix(*t, "~/") ? g_strconcat(g_get_home_dir(), *t + 1, NULL) : NULL;
+        strv_append(&args, home ? home : *t);
+        g_free(home);
+    }
+    /* A shell stays open by itself, but not with a command: sh -c "ls | wc". */
+    hold |= terminal && typed[1] && is_login_shell(args[0]);
+    if (terminal) {
+        const char *names[] = { "x-terminal-emulator", "xterm" };
+        char *emulator = NULL;
+        for (int i = 0; i < 2 && !emulator; i++)
+            emulator = g_find_program_in_path(names[i]);
+        if (!emulator) {
+            char *text = g_strdup_printf(JAPANESE ? "%s は端末で動くプログラムですが、端末（x-terminal-emulator か xterm）が見つかりません。"
+                                                  : "%s runs in a terminal, but there is none (x-terminal-emulator or xterm).", typed[0]);
+            int result = answer(reply, "error", text);
+            g_free(text);
+            g_strfreev(args);
+            return result;
+        }
+        char **line = strv_new(emulator, "-e", NULL);
+        if (hold) {
+            /* Ctrl+C ends the program, not the shell that waits. The window is
+             * named after the program. */
+            strv_append(&line, "/bin/sh");
+            strv_append(&line, "-c");
+            strv_append(&line, "trap : INT; m=$1; shift; printf '\\033]0;%s\\007' \"${1##*/}\"; \"$@\"; "
+                               "printf '\\n%s' \"$m\"; read -r _");
+            strv_append(&line, "sh");
+            strv_append(&line, JAPANESE ? "[終了しました。Enter キーで閉じます]" : "[Finished. Press Enter to close]");
+        }
+        strv_extend(&line, args);
+        g_strfreev(args);
+        args = line;
+        g_free(emulator);
+    }
+    int result = start(g_get_home_dir(), args, reply);
+    g_strfreev(args);
+    return result;
+}
+
+static int print_command(const char *name)
+{
+    bool terminal, hold;
+    char **args = typed_command(name, &terminal, &hold);
+    if (!args)
+        return 1;
+    char *text = g_strjoinv(" ", args);
+    printf("%s%s\n", hold ? "terminal, held: " : terminal ? "terminal: " : "", text);
+    g_free(text);
+    g_strfreev(args);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -1771,6 +1982,10 @@ int main(int argc, char **argv)
         return make_icon(argv[2], argv[3]) ? 0 : 1;
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--open"))
         return open_entry(argv[2], argv[3], argc == 5 && !strcmp(argv[4], "trusted"));
+    if (argc >= 4 && !strcmp(argv[1], "--run"))
+        return run_typed(argv[2], argv + 3);
+    if (argc == 3 && !strcmp(argv[1], "--command"))
+        return print_command(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "--split-exec")) {
         char **args = split_exec(argv[2]);
         if (!args)

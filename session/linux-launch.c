@@ -30,7 +30,12 @@
  * linux-launch.exe --desktop PATH starts the .desktop file PATH, "Open" on such
  * files, through desktop-entry beside this program (session/linux-apps.c
  * --open). It shows the command and asks first when the file is neither
- * executable nor an installed application's: one from the web can run anything. */
+ * executable nor an installed application's: one from the web can run anything.
+ *
+ * linux-launch.exe --run NAME [ARGUMENTS...] starts the Linux command NAME, typed
+ * into the Run dialog (xp-explorer/helpers/linuxrun.c), through run-command
+ * beside this program (session/linux-apps.c --run), in a terminal if it needs
+ * one. It exits with 3, and shows nothing, when there is no such program. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -469,8 +474,10 @@ static int mount_iso(WCHAR *path)
     return not_mounted(message);
 }
 
-/* Run HELPER beside this program for the Unix file IMAGE; its answer in RESULT. */
-static BOOL ask_helper(const WCHAR *helper_name, const char *image, const char *option, char *result, DWORD size)
+/* Run HELPER beside this program for the Unix file IMAGE (NULL: none), with OPTION
+ * or the arguments REST, which are quoted already; its answer in RESULT. */
+static BOOL ask_helper(const WCHAR *helper_name, const char *image, const char *option, const WCHAR *rest,
+                       char *result, DWORD size)
 {
     static WCHAR line[20000];
     WCHAR script[MAX_PATH], temp[MAX_PATH], answer[MAX_PATH];
@@ -485,10 +492,13 @@ static BOOL ask_helper(const WCHAR *helper_name, const char *image, const char *
     }
     if (GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"w4w", 0, answer)) reply = unix_name(answer);
     wcscpy(line, L"/usr/bin/env -u WINEDEBUG");
-    if (helper && reply && append_argument(line, 20000, helper) && append_argument(line, 20000, image) &&
-        append_argument(line, 20000, reply) && (!option || append_argument(line, 20000, option)) &&
-        !start(line, L"C:\\"))
-        done = read_result(answer, result, size);
+    if (helper && reply && append_argument(line, 20000, helper) &&
+        (!image || append_argument(line, 20000, image)) && append_argument(line, 20000, reply) &&
+        (!option || append_argument(line, 20000, option)) && (!rest || wcslen(line) + wcslen(rest) + 2 < 20000))
+    {
+        if (rest) wcscat(wcscat(line, L" "), rest);
+        done = !start(line, L"C:\\") && read_result(answer, result, size);
+    }
     if (reply) DeleteFileW(answer);
     return done;
 }
@@ -507,7 +517,7 @@ static int desktop_entry(WCHAR *path)
     size = GetFullPathNameW(path, MAX_PATH, full, NULL);
     if (size && size < MAX_PATH && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) image = unix_name(full);
     name = image && wcsrchr(full, '\\') ? wcsrchr(full, '\\') + 1 : path;
-    answered = image && ask_helper(L"desktop-entry", image, NULL, result, sizeof(result));
+    answered = image && ask_helper(L"desktop-entry", image, NULL, NULL, result, sizeof(result));
     if (answered && !strncmp(result, "ask\n", 4))
     {
         rest = result + 4;
@@ -524,7 +534,7 @@ static int desktop_entry(WCHAR *path)
             HeapFree(GetProcessHeap(), 0, image);
             return 0;
         }
-        answered = ask_helper(L"desktop-entry", image, "trusted", result, sizeof(result));
+        answered = ask_helper(L"desktop-entry", image, "trusted", NULL, result, sizeof(result));
     }
     if (image) HeapFree(GetProcessHeap(), 0, image);
     if (answered && !strncmp(result, "ok\n", 3)) return 0;
@@ -537,12 +547,27 @@ static int desktop_entry(WCHAR *path)
     return 1;
 }
 
+static int run_command(const WCHAR *command)
+{
+    static char result[8192];
+    static WCHAR text[4000];
+    BOOL answered = *command && ask_helper(L"run-command", NULL, NULL, command, result, sizeof(result));
+
+    if (answered && !strncmp(result, "ok\n", 3)) return 0;
+    if (!*command || (answered && !strncmp(result, "none\n", 5))) return 3;
+    if (!answered || strncmp(result, "error\n", 6) || !MultiByteToWideChar(CP_UTF8, 0, result + 6, -1, text, 4000))
+        wcscpy(text, T("There was no answer.", "応答がありませんでした。"));
+    MessageBoxW(NULL, text, T("Linux Application", "Linux アプリケーション"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return 1;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int show)
 {
     static const WCHAR unreachable_option[] = L"--unreachable ";
     static const WCHAR terminal_option[] = L"--terminal ";
     static const WCHAR mount_option[] = L"--mount-iso ";
     static const WCHAR desktop_option[] = L"--desktop ";
+    static const WCHAR run_option[] = L"--run ";
     /* The XP session's debug channels are for its own logs, not for Linux programs. */
     static const WCHAR prefix[] = L"/usr/bin/env -u WINEDEBUG ";
     WCHAR *rest = arguments(GetCommandLineW()), *line;
@@ -557,6 +582,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *unused, int s
         return mount_iso(rest + wcslen(mount_option));
     if (!wcsncmp(rest, desktop_option, wcslen(desktop_option)))
         return desktop_entry(rest + wcslen(desktop_option));
+    if (!wcsncmp(rest, run_option, wcslen(run_option)))
+        return run_command(rest + wcslen(run_option));
     if (!*rest || !(line = malloc(length * sizeof(WCHAR)))) return 2;
     wcscpy(line, prefix);
     wcscat(line, rest);
