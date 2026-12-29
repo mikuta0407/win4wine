@@ -123,13 +123,6 @@ const (
 	mediaPlayer = `"C:\Program Files\Windows Media Player\mplayer2.exe" /Play "%L"`
 )
 
-// wineNames are the names that Wine gives classes, in English in every
-// language: Windows 2000's own replace them.
-var wineNames = map[string]string{"chm.file": "Compiled HTML Help File", "cplfile": "Control Panel Item",
-	"exefile": "Application", "hlpfile": "Help File", "htmlfile": "HTML Document", "inffile": "Setup Information",
-	"inifile": "Configuration Settings", "lnkfile": "Shortcut", "rtffile": "Rich Text Document",
-	"txtfile": "Text Document"}
-
 // typesText is the .reg text of Windows 2000's file types that PRESENT, an
 // export of HKEY_CLASSES_ROOT, does not have: HIVECLS and MSHTML are the texts
 // of HIVECLS.INF and of mshtml.dll's registration data. An extension that has
@@ -145,7 +138,7 @@ func typesText(hivecls, mshtml, presentText, lang string) string {
 	}
 	var b strings.Builder
 	b.WriteString(regHeader)
-	for class, name := range wineNames {
+	for class, name := range xpreg.WineNames {
 		if key, ok := present.Get(pystr.Lower(root + class)); ok && key.Values[xpreg.NoneName] == quoted(name) {
 			delete(key.Values, xpreg.NoneName)
 		}
@@ -212,13 +205,13 @@ func typesText(hivecls, mshtml, presentText, lang string) string {
 	names := func(text string) {
 		for _, key := range xpreg.RegValues(text).All() {
 			class := strings.TrimPrefix(key.Key, root)
-			if _, ok := wineNames[class]; ok && key.Values[xpreg.NoneName] != "" {
+			if _, ok := xpreg.WineNames[class]; ok && key.Values[xpreg.NoneName] != "" {
 				add("[" + key.Key + "]\r\n" + key.Values[xpreg.NoneName] + "\r\n")
 			}
 		}
 	}
-	classes := make([]string, 0, len(wineNames))
-	for class := range wineNames {
+	classes := make([]string, 0, len(xpreg.WineNames))
+	for class := range xpreg.WineNames {
 		classes = append(classes, class)
 	}
 	if hivecls != "" {

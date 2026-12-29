@@ -644,7 +644,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |
 | スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面とスクリーンセーバー） |
 | 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
-| Linux の列、ファイルの種類の XP のアイコン | ○ | × |
+| Linux の列、ファイルの種類の XP のアイコンと名前 | ○ | × |
 
 ## ログイン画面（`greeter/`）
 

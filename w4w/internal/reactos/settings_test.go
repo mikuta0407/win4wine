@@ -273,6 +273,22 @@ func TestFileTypes(t *testing.T) {
 	}
 }
 
+// A name in a program that the prefix lacks is written out; one in shell32 is
+// ReactOS's own.
+func TestTypeNames(t *testing.T) {
+	hivecls := "[AddReg]\r\nHKCR,\"exefile\",\"\",0x00000000,\"Application\"\r\n" +
+		"HKCR,\"exefile\",\"FriendlyTypeName\",0x00000000,\"@shell32.dll,-208\"\r\n"
+	types := "[HKEY_CLASSES_ROOT\\txtfile]\r\n@=\"Text Document\"\r\n\r\n"
+	want := "[HKEY_CLASSES_ROOT\\exefile]\r\n\"FriendlyTypeName\"=\"@shell32.dll,-208\"\r\n\r\n" +
+		"[HKEY_CLASSES_ROOT\\txtfile]\r\n\"FriendlyTypeName\"=-\r\n"
+	if got := typeNames(hivecls, types, "", "en"); got != want+"\r\n" {
+		t.Errorf("%q", got)
+	}
+	if got := typeNames(hivecls, "", `"friendlytypename"=str(2):"@%systemroot%\\system32\\notepad.exe,-512"`, "ja"); got != want+"@=\"テキスト文書\"\r\n\r\n" {
+		t.Errorf("%q", got)
+	}
+}
+
 func sha(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

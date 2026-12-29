@@ -28,6 +28,17 @@ func TestBatchFileCommands(t *testing.T) {
 	}
 }
 
+// A class that Wine names in English gets XP's name; another name stays.
+func TestTypeNames(t *testing.T) {
+	const inf = "[AddReg]\r\nHKCR,\"exefile\",\"\",0x00000002,\"%A%\"\r\nHKCR,\"lnkfile\",\"\",0x00000002,\"%B%\"\r\n" +
+		"[Strings]\r\nA=\"アプリケーション\"\r\nB=\"ショートカット\"\r\n"
+	got := fileTypesText(inf, "", "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CLASSES_ROOT\\exefile]\r\n@=\"Application\"\r\n\r\n"+
+		"[HKEY_CLASSES_ROOT\\lnkfile]\r\n@=\"mine\"\r\n")
+	if !strings.Contains(got, "[HKEY_CLASSES_ROOT\\exefile]\r\n@=\"アプリケーション\"\r\n") || strings.Contains(got, "lnkfile") {
+		t.Error(got)
+	}
+}
+
 // Music opens with Windows Media Player, unless the user chose another program.
 func TestMediaTypes(t *testing.T) {
 	const head = "Windows Registry Editor Version 5.00\r\n\r\n"
