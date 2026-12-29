@@ -1101,11 +1101,14 @@ static bool user_switching(void)
  * the tracker's policy it asks for no reason to shut down. */
 static void set_logon_type(void)
 {
-    char *mark = path(S.prefix, "classic-logon", NULL);
-    bool classic = classic_logon(), switching = user_switching(), was = is_file(mark);
-    if (classic || !switching || was) {
-        char *config = read_text("/etc/win4wine/greeter.json");
-        bool tracker = config && g_regex_match_simple("\"shutdown_event_tracker\"\\s*:\\s*true\\s*[,}]", config, 0, 0);
+    /* What the prefix has: a new one lacks these values, and without
+     * AllowMultipleTSSessions its Log Off offers no Switch User. */
+    char *mark = path(S.prefix, "logon-options", NULL), *was = read_text(mark);
+    bool classic = classic_logon(), switching = user_switching();
+    char *config = read_text("/etc/win4wine/greeter.json");
+    bool tracker = config && g_regex_match_simple("\"shutdown_event_tracker\"\\s*:\\s*true\\s*[,}]", config, 0, 0);
+    char *wanted = g_strdup_printf("classic %d switching %d tracker %d\n", classic, switching, tracker);
+    if (g_strcmp0(was, wanted)) {
         const char *values[][3] = {
             { "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "LogonType", classic ? "0" : "1" },
             { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "LogonType", classic ? "0" : "1" },
@@ -1120,21 +1123,77 @@ static void set_logon_type(void)
               switching ? "0" : "1" },
         };
         bool done = true;
-        for (size_t i = 0; i < G_N_ELEMENTS(values); i++) {
-            char **command = strv_new(S.wine, "reg", "add", values[i][0], "/v", values[i][1], "/t", "REG_DWORD",
-                                      "/d", values[i][2], "/f", NULL);
+        /* Both views: XP's shell is a 32-bit program, which reads its own. */
+        for (size_t i = 0; i < 2 * G_N_ELEMENTS(values); i++) {
+            const char **value = values[i / 2];
+            char **command = strv_new(S.wine, "reg", "add", value[0], "/v", value[1], "/t", "REG_DWORD",
+                                      "/d", value[2], "/f", i % 2 ? "/reg:32" : "/reg:64", NULL);
             done = run_command(command, S.env, NULL, false, 60) == 0 && done;
             g_strfreev(command);
         }
         if (!done)
             say("cannot set the logon type: the Start menu keeps its Shut Down dialog");
-        else if (classic || !switching)
-            g_file_set_contents(mark, "", 0, NULL);
         else
-            unlink(mark);
-        g_free(config);
+            g_file_set_contents(mark, wanted, -1, NULL);
     }
+    g_free(wanted);
+    g_free(config);
+    g_free(was);
     g_free(mark);
+}
+
+/* Puts DATA in PATH in one piece, readable for the logon screen. */
+static bool put_picture(const char *path, const char *data, gsize length)
+{
+    char *temporary = g_strconcat(path, ".new", NULL);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    bool done = fd >= 0 && write(fd, data, length) == (ssize_t)length && !fchmod(fd, 0644);
+    if (fd >= 0 && close(fd))
+        done = false;
+    done = done && !rename(temporary, path);
+    if (!done && fd >= 0)
+        unlink(temporary);
+    g_free(temporary);
+    return done;
+}
+
+/* The user's picture is in three places: the Start menu's in the prefix, the
+ * logon screen's (which cannot enter a home folder), and ~/.face. XP's User
+ * Accounts (useraccounts.c) writes them together. This is for a picture chosen
+ * before the logon screen's folder was there, and for one that an
+ * administrator chose for this user in another session: that one is newer than
+ * the prefix's. A ~/.face that is another picture stays. */
+static void share_picture(void)
+{
+    const char *name = g_get_user_name();
+    char *file = g_strconcat(name, ".bmp", NULL);
+    char *own = g_build_filename(S.prefix, "drive_c/ProgramData/Microsoft/User Account Pictures", file, NULL);
+    char *shown = g_build_filename("/var/lib/win4wine/pictures", name, NULL);
+    char *face = g_build_filename(g_get_home_dir(), ".face", NULL);
+    char *mine = NULL, *theirs = NULL, *linux_one = NULL;
+    gsize mine_length = 0, theirs_length = 0, face_length = 0;
+    struct stat st;
+    bool have = g_file_get_contents(own, &mine, &mine_length, NULL);
+    bool there = !lstat(shown, &st);
+    if (there && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
+        g_file_get_contents(shown, &theirs, &theirs_length, NULL) && theirs_length) {
+        bool differs = !have || mine_length != theirs_length || memcmp(mine, theirs, mine_length);
+        bool follows = !g_file_get_contents(face, &linux_one, &face_length, NULL) ||
+                       (have && face_length == mine_length && !memcmp(linux_one, mine, mine_length));
+        if (differs && put_picture(own, theirs, theirs_length) && follows)
+            put_picture(face, theirs, theirs_length);
+    } else if (!there && have && mine_length) {
+        put_picture(shown, mine, mine_length);
+        if (!g_file_test(face, G_FILE_TEST_EXISTS))
+            put_picture(face, mine, mine_length);
+    }
+    g_free(linux_one);
+    g_free(theirs);
+    g_free(mine);
+    g_free(face);
+    g_free(shown);
+    g_free(own);
+    g_free(file);
 }
 
 static void mark_classic(void)
@@ -2206,8 +2265,10 @@ static void run(void)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     if (!all_users)
         use_template("prepare"); /* with what the stage brought, after an update */
-    if (S.xp)
+    if (S.xp) {
         set_logon_type();
+        share_picture();
+    }
     hold_update(); /* before the session's first Wine program there */
     check_language(locale);
     if (layout && !proc_wait(layout, 30))

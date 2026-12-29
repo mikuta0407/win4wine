@@ -1,28 +1,34 @@
 package extras
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestTrimPages(t *testing.T) {
-	page := "\x00<DIV id=a><DIV id=idLaunchKeyring onclick=\"x\"><A>one</A> </DIV> <DIV id=b>two</DIV></DIV>" +
-		"<TABLE onclick=\"LaunchHelp('HelpFUS.htm')\"><TR>three</TR></TABLE> " +
-		"<TABLE onclick=\"LaunchHelp('HelpPassport.htm')\"><TR>four</TR></TABLE> " +
-		"<DIV><LABEL id=idHintLabel for=\"idHintInput\">five <A id=idHintDefn>six</A></LABEL> <INPUT id=idHintInput class=c></DIV> " +
-		"<DIV id=idBottomText>seven</DIV><DIV id=idBackupPW>never closed\x00</DIV>" +
-		"var L_Pro_Message = \"eight <b>%1</b>\"; var L_Pro_Message = \"\"; var L_Other = \"nine\";"
-	data := []byte(page)
-	trimPages(data)
-	if len(data) != len(page) {
-		t.Fatalf("%d bytes, want %d", len(data), len(page))
+// XP's applet goes into the prefix as it is; what does not apply to Linux is
+// hidden by a style sheet beside it.
+func TestCopyUserAccounts(t *testing.T) {
+	assets, prefix := t.TempDir(), t.TempDir()
+	applet := []byte("MZ\x00<DIV id=idLaunchKeyring>one</DIV>")
+	for path, data := range map[string][]byte{"useraccounts/nusrmgr.cpl": applet, "ie/mshta.exe": nil, "ie/mshtml.dll": nil} {
+		must(os.MkdirAll(filepath.Dir(filepath.Join(assets, path)), 0o777))
+		must(os.WriteFile(filepath.Join(assets, path), data, 0o666))
 	}
-	got := strings.Join(strings.Fields(string(data)), " ")
-	want := "\x00<DIV id=a> <DIV id=b>two</DIV></DIV><TABLE onclick=\"LaunchHelp('HelpFUS.htm')\"><TR>three</TR></TABLE> " +
-		"<DIV style=\"display:none\"><A id=idHintDefn></A><INPUT id=idHintInput></DIV> " +
-		"<DIV id=idBackupPW>never closed\x00</DIV>" +
-		"var L_Pro_Message = \"\" ; var L_Pro_Message = \"\"; var L_Other = \"nine\";"
-	if got != want {
-		t.Errorf("got  %q\nwant %q", got, want)
+	must(os.MkdirAll(filepath.Join(prefix, "drive_c/xp/native"), 0o777))
+	copyUserAccounts(assets, prefix)
+	got, err := os.ReadFile(filepath.Join(prefix, "drive_c/xp/native/nusrmgr.cpl"))
+	must(err)
+	if !bytes.Equal(got, applet) {
+		t.Errorf("the applet was changed: %q", got)
+	}
+	style, err := os.ReadFile(filepath.Join(prefix, "drive_c/xp/useraccounts.css"))
+	must(err)
+	for _, id := range hiddenParts {
+		if !strings.Contains(string(style), "#"+id) {
+			t.Errorf("%s is not hidden: %q", id, style)
+		}
 	}
 }

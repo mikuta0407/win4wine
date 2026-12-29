@@ -9,6 +9,10 @@
  *   win4wine-account nopassword NAME         take the password away
  *   win4wine-account fullname NAME FULLNAME
  *   win4wine-account group add|remove sudo|users NAME
+ *   win4wine-account picture NAME FILE       the logon screen's picture of NAME: FILE is
+ *                                            the caller's own, a 48x48 24-bit bitmap
+ *   win4wine-account logon on|off on|off     the Welcome screen, Fast User Switching
+ *   win4wine-account cad on|off              Ctrl+Alt+Delete before the classic logon
  *
  * Installed as /usr/local/libexec/win4wine-account, a root-owned copy of
  * .local/bridge/win4wine-account (session/account-setup.c makes it). It runs
@@ -557,6 +561,79 @@ static void forget_picture(const char *name)
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/%s", test_root ? test_root : "", name);
     unlink(path);
+    /* and what its lock screen said there (greeter/xp-lock.c) */
+    snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/.programs-%s", test_root ? test_root : "", name);
+    unlink(path);
+}
+
+#define PICTURE_SIDE 48
+#define PICTURE_BYTES (54 + PICTURE_SIDE * PICTURE_SIDE * 3)
+
+static unsigned long little(const unsigned char *at, int bytes)
+{
+    unsigned long value = 0;
+    while (bytes--)
+        value = value << 8 | at[bytes];
+    return value;
+}
+
+/* The bitmap that XP's User Accounts writes (useraccounts.c), and nothing else:
+ * the logon screen reads it before anyone has logged on. */
+static bool is_picture(const unsigned char *data)
+{
+    return data[0] == 'B' && data[1] == 'M' && little(data + 2, 4) == PICTURE_BYTES && little(data + 10, 4) == 54 &&
+           little(data + 14, 4) == 40 && little(data + 18, 4) == PICTURE_SIDE &&
+           little(data + 22, 4) == PICTURE_SIDE && little(data + 26, 2) == 1 && little(data + 28, 2) == 24 &&
+           little(data + 30, 4) == 0;
+}
+
+/* Gives NAME the picture FILE on the logon screen. FILE is opened with the
+ * caller's rights and must be theirs, so that this shows nobody a file that
+ * they could not read. What is written is NAME's own, as the logon screen wants
+ * it, and so NAME can change it later. */
+static bool picture(uid_t caller, const char *name, const char *file)
+{
+    const User *account;
+    unsigned char data[PICTURE_BYTES + 1];
+    char path[PATH_MAX], temporary[PATH_MAX];
+    const char *root = test_root ? test_root : "";
+    struct stat st;
+    size_t length = 0;
+    ssize_t n = 0;
+    uid_t self = geteuid();
+
+    if (!check_name(name) || !(account = account_of(name)))
+        return false;
+    if (file[0] != '/')
+        return refuse(INVALID_PARAMETER, "The picture has no full path");
+    if (!self && seteuid(caller))
+        return refuse(UNEXP_NET_ERR, "The picture cannot be read");
+    int fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (!self && seteuid(0))
+        _exit(1);
+    bool ok = fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == (self ? self : caller);
+    while (ok && length < sizeof(data) && (n = read(fd, data + length, sizeof(data) - length)) > 0)
+        length += n;
+    if (fd >= 0)
+        close(fd);
+    if (!ok || n < 0 || length != PICTURE_BYTES || !is_picture(data))
+        return refuse(INVALID_PARAMETER, "Not an account's picture");
+
+    /* Every user may write in the folder: a new file, under a name that is no
+     * account's, takes the place of what is there without following it. */
+    snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/%s", root, name);
+    snprintf(temporary, sizeof(temporary), "%s/var/lib/win4wine/pictures/.%s.%ld", root, name, (long)getpid());
+    if ((fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
+        return refuse(NOT_SUPPORTED, "The logon screen's pictures cannot be written (greeter/install.sh)");
+    ok = write(fd, data, length) == (ssize_t)length && !fchmod(fd, 0644) &&
+         (self || !fchown(fd, account->uid, account->gid));
+    if (close(fd))
+        ok = false;
+    if (!ok || rename(temporary, path)) {
+        unlink(temporary);
+        return refuse(UNEXP_NET_ERR, "The logon screen's picture cannot be written");
+    }
+    return true;
 }
 
 static bool delete(uid_t caller, const char *name, bool files)
@@ -678,6 +755,58 @@ static char *with_flag(const char *text, const char *key, bool value)
     return out;
 }
 
+/* LOGON_CONFIG's text, to be freed; NULL (refused) without XP's logon screen. */
+static char *read_logon_config(const char *config)
+{
+    char text[8192];
+    FILE *file = fopen(config, "re");
+    if (!file) {
+        refuse(NOT_SUPPORTED, "XP's logon screen is not installed (scripts/setup.sh --shell xp --greeter)");
+        return NULL;
+    }
+    size_t length = fread(text, 1, sizeof(text) - 1, file);
+    fclose(file);
+    text[length] = 0;
+    if (length == sizeof(text) - 1) {
+        refuse(UNEXP_NET_ERR, "%s cannot be changed", LOGON_CONFIG);
+        return NULL;
+    }
+    return copy(text);
+}
+
+/* Writes TEXT, which it frees, in one piece: the logon screen may be reading. */
+static bool write_logon_config(const char *config, char *text)
+{
+    char temporary[PATH_MAX + 8];
+    if (!text)
+        return refuse(UNEXP_NET_ERR, "%s cannot be changed", LOGON_CONFIG);
+    snprintf(temporary, sizeof(temporary), "%s.new", config);
+    FILE *file = fopen(temporary, "we");
+    bool written = file && fputs(text, file) >= 0 && !fchmod(fileno(file), 0644);
+    if (file && fclose(file))
+        written = false;
+    free(text);
+    if (!written || rename(temporary, config)) {
+        unlink(temporary);
+        return refuse(UNEXP_NET_ERR, "%s cannot be written", LOGON_CONFIG);
+    }
+    return true;
+}
+
+/* XP's "Require users to press Ctrl+Alt+Delete". */
+static bool ctrl_alt_delete(const char *wanted)
+{
+    char config[PATH_MAX], *text;
+    if (strcmp(wanted, "on") && strcmp(wanted, "off"))
+        return refuse(INVALID_PARAMETER, "Not a logon option");
+    snprintf(config, sizeof(config), "%s%s", test_root ? test_root : "", LOGON_CONFIG);
+    if (!(text = read_logon_config(config)))
+        return false;
+    char *changed = with_flag(text, "ctrl_alt_del", !strcmp(wanted, "on"));
+    free(text);
+    return write_logon_config(config, changed);
+}
+
 static bool logon_options(const char *welcome, const char *switching)
 {
     if ((strcmp(welcome, "on") && strcmp(welcome, "off")) || (strcmp(switching, "on") && strcmp(switching, "off")))
@@ -685,34 +814,18 @@ static bool logon_options(const char *welcome, const char *switching)
     bool use_welcome = !strcmp(welcome, "on");
     /* As XP: Fast User Switching needs the Welcome screen. */
     bool use_switching = use_welcome && !strcmp(switching, "on");
-    char config[PATH_MAX], greeter[PATH_MAX], temporary[PATH_MAX + 8], text[8192];
+    char config[PATH_MAX], greeter[PATH_MAX], *text;
     snprintf(config, sizeof(config), "%s%s", test_root ? test_root : "", LOGON_CONFIG);
     snprintf(greeter, sizeof(greeter), "%s%s", test_root ? test_root : "", CLASSIC_GREETER);
     if (!use_welcome && access(greeter, X_OK))
         return refuse(NOT_SUPPORTED, "The classic logon is not installed (scripts/setup.sh --shell xp --greeter)");
-    FILE *file = fopen(config, "re");
-    if (!file)
-        return refuse(NOT_SUPPORTED, "XP's logon screen is not installed (scripts/setup.sh --shell xp --greeter)");
-    size_t length = fread(text, 1, sizeof(text) - 1, file);
-    fclose(file);
-    text[length] = 0;
-    char *first = length < sizeof(text) - 1 ? with_flag(text, "classic_logon", !use_welcome) : NULL;
+    if (!(text = read_logon_config(config)))
+        return false;
+    char *first = with_flag(text, "classic_logon", !use_welcome);
     char *second = first ? with_flag(first, "fast_user_switching", use_switching) : NULL;
+    free(text);
     free(first);
-    if (!second)
-        return refuse(UNEXP_NET_ERR, "%s cannot be changed", LOGON_CONFIG);
-    /* In one piece: the logon screen may be reading it. */
-    snprintf(temporary, sizeof(temporary), "%s.new", config);
-    file = fopen(temporary, "we");
-    bool written = file && fputs(second, file) >= 0 && !fchmod(fileno(file), 0644);
-    if (file && fclose(file))
-        written = false;
-    free(second);
-    if (!written || rename(temporary, config)) {
-        unlink(temporary);
-        return refuse(UNEXP_NET_ERR, "%s cannot be written", LOGON_CONFIG);
-    }
-    return true;
+    return write_logon_config(config, second);
 }
 
 static bool operate(uid_t caller_uid, int argc, char **argv, char *input)
@@ -742,6 +855,10 @@ static bool operate(uid_t caller_uid, int argc, char **argv, char *input)
         return fullname(argv[1], argv[2]);
     if (!strcmp(op, "group") && argc == 4)
         return group(argv[1], argv[2], argv[3]);
+    if (!strcmp(op, "picture") && argc == 3)
+        return picture(caller_uid, argv[1], argv[2]);
+    if (!strcmp(op, "cad") && argc == 2)
+        return ctrl_alt_delete(argv[1]);
     if (!strcmp(op, "logon") && argc == 3)
         return logon_options(argv[1], argv[2]);
     return refuse(INVALID_PARAMETER, "Not an operation of win4wine-account");

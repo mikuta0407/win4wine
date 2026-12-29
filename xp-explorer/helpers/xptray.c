@@ -31,6 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "linuxhelper.h"
+#include "logonoptions.h"
 
 #define WM_TRAY      (WM_APP + 1)
 #define WM_OPEN_CONNECTIONS (WM_APP + 2)
@@ -3835,6 +3837,76 @@ static LRESULT CALLBACK services_proc(HWND hwnd, UINT message, WPARAM wparam, LP
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+/* ---- Ctrl+Alt+Delete before the logon ------------------------------------ */
+
+#define WINLOGON L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"
+
+/* "Require users to press Ctrl+Alt+Delete" of XP's "control userpasswords2" is
+ * the value DisableCAD alone, which no Linux logon screen reads. This keeps it
+ * and "ctrl_alt_del" of the logon screen's configuration the same: a change of
+ * the value goes through the root helper, which asks for an administrator's
+ * password, and is taken back when that is refused. The configuration, which
+ * greeter/install.sh and other sessions change too, wins at the start. */
+static DWORD WINAPI watch_ctrl_alt_delete(void *unused)
+{
+    HANDLE changed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    DWORD known = 2, disabled, size, wanted;
+    BOOL armed = FALSE;
+    char text[8192];
+    HKEY key;
+
+    (void)unused;
+    if (!changed || RegCreateKeyExW(HKEY_LOCAL_MACHINE, WINLOGON, 0, NULL, 0, KEY_READ, NULL, &key, NULL)) return 0;
+    for (;;)
+    {
+        /* Before the value is read, so that no change is missed. */
+        if (!armed) armed = !RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET, changed, TRUE);
+        if (read_logon_config(text, sizeof(text)))
+        {
+            wanted = !has_flag(text, "ctrl_alt_del", "true");
+            size = sizeof(disabled);
+            if (RegQueryValueExW(key, L"DisableCAD", NULL, NULL, (BYTE *)&disabled, &size) || size != sizeof(disabled))
+                disabled = 2;
+            else disabled = disabled != 0;
+            if (known != 2 && disabled != 2 && disabled != known && disabled != wanted)
+            {
+                struct request request = {0};
+
+                add_line(&request, "op", L"cad");
+                add_line(&request, "wanted", disabled ? L"off" : L"on");
+                if (!ask_account_helper(&request)) wanted = disabled;
+            }
+            if (disabled != wanted) set_value(WINLOGON, L"DisableCAD", wanted);
+            known = wanted;
+        }
+        /* The configuration changes seldom, and from outside of Wine. */
+        if (WaitForSingleObject(changed, 5000) == WAIT_OBJECT_0) armed = FALSE;
+    }
+}
+
+/* Switch User in XP's Log Off dialog sets this event, on which XP's winlogon
+ * shows the Welcome screen (seen in a trace of the calls under Wine). There is
+ * no winlogon here: the session's supervisor does it, asked in the file that
+ * LockWorkStation writes too (Wine patch user32-lock-work-station-request). */
+static DWORD WINAPI watch_switch_user(void *unused)
+{
+    WCHAR path[MAX_PATH];
+    DWORD size = GetEnvironmentVariableW(L"WIN4WINE_LOCK_REQUEST", path, ARRAYSIZE(path)), written;
+    HANDLE wanted, file;
+
+    (void)unused;
+    if (!size || size >= ARRAYSIZE(path)) return 0;   /* the session cannot lock */
+    if (!(wanted = CreateEventW(NULL, FALSE, FALSE, L"msgina: ReturnToWelcome"))) return 0;
+    while (WaitForSingleObject(wanted, INFINITE) == WAIT_OBJECT_0)
+    {
+        file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) continue;
+        WriteFile(file, "switch\n", 7, &written, NULL);
+        CloseHandle(file);
+    }
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line, int show)
 {
     WNDCLASSW main_class = {.lpfnWndProc = window_proc, .hInstance = instance, .lpszClassName = L"XPTrayHelper"};
@@ -3888,6 +3960,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     }
     scan_drives();
     reconnect_network_drives();
+    {
+        HANDLE thread = CreateThread(NULL, 0, watch_ctrl_alt_delete, NULL, 0, NULL);
+        if (thread) CloseHandle(thread);
+        if ((thread = CreateThread(NULL, 0, watch_switch_user, NULL, 0, NULL))) CloseHandle(thread);
+    }
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);
     SetTimer(window, TIMER_FIND, 500, NULL);

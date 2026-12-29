@@ -25,8 +25,9 @@
  *   it where it is: it is not copied to the desktop, as the page says.
  * - The picture is the 48x48 bitmap that XP's Start menu shows, in the
  *   "User Account Pictures" folder. The session user's is also their Linux
- *   picture (~/.face), and is put where the logon screen can read it.
- * - Guest is always off: no Linux user stands for it.
+ *   picture (~/.face), and is put where the logon screen can read it. For
+ *   another account the root helper puts it there, as that account's.
+ * - There is no Guest: no Linux user stands for it, and the pages do not show it.
  *
  * - There are no password hints: Linux has none.
  *
@@ -299,7 +300,7 @@ static DWORD write_picture(IPicture *picture, const WCHAR *path)
     RECT all = {0, 0, PICTURE_SIZE, PICTURE_SIZE};
     OLE_XSIZE_HIMETRIC width = 0;
     OLE_YSIZE_HIMETRIC height = 0;
-    WCHAR temporary[MAX_PATH + 4];
+    WCHAR temporary[MAX_PATH + 10];
     HBITMAP bitmap;
     HGDIOBJ before;
     HANDLE file;
@@ -374,12 +375,32 @@ static void show_picture(const WCHAR *name, const WCHAR *file)
     SHChangeNotify(SHCNE_EXTENDED_EVENT, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, &event, NULL);
 }
 
+/* Has the root helper give the other account NAME the picture FILE on the
+ * logon screen: 0, or a Windows error. */
+static DWORD send_picture(const WCHAR *name, const WCHAR *file)
+{
+    struct request request = {0};
+    WCHAR wide[1024];
+    char *path = unix_name(file);
+    BOOL ok;
+
+    if (!path) return ERROR_PATH_NOT_FOUND;
+    ok = MultiByteToWideChar(CP_UNIXCP, 0, path, -1, wide, ARRAYSIZE(wide)) != 0;
+    HeapFree(GetProcessHeap(), 0, path);
+    if (!ok) return ERROR_INVALID_PARAMETER;
+    add_line(&request, "op", L"picture");
+    add_line(&request, "name", name);
+    add_line(&request, "file", wide);
+    return ask_account_helper(&request);
+}
+
 /* Gives the account the picture SOURCE, a file or its URL. */
 static DWORD set_picture(const WCHAR *name, const WCHAR *source)
 {
-    WCHAR path[MAX_PATH], file[MAX_PATH];
+    WCHAR path[MAX_PATH], file[MAX_PATH], draft[MAX_PATH + 6];
     DWORD size = MAX_PATH, error;
     IPicture *picture = NULL;
+    BOOL own = is_session_user(name);
 
     if (!_wcsnicmp(source, L"file:", 5))
     {
@@ -391,9 +412,23 @@ static DWORD set_picture(const WCHAR *name, const WCHAR *source)
     if (!picture_file(name, file)) return ERROR_PATH_NOT_FOUND;
     if (FAILED(OleLoadPicturePath(path, NULL, 0, 0, &IID_IPicture, (void **)&picture)) || !picture)
         return ERROR_INVALID_PARAMETER;  /* the page says that it is no picture */
-    error = write_picture(picture, file);
+    /* Another's is a draft until an administrator's password allows it. */
+    swprintf(draft, ARRAYSIZE(draft), L"%ls%ls", file, own ? L"" : L".draft");
+    error = write_picture(picture, draft);
     IPicture_Release(picture);
     if (error) return error;
+    if (!own)
+    {
+        error = send_picture(name, draft);
+        /* Without XP's logon screen the picture is only this session's. */
+        if (error == ERROR_NOT_SUPPORTED) error = 0;
+        if (!error && !MoveFileExW(draft, file, MOVEFILE_REPLACE_EXISTING)) error = GetLastError();
+        if (error)
+        {
+            DeleteFileW(draft);
+            return error;
+        }
+    }
     show_picture(name, file);
     return keep(name, L"PictureSource", path);
 }
@@ -696,7 +731,9 @@ static HRESULT machine_invoke(DISPID id, BOOL put, const DISPPARAMS *given, VARI
         if (V_I4(&value) == DOMAIN_USER_RID_GUEST) return give_text(result, L"Guest");
         return windows_error(ERROR_INVALID_PARAMETER);
     case MACHINE_GUEST:
-        return give_flag(result, FALSE);
+        /* No answer: the page then leaves Guest out, which "off" would show
+         * with an offer to turn it on. */
+        return windows_error(ERROR_NOT_SUPPORTED);
     case MACHINE_ENABLE_GUEST:
         return windows_error(ERROR_NOT_SUPPORTED);
     case MACHINE_DISABLE_GUEST:

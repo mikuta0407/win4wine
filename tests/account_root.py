@@ -9,6 +9,7 @@ root, no real accounts.
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -406,6 +407,46 @@ class LogonOptions(unittest.TestCase):
                                              ('off', 'on', (True, False)), ('on', 'on', (False, True))):
             self.assertEqual(self.answer(['logon', welcome, switching])[0], 'ok')
             self.assertEqual(self.options(), expected)
+
+    def test_ctrl_alt_delete(self):
+        for wanted in ('on', 'off', 'on'):
+            self.assertEqual(self.answer(['cad', wanted])[0], 'ok')
+            data = json.loads(self.config.read_text())
+            self.assertEqual(data, {'assets': '/a', 'fallback': 'x', 'ctrl_alt_del': wanted == 'on'})
+        before = self.config.read_text()
+        self.assertEqual(self.answer(['cad', 'yes'])[:2], ['error', '87'])
+        self.assertEqual(self.config.read_text(), before)
+        self.config.unlink()
+        self.assertEqual(self.answer(['cad', 'on'])[:2], ['error', '50'])
+
+    def test_picture(self):
+        side = 48
+        size = 54 + side * side * 3
+        good = (b'BM' + struct.pack('<IHHI', size, 0, 0, 54) +
+                struct.pack('<IiiHHIIiiII', 40, side, side, 1, 24, 0, 0, 0, 0, 0, 0) + b'\x7f' * (size - 54))
+        source = self.machine.dir / 'a b.bmp'
+        source.write_bytes(good)
+        self.assertEqual(self.answer(['picture', 'visitor', str(source)])[:2], ['error', '50'])
+        folder = self.machine.dir / 'var/lib/win4wine/pictures'
+        folder.mkdir(parents=True)
+        shown = folder / 'visitor'
+        outside = self.machine.dir / 'outside'
+        outside.write_text('stays')
+        shown.symlink_to(outside)
+        self.assertEqual(self.answer(['picture', 'visitor', str(source)])[0], 'ok')
+        self.assertFalse(shown.is_symlink())
+        self.assertEqual((shown.read_bytes(), outside.read_text()), (good, 'stays'))
+        self.assertEqual(shown.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.answer(['picture', 'nobody', str(source)])[:2], ['error', '2221'])
+        link = self.machine.dir / 'link.bmp'
+        link.symlink_to(source)
+        for data in (good + b'x', good[:-1], b'XX' + good[2:], good[:28] + b'\x20' + good[29:], b''):
+            source.write_bytes(data)
+            self.assertEqual(self.answer(['picture', 'visitor', str(source)])[:2], ['error', '87'])
+        source.write_bytes(good)
+        for path in (link, self.machine.dir, self.machine.dir / 'none', 'a b.bmp'):
+            self.assertEqual(self.answer(['picture', 'visitor', str(path)])[:2], ['error', '87'])
+        self.assertEqual([entry.name for entry in folder.iterdir()], ['visitor'])
 
     def test_refused(self):
         before = self.config.read_text()
