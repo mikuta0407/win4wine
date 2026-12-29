@@ -1966,7 +1966,7 @@ static void fallback(void)
     env = env_set(env, "WINEPREFIX", recovery);
     g_free(recovery);
     env = env_set(env, "WINEDLLOVERRIDES",
-                  "explorer,shell32,shdocvw,browseui,shlwapi,comctl32,uxtheme=b;mscoree,mshtml=");
+                  "explorer,shell32,shdocvw,browseui,shlwapi,comctl32,uxtheme=b;mscoree,mshtml=;winemenubuilder.exe=d");
     g_ptr_array_add(S.wine_envs, env);
     status("fallback");
     /* A Wine desktop plus file browser and a native terminal gives an escape route. */
