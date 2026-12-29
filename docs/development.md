@@ -97,6 +97,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/install-application.c 出力先` | `InstallApplication` が、配布の無い拡張子とクラスに返す値を書き出す（`advapi32-installapplication`。Windows でも動きます。どちらも 2147746148） |
 | `tests/classes-root.c [出力先]` | `HKEY_CLASSES_ROOT` で、利用者と `HKLM` の片方・両方にあるキーの読み取り、一覧、書き込み、削除がどうなるかと、COM が利用者のクラスを見つけるかを書き出す（`kernelbase-user-classes-root`・`combase-ole32-user-classes`。Windows でも動きます。管理者で動かした Windows XP と、COM の行の 0x80070005（DLL が無いときの Wine の番号。Windows は 0x8007007e）を除いて同じなら正常。昇格した Windows 7 では、COM に利用者のクラスが見えない） |
 | `tests/raster-charset.c [出力先 [フォント]]` | ラスター フォント「Terminal」を、大きさと文字セットを変えて作り、選ばれたフォントの大きさと文字セットを書き出す（`win32u-external-oem-raster-fonts`。Windows でも動きます。Wine では 2 番目の引数に `app932.fon` を渡します。名前が Terminal で文字セットが 255、高さ 6〜22 の行が XP と同じなら正常） |
+| `tests/control-chars.c [出力先]` | CR・LF・TAB を含む文字列の幅、文字ごとの位置、描かれた列を書き出す（`gdi32-external-blank-controls`。Windows でも動きます。CR・LF・TAB の行が、`ansi` の値を除いて同じなら正常） |
 | `tests/dsa.c [6]` | `DSA_DeleteItem` の戻り値と、項目を消すごとの配列の大きさを書き出す（`comctl32-dsa-deleteitem`。Windows でも動きます。`6` を付けるとコモン コントロール 6 で動きます。`same` と `moved` の違いを除いて XP の出力と同じなら正常） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |
 | `tests/noactivate-click.c 出力先 秒数` | `MA_NOACTIVATE` と答える窓を押している間の `GetForegroundWindow` を書き出す（`win32u-external-win2k-inactive-press`。窓の左半分と右半分を手でクリックします。右は `SetCapture` 付き。Windows 2000 では常に NULL） |

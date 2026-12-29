@@ -273,6 +273,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-cleartype` | win32u: XP の ClearType（`FontSmoothingType` が 2）を、XP と同じく描いて測る。fontconfig と X の設定より prefix の設定を優先する、埋め込みビットマップのある大きさ（MS UI Gothic の 22 ピクセルまで）は標準と同じに描く、ほかは横を 6 倍にして白黒で描き、サブピクセルごとに 6 つのサンプルを数える（7 段階。ガンマ 2.2）、字幅は標準と同じ白黒の字幅（ClearType にしても行の長さが変わらない） | あり |
 | `win32u-external-xp-bitmap-metrics` | win32u: XP と Windows 2000 のセッションで、埋め込みビットマップのある大きさ（MS UI Gothic 9pt など）の文字の黒い部分（ABC 幅）をビットマップの点から求める（送り幅はアウトラインのまま）。XP と同じ ABC 幅になり、エディットの余白も XP と同じになる（Windows 2000 も同じ測り方。yuyukkuri さんの PR #14 の 0178） | あり（XP と Windows 2000 のセッション） |
 | `win32u-external-xp-simulated-bold` | win32u: XP のセッションの擬似太字（太字の無いフォント）を XP と同じく右に 1 画素太くする（コントロール パネルの「作業する分野を選びます」、スタートメニューの利用者名、ようこそ画面）（AshesTom） | あり（XP のセッション） |
+| `gdi32-external-blank-controls` | gdi32: アウトライン フォントの CR・LF・TAB を、描かず、幅も 0 にする（TextOut、GetTextExtent など）。間隔（dx）を渡されたら、送りだけ残す。ビットマップ フォントと、ANSI 版の幅は元のまま（XP SP3 と Windows 7 SP1 で測定。`tests/control-chars.c`）。前は四角などのグリフを描いていた | 外部シェル |
 
 ### `controls`: コントロール
 
