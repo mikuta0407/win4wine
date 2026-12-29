@@ -163,6 +163,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 - 最小化では枠と窓を一緒に隠します。最小化と復元が続いたときは、最後の操作が残ります。WM が隠した窓の枠を proxy が Win32 で
   最小化すると、Wine がそれを少し遅れて WM に知らせるので、WM は自分がしたことの知らせを新しい操作とは数えません。proxy も、
   winex11 が `WM_STATE` から作った `SC_MINIMIZE`・`SC_RESTORE` は WM に送り返しません。
+- XP・Windows 2000 のセッションでは、最小化・最大化・元に戻すときに、Wine の窓と同じタイトルバーのアニメーション（`DrawAnimatedRects`）を
+  付けます。
 - 枠は、Linux の窓が X のキーボードを持っている間（`windows.tsv` の「有効」）だけ、アクティブの見た目にします。proxy は
   `WM_NCACTIVATE` で枠の見た目を直接切り替えます。Windows と同じく Wine は、最後の入力を受けていないプロセスの
   SetForegroundWindow を断り、入力は Linux の窓に届くので、代理は Win32 の前面にはなれないことが多いためです。
