@@ -3,7 +3,7 @@
  * HKEY_CLASSES_ROOT is a view of HKLM\Software\Classes and HKCU\Software\Classes (Microsoft's documentation).
  * This prints what the view does; run it on Windows as an administrator and compare with Wine.
  *
- * i686-w64-mingw32-gcc -O1 -s -o classes-root.exe tests/classes-root.c -ladvapi32 -lole32
+ * i686-w64-mingw32-gcc -O1 -s -o classes-root.exe tests/classes-root.c -ladvapi32 -lole32 -luuid
  * classes-root.exe [OUTPUT]
  */
 #define COBJMACROS
@@ -93,17 +93,28 @@ static void where(const char *what, const char *sub, const char *name)
     fprintf(out, "%s: user %s, machine %s\n", what, at(HKEY_CURRENT_USER, key, name), at(HKEY_LOCAL_MACHINE, key, name));
 }
 
+#define CLASS "Software\\Classes\\CLSID\\{12345678-0000-0000-0000-00000000c0de}"
+static const CLSID class_id = {0x12345678, 0, 0, {0, 0, 0, 0, 0, 0, 0xc0, 0xde}};
+
+static HRESULT get_class(void)
+{
+    IUnknown *u;
+    return CoGetClassObject(&class_id, CLSCTX_INPROC_SERVER, NULL, &IID_IUnknown, (void **)&u);
+}
+
 int main(int argc, char **argv)
 {
     HKEY k, sub;
     LONG r;
     DWORD disposition;
     CLSID id;
-    WCHAR text[64];
+    WCHAR text[64], *name;
 
+    CoInitialize(NULL);
     out = argc > 1 ? fopen(argv[1], "w") : stdout;
     if (!out) return 1;
     delete_tree = (void *)GetProcAddress(GetModuleHandleA("advapi32"), "RegDeleteTreeA");
+    if (!delete_tree) delete_tree = (void *)GetProcAddress(LoadLibraryA("shlwapi"), "SHDeleteKeyA"); /* XP */
 
     fprintf(out, "== both have it\n");
     both();
@@ -177,6 +188,18 @@ int main(int argc, char **argv)
     MultiByteToWideChar(CP_ACP, 0, KEY, -1, text, 64);
     r = CLSIDFromProgID(text, &id);
     fprintf(out, "the user's program ID: %#lx, %08lx\n", r, id.Data1);
+    /* A class whose DLL does not exist: 0x80040154 when COM did not find it, 0x8007007e (Wine: 0x80070005) when it did. */
+    clean();
+    set(HKEY_CURRENT_USER, CLASS "\\InprocServer32", "", "w4wnone.dll");
+    fprintf(out, "the user's class: %#lx\n", get_class());
+    delete_tree(HKEY_CURRENT_USER, CLASS);
+    set(HKEY_LOCAL_MACHINE, CLASS "\\InprocServer32", "", "w4wnone.dll");
+    fprintf(out, "the computer's: %#lx\n", get_class());
+    set(HKEY_CURRENT_USER, CLASS, "", "the user's name");
+    fprintf(out, "the computer's, with a name of the user: %#lx\n", get_class());
+    if (SUCCEEDED(OleRegGetUserType(&class_id, USERCLASSTYPE_FULL, &name))) fprintf(out, "its name: %ls\n", name);
+    delete_tree(HKEY_CURRENT_USER, CLASS);
+    delete_tree(HKEY_LOCAL_MACHINE, CLASS);
     clean();
     fprintf(out, "done\n");
     fclose(out);

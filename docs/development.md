@@ -95,7 +95,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（`comctl32-win7-sheet-button-pressed`。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
 | `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（`dlls-win7-window-color-preview`。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/install-application.c 出力先` | `InstallApplication` が、配布の無い拡張子とクラスに返す値を書き出す（`advapi32-installapplication`。Windows でも動きます。どちらも 2147746148） |
-| `tests/classes-root.c [出力先]` | `HKEY_CLASSES_ROOT` で、利用者と `HKLM` の片方・両方にあるキーの読み取り、一覧、書き込み、削除がどうなるかを書き出す（`kernelbase-user-classes-root`。Windows でも動きます。管理者で動かした Windows 7 と全行が同じなら正常） |
+| `tests/classes-root.c [出力先]` | `HKEY_CLASSES_ROOT` で、利用者と `HKLM` の片方・両方にあるキーの読み取り、一覧、書き込み、削除がどうなるかと、COM が利用者のクラスを見つけるかを書き出す（`kernelbase-user-classes-root`・`combase-ole32-user-classes`。Windows でも動きます。管理者で動かした Windows XP と、COM の行の 0x80070005（DLL が無いときの Wine の番号。Windows は 0x8007007e）を除いて同じなら正常。昇格した Windows 7 では、COM に利用者のクラスが見えない） |
 | `tests/dsa.c [6]` | `DSA_DeleteItem` の戻り値と、項目を消すごとの配列の大きさを書き出す（`comctl32-dsa-deleteitem`。Windows でも動きます。`6` を付けるとコモン コントロール 6 で動きます。`same` と `moved` の違いを除いて XP の出力と同じなら正常） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |
 | `tests/noactivate-click.c 出力先 秒数` | `MA_NOACTIVATE` と答える窓を押している間の `GetForegroundWindow` を書き出す（`win32u-external-win2k-inactive-press`。窓の左半分と右半分を手でクリックします。右は `SetCapture` 付き。Windows 2000 では常に NULL） |
