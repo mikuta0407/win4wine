@@ -27,3 +27,23 @@ func TestBatchFileCommands(t *testing.T) {
 		t.Errorf("open is replaced in\n%s", got)
 	}
 }
+
+// Music opens with Windows Media Player, unless the user chose another program.
+func TestMediaTypes(t *testing.T) {
+	const head = "Windows Registry Editor Version 5.00\r\n\r\n"
+	got := mediaTypesText(head + "[HKEY_CLASSES_ROOT\\.mp3]\r\n\"PerceivedType\"=\"audio\"\r\n\r\n" +
+		"[HKEY_CLASSES_ROOT\\.wma]\r\n@=\"wma_auto_file\"\r\n")
+	for _, want := range []string{"[HKEY_CLASSES_ROOT\\.mp3]\r\n@=\"mp3file\"", `[HKEY_CLASSES_ROOT\mp3file\shell\play\command]`,
+		`wmplayer.exe\" /Play \"%L\""`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, `\.wma]`) {
+		t.Errorf(".wma changed in\n%s", got)
+	}
+	// A second time adds nothing.
+	if again := mediaTypesText(got); strings.Contains(again, "mp3") {
+		t.Errorf("again: %s", again)
+	}
+}
