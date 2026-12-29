@@ -1,0 +1,135 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] services: QueryServiceConfig() returns the dependencies
+
+Purpose: the Dependencies tab of a service in Windows 7's Services console
+(patch wbemprox-service-dependencies), "sc qc", installers.
+Wine before: lpDependencies was always empty, although the service manager
+keeps the dependencies.
+Change: services.exe sends them as one string with '/' between the names, as
+the protocol's documentation has it ([MS-SCMR] 2.2.15), and sechost returns the
+list of strings. Groups have '+' in front.
+Evidence: "sc qc" on Windows 7 SP1 for services with one, two and a group's
+dependency; dlls/advapi32/tests/service.c, whose todo passes.
+Scope: all programs.
+---
+diff --git a/dlls/advapi32/tests/service.c b/dlls/advapi32/tests/service.c
+--- a/dlls/advapi32/tests/service.c
++++ b/dlls/advapi32/tests/service.c
+@@ -2163,10 +2163,7 @@
+     ok(!strcmp(config->lpLoadOrderGroup, empty), "Expected an empty string, got '%s'\n", config->lpLoadOrderGroup);
+     ok(config->dwTagId == 0, "Expected 0, got %ld\n", config->dwTagId);
+     /* TODO: Show the double 0 terminated string */
+-    todo_wine
+-    {
+     ok(!memcmp(config->lpDependencies, dependencies, sizeof(dependencies)), "Wrong string\n");
+-    }
+     ok(!strcmp(config->lpServiceStartName, localsystem), "Expected 'LocalSystem', got '%s'\n", config->lpServiceStartName);
+     ok(!strcmp(config->lpDisplayName, displayname), "Expected '%s', got '%s'\n", displayname, config->lpDisplayName);
+ 
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -643,11 +643,11 @@
+     n = size - sizeof(*config);
+     ret = FALSE;
+ 
+-#define MAP_STR(str) \
++#define MAP_STR_LEN(str, len) \
+     do { \
+         if (configW->str) \
+         { \
+-            DWORD sz = WideCharToMultiByte( CP_ACP, 0, configW->str, -1, p, n, NULL, NULL ); \
++            DWORD sz = WideCharToMultiByte( CP_ACP, 0, configW->str, len, p, n, NULL, NULL ); \
+             if (!sz) goto done; \
+             config->str = p; \
+             p += sz; \
+@@ -655,12 +655,15 @@
+         } \
+     } while (0)
+ 
++#define MAP_STR(str) MAP_STR_LEN(str, -1)
++
+     MAP_STR( lpBinaryPathName );
+     MAP_STR( lpLoadOrderGroup );
+-    MAP_STR( lpDependencies );
++    MAP_STR_LEN( lpDependencies, multisz_size( configW->lpDependencies ) / sizeof(WCHAR) );
+     MAP_STR( lpServiceStartName );
+     MAP_STR( lpDisplayName );
+ #undef MAP_STR
++#undef MAP_STR_LEN
+ 
+     *ret_size = p - (char *)config;
+     ret = TRUE;
+@@ -707,6 +710,7 @@
+     DWORD total;
+     DWORD err;
+     BYTE *bufpos;
++    WCHAR *p;
+ 
+     TRACE( "%p %p %ld %p\n", service, ret_config, size, ret_size );
+ 
+@@ -729,6 +733,7 @@
+     total += size_string( config.lpBinaryPathName );
+     total += size_string( config.lpLoadOrderGroup );
+     total += size_string( config.lpDependencies );
++    if (config.lpDependencies) total += sizeof(WCHAR); /* a list of strings */
+     total += size_string( config.lpServiceStartName );
+     total += size_string( config.lpDisplayName );
+ 
+@@ -751,6 +756,12 @@
+     move_string_to_buffer( &bufpos, &ret_config->lpBinaryPathName );
+     move_string_to_buffer( &bufpos, &ret_config->lpLoadOrderGroup );
+     move_string_to_buffer( &bufpos, &ret_config->lpDependencies );
++    if (config.lpDependencies)
++    {
++        for (p = ret_config->lpDependencies; *p; p++) if (*p == '/') *p = 0;
++        *(WCHAR *)bufpos = 0;
++        bufpos += sizeof(WCHAR);
++    }
+     move_string_to_buffer( &bufpos, &ret_config->lpServiceStartName );
+     move_string_to_buffer( &bufpos, &ret_config->lpDisplayName );
+ 
+diff --git a/programs/services/rpc.c b/programs/services/rpc.c
+--- a/programs/services/rpc.c
++++ b/programs/services/rpc.c
+@@ -686,6 +686,31 @@
+     return err;
+ }
+ 
++/* The names of services and groups ('+' in front) in one string, with '/'
++ * between them as the protocol has it. */
++static WCHAR *get_dependencies(const struct service_entry *entry)
++{
++    const WCHAR *lists[] = {entry->dependOnServices, entry->dependOnGroups}, *ptr;
++    WCHAR *ret, *s;
++    size_t len = 0;
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(lists); i++)
++        for (ptr = lists[i]; ptr && *ptr; ptr += lstrlenW(ptr) + 1) len += lstrlenW(ptr) + 2;
++    if (!len || !(ret = malloc(len * sizeof(WCHAR)))) return NULL;
++
++    s = ret;
++    for (i = 0; i < ARRAY_SIZE(lists); i++)
++        for (ptr = lists[i]; ptr && *ptr; ptr += lstrlenW(ptr) + 1)
++        {
++            if (s != ret) *s++ = '/';
++            if (i) *s++ = '+';
++            lstrcpyW(s, ptr);
++            s += lstrlenW(s);
++        }
++    return ret;
++}
++
+ DWORD __cdecl svcctl_QueryServiceConfigW(
+         SC_RPC_HANDLE hService,
+         QUERY_SERVICE_CONFIGW *config,
+@@ -707,7 +732,7 @@
+     config->lpBinaryPathName = wcsdup(service->service_entry->config.lpBinaryPathName);
+     config->lpLoadOrderGroup = wcsdup(service->service_entry->config.lpLoadOrderGroup);
+     config->dwTagId = service->service_entry->config.dwTagId;
+-    config->lpDependencies = NULL; /* TODO */
++    config->lpDependencies = get_dependencies(service->service_entry);
+     config->lpServiceStartName = wcsdup(service->service_entry->config.lpServiceStartName);
+     config->lpDisplayName = wcsdup(service->service_entry->config.lpDisplayName);
+     service_unlock(service->service_entry);

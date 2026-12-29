@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 47
+const ExtractVersion = 48
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -336,7 +336,8 @@ type appGroup struct {
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
 // or x86_).
-// console: the management console with Services and Device Manager.
+// console: the management console with Services (servdeps.dll: the
+// Dependencies tab of a service) and Device Manager.
 // shortcuts: only the Start menu items of these components that open
 // these programs (Notepad and Windows Explorer in Accessories), which are
 // Wine's own program of the same name or the session's shell: none of
@@ -362,7 +363,7 @@ var apps = []appGroup{
 		"msjetoledb40.dll", "msjint40.dll", "msjter40.dll", "msjtes40.dll", "mswstr10.dll", "mswdat10.dll",
 		"msrd2x40.dll", "msrd3x40.dll", "msrepl40.dll", "msexch40.dll", "msexcl40.dll", "msltus40.dll",
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
-	{"console", archApps("amd64", "mmc.exe", "mmcndmgr.dll", "filemgmt.dll", "services.msc", "devmgr.dll")},
+	{"console", archApps("amd64", "mmc.exe", "mmcndmgr.dll", "filemgmt.dll", "services.msc", "servdeps.dll", "devmgr.dll")},
 	{shortcutsGroup, archApps("amd64", "notepad.exe", "explorer.exe")},
 }
 
