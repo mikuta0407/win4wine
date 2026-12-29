@@ -40,15 +40,38 @@ esac
 mkdir -p "$data/tmp"
 export TMPDIR=$data/tmp
 
+need_media() {
+    [[ -r $media ]] || fail "The $shell files need the ISO: add -v /path/to/your.iso:$media:ro to docker run"
+}
+# Whether the volume has all the files that this version wants (as scripts/setup.sh
+# checks). XP's additions go into the extraction that is there.
+extracted() {
+    [[ -f $assets/manifest.json ]] || return 1
+    local have added
+    case $shell in
+        reactos) "$w4w" extract-reactos "$assets" --missing ;;
+        xp)
+            read -r -a added <<< "$("$w4w" extract --missing "$assets")"
+            ((${#added[@]})) || return 0
+            need_media
+            say "Adding ${added[*]} to the xp files"
+            "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets" || fail 'Adding the files failed'
+            ;;
+        *)
+            have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null) || have=0
+            [[ $have == "$("$w4w" extract-version "$shell")" ]]
+            ;;
+    esac
+}
 # Extracted beside its place and moved there when it is all there
 extract() {
-    [[ ! -f $assets/manifest.json ]] || return 0
+    ! extracted || return 0
     say "Extracting the $shell files"
     rm -rf "$assets.new"
     if [[ $shell == reactos ]]; then
         "$w4w" extract-reactos "$assets.new" --cache "$data/dl"
     else
-        [[ -r $media ]] || fail "No media: add -v /path/to/your.iso:$media:ro to docker run"
+        need_media
         local command=extract
         [[ $shell == xp ]] || command=extract-$shell
         "$w4w" "$command" "$media" "$assets.new"
@@ -94,7 +117,11 @@ cursors() {
 
 extract
 case $shell in
-    reactos) lang=${SHELL_LANG:-en} ;;
+    reactos)
+        lang=${SHELL_LANG:-en}
+        # A prefix keeps the language that it was made in
+        [[ ! -f $prefix/.docker-ready ]] || lang=$("$w4w" json-get "$prefix/$made" lang "$lang")
+        ;;
     xp) lang=$("$w4w" media --warn "$assets") ;;
     *) lang=$("$w4w" json-get "$assets/media.json" lang) ;;
 esac
@@ -110,9 +137,10 @@ config=$HOME/.config/win4wine/$shell-session.json
 if [[ ! -f $config ]]; then
     mkdir -p "${config%/*}"
     # Turn Off Computer has no machine to turn off, only the session to end
+    # tear_free: no monitor to keep in step with, but the host's graphics card shows in /sys
     printf '{"prefix": "%s", "template": "%s", "shell": "%s", "cursor_theme": "win4wine-%s", %s}\n' \
         "$shared" "$prefix" "$shell" "$shell" \
-        '"shutdown_command": ["true"], "reboot_command": ["true"]' > "$config"
+        '"shutdown_command": ["true"], "reboot_command": ["true"], "tear_free": false' > "$config"
 fi
 "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale"
 

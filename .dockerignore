@@ -5,6 +5,7 @@
 /runtime/
 /vendor/
 /devnotes/
+/.claude/
 **/*.iso
 **/__pycache__/
 # No stage reads these: a change to them builds nothing again.

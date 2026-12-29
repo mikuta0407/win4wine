@@ -280,12 +280,13 @@ docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
 |---|---|
 | `-v win4wine:/home/user` | the volume that keeps your programs and files, shared by all shells. Use it in one container at a time |
 | `-e GEOMETRY=1600x900` | the screen's size (1280x800 by default) |
-| `-e SHELL_LANG=ja` | ReactOS's language, when the shell is first set up (`en` by default) |
+| `-e SHELL_LANG=ja` | ReactOS's language, when the shell is first set up (`en` by default). Later starts keep it |
+| `-e TZ=Asia/Tokyo` | the clock's time zone (UTC by default) |
 | `-e VNC_PASSWORD=...` | a password. Set one before you publish the port beyond `127.0.0.1`: whoever reaches it controls the session |
 | `-p 127.0.0.1:5900:5900` | for a VNC viewer |
 
 - Logging off ends the container.
-- To update, build the image again. win4wine Settings cannot update or add shells in a container.
+- To update, build the image again. win4wine Settings cannot update or add shells in a container. If a new version needs more files from the ISO, it says so: start it with the ISO mounted again.
 - There is no sound, printing, file sharing, lock screen or Wayland session.
 
 ### Builds for another machine
