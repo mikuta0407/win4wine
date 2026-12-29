@@ -94,6 +94,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/theme-documentation.c テーマ` | `GetThemeDocumentationProperty` の名前ごとの答え（`uxtheme-v4-documentation`）。Windows 7 の Aero.msstyles では参照機と同じく ThemeName「Aero」、DisplayName「Aero style」、ToolTip「Aero Visual Style」、author「MSX」で、ほかは 0x80070648。Windows でも動きます |
 | `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（`comctl32-win7-sheet-button-pressed`。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
 | `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（`dlls-win7-window-color-preview`。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/install-application.c 出力先` | `InstallApplication` が、配布の無い拡張子とクラスに返す値を書き出す（`advapi32-installapplication`。Windows でも動きます。どちらも 2147746148） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |
 | `tests/noactivate-click.c 出力先 秒数` | `MA_NOACTIVATE` と答える窓を押している間の `GetForegroundWindow` を書き出す（`win32u-external-win2k-inactive-press`。窓の左半分と右半分を手でクリックします。右は `SetCapture` 付き。Windows 2000 では常に NULL） |
 | `tests/open-folders.c` | プログラムが `ShellExecute` で開くフォルダーの窓が出る（パス、`::{…}` の名前、`explore`、ID リスト。4 シェルのセッションで、フォルダーの窓を閉じてから動かす） |
