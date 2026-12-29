@@ -462,8 +462,29 @@ func Templates(prefix, user string) string {
 	if m == nil {
 		return pypath.Join(prefix, "drive_c/users", user, "Templates")
 	}
-	return pypath.Join(prefix, "dosdevices/"+pystr.Lower(m[1])+":",
+	return onDisk(pypath.Join(prefix, "dosdevices/"+pystr.Lower(m[1])+":"),
 		strings.TrimLeft(strings.ReplaceAll(m[2], `\\`, "/"), "/"))
+}
+
+// onDisk is the slash-separated PATH below ROOT with the case that its folders
+// have on disk; what is not there yet keeps its own. Windows 7's shell writes
+// C:\Users into the registry: taken as it is, that made a second, empty folder
+// beside Wine's "users", and Windows 7 then opened its profile there.
+func onDisk(root, path string) string {
+	for _, part := range strings.Split(path, "/") {
+		name := part
+		if _, err := os.Lstat(pypath.Join(root, part)); err != nil {
+			entries, _ := os.ReadDir(root)
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), part) {
+					name = e.Name()
+					break
+				}
+			}
+		}
+		root = pypath.Join(root, name)
+	}
+	return root
 }
 
 // CopyPlan is a source file and its targets.
