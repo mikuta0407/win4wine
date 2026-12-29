@@ -1,0 +1,6 @@
+! uxterm's defaults in the shells' sessions (session/supervisor.c, XAPPLRESDIR):
+! its own bitmap fonts have no Japanese. ~/.Xresources goes before these.
+! "lang=en": in Japanese, Monospace alone is a font whose Latin letters xterm
+! spaces as wide as Japanese ones. The Japanese then comes from another font.
+*VT100.faceName: Monospace:lang=en
+*VT100.faceSize: 10

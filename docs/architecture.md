@@ -539,6 +539,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   同じクラスが XP のテンプレートにもあり、シェルを替えると登録が消えることがあるので、`w4w shared` は切り替えのたびに登録済みの印（`shell-verbs.json`）を消し、次のセッションが登録し直します。
   Windows に無い名前だけを `linux-launch.exe --run` に渡し、隣の `run-command`（`linux-apps --run` を呼ぶスクリプト）が探して起動します。
   `linux-launch.exe` が 3 で終わると「無かった」で、シェルがいつものエラーを出します。シェル以外のプロセスでは何もしません。
+- 端末が xterm のとき: xterm の初期設定のフォントには日本語が無いので、セッションは `XAPPLRESDIR` で `session/app-defaults` の既定値（`Monospace:lang=en`）を渡します。
+  `~/.Xresources` の設定のほうが優先されます。`XAPPLRESDIR`・`XUSERFILESEARCHPATH` か `~/XTerm`・`~/UXTerm` があるときは渡しません。
 - マイ ネットワーク: `session/network-places.c` が Avahi の mDNS/DNS-SD と UPnP の SSDP を見て、変化があると
   `.local/bridge/network-shortcuts --write`（`session/network-shortcuts.c`）を起動し、Web ページ、プリンタ、SSH、共有のあるコンピュータのショートカットを置かせます
   （常駐するのは C の方だけです）。ネットワークから来る名前とアドレスは信用せず、プライベートのアドレスだけを使います。
