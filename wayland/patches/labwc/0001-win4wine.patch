@@ -144,13 +144,21 @@ As bridge-wm does, also for Windows 7's shell:
   is shown. labwc has each above the others when its first picture comes;
   with two at nearly the same time the larger, lower one could cover the
   upper one, and a click went to a window that was not to be seen.
+- The active fullscreen window (Linux or Wine), with the windows it owns,
+  covers the taskbar, below the topmost windows, as on Windows and as
+  bridge-wm does. Another active window brings the taskbar back. The
+  taskbar stayed over fullscreen videos. The size that a fullscreen
+  window's frame has does not go back to the window: it was as much less
+  high as the caption after Alt+Tab. Windows 7's Start button, a window of
+  its own over the taskbar, is covered with it. Show Desktop's WorkerW, as
+  large as the screen, stays below the taskbar.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
  include/win4wine.h         |  156 ++
  include/xwayland-scale.h   |   79 +
- include/xwayland.h         |   15 +
+ include/xwayland.h         |   16 +
  meson.build                |    4 +
  protocols/meson.build      |    1 +
  src/action.c               |    7 +-
@@ -168,12 +176,12 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/resize-indicator.c |    2 +-
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   15 +-
- src/view.c                 |   42 +-
- src/win4wine.c             | 3476 ++++++++++++++++++++++++++++++++++++++++++++
- src/xwayland-scale.c       |  566 ++++++++
- src/xwayland-unmanaged.c   |   53 +-
- src/xwayland.c             |  358 ++++-
- 28 files changed, 4958 insertions(+), 132 deletions(-)
+ src/view.c                 |   43 +-
+ src/win4wine.c             | 3653 ++++++++++++++++++++++++++++++++++++++++++++
+ src/xwayland-scale.c       |  566 +++++++
+ src/xwayland-unmanaged.c   |   54 +-
+ src/xwayland.c             |  359 ++++-
+ 28 files changed, 5139 insertions(+), 132 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -475,7 +483,7 @@ index 0000000..ba09727
 +void xwayland_shape_forget(uint32_t window);
 +#endif
 diff --git a/include/xwayland.h b/include/xwayland.h
-index 1db3c36..a180c0b 100644
+index 1db3c36..f3b448f 100644
 --- a/include/xwayland.h
 +++ b/include/xwayland.h
 @@ -9,6 +9,7 @@
@@ -495,7 +503,13 @@ index 1db3c36..a180c0b 100644
  	struct wl_list link;
  
  	struct mappable mappable;
-@@ -58,8 +61,13 @@ struct xwayland_unmanaged {
+@@ -53,13 +56,19 @@ struct xwayland_unmanaged {
+ 	struct wl_listener set_geometry;
+ 	struct wl_listener destroy;
+ 	struct wl_listener set_override_redirect;
++	bool covered;  /* win4wine: hidden with the taskbar that owns it (cover_overlays) */
+ };
+ 
  struct xwayland_view {
  	struct view base;
  	struct wlr_xwayland_surface *xwayland_surface;
@@ -509,7 +523,7 @@ index 1db3c36..a180c0b 100644
  	struct wl_listener associate;
  	struct wl_listener dissociate;
  	struct wl_listener request_activate;
-@@ -78,12 +86,19 @@ struct xwayland_view {
+@@ -78,12 +87,19 @@ struct xwayland_view {
  
  void xwayland_unmanaged_create(struct server *server,
  	struct wlr_xwayland_surface *xsurface, bool mapped);
@@ -1287,7 +1301,7 @@ index 0731122..5e4a421 100644
  		server->last_raised_view = NULL;
  	}
 diff --git a/src/view.c b/src/view.c
-index cc5af20..3b3909f 100644
+index cc5af20..94c28f1 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -23,6 +23,7 @@
@@ -1427,7 +1441,15 @@ index cc5af20..3b3909f 100644
  	if (view->shaded || view->fullscreen
  			|| mode == view_get_ssd_mode(view)) {
  		return;
-@@ -1957,7 +1979,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
+@@ -1697,6 +1719,7 @@ set_fullscreen(struct view *view, bool fullscreen)
+ 
+ 	view->fullscreen = fullscreen;
+ 	wl_signal_emit_mutable(&view->events.fullscreened, NULL);
++	win4wine_changed();  /* it covers the taskbar */
+ 
+ 	/* Re-show decorations when no longer fullscreen */
+ 	if (!fullscreen && view->ssd_enabled) {
+@@ -1957,7 +1980,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
  
  	/* When jumping to next output, attach to edge nearest the motion */
  	struct wlr_box usable = output_usable_area_in_layout_coords(output);
@@ -1436,7 +1458,7 @@ index cc5af20..3b3909f 100644
  
  	/* Bounds of the possible placement zone in this output */
  	int left = usable.x + rc.gap + margin.left;
-@@ -2289,6 +2311,7 @@ view_move_to_front(struct view *view)
+@@ -2289,6 +2312,7 @@ view_move_to_front(struct view *view)
  	if (view != root) {
  		move_to_front(view);
  	}
@@ -1444,7 +1466,7 @@ index cc5af20..3b3909f 100644
  
  	cursor_update_focus(view->server);
  	desktop_update_top_layer_visibility(view->server);
-@@ -2354,6 +2377,7 @@ view_update_title(struct view *view)
+@@ -2354,6 +2378,7 @@ view_update_title(struct view *view)
  	assert(view);
  	ssd_update_title(view->ssd);
  	wl_signal_emit_mutable(&view->events.new_title, NULL);
@@ -1452,7 +1474,7 @@ index cc5af20..3b3909f 100644
  }
  
  void
-@@ -2364,6 +2388,7 @@ view_update_app_id(struct view *view)
+@@ -2364,6 +2389,7 @@ view_update_app_id(struct view *view)
  		ssd_update_window_icon(view->ssd);
  	}
  	wl_signal_emit_mutable(&view->events.new_app_id, NULL);
@@ -1460,7 +1482,7 @@ index cc5af20..3b3909f 100644
  }
  
  void
-@@ -2502,6 +2527,7 @@ view_destroy(struct view *view)
+@@ -2502,6 +2528,7 @@ view_destroy(struct view *view)
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
@@ -1470,10 +1492,10 @@ index cc5af20..3b3909f 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..b7c0788
+index 0000000..b78b094
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3476 @@
+@@ -0,0 +1,3653 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1573,6 +1595,7 @@ index 0000000..b7c0788
 +	struct view *frame;         /* the frame's view, once both are known */
 +	int extents[4];             /* frame borders in X pixels: left right top bottom */
 +	int clip[2];                /* the frame's hidden border when maximized */
++	bool covering;              /* raised above the taskbar by restack(), as covers() says */
 +	bool frame_ready;
 +	bool placed;                /* the first position with a frame is done */
 +	bool margin_changed;        /* frames.tsv changed its borders */
@@ -1636,6 +1659,7 @@ index 0000000..b7c0788
 +	const struct timespec *command_time;
 +	struct timespec focus_command; /* 0: not a command (the user, a client) */
 +	struct view *active_frame;  /* the frame named active for its window */
++	uint32_t covering;          /* covering_window()'s ID at the last restack() */
 +	/* windows that labwc made Wine's foreground lately (late_answer) */
 +	struct named { uint32_t id; struct timespec time; } named[4];
 +	xcb_window_t x_focus;       /* the Wine window given X's focus */
@@ -2506,6 +2530,12 @@ index 0000000..b7c0788
 +	return false;
 +}
 +
++static bool
++topmost_window(struct view *view)
++{
++	return win4wine_kind(view) == WIN4WINE_WINE && topmost(view);
++}
++
 +/*
 + * A frame shows only with its window, and only around one that wants it: under
 + * a window without decorations it would show through its rounded corners
@@ -2527,6 +2557,75 @@ index 0000000..b7c0788
 +{
 +	return view->minimized || (data_of(view) && data_of(view)->covered_by)
 +		|| (win4wine_kind(view) == WIN4WINE_FRAME && !frame_shown(view));
++}
++
++/* Whether VIEW is OWNER, or a dialog or another window that OWNER owns */
++static bool
++belongs_to(struct view *view, struct view *owner)
++{
++	if (view == owner || view_get_root(view) == owner) {
++		return true;
++	}
++	if (view->type != LAB_XWAYLAND_VIEW || owner->type != LAB_XWAYLAND_VIEW) {
++		return false;
++	}
++	struct wlr_xwayland_surface *top = xwayland_surface_from_view(owner);
++	for (struct wlr_xwayland_surface *x = xwayland_surface_from_view(view); x; x = x->parent) {
++		if (x == top) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++is_fullscreen(struct view *view)
++{
++	/* Wine sizes its fullscreen windows itself, and view->fullscreen may not tell */
++	return view->fullscreen || (view->type == LAB_XWAYLAND_VIEW
++		&& xwayland_surface_from_view(view)->fullscreen);
++}
++
++/*
++ * The active fullscreen window, or the one that owns the active window: it
++ * covers the taskbar, as on Windows (bridge-wm's restack)
++ */
++static struct view *
++covering_window(void)
++{
++	struct view *view, *active = w.server->active_view;
++	if (!active || !active->mapped || hidden(active)) {
++		return NULL;
++	}
++	wl_list_for_each(view, &w.server->views, link) {
++		enum win4wine_kind kind = win4wine_kind(view);
++		if (kind == WIN4WINE_WINE && !strcasecmp(data_of(view)->wclass, "workerw")) {
++			continue;  /* Show Desktop's icons, as large as the screen */
++		}
++		if ((kind == WIN4WINE_NATIVE || kind == WIN4WINE_WINE) && view->mapped
++				&& !hidden(view) && is_fullscreen(view) && belongs_to(active, view)) {
++			return view;
++		}
++	}
++	return NULL;
++}
++
++/*
++ * VIEW no longer covers the taskbar: back among the other windows, below the
++ * ones in front of it (reparenting puts it above them all)
++ */
++static void
++stop_covering(struct view *view)
++{
++	set_layer(view, false, false);
++	for (struct wl_list *link = view->link.prev; link != &w.server->views; link = link->prev) {
++		struct view *front = wl_container_of(link, front, link);
++		if (front->mapped && win4wine_kind(front) != WIN4WINE_FRAME
++				&& front->scene_tree->node.parent == view->scene_tree->node.parent) {
++			wlr_scene_node_place_below(&view->scene_tree->node, &front->scene_tree->node);
++			return;
++		}
++	}
 +}
 +
 +static void
@@ -2578,14 +2677,89 @@ index 0000000..b7c0788
 +}
 +
 +/*
++ * COVERING and the windows it owns above the taskbar, in the order they have,
++ * and the topmost windows above them in theirs
++ */
++static void
++cover_taskbar(struct view *covering)
++{
++	struct view *view;
++	struct wlr_scene_node *node, *next, *last = NULL;
++	struct wl_list *top = &w.server->view_tree_always_on_top->children;
++
++	wl_list_for_each_reverse(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (!data || !view->mapped || topmost_window(view) || !belongs_to(view, covering)
++				|| (data->kind != WIN4WINE_NATIVE && data->kind != WIN4WINE_WINE)) {
++			continue;
++		}
++		/* A window that the user keeps on top stays so afterwards */
++		if (!view_is_always_on_top(view)) {
++			set_layer(view, true, false);
++			data->covering = true;
++		}
++		wlr_scene_node_raise_to_top(&view->scene_tree->node);
++	}
++	if (!wl_list_empty(top)) {
++		last = wl_container_of(top->prev, last, link);
++	}
++	wl_list_for_each_safe(node, next, top, link) {
++		struct node_descriptor *desc = node->data;
++		bool end = node == last;
++		if (desc && desc->type == LAB_NODE_DESC_VIEW && topmost_window(desc->data)) {
++			wlr_scene_node_raise_to_top(node);
++		}
++		if (end) {
++			break;
++		}
++	}
++}
++
++/*
++ * Windows 7's Start button is an unmanaged window of its own over the taskbar
++ * that owns it. What covers the taskbar covers it too: it is hidden, and right
++ * above the taskbar in X (bridge-wm's raise_overlays), where the pointer would
++ * find it over the fullscreen window.
++ */
++static void
++cover_overlays(bool taskbar_covered)
++{
++#if HAVE_XWAYLAND
++	struct xwayland_unmanaged *unmanaged;
++	wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++		struct wlr_xwayland_surface *xsurface = unmanaged->xwayland_surface;
++		struct wlr_xwayland_surface *owner = xsurface->parent;
++		bool covered = taskbar_covered && unmanaged->node && owner
++			&& !owner->override_redirect && owner->data
++			&& win4wine_kind(owner->data) == WIN4WINE_DOCK;
++		if (covered == unmanaged->covered) {
++			continue;
++		}
++		unmanaged->covered = covered;
++		if (unmanaged->node) {
++			wlr_scene_node_set_enabled(unmanaged->node, !covered);
++		}
++		if (covered && w.x) {
++			uint32_t values[] = {owner->window_id, XCB_STACK_MODE_ABOVE};
++			xcb_configure_window(w.x, xsurface->window_id,
++				XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, values);
++			xcb_flush(w.x);
++		}
++	}
++#endif
++}
++
++/*
 + * XP's desktop below everything, the taskbar and topmost Win32 windows
 + * above the others, the Start menu above them; each frame right below
-+ * its window (wm.py's restack).
++ * its window (wm.py's restack). The active fullscreen window is above the
++ * taskbar and below the topmost windows.
 + */
 +static void
 +restack(void)
 +{
-+	struct view *view;
++	struct view *view, *covering = covering_window();
++	w.covering = covering ? data_of(covering)->id : 0;
 +	wl_list_for_each(view, &w.server->views, link) {
 +		struct win4wine_view *data = data_of(view);
 +		if (!data || !view->mapped) {
@@ -2602,14 +2776,29 @@ index 0000000..b7c0788
 +			break;
 +		case WIN4WINE_WINE:
 +			/* Win32 topmost windows (_NET_WM_STATE_ABOVE) and the ones they own */
-+			set_layer(view, topmost(view), false);
++			if (!covering || !belongs_to(view, covering)) {
++				if (data->covering && !topmost(view)) {
++					stop_covering(view);
++				}
++				set_layer(view, topmost(view), false);
++				data->covering = false;
++			}
 +			if (view == w.server->active_view && topmost(view)) {
 +				wlr_scene_node_raise_to_top(&view->scene_tree->node);
++			}
++			break;
++		case WIN4WINE_NATIVE:
++			if (data->covering && (!covering || !belongs_to(view, covering))) {
++				stop_covering(view);
++				data->covering = false;
 +			}
 +			break;
 +		default:
 +			break;
 +		}
++	}
++	if (covering) {
++		cover_taskbar(covering);
 +	}
 +	/* The Start menu covers the taskbar */
 +	wl_list_for_each(view, &w.server->views, link) {
@@ -2629,6 +2818,7 @@ index 0000000..b7c0788
 +		wlr_scene_node_place_below(frame, &view->scene_tree->node);
 +	}
 +	sync_x_stacking();
++	cover_overlays(covering != NULL);
 +}
 +
 +void
@@ -3762,6 +3952,9 @@ index 0000000..b7c0788
 +		view_maximize(view, VIEW_AXIS_NONE, /*store_natural_geometry*/ false);
 +		desktop_focus_view(view, /*raise*/ true);
 +	} else if (!strcmp(op, "geometry") && nargs == 4 && args[2] > 0 && args[3] > 0) {
++		if (view->fullscreen) {
++			return;  /* its frame has no place around it (bridge-wm's rule) */
++		}
 +		struct wlr_box box = {args[0], args[1], args[2], args[3]}, geo;
 +		from_win32(&box, &geo);
 +		struct wlr_box current;
@@ -4010,6 +4203,12 @@ index 0000000..b7c0788
 +	write_geometry();
 +	write_tiled();
 +	activate_frame();
++	struct view *covering = covering_window();
++	if (w.covering != (covering ? data_of(covering)->id : 0)) {
++		restack();
++	} else {
++		cover_overlays(covering != NULL);  /* one may be new */
++	}
 +}
 +
 +void
@@ -5523,7 +5722,7 @@ index 0000000..5616153
 +	}
 +}
 diff --git a/src/xwayland-unmanaged.c b/src/xwayland-unmanaged.c
-index 38d3c31..ca87ec4 100644
+index 38d3c31..4944e3b 100644
 --- a/src/xwayland-unmanaged.c
 +++ b/src/xwayland-unmanaged.c
 @@ -5,7 +5,33 @@
@@ -5578,7 +5777,14 @@ index 38d3c31..ca87ec4 100644
  		cursor_update_focus(unmanaged->server);
  	}
  }
-@@ -46,15 +72,22 @@ handle_map(struct wl_listener *listener, void *data)
+@@ -40,21 +66,29 @@ handle_map(struct wl_listener *listener, void *data)
+ 		wl_container_of(listener, unmanaged, mappable.map);
+ 	struct wlr_xwayland_surface *xsurface = unmanaged->xwayland_surface;
+ 	assert(!unmanaged->node);
++	unmanaged->covered = false;
+ 
+ 	/* Stack new surface on top */
+ 	wl_list_append(&unmanaged->server->unmanaged_surfaces, &unmanaged->link);
  
  	CONNECT_SIGNAL(xsurface, unmanaged, set_geometry);
  
@@ -5607,7 +5813,7 @@ index 38d3c31..ca87ec4 100644
  	cursor_update_focus(unmanaged->server);
  }
  
-@@ -91,7 +124,9 @@ handle_unmap(struct wl_listener *listener, void *data)
+@@ -91,7 +125,9 @@ handle_unmap(struct wl_listener *listener, void *data)
  
  	wl_list_remove(&unmanaged->link);
  	wl_list_remove(&unmanaged->set_geometry.link);
@@ -5619,7 +5825,7 @@ index 38d3c31..ca87ec4 100644
  	/*
  	 * Mark the node as gone so a racing configure event
 diff --git a/src/xwayland.c b/src/xwayland.c
-index 1eb9c1a..beef158 100644
+index 1eb9c1a..233bfa8 100644
 --- a/src/xwayland.c
 +++ b/src/xwayland.c
 @@ -2,6 +2,7 @@
@@ -5909,18 +6115,19 @@ index 1eb9c1a..beef158 100644
  	if (!view->mapped) {
  		ensure_initial_geometry_and_output(view);
  		/*
-@@ -442,6 +560,10 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
+@@ -442,6 +560,11 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
  {
  	struct view *view = wl_container_of(listener, view, request_fullscreen);
  	bool fullscreen = xwayland_surface_from_view(view)->fullscreen;
 +	/* win4wine: Wine sizes a fullscreen window itself (it may span outputs) */
 +	if (win4wine_client_maximizes(view)) {
++		win4wine_changed();  /* it covers the taskbar */
 +		return;
 +	}
  	if (!view->mapped) {
  		ensure_initial_geometry_and_output(view);
  	}
-@@ -589,7 +711,9 @@ handle_map_request(struct wl_listener *listener, void *data)
+@@ -589,7 +712,9 @@ handle_map_request(struct wl_listener *listener, void *data)
  	 *   2. set decorations (depends on fullscreen state)
  	 *   3. set maximized (geometry depends on decorations)
  	 */
@@ -5931,7 +6138,7 @@ index 1eb9c1a..beef158 100644
  	if (!view->been_mapped) {
  		if (want_deco(xsurface)) {
  			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
-@@ -604,7 +728,9 @@ handle_map_request(struct wl_listener *listener, void *data)
+@@ -604,7 +729,9 @@ handle_map_request(struct wl_listener *listener, void *data)
  	if (xsurface->maximized_vert) {
  		axis |= VIEW_AXIS_VERTICAL;
  	}
@@ -5942,7 +6149,7 @@ index 1eb9c1a..beef158 100644
  	/*
  	 * We could also call set_initial_position() here, but it's not
  	 * really necessary until the view is actually mapped (and at
-@@ -639,6 +765,17 @@ set_initial_position(struct view *view,
+@@ -639,6 +766,17 @@ set_initial_position(struct view *view,
  			XCB_ICCCM_SIZE_HINT_US_POSITION |
  			XCB_ICCCM_SIZE_HINT_P_POSITION));
  
@@ -5960,7 +6167,7 @@ index 1eb9c1a..beef158 100644
  	if (!has_position) {
  		view_constrain_size_to_that_of_usable_area(view);
  
-@@ -695,6 +832,8 @@ xwayland_view_map(struct view *view)
+@@ -695,6 +833,8 @@ xwayland_view_map(struct view *view)
  	if (view->mapped) {
  		return;
  	}
@@ -5969,7 +6176,7 @@ index 1eb9c1a..beef158 100644
  	if (!xwayland_surface->surface) {
  		/*
  		 * We may get here if a user minimizes an xwayland dialog at the
-@@ -715,7 +854,13 @@ xwayland_view_map(struct view *view)
+@@ -715,7 +855,13 @@ xwayland_view_map(struct view *view)
  	handle_map_request(&xwayland_view->map_request, NULL);
  
  	view->mapped = true;
@@ -5984,7 +6191,7 @@ index 1eb9c1a..beef158 100644
  
  	if (view->surface != xwayland_surface->surface) {
  		if (view->surface) {
-@@ -727,15 +872,25 @@ xwayland_view_map(struct view *view)
+@@ -727,15 +873,25 @@ xwayland_view_map(struct view *view)
  		view->surface_destroy.notify = handle_surface_destroy;
  		wl_signal_add(&view->surface->events.destroy, &view->surface_destroy);
  
@@ -6013,7 +6220,7 @@ index 1eb9c1a..beef158 100644
  	}
  
  	/*
-@@ -780,12 +935,33 @@ xwayland_view_map(struct view *view)
+@@ -780,12 +936,33 @@ xwayland_view_map(struct view *view)
  static void
  xwayland_view_unmap(struct view *view, bool client_request)
  {
@@ -6047,7 +6254,7 @@ index 1eb9c1a..beef158 100644
  	view_impl_unmap(view);
  
  	/* Update usable area to account for XWayland "struts" (panels) */
-@@ -1005,6 +1181,7 @@ xwayland_view_create(struct server *server,
+@@ -1005,6 +1182,7 @@ xwayland_view_create(struct server *server,
  	CONNECT_SIGNAL(xsurface, xwayland_view, associate);
  	CONNECT_SIGNAL(xsurface, xwayland_view, dissociate);
  	CONNECT_SIGNAL(xsurface, xwayland_view, request_activate);
@@ -6055,7 +6262,7 @@ index 1eb9c1a..beef158 100644
  	CONNECT_SIGNAL(xsurface, xwayland_view, request_configure);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_class);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_decorations);
-@@ -1096,6 +1273,9 @@ handle_server_ready(struct wl_listener *listener, void *data)
+@@ -1096,6 +1274,9 @@ handle_server_ready(struct wl_listener *listener, void *data)
  	sync_atoms(xcb_conn);
  	wlr_log(WLR_DEBUG, "Disconnecting from xwayland");
  	xcb_disconnect(xcb_conn);
@@ -6065,7 +6272,7 @@ index 1eb9c1a..beef158 100644
  }
  
  static void
-@@ -1166,6 +1346,26 @@ xwayland_server_init(struct server *server, struct wlr_compositor *compositor)
+@@ -1166,6 +1347,26 @@ xwayland_server_init(struct server *server, struct wlr_compositor *compositor)
   * - start scrolling
   * - all scroll events should end up on the maximized window on the other workspace
   */
@@ -6092,7 +6299,7 @@ index 1eb9c1a..beef158 100644
  void
  xwayland_adjust_stacking_order(struct server *server)
  {
-@@ -1349,65 +1549,87 @@ xwayland_update_workarea(struct server *server)
+@@ -1349,65 +1550,87 @@ xwayland_update_workarea(struct server *server)
  		return;
  	}
  
@@ -6223,7 +6430,7 @@ index 1eb9c1a..beef158 100644
  	struct wlr_box workarea = {
  		.x = workarea_left,
  		.y = workarea_top,
-@@ -1415,4 +1637,6 @@ xwayland_update_workarea(struct server *server)
+@@ -1415,4 +1638,6 @@ xwayland_update_workarea(struct server *server)
  		.height = workarea_bottom - workarea_top,
  	};
  	wlr_xwayland_set_workareas(server->xwayland, &workarea, 1);
