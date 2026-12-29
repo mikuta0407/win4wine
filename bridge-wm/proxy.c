@@ -20,6 +20,7 @@
 #define MAX_CLIENTS 2048
 #define MAX_SNAPPED 256
 static struct { HWND kept; HWND hwnd[MAX_SNAPPED]; unsigned count; } shaken; /* Win+Home/Aero Shake */
+static DWORD shake_suppress_until; /* suppress caption animation during bulk shake */
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int decorated; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
@@ -249,6 +250,97 @@ static LRESULT icon_readback(HWND hwnd, WPARAM field)
 }
 
 static void make_foreground(HWND hwnd);
+
+/* XP's caption animation (DrawAnimatedRects, IDANI_CAPTION): the proxy's
+ * Win32 frames stand for Linux windows, so it plays the same animation. */
+static BOOL xp_caption_animation_shell(void)
+{
+    WCHAR value[16];
+    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
+    if (!len) return TRUE; /* no WIN4WINE_SHELL = XP shell */
+    if (len >= ARRAYSIZE(value)) return FALSE;
+    return !lstrcmpiW(value, L"win2k");
+}
+
+static RECT caption_animation_rect(const RECT *window)
+{
+    RECT rect = *window;
+    rect.bottom = rect.top + GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME);
+    return rect;
+}
+
+static BOOL caption_animation_taskbar_rect(RECT *task)
+{
+    HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    HWND band;
+    if (!tray) return FALSE;
+    band = FindWindowExW(tray, NULL, L"ReBarWindow32", NULL);
+    band = FindWindowExW(band, NULL, L"MSTaskSwWClass", NULL);
+    if (!band || !GetWindowRect(band, task)) return FALSE;
+    if (task->right > task->left + 160) task->right = task->left + 160;
+    InflateRect(task, 0, -2);
+    return TRUE;
+}
+
+static BOOL min_max_animation_rects(HWND hwnd, UINT command, RECT *from, RECT *to)
+{
+    WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+    RECT window, task, work;
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+
+    if (!xp_caption_animation_shell()) return FALSE;
+    if ((style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
+    if (!(style & WS_VISIBLE) || !GetWindowRect(hwnd, &window) || !GetWindowPlacement(hwnd, &placement)) return FALSE;
+    if (!caption_animation_taskbar_rect(&task)) return FALSE;
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) return FALSE;
+    InflateRect(&work, GetSystemMetrics(SM_CXFRAME), GetSystemMetrics(SM_CYFRAME));
+    OffsetRect(&placement.rcNormalPosition, work.left + GetSystemMetrics(SM_CXFRAME),
+                work.top + GetSystemMetrics(SM_CYFRAME));
+
+    switch (command)
+    {
+    case SC_MINIMIZE:
+        if (style & WS_MINIMIZE) return FALSE;
+        *from = caption_animation_rect(&window);
+        *to = task;
+        return TRUE;
+    case SC_MAXIMIZE:
+        if (style & WS_MAXIMIZE) return FALSE;
+        *from = (style & WS_MINIMIZE) ? task : caption_animation_rect(&window);
+        *to = caption_animation_rect(&work);
+        return TRUE;
+    case SC_RESTORE:
+        if (style & WS_MINIMIZE)
+        {
+            *from = task;
+            *to = caption_animation_rect((placement.flags & WPF_RESTORETOMAXIMIZED) ? &work : &placement.rcNormalPosition);
+            return TRUE;
+        }
+        if (!(style & WS_MAXIMIZE)) return FALSE;
+        *from = caption_animation_rect(&window);
+        *to = caption_animation_rect(&placement.rcNormalPosition);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void animate_frame_rects(HWND hwnd, const RECT *from, const RECT *to)
+{
+    static DWORD last_animation;
+    DWORD now = GetTickCount();
+    /* Do not queue animations: they block the single-threaded proxy. */
+    if (last_animation && now - last_animation < 200) return;
+    last_animation = now;
+    DrawAnimatedRects(hwnd, IDANI_CAPTION, from, to);
+    last_animation = GetTickCount();
+}
+
+static void animate_frame_command(HWND hwnd, UINT command)
+{
+    RECT from, to;
+    if (min_max_animation_rects(hwnd, command, &from, &to))
+        animate_frame_rects(hwnd, &from, &to);
+}
 static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     unsigned long xid = (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -322,7 +414,7 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             {
                 struct client *sc = find_client(xid);
                 /* Aero Shake minimizes many windows at once: animating each would block. */
-                if (sc && !(shaken.kept && shaken.count && hwnd != shaken.kept)) sc->animate_command = SC_MINIMIZE;
+                if (sc && !(shake_suppress_until && GetTickCount() < shake_suppress_until && shaken.kept && hwnd != shaken.kept)) sc->animate_command = SC_MINIMIZE;
                 command("minimize", xid);
                 return 0;
             }
@@ -344,8 +436,22 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if ((wp & 0xfff0) == SC_RESTORE)
             {
                 struct client *sc = find_client(xid);
-                if (sc) sc->animate_command = SC_RESTORE;
-                command(IsIconic(hwnd) ? "activate" : "restore", xid);
+                if (IsIconic(hwnd))
+                {
+                    /* Animate before asking the WM to show the native window:
+                     * otherwise the client maps before the frame is restored. */
+                    WINDOWPLACEMENT pl = {.length = sizeof(pl)};
+                    BOOL to_max = (GetWindowPlacement(hwnd, &pl) && (pl.flags & WPF_RESTORETOMAXIMIZED)) ||
+                                  (sc && !!GetPropW(hwnd, L"Win4WineMaximized"));
+                    animate_frame_command(hwnd, to_max ? SC_MAXIMIZE : SC_RESTORE);
+                    if (sc) sc->animate_command = 0;
+                    command("activate", xid);
+                }
+                else
+                {
+                    if (sc) sc->animate_command = SC_RESTORE;
+                    command("restore", xid);
+                }
                 return 0;
             }
         }
@@ -560,85 +666,6 @@ static BOOL windows7_shell(void)
     return shell_named(L"win7");
 }
 
-/* XP's caption animation (DrawAnimatedRects, IDANI_CAPTION): the proxy's
- * Win32 frames stand for Linux windows, so it plays the same animation. */
-static BOOL xp_caption_animation_shell(void)
-{
-    WCHAR value[16];
-    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
-    if (!len) return TRUE; /* no WIN4WINE_SHELL = XP shell */
-    if (len >= ARRAYSIZE(value)) return FALSE;
-    return !lstrcmpiW(value, L"win2k");
-}
-
-static RECT caption_animation_rect(const RECT *window)
-{
-    RECT rect = *window;
-    rect.bottom = rect.top + GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME);
-    return rect;
-}
-
-static BOOL caption_animation_taskbar_rect(RECT *task)
-{
-    HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
-    HWND band;
-    if (!tray) return FALSE;
-    band = FindWindowExW(tray, NULL, L"ReBarWindow32", NULL);
-    band = FindWindowExW(band, NULL, L"MSTaskSwWClass", NULL);
-    if (!band || !GetWindowRect(band, task)) return FALSE;
-    if (task->right > task->left + 160) task->right = task->left + 160;
-    InflateRect(task, 0, -2);
-    return TRUE;
-}
-
-static BOOL min_max_animation_rects(HWND hwnd, UINT command, RECT *from, RECT *to)
-{
-    WINDOWPLACEMENT placement = {.length = sizeof(placement)};
-    RECT window, task, work;
-    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
-
-    if (!xp_caption_animation_shell()) return FALSE;
-    if ((style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
-    if (!(style & WS_VISIBLE) || !GetWindowRect(hwnd, &window) || !GetWindowPlacement(hwnd, &placement)) return FALSE;
-    if (!caption_animation_taskbar_rect(&task)) return FALSE;
-    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) return FALSE;
-    InflateRect(&work, GetSystemMetrics(SM_CXFRAME), GetSystemMetrics(SM_CYFRAME));
-    OffsetRect(&placement.rcNormalPosition, work.left + GetSystemMetrics(SM_CXFRAME),
-                work.top + GetSystemMetrics(SM_CYFRAME));
-
-    switch (command)
-    {
-    case SC_MINIMIZE:
-        if (style & WS_MINIMIZE) return FALSE;
-        *from = caption_animation_rect(&window);
-        *to = task;
-        return TRUE;
-    case SC_MAXIMIZE:
-        if (style & WS_MAXIMIZE) return FALSE;
-        *from = (style & WS_MINIMIZE) ? task : caption_animation_rect(&window);
-        *to = caption_animation_rect(&work);
-        return TRUE;
-    case SC_RESTORE:
-        if (style & WS_MINIMIZE)
-        {
-            *from = task;
-            *to = caption_animation_rect((placement.flags & WPF_RESTORETOMAXIMIZED) ? &work : &placement.rcNormalPosition);
-            return TRUE;
-        }
-        if (!(style & WS_MAXIMIZE)) return FALSE;
-        *from = caption_animation_rect(&window);
-        *to = caption_animation_rect(&placement.rcNormalPosition);
-        return TRUE;
-    }
-    return FALSE;
-}
-
-static void animate_frame_command(HWND hwnd, UINT command)
-{
-    RECT from, to;
-    if (min_max_animation_rects(hwnd, command, &from, &to))
-        DrawAnimatedRects(hwnd, IDANI_CAPTION, &from, &to);
-}
 
 static void shell_key_events(BOOL start)
 {
@@ -1118,7 +1145,9 @@ static void frame_geometry(void)
                 {
                     UINT command = maximized ? SC_MAXIMIZE : SC_RESTORE;
                     /* XP animates before the window changes size. */
-                    animate_frame_command(c->hwnd, command);
+                    if (c->animate_command == SC_MINIMIZE || c->animate_command == SC_MAXIMIZE ||
+                        c->animate_command == SC_RESTORE)
+                        animate_frame_command(c->hwnd, command);
                     c->animate_command = 0;
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
                 }
@@ -1523,8 +1552,9 @@ static void snapshot(void)
             if (hidden && !IsIconic(c->hwnd))
             {
                 RECT from, to;
-                BOOL bulk_shake = shaken.kept && shaken.count && c->hwnd != shaken.kept;
-                BOOL animate = !bulk_shake && min_max_animation_rects(c->hwnd, SC_MINIMIZE, &from, &to);
+                BOOL bulk_shake = shake_suppress_until && GetTickCount() < shake_suppress_until && shaken.kept && c->hwnd != shaken.kept;
+                BOOL animate = c->animate_command == SC_MINIMIZE && !bulk_shake &&
+                               min_max_animation_rects(c->hwnd, SC_MINIMIZE, &from, &to);
                 HWND foreground = GetForegroundWindow();
                 /* Or it had the X focus until the taskbar took it, just now */
                 if (foreground == c->hwnd || (taskbar_window(foreground) &&
@@ -1533,13 +1563,14 @@ static void snapshot(void)
                 ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
                 /* XP animates after the window is minimized. */
                 if (animate && IsIconic(c->hwnd))
-                    DrawAnimatedRects(c->hwnd, IDANI_CAPTION, &from, &to);
+                    animate_frame_rects(c->hwnd, &from, &to);
                 c->animate_command = 0;
             }
             else if (!hidden && IsIconic(c->hwnd))
             {
-                /* XP animates before the window is restored. */
-                animate_frame_command(c->hwnd, SC_RESTORE);
+                /* Non-syscommand restore: do not animate, or the client is already
+                 * mapped by the WM while the proxy blocks. Syscommand restores
+                 * animate before the WM is told to show the client. */
                 c->animate_command = 0;
                 ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
             }
@@ -3271,7 +3302,6 @@ static struct
 static struct { HWND hwnd; enum snap_side side; HMONITOR monitor; BOOL known; RECT restore; int tries; UINT_PTR timer; } snap_pending;
 /* Windows stretched to the work area's height: where they were before. */
 static struct { HWND hwnd; RECT restore, rect; } stretched[MAX_SNAPPED];
-/* The windows that Win+Home or a shake minimized, and the one kept. */
 /* A caption drag's turns, for a shake: the pointer going back and forth. */
 static struct { int last_x, extreme_x, direction, turns; DWORD first_turn; BOOL done; } shake_track;
 /* A top or bottom border's drag: the window's rectangle when it began. */
@@ -3622,6 +3652,7 @@ static void shake(HWND hwnd)
     }
     shaken.count = 0;
     shaken.kept = hwnd;
+    shake_suppress_until = GetTickCount() + 2000;
     EnumWindows(shake_each, (LPARAM)hwnd);
 }
 
