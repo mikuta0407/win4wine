@@ -534,3 +534,5 @@ wine-fixes/combase-ole32-user-classes.patch
 win7-shell/win32u-win7-start-menu-taskbar-click.patch
 console/win32u-external-oem-raster-fonts.patch
 text-gdi/gdi32-external-blank-controls.patch
+wine-fixes/shell32-shell-link-data-blocks.patch
+console/conhost-external-shortcut-settings.patch
