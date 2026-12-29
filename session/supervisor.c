@@ -54,6 +54,12 @@
  * to 640x480) leaves the taskbar outside the new screen for a moment, and
  * Wine unmaps a window that is wholly outside it until Explorer moves it in. */
 #define TASKBAR_GRACE 10
+/* A shell that is not ready after readiness_timeout may go on starting while
+ * the login uses this share of a CPU, looked at every so many seconds, and for
+ * this many seconds in all. */
+#define PROGRESS_CPU 0.1
+#define PROGRESS_INTERVAL 10
+#define READINESS_LIMIT 300
 /* An X11 WM that ends is started again this many times within this many seconds */
 #define WM_RESTARTS 3
 #define WM_RESTART_WINDOW 60
@@ -378,6 +384,52 @@ static void halt(Proc **procs, int count)
 static void halt1(Proc *p)
 {
     halt(&p, 1);
+}
+
+/* The CPU seconds that the programs of this login have used (their control
+ * group's), or -1. */
+static double session_cpu(void)
+{
+    double used = -1;
+    char *text = NULL;
+    if (!g_file_get_contents("/proc/self/cgroup", &text, NULL, NULL))
+        return -1;
+    char **lines = g_strsplit(text, "\n", -1);
+    g_free(text);
+    for (char **line = lines; *line; line++) {
+        if (!g_str_has_prefix(*line, "0::"))
+            continue;
+        char *file = g_strconcat("/sys/fs/cgroup", *line + 3, "/cpu.stat", NULL), *stat = NULL;
+        if (g_file_get_contents(file, &stat, NULL, NULL)) {
+            const char *value = strstr(stat, "usage_usec ");
+            if (value)
+                used = g_ascii_strtod(value + strlen("usage_usec "), NULL) / 1e6;
+            g_free(stat);
+        }
+        g_free(file);
+    }
+    g_strfreev(lines);
+    return used;
+}
+
+/* Is a shell that is late still starting? The first start after an
+ * installation can take minutes, and one that is ended begins again from
+ * nothing. A shell that hangs leaves the CPU idle. */
+typedef struct {
+    double since, cpu;
+    bool busy;
+} Progress;
+
+static bool still_starting(Progress *p)
+{
+    double now = monotonic();
+    if (now - p->since >= PROGRESS_INTERVAL) {
+        double cpu = session_cpu();
+        p->busy = cpu >= 0 && p->cpu >= 0 && cpu - p->cpu > PROGRESS_CPU * (now - p->since);
+        p->since = now;
+        p->cpu = cpu;
+    }
+    return p->busy;
 }
 
 static void status_write(const char *state, const char *extra)
@@ -2114,6 +2166,7 @@ static void run(void)
         Proc *shell = spawn(shell_command, "xp-shell");
         g_strfreev(shell_command);
         double started = monotonic();
+        Progress progress = { started, session_cpu(), false };
         bool ready = false;
         double missing = -1; /* since when the started shell's taskbar is away */
         while (!S.stopping) {
@@ -2147,8 +2200,13 @@ static void run(void)
                 missing = monotonic();
             else if (ready && monotonic() - missing > TASKBAR_GRACE)
                 break;
-            if (!ready && (monotonic() - started > S.readiness_timeout || proc_poll(shell)))
-                break;
+            if (!ready) {
+                double waited = monotonic() - started;
+                bool going_on = still_starting(&progress);
+                if (proc_poll(shell) || (waited > S.readiness_timeout && !going_on) ||
+                    waited > MAX(S.readiness_timeout, READINESS_LIMIT))
+                    break;
+            }
             if (proc_poll(proxy))
                 break;
             /* While the shell starts, its taskbar may get its class or size
