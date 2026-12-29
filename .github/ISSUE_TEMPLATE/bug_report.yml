@@ -7,6 +7,7 @@ body:
       value: |
         One problem per issue, please. English or Japanese. Do not attach Microsoft files (DLLs, ISOs and so on); screenshots are fine.
         1 件に 1 つの問題を、日本語か英語で書いてください。Microsoft のファイル（DLL や ISO など）は添付しないでください。スクリーンショットはかまいません。
+        Security problems: please [report them privately](https://github.com/win4wine/win4wine/security/advisories/new). / セキュリティの問題は、[非公開で報告](https://github.com/win4wine/win4wine/security/advisories/new)してください。
   - type: textarea
     id: what
     attributes:

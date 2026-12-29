@@ -9,6 +9,7 @@ Thank you for helping. Issues and pull requests are welcome in English or Japane
 | | |
 |---|---|
 | Something does not work | [Bug report](https://github.com/win4wine/win4wine/issues/new/choose), one problem per issue |
+| A security problem | [Private report](SECURITY.md), not a public issue |
 | Something you would like | [Feature request](https://github.com/win4wine/win4wine/issues/new/choose) |
 | A question, or an idea to talk over | [Discussions](https://github.com/win4wine/win4wine/discussions) |
 
@@ -67,6 +68,7 @@ and `wayland/patches/wlroots/` (MIT).
 | | |
 |---|---|
 | 動かない、おかしい | [不具合の報告](https://github.com/win4wine/win4wine/issues/new/choose)（1 件に 1 つの問題） |
+| セキュリティの問題 | [非公開の報告](SECURITY.md)（公開の Issue には書かない） |
 | ほしい機能がある | [機能の要望](https://github.com/win4wine/win4wine/issues/new/choose) |
 | 質問、相談したい案 | [Discussions](https://github.com/win4wine/win4wine/discussions) |
 
