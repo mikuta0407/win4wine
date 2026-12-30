@@ -1436,6 +1436,17 @@ static void apply_logon_options(void)
 }
 
 /* Screen savers, the lock screen and the permission prompt, once the shell is up. */
+/* Whether the display manager shows XP's logon screen: greeter/install.sh writes
+ * the shown one's desktop file, and removes it with --remove. With another
+ * logon screen Win+L only locks, as in the other shells. */
+static bool welcome_screen(void)
+{
+    char *text = read_text("/usr/share/xgreeters/win4wine-greeter.desktop");
+    bool shown = text && strstr(text, "win4wine-xp-greeter");
+    g_free(text);
+    return shown;
+}
+
 static void start_guard(void)
 {
     if (!S.guarded || S.guard)
@@ -1470,7 +1481,7 @@ static void start_guard(void)
                        .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .switch_sound_command = switch_sound,
                        .return_sound_command = return_sound, .win7 = S.win7, .batteries = -1,
                        .logon_config = S.xp ? "/etc/win4wine/greeter.json" : NULL,
-                       .no_switch = S.xp && !user_switching() };
+                       .lock_switches = S.xp && welcome_screen(), .no_switch = S.xp && !user_switching() };
     S.guard = screen_new(&c);
     screen_start(S.guard);
     g_strfreev(switch_sound);
@@ -2260,11 +2271,11 @@ static void run(void)
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     use_template("prepare"); /* with what the stage brought, after an update */
-    if (S.xp) {
-        set_logon_type();
+    if (S.xp)
         share_picture();
-    }
     hold_update(); /* before the session's first Wine program there */
+    if (S.xp)
+        set_logon_type();
     check_language(locale);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);

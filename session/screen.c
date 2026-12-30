@@ -474,7 +474,7 @@ struct Screen {
     int watch;              /* inotify, -1 without */
     int watch_prefix, watch_ipc, watch_logon;
     char *logon_config;     /* XP's logon options' file */
-    bool logon_changed, no_switch;
+    bool logon_changed, lock_switches, no_switch;
     int uevents;            /* the kernel's uevents (netlink), -1 without */
     char *power_supply;     /* sysfs' power_supply class */
     bool dc;                /* on batteries, when batteries is -1 */
@@ -523,6 +523,7 @@ Screen *screen_new(const ScreenConfig *c)
     s->idle_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     s->watch = s->watch_logon = -1;
     s->logon_config = g_strdup(c->logon_config);
+    s->lock_switches = c->lock_switches;
     s->no_switch = c->no_switch;
     s->request = g_build_filename(c->ipc, "lock-request", NULL);
     s->lock_file = g_build_filename(c->ipc, "lock", NULL);
@@ -723,9 +724,9 @@ void screen_handle(Screen *s)
         unlink(s->request);
         /* "switch" (Wine's WinStationDisconnect, Windows 7's Switch User):
          * locked first, then the display manager's logon screen. With XP's
-         * Fast User Switching a lock (Win+L) is the same, as on XP: the Welcome
-         * screen with every account. */
-        if (!s->no_switch && (s->logon_config || (text && g_str_has_prefix(text, "switch"))))
+         * Fast User Switching and its Welcome screen a lock (Win+L) is the same,
+         * as on XP: the Welcome screen with every account. */
+        if (!s->no_switch && (s->lock_switches || (text && g_str_has_prefix(text, "switch"))))
             s->switch_wanted = true;
         g_free(text);
         request_lock(s);

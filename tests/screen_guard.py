@@ -307,7 +307,7 @@ class Guard(unittest.TestCase):
         return ran.exists() and ran.read_text().split() == ['switch-to-greeter']
 
     def test_lock_with_fast_user_switching(self):
-        self.assertTrue(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+        self.assertTrue(self.lock_goes_to_logon(lock_switches=True))
 
     def test_xp_lock_is_black_before_the_logon_screen(self):
         """XP's own lock screen is told that the logon screen takes over, also one that waits."""
@@ -316,14 +316,18 @@ class Guard(unittest.TestCase):
         program.chmod(0o755)
         fake = self.fake
         self.fake = lambda role: [str(program)] + fake(role)[1:] if role == 'lock' else fake(role)
-        self.assertTrue(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+        self.assertTrue(self.lock_goes_to_logon(lock_switches=True))
         self.assertIn('--switch', ' '.join(self.read('lock.args')))
 
     def test_lock_without_fast_user_switching(self):
-        self.assertFalse(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json', no_switch=True))
+        self.assertFalse(self.lock_goes_to_logon(lock_switches=True, no_switch=True))
 
     def test_lock_of_the_other_shells(self):
         self.assertFalse(self.lock_goes_to_logon())
+
+    def test_lock_without_the_welcome_screen(self):
+        """XP's logon options are watched, but another logon screen is shown: Win+L only locks."""
+        self.assertFalse(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
 
     def test_no_switching_only_locks(self):
         played = self.root / 'played'

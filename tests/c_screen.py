@@ -32,7 +32,7 @@ class _Config(ctypes.Structure):
                 ('logind_command', Strv), ('agent_command', Strv), ('dpms', ctypes.c_int),
                 ('standby', ctypes.c_bool), ('win7', ctypes.c_bool), ('batteries', ctypes.c_int),
                 ('switch_sound_command', Strv), ('return_sound_command', Strv),
-                ('logon_config', ctypes.c_char_p), ('no_switch', ctypes.c_bool),
+                ('logon_config', ctypes.c_char_p), ('lock_switches', ctypes.c_bool), ('no_switch', ctypes.c_bool),
                 ('power_supply', ctypes.c_char_p)]
 
 
@@ -151,7 +151,7 @@ class Helper:
 class Screen:
     def __init__(self, prefix, ipc, logs, env, saver_command, idle_command, lock_command, logind_command, dpms,
                  standby, agent_command, win7=False, switch_sound=None, return_sound=None,
-                 logon_config=None, no_switch=False, power_supply=None):
+                 logon_config=None, lock_switches=False, no_switch=False, power_supply=None):
         # A test that replaces on_batteries decides the power source.
         batteries = -1 if on_batteries is _ORIGINAL else _batteries(on_batteries())
         self._keep = [_strv(c) for c in (env, saver_command, idle_command, lock_command, logind_command,
@@ -159,7 +159,7 @@ class Screen:
         sounds = [_strv(switch_sound), _strv(return_sound)]
         self._keep += sounds
         config = _Config(_bytes(prefix), _bytes(ipc), _bytes(logs), *self._keep[:6], dpms, standby, win7, batteries, *sounds,
-                         _bytes(logon_config) if logon_config else None, no_switch, _bytes(power_supply))
+                         _bytes(logon_config) if logon_config else None, lock_switches, no_switch, _bytes(power_supply))
         self._s = lib.screen_new(ctypes.byref(config))
 
     def start(self):
