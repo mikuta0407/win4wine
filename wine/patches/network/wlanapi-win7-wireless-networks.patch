@@ -42,6 +42,9 @@ open) and NetworkManager, in the Windows 7 session: listing, a new open
 network, a new one with a wrong and then the right key, cancelling,
 "Connect automatically" on and off, switching (here and with nmcli) and
 disconnecting.
+Locking: no lock is held while a callback runs, except the one that keeps
+the notifications in order. WlanMM.dll closes a handle of nlaapi's while it
+has a lock that its own callback waits for. tests/wlan-notify.c does the same.
 Scope: wlanapi.dll in the Windows 7 shell only
 (win4wine_shell() == WIN4WINE_SHELL_WIN7). The service and the two new
 libraries are there for all.
@@ -1061,7 +1064,6 @@ index cc3e271..27a62fb 100644
 +    unix_write_key,
  };
 diff --git a/dlls/wlanapi/wireless.c b/dlls/wlanapi/wireless.c
-index fc13a99..ad6cc86 100644
 --- a/dlls/wlanapi/wireless.c
 +++ b/dlls/wlanapi/wireless.c
 @@ -17,6 +17,7 @@
@@ -1080,7 +1082,7 @@ index fc13a99..ad6cc86 100644
  #include "winternl.h"
  #include "winsock2.h"
  #include "ws2ipdef.h"
-@@ -41,14 +43,67 @@ WINE_DEFAULT_DEBUG_CHANNEL(wlanapi);
+@@ -41,14 +43,67 @@
  #define MAX_IFACES 8
  #define MAX_CLIENTS 16       /* the handles of main.c */
  #define POLL_INTERVAL 3000   /* as netprofm's network list */
@@ -1148,15 +1150,39 @@ index fc13a99..ad6cc86 100644
  static struct client
  {
      DWORD source;
-@@ -65,6 +120,7 @@ static CRITICAL_SECTION_DEBUG clients_cs_debug =
+@@ -56,7 +111,6 @@
+     void *context;
+ } clients[MAX_CLIENTS];
+ 
+-/* Held while a callback runs: closing the handle waits for it, as in Windows. */
+ static CRITICAL_SECTION clients_cs;
+ static CRITICAL_SECTION_DEBUG clients_cs_debug =
+ {
+@@ -64,7 +118,23 @@
+     0, 0, { (DWORD_PTR)(__FILE__ ": clients_cs") }
  };
  static CRITICAL_SECTION clients_cs = { &clients_cs_debug, -1, 0, 0, 0, 0 };
++
++/* Held while the callbacks run, one after the other. Not clients_cs: a program may
++ * hold a lock of its own, which the callback waits for, while it opens or closes
++ * another handle. Only ending the registration itself waits for its callback, as
++ * the documentation of WlanRegisterNotification says. */
++static CRITICAL_SECTION notify_cs;
++static CRITICAL_SECTION_DEBUG notify_cs_debug =
++{
++    0, 0, &notify_cs, { &notify_cs_debug.ProcessLocksList, &notify_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": notify_cs") }
++};
++static CRITICAL_SECTION notify_cs = { &notify_cs_debug, -1, 0, 0, 0, 0 };
++static CONDITION_VARIABLE callback_done = CONDITION_VARIABLE_INIT;
++static const struct client *called;  /* whose callback runs, */
++static DWORD called_thread;          /* in this thread */
  static BOOL poll_running;
 +static HANDLE poll_event;     /* look now */
  
  static BOOL WINAPI init_unixlib( INIT_ONCE *once, void *param, void **context )
  {
-@@ -95,6 +151,7 @@ static unsigned int get_ifaces( struct iface *ifaces )
+@@ -95,6 +165,7 @@
          /* the GUID that netman and netprofm give the adapter */
          if (ConvertInterfaceLuidToGuid( &row->InterfaceLuid, &iface->guid )) continue;
          lstrcpynW( iface->description, row->Description, ARRAY_SIZE(iface->description) );
@@ -1164,7 +1190,7 @@ index fc13a99..ad6cc86 100644
          iface->link.index = row->InterfaceIndex;
          if (WINE_UNIX_CALL( unix_get_link, &iface->link )) continue;
          count++;
-@@ -123,15 +180,183 @@ static void get_ssid( const struct iface *iface, DOT11_SSID *ssid )
+@@ -123,15 +194,183 @@
  }
  
  /* Windows names a network's profile by its SSID. */
@@ -1351,7 +1377,7 @@ index fc13a99..ad6cc86 100644
  }
  
  DWORD wireless_enum( WLAN_INTERFACE_INFO_LIST **out )
-@@ -142,6 +367,7 @@ DWORD wireless_enum( WLAN_INTERFACE_INFO_LIST **out )
+@@ -142,6 +381,7 @@
      DWORD size = offsetof( WLAN_INTERFACE_INFO_LIST, InterfaceInfo[max( count, 1 )] );
  
      if (!(list = WlanAllocateMemory( size ))) return ERROR_NOT_ENOUGH_MEMORY;
@@ -1359,7 +1385,7 @@ index fc13a99..ad6cc86 100644
      memset( list, 0, size );
      list->dwNumberOfItems = count;
      for (i = 0; i < count; i++)
-@@ -154,35 +380,163 @@ DWORD wireless_enum( WLAN_INTERFACE_INFO_LIST **out )
+@@ -154,35 +394,163 @@
      return ERROR_SUCCESS;
  }
  
@@ -1470,7 +1496,7 @@ index fc13a99..ad6cc86 100644
 +            if (j < list->dwNumberOfItems) continue;
 +            wcscpy( list->ProfileInfo[list->dwNumberOfItems++].strProfileName, name );
 +        }
-     }
++    }
 +    WlanFreeMemory( networks );
 +    if (!list) return ERROR_NOT_ENOUGH_MEMORY;
 +    *out = list;
@@ -1537,13 +1563,13 @@ index fc13a99..ad6cc86 100644
 +            list->dwNumberOfItems++;
 +        }
 +        list->dwTotalSize = offsetof( WLAN_BSS_LIST, wlanBssEntries[list->dwNumberOfItems] );
-+    }
+     }
 +    LeaveCriticalSection( &scans_cs );
 +    if (!list) return ERROR_NOT_ENOUGH_MEMORY;
      *out = list;
      return ERROR_SUCCESS;
  }
-@@ -198,10 +552,12 @@ static DWORD return_data( const void *value, DWORD len, DWORD *size, void **data
+@@ -198,10 +566,12 @@
  DWORD wireless_query( const GUID *guid, WLAN_INTF_OPCODE opcode, DWORD *size, void **data )
  {
      struct iface ifaces[MAX_IFACES];
@@ -1557,7 +1583,7 @@ index fc13a99..ad6cc86 100644
      switch (opcode)
      {
      case wlan_intf_opcode_autoconf_enabled:
-@@ -222,6 +578,16 @@ DWORD wireless_query( const GUID *guid, WLAN_INTF_OPCODE opcode, DWORD *size, vo
+@@ -222,6 +592,16 @@
          if (!iface->link.connected) return ERROR_INVALID_STATE;
          value = iface->link.rssi;
          break;
@@ -1574,7 +1600,7 @@ index fc13a99..ad6cc86 100644
      case wlan_intf_opcode_current_connection:
      {
          WLAN_CONNECTION_ATTRIBUTES attr;
-@@ -238,9 +604,18 @@ DWORD wireless_query( const GUID *guid, WLAN_INTF_OPCODE opcode, DWORD *size, vo
+@@ -238,9 +618,18 @@
          attr.wlanAssociationAttributes.wlanSignalQuality = iface->link.quality;
          attr.wlanAssociationAttributes.ulRxRate = iface->link.rate;
          attr.wlanAssociationAttributes.ulTxRate = iface->link.rate;
@@ -1596,10 +1622,38 @@ index fc13a99..ad6cc86 100644
          return return_data( &attr, sizeof(attr), size, data );
      }
      default:
-@@ -261,26 +636,139 @@ static void notify( const struct iface *iface, DWORD source, DWORD code, void *d
-             clients[i].callback( &notification, clients[i].context );
- }
+@@ -256,9 +645,141 @@
+     unsigned int i;
  
+     TRACE( "%s source %#lx code %lu\n", debugstr_guid( &iface->guid ), source, code );
++    EnterCriticalSection( &notify_cs );
+     for (i = 0; i < ARRAY_SIZE(clients); i++)
+-        if (clients[i].callback && (clients[i].source & source))
+-            clients[i].callback( &notification, clients[i].context );
++    {
++        struct client client;
++
++        EnterCriticalSection( &clients_cs );
++        client = clients[i];
++        if (!(client.source & source)) client.callback = NULL;
++        if (client.callback)
++        {
++            called = &clients[i];
++            called_thread = GetCurrentThreadId();
++        }
++        LeaveCriticalSection( &clients_cs );
++        if (!client.callback) continue;
++
++        client.callback( &notification, client.context );
++
++        EnterCriticalSection( &clients_cs );
++        called = NULL;
++        LeaveCriticalSection( &clients_cs );
++        WakeAllConditionVariable( &callback_done );
++    }
++    LeaveCriticalSection( &notify_cs );
++}
++
 +/* how SSID is connected: as WlanConnect was told, or else by a profile */
 +static WLAN_CONNECTION_MODE connection_mode( const GUID *guid, const DOT11_SSID *ssid )
 +{
@@ -1709,11 +1763,10 @@ index fc13a99..ad6cc86 100644
 +            if (same_ssid( &scan->aps[i].ssid, ssid )) ret = scan->aps[i].cipher != DOT11_CIPHER_ALGO_NONE;
 +    LeaveCriticalSection( &scans_cs );
 +    return ret;
-+}
-+
+ }
+ 
  static void notify_link( const struct iface *iface, BOOL connected )
- {
-     WLAN_CONNECTION_NOTIFICATION_DATA acm;
+@@ -267,20 +788,22 @@
      WLAN_MSM_NOTIFICATION_DATA msm;
  
      memset( &msm, 0, sizeof(msm) );
@@ -1740,7 +1793,7 @@ index fc13a99..ad6cc86 100644
  
      notify( iface, WLAN_NOTIFICATION_SOURCE_MSM,
              connected ? wlan_notification_msm_connected : wlan_notification_msm_disconnected, &msm, sizeof(msm) );
-@@ -317,6 +805,294 @@ static void notify_changes( const struct iface *old, unsigned int old_count,
+@@ -317,6 +840,290 @@
      }
  }
  
@@ -1756,9 +1809,7 @@ index fc13a99..ad6cc86 100644
 +    data.dot11BssType = dot11_BSS_type_infrastructure;
 +    data.bSecurityEnabled = is_secured( &iface->guid, ssid );
 +    data.wlanReasonCode = reason;
-+    EnterCriticalSection( &clients_cs );
 +    notify( iface, WLAN_NOTIFICATION_SOURCE_ACM, code, &data, sizeof(data) );
-+    LeaveCriticalSection( &clients_cs );
 +}
 +
 +static void list_job( const struct iface *iface, BOOL scan_first )
@@ -1785,12 +1836,10 @@ index fc13a99..ad6cc86 100644
 +    LeaveCriticalSection( &scans_cs );
 +    if (!scan) free( aps );
 +
-+    EnterCriticalSection( &clients_cs );
 +    if (changed) notify( iface, WLAN_NOTIFICATION_SOURCE_ACM, wlan_notification_acm_scan_list_refresh, NULL, 0 );
 +    if (scan_first && aps) notify( iface, WLAN_NOTIFICATION_SOURCE_ACM, wlan_notification_acm_scan_complete, NULL, 0 );
 +    else if (scan_first)
 +        notify( iface, WLAN_NOTIFICATION_SOURCE_ACM, wlan_notification_acm_scan_fail, &reason, sizeof(reason) );
-+    LeaveCriticalSection( &clients_cs );
 +}
 +
 +/* The way to join SSID that needs a key and has no profile with one; NULL for
@@ -2035,7 +2084,7 @@ index fc13a99..ad6cc86 100644
  static BOOL has_clients(void)
  {
      unsigned int i;
-@@ -328,21 +1104,26 @@ static BOOL has_clients(void)
+@@ -328,21 +1135,26 @@
  static DWORD CALLBACK poll_thread( void *module )
  {
      struct iface old[MAX_IFACES], new[MAX_IFACES];
@@ -2051,9 +2100,10 @@ index fc13a99..ad6cc86 100644
          new_count = get_ifaces( new );
          EnterCriticalSection( &clients_cs );
          if (!has_clients()) break;
-+        interval = hide_new_networks( old, old_count, new, new_count ) ? SWITCH_INTERVAL : POLL_INTERVAL;
-         notify_changes( old, old_count, new, new_count );
+-        notify_changes( old, old_count, new, new_count );
          LeaveCriticalSection( &clients_cs );
++        interval = hide_new_networks( old, old_count, new, new_count ) ? SWITCH_INTERVAL : POLL_INTERVAL;
++        notify_changes( old, old_count, new, new_count );
          memcpy( old, new, sizeof(old) );
          old_count = new_count;
      }
@@ -2064,7 +2114,15 @@ index fc13a99..ad6cc86 100644
      LeaveCriticalSection( &clients_cs );
      FreeLibraryAndExitThread( module, 0 );
      return 0;
-@@ -365,6 +1146,7 @@ DWORD wireless_register( HANDLE handle, DWORD source, WLAN_NOTIFICATION_CALLBACK
+@@ -360,11 +1172,15 @@
+     client->source = source;
+     client->callback = source ? callback : NULL;
+     client->context = context;
++    if (!source)
++        while (called == client && called_thread != GetCurrentThreadId())
++            SleepConditionVariableCS( &callback_done, &clients_cs, INFINITE );
+     if (client->callback && !poll_running)
+     {
          HMODULE module;
          HANDLE thread;
  
