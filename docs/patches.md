@@ -1,6 +1,6 @@
 # Wine のパッチ
 
-`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 397 本のパッチがあります。
+`wine/patches/` には、未改変の Wine 11.0（`wine/upstream.env` の commit）に上から順に当てる 655 本のパッチがあります。
 当てるのは `wine/build.sh` で、実際の適用は `w4w patch-state` が行います（途中まで当たったソースにも、足りない分だけを当てます）。
 
 番号の付け直しや、以前の番号との対応表は [history/patch-history.md](history/patch-history.md) にあります。
@@ -603,6 +603,435 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 0395 | win32u: Win4WineIcon・Win4WineIconSm の窓のプロパティで、窓のアイコン（WM_SETICON）を所有者がサーバーに置き、別のプロセスの窓の題名の描画（DrawCaptionTemp の DC_ICON）がそれを使う。Windows 2000 のタスク バーは各ボタンを DrawCaptionTemp（DC_NOSENDMSG）で描き、WM_GETICON を送らないので、WM_SETICON だけでアイコンを付ける Linux のアプリ（プロキシの窓）のボタンが Windows のロゴになっていた。描くアイコンは 0028 の他のプロセスのアイコン。トップレベルの窓のアイコンが変わると、Windows と同じく RegisterShellHookWindow の窓（0026）に HSHELL_REDRAW を送り、ボタンが描き直される（表示の後で WM_SETICON する Wine のプログラム） | 外部シェルのセッション |
 | 0396 | comctl32: Windows 2000 のスタート ボタン（Win4WineStartButton）のビットマップを XP クラシックより 2 ピクセル右に描き、枠の内側で切る。押したときはビットマップを 1 ピクセル右下に動かし、フォーカスの四角形を縁から 3 ピクセル内側に描く（実機と同じ） | Windows 2000 のシェル |
 | 0397 | setupapi: Windows 2000 と XP の「画面のプロパティ」のフォント サイズ（font.inf）が、Windows と同じく聞く。キューのファイルがすべてあれば、`SetupScanFileQueue` が `SPQ_SCAN_INFORM_USER` でシェルの setupapi.dll のメッセージ（0xEA68）で今のファイルを使うか聞く。既定のコールバックは、元にファイルが無いと `SetupPromptForDisk` で聞く（持ち主が隠れていれば飛ばす。wineboot は rundll32 の隠れた窓で wine.inf を入れる）。前は同じフォルダを答え続け、フォントが無いと「画面のプロパティ」が固まっていた | Windows 2000 と XP のセッション（スキャンの確認はシェルの setupapi.dll を名指す prefix） |
+| 0398 | user32: XP Professional x64 の 32bit の comctl32（6.0.3790。Server 2003 と同じ）を横に置いたプロセスで、コモン コントロールのクラスをその comctl32 の `RegisterClassNameW` で登録させる（Windows の user32 と同じ）。XP SP3 の comctl32 は全部のクラスを自分で登録するので 0155 は何も頼まず、XP x64 の explorer は通知領域のツールチップを作れずに終わっていた | XP のセッション（0155 と同じ範囲。SP3 の comctl32 はこの関数を持たず、変わらない） |
+
+### Windows Vista のシェル（0399〜0405）
+
+Vista のシェルは `WIN4WINE_SHELL=win7` で動き、Windows 7 のシェルのパッチがすべて効きます（区別は
+`WIN4WINE_SHELL_VERSION=vista`）。次の表は、Vista のために加えたものです。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0399 | userenv: Windows Vista の shell32 が番号で使う 204（Public のフォルダー）と 205（ProgramData）を加える。値は HKLM の ProfileList から読み、無ければ Windows の既定の場所 | 番号を取り込むプログラム（Vista のシェル） |
+| 0400 | bthprops.cpl: `BluetoothAuthenticationAgent` を加える。前は例外を出すスタブで、Vista の通知領域（stobject）が呼ぶと explorer が終わっていた。Bluetooth のアイコンは出ない | この関数を呼ぶプログラム |
+| 0401 | ieframe: Vista の shdocvw が転送する番号 141、142、160、165、167 を加える。Vista の shell32 と browseui がフォルダーのウィンドウで使う | 番号を取り込むプログラム |
+| 0402 | uxtheme: フォーマット 4 のテーマの BCMAP で継承元が無い（-1）クラスは、同じ名前のクラスからも継承せず、テーマ全体の値だけを受け継ぐ。Vista のタスクバーのボタンとスタート ボタンの文字が正しくなる | BCMAP のあるテーマ（Vista と Windows 7） |
+| 0403 | shlwapi: `PathUnExpandEnvStringsForUserA/W`（465、466）を実装する。トークンは見ず、今の利用者の環境を使う | 番号を取り込むプログラム |
+| 0404 | control: 引数なしの control.exe が、Windows 7 と Vista のセッションではシェルのコントロール パネルのホームを開く | `WIN4WINE_SHELL=win7`（Windows 7 と Vista） |
+| 0405 | slwga、ndfapi: 新しい DLL。Vista の「システム」（`SLIsGenuineLocal` は slc に聞く）と「ネットワークと共有センター」（診断のサービスは動いていないと答える）が開く | この DLL を読むプログラム |
+
+### Aero（0406〜0409）
+
+Windows 7 と Windows Vista のシェルの Aero の見た目です。セッションがコンポジター（`bridge-wm/glass.c`）を動かし、
+動いたら `WIN4WINE_COMPOSITION=1` を置きます（設定の `"aero"`、既定は `true`。X11 だけ。ガラスのありなしは 0447 で、利用者のテーマに従います）。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0406 | winex11、include: 窓のガラスの範囲を受け取り、窓を ARGB にして、ガラスの中だけ画素のアルファを残す。範囲、色、枠の内側と状態をプロパティ `_WIN4WINE_GLASS` でコンポジターに伝える。OpenGL の面を持つ窓はガラスにせず、ベーシックの枠のまま | `WIN4WINE_COMPOSITION=1` |
+| 0407 | dwmapi: `DwmIsCompositionEnabled`、`DwmExtendFrameIntoClientArea`、`DwmEnableBlurBehindWindow`、色の問い合わせが働く。シェルが呼ぶ番号 104、105、107、131 を加える（色を変える番号は成功を返すだけ） | `WIN4WINE_COMPOSITION=1`（番号の追加は常に） |
+| 0408 | uxtheme: タイトルのボタンを、利用者のテーマの `DWMWindow` クラスの絵（`STREAM` リソースの一部）で描く。ガラスと枠の縁と光はコンポジターが同じ絵で描く。`Composited` のクラスと `DTT_COMPOSITED` の文字をアルファと光彩つきで描く。`TMT_NOETCHEDEFFECT` をどの部品でも見つけ、無効なツールバーのボタンを二重に描かない | `WIN4WINE_COMPOSITION=1`（`STREAM` の絵と `TMT_NOETCHEDEFFECT` はフォーマット 4 のテーマで常に） |
+| 0409 | win32u: エディット コントロールの描いたものを不透明にする（ガラスの上の検索ボックスの文字とカーソル）。マスクを使う転送（0x00B8074A）で、マスクの白がアルファを消さないようにする（フォルダーの「戻る」「進む」）。通知領域の合成はコンポジターに任せる | `WIN4WINE_COMPOSITION=1` |
+
+### Windows 8 のデスクトップ（0410〜0415）
+
+Windows 8 のシェルも `WIN4WINE_SHELL=win7` で動き、区別は `WIN4WINE_SHELL_VERSION=8` です。合成（0406〜0409）はいつも使います。
+スタート画面は Microsoft のものでなく、win4wine の `xp-explorer/helpers/startscreen.c` です（twinui.dll の immersive shell は
+DirectComposition、Windows ランタイム、Windows のサービスが要るので、prefix が読み込ませません）。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0410 | dlls: Windows 8 の explorer と shell32 が取り込む関数を加える（アプリ コンテナーとパッケージ、WNF、ALPC、ID プロバイダー、番号だけの関数など）。パッケージの関数は「普通のプロセス」と答え、誰も公開していない WNF の状態は Windows と同じく「成功、データなし」、サービスの要るものは失敗を返す。コントロール パネル、システム、ユーザー アカウントの呼ぶものも含む | 常に |
+| 0411 | winex11, dwmapi, include: Windows 8 の平らな枠の色と四角い角をコンポジターに伝える。タスク バーの色（`SetWindowCompositionAttribute` の accent）を、ぼかしとは別に持つ。`DWMWA_CAPTION_BUTTON_BOUNDS` に答える。不透明度のあるレイヤード ウィンドウでもガラスのアルファを残す（タスク バーの縮小表示の枠が黒かった。Windows 7 と Vista の Aero も） | `WIN4WINE_COMPOSITION=1`（平らな見た目は `WIN4WINE_SHELL_VERSION=8`） |
+| 0412 | uxtheme, user32: Windows 8 のテーマのボタンと中央の題名。スタート画面の色を返す名前のない関数（Windows 8 の uxtheme.dll を `uxcolors.dll` として使う）。リボン（UIRibbon.dll）がタイトル バーに置くクイック アクセス ツール バーとタブの見出しを、Windows の uxtheme と同じ約束（プロパティ 0xa91c のオブジェクト）で並べ、描き、マウスを渡す。前はリボンの上に白い帯が空いていた | `WIN4WINE_COMPOSITION=1`（リボンは 64bit のプログラムだけ） |
+| 0413 | user32: ウィンドウのバンドの関数。デスクトップができたら、スタート画面が送るはずの 2 つのメッセージ（0x574、0x5ba）をタスク バーに送る。無いとデスクトップとタスク バーが空のままで、Win+E、Win+D、Win+R と「デスクトップの表示」も効かない。壁紙が変わったことをデスクトップに知らせる（0x34） | `WIN4WINE_SHELL_VERSION=8`（関数の追加は常に） |
+| 0414 | win32u: スレッドがフォアグラウンドになる前からそのアクティブな窓だったものに、`WM_NCACTIVATE` を送る。「ファイル名を指定して実行」などから開いたプログラムの枠が、キーボードを持っているのに灰色のままだった | 外部シェルのセッション |
+| 0415 | ntdll, server: `FSCTL_REQUEST_OPLOCK`。Windows 8 のシェルは写真の縮小表示を作る前にファイルの oplock を取り、取れないと作らない（表示されるには 0417 と 0421 も要る）。要求を保留にし、ほかのプログラムが共有モードに合わない開き方をしたら完了させる（持ち主がファイルを閉じ、開くほうは 1 秒まで待つ） | `WIN4WINE_SHELL_VERSION=8` |
+
+### Windows 8.1 のデスクトップ（0416〜0421）
+
+Windows 8.1 のシェルは Windows 8 と同じ仕組みで動き（`WIN4WINE_SHELL_VERSION=8`）、0406〜0415 も使います。0417 と 0421 は
+Windows 8 の縮小表示にも要ります。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0416 | dlls: Windows 8.1 の explorer と shell32 が取り込む関数を加える（0410 の続き。combase と dwmapi の番号だけの関数、WNF、リソース、ライセンスのイベントなど）。`GetRoleText` は負の役割で oleacc の文字列（「スタート」ボタンの名前）を返す | 常に |
+| 0417 | combase: `DllSurrogate` の無い AppID のクラスを dllhost.exe で動かそうとしない（来ないサーバーを 30 秒待ち、タスク バーが固まった）。独自のマーシャラーに `InprocHandler32` だけのクラスも使う（shcore の共有メモリーのストリーム。縮小表示を作るプロセスに写真が渡らなかった） | 常に |
+| 0418 | rpcrt4: 読み取り専用のメモリーにある完成したプロキシの表に書き込まない | 常に |
+| 0419 | dcomp: スタート ボタンの絵。Windows では twinui.dll のクラスが DirectComposition で描くものを、同じインターフェイスのクラスがボタンに直接描く。左クリックで win4wine のスタート画面、右クリックでツールのメニューを開く | クラスを登録した prefix（`w4w win81`）だけ |
+| 0420 | ntdll: カーネルのライセンス方針の問い合わせ（`SystemPolicyInformation`）は今までどおり失敗させ、16 個のスレッドが聞いた後は新しいスレッドへの最初の返事を 2 秒遅らせる。Windows 8.1 のエクスプローラーが失敗のたびにスレッドを作り直し、CPU を使い切っていた。ライセンスの確認は回避しない | 常に |
+| 0421 | windowscodecs: BMP のヘッダーを Windows と同じにする（`biSizeImage` は 0、アルファのある絵も指定が無ければ `BITMAPINFOHEADER`）。Windows 8 と 8.1 の縮小表示のキャッシュは `biSizeImage` が 0 でないビットマップを受け付けず、写真がどれも種類のアイコンになっていた | 常に |
+
+### Windows NT 4.0 のシェル（0422〜0426）
+
+Windows NT 4.0 のシェルは Windows 2000 のシェルとして動き（`WIN4WINE_SHELL=win2k`）、そのパッチも使います。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0422 | explorer: COM のサービスが始まったことを示すイベント `ScmCreatedEvent` をデスクトップと一緒に作る。Windows NT 4.0 の shell32 はこれを 60 秒待つ | 常に |
+| 0423 | gdi32: `SetFontEnumeration`。「コンソール」のアプレットが呼ぶ | 常に |
+| 0424 | user32: Windows NT 4.0 の `EnumDisplayDevices`（引数が 3 つで 1 から数える）を、バージョン 4.0 のモジュールから呼ばれたときだけ受ける。「画面のプロパティ」の「設定」が使う | Windows NT 4.0 のプロセスの、4.0 のモジュールだけ（32bit） |
+| 0425 | mpr: ファイル マネージャが呼ぶ関数（`WNetConnectionDialog2`、`WNetGetConnection2W` など） | 常に |
+| 0426 | winhlp32: ヘルプ ファイルを `C:\windows\help` でも探す | 常に |
+
+### Windows NT 3.51 のシェル（0427〜0431）
+
+Windows NT 3.51 のシェルも Windows 2000 のシェルとして動きます（`WIN4WINE_SHELL_VERSION=nt351`）。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0427 | win32u: 窓の枠、タイトル、最小化したアイコン、メニューを Windows 3.1 の形で描く。形は `include/wine/nt351.h` | Windows NT 3.51 のセッションだけ |
+| 0428 | user32: ボタン、コンボ ボックス、スクロール バーを同じ形で描く。Windows 4.0 より前のプログラムのダイアログは白 | Windows NT 3.51 のセッションだけ |
+| 0429 | user32: システムのアイコンを `winsrv.dll` の番号（32512〜）でも探す | 利用者のアイコンのファイルがあるセッション |
+| 0430 | user32: 終わりかけのプロセスのメッセージ ボックスを出さない。checked ビルドの netui2.dll が、ファイル マネージャの終了時に出していた | Windows NT 3.51 のセッションの、4.0 より前のプログラムだけ |
+| 0431 | winspool: `WaitForPrinterChange`。プリント マネージャが呼ぶ | 常に |
+
+### Windows 10 のデスクトップ（0432〜0440）
+
+Windows 10 のシェルは Windows 8.1 と同じ仕組みで動き（`WIN4WINE_SHELL_VERSION=8`）、0406〜0421 も使います。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0432 | dlls: Windows 10 のシェルが取り込む関数と API セットを加える（番号だけのものも）。パッケージは無いと答え、`__dllonexit3`、`RpcBindingCreateW`、`SHCoCreateInstance` などは働く | 常に |
+| 0433 | user32: `RegisterPowerSettingNotification` の最初の通知（画面はオン）を送る。タスク バーの時計がこれを待ち、空のままだった | 常に（画面の 3 つの設定だけ） |
+| 0434 | combase: agile reference をロックの外で解く。タスク バーの始まりで 2 つのスレッドが互いを待って止まった | 常に |
+| 0435 | server: 名前が空のキーの作成は、今あるキーを開くだけにし、変更の通知を出さない。エクスプローラーが通知のたびにこれを行い、終わりなく回っていた | 常に |
+| 0436 | kernelbase: 遅延読み込みの DLL や関数が無いとき、Windows と同じく失敗するだけの関数を表から渡す。表に無いものは今までどおり例外。リボンの付いた窓が開かなかった | 常に（`DelayLoadFailureHook` を使う DLL） |
+| 0437 | win32u: メニューが背景のブラシを持ち続ける。プログラムが `SetMenuInfo` の後でブラシを消すと、背景が描かれなかった | 常に |
+| 0438 | uxtheme: Windows 10 の色の関数（番号だけ。利用者の uxtheme.dll を `uxcolors.dll` として使う）と `DrawTextWithGlow`。絵の数より大きい状態は最初の絵で描く（前は最後の絵で、使えないメニュー項目が灰色の箱になった） | 色は `uxcolors.dll` のある prefix、絵は常に |
+| 0439 | uxtheme, winex11: Windows 10 の窓の枠。白いタイトル バー、左寄せの題名、幅 46 のボタン。横と下の枠は見えない（`GLASS_CLEAR`。`glass` が省いて影を付ける） | `WIN4WINE_COMPOSITION=1` と Windows 10 のテーマ |
+| 0440 | dcomp: スタート ボタンと検索ボックスのクリックを win4wine のスタート画面に送るフック `StartButtonHook` | スタート画面がフックを付けたとき（64bit だけ） |
+
+### Windows 2000 の細部（その 2）（0441〜0445）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0441 | win32u, user32: メニューの切り替え効果（スクロールとフェード）と `AnimateWindow`。「画面のプロパティ」の「効果」の設定に従う | Windows 2000 のシェル |
+| 0442 | win32u: ウィンドウ メニューに「Wine について」を出さない | あり（外部シェル） |
+| 0443 | win32u: 配色を変えたとき、開いている窓の枠と題名のフォントも変える（0373 を Windows 2000 でも）。Linux の窓の題名が前のフォントのままだった | Windows 2000 のシェル |
+| 0444 | win32u: 有効な窓のタスク バーのボタンを押すと最小化する。ボタンを離した処理の間だけ、エクスプローラーに前面の窓をタスク バーと答える | Windows 2000 のシェルのタスク ボタン |
+| 0445 | conhost: コンソールをラスタ フォント（OEM の Terminal、8x12）で始め、プロパティの一覧にも出す | Windows 2000 のシェルの、1 バイト文字のコード ページ |
+
+### Windows NT 3.51 の細部（0446）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0446 | user32: Windows NT 3.51 の `EnumDisplayDevices`（関数を渡し、画面の名前で呼んでもらう 2 引数の形）。「ディスプレイ」の OK が落ちていた | 3.51 のセッションの、版 3.51 の 32bit モジュール |
+
+### Windows 7 の Aero の切り替えとプレビュー（0447〜0451）
+
+VMware の Windows 7 SP1 x64 の画面、レジストリ、メモリ ダンプ（explorer.exe、dwm.exe）と比べて直したものです。
+
+| パッチ | 内容 | 有効になる条件 |
+| --- | --- | --- |
+| 0447 | dwmapi, winex11, uxtheme, explorer, include: デスクトップの合成を、「個人設定」のテーマ（Aero、ベーシック、クラシック）に合わせてその場で入れたり切ったりする（`HKCU\Software\Microsoft\Windows\DWM` の `Composition`、dwmapi の 103）。視覚スタイルが無いときは合成も無い。テーマの色（131）をガラスとタスク バーに付ける。タスク バーのボタンの縮小表示（124 と `DwmUpdateThumbnailProperties`）に、ウィンドウの今の絵を `glass` が描く。すべての窓の後ろにあるデスクトップの窓（WorkerW）を WM に知らせる（`_WIN4WINE_BEHIND`） | `WIN4WINE_COMPOSITION`（コンポジターのあるセッション）。Windows 8 からは合成は常にある |
+| 0448 | user32: 32bit のビットマップに描いた壁紙を不透明にする（テーマを変えると、デスクトップの色が白っぽくなっていた） | 同上 |
+| 0449 | win32u: ほかのプロセスの最小化した窓の `GetWindowPlacement` が、元の位置と大きさを返す（-32000 が返っていた）。最小化した窓の縮小表示の大きさに要る | 常に |
+| 0450 | conhost: ラスター フォント（0445）を Windows 7 のシェルでも。窓のアイコンを、開いたプログラムのものにする | フォントは `WIN4WINE_SHELL=win7`、アイコンは外部シェル |
+| 0451 | uxtheme: ガラスの上に自分のフォントで描く文字（検索ボックスの「プログラムとファイルの検索」）の縁を、色の付かない灰色にする | ガラスの上の文字 |
+
+### Windows Vista から 10 の見た目（その 2）（0452〜0468）
+
+VMware の Windows Vista SP2、7 SP1、8、8.1 Update、10 LTSB 2015（どれも x64）の画面、レジストリ、呼び出しと比べて直したもの（0452〜0517）です。
+「Vista〜10」は、`WIN4WINE_SHELL=win7` で動く 5 つのシェルです。測定に使ったプログラムは `tests/` にあります。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0452 | gdiplus: 経路のグラデーションのブレンドと焦点（コピーのダイアログの光る帯が、四角の格子になっていた） | 常に |
+| 0453 | server: `AttachThreadInput` で前面の窓が変わらない（フォルダーの窓が、ほかの窓の後ろに回ることがあった） | 常に |
+| 0454 | win32u: フォントのキャッシュから読む書体の名前を、保存した長さで切る。2 つ目からのプログラムで、フォントが見つからないことがあった | 常に |
+| 0455 | win32u: シェルのディスクのフォントを、ホストの新しい版より先に使う。`Fonts` キーにも書く | 外部シェル |
+| 0456 | win32u: 文字の幅（`hdmx` の表）、マスの中の位置、ClearType のコントラスト 1200。Vista 以降は、画素の字形（埋め込みビットマップ）を東アジアの書体だけで使う | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0457 | win32u: `MS Shell Dlg` の大きさを、元のビットマップ フォントの大きさに合わせる | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0458 | win32u: 太字の書体が無いときの太字の幅 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0459 | win32u: 最大化した窓の位置と `SM_CXMAXIMIZED` など | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0460 | uxtheme、dwmapi、winex11、user32: Vista、8、8.1、10 のガラスの枠、題名、ボタン、最大化したときの色。窓の外にはみ出す枠を画像でコンポジターに渡す（`_WIN4WINE_GLASS_EDGE`） | コンポジターのあるセッション |
+| 0461 | user32: メッセージ ボックスの配置（286 通りで 5 つの版と同じ） | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0462 | user32: `DrawText` の行の折り返し | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0463 | kernelbase: 英語（米国）の長い日付を、版ごとの書式で | 外部シェル |
+| 0464 | ntdll: `RtlGetProductInfo` が `EditionID` の版を返す | 常に |
+| 0465 | kernelbase: `CopyFileEx` と `CopyFile2` の進み具合、取り消し、止める指示 | 常に |
+| 0466 | kernelbase: Windows 8.1 のプログラムに、8.1 の版を返す | 常に |
+| 0467 | user32: `explorer.exe` を指すアイコンを、動いているシェルのファイルから取る | 外部シェル |
+| 0468 | dcomp: Windows 10 の検索ボックスで、入力できるスタート メニューを開く | Windows 10 のシェル |
+
+### Windows Vista から 10 のネットワーク、音量、サービス（0469〜0476）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0469 | ntdll: WNF（通知の状態）を、揮発するレジストリのキーに置き、プロセスをまたいで知らせる | 常に |
+| 0470 | wlanapi: Linux がつないでいる無線 LAN の名前と強さ（nl80211 から読むだけ） | 常に |
+| 0471 | netprofm: ネットワークの一覧の知らせ、性質、サービス。Windows 8 以降の接続マネージャーの窓口 | 常に |
+| 0472 | netman と `wine.inf`: サービスと、トレイのアイコンへの知らせ。Vista のネットワークの窓が開く | 常に |
+| 0473 | wtsapi32: `WTSSessionInfo` と `WTSSessionInfoEx` | 常に |
+| 0474 | sechost: `SubscribeServiceChangeNotifications` | 常に |
+| 0475 | mmdevapi: Vista のデバイスのアイコンの場所と、音量ミキサーが使うセッションの窓口 | アイコンは Vista |
+| 0476 | xmllite: 少しずつ読めるストリーム | 常に |
+
+### Windows Vista から 10 のダイアログ、コントロール、メニュー（0477〜0486）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0477 | comctl32: Aero ウィザード（`PSH_AEROWIZARD`） | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0478 | comctl32_v6: リンクの色を `COLOR_HOTLIGHT` に | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0479 | uxtheme: ガラスの上の文字の濃さ（ClearType の 3 色の平均） | ガラスの上の文字 |
+| 0480 | user32、comctl32_v6、win32u: 入力欄の余白を、どの書体でも字の張り出しから決める | 常に |
+| 0481 | urlmon: ファイルを開くときのゾーンの動作（1806〜180F）と `ProcessUrlAction` の結果 | 常に |
+| 0482 | win32u、uxtheme: ポップアップ メニューの大きさ、間隔、絵。持ち主が描く項目や段のあるメニューは、テーマなしで描く | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0483 | user32、comctl32: キーボードを使うまで、下線とフォーカスの枠を隠す | 外部シェル |
+| 0484 | comctl32_v6: リスト ボックスの枠 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0485 | comctl32_v6: 既定のボタンの見た目。明滅は Vista と 7 だけ | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0486 | `wine.inf`: 新規作成メニューの「フォルダー」を、Wine の更新で消さない | 常に |
+
+### Windows Vista から 10 のシェルの部品が使う仕組み（0487〜0517）
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0487 | osbaseln、dfscli、dsparse の DLL と、セキュリティのタブなどが呼ぶ関数（ドメインに入っていないコンピューターの答え） | 常に |
+| 0488 | kernelbase: `w7-explorer.exe` のパスを `explorer.exe` として返す。フォルダーの窓が、ピン留めのボタンにまとまる | 外部シェル |
+| 0489 | comctl32_v6、uxtheme: ボタンの背景を塗る順 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0490 | user32: 窓の手続きを、窓を作ったときの活性化コンテキストで呼ぶ | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0491 | user32: `WM_INITDIALOG` が渡す窓 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0492 | kernelbase、advapi32、ntdll: ファイルのセキュリティ情報のうち、求めたものだけを返す | 常に |
+| 0493 | comctl32_v6、user32、uxtheme: ボタンの理想の大きさと文字の位置 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0494 | rpcss: 落ちたプロセスのクラスを忘れる（ファイルのプロパティが、開かないままになっていた） | 常に |
+| 0495 | ntdll: `WindowsShell.Manifest` のコンテキストで、Windows の Common Controls 6 を使う | 外部シェル |
+| 0496 | ntdll、wow64: `ProcessWindowInformation` | 常に |
+| 0497 | user32、comctl32: Windows の Common Controls 6 が作るボタンや一覧に、Wine の版 6 を使う | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0498 | twinapi.appcore: 窓とプロセスのサービス（序数 1〜12） | 常に |
+| 0499 | win32u、server: `EndDeferWindowPos` が、すべての窓を動かしてから知らせる | 常に |
+| 0500 | comctl32_v6: コンボ ボックスの枠、矢印、ヒントと、Windows の ComboBoxEx が読むデータ | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0501 | user32、comctl32_v6: コンボ ボックスとリスト ボックスの `WM_MEASUREITEM` | 常に |
+| 0502 | ntdll: `NtQuerySecurityAttributesToken` | 常に |
+| 0503 | comctl32_v6: `CCM_GETVERSION`、`CCM_SETVERSION`、`CCM_SETWINDOWTHEME` | Common Controls 6 |
+| 0504 | comctl32: ツール バーの配置 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0505 | ntdll、user32: `ProcessInitializing`。読み込み中のテーマのない値（色のダイアログの矢印） | 値は `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0506 | kernelbase: アドレスの種類と `UrlFixupW` | 常に |
+| 0507 | ieframe: インターネット フォルダー。フォルダーの窓や「ファイル名を指定して実行」に入れた URL が開く | 常に |
+| 0508 | kernelbase、kernel32: `WerpNotifyUseStringResource` | 常に |
+| 0509 | user32: 序数 2536 の引数。Windows 10 で、ほかのプログラムから開いたプロパティが落ちていた | 常に |
+| 0510 | user32: `GetPointerFrameInfo` など | 常に |
+| 0511 | magnification、user32、winex11: 拡大鏡の全画面とレンズ（0113 は固定だけ） | コンポジターのあるセッション |
+| 0512 | uiautomationcore: 自分のスレッドの部品を待つ間、COM の呼び出しを受ける | 常に |
+| 0513 | combase、ole32: `CoRegisterActivationFilter` | 常に |
+| 0514 | kernel32: アプリの回復の関数の登録 | 常に |
+| 0515 | advapi32: `DuplicateEncryptionInfoFile` | 常に |
+| 0516 | gdi32: 何も描かない制御文字 | Windows Vista 以降の prefix |
+| 0517 | server、win32u: 32bit と 64bit のプログラムの間のフック。Windows 8 のエクスプローラーが、32bit のプログラムのファイル ダイアログで落ちていた | 常に |
+
+### Vista、7、10 の動き（0518〜0528）
+
+どれも、Windows Vista SP2 か Windows 10 LTSB 2015（x64）の画面、呼び出し、メモリ ダンプと比べたものです。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0518 | infosoft: 単語の区切りの参照数（Vista のスタート メニューの検索で、エクスプローラーが落ちていた） | 常に |
+| 0519 | ntdll: 時間切れになった `RegisterWaitForSingleObject` の待ちを、もう一度始める（Vista の検索） | 常に |
+| 0520 | mmdevapi: Vista の「サウンド」がデバイスに求める窓口（「再生デバイス」が落ちていた） | `WIN4WINE_SHELL=win7`（Vista〜10）、64bit |
+| 0521 | winex11: 入力メソッドを開くのと閉じるのを、一度に 1 つのスレッドだけにする | 常に（X11） |
+| 0522 | comctl32_v6、win32u: 塗りのないテーマの入力欄（Vista の検索ボックス）。余白、ヒントの書体と色、ガラスの上の文字 | `WIN4WINE_SHELL=win7`（Vista〜10） |
+| 0523 | comctl32: すべてのページが `DS_SHELLFONT` のプロパティ シートを Tahoma で描く | Common Controls 6 と外部シェル |
+| 0524 | kernelbase、user32: ほかのプログラムが変えた日付と時刻の書式を読み直す（24 時間制の時計）。文字列のある `WM_SETTINGCHANGE` をほかのプロセスにも送る | 書式は外部シェル、送るのは常に |
+| 0525 | win32u: 閉じた窓や隠した窓の次に、その前に使っていた窓を前面にする | 外部シェル |
+| 0526 | server、win32u: 窓を隠したときの `WM_MOUSEMOVE` と、マウスがほかの窓に移ったときの `WM_MOUSELEAVE`（Vista のスタート ボタンが光ったまま、タスク バーのプレビューが出たままになっていた） | メニューの扱いだけ外部シェル |
+| 0527 | dcomp: Windows 10 の時計、音量、ネットワークのパネルを、win4wine のスタート画面のプログラムに出させる（`xp-explorer/helpers/flyouts10.c`） | Windows 10 の prefix |
+| 0528 | win32u: ウィンドウ メニューの記号（閉じる、最大化など）を、テーマの絵で描く（選ぶと青い箱になっていた）。タスク バーから開くメニューの既定の項目 | 版 4 のテーマ。既定の項目は `WIN4WINE_SHELL=win7`（Vista〜10） |
+
+### タスク マネージャーと Linux のプログラム、Vista の細部（0529〜0536）
+
+Windows 2000 から 10 までのタスク マネージャーで、Linux のプログラムを見て、終わらせるためのもの（0529〜0532）と、Vista の画面の細部です。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0529 | ntdll: `taskmgr.exe` に Linux のプロセスも見せる（番号は 10000000＋Linux の番号、ハンドルは pidfd）。待機プロセス、サイクル数、入出力の待ちを空き時間に数える | プロセスは外部シェルの `taskmgr.exe` だけ。時間は常に |
+| 0530 | user32: Linux の窓の本当のプロセスと、応答しているかを答える（「アプリケーション」の「タスクの終了」） | プロセスは `taskmgr.exe`、応答は Linux の窓 |
+| 0531 | winsta、utildll、kernel32: プロセスのユーザー名、「ユーザー」、「全ユーザーのプロセスを表示する」 | 常に。Windows 2000 の項目は `WIN4WINE_SHELL=win2k` の `taskmgr.exe` |
+| 0532 | kernelbase、pcwum、ntdll、iphlpapi、advapi32、sechost、apphelp、faultrep: Windows 8 からのタスク マネージャーが使う関数（CPU の使用率は本当の値、ディスクとネットワークは 0） | 常に |
+| 0533 | comctl32_v6: GDI で塗った背景の上の入力欄（0522 で、Vista のアドレス バーの文字の色がおかしくなっていた） | 0522 と同じ |
+| 0534 | win32u: 最前面の窓が持つ最前面の窓を `HWND_TOP` で一番上に置く（タスク バーのツール チップが最大化した窓の下に隠れていた）。窓を隠す前に、マウスの本当の位置をサーバーに教える | 順番は常に、マウスは外部シェル |
+| 0535 | winex11: メニューとツール チップの影を、win4wine のコンポジターにも混ぜさせる | win4wine のコンポジター |
+| 0536 | uxtheme、winex11: ガラスの上の題名のボタンを押している間の絵と、ボタンのまわりの光（描くのは `bridge-wm/glass.c`） | Vista と 7 の Aero |
+
+### Windows Me、98、95、3.11、2.11、1.01 のシェル（0537〜0556）
+
+16 ビットのコードは、エミュレーターなしで、Wine の krnl386 と user.exe16 が CPU の互換モードで動かします。
+「外部シェル」の種類は `WIN4WINE_SHELL=win2k` と `WIN4WINE_SHELL_VERSION`（`me`、`98`、`95`、`wfw311`、`win211`、`win101`）で分けます。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0537 | include: 上の 6 つのシェルの判定 | （判定だけ） |
+| 0538 | ntdll: Me、98、95 の comctl32、shell32、linkinfo、comdlg32 の共有セクションを、プロセスごとに分ける（中身がポインターや 16 ビット側の番地なので） | `me`、`98`、`95` |
+| 0539 | ntdll、wow64cpu、wow64: 64 ビットの上の 16 ビットのコードのデータ セグメント（シグナルやシステム コールの後で失われていた）と、2 バイト境界のスタックの引数 | 常に |
+| 0540 | krnl386: 9x の DLL の flat thunk（引数のビット、書き戻し）、解放したセレクター、16 ビットのタスクが終わった後の 32 ビットのプロセス | 常に |
+| 0541 | krnl386: Windows 1〜3.1 のプログラム。文字列関数の戻り値、メモリの一覧、DOS の大文字の名前とドライブごとのフォルダー、引数つきの EXEC、古いリンカーのヘッダー、番地 0 が使えないときの低位メモリ | 常に（古いプログラムの分は、その版で） |
+| 0542 | user.exe16: Windows 95 が加えた関数（メニューの項目、`DrawTextEx`、キーボード配列、複数のモニターなど）と、版と所有者の文字列 | 16 ビットのプログラム |
+| 0543 | user.exe16: 既定の位置、`WM_QUERYDRAGICON`、テンプレートの番号の絵、空の入力欄、すぐに描く `MoveWindow`、全体の `WH_SHELL` フック | 16 ビットのプログラム |
+| 0544 | user.exe16: メモリとしてのアイコン（プログラム マネージャのグループ）、Windows 1 と 2 の形のアイコンと絵、ヘルプのプログラムへの伝言 | 16 ビットのプログラム |
+| 0545 | shell.dll16: 窓の出入りを知らせるフックと、3.11 のバージョン情報 | 後者は `wfw311` |
+| 0546 | gdi.exe16、gdi32: 色 -1 は白、16 ビットのハンドルの `GetObject`、2.11 と 1.01 のディスプレイの値 | 値は `win211`、`win101` |
+| 0547 | user32、shell32: 95〜Me のエクスプローラーに、ほかのプログラムからフォルダーを開かせる | `me`、`98`、`95` |
+| 0548 | user32、hhctrl、hh、itss: ヘルプを CD のビューアーで開く | `me`、`98`、`95`（itss は常に） |
+| 0549 | user32: NT 3.51 以前のポインター、16 ビットのプログラムのクラス、入力欄のバッファー、「(なし)」の模様 | ポインターは NT 3.51 以前。ほかは常に |
+| 0550 | powrprof、winspool、kernel32: 9x の ANSI の文字列、プリンターの設定、フォルダーのアイコン | そのプロセスに見せる版で |
+| 0551 | cmd、conhost: MS-DOS プロンプトの始めの行、題名、アイコン | 6 つの版ごと |
+| 0552 | win32u: 古い版を見せたプログラムのフォント、表示領域、今のリフレッシュ レート | そのプロセスに見せる版で |
+| 0553 | win32u、user32: 3.11 の枠、アイコン、メニュー（NT 3.51 との違い） | `wfw311` |
+| 0554 | win32u、user32、winex11、uxtheme: 2.11 と 1.01 の見た目（8 色と網かけ、寸法、枠、ボタン、スクロール バー、メニュー、メッセージ ボックス） | `win211`、`win101` |
+| 0555 | win32u、winex11: キーでの移動とサイズ変更（始めてすぐ終わっていた）、アクティブなアイコンへのキー、アイコンから別の大きさに戻す | キーは常に。ほかは外部シェル |
+| 0556 | win32u、user.exe16、krnl386: Windows 1.01 の並ぶ窓（`tile.c`） | `win101` |
+
+### Windows 8 の没入型シェル（0557〜0574）
+
+Windows 8.0 のスタート画面とチャームは、エクスプローラーの中で動く Microsoft の `twinui.dll` が描きます。そのために要るものです。
+配置と登録は `w4w/internal/win7/immersive.go`、ウィンドウの重なりとガラスは `bridge-wm/glass.c`、Winlogon の役は `bridge-wm/proxy.c` です。
+
+| 番号 | 内容 | opt-in |
+|---|---|---|
+| 0557 | ntdll: 名前に点のある内蔵モジュール（`windows.ui.dll` など）の更新が、既存の prefix に届かなかった | 常に |
+| 0558 | ntdll: 電源の調整役のポート（`\PdcPort`）と、メモリの情報クラス | 常に |
+| 0559 | ntdll: `WINEDEBUG=+etw` で、Windows のモジュールのイベントを表示する | デバッグ用 |
+| 0560 | kernelbase、ntdll: プログラムの属するパッケージ（環境変数 2 つで渡す） | 変数のあるプログラム |
+| 0561 | combase: レジストリにある Windows ランタイムのクラスとサーバー、拡張のカタログ、アパートメントの終わりの通知、`HMONITOR` の受け渡し | 常に |
+| 0562 | combase: 自分を外す `IInitializeSpy` | 常に |
+| 0563 | ole32: Windows ランタイムの基本のインターフェイスのプロキシと、受け渡しのできないインターフェイスも入る GIT | 常に |
+| 0564 | twinapi.appcore: アプリの状態の問い合わせ（何も凍結しない） | 常に |
+| 0565 | secur32、netapi32: スタート画面のユーザー名 | 常に |
+| 0566 | advapi32、winsta: 電源メニューのシャットダウンと再起動 | 常に |
+| 0567 | xmllite、wintypes、d3d11、apisetschema: 空白で始まる XML などの小さなもの | 常に |
+| 0568 | dwrite: 透明な面に描くグレースケールの文字 | 常に |
+| 0569 | win32u、winex11: DirectComposition の絵だけを見せる窓（`WS_EX_NOREDIRECTIONBITMAP`） | その窓。一部は外部シェル |
+| 0570 | win32u: Windows 8 がタスク バーに知らせる窓の出来事、`UOI_IO` | 6.2 以降を名乗るタスク バー |
+| 0571 | user32、dwmapi、winex11、server: 窓の層（band）と、見せない窓（cloak）、デスクトップの縮小図 | 常に |
+| 0572 | uxtheme: Windows 8 のテーマのアニメーションと、スタートの色 | その資源のあるテーマ |
+| 0573 | dcomp: DirectComposition（ビジュアル、面、変形、切り抜き、アニメーション、背景の模様） | 常に |
+| 0574 | directmanipulation: スクロールとズーム（ホイールとキー。タッチはない） | 常に |
+
+### Linux のプログラムとのドラッグ アンド ドロップ（0575〜0576）
+
+| 番号 | 内容 | 有効になる条件 |
+| --- | --- | --- |
+| 0575 | winex11: ほかのプログラムに渡すファイル名。`/` などをエンコードせず（GLib が断る）、`dosdevices/z:` を通さない本当のパスにする | 常に |
+| 0576 | ole32、winex11: Windows のプログラムから Linux のプログラムへのドラッグ。`DoDragDrop` がポインタの下の窓をドライバーに尋ね、Wine の窓（`_WINE_XDND`）でなければ winex11 が XDND の送り手になる | 常に（X11） |
+
+### ファイルダイアログ（0577）
+
+| 番号 | 内容 | 有効になる条件 |
+| --- | --- | --- |
+| 0577 | comdlg32: 「開く」と「名前を付けて保存」の左の帯の絵。アルファのない古いアイコンの背景が黒くなっていた | 常に |
+
+### Windows 8 のアプリ（0578〜0592）
+
+「PC 設定」と「リーダー」を、Microsoft のプログラムのまま動かすためのパッチです。アプリのコンテナー（サンドボックス）は名乗るだけで、アプリから何かを隠すことはしません。
+
+| 番号 | 内容 | 有効になる条件 |
+|---|---|---|
+| 0578 | dwrite: 大きな変形で描く小さな文字（XAML の PDF）、1 文字だけのカーニング | 常に |
+| 0579 | d2d1: WIC のビットマップに描き始めるとき、元の内容を残す | 常に |
+| 0580 | d3d11、dxgi: keyed mutex 付きの共有テクスチャ（同じプロセスの中だけ）、`ClearView`、`OfferResources` など | 常に |
+| 0581 | dcomp: ビジュアルの内容としてのスワップチェーン | DirectComposition を使うプログラム |
+| 0582 | rpcrt4: 構造体の中のインターフェイス。Windows と同じく、本体は構造体の後に送る | 常に |
+| 0583 | combase: グローバル インターフェイス テーブルの中のプロキシ、`CoGetStdMarshalEx`、`CoGetCallerTID`、呼び出し元のプロセス | 常に |
+| 0584 | combase、ntdll: アプリのコンテナーの SID。アプリが起動した COM サーバーには渡さない | パッケージから起動したアプリ |
+| 0585 | ole32: Windows ランタイムの基本インターフェイスのプロキシ（0563）の登録 | 常に |
+| 0586 | kernelbase、kernel32: アプリの設定とフォルダー（`ApplicationData` の下の関数）、`SHCoCreateInstance` | 呼び出すプログラム |
+| 0587 | wintypes: `PropertyValue` と `PropertySet` のクラス名、インターフェイス、変更の通知 | 常に |
+| 0588 | windowscodecs: `CreateImageEncoder`（Direct2D の絵を保存する） | 常に |
+| 0589 | win32u、user32: ポインターとしてのマウス（`EnableMouseInPointer`）。タッチとペンはない | 頼んだプログラム |
+| 0590 | win32u、winex11: バンドの順に並ぶ窓。ウィンドウ マネージャーには `_WIN4WINE_BAND` で伝える | バンドのある窓（Windows 8 のシェルだけ） |
+| 0591 | server: キーを押したとき、その前に起きたことをキーの状態に入れる（スタート画面で最初の文字が消えていた）。プロトコルは変わらない | 常に |
+| 0592 | urlmon、uiautomationcore、combase、user32: アプリのライブラリが呼ぶ小さな関数（`ms-appx:` と `ms-appdata:` のアドレスなど） | 呼び出すプログラム |
+
+### Windows 8.1 のシェルとアプリ（0593〜0604）
+
+Windows 8.1 のスタート画面、画面を分ける表示、アプリの切り替え、検索と、「電卓」「アラーム」「サウンド レコーダー」を、Microsoft のプログラムのまま動かすためのパッチです。
+
+| 番号 | 内容 | 有効になる条件 |
+|---|---|---|
+| 0593 | combase、ole32、msvcrt: アプリの窓のアパートメント、オブジェクトを自分のアパートメントで解放する、ハンドラー、クラスの表（作成が 3 倍速い） | 常に（アパートメントの種類はアプリだけ） |
+| 0594 | ntdll、kernelbase、kernel32: パッケージの名前、アプリの一時停止と終了、バックグラウンドのイベント、`ReplaceFile` の属性、FLS のロック | 常に |
+| 0595 | dcomp、dxgi、directmanipulation: 8.1 の XAML が描く面と図形、スクロール | DirectComposition を使うプログラム |
+| 0596 | dwmapi、winex11: 隠れた窓のサムネイル、起動画面、クローク | コンポジターのあるセッション |
+| 0597 | win32u、user32、server: アプリの前後と前面、シェルへの知らせ。DirectComposition の窓が `WM_PAINT` を失わない。プロトコルは変わらない | 外部シェル（`WM_PAINT` は常に） |
+| 0598 | iertutil: `Windows.Foundation.Uri` の各部分（[wine-uwp](https://github.com/designgears/wine-uwp) から、LGPL-2.1） | 使うプログラム |
+| 0599 | wintypes、threadpoolwinrt、windows.ui、geolocation: `UISettings`、`ThreadPoolTimer`、数の変換、`AsyncCausalityTracer` | 使うプログラム |
+| 0600 | mmdevapi、msauddecmft、winegstreamer、windows.media.mediacontrol: アプリでの録音と再生 | 使うプログラム |
+| 0601 | dwrite、uxtheme、gdi32: 左から右への上書き、題名の色、画面の倍率 | 常に |
+| 0602 | 新しい小さな DLL（deviceaccess、timebrokerclient、systemeventsbrokerclient、efsutil、wsclient）と、8.1 のシェルが呼ぶ小さな関数。ライセンスの確認には答えない | 呼び出すプログラム |
+| 0603 | wineboot: ログオン前のプレフィックスの更新では Run キーとスタートアップのプログラムを起動しない。`WIN4WINE_HIDE_UPDATE` があれば更新中の箱も出さない | win4wine のシェル |
+| 0604 | shell32: Windows が登録した既知のフォルダーの説明（`FolderDescriptions`）を、プレフィックスの更新で書き換えない（Vista のスタート メニューの検索が落ちていた） | `WIN4WINE_SHELL=win7` |
+
+### 窓の移動と、Windows 10 のアプリの土台（0605〜0610）
+
+| 番号 | 内容 | 範囲 |
+| --- | --- | --- |
+| 0605 | win32u: タイトル バーが画面の上に出たまま動かせなくなるのを防ぐ。Aero Shake を Windows 7 の `uxtheme.dll` と同じ規則で見分け、WM に知らせる | タイトル バーは全プログラム、Shake は win4wine のシェル |
+| 0606 | ntdll、server: ALPC のポート（wine-uwp by designgears から、LGPL-2.1）。svchost と sechost の、サービスが使う関数。要求はプロトコルの末尾に足し、版は変えない | ALPC を使うプログラム |
+| 0607 | dcomp、directmanipulation: Windows 10 の XAML が使うインターフェイス、逆再生や一時停止のできるアニメーション | DirectComposition を使うプログラム |
+| 0608 | dwrite: 両端揃え（`GetJustificationOpportunities` など）と、Windows 10 が使う関数。アラビア文字のカシーダはない | 自分で両端揃えをするプログラム |
+| 0609 | wintypes: `ApiInformation` が `system32\WinMetadata` を調べて答える | Windows のメタデータがあるプレフィックス |
+| 0610 | combase、kernelbase、user32、apisetschema: Windows 10 のアプリの DLL がインポートする関数 | 呼ぶプログラム |
+
+### 上流の修正と、Aero の窓の動き（0611〜0623）
+
+0611〜0617 は [mikuta0407/win4wine](https://github.com/mikuta0407/win4wine) の Wine のパッチを、このリポジトリのパッチの後に当たるように直して
+まとめたものです。元のパッチの名前は各パッチの `Origin:` にあります。wineserver のプロトコルを変えるもの、大きな速度の最適化、
+こちらに同じ働きのものがあるもの（タスク マネージャーの Linux のプロセス、wlanapi、pcwum など）は入れていません。
+
+| 番号 | 内容 | 範囲 |
+| --- | --- | --- |
+| 0611 | ntdll、kernelbase、server、mountmgr: ドライブの種類とファイル システムなど | 常に |
+| 0612 | user32、win32u、winex11: 複数のモニター、回転、抜き差し、メニュー | 常に、一部は win4wine のシェル |
+| 0613 | conhost、rundll32: 本物の `console.dll` のプロパティ、メニュー、文字の大きさ、貼り付け、検索 | コンソール |
+| 0614 | shell32、comctl32: 「ファイル名を指定して実行」から Linux のコマンド、`.desktop` のファイル | win4wine のシェル |
+| 0615 | uxtheme、dwmapi: 枠の細部 | テーマ |
+| 0616 | gdi32、win32u、dwrite: U+FFFF より上の文字、フォント、画像 | 常に |
+| 0617 | 音、印刷、ole32 | 常に |
+| 0618 | win32u、gdiplus、shell32: アルファのあるメニューの絵、斜めの `PlgBlt`、GDI+ の高品質の縮小（Windows 7 の gdiplus の出力から測ったもの）、番号のないアイコン | 常に |
+| 0619 | user32、win32u、winex11、dwmapi: 窓が開く、閉じる、最小化する、戻ることと、タスク バーのボタンの位置をコンポジターに知らせる（`_WIN4WINE_TRANSITION`）。`GetWindowMinimizeRect` | Aero のあるセッション |
+| 0620 | uxtheme、dwmapi、winex11: `DWMNCRP_ENABLED` の窓は、枠の無いスタイルでも Aero の枠（色、縁、丸い角、影）を持つ。DWM のサムネイルははじめから見える。Vista と Windows 7 の Alt+Tab の窓（`AltTab.dll`） | Aero のあるセッション |
+| 0621 | win32u: 最小化や終了のあとにアクティブにする窓を探すとき、クローク（`Win4WineCloaked`）した窓を飛ばす。Windows 8 で最後の窓を閉じると、スタートの背景がデスクトップを隠していた | opt-in のセッション |
+| 0622 | dwmapi、explorer、winex11: Aero プレビュー（`DwmpActivateLivePreview`、`DWMWA_DISALLOW_PEEK`、`DWMWA_EXCLUDED_FROM_PEEK`）、Win+Tab のフリップ 3D（`DwmpStartOrStopFlip3D`、`programs/explorer/flip3d.c`）、Aero スナップのガラスの予告。描くのはコンポジター（`bridge-wm/glass.c`） | Aero のあるセッション |
+| 0623 | shell32: Windows Vista のシェルでは、名前で開くコントロール パネルの項目をその最初のカテゴリの下で開く（Windows 7 の「すべてのコントロール パネル項目」の 0 は Vista では「追加のオプション」）。クラスの無い .cpl の項目（`Microsoft.Mouse`、`Microsoft.Keyboard`、`Microsoft.DateAndTime` など）も `control /name` で開く。英語のプロパティ シートのタイトルは Windows と同じ「Mouse Properties」 |
+
+### Windows 10 のスタート メニューと「設定」（0624〜0640）
+
+Microsoft のスタート、アクション センター、「設定」、`sihost.exe` をそのまま動かすための Wine 側の仕組みです。配置と登録は
+`w4w/internal/win7/immersive10.go`、取り出しは `w4w/internal/extractwin7/immersive10.go`、サービスとシェルのホストを始めるのは
+`xp-explorer/helpers/w10-host.c` です。
+
+| 番号 | 内容 | 範囲 |
+| --- | --- | --- |
+| 0624 | ntdll、server、svchost: CoreMessaging の使う ALPC（待てるポート、待たない接続、返事の要るメッセージとその解放） | ALPC を使うプログラム |
+| 0625 | ntdll、server、kernelbase: 条件付きの ACE（条件は評価しない。拒否は効き、許可は何も与えない）、`RtlReportException` | 常に |
+| 0626 | ntdll: MUI のファイルの一覧をロックしたままローダーを待たない（始まりで止まるプログラムがあった） | 常に |
+| 0627 | rpcrt4、rpcss: `RpcServerInqCallAttributes`、オブジェクト ID のあるエンドポイント | RPC のサーバー |
+| 0628 | combase、ole32: サービスにある Windows Runtime のクラス、サーバーのセキュリティ、`IForegroundTransfer`、切れたプロキシ、送られたメッセージの処理中の呼び出しの拒否（Windows と同じ） | COM を使うプログラム |
+| 0629 | sechost: 条件付きの ACE の文字列、`LsaLookup*` のポリシーの関数、ID プロバイダー | 常に |
+| 0630 | usermgrcli、rmclient、usermgr、van: Windows 10 のユーザーとリソースのマネージャーのクライアント。van は win4wine のネットワークのパネルを開く | Windows 10 のシェル |
+| 0631 | kernelbase、twinapi.appcore ほか: アプリの寿命（`Psm*2`、`BiTerminateApplicationHostForUser`）とパッケージ、`SystemTimeToTzSpecificLocalTimeEx` | アプリ |
+| 0632 | wintypes: `DataReader`、`DataWriter`、`ValueSet`、プロパティ セットの直列化、プロセスを越えるバッファー | 呼ぶプログラム |
+| 0633 | shcore、iertutil、dwmapi ほか: Windows 10 のシェルが呼ぶ関数 | 呼ぶプログラム |
+| 0634 | user32、win32u、server、winex11: シェルが管理する窓、アプリの枠の窓、`AllowSetForegroundWindow`（要求はプロトコルの末尾に足し、版は変えない） | Windows 10 のシェル、前面の権利は常に |
+| 0635 | dcomp: Windows 10 のデバイス、一つの窓に二つのターゲット | DirectComposition を使うプログラム |
+| 0636 | directmanipulation: 窓ごとにアクティブ化を数える（音量のパネルを閉じると落ちていた） | 常に |
+| 0637 | netprofm: ネットワークの一覧の寿命 | 常に |
+| 0638 | ntdll: スレッド プールの待機時間、通知の名前を作る・消す（ボイス レコーダーの録音と再生） | 常に |
+| 0639 | avrt: `AvCreateTaskIndex` など | 常に |
+| 0640 | deviceaccess: アプリのマニフェストにないデバイスは、たずねずに断る | 常に |
+| 0641 | uxtheme: ガラスの枠の一部だけを描き直すとき（題名の変更、現れた縁）も、ガラスのまま描く | `WIN4WINE_COMPOSITION=1` |
+| 0642 | ntdll: API セットの拡張（`ext-`）は、ホストの DLL があるときだけ「ある」と答える（Windows 8.1 のアプリが起動直後に終わっていた） | 常に |
+| 0643 | netutils: コンピューターの名前を調べる・整える（「サービス」がほかのコンピューターを開くと落ちていた） | 常に |
+| 0644 | sechost: 「Linux」という名前のコンピューターのサービスは systemd のもの | 外部シェルのセッション |
+| 0645 | mmdevapi、winepulse: 装置はサウンド サーバーの本物だけ、既定の装置の選択、音を出している Linux のプログラム | 外部シェルのセッション |
+| 0646 | winmm: ミキサーに音を出しているプログラムを出す、既定の装置を選ぶ（XP より前と NT の画面） | 外部シェルのセッション |
+| 0647 | uxtheme: 背景と同じ絵を指すグリフを二重に描かない（音量ミキサーの装置名の横の矢印） | 版 4 のテーマ |
+| 0648 | winex11: Wine の窓の移動をセッションの WM に渡さない（`_NET_WM_MOVERESIZE`） | 外部シェルのセッション |
+| 0649 | shell32: `BHID_EnumItems` でフォルダーの項目を数える、`SHCreateItemWithParent`（サウンドの「テスト」が鳴らなかった） | 常に |
+| 0650 | win32u、user32、winex11: 複数のディスプレイを Windows のコントロール パネルから並べ替える（出力ごとに決まった番号、メイン ディスプレイ、拡張、複製、切断、`SetDisplayConfig` と `QueryDisplayConfig`）。窓は Windows 7 と同じく自分のモニターについていく | 外部シェルのセッション |
+| 0651 | winex11: 2 台目のモニターのタスクバー（`Shell_SecondaryTrayWnd`）を WM に任せる、ガラスのあるレイヤード ウィンドウの透明度（`DisplaySwitch.exe`） | 前半は Windows 7 系のシェル、後半は合成中のガラス |
+| 0652 | comctl32: 隠れたタブ（状態 0x0004。Vista の「画面の設定」の空の「設定」タブ） | 常に |
+| 0653 | ieproxy: `IUriRuntimeClass` などのプロキシ（Windows 10 のデスクトップの「ディスプレイ設定」「個人用設定」） | 常に |
+| 0654 | dwmapi、shell32: Windows Vista の「ウィンドウの色とデザイン」に「透明感を有効にする」と選んだ色の印、「テーマの設定」に見本の窓が出る（dwmapi の 107 番、Background Thumbnail Generator、IActiveDesktop の壁紙） |
+| 0655 | win32u: コンポジタ（`WIN4WINE_COMPOSITION`）の下では、重ねた窓の薄い画素を落とさない（Vista のスタートボタンの縁）。最小化のアニメーションの行き先は、タスクバーが答えなければ前の場所 |
 
 ## 並び順の考え方
 
@@ -610,7 +1039,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 コントロール → uxtheme → Wayland のセッション → ReactOS のシェル → Windows 7 のシェル（API と Wine の修正 → 版 4 のテーマ →
 セッション → 見た目 → Windows クラシック）→ Windows 7 のための仕組みを使う XP と ReactOS の細部」の順です。その後に、シェルを Linux の機能につなぐもの
 （Wine 一般の修正（その 2）→ 外部シェルの窓 → ドライブ → ネットワーク ドライブと共有 → 印刷 → 設定を Linux へ → ReactOS の設定 →
-音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル）を置いています。
+音量 → ネットワーク接続 → Windows 7 のコントロール パネル → Windows 7 のユーザー アカウント → Windows 2000 のシェル → Windows Vista のシェル → Aero → Windows 8 のデスクトップ → Windows 8.1 のデスクトップ → Windows NT 4.0 のシェル → Windows NT 3.51 のシェル → Windows 10 のデスクトップ → Windows 2000 の細部（その 2）→ …… → タスク マネージャー → Windows Me 以前のシェル）を置いています。
 同じまとまりの中では、後のパッチが前のパッチのコードを使う順にしてあります
 （例: 0070〜0072 は 0069 の枠の描画を前提にしています）。新しいパッチもまとまりに合う位置に入れ、末尾に溜めません。
 LunaticOS から取り込んだものは、表の最後の括弧に向こうの番号を書いています。

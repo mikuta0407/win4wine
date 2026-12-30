@@ -1,7 +1,7 @@
 # Windows 7 のシェル（実験的）
 
 Windows 7 SP1（x64）の `explorer.exe` とその周りの DLL を、XP のシェルの代わりに動かすセッションです。見た目は
-「Windows 7 ベーシック」（Aero のテーマを、デスクトップの合成なしで描いたもの）か、「Windows クラシック」です。半透明のガラスなどの Aero の効果はまだありません。
+Windows 7 の Aero で、コントロール パネルの「個人設定」で「Windows 7 ベーシック」や「Windows クラシック」に切り替えられます。
 XP のシェルと同じ Wine、同じ bridge（ウィンドウマネージャー、代理ウィンドウ、トレイ）、同じ supervisor で動きます。
 
 ```sh
@@ -38,12 +38,12 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
 | Common Controls 6（amd64 と x86） | Windows 7 の DLL だけが使う comctl32。`C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`） |
 | user32.dll（データ） | システム アイコンだけを読む。`C:\w7\res\user32-w7.dll`（Wine の 0135） |
-| `ja-JP\notepad.exe.mui`（データ） | テキスト ファイルの種類名（「テキスト ドキュメント」、新規作成の名前）だけを読む。`C:\w7\res\notepad.exe.mui`。メモ帳そのものは Wine のもの |
+| `ja-JP\notepad.exe.mui`（データ） | テキスト ファイルの種類名（「テキスト ドキュメント」、新規作成の名前）だけを読む。`C:\w7\res\notepad.exe.mui`。メモ帳そのものも Windows のもの（`notepad.exe`） |
 | Segoe UI、Tahoma、Microsoft Sans Serif、メイリオと MS UI Gothic（日本語のとき） | Windows 7 の UI とダイアログのフォント |
 | Marlett | 窓のボタンとスタートメニューの矢印の記号（クラシック） |
 | `Resources\Themes\Aero` | Aero のテーマ（形式 4 の msstyles。Wine の 0116 で読みます） |
 | `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。イメージは Windows を D: に置いて作られていて、スキームの音が `D:\Windows\Media\…` なので、インストールした Windows 7 と同じく `C:\Windows\Media\…` に直します（前の版が D: のまま入れた prefix は、次の `setup.sh` で C: に直します）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
-| アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe`、外字エディター `eudcedit.exe` と、それが起動で作るヘルプ ウィンドウの代理 `HelpPaneProxy.dll`、`UIRibbon.dll`、`syncui.dll`、コマンド プロンプト `cmd.exe`（64bit と 32bit。32bit のプログラムのバッチ ファイルは syswow64 のもので動きます。prefix の Windows 10 ではなく Windows 7 のバージョンを見せ、起動時の著作権の行は Windows 7 の winbrand.dll で出します）、拡大鏡 `Magnify.exe`（「コンピューターの簡単操作」のフォルダ。描画は Wine の magnification.dll（Wine の 0113）で、Windows 7 の Magnification.dll は Wine の user32 にない win32k の呼び出しで描くので使いません。Windows 7 のバージョンを見せるのでデスクトップ コンポジションがなく、Windows 7 の Basic やクラシックと同じく画面の上にドッキングします。全画面とレンズは使えません））、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`w4w extract-win7` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad、コマンド プロンプト）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の 0200（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。フォルダも Windows 7 と同じく英語の名前（Accessories、Games）で作り、desktop.ini で日本語の名前を付けます（最初のログオンでスタート メニューのよく使うプログラムに入る電卓などを、Windows 7 はこの英語のパスで探します）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。外字エディターの項目は、Windows 7 では新しいユーザーごとのスタート メニュー（Default のプロファイル）に作られますが、ここではほかの項目と同じ共通のフォルダ（「アクセサリ」の「システム ツール」）に作ります。外字の登録（`EUDCCodeRange` と `HKCU\EUDC`）は XP や Windows 2000 と同じものを入れ、描いた文字はほかのプログラムの文字にも出ます（Wine 0222、0223）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の 0305 が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の 0352 が渡します |
+| アクセサリ（`calc.exe`、`charmap.exe`、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe`、Win+P の `DisplaySwitch.exe`、外字エディター `eudcedit.exe` と、それが起動で作るヘルプ ウィンドウの代理 `HelpPaneProxy.dll`、`UIRibbon.dll`、`syncui.dll`、コマンド プロンプト `cmd.exe`（64bit と 32bit。32bit のプログラムのバッチ ファイルは syswow64 のもので動きます。prefix の Windows 10 ではなく Windows 7 のバージョンを見せ、起動時の著作権の行は Windows 7 の winbrand.dll で出します）、拡大鏡 `Magnify.exe`（「コンピューターの簡単操作」のフォルダ。描画は Wine の magnification.dll で、Windows 7 の Magnification.dll は Wine の user32 にない win32k の呼び出しで描くので使いません。コンポジターのあるセッションでは全画面、レンズ、固定が使え（Wine の 0113、0511。全画面はポインターだけを追います）、ほかでは固定だけです））、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`w4w extract-win7` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad、コマンド プロンプト）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の 0200（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。フォルダも Windows 7 と同じく英語の名前（Accessories、Games）で作り、desktop.ini で日本語の名前を付けます（最初のログオンでスタート メニューのよく使うプログラムに入る電卓などを、Windows 7 はこの英語のパスで探します）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。外字エディターの項目は、Windows 7 では新しいユーザーごとのスタート メニュー（Default のプロファイル）に作られますが、ここではほかの項目と同じ共通のフォルダ（「アクセサリ」の「システム ツール」）に作ります。外字の登録（`EUDCCodeRange` と `HKCU\EUDC`）は XP や Windows 2000 と同じものを入れ、描いた文字はほかのプログラムの文字にも出ます（Wine 0222、0223）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の 0305 が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の 0352 が渡します |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 | `Resources\Themes\*.theme`、`Resources\Ease of Access Themes\*.theme`、`Web\Wallpaper`、`Globalization\MCT`（国のテーマ。日本語なら「日本」）、`PhotoMetadataHandler.dll`、`mctres.dll` | 個人設定のテーマの一覧と背景の画像（Wine の prefix の小文字の `windows\resources\themes` に置きます。前の版が作った `Resources\Themes` はそこへ移します）。PhotoMetadataHandler.dll は画像の縮小版を作るクラスで、Windows 7 と同じくサムネイルのキャッシュの代理プロセス（dllhost.exe）で動きます（その結果のビットマップを Wine の 0203 が別のプロセスへ渡します）。mctres.dll は国のテーマの名前。`w4w win7 stage` が国のテーマを Windows 7 の既定と同じく `InstalledThemes\MCT` に登録します |
 
@@ -59,10 +59,10 @@ Windows 7 は、部品（component）ごとのマニフェスト（`WinSxS\Manif
 `.reg` にします。インストール済みの Windows のレジストリを丸ごと移すことはしません。使うファイルの部品が登録するものだけを入れます。
 アイコンを番号（`shell32.dll,3`）で指す値は、リソースの ID（`shell32.dll,-4`）に直します（ID は Windows 7 と Wine の shell32 で同じ
 ですが、並びは違います）。32bit の部品は自分のマニフェスト（`wow64_`）を持つので、32bit の登録（`registry-wow64.reg`）も同じように作り、
-32bit の regedit で入れます。テキスト ファイルの種類とアイコンは notepad の部品から取ります（開くのは Wine の Notepad です）。
+32bit の regedit で入れます。テキスト ファイルの種類とアイコンは notepad の部品から取ります（開くのは Windows の部品から取った本物の Notepad です）。
 
-Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの「参照」が開くダイアログ）は、`w4w win7` が Wine の comdlg32 の
-ダイアログに向けます（部品のファイルは Wine のものなので、取り出しません）。
+ファイル、色、フォント、印刷、検索のダイアログは、Windows 7 の `comdlg32.dll` そのもの（64bit と 32bit）が出します。
+Wine 自身のプログラムだけは Wine のものを使います。
 
 ネットワークのコンポーネント（クライアント、サービス、プロトコル）は INF からセットアップで入るもので、マニフェストに登録が
 ありません。`registry-network.reg` には、イメージの SYSTEM ハイブ（`Windows\System32\config\SYSTEM`。取り出して読むだけで、
@@ -80,7 +80,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 - Windows 7 の Common Controls 6 は `C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`）に置きます。Windows 7 のシェルの
   セッションでは、シェル（`w7-explorer.exe`）と、ほかのプログラムの中の Windows 7 の DLL がこれを使い、プログラム自身は Wine の
   Common Controls 6 のままです（Wine のパッチ 0129。Windows 7 の comctl32 をプログラムに使わせると Wine のアプリが壊れるため）。
-  サムネイルを作る `dllhost.exe` は、Wine の Common Controls 6 のままにします。
+  サムネイルやプロパティのための `dllhost.exe` も同じです（前の版は Wine のものだけを使わせていました）。
 - `HKLM\...\Winlogon` の `Shell` を `w7-explorer.exe` にします。
 - 利用者のフォルダー（ドキュメント・ピクチャ・ミュージック・ビデオなど）とライブラリは Windows 7 と同じ日本語の名前で出ます
   （desktop.ini と、Windows 7 の読み取り専用の代わりのシステム属性。Linux のフォルダーへのリンクになっているものには書きません）。
@@ -226,7 +226,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   のページ（powercpl.dll）は、実機と同じく「お気に入りのプラン」にバランスと省電力、「追加のプラン」に高パフォーマンスを出します
   （プランの「パーソナリティ」の値は、実機と同じく既定のプランの GUID です。Wine の 0348。バッテリ メーターの Flyout のキーは
   `w4w win7` が実機と同じく入れます）。
-  「管理ツール」は空のフォルダーです（Windows 7 の項目は mmc のスナップイン（コンピューターの管理、サービス、イベント ビューアー、
+  「管理ツール」にあるのは「サービス」だけです（vista-10.md。ほかの項目は mmc のスナップイン（コンピューターの管理、イベント ビューアー、
   タスク スケジューラなど）か、Wine に無いもの（ODBC の odbcad32、メモリ診断、iSCSI、PowerShell）を開くので入れていません）。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の 0338 がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
@@ -260,9 +260,8 @@ Windows のアプリのファイルを開く・保存するダイアログを Wi
 | プログラム | Windows 7 の DLL | 設定 |
 |---|---|---|
 | シェル（`w7-explorer.exe`） | 上の表のシェルの DLL すべて（14 個）と、Windows 7 の Common Controls 6 | AppDefaults で `native` |
-| Windows のアプリ（64bit と 32bit） | ファイルのダイアログの 10 個（`explorerframe`、`shell32`、`shlwapi`、`propsys`、`shdocvw`、`dui70`、`duser`、`profapi`、`thumbcache`、`linkinfo`） | DllOverrides で `native,builtin` |
+| Windows のアプリ（64bit と 32bit） | ファイルのダイアログの 11 個（`comdlg32`、`explorerframe`、`shell32`、`shlwapi`、`propsys`、`shdocvw`、`dui70`、`duser`、`profapi`、`thumbcache`、`linkinfo`） | DllOverrides で `native,builtin` |
 | Wine 自身のプログラム（デスクトップの `explorer.exe`、サービス、`start`、`winemenubuilder`、`winebrowser`、`control`、`rundll32`、`winecfg` など） | なし | AppDefaults で `builtin` |
-| サムネイルを作る `dllhost.exe` | ファイルのダイアログの 10 個（Common Controls 6 は Wine のもの） | AppDefaults で comctl32 だけ `builtin` |
 
 アプリの中では、Windows 7 の DLL は Windows 7 の Common Controls 6 を、アプリ自身は Wine の Common Controls 6 を使います
 （Wine のパッチ 0129）。
@@ -276,14 +275,31 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
 ```
 
 一度だけ試すときは、セッションの端末から
-`WINEDLLOVERRIDES="$WINEDLLOVERRIDES;explorerframe,shell32,shlwapi,propsys,shdocvw,dui70,duser,profapi,thumbcache,linkinfo,comctl32=b" wine app.exe`
+`WINEDLLOVERRIDES="$WINEDLLOVERRIDES;comdlg32,explorerframe,shell32,shlwapi,propsys,shdocvw,dui70,duser,profapi,thumbcache,linkinfo,comctl32=b" wine app.exe`
 のように起動します（セッションが入れている値に足します）。
 
-## テーマ（ベーシックとクラシック）
+## 検索、フォルダー、コマンド プロンプト
 
-既定は Windows 7 ベーシックです。`scripts/setup.sh --shell win7 --theme classic`（入れた後なら
-`.local/bin/w4w win7 theme .local/prefix-win7 classic`。戻すときは `basic`）で、Windows 7 の「Windows クラシック」にします。
-セッションの中で実行すると、すぐに変わります（太字の描き方だけは次のログオンからです）。
+- スタート メニューとフォルダーの検索ボックスは、`HKLM\Software\Microsoft\Windows Search` の `CurrentVersion` があるときだけ出ます
+  （explorerframe.dll が見ます）。`w4w win7 stage` が Windows 7 SP1 の値と、結果を開く `search`、`search-ms` のクラスを入れます。
+- Wine が「コンピューター」に出すコントロール パネル（XP までの形）は消し、C: のアイコンは Windows のドライブのものにします。
+- コマンド プロンプトの「ラスター フォント」は、メディアの `dosapp.fon` などです（英語版。`EXTRACT_VERSION` 39。Wine の 0450）。
+
+## テーマ（Aero、ベーシック、クラシック）
+
+既定は Aero です。「個人設定」でテーマを選ぶと、Windows 7 と同じくその場で切り替わり、次のログオンでも残ります。
+`scripts/setup.sh --shell win7 --theme basic` か `--theme classic`（入れた後なら
+`.local/bin/w4w win7 theme .local/prefix-win7 aero|basic|classic`）でも選べます。
+
+- X11 のセッションでは、コンポジター（`bridge-wm/glass.c`）がいつも動いています。ガラスを使うかは、themeui.dll がテーマに合わせて書く
+  `HKCU\Software\Microsoft\Windows\DWM` の `Composition` と、視覚スタイルがあるかで決まります（Wine の 0447）。テーマの色も
+  そこに残り、ガラスとタスク バーに付きます。
+- 窓を動かす間、コンポジターは画面のリフレッシュ レートに合わせて描きます（X の Present 拡張。`libXpresent` のヘッダーが無いとき、
+  ビルドは続きますが、動きは粗くなります）。
+- 窓は、開くとき、閉じるとき、最小化するとき、戻るときに、実機の Vista と 7 と同じ動きをします（`uDWM.dll` から読んだ時間、角度、
+  濃さ。Vista の VM の Shift を押したままのゆっくりした動きと比べました）。題名のある窓だけで、Linux の窓は枠と中身が一つになって動きます。
+  「最小化および最大化時のウィンドウのアニメーション表示」を切ると動きません（Wine の 0619）。
+- タスク バーのボタンにマウスを置くと、ウィンドウの今の絵が出ます（最小化したウィンドウと Linux のウィンドウも）。
 
 - クラシックは、ビジュアル スタイルなしで、実機の Windows 7 の値に合わせます（`prefix/theme-settings.c` の `win7-classic`）。
   枠 1（パディングなし）、スクロールバー 16、キャプションとメニュー 18、小さいキャプション 12x15、字体は classic.theme のもの
@@ -340,6 +356,7 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
   [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。スクリーンセーバーは個人設定の「スクリーン セーバーの設定」で
   選んだ Windows 7 のもの（バブル、ラインアート、リボン、ブランク、写真、3D テキスト）を、XP と同じくセッションが `/s` で起動します。
   「再開時にログオン画面に戻る」ではその後ろにロック画面を出します。
+  Ctrl+Alt+Del は、Windows 7 のセキュリティ オプションの画面を出します（[vista-10.md](vista-10.md) の「Ctrl+Alt+Del とロック画面」）。
 
 ## セッション
 
@@ -360,10 +377,8 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - 日本語入力は XP のシェルと同じ fcitx5 + Mozc です。入力モード（「あ」など）は通知領域に出て、Wine のアプリでは窓の中で
   変換します。
 - Windows のアプリがスタートメニューに作るショートカットは、「すべてのプログラム」に並びます。
-- ファイルを開く・保存するダイアログ: Windows のアプリ（64bit・32bit）は Windows 7 のダイアログです（一覧は Windows 7 の shell32 と
-  explorerframe が描きます。ダイアログの枠は Wine の comdlg32 で、Windows 7 と同じ大きさ・配置・フォントにし、上の段の戻る・進む、
-  パンくずのアドレス（各フォルダーの ▸ でその中のフォルダーの一覧、空いた所のクリックで入力）、更新、検索欄も実機と同じ部品で
-  描きます。Wine の 0140）。検索は今のフォルダーの中を名前で絞り込みます（実機は Windows Search の索引を検索しますが、prefix には
+- ファイルを開く・保存するダイアログ: Windows のアプリ（64bit・32bit）は Windows 7 のダイアログです（Windows 7 の comdlg32、explorerframe、
+  shell32）。検索は今のフォルダーの中を名前で絞り込みます（実機は Windows Search の索引を検索しますが、prefix には
   ありません）。最初に開くのは「ドキュメント」フォルダーです（実機はドキュメント ライブラリ。ライブラリの一覧には Windows Search の
   部品が要ります）。Notepad のように古い形のダイアログを使うアプリも、一覧は Windows 7 の
   ものです（Wine の 0106、0108）。Linux のアプリ（GTK 3・GTK 4・Qt）はそれぞれのダイアログです。どちらも「ドキュメント」（`H:`）は
@@ -397,10 +412,14 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   灰色です（Wine の 0134、0120）。
 - Tahoma（MS Shell Dlg 2）などの中の日本語は、実機と同じ大きさと字形です（8 pt のダイアログの文字は MS UI Gothic の
   12 px のビットマップ。Wine の 0138）。
-- 種類の列のテキスト ファイルは「テキスト ドキュメント」です（Windows 7 のメモ帳の MUI の文字列。メモ帳そのものは Wine のもの）。
-- Alt+Tab は Windows 7 ベーシックの形です。Windows 7 のテーマの `AltTab` クラスで描き（背景、選んだ項目の枠、題の字体と色）、
-  大きさや並びは Windows 7 SP1 の実機に合わせています（1 行に 7 個、行は作業領域に入るだけ）。最初の行の最後に「デスクトップ」が
-  入り、選ぶとすべての窓を最小化します（Windows 7 では、デスクトップを見せたあと元に戻せますが、ここでは窓ごとに戻します）。
+- 種類の列のテキスト ファイルは「テキスト ドキュメント」です（Windows 7 のメモ帳の MUI の文字列。メモ帳そのものも Windows のもの）。
+- Alt+Tab は Windows 自身の `AltTab.dll` の窓です（Vista、7、8、8.1）。Aero では、Linux のアプリと最小化した窓も含めて、窓の絵が動いて
+  見えます。Linux の窓の絵にはタイトルバーがありません。Windows 10 では win4wine の簡単な窓です。
+- Aero プレビュー（Windows 7 以降）: タスク バーの右端、サムネイル、Alt+Tab で止まったとき、Win+Space（8 以降は Win+,）で、ほかの窓が
+  ガラスの板になります。`EnableAeroPeek` を守ります。フリップ 3D（Vista と 7）は Win+Tab、Ctrl+Win+Tab、「ウィンドウの切り替え」です。Linux の窓が前面のときも同じです。
+  Aero スナップの行き先も、ガラスの板が広がって示します（Wine の 0622）。
+- 窓の動きは、版ごとの uDWM.dll の数値です。Vista と 7 は同じで、8 以降はテーマの「Animations」クラスにあり、8.1 では最小化で傾かず、
+  10 ではタスク バーのボタンの上の縁へ縮みながら消えます。8.1 と 10 は実機の画面を 16 ms ごとに撮って比べました。
 - 窓の枠とキャプションのボタンは Windows 7 ベーシックと同じ大きさです（枠 8 px、最小化・最大化・閉じるのボタン 31x17。Wine の
   0119。Windows 7 SP1 の実機で同じ位置・大きさの Notepad と画素ごとに比べています）。ダイアログやメッセージ ボックスなど、
   大きさを変えられない窓も、実機と同じくキャプションがあれば同じ 8 px の枠です（Wine の 0344。広がった枠ではサイズは変わりません）。
@@ -426,7 +445,7 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   終了と再起動では session.json の `shutdown_command`・`reboot_command` を実行します）。
 
 - 壁紙は、モニターが複数あるときも、実機と同じくモニターごとに描きます（Wine の 0094 の PaintMonitor）。
-- 日本語の prefix では、メモ帳（Wine のもの）の既定のフォントを日本語版の Windows 7 のメモ帳と同じ「ＭＳ ゴシック」12 ポイントに
+- 日本語の prefix では、メモ帳の既定のフォントを日本語版の Windows 7 のメモ帳と同じ「ＭＳ ゴシック」12 ポイントに
   します（利用者が選んだフォントは変えません）。Wine の既定（System）には日本語の字が無く、日本語のフォントの無い Linux では
   四角になっていました。
 - タスクバーのボタンを指したときの窓の一覧は、実機の Windows 7 ベーシックと同じ見た目です（シェルにはデスクトップの合成が無いと
@@ -436,9 +455,23 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 
 Windows 7 のシェルのために足した Wine のパッチは 0094〜0139 です（[patches.md](patches.md)）。
 
+## 画面の細部と、ほかのプログラムとのやりとり
+
+どれも VMware の Windows 7 SP1 x64 と比べて直したものです。Vista、8、8.1、10 のシェルにも効きます（[Vista から 10 のシェル](vista-10.md)）。
+
+- 文字は、ディスクの Segoe UI や Tahoma で描きます。Linux に新しい版があっても、そちらは使いません（0455）。幅と濃さも Windows 7 の値です（0456）。
+- ダイアログは、キーボードを使うまで、文字の下線とフォーカスの枠を隠します（0483）。ボタン、コンボ ボックス、ツール バー、メニュー、メッセージ ボックスの
+  大きさと位置は、測った規則のとおりです（0461、0482、0493、0500、0504）。
+- コピーのダイアログは進み具合と速さを出し、「キャンセル」で止まります（0452、0465）。
+- フォルダーの窓は、ピン留めしたエクスプローラーのボタンにまとまります（0488）。通知領域のアイコンは、増えると矢印の中に入ります。
+- フォルダーの窓や「ファイル名を指定して実行」に Web のアドレスを入れると、既定のブラウザーで開きます（0506、0507）。
+- 「送る」、zip フォルダー、「セキュリティ」のタブ、「ショートカットの作成」のウィザードが使えます。
+- 32bit と 64bit のプログラムの間のフックは、Windows と同じ規則で動きます（0517）。
+
 ## 制限
 
-- Aero の効果（ガラス、ライブ サムネイル、Aero Peek）はありません。デスクトップの合成（DWM）が無いためです。
+- Aero Peek（縮小表示や「デスクトップの表示」にマウスを置くと、ほかのウィンドウが透ける）はまだありません。Wayland のセッションには
+  Aero の効果（ガラス、縮小表示）がありません。
 - クラシックの太字（MS UI Gothic）は、Windows では 1 px 太らせた画素の一部が灰色になります（濃さは字の列ごとに決まりますが、
   規則はまだ分かっていません）。win4wine では黒のままで、アクティブなタスクボタンの名前などで少しの画素が違います。
 - 自動再生（CD や USB メモリを入れたときのダイアログ）はありません。Windows 7 のダイアログは DirectUI の窓で、XP のように
@@ -447,14 +480,13 @@ Windows 7 のシェルのために足した Wine のパッチは 0094〜0139 で
 - ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
   左上の入力言語のボタンはありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。
-- ネットワークは「ネットワーク接続」と「ネットワークと共有センター」と通知領域のアイコン（上）です。ネットワークの場所（「パブリック
-  ネットワーク」のリンクのウィザードは Windows 7 の Aero ウィザードで、Wine の comctl32 にその形が無いので開きません）、接続の
+- ネットワークは「ネットワーク接続」と「ネットワークと共有センター」と通知領域のアイコン（上）です。ネットワークの場所を
+  変えるウィザード（「パブリック ネットワーク」のリンク。設定を書く COM のクラスが無いので開きません）、接続の
   「状態」の接続の有無、「無効にする」「診断する」、ホームグループはまだです。ケーブルを抜くなどすると、通知領域のアイコン（赤い×）とフライアウト（「接続されていません」）は
   数秒で変わり、切断中に開いた共有センターも Windows 7 と同じ「現在どのネットワークにも接続していません」を出します。開いたままの
-  共有センターも数秒で新しくなります（Windows 7 の共有センターは netprofm と netman のサービスからイベントを受けますが、prefix に
-  そのサービスは無いので、変化を見つけた netprofm が F5 と同じ更新をさせます。Wine の 0329）。ヘルプとサポートは使えません。
+  共有センターも数秒で新しくなります（Windows 7 と同じく netprofm と netman から知らせを受けます。Wine の 0471、0472）。ヘルプとサポートは使えません。
 - 個人設定（デスクトップの右クリックの「個人設定」）: テーマの一覧（Aero、ベーシックとハイ コントラスト、国のテーマ）、背景の画像、
-  テーマの適用（視覚スタイル、背景のスライド ショー、サウンド。Aero のテーマは合成が無いので Windows 7 ベーシックの見た目）は
+  テーマの適用（視覚スタイル、背景のスライド ショー、サウンド。ガラスと色も）は
   Windows 7 と同じく動き、ログインし直しても残ります（Wine の 0203、0205、0206、0370）。当てたテーマは、開き直しても
   ログインし直しても選ばれたままです（個人設定は今の寸法、フォント、色をテーマのものとバイトごとに比べます。Wine の 0374 と、
   `w4w win7 stage` が入れる透明効果のライセンスの値 `Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed`。

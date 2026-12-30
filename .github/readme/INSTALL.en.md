@@ -3,7 +3,7 @@
 [日本語](../../INSTALL.md) · **English**
 
 > [!WARNING]
-> - Obtain the Windows XP (and Windows 7, Windows 2000) ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
+> - Obtain the Windows XP (and Windows Vista, Windows 7, Windows 8, Windows 8.1, Windows 10, Windows 2000 and older Windows) ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
 > - This is an experimental project. It has only been tested on **freshly installed Debian 13 and 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux** set up with `scripts/setup.sh`;
 >   installing it on a system already in use has not been tried. The script installs packages and may change LightDM's
 >   settings (see "2. What the script does"). A virtual machine or a spare machine is recommended.
@@ -50,10 +50,10 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 
 | Option | Meaning |
 |---|---|
-| `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO |
+| `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO; with `--shell vista`, a Windows Vista SP2 x64 ISO; with `--shell win8`, a Windows 8 (8.0) x64 ISO; with `--shell win81`, a Windows 8.1 x64 ISO; with `--shell win10`, a Windows 10 Enterprise 2015 LTSB x64 ISO; with `--shell win1507`, a Windows 10 version 1507 (Home, Pro) x64 ISO; with `--shell win2k`, a Windows 2000 SP4 ISO; with `--shell nt4`, a Windows NT Workstation 4.0 ISO; with `--shell nt351`, a Windows NT Workstation 3.51 ISO; with `--shell winme`, `win98` or `win95`, that Windows' ISO; with `--shell wfw311`, a Windows for Workgroups 3.11 ISO or folder; with `--shell win211` or `win101`, a 7z, zip or folder with the disks' images |
 | `--greeter` | make the login screen XP's Welcome screen (LightDM becomes the display manager) |
 | `--no-greeter` | keep the current login screen (default); only XP's cursors are installed |
-| `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper) |
+| `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper). For the Windows 7 and Windows Vista shells: `basic` (default), `aero` (Aero's glass) or `classic` ("Windows Classic") |
 | `--dpi N` | the screen's DPI (XP's "DPI setting"): 96 (normal), 120 (large) or any value from 19 to 480; for the XP shell, the Linux applications in its session and the Welcome screen |
 | `--wayland` | also install the Wayland session "XP Shell (Wine, Wayland)" (builds labwc and wlroots): a scale per monitor, scales such as 125% or 150%, XP frames for Wayland applications; with `--greeter` it becomes the Welcome screen's default session. **Even more experimental than the X11 session** (tested less, with known limits; [docs/wayland.md](../../docs/wayland.md)) |
 | `--wine-install DIR` | use a Wine built on another Debian 13 machine (a copy of its `.local/wine-install`) instead of building it here |
@@ -63,7 +63,16 @@ scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 | `--no-shadowfb` | on a virtual machine, leave the way X draws as it is (step 8 of "2. What the script does") |
 | `--shell reactos` | set up ReactOS's shell instead of XP's (no `--media`; see "The ReactOS shell" below) |
 | `--shell win7` | set up Windows 7's shell (experimental); `--media` is a Windows 7 ISO (see "The Windows 7 shell" below) |
+| `--shell vista` | set up Windows Vista's shell (experimental); `--media` is a Windows Vista ISO (see "The Windows Vista shell" below) |
+| `--shell win8` | set up Windows 8's desktop (experimental); `--media` is a Windows 8 ISO (see "The Windows 8, 8.1 and 10 desktops" below) |
+| `--shell win81` | set up Windows 8.1's desktop (experimental); `--media` is a Windows 8.1 ISO (see the same section) |
+| `--shell win10` | set up Windows 10's desktop (experimental); `--media` is a Windows 10 Enterprise 2015 LTSB ISO (see the same section) |
+| `--shell win1507` | set up the desktop of Windows 10 version 1507 (Home, Pro) with its Calculator, Alarms and Voice Recorder (experimental); `--media` is its ISO (see the same section) |
 | `--shell win2k` | set up Windows 2000's shell; `--media` is a Windows 2000 ISO (see "The Windows 2000 shell" below) |
+| `--shell nt4` | set up Windows NT 4.0's shell (experimental); `--media` is a Windows NT Workstation 4.0 ISO (see "The Windows NT 4.0 shell" below) |
+| `--shell nt351` | set up Windows NT 3.51's shell (experimental); `--media` is a Windows NT Workstation 3.51 ISO (see "The Windows NT 3.51 shell" below) |
+| `--shell winme`, `win98`, `win95` | set up Windows Me's, 98's or 95's shell (experimental; see "The Windows Me, 98 and 95 shells" below) |
+| `--shell wfw311`, `win211`, `win101` | set up the shell of Windows for Workgroups 3.11, 2.11 or 1.01 (experimental; see "The Windows 3.11, 2.11 and 1.01 shells" below) |
 | `--lang ja\|en` | the ReactOS shell's language (default: `ja` if the current locale is Japanese, else `en`) |
 
 If it fails, just run it again: finished steps are skipped. Everything it builds stays in `.local/` of this checkout.
@@ -89,6 +98,7 @@ If it fails, just run it again: finished steps are skipped. Everything it builds
    (`/etc/pam.d/win4wine-lock`).
 10. With `--wayland`, builds labwc and wlroots with their patches (`.local/labwc-install`; log in `.local/labwc-build.log`)
    and registers the session "XP Shell (Wine, Wayland)" too.
+11. Last, it updates the prefixes of all the desktops you have set up (one in use is updated at its next logon). It can be run from a terminal inside a session.
 
 For USB sticks, network drives and sharing, user accounts and printers (features from LunaticOS) it also changes the
 machine's settings:
@@ -169,9 +179,69 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 - Windows 7's Aero cursors are installed; with `--greeter` the login screen is Windows 7's logon screen too.
 - With `--wayland`, the Wayland session "Windows 7 Shell (Wine, Wayland)" is installed too (even more experimental than X11;
   [docs/wayland.md](../../docs/wayland.md)).
-- `--theme classic` gives Windows 7's "Windows Classic" theme (the default is `basic`). Later, run setup.sh again with `--theme`
-  or `.local/bin/w4w win7 theme .local/prefix-win7 basic|classic`. `--dpi` is available too.
+- The default is the Aero look: window frames, a taskbar and a Start menu of glass that blurs what is behind it, and
+  shadows. Personalization in the Control Panel switches to Windows 7 Basic, Windows Classic or another Aero theme at any
+  time, at once. `--theme basic` or `--theme classic` sets it up with that look to start with. `--dpi` is available too.
+- Only the X11 session has glass; the Wayland session stays with Basic, and so do the frames of windows that draw
+  with OpenGL or Direct3D.
 - Tested with Japanese Windows 7 Professional SP1. English was tried with that media's strings (MUI) replaced by those of the English language pack (KB2483139); English installation media itself has not been tried yet. The language follows the media, and English Windows 7 is set up with the English locale (`en_US.UTF-8`). Details: [docs/windows7.md](../../docs/windows7.md) (Japanese).
+
+## The Windows Vista shell (experimental)
+
+With a Windows Vista SP2 x64 ISO, Windows Vista's shell (with its Aero look) can be set up:
+
+```sh
+scripts/setup.sh --shell vista --media /path/to/WindowsVistaSP2x64.iso
+```
+
+- It works as the Windows 7 shell does, with the same `--greeter`, `--wayland`, `--theme aero|basic|classic` and `--dpi`.
+- The files are in `.local/assets-vista`, the prefix is `.local/prefix-vista`, the settings
+  `~/.config/win4wine/vista-session.json` and the session "**Windows Vista Shell (Wine, X11)**". It can be set up beside
+  the other shells.
+- Tested with English Windows Vista Ultimate SP2 only.
+
+## The Windows 8, 8.1 and 10 desktops (experimental)
+
+With a Windows 8 (8.0), Windows 8.1 or Windows 10 Enterprise 2015 LTSB x64 ISO, its desktop can be set up:
+
+```sh
+scripts/setup.sh --shell win8 --media /path/to/Windows8x64.iso
+scripts/setup.sh --shell win81 --media /path/to/Windows8.1x64.iso
+scripts/setup.sh --shell win10 --media /path/to/Windows10LTSB2015x64.iso
+scripts/setup.sh --shell win1507 --media /path/to/Win10_1507_x64.iso
+```
+
+- The taskbar, the desktop and File Explorer with its ribbon are Windows 8's own, and the flat frames and colours are
+  drawn from Windows 8's theme.
+- **In Windows 8.0 the Start screen, the charms, search and app switching are Windows 8's own too.** Of Microsoft's apps, PC
+  settings ("Change PC settings" in the Settings charm) and Reader (PDF; in "All apps" and in search) work. The other apps
+  are not set up. Apps run without Windows' sandbox, so they can do as much as any other program. A double click on a PDF does
+  not open Reader.
+- **In Windows 8.1 they are Windows 8.1's own as well**, with Start's tiles (pinning, sizes), two apps side by side, Win+Tab
+  and Alt+Tab. The apps that work are PC settings, Calculator, Alarms, Sound Recorder and Reader. Those written in HTML
+  (Mail, Weather, ...) and the Store are not set up. When Sound Recorder first uses the microphone you are asked once if
+  it may (PC settings, Privacy changes the answer). Alarms ring only while you are logged in. Search sends nothing to
+  Bing ("Use Bing to search online" is turned off).
+- **In Windows 10 the Start menu, Task View, the action center, the clock, the volume panel and the Settings app are Windows
+  10's own**, with Start's tiles and "All apps", which lists Linux programs in folders too. The search box and the network icon
+  open panels of win4wine's: Cortana is not on the LTSB disc, and Windows' list of networks needs its own Wi-Fi service. Some
+  pages of Settings stay empty. Version 1507 also has its Calculator, Alarms & Clock and Voice Recorder, with the messages of
+  alarms and timers (while you are logged in). There are no other Store apps.
+- X11 session only (no `--wayland`), and no `--theme` or `--greeter` (Windows 8's logon screen).
+- The files are in `.local/assets-win8`, the prefix is `.local/prefix-win8`, the settings
+  `~/.config/win4wine/win8-session.json` and the session "**Windows 8 Shell (Wine, X11)**". For
+  Windows 8.1 the names have `win81` and the session is "**Windows 8.1 Shell (Wine, X11)**"; for
+  Windows 10, `win10` and "**Windows 10 Shell (Wine, X11)**", and for its version 1507 `win1507` and "**Windows 10 1507 Shell (Wine, X11)**". They can be set up beside each other and the other shells.
+- The Personalization page is not available, and "Set as desktop background" in File Explorer goes back to the
+  previous picture: Windows 8's shell checks Windows' activation, which Wine does not have. win4wine does not work
+  around that check.
+- **Windows 8.1 and 10 have no wallpaper.** Without that activation their shells remove even the wallpaper that comes with them. The
+  background is a plain blue; `Background` in `HKCU\Control Panel\Colors` changes the color. The edition's name, such as
+  "Windows 8.1 Pro", stands in the bottom right corner.
+- Extracting Windows 10 needs about 3 GB of free space for the unpacked `install.wim`. A desktop of Windows 10 that was set up
+  before its Start menu worked gets it when `scripts/setup.sh --shell win10 --media ...` is run again.
+- Tested with English Windows 8 (build 9200), Windows 8.1 with Update (build 9600), Windows 10 Enterprise 2015 LTSB
+  and Windows 10 Pro version 1507 (both build 10240) only. Other editions of Windows 10 were not tried.
 
 ## The Windows 2000 shell
 
@@ -190,6 +260,73 @@ scripts/setup.sh --shell win2k --media /path/to/Windows2000SP4.iso
 - With `--wayland`, the Wayland session "Windows 2000 Shell (Wine, Wayland)" is installed too (even more experimental than X11).
   `--dpi` is available; `--theme` is not (Windows 2000's Appearance tab changes the look).
 - Based on yuyukkuri's PR #14. What works and the limits: [docs/win2k.md](../../docs/win2k.md) (Japanese).
+
+## The Windows NT 4.0 shell
+
+With the ISO of a Windows NT Workstation 4.0 CD (x86, English), Windows NT 4.0's shell can be set up (experimental):
+
+```bash
+scripts/setup.sh --shell nt4 --media /path/to/nt4.iso
+```
+
+- Only the files the shell uses are extracted from the CD's `I386` into `.local/assets-nt4`. English media only.
+- The prefix is `.local/prefix-nt4`, the settings `~/.config/win4wine/nt4-session.json` and the session
+  "**Windows NT 4.0 Shell (Wine, X11)**". It can be set up beside the other shells (they share Wine and the bridge).
+- X11 only, without `--greeter`, `--theme` and `--wayland`; `--dpi` is available.
+- Limits: Help topics open in Wine's viewer, without the contents list. Dial-Up Networking, the Clipbook, User Manager,
+  Event Viewer, Performance Monitor, Backup and Disk Administrator need Windows' own services and are left out. Programs see
+  "Service Pack 6a", Wine's Windows NT 4.0, whatever the CD has.
+- More: [docs/nt4.md](../../docs/nt4.md) (Japanese).
+
+## The Windows NT 3.51 shell
+
+With the ISO of a Windows NT Workstation 3.51 CD (x86, English), its Program Manager desktop can be set up (experimental):
+
+```bash
+scripts/setup.sh --shell nt351 --media /path/to/nt351.iso
+```
+
+- Only the files the shell uses are extracted from the CD's `I386` into `.local/assets-nt351`. English media only.
+- The prefix is `.local/prefix-nt351`, the settings `~/.config/win4wine/nt351-session.json` and the session
+  "**Windows NT 3.51 Shell (Wine, X11)**". It can be set up beside the other shells.
+- X11 only, without `--greeter`, `--theme` and `--wayland`; `--dpi` is available.
+- Double-click the desktop or press **Ctrl+Esc** for the Task List; folders open in File Manager.
+- Limits: Write and the Help viewer are Wine's. User Manager, Event Viewer, Performance Monitor, Backup, Disk Administrator and
+  Mail need Windows' own services and are left out. Tested with the checked (debug) build 1057 only.
+- More: [docs/nt351.md](../../docs/nt351.md) (Japanese).
+
+## The Windows Me, 98 and 95 shells
+
+With the ISO of a Windows Me, 98 Second Edition or 95 CD (English), its shell can be set up (experimental):
+
+```bash
+scripts/setup.sh --shell win98 --media /path/to/win98.iso
+```
+
+- Only the files the shell uses are extracted, by the CD's own Setup INFs, into `.local/assets-win98` (`winme`, `win95`).
+- The prefix is `.local/prefix-win98`, the settings `~/.config/win4wine/win98-session.json` and the session
+  "**Windows 98 Shell (Wine, X11)**". It can be set up beside the other shells.
+- X11 only, without `--greeter`, `--theme` and `--wayland`; `--dpi` is available.
+- Their 16-bit parts run on the processor itself, without an emulator. DOS programs do not run.
+- More: [docs/win9x.md](../../docs/win9x.md) (Japanese).
+
+## The Windows 3.11, 2.11 and 1.01 shells
+
+With the disks of Windows for Workgroups 3.11, Windows/386 2.11 or Windows 1.01 (English), the desktop of Program Manager or of
+the MS-DOS Executive can be set up (experimental):
+
+```bash
+scripts/setup.sh --shell wfw311 --media /path/to/wfw311.iso
+scripts/setup.sh --shell win211 --media /path/to/win211.7z
+scripts/setup.sh --shell win101 --media /path/to/win101.img
+```
+
+- 3.11 is an ISO, or a folder with the files of all disks; 2.11 and 1.01 are a 7z, a zip or a folder with the disks' images. For
+  1.01 one image of a disk with Windows installed on it will do too.
+- The prefix is `.local/prefix-NAME` and the settings `~/.config/win4wine/NAME-session.json` (NAME is `wfw311`, `win211` or `win101`).
+- X11 only, without `--greeter`, `--theme` and `--wayland`.
+- In Windows 1.01's session the windows are tiled, as there: Linux programs' too.
+- More: [docs/windows1-3.md](../../docs/windows1-3.md) (Japanese).
 
 ## ARM64 machines (Box64, experimental)
 
@@ -265,18 +402,20 @@ Restart the display manager (or reboot).
 | `cursor_theme` | `win4wine-xp` | cursor theme; `null` for none |
 | `shutdown_command`, `reboot_command` | `systemctl --no-ask-password poweroff` / `reboot` | commands run by Turn Off Computer |
 | `outputs` | (none) | the Wayland session's settings per output, e.g. `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}` (`mode` too; `wlr-randr` lists the names) |
-| `shell` | `xp` | `reactos` for ReactOS's shell (setup.sh writes it into `reactos-session.json`), `win7` for Windows 7's (`win7-session.json`), `win2k` for Windows 2000's (`win2k-session.json`) |
+| `shell` | `xp` | `reactos` for ReactOS's shell (setup.sh writes it into `reactos-session.json`), `win7` for Windows 7's (`win7-session.json`), `vista` for Windows Vista's (`vista-session.json`), `win8` for Windows 8's desktop (`win8-session.json`), `win81` for Windows 8.1's (`win81-session.json`), `win10` for Windows 10's (`win10-session.json`), `win1507` for its version 1507's (`win1507-session.json`), `win2k` for Windows 2000's (`win2k-session.json`), `nt4` for Windows NT 4.0's (`nt4-session.json`), `nt351` for Windows NT 3.51's (`nt351-session.json`), and `winme`, `win98`, `win95`, `wfw311`, `win211`, `win101` for those Windows' (`NAME-session.json`) |
 | `primary` | the leftmost output | the output the Wayland session makes Win32's primary monitor; XP's desktop and taskbar are on it |
 | `composite` | `true` | the X server keeps the contents of Wine's windows (Composite's automatic redirection): moving or closing a window no longer shows the Wine windows below black until they repaint. `false` turns it off |
+| `aero` | `true` | Runs the compositor (`glass`) in the sessions of the shells from Windows Vista to 10 (X11). In Windows 7 and Vista the theme chosen in Personalization says whether there is glass; `false` means never. The frames of Windows 8, 8.1 and 10 need it |
 | `removable` | `true` | mount USB sticks and memory cards as they are plugged in and show them in My Computer (needs `udisks2`; every shell). The XP shell asks for the password of LUKS-encrypted ones. `false` leaves them unmounted; `{"forget_autoplay": true}` also drops at each logon what AutoPlay's "Always do the selected action" kept |
 | `network_places` | `true` | show the local network's web pages, printers, SSH servers and computers in My Network Places (XP shell; mDNS needs `avahi-daemon`). `false` turns it off; `{"show": ["web", "printer"], "limit": 10}` shows only some kinds (`web`, `printer`, `ssh`, `computer`) or fewer entries (30 by default); `"grace"` is the seconds a device that left stays (60) |
 | `screen_saver` | `true` | start the screen saver chosen in XP's Display Properties after its wait time (XP shell, X11) |
-| `lock_screen` | `true` | lock the screen on Win+L, `LockWorkStation` and "On resume, password protect", in the look of XP's Welcome screen (XP shell, X11; needs `/etc/pam.d/win4wine-lock`, which `setup.sh --greeter` installs) |
+| `lock_screen` | `true` | lock the screen on Win+L, `LockWorkStation` and "On resume, password protect", in the look of XP's Welcome screen (XP shell, X11; needs `/etc/pam.d/win4wine-lock`, which `greeter/install.sh --lock` installs) |
 | `lock_on_suspend` | `true` | with the lock screen: lock before the machine sleeps and when logind asks (`loginctl lock-session`) |
 | `permission_prompt` | `true` | when Linux wants an administrator's password (XP's User Accounts, `pkexec`, `systemctl` and other users of polkit), fade the desktop to grey and ask in a dialog of XP's look (XP shell, X11; needs `polkitd`). `false`: no prompt, and what needs a password is refused, so XP's User Accounts can change nothing |
 | `huge_pages` | `true` | `false`: no transparent huge pages for the session's processes, which saves a little memory (about 10 MB on LunaticOS's EeePC). The X server is not covered |
 | `dpms` | `0` | seconds idle after which the monitor goes off (the X server's power saving); `0` never. Used only while the prefix has no power schemes: XP's Power Options sets the monitor's time and standby otherwise |
-| `window_snap` | `true` | windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing; `false` turns it off): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
+| `window_snap` | `true` | windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing; `false` turns it off): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; on the desktops of Windows 7 and later Win+Home or shaking a window by its title bar minimizes all others; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
+| `tear_free` | `false` | `true` draws windows in step with the screen on desktops without Aero too, without tearing (only where a graphics card does the drawing) |
 
 ## Changing the look and the text size
 
@@ -359,9 +498,22 @@ sudo rm /usr/share/wayland-sessions/xp-shell-wayland.desktop /usr/local/bin/xp-s
 sudo rm /usr/share/xsessions/reactos-shell.desktop /usr/local/bin/reactos-shell-session   # and the ReactOS shell's
 sudo rm /usr/share/wayland-sessions/reactos-shell-wayland.desktop /usr/local/bin/reactos-shell-wayland-session
 sudo rm /usr/share/xsessions/windows7-shell.desktop /usr/local/bin/windows7-shell-session   # and the Windows 7 shell's
+sudo rm /usr/share/xsessions/windowsvista-shell.desktop /usr/local/bin/windowsvista-shell-session   # and the Windows Vista shell's
+sudo rm /usr/share/xsessions/windows8-shell.desktop /usr/local/bin/windows8-shell-session   # and Windows 8's
+sudo rm /usr/share/xsessions/windows81-shell.desktop /usr/local/bin/windows81-shell-session   # and Windows 8.1's
+sudo rm /usr/share/xsessions/windows10-shell.desktop /usr/local/bin/windows10-shell-session   # and Windows 10's
+sudo rm /usr/share/xsessions/windows1507-shell.desktop /usr/local/bin/windows1507-shell-session   # and Windows 10 1507's
 sudo rm /usr/share/wayland-sessions/windows7-shell-wayland.desktop /usr/local/bin/windows7-shell-wayland-session
 sudo rm /usr/share/xsessions/win2k-shell.desktop /usr/local/bin/win2k-shell-session   # and the Windows 2000 shell's
 sudo rm /usr/share/wayland-sessions/win2k-shell-wayland.desktop /usr/local/bin/win2k-shell-wayland-session
+sudo rm /usr/share/xsessions/windowsnt4-shell.desktop /usr/local/bin/windowsnt4-shell-session   # and the Windows NT 4.0 shell's
+sudo rm /usr/share/xsessions/windowsnt351-shell.desktop /usr/local/bin/windowsnt351-shell-session   # and the Windows NT 3.51 shell's
+sudo rm /usr/share/xsessions/windowsme-shell.desktop /usr/local/bin/windowsme-shell-session   # and the Windows Me shell's
+sudo rm /usr/share/xsessions/windows98-shell.desktop /usr/local/bin/windows98-shell-session   # and the Windows 98 shell's
+sudo rm /usr/share/xsessions/windows95-shell.desktop /usr/local/bin/windows95-shell-session   # and the Windows 95 shell's
+sudo rm /usr/share/xsessions/windows311-shell.desktop /usr/local/bin/windows311-shell-session   # and the Windows for Workgroups 3.11 shell's
+sudo rm /usr/share/xsessions/windows211-shell.desktop /usr/local/bin/windows211-shell-session   # and the Windows 2.11 shell's
+sudo rm /usr/share/xsessions/windows101-shell.desktop /usr/local/bin/windows101-shell-session   # and the Windows 1.01 shell's
 .local/bridge/linux-apps .local/prefix --wine .local/wine-install/bin/wine --remove   # remove the Start menu entries it made
 sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf   # remove the virtual machine's X setting (from the next start of X)
 sudo .local/bridge/samba-setup --undo     # put Samba's settings back

@@ -11,6 +11,8 @@
 | `wayland/` | Wayland のセッション: labwc と wlroots の版（`upstream.env`）、パッチ（`patches/`）、ビルド（`build.sh`）、labwc の設定（`labwc/`）、起動（`session.sh`） |
 | `session/` | セッションの起動と見張り（`supervisor.c`。画面のロックなどは `screen.c`）、常駐する C の見張り（`*.c`。`bridge-wm/build.sh` がビルド）、Linux のアプリのスタートメニュー（`linux-apps.c`）、セッションの外から使う `win4wine-wine`（`wine.c`。Wine の環境は supervisor と同じ `shells.c`）、セッションの登録 |
 | `w4w/` | Go で書いた道具の `w4w`（`w4w/build.sh` が `.local/bin/w4w` にビルド）: ISO から必要なファイルだけを取り出す（`w4w extract` など）、XP の言語の判断（`w4w media`）、prefix の作成（`w4w create`）、更新（`w4w stage`）、見た目と DPI（`w4w display`）、レジストリの設定（registry profile）、パッチの適用（`w4w patch-state`）、手で使う道具（保存された DACL の保存と復元の `w4w dacl-backup`、パスの権限の表示の `w4w show-rights`、前からある共有の権限の直しの `w4w share-rights`）。詳しくは [w4w/README.md](../w4w/README.md) |
+| `qt/` | Qt 5 と Qt 6 のスタイルと、シェルのファイルダイアログを出すプラグイン（[qt.md](qt.md)）。`qt/build.sh` がビルド（`bridge-wm/build.sh` から呼ばれる） |
+| `gtk/` | GTK 2 と GTK 3 のテーマエンジンと、GTK 3 と GTK 2 のパッチ（[gtk.md](gtk.md)）。`gtk/build.sh` がビルド（同じく） |
 | `prefix/` | prefix の中で動かす補助プログラム（`theme-settings.c` など。`bridge-wm/build.sh` がビルド）と、XP の prefix の DLL の組み合わせの切り替え（`profile.sh`） |
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
 | `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`） |
@@ -82,6 +84,13 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wm_steps.py` | WM に枠、コマンド、アイコン、最大化、重なり順を順に与え、1 歩ごとの状態を `tests/wm_steps.txt` と比べます（Python 版の WM と `wm.c` が同じだったときの記録。新しい Xvfb で動かします）。WM の動きを変えたときは、確かめてから `--record` で書き直します |
 | `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（0234）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（0172。XP Professional なら PASS） |
+| 0452〜0517 の測定プログラム | Windows Vista、7、8、8.1、10 と Wine の両方で動かし、出力を比べます（どれも先頭のコメントに使い方があります。PASS/FAIL は出しません） |
+| `tests/font-widths.c`、`glyph-places.c`、`font-shades.c`、`bold-shades.c`、`shell-dlg-sizes.c`、`blank-controls.c` | 文字の幅、位置、濃さ、太字、`MS Shell Dlg` の大きさ、何も描かない制御文字（0456〜0458、0516） |
+| `tests/msgbox-sweep.c`、`text-break.c`、`menu-popup-layout.c`、`dialog-cues.c`、`dialog-first-focus.c`、`window-context.c` | メッセージ ボックス 286 通り、行の折り返し、メニュー 36 種類、下線とフォーカスの枠、最初のフォーカス、活性化コンテキスト（0461、0462、0482、0483、0490、0491） |
+| `tests/button-ideal-size.c`、`button-text.c`、`button-erase.c`、`combo-states.c`、`combo-hint.c`、`combo-heights.c`、`toolbar-sizes.c`、`control-versions.c`、`defer-window-pos.c` | ボタン、コンボ ボックス、ツール バーの大きさと描き方、版のメッセージ、まとめて動かす窓（0489、0493、0499〜0501、0503、0504） |
+| `tests/zone-actions.c`、`url-kinds.c`、`url-fixup.c`、`internet-folder.c`、`libraries.c`、`file-dialogs.c` | ゾーンの動作、アドレスの種類と直し方、インターネット フォルダー、ライブラリ、共通のダイアログ（0481、0506、0507） |
+| `tests/security-info.c`、`token-attributes.c`、`process-window-info.c`、`activation-filter.c`、`small-functions.c`、`attach-input.c` | ファイルのセキュリティ情報、トークンの属性、開始の題、クラスの選別、小さな関数、入力をつないだときの前面の窓（0453、0487、0492、0496、0502、0513） |
+| `tests/hook-bitness.c 相手.exe` | 32bit と 64bit のプログラムの間のフック（0517）。もう片方のビット数でビルドした自分を相手にします（`WIN4WINE_PROBES` と `MINGW_CC`） |
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（0195。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（0196。XP と同じく Arial なら PASS。XP でも動きます） |
 | `tests/msxml-load-dispatch.c` | DOMDocument を VT_DISPATCH で渡した `load`（0197。XP でも動きます。終了コード 0 で PASS） |
@@ -129,6 +138,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
 | `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
+| `tests/nt4_screens.py ASSETS` | Windows NT 4.0 の「Windows NT Security」、ログオフ、シャットダウン、ロック、管理者の許可の絵（X なし。`w4w extract-nt4` の出力で。`w4w extract-nt351` の出力なら Windows NT 3.51 のもの） |
 | `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）と、ファイルや PAM の設定がないときの終了コード |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |

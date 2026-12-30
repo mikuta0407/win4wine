@@ -3,7 +3,7 @@
 </p>
 <p align="center">
   <strong>Linux のデスクトップを、Windows のシェルで。</strong><br />
-  Windows XP ・ Windows 2000 ・ Windows 7 ・ ReactOS
+  Windows 1.01 ・ Windows 2.11 ・ Windows for Workgroups 3.11 ・ Windows NT 3.51 ・ Windows 95 ・ Windows NT 4.0 ・ Windows 98 ・ Windows Me ・ Windows 2000 ・ Windows XP ・ Windows Vista ・ Windows 7 ・ Windows 8 ・ Windows 8.1 ・ Windows 10 ・ ReactOS
 </p>
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-blue?style=flat" alt="License: LGPL-2.1-or-later"></a>
@@ -25,17 +25,30 @@
 本物の Windows の `explorer.exe` を、パッチを当てた Wine の上で動かしています。Linux のアプリも、Windows のアプリと同じように
 タスクバーやスタートメニューから使えます。
 
-対応しているシェルは次の 4 つです。並べて入れて、ログイン画面で選べます。
+対応しているシェルは次の 16 種類です。並べて入れて、ログイン画面で選べます。
 
 | シェル | 用意するもの | 見た目 |
 |---|---|---|
-| Windows XP | Windows XP Professional SP3（x86）の ISO | Luna、クラシック |
+| Windows XP | Windows XP Professional SP3（x86）の ISO（x64 版の ISO も可、実験的） | Luna、クラシック |
 | Windows 2000 | Windows 2000 Professional SP4 の ISO | クラシック |
-| Windows 7 | Windows 7 SP1（x64）の ISO | ベーシック、クラシック |
+| Windows NT 3.51 | Windows NT Workstation 3.51（x86、英語版）の ISO（実験的） | Windows 3.1 風 |
+| Windows NT 4.0 | Windows NT Workstation 4.0（x86、英語版）の ISO（実験的） | クラシック |
+| Windows Me | Windows Me（英語版）の ISO（実験的） | クラシック |
+| Windows 98 | Windows 98 Second Edition（英語版）の ISO（実験的） | クラシック |
+| Windows 95 | Windows 95 OSR 2.5（英語版）の ISO（実験的） | クラシック |
+| Windows for Workgroups 3.11 | Windows for Workgroups 3.11（英語版）の ISO かフォルダー（実験的） | Windows 3.1 |
+| Windows 2.11 | Windows/386 2.11（英語版）のディスクの 7z か zip（実験的） | Windows 2 |
+| Windows 1.01 | Windows 1.01（英語版）のディスクの 7z か zip、またはイメージ（実験的） | Windows 1（並ぶ窓） |
+| Windows Vista | Windows Vista SP2（x64）の ISO（実験的） | Aero、ベーシック、クラシック |
+| Windows 7 | Windows 7 SP1（x64）の ISO | Aero、ベーシック、クラシック |
+| Windows 8 | Windows 8（8.0、x64）の ISO（実験的。デスクトップだけ） | Windows 8 |
+| Windows 8.1 | Windows 8.1（x64）の ISO（実験的。デスクトップだけ） | Windows 8.1 |
+| Windows 10 | Windows 10 Enterprise 2015 LTSB（x64）の ISO（実験的） | Windows 10 |
+| Windows 10 1507 | Windows 10 バージョン 1507 Home、Pro（x64）の ISO（実験的） | Windows 10 と付属のアプリの一部 |
 | ReactOS | 不要（公式のリリースを自動で取得） | クラシック |
 
 Microsoft のファイルは同梱していません。お手元の ISO から、必要なファイルだけを取り出して使います。
-どのシェルも日本語版と英語版のメディアに対応しています。
+どのシェルも日本語版と英語版のメディアに対応しています（Windows Vista、Windows 8、Windows 8.1、Windows 10 は英語版だけで確認しました。Windows Me 以前と NT 4.0 以前は英語版だけです）。
 
 ## スクリーンショット
 
@@ -112,6 +125,7 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 **Linux との統合**
 - Linux のアプリが Windows のウィンドウデザインと統合され、タスクバー、Alt+Tab、スタートメニューから使えます
+- Qt と GTK（2 と 3）のアプリのボタン、メニュー、一覧なども、シェルのテーマで描きます（[docs/qt.md](docs/qt.md)、[docs/gtk.md](docs/gtk.md)）
 - トレイアイコンは通知領域に表示されます。ネットワーク、音量、バッテリーのアイコンも出ます
 - コントロールパネルで Linux の設定が可能です（日付と時刻、画面、サウンド、マウス、キーボード、電源、ネットワーク、ユーザーアカウントなど）
 - USB メモリの自動マウント、.iso のマウント、ネットワークドライブと共有フォルダ、プリンタ（CUPS）
@@ -149,10 +163,23 @@ cd ~/win4wine
 |---|---|
 | Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
 | Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
+| Windows NT 3.51 | `scripts/setup.sh --shell nt351 --media /path/to/nt351.iso` |
+| Windows NT 4.0 | `scripts/setup.sh --shell nt4 --media /path/to/nt4.iso` |
+| Windows Me | `scripts/setup.sh --shell winme --media /path/to/me.iso` |
+| Windows 98 | `scripts/setup.sh --shell win98 --media /path/to/win98.iso` |
+| Windows 95 | `scripts/setup.sh --shell win95 --media /path/to/win95.iso` |
+| Windows for Workgroups 3.11 | `scripts/setup.sh --shell wfw311 --media /path/to/wfw311.iso` |
+| Windows 2.11 | `scripts/setup.sh --shell win211 --media /path/to/win211.7z` |
+| Windows 1.01 | `scripts/setup.sh --shell win101 --media /path/to/win101.7z` |
+| Windows Vista | `scripts/setup.sh --shell vista --media /path/to/vista.iso --greeter` |
 | Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
+| Windows 8 | `scripts/setup.sh --shell win8 --media /path/to/win8.iso` |
+| Windows 8.1 | `scripts/setup.sh --shell win81 --media /path/to/win81.iso` |
+| Windows 10 | `scripts/setup.sh --shell win10 --media /path/to/win10.iso` |
+| Windows 10 1507 | `scripts/setup.sh --shell win1507 --media /path/to/win1507.iso` |
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
-`--greeter` はログオン画面もそのシェルのものにします（付けなければ、今のログイン画面のまま）。
+`--greeter` はログオン画面もそのシェルのものにします（Windows XP、2000、Vista、7 と ReactOS だけです。付けなければ、今のログイン画面のまま）。
 リリースのタグからなら、Wine はビルド済みのものを取得します（master からインストールする場合は Wine をビルドするので、その分のストレージと時間が必要になります）。
 
 **3. 再起動する**
@@ -180,7 +207,7 @@ cd ~/win4wine
 ```text
 LightDM ─ ログオン画面 (greeter/)
    └─ シェルのセッション (session/supervisor.c)
-        ├─ Wine 11.0 + 397 本のパッチ (wine/patches/)
+        ├─ Wine 11.0 + 655 本のパッチ (wine/patches/)
         │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
         ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
         │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
@@ -215,5 +242,5 @@ LightDM ─ ログオン画面 (greeter/)
 
 [LGPL-2.1-or-later](LICENSE)（Wine と同じ）です。対象はこのリポジトリのコードとパッチだけです。
 ただし `wayland/patches/labwc/` は labwc と同じ GPL-2.0-only、`wayland/patches/wlroots/` は wlroots と同じ MIT です。
-Windows XP、Windows 7、Windows 2000 のファイルと、スクリーンショットに写っているそれらの画面の著作権は Microsoft にあります。
+Windows XP、Windows Vista、Windows 7、Windows 8、Windows 8.1、Windows 10、Windows 2000 とそれより前の Windows のファイルと、スクリーンショットに写っているそれらの画面の著作権は Microsoft にあります。
 ReactOS のシェルで使う ReactOS のファイルは、ReactOS のライセンス（GPL-2.0-or-later、DLL の多くは LGPL-2.1-or-later）に従います。

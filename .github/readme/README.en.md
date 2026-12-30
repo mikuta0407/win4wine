@@ -3,7 +3,7 @@
 </p>
 <p align="center">
   <strong>The Linux desktop, with a Windows shell.</strong><br />
-  Windows XP · Windows 2000 · Windows 7 · ReactOS
+  Windows 1.01 · Windows 2.11 · Windows for Workgroups 3.11 · Windows NT 3.51 · Windows 95 · Windows NT 4.0 · Windows 98 · Windows Me · Windows 2000 · Windows XP · Windows Vista · Windows 7 · Windows 8 · Windows 8.1 · Windows 10 · ReactOS
 </p>
 <p align="center">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-blue?style=flat" alt="License: LGPL-2.1-or-later"></a>
@@ -25,17 +25,30 @@
 Windows' real `explorer.exe` runs on a patched Wine. Linux applications work from the taskbar and the Start menu just as
 Windows applications do.
 
-Four shells are supported. They can be installed side by side and chosen at the login screen.
+Ten shells are supported. They can be installed side by side and chosen at the login screen.
 
 | Shell | What you need | Looks |
 |---|---|---|
 | Windows XP | A Windows XP Professional SP3 (x86) ISO | Luna, classic |
 | Windows 2000 | A Windows 2000 Professional SP4 ISO | Classic |
-| Windows 7 | A Windows 7 SP1 (x64) ISO | Basic, classic |
+| Windows NT 3.51 | A Windows NT Workstation 3.51 (x86, English) ISO (experimental) | Windows 3.1 style |
+| Windows NT 4.0 | A Windows NT Workstation 4.0 (x86, English) ISO (experimental) | Classic |
+| Windows Me | A Windows Me (English) ISO (experimental) | Classic |
+| Windows 98 | A Windows 98 Second Edition (English) ISO (experimental) | Classic |
+| Windows 95 | A Windows 95 OSR 2.5 (English) ISO (experimental) | Classic |
+| Windows for Workgroups 3.11 | A Windows for Workgroups 3.11 (English) ISO or folder (experimental) | Windows 3.1 |
+| Windows 2.11 | A 7z or zip with the Windows/386 2.11 (English) disks (experimental) | Windows 2 |
+| Windows 1.01 | A 7z or zip with the Windows 1.01 (English) disks, or an image (experimental) | Windows 1 (tiled windows) |
+| Windows Vista | A Windows Vista SP2 (x64) ISO (experimental) | Aero, Basic, classic |
+| Windows 7 | A Windows 7 SP1 (x64) ISO | Aero, Basic, classic |
+| Windows 8 | A Windows 8 (8.0, x64) ISO (experimental; the desktop only) | Windows 8 |
+| Windows 8.1 | A Windows 8.1 (x64) ISO (experimental; the desktop only) | Windows 8.1 |
+| Windows 10 | A Windows 10 Enterprise 2015 LTSB (x64) ISO (experimental) | Windows 10 |
+| Windows 10 1507 | A Windows 10 version 1507 Home or Pro (x64) ISO (experimental) | Windows 10 and some of its apps |
 | ReactOS | Nothing (its official release is downloaded) | Classic |
 
 No Microsoft files are included: only the files that are needed are extracted locally from your own ISO.
-Every shell works with Japanese and English media.
+Every shell works with Japanese and English media (Windows Vista, Windows 8, Windows 8.1 and Windows 10 were tested in English only; Windows Me and before and NT 4.0 and before are English only).
 
 ## Screenshots
 
@@ -112,6 +125,7 @@ Every shell works with Japanese and English media.
 
 **Working with Linux**
 - Linux applications get Windows' window design and work from the taskbar, Alt+Tab and the Start menu
+- Qt and GTK (2 and 3) applications draw their buttons, menus, lists and so on with the shell's theme ([docs/qt.md](../../docs/qt.md), [docs/gtk.md](../../docs/gtk.md))
 - Tray icons show in the notification area, with network, volume and battery icons
 - Control Panel configures Linux: date and time, display, sound, mouse, keyboard, power, network, user accounts and more
 - USB drives mounted with drive letters, .iso images, network drives and shared folders, printers (CUPS)
@@ -149,10 +163,23 @@ cd ~/win4wine
 |---|---|
 | Windows XP | `scripts/setup.sh --media /path/to/xp.iso --greeter` |
 | Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
+| Windows NT 3.51 | `scripts/setup.sh --shell nt351 --media /path/to/nt351.iso` |
+| Windows NT 4.0 | `scripts/setup.sh --shell nt4 --media /path/to/nt4.iso` |
+| Windows Me | `scripts/setup.sh --shell winme --media /path/to/me.iso` |
+| Windows 98 | `scripts/setup.sh --shell win98 --media /path/to/win98.iso` |
+| Windows 95 | `scripts/setup.sh --shell win95 --media /path/to/win95.iso` |
+| Windows for Workgroups 3.11 | `scripts/setup.sh --shell wfw311 --media /path/to/wfw311.iso` |
+| Windows 2.11 | `scripts/setup.sh --shell win211 --media /path/to/win211.7z` |
+| Windows 1.01 | `scripts/setup.sh --shell win101 --media /path/to/win101.7z` |
+| Windows Vista | `scripts/setup.sh --shell vista --media /path/to/vista.iso --greeter` |
 | Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
+| Windows 8 | `scripts/setup.sh --shell win8 --media /path/to/win8.iso` |
+| Windows 8.1 | `scripts/setup.sh --shell win81 --media /path/to/win81.iso` |
+| Windows 10 | `scripts/setup.sh --shell win10 --media /path/to/win10.iso` |
+| Windows 10 1507 | `scripts/setup.sh --shell win1507 --media /path/to/win1507.iso` |
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
-`--greeter` makes the login screen the shell's own too (without it, the current login screen stays).
+`--greeter` makes the login screen the shell's own too (without it, the current login screen stays; only Windows XP, 2000, Vista, 7 and ReactOS have one).
 From a release's tag, Wine is downloaded already built (installing from master builds Wine, which needs the disk space and time for it).
 
 **3. Reboot**
@@ -180,7 +207,7 @@ Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login scr
 ```text
 LightDM ─ logon screen (greeter/)
    └─ the shell's session (session/supervisor.c)
-        ├─ Wine 11.0 + 397 patches (wine/patches/)
+        ├─ Wine 11.0 + 655 patches (wine/patches/)
         │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
         ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
         │    (Wayland session: a patched labwc instead of the WM, wayland/)
@@ -216,5 +243,5 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
 
 [LGPL-2.1-or-later](../../LICENSE), the same as Wine. It covers only the code and patches in this repository,
 except `wayland/patches/labwc/` (GPL-2.0-only, as labwc) and `wayland/patches/wlroots/` (MIT, as wlroots).
-The Windows XP, Windows 7 and Windows 2000 files, and their screens in the screenshots, are copyrighted by Microsoft.
+The Windows XP, Windows Vista, Windows 7, Windows 8, Windows 8.1, Windows 10, Windows 2000 and older Windows files, and their screens in the screenshots, are copyrighted by Microsoft.
 The ReactOS files that the ReactOS shell uses are under ReactOS's licenses (GPL-2.0-or-later; most of its DLLs LGPL-2.1-or-later).

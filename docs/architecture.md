@@ -136,6 +136,9 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
    Wine は X の窓の新しい位置を、ほかの WM が動かしたときと同じく受け取ります。そのあと WM が `geometry.tsv` を書き、
    proxy が枠の位置を確かめます。
 
+- 枠は要らないと言う窓（`_MOTIF_WM_HINTS`。Electron のアプリや Steam）にも、普通のアプリの窓なら枠を付けます。付けないのは、
+  スプラッシュのように大きさの決まった窓、ダイアログの親を持つ窓、タスクバーに出ない窓、常に手前の窓、全画面の窓です。
+  自分でタイトルバーを描くアプリが `_NET_WM_MOVERESIZE` で移動や大きさの変更を頼むと、枠を動かします（Wine の 0648）。
 - 初めて枠を付けるとき、位置の指定が無い窓は XP と同じ重ね配置の次の位置に置きます。位置の指定がある窓も、タイトルバーが
   作業領域の外に出ないように直します。
 - 最大化では、proxy が `ShowWindow(SW_MAXIMIZE)` で代理を本当に最大化し、WM が Linux の窓を「作業領域から枠の余白を
@@ -193,10 +196,14 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 
 ## キー操作
 
+- **Print Screen**: WM が受け取り、`screenshot`（`session/screenshot.c`）が画面全体を、Alt と一緒なら有効な窓を、クリップボードに
+  入れます（`image/bmp` と `image/png`。Wine のプログラムには `CF_DIB` と `CF_BITMAP`）。
 - **Alt+Tab**: WM が Alt を押している間キーボードをつかみ、`switch.tsv` を書きます。proxy が XP の切り替えの窓を描き、
   確定すると `switch XID` を送り、WM がその窓を有効にします。proxy が動いていなければ、WM が順に切り替えます。
   窓の形はシェルごとに違い（`WIN4WINE_SWITCHER`）、XP（既定）、ReactOS、Windows 7 の形があります。Windows 7 の形は
   テーマ（aero.msstyles）の `AltTab` クラスの部品で描き、項目に「デスクトップ」が入ります（選ぶとすべての窓を最小化します）。
+  Windows 8 と 8.1 では Windows 自身の切り替え（`alttab.dll`。Explorer のシェル サービス）が出るので、proxy は描かず、
+  キーだけを渡します（`shell_switcher()`）。スタート画面、検索、チャームは並びません。
   項目の並びは最後に有効にした順です（LunaticOS から）。Windows では有効にした窓が上がるので Z order がその順になりますが、
   ここでは Linux の窓の枠を有効にしても Win32 の Z order が変わらないので、proxy が順を覚えます。選んだ窓は proxy 自身が
   Win32 の前面にします（前面のスレッドと入力を共有して頼みます）。XP と同じく、持ち主でつながる窓は、最初に見える 1 つの項目に
@@ -206,11 +213,21 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
 - **Windows キーと Ctrl+Esc**: Wine の窓にフォーカスがあるときは、そのまま Wine に渡します（パッチ 0029 でスタートメニューが
   開き、Win+R などのホットキーも Wine が処理します）。Linux の窓にフォーカスがあるときは、WM が Windows キーを離すまでの
   キーを受け取って `shellkeys.tsv` に書き、proxy が `SendInput` で Wine に入れます。
-- **Ctrl+Alt+Del と Ctrl+Shift+Esc**: WM が両方をつかみ、`shellkeys.tsv` に `task-manager` を書きます。proxy が
-  タスク マネージャー（`taskmgr.exe`）を起動し、もう開いていれば前に出します。Wayland のセッションでは labwc の `rc.xml` の
+- **Ctrl+Alt+Del と Ctrl+Shift+Esc**: WM が両方をつかみます。Ctrl+Alt+Del は、Windows 2000 と NT では「Windows のセキュリティ」
+  （`greeter/win2k-security.c`）、Vista 以降では画面全体のセキュリティ オプション（`greeter/w7-security.c`）を出します。
+  そのほかのシェルの Ctrl+Alt+Del と、すべての Ctrl+Shift+Esc では、`shellkeys.tsv` に `task-manager` を書きます。proxy が
+  タスク マネージャー（`taskmgr.exe`。メディアから取り出したその Windows のもの）を起動し、もう開いていれば前に出します。Wayland のセッションでは labwc の `rc.xml` の
   キーの割り当てが同じ行を書きます。最小化で有効な窓が無くなったときは、WM がデスクトップにフォーカスを渡し、キーボードが
   どこにも届かない状態を残しません（LunaticOS から）。
-- **窓の寄せ（`window_snap`。既定でオン）**: proxy が Win+←/→/↑/↓、Win+Shift+矢印、Win+Home を
+- **タスク マネージャーと Linux のプログラム**: 「全ユーザーのプロセスを表示する」を選ぶと、Linux のプロセスも出ます（パッチ 0529。
+  番号は 10000000 に Linux の番号を足したもの）。この項目が無い Windows 8 からは、自分のプログラムがいつも出て、ほかのユーザーの
+  ものは「詳細」に出ます。Windows NT 4.0 は自分のものだけです。終わらせると `SIGKILL` を送ります。root のものは、権限が無いので
+  断られます。「アプリケーション」には Linux の窓が並びます。WM が XRes で窓のプロセスを調べて `pids.tsv` に書き、proxy が
+  代理の窓のプロパティにします（`hung.h`）。Linux の窓にも `_NET_WM_PING` を送り、「タスクの終了」に答えないものは、
+  「応答していません」と聞いてから終わらせます。セッションの supervisor と wineserver は終わらせられません。
+- **Print Screen と Alt+Print Screen**: メニューを開いているプログラムはキーボードを独り占めするので、WM は XInput 2 の raw イベントでも
+  受け取ります。メニューは開いたまま写ります。
+- **窓の寄せ（`window_snap`。Vista のほかは既定でオン）**: proxy が Win+←/→/↑/↓、Win+Shift+矢印、Win+Home を
   `RegisterHotKey` で受け取り、前面の窓（Linux の窓に
   フォーカスがあればその枠）を作業領域の左右の半分に寄せたり、最大化・元に戻す・最小化したりします。寄せる前の位置は proxy が
   覚えていて、Win+↓ や反対側の Win+矢印で戻します。X11 のセッションでは、Wine の移動のループが送る EVENT_SYSTEM_MOVESIZESTART/END
@@ -221,7 +238,7 @@ Wine を起動し直し、すべてのプログラムが終わるためです）
   `rc.xml` を IPC のディレクトリに作って使います。どの窓を寄せたかは labwc だけが覚えます。proxy は Win+矢印を `snap HWND 側` と
   `unsnap HWND` のコマンドで labwc に頼み、寄せた窓を `tiled.tsv` で知ります。ドラッグ中の行き先は labwc が `snapping.tsv` に書き、
   proxy が X11 と同じ網掛けの枠で示します。縦の最大化（Win+Shift+↑、上下の枠のドラッグ）、隣のモニターへの移動、
-  ほかの窓の最小化（Win+Home、タイトルバーのドラッグ中に 1 秒以内に 3 回折り返すシェイク）は proxy が `SetWindowPos` などで行い、
+  ほかの窓の最小化（Win+Home とシェイク。Windows 7 以降のデスクトップだけ。シェイクは win32u の移動ループが Windows 7 の uxtheme と同じ規則で見つけ、`Win4WineSizeMove` の 0x0400 で知らせます）は proxy が `SetWindowPos` などで行い、
   縦に伸ばした窓にも `Win4WineSnapRestore` を付けて、タイトルバーのドラッグで元の高さに戻します。
 
 ## トレイアイコン（`bridge-wm/tray.c`）
@@ -240,6 +257,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 ## セッション（`session/supervisor.c`）
 
 - 起動の順: XP のログオン画面 → WM → tray → fcitx5 → prefix の更新（`w4w stage`）→ proxy → XP のシェル。
+  Wine か win4wine を更新した後の最初のログオンでは prefix の更新に数分かかり、その間はログオン画面のままです。`scripts/setup.sh` は最後にすべての prefix を更新しておき、使用中のものだけがログオンのときに更新されます。
   デスクトップが出てから、急がないもの（Linux のアプリのスタートメニュー、ネットワーク ドライブの見張り、共有、マイ ネットワーク、
   スタートメニューのピン留め）を数秒ずつずらして起動します（以前の Python のプログラムは、Atom では 1 つ 1〜2 秒かかりました）。
 - supervisor も、セッションの間ずっと動いている見張りも C のプログラムです（`session/*.c`、`bridge-wm/build.sh` が
@@ -280,6 +298,15 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   アイコンはアイコンテーマから .ico を作ります。
 - 作ったものは `C:\xp\linux-apps\state.json` に記録し、消えたアプリの分だけを片付けます。セッション中は
   `session/linux-apps-watch.c` が inotify で見張り、パッケージの導入・削除のたびに `linux-apps.c` を起動し直します。
+
+## Linux のアプリのファイルダイアログ（`session/file-dialog.c`、`bridge-wm/file-dialog.c`）
+
+- Qt と GTK のアプリがファイルを開く・保存するときは、シェルのダイアログを出します。Qt はプラグイン（[qt.md](qt.md#file-dialogs)）、
+  GTK はパッチを当てたライブラリ（[gtk.md](gtk.md#file-dialogs)）が `.local/bridge/file-dialog` を起動し、標準入力のソケットで
+  1 行に 1 つの `キー=値` をやりとりします。
+- `file-dialog` は URI を Windows のパスに、MIME の種類を拡張子に直し、`file-dialog.exe` に渡します。
+- ダイアログの持ち主は、アプリのウィンドウの枠になっている代理ウィンドウ（`proxy.c`）です。WM はその枠を持つ Linux の
+  ウィンドウを持ち主とみなすので、ダイアログはアプリの上にとどまり、アプリをクリックするとダイアログにキー入力が移ります。
 
 ## Windows の設定画面で Linux を設定する（`session/settings.c`）
 
@@ -324,6 +351,14 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   （xptray.exe）への知らせと `systray.exe 4`（`xp-explorer/helpers/systray.c`）でアイコンを出し入れし、HKCU の
   `Applets\SysTray` の `Services` に残します。音量アイコンのダブルクリックと「オーディオ プロパティの調整」は、XP の
   ボリューム コントロールとサウンドとオーディオ デバイスを開きます（電源アイコンの「電源プロパティの調整」も XP の電源オプション）。
+  装置の一覧に出るのはサウンド サーバーの本物の装置だけで（「PulseAudio Output」は出しません。パッチ 0645）、既定の装置を選ぶと
+  サウンド サーバーの既定が変わります。Windows 95 から XP と NT の画面には winmm（パッチ 0646）、Vista からの画面には mmdevapi の
+  `IPolicyConfig` が渡します。どの版の音量のミキサーにも、音を出している Linux のプログラムが並び、つまみとミュートは
+  サウンド サーバーのそのプログラムのものです（NT 3.51 のボリューム コントロールはマスターだけ）。XP までのミキサーは、開いたときの一覧です。
+  Windows 9x のマルチメディアのページは、`w4w` が motown.inf の項目を入れて出します。
+- サービス: コンピューター「Linux」のサービス コントロール マネージャーは systemd です（パッチ 0644。`dlls/sechost/systemd.c`）。
+  一覧は systemctl で読み、変更は D-Bus で頼み、パスワードは polkit が聞きます。スタートアップの種類は、自動が enable、手動が disable、
+  無効が mask です。systemd でない Linux に移すときに替えるのは、このファイルと `dlls/sechost/unixlib.c` だけです。
 - 画面のプロパティ（XP の desk.cpl と themeui.dll）は、デスクトップ、コントロール パネル、「ファイル名を指定して実行」の
   `desk.cpl` のどれから開いても `C:\windows\rundll32.exe` で動き、隣の XP の Common Controls 6 を使います（.cpl の
   「開く」の登録は `w4w extras`。system32 の rundll32 では XP の Common Controls 5 になり、XP には無い Windows 95 風の
@@ -338,6 +373,15 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   画面いっぱいに戻るよう、モードが変わったらそれまでの作業領域を捨てます（Windows と同じ）。
   `xrandr` や Linux の画面の設定、モニタの抜き差しで変わったときも、Windows と同じくすべての窓に知らせ（パッチ 0237）、
   シェルのタスクバーとデスクトップがついていきます。
+  モニターが複数あるときは、どの版でも、その版のコントロール パネルで絵をドラッグして並べ替え、メイン ディスプレイを選べます
+  （98 から 10。8.1 と 10 は「PC 設定」と「設定」のディスプレイのページでも。98 には Windows と同じくメインの選択がなく、NT 4 と
+  NT 3.51 は複数のモニターに対応しません）。Wine の 0650 が番号を出力ごとに決め、X のプライマリも変えます。窓は、実機の
+  Windows 7 で測ったとおり、自分のモニターと一緒に動き、そのモニターが無くなれば最も近いモニターへ移ります。並べ方も
+  `displays.json` に残り、次のログオンで `session/settings.c` が当て直します。X.Org のサーバー 26.1 は、2 台目が横にあると
+  画面を小さくする要求を誤って断るので、その間だけ出力を消します。
+  8 以降の 2 台目のタスクバーも WM が最初のものと同じに扱い、そのモニターの作業領域を空けます。
+  7 以降の Win+P は、実機では winlogon.exe がするとおり、proxy が `System32\DisplaySwitch.exe` を起動します
+  （「コンピューターのみ」「複製」「拡張」「プロジェクターのみ」）。
   「詳細設定」の DPI は、XP と同じく HKLM（ハードウェア プロファイル）の `LogPixels` に入り、次のログオンから効きます
   （「今すぐ再起動しますか?」の「はい」は Linux を再起動します。ログオフし直すだけでも効きます）。一覧は
   `C:\windows\inf\font.inf` の `[Font Sizes]` から作られるので、`w4w extras` が XP の font.inf と layout.inf
@@ -394,7 +438,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - まだ Linux につないでいないもの: ReactOS のネットワーク接続の「無効にする」「修復」「構成」、プロファイルの無いインターフェイス（変更は渡しません）、つないだ後に増えたインターフェイスの TCP/IP の項目のチェック、「インターネット時刻」で選んだサーバー、電源オプションの「電源ボタンを押したとき」と
   「スタンバイから回復するときにパスワードの入力を求める」（スタンバイから戻るとセッションの `lock_on_suspend` のとおりロックします）、
   「休止状態」の「スタンバイの後で休止状態にする」時間、Wayland のセッションの電源設定（Wayland では idle-watch が動きません）、
-  サウンドの「録音」と「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の
+  サウンドの「MIDI」の既定のデバイスの選択、「スピーカーの設定」、ボリューム コントロールのバランス（Linux の音量の
   左右の比はそのまま残します）、Wayland のセッションの解像度（Wine はモードを真似るだけで出力は変わらず、記録もしません。
   `session.json` の `outputs` で決めます）、画面の「詳細設定」の「アダプタ」と「モニタ」のタブ（リフレッシュレートの選択）、システムのプロパティのワークグループ（Samba の`workgroup` には渡しません）、「ハードウェア プロファイル」（レジストリが壊れていると出ます）、「ドライバの署名」と「Windows Update」（何も開きません）、「デバイス マネージャ」（XP の mmc.exe がありません）、「起動と回復」（boot.ini が無いので、XP の画面は灰色のままです）、ネットワーク接続のプロパティの項目のチェック、「インストール」、「削除」、「構成」、XP のネットワーク接続の「ホーム/小規模オフィスのネットワークをセットアップする」「Windows ファイアウォールの設定を変更する」「ネットワークのトラブルシューティング」（XP の hnetwiz.dll、firewall.cpl、ヘルプとサポート センターがありません）、TCP/IP の「代替の構成」「WINS」「オプション」と、DNS のすべての接続に効く設定（サフィックスの検索、DNS への登録）、ワイヤレスの接続の「ワイヤレス ネットワーク」タブ、IPv6、Wayland のセッションのホスト名（同じく変わりますが、まだ確かめていません）。
 
@@ -466,8 +510,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   suite mask と、prefix の複数セッションのライセンスの値）、`WinStationDisconnect` が `lock-request` に `switch` と書き、
   セッションはロックしてから同じくログオン画面を出します。ログオン画面で同じ利用者が入り直すと、LightDM が logind の
   `UnlockSession` を呼び、`logind-watch` がそれを伝えてロック画面を閉じます（パスワードを 2 度聞きません。どのシェルでも）。
+  Windows 8、8.1、10 のものは、時計と日付のあるロック画面の絵（`Windows\Web\Screen`）と、キーかクリックでそれが上がった後の
+  パスワードの画面です（`greeter/w8logon.c`。位置は実機で測りました）。
   ReactOS のものは msgina の「コンピュータはロック中です」と、Ctrl+Alt+Del の後の「コンピュータをアンロックする」
-  （`greeter/rosdialog.c`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
+  （`greeter/rosdialog.c`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh --lock` が入れます）が確かめます。
 - Win+L と `LockWorkStation`（0233）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
   いつも一番上に置きます（画面を覆うスクリーンセーバーだけはその上）。`session/logind-watch.c` は、スリープの前と
   `loginctl lock-session` でロックします。
