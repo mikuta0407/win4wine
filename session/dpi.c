@@ -5,7 +5,9 @@
  * toolkits follow Xft.dpi for their text the same way. GTK 3 scales its
  * widgets only by whole factors (GDK_SCALE), so from 192 DPI on it doubles
  * them and keeps the text at Xft.dpi. With XP's ClearType, Linux applications
- * get subpixel rendering in XP's RGB order too (Xft.rgba and fontconfig). */
+ * get subpixel rendering in XP's RGB order too (Xft.rgba and fontconfig).
+ *
+ * The X resources written here also give xterm the clipboard's keys. */
 #include "dpi.h"
 #include "w4w.h"
 
@@ -88,6 +90,17 @@ char **dpi_environment(char **env, int dpi, bool wayland)
 static const char *const CLEARTYPE[][2] = {
     { "Xft.rgba", "rgb" }, { "Xft.lcdfilter", "lcddefault" }, { "win4wine.cleartype", "1" } };
 
+/* xterm copies to and pastes from PRIMARY only, which no Windows program
+ * reads or sets, and sends Ctrl+Shift+C on as Ctrl+C. These are the keys of
+ * the other Linux terminals, and Windows' Shift+Insert. The name covers all of
+ * xterm's classes; a user's XTerm*VT100.translations (UXTerm for uxterm) is
+ * more specific and wins. */
+#define TERMINAL "*VT100.translations"
+static const char TERMINAL_KEYS[] = TERMINAL ":\t#override"
+    "\\n Ctrl Shift <Key>C: copy-selection(CLIPBOARD)"
+    "\\n Ctrl Shift <Key>V: insert-selection(CLIPBOARD)"
+    "\\n Shift <Key>Insert: insert-selection(CLIPBOARD)";
+
 /* A resource line's name: up to its first colon. */
 static char *resource_name(const char *line)
 {
@@ -95,7 +108,7 @@ static char *resource_name(const char *line)
     return colon ? g_strndup(line, colon - line) : g_strdup(line);
 }
 
-void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype)
+void dpi_set_resources(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype)
 {
     const char *name = "RESOURCE_MANAGER";
     xcb_intern_atom_reply_t *a = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, strlen(name), name), NULL);
@@ -119,9 +132,11 @@ void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype
         g_free(n);
     }
     GString *out = g_string_new(NULL);
+    bool own_keys = false; /* the user's, under the same name */
     for (guint i = 0; i < count; i++) {
         char *n = resource_name(lines[i]);
-        bool drop = !strcmp(n, "Xft.dpi");
+        bool drop = !strcmp(n, "Xft.dpi") || !strcmp(lines[i], TERMINAL_KEYS);
+        own_keys = own_keys || (!drop && !strcmp(n, TERMINAL));
         for (int k = 0; k < 3 && (cleartype || marked); k++)
             drop = drop || !strcmp(n, CLEARTYPE[k][0]);
         g_free(n);
@@ -132,6 +147,8 @@ void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype
     g_string_append_printf(out, "Xft.dpi:\t%d\n", dpi);
     for (int k = 0; k < 3 && cleartype; k++)
         g_string_append_printf(out, "%s:\t%s\n", CLEARTYPE[k][0], CLEARTYPE[k][1]);
+    if (!own_keys)
+        g_string_append_printf(out, "%s\n", TERMINAL_KEYS);
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, root, resources, XCB_ATOM_STRING, 8, out->len, out->str);
     xcb_flush(c);
     g_string_free(out, TRUE);

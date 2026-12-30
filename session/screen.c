@@ -17,7 +17,10 @@
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch powrprof-power-plans).
+ *    Control\Power in system.reg, Wine patch powrprof-power-plans). The times
+ *    of the power source in use apply: the kernel's uevents (a netlink socket,
+ *    no polling) say when a power supply changes, and plugging the charger in
+ *    or pulling it out applies the other times at once.
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
  *    screen is unlocked.
@@ -60,7 +63,9 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <linux/netlink.h>
 #include <sys/inotify.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #define DESKTOP_KEY "Control Panel\\Desktop"
@@ -81,22 +86,26 @@
 
 /* Settings and power ------------------------------------------------------ */
 
-bool on_batteries(void)
+#define POWER_SUPPLY "/sys/class/power_supply"
+
+/* Whether DIRECTORY's power supplies (sysfs' power_supply class) have a mains
+ * supply and none of them is online. */
+static bool on_batteries_in(const char *directory)
 {
     bool mains = false, online = false;
-    DIR *d = opendir("/sys/class/power_supply");
+    DIR *d = opendir(directory);
     if (!d)
         return false;
     struct dirent *e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.')
             continue;
-        char *type_path = g_strdup_printf("/sys/class/power_supply/%s/type", e->d_name);
+        char *type_path = g_strdup_printf("%s/%s/type", directory, e->d_name);
         char *type = read_text(type_path);
         g_free(type_path);
         if (type && !strcmp(g_strstrip(type), "Mains")) {
             mains = true;
-            char *online_path = g_strdup_printf("/sys/class/power_supply/%s/online", e->d_name);
+            char *online_path = g_strdup_printf("%s/%s/online", directory, e->d_name);
             char *value = read_text(online_path);
             g_free(online_path);
             if (value && !strcmp(g_strstrip(value), "1"))
@@ -107,6 +116,11 @@ bool on_batteries(void)
     }
     closedir(d);
     return mains && !online;
+}
+
+bool on_batteries(void)
+{
+    return on_batteries_in(POWER_SUPPLY);
 }
 
 static const char *string_value(GPtrArray *keys, const char *key, const char *name)
@@ -459,6 +473,9 @@ struct Screen {
     Proc *saver;            /* the screen saver's process */
     int watch;              /* inotify, -1 without */
     int watch_prefix, watch_ipc;
+    int uevents;            /* the kernel's uevents (netlink), -1 without */
+    char *power_supply;     /* sysfs' power_supply class */
+    bool dc;                /* on batteries, when batteries is -1 */
     char *sent;             /* the idle command idle-watch has */
     bool have_power;
     Power power;            /* the Power Options times it has */
@@ -491,6 +508,8 @@ Screen *screen_new(const ScreenConfig *c)
     s->dpms = c->dpms;
     s->win7 = c->win7;
     s->batteries = c->batteries;
+    s->power_supply = g_strdup(c->power_supply ? c->power_supply : POWER_SUPPLY);
+    s->uevents = -1;
     s->standby_wanted = c->standby;
     s->standby_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     s->agent_restarts = g_array_new(FALSE, FALSE, sizeof(double));
@@ -524,6 +543,61 @@ static void handle_standby(Screen *s);
 static void handle_idle(Screen *s);
 static void handle_agent(Screen *s);
 
+/* The kernel's uevents (as udev gets them), or -1. Each says what changed in
+ * which subsystem; they come when a device does, not on a timer. */
+static int uevent_socket(void)
+{
+    int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+    struct sockaddr_nl address = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+    if (fd >= 0 && bind(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+        close(fd);
+        fd = -1;
+    }
+    if (fd < 0)
+        printf("no uevents (%s): Power Options keep the power source of the logon\n", strerror(errno)), fflush(stdout);
+    return fd;
+}
+
+/* Whether a power supply changed in the uevents that came since the last call:
+ * the kernel's own (from port 0) with SUBSYSTEM=power_supply. A full queue
+ * (ENOBUFS) may have dropped one. */
+static bool power_supply_changed(Screen *s)
+{
+    bool changed = false;
+    char buffer[8192];
+    for (;;) {
+        struct sockaddr_nl from;
+        socklen_t length = sizeof(from);
+        ssize_t n = recvfrom(s->uevents, buffer, sizeof(buffer) - 1, 0, (struct sockaddr *)&from, &length);
+        if (n < 0) {
+            if (errno == ENOBUFS) {
+                changed = true;
+                continue;
+            }
+            return changed;
+        }
+        if (length != sizeof(from) || from.nl_pid != 0)
+            continue;
+        buffer[n] = 0;
+        for (char *field = buffer; field < buffer + n; field += strlen(field) + 1)
+            if (!strcmp(field, "SUBSYSTEM=power_supply"))
+                changed = true;
+    }
+}
+
+/* A power supply changed: when the machine went from mains to batteries or
+ * back, the other times of the scheme apply. A battery's own changes (its
+ * charge) change nothing. */
+static void power_changed(Screen *s)
+{
+    bool dc = on_batteries_in(s->power_supply);
+    if (dc == s->dc)
+        return;
+    s->dc = dc;
+    say(dc ? "running on batteries" : "plugged in");
+    apply_settings(s);
+}
+
 void screen_start(Screen *s)
 {
     if (s->started)
@@ -534,6 +608,10 @@ void screen_start(Screen *s)
     if (s->watch >= 0) {
         s->watch_prefix = inotify_add_watch(s->watch, s->prefix, IN_CLOSE_WRITE | IN_MOVED_TO);
         s->watch_ipc = inotify_add_watch(s->watch, s->ipc, IN_CLOSE_WRITE | IN_MOVED_TO);
+    }
+    if (s->batteries < 0) {
+        s->dc = on_batteries_in(s->power_supply);
+        s->uevents = uevent_socket();
     }
     if (s->idle_command)
         start_idle(s);
@@ -559,6 +637,8 @@ void screen_fds(Screen *s, GArray *fds)
 {
     if (s->watch >= 0)
         g_array_append_val(fds, s->watch);
+    if (s->uevents >= 0)
+        g_array_append_val(fds, s->uevents);
     Helper *h[5];
     int n;
     helpers(s, h, &n);
@@ -616,6 +696,8 @@ void screen_handle(Screen *s)
     changed_files(s, &registry, &request);
     if (registry)
         apply_settings(s);
+    if (s->uevents >= 0 && power_supply_changed(s))
+        power_changed(s);
     if (request && is_file(s->request)) {
         char *text = NULL;
         g_file_get_contents(s->request, &text, NULL, NULL);
@@ -710,6 +792,10 @@ void screen_close(Screen *s, void (*halt)(Proc **procs, int count))
         close(s->watch);
         s->watch = -1;
     }
+    if (s->uevents >= 0) {
+        close(s->uevents);
+        s->uevents = -1;
+    }
     unlink(s->lock_file);
     s->started = false;
 }
@@ -734,6 +820,7 @@ void screen_free(Screen *s)
     proc_free(s->sleeper);
     g_free(s->request);
     g_free(s->lock_file);
+    g_free(s->power_supply);
     g_free(s);
 }
 
@@ -760,7 +847,7 @@ static void apply_settings(Screen *s)
         return;
     }
     Power scheme;
-    if (!screen_power(s->prefix, s->batteries, s->win7, &scheme))
+    if (!screen_power(s->prefix, s->batteries < 0 ? s->dc : s->batteries, s->win7, &scheme))
         scheme = (Power){ s->dpms, 0, "suspend" };
     bool same = s->have_power && scheme.video == s->power.video && scheme.sleep == s->power.sleep &&
                 !strcmp(scheme.action, s->power.action);
@@ -1158,4 +1245,9 @@ static void halt_each(Proc **procs, int count)
 void screen_test_close(Screen *s)
 {
     screen_close(s, halt_each);
+}
+
+void screen_test_power_changed(Screen *s)
+{
+    power_changed(s);
 }

@@ -40,6 +40,7 @@
 #define XK_Escape 0xff1b
 #define XK_Delete 0xffff
 #define XK_Return 0xff0d
+#define XK_Home 0xff50
 #define XK_Left 0xff51
 #define XK_Up 0xff52
 #define XK_Right 0xff53
@@ -60,6 +61,7 @@
 #define US_POSITION 1
 #define P_POSITION 4
 #define P_MIN_SIZE 16
+#define P_MAX_SIZE 32
 #define ICON_PIXMAP_HINT 4
 #define ICON_MASK_HINT 32
 
@@ -81,7 +83,7 @@
 /* Keys besides letters, digits and F1-F24 that XP's hotkeys use with the Windows key. */
 static const struct { uint32_t keysym; int vk; } virtual_keys[] = {
     {XK_Tab, 0x09}, {XK_Pause, 0x13}, {XK_Break, 0x13}, {XK_space, 0x20}, {XK_Escape, 0x1b}, {XK_Return, 0x0d},
-    {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28},
+    {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28}, {XK_Home, 0x24},
 };
 
 /* The keyboard's volume keys (XF86AudioRaiseVolume, XF86AudioLowerVolume,
@@ -167,7 +169,7 @@ struct client
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
     X_(_MOTIF_WM_HINTS) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) \
-    X_(_NET_WM_USER_TIME) X_(_WIN4WINE_WAKE) X_(_NET_WM_PID)
+    X_(_NET_WM_USER_TIME) X_(_WIN4WINE_WAKE) X_(_NET_WM_PID) X_(_NET_WM_MOVERESIZE)
 
 static struct
 {
@@ -218,6 +220,23 @@ static struct
     xcb_window_t window;
     int button, px, py, x, y, width, height;
 } drag;
+
+#define EDGE_LEFT 1
+#define EDGE_RIGHT 2
+#define EDGE_TOP 4
+#define EDGE_BOTTOM 8
+
+/* A drag that a program asked for (_NET_WM_MOVERESIZE), 0 without one. Its
+ * pointer grab lasts until BUTTON is released, or without one (the program's
+ * own Move and Size commands) until the next click. */
+static struct
+{
+    xcb_window_t window;
+    int button, edges;        /* EDGE_*, 0 to move the window */
+    int px, py, rect[4];      /* the pointer and the window when it began */
+    int least[2], most[2];    /* the sizes the window allows */
+    int x, y, pending;        /* the pointer now, and whether the window has yet to follow */
+} program_drag;
 
 /* Keyboard */
 static xcb_keycode_t min_keycode, max_keycode;
@@ -2164,8 +2183,17 @@ static void icon_name(char *out, size_t size, xcb_window_t w, int small, const c
     snprintf(out, size, "icon-%x%s.%s", w, small ? "-small" : "", suffix);
 }
 
+static void end_program_drag(void)
+{
+    if (!program_drag.window) return;
+    program_drag.window = XCB_NONE;
+    program_drag.pending = 0;
+    xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
+}
+
 static void unmanage(xcb_window_t window_id)
 {
+    if (program_drag.window == window_id) end_program_drag();
     struct client *c = find_client(window_id);
     unsigned int before = restacks;
     xcb_window_t owner = XCB_NONE;
@@ -4005,8 +4033,8 @@ static void follow_frame(xcb_window_t frame_id, const struct values *values)
 
 /* Move a frame with its native client, the other way round.
  *
- * A client that moves itself (GTK drags its header bar so without
- * _NET_WM_MOVERESIZE) waited for the proxy to move the frame. Wine
+ * A client that moves itself (GTK dragged its header bar
+ * so before the WM knew _NET_WM_MOVERESIZE) waited for the proxy to move the frame. Wine
  * takes the frame's new position from the X server as from any WM. */
 static void follow_native(xcb_window_t native_id)
 {
@@ -4251,6 +4279,125 @@ static int wake_input_method(int wait)
     return wait < 0 || next - now < wait ? (int)(next - now) : wait;
 }
 
+/* Drag a window for the program that asks for it (_NET_WM_MOVERESIZE), as a
+ * press on a title bar or an edge that the program draws itself does. GTK's
+ * and Qt's programs can move their windows without the WM; Firefox cannot.
+ * Wine's windows have Win32's own loop (Wine patch winex11-external-own-move-loop).
+ *
+ * VALUES: the pointer's x and y, the direction (0 to 7 the edges clockwise
+ * from the top left, 8 move, 9 size and 10 move from the keyboard, 11 stop)
+ * and the button that is down. */
+static void start_program_drag(struct client *c, const uint32_t *values)
+{
+    static const uint8_t edges[] = {EDGE_LEFT | EDGE_TOP, EDGE_TOP, EDGE_RIGHT | EDGE_TOP, EDGE_RIGHT,
+                                    EDGE_RIGHT | EDGE_BOTTOM, EDGE_BOTTOM, EDGE_LEFT | EDGE_BOTTOM, EDGE_LEFT,
+                                    0, EDGE_RIGHT | EDGE_BOTTOM, 0};
+    uint32_t direction = values[2], button = values[3];
+    if (direction == 11)
+    {
+        if (c && program_drag.window == c->id) end_program_drag();
+        return;
+    }
+    if (!c || c->kind != KIND_NORMAL || direction > 10 || button > 5 || lock_window) return;
+    /* A maximized window stays where it is, as on XP. */
+    if (c->hidden || c->fullscreen || c->has_restore) return;
+    /* GTK 4 asks twice, both times with where the button went down: by the
+     * second time the window has moved, and would do so again. */
+    if (program_drag.window == c->id && program_drag.edges == edges[direction]) return;
+    end_program_drag();
+    drag.active = 0;
+    xcb_grab_pointer_reply_t *grab =
+        REPLY(grab_pointer, xcb_grab_pointer(conn, 0, root,
+                                             XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
+                                                 XCB_EVENT_MASK_POINTER_MOTION,
+                                             XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_NONE, XCB_NONE,
+                                             XCB_CURRENT_TIME));
+    int grabbed = grab && grab->status == XCB_GRAB_STATUS_SUCCESS;
+    free(grab);
+    if (!grabbed) return;
+    /* A quick click is over before its request comes: no release would end
+     * the drag. */
+    xcb_query_pointer_reply_t *pointer = REPLY(query_pointer, xcb_query_pointer(conn, root));
+    if (direction >= 9) button = 0;
+    else
+        for (uint32_t i = 1; !button && pointer && i <= 5; i++)
+            if (pointer->mask & XCB_BUTTON_MASK_1 << (i - 1)) button = i;
+    if (!pointer || (direction < 9 && (!button || !(pointer->mask & XCB_BUTTON_MASK_1 << (button - 1)))))
+    {
+        free(pointer);
+        xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
+        return;
+    }
+    program_drag.window = c->id;
+    program_drag.button = button;
+    program_drag.edges = edges[direction];
+    program_drag.x = pointer->root_x;
+    program_drag.y = pointer->root_y;
+    program_drag.px = button ? (int32_t)values[0] : pointer->root_x;
+    program_drag.py = button ? (int32_t)values[1] : pointer->root_y;
+    program_drag.pending = 1;
+    free(pointer);
+    memcpy(program_drag.rect, c->geometry, sizeof(program_drag.rect));
+    program_drag.least[0] = program_drag.least[1] = 1;
+    program_drag.most[0] = program_drag.most[1] = 32767;
+    const uint32_t *hints;
+    xcb_get_property_reply_t *r = normal_hints(c->id, &hints);
+    for (int i = 0; hints && i < 2; i++)
+    {
+        if (hints[0] & P_MIN_SIZE && (int32_t)hints[5 + i] > 0) program_drag.least[i] = hints[5 + i];
+        if (hints[0] & P_MAX_SIZE && (int32_t)hints[7 + i] > 0) program_drag.most[i] = hints[7 + i];
+        /* GNOME's Calculator is lower than the least height it gives, and
+         * goes back to that size each time. */
+        if (program_drag.least[i] > c->geometry[2 + i]) program_drag.least[i] = c->geometry[2 + i];
+        if (program_drag.most[i] < c->geometry[2 + i]) program_drag.most[i] = c->geometry[2 + i];
+    }
+    free(r);
+}
+
+/* Bring the window of a program's drag to the pointer, once for all the
+ * motion that has come since the last time. The pointer counts only inside
+ * the work area, where Windows keeps it: a title bar does not get lost under
+ * the taskbar. Returns what the proxy's files need (changes_bridge). */
+static int step_program_drag(void)
+{
+    struct client *c;
+    if (!program_drag.window || !program_drag.pending) return 0;
+    program_drag.pending = 0;
+    c = find_client(program_drag.window);
+    if (!c || c->hidden || c->fullscreen || c->has_restore)
+    {
+        end_program_drag();
+        return 0;
+    }
+    int at[4] = {program_drag.x, program_drag.y, 1, 1}, area[4], rect[4];
+    area_at(at, area);
+    for (int i = 0; i < 2; i++)
+    {
+        if (at[i] >= area[i] + area[2 + i]) at[i] = area[i] + area[2 + i] - 1;
+        if (at[i] < area[i]) at[i] = area[i];
+    }
+    int moved[2] = {at[0] - program_drag.px, at[1] - program_drag.py};
+    static const int before[2] = {EDGE_LEFT, EDGE_TOP}, after[2] = {EDGE_RIGHT, EDGE_BOTTOM};
+    memcpy(rect, program_drag.rect, sizeof(rect));
+    for (int i = 0; i < 2; i++)
+    {
+        if (!program_drag.edges) rect[i] += moved[i];
+        else if (program_drag.edges & (before[i] | after[i]))
+        {
+            int size = rect[2 + i] + (program_drag.edges & after[i] ? moved[i] : -moved[i]);
+            if (size > program_drag.most[i]) size = program_drag.most[i];
+            if (size < program_drag.least[i]) size = program_drag.least[i];
+            /* The other edge stays where it is. */
+            if (program_drag.edges & before[i]) rect[i] += rect[2 + i] - size;
+            rect[2 + i] = size;
+        }
+    }
+    if (!memcmp(rect, c->geometry, sizeof(rect))) return 0;
+    configure_rect(c, rect[0], rect[1], rect[2], rect[3]);
+    if (!c->hwnd) follow_native(c->id);
+    return 1;
+}
+
 static void handle_event(xcb_generic_event_t *ev)
 {
     uint8_t type = ev->response_type & 0x7f;
@@ -4277,6 +4424,7 @@ static void handle_event(xcb_generic_event_t *ev)
                 get_property(e->window, A._WIN4WINE_LOCK, XCB_GET_PROPERTY_TYPE_ANY, 1);
             if (r && r->type != XCB_ATOM_NONE) lock_window = e->window;
             free(r);
+            if (lock_window) end_program_drag(); /* it takes the pointer */
         }
         keep_lock();
         if (e->override_redirect && !in_list(overlays, overlay_count, e->window))
@@ -4432,7 +4580,11 @@ static void handle_event(xcb_generic_event_t *ev)
     {
         xcb_button_press_event_t *e = (void *)ev;
         left_shell.until = 0;
-        if (e->state & XCB_MOD_MASK_1 && e->event == root && e->child)
+        if (program_drag.window)
+        {
+            if (!program_drag.button) end_program_drag();
+        }
+        else if (e->state & XCB_MOD_MASK_1 && e->event == root && e->child)
         {
             struct client *child = find_client(e->child);
             if (child && child->kind == KIND_NORMAL)
@@ -4467,6 +4619,13 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_MOTION_NOTIFY:
     {
         xcb_motion_notify_event_t *e = (void *)ev;
+        if (program_drag.window)
+        {
+            program_drag.x = e->root_x;
+            program_drag.y = e->root_y;
+            program_drag.pending = 1;
+            break;
+        }
         if (!drag.active) break;
         int dx = e->root_x - drag.px, dy = e->root_y - drag.py;
         struct values values = {0};
@@ -4484,8 +4643,19 @@ static void handle_event(xcb_generic_event_t *ev)
         break;
     }
     case XCB_BUTTON_RELEASE:
+    {
+        xcb_button_release_event_t *e = (void *)ev;
         drag.active = 0;
+        if (program_drag.window && program_drag.button == e->detail)
+        {
+            program_drag.x = e->root_x;
+            program_drag.y = e->root_y;
+            program_drag.pending = 1;
+            step_program_drag();
+            end_program_drag();
+        }
         break;
+    }
     case XCB_KEY_PRESS:
     case XCB_KEY_RELEASE:
     {
@@ -4619,6 +4789,7 @@ static void handle_event(xcb_generic_event_t *ev)
             }
         }
         else if (e->type == A._NET_CLOSE_WINDOW) close_window(e->window);
+        else if (e->type == A._NET_WM_MOVERESIZE) start_program_drag(c, values);
         else if (e->type == A.WM_CHANGE_STATE && values[0] == 3)
         {
             if (c && c->kind == KIND_PROXY)
@@ -4767,7 +4938,7 @@ static void setup_wm(void)
             A._NET_WM_STATE, A._NET_WM_STATE_HIDDEN, A._NET_WM_STATE_MAXIMIZED_VERT,
             A._NET_WM_STATE_MAXIMIZED_HORZ, A._NET_WM_STATE_ABOVE, A._NET_WM_STATE_FULLSCREEN, A._NET_WM_WINDOW_TYPE,
             A._NET_WM_WINDOW_TYPE_DESKTOP, A._NET_WM_WINDOW_TYPE_DOCK, A._NET_WM_ICON, A._NET_FRAME_EXTENTS,
-            A._NET_CLOSE_WINDOW, A._NET_WM_STRUT, A._NET_WM_STRUT_PARTIAL,
+            A._NET_CLOSE_WINDOW, A._NET_WM_STRUT, A._NET_WM_STRUT_PARTIAL, A._NET_WM_MOVERESIZE,
         };
         set_property(root, A._NET_SUPPORTED, XCB_ATOM_ATOM, supported, ARRAY_SIZE(supported));
     }
@@ -4941,6 +5112,10 @@ static void run(void)
                 if (level > dirty) dirty = level;
             }
             free(e);
+        }
+        {
+            int level = step_program_drag();
+            if (level > dirty) dirty = level;
         }
         if (xcb_connection_has_error(conn)) fail("X connection lost");
         {

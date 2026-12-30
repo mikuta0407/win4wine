@@ -159,6 +159,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `services-query-dependencies` | services・sechost: `QueryServiceConfig` が、サービスの依存関係を返す（いつも空だった） | すべて |
 | `wbemprox-service-dependencies` | wbemprox: サービスの依存関係を WMI で答える（`Win32_DependentService`、`ASSOCIATORS OF` の `AssocClass`・`ResultClass`・`Role`）。`IWbemServices` を別のスレッドに渡せる。Windows 7 の「サービス」のプロパティの「依存関係」タブが使う | すべて |
 | `kernelbase-PathIsValidChar-letters` | kernelbase: `PathIsValidCharA`・`PathIsValidCharW` が、英字（A〜Z、a〜z）にはどのクラスでも 1 を返す（Windows 8.1 で測った。`tests/path-valid-char.c`）。前はクラスの値そのもの（484 なら 484）を返し、クラス 0 では 0 だった。Windows 8.1 の shell32 はパスの文字ごとに 484 で呼び、1 を待つ | すべて |
+| `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
+| `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -208,6 +210,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-external-layered-shadow` | win32u: 合成のない X11 では、`UpdateLayeredWindow` のウィンドウの半透明の影を描かない。前は黒い帯になっていた（Windows 7 の付箋、ペイントとワードパッドのリボンのメニュー）。全体が半透明の絵（ドラッグ中のアイコン）は今までどおり | 外部シェルの X11 のセッション（Wayland は影を合成する） |
 | `win32u-winex11-external-active-window-on-top` | win32u・winex11: アクティブになった窓を、Win32 の Z オーダーでも一番上にする（自分のダイアログは除く。デスクトップの窓は対象外）。画面で窓を上げるのはウィンドウ マネージャーだけで、Win32 の順は古いままだった。winex11 が Expose・EnterNotify・LeaveNotify から順を推測して窓を動かすのをやめ、実際のマウスの移動とクリックだけで直す。Win+D で戻した窓の順が変わっていた | 外部シェル |
 | `win32u-external-foreground-event` | win32u: スレッドのアクティブな窓のままだった窓が前面に戻ったときも、EVENT_SYSTEM_FOREGROUND を送る。セッションのプロキシがクリックを知らず、Win+D で古い順に戻すことがあった | 外部シェル |
+| `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 
@@ -241,6 +244,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-unplugged-monitor-windows` | win32u: モニターが無くなったら、その上にあった窓を残ったモニターの同じ位置へ移す（最大化した窓はその作業領域へ）。最小化した窓は、元に戻すときに移す。Linux の窓は bridge-wm が移す | 外部シェル |
 | `win32u-external-maximized-on-one-monitor` | win32u: 最大化した窓の枠の外側を、その窓のあるモニターの端で切る（Vista 以降の Windows と同じ。本物の XP と 2000 では隣に見えていた）。前はモニターが 2 台のとき、隣のモニターに 8 ピクセルほど見えていた（Linux の窓の枠も） | 外部シェル、モニター 2 台以上 |
 | `win32u-external-host-modes-saved` | win32u: Linux 側（`xrandr`、Linux の画面の設定、モニターの抜き差し）で変わったモードを、レジストリの保存された設定にも書く。Windows 2000 のタスクバーは保存されたモードへの変更にだけついていく（本物も同じ。ゲームなどの一時的な変更では動かない）ので、前は Linux 側で解像度を変えると元の位置に残った。画面を元に戻すゲーム（`ChangeDisplaySettings(NULL)`）も、前はセッションの始めの解像度に戻していた。プログラム自身の変更から 3 秒以内の知らせは数えない | 外部シェル |
+| `winex11-win32u-flush-direct-drawing` | win32u, winex11: 窓のサーフェスを持たない窓（Direct3D、OpenGL、WPF など）に GDI で描いたものを、プログラムが待ちに入るときに X サーバーへ送る。送る前の描画が残り、タイトル バーが描きかけになっていた。`tests/direct-drawing.c` で確かめた（LunaticOS L0013） | なし |
 
 ### `window`: ウィンドウの配置と動き
 
@@ -266,6 +270,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-winex11-external-maximize-in-one-step` | win32u・winex11: 最大化・復元した窓は、描き終わってから位置・大きさと中身をまとめて画面に出す。前は真っ白や描きかけの窓全体を 4〜5 回送っていた。待つのは `win32u-external-hold-unpainted-surface` と同じ 300 ms まで | 外部シェル |
 | `win32u-external-no-half-painted-window-at-setcursor` | win32u: カーソルを同じ形に設定し直しても、描く予定の残っている窓はまだ画面に出さない。ポインターの下で窓の大きさが変わると、描きかけの窓が一瞬見えていた（`tests/cursor-while-drawing.c`） | 外部シェル |
 | `win32u-winex11-external-live-border-drag` | win32u・winex11: 枠をドラッグして大きさを変えるとき、前の絵を新しい大きさに合わせてすぐ出す（枠とタイトルバーのボタンは新しい端に、間は隣の画素を延ばす）。縮めるときは絵が画面に出てから窓を縮め、それまで古い端は隠す。背景は描くときに消し、100 ms 描いていなければその場で描く。前は伸びた部分が描かれるまで白く、XP のフォルダーのサイドバーとロゴがちらついた。X サーバーでは（Xwayland を除く）、画面に見せる大きさとプログラムに知らせる大きさを分ける。画面には、最後に描いた絵をポインターの位置に合わせた大きさで 12 ms ごとに出し（プログラムが描いている途中でも）、プログラムには、前の大きさの処理が終わって 40 ms 後か、メッセージが無いときに知らせる。大きさを変えるとマウスの捕捉を放すプログラム（XP のタスク マネージャ）でも、枠が最後までポインターに付いてくる | 外部シェル |
+| `winex11-external-own-move-loop` | winex11: X11 のセッションでは、WM が `_NET_WM_MOVERESIZE` に応じるときも、Windows のプログラムの窓は Win32 の処理で動かし、大きさを変える（端への吸着と、枠と中身を一緒に動かす処理のため）。WM は、Firefox のように自分でタイトル バーを描く Linux のプログラムのために応じる（LunaticOS L0056） | あり |
 
 ### `text-gdi`: 文字と GDI の画素
 
@@ -619,6 +624,7 @@ winspool を CUPS のキュー、ジョブ、設定に合わせるものです�
 | `winspool-load-printers-outside-dllmain` | winspool: DLL の読み込み（DllMain）ではプリンターを読み込まず、別スレッドか最初のプリンターの呼び出しで 1 回だけ読み込む。前はローダーのロックを持ったまま、ほかのプロセスが持つミューテックスを無期限に待ち、CUPS の応答も待っていた（その間、ほかのスレッドは DLL を読み込めない）。読み込み直後の EnumPrinters の結果は前と同じ（`tests/print-list.c`）。`winspool-no-network-look-at-start` の続き | なし |
 | `winspool-cups-without-varargs` | winspool: `httpAssembleURIf` を使わず、`httpSetTimeout` は無くてもよいことにする。Box64 0.4.4 がこの 2 つを ARM64 の libcups に渡せず、CUPS を全く使えなかった（ARM64 で印刷できなかった） | なし |
 | `wineps-cff-outlines` | wineps: CFF の輪郭を持つ OpenType フォント（Noto Sans CJK など）の字を印刷する。前は `glyf` テーブルしか読まず、字が幅だけの空白になった（XP のメモ帳の既定のフォントがこのフォントで代用されると、白紙が出た） | なし |
+| `winspool-changed-queues-at-start` | winspool: ほかのプログラムがプリンターを読み込んだ後でも、CUPS のキューが変わっていれば、起動したプログラムが読み込み直す。印刷できるプログラムが動いている間は、足したプリンターが出ず、消したプリンターが残っていた。CUPS が答えないときは 0.5 秒で諦める（LunaticOS L0058） | なし |
 
 ### `settings`: シェルの設定を Linux へ
 
@@ -685,6 +691,7 @@ Windows のタスク マネージャーに、Linux のプロセス、アプリ�
 | `kernelbase-windows-codepage-names` | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
 | `conhost-external-shortcut-settings` | conhost・rundll32: ショートカットから開いたコンソールで、.lnk にあるコンソールの設定（フォント、色、レイアウトなど）を使う。プロパティの変更も、本物と同じく .lnk に保存する（XP・2000 は確認あり、Windows 7 は確認なし）。ReactOS の設定画面はショートカットを扱わないので、レジストリに保存したものを優先する | 外部シェル |
 | `conhost-external-raster-font-width` | conhost: コンソールのプロパティで選んだラスター フォントの幅を使う。前は高さしか見ず、英語版で 5x12・7x12・16x8 を選んでも、同じ高さのほかのフォントのままだった（日本語版は前と同じく MS ゴシックで描く） | 外部シェル |
+| `conhost-scroll-beyond-buffer` | conhost: `ScrollConsoleScreenBuffer` の範囲と移動先が画面バッファーからはみ出したら、文書のとおりに切り取る。前は失敗し、XP のコマンド プロンプトの `cls` で文字が消えなかった。`tests/console-scroll.c` で確かめた（LunaticOS L0055） | なし |
 
 ### `speed`: 速さ
 

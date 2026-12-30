@@ -210,7 +210,8 @@ type Merge struct {
 	Same     bool      // Old and New are the same shell's: an update of its template
 	Owned    func(path string) bool
 
-	carried []string // the extensions whose program the user or an installer chose
+	repaired bool     // a value of Wine's gave way to the shell's
+	carried  []string // the extensions whose program the user or an installer chose
 }
 
 // Run gives the prefix's new registry and what to save for the shell that is
@@ -285,6 +286,10 @@ func (m *Merge) key(path string, result, saved *Registry) {
 		c, cOK := m.Current.get(path, name)
 		o, oOK := m.Old.get(path, name)
 		n, nOK := m.New.get(path, name)
+		if nOK && m.wines(m.Current, path, name) {
+			c, cOK = o, oOK
+			m.repaired = true
+		}
 		var v Value
 		var ok bool
 		switch {
@@ -313,7 +318,7 @@ func (m *Merge) key(path string, result, saved *Registry) {
 			}
 			v, ok = n, nOK
 			if m.Saved != nil {
-				if s, sOK := m.Saved.get(path, name); sOK && (name != exists || !nOK || s.Data == goneKey) {
+				if s, sOK := m.Saved.get(path, name); sOK && (name != exists || !nOK || s.Data == goneKey) && !(nOK && m.wines(m.Saved, path, name)) {
 					v, ok = s, s.Data != gone && s.Data != goneKey
 				}
 			}
@@ -333,6 +338,40 @@ func (m *Merge) key(path string, result, saved *Registry) {
 	if found {
 		result.set(path, exists, keyValue, like)
 	}
+}
+
+// wines tells whether R's value NAME is Wine's where the next shell has its own
+// (see wineClass); a class's threading model goes with its file.
+func (m *Merge) wines(r *Registry, path, name string) bool {
+	if name == `"threadingmodel"` {
+		name = "@"
+	}
+	v, _ := r.get(path, name)
+	n, _ := m.New.get(path, name)
+	return v.Data != n.Data && wineClass(path, v.Data)
+}
+
+// wineClass tells whether DATA, a value of the class or interface at PATH, is
+// what Wine registers for its own shell DLLs: their full path, a text in them,
+// or the proxy of its actxprxy.dll. Where a template has another value, that is
+// the shell's, which its stage puts over Wine's after each update; Wine's is in
+// the prefix when Wine updated that by itself, and is nobody's choice.
+func wineClass(path, data string) bool {
+	path, ok := strings.CutPrefix(path, `software\\classes\\`)
+	if !ok {
+		return false
+	}
+	path = strings.TrimPrefix(path, `wow6432node\\`)
+	if strings.HasPrefix(path, `interface\\`) {
+		return strings.EqualFold(text(data), "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}")
+	}
+	file, ok := strings.CutPrefix(strings.TrimPrefix(strings.ToLower(text(data)), "@"), `c:\windows\`)
+	if !ok || !strings.HasPrefix(path, `clsid\\`) {
+		return false
+	}
+	dir, name, _ := strings.Cut(file, `\`)
+	name, _, _ = strings.Cut(name, ",")
+	return (dir == "system32" || dir == "syswow64") && (name == "shell32.dll" || name == "browseui.dll" || name == "shdocvw.dll")
 }
 
 // extension tells whether PATH is the key of a file name extension's class.
