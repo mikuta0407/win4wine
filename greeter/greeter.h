@@ -27,9 +27,12 @@ typedef struct {
     gboolean *(*caret)(void);           /* the caret that blinks now, or NULL */
     /* A key by its X keysym name, with the character it types (0 for none). */
     void (*key)(const char *name, gunichar character, unsigned int state);
+    void (*shift)(gboolean down);       /* a Shift key; or NULL */
     gboolean (*motion)(int x, int y);   /* the pointer moved; whether it is now a hand. Or NULL */
     void (*press)(int x, int y);        /* the left button */
     void (*release)(int x, int y);
+    void (*wheel)(int step);            /* -1 up, 1 down; or NULL */
+    gboolean (*held)(void);             /* the left button stays down: whether to go on. Or NULL */
     void (*resized)(void);              /* or NULL */
     LdmCallbacks ldm;
 } GreeterScreen;

@@ -443,6 +443,7 @@ func XPDefaults(assets, prefix, wine string) {
 			must(pyshutil.CopyFile(filepath.Join(media, wav.Name()), filepath.Join(target, wav.Name())))
 		}
 	}
+	must(xputil.StageHelp(filepath.Join(assets, "help"), filepath.Join(prefix, "drive_c")))
 	// Every class XP's shell32 registers itself (its REGINST: Namespace Walker for
 	// the picture viewer, ...), then XP_CLASSES from the other DLLs over them.
 	shell32 := filepath.Join(assets, "system32/shell32.dll")

@@ -1,0 +1,160 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] riched20: apply the line spacing of \sl to the rows
+
+Purpose: help texts and RTF documents get the line pitch that they ask for.
+XP behavior: \sl400 (at least) and \sl-400 (exactly) make lines of 27 pixels
+at 96 DPI, with the added space above the text, also above the first line;
+\sl100 changes nothing; \sl-160 makes lines of 11 pixels, cut at the top;
+\sl480\slmult1 doubles the height of a line, with the added space below.
+Wine before: the reader stored a negative height for "exactly", 240 times too
+much for a multiple, and the layout added a spacing between lines that was
+computed but had no effect for these rules.
+Change: the reader stores what PARAFORMAT2 documents (dyLineSpacing in twips
+for the rules 3 and 4, in 20ths of a line for 5), \sl0 is single spacing, and
+each row's ascent or descent takes the difference.
+Evidence: tests/richedit-lines.c, all PASS with Windows XP SP3's own
+riched20.dll and with this change. Wine's own riched20 tests (editor, richole)
+give the same results as before.
+Scope: all programs; paragraphs with a line spacing.
+Upstream: good: documented behaviour, with a probe.
+---
+ dlls/riched20/editor.c | 13
+ dlls/riched20/wrap.c   | 62
+ 2 files changed, 45 insertions(+), 30 deletions(-)
+
+diff --git a/dlls/riched20/editor.c b/dlls/riched20/editor.c
+index 18bba393..cf62897e 100644
+--- a/dlls/riched20/editor.c
++++ b/dlls/riched20/editor.c
+@@ -739,15 +739,22 @@ void ME_RTFParAttrHook(RTF_Info *info)
+       info->fmt.dyLineSpacing = info->rtfParam;
+       info->fmt.bLineSpacingRule = 3;
+     }
+-    else
++    else if (info->rtfParam)
+     {
+-      info->fmt.dyLineSpacing = info->rtfParam;
++      info->fmt.dyLineSpacing = -info->rtfParam;
+       info->fmt.bLineSpacingRule = 4;
+     }
++    else
++    {
++      info->fmt.dyLineSpacing = 0;
++      info->fmt.bLineSpacingRule = 0;
++    }
+     break;
+   case rtfSpaceMultiply:
++    /* \\sl is in 240ths of a line then, and dyLineSpacing in 20ths */
++    if (!info->rtfParam || !info->fmt.bLineSpacingRule) break;
+     info->fmt.dwMask |= PFM_LINESPACING;
+-    info->fmt.dyLineSpacing = info->rtfParam * 20;
++    info->fmt.dyLineSpacing /= 12;
+     info->fmt.bLineSpacingRule = 5;
+     break;
+   case rtfParBullet:
+diff --git a/dlls/riched20/wrap.c b/dlls/riched20/wrap.c
+index 6a56e77d..5096b4e1 100644
+--- a/dlls/riched20/wrap.c
++++ b/dlls/riched20/wrap.c
+@@ -282,6 +282,40 @@ static void layout_row( ME_Run *start, ME_Run *last )
+     if (vis_to_log != buf) free( vis_to_log );
+ }
+ 
++/* The line spacing of the paragraph, on the height of a row. As native
++ * riched20 does, "at least" and "exactly" change the row above its text, and
++ * a multiple changes it below. */
++static void apply_line_spacing( ME_WrapContext *wc, int *ascent, int *descent )
++{
++    const PARAFORMAT2 *fmt = &wc->para->fmt;
++    int height = *ascent + *descent, spacing;
++
++    if (!(fmt->dwMask & PFM_LINESPACING) || !height) return;
++
++    switch (fmt->bLineSpacingRule)
++    {
++    case 0:
++        break;
++    case 1:
++        *descent += height / 2;
++        break;
++    case 2:
++        *descent += height;
++        break;
++    case 3:
++    case 4:
++        spacing = (ME_twips2pointsY( wc->context, 2 * fmt->dyLineSpacing ) + 1) / 2;  /* rounded */
++        if (spacing > height || (fmt->bLineSpacingRule == 4 && spacing > 0))
++            *ascent += spacing - height;
++        break;
++    case 5:
++        if (fmt->dyLineSpacing > 0) *descent += height * fmt->dyLineSpacing / 20 - height;
++        break;
++    default:
++        FIXME( "Unsupported spacing rule value %d\n", fmt->bLineSpacingRule );
++    }
++}
++
+ static void ME_InsertRowStart( ME_WrapContext *wc, ME_Run *last )
+ {
+     ME_Run *run;
+@@ -328,6 +362,7 @@ static void ME_InsertRowStart( ME_WrapContext *wc, ME_Run *last )
+         if (run == wc->pRowStart) break;
+     }
+ 
++    apply_line_spacing( wc, &ascent, &descent );
+     wc->para->nWidth = max( wc->para->nWidth, width );
+     row = row_create( ascent + descent, ascent, width );
+     if (wc->context->editor->bEmulateVersion10 && /* v1.0 - 3.0 */
+@@ -667,29 +702,6 @@ static ME_Run *ME_WrapHandleRun( ME_WrapContext *wc, ME_Run *run )
+   return run_next( run );
+ }
+ 
+-static int ME_GetParaLineSpace(ME_Context* c, ME_Paragraph* para)
+-{
+-  int   sp = 0, ls = 0;
+-  if (!(para->fmt.dwMask & PFM_LINESPACING)) return 0;
+-
+-  /* FIXME: how to compute simply the line space in ls ??? */
+-  /* FIXME: does line spacing include the line itself ??? */
+-  switch (para->fmt.bLineSpacingRule)
+-  {
+-  case 0:       sp = ls; break;
+-  case 1:       sp = (3 * ls) / 2; break;
+-  case 2:       sp = 2 * ls; break;
+-  case 3:       sp = ME_twips2pointsY(c, para->fmt.dyLineSpacing); if (sp < ls) sp = ls; break;
+-  case 4:       sp = ME_twips2pointsY(c, para->fmt.dyLineSpacing); break;
+-  case 5:       sp = para->fmt.dyLineSpacing / 20; break;
+-  default: FIXME("Unsupported spacing rule value %d\n", para->fmt.bLineSpacingRule);
+-  }
+-  if (c->editor->nZoomNumerator == 0)
+-    return sp;
+-  else
+-    return sp * c->editor->nZoomNumerator / c->editor->nZoomDenominator;
+-}
+-
+ static void ME_PrepareParagraphForWrapping( ME_TextEditor *editor, ME_Context *c, ME_Paragraph *para )
+ {
+     ME_DisplayItem *p;
+@@ -836,7 +848,6 @@ static void ME_WrapTextParagraph( ME_TextEditor *editor, ME_Context *c, ME_Parag
+   ME_Run *run;
+   ME_WrapContext wc;
+   int border = 0;
+-  int linespace = 0;
+ 
+   if (!(para->nFlags & MEPF_REWRAP)) return;
+ 
+@@ -907,14 +918,11 @@ static void ME_WrapTextParagraph( ME_TextEditor *editor, ME_Context *c, ME_Parag
+     if (para->fmt.wBorders & 4) wc.pt.y += border;
+   }
+ 
+-  linespace = ME_GetParaLineSpace( c, para );
+-
+   ME_BeginRow( &wc );
+   run = para_first_run( para );
+   while (run)
+   {
+     run = ME_WrapHandleRun( &wc, run );
+-    if (wc.nRow && run == wc.pRowStart) wc.pt.y += linespace;
+   }
+   ME_WrapEndParagraph( &wc );
+   if (!(para->fmt.dwMask & PFM_TABLE && para->fmt.wEffects & PFE_TABLE) &&

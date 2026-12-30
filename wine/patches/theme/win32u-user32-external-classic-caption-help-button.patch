@@ -1,0 +1,168 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32: draw and track the help button of a classic caption
+
+Purpose: dialogs of Windows 2000, of XP's Windows Classic look and of
+ReactOS have their "?" button.
+XP and 2000 behavior: with the classic look too, a dialog with
+WS_EX_CONTEXTHELP and neither a minimize nor a maximize box has a help button
+left of the close button, of the same size and two pixels from it.
+Wine before: uxtheme draws it with a visual style
+(uxtheme-external-caption-help-button); the classic caption had none and
+reported HTCAPTION there.
+Change: win32u draws the button and reports HTHELP; user32's press tracking
+draws it pushed when there is no visual style.
+Evidence: the button beside the close button in Display Properties has the
+pixels of the reference Windows 2000 SP4 machine's.
+Scope: only with WIN4WINE_EXTERNAL_SHELL.
+Upstream: not as is: Wine does not give dialogs WS_EX_CONTEXTHELP.
+---
+ dlls/user32/defwnd.c | 30
+ dlls/win32u/defwnd.c | 37
+ 2 files changed, 61 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/user32/defwnd.c b/dlls/user32/defwnd.c
+index 1a188f0c..a41cf0f8 100644
+--- a/dlls/user32/defwnd.c
++++ b/dlls/user32/defwnd.c
+@@ -94,15 +94,15 @@ static void external_shell_refresh_theme(void)
+ }
+ 
+ /* Optional Window-part renderer provided by Wine's own uxtheme. */
+-static void external_shell_draw_nonclient( HWND hwnd, HDC dc )
++static BOOL external_shell_draw_nonclient( HWND hwnd, HDC dc )
+ {
+     HMODULE theme;
+     BOOL (WINAPI *draw)(HWND, HDC);
+-    if (!win4wine_external_shell()) return;
++    if (!win4wine_external_shell()) return FALSE;
+     theme = GetModuleHandleW( L"uxtheme.dll" );
+     if (!theme) theme = LoadLibraryW( L"uxtheme.dll" );
+     draw = theme ? (void *)GetProcAddress( theme, "Win4WineDrawNonClient" ) : NULL;
+-    if (draw) draw( hwnd, dc );
++    return draw && draw( hwnd, dc );
+ }
+ 
+ /* RDW_FRAME sends WM_NCPAINT even when only client pixels or the side and
+@@ -261,6 +261,24 @@ static void external_shell_nonclient_mouse( HWND hwnd, UINT msg )
+     }
+ }
+ 
++static void external_shell_draw_help( HWND hwnd, BOOL pressed )
++{
++    TITLEBARINFO info = {sizeof(info)};
++    RECT window, rect;
++    HDC dc;
++
++    if (external_shell_draw_nonclient( hwnd, NULL )) return;
++    /* the classic caption: where win32u draws the button */
++    if (!NtUserGetTitleBarInfo( hwnd, &info ) || !(dc = NtUserGetWindowDC( hwnd ))) return;
++    GetWindowRect( hwnd, &window );
++    rect.right = info.rcTitleBar.right - window.left - GetSystemMetrics( SM_CXSIZE ) - 2;
++    rect.left = rect.right + 2 - GetSystemMetrics( SM_CXSIZE );
++    rect.top = info.rcTitleBar.top - window.top + 2;
++    rect.bottom = rect.top + GetSystemMetrics( SM_CYSIZE ) - 4;
++    DrawFrameControl( dc, &rect, DFC_CAPTION, DFCS_CAPTIONHELP | (pressed ? DFCS_PUSHED : 0) );
++    NtUserReleaseDC( hwnd, dc );
++}
++
+ /* The caption's help button: track the press like the other caption buttons,
+  * then enter XP's context help mode, where the next click on a control sends
+  * it WM_HELP. Wine's default window procedure has neither. */
+@@ -271,7 +289,7 @@ static void external_shell_track_help( HWND hwnd )
+ 
+     if (!win4wine_external_shell()) return;
+     NtUserSetCapture( hwnd );
+-    external_shell_draw_nonclient( hwnd, NULL );
++    external_shell_draw_help( hwnd, TRUE );
+     for (;;)
+     {
+         if (!GetMessageW( &msg, 0, WM_MOUSEFIRST, WM_MOUSELAST )) break;
+@@ -280,10 +298,10 @@ static void external_shell_track_help( HWND hwnd )
+         if (msg.message != WM_MOUSEMOVE) continue;
+         previous = pressed;
+         pressed = SendMessageW( hwnd, WM_NCHITTEST, 0, MAKELPARAM( msg.pt.x, msg.pt.y ) ) == HTHELP;
+-        if (pressed != previous) external_shell_draw_nonclient( hwnd, NULL );
++        if (pressed != previous) external_shell_draw_help( hwnd, pressed );
+     }
+     NtUserReleaseCapture();
+-    external_shell_draw_nonclient( hwnd, NULL );
++    external_shell_draw_help( hwnd, FALSE );
+     if (pressed) SendMessageW( hwnd, WM_SYSCOMMAND, SC_CONTEXTHELP, MAKELPARAM( msg.pt.x, msg.pt.y ) );
+ }
+ 
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 75b04fc0..c4d77caf 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1820,6 +1820,7 @@ static void draw_caption_button( HWND hwnd, HDC dc, RECT *rect, UINT flags )
+     case DFCS_CAPTIONMIN: type = CAPTION_MIN_BUTTON; break;
+     case DFCS_CAPTIONMAX: type = CAPTION_MAX_BUTTON; break;
+     case DFCS_CAPTIONRESTORE: type = CAPTION_RESTORE_BUTTON; break;
++    case DFCS_CAPTIONHELP: type = MENU_HELP_BUTTON; break;
+     default: draw_frame_caption(dc, rect, flags); return;
+     }
+     draw_menu_button(hwnd, dc, rect, type, !!(flags & DFCS_PUSHED), !!(flags & DFCS_INACTIVE));
+@@ -1981,6 +1982,27 @@ static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+     draw_caption_button( hwnd, hdc, &rect, flags );
+ }
+ 
++/* win4wine: a dialog's caption has a help button, in the place of the maximize
++ * button. user32 tracks its press. */
++static BOOL has_help_button( DWORD style, DWORD ex_style )
++{
++    return (style & WS_SYSMENU) && !(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) &&
++           (ex_style & WS_EX_CONTEXTHELP) && !(ex_style & WS_EX_TOOLWINDOW) && win4wine_external_shell();
++}
++
++static void draw_help_button( HWND hwnd, HDC hdc, DWORD style, DWORD ex_style )
++{
++    RECT rect;
++
++    get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
++    rect.right -= get_system_metrics( SM_CXSIZE );
++    rect.left = rect.right - get_system_metrics( SM_CXSIZE );
++    rect.bottom = rect.top + get_system_metrics( SM_CYSIZE ) - 2;
++    rect.top += 2;
++    rect.right -= 2;
++    draw_caption_button( hwnd, hdc, &rect, DFCS_CAPTIONHELP );
++}
++
+ static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
+                              DWORD  ex_style, BOOL active )
+ {
+@@ -2030,6 +2052,11 @@ static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
+             draw_min_button( hwnd, hdc, FALSE, !(style & WS_MINIMIZEBOX) );
+             r.right -= get_system_metrics( SM_CXSIZE ) + 1;
+         }
++        else if (has_help_button( style, ex_style ))
++        {
++            draw_help_button( hwnd, hdc, style, ex_style );
++            r.right -= get_system_metrics( SM_CXSIZE ) + 1;
++        }
+     }
+ 
+     len = get_window_text( hwnd, buffer, ARRAY_SIZE( buffer ));
+@@ -2557,6 +2584,11 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+                     rects.window.left += get_system_metrics( SM_CXSIZE );
+                     if (pt.x < rects.window.left) return HTMINBUTTON;
+                 }
++                else if (has_help_button( style, ex_style ))
++                {
++                    rects.window.left += get_system_metrics( SM_CXSIZE );
++                    if (pt.x < rects.window.left) return HTHELP;
++                }
+             }
+             else
+             {
+@@ -2585,6 +2617,11 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+                     rects.window.right -= get_system_metrics( SM_CXSIZE );
+                     if (pt.x > rects.window.right) return HTMINBUTTON;
+                 }
++                else if (has_help_button( style, ex_style ))
++                {
++                    rects.window.right -= get_system_metrics( SM_CXSIZE );
++                    if (pt.x > rects.window.right) return HTHELP;
++                }
+             }
+             return HTCAPTION;
+         }

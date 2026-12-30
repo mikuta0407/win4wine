@@ -79,3 +79,22 @@ func TestANSICodePage(t *testing.T) {
 		t.Errorf("ANSICodePage without TXTSETUP.SIF = %d, want 0", got)
 	}
 }
+
+func TestHelpFiles(t *testing.T) {
+	layout := filepath.Join(t.TempDir(), "LAYOUT.INF")
+	text := "[SourceDisksFiles]\r\n" +
+		"display.hlp = 1,,25515,,,,,21,0,0\r\n" +
+		"sysrestr.hlp = 1,,1000,,,,,21,0,0,sysrestore.hlp\r\n" +
+		"access.hlp = 1,,34032,,,,,,3,3\r\n" +
+		"display.chm = 1,,46969,,,,,21,0,0\r\n"
+	if err := os.WriteFile(layout, []byte(text), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for name, target := range HelpFiles([]string{layout}).All() {
+		got[name] = target
+	}
+	if len(got) != 2 || got["display.hlp"] != "display.hlp" || got["sysrestr.hlp"] != "sysrestore.hlp" {
+		t.Errorf("HelpFiles: %v", got)
+	}
+}

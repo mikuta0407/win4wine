@@ -2,8 +2,8 @@
 """session/dpi.c: the prefix's LogPixels and font smoothing, and the settings Linux applications get from them.
 
 With DISPLAY set (Xvfb is enough), also checks that Xft.dpi, and with
-ClearType Xft.rgba, land in the root window's resources next to the ones
-already there."""
+ClearType Xft.rgba, and xterm's copy and paste keys land in the root window's
+resources next to the ones already there."""
 import os
 from pathlib import Path
 import sys
@@ -21,7 +21,7 @@ lib.dpi_prefix_cleartype.argtypes = [ctypes.c_char_p]
 lib.dpi_prefix_cleartype.restype = ctypes.c_bool
 lib.dpi_environment.restype = ctypes.POINTER(ctypes.c_char_p)
 lib.dpi_environment.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_bool]
-lib.dpi_set_xft.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_bool]
+lib.dpi_set_resources.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_bool]
 
 
 class dpi:
@@ -50,13 +50,13 @@ class dpi:
         return result
 
     @staticmethod
-    def set_xft(d, value, cleartype=False):
+    def set_resources(d, value, cleartype=False):
         xcb = ctypes.CDLL('libxcb.so.1')
         xcb.xcb_connect.restype = ctypes.c_void_p
         xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
         d.sync()  # what the test set first, on its own connection
         connection = xcb.xcb_connect(None, None)
-        lib.dpi_set_xft(connection, d.screen().root.id, value, cleartype)
+        lib.dpi_set_resources(connection, d.screen().root.id, value, cleartype)
         xcb.xcb_get_input_focus_reply.restype = ctypes.c_void_p
         ctypes.CDLL(None).free(ctypes.c_void_p(xcb.xcb_get_input_focus_reply(
             connection, xcb.xcb_get_input_focus(connection), None)))  # done before the test reads
@@ -148,8 +148,12 @@ class Environment(unittest.TestCase):
         self.assertEqual(dpi.environment(192, wayland=True)['XCURSOR_SIZE'], '64')
 
 
+KEYS = ('*VT100.translations:\t#override\\n Ctrl Shift <Key>C: copy-selection(CLIPBOARD)'
+        '\\n Ctrl Shift <Key>V: insert-selection(CLIPBOARD)\\n Shift <Key>Insert: insert-selection(CLIPBOARD)')
+
+
 @unittest.skipUnless(os.environ.get('DISPLAY'), 'needs an X display')
-class XftDpi(unittest.TestCase):
+class Resources(unittest.TestCase):
     def test_merge(self):
         from Xlib import Xatom, display
         d = display.Display()
@@ -162,18 +166,22 @@ class XftDpi(unittest.TestCase):
             return (value.decode() if isinstance(value, bytes) else value).splitlines()
         try:
             root.change_property(atom, Xatom.STRING, 8, b'*customization:\t-color\nXft.dpi:\t96\n')
-            dpi.set_xft(d, 144)
-            self.assertEqual(resources(), ['*customization:\t-color', 'Xft.dpi:\t144'])
-            dpi.set_xft(d, 120, cleartype=True)
+            dpi.set_resources(d, 144)
+            self.assertEqual(resources(), ['*customization:\t-color', 'Xft.dpi:\t144', KEYS])
+            dpi.set_resources(d, 120, cleartype=True)
             self.assertEqual(resources(), ['*customization:\t-color', 'Xft.dpi:\t120', 'Xft.rgba:\trgb',
-                                           'Xft.lcdfilter:\tlcddefault', 'win4wine.cleartype:\t1'])
+                                           'Xft.lcdfilter:\tlcddefault', 'win4wine.cleartype:\t1', KEYS])
             # A later session with standard smoothing on the same server takes them back ...
-            dpi.set_xft(d, 96)
-            self.assertEqual(resources(), ['*customization:\t-color', 'Xft.dpi:\t96'])
+            dpi.set_resources(d, 96)
+            self.assertEqual(resources(), ['*customization:\t-color', 'Xft.dpi:\t96', KEYS])
             # ... but not the user's own.
             root.change_property(atom, Xatom.STRING, 8, b'Xft.rgba:\tbgr\n')
-            dpi.set_xft(d, 96)
-            self.assertEqual(resources(), ['Xft.rgba:\tbgr', 'Xft.dpi:\t96'])
+            dpi.set_resources(d, 96)
+            self.assertEqual(resources(), ['Xft.rgba:\tbgr', 'Xft.dpi:\t96', KEYS])
+            # The user's own keys for xterm stay, and ours are not added.
+            root.change_property(atom, Xatom.STRING, 8, b'*VT100.translations:\t#override\n')
+            dpi.set_resources(d, 96)
+            self.assertEqual(resources(), ['*VT100.translations:\t#override', 'Xft.dpi:\t96'])
         finally:
             if saved:
                 root.change_property(atom, Xatom.STRING, 8, saved.value)

@@ -38,3 +38,18 @@ func VersionPE(langid uint32) []byte {
 	directory(0x30, langid, 0x48) // a data entry
 	return data
 }
+
+// FilePE is VersionPE with resource data: a VS_FIXEDFILEINFO with the file
+// version VERSION, as media.FileVersion reads it.
+func FilePE(langid uint32, version [4]uint16) []byte {
+	data := VersionPE(langid)
+	put32 := func(at int, v uint32) { binary.LittleEndian.PutUint32(data[at:], v) }
+	put32(0x200+0x48, 0x1000+0x80) // the data's RVA
+	put32(0x200+0x4c, 40+52)       // and size
+	info := 0x200 + 0x80 + 40      // behind VS_VERSIONINFO's header and key
+	put32(info, 0xFEEF04BD)
+	put32(info+4, 0x10000)
+	put32(info+8, uint32(version[0])<<16|uint32(version[1]))
+	put32(info+12, uint32(version[2])<<16|uint32(version[3]))
+	return data
+}

@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost: Use the width of the raster font chosen
+
+Purpose: 5x12, 7x12 and 16x8, chosen in a console's Properties, are the fonts
+that the console draws with.
+Windows behavior: the raster fonts are listed by width and height, several
+with the same height, and the one chosen is used.
+Wine before: only the height counted. A font of the current height was taken
+for the current one, and the font was asked for without a width.
+Change: the width is compared, and for Terminal the font is asked for with its
+width and OEM_CHARSET (win32u-external-oem-raster-fonts).
+Evidence: English Windows XP SP3's console.dll in its own property sheet; the
+fonts' sizes are in the headers of its .fon files.
+Not done: Japanese consoles draw the raster fonts with MS Gothic, as before.
+Scope: the external shells.
+---
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -1045,6 +1045,7 @@
+ 
+     if (console->window->font && !cell_height && !console->window->pad_top && !console->window->pad_bottom &&
+         logfont->lfHeight == console->active->font.height &&
++        (!logfont->lfWidth || logfont->lfWidth == console->active->font.width) &&
+         logfont->lfWeight == console->active->font.weight &&
+         !logfont->lfItalic && !logfont->lfUnderline && !logfont->lfStrikeOut &&
+         console->active->font.face_len == wcslen( logfont->lfFaceName ) &&
+@@ -1209,6 +1210,12 @@
+         height = 2 * width;
+     }
+     fill_logfont( &lf, face_name, face_name_size, height, weight );
++    if (width && win4wine_external_shell() && !wcsicmp( lf.lfFaceName, L"Terminal" ))
++    {
++        /* The raster fonts have several widths for a height. */
++        lf.lfWidth = width;
++        lf.lfCharSet = OEM_CHARSET;
++    }
+ 
+     set_console_font_cell( console, &lf, cell_height );
+ }

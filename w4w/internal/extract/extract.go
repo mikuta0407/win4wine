@@ -210,12 +210,13 @@ func filesMap() *omap.Map[string, string] {
 // westernFonts: Western XP fonts where Japanese XP uses MS UI Gothic: the
 // Luna theme's Franklin Gothic Medium (Start panel), the Welcome screen's
 // Arial with its bold and italic faces, Microsoft Sans Serif behind MS Shell
-// Dlg, and the console's raster Terminal fonts, which Wine does not have.
+// Dlg, and the console's fonts: Lucida Console and the raster Terminal fonts,
+// which Wine does not have.
 // With them, the bitmap fonts that font.inf installs for the code page
 // (Font.CP437.96 and .120): Display Properties' Large size (120 DPI)
 // switches the system, fixed and OEM fonts to the 120 DPI ones.
 var westernFonts = group("fonts", "framd.ttf", "framdit.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf",
-	"micross.ttf", "vgaoem.fon", "vgafix.fon", "vgasys.fon", "8514oem.fon", "8514fix.fon", "8514sys.fon",
+	"micross.ttf", "lucon.ttf", "vgaoem.fon", "vgafix.fon", "vgasys.fon", "8514oem.fon", "8514fix.fon", "8514sys.fon",
 	"coure.fon", "courf.fon", "serife.fon", "seriff.fon", "smalle.fon", "smallf.fon", "sserife.fon",
 	"sseriff.fon", "dosapp.fon", "cga40woa.fon", "cga80woa.fon", "ega40woa.fon", "ega80woa.fon")
 
@@ -241,13 +242,30 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi", "search", "boot"}
+	"midi", "search", "boot", HelpGroup}
+
+// HelpGroup holds the .hlp files (HelpFiles). setup.sh leaves it out when the
+// medium is gone: only the help of the dialogs needs it.
+const HelpGroup = "help"
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
 // LAYOUT.INF is in the medium's ANSI code page, and so are the names in it
 // (a Simplified Chinese medium names its sounds in Chinese).
 func mediaFiles(paths []string) *omap.Map[string, string] {
+	return installedFiles(paths, "26", ".wav")
+}
+
+// HelpFiles are Windows Help's files, what LAYOUT.INF installs into
+// %windir%\Help (directory 21, on Windows 2000 as well): "What's This?" in the
+// dialogs shows their topics.
+func HelpFiles(paths []string) *omap.Map[string, string] {
+	return installedFiles(paths, "21", ".hlp")
+}
+
+// installedFiles are the files with SUFFIX that LAYOUT.INF installs into
+// DIRECTORY, one of its [WinntDirectories], and the names setup gives them.
+func installedFiles(paths []string, directory, suffix string) *omap.Map[string, string] {
 	renamed := omap.New[string, string]()
 	var layout string
 	for _, p := range paths {
@@ -278,7 +296,7 @@ func mediaFiles(paths []string) *omap.Map[string, string] {
 			for i := range fields {
 				fields[i] = pystr.Strip(fields[i])
 			}
-			if strings.HasSuffix(pystr.Lower(name), ".wav") && len(fields) > 7 && fields[7] == "26" {
+			if strings.HasSuffix(pystr.Lower(name), suffix) && len(fields) > 7 && fields[7] == directory {
 				v := ""
 				if len(fields) > 10 {
 					v = fields[10]
@@ -330,7 +348,10 @@ func missingGroups(output string) []string {
 	}
 	fonts := []string{}
 	for _, f := range languageFilesOf(output) {
-		fonts = append(fonts, "fonts/"+f.name)
+		// Not worth asking for the medium again.
+		if f.name != "lucon.ttf" {
+			fonts = append(fonts, "fonts/"+f.name)
+		}
 	}
 	checks := map[string][]string{
 		"cpl":  {"cpl/desk.cpl"},
@@ -353,6 +374,7 @@ func missingGroups(output string) []string {
 			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe", "accessories/taskmgr.exe"},
 		"boot": {"boot/ntoskrnl.exe"},
 		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
+		HelpGroup: {"help/windows.hlp"},
 	}
 	var out []string
 	for _, g := range AddedGroups {
@@ -507,6 +529,18 @@ func (x *extractor) copyAccessories() {
 	}
 }
 
+// checkMedia ends the extraction unless the media is Windows XP with SP3, before anything
+// is written to the output. SP2 looks the same up to here, but lacks files that the prefix
+// needs: it would fail much later, or give a desktop that does not work.
+func (x *extractor) checkMedia(source string) {
+	probe := *x
+	probe.output, probe.manifest = filepath.Join(x.root, "check"), nil
+	probe.copyOne("explorer.exe", "windows")
+	probe.copyOne("shell32.dll", "system32")
+	Must(media.CheckShell(source, filepath.Join(probe.output, "windows/explorer.exe"),
+		filepath.Join(probe.output, "system32/shell32.dll")))
+}
+
 func run(source, output string, only []string) {
 	source, err := pypath.ResolveStrict(source)
 	Must(err)
@@ -532,15 +566,25 @@ func run(source, output string, only []string) {
 	for i, p := range x.paths {
 		x.lower[i] = pystr.Lower(Name(p))
 	}
+	x.sources = SetupSources(x.paths)
+	x.checkMedia(source)
+	final := output
 	if len(only) > 0 {
 		MkdirAll(output)
 	} else {
-		Must(os.MkdirAll(filepath.Dir(output), 0o777))
-		Must(os.Mkdir(output, 0o777))
+		// Under another name until it is complete: an extraction that failed or was
+		// interrupted is not in the way of the next one.
+		output += ".partial"
+		x.output = output
+		Must(os.RemoveAll(output))
+		MkdirAll(output)
 	}
-	x.sources = SetupSources(x.paths)
 	sounds := mediaFiles(x.paths)
 	for k, v := range sounds.All() {
+		x.renamed.Set(k, v)
+	}
+	help := HelpFiles(x.paths)
+	for k, v := range help.All() {
 		x.renamed.Set(k, v)
 	}
 	if len(only) > 0 {
@@ -561,6 +605,11 @@ func run(source, output string, only []string) {
 		if groups["media"] {
 			for name := range sounds.All() {
 				groupFiles.Set(name, "media")
+			}
+		}
+		if groups[HelpGroup] {
+			for name := range help.All() {
+				groupFiles.Set(name, HelpGroup)
 			}
 		}
 		if groups["fonts"] {
@@ -603,6 +652,9 @@ func run(source, output string, only []string) {
 	x.copyAccessories()
 	for name := range sounds.All() {
 		x.copyOne(name, "media")
+	}
+	for name := range help.All() {
+		x.copyOne(name, HelpGroup)
 	}
 	for i, original := range x.paths {
 		if x.lower[i] != "shellstyle.dll" {
@@ -701,6 +753,7 @@ func run(source, output string, only []string) {
 	if len(missing) > 0 {
 		panic(exit.Fail("Incomplete XP assets: %s", strings.Join(missing, ", ")))
 	}
+	Must(media.CheckControls(output))
 	language, err := media.Language(output)
 	Must(err)
 	x.copy(languageFiles[language])
@@ -711,7 +764,8 @@ func run(source, output string, only []string) {
 		panic(exit.Fail("Only x86 XP media is supported"))
 	}
 	WriteText(filepath.Join(output, "manifest.json"), Manifest(x.manifest))
-	fmt.Printf("Extracted %d files (%s) to %s\n", len(x.manifest), language, output)
+	Must(os.Rename(output, final))
+	fmt.Printf("Extracted %d files (%s) to %s\n", len(x.manifest), language, final)
 }
 
 // IsX86 is pe[offset:offset+6] == b'PE\0\0\x4c\x01' with offset from

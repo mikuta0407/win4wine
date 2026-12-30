@@ -1822,3 +1822,111 @@ shellkeys.tsv '1 windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
+== a window with its own title bar
+root active ['own-title-bar'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'focus-older', 'focus-newer', 'no-decorations', 'own-title-bar']
+root stacking ['desktop', 'owned-c', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'own-title-bar', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'own-title-bar', 'dock', 'popup', 'menu', 'start-button']
+focus own-title-bar
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+focus-newer viewable (260, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+focus-older viewable (40, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog gone
+hung-menu gone
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+no-decorations viewable (40, 200, 240, 140, 0) WM_STATE [1, 0] state [] extents []
+own-title-bar viewable (200, 150, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+stopped gone
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\nno-decorations\t0\t0\t1\t\nown-title-bar\t0\t1\t0\t\n'
+classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nown-title-bar\t\n'
+pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nown-title-bar\tPID\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nown-title-bar 200 150 300 200 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 14c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received []
+== dragged by its title bar
+[(230, 170, 300, 200), (240, 200, 300, 200)] held then (240, 200, 300, 200)
+== and back
+[(200, 150, 300, 200)] held then (200, 150, 300, 200)
+== asked again on the way, as GTK 4 does
+[(210, 160, 300, 200), (240, 180, 300, 200), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== dragged to the taskbar and the corner
+[(200, 549, 300, 200), (-50, -10, 300, 200), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== top left: larger or smaller, to the limits, back
+[(190, 140, 310, 210), (0, -50, 500, 400), (380, 270, 120, 80), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== top: larger or smaller, to the limits, back
+[(200, 140, 300, 210), (200, -50, 300, 400), (200, 270, 300, 80), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== top right: larger or smaller, to the limits, back
+[(200, 140, 290, 210), (200, -50, 120, 400), (200, 270, 500, 80), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== right: larger or smaller, to the limits, back
+[(200, 150, 290, 200), (200, 150, 120, 200), (200, 150, 500, 200), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== bottom right: larger or smaller, to the limits, back
+[(200, 150, 290, 190), (200, 150, 120, 80), (200, 150, 500, 400), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== bottom: larger or smaller, to the limits, back
+[(200, 150, 300, 190), (200, 150, 300, 80), (200, 150, 300, 400), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== bottom left: larger or smaller, to the limits, back
+[(190, 150, 310, 190), (0, 150, 500, 80), (380, 150, 120, 400), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== left: larger or smaller, to the limits, back
+[(190, 150, 310, 200), (0, 150, 500, 200), (380, 150, 120, 200), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== lower than the least height it gives: it does not grow
+[(200, 150, 300, 200), (200, 140, 300, 210), (200, 150, 300, 200)] held then (200, 150, 300, 200)
+== asked too late, the button is up
+[(200, 150, 300, 200)] free then (200, 150, 300, 200)
+== cancelled
+[(210, 160, 300, 200)] free then (210, 160, 300, 200)
+== moved from its menu, until a click
+[(200, 150, 300, 200)] free then (200, 150, 300, 200)
+== maximized: it stays
+[(0, 0, 1024, 560)] free then (0, 0, 1024, 560)
+== a window closes while it is dragged
+root active ['own-title-bar'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'owned-c', 'popup', 'wine-window', 'focus-older', 'focus-newer', 'no-decorations', 'own-title-bar']
+root stacking ['desktop', 'owned-c', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'own-title-bar', 'dock', 'popup']
+stack ['desktop', 'frame-a', 'owned-c', 'native-b', 'wine-window', 'focus-newer', 'focus-older', 'no-decorations', 'own-title-bar', 'dock', 'popup', 'menu', 'start-button']
+focus own-title-bar
+closes-while-dragged gone
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+focus-newer viewable (260, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+focus-older viewable (40, 60, 200, 120, 0) WM_STATE [1, 0] state [] extents []
+frame-a unmapped (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+hung-dialog gone
+hung-menu gone
+lock gone
+menu viewable (10, 300, 100, 200, 0) WM_STATE [] state [] extents []
+menu-over-lock gone
+native-a gone
+native-b unmapped (100, 100, 300, 200, 0) WM_STATE [] state [] extents []
+native-f gone
+no-decorations viewable (40, 200, 240, 140, 0) WM_STATE [1, 0] state [] extents []
+own-title-bar viewable (200, 150, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+saver gone
+start-button viewable (0, 570, 50, 30, 0) WM_STATE [] state [] extents []
+stopped gone
+wine-window viewable (600, 100, 200, 150, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'owned-c\t0\t0\t1\t\nfocus-older\t0\t0\t1\t\nfocus-newer\t0\t0\t1\t\nno-decorations\t0\t0\t1\t\nown-title-bar\t0\t1\t0\t\n'
+classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nown-title-bar\t\n'
+pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nown-title-bar\tPID\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nown-title-bar 200 150 300 200 0 0 0 1024 560\n'
+shellkeys.tsv '1 windows 14c\n'
+hung.tsv 'wine-window\t70\t0\t0\n'
+commands left []
+received [('own-title-bar', 230, 170, 300, 200), ('own-title-bar', 240, 200, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 210, 160, 300, 200), ('own-title-bar', 240, 180, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 549, 300, 200), ('own-title-bar', -50, -10, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 190, 140, 310, 210), ('own-title-bar', 0, -50, 500, 400), ('own-title-bar', 380, 270, 120, 80), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 140, 300, 210), ('own-title-bar', 200, -50, 300, 400), ('own-title-bar', 200, 270, 300, 80), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 140, 290, 210), ('own-title-bar', 200, -50, 120, 400), ('own-title-bar', 200, 270, 500, 80), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 150, 290, 200), ('own-title-bar', 200, 150, 120, 200), ('own-title-bar', 200, 150, 500, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 150, 290, 190), ('own-title-bar', 200, 150, 120, 80), ('own-title-bar', 200, 150, 500, 400), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 150, 300, 190), ('own-title-bar', 200, 150, 300, 80), ('own-title-bar', 200, 150, 300, 400), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 190, 150, 310, 190), ('own-title-bar', 0, 150, 500, 80), ('own-title-bar', 380, 150, 120, 400), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 190, 150, 310, 200), ('own-title-bar', 0, 150, 500, 200), ('own-title-bar', 380, 150, 120, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 140, 300, 210), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 210, 160, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 0, 0, 1024, 560), ('own-title-bar', 200, 150, 300, 200)]
+pointer free

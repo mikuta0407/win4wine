@@ -120,6 +120,66 @@ class Greeter(screens.Greeter):
         # The same shell's Wayland session, as the user last chose.
         self.assertEqual(self.log(), ['session anna xp-shell-wayland'])
 
+    def test_many_accounts(self):
+        """More than fit: they scroll, as XP's do (measured at 800x600; 1252 pixels of 15 accounts in 592 here)."""
+        names = [f'user{i:02}' for i in range(13)] + ['w' * 60, 'zoe']
+        self.users = [(name, name, self.beach, '') for name in names]
+        self.start(users=[{'name': name, 'password': 'z'} for name in names])
+        self.check('top', prompt=False)
+        self.xdo('mousemove', 5, 5)
+        self.xdo('click', 5)
+        self.check('wheel', prompt=False, scroll=30)
+        self.xdo('click', 4, 'click', 4)
+        self.check('wheel-up', prompt=False)
+        # The bar: 17 wide, its right edge the panel's, from the upper band to the lower one.
+        x, top, bottom = self.SIZE[0] // 2 - 1 + 384 - 9, 80, self.SIZE[1] - 96
+        self.xdo('mousemove', x, bottom - 5, 'click', 1, 'mousemove', 5, 5)
+        self.check('arrow', prompt=False, scroll=10)
+        self.xdo('mousemove', x, bottom - 40, 'click', 1, 'mousemove', 5, 5)
+        self.check('page', prompt=False, scroll=592)
+        self.xdo('mousemove', x, bottom - 60, 'mousedown', 1, 'mousemove', x, top + 1, 'mouseup', 1, 'mousemove', 5, 5)
+        self.check('thumb', prompt=False)
+        # Held down, the arrow goes on, to the end.
+        self.xdo('mousemove', x, bottom - 5, 'mousedown', 1)
+        time.sleep(4.5)
+        self.xdo('mouseup', 1, 'mousemove', 5, 5)
+        self.check('held', prompt=False, scroll=660)
+        self.xdo('click', '--repeat', 40, '--delay', 5, 4)
+        # The keyboard shows the account it goes to; its password box works there.
+        self.xdo('key', *['Down'] * 15)
+        self.check('last', prompt=False, hover=14, scroll=634)
+        self.xdo('key', 'Return')
+        self.check('selected', selected=14, hover=14, scroll=634)
+        self.xdo('type', 'z')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(self.log(), ['session zoe xp-shell'])
+
+    def test_hibernate(self):
+        """Shift turns standby into hibernation where the computer can do it (measured on XP SP3)."""
+        self.start(can_hibernate=True)
+        power = self.geometry()['power']
+        self.xdo('mousemove', power[0] + 10, power[1] + 10, 'click', 1, 'mousemove', 5, 5)
+        time.sleep(4.5)   # the screen fades
+        state = dict(prompt=False, dialog=True, can_standby=True, can_hibernate=True, power_hover=True)
+        self.check('dialog', **state)
+        x, y = (n + 8 for n in self.geometry(**state)['standby'][:2])
+        self.xdo('mousemove', x, y)
+        time.sleep(0.8)
+        state.update(dialog_hover='standby', tooltip=['standby', x, y])
+        self.check('standby', **state)
+        self.xdo('keydown', 'shift')
+        self.check('shift', shift=True, **state)
+        self.xdo('keyup', 'shift')
+        self.check('released', **state)
+        self.xdo('keydown', 'shift', 'click', 1, 'keyup', 'shift')
+        self.assertEqual(self.log(), ['hibernate'])
+        # H does it without Shift, S is standby.
+        for letter, action in (('h', 'hibernate'), ('s', 'suspend')):
+            self.xdo('mousemove', power[0] + 10, power[1] + 10, 'click', 1)
+            self.xdo('key', letter)
+            self.assertEqual(self.log()[-1], action)
+
     def test_turn_off_computer(self):
         self.start()
         power = self.geometry()['power']

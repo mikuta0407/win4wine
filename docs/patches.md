@@ -92,6 +92,9 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-gsbase-restored` | ntdll: x86-64 で、16bit のプログラム（SimCity 2000 のセットアップ）が %gs を読み込んだ後も GS ベースを戻す。FSGSBASE の無い CPU（Atom N550）で落ちていた（LunaticOS 0206） | すべて（x86-64） |
 | `comctl32-wizard-proptitle` | comctl32: PSH_PROPTITLE のウィザードと題の無いページで、XP と同じくページの題を窓の題にする（「ショートカットの作成」が「Wizard」だった）（LunaticOS 0213） | すべて |
 | `riched20-empty-face-name` | riched20: EM_SETCHARFORMAT の CFM_FACE が空の名前なら、XP の RichEdit と同じく Arial にする（WordPad の新しい文書の書式バー）（LunaticOS 0214） | すべて |
+| `riched20-line-spacing` | riched20: 段落の行間（`\sl`）を行の高さに反映する。「最小」「固定」は余りを文字の上に、倍数は下に付ける（XP の RichEdit で測定） | すべて |
+| `riched20-cjk-line-breaks` | riched20: 日本語・中国語の文章を文字の間で折り返す。行頭・行末の禁則も XP の RichEdit と同じ | すべて |
+| `user32-winhlp32-context-popups` | user32・comctl32・shlwapi・winhlp32: ダイアログの「?」・F1・右クリックの「ヘルプ」で、部品の説明を吹き出しで出す（WinHelp の HELP_WM_HELP と HELP_CONTEXTMENU、winhlp32 の PopupContext・PopupId・PopupHash）。日本語のヘルプファイルの文字化けも直す。ヘルプファイルが無ければ何も出さない | すべて |
 | `msxml3-load-dispatch` | msxml3: load の引数に DOMDocument（IDispatch）を受け付ける（文書のとおり）。XP の「ネットワーク プレースの追加ウィザード」が転送のマニフェストを読む（LunaticOS 0217） | すべて |
 | `msxml3-dtd-default-attributes` | msxml3: DTD が既定値を宣言する属性を、要素が持っていなくても要素の属性として返す（MSXML と同じ。libxml2 の `XML_COMPLETE_ATTRS`）。Windows 7 のワードパッドが設定の XML で `getQualifiedItem` が値の無い S_OK を返して落ちていた（`tests/msxml-dtd-defaults.c`） | すべて |
 | `comctl32-wizard-watermark-repaint` | comctl32: Wizard97 のウィザードで、ようこそページの透かしの絵が次のページの横と下に残らないよう描き直す（LunaticOS 0218） | すべて |
@@ -129,6 +132,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-query-registry-table-end` | ntdll: `RtlQueryRegistryValues` の表を、名前が何でも、関数がなく SUBKEY・DIRECT のフラグもない項目で終える（XP で測った）。XP の query.dll は最後の項目の名前を入れないので、含まれる文字列での検索が例外で終わり、何も見つからなかった | なし |
 | `win32u-registry-link-reopen` | win32u: 既にあるレジストリのリンクを付け替えるとき、リンク先ではなくリンクそのものを開く。前は主モニターを抜くと、残ったモニターの位置と大きさとして抜いたモニターのものを読み、タスクバーが元の位置に残った | なし |
 | `winex11-unplugged-primary` | winex11: 抜かれたモニターの CRTC（消されるまで残る）を主モニターと見なさない。前はモニターの一覧を読めず、`WM_DISPLAYCHANGE` も届かなかった | なし |
+| `winex11-wm-state-deleted` | winex11: 読む前に消された `WM_STATE` を、窓の状態と受け取らない。前は、Linux の窓をいくつも同時に元に戻すと、枠の無い窓がよく残った | なし |
 | `kernelbase-replacefile-keep-attributes` | kernelbase: `ReplaceFile` で入れ替えたファイルに、元のファイルの属性を残す（Windows 7 SP1 で、隠し・システム・一時の組み合わせを測った。`tests/replace-attributes.c`）。前は新しいファイルの属性になり、Windows 7 のシェルが隠しの一時ファイルに書いて入れ替えるショートカット（「新規作成」の「ショートカット」）が見えなくなっていた | すべてのプログラム |
 | `server-keep-window-dpi` | server: プログラムを起動するたびに画面全体が描き直されることがあるのを直す。ドライバーがデスクトップの大きさを DPI なしで設定すると、サーバーが DPI を 0 と覚え、次のプログラムには大きさが 0 に見えて、また設定し直していた。起きるかどうかはセッションの起動の順番による | なし |
 | `win32u-track-mouse-leave-over-other-window` | win32u: TrackMouseEvent を頼まれたとき、カーソルが別の窓の上にあれば、すぐに WM_MOUSELEAVE を送る。`win32u-mouse-leave-over-other-windows` でカーソルの下の窓をすべての窓から探すようにした後、「追跡する窓の中にいない」の判定が当たらなくなっていた。Windows 7 のスタートボタンから素早く離れたときや、重いときにスタートメニューを閉じた後、ボタンが光ったままになっていた | なし |
@@ -145,6 +149,18 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `comctl32-syslink-other-attributes` | comctl32: SysLink のリンクに `href` と `id` 以外の属性があっても、リンクとして扱う | なし |
 | `win32u-drawcaptiontemp-return` | win32u: `DrawCaptionTemp` が、文字（DC_TEXT）が幅に収まるかどうかを返す（収まらなければ FALSE）。前は常に FALSE で、Windows 2000 のタスク バーがどのボタンも「題名が切れている」とみなしていた（Windows 2000 SP4 の VM と同じ値になることを `tests/drawcaptiontemp-return.c` で確かめた） | なし |
 | `advapi32-installapplication` | advapi32: `InstallApplication`（グループ ポリシーで配布されたソフトを入れる公開 API）が、配布が無いときの `CS_E_PACKAGE_NOTFOUND` を返す（Windows 7 で `tests/install-application.c` の値と同じ）。前は未実装で、Windows 7 の Explorer が、関連付けのないファイルを開くと落ちていた | すべて |
+| `kernelbase-user-classes-root` | kernelbase: `HKEY_CLASSES_ROOT` に、利用者の `HKCU\Software\Classes` を `HKLM\Software\Classes` に重ねて見せる（文書どおり）。読み取りと一覧は利用者のものが先、値は利用者のキーがあればそこへ、新しいキーは `HKLM` へ書く。前は `HKLM` だけで、Windows 7 の「この種類のファイルを開くときは、選択したプログラムをいつも使う」が次から効かなかった。COM のクラスの検索は `combase-ole32-user-classes`（`tests/classes-root.c` の結果が Windows 7 と同じ） | すべて |
+| `combase-ole32-user-classes` | combase・ole32: 利用者だけに登録された COM のクラス（`HKCU\Software\Classes`）も使う。前は `HKLM` だけを自分で開いていた。レジストリの関数に任せる（`kernelbase-user-classes-root`）。Windows Vista 以降は、昇格した管理者のプログラムには利用者の分を見せないが、ここでは区別しない | すべて |
+| `comctl32-dsa-deleteitem` | comctl32: `DSA_DeleteItem` の戻り値を TRUE / FALSE にし、余りが増分を超えたときだけ、増分ずつ縮める。空になった配列のメモリは残る（`tests/dsa.c` の値が XP と同じ）。前は最後の項目を消すと大きさ 0 に縮め、その項目をまだ読む XP の shell32 が、関連付けのないファイルの「一覧からプログラムを選択する」で落ちていた | すべて |
+| `shell32-shell-link-data-blocks` | shell32: ショートカット（.lnk）を保存しても、読んだ追加データのブロックとフラグを残す。相対パスをフラグなしで書いてファイルを壊す不具合も直す。`IShellLinkDataList` の追加・取得・削除・SetFlags を実装（XP SP3 と Windows 7 SP1 で測定。`tests/link-blocks.c`） | すべて |
+| `quartz-reuse-spare-filters` | quartz: フィルターの自動接続で、あるピンにつながらなかったフィルターを捨てず、次のピンで使い回す（XP SP3 で測定。`tests/graph-callback.c`）。XP の Windows Media Player 9 は最初に作られた映像レンダラーを覚えるので、作り直すと Cinepak などの AVI が音声だけになっていた | すべて |
+| `ddraw-surface-desc-without-draw-texture` | ddraw: `SetSurfaceDesc` で 8 ビットなど描画に使えない形式にしても失敗しない（作成のときと同じ扱い）。XP の Windows Media Player 9 の視覚エフェクトが真っ黒だった | すべて |
+| `winegstreamer-avi-decoded-formats` | winegstreamer: GStreamer がデコードする AVI の映像（MPEG-4 v2・Xvid・H.264・Motion JPEG など）を、I420 のほかの形式でも提示する。Windows Media Player の映像レンダラーは I420 を受け取らず、音声だけになっていた。ファイルの中で無圧縮の映像は、Windows と同じく 1 つの形式だけ | すべて |
+| `services-query-dependencies` | services・sechost: `QueryServiceConfig` が、サービスの依存関係を返す（いつも空だった） | すべて |
+| `wbemprox-service-dependencies` | wbemprox: サービスの依存関係を WMI で答える（`Win32_DependentService`、`ASSOCIATORS OF` の `AssocClass`・`ResultClass`・`Role`）。`IWbemServices` を別のスレッドに渡せる。Windows 7 の「サービス」のプロパティの「依存関係」タブが使う | すべて |
+| `kernelbase-PathIsValidChar-letters` | kernelbase: `PathIsValidCharA`・`PathIsValidCharW` が、英字（A〜Z、a〜z）にはどのクラスでも 1 を返す（Windows 8.1 で測った。`tests/path-valid-char.c`）。前はクラスの値そのもの（484 なら 484）を返し、クラス 0 では 0 だった。Windows 8.1 の shell32 はパスの文字ごとに 484 で呼び、1 を待つ | すべて |
+| `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
+| `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -192,6 +208,9 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-end-menu-of-minimized-window` | win32u: 窓を最小化したら、その窓（子の窓を含む）が開いたメニューを閉じる。メニューを開いたまま Win+D を押すと、メニューだけがデスクトップに残り、次のメニューも開けなかった。Windows 7 SP1 で、Win+D では閉じ、ほかの窓が開くだけ（Win+E）では閉じないことを確認 | 外部シェル |
 | `ntdll-program-windows-version` | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
 | `win32u-external-layered-shadow` | win32u: 合成のない X11 では、`UpdateLayeredWindow` のウィンドウの半透明の影を描かない。前は黒い帯になっていた（Windows 7 の付箋、ペイントとワードパッドのリボンのメニュー）。全体が半透明の絵（ドラッグ中のアイコン）は今までどおり | 外部シェルの X11 のセッション（Wayland は影を合成する） |
+| `win32u-winex11-external-active-window-on-top` | win32u・winex11: アクティブになった窓を、Win32 の Z オーダーでも一番上にする（自分のダイアログは除く。デスクトップの窓は対象外）。画面で窓を上げるのはウィンドウ マネージャーだけで、Win32 の順は古いままだった。winex11 が Expose・EnterNotify・LeaveNotify から順を推測して窓を動かすのをやめ、実際のマウスの移動とクリックだけで直す。Win+D で戻した窓の順が変わっていた | 外部シェル |
+| `win32u-external-foreground-event` | win32u: スレッドのアクティブな窓のままだった窓が前面に戻ったときも、EVENT_SYSTEM_FOREGROUND を送る。セッションのプロキシがクリックを知らず、Win+D で古い順に戻すことがあった | 外部シェル |
+| `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 
@@ -225,6 +244,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-unplugged-monitor-windows` | win32u: モニターが無くなったら、その上にあった窓を残ったモニターの同じ位置へ移す（最大化した窓はその作業領域へ）。最小化した窓は、元に戻すときに移す。Linux の窓は bridge-wm が移す | 外部シェル |
 | `win32u-external-maximized-on-one-monitor` | win32u: 最大化した窓の枠の外側を、その窓のあるモニターの端で切る（Vista 以降の Windows と同じ。本物の XP と 2000 では隣に見えていた）。前はモニターが 2 台のとき、隣のモニターに 8 ピクセルほど見えていた（Linux の窓の枠も） | 外部シェル、モニター 2 台以上 |
 | `win32u-external-host-modes-saved` | win32u: Linux 側（`xrandr`、Linux の画面の設定、モニターの抜き差し）で変わったモードを、レジストリの保存された設定にも書く。Windows 2000 のタスクバーは保存されたモードへの変更にだけついていく（本物も同じ。ゲームなどの一時的な変更では動かない）ので、前は Linux 側で解像度を変えると元の位置に残った。画面を元に戻すゲーム（`ChangeDisplaySettings(NULL)`）も、前はセッションの始めの解像度に戻していた。プログラム自身の変更から 3 秒以内の知らせは数えない | 外部シェル |
+| `winex11-win32u-flush-direct-drawing` | win32u, winex11: 窓のサーフェスを持たない窓（Direct3D、OpenGL、WPF など）に GDI で描いたものを、プログラムが待ちに入るときに X サーバーへ送る。送る前の描画が残り、タイトル バーが描きかけになっていた。`tests/direct-drawing.c` で確かめた（LunaticOS L0013） | なし |
 
 ### `window`: ウィンドウの配置と動き
 
@@ -250,6 +270,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-winex11-external-maximize-in-one-step` | win32u・winex11: 最大化・復元した窓は、描き終わってから位置・大きさと中身をまとめて画面に出す。前は真っ白や描きかけの窓全体を 4〜5 回送っていた。待つのは `win32u-external-hold-unpainted-surface` と同じ 300 ms まで | 外部シェル |
 | `win32u-external-no-half-painted-window-at-setcursor` | win32u: カーソルを同じ形に設定し直しても、描く予定の残っている窓はまだ画面に出さない。ポインターの下で窓の大きさが変わると、描きかけの窓が一瞬見えていた（`tests/cursor-while-drawing.c`） | 外部シェル |
 | `win32u-winex11-external-live-border-drag` | win32u・winex11: 枠をドラッグして大きさを変えるとき、前の絵を新しい大きさに合わせてすぐ出す（枠とタイトルバーのボタンは新しい端に、間は隣の画素を延ばす）。縮めるときは絵が画面に出てから窓を縮め、それまで古い端は隠す。背景は描くときに消し、100 ms 描いていなければその場で描く。前は伸びた部分が描かれるまで白く、XP のフォルダーのサイドバーとロゴがちらついた。X サーバーでは（Xwayland を除く）、画面に見せる大きさとプログラムに知らせる大きさを分ける。画面には、最後に描いた絵をポインターの位置に合わせた大きさで 12 ms ごとに出し（プログラムが描いている途中でも）、プログラムには、前の大きさの処理が終わって 40 ms 後か、メッセージが無いときに知らせる。大きさを変えるとマウスの捕捉を放すプログラム（XP のタスク マネージャ）でも、枠が最後までポインターに付いてくる | 外部シェル |
+| `winex11-external-own-move-loop` | winex11: X11 のセッションでは、WM が `_NET_WM_MOVERESIZE` に応じるときも、Windows のプログラムの窓は Win32 の処理で動かし、大きさを変える（端への吸着と、枠と中身を一緒に動かす処理のため）。WM は、Firefox のように自分でタイトル バーを描く Linux のプログラムのために応じる（LunaticOS L0056） | あり |
 
 ### `text-gdi`: 文字と GDI の画素
 
@@ -269,6 +290,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-cleartype` | win32u: XP の ClearType（`FontSmoothingType` が 2）を、XP と同じく描いて測る。fontconfig と X の設定より prefix の設定を優先する、埋め込みビットマップのある大きさ（MS UI Gothic の 22 ピクセルまで）は標準と同じに描く、ほかは横を 6 倍にして白黒で描き、サブピクセルごとに 6 つのサンプルを数える（7 段階。ガンマ 2.2）、字幅は標準と同じ白黒の字幅（ClearType にしても行の長さが変わらない） | あり |
 | `win32u-external-xp-bitmap-metrics` | win32u: XP と Windows 2000 のセッションで、埋め込みビットマップのある大きさ（MS UI Gothic 9pt など）の文字の黒い部分（ABC 幅）をビットマップの点から求める（送り幅はアウトラインのまま）。XP と同じ ABC 幅になり、エディットの余白も XP と同じになる（Windows 2000 も同じ測り方。yuyukkuri さんの PR #14 の 0178） | あり（XP と Windows 2000 のセッション） |
 | `win32u-external-xp-simulated-bold` | win32u: XP のセッションの擬似太字（太字の無いフォント）を XP と同じく右に 1 画素太くする（コントロール パネルの「作業する分野を選びます」、スタートメニューの利用者名、ようこそ画面）（AshesTom） | あり（XP のセッション） |
+| `gdi32-external-blank-controls` | gdi32: アウトライン フォントの CR・LF・TAB を、描かず、幅も 0 にする（TextOut、GetTextExtent など）。間隔（dx）を渡されたら、送りだけ残す。ビットマップ フォントと、ANSI 版の幅は元のまま（XP SP3 と Windows 7 SP1 で測定。`tests/control-chars.c`）。前は四角などのグリフを描いていた | 外部シェル |
 
 ### `controls`: コントロール
 
@@ -293,6 +315,7 @@ XP と ReactOS のテーマ（形式 3）では挙動は変わりません。
 | `uxtheme-external-caption-region` | uxtheme: caption の形で窓の形を決める | あり |
 | `uxtheme-external-partial-frame-repaint` | uxtheme, user32: Luna の枠を必要な部分だけ描き直す | あり |
 | `uxtheme-external-caption-help-button` | user32, uxtheme: caption のヘルプボタンを出して追う | あり |
+| `win32u-user32-external-classic-caption-help-button` | win32u・user32: クラシックの見た目のダイアログにも「?」ボタンを描き、押せるようにする | あり |
 | `uxtheme-external-image-resize` | uxtheme: テーマ画像の拡大縮小、配置、選び方を XP に合わせる（拡大縮小は部品を 32 bpp に 1 回写し、画素を拾う）。XP のセッションでは、余白の間に元の画像の行が無い部品を余白より大きく描くとき、XP と同じく余白を比率で広げる（シルバーの最大化したタイトル バーが、120 DPI や大きいフォントで帯のように透けていた。tslmy さんの PR #46、#43）。縮めるとき、境目にかかった画素は XP と同じく右の列（行は上の行）を取る（ダイアログの 3 px の枠が 1 列違っていた） | あり |
 | `uxtheme-external-premultiply` | uxtheme: テーマ画像のアルファの乗算を XP に合わせる | あり |
 | `uxtheme-external-set-window-theme-change` | uxtheme: SetWindowTheme で窓ごとのテーマの変更番号を送る | あり |
@@ -397,6 +420,7 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `user32-win7-single-line-line-feed` | user32: Windows 7 では、DT_SINGLELINE の DrawText が改行文字（CR・LF）を描かず、幅にも数えない（Windows 7 SP1 の実機で測った。`tests/text-line-feed.c`）。ワードパッドとペイントのリボンはラベルの 2 行目を「\n」だけで描き、「貼り付け」「画像」の下とグループ名の後ろに四角が出ていた | `WIN4WINE_SHELL=win7` |
 | `win32u-comctl32-win7-classic-start-button` | win32u, comctl32: Windows 7 のクラシックのスタートボタン。explorer は層状の Button に WM_PRINTCLIENT を送って 32 bpp の DIB に絵をもらい、アルファなしの UpdateLayeredWindowIndirect で出す。層状のスタートボタンは WM_PRINTCLIENT では描き（WM_PAINT は `dlls-external-win7-start-button` のまま描かない）、トレイの窓をアルファなしで更新したときは不透明にしてからタスクバーと重ねる（GDI のアルファ 0 で透明・黒になっていた）。クラシックのボタンの文字を 1 px 上げ、フォーカスの枠を文字の左端から、内側 3 px に描く（実機と画素で比べた） | Windows 7 のシェル（不透明にするのはアルファなしのトレイの窓） |
 | `win32u-win7-marlett-mono` | win32u: Windows 7 のシェルでは Marlett を ClearType でもどの品質でも滑らかにしない。実機では同じファイルを別の名前にすると ClearType になり、gasp ではなく名前で決まっている（marlct.exe、ctfont.exe）。前はクラシックのスタートメニューの矢印に ClearType の色が付いていた | Windows 7 のシェル |
+| `win32u-win7-start-menu-taskbar-click` | win32u: Windows 7 のスタート メニューを開いたまま、前面だった窓のタスクバーのボタンを押すと、その窓が前面に戻る。メニューはタスクバーがアクティブになる途中で自分を隠し、その間は次の窓をアクティブにしない（実機のタスクバーのスレッドをフックして確認）。前は隠れたときに窓がアクティブになり、ボタンがそれを最小化していた | Windows 7 のシェル |
 | `comctl32-win7-classic-buttons` | comctl32: Windows 7 のテーマの無いプッシュボタンと分割ボタン。BCM_GETIDEALSIZE は文字と 1 px の余白に横 5 px、縦 7 px を足し、分割ボタンは cx があっても分割の部分を足す（BS_DEFSPLITBUTTON はさらに 2 px。実機の ideal.exe）。分割の部分は記号より 1 px 広く、Marlett の矢印はその幅の高さ、文字はプッシュの部分の枠全体の中央。スタートメニューのシャットダウンのボタンが 5 px 狭く、矢印と文字が 1 px ずれていた | Windows 7 のシェルのテーマの無いボタン |
 | `user32-external-win7-control-class-version` | user32: Windows 7 の comctl32（`ntdll-external-win7-comctl32`）のクラスに、Wine のものと別の版の名前（`6.0.7601.2982!`）を付ける。前はどちらも同じ名前で、先に登録したほうだけが残り、リスト ビューを使うプログラムの「開く」の一覧が空だった（`tests/list-view-classes.c`） | Windows 7 のシェル |
 | `rundll32-shell32-open-with` | rundll32: 関連付けのないファイルを開いたときの「このファイルを開けません」と「ファイルを開くプログラムの選択」（`OpenAs_RunDLL`）を、シェル自身の shell32 で出す（`rundll32-shell32-entry-points` と同じ仕組み）。前は Wine の shell32 の空の関数が呼ばれ、何も出なかった | Windows 7 と ReactOS のシェル |
@@ -491,6 +515,7 @@ Windows 2000 の explorer とその DLL（yuyukkuri さんの PR #14 から引�
 | 名前 | 内容 | opt-in |
 |---|---|---|
 | `user32-win2k-system-icons` | user32: Windows 2000 のシェルでは、システムのアイコンを Windows 2000 の user32.dll（データとして `C:\win2k\res\user32-win2k.dll`）から読み、モジュール無しの番号 100〜105 もそのアイコンにする（explorer はスタート ボタンの旗を `LoadImageW(NULL, 105)` で読む） | Windows 2000 のシェル |
+| `user32-win2k-composed-icons` | user32: Windows 2000 のシェルでは、`CreateIconIndirect` が DIB セクションでないビットマップのアルファを使わない（2000 に半透明のアイコンは無い）。2000 の shell32 は、アイコンの登録が無い種類のファイルに、紙の上へプログラムの小さいアイコンを描いたものを使う。描いた一部だけにアルファが付き、紙が透明になって、フォルダーのアイコンが空白になっていた | Windows 2000 のシェル |
 | `shell32-win2k-registered-folders` | shell32: Windows 2000 のシェルでは、`_SHRegisterFolders` が既定の英語のパスでなく登録されたフォルダを作る。日本語の prefix で空の「Programs」がスタート メニューの項目として出ていた | Windows 2000 のシェル |
 | `shell32-win2k-profile-layout` | shell32, wineboot: Windows 2000 のシェルでは、Windows 2000 のプロファイルの配置にする。`%ALLUSERSPROFILE%`・`%PUBLIC%`・`%ProgramData%` は Documents and Settings\All Users、User Shell Folders に無いフォルダ（管理ツール）は Shell Folders から読み、セッションの環境は ALLUSERSPROFILE と HOMEPATH `\` を持ち LOCALAPPDATA を持たない。スタート メニューに All Users の項目と管理ツールが出る | Windows 2000 のシェル |
 | `win32u-win2k-display-mode-fields` | win32u: Windows 2000 のシェルでは、`EnumDisplaySettingsExW` の一覧のモードに深さ・大きさ・表示のフラグ・リフレッシュ レート（不明なら 1）だけを持たせる。Windows 2000 の「画面のプロパティ」の「設定」がこれで開く | Windows 2000 のシェル |
@@ -578,6 +603,7 @@ XP、ReactOS、Windows 7 と Windows 2000 の「ネットワーク接続」と T
 | `netman-static-client-security` | netman: 接続ポイント コンテナ・接続ポイント・列挙子にも `IClientSecurity` を付ける（プロセス内なので何も変えない）。ネットワークのフライアウト（VAN.dll）の RasMM.dll がこれで止まっていた | Windows 7 のシェル（クラスの登録は Windows 7 のみ） |
 | `ndis-query-selected-stats` | ndis.sys: Windows 2000 の接続の「状態」が使う `IOCTL_NDIS_QUERY_SELECTED_STATS` に、`ndis-xp-connection-statistics` の `IOCTL_NDIS_RESERVED7` と同じ形（ntddndis.h の `NDIS_STATISTICS_VALUE` を並べたもの）で答える。聞く OID は XP と同じ 14 個（トレースで確かめた）。前は失敗して「状態」のウィンドウが出なかった | なし |
 | `netcfgx-class-installer` | netcfgx: `NetClassInstaller`（すべての要求を SetupAPI の既定の処理に任せる `ERROR_DI_DO_DEFAULT`）と `NetPropPageProvider`（ページを足さない）。Windows 2000 の prefix はネットワークのクラスのインストーラにこの名前を書き（Windows と同じ）、64 ビットのプロセスが Linux のインターフェイスのデバイスのためにそれを呼ぶと、Wine のスタブで止まり、prefix の更新も止まっていた | なし |
+| `wlanapi-win7-wireless-networks` | wlanapi・wlanhlp・nlaapi・wlansvc: ネットワークのフライアウトの無線の一覧（信号の強さ、保護の有無）と更新、接続・切断・「自動的に接続する」。一覧と操作は設定の補助（`wifi-list`、`wifi-scan`、`wifi-connect`、`wifi-disconnect`、`wifi-autoconnect`。NetworkManager）で、キーは Windows 7 の wlandlg.dll の画面と文で wlanapi が聞く（補助には、利用者だけが読めるファイルで渡す）。wlanhlp.dll と nlaapi.dll（アダプターがつながっているか）は、Windows 7 の DLL が呼ぶ機能だけ。wlansvc は動いているだけのサービス（一覧がサービスの動作を求める。Dnscache と同じ svchost） | Windows 7 のシェル（wlanhlp、nlaapi、wlansvc は常にある） |
 | `wlanapi-win7-connection-state` | wlanapi: 無線のインターフェイスと、つながっている接続（名前、品質、信号の強さ、チャンネル）を Linux の無線の ioctl から読み、3 秒ごとに見て変化を知らせる（`WlanRegisterNotification`）。前は無線だけでつながっていると、通知領域のネットワーク アイコンに赤い × が付いた | Windows 7 のシェル |
 
 ### `printing`: 印刷
@@ -598,6 +624,7 @@ winspool を CUPS のキュー、ジョブ、設定に合わせるものです�
 | `winspool-load-printers-outside-dllmain` | winspool: DLL の読み込み（DllMain）ではプリンターを読み込まず、別スレッドか最初のプリンターの呼び出しで 1 回だけ読み込む。前はローダーのロックを持ったまま、ほかのプロセスが持つミューテックスを無期限に待ち、CUPS の応答も待っていた（その間、ほかのスレッドは DLL を読み込めない）。読み込み直後の EnumPrinters の結果は前と同じ（`tests/print-list.c`）。`winspool-no-network-look-at-start` の続き | なし |
 | `winspool-cups-without-varargs` | winspool: `httpAssembleURIf` を使わず、`httpSetTimeout` は無くてもよいことにする。Box64 0.4.4 がこの 2 つを ARM64 の libcups に渡せず、CUPS を全く使えなかった（ARM64 で印刷できなかった） | なし |
 | `wineps-cff-outlines` | wineps: CFF の輪郭を持つ OpenType フォント（Noto Sans CJK など）の字を印刷する。前は `glyf` テーブルしか読まず、字が幅だけの空白になった（XP のメモ帳の既定のフォントがこのフォントで代用されると、白紙が出た） | なし |
+| `winspool-changed-queues-at-start` | winspool: ほかのプログラムがプリンターを読み込んだ後でも、CUPS のキューが変わっていれば、起動したプログラムが読み込み直す。印刷できるプログラムが動いている間は、足したプリンターが出ず、消したプリンターが残っていた。CUPS が答えないときは 0.5 秒で諦める（LunaticOS L0058） | なし |
 
 ### `settings`: シェルの設定を Linux へ
 
@@ -660,7 +687,11 @@ Windows のタスク マネージャーに、Linux のプロセス、アプリ�
 | `conhost-external-paste-scroll-find` | conhost: 編集メニューを Windows 7 で調べたとおりに動かす。複数行の貼り付けは 1 行ずつ実行され、コピーの改行は CR+LF、「すべて選択」は文字のある最後の行まで。「スクロール」（矢印、PageUp・Down、Home・End。Enter か Esc で終わる）と「検索」のダイアログが使え、題名の頭に「範囲指定」「選択」「スクロール」が付く。Alt+Enter は何もしない（前は `^M` が入力された。XP の全画面は無い）（`tests/console-clipboard.c`、`tests/console-find-scroll.c`） | 外部シェル |
 | `conhost-rundll32-windows-property-sheet` | conhost・rundll32: コンソールの「プロパティ」と「既定値」を、各 Windows の console.dll の画面にする（前は Wine の別の画面）。conhost が rundll32 を補助のプロセスとして起動し（7 は 64 ビット、ほかは 32 ビット）、戻ってきたフォント・色・大きさ・位置・履歴などを窓に反映する。画面を開いている間もコンソールは止まらない。保存は Windows と同じレジストリの値で、フォントの大きさがピクセルで書かれた印に `Win4WineFontPixels` を使う。console.dll が無い prefix では前と同じ Wine の画面。ショートカットから開いた窓の設定も、.lnk ではなくレジストリに保存される | 外部シェル |
 | `gdi32-win32u-console-font-list` | gdi32・win32u: `conhost-rundll32-windows-property-sheet` の画面のフォントの一覧に要るもの。`SetFontEnumeration` を足し、ラスター フォントの列挙に NTM_NONNEGATIVE_AC を付け（無いと大きさの一覧が空になる）、Windows 7 のシェルでも日本語の OEM_FIXED_FONT を Terminal にする（前は MS ゴシックに落ち、大きさが 1 つしか出なかった） | 外部シェル（`SetFontEnumeration` は常に） |
+| `win32u-external-oem-raster-fonts` | win32u: 文字セットに OEM_CHARSET（255）を指定すると、その文字セットのラスター フォントを高さ、幅の順で先に選び、選んだフォントの文字セットも 255 と答える（XP SP3 で測定。`tests/raster-charset.c`）。前は同じ高さの日本語のフォントを幅だけ変えて使い、128 と答えていたので、コンソールのプロパティのラスター フォントに 7x8 と 10x18 が余分に出ていた。高さが同じで幅の違うフォントも別のものとして残す（前は最初の 1 つだけで、英語版の一覧に 16x8・5x12・7x12 が無かった） | 外部シェル |
 | `kernelbase-windows-codepage-names` | kernelbase: `GetCPInfoEx` のコード ページの名前を Windows の書き方（「932   (ANSI/OEM - 日本語 Shift-JIS)」）にする。日本語で出るのは 437・932・1252 で、ほかは英語 | 外部シェル |
+| `conhost-external-shortcut-settings` | conhost・rundll32: ショートカットから開いたコンソールで、.lnk にあるコンソールの設定（フォント、色、レイアウトなど）を使う。プロパティの変更も、本物と同じく .lnk に保存する（XP・2000 は確認あり、Windows 7 は確認なし）。ReactOS の設定画面はショートカットを扱わないので、レジストリに保存したものを優先する | 外部シェル |
+| `conhost-external-raster-font-width` | conhost: コンソールのプロパティで選んだラスター フォントの幅を使う。前は高さしか見ず、英語版で 5x12・7x12・16x8 を選んでも、同じ高さのほかのフォントのままだった（日本語版は前と同じく MS ゴシックで描く） | 外部シェル |
+| `conhost-scroll-beyond-buffer` | conhost: `ScrollConsoleScreenBuffer` の範囲と移動先が画面バッファーからはみ出したら、文書のとおりに切り取る。前は失敗し、XP のコマンド プロンプトの `cls` で文字が消えなかった。`tests/console-scroll.c` で確かめた（LunaticOS L0055） | なし |
 
 ### `speed`: 速さ
 

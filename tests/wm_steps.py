@@ -482,6 +482,90 @@ time.sleep(60)
     finally:
         stopped.kill()
         stopped.wait()
+
+    # _NET_WM_MOVERESIZE: a program that draws its own title bar (Firefox) asks
+    # the WM to drag its window. The button goes down at START, the pointer
+    # then goes to each of TO.
+    def program_drag(step, w, direction, start, *to, button=1, press=1, again=False, end=None):
+        def settle():  # nothing here waits for the proxy
+            d.sync()
+            time.sleep(args.settle / 4)
+            d.sync()
+
+        def pointer(x, y):
+            xtest.fake_input(d, X.MotionNotify, x=x, y=y)
+        pointer(*start)
+        if press:
+            xtest.fake_input(d, X.ButtonPress, press)
+        settle()
+        message(w, '_NET_WM_MOVERESIZE', [*start, direction, button, 1])
+        settle()
+        places = []
+        for x, y in to:
+            pointer(x, y)
+            settle()
+            g = w.get_geometry()
+            places.append((g.x, g.y, g.width, g.height))
+            if again:
+                message(w, '_NET_WM_MOVERESIZE', [*start, direction, button, 1])
+                settle()
+        if end:
+            end()
+            settle()
+        # another program can have the pointer only when the WM has let it go
+        held = root.grab_pointer(False, 0, X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE, X.CurrentTime)
+        d.ungrab_pointer(X.CurrentTime)
+        if press:
+            xtest.fake_input(d, X.ButtonRelease, press)
+        settle()
+        pointer(5, 5)
+        settle()
+        g = w.get_geometry()
+        print(f'== {step}\n{places}', 'held' if held else 'free', 'then', (g.x, g.y, g.width, g.height))
+
+    own = make('own-title-bar', 200, 150, 300, 200, mapped=False)
+    own.change_property(atom('_MOTIF_WM_HINTS'), atom('_MOTIF_WM_HINTS'), 32, [2, 0, 0, 0, 0])
+    own.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize, min_width=120, min_height=80, max_width=500,
+                            max_height=400)
+    own.map()
+    message(own, '_NET_ACTIVE_WINDOW', [1])
+    dump('a window with its own title bar')
+    X0, Y0 = own.get_geometry().x, own.get_geometry().y
+    program_drag('dragged by its title bar', own, 8, (X0 + 50, Y0 + 10), (X0 + 80, Y0 + 30), (X0 + 90, Y0 + 60))
+    program_drag('and back', own, 8, (X0 + 90, Y0 + 60), (X0 + 50, Y0 + 10))
+    program_drag('asked again on the way, as GTK 4 does', own, 8, (X0 + 50, Y0 + 10), (X0 + 60, Y0 + 20),
+                 (X0 + 90, Y0 + 40), (X0 + 50, Y0 + 10), again=True)
+    program_drag('dragged to the taskbar and the corner', own, 8, (X0 + 50, Y0 + 10), (X0 + 50, 599), (0, 0),
+                 (X0 + 50, Y0 + 10))
+    for direction, edge in enumerate(('top left', 'top', 'top right', 'right', 'bottom right', 'bottom',
+                                      'bottom left', 'left')):
+        program_drag(f'{edge}: larger or smaller, to the limits, back', own, direction, (300, 250), (290, 240),
+                     (5, 5), (900, 550), (300, 250))
+    own.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=120, min_height=240)
+    program_drag('lower than the least height it gives: it does not grow', own, 1, (300, 150), (300, 170), (300, 140),
+                 (300, 150))
+    program_drag('asked too late, the button is up', own, 8, (300, 250), (350, 300), press=0)
+    program_drag('cancelled', own, 8, (300, 250), (310, 260), end=lambda: message(own, '_NET_WM_MOVERESIZE', [0, 0, 11]))
+    program_drag('moved from its menu, until a click', own, 10, (300, 250), (290, 240), button=0, press=0,
+                 end=lambda: (xtest.fake_input(d, X.ButtonPress, 1), xtest.fake_input(d, X.ButtonRelease, 1)))
+    message(own, '_NET_WM_STATE', [1, atom('_NET_WM_STATE_MAXIMIZED_VERT'), atom('_NET_WM_STATE_MAXIMIZED_HORZ')])
+    settle()
+    program_drag('maximized: it stays', own, 8, (300, 10), (350, 60))
+    message(own, '_NET_WM_STATE', [0, atom('_NET_WM_STATE_MAXIMIZED_VERT'), atom('_NET_WM_STATE_MAXIMIZED_HORZ')])
+    settle()
+    closing = make('closes-while-dragged', 420, 250, 200, 100)
+    xtest.fake_input(d, X.MotionNotify, x=450, y=260)
+    xtest.fake_input(d, X.ButtonPress, 1)
+    settle()
+    message(closing, '_NET_WM_MOVERESIZE', [450, 260, 8, 1, 1])
+    settle()
+    closing.destroy()
+    settle()
+    held = root.grab_pointer(False, 0, X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE, X.CurrentTime)
+    d.ungrab_pointer(X.CurrentTime)
+    xtest.fake_input(d, X.ButtonRelease, 1)
+    dump('a window closes while it is dragged')
+    print('pointer', 'held' if held else 'free')
 finally:
     wm.terminate()
     wm.wait()

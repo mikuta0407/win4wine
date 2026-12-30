@@ -72,7 +72,7 @@
 #                  instead of building it here
 #   --build-wine   build Wine here even from a release's tag, whose release
 #                  has it built (downloaded otherwise; about 1.5 hours on 4 cores)
-#   --jobs N       parallel jobs for the Wine build (default: the number of CPUs)
+#   --jobs N       parallel jobs for the builds (default: the number of CPUs)
 #   --box64-libs DIR
 #                  on ARM64 (experimental), other x86-64 libraries for Box64, which
 #                  runs the release's x86-64 Wine there, than those that
@@ -232,7 +232,16 @@ if [[ -e /run/ostree-booted ]]; then
         "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
     exit 2
 fi
-if command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
+# On NixOS the system belongs to nix/module.nix: win4wine-setup (nix/) runs this
+# in a copy of the checkout with everything built, which .win4wine-nix marks, and
+# this makes only what is the user's: the files of the medium and the prefixes.
+if [[ -f $root/.win4wine-nix ]]; then
+    distro=nixos
+    [[ $greeter == no ]] || { printf -- '--greeter is not available on NixOS\n' >&2; exit 2; }
+elif [[ -e /etc/NIXOS ]]; then
+    printf 'On NixOS win4wine is a module, and win4wine-setup sets up a shell: see docs/nixos.md\n' >&2
+    exit 2
+elif command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
     distro=arch
 elif command -v dnf >/dev/null && ! command -v apt-get >/dev/null; then
     distro=fedora
@@ -273,6 +282,7 @@ need_media() {
 # prefix, but sandboxed ones (Ubuntu's Firefox snap, Flatpak) cannot read them,
 # and ReactOS's own fonts lack Japanese in places (the folder window's address bar).
 install_input_method() {
+    [[ $distro != nixos ]] || return 0
     if [[ $distro == arch ]]; then
         mapfile -t missing < <(pacman -T fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool noto-fonts-cjk || true)
         ((${#missing[@]} == 0)) || sudo pacman -S --needed --noconfirm "${missing[@]}"
@@ -512,6 +522,8 @@ if [[ $distro == arch ]]; then
     arch_packages
 elif [[ $distro == fedora ]]; then
     fedora_packages
+elif [[ $distro == nixos ]]; then
+    printf 'NixOS: from the configuration of the system\n'
 else
     packages=(
         git ca-certificates
@@ -607,6 +619,7 @@ if [[ -n ${XDG_RUNTIME_DIR:-} && ! -S $XDG_RUNTIME_DIR/pulse/native ]] && comman
     systemctl --user start pipewire.socket pipewire-pulse.socket 2>/dev/null || true
 fi
 
+if [[ $distro != nixos ]]; then  # (to the end of the printers)
 # Sharing a folder is a Samba usershare, which needs the group of their
 # folder (from the next logon): Debian's sambashare, Fedora's usershares
 # (samba-usershares). On Arch Linux usershares are not set up, and the
@@ -652,6 +665,7 @@ fi
 if LC_ALL=C lpoptions -p PDF -l 2>/dev/null | grep -q '^TitlePref/.*: \*0'; then
     sudo lpadmin -p PDF -o TitlePref-default=1 || true
 fi
+fi
 
 # The Unix locale of the session and its Wine prefix, in the shell's language:
 # for the XP shell that of its media (Japanese or English XP), for the
@@ -664,7 +678,10 @@ make_locale() {
     esac
     [[ $lang != ja ]] || install_input_method
     step "Locale $locale"
-    if [[ $distro == fedora ]]; then
+    if [[ $distro == nixos ]]; then
+        locale -a | grep -qix "${locale%.UTF-8}.utf8" ||
+            { printf 'Add "%s/UTF-8" to i18n.extraLocales in the configuration of the system\n' "$locale" >&2; exit 1; }
+    elif [[ $distro == fedora ]]; then
         # Fedora has no locale-gen: each language's locales are a glibc langpack.
         fedora_install "glibc-langpack-${locale%%_*}"
     elif ! locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
@@ -726,7 +743,7 @@ w4w_release() {
     chmod 755 "$w4w"
     printf 'w4w: the %s release'"'"'s build\n' "$release_tag"
 }
-if ! w4w_release; then
+if [[ $distro != nixos ]] && ! w4w_release; then
     # (w4w/build.sh --go: a Go as new as w4w/go.mod asks, in PATH or one of the
     # distribution's versioned ones)
     if ! "$root/w4w/build.sh" --go >/dev/null; then
@@ -763,6 +780,47 @@ fi
 if ! "$w4w" xattr-probe "$HOME"; then
     printf 'Warning: the file system of %s cannot keep extended attributes of 8 KB. Ext4 needs\n' "$HOME" >&2
     printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
+fi
+
+# Before Wine, whose build can take hours: a medium that is not XP with SP3 ends the setup here.
+if [[ $shell == xp ]]; then
+    step 'XP files'
+    assets=$local/assets
+    if [[ -f $assets/manifest.json ]]; then
+        # An earlier setup took files from any medium. They would be used again, whatever --media is now.
+        "$w4w" media --check "$assets" || {
+            printf 'These files are from an earlier setup. Move them and the prefix away, and run this again with the right --media:\n' >&2
+            printf '    mv %s %s-old\n' "$assets" "$assets" >&2
+            for made in "$local/shells/xp" "$local/prefix"; do
+                [[ ! -e $made ]] || printf '    mv %s %s-old\n' "$made" "$made" >&2
+            done
+            exit 1
+        }
+        printf 'Extracted already: %s\n' "$assets"
+    else
+        need_media
+        # 7z needs room for the whole medium; keep it out of a small /tmp.
+        mkdir -p "$local/tmp"
+        TMPDIR=$local/tmp "$w4w" extract "$media" "$assets"
+    fi
+    # Files that XP Explorer's additions brought, for an extraction made before them.
+    read -r -a added <<< "$("$w4w" extract --missing "$assets")"
+    if [[ -z $media && ${added[*]} == help ]]; then
+        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
+    elif ((${#added[@]})); then
+        need_media
+        printf 'Adding %s to the extraction\n' "${added[*]}"
+        mkdir -p "$local/tmp"
+        TMPDIR=$local/tmp "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets"
+    fi
+    lang=$("$w4w" media --warn "$assets")
+    case $lang in
+        ja) name=Japanese ;;
+        de) name=German ;;
+        *) name=English ;;
+    esac
+    printf 'Windows XP in %s\n' "$name"
+    make_locale
 fi
 
 step 'Wine'
@@ -1010,17 +1068,18 @@ bridge_release() {
     mv "$unpack/win4wine-sources" "$local/bridge/"  # last: all of it is there
     rm -rf "$unpack" "$local/release-bridge"
 }
-if bridge_current "$local/bridge"; then
+if [[ $distro == nixos ]] || bridge_current "$local/bridge"; then
     printf '.local/bridge: up to date\n'
 elif bridge_release; then
     printf 'Downloaded .local/bridge (the %s release'"'"'s build)\n' "$release_tag"
 else
     build_packages
     printf 'Building .local/bridge\n'
-    "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
+    JOBS=$jobs "$root/bridge-wm/build.sh" || { printf 'Building .local/bridge failed\n' >&2; exit 1; }
     printf 'Built .local/bridge\n'
 fi
 
+if [[ $distro != nixos ]]; then  # (to the end of polkit's helper)
 # Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
 # it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
@@ -1044,6 +1103,7 @@ if [[ ! -u /usr/lib/polkit-1/polkit-agent-helper-1 ]] && systemctl cat polkit-ag
         ! systemctl is-active -q polkit-agent-helper.socket; then
     sudo systemctl start polkit-agent-helper.socket
 fi
+fi
 
 labwc=$local/labwc-install/bin/labwc
 if [[ $wayland == yes ]]; then
@@ -1061,37 +1121,15 @@ if [[ $wayland == yes ]]; then
 fi
 
 if [[ $shell == xp ]]; then
-    step 'XP files'
-    assets=$local/assets
-    if [[ -f $assets/manifest.json ]]; then
-        printf 'Extracted already: %s\n' "$assets"
-    else
-        need_media
-        # 7z needs room for the whole medium; keep it out of a small /tmp.
-        mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp "$w4w" extract "$media" "$assets"
-    fi
-    # Files that XP Explorer's additions brought, for an extraction made before them.
-    read -r -a added <<< "$("$w4w" extract --missing "$assets")"
-    if ((${#added[@]})); then
-        need_media
-        printf 'Adding %s to the extraction\n' "${added[*]}"
-        mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets"
-    fi
-    lang=$("$w4w" media --warn "$assets")
-    case $lang in
-        ja) name=Japanese ;;
-        de) name=German ;;
-        *) name=English ;;
-    esac
-    printf 'Windows XP in %s\n' "$name"
-    make_locale
-
     step 'XP prefix'
     choose_prefix xp "$local/prefix" xp-shell.json
     prefix_log=$local/prefix.log
     if [[ -f $prefix/xp-shell.json ]]; then
+        # Made from other files than those extracted now, such as SP2's
+        "$w4w" media --check "$prefix" || {
+            printf 'This prefix is from an earlier setup. Move it away and run this again:\n    mv %s %s-old\n' "$prefix" "$prefix" >&2
+            exit 1
+        }
         printf 'Created already: %s\n' "$prefix"
     else
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
@@ -1198,6 +1236,9 @@ elif [[ $shell == win2k ]]; then
     have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null || echo 0)
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
+    elif [[ -f $assets/manifest.json && -z $media && $have == 49 && $wanted == 50 ]]; then
+        # 50 only added the help files.
+        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
     else
         need_media
         mkdir -p "$local/tmp"
@@ -1355,7 +1396,9 @@ if [[ -n $template ]]; then
 else
     "$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale"
 fi
-if [[ $wayland == yes && $shell == reactos ]]; then
+if [[ $distro == nixos ]]; then
+    printf 'NixOS: the configuration of the system has the sessions\n'
+elif [[ $wayland == yes && $shell == reactos ]]; then
     "$root/session/install.sh" --reactos --wayland "$labwc"
 elif [[ $wayland == yes && $shell == win7 ]]; then
     "$root/session/install.sh" --win7 --wayland "$labwc"
@@ -1388,7 +1431,9 @@ for card in /sys/class/drm/card*/device/driver; do
     esac
 done
 xorg_conf=/etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
-if [[ ${#drivers[@]} -eq 0 ]]; then
+if [[ $distro == nixos ]]; then
+    printf 'NixOS: nothing changed\n'
+elif [[ ${#drivers[@]} -eq 0 ]]; then
     printf 'No virtual graphics card that needs it\n'
 elif [[ $shadowfb == no ]]; then
     printf 'Left X as it is (--no-shadowfb)\n'
@@ -1410,15 +1455,24 @@ fi
 
 step 'Login screen and cursors'
 # A Python logon screen of an earlier version, whichever shell's, becomes the C one.
-"$root/greeter/install.sh" --update
+[[ $distro == nixos ]] || "$root/greeter/install.sh" --update
+# install_cursors NAME ARGUMENTS...: the cursor theme win4wine-NAME that
+# cursor-theme makes from ARGUMENTS ("THEME" is its folder), for all users; on
+# NixOS, which has no /usr/share, for this user
+install_cursors() {
+    local name=win4wine-$1 theme icons=/usr/share/icons run=sudo
+    shift
+    [[ $distro != nixos ]] || { icons=${XDG_DATA_HOME:-$HOME/.local/share}/icons run=env; mkdir -p "$icons"; }
+    theme=$(mktemp -d)
+    "$local/bridge/cursor-theme" "${@/#THEME/$theme/$name}"
+    $run rm -rf "$icons/$name"
+    $run cp -r "$theme/$name" "$icons/"
+    $run chmod -R a+rX "$icons/$name"
+    rm -rf "$theme"
+}
 if [[ $shell == win7 ]]; then
     # Windows 7's Aero cursors for the session (and the logon screen).
-    theme=$(mktemp -d)
-    "$local/bridge/cursor-theme" --win7 "$assets/cursors/user32.dll" "$assets/cursors" "$theme/win4wine-win7"
-    sudo rm -rf /usr/share/icons/win4wine-win7
-    sudo cp -r "$theme/win4wine-win7" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-win7
-    rm -rf "$theme"
+    install_cursors win7 --win7 "$assets/cursors/user32.dll" "$assets/cursors" THEME
     printf 'Installed Windows 7 cursors\n'
     if [[ $greeter == yes ]]; then
         "$root/greeter/install.sh" "${greeter_keep[@]}" --win7 "$assets" \
@@ -1426,12 +1480,7 @@ if [[ $shell == win7 ]]; then
     fi
 elif [[ $shell == win2k ]]; then
     # Windows 2000's cursors for the session: no shadow, as in Windows 2000 itself.
-    theme=$(mktemp -d)
-    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-win2k" --reactos
-    sudo rm -rf /usr/share/icons/win4wine-win2k
-    sudo cp -r "$theme/win4wine-win2k" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-win2k
-    rm -rf "$theme"
+    install_cursors win2k "$assets/resources/user32.dll" THEME --reactos
     if [[ $greeter == yes ]]; then
         printf 'Installed Windows 2000 cursors\n'
         "$root/greeter/install.sh" "${greeter_keep[@]}" --win2k "$assets" \
@@ -1445,12 +1494,7 @@ elif [[ $shell == reactos ]]; then
             "$([[ $wayland == yes ]] && echo reactos-shell-wayland || echo reactos-shell)"
     fi
     # ReactOS's cursors for the session (and the logon screen).
-    theme=$(mktemp -d)
-    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-reactos" --reactos
-    sudo rm -rf /usr/share/icons/win4wine-reactos
-    sudo cp -r "$theme/win4wine-reactos" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-reactos
-    rm -rf "$theme"
+    install_cursors reactos "$assets/resources/user32.dll" THEME --reactos
     printf 'Installed ReactOS cursors\n'
 elif [[ $greeter == yes ]]; then
     "$root/greeter/install.sh" "${greeter_keep[@]}" "$assets" "$([[ $wayland == yes ]] && echo xp-shell-wayland || echo xp-shell)"
@@ -1460,12 +1504,7 @@ elif [[ $greeter == yes ]]; then
     fi
 else
     # XP's cursors for the session only; LightDM, if any, keeps its own greeter.
-    theme=$(mktemp -d)
-    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-xp"
-    sudo rm -rf /usr/share/icons/win4wine-xp
-    sudo cp -r "$theme/win4wine-xp" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-xp
-    rm -rf "$theme"
+    install_cursors xp "$assets/resources/user32.dll" THEME
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
@@ -1485,7 +1524,9 @@ elif [[ $boot_screen == off && -d $boot_theme ]]; then
 fi
 
 step 'Done'
-if [[ ${#greeter_keep[@]} -gt 0 ]]; then
+if [[ $distro == nixos ]]; then
+    printf 'Log out and choose the session of this shell at the login screen.\n'
+elif [[ ${#greeter_keep[@]} -gt 0 ]]; then
     printf 'The login screen stays the one it was: "Shell" in win4wine Settings changes it.\n'
 elif [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
@@ -1514,7 +1555,7 @@ elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
 fi
 # The settings tool (w4w setup-tool) sees by this that a checkout was set up to the end.
-if head=$(git -C "$root" rev-parse HEAD 2>/dev/null); then
+if [[ $distro != nixos ]] && head=$(git -C "$root" rev-parse HEAD 2>/dev/null); then
     mkdir -p "$local/setup-tool"
     printf '%s\n' "$head" > "$local/setup-tool/installed"
 fi

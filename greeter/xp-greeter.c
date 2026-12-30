@@ -82,6 +82,7 @@ static void select_user(int index)
     screen->caret = TRUE;
     if (index >= 0)
         ldm_authenticate(accounts[index].name);
+    welcome_show_user(screen, width, height, index);
     refresh();
 }
 
@@ -176,7 +177,7 @@ static Target target_at(int x, int y)
     if (screen->dialog) {
         for (WelcomeButton b = BUTTON_STANDBY; b <= BUTTON_CANCEL; b++)
             if (inside(welcome_dialog_rect(screen, width, height, b), x, y)) {
-                if (b == BUTTON_STANDBY && !screen->can_standby)
+                if (b == BUTTON_STANDBY && !screen->can_standby && !screen->can_hibernate)
                     return none;
                 return (Target){DIALOG, b};
             }
@@ -189,7 +190,8 @@ static Target target_at(int x, int y)
     if (screen->selected >= 0 && screen->prompt) {
         Rect edit, go;
         welcome_password_rects(screen, width, height, &edit, &go);
-        if (inside(go, x, y))
+        Rect view = welcome_scroll_area(screen, width, height).bar;
+        if (inside(go, x, y) && (!view.w || (y >= view.y && y < view.y + view.h)))
             return (Target){GO, 0};
     }
     int index = welcome_item_at(screen, width, height, x, y);
@@ -218,6 +220,16 @@ static gboolean motion(int x, int y)
     gboolean power = target.kind == POWER;
 
     pointer_x = x, pointer_y = y;
+    if (screen->mode == MODE_LIST && !screen->dialog) {
+        ScrollArea area = welcome_scroll_area(screen, width, height);
+        ScrollPart part = scroll_part_at(&screen->scroll, &area, x, y);
+        if (scroll_drag(&screen->scroll, &area, y) || part != screen->scroll.hover) {
+            screen->scroll.hover = part;
+            refresh();
+        }
+        if (screen->scroll.pressed != SCROLL_NONE)
+            return FALSE;
+    }
     if (dialog_hover != screen->dialog_hover) {
         /* The dialog's buttons explain themselves after the pointer rests on them. */
         if (tooltip_timer)
@@ -251,12 +263,29 @@ static void open_dialog(void)
     refresh();
 }
 
+static void hibernate(void)
+{
+    screen->tooltip = BUTTON_NONE;
+    screen->dialog = FALSE;
+    ldm_hibernate();
+}
+
+/* A Shift key went down or up. */
+static void shift(gboolean down)
+{
+    screen->shift = down;
+    if (screen->dialog)
+        refresh();
+}
+
 static void dialog_action(WelcomeButton name)
 {
     screen->tooltip = BUTTON_NONE;
     if (name == BUTTON_CANCEL) {
         screen->dialog = FALSE;
         fade_start = -1;
+    } else if (name == BUTTON_STANDBY && welcome_hibernates(screen)) {
+        hibernate();
     } else if (name == BUTTON_STANDBY && screen->can_standby) {
         screen->dialog = FALSE;
         ldm_suspend();
@@ -273,6 +302,13 @@ static Target pressed;
 /* The left button went down. */
 static void press(int x, int y)
 {
+    if (screen->mode == MODE_LIST && !screen->dialog) {
+        ScrollArea area = welcome_scroll_area(screen, width, height);
+        if (scroll_press(&screen->scroll, &area, x, y)) {
+            refresh();
+            return;
+        }
+    }
     pressed = target_at(x, y);
     if (pressed.kind == DIALOG) {
         screen->dialog_pressed = pressed.index;
@@ -285,6 +321,11 @@ static void release(int x, int y)
 {
     Target target = target_at(x, y), was = pressed;
 
+    if (screen->scroll.pressed != SCROLL_NONE) {
+        screen->scroll.pressed = SCROLL_NONE;
+        refresh();
+        return;
+    }
     screen->dialog_pressed = BUTTON_NONE;
     pressed = (Target){NOTHING, 0};
     if (!same(target, was)) {
@@ -307,13 +348,31 @@ static void release(int x, int y)
     refresh();
 }
 
+static gboolean held(void)
+{
+    ScrollArea area = welcome_scroll_area(screen, width, height);
+    if (scroll_repeat(&screen->scroll, &area, pointer_x, pointer_y))
+        refresh();
+    return screen->scroll.pressed != SCROLL_NONE;
+}
+
+static void wheel(int step)
+{
+    if (screen->mode != MODE_LIST || screen->dialog)
+        return;
+    ScrollArea area = welcome_scroll_area(screen, width, height);
+    scroll_to(&screen->scroll, &area, screen->scroll.offset + step * SCROLL_WHEEL);
+    motion(pointer_x, pointer_y);
+    refresh();
+}
+
 /* A key by its X keysym name, with the character it types (0 for none). */
 static void key(const char *name, gunichar character, unsigned int state)
 {
     if (screen->dialog) {
         WelcomeButton order[3];
         int count = 0, current = 0;
-        if (screen->can_standby)
+        if (screen->can_standby || screen->can_hibernate)
             order[count++] = BUTTON_STANDBY;
         order[count++] = BUTTON_OFF;
         order[count++] = BUTTON_RESTART;
@@ -329,9 +388,11 @@ static void key(const char *name, gunichar character, unsigned int state)
             dialog_action(screen->dialog_focus);
         } else if (strlen(name) == 1) {
             char letter = g_ascii_tolower(name[0]);
-            WelcomeButton by_letter = letter == 's' ? BUTTON_STANDBY : letter == 'u' ? BUTTON_OFF
+            WelcomeButton by_letter = letter == 's' && !welcome_hibernates(screen) ? BUTTON_STANDBY : letter == 'u' ? BUTTON_OFF
                                       : letter == 'r' ? BUTTON_RESTART : BUTTON_NONE;
-            if (by_letter != BUTTON_NONE && (by_letter != BUTTON_STANDBY || screen->can_standby))
+            if (letter == 'h' && screen->can_hibernate)   /* with Shift or without */
+                hibernate();
+            else if (by_letter != BUTTON_NONE && (by_letter != BUTTON_STANDBY || screen->can_standby))
                 dialog_action(by_letter);
         }
         refresh();
@@ -355,6 +416,7 @@ static void key(const char *name, gunichar character, unsigned int state)
         gboolean down = !strcmp(name, "Down");
         int current = screen->hover >= 0 ? screen->hover : down ? -1 : screen->count;
         screen->hover = CLAMP(current + (down ? 1 : -1), 0, screen->count - 1);
+        welcome_show_user(screen, width, height, screen->hover);
         refresh();
     } else if (is(name, "Return", "KP_Enter", "space") && (screen->hover >= 0 || screen->count == 1)) {
         select_user(MAX(screen->hover, 0));
@@ -394,6 +456,7 @@ static void begin(void)
     }
     screen->prompt = FALSE;
     screen->can_standby = ldm_can_suspend();
+    screen->can_hibernate = ldm_can_hibernate();
 }
 
 int main(int argc, char **argv)
@@ -402,7 +465,8 @@ int main(int argc, char **argv)
         .name = "xp-greeter", .summary = "A LightDM greeter that looks like XP's Welcome screen.",
         .config = WELCOME_CONFIG, .unavailable = "the Welcome screen is not available", .cursor_theme = "win4wine-xp",
         .large_cursors = TRUE, .needs_users = TRUE, .open = open_files, .begin = begin, .render = render,
-        .caret = caret, .key = key, .motion = motion, .press = press, .release = release, .resized = resized,
+        .caret = caret, .key = key, .motion = motion, .press = press, .release = release,
+        .wheel = wheel, .shift = shift, .held = held, .resized = resized,
         .ldm = {on_prompt, NULL, on_complete},
     };
     /* For tests: the session a user gets (SAVED, DEFAULT, the installed ones). */

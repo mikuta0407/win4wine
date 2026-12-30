@@ -51,7 +51,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 18
+	VERSION = 20
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -454,15 +454,58 @@ func (p *prefix) registerFileTypes(assets string) {
 			keys = append(append(keys, missing...), t.class)
 		}
 	}
-	if len(keys) == 0 {
-		return
-	}
+	// A file of a type without a program: opening it asks for one.
+	keys = append(keys, "Unknown")
 	paint := `C:\reactos\apps\mspaint.exe`
-	p.regeditAll("types.reg", []string{xpreg.HiveEntries(text, "HKCR", keys, xpreg.Options{Renames: []xpreg.Rename{
+	types := xpreg.HiveEntries(text, "HKCR", keys, xpreg.Options{Renames: []xpreg.Rename{
 		// The image viewer is not extracted: Paint opens the pictures.
 		{Old: `rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1`, New: paint + ` "%1"`},
 		{Old: `%SystemRoot%\system32\mspaint.exe`, New: paint},
-	}})})
+	}})
+	// The programs it offers.
+	for _, program := range []string{`C:\windows\system32\notepad.exe`, `C:\reactos\apps\wordpad.exe`, paint} {
+		types += `[HKEY_CLASSES_ROOT\Applications\` + program[strings.LastIndex(program, `\`)+1:] + `\shell\open\command]` + "\r\n" +
+			`@="` + strings.ReplaceAll(program, `\`, `\\`) + ` \"%1\""` + "\r\n\r\n"
+	}
+	p.regeditAll("types.reg", []string{types + typeNames(text, types, present, p.Lang)})
+}
+
+// unreadableNames are the classes of fileTypes whose names are in programs of
+// ReactOS that the prefix does not have, with the names in Japanese (the
+// registry has the English ones): the folder windows looked for a name in the
+// file again for each line they painted.
+var unreadableNames = []struct{ class, source, ja string }{
+	{"txtfile", "notepad.exe,-512", "テキスト文書"}, {"regfile", "regedit.exe,-31000", "登録ファイル"},
+	{"bmpfile", "shimgvw.dll,-304", "ビットマップ画像"}, {"jpegfile", "shimgvw.dll,-303", "JPEG 画像"},
+	{"pngfile", "shimgvw.dll,-305", "PNG 画像"}, {"giffile", "shimgvw.dll,-302", "GIF 画像"},
+	{"TIFImage.Document", "shimgvw.dll,-306", "TIFF 画像"}}
+
+// typeNames is the .reg text that follows TYPES with the names of the classes:
+// ReactOS's own for those that Wine names in English, from its shell32
+// (HIVECLS is the text of its hivecls.inf), and those of unreadableNames, also
+// where an earlier version left them in the prefix (PRESENT, its hives in lower
+// case).
+func typeNames(hivecls, types, present, lang string) string {
+	var b strings.Builder
+	for _, class := range []string{"cplfile", "exefile", "hlpfile", "inifile", "lnkfile"} {
+		key := `HKEY_CLASSES_ROOT\` + class
+		own := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", []string{class}, xpreg.Options{}))
+		if line, _ := xpreg.Lookup(own, key, "friendlytypename"); line != "" {
+			b.WriteString("[" + key + "]\r\n" + line + "\r\n\r\n")
+		}
+	}
+	for _, name := range unreadableNames {
+		key := `[HKEY_CLASSES_ROOT\` + name.class + "]\r\n"
+		if !strings.Contains(types, key) && !strings.Contains(present, name.source+`"`) {
+			continue
+		}
+		b.WriteString(key + "\"FriendlyTypeName\"=-\r\n")
+		if lang == "ja" {
+			b.WriteString(`@="` + name.ja + "\"\r\n")
+		}
+		b.WriteString("\r\n")
+	}
+	return b.String()
 }
 
 func (p *prefix) network(assets string) {
