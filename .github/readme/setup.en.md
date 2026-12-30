@@ -25,7 +25,7 @@ Besides installing packages, `setup.sh` makes these changes.
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
-| Printers | CUPS is enabled. Without a printer, "PDF", which makes PDF files, is added |
+| Printers | CUPS is enabled. Without a printer, "PDF", which makes PDF files, is added (not on Solus, which has no cups-pdf) |
 | Virtual machines' screens | with some virtual graphics cards, the way X draws is changed (below) |
 | Language | the locale of the shell's language (`ja_JP.UTF-8` or `en_US.UTF-8`) is generated |
 
@@ -37,7 +37,7 @@ Besides installing packages, `setup.sh` makes these changes.
 - Your user joins the group that shares need (`sambashare` on Debian and Ubuntu, `usershares` on Fedora).
 - Your user may start and stop `smbd` and `nmbd` (`/etc/polkit-1/rules.d/50-win4wine-samba.rules`).
 - On Fedora, SELinux's `samba_enable_home_dirs` is turned on.
-- Arch Linux has no `smb.conf`, so sharing is not available there.
+- Arch Linux and Solus have no `/etc/samba/smb.conf`, so sharing is not available there.
 
 ### Administrators' helpers
 
@@ -53,7 +53,7 @@ Accounts made in User Accounts are for shared folders. They are not on the login
 
 ### Printers
 
-Your user joins the group that manages printers (`lpadmin` on Debian and Ubuntu, `sys` on Arch Linux and Fedora).
+Your user joins the group that manages printers (`lpadmin` on Debian, Ubuntu and Solus, `sys` on Arch Linux and Fedora).
 
 Add printers with Linux's Print Settings (`system-config-printer`). XP's Add Printer is hidden, because Windows drivers cannot print here.
 
