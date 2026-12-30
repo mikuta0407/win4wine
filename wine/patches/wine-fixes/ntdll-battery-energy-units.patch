@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: The charge of a battery that reports energy
+
+Purpose: the battery icon and programs show how full the battery is on
+laptops whose battery reports watt-hours (ThinkPads, Let's note).
+Windows behavior: SYSTEM_BATTERY_STATE has the capacities in mWh and the
+rate in mW, whatever the battery's own unit.
+Wine before: fill_battery_state read only charge_full, charge_now and
+current_now. Linux gives a battery either these (uAh, uA) or energy_full,
+energy_now and power_now (uWh, uW). With the latter the capacity was 0, and
+GetSystemPowerStatus takes that for 100 %: the battery always looked full.
+Change: energy_full, energy_now and power_now are used where they exist.
+Evidence: Linux's Documentation/ABI/testing/sysfs-class-power. With a
+battery of energy_* at 40 % in sysfs, Windows 7's icon was full before and
+is at 40 % now.
+Scope: all programs.
+Upstream: yes.
+---
+ dlls/ntdll/unix/system.c | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -5069,10 +5069,20 @@ static NTSTATUS fill_battery_state( SYST
+                 bs->Charging = (strcmp(s, "Charging\n") == 0);
+                 bs->Discharging = (strcmp(s, "Discharging\n") == 0);
+                 bs->BatteryPresent = TRUE;
+-                voltage = get_sys_int(path, "voltage_now");
+-                bs->MaxCapacity = get_sys_int(path, "charge_full") * voltage / 1e9;
+-                bs->RemainingCapacity = get_sys_int(path, "charge_now") * voltage / 1e9;
+-                bs->Rate = -get_sys_int(path, "current_now") * voltage / 1e9;
++                if (get_sys_str(path, "energy_full", s))
++                {
++                    /* microwatt-hours, microwatts */
++                    bs->MaxCapacity = get_sys_int(path, "energy_full") / 1000;
++                    bs->RemainingCapacity = get_sys_int(path, "energy_now") / 1000;
++                    bs->Rate = -get_sys_int(path, "power_now") / 1000;
++                }
++                else
++                {
++                    voltage = get_sys_int(path, "voltage_now");
++                    bs->MaxCapacity = get_sys_int(path, "charge_full") * voltage / 1e9;
++                    bs->RemainingCapacity = get_sys_int(path, "charge_now") * voltage / 1e9;
++                    bs->Rate = -get_sys_int(path, "current_now") * voltage / 1e9;
++                }
+                 if (!bs->Charging && (LONG)bs->Rate < 0)
+                     bs->EstimatedTime = 3600 * bs->RemainingCapacity / -(LONG)bs->Rate;
+                 else
