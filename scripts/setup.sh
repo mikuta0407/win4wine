@@ -119,6 +119,50 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+# lacks_media SHELL: this version wants more files from SHELL's medium than were
+# extracted, and the medium is not where it was; prints that place, or an empty
+# line. (Without the help files of Windows 2000's dialogs, 50, the shell does.)
+lacks_media() {
+    local files=$local/assets-$1 wanted have was=
+    [[ -f $files/manifest.json ]] || return 1
+    wanted=$(sed -n 's/^const ExtractVersion = //p' "$root/w4w/internal/extract$1/extract$1.go")
+    have=$(grep -o '"extract_version": *[0-9]*' "$files/media.json" | grep -o '[0-9]*$') || have=1
+    [[ $have != "$wanted" && $1/$have/$wanted != win2k/49/50 ]] || return 1
+    [[ ! -f $local/media/$1 ]] || was=$(cat "$local/media/$1")
+    [[ ! -e $was ]] || return 1
+    printf '%s\n' "$was"
+}
+# An update stops for that before it changes anything. The settings tool's
+# (w4w setup-tool: it gives the socket) runs this once for each shell, so all
+# of them are looked at in the first run, and the checkout, which the tool has
+# brought to the new version, goes back to the one that is set up. The tool's
+# window shows the last line.
+if [[ -n ${WIN4WINE_ROOT_FD:-} ]]; then
+    for updated in win7 win2k; do
+        [[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$updated-session.json ]] || continue
+        was=$(lacks_media "$updated") || continue
+        [[ $updated == win7 ]] && name='Windows 7' || name='Windows 2000'
+        # (in one piece: the checkout replaces this file)
+        {
+            if back=$(cat "$local/setup-tool/installed" 2>/dev/null); then
+                if git -C "$root" symbolic-ref -q HEAD >/dev/null; then
+                    git -C "$root" reset -q --keep "$back"
+                else
+                    git -C "$root" checkout -q --detach "$back"
+                fi
+            fi || true
+            if [[ ${LANG:-} == ja* ]]; then
+                printf '更新には %s の ISO が必要です。次の場所に置いて、もう一度更新してください: %s\n' "$name" "${was:-（INSTALL.md を参照）}"
+            else
+                printf 'The update needs the %s ISO. Put it here and update again: %s\n' "$name" "${was:-(see INSTALL.md)}"
+            fi
+            exit 2
+        }
+    done
+elif [[ -z $media && ( $shell == win7 || $shell == win2k ) ]] && was=$(lacks_media "$shell"); then
+    printf 'This version needs more files from the ISO%s: give it with --media. Nothing was changed.\n' "${was:+ (it was $was)}" >&2
+    exit 2
+fi
 # The medium of an earlier run, which needs not be named again; when it is gone,
 # what was extracted from it is enough until a version wants more (need_media).
 if [[ -z $media && $shell != reactos ]]; then
