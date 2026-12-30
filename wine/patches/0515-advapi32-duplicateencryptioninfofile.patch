@@ -1,0 +1,53 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32: DuplicateEncryptionInfoFile
+
+Purpose: programs of the disc that import it, such as Windows 8's WordPad.
+Windows behavior: it makes a file with the encryption of another one.
+Wine before: a stub that ended the program.
+Change: an error, for no file is encrypted here.
+Evidence: saving a document in WordPad.
+Scope: all processes.
+---
+ dlls/advapi32/advapi32.spec |  2 +-
+ dlls/advapi32/security.c    | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+index 0b179ce..33b81b4 100644
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -238,7 +238,7 @@
+ @ stdcall -import DeleteService(long)
+ @ stdcall DeregisterEventSource(long)
+ @ stdcall -import DestroyPrivateObjectSecurity(ptr)
+-# @ stub DuplicateEncryptionInfoFile
++@ stdcall DuplicateEncryptionInfoFile(wstr wstr long long ptr)
+ @ stdcall -import DuplicateToken(long long ptr)
+ @ stdcall -import DuplicateTokenEx(long long ptr long long ptr)
+ # @ stub ElfBackupEventLogFileA
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index bebe757..bc5c1ad 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -3026,6 +3026,21 @@
+ }
+ 
+ /******************************************************************************
++ * DuplicateEncryptionInfoFile [ADVAPI32.@]
++ *
++ * Creates a file with the encryption of another one. No file is encrypted here.
++ */
++DWORD WINAPI DuplicateEncryptionInfoFile(const WCHAR *existing, const WCHAR *name, DWORD disposition, DWORD attributes,
++                                         SECURITY_ATTRIBUTES *sa)
++{
++    TRACE("%s %s %lu %#lx %p\n", debugstr_w(existing), debugstr_w(name), disposition, attributes, sa);
++
++    if (!existing || !name) return ERROR_INVALID_PARAMETER;
++    if (GetFileAttributesW(existing) == INVALID_FILE_ATTRIBUTES) return GetLastError();
++    return ERROR_INVALID_FUNCTION;
++}
++
++/******************************************************************************
+  * FileEncryptionStatusW [ADVAPI32.@]
+  */
+ BOOL WINAPI FileEncryptionStatusW(LPCWSTR lpFileName, LPDWORD lpStatus)

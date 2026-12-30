@@ -1,0 +1,122 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11.drv: one thread at a time opens or closes an input method
+
+Purpose: programs that end by themselves, seldom, as threads with windows start or
+end.
+Windows behavior: does not apply.
+Wine before: Xlib has one list of input methods for all displays and does not lock
+it. Each thread with a window has a display of its own, and two threads that
+opened or closed one at the same time corrupted the heap.
+Change: a lock around these calls.
+Evidence: Explorer's crash with glibc's report about the heap, in XCloseIM; the
+same session without one.
+Scope: all processes on X11.
+---
+ dlls/winex11.drv/x11drv.h      |  1 +
+ dlls/winex11.drv/x11drv_main.c |  2 +-
+ dlls/winex11.drv/xim.c         | 26 ++++++++++++++++++++++++--
+ 3 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 62462c7..819084c 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -976,6 +976,7 @@ extern struct x11drv_display_device_handler desktop_handler;
+ 
+ /* XIM support */
+ extern BOOL xim_init( const WCHAR *input_style );
++extern void xim_close( XIM xim );
+ extern void xim_thread_attach( struct x11drv_thread_data *data );
+ extern BOOL xim_in_compose_mode(void);
+ extern void xim_set_result_string( HWND hwnd, const char *str, UINT count );
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index b4b5996..6778caa 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -700,7 +700,7 @@ void X11DRV_ThreadDetach(void)
+ 
+     if (data)
+     {
+-        if (data->xim) XCloseIM( data->xim );
++        if (data->xim) xim_close( data->xim );
+         if (data->font_set) XFreeFontSet( data->display, data->font_set );
+         if (data->net_supported) XFree( data->net_supported );
+         XSync( gdi_display, False ); /* make sure XReparentWindow requests have completed before closing the thread display */
+diff --git a/dlls/winex11.drv/xim.c b/dlls/winex11.drv/xim.c
+index 08dbc28..2b0ffb1 100644
+--- a/dlls/winex11.drv/xim.c
++++ b/dlls/winex11.drv/xim.c
+@@ -367,9 +367,22 @@ BOOL xim_init( const WCHAR *input_style )
+     return TRUE;
+ }
+ 
++/* win4wine: Xlib keeps the open input methods of all displays, and the callbacks
++ * waiting for one, in lists without any lock (_XimCurrentIMlist, callback_list),
++ * and each thread has a display of its own: threads that opened or closed theirs
++ * at the same time corrupted the heap. The callbacks run inside of Xlib's calls. */
++static pthread_mutex_t xim_mutex = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
++
+ static void xim_open( Display *display, XPointer user, XPointer arg );
+ static void xim_destroy( XIM xim, XPointer user, XPointer arg );
+ 
++void xim_close( XIM xim )
++{
++    pthread_mutex_lock( &xim_mutex );
++    XCloseIM( xim );
++    pthread_mutex_unlock( &xim_mutex );
++}
++
+ static XIM xim_create( struct x11drv_thread_data *data )
+ {
+     XIMCallback destroy = {.callback = xim_destroy, .client_data = (XPointer)data};
+@@ -378,7 +391,10 @@ static XIM xim_create( struct x11drv_thread_data *data )
+     INT i;
+     XIM xim;
+ 
+-    if (!(xim = XOpenIM( data->display, NULL, NULL, NULL )))
++    pthread_mutex_lock( &xim_mutex );
++    xim = XOpenIM( data->display, NULL, NULL, NULL );
++    pthread_mutex_unlock( &xim_mutex );
++    if (!xim)
+     {
+         WARN("Could not open input method.\n");
+         return NULL;
+@@ -394,7 +410,7 @@ static XIM xim_create( struct x11drv_thread_data *data )
+     if (!styles)
+     {
+         WARN( "Could not find supported input style.\n" );
+-        XCloseIM( xim );
++        xim_close( xim );
+         return NULL;
+     }
+ 
+@@ -421,7 +437,9 @@ static void xim_open( Display *display, XPointer user, XPointer arg )
+     struct x11drv_thread_data *data = (void *)user;
+     TRACE( "display %p, data %p, arg %p\n", display, user, arg );
+     if (!(data->xim = xim_create( data ))) return;
++    pthread_mutex_lock( &xim_mutex );
+     XUnregisterIMInstantiateCallback( display, NULL, NULL, NULL, xim_open, user );
++    pthread_mutex_unlock( &xim_mutex );
+ }
+ 
+ static void xim_destroy( XIM xim, XPointer user, XPointer arg )
+@@ -430,7 +448,9 @@ static void xim_destroy( XIM xim, XPointer user, XPointer arg )
+     TRACE( "xim %p, user %p, arg %p\n", xim, user, arg );
+     if (data->xim != xim) return;
+     data->xim = NULL;
++    pthread_mutex_lock( &xim_mutex );
+     XRegisterIMInstantiateCallback( data->display, NULL, NULL, NULL, xim_open, user );
++    pthread_mutex_unlock( &xim_mutex );
+ }
+ 
+ void xim_thread_attach( struct x11drv_thread_data *data )
+@@ -445,7 +465,9 @@ void xim_thread_attach( struct x11drv_thread_data *data )
+     if (list) XFreeStringList( list );
+ 
+     if ((data->xim = xim_create( data ))) return;
++    pthread_mutex_lock( &xim_mutex );
+     XRegisterIMInstantiateCallback( display, NULL, NULL, NULL, xim_open, (XPointer)data );
++    pthread_mutex_unlock( &xim_mutex );
+ }
+ 
+ static BOOL xic_destroy( XIC xic, XPointer user, XPointer arg )

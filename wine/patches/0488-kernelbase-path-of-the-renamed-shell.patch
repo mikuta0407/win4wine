@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: the renamed shell's path as explorer.exe
+
+Purpose: folder windows that belong to the pinned Explorer button in Windows
+7's taskbar.
+Windows behavior: the taskbar groups windows by the program's path,
+C:\Windows\explorer.exe.
+Wine before: win4wine keeps the disc's Explorer as C:\w7\w7-explorer.exe, for
+Wine's own explorer.exe is needed too, so folder windows got a button of their
+own.
+Change: QueryFullProcessImageName gives C:\windows\explorer.exe for it.
+Evidence: the taskbar on Windows 7 and here.
+Scope: win4wine's sessions, and only that file.
+---
+ dlls/kernelbase/debug.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index d3f2243..339baf0 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -38,6 +38,7 @@
+ #include "wine/asm.h"
+ #include "kernelbase.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(seh);
+ WINE_DECLARE_DEBUG_CHANNEL(winedbg);
+@@ -1823,6 +1824,7 @@
+ BOOL WINAPI DECLSPEC_HOTPATCH QueryFullProcessImageNameW( HANDLE process, DWORD flags,
+                                                           WCHAR *name, DWORD *size )
+ {
++    static const WCHAR shellW[] = L"C:\\w7\\w7-explorer.exe";
+     BYTE buffer[sizeof(UNICODE_STRING) + MAX_PATH*sizeof(WCHAR)];  /* this buffer should be enough */
+     void *dynamic_buffer = NULL;
+     UNICODE_STRING *result;
+@@ -1831,6 +1833,12 @@
+     status = get_process_image_file_name( process, buffer, sizeof(buffer), &dynamic_buffer, &result );
+     if (status) return set_ntstatus( status );
+ 
++    /* Windows 7's taskbar names a window's group after this path: the folder
++     * windows of the renamed shell belong to the pinned C:\\windows\\explorer.exe. */
++    if (result->Length == sizeof(shellW) - sizeof(WCHAR) && !wcsnicmp( result->Buffer, shellW, ARRAY_SIZE(shellW) - 1 ) &&
++        win4wine_external_shell())
++        RtlInitUnicodeString( result, L"C:\\windows\\explorer.exe" );
++
+     if (flags & PROCESS_NAME_NATIVE && result->Length > 2 * sizeof(WCHAR))
+     {
+         WCHAR drive[3];

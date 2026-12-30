@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, user32: formats that another program changed
+
+Purpose: the 24-hour clock chosen in the Control Panel.
+Windows behavior: GetLocaleInfo returns a new format as soon as another program has
+written it, and the running programs get WM_SETTINGCHANGE with "intl".
+Wine before: each program read a format once and kept it, and
+BroadcastSystemMessage did not deliver a message with a string to other processes
+(SendNotifyMessage refuses it).
+Change: the formats are read again after their registry key changed, and such
+messages are sent with SendMessageTimeout.
+Evidence: the clock of the running Explorer in Windows Vista and 10 after a change
+in the Control Panel.
+Scope: the formats: win4wine's shells; the message: all processes.
+---
+ dlls/kernelbase/locale.c | 35 +++++++++++++++++++++++++++++++++++
+ dlls/user32/message.c    |  7 +++++++
+ 2 files changed, 42 insertions(+)
+
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index 440f393..eecb3bb 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -793,6 +793,40 @@ static BOOL set_registry_entry( struct registry_entry *entry, const WCHAR *data
+ }
+ 
+ 
++/* win4wine: another program, such as the Control Panel, may change the user's formats.
++ * On Windows the running programs have the new ones as they get WM_SETTINGCHANGE;
++ * the values were read only once. Called with locale_section held. */
++static void check_registry_entries(void)
++{
++    static struct registry_entry *const entries[] =
++    {
++        &entry_icalendartype, &entry_icountry, &entry_icurrdigits, &entry_icurrency, &entry_idigits,
++        &entry_idigitsubstitution, &entry_ifirstdayofweek, &entry_ifirstweekofyear, &entry_ilzero,
++        &entry_imeasure, &entry_inegcurr, &entry_inegnumber, &entry_ipapersize, &entry_s1159, &entry_s2359,
++        &entry_scurrency, &entry_sdecimal, &entry_sgrouping, &entry_sintlsymbol, &entry_slist,
++        &entry_slongdate, &entry_smondecimalsep, &entry_smongrouping, &entry_smonthousandsep,
++        &entry_snativedigits, &entry_snegativesign, &entry_spositivesign, &entry_sshortdate,
++        &entry_sshorttime, &entry_sthousand, &entry_stimeformat, &entry_syearmonth,
++    };
++    static HANDLE event;
++    static DWORD last;
++    DWORD now = GetTickCount();
++    unsigned int i;
++
++    if (event)
++    {
++        /* asking takes a wineserver call; several formats are read in a row */
++        if (now - last < 20) return;
++        last = now;
++        if (WaitForSingleObject( event, 0 )) return;
++    }
++    else if (!(event = CreateEventW( NULL, FALSE, FALSE, NULL ))) return;
++    last = now;
++    RegNotifyChangeKeyValue( intl_key, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, event, TRUE );
++    for (i = 0; i < ARRAY_SIZE(entries); i++) entries[i]->status = NOT_CACHED;
++}
++
++
+ static int locale_return_reg_string( struct registry_entry *entry, LCTYPE type, WCHAR *buffer, int len )
+ {
+     DWORD size;
+@@ -802,6 +836,7 @@ static int locale_return_reg_string( struct registry_entry *entry, LCTYPE type,
+     if (type & LOCALE_NOUSEROVERRIDE) return -1;
+ 
+     RtlEnterCriticalSection( &locale_section );
++    if (win4wine_external_shell()) check_registry_entries();
+     switch (entry->status)
+     {
+     case NOT_CACHED:
+diff --git a/dlls/user32/message.c b/dlls/user32/message.c
+index e0b14c0..222094a 100644
+--- a/dlls/user32/message.c
++++ b/dlls/user32/message.c
+@@ -1170,6 +1170,13 @@ fail:
+         TRACE("Telling window %p using PostMessage\n", hw);
+         PostMessageW( hw, parm->msg, parm->wp, parm->lp );
+     }
++    else if ((parm->msg == WM_WININICHANGE || parm->msg == WM_DEVMODECHANGE) && parm->lp)
++    {
++        /* a message with a string can not be sent to another process as a notification */
++        DWORD_PTR result;
++        TRACE("Telling window %p using SendMessageTimeout\n", hw);
++        SendMessageTimeoutW( hw, parm->msg, parm->wp, parm->lp, SMTO_ABORTIFHUNG, 2000, &result );
++    }
+     else
+     {
+         TRACE("Telling window %p using SendNotifyMessage\n", hw);

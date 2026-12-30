@@ -1,0 +1,70 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: registered waits start over after a timeout
+
+Purpose: Windows Vista's search, which looks for results each time such a wait
+times out.
+Windows behavior: without WT_EXECUTEONLYONCE a wait goes on after its timeout, and
+after its object was signaled, and the timeout starts over.
+Wine before: it went on without a timeout: the function was called once.
+Change: the wait keeps its interval and starts it over.
+Evidence: the Start menu's search in Vista, which now shows its results; its calls
+of RegisterWaitForSingleObject.
+Scope: all processes.
+---
+ dlls/ntdll/threadpool.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index 4f707bd..169c21d 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -193,6 +193,7 @@ struct threadpool_object
+             BOOL            wait_pending;
+             struct list     wait_entry;
+             ULONGLONG       timeout;
++            ULONGLONG       period;       /* RtlRegisterWait() without WT_EXECUTEONLYONCE: starts over */
+             HANDLE          handle;
+             HANDLE          duped_handle;
+             DWORD           flags;
+@@ -1278,6 +1279,13 @@ static void CALLBACK waitqueue_thread_proc( void *param )
+                     list_add_tail( &bucket->reserved, &wait->u.wait.wait_entry );
+                     wait->u.wait.wait_pending = FALSE;
+                 }
++                else
++                {
++                    /* The wait goes on. Its handle is not in the array, so do not
++                     * sleep on this round. The object may be gone after the callback. */
++                    wait->u.wait.timeout = wait->u.wait.period ? now.QuadPart + wait->u.wait.period : MAXLONGLONG;
++                    timeout.QuadPart = 0;
++                }
+                 if ((wait->u.wait.flags & (WT_EXECUTEINWAITTHREAD | WT_EXECUTEINIOTHREAD)))
+                 {
+                     InterlockedIncrement( &wait->refcount );
+@@ -1340,6 +1348,11 @@ static void CALLBACK waitqueue_thread_proc( void *param )
+                         list_add_tail( &bucket->reserved, &wait->u.wait.wait_entry );
+                         wait->u.wait.wait_pending = FALSE;
+                     }
++                    else if (wait->u.wait.period)
++                    {
++                        NtQuerySystemTime( &now );
++                        wait->u.wait.timeout = now.QuadPart + wait->u.wait.period;
++                    }
+                     if ((wait->u.wait.flags & (WT_EXECUTEINWAITTHREAD | WT_EXECUTEINIOTHREAD)))
+                     {
+                         wait->u.wait.signaled++;
+@@ -1440,6 +1453,7 @@ static NTSTATUS tp_waitqueue_lock( struct threadpool_object *wait )
+     wait->u.wait.bucket         = NULL;
+     wait->u.wait.wait_pending   = FALSE;
+     wait->u.wait.timeout        = 0;
++    wait->u.wait.period         = 0;
+     wait->u.wait.handle         = NULL;
+     wait->u.wait.duped_handle   = NULL;
+ 
+@@ -3325,6 +3339,7 @@ NTSTATUS WINAPI RtlRegisterWait( HANDLE *out, HANDLE handle, RTL_WAITORTIMERCALL
+ 
+     object = impl_from_TP_WAIT(wait);
+     object->u.wait.rtl_callback = callback;
++    if (milliseconds != INFINITE) object->u.wait.period = (ULONGLONG)milliseconds * 10000;
+ 
+     RtlEnterCriticalSection( &waitqueue.cs );
+     TpSetWait( (TP_WAIT *)object, handle, get_nt_timeout( &timeout, milliseconds ) );

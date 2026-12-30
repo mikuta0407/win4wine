@@ -1,0 +1,68 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, kernel32: WerpNotifyUseStringResource
+
+Purpose: messages of Windows 8.1's and 10's shell32.dll and comctl32.dll,
+which ended the program.
+Windows behavior: they tell error reporting which string they are about to
+show.
+Wine before: the function was missing, and a call of it is an exception.
+Change: the function, which does nothing.
+Evidence: message boxes of Explorer on Windows 8.1 and 10's shells.
+Scope: all processes.
+---
+ dlls/kernel32/kernel32.spec     |  3 +--
+ dlls/kernelbase/debug.c         | 13 +++++++++++++
+ dlls/kernelbase/kernelbase.spec |  2 +-
+ 3 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 58bd88c..623d9a0 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1651,8 +1651,7 @@
+ # @ stub WerpInitiateRemoteRecovery
+ # @ stub WerpNotifyLoadStringResource
+ # @ stub WerpNotifyLoadStringResourceEx
+-@ stdcall -arch=win64 WerpNotifyUseStringResource()
+-@ stub -arch=win32 WerpNotifyUseStringResource
++@ stdcall -import WerpNotifyUseStringResource(ptr)
+ # @ stub WerpStringLookup
+ @ stdcall -import WideCharToMultiByte(long long wstr long ptr long ptr ptr)
+ @ stdcall WinExec(str long)
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index 339baf0..1f59d1a 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -891,6 +891,19 @@
+ 
+ 
+ /***********************************************************************
++ *         WerpNotifyUseStringResource   (kernelbase.@)
++ *
++ * Windows' shell32 and comctl32 tell Windows Error Reporting which string
++ * they are about to show. There is none here.
++ */
++HRESULT WINAPI WerpNotifyUseStringResource( const void *string )
++{
++    TRACE( "(%p)\n", string );
++    return S_OK;
++}
++
++
++/***********************************************************************
+  * psapi functions
+  ***********************************************************************/
+ 
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index aacdaca..5a896ef 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -1774,7 +1774,7 @@
+ @ stdcall WerUnregisterMemoryBlock(ptr)
+ @ stdcall WerUnregisterRuntimeExceptionModule(wstr ptr)
+ # @ stub WerpNotifyLoadStringResource
+-# @ stub WerpNotifyUseStringResource
++@ stdcall WerpNotifyUseStringResource(ptr)
+ @ stdcall WideCharToMultiByte(long long wstr long ptr long ptr ptr)
+ @ stdcall Wow64DisableWow64FsRedirection(ptr)
+ @ stdcall Wow64EnableWow64FsRedirection(long) kernelbase_Wow64EnableWow64FsRedirection

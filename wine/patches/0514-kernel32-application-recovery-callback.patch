@@ -1,0 +1,119 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernel32: the recovery function of a program
+
+Purpose: programs of Windows 7 and later that register one, such as WordPad.
+Windows behavior: GetApplicationRecoveryCallback gives back what was
+registered, and ApplicationRecoveryInProgress and ApplicationRecoveryFinished
+belong to it.
+Wine before: registering did nothing, and the others were missing.
+Change: the registration is kept. Nothing calls it when a program crashes.
+Evidence: the documented results on Windows 7 and here.
+Scope: all processes.
+---
+ dlls/kernel32/kernel32.spec |  4 ++--
+ dlls/kernel32/process.c     | 61 +++++++++++++++++++++++++++++++++++++-----------
+ 2 files changed, 49 insertions(+), 16 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 623d9a0..14dc107 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -552,7 +552,7 @@
+ @ stdcall -import GetACP()
+ @ stdcall GetActiveProcessorCount(long)
+ @ stdcall GetActiveProcessorGroupCount()
+-# @ stub GetApplicationRecoveryCallback
++@ stdcall GetApplicationRecoveryCallback(long ptr ptr ptr ptr)
+ @ stdcall -import GetApplicationRestartSettings(long ptr ptr ptr)
+ @ stdcall GetAtomNameA(long ptr long)
+ @ stdcall GetAtomNameW(long ptr long)
+@@ -1589,7 +1589,7 @@
+ @ stdcall -import UnlockFileEx(long long long long ptr)
+ @ stdcall -import UnmapViewOfFile(ptr)
+ @ stdcall -import UnmapViewOfFileEx(ptr long)
+-# @ stub UnregisterApplicationRecoveryCallback
++@ stdcall UnregisterApplicationRecoveryCallback()
+ @ stdcall UnregisterApplicationRestart()
+ # @ stub UnregisterConsoleIME
+ @ stdcall UnregisterWait(long)
+diff --git a/dlls/kernel32/process.c b/dlls/kernel32/process.c
+index 0a2572c..01e74b0 100644
+--- a/dlls/kernel32/process.c
++++ b/dlls/kernel32/process.c
+@@ -590,12 +590,58 @@
+     return E_FAIL;
+ }
+ 
++/* What a program registered for its recovery; nothing calls it when the program crashes */
++static struct
++{
++    APPLICATION_RECOVERY_CALLBACK callback;
++    void *param;
++    DWORD interval, flags;
++} recovery;
++
+ /**********************************************************************
+  *           RegisterApplicationRecoveryCallback     (KERNEL32.@)
+  */
+ HRESULT WINAPI RegisterApplicationRecoveryCallback(APPLICATION_RECOVERY_CALLBACK callback, PVOID param, DWORD pingint, DWORD flags)
+ {
+-    FIXME("%p, %p, %ld, %ld: stub, faking success\n", callback, param, pingint, flags);
++    TRACE("%p, %p, %ld, %ld\n", callback, param, pingint, flags);
++
++    if (!callback || pingint > RECOVERY_MAX_PING_INTERVAL) return E_INVALIDARG;
++    recovery.param = param;
++    recovery.interval = pingint ? pingint : RECOVERY_DEFAULT_PING_INTERVAL;
++    recovery.flags = flags;
++    recovery.callback = callback;
++    return S_OK;
++}
++
++/**********************************************************************
++ *           UnregisterApplicationRecoveryCallback     (KERNEL32.@)
++ */
++HRESULT WINAPI UnregisterApplicationRecoveryCallback(void)
++{
++    TRACE("\n");
++    recovery.callback = NULL;
++    return S_OK;
++}
++
++/**********************************************************************
++ *           GetApplicationRecoveryCallback     (KERNEL32.@)
++ */
++HRESULT WINAPI GetApplicationRecoveryCallback(HANDLE process, APPLICATION_RECOVERY_CALLBACK *callback, void **param,
++                                              DWORD *interval, DWORD *flags)
++{
++    TRACE("%p, %p, %p, %p, %p\n", process, callback, param, interval, flags);
++
++    if (!callback || !param) return E_INVALIDARG;
++    if (GetProcessId(process) != GetCurrentProcessId())
++    {
++        FIXME("not implemented for other processes\n");
++        return E_NOTIMPL;
++    }
++    if (!recovery.callback) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    *callback = recovery.callback;
++    *param = recovery.param;
++    if (interval) *interval = recovery.interval;
++    if (flags) *flags = recovery.flags;
+     return S_OK;
+ }
+ 
+@@ -1051,16 +1097,3 @@
+ {
+     return GetDurationFormat( LocaleNameToLCID( locale, 0 ), flags, time, duration, format, result, result_size );
+ }
+-
+-/***********************************************************************
+- *           WerpNotifyUseStringResource   (KERNEL32.@)
+- *
+- * Windows 7's shell32 and comctl32 call it; there is no Windows Error
+- * Reporting here. Its arguments have no public description: on 64-bit the
+- * caller passes them in registers and removes them itself, so returning
+- * without reading them is safe.
+- */
+-DWORD WINAPI WerpNotifyUseStringResource(void)
+-{
+-    return 0;
+-}

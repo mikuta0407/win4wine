@@ -1,0 +1,145 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server, win32u: the mouse leaves a window
+
+Purpose: Windows Vista's Start button, which stayed lit, and the taskbar's
+previews and labels, which stayed open.
+Windows behavior: as a window is hidden, the one below the mouse gets
+WM_MOUSEMOVE. A window that asked for it gets WM_MOUSELEAVE as soon as the mouse's
+messages go to another window, also to its parent (WM_NCHITTEST with
+HTTRANSPARENT, as in the empty part of the taskbar's toolbar).
+Wine before: no message as a window was hidden; and the check for the leaving
+mouse did not ask the windows for HTTRANSPARENT. It found the toolbar, sent
+nothing, and forgot its request as the taskbar made another one.
+Change: the server sends the message; the message that goes to another window
+ends the request with WM_MOUSELEAVE. A menu ignores a WM_MOUSEMOVE at the same
+place, so that the keyboard's choice stays.
+Evidence: six ways to close the Start menu, compared with Windows Vista SP2 x64; 15
+ways to leave a taskbar button, of which 14 kept the preview before, and random
+movements in Windows Vista and 7.
+Scope: hidden top-level windows and WM_MOUSELEAVE: all processes; menus: win4wine's
+shells.
+---
+ dlls/win32u/input.c | 41 +++++++++++++++++++++++++++++++----------
+ dlls/win32u/menu.c  |  7 +++++++
+ server/window.c     |  6 ++++++
+ 3 files changed, 44 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 9aec1bf..0bba64b 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1766,15 +1766,6 @@ static struct mouse_tracking_info *get_mouse_tracking_info(void)
+     return thread_info->mouse_tracking_info;
+ }
+ 
+-void update_current_mouse_window( HWND hwnd, INT hittest, POINT pos )
+-{
+-    struct mouse_tracking_info *tracking = get_mouse_tracking_info();
+-
+-    tracking->last_mouse_message_hwnd = hwnd;
+-    tracking->last_mouse_message_hittest = hittest;
+-    tracking->last_mouse_message_pos = pos;
+-}
+-
+ static void check_mouse_leave( HWND hwnd, int hittest, struct mouse_tracking_info *tracking )
+ {
+     if (tracking->info.hwndTrack != hwnd)
+@@ -1807,6 +1798,32 @@ static void check_mouse_leave( HWND hwnd, int hittest, struct mouse_tracking_inf
+     }
+ }
+ 
++static void stop_mouse_tracking( struct mouse_tracking_info *tracking )
++{
++    NtUserKillSystemTimer( tracking->info.hwndTrack, SYSTEM_TIMER_TRACK_MOUSE );
++    tracking->info.hwndTrack = 0;
++    tracking->info.dwFlags = 0;
++    tracking->info.dwHoverTime = 0;
++}
++
++void update_current_mouse_window( HWND hwnd, INT hittest, POINT pos )
++{
++    struct mouse_tracking_info *tracking = get_mouse_tracking_info();
++
++    tracking->last_mouse_message_hwnd = hwnd;
++    tracking->last_mouse_message_hittest = hittest;
++    tracking->last_mouse_message_pos = pos;
++
++    /* win4wine: as Windows, the mouse leaves a window as soon as another one gets
++     * its messages. That may be a parent of the window at this point: a toolbar's
++     * empty part is none of its own (HTTRANSPARENT). */
++    if ((tracking->info.dwFlags & TME_LEAVE) && tracking->info.hwndTrack != hwnd)
++    {
++        check_mouse_leave( hwnd, hittest, tracking );
++        stop_mouse_tracking( tracking );
++    }
++}
++
+ static HWND get_mouse_window( HWND hwnd, INT *hittest, POINT *ret_pos, struct mouse_tracking_info *tracking )
+ {
+     POINT pos;
+@@ -1817,6 +1834,10 @@ static HWND get_mouse_window( HWND hwnd, INT *hittest, POINT *ret_pos, struct mo
+      * mouse left: a window over the tracked one (another application's, or the
+      * taskbar over the desktop's icons) is not inside it, though the point is. */
+     ret = window_from_point( 0, pos, hittest, FALSE );
++    /* win4wine: or its parent, which had the last mouse message at this very point */
++    if (ret && ret != tracking->last_mouse_message_hwnd && pos.x == tracking->last_mouse_message_pos.x &&
++        pos.y == tracking->last_mouse_message_pos.y && is_child( tracking->last_mouse_message_hwnd, ret ))
++        ret = tracking->last_mouse_message_hwnd;
+     if (ret && ret == tracking->last_mouse_message_hwnd)
+     {
+         *hittest = tracking->last_mouse_message_hittest;
+@@ -1962,7 +1983,7 @@ BOOL WINAPI NtUserTrackMouseEvent( TRACKMOUSEEVENT *info )
+     {
+         /* If TME_LEAVE is set and the mouse is not in the tracking window, post WM_MOUSELEAVE
+          * now and don't overwrite the current tracking information */
+-        if (info->dwFlags & TME_LEAVE && !hwnd)
++        if (info->dwFlags & TME_LEAVE && hwnd != info->hwndTrack)
+         {
+             if (info->dwFlags & TME_NONCLIENT)
+                 NtUserPostMessage( info->hwndTrack, WM_NCMOUSELEAVE, 0, 0 );
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 4cb9c6e..5fb41c9 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -4807,10 +4807,12 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+     int executed_menu_id = -1;
+     HWND capture_win;
+     struct menu *menu;
++    POINT mouse;
+     BOOL remove;
+     MTRACKER mt;
+     MSG msg;
+ 
++    NtUserGetCursorPos( &mouse );
+     mt.trackFlags = 0;
+     mt.hCurrentMenu = hmenu;
+     mt.hTopMenu = hmenu;
+@@ -4933,6 +4935,11 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+                     break;
+ 
+                 case WM_MOUSEMOVE:
++                    /* win4wine: not when it did not move: the system sends this message
++                     * too as a window below the mouse went away, such as a submenu
++                     * closed with the keyboard */
++                    if (win4wine_external_shell() && mt.pt.x == mouse.x && mt.pt.y == mouse.y) break;
++                    mouse = mt.pt;
+                     /* the selected menu item must be changed every time the mouse moves. */
+                     if (hmenu) exit_menu |= !menu_mouse_move( &mt, hmenu, flags );
+                     break;
+diff --git a/server/window.c b/server/window.c
+index 4734d21..531514d 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -2764,6 +2764,12 @@ DECL_HANDLER(set_window_pos)
+     if ((win->style & old_style & WS_VISIBLE) && (memcmp( &old_client, &win->client_rect, sizeof(old_client) )
+         || memcmp( &old_window, &win->window_rect, sizeof(old_window) )))
+         update_cursor_pos( win->desktop );
++    /* win4wine: as Windows, also when a window is hidden: the one below the mouse
++     * gets its WM_MOUSEMOVE, and can see the mouse leave it. It may be another
++     * window than the hidden one: Vista's Start button is no place for the mouse
++     * (WM_NCHITTEST) while its menu is open, and lights up as the mouse is back. */
++    else if ((old_style & ~win->style & WS_VISIBLE) && win->parent && is_desktop_window( win->parent ))
++        update_cursor_pos( win->desktop );
+ 
+     if (win->paint_flags & SET_WINPOS_LAYERED_WINDOW) validate_whole_window( win );
+ 

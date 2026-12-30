@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wine.inf: keeps the shell's own New menu entry for folders
+
+Purpose: "Folder" in the New menu, which was gone after an update of Wine.
+Windows behavior: HKCR\Folder\ShellNew names shell32.dll's texts and picture.
+Wine before: every update of the prefix wrote Wine's own values over them.
+Change: the values are only written where there are none.
+Evidence: the menu before and after an update of a prefix with Windows 7's
+shell.
+Scope: all prefixes.
+---
+ loader/wine.inf.in | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index c4eda19..2f3ed95 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -283,9 +283,9 @@
+ HKCR,folder\shell\open\ddeexec,"NoActivateHandler",2,""
+ HKCR,folder\shell\open\ddeexec\application,,2,"Folders"
+ HKCR,folder\shellex\ContextMenuHandlers,,16
+-HKCR,folder\shellnew,"Directory",,""
+-HKCR,folder\shellnew,"ItemName",,"@%11%\shell32.dll,-142"
+-HKCR,folder\shellnew,"MenuText",,"@%11%\shell32.dll,-180"
++HKCR,folder\shellnew,"Directory",2,""
++HKCR,folder\shellnew,"ItemName",2,"@%11%\shell32.dll,-142"
++HKCR,folder\shellnew,"MenuText",2,"@%11%\shell32.dll,-180"
+ HKCR,hlpfile,,2,"Help File"
+ HKCR,hlpfile\shell\open\command,,2,"""%11%\winhlp32.exe"" ""%1"""
+ HKCR,htmlfile\shell\open\command,,2,"""%11%\winebrowser.exe"" ""%1"""

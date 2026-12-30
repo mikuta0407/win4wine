@@ -1,0 +1,140 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: the items of a folder by BHID_EnumItems, and SHCreateItemWithParent
+
+Purpose: The Sounds page of the Sound control panel of Windows Vista to 10, whose list of
+sounds was empty, so that its Test button had nothing to play.
+
+Change: IShellItem::BindToHandler gives the items of a folder for BHID_EnumItems, and
+SHCreateItemWithParent, a stub before, creates an item from its folder and its id.
+
+Origin: win4wine.
+---
+ dlls/shell32/shellitem.c       | 73 ++++++++++++++++++++++++++++++++++++++++--
+ dlls/shell32/tests/shlfolder.c |  3 ++
+ 2 files changed, 74 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/shell32/shellitem.c b/dlls/shell32/shellitem.c
+index 93a60d6..d2a0794 100644
+--- a/dlls/shell32/shellitem.c
++++ b/dlls/shell32/shellitem.c
+@@ -196,6 +196,8 @@ static HRESULT ShellItem_get_shellfolder(struct shell_item *This, IBindCtx *pbc,
+     return ret;
+ }
+ 
++static HRESULT enum_folder_items(struct shell_item *item, IBindCtx *ctx, REFIID riid, void **out);
++
+ static HRESULT WINAPI ShellItem_BindToHandler(IShellItem2 *iface, IBindCtx *pbc,
+     REFGUID rbhid, REFIID riid, void **ppvOut)
+ {
+@@ -237,6 +239,11 @@ static HRESULT WINAPI ShellItem_BindToHandler(IShellItem2 *iface, IBindCtx *pbc,
+                                        &IID_IDataObject, ppvOut);
+     }
+ 
++    else if (IsEqualGUID(rbhid, &BHID_EnumItems))
++    {
++        return enum_folder_items(This, pbc, riid, ppvOut);
++    }
++
+     FIXME("Unsupported BHID %s.\n", debugstr_guid(rbhid));
+ 
+     return MK_E_NOOBJECT;
+@@ -772,9 +779,18 @@ HRESULT WINAPI SHCreateItemFromIDList(PCIDLIST_ABSOLUTE pidl, REFIID riid, void
+ HRESULT WINAPI SHCreateItemWithParent(PCIDLIST_ABSOLUTE pidl_parent, IShellFolder *psf,
+                                 PCUITEMID_CHILD pidl, REFIID riid, void **ppv)
+ {
+-    FIXME("(%p, %p, %p, %s, %p)\n", pidl_parent, psf, pidl, debugstr_guid(riid), ppv);
++    IShellItem *item;
++    HRESULT hr;
+ 
+-    return E_NOTIMPL;
++    TRACE("(%p, %p, %p, %s, %p)\n", pidl_parent, psf, pidl, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if ((!pidl_parent && !psf) || !pidl) return E_INVALIDARG;
++
++    if (FAILED(hr = SHCreateShellItem(pidl_parent, psf, pidl, &item))) return hr;
++    hr = IShellItem_QueryInterface(item, riid, ppv);
++    IShellItem_Release(item);
++    return hr;
+ }
+ 
+ HRESULT WINAPI SHCreateItemInKnownFolder(REFKNOWNFOLDERID rfid, DWORD flags,
+@@ -1322,6 +1338,59 @@ static HRESULT create_shellitemarray(IShellItem **items, DWORD count, IShellItem
+     return S_OK;
+ }
+ 
++/* BHID_EnumItems: the items of a folder */
++static HRESULT enum_folder_items(struct shell_item *item, IBindCtx *ctx, REFIID riid, void **out)
++{
++    IShellItem **items = NULL, **new_items;
++    DWORD count = 0, size = 0, i;
++    IEnumShellItems *enum_items;
++    IShellItemArray *array;
++    IShellFolder *folder;
++    IEnumIDList *list;
++    ITEMIDLIST *pidl;
++    HRESULT hr;
++
++    if (FAILED(hr = ShellItem_get_shellfolder(item, ctx, &folder))) return hr;
++
++    /* S_FALSE and no list: nothing to list */
++    list = NULL;
++    hr = IShellFolder_EnumObjects(folder, NULL, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN, &list);
++    while (SUCCEEDED(hr) && list && IEnumIDList_Next(list, 1, &pidl, NULL) == S_OK)
++    {
++        if (count == size)
++        {
++            size = max(64, size * 2);
++            if (!(new_items = realloc(items, size * sizeof(*items))))
++            {
++                ILFree(pidl);
++                hr = E_OUTOFMEMORY;
++                break;
++            }
++            items = new_items;
++        }
++        if (SUCCEEDED(SHCreateItemWithParent(NULL, folder, pidl, &IID_IShellItem, (void **)&items[count]))) count++;
++        ILFree(pidl);
++    }
++    if (list) IEnumIDList_Release(list);
++    IShellFolder_Release(folder);
++
++    if (SUCCEEDED(hr)) hr = create_shellitemarray(items, count, &array);
++    if (FAILED(hr))
++    {
++        for (i = 0; i < count; i++) IShellItem_Release(items[i]);
++        free(items);
++        return hr;
++    }
++    free(items);
++
++    hr = IShellItemArray_EnumItems(array, &enum_items);
++    IShellItemArray_Release(array);
++    if (FAILED(hr)) return hr;
++    hr = IEnumShellItems_QueryInterface(enum_items, riid, out);
++    IEnumShellItems_Release(enum_items);
++    return hr;
++}
++
+ HRESULT WINAPI SHCreateShellItemArray(PCIDLIST_ABSOLUTE pidlParent,
+                                       IShellFolder *psf,
+                                       UINT cidl,
+diff --git a/dlls/shell32/tests/shlfolder.c b/dlls/shell32/tests/shlfolder.c
+index 5f8b4dc..d3a3239 100644
+--- a/dlls/shell32/tests/shlfolder.c
++++ b/dlls/shell32/tests/shlfolder.c
+@@ -4247,11 +4247,14 @@ static void test_ShellItemBindToHandler(void)
+                 if(SUCCEEDED(hr)) IUnknown_Release(punk);
+             }
+ 
++            } /* todo_wine */
++
+             /* BHID_EnumItems */
+             hr = IShellItem_BindToHandler(psi, NULL, &BHID_EnumItems, &IID_IEnumShellItems, (void**)&punk);
+             ok(hr == S_OK || broken(hr == MK_E_NOOBJECT /* XP */), "Got 0x%08lx\n", hr);
+             if(SUCCEEDED(hr)) IUnknown_Release(punk);
+ 
++            todo_wine {
+             /* BHID_Filter */
+             hr = IShellItem_BindToHandler(psi, NULL, &BHID_Filter, &IID_IUnknown, (void**)&punk);
+             ok(hr == S_OK || broken(hr == MK_E_NOOBJECT /* XP */), "Got 0x%08lx\n", hr);

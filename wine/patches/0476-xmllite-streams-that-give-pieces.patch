@@ -1,0 +1,420 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] xmllite: streams that return less than was asked for
+
+Purpose: Windows 8's and later shells, which read XML from compressed or
+network streams.
+Windows behavior: the reader goes on reading until it has what it needs,
+through any number of short reads.
+Wine before: a short read was taken for the end of the text in some places,
+and the text ended with an error.
+Change: reading goes on until the stream gives nothing more; pointers into the
+buffer are offsets, for the buffer may move meanwhile.
+Evidence: documents read in pieces of 1 to 4096 bytes on Windows 10 and here.
+Scope: all processes. Left: Windows refuses UTF-16 text that is declared as
+UTF-8.
+---
+ dlls/xmllite/reader.c | 173 ++++++++++++++++++++++++++++++------------------
+ 1 file changed, 107 insertions(+), 66 deletions(-)
+
+diff --git a/dlls/xmllite/reader.c b/dlls/xmllite/reader.c
+index 71dee22..e1c40a3 100644
+--- a/dlls/xmllite/reader.c
++++ b/dlls/xmllite/reader.c
+@@ -189,6 +189,7 @@
+     ISequentialStream *stream;
+     input_buffer *buffer;
+     unsigned int pending : 1;
++    unsigned int eof : 1;
+ } xmlreaderinput;
+ 
+ static const struct IUnknownVtbl xmlreaderinputvtbl;
+@@ -810,6 +811,7 @@
+     HRESULT hr;
+ 
+     readerinput_release_stream(readerinput);
++    readerinput->pending = readerinput->eof = 0;
+     hr = IUnknown_QueryInterface(readerinput->input, &IID_IStream, (void**)&readerinput->stream);
+     if (hr != S_OK)
+         hr = IUnknown_QueryInterface(readerinput->input, &IID_ISequentialStream, (void**)&readerinput->stream);
+@@ -826,6 +828,8 @@
+     ULONG read;
+     HRESULT hr;
+ 
++    if (readerinput->eof) return MX_E_INPUTEND;
++
+     /* always try to get aligned to 4 bytes, so the only case we can get partially read characters is
+        variable width encodings like UTF-8 */
+     len = (len + 3) & ~3;
+@@ -842,9 +846,12 @@
+     TRACE("written=%d, alloc=%d, requested=%ld, read=%ld, ret=%#lx\n", buffer->written, buffer->allocated, len, read, hr);
+     readerinput->pending = hr == E_PENDING;
+     if (FAILED(hr)) return hr;
+-    buffer->written += read;
+-    if (!buffer->written)
++    if (!read)
++    {
++        readerinput->eof = TRUE;
+         return MX_E_INPUTEND;
++    }
++    buffer->written += read;
+ 
+     return hr;
+ }
+@@ -892,11 +899,12 @@
+ 
+     *enc = XmlEncoding_Unknown;
+ 
+-    if (buffer->written <= 3)
++    /* a stream may give less than it was asked for */
++    while (buffer->written <= 3)
+     {
+         HRESULT hr = readerinput_growraw(readerinput);
++        if (hr == MX_E_INPUTEND && buffer->written == 3) break;
+         if (FAILED(hr)) return hr;
+-        if (buffer->written < 3) return MX_E_INPUTEND;
+     }
+ 
+     ptrW = (WCHAR *)buffer->data;
+@@ -928,18 +936,20 @@
+ static int readerinput_get_utf8_convlen(xmlreaderinput *readerinput)
+ {
+     encoded_buffer *buffer = &readerinput->buffer->encoded;
+-    int len = buffer->written;
+-
+-    assert(len);
++    const unsigned char *data = (const unsigned char *)buffer->data;
++    int len = buffer->written, start = len, count;
+ 
+-    /* complete single byte char */
+-    if (!(buffer->data[len-1] & 0x80)) return len;
++    /* find start byte of the last char */
++    while (start && len - start < 4 && (data[start - 1] & 0xc0) == 0x80) start--;
++    if (!start--) return len;
++
++    if (data[start] >= 0xf0) count = 4;
++    else if (data[start] >= 0xe0) count = 3;
++    else if (data[start] >= 0xc0) count = 2;
++    else count = 1;
+ 
+-    /* find start byte of multibyte char */
+-    while (--len && !(buffer->data[len] & 0xc0))
+-        ;
+-
+-    return len;
++    /* leave a char that isn't complete yet */
++    return len - start < count ? start : len;
+ }
+ 
+ /* Returns byte length of complete char sequence for buffer code page,
+@@ -952,6 +962,8 @@
+ 
+     if (readerinput->buffer->code_page == CP_UTF8)
+         len = readerinput_get_utf8_convlen(readerinput);
++    else if (readerinput->buffer->code_page == 1200)
++        len = buffer->cur + ((buffer->written - buffer->cur) & ~1);
+     else
+         len = buffer->written;
+ 
+@@ -960,19 +972,16 @@
+ }
+ 
+ /* It's possible that raw buffer has some leftovers from last conversion - some char
+-   sequence that doesn't represent a full code point. Length argument should be calculated with
+-   readerinput_get_convlen(), if it's -1 it will be calculated here. */
++   sequence that doesn't represent a full code point. Length argument is what
++   readerinput_get_convlen() gave for the conversion. */
+ static void readerinput_shrinkraw(xmlreaderinput *readerinput, int len)
+ {
+     encoded_buffer *buffer = &readerinput->buffer->encoded;
+ 
+-    if (len == -1)
+-        len = readerinput_get_convlen(readerinput);
+-
+     assert(len >= 0);
+-    memmove(buffer->data, buffer->data + buffer->cur + (buffer->written - len), len);
+     /* everything below cur is lost too */
+     buffer->written -= len + buffer->cur;
++    memmove(buffer->data, buffer->data + buffer->cur + len, buffer->written);
+     /* after this point we don't need cur offset really,
+        it's used only to mark where actual data begins when first chunk is read */
+     buffer->cur = 0;
+@@ -1006,7 +1015,6 @@
+     *dest = 0;
+ }
+ 
+-/* note that raw buffer content is kept */
+ static void readerinput_switchencoding(xmlreaderinput *readerinput, xml_encoding enc)
+ {
+     encoded_buffer *src = &readerinput->buffer->encoded;
+@@ -1040,6 +1048,8 @@
+         ptr[dest_len] = 0;
+         dest->written += dest_len*sizeof(WCHAR);
+     }
++    /* get rid of processed data */
++    readerinput_shrinkraw(readerinput, len);
+ 
+     fixup_buffer_cr(dest, 0);
+ }
+@@ -1081,17 +1091,9 @@
+     /* just copy for UTF-16 case */
+     if (cp == 1200)
+     {
+-        int left;
+-
+-        len &= ~1;
+         readerinput_grow(readerinput, len);
+         memcpy(dest->data + dest->written, src->data + src->cur, len);
+         dest->written += len;
+-        /* get rid of processed data, keeping a partly read character */
+-        left = src->written - src->cur - len;
+-        memmove(src->data, src->data + src->cur + len, left);
+-        src->written = left;
+-        src->cur = 0;
+     }
+     else
+     {
+@@ -1101,9 +1103,9 @@
+         MultiByteToWideChar(cp, 0, src->data + src->cur, len, ptr, dest_len);
+         ptr[dest_len] = 0;
+         dest->written += dest_len*sizeof(WCHAR);
+-        /* get rid of processed data */
+-        readerinput_shrinkraw(readerinput, len);
+     }
++    /* get rid of processed data */
++    readerinput_shrinkraw(readerinput, len);
+ 
+     fixup_buffer_cr(dest, prev_len);
+     return hr;
+@@ -1114,25 +1116,44 @@
+     return reader->input->buffer->utf16.cur;
+ }
+ 
++/* The pointer is good until the next call that may read: the buffer moves then. */
+ static inline WCHAR *reader_get_ptr(xmlreader *reader)
+ {
+     encoded_buffer *buffer = &reader->input->buffer->utf16;
+-    WCHAR *ptr = (WCHAR*)buffer->data + buffer->cur;
+-    if (!*ptr) reader_more(reader);
++
++    while (!*((WCHAR*)buffer->data + buffer->cur))
++    {
++        /* a read may bring only a part of a char */
++        if (FAILED(reader_more(reader))) break;
++    }
+     return (WCHAR*)buffer->data + buffer->cur;
+ }
+ 
++/* The same, with the characters that follow, as many as there are up to 'count':
++   a stream may end its chunk anywhere, in the middle of a markup too. */
++static WCHAR *reader_get_ptr_ahead(xmlreader *reader, unsigned int count)
++{
++    WCHAR *ptr = reader_get_ptr(reader);
++    unsigned int i = 0;
++
++    while (i < count)
++    {
++        if (ptr[i]) i++;
++        else if (!i || FAILED(reader_more(reader))) break;
++        else ptr = reader_get_ptr(reader);
++    }
++    return reader_get_ptr(reader);
++}
++
+ static int reader_cmp(xmlreader *reader, const WCHAR *str)
+ {
+     int i=0;
+     const WCHAR *ptr = reader_get_ptr(reader);
+     while (str[i])
+     {
+-        if (!ptr[i])
+-        {
+-            reader_more(reader);
++        while (!ptr[i] && SUCCEEDED(reader_more(reader)))
+             ptr = reader_get_ptr(reader);
+-        }
++        ptr = reader_get_ptr(reader);
+         if (str[i] != ptr[i])
+             return ptr[i] - str[i];
+         i++;
+@@ -1184,8 +1205,8 @@
+ /* [26] VersionNum ::= '1.' [0-9]+ */
+ static HRESULT reader_parse_versionnum(xmlreader *reader, strval *val)
+ {
+-    WCHAR *ptr, *ptr2;
+-    UINT start;
++    UINT start, digits;
++    WCHAR *ptr;
+ 
+     if (reader_cmp(reader, L"1.")) return WC_E_XMLDECL;
+ 
+@@ -1193,14 +1214,15 @@
+     /* skip "1." */
+     reader_skipn(reader, 2);
+ 
+-    ptr2 = ptr = reader_get_ptr(reader);
++    digits = reader_get_cur(reader);
++    ptr = reader_get_ptr(reader);
+     while (*ptr >= '0' && *ptr <= '9')
+     {
+         reader_skipn(reader, 1);
+         ptr = reader_get_ptr(reader);
+     }
+ 
+-    if (ptr2 == ptr) return WC_E_DIGIT;
++    if (reader_get_cur(reader) == digits) return WC_E_DIGIT;
+     reader_init_strvalue(start, reader_get_cur(reader)-start, val);
+     TRACE("version=%s\n", debug_strval(reader, val));
+     return S_OK;
+@@ -1270,31 +1292,26 @@
+ /* [81] EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')* */
+ static HRESULT reader_parse_encname(xmlreader *reader, strval *val)
+ {
+-    WCHAR *start = reader_get_ptr(reader), *ptr;
++    WCHAR *ptr = reader_get_ptr(reader);
+     xml_encoding enc;
+-    int len;
++    UINT start;
+ 
+-    if ((*start < 'A' || *start > 'Z') && (*start < 'a' || *start > 'z'))
++    if ((*ptr < 'A' || *ptr > 'Z') && (*ptr < 'a' || *ptr > 'z'))
+         return WC_E_ENCNAME;
+ 
+-    val->start = reader_get_cur(reader);
+-
+-    ptr = start;
+-    while (is_wchar_encname(*++ptr))
+-        ;
+-
+-    len = ptr - start;
+-    enc = parse_encoding_name(start, len);
+-    TRACE("encoding name %s\n", debugstr_wn(start, len));
+-    val->str = start;
+-    val->len = len;
++    /* skip encoding name */
++    start = reader_get_cur(reader);
++    while (is_wchar_encname(*ptr))
++    {
++        reader_skipn(reader, 1);
++        ptr = reader_get_ptr(reader);
++    }
+ 
+-    if (enc == XmlEncoding_Unknown)
+-        return WC_E_ENCNAME;
++    reader_init_strvalue(start, reader_get_cur(reader)-start, val);
++    enc = parse_encoding_name(reader_get_strptr(reader, val), val->len);
++    TRACE("encoding name %s\n", debug_strval(reader, val));
+ 
+-    /* skip encoding name */
+-    reader_skipn(reader, len);
+-    return S_OK;
++    return enc == XmlEncoding_Unknown ? WC_E_ENCNAME : S_OK;
+ }
+ 
+ /* [80] EncodingDecl ::= S 'encoding' Eq ('"' EncName '"' | "'" EncName "'" ) */
+@@ -1308,9 +1325,7 @@
+ 
+     position = reader->position;
+     if (reader_cmp(reader, L"encoding")) return S_FALSE;
+-    name.str = reader_get_ptr(reader);
+-    name.start = reader_get_cur(reader);
+-    name.len = 8;
++    reader_init_strvalue(reader_get_cur(reader), 8, &name);
+     /* skip 'encoding' */
+     reader_skipn(reader, 8);
+ 
+@@ -1444,6 +1459,10 @@
+     {
+         if (ptr[0] == '-')
+         {
++            ptr = reader_get_ptr_ahead(reader, 3);
++            /* the rest comes later */
++            if (!ptr[1] || (ptr[1] == '-' && !ptr[2])) break;
++
+             if (ptr[1] == '-')
+             {
+                 if (ptr[2] == '>')
+@@ -1467,7 +1486,7 @@
+         }
+ 
+         reader_skipn(reader, 1);
+-        ptr++;
++        ptr = reader_get_ptr(reader);
+     }
+ 
+     return S_OK;
+@@ -1651,6 +1670,10 @@
+     {
+         if (ptr[0] == '?')
+         {
++            ptr = reader_get_ptr_ahead(reader, 2);
++            /* the rest comes later */
++            if (!ptr[1]) break;
++
+             if (ptr[1] == '>')
+             {
+                 UINT cur = reader_get_cur(reader);
+@@ -2065,8 +2088,8 @@
+ static HRESULT reader_parse_reference(xmlreader *reader)
+ {
+     encoded_buffer *buffer = &reader->input->buffer->utf16;
+-    WCHAR *start = reader_get_ptr(reader), *ptr;
+     UINT cur = reader_get_cur(reader);
++    WCHAR *start, *ptr;
+     WCHAR ch = 0;
+     int len;
+ 
+@@ -2145,6 +2168,7 @@
+         ch = get_predefined_entity(reader, &name);
+         if (ch)
+         {
++            start = reader_get_ptr2(reader, cur);
+             len = buffer->written - ((char*)ptr - buffer->data) - sizeof(WCHAR);
+             memmove(start+1, ptr+1, len);
+             buffer->cur = cur + 1;
+@@ -2401,6 +2425,13 @@
+ 
+     while (*ptr)
+     {
++        if (*ptr == ']')
++        {
++            ptr = reader_get_ptr_ahead(reader, 3);
++            /* the rest comes later */
++            if (!ptr[1] || (ptr[1] == ']' && !ptr[2])) break;
++        }
++
+         if (*ptr == ']' && *(ptr+1) == ']' && *(ptr+2) == '>')
+         {
+             strval value;
+@@ -2454,6 +2485,13 @@
+     position = reader->position;
+     while (*ptr)
+     {
++        if (ptr[0] == ']')
++        {
++            ptr = reader_get_ptr_ahead(reader, 3);
++            /* the rest comes later */
++            if (!ptr[1] || (ptr[1] == ']' && !ptr[2])) break;
++        }
++
+         /* CDATA closing sequence ']]>' is not allowed */
+         if (ptr[0] == ']' && ptr[1] == ']' && ptr[2] == '>')
+             return WC_E_CDSECTEND;
+@@ -2490,6 +2528,10 @@
+ {
+     if (reader->resumestate != XmlReadResumeState_Initial)
+     {
++        HRESULT hr = reader_more(reader);
++        if (FAILED(hr)) return hr;
++
++        /* finish current node */
+         switch (reader->resumestate)
+         {
+         case XmlReadResumeState_CDATA:
+@@ -2587,7 +2629,6 @@
+                 hr = reader_parse_xmldecl(reader);
+                 if (FAILED(hr)) return hr;
+ 
+-                readerinput_shrinkraw(reader->input, -1);
+                 reader->instate = XmlReadInState_Misc_DTD;
+                 if (hr == S_OK) return hr;
+             }

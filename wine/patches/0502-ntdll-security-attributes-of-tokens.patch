@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: NtQuerySecurityAttributesToken
+
+Purpose: the disc's shells, which ask whether a program belongs to a package.
+Windows behavior: an ordinary program's token has none of the attributes that
+are asked for, and that is no error.
+Wine before: the function was missing.
+Change: an empty list for a valid token, or STATUS_BUFFER_TOO_SMALL.
+Evidence: tests/token-attributes.c on Windows 7 SP1 and 8.1 and here.
+Scope: all processes; Wine's tokens never have such attributes.
+---
+ dlls/ntdll/ntdll.spec |  2 ++
+ dlls/ntdll/sec.c      | 35 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 1294d86..b4f4a95 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -334,6 +334,7 @@
+ # @ stub NtQueryPortInformationProcess
+ # @ stub NtQueryQuotaInformationFile
+ @ stdcall -syscall=0x0051 NtQuerySection(long long ptr long ptr)
++@ stdcall NtQuerySecurityAttributesToken(long ptr long ptr long ptr)
+ @ stdcall -syscall NtQuerySecurityObject(long long ptr long ptr)
+ @ stdcall -syscall NtQuerySemaphore (long long ptr long ptr)
+ @ stdcall -syscall NtQuerySymbolicLinkObject(long ptr ptr)
+@@ -1439,6 +1440,7 @@
+ # @ stub ZwQueryPortInformationProcess
+ # @ stub ZwQueryQuotaInformationFile
+ @ stdcall -private ZwQuerySection(long long ptr long ptr) NtQuerySection
++@ stdcall -private ZwQuerySecurityAttributesToken(long ptr long ptr long ptr) NtQuerySecurityAttributesToken
+ @ stdcall -private ZwQuerySecurityObject(long long ptr long ptr) NtQuerySecurityObject
+ @ stdcall -private ZwQuerySemaphore(long long ptr long ptr) NtQuerySemaphore
+ @ stdcall -private ZwQuerySymbolicLinkObject(long ptr ptr) NtQuerySymbolicLinkObject
+diff --git a/dlls/ntdll/sec.c b/dlls/ntdll/sec.c
+index 97bc331..bb9c9c3 100644
+--- a/dlls/ntdll/sec.c
++++ b/dlls/ntdll/sec.c
+@@ -1985,3 +1985,38 @@
+ 
+     return STATUS_SUCCESS;
+ }
++
++/******************************************************************************
++ *  NtQuerySecurityAttributesToken   (NTDLL.@)
++ *  ZwQuerySecurityAttributesToken   (NTDLL.@)
++ *
++ * The security attributes (claims) of a token. The token of an ordinary
++ * program has none of those asked for, which is not an error (Windows 7 SP1
++ * and 8.1, tests/token-attributes.c); Wine's tokens never have any.
++ */
++NTSTATUS WINAPI NtQuerySecurityAttributesToken( HANDLE token, UNICODE_STRING *names, ULONG count,
++                                                void *buffer, ULONG length, ULONG *ret_length )
++{
++    struct
++    {
++        USHORT version;
++        USHORT reserved;
++        ULONG  count;
++        void  *attributes;
++    } *info = buffer;
++    TOKEN_TYPE type;
++    NTSTATUS status;
++    ULONG size;
++
++    TRACE( "%p %s %lu %p %lu %p\n", token, names && count ? debugstr_us(names) : "(all)", count,
++           buffer, length, ret_length );
++
++    if (!ret_length) return STATUS_ACCESS_VIOLATION;
++    if ((status = NtQueryInformationToken( token, TokenType, &type, sizeof(type), &size ))) return status;
++    *ret_length = sizeof(*info);
++    if (length < sizeof(*info)) return STATUS_BUFFER_TOO_SMALL;
++    if (!info) return STATUS_ACCESS_VIOLATION;
++    memset( info, 0, sizeof(*info) );
++    info->version = 1;
++    return STATUS_SUCCESS;
++}

@@ -1,0 +1,52 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, user32: the time before a process has loaded its libraries
+
+Purpose: the arrow in Windows' own Color dialog, which was too small.
+Windows behavior: ProcessInitializing in the process block is set until all
+libraries were attached; themes come later, so that a library that asks for
+SM_CXSIZE while it is loaded gets the value without a theme. comdlg32.dll
+keeps it.
+Wine before: the flag was never set, and the themed value was given.
+Change: the flag, and the plain value while it is set.
+Evidence: the dialog and the value on Windows 7 and 10 and here.
+Scope: the flag: all processes; the value: the Windows 7 shell and those that
+run as it.
+---
+ dlls/ntdll/loader.c     | 2 ++
+ dlls/user32/sysparams.c | 3 +++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index dc3df02..1a69354 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4704,6 +4704,7 @@
+         PEB *peb = NtCurrentTeb()->Peb;
+         unsigned int i;
+ 
++        peb->ProcessInitializing = 1;  /* until all the dlls are attached */
+         peb->LdrData            = &ldr;
+         peb->FastPebLock        = &peb_lock;
+         peb->TlsBitmap          = &tls_bitmap;
+@@ -4822,6 +4823,7 @@
+         release_address_space();
+         if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, DLL_PROCESS_ATTACH );
+         if (wm->ldr.ActivationContext) RtlDeactivateActivationContext( 0, cookie );
++        NtCurrentTeb()->Peb->ProcessInitializing = 0;
+ 
+         NtQueryInformationProcess( GetCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL );
+         if (port) process_breakpoint();
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index c943a6a..93c9db1 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -287,6 +287,9 @@
+     int i;
+ 
+     if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_WIN7) return FALSE;
++    /* Windows has not attached themes to a program yet while its dlls are loading. comdlg32 asks then,
++     * and sizes the arrow of its Color dialog from the answer. */
++    if (shell == WIN4WINE_SHELL_WIN7 && NtCurrentTeb()->Peb->ProcessInitializing) return FALSE;
+     /* the style can change in another process */
+     if (!read || now - read_tick > 500)
+     {

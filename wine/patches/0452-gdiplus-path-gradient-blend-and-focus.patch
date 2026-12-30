@@ -1,0 +1,144 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdiplus: path gradients with a blend and a focus
+
+Purpose: the glowing beam of Windows 7's and Windows Vista's copy dialog,
+which was a grid of squares.
+Windows behavior: a path gradient's colours follow its blend positions, and
+with focus scales the inner part has the centre colour; the gradient moves
+with the world transform.
+Wine before: blend positions and focus scales were left out with a message,
+and the transform was not taken into account when the brush was drawn point by
+point.
+Change: the colour at a distance from the edge comes from the blend's factors
+or colours after the focus was taken off, and the points are mapped with the
+world transform too.
+Evidence: the animation frames of the copy dialog on Windows 7 SP1 x64 and
+here.
+Scope: path gradients of all programs; focus scales that differ in the two
+directions still give a message.
+---
+ dlls/gdiplus/graphics.c | 79 ++++++++++++++++++++++++++++++------------------
+ 1 file changed, 50 insertions(+), 29 deletions(-)
+
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+index 2419eea..caff8a8 100644
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -1339,6 +1339,51 @@
+     }
+ }
+ 
++/* The colour of a path gradient at DISTANCE from the edge (0) to the centre (1),
++ * between the edge's colour there and the centre's. */
++static ARGB blend_path_gradient(const GpPathGradient *fill, ARGB outer_color, REAL distance)
++{
++    REAL focus = (fill->focus.X + fill->focus.Y) / 2.0f;
++    int i = 1;
++
++    /* the path scaled by the focus about the centre has the centre's colour */
++    if (focus >= 1.0f) distance = 1.0f;
++    else if (focus > 0.0f) distance /= 1.0f - focus;
++
++    if (!(distance > 0.0f)) distance = 0.0f;
++    else if (distance > 1.0f) distance = 1.0f;
++
++    if (fill->pblendcount)
++    {
++        while (i < fill->pblendcount - 1 && distance > fill->pblendpos[i])
++            i++;
++
++        if (fill->pblendpos[i] <= fill->pblendpos[i-1])
++            return fill->pblendcolor[i];
++
++        return blend_colors(fill->pblendcolor[i-1], fill->pblendcolor[i],
++            (distance - fill->pblendpos[i-1]) / (fill->pblendpos[i] - fill->pblendpos[i-1]));
++    }
++
++    if (fill->blendcount > 1)
++    {
++        REAL factor;
++
++        while (i < fill->blendcount - 1 && distance > fill->blendpos[i])
++            i++;
++
++        if (fill->blendpos[i] <= fill->blendpos[i-1])
++            factor = fill->blendfac[i];
++        else
++            factor = fill->blendfac[i-1] + (fill->blendfac[i] - fill->blendfac[i-1]) *
++                (distance - fill->blendpos[i-1]) / (fill->blendpos[i] - fill->blendpos[i-1]);
++
++        distance = min(max(factor, 0.0f), 1.0f);
++    }
++
++    return blend_colors(outer_color, fill->centercolor, distance);
++}
++
+ static GpStatus brush_fill_pixels(GpGraphics *graphics, GpBrush *brush,
+     DWORD *argb_pixels, GpRect *fill_area, UINT cdwStride)
+ {
+@@ -1550,13 +1595,12 @@
+         INT min_y, max_y, min_x, max_x;
+         INT x, y;
+         ARGB outer_color;
+-        static BOOL transform_fixme_once;
+ 
+-        if (fill->focus.X != 0.0 || fill->focus.Y != 0.0)
++        if (fill->focus.X != fill->focus.Y)
+         {
+             static int once;
+             if (!once++)
+-                FIXME("path gradient focus not implemented\n");
++                FIXME("path gradient focus with different scales not implemented\n");
+         }
+ 
+         if (fill->gamma)
+@@ -1566,31 +1610,6 @@
+                 FIXME("path gradient gamma correction not implemented\n");
+         }
+ 
+-        if (fill->blendcount)
+-        {
+-            static int once;
+-            if (!once++)
+-                FIXME("path gradient blend not implemented\n");
+-        }
+-
+-        if (fill->pblendcount)
+-        {
+-            static int once;
+-            if (!once++)
+-                FIXME("path gradient preset blend not implemented\n");
+-        }
+-
+-        if (!transform_fixme_once)
+-        {
+-            BOOL is_identity=TRUE;
+-            GdipIsMatrixIdentity(&fill->transform, &is_identity);
+-            if (!is_identity)
+-            {
+-                FIXME("path gradient transform not implemented\n");
+-                transform_fixme_once = TRUE;
+-            }
+-        }
+-
+         stat = GdipClonePath(fill->path, &flat_path);
+ 
+         if (stat != Ok)
+@@ -1599,6 +1618,8 @@
+         stat = get_graphics_transform(graphics, WineCoordinateSpaceGdiDevice,
+             CoordinateSpaceWorld, &world_to_device);
+         if (stat == Ok)
++            stat = GdipMultiplyMatrix(&world_to_device, &fill->transform, MatrixOrderPrepend);
++        if (stat == Ok)
+         {
+             stat = GdipTransformPath(flat_path, &world_to_device);
+ 
+@@ -1751,7 +1772,7 @@
+                     distance = distance / center_distance;
+ 
+                     argb_pixels[(x-fill_area->X) + (y-fill_area->Y)*cdwStride] =
+-                        blend_colors(outer_color, fill->centercolor, distance);
++                        blend_path_gradient(fill, outer_color, distance);
+                 }
+             }
+         }

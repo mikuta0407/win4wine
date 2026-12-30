@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rpcss: forgets the classes of a process that ended
+
+Purpose: file Properties and other parts in helper processes, which stayed
+dead after one of these crashed.
+Windows behavior: a class whose server is gone is started again by the next
+request.
+Wine before: the registration of a process that ended without revoking its
+classes stayed, and every request failed until the session ended.
+Change: the registration keeps the process, and is dropped when that has
+ended.
+Evidence: a helper that was ended by force, then asked for again.
+Scope: all processes.
+---
+ programs/rpcss/rpcss_main.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/programs/rpcss/rpcss_main.c b/programs/rpcss/rpcss_main.c
+index 3111e46..fbe2155 100644
+--- a/programs/rpcss/rpcss_main.c
++++ b/programs/rpcss/rpcss_main.c
+@@ -45,6 +45,7 @@
+     GUID clsid;
+     unsigned int cookie;
+     PMInterfacePointer object;
++    HANDLE process;
+     unsigned int single_use : 1;
+ };
+ 
+@@ -56,6 +57,7 @@
+ {
+     struct registered_class *entry;
+     static LONG next_cookie;
++    ULONG pid;
+ 
+     if (!(entry = calloc(1, sizeof(*entry))))
+         return E_OUTOFMEMORY;
+@@ -71,6 +73,7 @@
+     entry->object->ulCntData = object->ulCntData;
+     memcpy(&entry->object->abData, object->abData, object->ulCntData);
+     *cookie = entry->cookie = InterlockedIncrement(&next_cookie);
++    if (!I_RpcBindingInqLocalClientPID(h, &pid)) entry->process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+ 
+     EnterCriticalSection(&registered_classes_cs);
+     list_add_tail(&registered_classes, &entry->entry);
+@@ -82,6 +85,7 @@
+ static void scm_revoke_class(struct registered_class *_class)
+ {
+     list_remove(&_class->entry);
++    if (_class->process) CloseHandle(_class->process);
+     free(_class->object);
+     free(_class);
+ }
+@@ -109,14 +113,22 @@
+ HRESULT __cdecl irpcss_get_class_object(handle_t h, const GUID *clsid,
+         PMInterfacePointer *object)
+ {
+-    struct registered_class *cur;
++    struct registered_class *cur, *next;
+ 
+     *object = NULL;
+ 
+     EnterCriticalSection(&registered_classes_cs);
+ 
+-    LIST_FOR_EACH_ENTRY(cur, &registered_classes, struct registered_class, entry)
++    LIST_FOR_EACH_ENTRY_SAFE(cur, next, &registered_classes, struct registered_class, entry)
+     {
++        /* A server that ended without revoking its class (it crashed) is forgotten, so
++         * that the class can be started again. */
++        if (cur->process && WaitForSingleObject(cur->process, 0) == WAIT_OBJECT_0)
++        {
++            scm_revoke_class(cur);
++            continue;
++        }
++
+         if (!memcmp(clsid, &cur->clsid, sizeof(*clsid)))
+         {
+             *object = MIDL_user_allocate(FIELD_OFFSET(MInterfacePointer, abData[cur->object->ulCntData]));

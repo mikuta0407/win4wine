@@ -1,0 +1,95 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a closed window gives way to the one that was active before
+
+Purpose: the right window in front after another one was closed or hidden.
+Windows behavior: the window that was active before the closed one becomes active,
+of whatever process it is.
+Wine before: the next one in the order of the windows; behind a topmost window
+that could be the taskbar or a window at the back.
+Change: the desktop window keeps the previously active window in a property
+(win4wine_previous_active).
+Evidence: the same steps on Windows Vista SP2 x64 and here (the Start menu, menus of
+the notification area, two programs).
+Scope: win4wine's shells.
+---
+ dlls/win32u/input.c          | 20 ++++++++++++++++++++
+ dlls/win32u/win32u_private.h |  1 +
+ dlls/win32u/window.c         |  8 ++++++++
+ 3 files changed, 29 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index bcd1319..9aec1bf 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2106,6 +2106,23 @@ static HWND set_focus_window( HWND hwnd )
+     return previous;
+ }
+ 
++/* win4wine: the window that had the foreground before the current one, or 0;
++ * the desktop window keeps it for all processes */
++static const WCHAR previous_activeW[] =
++    {'w','i','n','4','w','i','n','e','_','p','r','e','v','i','o','u','s','_','a','c','t','i','v','e',0};
++
++HWND get_previous_active_window(void)
++{
++    return NtUserGetProp( get_desktop_window(), previous_activeW );
++}
++
++static void set_previous_active_window( HWND previous, HWND hwnd )
++{
++    if (!previous || previous == hwnd || !win4wine_external_shell()) return;
++    if (previous == get_desktop_window() || previous == get_previous_active_window()) return;
++    NtUserSetProp( get_desktop_window(), previous_activeW, previous );
++}
++
+ /*******************************************************************
+  *		set_active_window
+  */
+@@ -2143,6 +2160,8 @@ BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD new
+                       MAKEWPARAM( WA_INACTIVE, is_iconic(previous) ? 0x20 : 0 ), (LPARAM)hwnd );
+     }
+ 
++    if (previous && previous == NtUserGetForegroundWindow()) set_previous_active_window( previous, hwnd );
++
+     SERVER_START_REQ( set_active_window )
+     {
+         req->handle = wine_server_user_handle( hwnd );
+@@ -2363,6 +2382,7 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+ 
+     if (ret && previous != hwnd)
+     {
++        set_previous_active_window( previous, hwnd );
+         if (send_msg_old)  /* old window belongs to other thread */
+             NtUserMessageCall( previous, WM_WINE_SETACTIVEWINDOW, 0, new_thread_id,
+                                0, NtUserSendNotifyMessage, FALSE );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 189c968..c59efd8 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -93,6 +93,7 @@ extern void unregister_imm_window( HWND hwnd );
+ extern BOOL grab_pointer;
+ extern BOOL grab_fullscreen;
+ extern HWND get_active_window(void);
++extern HWND get_previous_active_window(void);
+ extern HWND get_capture(void);
+ extern HWND get_focus(void);
+ extern DWORD get_input_state(void);
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 7511d8c..03dec03 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5032,6 +5032,14 @@ static void activate_other_window_from( HWND hwnd, BOOL from_taskbar )
+         if (can_activate_window( hwnd_to )) goto done;
+     }
+ 
++    /* win4wine: a window that is closed or hidden gives way to the one that was
++     * active before it, wherever that is now; also a minimized one, unless that
++     * was a tool window or one that is not to be activated */
++    if (win4wine_external_shell() && !from_taskbar && (hwnd_to = get_previous_active_window()) &&
++        hwnd_to != hwnd && can_activate_window( hwnd_to ) &&
++        (!is_iconic( hwnd ) || !(get_window_long( hwnd_to, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))))
++        goto done;
++
+     hwnd_to = hwnd;
+     for (;;)
+     {

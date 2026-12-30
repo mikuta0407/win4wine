@@ -1,0 +1,854 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ole32, winex11: drags from Windows programs to those of the host
+
+Purpose: to drag files and text from Windows programs to Linux ones.
+Wine before: windows of other programs were no drop targets; only the other direction
+worked.
+Change: DoDragDrop asks the display driver (pDragSource) at every step whether the
+pointer is over a window that is not Wine's. If so, winex11 is the source of the XDND
+protocol, on a connection of its own. Wine's windows have the property _WINE_XDND, so
+that OLE keeps them. The data goes over as the formats that the clipboard converts:
+files, text, HTML, RTF and pictures. Shift asks for a move, Ctrl for a copy, both for a
+link. Files that were moved are reported as DROPEFFECT_NONE, because the target has
+moved them itself.
+Evidence: files from Explorer to Thunar, Mousepad, Kate and Firefox, text from a 32-bit
+and a 64-bit program to GTK 3, Esc, Shift, and drags inside of Explorer as before.
+Scope: X11 only.
+---
+ dlls/ole32/Makefile.in         |   2 +-
+ dlls/ole32/ole2.c              | 139 ++++++++++++++-
+ dlls/win32u/clipboard.c        |   8 +
+ dlls/win32u/driver.c           |  12 ++
+ dlls/winex11.drv/clipboard.c   | 384 +++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/init.c        |   1 +
+ dlls/winex11.drv/window.c      |   3 +
+ dlls/winex11.drv/x11drv.h      |   4 +
+ dlls/winex11.drv/x11drv_main.c |   4 +
+ include/ntuser.h               |  20 +++
+ include/wine/gdi_driver.h      |   3 +-
+ 11 files changed, 575 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/ole32/Makefile.in b/dlls/ole32/Makefile.in
+index 691ff56..5639b75 100644
+--- a/dlls/ole32/Makefile.in
++++ b/dlls/ole32/Makefile.in
+@@ -1,7 +1,7 @@
+ EXTRADEFS = -D_OLE32_
+ MODULE    = ole32.dll
+ IMPORTLIB = ole32
+-IMPORTS   = uuid advapi32 user32 gdi32 combase rpcrt4 kernelbase coml2
++IMPORTS   = uuid advapi32 user32 gdi32 combase rpcrt4 kernelbase coml2 win32u
+ DELAYIMPORTS = oleaut32
+ 
+ SOURCES = \
+diff --git a/dlls/ole32/ole2.c b/dlls/ole32/ole2.c
+index b37b5b0..9eddca3 100644
+--- a/dlls/ole32/ole2.c
++++ b/dlls/ole32/ole2.c
+@@ -36,6 +36,7 @@
+ #include "winerror.h"
+ #include "wingdi.h"
+ #include "winuser.h"
++#include "ntuser.h"
+ #include "winnls.h"
+ #include "winreg.h"
+ #include "ole2.h"
+@@ -67,6 +68,7 @@ typedef struct tagTrackerWindowInfo
+   BOOL       escPressed;
+   HWND       curTargetHWND;	/* window the mouse is hovering over */
+   IDropTarget* curDragTarget;
++  BOOL       overHost;          /* over a window of the host's programs */
+   POINTL     curMousePos;       /* current position of the mouse in screen coordinates */
+   DWORD      dwKeyState;        /* current state of the shift and ctrl keys and the mouse buttons */
+ } TrackerWindowInfo;
+@@ -753,6 +755,7 @@ HRESULT WINAPI DoDragDrop (
+   trackerInfo.escPressed        = FALSE;
+   trackerInfo.curTargetHWND     = 0;
+   trackerInfo.curDragTarget     = 0;
++  trackerInfo.overHost          = FALSE;
+ 
+   hwndTrackWindow = CreateWindowW(OLEDD_DRAGTRACKERCLASS, L"TrackerWindow",
+                                   WS_POPUP, CW_USEDEFAULT, CW_USEDEFAULT,
+@@ -2197,6 +2200,116 @@ static void drag_enter( TrackerWindowInfo *info, HWND new_target )
+     }
+ }
+ 
++/* The drag over the windows of the host's programs, which the display driver does. */
++static LRESULT host_drag_call( UINT call, WPARAM wparam, void *data )
++{
++    return NtUserMessageCall( GetDesktopWindow(), call, wparam, (LPARAM)data, NULL, NtUserDragDropCall, FALSE );
++}
++
++static HRESULT get_drag_data( IDataObject *data, CLIPFORMAT format, STGMEDIUM *medium )
++{
++    FORMATETC fmt = { format, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
++    HRESULT hr;
++
++    if (FAILED(hr = IDataObject_GetData( data, &fmt, medium ))) return hr;
++    if (hr == S_OK && medium->tymed == TYMED_HGLOBAL && medium->hGlobal) return S_OK;
++    if (hr == S_OK) ReleaseStgMedium( medium );
++    return E_FAIL;
++}
++
++/* What the source has in the formats that can be converted for the host's programs. */
++static void host_drag_data( IDataObject *data )
++{
++    static const WCHAR *const names[] = { L"HTML Format", L"Rich Text Format", L"PNG", L"JFIF", L"GIF" };
++    CLIPFORMAT formats[ARRAY_SIZE(names) + 4] = { CF_HDROP, CF_UNICODETEXT, CF_TEXT, CF_DIB };
++    struct format_entry *entry;
++    BOOL have_text = FALSE;
++    char *buffer = NULL;
++    SIZE_T size = 0;
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(names); i++) formats[i + 4] = RegisterClipboardFormatW( names[i] );
++
++    for (i = 0; i < ARRAY_SIZE(formats); i++)
++    {
++        CLIPFORMAT format = formats[i];
++        STGMEDIUM medium;
++        SIZE_T len, need;
++        char *ptr, *new_buffer;
++
++        if (format == CF_TEXT && have_text) continue;
++        if (get_drag_data( data, format, &medium )) continue;
++        len = GlobalSize( medium.hGlobal );
++        if ((ptr = GlobalLock( medium.hGlobal )))
++        {
++            SIZE_T chars = 0;
++
++            if (format == CF_TEXT)
++            {
++                format = CF_UNICODETEXT;
++                len = strnlen( ptr, len );
++                chars = MultiByteToWideChar( CP_ACP, 0, ptr, len, NULL, 0 );
++            }
++            need = format == formats[i] ? len : chars * sizeof(WCHAR);
++            need = (offsetof( struct format_entry, data[need] ) + 15) & ~7;
++            if ((new_buffer = realloc( buffer, size + need )))
++            {
++                buffer = new_buffer;
++                entry = (struct format_entry *)(buffer + size);
++                memset( entry, 0, need );
++                entry->format = format;
++                if (format == formats[i])
++                {
++                    entry->size = len;
++                    memcpy( entry->data, ptr, len );
++                }
++                else
++                {
++                    entry->size = chars * sizeof(WCHAR);
++                    MultiByteToWideChar( CP_ACP, 0, ptr, len, (WCHAR *)entry->data, chars );
++                }
++                size += offsetof( struct format_entry, data[(entry->size + 7) & ~7] );
++                if (format == CF_UNICODETEXT) have_text = TRUE;
++            }
++            GlobalUnlock( medium.hGlobal );
++        }
++        ReleaseStgMedium( &medium );
++    }
++    host_drag_call( WINE_DRAG_SOURCE_DATA, size, buffer );
++    free( buffer );
++}
++
++/* Whether the pointer is over a window of the host's programs, and what a drop does there. */
++static BOOL host_drag_move( TrackerWindowInfo *info, DWORD *effect )
++{
++    struct drag_source_params params = { info->dwOKEffect, info->dwKeyState };
++    UINT state = host_drag_call( WINE_DRAG_SOURCE_MOVE, 0, &params );
++
++    if (state == DRAG_SOURCE_NEEDS_DATA)
++    {
++        host_drag_data( info->dataObject );
++        state = host_drag_call( WINE_DRAG_SOURCE_MOVE, 0, &params );
++    }
++    if (state == DRAG_SOURCE_NOT_HOST) return FALSE;
++    *effect = params.effect & info->dwOKEffect;
++    return TRUE;
++}
++
++static DWORD host_drag_drop( TrackerWindowInfo *info )
++{
++    struct drag_source_params params = { info->dwOKEffect, info->dwKeyState };
++    STGMEDIUM medium;
++
++    host_drag_call( WINE_DRAG_SOURCE_DROP, 0, &params );
++    /* Files are moved by the program that got them: nothing is left for the source to delete. */
++    if (params.effect == DROPEFFECT_MOVE && !get_drag_data( info->dataObject, CF_HDROP, &medium ))
++    {
++        ReleaseStgMedium( &medium );
++        return DROPEFFECT_NONE;
++    }
++    return params.effect & info->dwOKEffect;
++}
++
+ static void drag_end( TrackerWindowInfo *info )
+ {
+     HRESULT hr;
+@@ -2204,6 +2317,17 @@ static void drag_end( TrackerWindowInfo *info )
+     info->trackingDone = TRUE;
+     ReleaseCapture();
+ 
++    if (info->overHost)
++    {
++        if (info->returnValue == DRAGDROP_S_DROP && *info->pdwEffect != DROPEFFECT_NONE)
++            *info->pdwEffect = host_drag_drop( info );
++        else
++            *info->pdwEffect = DROPEFFECT_NONE;
++        host_drag_call( WINE_DRAG_SOURCE_END, 0, NULL );
++        return;
++    }
++    host_drag_call( WINE_DRAG_SOURCE_END, 0, NULL );
++
+     if (info->curDragTarget)
+     {
+         if (info->returnValue == DRAGDROP_S_DROP &&
+@@ -2235,7 +2359,7 @@ static HRESULT give_feedback( TrackerWindowInfo *info )
+     int res;
+     HCURSOR cur;
+ 
+-    if (info->curDragTarget == NULL)
++    if (info->curDragTarget == NULL && !info->overHost)
+         *info->pdwEffect = DROPEFFECT_NONE;
+ 
+     hr = IDropSource_GiveFeedback( info->dropSource, *info->pdwEffect );
+@@ -2271,6 +2395,8 @@ static HRESULT give_feedback( TrackerWindowInfo *info )
+ static void OLEDD_TrackStateChange(TrackerWindowInfo* trackerInfo)
+ {
+   HWND   hwndNewTarget = 0;
++  DWORD  hostEffect = DROPEFFECT_NONE;
++  BOOL   overHost;
+   POINT pt;
+ 
+   /*
+@@ -2285,13 +2411,14 @@ static void OLEDD_TrackStateChange(TrackerWindowInfo* trackerInfo)
+    */
+   pt.x = trackerInfo->curMousePos.x;
+   pt.y = trackerInfo->curMousePos.y;
+-  hwndNewTarget = WindowFromPoint(pt);
++  overHost = host_drag_move( trackerInfo, &hostEffect );
++  hwndNewTarget = overHost ? 0 : WindowFromPoint(pt);
+ 
+   trackerInfo->returnValue = IDropSource_QueryContinueDrag(trackerInfo->dropSource,
+                                                            trackerInfo->escPressed,
+                                                            trackerInfo->dwKeyState);
+ 
+-  if (trackerInfo->curTargetHWND != hwndNewTarget &&
++  if ((trackerInfo->curTargetHWND != hwndNewTarget || trackerInfo->overHost != overHost) &&
+       (trackerInfo->returnValue == S_OK ||
+        trackerInfo->returnValue == DRAGDROP_S_DROP))
+   {
+@@ -2303,8 +2430,12 @@ static void OLEDD_TrackStateChange(TrackerWindowInfo* trackerInfo)
+       trackerInfo->curTargetHWND = NULL;
+     }
+ 
++    trackerInfo->overHost = overHost;
++    trackerInfo->curTargetHWND = NULL;
+     if (hwndNewTarget)
+       drag_enter( trackerInfo, hwndNewTarget );
++    else if (overHost)
++      *trackerInfo->pdwEffect = hostEffect;
+ 
+     give_feedback( trackerInfo );
+ 
+@@ -2321,6 +2452,8 @@ static void OLEDD_TrackStateChange(TrackerWindowInfo* trackerInfo)
+                            trackerInfo->pdwEffect);
+       *trackerInfo->pdwEffect &= trackerInfo->dwOKEffect;
+     }
++    else if (trackerInfo->overHost)
++      *trackerInfo->pdwEffect = hostEffect;
+     give_feedback( trackerInfo );
+   }
+   else
+diff --git a/dlls/win32u/clipboard.c b/dlls/win32u/clipboard.c
+index 495b574..669a8f8 100644
+--- a/dlls/win32u/clipboard.c
++++ b/dlls/win32u/clipboard.c
+@@ -802,6 +802,14 @@ LRESULT drag_drop_call( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, void
+         return status;
+     }
+ 
++    case WINE_DRAG_SOURCE_MOVE:
++    case WINE_DRAG_SOURCE_DROP:
++        return user_driver->pDragSource( msg, (void *)lparam, sizeof(struct drag_source_params) );
++    case WINE_DRAG_SOURCE_DATA:
++        return user_driver->pDragSource( msg, (void *)lparam, wparam );
++    case WINE_DRAG_SOURCE_END:
++        return user_driver->pDragSource( msg, NULL, 0 );
++
+     default:
+         FIXME( "Unknown NtUserDragDropCall msg %#x\n", msg );
+         break;
+diff --git a/dlls/win32u/driver.c b/dlls/win32u/driver.c
+index 60aba70..afcc59d 100644
+--- a/dlls/win32u/driver.c
++++ b/dlls/win32u/driver.c
+@@ -744,6 +744,11 @@ static void nulldrv_UpdateClipboard(void)
+ {
+ }
+ 
++static UINT nulldrv_DragSource( UINT call, void *data, SIZE_T size )
++{
++    return 0;
++}
++
+ static LONG nulldrv_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HWND hwnd,
+                                            DWORD flags, LPVOID lparam )
+ {
+@@ -1179,6 +1184,11 @@ static void loaderdrv_UpdateClipboard(void)
+     load_driver()->pUpdateClipboard();
+ }
+ 
++static UINT loaderdrv_DragSource( UINT call, void *data, SIZE_T size )
++{
++    return load_driver()->pDragSource( call, data, size );
++}
++
+ static UINT loaderdrv_UpdateDisplayDevices( const struct gdi_device_manager *manager, void *param )
+ {
+     return load_driver()->pUpdateDisplayDevices( manager, param );
+@@ -1274,6 +1284,7 @@ static const struct user_driver_funcs lazy_load_driver =
+     /* clipboard functions */
+     nulldrv_ClipboardWindowProc,
+     loaderdrv_UpdateClipboard,
++    loaderdrv_DragSource,
+     /* display modes */
+     loaderdrv_ChangeDisplaySettings,
+     loaderdrv_UpdateDisplayDevices,
+@@ -1375,6 +1386,7 @@ void __wine_set_user_driver( const struct user_driver_funcs *funcs, UINT version
+     SET_USER_FUNC(SystrayDockRemove);
+     SET_USER_FUNC(ClipboardWindowProc);
+     SET_USER_FUNC(UpdateClipboard);
++    SET_USER_FUNC(DragSource);
+     SET_USER_FUNC(ChangeDisplaySettings);
+     SET_USER_FUNC(UpdateDisplayDevices);
+     SET_USER_FUNC(CreateDesktop);
+diff --git a/dlls/winex11.drv/clipboard.c b/dlls/winex11.drv/clipboard.c
+index 52681ec..333a20c 100644
+--- a/dlls/winex11.drv/clipboard.c
++++ b/dlls/winex11.drv/clipboard.c
+@@ -75,6 +75,8 @@
+ #include <stdlib.h>
+ #include <unistd.h>
+ #include <fcntl.h>
++#include <poll.h>
++#include <pthread.h>
+ #include <dlfcn.h>
+ #include <limits.h>
+ #include <time.h>
+@@ -2287,3 +2289,385 @@ BOOL X11DRV_SelectionClear( HWND hwnd, XEvent *xev )
+     request_selection_contents( event->display, TRUE );
+     return FALSE;
+ }
++
++
++/**************************************************************************
++ *      Drags over the windows of the host's programs
++ *
++ * ole32's DoDragDrop does the drag, and asks here at every step whether the
++ * pointer is over such a window. This side is the source of the XDND protocol,
++ * on a connection of its own, so that nothing of it reaches the thread's queue.
++ */
++
++#define DRAG_STATUS_TIMEOUT  500   /* ms until a window that does not answer is asked again */
++#define DRAG_FINISH_TIMEOUT  5000  /* ms for a program to take the data */
++
++Display *drag_display = NULL;
++
++static pthread_mutex_t drag_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static struct
++{
++    DWORD   tid;          /* the thread of the drag */
++    Window  window;       /* the source's */
++    Window  target;       /* the window under the pointer that takes drops */
++    Window  receiver;     /* the one its messages go to (XdndProxy) */
++    int     version;
++    int     x, y;
++    Atom    action;       /* asked for last */
++    BOOL    waiting;      /* for an answer to it */
++    UINT    sent;         /* when it was asked */
++    BOOL    accepts;
++    UINT    effect;       /* the answer's */
++    BOOL    finished;
++    Time    time;
++    void   *data;         /* struct format_entry */
++    size_t  size;
++} drag;
++
++static struct format_entry *drag_find_format( UINT id )
++{
++    struct format_entry *entry = drag.data;
++    char *end = (char *)drag.data + drag.size;
++
++    while (drag.data && (char *)entry < end)
++    {
++        if (entry->format == id) return entry;
++        entry = (struct format_entry *)&entry->data[(entry->size + 7) & ~7];
++    }
++    return NULL;
++}
++
++/* text/plain;charset=utf-8 is what most programs ask for; the clipboard's list has UTF8_STRING */
++static Atom drag_utf8_atom(void)
++{
++    return XInternAtom( drag_display, "text/plain;charset=utf-8", False );
++}
++
++static unsigned int drag_get_targets( Atom *targets, unsigned int max )
++{
++    struct clipboard_format *format;
++    unsigned int pos = 0;
++
++    if (drag_find_format( CF_UNICODETEXT )) targets[pos++] = drag_utf8_atom();
++    LIST_FOR_EACH_ENTRY( format, &format_list, struct clipboard_format, entry )
++    {
++        if (!format->export || !format->id || !drag_find_format( format->id )) continue;
++        if (pos < max) targets[pos++] = format->atom;
++    }
++    return pos;
++}
++
++static BOOL drag_export( Window win, Atom prop, Atom target )
++{
++    struct clipboard_format *format;
++    struct format_entry *entry;
++    Atom targets[64];
++
++    if (target == x11drv_atom(TARGETS))
++    {
++        put_property( drag_display, win, prop, XA_ATOM, 32, targets, drag_get_targets( targets, ARRAY_SIZE(targets) ));
++        return TRUE;
++    }
++    if (target == drag_utf8_atom() && (entry = drag_find_format( CF_UNICODETEXT )))
++        return export_utf8_string( drag_display, win, prop, target, entry->data, entry->size );
++
++    LIST_FOR_EACH_ENTRY( format, &format_list, struct clipboard_format, entry )
++    {
++        if (format->atom != target || !format->export || !format->id) continue;
++        if ((entry = drag_find_format( format->id )))
++            return format->export( drag_display, win, prop, target, entry->data, entry->size );
++    }
++    return FALSE;
++}
++
++static void drag_send( Atom type, long l1, long l2, long l3, long l4 )
++{
++    XEvent event = {0};
++
++    event.xclient.type = ClientMessage;
++    event.xclient.display = drag_display;
++    event.xclient.window = drag.target;
++    event.xclient.message_type = type;
++    event.xclient.format = 32;
++    event.xclient.data.l[0] = drag.window;
++    event.xclient.data.l[1] = l1;
++    event.xclient.data.l[2] = l2;
++    event.xclient.data.l[3] = l3;
++    event.xclient.data.l[4] = l4;
++    XSendEvent( drag_display, drag.receiver, False, NoEventMask, &event );
++    XFlush( drag_display );
++}
++
++static UINT drag_action_effect( Atom action, UINT asked )
++{
++    if (action == x11drv_atom(XdndActionMove)) return DROPEFFECT_MOVE;
++    if (action == x11drv_atom(XdndActionLink)) return DROPEFFECT_LINK;
++    if (action == x11drv_atom(XdndActionCopy)) return DROPEFFECT_COPY;
++    return asked;
++}
++
++/* Everything that arrived. */
++static void drag_events(void)
++{
++    XEvent event;
++
++    while (XPending( drag_display ))
++    {
++        XNextEvent( drag_display, &event );
++        if (event.type == SelectionRequest)
++        {
++            XSelectionRequestEvent *request = &event.xselectionrequest;
++            XEvent answer = {0};
++            Atom prop = request->property ? request->property : request->target;
++
++            answer.xselection.type = SelectionNotify;
++            answer.xselection.display = drag_display;
++            answer.xselection.requestor = request->requestor;
++            answer.xselection.selection = request->selection;
++            answer.xselection.target = request->target;
++            answer.xselection.time = request->time;
++            if (drag_export( request->requestor, prop, request->target )) answer.xselection.property = prop;
++            TRACE( "%s for %lx: %s\n", debugstr_xatom( request->target ), request->requestor,
++                   answer.xselection.property ? "sent" : "refused" );
++            XSendEvent( drag_display, request->requestor, False, NoEventMask, &answer );
++            XFlush( drag_display );
++        }
++        else if (event.type == ClientMessage && (Window)event.xclient.data.l[0] == drag.target)
++        {
++            const long *l = event.xclient.data.l;
++
++            if (event.xclient.message_type == x11drv_atom(XdndStatus))
++            {
++                drag.waiting = FALSE;
++                drag.accepts = l[1] & 1;
++                drag.effect = drag.accepts ? drag_action_effect( l[4], drag_action_effect( drag.action, 0 )) : 0;
++            }
++            else if (event.xclient.message_type == x11drv_atom(XdndFinished))
++            {
++                drag.finished = TRUE;
++                if (drag.version >= 5)
++                    drag.effect = (l[1] & 1) ? drag_action_effect( l[2], drag.effect ) : 0;
++            }
++        }
++    }
++}
++
++/* Events, waiting for them up to TIMEOUT ms. */
++static void drag_wait( int timeout )
++{
++    struct pollfd fd = { .fd = ConnectionNumber( drag_display ), .events = POLLIN };
++
++    if (!XPending( drag_display )) poll( &fd, 1, timeout );
++    drag_events();
++}
++
++static BOOL drag_get_window_property( Window window, Atom atom, Atom type, unsigned long *value )
++{
++    unsigned long count, remaining;
++    unsigned char *data = NULL;
++    Atom actual;
++    int format;
++    BOOL ret;
++
++    if (XGetWindowProperty( drag_display, window, atom, 0, 1, False, type, &actual, &format, &count, &remaining, &data ))
++        return FALSE;
++    if ((ret = data && format == 32 && count)) *value = *(unsigned long *)data;
++    if (data) XFree( data );
++    return ret;
++}
++
++/* The window at the pointer that takes drops. FALSE when a window of Wine or the root is there. */
++static BOOL drag_find_target( Window *target, Window *receiver, int *version )
++{
++    Window root = DefaultRootWindow( drag_display ), window = root, child, ignored;
++    int x, y, cx, cy;
++    unsigned long value;
++    unsigned int mask;
++    BOOL host = FALSE;
++
++    *target = 0;
++    if (!XQueryPointer( drag_display, root, &ignored, &child, &x, &y, &cx, &cy, &mask )) return FALSE;
++    drag.x = x;
++    drag.y = y;
++    while (XTranslateCoordinates( drag_display, root, window, x, y, &cx, &cy, &child ) && child)
++    {
++        window = child;
++        if (drag_get_window_property( window, x11drv_atom(_WINE_XDND), XA_ATOM, &value ))
++        {
++            host = FALSE;
++            *target = 0;
++            continue;
++        }
++        host = TRUE;
++        if (*target) continue;
++        *receiver = window;
++        if (drag_get_window_property( window, x11drv_atom(XdndProxy), XA_WINDOW, &value ) && value &&
++            drag_get_window_property( value, x11drv_atom(XdndProxy), XA_WINDOW, &value ))
++            *receiver = value;
++        if (drag_get_window_property( *receiver, x11drv_atom(XdndAware), XA_ATOM, &value ) && value >= 3)
++        {
++            *target = window;
++            *version = min( value, WINE_XDND_VERSION );
++        }
++    }
++    TRACE( "pointer %d,%d: window %lx, host %d, target %lx\n", x, y, window, host, *target );
++    return host;
++}
++
++static Atom drag_get_action( const struct drag_source_params *params )
++{
++    UINT allowed = params->allowed;
++    BOOL control = params->keys & MK_CONTROL, shift = params->keys & MK_SHIFT;
++
++    if (control && shift && (allowed & DROPEFFECT_LINK)) return x11drv_atom(XdndActionLink);
++    if (shift && !control && (allowed & DROPEFFECT_MOVE)) return x11drv_atom(XdndActionMove);
++    if (allowed & DROPEFFECT_COPY) return x11drv_atom(XdndActionCopy);
++    if (allowed & DROPEFFECT_MOVE) return x11drv_atom(XdndActionMove);
++    return x11drv_atom(XdndActionLink);
++}
++
++static void drag_leave(void)
++{
++    if (drag.target) drag_send( x11drv_atom(XdndLeave), 0, 0, 0, 0 );
++    drag.target = 0;
++    drag.waiting = drag.accepts = FALSE;
++    drag.effect = 0;
++}
++
++static void drag_end(void)
++{
++    if (!drag_display) return;
++    drag_leave();
++    XCloseDisplay( drag_display );
++    drag_display = NULL;
++    free( drag.data );
++    memset( &drag, 0, sizeof(drag) );
++}
++
++static BOOL drag_begin(void)
++{
++    XSetWindowAttributes attr = { .override_redirect = True, .event_mask = PropertyChangeMask };
++    XEvent event;
++
++    if (!(drag_display = XOpenDisplay( DisplayString( gdi_display )))) return FALSE;
++    fcntl( ConnectionNumber( drag_display ), F_SETFD, FD_CLOEXEC );
++    drag.tid = GetCurrentThreadId();
++    drag.window = XCreateWindow( drag_display, DefaultRootWindow( drag_display ), -10, -10, 1, 1, 0, CopyFromParent,
++                                 InputOnly, CopyFromParent, CWOverrideRedirect | CWEventMask, &attr );
++    /* the server's time, for the selection */
++    XChangeProperty( drag_display, drag.window, x11drv_atom(XdndTypeList), XA_ATOM, 32, PropModeReplace, NULL, 0 );
++    XWindowEvent( drag_display, drag.window, PropertyChangeMask, &event );
++    drag.time = event.xproperty.time;
++    XSetSelectionOwner( drag_display, x11drv_atom(XdndSelection), drag.window, drag.time );
++    return TRUE;
++}
++
++static UINT drag_move( struct drag_source_params *params )
++{
++    Window target, receiver = 0;
++    int version = 0;
++    Atom action, targets[64];
++    unsigned int count;
++
++    params->effect = 0;
++    if (!drag_display && !drag_begin()) return DRAG_SOURCE_NOT_HOST;
++    drag_events();
++    if (!drag_find_target( &target, &receiver, &version ))
++    {
++        drag_leave();
++        return DRAG_SOURCE_NOT_HOST;
++    }
++    if (target != drag.target) drag_leave();
++    if (!target) return DRAG_SOURCE_HOST;
++    if (!drag.data) return DRAG_SOURCE_NEEDS_DATA;
++    if (!drag.target)
++    {
++        drag.target = target;
++        drag.receiver = receiver;
++        drag.version = version;
++        drag.action = 0;
++        count = drag_get_targets( targets, ARRAY_SIZE(targets) );
++        XChangeProperty( drag_display, drag.window, x11drv_atom(XdndTypeList), XA_ATOM, 32, PropModeReplace,
++                         (unsigned char *)targets, count );
++        TRACE( "enter %lx (messages to %lx), version %d, %u types\n", target, receiver, version, count );
++        drag_send( x11drv_atom(XdndEnter), ((long)version << 24) | (count > 3), count > 0 ? targets[0] : 0,
++                   count > 1 ? targets[1] : 0, count > 2 ? targets[2] : 0 );
++    }
++    action = drag_get_action( params );
++    if (!drag.waiting || NtGetTickCount() - drag.sent > DRAG_STATUS_TIMEOUT)
++    {
++        static int last_x, last_y;
++
++        if (action != drag.action || drag.x != last_x || drag.y != last_y)
++        {
++            last_x = drag.x;
++            last_y = drag.y;
++            drag.action = action;
++            drag.sent = NtGetTickCount();
++            drag.waiting = TRUE;
++            drag_send( x11drv_atom(XdndPosition), 0, (drag.x << 16) | drag.y, drag.time, action );
++        }
++    }
++    if (drag.waiting) drag_wait( 10 );  /* most answer at once */
++    params->effect = drag.effect & params->allowed;
++    if (drag.accepts && !params->effect) params->effect = drag_action_effect( drag.action, 0 );
++    return DRAG_SOURCE_HOST;
++}
++
++static UINT drag_drop( struct drag_source_params *params )
++{
++    UINT start = NtGetTickCount();
++
++    params->effect = 0;
++    if (!drag_display || !drag.target) return 0;
++    while (drag.waiting && NtGetTickCount() - start < DRAG_STATUS_TIMEOUT) drag_wait( 50 );
++    if (!drag.accepts)
++    {
++        drag_leave();
++        return 0;
++    }
++    drag_send( x11drv_atom(XdndDrop), 0, drag.time, 0, 0 );
++    start = NtGetTickCount();
++    while (!drag.finished && NtGetTickCount() - start < DRAG_FINISH_TIMEOUT) drag_wait( 100 );
++    TRACE( "%s, effect %#x\n", drag.finished ? "finished" : "no answer", drag.effect );
++    drag.target = 0;  /* it is done with this one */
++    params->effect = drag.effect;
++    return 1;
++}
++
++/***********************************************************************
++ *           X11DRV_DragSource
++ */
++UINT X11DRV_DragSource( UINT call, void *data, SIZE_T size )
++{
++    UINT ret = 0;
++
++    pthread_mutex_lock( &drag_mutex );
++    if (drag_display && drag.tid != GetCurrentThreadId())
++    {
++        pthread_mutex_unlock( &drag_mutex );
++        return 0;  /* one at a time */
++    }
++    switch (call)
++    {
++    case WINE_DRAG_SOURCE_MOVE:
++        ret = drag_move( data );
++        break;
++    case WINE_DRAG_SOURCE_DATA:
++        if (list_empty( &format_list )) register_builtin_formats();
++        free( drag.data );
++        if ((drag.data = malloc( max( size, 1 )))) memcpy( drag.data, data, size );
++        drag.size = size;
++        ret = drag.data != NULL;
++        break;
++    case WINE_DRAG_SOURCE_DROP:
++        ret = drag_drop( data );
++        break;
++    case WINE_DRAG_SOURCE_END:
++        drag_end();
++        break;
++    }
++    pthread_mutex_unlock( &drag_mutex );
++    return ret;
++}
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index e273102..0b96828 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -737,6 +737,7 @@ static const struct user_driver_funcs x11drv_funcs =
+     .pSysCommand = X11DRV_SysCommand,
+     .pClipboardWindowProc = X11DRV_ClipboardWindowProc,
+     .pUpdateClipboard = X11DRV_UpdateClipboard,
++    .pDragSource = X11DRV_DragSource,
+     .pUpdateLayeredWindow = X11DRV_UpdateLayeredWindow,
+     .pWindowMessage = X11DRV_WindowMessage,
+     .pWindowPosChanging = X11DRV_WindowPosChanging,
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 7d92b97..10ddd9c 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1214,6 +1214,9 @@ static void set_initial_wm_hints( Display *display, Window window )
+ 
+     XChangeProperty( display, window, x11drv_atom(XdndAware),
+                      XA_ATOM, 32, PropModeReplace, (unsigned char*)&dndVersion, 1 );
++    /* for a drag from another process: OLE finds these windows itself */
++    XChangeProperty( display, window, x11drv_atom(_WINE_XDND),
++                     XA_ATOM, 32, PropModeReplace, (unsigned char*)&dndVersion, 1 );
+ }
+ 
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index d0626fd..8fa2c2d 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -246,6 +246,7 @@ extern UINT X11DRV_ShowWindow( HWND hwnd, INT cmd, RECT *rect, UINT swp );
+ extern LRESULT X11DRV_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT *pos );
+ extern LRESULT X11DRV_ClipboardWindowProc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp );
+ extern void X11DRV_UpdateClipboard(void);
++extern UINT X11DRV_DragSource( UINT call, void *data, SIZE_T size );
+ extern void X11DRV_UpdateLayeredWindow( HWND hwnd, BYTE alpha, UINT flags );
+ extern LRESULT X11DRV_WindowMessage( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp );
+ extern BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const struct window_rects *rects );
+@@ -536,6 +537,7 @@ extern int alloc_system_colors;
+ extern int xrender_error_base;
+ extern char *process_name;
+ extern Display *clipboard_display;
++extern Display *drag_display;
+ 
+ /* atoms */
+ 
+@@ -622,6 +624,8 @@ enum x11drv_atoms
+     XATOM_XdndActionPrivate,
+     XATOM_XdndSelection,
+     XATOM_XdndTypeList,
++    XATOM_XdndProxy,
++    XATOM__WINE_XDND,
+     XATOM_HTML_Format,
+     XATOM_WCF_DIF,
+     XATOM_WCF_ENHMETAFILE,
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 3b6f5d5..693d6e9 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -185,6 +185,8 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "XdndActionPrivate",
+     "XdndSelection",
+     "XdndTypeList",
++    "XdndProxy",
++    "_WINE_XDND",
+     "HTML Format",
+     "WCF_DIF",
+     "WCF_ENHMETAFILE",
+@@ -221,6 +223,8 @@ static inline BOOL ignore_error( Display *display, XErrorEvent *event )
+ 
+     /* the clipboard display interacts with external windows, ignore all errors */
+     if (display == clipboard_display) return TRUE;
++    /* and so does the one of a drag */
++    if (display == drag_display && display) return TRUE;
+ 
+     /* ignore a number of errors on gdi display caused by creating/destroying windows */
+     if (display == gdi_display)
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 9d4f3e5..1b69d47 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -752,6 +752,26 @@ enum wine_drag_drop_call
+     WINE_DRAG_DROP_DRAG,
+     WINE_DRAG_DROP_DROP,
+     WINE_DRAG_DROP_POST,
++    /* A drag of this thread over the host's windows (ole32's DoDragDrop) */
++    WINE_DRAG_SOURCE_MOVE,   /* lparam: struct drag_source_params */
++    WINE_DRAG_SOURCE_DATA,   /* wparam, lparam: the size of, and struct format_entry */
++    WINE_DRAG_SOURCE_DROP,   /* lparam: struct drag_source_params */
++    WINE_DRAG_SOURCE_END,
++};
++
++/* WINE_DRAG_SOURCE_MOVE's result */
++enum wine_drag_source_state
++{
++    DRAG_SOURCE_NOT_HOST,    /* not over a window of the host's programs */
++    DRAG_SOURCE_NEEDS_DATA,  /* over one that takes drops: WINE_DRAG_SOURCE_DATA, then again */
++    DRAG_SOURCE_HOST,        /* over one: struct drag_source_params has the effect */
++};
++
++struct drag_source_params
++{
++    UINT allowed;            /* the effects the source allows */
++    UINT keys;               /* MK_* */
++    UINT effect;             /* out: the effect of a drop here */
+ };
+ 
+ struct ntuser_property_list
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index d7b5018..135581f 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -218,7 +218,7 @@ struct gdi_dc_funcs
+ };
+ 
+ /* increment this when you change the DC function table */
+-#define WINE_GDI_DRIVER_VERSION 108
++#define WINE_GDI_DRIVER_VERSION 109
+ 
+ #define GDI_PRIORITY_NULL_DRV        0  /* null driver */
+ #define GDI_PRIORITY_FONT_DRV      100  /* any font driver */
+@@ -397,6 +397,7 @@ struct user_driver_funcs
+     /* clipboard functions */
+     LRESULT (*pClipboardWindowProc)(HWND,UINT,WPARAM,LPARAM);
+     void    (*pUpdateClipboard)(void);
++    UINT    (*pDragSource)(UINT,void*,SIZE_T);
+     /* display modes */
+     LONG    (*pChangeDisplaySettings)(LPDEVMODEW,LPCWSTR,HWND,DWORD,LPVOID);
+     UINT    (*pUpdateDisplayDevices)(const struct gdi_device_manager *,void*);

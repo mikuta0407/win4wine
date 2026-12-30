@@ -1,0 +1,128 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, ole32: CoRegisterActivationFilter
+
+Purpose: Windows 8.1's and 10's shells, which choose or refuse classes for
+themselves.
+Windows behavior: the one filter of a process is asked before each class is
+made; it may refuse or name another class; an empty name means the class that
+was asked for.
+Wine before: a stub that ended the program.
+Change: the filter for CoCreateInstanceEx and CoGetClassObject.
+Evidence: tests/activation-filter.c on Windows 8.1 and 10 and here.
+Scope: all processes.
+---
+ dlls/combase/combase.c    | 52 +++++++++++++++++++++++++++++++++++++++++++++---
+ dlls/combase/combase.spec |  2 +-
+ dlls/ole32/ole32.spec     |  1 +
+ 3 files changed, 51 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index bad8160..8ea04bd 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -1934,6 +1934,32 @@
+     return hr;
+ }
+ 
++/* Windows 8.1's IActivationFilter, which chooses another class or refuses one. It is not in the SDK's IDL files
++ * that Wine has */
++struct activation_filter
++{
++    const struct activation_filter_vtbl
++    {
++        HRESULT (WINAPI *QueryInterface)(struct activation_filter *iface, REFIID riid, void **out);
++        ULONG (WINAPI *AddRef)(struct activation_filter *iface);
++        ULONG (WINAPI *Release)(struct activation_filter *iface);
++        HRESULT (WINAPI *HandleActivation)(struct activation_filter *iface, DWORD type, REFCLSID clsid, CLSID *replacement);
++    } *lpVtbl;
++};
++
++static struct activation_filter *activation_filter;
++
++static HRESULT filter_activation(REFCLSID clsid, CLSID *replacement)
++{
++    struct activation_filter *filter = activation_filter;
++    HRESULT hr = S_OK;
++
++    *replacement = GUID_NULL;
++    if (filter) hr = filter->lpVtbl->HandleActivation(filter, 0 /* ACTIVATIONTYPE_UNCATEGORIZED */, clsid, replacement);
++    if (IsEqualGUID(replacement, &GUID_NULL)) *replacement = *clsid;
++    return hr;
++}
++
+ /***********************************************************************
+  *           CoCreateInstanceEx    (combase.@)
+  */
+@@ -1955,9 +1981,12 @@
+ 
+     init_multi_qi(count, results, E_NOINTERFACE);
+ 
+-    clsid = *rclsid;
++    if (FAILED(hr = filter_activation(rclsid, &clsid))) return hr;
+     if (!(cls_context & CLSCTX_APPCONTAINER))
+-        CoGetTreatAsClass(rclsid, &clsid);
++    {
++        CLSID original = clsid;
++        CoGetTreatAsClass(&original, &clsid);
++    }
+ 
+     if (FAILED(hr = com_get_class_object(&clsid, cls_context, NULL, &IID_IClassFactory, (void **)&factory)))
+         return hr;
+@@ -1978,14 +2007,31 @@
+ }
+ 
+ /***********************************************************************
++ *           CoRegisterActivationFilter    (combase.@)
++ */
++HRESULT WINAPI CoRegisterActivationFilter(struct activation_filter *filter)
++{
++    TRACE("%p\n", filter);
++
++    /* Windows takes no reference */
++    if (!filter) return E_INVALIDARG;
++    activation_filter = filter;
++    return S_OK;
++}
++
++/***********************************************************************
+  *           CoGetClassObject    (combase.@)
+  */
+ HRESULT WINAPI DECLSPEC_HOTPATCH CoGetClassObject(REFCLSID rclsid, DWORD clscontext,
+         COSERVERINFO *server_info, REFIID riid, void **obj)
+ {
++    CLSID clsid;
++    HRESULT hr;
++
+     TRACE("%s, %#lx, %s\n", debugstr_guid(rclsid), clscontext, debugstr_guid(riid));
+ 
+-    return com_get_class_object(rclsid, clscontext, server_info, riid, obj);
++    if (FAILED(hr = filter_activation(rclsid, &clsid))) return hr;
++    return com_get_class_object(&clsid, clscontext, server_info, riid, obj);
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index 4f2d56e..ea557e1 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -150,7 +150,7 @@
+ @ stdcall CoQueryClientBlanket(ptr ptr ptr ptr ptr ptr ptr)
+ @ stdcall CoQueryProxyBlanket(ptr ptr ptr ptr ptr ptr ptr ptr)
+ @ stub CoReactivateObject
+-@ stub CoRegisterActivationFilter
++@ stdcall CoRegisterActivationFilter(ptr)
+ @ stdcall CoRegisterChannelHook(ptr ptr)
+ @ stdcall CoRegisterClassObject(ptr ptr long long ptr)
+ @ stdcall CoRegisterInitializeSpy(ptr ptr)
+diff --git a/dlls/ole32/ole32.spec b/dlls/ole32/ole32.spec
+index 4ff55cc..fbfcf11 100644
+--- a/dlls/ole32/ole32.spec
++++ b/dlls/ole32/ole32.spec
+@@ -67,6 +67,7 @@
+ @ stdcall CoQueryClientBlanket(ptr ptr ptr ptr ptr ptr ptr) combase.CoQueryClientBlanket
+ @ stdcall CoQueryProxyBlanket(ptr ptr ptr ptr ptr ptr ptr ptr) combase.CoQueryProxyBlanket
+ @ stub CoQueryReleaseObject
++@ stdcall CoRegisterActivationFilter(ptr) combase.CoRegisterActivationFilter
+ @ stdcall CoRegisterChannelHook(ptr ptr) combase.CoRegisterChannelHook
+ @ stdcall CoRegisterClassObject(ptr ptr long long ptr) combase.CoRegisterClassObject
+ @ stdcall CoRegisterInitializeSpy(ptr ptr) combase.CoRegisterInitializeSpy

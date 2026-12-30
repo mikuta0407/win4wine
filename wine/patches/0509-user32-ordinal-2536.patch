@@ -1,0 +1,53 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: ordinal 2536 keeps a module loaded
+
+Purpose: file Properties opened by other programs on Windows 10's shell, which
+crashed.
+Windows behavior: user32.dll's export 2536 takes a window and a flag, and
+keeps the module loaded whose address the window's shared section holds. Its
+name is not known.
+Wine before: it was taken for IsImmersiveDragActive, which has no arguments,
+so that a 32-bit caller's stack was wrong.
+Change: a function with the arguments, which finds no such section.
+Evidence: the export's code and its callers in Windows 10 LTSB 2015.
+Scope: all processes.
+---
+ dlls/user32/bands.c     | 9 +++++++--
+ dlls/user32/user32.spec | 2 +-
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index f12c7a1..f96eafd 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -369,10 +369,15 @@
+ }
+ 
+ /***********************************************************************
+- *              IsImmersiveDragActive   (USER32.2536)
++ *              HoldWindowModule   (USER32.2536)
++ *
++ * Its name isn't known. Windows keeps the module whose address a window's
++ * shared section holds loaded, or lets it go again. No window has such a
++ * section here.
+  */
+-BOOL WINAPI IsImmersiveDragActive( DWORD arg )
++BOOL WINAPI HoldWindowModule( HWND hwnd, BOOL hold )
+ {
++    TRACE( "(%p %d)\n", hwnd, hold );
+     return FALSE;
+ }
+ 
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 1f16a64..40d71f2 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -48,7 +48,7 @@
+ 2533 stdcall -noname CanBrokerForceForeground(ptr)
+ 2534 stub @
+ 2535 stdcall -noname CancelImmersiveDrag()
+-2536 stdcall -noname IsImmersiveDragActive(long)
++2536 stdcall -noname HoldWindowModule(long long)
+ 2537 stdcall -noname SendEventMessage(long long long long)
+ 2538 stdcall -noname LayoutCompleted(long)
+ 2539 stub -noname HidePointerContactVisualization  # NtUserHidePointerContactVisualization

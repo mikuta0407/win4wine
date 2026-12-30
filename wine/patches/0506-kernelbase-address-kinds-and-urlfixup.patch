@@ -1,0 +1,181 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: more kinds of addresses, and UrlFixupW
+
+Purpose: addresses typed into the Run dialog and the address bar.
+Windows behavior: ParseURL knows ms-shell-rooted, ms-shell-idlist, hcp,
+search-ms, search and knownfolder; UrlFixupW corrects a mistyped start of an
+address.
+Wine before: unknown kinds, and no such function.
+Change: both.
+Evidence: tests/url-kinds.c and tests/url-fixup.c on Windows 7, 8.1 and 10 and
+here.
+Scope: all processes. Left: Windows also corrects "hppt", and answers ldap:
+and NULL in other ways.
+---
+ dlls/kernelbase/path.c | 109 ++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 104 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/kernelbase/path.c b/dlls/kernelbase/path.c
+index ece259e..c925279 100644
+--- a/dlls/kernelbase/path.c
++++ b/dlls/kernelbase/path.c
+@@ -2721,6 +2721,12 @@
+     { URL_SCHEME_VBSCRIPT,   L"vbscript"},
+     { URL_SCHEME_ABOUT,      L"about"},
+     { URL_SCHEME_RES,        L"res"},
++    { URL_SCHEME_MSSHELLROOTED, L"ms-shell-rooted"},
++    { URL_SCHEME_MSSHELLIDLIST, L"ms-shell-idlist"},
++    { URL_SCHEME_MSHELP,     L"hcp"},
++    { URL_SCHEME_SEARCH_MS,  L"search-ms"},
++    { URL_SCHEME_SEARCH,     L"search"},
++    { URL_SCHEME_KNOWNFOLDER, L"knownfolder"},
+ };
+ 
+ static const WCHAR *parse_scheme( const WCHAR *p )
+@@ -3520,6 +3526,7 @@
+     {
+         case URL_SCHEME_ABOUT:
+         case URL_SCHEME_JAVASCRIPT:
++        case URL_SCHEME_KNOWNFOLDER:
+         case URL_SCHEME_MAILTO:
+         case URL_SCHEME_SHELL:
+         case URL_SCHEME_VBSCRIPT:
+@@ -3538,6 +3545,9 @@
+         case URL_SCHEME_INVALID:
+         case URL_SCHEME_LOCAL:
+         case URL_SCHEME_MK:
++        case URL_SCHEME_MSHELP:
++        case URL_SCHEME_MSSHELLIDLIST:
++        case URL_SCHEME_MSSHELLROOTED:
+         case URL_SCHEME_RES:
+         case URL_SCHEME_UNKNOWN:
+         case URL_SCHEME_WAIS:
+@@ -3554,6 +3564,7 @@
+     {
+         case URL_SCHEME_ABOUT:
+         case URL_SCHEME_JAVASCRIPT:
++        case URL_SCHEME_KNOWNFOLDER:
+         case URL_SCHEME_MAILTO:
+         case URL_SCHEME_MK:
+         case URL_SCHEME_SHELL:
+@@ -4418,20 +4429,107 @@
+     return -1;
+ }
+ 
++/* how many letters have to be typed, left out, changed or swapped with their
++ * neighbour to get from one word to the other */
++static unsigned int count_typos( const WCHAR *word, unsigned int len, const WCHAR *other, unsigned int other_len )
++{
++    unsigned int rows[3][16], i, j, best;
++
++    if (len >= ARRAY_SIZE(rows[0]) || other_len >= ARRAY_SIZE(rows[0])) return ~0u;
++    for (j = 0; j <= other_len; j++) rows[0][j] = j;
++    for (i = 1; i <= len; i++)
++    {
++        unsigned int *row = rows[i % 3], *last = rows[(i - 1) % 3], *before = rows[(i + 1) % 3];
++
++        row[0] = i;
++        for (j = 1; j <= other_len; j++)
++        {
++            best = last[j - 1] + (word[i - 1] != other[j - 1]);
++            best = min( best, min( last[j], row[j - 1] ) + 1 );
++            if (i > 1 && j > 1 && word[i - 1] == other[j - 2] && word[i - 2] == other[j - 1])
++                best = min( best, before[j - 2] + 1 );
++            row[j] = best;
++        }
++    }
++    return rows[len % 3][other_len];
++}
++
++/* the known scheme that a mistyped one stands for. Windows prefers one that
++ * starts with the same letter, then one of the same length ("htp" becomes
++ * "hcp"), and never takes a word for a mistyped "https". */
++static const WCHAR *guess_scheme( const WCHAR *word, unsigned int len )
++{
++    const WCHAR *found = NULL;
++    unsigned int i, score, found_score = ~0u;
++    WCHAR lower[16];
++
++    if (len < 2 || len >= ARRAY_SIZE(lower)) return NULL;
++    memcpy( lower, word, len * sizeof(WCHAR) );
++    lower[len] = 0;
++    wcslwr( lower );
++
++    for (i = 0; i < ARRAY_SIZE(url_schemes); i++)
++    {
++        const WCHAR *scheme = url_schemes[i].scheme_name;
++        unsigned int scheme_len = wcslen( scheme ), typos = count_typos( lower, len, scheme, scheme_len );
++        BOOL same_start = lower[0] == scheme[0];
++
++        if (typos && url_schemes[i].scheme_number == URL_SCHEME_HTTPS) continue;
++        if (typos > (same_start && len >= 4 && len + 1 >= scheme_len ? 2 : 1)) continue;
++        score = typos ? (same_start ? 0 : 16) + typos * 2 + (len != scheme_len) + 1 : 0;
++        if (score < found_score)
++        {
++            found = scheme;
++            found_score = score;
++        }
++    }
++    return found;
++}
++
++/***********************************************************************
++ *        UrlFixupW     (kernelbase.@)
++ *
++ * Corrects the mistyped scheme of an address: "htt:/server" becomes
++ * "http://server". S_FALSE, and nothing written, for a text without a scheme
++ * or with one that looks like none of the known ones.
++ */
+ HRESULT WINAPI UrlFixupW(const WCHAR *url, WCHAR *translatedUrl, DWORD maxChars)
+ {
+-    DWORD srcLen;
++    const WCHAR *scheme, *rest, *separator = L":";
++    unsigned int len = 0, i;
++    WCHAR *fixed;
+ 
+-    FIXME("%s, %p, %ld stub\n", wine_dbgstr_w(url), translatedUrl, maxChars);
++    TRACE("%s, %p, %ld\n", wine_dbgstr_w(url), translatedUrl, maxChars);
+ 
+     if (!url)
+         return E_FAIL;
+ 
+-    srcLen = lstrlenW(url) + 1;
++    while (iswalnum( url[len] ) || url[len] == '+' || url[len] == '-' || url[len] == '.') len++;
++    if (url[len] != ':' && url[len] != ';') return S_FALSE;
++    if (!(scheme = guess_scheme( url, len ))) return S_FALSE;
+ 
+-    /* For now just copy the URL directly */
+-    lstrcpynW(translatedUrl, url, (maxChars < srcLen) ? maxChars : srcLen);
++    rest = url + len + 1;
++    if (!wcscmp( scheme, L"http" ) || !wcscmp( scheme, L"https" ) || !wcscmp( scheme, L"ftp" ))
++    {
++        separator = L"://";
++        for (i = 0; i < 2 && (*rest == ':' || *rest == '/' || *rest == '\\'); i++) rest++;
++    }
++    else if (rest[0] == '/' && rest[1] == '/')
++    {
++        separator = L"://";
++        rest += 2;
++    }
+ 
++    len = wcslen( scheme ) + wcslen( separator );
++    if (!(fixed = HeapAlloc( GetProcessHeap(), 0, (len + wcslen( rest ) + 1) * sizeof(WCHAR) ))) return E_OUTOFMEMORY;
++    wcscpy( fixed, scheme );
++    if (len < maxChars) /* a separator that doesn't fit is left out */
++    {
++        wcscat( fixed, separator );
++        wcscat( fixed, rest );
++    }
++    if (maxChars) lstrcpynW( translatedUrl, fixed, maxChars );
++    HeapFree( GetProcessHeap(), 0, fixed );
+     return S_OK;
+ }
+ 
+@@ -4779,6 +4877,7 @@
+         case URL_SCHEME_JAVASCRIPT:
+         case URL_SCHEME_VBSCRIPT:
+         case URL_SCHEME_ABOUT:
++        case URL_SCHEME_KNOWNFOLDER:
+             return TRUE;
+         }
+         return FALSE;

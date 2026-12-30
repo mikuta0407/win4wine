@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: move Wine's windows without the session's window manager
+
+Purpose: Linux programs that draw their own title bar (Electron, GTK 3), which ask the
+window manager to move them (_NET_WM_MOVERESIZE).
+
+Change: bridge-wm now offers that, and does it by moving the frame, a window of Wine's. In
+a session of win4wine, Wine therefore keeps its own move loop, and does not hand the move
+back to the window manager.
+
+Origin: win4wine.
+---
+ dlls/winex11.drv/window.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 657e248..ee179f9 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -5178,6 +5178,10 @@ LRESULT X11DRV_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT
+     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) goto failed;
+     if (is_external_taskbar( hwnd )) goto failed;
+ 
++    /* win4wine: the session's window manager moves the windows of Linux programs that ask
++     * for it by a frame of Wine's (bridge-wm/proxy.c), whose own move this is. */
++    if (win4wine_external_shell()) goto failed;
++
+     if (!is_net_supported( x11drv_atom(_NET_WM_MOVERESIZE) ))
+     {
+         TRACE( "_NET_WM_MOVERESIZE not supported\n" );

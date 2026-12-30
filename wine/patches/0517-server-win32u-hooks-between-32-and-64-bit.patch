@@ -1,0 +1,290 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server, win32u: hooks between 32-bit and 64-bit programs
+
+Purpose: Windows 8's Explorer, which crashed when a 32-bit program opened a
+file dialog.
+Windows behavior: a library with a hook is only loaded into programs of its
+own kind. In others, WH_KEYBOARD and WH_MOUSE functions run in the thread that
+set them, and all other kinds are left out; WinEvent functions are called as
+if they had been set with WINEVENT_OUTOFCONTEXT.
+Wine before: the 32-bit function's place in its library was called in the
+64-bit library of the same name.
+Change: the server gives each thread the hooks that it may call itself or that
+run in their owner's thread, and MOUSEHOOKSTRUCT is converted.
+Evidence: tests/hook-bitness.c in both directions on Windows 8 and 10 and
+here.
+Scope: all processes. An owner that does not answer delays input for two
+seconds here (Wine's limit for low-level hooks), on Windows for longer.
+---
+ dlls/win32u/hook.c           | 36 ++++++++++++++++++++++++++++++++++--
+ dlls/win32u/message.c        | 37 +++++++++++++++++++++++++++++++++++--
+ dlls/win32u/ntuser_private.h |  1 +
+ dlls/win32u/win32u_private.h |  2 +-
+ include/ntuser.h             |  2 ++
+ server/hook.c                | 34 ++++++++++++++++++++++++++++------
+ 6 files changed, 101 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/win32u/hook.c b/dlls/win32u/hook.c
+index b0f49e8..e9ac345 100644
+--- a/dlls/win32u/hook.c
++++ b/dlls/win32u/hook.c
+@@ -213,6 +213,7 @@
+         struct hook_extra_info h_extra;
+         h_extra.handle = info->handle;
+         h_extra.lparam = info->lparam;
++        h_extra.code   = info->code;
+ 
+         TRACE( "calling hook in thread %04x %s code %x wp %lx lp %lx\n",
+                info->tid, hook_names[info->id-WH_MINHOOK],
+@@ -230,6 +231,17 @@
+                                            info->wparam, (LPARAM)&h_extra, SMTO_ABORTIFHUNG,
+                                            get_ll_hook_timeout(), &ret );
+             break;
++        /* the owner's module can't be loaded here, being a 32-bit one or this process one */
++        case WH_KEYBOARD:
++            send_internal_message_timeout( info->pid, info->tid, WM_WINE_KEYBOARD_HOOK,
++                                           info->wparam, (LPARAM)&h_extra, SMTO_ABORTIFHUNG,
++                                           get_ll_hook_timeout(), &ret );
++            break;
++        case WH_MOUSE:
++            send_internal_message_timeout( info->pid, info->tid, WM_WINE_MOUSE_HOOK,
++                                           info->wparam, (LPARAM)&h_extra, SMTO_ABORTIFHUNG,
++                                           get_ll_hook_timeout(), &ret );
++            break;
+         default:
+             ERR("Unknown hook id %d\n", info->id);
+             assert(0);
+@@ -361,6 +373,7 @@
+  */
+ LRESULT WINAPI NtUserCallNextHookEx( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam )
+ {
++    MOUSEHOOKSTRUCTEX mouse;
+     struct user_thread_info *thread_info = get_user_thread_info();
+     struct win_hook_params info;
+     WCHAR module[MAX_PATH];
+@@ -390,10 +403,29 @@
+     info.wparam = wparam;
+     info.lparam = lparam;
+     info.prev_unicode = thread_info->hook_unicode;
++    if (info.tid && info.id == WH_MOUSE && NtCurrentTeb()->WowTebOffset)
++    {
++        /* a 32-bit hook passes its structure on to a 64-bit one */
++        const struct
++        {
++            POINT pt;
++            ULONG hwnd;
++            ULONG hit_test;
++            ULONG extra_info;
++            DWORD mouse_data;
++        } *mouse32 = (void *)lparam;
++
++        mouse.pt           = mouse32->pt;
++        mouse.hwnd         = UlongToHandle( mouse32->hwnd );
++        mouse.wHitTestCode = mouse32->hit_test;
++        mouse.dwExtraInfo  = mouse32->extra_info;
++        mouse.mouseData    = mouse32->mouse_data;
++        info.lparam = (LPARAM)&mouse;
++    }
+     return call_hook( &info, module, 0, 0, FALSE );
+ }
+ 
+-LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam )
++LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam, size_t lparam_size )
+ {
+     struct win_hook_params info;
+     WCHAR module[MAX_PATH];
+@@ -423,7 +455,7 @@
+     info.wparam = wparam;
+     info.lparam = lparam;
+     info.prev_unicode = TRUE;  /* assume Unicode for this function */
+-    return call_hook( &info, module, 0, 0, FALSE );
++    return call_hook( &info, module, lparam_size, 0, FALSE );
+ }
+ 
+ LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam, size_t lparam_size,
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index bd85dd6..b87e5d3 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -110,8 +110,9 @@
+ struct packed_hook_extra_info
+ {
+     user_handle_t handle;
+-    DWORD         __pad;
++    INT           code;
+     ULONGLONG     lparam;
++    ULONGLONG     __pad;
+ };
+ 
+ /* the various structures that can be sent in messages, in platform-independent layout */
+@@ -918,6 +919,19 @@
+         if (size < minsize) return FALSE;
+         h_extra.handle = wine_server_ptr_handle( ps->hook.handle );
+         h_extra.lparam = (LPARAM)(&ps->hook + 1);
++        h_extra.code   = HC_ACTION;
++        memcpy( &ps->hook, &h_extra, sizeof(h_extra) );
++        break;
++    }
++    case WM_WINE_KEYBOARD_HOOK:
++    case WM_WINE_MOUSE_HOOK:
++    {
++        struct hook_extra_info h_extra;
++        minsize = sizeof(ps->hook) + (message == WM_WINE_MOUSE_HOOK ? sizeof(MOUSEHOOKSTRUCTEX) : 0);
++        if (size < minsize) return FALSE;
++        h_extra.handle = wine_server_ptr_handle( ps->hook.handle );
++        h_extra.lparam = message == WM_WINE_MOUSE_HOOK ? (LPARAM)(&ps->hook + 1) : (LPARAM)ps->hook.lparam;
++        h_extra.code   = ps->hook.code;
+         memcpy( &ps->hook, &h_extra, sizeof(h_extra) );
+         break;
+     }
+@@ -1296,6 +1310,17 @@
+         push_data( data, (LPVOID)h_extra->lparam, sizeof(MSLLHOOKSTRUCT) );
+         return 0;
+     }
++    case WM_WINE_KEYBOARD_HOOK:
++    case WM_WINE_MOUSE_HOOK:
++    {
++        struct hook_extra_info *h_extra = (struct hook_extra_info *)lparam;
++        data->ps.hook.handle = wine_server_user_handle( h_extra->handle );
++        data->ps.hook.code   = h_extra->code;
++        data->ps.hook.lparam = h_extra->lparam;
++        push_data( data, &data->ps.hook, sizeof(data->ps.hook) );
++        if (message == WM_WINE_MOUSE_HOOK) push_data( data, (void *)h_extra->lparam, sizeof(MOUSEHOOKSTRUCTEX) );
++        return 0;
++    }
+     case WM_GETICON:
+         if (!win4wine_external_shell()) data->count = -1;
+         return 0; /* scalar parameters and original borrowed HICON result */
+@@ -2238,7 +2263,15 @@
+     {
+         struct hook_extra_info *h_extra = (struct hook_extra_info *)lparam;
+ 
+-        return call_current_hook( h_extra->handle, HC_ACTION, wparam, h_extra->lparam );
++        return call_current_hook( h_extra->handle, HC_ACTION, wparam, h_extra->lparam, 0 );
++    }
++    case WM_WINE_KEYBOARD_HOOK:
++    case WM_WINE_MOUSE_HOOK:
++    {
++        struct hook_extra_info *h_extra = (struct hook_extra_info *)lparam;
++
++        return call_current_hook( h_extra->handle, h_extra->code, wparam, h_extra->lparam,
++                                  msg == WM_WINE_MOUSE_HOOK ? sizeof(MOUSEHOOKSTRUCTEX) : 0 );
+     }
+     case WM_WINE_CLIPCURSOR:
+         /* non-hardware message, posted on display mode change to trigger fullscreen
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 7c90a28..1dcb359 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -145,6 +145,7 @@
+ {
+     HHOOK handle;
+     LPARAM lparam;
++    INT code;
+ };
+ 
+ /* FIXME: make it private to scroll.c */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 2e60815..189c968 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -74,7 +74,7 @@
+ extern LRESULT handle_nc_hit_test( HWND hwnd, POINT pt );
+ 
+ /* hook.c */
+-extern LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam );
++extern LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam, size_t lparam_size );
+ extern LRESULT call_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam,
+                            size_t lparam_size );
+ extern LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam,
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 4de679f..9d4f3e5 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -697,6 +697,8 @@
+     WM_WINE_NCMETRICS,
+     WM_WINE_SYSCOLORS,
+     WM_WINE_SURFACEREGION,
++    WM_WINE_KEYBOARD_HOOK,
++    WM_WINE_MOUSE_HOOK,
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,
+diff --git a/server/hook.c b/server/hook.c
+index 931218b..3fb9779 100644
+--- a/server/hook.c
++++ b/server/hook.c
+@@ -212,21 +212,43 @@
+     return NULL;
+ }
+ 
++/* check if a hook's module can't be loaded in the current process: it is a 32-bit one
++ * and the process 64-bit, or the other way round */
++static inline int is_foreign_hook( struct hook *hook )
++{
++    return is_machine_64bit( hook->owner->process->machine ) != is_machine_64bit( current->process->machine );
++}
++
+ /* check if a given hook should run in the owner thread instead of the current thread */
+ static inline int run_hook_in_owner_thread( struct hook *hook )
+ {
+-    if ((hook->index == WH_MOUSE_LL - WH_MINHOOK ||
+-         hook->index == WH_KEYBOARD_LL - WH_MINHOOK))
++    switch (hook->index + WH_MINHOOK)
++    {
++    case WH_MOUSE_LL:
++    case WH_KEYBOARD_LL:
+         return hook->owner != current;
++    case WH_MOUSE:
++    case WH_KEYBOARD:
++        return is_foreign_hook( hook );
++    }
+     return 0;
+ }
+ 
++/* check if a given hook is called by posting an event to its owner */
++static inline int run_hook_out_of_context( struct hook *hook )
++{
++    if (!(hook->flags & WINEVENT_INCONTEXT)) return 1;
++    return hook->index + WH_MINHOOK == WH_WINEVENT && is_foreign_hook( hook );
++}
++
+ /* check if a given hook should run in the current thread */
+ static inline int run_hook_in_current_thread( struct hook *hook )
+ {
+     if (!run_hook_in_thread( hook, current )) return 0;
+     /* don't run low-level hooks in processes suspended for debugging */
+-    if (run_hook_in_owner_thread( hook ) && hook->owner->process->suspend) return 0;
++    if (run_hook_in_owner_thread( hook )) return !hook->owner->process->suspend;
++    /* Windows skips the other kinds of hooks in processes that can't load their module */
++    if (hook->index + WH_MINHOOK != WH_WINEVENT && is_foreign_hook( hook )) return 0;
+     return 1;
+ }
+ 
+@@ -243,7 +265,7 @@
+         {
+             if (event >= hook->event_min && event <= hook->event_max)
+             {
+-                if (hook->flags & WINEVENT_INCONTEXT) return hook;
++                if (!run_hook_out_of_context( hook )) return hook;
+ 
+                 /* only winevent hooks may be out of context */
+                 assert(hook->index + WH_MINHOOK == WH_WINEVENT);
+@@ -271,7 +293,7 @@
+         {
+             if (event >= hook->event_min && event <= hook->event_max)
+             {
+-                if (hook->flags & WINEVENT_INCONTEXT) return hook;
++                if (!run_hook_out_of_context( hook )) return hook;
+ 
+                 /* only winevent hooks may be out of context */
+                 assert(hook->index + WH_MINHOOK == WH_WINEVENT);
+@@ -573,7 +595,7 @@
+     struct hook *hook;
+ 
+     if (!(hook = get_user_object( req->handle, NTUSER_OBJ_HOOK ))) return;
+-    if (hook->thread && (hook->thread != current))
++    if (hook->thread && hook->thread != current && hook->owner != current)
+     {
+         set_error( STATUS_INVALID_HANDLE );
+         return;

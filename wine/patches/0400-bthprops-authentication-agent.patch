@@ -1,0 +1,86 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] bthprops.cpl: add BluetoothAuthenticationAgent
+
+Purpose: Windows Vista's notification area (stobject.dll).
+Windows behavior: stobject calls BluetoothAuthenticationAgent on a thread of
+its own; without a Bluetooth radio it returns at once.
+Wine before: the export was a stub that raises an exception, which ended
+Explorer.
+Change: it writes a FIXME and returns.
+Evidence: Vista's Explorer keeps running with its notification area.
+Scope: callers of this function; there is no Bluetooth icon.
+---
+ dlls/bthprops.cpl/Makefile.in       |  3 +++
+ dlls/bthprops.cpl/bthprops.cpl.spec |  2 +-
+ dlls/bthprops.cpl/main.c            | 39 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 43 insertions(+), 1 deletion(-)
+ create mode 100644 dlls/bthprops.cpl/main.c
+
+diff --git a/dlls/bthprops.cpl/Makefile.in b/dlls/bthprops.cpl/Makefile.in
+index e1a3936..39258aa 100644
+--- a/dlls/bthprops.cpl/Makefile.in
++++ b/dlls/bthprops.cpl/Makefile.in
+@@ -1,2 +1,5 @@
+ MODULE  = bthprops.cpl
+ IMPORTS = bluetoothapis
++
++SOURCES = \
++	main.c
+diff --git a/dlls/bthprops.cpl/bthprops.cpl.spec b/dlls/bthprops.cpl/bthprops.cpl.spec
+index 37b52b7..cb6b8f0 100644
+--- a/dlls/bthprops.cpl/bthprops.cpl.spec
++++ b/dlls/bthprops.cpl/bthprops.cpl.spec
+@@ -2,7 +2,7 @@
+ @ stub BluetoothAuthenticateDevice
+ @ stdcall -import BluetoothAuthenticateDeviceEx(ptr ptr ptr ptr long)
+ @ stub BluetoothAuthenticateMultipleDevices
+-@ stub BluetoothAuthenticationAgent
++@ stdcall BluetoothAuthenticationAgent(ptr ptr wstr long)
+ @ stub BluetoothDisconnectDevice
+ @ stub BluetoothDisplayDeviceProperties
+ @ stdcall -import BluetoothEnableDiscovery(ptr long)
+diff --git a/dlls/bthprops.cpl/main.c b/dlls/bthprops.cpl/main.c
+new file mode 100644
+index 0000000..b69069a
+--- /dev/null
++++ b/dlls/bthprops.cpl/main.c
+@@ -0,0 +1,39 @@
++/*
++ * Bluetooth control panel's notification area agent
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(bluetooth);
++
++/***********************************************************************
++ *           BluetoothAuthenticationAgent   (bthprops.cpl.@)
++ *
++ * Shows the Bluetooth icon and the pairing requests until the user logs off;
++ * it returns at once on a machine without a Bluetooth radio. Vista's
++ * notification area runs it on a thread of its own.
++ */
++void WINAPI BluetoothAuthenticationAgent( HWND hwnd, HINSTANCE instance, WCHAR *cmdline, int show )
++{
++    FIXME( "%p, %p, %s, %d: no icon\n", hwnd, instance, debugstr_w(cmdline), show );
++}

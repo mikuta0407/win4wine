@@ -1,0 +1,138 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, wow64: ProcessWindowInformation
+
+Purpose: Windows 8.1's and 10's taskbar, which asks for the title that a
+program was started with.
+Windows behavior: NtQueryInformationProcess class 50 gives the flags and the
+title of the start information.
+Wine before: STATUS_INVALID_INFO_CLASS.
+Change: both are read from the process's parameters.
+Evidence: tests/process-window-info.c on Windows 8.1 and 10 and here.
+Scope: all processes.
+---
+ dlls/ntdll/unix/process.c | 92 ++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/wow64/process.c      |  1 +
+ 2 files changed, 93 insertions(+)
+
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index 1348ffc..38e009f 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -1072,6 +1072,93 @@
+ 
+ #endif
+ 
++static unsigned int read_process( HANDLE process, ULONG64 addr, void *buffer, SIZE_T size )
++{
++    void *ptr = wine_server_get_ptr( addr );
++
++    if (wine_server_client_ptr( ptr ) != addr) return STATUS_PARTIAL_COPY;  /* a 64-bit process asked by a 32-bit one */
++    return NtReadVirtualMemory( process, ptr, buffer, size, NULL );
++}
++
++/* ProcessWindowInformation: the flags and the title a process was started with, or that it changed
++ * since (SetCurrentProcessExplicitAppUserModelID puts its application id there). The taskbar groups
++ * windows by them, asking with PROCESS_QUERY_LIMITED_INFORMATION alone. */
++static unsigned int get_process_window_info( HANDLE handle, void *info, ULONG size, ULONG *ret_len )
++{
++    struct
++    {
++        ULONG  flags;
++        USHORT title_len;  /* in bytes */
++        WCHAR  title[1];   /* not terminated */
++    } *window_info = info;
++    const ULONG header = 3 * sizeof(USHORT);
++    struct pe_image_info image_info;
++    unsigned int status, flags;
++    ULONG64 peb = 0, params, title;
++    OBJECT_ATTRIBUTES attr;
++    CLIENT_ID cid = {0};
++    BOOL is_64bit = FALSE;
++    USHORT title_len;
++    ULONG params32;
++    HANDLE process;
++
++    SERVER_START_REQ( get_process_info )
++    {
++        req->handle = wine_server_obj_handle( handle );
++        wine_server_set_reply( req, &image_info, sizeof(image_info) );
++        if (!(status = wine_server_call( req )))
++        {
++            cid.UniqueProcess = ULongToHandle( reply->pid );
++            is_64bit = is_machine_64bit( reply->machine );
++            peb = reply->peb;
++            if (peb && !is_64bit && is_machine_64bit( native_machine )) peb += 0x1000;
++        }
++    }
++    SERVER_END_REQ;
++    if (status) return status;
++    if (!peb) return STATUS_UNSUCCESSFUL;
++
++    InitializeObjectAttributes( &attr, NULL, 0, 0, NULL );
++    if ((status = NtOpenProcess( &process, PROCESS_VM_READ, &attr, &cid ))) return status;
++
++    if (is_64bit)
++    {
++        RTL_USER_PROCESS_PARAMETERS64 data;
++
++        if (!(status = read_process( process, peb + offsetof( PEB64, ProcessParameters ), &params, sizeof(params) )) &&
++            !(status = read_process( process, params, &data, offsetof( RTL_USER_PROCESS_PARAMETERS64, Desktop ))))
++        {
++            flags = data.dwFlags;
++            title = data.WindowTitle.Buffer;
++            title_len = data.WindowTitle.Length;
++        }
++    }
++    else
++    {
++        RTL_USER_PROCESS_PARAMETERS32 data;
++
++        if (!(status = read_process( process, peb + offsetof( PEB32, ProcessParameters ), &params32, sizeof(params32) )) &&
++            !(status = read_process( process, params32, &data, offsetof( RTL_USER_PROCESS_PARAMETERS32, Desktop ))))
++        {
++            flags = data.dwFlags;
++            title = data.WindowTitle.Buffer;
++            title_len = data.WindowTitle.Length;
++        }
++    }
++    if (!status)
++    {
++        *ret_len = header + title_len;
++        if (size < *ret_len) status = STATUS_INFO_LENGTH_MISMATCH;
++        else if (!title_len || !(status = read_process( process, title, window_info->title, title_len )))
++        {
++            window_info->flags = flags;
++            window_info->title_len = title_len;
++        }
++    }
++    NtClose( process );
++    return status;
++}
++
+ #define UNIMPLEMENTED_INFO_CLASS(c) \
+     case c: \
+         FIXME( "(process=%p) Unimplemented information class: " #c "\n", handle); \
+@@ -1466,6 +1553,11 @@
+         SERVER_END_REQ;
+         break;
+ 
++    case ProcessWindowInformation:
++        ret = get_process_window_info( handle, info, size, &len );
++        if (ret && ret != STATUS_INFO_LENGTH_MISMATCH) return ret;
++        break;
++
+     case ProcessExecuteFlags:
+         len = sizeof(ULONG);
+         if (size != len)
+diff --git a/dlls/wow64/process.c b/dlls/wow64/process.c
+index e0d2fb7..7a0d3ec 100644
+--- a/dlls/wow64/process.c
++++ b/dlls/wow64/process.c
+@@ -625,6 +625,7 @@
+     case ProcessDebugFlags:  /* ULONG */
+     case ProcessExecuteFlags:  /* ULONG */
+     case ProcessCookie:  /* ULONG */
++    case ProcessWindowInformation:  /* ULONG + USHORT + string */
+     case ProcessCycleTime:  /* PROCESS_CYCLE_TIME_INFORMATION */
+         /* FIXME: check buffer alignment */
+         return NtQueryInformationProcess( handle, class, ptr, len, retlen );

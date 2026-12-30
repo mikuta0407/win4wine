@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, advapi32, ntdll: which parts of the file security are given
+
+Purpose: the Security tab and its advanced settings.
+Windows behavior: the label, and since Windows 8 the resource attributes,
+central policy and trust label, are read with READ_CONTROL; a descriptor only
+tells about the lists that were asked for. The label is part of the audit
+list, which a query for the label alone therefore reports as present.
+Wine before: these parts were asked for with the right for the audit list,
+which fails, and the flags of a list that was not asked for were given.
+Change: the rights and the flags.
+Evidence: tests/security-info.c on Windows 7, 8.1 and 10 and here.
+Scope: all processes. Left: "Inherited from" and the audit list, which need
+more of Windows' file security.
+---
+ dlls/advapi32/security.c   |  3 ++-
+ dlls/kernelbase/security.c | 10 ++++++++--
+ dlls/ntdll/unix/security.c |  5 +++++
+ 3 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index 895192f..bebe757 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -2924,7 +2924,8 @@
+     ||  ((info & SACL_SECURITY_INFORMATION)  && !sacl)  ))
+         return ERROR_INVALID_PARAMETER;
+ 
+-    if (info & (OWNER_SECURITY_INFORMATION|GROUP_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION))
++    /* everything but the audit list is read with this right (tests/security-info.c) */
++    if (info & ~SACL_SECURITY_INFORMATION)
+         access |= READ_CONTROL;
+     if (info & SACL_SECURITY_INFORMATION)
+         access |= ACCESS_SYSTEM_SECURITY;
+diff --git a/dlls/kernelbase/security.c b/dlls/kernelbase/security.c
+index e7f6fbd..080be6b 100644
+--- a/dlls/kernelbase/security.c
++++ b/dlls/kernelbase/security.c
+@@ -967,7 +967,12 @@
+ 
+     TRACE( "(%s,%ld,%p,%ld,%p)\n", debugstr_w(name), info, descr, len, ret_len );
+ 
+-    if (info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION))
++    /* Windows also reads the label, and since Windows 8 the resource attributes, the
++     * central policy and the trust label with this right (tests/security-info.c) */
++    if (info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
++                LABEL_SECURITY_INFORMATION))
++        access |= READ_CONTROL;
++    if ((info & 0xe0) && MAKELONG( NtCurrentTeb()->Peb->OSMinorVersion, NtCurrentTeb()->Peb->OSMajorVersion ) >= 0x60002)
+         access |= READ_CONTROL;
+     if (info & SACL_SECURITY_INFORMATION)
+         access |= ACCESS_SYSTEM_SECURITY;
+@@ -1561,7 +1566,8 @@
+ void WINAPI QuerySecurityAccessMask( SECURITY_INFORMATION info, DWORD *mask )
+ {
+     *mask = 0;
+-    if (info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION))
++    if (info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
++                LABEL_SECURITY_INFORMATION))
+         *mask |= READ_CONTROL;
+     if (info & SACL_SECURITY_INFORMATION) *mask |= ACCESS_SYSTEM_SECURITY;
+ }
+diff --git a/dlls/ntdll/unix/security.c b/dlls/ntdll/unix/security.c
+index 949af82..5270bc3 100644
+--- a/dlls/ntdll/unix/security.c
++++ b/dlls/ntdll/unix/security.c
+@@ -1028,6 +1028,11 @@
+                 memset( psd, 0, len );
+                 psd->Revision = SECURITY_DESCRIPTOR_REVISION;
+                 psd->Control = sd->control | SE_SELF_RELATIVE;
++                /* Windows tells only about the lists that were asked for */
++                if (!(info & DACL_SECURITY_INFORMATION))
++                    psd->Control &= ~(SE_DACL_PRESENT | SE_DACL_DEFAULTED | SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED);
++                if (!(info & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION)))
++                    psd->Control &= ~(SE_SACL_PRESENT | SE_SACL_DEFAULTED | SE_SACL_AUTO_INHERITED | SE_SACL_PROTECTED);
+                 if (sd->owner_len) { psd->Owner = len; len += sd->owner_len; }
+                 if (sd->group_len) { psd->Group = len; len += sd->group_len; }
+                 if (sd->sacl_len) { psd->Sacl = len; len += sd->sacl_len; }

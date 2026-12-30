@@ -1,0 +1,102 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdi32: control characters that show nothing
+
+Purpose: boxes at the end of lines and in names.
+Windows behavior: from Windows Vista on, 0, tab, line feed, carriage return,
+1C to 1F, 80 to 9F and U+2029 have their width but no picture, whatever the
+font has there.
+Wine before: the font's sign for a missing letter.
+Change: spaces with the characters' widths.
+Evidence: tests/blank-controls.c on Windows Vista, 7, 8, 8.1 and 10 and here.
+Scope: prefixes of Windows Vista and later; text that is given as glyphs is as
+before.
+---
+ dlls/gdi32/text.c | 55 +++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/gdi32/text.c b/dlls/gdi32/text.c
+index 5facc9d..6cb8977 100644
+--- a/dlls/gdi32/text.c
++++ b/dlls/gdi32/text.c
+@@ -950,6 +950,41 @@
+     return CreateFontIndirectW( &logfont );
+ }
+ 
++/* Control characters that Windows Vista and later draw nothing for, whatever the font has there. */
++static BOOL is_blank_control( WCHAR ch )
++{
++    return !ch || ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x1c && ch <= 0x1f) ||
++           (ch >= 0x80 && ch <= 0x9f) || ch == 0x2029;
++}
++
++/* A copy of STR with spaces in the place of such characters, and the widths of its characters in DX
++ * unless the caller has its own; NULL when there are none. */
++static WCHAR *blank_controls( HDC hdc, const WCHAR *str, UINT count, INT **dx )
++{
++    WCHAR *copy;
++    SIZE size;
++    UINT i;
++
++    if (NtCurrentTeb()->Peb->OSMajorVersion < 6) return NULL;
++    for (i = 0; i < count; i++) if (is_blank_control( str[i] )) break;
++    if (i == count) return NULL;
++    if (!(copy = HeapAlloc( GetProcessHeap(), 0, count * sizeof(*copy) ))) return NULL;
++    if (dx)
++    {
++        if (!(*dx = HeapAlloc( GetProcessHeap(), 0, count * sizeof(**dx) )) ||
++            !GetTextExtentExPointW( hdc, str, count, 0, NULL, *dx, &size ))
++        {
++            HeapFree( GetProcessHeap(), 0, *dx );
++            HeapFree( GetProcessHeap(), 0, copy );
++            *dx = NULL;
++            return NULL;
++        }
++        for (i = count - 1; i; i--) (*dx)[i] -= (*dx)[i - 1];
++    }
++    for (i = 0; i < count; i++) copy[i] = is_blank_control( str[i] ) ? ' ' : str[i];
++    return copy;
++}
++
+ /***********************************************************************
+  *           ExtTextOutW    (GDI32.@)
+  */
+@@ -978,7 +1013,8 @@
+                          const WCHAR *str, UINT count, const INT *dx )
+ {
+     WORD *glyphs = NULL;
+-    WCHAR *stripped = NULL;
++    WCHAR *stripped = NULL, *blanked = NULL;
++    INT *widths = NULL;
+     DC_ATTR *dc_attr;
+     BOOL ret;
+ 
+@@ -1010,14 +1046,27 @@
+             count = glyphs_count;
+             str = glyphs;
+         }
+-        else if (!dx && (stripped = strip_bidi_format_controls( str, &count )))
+-            str = stripped;
++        else
++        {
++            if (!dx && (stripped = strip_bidi_format_controls( str, &count ))) str = stripped;
++            if ((blanked = blank_controls( hdc, str, count, dx ? NULL : &widths )))
++            {
++                str = blanked;
++                if (!dx)
++                {
++                    dx = widths;
++                    flags &= ~ETO_PDY;
++                }
++            }
++        }
+     }
+ 
+     ret = NtGdiExtTextOutW( hdc, x, y, flags, rect, str, count, dx, 0 );
+ 
+     HeapFree( GetProcessHeap(), 0, glyphs );
+     HeapFree( GetProcessHeap(), 0, stripped );
++    HeapFree( GetProcessHeap(), 0, blanked );
++    HeapFree( GetProcessHeap(), 0, widths );
+     return ret;
+ }
+ 

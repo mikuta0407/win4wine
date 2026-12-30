@@ -1,0 +1,155 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Control Panel items by name as Windows Vista and 7 open them
+
+Purpose: "control /name", IOpenControlPanel and the title of an item's window.
+
+Change: With the shell of Windows Vista an item opens under its first category
+("Appearance and Personalization > Personalization"): the category 0, All Control Panel
+Items in Windows 7, is Additional Options there. Items that are applets of .cpl files
+without a class (Microsoft.Mouse, Microsoft.Keyboard, Microsoft.DateAndTime...) open
+too. In English the title of a property sheet is "Mouse Properties", as Windows has it,
+and not "Properties for Mouse".
+
+Origin: win4wine.
+---
+ dlls/shell32/control.c | 61 +++++++++++++++++++++++++++++++++++++++++++-------
+ po/en.po               |  2 +-
+ po/en_US.po            |  2 +-
+ 3 files changed, 55 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index 08f8b1c..6d33411 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -769,13 +769,14 @@ static HWND win7_stub_window(const struct applet_info *info)
+  * (the System.ApplicationName of a class in the Control Panel's namespace),
+  * with PAGE after it, under All Control Panel Items as Windows 7's
+  * IOpenControlPanel opens it ("::{26EE0668-...}\0\::{CLSID}\PAGE"); the
+- * Control Panel's own path without a name. */
++ * Control Panel's own path without a name. Vista has no such list, and 0 is
++ * its "Additional Options" there: it opens an item under its first category. */
+ static HRESULT win7_cp_path(const WCHAR *name, const WCHAR *page, WCHAR *path, UINT len)
+ {
+     static const WCHAR namespace[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace";
+     WCHAR clsid[40], value[MAX_PATH], key_name[80];
+     HKEY key;
+-    DWORD i, size;
++    DWORD i, size, category = 0;
+     BOOL found = FALSE;
+ 
+     if (!path || !len) return E_INVALIDARG;
+@@ -799,8 +800,20 @@ static HRESULT win7_cp_path(const WCHAR *name, const WCHAR *page, WCHAR *path, U
+     }
+     RegCloseKey(key);
+     if (!found) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+-    if (swprintf(path, len, page && *page ? L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::%s\\%s"
+-                                          : L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::%s", clsid, page) < 0)
++    if (win4wine_shell_version_is("vista"))
++    {
++        size = sizeof(value);
++        if (!RegGetValueW(HKEY_CLASSES_ROOT, key_name, L"System.ControlPanel.Category", RRF_RT_REG_SZ, NULL, value, &size))
++            category = wcstoul(value, NULL, 10);
++        else
++        {
++            size = sizeof(category);
++            if (RegGetValueW(HKEY_CLASSES_ROOT, key_name, L"System.ControlPanel.Category", RRF_RT_REG_DWORD, NULL, &category, &size))
++                category = 0;
++        }
++    }
++    if (swprintf(path, len, page && *page ? L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\%lu\\::%s\\%s"
++                                          : L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\%lu\\::%s", category, clsid, page) < 0)
+         return E_NOT_SUFFICIENT_BUFFER;
+     return S_OK;
+ }
+@@ -813,14 +826,15 @@ static HRESULT win7_cp_path(const WCHAR *name, const WCHAR *page, WCHAR *path, U
+  * class has no command. */
+ static BOOL win7_run_cp_command(const WCHAR *path, const WCHAR *page, HRESULT *hr)
+ {
+-    static const WCHAR prefix[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::";
++    static const WCHAR prefix[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\";
++    const WCHAR *clsid;
+     WCHAR key_name[80], *command;
+     STARTUPINFOW si = {sizeof(si)};
+     PROCESS_INFORMATION pi;
+     DWORD size = 0;
+ 
+-    if (wcsncmp(path, prefix, ARRAY_SIZE(prefix) - 1)) return FALSE;
+-    swprintf(key_name, ARRAY_SIZE(key_name), L"CLSID\\%.38s\\Shell\\Open\\Command", path + ARRAY_SIZE(prefix) - 1);
++    if (wcsncmp(path, prefix, ARRAY_SIZE(prefix) - 1) || !(clsid = wcschr(path + ARRAY_SIZE(prefix) - 1, '{'))) return FALSE;
++    swprintf(key_name, ARRAY_SIZE(key_name), L"CLSID\\%.38s\\Shell\\Open\\Command", clsid);
+     if (RegGetValueW(HKEY_CLASSES_ROOT, key_name, NULL, RRF_RT_REG_SZ, NULL, NULL, &size) || size <= sizeof(WCHAR))
+         return FALSE;
+     size += (page ? wcslen(page) + 2 : 0) * sizeof(WCHAR);
+@@ -886,6 +900,36 @@ static BOOL win7_run_applet_in_shell(const WCHAR *file, int index, const WCHAR *
+     return TRUE;
+ }
+ 
++/* win4wine: opens an item of the Control Panel that is an applet of a .cpl file
++ * here and has no class, by its canonical name as Microsoft documents it. */
++static BOOL win7_open_applet_by_name(const WCHAR *name, const WCHAR *page)
++{
++    static const struct { const WCHAR *name, *file; int applet; } applets[] =
++    {
++        { L"Microsoft.AudioDevicesAndSoundThemes", L"mmsys.cpl" },
++        { L"Microsoft.DateAndTime", L"timedate.cpl" },
++        { L"Microsoft.GameControllers", L"joy.cpl" },
++        { L"Microsoft.InternetOptions", L"inetcpl.cpl" },
++        { L"Microsoft.Keyboard", L"main.cpl", 1 },
++        { L"Microsoft.Mouse", L"main.cpl" },
++        { L"Microsoft.RegionalAndLanguageOptions", L"intl.cpl" },
++        { L"Microsoft.RegionAndLanguage", L"intl.cpl" },
++        { L"Microsoft.Sound", L"mmsys.cpl" },
++    };
++    WCHAR params[MAX_PATH];
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(applets); i++)
++    {
++        if (wcsicmp(name, applets[i].name)) continue;
++        if (!SearchPathW(NULL, applets[i].file, NULL, 0, NULL, NULL)) return FALSE;
++        swprintf(params, ARRAY_SIZE(params), L"shell32.dll,Control_RunDLL %s,@%d,%s", applets[i].file, applets[i].applet,
++                 page ? page : L"");
++        return (INT_PTR)ShellExecuteW(NULL, NULL, L"rundll32.exe", params, NULL, SW_SHOWNORMAL) > 32;
++    }
++    return FALSE;
++}
++
+ /* win4wine: opens a Control Panel item (and its page) as Windows 7's
+  * IOpenControlPanel::Open: an item with a command runs it, the others open
+  * in the shell's Control Panel window. */
+@@ -922,7 +966,8 @@ static HRESULT win7_open_cp_item(const WCHAR *name, const WCHAR *page)
+         }
+         return hr;
+     }
+-    if (FAILED(hr = win7_cp_path(name, NULL, path, ARRAY_SIZE(path)))) return hr;
++    if (FAILED(hr = win7_cp_path(name, NULL, path, ARRAY_SIZE(path))))
++        return name && win7_open_applet_by_name(name, page) ? S_OK : hr;
+     if (win7_run_cp_command(path, page, &hr)) return hr;
+     if (FAILED(hr = win7_cp_path(name, page, path, ARRAY_SIZE(path)))) return hr;
+     swprintf(command, ARRAY_SIZE(command), L"shell:%s", path);
+diff --git a/po/en.po b/po/en.po
+index ac10f0f..5c4b714 100644
+--- a/po/en.po
++++ b/po/en.po
+@@ -423,7 +423,7 @@ msgstr "hours"
+ 
+ #: dlls/comctl32/comctl32.rc:68 programs/winefile/winefile.rc:156
+ msgid "Properties for %s"
+-msgstr "Properties for %s"
++msgstr "%s Properties"
+ 
+ #: dlls/comctl32/comctl32.rc:73 dlls/comdlg32/comdlg32.rc:265
+ #: dlls/desk.cpl/desk.rc:41
+diff --git a/po/en_US.po b/po/en_US.po
+index 1c84c2b..170729d 100644
+--- a/po/en_US.po
++++ b/po/en_US.po
+@@ -423,7 +423,7 @@ msgstr "hours"
+ 
+ #: dlls/comctl32/comctl32.rc:68 programs/winefile/winefile.rc:156
+ msgid "Properties for %s"
+-msgstr "Properties for %s"
++msgstr "%s Properties"
+ 
+ #: dlls/comctl32/comctl32.rc:73 dlls/comdlg32/comdlg32.rc:265
+ #: dlls/desk.cpl/desk.rc:41

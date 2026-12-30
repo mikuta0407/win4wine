@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: GetPointerFrameInfo and GetPointerFrameInfoHistory
+
+Purpose: Windows 8's and later controls that ask for all fingers of a touch.
+Windows behavior: a frame of the mouse has one pointer.
+Wine before: the functions were missing.
+Change: they give the one pointer that GetPointerInfo knows.
+Evidence: the imports of Windows 8.1's and 10's shells.
+Scope: all processes.
+---
+ dlls/user32/bands.c     | 22 ++++++++++++++++++++++
+ dlls/user32/user32.spec |  4 ++--
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index f96eafd..7add5da 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -413,6 +413,28 @@
+ }
+ 
+ /***********************************************************************
++ *              GetPointerFrameInfo   (USER32.@)
++ */
++BOOL WINAPI GetPointerFrameInfo( UINT32 id, UINT32 *count, POINTER_INFO *info )
++{
++    /* a frame of the mouse has one pointer */
++    return GetPointerInfoHistory( id, count, info );
++}
++
++/***********************************************************************
++ *              GetPointerFrameInfoHistory   (USER32.@)
++ */
++BOOL WINAPI GetPointerFrameInfoHistory( UINT32 id, UINT32 *entries, UINT32 *count, POINTER_INFO *info )
++{
++    POINTER_INFO one;
++
++    if (!entries || !count || !GetPointerInfo( id, &one )) return FALSE;
++    if (info && *entries && *count) *info = one;
++    *entries = *count = 1;
++    return TRUE;
++}
++
++/***********************************************************************
+  *              SetShellWindowEx   (USER32.@)
+  *
+  * Windows 8's Explorer draws its desktop and fills its taskbar in stages:
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 40d71f2..c77f3bf 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -633,8 +633,8 @@
+ @ stdcall GetPointerDeviceProperties(ptr ptr ptr)
+ @ stdcall GetPointerDeviceRects(ptr ptr ptr)
+ @ stdcall GetPointerDevices(ptr ptr)
+-# @ stub GetPointerFrameInfo
+-# @ stub GetPointerFrameInfoHistory
++@ stdcall GetPointerFrameInfo(long ptr ptr)
++@ stdcall GetPointerFrameInfoHistory(long ptr ptr ptr)
+ # @ stub GetPointerFramePenInfo
+ # @ stub GetPointerFramePenInfoHistory
+ # @ stub GetPointerFrameTimes

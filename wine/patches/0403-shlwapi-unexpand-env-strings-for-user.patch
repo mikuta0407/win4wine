@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shlwapi: implement PathUnExpandEnvStringsForUserA/W
+
+Purpose: Windows Vista's shell.
+Windows behavior: ordinals 465 and 466 are PathUnExpandEnvStrings with the
+environment of a token's user.
+Wine before: stubs that raise an exception.
+Change: they call PathUnExpandEnvStrings. A session has one user, whose
+environment is the caller's.
+Evidence: Vista's Explorer no longer ends with the unimplemented function.
+Scope: callers of the two ordinals; the token is not looked at.
+---
+ dlls/shlwapi/ordinal.c    | 23 +++++++++++++++++++++++
+ dlls/shlwapi/shlwapi.spec |  4 ++--
+ 2 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/shlwapi/ordinal.c b/dlls/shlwapi/ordinal.c
+index 628fe78..acd489f 100644
+--- a/dlls/shlwapi/ordinal.c
++++ b/dlls/shlwapi/ordinal.c
+@@ -4899,3 +4899,26 @@ DWORD WINAPI SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)
+ 
+     return ret;
+ }
++
++/***********************************************************************
++ *      PathUnExpandEnvStringsForUserA (SHLWAPI.465)
++ *
++ * PathUnExpandEnvStrings with the environment of TOKEN's user, or of the
++ * current one without a token. Every user here is the current one.
++ */
++BOOL WINAPI PathUnExpandEnvStringsForUserA(HANDLE token, const char *path, char *buffer, UINT buf_len)
++{
++    TRACE("(%p %s %p %u)\n", token, debugstr_a(path), buffer, buf_len);
++
++    return PathUnExpandEnvStringsA(path, buffer, buf_len);
++}
++
++/***********************************************************************
++ *      PathUnExpandEnvStringsForUserW (SHLWAPI.466)
++ */
++BOOL WINAPI PathUnExpandEnvStringsForUserW(HANDLE token, const WCHAR *path, WCHAR *buffer, UINT buf_len)
++{
++    TRACE("(%p %s %p %u)\n", token, debugstr_w(path), buffer, buf_len);
++
++    return PathUnExpandEnvStringsW(path, buffer, buf_len);
++}
+diff --git a/dlls/shlwapi/shlwapi.spec b/dlls/shlwapi/shlwapi.spec
+index 34e520e..8eda037 100644
+--- a/dlls/shlwapi/shlwapi.spec
++++ b/dlls/shlwapi/shlwapi.spec
+@@ -462,8 +462,8 @@
+ 462 stdcall -ordinal -import UrlFixupW(wstr wstr long)
+ 463 stdcall -noname SHExpandEnvironmentStringsForUserA(ptr str ptr long) userenv.ExpandEnvironmentStringsForUserA
+ 464 stdcall -noname SHExpandEnvironmentStringsForUserW(ptr wstr ptr long) userenv.ExpandEnvironmentStringsForUserW
+-465 stub -noname PathUnExpandEnvStringsForUserA
+-466 stub -noname PathUnExpandEnvStringsForUserW
++465 stdcall -noname PathUnExpandEnvStringsForUserA(ptr str ptr long)
++466 stdcall -noname PathUnExpandEnvStringsForUserW(ptr wstr ptr long)
+ 467 stub -ordinal SHRunIndirectRegClientCommand
+ 468 stub -noname RunIndirectRegCommand
+ 469 stub -noname RunRegCommand

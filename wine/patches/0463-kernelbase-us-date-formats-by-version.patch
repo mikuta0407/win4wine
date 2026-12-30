@@ -1,0 +1,156 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: English (United States) dates as in each Windows version
+
+Purpose: the clock's and file properties' long dates.
+Windows behavior: up to Windows 7 long dates have a two-digit day ("December
+03, 2026") and a comma in "December, 2026", from Windows 8 on neither.
+Wine before: Windows 8's formats for all.
+Change: the older format in the sessions of the older shells.
+Evidence: GetLocaleInfoEx and the taskbar's date on Windows Vista, 7, 8, 8.1
+and 10.
+Scope: win4wine's sessions, unless the user has chosen formats.
+---
+ dlls/kernelbase/locale.c | 51 +++++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 37 insertions(+), 14 deletions(-)
+
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index 7e02726..440f393 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -1109,13 +1109,36 @@
+ }
+ 
+ 
++/* English (United States) has "December 23, 2026" with a two-digit day and
++ * "December, 2026" up to Windows 7, and what CLDR has from Windows 8 (measured
++ * on Vista, 7, 8, 8.1 and 10): the shell sessions as their Windows. */
++static BOOL has_old_date_formats(void)
++{
++    static int old = -1;
++
++    if (old < 0)
++        old = win4wine_external_shell() && !win4wine_shell_version_is( "8" );  /* 8, 8.1 and 10 */
++    return old;
++}
++
+ /* win4wine: the default date formats of Japanese (Japan) as Windows XP and 7
+  * return them (measured with a probe on Windows 7): no day of the week in
+  * the long date, two-digit months and days in the short date, the literals
+  * quoted (where GetCalendarDateFormatEx puts its marks). CLDR's, which Wine's
+  * locale data comes from, differ. */
+-static const WCHAR *japanese_date_format( const NLS_LOCALE_DATA *locale, LCTYPE type )
++static const WCHAR *windows_date_format( const NLS_LOCALE_DATA *locale, LCTYPE type )
+ {
++    if (locale->inotneutral && locale->ilanguage == MAKELANGID( LANG_ENGLISH, SUBLANG_ENGLISH_US ) &&
++        has_old_date_formats())
++    {
++        switch (type)
++        {
++        case LOCALE_SLONGDATE: return L"dddd, MMMM dd, yyyy";
++        case LOCALE_SYEARMONTH: return L"MMMM, yyyy";
++        case LOCALE_SMONTHDAY: return L"MMMM dd";
++        }
++        return NULL;
++    }
+     if (!locale->inotneutral || locale->ilanguage != MAKELANGID( LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN ))
+         return NULL;
+     switch (type)
+@@ -1133,17 +1156,17 @@
+ {
+     WCHAR name[4];
+ 
+-    if (index >= 12 || !japanese_date_format( locale, LOCALE_SLONGDATE )) return -1;
++    if (index >= 12 || !windows_date_format( locale, LOCALE_SSHORTDATE )) return -1;
+     swprintf( name, ARRAY_SIZE(name), L"%u", index + 1 );
+     return locale_return_data( name, wcslen( name ) + 1, type, buffer, len );
+ }
+ 
+-/* Japanese's long or short date (BASE), unless the user chose another than
++/* A long or short date that differs (BASE), unless the user chose another than
+  * CLDR's, which Wine wrote to the registry for the locale */
+-static int japanese_date_info( const NLS_LOCALE_DATA *locale, LCTYPE base, LCTYPE type,
++static int windows_date_info( const NLS_LOCALE_DATA *locale, LCTYPE base, LCTYPE type,
+                                struct registry_entry *entry, DWORD strarray, WCHAR *buffer, int len )
+ {
+-    const WCHAR *fmt = japanese_date_format( locale, base ), *cldr;
++    const WCHAR *fmt = windows_date_format( locale, base ), *cldr;
+     const DWORD *array = (const DWORD *)(locale_strings + strarray + 1);
+     WCHAR tmp[80];
+     int ret;
+@@ -1298,13 +1321,13 @@
+         return locale_return_data( str, end - str, type, buffer, len );
+ 
+     case LOCALE_SSHORTDATE:
+-        if ((ret = japanese_date_info( locale, LOCALE_SSHORTDATE, type, &entry_sshortdate,
++        if ((ret = windows_date_info( locale, LOCALE_SSHORTDATE, type, &entry_sshortdate,
+                                        locale->sshortdate, buffer, len )) != -1) return ret;
+         if ((ret = locale_return_reg_string( &entry_sshortdate, type, buffer, len )) != -1) return ret;
+         return locale_return_strarray( locale->sshortdate, 0, type, buffer, len );
+ 
+     case LOCALE_SLONGDATE:
+-        if ((ret = japanese_date_info( locale, LOCALE_SLONGDATE, type, &entry_slongdate,
++        if ((ret = windows_date_info( locale, LOCALE_SLONGDATE, type, &entry_slongdate,
+                                        locale->slongdate, buffer, len )) != -1) return ret;
+         if ((ret = locale_return_reg_string( &entry_slongdate, type, buffer, len )) != -1) return ret;
+         return locale_return_strarray( locale->slongdate, 0, type, buffer, len );
+@@ -1557,7 +1580,7 @@
+         return locale_return_data( spermille, ARRAY_SIZE(spermille), type, buffer, len );
+ 
+     case LOCALE_SMONTHDAY:
+-        if ((fmt = japanese_date_format( locale, LOCALE_SMONTHDAY )))
++        if ((fmt = windows_date_format( locale, LOCALE_SMONTHDAY )))
+             return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         return locale_return_strarray( locale->smonthday, 0, type, buffer, len );
+ 
+@@ -1609,7 +1632,7 @@
+         return locale_return_number( *str == 't', type, buffer, len );
+ 
+     case LOCALE_SYEARMONTH:
+-        if ((ret = japanese_date_info( locale, LOCALE_SYEARMONTH, type, &entry_syearmonth,
++        if ((ret = windows_date_info( locale, LOCALE_SYEARMONTH, type, &entry_syearmonth,
+                                        locale->syearmonth, buffer, len )) != -1) return ret;
+         if ((ret = locale_return_reg_string( &entry_syearmonth, type, buffer, len )) != -1) return ret;
+         return locale_return_strarray( locale->syearmonth, 0, type, buffer, len );
+@@ -1693,7 +1716,7 @@
+     case CAL_SERASTRING:
+         return locale_return_strarray( cal->serastring, info[1] - 1, type, buffer, len );
+     case CAL_SABBREVERASTRING:
+-        if (id == CAL_JAPAN && japanese_date_format( locale, LOCALE_SLONGDATE ) &&
++        if (id == CAL_JAPAN && windows_date_format( locale, LOCALE_SSHORTDATE ) &&
+             (ret = locale_return_strarray( cal->serastring, info[1] - 1, 0, name, ARRAY_SIZE(name) )) > 1)
+         {
+             name[1] = 0;
+@@ -1756,13 +1779,13 @@
+         return locale_return_strarray( cal->serastring, val, type, buffer, len );
+ 
+     case CAL_SSHORTDATE:
+-        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SSHORTDATE )))
++        if (id == CAL_GREGORIAN && (fmt = windows_date_format( locale, LOCALE_SSHORTDATE )))
+             return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->sshortdate : cal->sshortdate;
+         return locale_return_strarray( val, 0, type, buffer, len );
+ 
+     case CAL_SLONGDATE:
+-        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SLONGDATE )))
++        if (id == CAL_GREGORIAN && (fmt = windows_date_format( locale, LOCALE_SLONGDATE )))
+             return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->slongdate : cal->slongdate;
+         return locale_return_strarray( val, 0, type, buffer, len );
+@@ -1825,7 +1848,7 @@
+         return locale_return_strarray( val, LOWORD(type) - CAL_SABBREVMONTHNAME1, type, buffer, len );
+ 
+     case CAL_SYEARMONTH:
+-        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SYEARMONTH )))
++        if (id == CAL_GREGORIAN && (fmt = windows_date_format( locale, LOCALE_SYEARMONTH )))
+             return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->syearmonth : cal->syearmonth;
+         return locale_return_strarray( val, 0, type, buffer, len );
+@@ -1844,7 +1867,7 @@
+         return locale_return_strarray( val, (LOWORD(type) - CAL_SSHORTESTDAYNAME1 + 1) % 7, type, buffer, len );
+ 
+     case CAL_SMONTHDAY:
+-        if (id == CAL_GREGORIAN && (fmt = japanese_date_format( locale, LOCALE_SMONTHDAY )))
++        if (id == CAL_GREGORIAN && (fmt = windows_date_format( locale, LOCALE_SMONTHDAY )))
+             return locale_return_data( fmt, wcslen( fmt ) + 1, type, buffer, len );
+         val = (id == CAL_GREGORIAN) ? locale->smonthday : cal->smonthday;
+         return locale_return_strarray( val, 0, type, buffer, len );

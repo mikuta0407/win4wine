@@ -1,0 +1,121 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: AttachThreadInput leaves the foreground window alone
+
+Purpose: windows that fell behind others by themselves: the desktop kept the
+focus after a folder window opened.
+Windows behavior: when the input of two threads is joined or split, the
+foreground window stays what it was; the joined input is the foreground one
+when one of the two was.
+Wine before: joining dropped the foreground input, so that no window was in
+the foreground, and splitting left it to the thread that had been attached to.
+Change: attaching and detaching move the foreground to the input that has the
+active window.
+Evidence: tests/attach-input.c on Windows 7 SP1 x64, Windows 8 and Windows 10
+and here. Known: six checks of test_attach_input in Wine's user32:input fail
+now. They need SetFocus in a thread that lost the foreground to leave it with
+the other thread, as Windows does; Wine takes it back, before this patch too,
+which the test did not notice while attaching left no foreground window at
+all.
+Scope: all processes.
+---
+ server/queue.c | 44 +++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/server/queue.c b/server/queue.c
+index 455b9dd..ac36c8e 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -1462,12 +1462,23 @@
+     return (create_msg_queue( thread, NULL ) != NULL);
+ }
+ 
++/* whether the thread has the active window of its input, or that has none and no other thread */
++static int is_active_window_thread( struct thread_input *input, struct thread *thread )
++{
++    struct thread *active;
++
++    if (!input->shared->active || !(active = get_window_thread( input->shared->active )))
++        return input->obj.refcount <= 2;  /* the queue's and the caller's */
++    release_object( active );
++    return active == thread;
++}
++
+ /* attach two thread input data structures */
+ int attach_thread_input( struct thread *thread_from, struct thread *thread_to )
+ {
+     struct desktop *desktop;
+-    struct thread_input *input, *old_input;
+-    int ret;
++    struct thread_input *input, *old_input = NULL;
++    int ret, foreground = 0;
+ 
+     if (!thread_to->queue && !(thread_to->queue = create_msg_queue( thread_to, NULL ))) return 0;
+     if (!(desktop = get_thread_desktop( thread_from, 0 ))) return 0;
+@@ -1479,19 +1490,21 @@
+         release_object( desktop );
+         return 0;
+     }
+-    release_object( desktop );
+ 
+-    if (thread_from->queue)
++    if (thread_from->queue && (old_input = thread_from->queue->input))
+     {
+         input_shm_t *old_input_shm, *input_shm;
+-        old_input = thread_from->queue->input;
++        grab_object( old_input );
+         old_input_shm = old_input->shared;
+         input_shm = input->shared;
++        /* the foreground follows the active window into the joined input */
++        foreground = old_input != input && desktop->foreground_input == old_input &&
++                     is_active_window_thread( old_input, thread_from );
+ 
+         SHARED_WRITE_BEGIN( input_shm, input_shm_t )
+         {
+-            if (!shared->active) shared->active = old_input_shm->active;
+-            if (!shared->focus) shared->focus = old_input_shm->focus;
++            if (!shared->active || foreground) shared->active = old_input_shm->active;
++            if (!shared->focus || foreground) shared->focus = old_input_shm->focus;
+         }
+         SHARED_WRITE_END;
+     }
+@@ -1506,8 +1519,16 @@
+             shared->keystate_serial = 1;
+         }
+         SHARED_WRITE_END;
++        if (foreground)
++        {
++            timeout_t user_time = max( input->user_time, old_input->user_time );
++            set_foreground_input( desktop, input );
++            input->user_time = user_time;
++        }
+     }
++    if (old_input) release_object( old_input );
+     release_object( input );
++    release_object( desktop );
+     return ret;
+ }
+ 
+@@ -1519,7 +1540,11 @@
+ 
+     if ((input = create_thread_input( thread_from )))
+     {
++        struct desktop *desktop = old_input->desktop;
+         input_shm_t *old_input_shm, *input_shm;
++        int foreground = desktop && desktop->foreground_input == old_input &&
++                         old_input->shared->active && is_active_window_thread( old_input, thread_from );
++
+         old_input_shm = old_input->shared;
+         input_shm = input->shared;
+ 
+@@ -1559,6 +1584,11 @@
+             }
+             release_object( thread );
+         }
++        if (foreground)
++        {
++            set_foreground_input( desktop, input );
++            input->user_time = old_input->user_time;
++        }
+         assign_thread_input( thread_from, input );
+         release_object( input );
+     }

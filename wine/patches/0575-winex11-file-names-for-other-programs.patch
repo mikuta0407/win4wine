@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: names of files that other programs understand
+
+Purpose: files that are copied or dragged from Explorer to the host's file managers and
+editors.
+Wine before: every character of a text/uri-list was percent-encoded, the slashes too.
+GLib refuses such a name ("Operation not supported" in Mousepad). The path also went
+through the prefix's drive links (dosdevices/z:).
+Change: letters, digits, -._~ and slashes stay as they are, and the folder's real path
+is given.
+Evidence: Thunar, Mousepad, Kate and Firefox take a file that is dragged from Explorer.
+Scope: CF_HDROP as text/uri-list, for the clipboard and for drags.
+---
+ dlls/winex11.drv/clipboard.c | 40 ++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winex11.drv/clipboard.c b/dlls/winex11.drv/clipboard.c
+index ee00156..52681ec 100644
+--- a/dlls/winex11.drv/clipboard.c
++++ b/dlls/winex11.drv/clipboard.c
+@@ -1451,6 +1451,33 @@ static BOOL export_text_html( Display *display, Window win, Atom prop, Atom targ
+ }
+ 
+ 
++/**************************************************************************
++ *      resolve_drive_link
++ *
++ * PREFIX/dosdevices/z:/home/a -> /home/a: the name that the host's programs show.
++ * The last part stays as it is, in case it is a link itself.
++ */
++static char *resolve_drive_link( char *name )
++{
++    char *last = strrchr( name, '/' ), *folder, *ret;
++
++    if (!last || last == name || !last[1]) return name;
++    *last = 0;
++    folder = realpath( name, NULL );
++    *last = '/';
++    if (!folder) return name;
++    if ((ret = malloc( strlen( folder ) + strlen( last ) + 1 )))
++    {
++        strcpy( ret, strcmp( folder, "/" ) ? folder : "" );
++        strcat( ret, last );
++        free( name );
++        name = ret;
++    }
++    free( folder );
++    return name;
++}
++
++
+ /**************************************************************************
+  *      export_hdrop
+  *
+@@ -1494,6 +1521,7 @@ static BOOL export_hdrop( Display *display, Window win, Atom prop, Atom target,
+ 
+         if (status) goto failed;
+         ptr += lstrlenW( ptr ) + 1;
++        unixFilename = resolve_drive_link( unixFilename );
+ 
+         uriSize = 8 + /* file:/// */
+                 3 * (lstrlenA(unixFilename) - 1) + /* "%xy" per char except first '/' */
+@@ -1515,10 +1543,17 @@ static BOOL export_hdrop( Display *display, Window win, Atom prop, Atom target,
+         }
+         lstrcpyA(&textUriList[next], "file:///");
+         next += 8;
+-        /* URL encode everything - unnecessary, but easier/lighter than linking in shlwapi, and can't hurt */
++        /* the slashes and the unreserved characters stay: GLib refuses names with an encoded slash */
+         for (u = 1; unixFilename[u]; u++)
+         {
+-            static const char hex_table[] = "0123456789abcdef";
++            static const char hex_table[] = "0123456789ABCDEF";
++            unsigned char c = unixFilename[u];
++
++            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr( "/-._~", c ))
++            {
++                textUriList[next++] = c;
++                continue;
++            }
+             textUriList[next++] = '%';
+             textUriList[next++] = hex_table[(unsigned char)unixFilename[u] >> 4];
+             textUriList[next++] = hex_table[unixFilename[u] & 0xf];
+@@ -1529,6 +1564,7 @@ static BOOL export_hdrop( Display *display, Window win, Atom prop, Atom target,
+     }
+     put_property( display, win, prop, target, 8, textUriList, next );
+     free( textUriList );
++    free( unicode_data );
+     return TRUE;
+ 
+ failed:

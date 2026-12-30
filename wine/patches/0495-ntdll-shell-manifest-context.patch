@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Windows' Common Controls 6 for sheets made with WindowsShell.Manifest
+
+Purpose: property sheets of programs without a manifest, whose frame was of
+another version than the pages.
+Windows behavior: Common Controls 6 creates the frame in the context of
+WindowsShell.Manifest.
+Wine before: win4wine gives the disc's libraries Windows' own Common Controls
+6 (0127, 0348), and programs Wine's; in that context the frame got Wine's
+although the disc's library asked for it.
+Change: the context counts as one of the disc's libraries.
+Evidence: the module of each window of file Properties in rundll32.exe and
+dllhost.exe.
+Scope: win4wine's sessions of XP and later.
+---
+ dlls/ntdll/loader.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 6fce435..dc3df02 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3313,9 +3313,13 @@
+     return native;
+ }
+ 
+-/* whether the active activation context is that of a native (Windows) DLL's own manifest */
++/* whether the active activation context is that of a native (Windows) DLL's own manifest, or that
++ * of WindowsShell.Manifest, with which Windows' Common Controls 6 creates the frame of a property
++ * sheet in a program without a manifest */
+ static BOOL native_module_context(void)
+ {
++    static const WCHAR shell_manifest[] = L"\\WindowsShell.Manifest";
++    const size_t shell_len = ARRAY_SIZE(shell_manifest) - 1;
+     ACTIVATION_CONTEXT_DETAILED_INFORMATION *info;
+     struct _ACTIVATION_CONTEXT *context = NULL;
+     SIZE_T size = 0;
+@@ -3329,8 +3333,9 @@
+                                                    info, size, NULL ) && info->lpRootManifestPath)
+         {
+             size_t len = wcslen( info->lpRootManifestPath );
+-            ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
+-                  native_pe_file( info->lpRootManifestPath );
++            ret = (len > shell_len && !wcsicmp( info->lpRootManifestPath + len - shell_len, shell_manifest )) ||
++                  (len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
++                   native_pe_file( info->lpRootManifestPath ));
+         }
+         RtlFreeHeap( GetProcessHeap(), 0, info );
+     }

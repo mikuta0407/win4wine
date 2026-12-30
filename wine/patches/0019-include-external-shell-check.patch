@@ -13,12 +13,13 @@ shell, from WIN4WINE_SHELL (win7, reactos or win2k, in any case; unset
 for XP's), and is WIN4WINE_SHELL_NONE without the opt-in, so that one
 parser serves every later patch that tells the shells apart. The header is listed in
 include/Makefile.in so that makedep finds it in a fresh build tree.
+The last error of the caller stays as it is.
 Scope: no behaviour by itself. Ordinary Wine applications do not set the
 variable and keep Wine's behaviour in every later patch that uses it.
 ---
  include/Makefile.in     |   1 +
- include/wine/win4wine.h | 133 ++++++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 134 insertions(+)
+ include/wine/win4wine.h | 137 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 138 insertions(+)
  create mode 100644 include/wine/win4wine.h
 
 diff --git a/include/Makefile.in b/include/Makefile.in
@@ -35,10 +36,10 @@ index e0987ce..71af5b6 100644
  	wine/wine_common_ver.rc \
 diff --git a/include/wine/win4wine.h b/include/wine/win4wine.h
 new file mode 100644
-index 0000000..6a95c55
+index 0000000..00b6bd4
 --- /dev/null
 +++ b/include/wine/win4wine.h
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,137 @@
 +/*
 + * Opt-in check for the external XP shell (win4wine)
 + *
@@ -146,7 +147,11 @@ index 0000000..6a95c55
 +
 +static inline BOOL win4wine_external_shell(void)
 +{
-+    return GetEnvironmentVariableW( L"WIN4WINE_EXTERNAL_SHELL", NULL, 0 ) != 0;
++    DWORD error = GetLastError();
++    BOOL ret = GetEnvironmentVariableW( L"WIN4WINE_EXTERNAL_SHELL", NULL, 0 ) != 0;
++
++    SetLastError( error );  /* ERROR_ENVVAR_NOT_FOUND is not the caller's */
++    return ret;
 +}
 +
 +static inline enum win4wine_shell win4wine_shell(void)

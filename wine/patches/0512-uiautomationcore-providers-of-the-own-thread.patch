@@ -1,0 +1,82 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uiautomationcore: providers in the apartment of the caller
+
+Purpose: Windows 10's shell, which stopped when it asked for the element of
+one of its own windows.
+Windows behavior: the call returns the element.
+Wine before: the thread waited for a helper thread, which called the provider
+in the waiting thread's apartment.
+Change: while it waits, a thread with a single-threaded apartment takes COM's
+calls.
+Evidence: the shell's Start and tray on Windows 10's shell here.
+Scope: all processes.
+---
+ dlls/uiautomationcore/uia_client.c | 34 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/uiautomationcore/uia_client.c b/dlls/uiautomationcore/uia_client.c
+index 6027e23..7367a49 100644
+--- a/dlls/uiautomationcore/uia_client.c
++++ b/dlls/uiautomationcore/uia_client.c
+@@ -2136,6 +2136,8 @@
+ struct uia_get_node_prov_args {
+     LRESULT lr;
+     BOOL unwrap;
++    HANDLE done;
++    HRESULT hr;
+ };
+ 
+ static struct uia_client_thread client_thread;
+@@ -2159,7 +2161,14 @@
+     case WM_UIA_CLIENT_GET_NODE_PROV:
+     {
+         struct uia_get_node_prov_args *args = (struct uia_get_node_prov_args *)wparam;
+-        return create_wine_uia_nested_node_provider((struct uia_node *)lparam, args->lr, args->unwrap);
++        HRESULT hr = create_wine_uia_nested_node_provider((struct uia_node *)lparam, args->lr, args->unwrap);
++
++        if (args->done)
++        {
++            args->hr = hr;
++            SetEvent(args->done);
++        }
++        return hr;
+     }
+ 
+     default:
+@@ -2696,7 +2705,9 @@
+  */
+ static HRESULT uia_get_provider_from_hwnd(struct uia_node *node)
+ {
+-    struct uia_get_node_prov_args args;
++    struct uia_get_node_prov_args args = { 0 };
++    APTTYPEQUALIFIER qualifier;
++    APTTYPE type;
+ 
+     if (!uia_start_client_thread())
+         return E_FAIL;
+@@ -2716,6 +2727,25 @@
+     }
+ 
+     args.unwrap = GetCurrentThreadId() == GetWindowThreadProcessId(node->hwnd, NULL);
++    /*
++     * The provider of a window of this thread may live in its apartment. The
++     * client thread calls it, so take COM's calls while waiting.
++     */
++    if (args.unwrap && SUCCEEDED(CoGetApartmentType(&type, &qualifier)) && (type == APTTYPE_STA || type == APTTYPE_MAINSTA)
++            && (args.done = CreateEventW(NULL, FALSE, FALSE, NULL)))
++    {
++        DWORD index;
++
++        if (PostMessageW(client_thread.hwnd, WM_UIA_CLIENT_GET_NODE_PROV, (WPARAM)&args, (LPARAM)node))
++        {
++            if (CoWaitForMultipleHandles(0, INFINITE, 1, &args.done, &index) != S_OK)
++                WaitForSingleObject(args.done, INFINITE);
++        }
++        else
++            args.hr = E_FAIL;
++        CloseHandle(args.done);
++        return args.hr;
++    }
+     return SendMessageW(client_thread.hwnd, WM_UIA_CLIENT_GET_NODE_PROV, (WPARAM)&args, (LPARAM)node);
+ }
+ 

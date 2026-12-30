@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: RtlGetProductInfo names the edition
+
+Purpose: Windows 8.1's and 10's Explorer, which shows and does different
+things on Pro, Enterprise and LTSB.
+Windows behavior: the product type of the edition, as in EditionID.
+Wine before: Ultimate N for all.
+Change: the type for the EditionID that the registry has.
+Evidence: GetProductInfo on Windows Vista Ultimate, 7 Ultimate, 8 Pro, 8.1 Pro
+and 10 Enterprise 2015 LTSB.
+Scope: all prefixes; without an EditionID the answer is as before.
+---
+ dlls/ntdll/version.c | 50 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/version.c b/dlls/ntdll/version.c
+index 7956caf..218f6ed 100644
+--- a/dlls/ntdll/version.c
++++ b/dlls/ntdll/version.c
+@@ -548,6 +548,54 @@
+            current_version->wProductType );
+ }
+ 
++/* the product type of the edition that the registry names, as Windows' licensing service gives it */
++static DWORD get_edition_product( DWORD fallback )
++{
++    static const struct { const WCHAR *name; DWORD type; } editions[] =
++    {
++        { L"Ultimate", PRODUCT_ULTIMATE },
++        { L"HomeBasic", PRODUCT_HOME_BASIC },
++        { L"HomePremium", PRODUCT_HOME_PREMIUM },
++        { L"Enterprise", PRODUCT_ENTERPRISE },
++        { L"Business", PRODUCT_BUSINESS },
++        { L"Starter", PRODUCT_STARTER },
++        { L"Professional", PRODUCT_PROFESSIONAL },
++        { L"Core", PRODUCT_CORE },
++        { L"CoreSingleLanguage", PRODUCT_CORE_SINGLELANGUAGE },
++        { L"Education", PRODUCT_EDUCATION },
++        { L"EnterpriseS", PRODUCT_ENTERPRISE_S },
++        { L"UltimateN", PRODUCT_ULTIMATE_N },
++        { L"EnterpriseN", PRODUCT_ENTERPRISE_N },
++        { L"ProfessionalN", PRODUCT_PROFESSIONAL_N },
++        { L"EnterpriseSN", PRODUCT_ENTERPRISE_S_N },
++    };
++    char buffer[offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data[32 * sizeof(WCHAR)])];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++    UNICODE_STRING name = RTL_CONSTANT_STRING( L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion" );
++    UNICODE_STRING value = RTL_CONSTANT_STRING( L"EditionID" );
++    OBJECT_ATTRIBUTES attr;
++    HANDLE key;
++    ULONG len;
++
++    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if (NtOpenKey( &key, KEY_READ | KEY_WOW64_64KEY, &attr )) return fallback;
++    if (!NtQueryValueKey( key, &value, KeyValuePartialInformation, info, sizeof(buffer), &len ) && info->Type == REG_SZ)
++    {
++        const WCHAR *edition = (const WCHAR *)info->Data;
++
++        len = info->DataLength / sizeof(WCHAR);
++        while (len && !edition[len - 1]) len--;
++        for (unsigned int i = 0; i < ARRAY_SIZE(editions); i++)
++        {
++            if (wcslen( editions[i].name ) != len || wcsnicmp( editions[i].name, edition, len )) continue;
++            fallback = editions[i].type;
++            break;
++        }
++    }
++    NtClose( key );
++    return fallback;
++}
++
+ /***********************************************************************
+  *           RtlGetProductInfo    (NTDLL.@)
+  *
+@@ -572,7 +620,7 @@
+     }
+ 
+     if (current_version->wProductType == VER_NT_WORKSTATION)
+-        *pdwReturnedProductType = PRODUCT_ULTIMATE_N;
++        *pdwReturnedProductType = get_edition_product( PRODUCT_ULTIMATE_N );
+     else
+         *pdwReturnedProductType = PRODUCT_STANDARD_SERVER;
+ 

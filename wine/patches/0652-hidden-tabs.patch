@@ -1,0 +1,81 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: tabs that are hidden
+
+Purpose: Vista's Display Settings (themeui.dll) adds an empty page "Settings" and hides it
+with the state 0x0004, which is not documented; its tab showed.
+
+Change: such a tab takes no room, is not drawn or hit, and the arrow keys pass over it.
+
+Origin: win4wine.
+---
+ dlls/comctl32/tab.c | 25 ++++++++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/comctl32/tab.c b/dlls/comctl32/tab.c
+index 1c05d56..a2121c3 100644
+--- a/dlls/comctl32/tab.c
++++ b/dlls/comctl32/tab.c
+@@ -159,6 +159,10 @@ static BOOL xp_themed_tab(const TAB_INFO *infoPtr)
+ #define TAB_HOTTRACK_TIMER            1
+ #define TAB_HOTTRACK_TIMER_INTERVAL   100   /* milliseconds */
+ 
++/* An item that takes no room and cannot be chosen: undocumented, Vista's
++ * themeui.dll hides a property sheet's page with it */
++#define TCIS_HIDDEN 0x0004
++
+ static inline TAB_ITEM* TAB_GetItem(const TAB_INFO *infoPtr, INT i)
+ {
+     assert(i >= 0 && i < infoPtr->uNumItem);
+@@ -375,6 +379,7 @@ static BOOL TAB_InternalGetItemRect(
+   /* Perform a sanity check and a trivial visibility check. */
+   if ( (infoPtr->uNumItem <= 0) ||
+        (itemIndex >= infoPtr->uNumItem) ||
++       (itemIndex >= 0 && (TAB_GetItem(infoPtr, itemIndex)->dwState & TCIS_HIDDEN)) ||
+        (!(((infoPtr->dwStyle & TCS_MULTILINE) || (infoPtr->dwStyle & TCS_VERTICAL))) &&
+          (itemIndex < infoPtr->leftmostVisible)))
+     {
+@@ -511,7 +516,7 @@ TAB_GetItemRect(const TAB_INFO *infoPtr, INT item, RECT *rect)
+  */
+ static LRESULT TAB_KeyDown(TAB_INFO* infoPtr, WPARAM keyCode, LPARAM lParam)
+ {
+-  INT newItem = -1;
++  INT newItem = -1, step = 0;
+   NMTCKEYDOWN nm;
+ 
+   /* TCN_KEYDOWN notification sent always */
+@@ -525,12 +530,18 @@ static LRESULT TAB_KeyDown(TAB_INFO* infoPtr, WPARAM keyCode, LPARAM lParam)
+   switch (keyCode)
+   {
+     case VK_LEFT:
+-      newItem = infoPtr->uFocus - 1;
++      step = -1;
+       break;
+     case VK_RIGHT:
+-      newItem = infoPtr->uFocus + 1;
++      step = 1;
+       break;
+   }
++  if (step)
++  {
++      newItem = infoPtr->uFocus + step;
++      while (newItem >= 0 && newItem < infoPtr->uNumItem && (TAB_GetItem(infoPtr, newItem)->dwState & TCIS_HIDDEN))
++          newItem += step;
++  }
+ 
+   /* If we changed to a valid item, change focused item */
+   if (newItem >= 0 && newItem < infoPtr->uNumItem && infoPtr->uFocus != newItem)
+@@ -1216,6 +1227,14 @@ static INT TAB_SetItemBounds (TAB_INFO *infoPtr)
+     /* Set the leftmost position of the tab. */
+     curr->rect.left = curItemLeftPos;
+ 
++    if (curr->dwState & TCIS_HIDDEN)
++    {
++      curr->rect.right = curItemLeftPos;
++      curr->rect.bottom = 0;
++      curr->rect.top = curItemRowCount - 1;
++      continue;
++    }
++
+     if (infoPtr->dwStyle & TCS_FIXEDWIDTH)
+     {
+       curr->rect.right = curr->rect.left +

@@ -1,0 +1,150 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ieproxy: proxies of the Uri interfaces
+
+Purpose: ms-settings: links of Windows 10's desktop ("Display settings", "Personalize"),
+which hand a Windows.Foundation.Uri to the Settings app's process.
+
+Change: ieproxy.dll, whose class Windows names for them, has the proxies and stubs of
+IUriRuntimeClass, IUriRuntimeClassWithAbsoluteCanonicalUri and
+IWwwFormUrlDecoderRuntimeClass, and registers them.
+
+Origin: win4wine.
+---
+ dlls/ieproxy/Makefile.in     |  6 ++--
+ dlls/ieproxy/guids.c         | 26 +++++++++++++++
+ dlls/ieproxy/ieproxy_uri.idl | 78 ++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 108 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ieproxy/Makefile.in b/dlls/ieproxy/Makefile.in
+index 7b1db81..96221b8 100644
+--- a/dlls/ieproxy/Makefile.in
++++ b/dlls/ieproxy/Makefile.in
+@@ -1,8 +1,10 @@
+ MODULE = ieproxy.dll
+-IMPORTS = uuid ole32 rpcrt4
++IMPORTS = uuid ole32 rpcrt4 combase
+ 
+ SOURCES = \
++	guids.c \
+ 	ieproxy_ieautomation.idl \
+-	ieproxy_perhist.idl
++	ieproxy_perhist.idl \
++	ieproxy_uri.idl
+ 
+ dlldata_EXTRADEFS = -DWINE_REGISTER_DLL -DPROXY_DELEGATION -DPROXY_CLSID=CLSID_PSFactoryBuffer
+diff --git a/dlls/ieproxy/guids.c b/dlls/ieproxy/guids.c
+new file mode 100644
+index 0000000..fef4da8
+--- /dev/null
++++ b/dlls/ieproxy/guids.c
+@@ -0,0 +1,26 @@
++/*
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "initguid.h"
++
++/* the base of ieproxy_uri.idl's interfaces, whose own proxy is in ole32.dll */
++DEFINE_GUID(IID_IInspectable, 0xaf86e2e0, 0xb12d, 0x4c6a, 0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90);
+diff --git a/dlls/ieproxy/ieproxy_uri.idl b/dlls/ieproxy/ieproxy_uri.idl
+new file mode 100644
+index 0000000..c85e503
+--- /dev/null
++++ b/dlls/ieproxy/ieproxy_uri.idl
+@@ -0,0 +1,78 @@
++/*
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows.Foundation.Uri's interfaces, as in windows.foundation.idl */
++
++#pragma makedep ident
++#pragma makedep proxy
++#pragma makedep register
++
++import "inspectable.idl";
++
++[
++    object,
++    uuid(d45a0451-f225-4542-9296-0e1df5d254df),
++    pointer_default(unique)
++]
++interface IWwwFormUrlDecoderRuntimeClass : IInspectable
++{
++    HRESULT GetFirstValueByName([in] HSTRING name, [out, retval] HSTRING *value);
++}
++
++[
++    object,
++    uuid(9e365e57-48b2-4160-956f-c7385120bbfc),
++    pointer_default(unique)
++]
++interface IUriRuntimeClass : IInspectable
++{
++    [propget] HRESULT AbsoluteUri([out, retval] HSTRING *value);
++    [propget] HRESULT DisplayUri([out, retval] HSTRING *value);
++    [propget] HRESULT Domain([out, retval] HSTRING *value);
++    [propget] HRESULT Extension([out, retval] HSTRING *value);
++    [propget] HRESULT Fragment([out, retval] HSTRING *value);
++    [propget] HRESULT Host([out, retval] HSTRING *value);
++    [propget] HRESULT Password([out, retval] HSTRING *value);
++    [propget] HRESULT Path([out, retval] HSTRING *value);
++    [propget] HRESULT Query([out, retval] HSTRING *value);
++    [propget] HRESULT QueryParsed([out, retval] IWwwFormUrlDecoderRuntimeClass **decoder);
++    [propget] HRESULT RawUri([out, retval] HSTRING *value);
++    [propget] HRESULT SchemeName([out, retval] HSTRING *value);
++    [propget] HRESULT UserName([out, retval] HSTRING *value);
++    [propget] HRESULT Port([out, retval] INT32 *value);
++    [propget] HRESULT Suspicious([out, retval] boolean *value);
++    HRESULT Equals([in] IUriRuntimeClass *uri, [out, retval] boolean *value);
++    HRESULT CombineUri([in] HSTRING relative_uri, [out, retval] IUriRuntimeClass **instance);
++}
++
++[
++    object,
++    uuid(758d9661-221c-480f-a339-50656673f46f),
++    pointer_default(unique)
++]
++interface IUriRuntimeClassWithAbsoluteCanonicalUri : IInspectable
++{
++    [propget] HRESULT AbsoluteCanonicalUri([out, retval] HSTRING *value);
++    [propget] HRESULT DisplayIri([out, retval] HSTRING *value);
++}
++
++[
++    threading(both),
++    uuid(a4a1a128-768f-41e0-bf75-e4fddd701cba)
++]
++coclass PSFactoryBuffer { interface IPSFactoryBuffer; }

@@ -1,0 +1,46 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] infosoft: the word breaker's reference count
+
+Purpose: the search box of Windows Vista's Start menu, whose first letter ended
+Explorer.
+Windows behavior: QueryInterface returns a reference of its own.
+Wine before: the word breaker's QueryInterface added none, and its class factory
+freed nothing: the first Release of one of two pointers freed the object that
+the other one still pointed to.
+Change: QueryInterface adds the reference; the constructor releases its own.
+Evidence: a memory dump of the crash, in the search of Vista's Explorer; typing in
+the Start menu's search box before and after.
+Scope: all processes.
+---
+ dlls/infosoft/wordbreaker.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/infosoft/wordbreaker.c b/dlls/infosoft/wordbreaker.c
+index 1946bdc..a4a14e8 100644
+--- a/dlls/infosoft/wordbreaker.c
++++ b/dlls/infosoft/wordbreaker.c
+@@ -56,6 +56,7 @@ static HRESULT WINAPI wb_QueryInterface( IWordBreaker *iface,
+         IsEqualIID(riid, &IID_IWordBreaker))
+     {
+         *ppvObj = &This->IWordBreaker_iface;
++        IWordBreaker_AddRef(iface);
+         return S_OK;
+     }
+ 
+@@ -185,6 +186,7 @@ HRESULT WINAPI wb_Constructor(IUnknown* pUnkOuter, REFIID riid, LPVOID *ppvObjec
+ {
+     wordbreaker_impl *This;
+     IWordBreaker *wb;
++    HRESULT hr;
+ 
+     TRACE("%p %s %p\n", pUnkOuter, debugstr_guid(riid), ppvObject);
+ 
+@@ -197,5 +199,7 @@ HRESULT WINAPI wb_Constructor(IUnknown* pUnkOuter, REFIID riid, LPVOID *ppvObjec
+ 
+     wb = &This->IWordBreaker_iface;
+ 
+-    return IWordBreaker_QueryInterface(wb, riid, ppvObject);
++    hr = IWordBreaker_QueryInterface(wb, riid, ppvObject);
++    IWordBreaker_Release(wb);
++    return hr;
+ }

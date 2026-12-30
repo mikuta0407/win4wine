@@ -1,0 +1,183 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon: zone actions for starting files
+
+Purpose: programs and shortcuts that were not opened, or opened after a wrong
+question.
+Windows behavior: the zones have the actions 1806, 1807, 1808, 180E and
+others; ProcessUrlAction gives URLPOLICY_DISALLOW for an action that the zone
+does not know, and with PUAF_NOUI only S_FALSE when it would have to ask.
+Wine before: the actions were missing and the policy was left unset; and an
+error for flags that it did not know.
+Change: the values of Windows 7 for the five zones, and the results.
+Evidence: tests/zone-actions.c on Windows 7, 8.1 and 10 and here.
+Scope: all prefixes; users' own values are kept.
+---
+ dlls/urlmon/sec_mgr.c  | 13 +++++--
+ dlls/urlmon/urlmon.inf | 80 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 89 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/urlmon/sec_mgr.c b/dlls/urlmon/sec_mgr.c
+index ecc85db..21aeecf 100644
+--- a/dlls/urlmon/sec_mgr.c
++++ b/dlls/urlmon/sec_mgr.c
+@@ -1041,8 +1041,8 @@
+             return hres;
+     }
+ 
+-    if(dwFlags || dwReserved)
+-        FIXME("Unsupported arguments\n");
++    if(dwFlags & ~(PUAF_NOUI | PUAF_ISFILE | PUAF_FORCEUI_FOREGROUND))
++        FIXME("Unsupported flags %lx\n", dwFlags);
+ 
+     if(!pwszUrl)
+         return E_INVALIDARG;
+@@ -1052,11 +1052,15 @@
+         return hres;
+ 
+     hres = get_action_policy(zone, dwAction, (BYTE*)&policy, sizeof(policy), URLZONEREG_DEFAULT);
+-    if(FAILED(hres))
++    if(FAILED(hres)) {
++        /* an action that the zone does not know */
++        if(pPolicy && cbPolicy >= sizeof(DWORD))
++            *(DWORD*)pPolicy = URLPOLICY_DISALLOW;
+         return hres;
++    }
+ 
+     TRACE("policy %lx\n", policy);
+-    if(cbPolicy >= sizeof(DWORD))
++    if(pPolicy && cbPolicy >= sizeof(DWORD))
+         *(DWORD*)pPolicy = policy;
+ 
+     switch(GetUrlPolicyPermissions(policy)) {
+@@ -1066,6 +1070,7 @@
+     case URLPOLICY_DISALLOW:
+         return S_FALSE;
+     case URLPOLICY_QUERY:
++        if(dwFlags & PUAF_NOUI) return S_FALSE;
+         FIXME("URLPOLICY_QUERY not implemented\n");
+         return E_FAIL;
+     default:
+diff --git a/dlls/urlmon/urlmon.inf b/dlls/urlmon/urlmon.inf
+index c967cfd..d2c6ac4 100644
+--- a/dlls/urlmon/urlmon.inf
++++ b/dlls/urlmon/urlmon.inf
+@@ -94,7 +94,23 @@
+ HKCU,"%ZONES_LOCAL%","1804",0x10003,0x0 
+ HKLM,"%ZONES_LOCAL%","1804",0x10003,0x0 
+ HKCU,"%ZONES_LOCAL%","1805",0x10001,0x0 
++HKCU,"%ZONES_LOCAL%","1806",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","1807",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","1808",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","180A",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","180C",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","180D",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","180E",0x10003,0x0 
++HKCU,"%ZONES_LOCAL%","180F",0x10003,0x0 
+ HKLM,"%ZONES_LOCAL%","1805",0x10001,0x0 
++HKLM,"%ZONES_LOCAL%","1806",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","1807",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","1808",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","180A",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","180C",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","180D",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","180E",0x10003,0x0 
++HKLM,"%ZONES_LOCAL%","180F",0x10003,0x0 
+ HKCU,"%ZONES_LOCAL%","1A00",0x10003,0x0
+ HKLM,"%ZONES_LOCAL%","1A00",0x10003,0x0
+ HKCU,"%ZONES_LOCAL%","1A02",0x10003,0x0
+@@ -172,7 +188,23 @@
+ HKCU,"%ZONES_INTRANET%","1804",0x10003,0x1
+ HKLM,"%ZONES_INTRANET%","1804",0x10003,0x1
+ HKCU,"%ZONES_INTRANET%","1805",0x10001,0x0
++HKCU,"%ZONES_INTRANET%","1806",0x10003,0x0
++HKCU,"%ZONES_INTRANET%","1807",0x10003,0x0
++HKCU,"%ZONES_INTRANET%","1808",0x10003,0x0
++HKCU,"%ZONES_INTRANET%","180A",0x10003,0x0
++HKCU,"%ZONES_INTRANET%","180C",0x10003,0x3
++HKCU,"%ZONES_INTRANET%","180D",0x10003,0x0
++HKCU,"%ZONES_INTRANET%","180E",0x10003,0x0
++HKCU,"%ZONES_INTRANET%","180F",0x10003,0x0
+ HKLM,"%ZONES_INTRANET%","1805",0x10001,0x0
++HKLM,"%ZONES_INTRANET%","1806",0x10003,0x0
++HKLM,"%ZONES_INTRANET%","1807",0x10003,0x0
++HKLM,"%ZONES_INTRANET%","1808",0x10003,0x0
++HKLM,"%ZONES_INTRANET%","180A",0x10003,0x0
++HKLM,"%ZONES_INTRANET%","180C",0x10003,0x3
++HKLM,"%ZONES_INTRANET%","180D",0x10003,0x0
++HKLM,"%ZONES_INTRANET%","180E",0x10003,0x0
++HKLM,"%ZONES_INTRANET%","180F",0x10003,0x0
+ HKCU,"%ZONES_INTRANET%","1A00",0x10003,0x20000
+ HKLM,"%ZONES_INTRANET%","1A00",0x10003,0x20000
+ HKCU,"%ZONES_INTRANET%","1A02",0x10003,0x0
+@@ -250,7 +282,23 @@
+ HKCU,"%ZONES_TRUSTED%","1804",0x10003,0x0
+ HKLM,"%ZONES_TRUSTED%","1804",0x10003,0x0
+ HKCU,"%ZONES_TRUSTED%","1805",0x10001,0x0
++HKCU,"%ZONES_TRUSTED%","1806",0x10003,0x1
++HKCU,"%ZONES_TRUSTED%","1807",0x10003,0x1
++HKCU,"%ZONES_TRUSTED%","1808",0x10003,0x0
++HKCU,"%ZONES_TRUSTED%","180A",0x10003,0x3
++HKCU,"%ZONES_TRUSTED%","180C",0x10003,0x3
++HKCU,"%ZONES_TRUSTED%","180D",0x10003,0x0
++HKCU,"%ZONES_TRUSTED%","180E",0x10003,0x0
++HKCU,"%ZONES_TRUSTED%","180F",0x10003,0x0
+ HKLM,"%ZONES_TRUSTED%","1805",0x10001,0x0
++HKLM,"%ZONES_TRUSTED%","1806",0x10003,0x1
++HKLM,"%ZONES_TRUSTED%","1807",0x10003,0x1
++HKLM,"%ZONES_TRUSTED%","1808",0x10003,0x0
++HKLM,"%ZONES_TRUSTED%","180A",0x10003,0x3
++HKLM,"%ZONES_TRUSTED%","180C",0x10003,0x3
++HKLM,"%ZONES_TRUSTED%","180D",0x10003,0x0
++HKLM,"%ZONES_TRUSTED%","180E",0x10003,0x0
++HKLM,"%ZONES_TRUSTED%","180F",0x10003,0x0
+ HKCU,"%ZONES_TRUSTED%","1A00",0x10003,0x0
+ HKLM,"%ZONES_TRUSTED%","1A00",0x10003,0x0
+ HKCU,"%ZONES_TRUSTED%","1A02",0x10003,0x0
+@@ -328,7 +376,23 @@
+ HKCU,"%ZONES_INTERNET%","1804",0x10003,0x1
+ HKLM,"%ZONES_INTERNET%","1804",0x10003,0x1
+ HKCU,"%ZONES_INTERNET%","1805",0x10001,0x1
++HKCU,"%ZONES_INTERNET%","1806",0x10003,0x1
++HKCU,"%ZONES_INTERNET%","1807",0x10003,0x1
++HKCU,"%ZONES_INTERNET%","1808",0x10003,0x0
++HKCU,"%ZONES_INTERNET%","180A",0x10003,0x3
++HKCU,"%ZONES_INTERNET%","180C",0x10003,0x3
++HKCU,"%ZONES_INTERNET%","180D",0x10003,0x1
++HKCU,"%ZONES_INTERNET%","180E",0x10003,0x0
++HKCU,"%ZONES_INTERNET%","180F",0x10003,0x0
+ HKLM,"%ZONES_INTERNET%","1805",0x10001,0x1
++HKLM,"%ZONES_INTERNET%","1806",0x10003,0x1
++HKLM,"%ZONES_INTERNET%","1807",0x10003,0x1
++HKLM,"%ZONES_INTERNET%","1808",0x10003,0x0
++HKLM,"%ZONES_INTERNET%","180A",0x10003,0x3
++HKLM,"%ZONES_INTERNET%","180C",0x10003,0x3
++HKLM,"%ZONES_INTERNET%","180D",0x10003,0x1
++HKLM,"%ZONES_INTERNET%","180E",0x10003,0x0
++HKLM,"%ZONES_INTERNET%","180F",0x10003,0x0
+ HKCU,"%ZONES_INTERNET%","1A00",0x10003,0x20000  
+ HKLM,"%ZONES_INTERNET%","1A00",0x10003,0x20000  
+ HKCU,"%ZONES_INTERNET%","1A02",0x10003,0x0  
+@@ -406,7 +470,23 @@
+ HKCU,"%ZONES_UNTRUSTED%","1804",0x10003,0x3
+ HKLM,"%ZONES_UNTRUSTED%","1804",0x10003,0x3
+ HKCU,"%ZONES_UNTRUSTED%","1805",0x10003,0x1
++HKCU,"%ZONES_UNTRUSTED%","1806",0x10003,0x3
++HKCU,"%ZONES_UNTRUSTED%","1807",0x10003,0x1
++HKCU,"%ZONES_UNTRUSTED%","1808",0x10003,0x0
++HKCU,"%ZONES_UNTRUSTED%","180A",0x10003,0x3
++HKCU,"%ZONES_UNTRUSTED%","180C",0x10003,0x3
++HKCU,"%ZONES_UNTRUSTED%","180D",0x10003,0x1
++HKCU,"%ZONES_UNTRUSTED%","180E",0x10003,0x3
++HKCU,"%ZONES_UNTRUSTED%","180F",0x10003,0x3
+ HKLM,"%ZONES_UNTRUSTED%","1805",0x10003,0x1
++HKLM,"%ZONES_UNTRUSTED%","1806",0x10003,0x3
++HKLM,"%ZONES_UNTRUSTED%","1807",0x10003,0x1
++HKLM,"%ZONES_UNTRUSTED%","1808",0x10003,0x0
++HKLM,"%ZONES_UNTRUSTED%","180A",0x10003,0x3
++HKLM,"%ZONES_UNTRUSTED%","180C",0x10003,0x3
++HKLM,"%ZONES_UNTRUSTED%","180D",0x10003,0x1
++HKLM,"%ZONES_UNTRUSTED%","180E",0x10003,0x3
++HKLM,"%ZONES_UNTRUSTED%","180F",0x10003,0x3
+ HKCU,"%ZONES_UNTRUSTED%","1A00",0x10003,0x10000 
+ HKLM,"%ZONES_UNTRUSTED%","1A00",0x10003,0x10000 
+ HKCU,"%ZONES_UNTRUSTED%","1A02",0x10003,0x3 

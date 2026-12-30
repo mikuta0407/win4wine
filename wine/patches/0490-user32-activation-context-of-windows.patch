@@ -1,0 +1,114 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: window procedures run in the activation context of their window
+
+Purpose: controls of the right version, as the list in Windows 8.1's advanced
+security settings.
+Windows behavior: a window's procedure is called in the activation context in
+which the window was created, or in none, whoever sends the message.
+Wine before: in the context of the caller, so that a window made later, as the
+header of a list view, was of the older Common Controls.
+Change: the context is noted with a window's first message and used for all
+later ones.
+Evidence: tests/window-context.c on Windows Vista, 7 and 10 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/user32/winproc.c | 72 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 71 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/winproc.c b/dlls/user32/winproc.c
+index 93f9f7f..9667fdc 100644
+--- a/dlls/user32/winproc.c
++++ b/dlls/user32/winproc.c
+@@ -26,6 +26,8 @@
+ #include "dbt.h"
+ #include "wine/asm.h"
+ #include "wine/debug.h"
++#include "wine/exception.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msg);
+ WINE_DECLARE_DEBUG_CHANNEL(relay);
+@@ -100,6 +102,74 @@
+         return MAKEWPARAM( ch[0], HIWORD(wParam) );
+ }
+ 
++/* win4wine: Windows calls a window's procedure, also through CallWindowProc() and
++ * for its timers, in the activation context in which the window was created, or in
++ * none, whoever sends the message (tests/window-context.c on Vista, 7 and 10). A
++ * list view of the Common Controls 6 so gets a header of the same version when its
++ * first column is inserted later: Windows 8.1's advanced security settings are such.
++ * The context is noted with the first message, which comes while the window is made. */
++static struct { HWND hwnd; HANDLE context; } window_contexts[0x8000];
++
++static void CALLBACK leave_window_context( BOOL normal, void *arg )
++{
++    RTL_ACTIVATION_CONTEXT_STACK_FRAME *frame, *own = *(void **)arg;
++
++    /* a procedure may leave a context of its own active */
++    for (frame = NtCurrentTeb()->ActivationContextStackPointer->ActiveFrame; normal && frame; frame = frame->Previous)
++    {
++        if (frame->Previous != own) continue;
++        frame->Previous = own->Previous;
++        RtlReleaseActivationContext( own->ActivationContext );
++        RtlFreeHeap( GetProcessHeap(), 0, own );
++        return;
++    }
++    RtlDeactivateActivationContext( DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION, (ULONG_PTR)own );
++}
++
++static LRESULT call_in_window_context( WNDPROC proc, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
++{
++    UINT index = LOWORD(hwnd) >> 1;
++    HANDLE current;
++    ULONG_PTR cookie;
++    LRESULT ret;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !LOWORD(hwnd)) return WINPROC_wrapper( proc, hwnd, msg, wp, lp );
++
++    if (!GetCurrentActCtx( &current )) current = NULL;
++    if (window_contexts[index].hwnd != hwnd && GetWindowThreadProcessId( hwnd, NULL ) == GetCurrentThreadId())
++    {
++        HANDLE old = window_contexts[index].context;
++
++        window_contexts[index].context = current;
++        window_contexts[index].hwnd = hwnd;
++        if (current) AddRefActCtx( current );
++        if (old) ReleaseActCtx( old );  /* of a window whose thread ended */
++    }
++
++    if (window_contexts[index].hwnd != hwnd || window_contexts[index].context == current ||
++        RtlActivateActivationContext( 0, window_contexts[index].context, &cookie ))
++        ret = WINPROC_wrapper( proc, hwnd, msg, wp, lp );
++    else
++    {
++        __TRY
++        {
++            ret = WINPROC_wrapper( proc, hwnd, msg, wp, lp );
++        }
++        __FINALLY_CTX( leave_window_context, &cookie );
++    }
++    if (current) ReleaseActCtx( current );
++
++    if (msg == WM_NCDESTROY && window_contexts[index].hwnd == hwnd)
++    {
++        HANDLE old = window_contexts[index].context;
++
++        window_contexts[index].hwnd = NULL;
++        window_contexts[index].context = NULL;
++        if (old) ReleaseActCtx( old );
++    }
++    return ret;
++}
++
+ /* call a 32-bit window procedure */
+ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result, void *arg )
+ {
+@@ -108,7 +178,7 @@
+     TRACE_(relay)( "\1Call window proc %p (hwnd=%p,msg=%s,wp=%08Ix,lp=%08Ix)\n",
+                    proc, hwnd, SPY_GetMsgName(msg, hwnd), wp, lp );
+ 
+-    *result = WINPROC_wrapper( proc, hwnd, msg, wp, lp );
++    *result = call_in_window_context( proc, hwnd, msg, wp, lp );
+ 
+     TRACE_(relay)( "\1Ret  window proc %p (hwnd=%p,msg=%s,wp=%08Ix,lp=%08Ix) retval=%08Ix\n",
+                    proc, hwnd, SPY_GetMsgName(msg, hwnd), wp, lp, *result );

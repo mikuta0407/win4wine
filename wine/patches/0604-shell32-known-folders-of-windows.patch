@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: leave Windows' descriptions of the known folders alone
+
+Purpose: Vista's Start menu searches the folder that the registry calls
+ControlPanelFolder.
+Wine before: each update of the prefix wrote Wine's descriptions (HKLM,
+Explorer\FolderDescriptions) over those of Windows. ControlPanelFolder became
+::{26EE0668-A00A-44D7-9371-BEB064C98683}\0, as in Windows 7; Vista's shell32 opens that
+as one category of the Control Panel, for which it has no list of tasks, and Explorer
+ended with the first letter typed (page fault, read at 0xd). In Windows 7, 8, 8.1 and 10
+a dozen others were changed too.
+Change: with the shell of Vista or later a folder that is described already keeps its
+description. w4w registers Windows' again after an update (restoreClasses), for the
+prefixes where they were lost.
+Evidence: registry.reg of the media; the search in a copy of a prefix where it crashed
+each time.
+Scope: WIN4WINE_SHELL=win7.
+---
+ dlls/shell32/shellpath.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index df2460d..09ce8c8 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -4726,6 +4726,18 @@ HRESULT WINAPI SHGetKnownFolderItem(REFKNOWNFOLDERID rfid, KNOWN_FOLDER_FLAG fla
+     return hr;
+ }
+ 
++static BOOL known_folder_registered(const KNOWNFOLDERID *id)
++{
++    WCHAR *path, name[2];
++    DWORD size = sizeof(name);
++    LSTATUS ret;
++
++    if (FAILED(get_known_folder_registry_path(id, NULL, &path))) return FALSE;
++    ret = RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Name", RRF_RT_REG_SZ, NULL, name, &size);
++    free(path);
++    return !ret || ret == ERROR_MORE_DATA;
++}
++
+ static void register_system_knownfolders(void)
+ {
+     int i;
+@@ -4736,6 +4748,9 @@ static void register_system_knownfolders(void)
+         if(folder->name){
+             KNOWNFOLDER_DEFINITION kfd;
+ 
++            /* Windows' own description of the folder stays */
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && known_folder_registered(folder->id)) continue;
++
+             /* register_folder won't modify kfd, so cast away const instead of
+              * reallocating */
+             kfd.category         = folder->category;

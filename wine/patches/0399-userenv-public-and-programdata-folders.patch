@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] userenv: add ordinals 204 and 205, the Public and ProgramData folders
+
+Purpose: Windows Vista's shell runs with its own shell32.dll.
+Windows behavior: Vista's userenv exports, by ordinal alone, functions that
+give the Public (204) and ProgramData (205) folders of HKLM's ProfileList;
+with a buffer that is too small they fail with ERROR_INSUFFICIENT_BUFFER and
+the size.
+Wine before: neither ordinal existed, so Vista's shell32 did not find
+FOLDERID_Public and what is below it (the common desktop and Start menu).
+Change: the two functions, with Windows' default paths when the registry has
+no value.
+Evidence: Vista's Explorer shows the desktop and the Start menu's programs.
+Scope: programs that import these ordinals.
+---
+ dlls/userenv/userenv.spec   |  2 ++
+ dlls/userenv/userenv_main.c | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/dlls/userenv/userenv.spec b/dlls/userenv/userenv.spec
+index 250c4f2..965f980 100644
+--- a/dlls/userenv/userenv.spec
++++ b/dlls/userenv/userenv.spec
+@@ -1,4 +1,6 @@
+ 138 stdcall @(long str str str str long str long long str str long) USERENV_138
++204 stdcall -noname @(ptr ptr) USERENV_204
++205 stdcall -noname @(ptr ptr) USERENV_205
+ 
+ @ stdcall CreateAppContainerProfile(wstr wstr wstr ptr long ptr)
+ @ stdcall CreateEnvironmentBlock(ptr ptr long)
+diff --git a/dlls/userenv/userenv_main.c b/dlls/userenv/userenv_main.c
+index 4130401..e277a08 100644
+--- a/dlls/userenv/userenv_main.c
++++ b/dlls/userenv/userenv_main.c
+@@ -593,6 +593,48 @@ BOOL WINAPI GetAllUsersProfileDirectoryW( LPWSTR lpProfileDir, LPDWORD lpcchSize
+     return FALSE;
+ }
+ 
++/* A folder of HKLM's ProfileList (the value NAME, else DEFAULT_PATH), as Vista's userenv gives it */
++static BOOL get_profile_list_folder( const WCHAR *name, const WCHAR *default_path, WCHAR *dir, DWORD *size )
++{
++    WCHAR value[MAX_PATH], path[MAX_PATH];
++    DWORD len = sizeof(value), capacity;
++
++    if (!size)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", name,
++                      RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, value, &len ))
++        lstrcpyW( value, default_path );
++    len = ExpandEnvironmentStringsW( value, path, ARRAY_SIZE(path) );
++    if (!len || len > ARRAY_SIZE(path)) return FALSE;
++
++    capacity = *size;
++    *size = len;
++    if (!dir || capacity < len)
++    {
++        SetLastError( ERROR_INSUFFICIENT_BUFFER );
++        return FALSE;
++    }
++    memcpy( dir, path, len * sizeof(WCHAR) );
++    return TRUE;
++}
++
++/* USERENV.204: the Public folder; Vista's shell32 finds FOLDERID_Public with it */
++BOOL WINAPI USERENV_204( WCHAR *dir, DWORD *size )
++{
++    TRACE( "%p %p\n", dir, size );
++    return get_profile_list_folder( L"Public", L"%SystemDrive%\\users\\Public", dir, size );
++}
++
++/* USERENV.205: the ProgramData folder */
++BOOL WINAPI USERENV_205( WCHAR *dir, DWORD *size )
++{
++    TRACE( "%p %p\n", dir, size );
++    return get_profile_list_folder( L"ProgramData", L"%SystemDrive%\\ProgramData", dir, size );
++}
++
+ BOOL WINAPI GetProfileType( DWORD *pdwFlags )
+ {
+     FIXME("%p\n", pdwFlags );

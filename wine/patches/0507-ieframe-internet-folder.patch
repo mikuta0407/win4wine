@@ -1,0 +1,829 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ieframe: the Internet folder
+
+Purpose: web and mail addresses in folder windows, the Run dialog and
+shortcuts, which gave an error.
+Windows behavior: from Windows Vista to 8.1 shell32.dll hands every address to
+the folder {871C5380-42A0-1069-A2EA-08002B30309D} of ieframe.dll, which makes
+an item of it, with name, icon, tip and the verb to open it.
+Wine before: the class was missing.
+Change: the folder with these items; opening one goes to the program for the
+kind of address.
+Evidence: tests/internet-folder.c on Windows 7 and 8.1 and here; addresses
+typed in folder windows and Run.
+Scope: all prefixes. Left: the smaller verbs of the items' menu.
+---
+ dlls/ieframe/Makefile.in      |   1 +
+ dlls/ieframe/ieframe.h        |   1 +
+ dlls/ieframe/ieframe_main.c   |  15 +
+ dlls/ieframe/internetfolder.c | 744 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 761 insertions(+)
+ create mode 100644 dlls/ieframe/internetfolder.c
+
+diff --git a/dlls/ieframe/Makefile.in b/dlls/ieframe/Makefile.in
+index 5515e3e..78376bb 100644
+--- a/dlls/ieframe/Makefile.in
++++ b/dlls/ieframe/Makefile.in
+@@ -15,6 +15,7 @@
+ 	iehtmlwnd.c \
+ 	ietoolbar.svg \
+ 	iexplore.c \
++	internetfolder.c \
+ 	intshcut.c \
+ 	navigate.c \
+ 	oleobject.c \
+diff --git a/dlls/ieframe/ieframe.h b/dlls/ieframe/ieframe.h
+index 602bb1c..b3830fd 100644
+--- a/dlls/ieframe/ieframe.h
++++ b/dlls/ieframe/ieframe.h
+@@ -322,6 +322,7 @@
+ 
+ HRESULT WINAPI CUrlHistory_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI InternetExplorer_Create(IClassFactory*,IUnknown*,REFIID,void**);
++HRESULT WINAPI InternetFolder_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI InternetShortcut_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI WebBrowser_Create(IClassFactory*,IUnknown*,REFIID,void**);
+ HRESULT WINAPI WebBrowserV1_Create(IClassFactory*,IUnknown*,REFIID,void**);
+diff --git a/dlls/ieframe/ieframe_main.c b/dlls/ieframe/ieframe_main.c
+index 6254048..a86e06f 100644
+--- a/dlls/ieframe/ieframe_main.c
++++ b/dlls/ieframe/ieframe_main.c
+@@ -168,6 +168,16 @@
+ 
+ static IClassFactory InternetShortcutFactory = { &InternetShortcutFactoryVtbl };
+ 
++static const IClassFactoryVtbl InternetFolderFactoryVtbl = {
++    ClassFactory_QueryInterface,
++    ClassFactory_AddRef,
++    ClassFactory_Release,
++    InternetFolder_Create,
++    ClassFactory_LockServer
++};
++
++static IClassFactory InternetFolderFactory = { &InternetFolderFactoryVtbl };
++
+ static const IClassFactoryVtbl CUrlHistoryFactoryVtbl = {
+     ClassFactory_QueryInterface,
+     ClassFactory_AddRef,
+@@ -226,6 +236,11 @@
+         return IClassFactory_QueryInterface(&CUrlHistoryFactory, riid, ppv);
+     }
+ 
++    if(IsEqualGUID(&CLSID_Internet, rclsid)) {
++        TRACE("(CLSID_Internet %s %p)\n", debugstr_guid(riid), ppv);
++        return IClassFactory_QueryInterface(&InternetFolderFactory, riid, ppv);
++    }
++
+     FIXME("%s %s %p\n", debugstr_guid(rclsid), debugstr_guid(riid), ppv);
+     return CLASS_E_CLASSNOTAVAILABLE;
+ }
+diff --git a/dlls/ieframe/internetfolder.c b/dlls/ieframe/internetfolder.c
+new file mode 100644
+index 0000000..dd3e2ce
+--- /dev/null
++++ b/dlls/ieframe/internetfolder.c
+@@ -0,0 +1,744 @@
++/*
++ * The shell's "Internet" folder: web addresses as items
++ *
++ * Copyright 2026 the win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* {871C5380-42A0-1069-A2EA-08002B30309D}. Windows Vista's to 8.1's shell32
++ * hand every address (http:, mailto:, search-ms: ...) to this folder, which
++ * lives in ieframe.dll there; Windows 10's shell has its own. The registry
++ * tells them so: ShellFolder\FolderValueFlags, WantsParseDisplayName.
++ */
++
++#include "ieframe.h"
++
++#include "shlobj.h"
++#include "shlwapi.h"
++#include "shellapi.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(ieframe);
++
++#include "pshpack1.h"
++struct url_item
++{
++    WORD  cb;
++    BYTE  type;  /* 0x61 */
++    BYTE  flags; /* 0x80: UTF-16 */
++    DWORD unknown;
++    WCHAR url[1];
++    /* two zero bytes, then the "#..." part if there is one:
++       WORD size, WORD version, DWORD 0xbeef0001, WORD 2, text, WORD offset of this */
++};
++
++struct url_fragment
++{
++    WORD  cb;
++    WORD  version;
++    DWORD signature;
++    WORD  unknown;
++    WCHAR text[1];
++};
++#include "poppack.h"
++
++#define FRAGMENT_SIGNATURE 0xbeef0001
++
++HRESULT WINAPI SHCreateDataObject(PCIDLIST_ABSOLUTE, UINT, PCUITEMID_CHILD_ARRAY, IDataObject *, REFIID, void **);
++
++typedef struct
++{
++    IShellFolder2 IShellFolder2_iface;
++    IPersistFolder2 IPersistFolder2_iface;
++    LONG ref;
++    ITEMIDLIST *pidl;
++} InternetFolder;
++
++static inline InternetFolder *impl_from_IShellFolder2(IShellFolder2 *iface)
++{
++    return CONTAINING_RECORD(iface, InternetFolder, IShellFolder2_iface);
++}
++
++static inline InternetFolder *impl_from_IPersistFolder2(IPersistFolder2 *iface)
++{
++    return CONTAINING_RECORD(iface, InternetFolder, IPersistFolder2_iface);
++}
++
++static const struct url_item *get_item(const ITEMIDLIST *pidl)
++{
++    const struct url_item *item = (const struct url_item *)pidl;
++
++    if (!item || item->cb < sizeof(*item) || item->type != 0x61 || !(item->flags & 0x80)) return NULL;
++    return item;
++}
++
++static const WCHAR *get_fragment(const struct url_item *item)
++{
++    unsigned int pos = FIELD_OFFSET(struct url_item, url[lstrlenW(item->url) + 2]);
++    const struct url_fragment *fragment = (const struct url_fragment *)((const BYTE *)item + pos);
++
++    if (item->cb < pos + sizeof(*fragment) || fragment->signature != FRAGMENT_SIGNATURE) return NULL;
++    return fragment->text;
++}
++
++static ITEMIDLIST *create_item(const WCHAR *url, const WCHAR *fragment)
++{
++    unsigned int url_size = (lstrlenW(url) + 1) * sizeof(WCHAR);
++    unsigned int pos = FIELD_OFFSET(struct url_item, url) + url_size + sizeof(WORD);
++    unsigned int text_size = 0, size = pos;
++    struct url_item *item;
++
++    if (fragment)
++    {
++        text_size = (lstrlenW(fragment) + 1) * sizeof(WCHAR);
++        size += FIELD_OFFSET(struct url_fragment, text) + text_size + sizeof(WORD);
++    }
++    if (size > 0xffff - sizeof(WORD)) return NULL;
++    if (!(item = CoTaskMemAlloc(size + sizeof(WORD)))) return NULL;
++    memset(item, 0, size + sizeof(WORD));
++    item->cb = size;
++    item->type = 0x61;
++    item->flags = 0x80;
++    memcpy(item->url, url, url_size);
++    if (fragment)
++    {
++        struct url_fragment *extra = (struct url_fragment *)((BYTE *)item + pos);
++
++        extra->cb = size - pos;
++        extra->signature = FRAGMENT_SIGNATURE;
++        extra->unknown = 2;
++        memcpy(extra->text, fragment, text_size);
++        *(WORD *)((BYTE *)item + size - sizeof(WORD)) = pos;
++    }
++    return (ITEMIDLIST *)item;
++}
++
++/* the class key of the address's kind, or one below it */
++static BOOL get_scheme(const WCHAR *url, WCHAR *scheme, DWORD len)
++{
++    return SUCCEEDED(UrlGetPartW(url, scheme, &len, URL_PART_SCHEME, 0)) && scheme[0];
++}
++
++static HKEY open_scheme_key(const WCHAR *url)
++{
++    WCHAR scheme[64];
++    HKEY key;
++
++    if (!get_scheme(url, scheme, ARRAY_SIZE(scheme))) return NULL;
++    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, scheme, 0, KEY_READ, &key)) return NULL;
++    return key;
++}
++
++/* addresses whose kind has a pluggable protocol can be read as a stream */
++static BOOL has_protocol_handler(const WCHAR *url)
++{
++    WCHAR path[128] = L"PROTOCOLS\\Handler\\";
++    unsigned int len = lstrlenW(path);
++
++    if (!get_scheme(url, path + len, ARRAY_SIZE(path) - len)) return FALSE;
++    return !RegGetValueW(HKEY_CLASSES_ROOT, path, L"CLSID", RRF_RT_REG_SZ, NULL, NULL, NULL);
++}
++
++/*
++ * The items' icon: the DefaultIcon of the address's kind
++ */
++
++typedef struct
++{
++    IExtractIconW IExtractIconW_iface;
++    IExtractIconA IExtractIconA_iface;
++    LONG ref;
++    int index;
++    WCHAR path[MAX_PATH];
++} UrlIcon;
++
++static inline UrlIcon *impl_from_IExtractIconW(IExtractIconW *iface)
++{
++    return CONTAINING_RECORD(iface, UrlIcon, IExtractIconW_iface);
++}
++
++static inline UrlIcon *impl_from_IExtractIconA(IExtractIconA *iface)
++{
++    return CONTAINING_RECORD(iface, UrlIcon, IExtractIconA_iface);
++}
++
++static HRESULT WINAPI UrlIconW_QueryInterface(IExtractIconW *iface, REFIID riid, void **ppv)
++{
++    UrlIcon *This = impl_from_IExtractIconW(iface);
++
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IExtractIconW)) *ppv = iface;
++    else if (IsEqualGUID(riid, &IID_IExtractIconA)) *ppv = &This->IExtractIconA_iface;
++    else
++    {
++        *ppv = NULL;
++        return E_NOINTERFACE;
++    }
++    InterlockedIncrement(&This->ref);
++    return S_OK;
++}
++
++static ULONG WINAPI UrlIconW_AddRef(IExtractIconW *iface)
++{
++    return InterlockedIncrement(&impl_from_IExtractIconW(iface)->ref);
++}
++
++static ULONG WINAPI UrlIconW_Release(IExtractIconW *iface)
++{
++    UrlIcon *This = impl_from_IExtractIconW(iface);
++    LONG ref = InterlockedDecrement(&This->ref);
++
++    if (!ref)
++    {
++        free(This);
++        InterlockedDecrement(&module_ref);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI UrlIconW_GetIconLocation(IExtractIconW *iface, UINT flags, WCHAR *file, UINT len,
++                                               int *index, UINT *out_flags)
++{
++    UrlIcon *This = impl_from_IExtractIconW(iface);
++
++    TRACE("(%p)->(%#x %p %u)\n", This, flags, file, len);
++
++    lstrcpynW(file, This->path, len);
++    *index = This->index;
++    *out_flags = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI UrlIconW_Extract(IExtractIconW *iface, const WCHAR *file, UINT index, HICON *large_icon,
++                                       HICON *small_icon, UINT size)
++{
++    return S_FALSE; /* the caller loads the picture */
++}
++
++static const IExtractIconWVtbl UrlIconWVtbl =
++{
++    UrlIconW_QueryInterface,
++    UrlIconW_AddRef,
++    UrlIconW_Release,
++    UrlIconW_GetIconLocation,
++    UrlIconW_Extract
++};
++
++static HRESULT WINAPI UrlIconA_QueryInterface(IExtractIconA *iface, REFIID riid, void **ppv)
++{
++    return IExtractIconW_QueryInterface(&impl_from_IExtractIconA(iface)->IExtractIconW_iface, riid, ppv);
++}
++
++static ULONG WINAPI UrlIconA_AddRef(IExtractIconA *iface)
++{
++    return IExtractIconW_AddRef(&impl_from_IExtractIconA(iface)->IExtractIconW_iface);
++}
++
++static ULONG WINAPI UrlIconA_Release(IExtractIconA *iface)
++{
++    return IExtractIconW_Release(&impl_from_IExtractIconA(iface)->IExtractIconW_iface);
++}
++
++static HRESULT WINAPI UrlIconA_GetIconLocation(IExtractIconA *iface, UINT flags, char *file, UINT len,
++                                               int *index, UINT *out_flags)
++{
++    UrlIcon *This = impl_from_IExtractIconA(iface);
++
++    if (!WideCharToMultiByte(CP_ACP, 0, This->path, -1, file, len, NULL, NULL)) return E_FAIL;
++    *index = This->index;
++    *out_flags = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI UrlIconA_Extract(IExtractIconA *iface, const char *file, UINT index, HICON *large_icon,
++                                       HICON *small_icon, UINT size)
++{
++    return S_FALSE;
++}
++
++static const IExtractIconAVtbl UrlIconAVtbl =
++{
++    UrlIconA_QueryInterface,
++    UrlIconA_AddRef,
++    UrlIconA_Release,
++    UrlIconA_GetIconLocation,
++    UrlIconA_Extract
++};
++
++static HRESULT create_icon(const struct url_item *item, REFIID riid, void **ppv)
++{
++    WCHAR location[MAX_PATH];
++    LONG size = sizeof(location);
++    UrlIcon *icon;
++    HRESULT hres;
++    HKEY key;
++
++    if (!(icon = calloc(1, sizeof(*icon)))) return E_OUTOFMEMORY;
++    icon->IExtractIconW_iface.lpVtbl = &UrlIconWVtbl;
++    icon->IExtractIconA_iface.lpVtbl = &UrlIconAVtbl;
++    icon->ref = 1;
++    InterlockedIncrement(&module_ref);
++
++    lstrcpyW(location, L"%SystemRoot%\\System32\\url.dll,0");
++    if ((key = open_scheme_key(item->url)))
++    {
++        WCHAR value[MAX_PATH];
++
++        if (!RegGetValueW(key, L"DefaultIcon", NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL,
++                          value, (DWORD *)&size) && value[0] && lstrcmpW(value, L"%1"))
++            lstrcpyW(location, value);
++        RegCloseKey(key);
++    }
++    icon->index = PathParseIconLocationW(location);
++    ExpandEnvironmentStringsW(location, icon->path, ARRAY_SIZE(icon->path));
++
++    hres = IExtractIconW_QueryInterface(&icon->IExtractIconW_iface, riid, ppv);
++    IExtractIconW_Release(&icon->IExtractIconW_iface);
++    return hres;
++}
++
++/*
++ * What the folder lists: nothing
++ */
++
++static HRESULT WINAPI EmptyEnum_QueryInterface(IEnumIDList *iface, REFIID riid, void **ppv)
++{
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumIDList))
++    {
++        *ppv = iface;
++        return S_OK;
++    }
++    *ppv = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI EmptyEnum_AddRef(IEnumIDList *iface)
++{
++    return 2;
++}
++
++static ULONG WINAPI EmptyEnum_Release(IEnumIDList *iface)
++{
++    return 1;
++}
++
++static HRESULT WINAPI EmptyEnum_Next(IEnumIDList *iface, ULONG count, ITEMIDLIST **items, ULONG *fetched)
++{
++    if (items && count) *items = NULL;
++    if (fetched) *fetched = 0;
++    return S_FALSE;
++}
++
++static HRESULT WINAPI EmptyEnum_Skip(IEnumIDList *iface, ULONG count)
++{
++    return S_FALSE;
++}
++
++static HRESULT WINAPI EmptyEnum_Reset(IEnumIDList *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI EmptyEnum_Clone(IEnumIDList *iface, IEnumIDList **clone)
++{
++    *clone = iface;
++    return S_OK;
++}
++
++static const IEnumIDListVtbl EmptyEnumVtbl =
++{
++    EmptyEnum_QueryInterface,
++    EmptyEnum_AddRef,
++    EmptyEnum_Release,
++    EmptyEnum_Next,
++    EmptyEnum_Skip,
++    EmptyEnum_Reset,
++    EmptyEnum_Clone
++};
++
++static IEnumIDList EmptyEnum = { &EmptyEnumVtbl };
++
++/*
++ * The folder
++ */
++
++static HRESULT WINAPI InternetFolder_QueryInterface(IShellFolder2 *iface, REFIID riid, void **ppv)
++{
++    InternetFolder *This = impl_from_IShellFolder2(iface);
++
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IShellFolder) ||
++        IsEqualGUID(riid, &IID_IShellFolder2))
++        *ppv = &This->IShellFolder2_iface;
++    else if (IsEqualGUID(riid, &IID_IPersist) || IsEqualGUID(riid, &IID_IPersistFolder) ||
++             IsEqualGUID(riid, &IID_IPersistFolder2))
++        *ppv = &This->IPersistFolder2_iface;
++    else
++    {
++        TRACE("(%p)->(%s) not supported\n", This, debugstr_guid(riid));
++        *ppv = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef((IUnknown *)*ppv);
++    return S_OK;
++}
++
++static ULONG WINAPI InternetFolder_AddRef(IShellFolder2 *iface)
++{
++    return InterlockedIncrement(&impl_from_IShellFolder2(iface)->ref);
++}
++
++static ULONG WINAPI InternetFolder_Release(IShellFolder2 *iface)
++{
++    InternetFolder *This = impl_from_IShellFolder2(iface);
++    LONG ref = InterlockedDecrement(&This->ref);
++
++    if (!ref)
++    {
++        CoTaskMemFree(This->pidl);
++        free(This);
++        InterlockedDecrement(&module_ref);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI InternetFolder_GetAttributesOf(IShellFolder2 *iface, UINT count, const ITEMIDLIST **items,
++                                                     SFGAOF *attributes)
++{
++    SFGAOF result;
++    UINT i;
++
++    TRACE("(%p)->(%u %p %#lx)\n", iface, count, items, *attributes);
++
++    if (!count)
++    {
++        *attributes &= SFGAO_FOLDER | SFGAO_CANLINK;
++        return S_OK;
++    }
++
++    result = SFGAO_BROWSABLE | SFGAO_STREAM | SFGAO_CANLINK;
++    for (i = 0; i < count; i++)
++    {
++        const struct url_item *item = get_item(items[i]);
++
++        if (!item) return E_INVALIDARG;
++        if ((*attributes & SFGAO_STREAM) && !has_protocol_handler(item->url)) result &= ~SFGAO_STREAM;
++    }
++    *attributes &= result;
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolder_ParseDisplayName(IShellFolder2 *iface, HWND hwnd, IBindCtx *ctx, WCHAR *name,
++                                                      ULONG *eaten, ITEMIDLIST **pidl, ULONG *attributes)
++{
++    const WCHAR *fragment;
++    PARSEDURLW parsed;
++    WCHAR *url, *cut;
++    DWORD len;
++    HRESULT hres;
++
++    TRACE("(%p)->(%p %p %s %p %p %p)\n", iface, hwnd, ctx, debugstr_w(name), eaten, pidl, attributes);
++
++    if (!pidl) return E_INVALIDARG;
++    *pidl = NULL;
++    parsed.cbSize = sizeof(parsed);
++    if (!name || FAILED(ParseURLW(name, &parsed))) return E_INVALIDARG;
++    if (parsed.nScheme == URL_SCHEME_FILE) return E_FAIL;
++
++    len = lstrlenW(name) * 3 + 2;
++    if (!(url = malloc(len * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++    if (parsed.nScheme != URL_SCHEME_HTTP && parsed.nScheme != URL_SCHEME_HTTPS &&
++        parsed.nScheme != URL_SCHEME_FTP && parsed.nScheme != URL_SCHEME_GOPHER)
++        lstrcpyW(url, name); /* mailto:, res:, mk: ... stay as they are */
++    else if (FAILED(hres = UrlCanonicalizeW(name, url, &len, URL_ESCAPE_SPACES_ONLY)))
++    {
++        free(url);
++        return hres;
++    }
++
++    /* the item's names leave the "#..." out */
++    if ((fragment = UrlGetLocationW(name)))
++    {
++        if ((cut = wcschr(url, '#'))) *cut = 0;
++        else fragment = NULL;
++    }
++    *pidl = create_item(url, fragment);
++    free(url);
++    if (!*pidl) return E_OUTOFMEMORY;
++    if (attributes && *attributes)
++        IShellFolder2_GetAttributesOf(iface, 1, (const ITEMIDLIST **)pidl, attributes);
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolder_EnumObjects(IShellFolder2 *iface, HWND hwnd, SHCONTF flags, IEnumIDList **ret)
++{
++    TRACE("(%p)->(%p %#lx %p)\n", iface, hwnd, flags, ret);
++
++    *ret = &EmptyEnum;
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolder_BindToObject(IShellFolder2 *iface, const ITEMIDLIST *pidl, IBindCtx *ctx,
++                                                  REFIID riid, void **ppv)
++{
++    TRACE("(%p)->(%p %p %s %p)\n", iface, pidl, ctx, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI InternetFolder_BindToStorage(IShellFolder2 *iface, const ITEMIDLIST *pidl, IBindCtx *ctx,
++                                                   REFIID riid, void **ppv)
++{
++    TRACE("(%p)->(%p %p %s %p)\n", iface, pidl, ctx, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI InternetFolder_CompareIDs(IShellFolder2 *iface, LPARAM lparam, const ITEMIDLIST *pidl1,
++                                                const ITEMIDLIST *pidl2)
++{
++    const struct url_item *item1 = get_item(pidl1), *item2 = get_item(pidl2);
++    int result;
++
++    if (!item1 || !item2) return E_INVALIDARG;
++    result = wcscmp(item2->url, item1->url);
++    return MAKE_HRESULT(SEVERITY_SUCCESS, 0, (USHORT)(result > 0 ? 1 : result < 0 ? -1 : 0));
++}
++
++static HRESULT WINAPI InternetFolder_CreateViewObject(IShellFolder2 *iface, HWND hwnd, REFIID riid, void **ppv)
++{
++    TRACE("(%p)->(%p %s %p)\n", iface, hwnd, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if (IsEqualGUID(riid, &IID_IShellView))
++    {
++        SFV_CREATE create = { sizeof(create), (IShellFolder *)iface };
++        return SHCreateShellFolderView(&create, (IShellView **)ppv);
++    }
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI InternetFolder_GetUIObjectOf(IShellFolder2 *iface, HWND hwnd, UINT count,
++                                                   const ITEMIDLIST **items, REFIID riid, UINT *reserved, void **ppv)
++{
++    InternetFolder *This = impl_from_IShellFolder2(iface);
++    const struct url_item *item;
++
++    TRACE("(%p)->(%p %u %p %s %p)\n", This, hwnd, count, items, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if (!count || !(item = get_item(items[0]))) return E_INVALIDARG;
++
++    if (IsEqualGUID(riid, &IID_IContextMenu))
++    {
++        DEFCONTEXTMENU menu = { hwnd };
++        HKEY key = open_scheme_key(item->url);
++        HRESULT hres;
++
++        menu.pidlFolder = This->pidl;
++        menu.psf = (IShellFolder *)iface;
++        menu.cidl = count;
++        menu.apidl = items;
++        menu.cKeys = key ? 1 : 0;
++        menu.aKeys = &key;
++        hres = SHCreateDefaultContextMenu(&menu, riid, ppv);
++        if (key) RegCloseKey(key);
++        return hres;
++    }
++    if (IsEqualGUID(riid, &IID_IDataObject))
++        return SHCreateDataObject(This->pidl, count, items, NULL, riid, ppv);
++    if (IsEqualGUID(riid, &IID_IExtractIconW) || IsEqualGUID(riid, &IID_IExtractIconA))
++        return count == 1 ? create_icon(item, riid, ppv) : E_NOINTERFACE;
++    if (IsEqualGUID(riid, &IID_IQueryAssociations))
++    {
++        WCHAR scheme[64];
++        HRESULT hres;
++
++        if (FAILED(hres = AssocCreate(CLSID_QueryAssociations, riid, ppv))) return hres;
++        if (get_scheme(item->url, scheme, ARRAY_SIZE(scheme)))
++            IQueryAssociations_Init((IQueryAssociations *)*ppv, 0, scheme, NULL, hwnd);
++        return S_OK;
++    }
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI InternetFolder_GetDisplayNameOf(IShellFolder2 *iface, const ITEMIDLIST *pidl, SHGDNF flags,
++                                                      STRRET *name)
++{
++    const struct url_item *item = get_item(pidl);
++    const WCHAR *fragment;
++    size_t len;
++
++    TRACE("(%p)->(%p %#lx %p)\n", iface, pidl, flags, name);
++
++    if (!item) return E_INVALIDARG;
++    name->uType = STRRET_WSTR;
++
++    /* Windows leaves the "#..." part out here too, and its shell and Internet
++     * Explorer take it from the item. The program that opens the address here
++     * gets this name. */
++    if ((flags & (SHGDN_FORPARSING | SHGDN_FORADDRESSBAR | SHGDN_INFOLDER)) == SHGDN_FORPARSING &&
++        (fragment = get_fragment(item)))
++    {
++        len = lstrlenW(item->url) + lstrlenW(fragment) + 1;
++        if (!(name->pOleStr = CoTaskMemAlloc(len * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++        lstrcpyW(name->pOleStr, item->url);
++        lstrcatW(name->pOleStr, fragment);
++        return S_OK;
++    }
++    return SHStrDupW(item->url, &name->pOleStr);
++}
++
++static HRESULT WINAPI InternetFolder_SetNameOf(IShellFolder2 *iface, HWND hwnd, const ITEMIDLIST *pidl,
++                                               const WCHAR *name, SHGDNF flags, ITEMIDLIST **ret)
++{
++    return E_FAIL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDefaultSearchGUID(IShellFolder2 *iface, GUID *guid)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_EnumSearches(IShellFolder2 *iface, IEnumExtraSearch **ret)
++{
++    *ret = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDefaultColumn(IShellFolder2 *iface, DWORD reserved, ULONG *sort,
++                                                      ULONG *display)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDefaultColumnState(IShellFolder2 *iface, UINT column, SHCOLSTATEF *state)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDetailsEx(IShellFolder2 *iface, const ITEMIDLIST *pidl,
++                                                  const SHCOLUMNID *column, VARIANT *value)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_GetDetailsOf(IShellFolder2 *iface, const ITEMIDLIST *pidl, UINT column,
++                                                  SHELLDETAILS *details)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InternetFolder_MapColumnToSCID(IShellFolder2 *iface, UINT column, SHCOLUMNID *id)
++{
++    return E_NOTIMPL;
++}
++
++static const IShellFolder2Vtbl InternetFolderVtbl =
++{
++    InternetFolder_QueryInterface,
++    InternetFolder_AddRef,
++    InternetFolder_Release,
++    InternetFolder_ParseDisplayName,
++    InternetFolder_EnumObjects,
++    InternetFolder_BindToObject,
++    InternetFolder_BindToStorage,
++    InternetFolder_CompareIDs,
++    InternetFolder_CreateViewObject,
++    InternetFolder_GetAttributesOf,
++    InternetFolder_GetUIObjectOf,
++    InternetFolder_GetDisplayNameOf,
++    InternetFolder_SetNameOf,
++    InternetFolder_GetDefaultSearchGUID,
++    InternetFolder_EnumSearches,
++    InternetFolder_GetDefaultColumn,
++    InternetFolder_GetDefaultColumnState,
++    InternetFolder_GetDetailsEx,
++    InternetFolder_GetDetailsOf,
++    InternetFolder_MapColumnToSCID
++};
++
++static HRESULT WINAPI InternetFolderPersist_QueryInterface(IPersistFolder2 *iface, REFIID riid, void **ppv)
++{
++    return IShellFolder2_QueryInterface(&impl_from_IPersistFolder2(iface)->IShellFolder2_iface, riid, ppv);
++}
++
++static ULONG WINAPI InternetFolderPersist_AddRef(IPersistFolder2 *iface)
++{
++    return IShellFolder2_AddRef(&impl_from_IPersistFolder2(iface)->IShellFolder2_iface);
++}
++
++static ULONG WINAPI InternetFolderPersist_Release(IPersistFolder2 *iface)
++{
++    return IShellFolder2_Release(&impl_from_IPersistFolder2(iface)->IShellFolder2_iface);
++}
++
++static HRESULT WINAPI InternetFolderPersist_GetClassID(IPersistFolder2 *iface, CLSID *clsid)
++{
++    *clsid = CLSID_Internet;
++    return S_OK;
++}
++
++static HRESULT WINAPI InternetFolderPersist_Initialize(IPersistFolder2 *iface, const ITEMIDLIST *pidl)
++{
++    InternetFolder *This = impl_from_IPersistFolder2(iface);
++
++    TRACE("(%p)->(%p)\n", This, pidl);
++
++    CoTaskMemFree(This->pidl);
++    This->pidl = pidl ? ILClone(pidl) : NULL;
++    return !pidl || This->pidl ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI InternetFolderPersist_GetCurFolder(IPersistFolder2 *iface, ITEMIDLIST **pidl)
++{
++    InternetFolder *This = impl_from_IPersistFolder2(iface);
++
++    *pidl = NULL;
++    if (!This->pidl) return S_FALSE;
++    return (*pidl = ILClone(This->pidl)) ? S_OK : E_OUTOFMEMORY;
++}
++
++static const IPersistFolder2Vtbl InternetFolderPersistVtbl =
++{
++    InternetFolderPersist_QueryInterface,
++    InternetFolderPersist_AddRef,
++    InternetFolderPersist_Release,
++    InternetFolderPersist_GetClassID,
++    InternetFolderPersist_Initialize,
++    InternetFolderPersist_GetCurFolder
++};
++
++HRESULT WINAPI InternetFolder_Create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **ppv)
++{
++    InternetFolder *folder;
++    HRESULT hres;
++
++    TRACE("(%p %s %p)\n", outer, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    if (!(folder = calloc(1, sizeof(*folder)))) return E_OUTOFMEMORY;
++    folder->IShellFolder2_iface.lpVtbl = &InternetFolderVtbl;
++    folder->IPersistFolder2_iface.lpVtbl = &InternetFolderPersistVtbl;
++    folder->ref = 1;
++    InterlockedIncrement(&module_ref);
++
++    hres = IShellFolder2_QueryInterface(&folder->IShellFolder2_iface, riid, ppv);
++    IShellFolder2_Release(&folder->IShellFolder2_iface);
++    return hres;
++}

@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wineboot: an update of the prefix before a logon starts no programs
+
+Purpose: the first logon after Wine or win4wine was updated.
+Wine before: the update started the programs of the Run keys and the Startup folder. One
+that stays, like the SysTray.Exe of Windows NT 4.0, kept the server from ending: the
+logon waited two minutes and failed.
+Change: with a shell of win4wine, which starts these programs itself, an update leaves
+them alone. WIN4WINE_HIDE_UPDATE leaves out the box that says that the configuration is
+being updated: session/supervisor.c sets it, as the Welcome screen is there.
+Evidence: the first logon of Windows NT 4.0 after an update takes 16 seconds.
+Scope: sessions with a shell of win4wine (win4wine_external_shell()).
+---
+ programs/wineboot/wineboot.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index f8d3c49..0e92c81 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1721,7 +1721,8 @@ static void update_wineprefix( BOOL force )
+ 
+         if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
+         {
+-            HWND hwnd = show_wait_window();
++            /* win4wine: at a logon the Welcome screen is there instead */
++            HWND hwnd = _wgetenv( L"WIN4WINE_HIDE_UPDATE" ) ? 0 : show_wait_window();
+             for (;;)
+             {
+                 if (process)
+@@ -1742,7 +1743,7 @@ static void update_wineprefix( BOOL force )
+                     process = start_rundll32( inf_path, L"Wow64Install", machines[count].Machine );
+                 count++;
+             }
+-            DestroyWindow( hwnd );
++            if (hwnd) DestroyWindow( hwnd );
+         }
+         install_root_pnp_devices();
+         update_user_profile();
+@@ -2064,7 +2065,9 @@ int __cdecl main( int argc, char *argv[] )
+ 
+     ProcessRunKeys( HKEY_LOCAL_MACHINE, L"RunOnce", TRUE, TRUE );
+ 
+-    if (!init && !restart)
++    /* win4wine: the shell starts these at every logon. An update of the prefix before that must not:
++     * a program that stays, like NT 4's SysTray.Exe, would keep the update from ending. */
++    if (!init && !restart && !(update && win4wine_external_shell()))
+     {
+         ProcessRunKeys( HKEY_LOCAL_MACHINE, L"Run", FALSE, FALSE );
+         ProcessRunKeys( HKEY_CURRENT_USER, L"Run", FALSE, FALSE );

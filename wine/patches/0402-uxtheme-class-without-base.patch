@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: a format 4 theme's class without a base inherits nothing
+
+Purpose: Windows Vista's aero.msstyles.
+Windows behavior: BCMAP names each class's base, -1 for none. A class such as
+an application's variant of another class then has only its own properties and
+the theme's global ones.
+Wine before: a class with -1 was skipped, and so kept Wine's rule for older
+themes: "App::Class" inherits from "Class". The parts of that class hid what
+the variant defines for the class as a whole.
+Change: such an application class has the globals as its only base.
+Evidence: the text of Vista's taskbar buttons and the Start button are drawn
+as the theme defines them. Windows 7's desktop, Start menu, Control Panel and
+Computer look as before.
+Scope: themes with a BCMAP (Windows Vista's and 7's).
+---
+ dlls/uxtheme/msstyles.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index fda2f0a..2bd934d 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -2382,8 +2382,15 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
+         {
+             PTHEME_CLASS base, c;
+ 
+-            if (bases[i] < 0 || bases[i] == i || first + bases[i] >= count) continue;
++            if (bases[i] == i || first + bases[i] >= count) continue;
+             parse_app_class_name(names[first + i], app, name);
++            if (bases[i] < 0)
++            {
++                /* no base: not even the class of the same name, whose parts
++                 * would hide what this one defines for the whole class */
++                if (*app && (cls = MSSTYLES_FindClass(tf, app, name))) cls->overrides = globals;
++                continue;
++            }
+             cls = MSSTYLES_AddClass(tf, app, name);
+             parse_app_class_name(names[first + bases[i]], app, name);
+             base = MSSTYLES_AddClass(tf, app, name);

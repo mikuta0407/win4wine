@@ -1,0 +1,567 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] magnification, user32, winex11: the lens and the full screen of Magnifier
+
+Purpose: all views of Magnifier on Windows Vista to 10; 0113 had the docked
+one.
+Windows behavior: the full screen is enlarged round the pointer, with or
+without inverted colours, by MagSetFullscreenTransform or, on Windows 7, by
+functions of user32.dll; MagUninitialize ends it. A lens is a window of the
+class Magnifier that shows what is beneath it: the source's corner plus the
+transform's offset, and an empty source starts at the screen's corner.
+Wine before: the full screen and the lens did nothing, and the docked view did
+not have the pointer.
+Change: the magnifier's process asks the compositor for the scale
+(_WIN4WINE_MAGNIFICATION), and for the screen beneath a lens
+(_WIN4WINE_THUMBNAILS).
+Evidence: the calls and pictures of Magnifier on Windows Vista, 7, 8.1 and 10
+and here.
+Scope: sessions with win4wine's compositor. The full screen follows the
+pointer only, not the keyboard's focus.
+---
+ dlls/magnification/Makefile.in        |   2 +-
+ dlls/magnification/magnification.spec |  14 ++--
+ dlls/magnification/main.c             | 215 ++++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/user32/bands.c                   |  41 +++++++++
+ dlls/user32/user32.spec               |   4 +-
+ dlls/winex11.drv/window.c             |   8 ++-
+ dlls/winex11.drv/x11drv.h             |   1 +
+ dlls/winex11.drv/x11drv_main.c        |   1 +
+ include/wine/glass.h                  |  17 ++++-
+ 9 files changed, 280 insertions(+), 23 deletions(-)
+
+diff --git a/dlls/magnification/Makefile.in b/dlls/magnification/Makefile.in
+index bdff4e4..c29d5aa 100644
+--- a/dlls/magnification/Makefile.in
++++ b/dlls/magnification/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = magnification.dll
+-IMPORTS   = user32 gdi32
++IMPORTS   = user32 gdi32 advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+diff --git a/dlls/magnification/magnification.spec b/dlls/magnification/magnification.spec
+index 3a67f87..d5cb33a 100644
+--- a/dlls/magnification/magnification.spec
++++ b/dlls/magnification/magnification.spec
+@@ -1,22 +1,22 @@
+ @ stub MagSetFullscreenUseBitmapSmoothing
+ @ stub MagSetLensUseBitmapSmoothing
+ @ stub MagGetColorEffect
+-@ stub MagGetFullscreenColorEffect
+-@ stub MagGetFullscreenTransform
++@ stdcall MagGetFullscreenColorEffect(ptr)
++@ stdcall MagGetFullscreenTransform(ptr ptr ptr)
+ @ stub MagGetImageScalingCallback
+-@ stub MagGetInputTransform
++@ stdcall MagGetInputTransform(ptr ptr ptr)
+ @ stub MagGetWindowFilterList
+ @ stdcall MagGetWindowSource(long ptr)
+ @ stdcall MagGetWindowTransform(long ptr)
+ @ stdcall MagInitialize()
+ @ stub MagSetColorEffect
+-@ stub MagSetFullscreenColorEffect
+-@ stub MagSetFullscreenTransform
++@ stdcall MagSetFullscreenColorEffect(ptr)
++@ stdcall MagSetFullscreenTransform(float long long)
+ @ stub MagSetImageScalingCallback
+-@ stub MagSetInputTransform
++@ stdcall MagSetInputTransform(long ptr ptr)
+ @ stub MagSetWindowFilterList
+ @ stdcall -arch=win32 MagSetWindowSource(long long long long long)
+ @ stdcall -arch=win64 MagSetWindowSource(long ptr)
+ @ stdcall MagSetWindowTransform(long ptr)
+-@ stub MagShowSystemCursor
++@ stdcall MagShowSystemCursor(long)
+ @ stdcall MagUninitialize()
+diff --git a/dlls/magnification/main.c b/dlls/magnification/main.c
+index e72847b..bffc142 100644
+--- a/dlls/magnification/main.c
++++ b/dlls/magnification/main.c
+@@ -17,13 +17,16 @@
+  */
+ 
+ #include <stdarg.h>
++#include <math.h>
+ 
+ #include "windef.h"
+ #include "winbase.h"
+ #include "wingdi.h"
+ #include "winuser.h"
++#include "winreg.h"
+ 
+ #include "wine/debug.h"
++#include "wine/glass.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(magnification);
+ 
+@@ -32,7 +35,11 @@
+  * rectangle scaled by its transform. Windows composes it in win32k (or
+  * the DWM); here it reads the screen through a screen DC and stretches
+  * it, again on every MagSetWindowSource and on a timer, so a picture that
+- * changes under a still pointer changes in the magnifier too. */
++ * changes under a still pointer changes in the magnifier too.
++ *
++ * win4wine's compositor enlarges what lies beneath the magnifier's window
++ * itself, as Windows' does (draw_lens() in bridge-wm/glass.c); nothing is
++ * painted here then. */
+ 
+ typedef struct tagMAGTRANSFORM
+ {
+@@ -52,11 +59,44 @@
+ {
+     RECT source;
+     MAGTRANSFORM transform;
++    HWND root;          /* the window that the compositor shows the picture in */
++    struct set_thumbnails lens;
+ };
+ 
++typedef struct tagMAGCOLOREFFECT
++{
++    float transform[5][5];
++} MAGCOLOREFFECT, *PMAGCOLOREFFECT;
++
++/* user32 */
++BOOL WINAPI SetMagnificationDesktopColorEffect(const float *matrix);
++BOOL WINAPI SetMagnificationDesktopMagnification(double scale, INT x, INT y);
++BOOL WINAPI ShowSystemCursor(BOOL show);
++
+ static HINSTANCE instance;
+ static LONG initialized;
+ 
++/* What the whole screen shows (Windows 8 and later) */
++static struct
++{
++    float level;
++    int x, y;
++    MAGCOLOREFFECT colors;
++    BOOL input;
++    RECT source, dest;
++} fullscreen =
++{
++    1.0f, 0, 0,
++    {{{ 1, 0, 0, 0, 0 }, { 0, 1, 0, 0, 0 }, { 0, 0, 1, 0, 0 }, { 0, 0, 0, 1, 0 }, { 0, 0, 0, 0, 1 }}}
++};
++
++static BOOL is_initialized(void)
++{
++    if (initialized) return TRUE;
++    SetLastError(ERROR_INVALID_FUNCTION);
++    return FALSE;
++}
++
+ static struct magnifier *get_magnifier(HWND hwnd)
+ {
+     WCHAR name[ARRAY_SIZE(magnifier_class) + 1];
+@@ -95,6 +135,22 @@
+     return result;
+ }
+ 
++/* What the magnifier shows of the screen: from the source's corner on, moved by the transform's
++ * offset, as much as fits. Without a source it is the screen's corner; Magnify.exe's lens only
++ * sets the offset. */
++static void get_shown(HWND hwnd, const struct magnifier *mag, float *scale_x, float *scale_y, RECT *shown)
++{
++    RECT client;
++
++    GetClientRect(hwnd, &client);
++    *scale_x = mag->transform.v[0][0] > 0 ? mag->transform.v[0][0] : 1;
++    *scale_y = mag->transform.v[1][1] > 0 ? mag->transform.v[1][1] : 1;
++    shown->left = mag->source.left - (int)floorf(mag->transform.v[0][2] / *scale_x + 0.5f);
++    shown->top = mag->source.top - (int)floorf(mag->transform.v[1][2] / *scale_y + 0.5f);
++    shown->right = shown->left + (int)(client.right / *scale_x + 0.5f);
++    shown->bottom = shown->top + (int)(client.bottom / *scale_y + 0.5f);
++}
++
+ static void draw_cursor(HDC hdc, const RECT *source, float scale_x, float scale_y)
+ {
+     CURSORINFO info = {sizeof(info)};
+@@ -125,9 +181,8 @@
+ 
+     GetClientRect(hwnd, &client);
+     if (!mag || IsRectEmpty(&client)) return;
+-    scale_x = mag->transform.v[0][0] > 0 ? mag->transform.v[0][0] : 1;
+-    scale_y = mag->transform.v[1][1] > 0 ? mag->transform.v[1][1] : 1;
+-    source = visible_source(hwnd, &mag->source);
++    get_shown(hwnd, mag, &scale_x, &scale_y, &source);
++    source = visible_source(hwnd, &source);
+     style = GetWindowLongW(hwnd, GWL_STYLE);
+ 
+     memory = CreateCompatibleDC(hdc);
+@@ -150,6 +205,59 @@
+     DeleteDC(memory);
+ }
+ 
++static BOOL send_lens(HWND root, struct set_thumbnails *lens)
++{
++    BOOL ret = FALSE;
++    HDC hdc;
++
++    lens->code = GLASS_X11DRV_SET_THUMBNAILS;
++    lens->hwnd = HandleToUlong(root);
++    if ((hdc = GetDC(root)))
++    {
++        ret = ExtEscape(hdc, GLASS_X11DRV_ESCAPE, sizeof(*lens), (const char *)lens, 0, NULL) > 0;
++        ReleaseDC(root, hdc);
++    }
++    return ret;
++}
++
++static void remove_lens(struct magnifier *mag)
++{
++    if (!mag->root) return;
++    mag->lens.count = 0;
++    send_lens(mag->root, &mag->lens);
++    mag->root = 0;
++}
++
++/* Tell the compositor what the magnifier shows now; FALSE when there is none */
++static BOOL update_lens(HWND hwnd, struct magnifier *mag)
++{
++    float scale_x, scale_y;
++    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
++    HWND root = GetAncestor(hwnd, GA_ROOT);
++    struct set_thumbnails lens = {0};
++
++    if (!win4wine_composited()) return FALSE;
++    if (!root || !IsWindowVisible(hwnd))
++    {
++        remove_lens(mag);
++        return TRUE;
++    }
++    lens.count = 1;
++    GetClientRect(hwnd, &lens.items[0].dest);
++    get_shown(hwnd, mag, &scale_x, &scale_y, &lens.items[0].part);
++    MapWindowPoints(hwnd, root, (POINT *)&lens.items[0].dest, 2);
++    lens.items[0].native = THUMBNAIL_SCREEN;
++    lens.items[0].opacity = 255;
++    if (style & MS_INVERTCOLORS) lens.items[0].client |= THUMBNAIL_INVERT;
++    if (style & MS_SHOWMAGNIFIEDCURSOR) lens.items[0].client |= THUMBNAIL_POINTER;
++    if (mag->root == root && !memcmp(lens.items, mag->lens.items, sizeof(lens.items))) return TRUE;
++    if (mag->root != root) remove_lens(mag);
++    if (!send_lens(root, &lens)) return FALSE;
++    mag->root = root;
++    mag->lens = lens;
++    return TRUE;
++}
++
+ static LRESULT WINAPI magnifier_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+ {
+     struct magnifier *mag;
+@@ -167,18 +275,23 @@
+         SetTimer(hwnd, REFRESH_TIMER, REFRESH_MS, NULL);
+         return 0;
+     case WM_TIMER:
+-        if (wparam == REFRESH_TIMER && IsWindowVisible(hwnd)) InvalidateRect(hwnd, NULL, FALSE);
++        if (wparam == REFRESH_TIMER && (mag = get_magnifier(hwnd)) && !update_lens(hwnd, mag) && IsWindowVisible(hwnd))
++            InvalidateRect(hwnd, NULL, FALSE);
+         return 0;
+     case WM_ERASEBKGND:
+         return 1;
+     case WM_PAINT:
+         hdc = BeginPaint(hwnd, &ps);
+-        paint(hwnd, hdc);
++        if ((mag = get_magnifier(hwnd)) && update_lens(hwnd, mag))
++            FillRect(hdc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
++        else
++            paint(hwnd, hdc);
+         EndPaint(hwnd, &ps);
+         return 0;
+     case WM_NCDESTROY:
+         KillTimer(hwnd, REFRESH_TIMER);
+-        free(get_magnifier(hwnd));
++        if ((mag = get_magnifier(hwnd))) remove_lens(mag);
++        free(mag);
+         SetWindowLongPtrW(hwnd, 0, 0);
+         break;
+     }
+@@ -202,7 +315,8 @@
+     name = name ? name + 1 : path;
+     if (wcsicmp(name, L"magnify.exe")) return;
+     if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job) return;
+-    if (!(job = CreateJobObjectW(NULL, NULL))) return;
++    /* Windows 8's and later look for this one, winlogon's */
++    if (!(job = CreateJobObjectW(NULL, L"WinlogonAccess"))) return;
+     /* The handle stays open: the job lives as long as the process. */
+     if (!AssignProcessToJobObject(job, GetCurrentProcess()))
+     {
+@@ -246,10 +360,89 @@
+ {
+     TRACE("\n");
+     if (initialized > 0 && !InterlockedDecrement(&initialized))
++    {
+         UnregisterClassW(magnifier_class, instance);
++        /* also what was set through user32: Windows 7's Magnifier leaves its full screen view so */
++        fullscreen.level = 1.0f;
++        fullscreen.colors.transform[0][0] = 1.0f;
++        SetMagnificationDesktopMagnification(1.0, 0, 0);
++        SetMagnificationDesktopColorEffect(&fullscreen.colors.transform[0][0]);
++    }
++    return TRUE;
++}
++
++BOOL WINAPI MagSetFullscreenTransform(float level, int x, int y)
++{
++    TRACE("%f %d,%d\n", level, x, y);
++
++    if (!is_initialized()) return FALSE;
++    if (!SetMagnificationDesktopMagnification(level, x, y)) return FALSE;
++    fullscreen.level = level;
++    fullscreen.x = x;
++    fullscreen.y = y;
++    return TRUE;
++}
++
++BOOL WINAPI MagGetFullscreenTransform(float *level, int *x, int *y)
++{
++    TRACE("%p %p %p\n", level, x, y);
++
++    if (!is_initialized() || !level || !x || !y) return FALSE;
++    *level = fullscreen.level;
++    *x = fullscreen.x;
++    *y = fullscreen.y;
+     return TRUE;
+ }
+ 
++BOOL WINAPI MagSetFullscreenColorEffect(MAGCOLOREFFECT *effect)
++{
++    TRACE("%p\n", effect);
++
++    if (!is_initialized() || !effect) return FALSE;
++    if (!SetMagnificationDesktopColorEffect(&effect->transform[0][0])) return FALSE;
++    fullscreen.colors = *effect;
++    return TRUE;
++}
++
++BOOL WINAPI MagGetFullscreenColorEffect(MAGCOLOREFFECT *effect)
++{
++    TRACE("%p\n", effect);
++
++    if (!is_initialized() || !effect) return FALSE;
++    *effect = fullscreen.colors;
++    return TRUE;
++}
++
++/* For touch and pens; the mouse needs none, for the point under it is always seen there. */
++BOOL WINAPI MagSetInputTransform(BOOL enabled, RECT *source, RECT *dest)
++{
++    TRACE("%d %s %s\n", enabled, wine_dbgstr_rect(source), wine_dbgstr_rect(dest));
++
++    if (!is_initialized()) return FALSE;
++    fullscreen.input = enabled;
++    if (source) fullscreen.source = *source;
++    if (dest) fullscreen.dest = *dest;
++    return TRUE;
++}
++
++BOOL WINAPI MagGetInputTransform(BOOL *enabled, RECT *source, RECT *dest)
++{
++    TRACE("%p %p %p\n", enabled, source, dest);
++
++    if (!is_initialized() || !enabled || !source || !dest) return FALSE;
++    *enabled = fullscreen.input;
++    *source = fullscreen.source;
++    *dest = fullscreen.dest;
++    return TRUE;
++}
++
++BOOL WINAPI MagShowSystemCursor(BOOL show)
++{
++    TRACE("%d\n", show);
++
++    return is_initialized() && ShowSystemCursor(show);
++}
++
+ BOOL WINAPI MagSetWindowSource(HWND hwnd, RECT rect)
+ {
+     struct magnifier *mag = get_magnifier(hwnd);
+@@ -257,7 +450,7 @@
+     TRACE("%p %s\n", hwnd, wine_dbgstr_rect(&rect));
+     if (!mag) return FALSE;
+     mag->source = rect;
+-    InvalidateRect(hwnd, NULL, FALSE);
++    if (!update_lens(hwnd, mag)) InvalidateRect(hwnd, NULL, FALSE);
+     return TRUE;
+ }
+ 
+@@ -276,9 +469,9 @@
+ 
+     TRACE("%p %p\n", hwnd, transform);
+     if (!mag || !transform) return FALSE;
+-    TRACE("scale %f %f\n", transform->v[0][0], transform->v[1][1]);
++    TRACE("scale %f %f, offset %f %f\n", transform->v[0][0], transform->v[1][1], transform->v[0][2], transform->v[1][2]);
+     mag->transform = *transform;
+-    InvalidateRect(hwnd, NULL, FALSE);
++    if (!update_lens(hwnd, mag)) InvalidateRect(hwnd, NULL, FALSE);
+     return TRUE;
+ }
+ 
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 7add5da..0e20101 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -22,6 +22,10 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
++/* What the whole screen is magnified by, 65536 for 1, and whether its colours are inverted */
++static UINT magnification = 65536;
++static BOOL magnification_inverts;
++
+ #define ZBID_DESKTOP 1
+ 
+ struct ui_context { DWORD context, flags; };
+@@ -435,6 +439,43 @@
+ }
+ 
+ /***********************************************************************
++ *              SetMagnificationDesktopMagnification   (USER32.@)
++ *
++ * Undocumented; Windows 7's Magnifier. The session's compositor magnifies round
++ * the pointer: the place that is asked for would need the server to move the
++ * pointer elsewhere than where it is seen.
++ */
++BOOL WINAPI SetMagnificationDesktopMagnification( double scale, INT x, INT y )
++{
++    TRACE( "%f %d,%d\n", scale, x, y );
++
++    if (!(scale >= 1.0 && scale <= 4096.0))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    /* another process may be magnifying */
++    if (scale == 1.0 && magnification == 65536) return TRUE;
++    magnification = scale * 65536.0;
++    return win4wine_set_magnification( magnification, magnification_inverts );
++}
++
++/***********************************************************************
++ *              SetMagnificationDesktopColorEffect   (USER32.@)
++ *
++ * Undocumented; a MAGCOLOREFFECT. Inverted colours are what Magnifier uses.
++ */
++BOOL WINAPI SetMagnificationDesktopColorEffect( const float *matrix )
++{
++    TRACE( "%p\n", matrix );
++
++    if (!matrix) return FALSE;
++    if (matrix[0] >= 0 && !magnification_inverts) return TRUE;
++    magnification_inverts = matrix[0] < 0;
++    return win4wine_set_magnification( magnification, magnification_inverts );
++}
++
++/***********************************************************************
+  *              SetShellWindowEx   (USER32.@)
+  *
+  * Windows 8's Explorer draws its desktop and fills its taskbar in stages:
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index c77f3bf..2879f28 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -1054,8 +1054,8 @@
+ @ stdcall SetLastErrorEx(long long)
+ @ stdcall SetLayeredWindowAttributes(ptr long long long) NtUserSetLayeredWindowAttributes
+ @ stdcall SetLogonNotifyWindow(long long)
+-# @ stub SetMagnificationDesktopColorEffect
+-# @ stub SetMagnificationDesktopMagnification
++@ stdcall SetMagnificationDesktopColorEffect(ptr)
++@ stdcall SetMagnificationDesktopMagnification(double long long)
+ # @ stub SetMagnificationDesktopMagnifierOffsetsDWMUpdated
+ # @ stub SetMagnificationDesktopSamplingMode
+ # @ stub SetMagnificationLensCtxInformation
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 0ba1f82..02d0141 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -3135,6 +3135,12 @@
+         for (i = 0; i < thumbnails->params.count; i++)
+         {
+             RECT dest = thumbnails->params.items[i].dest, part = thumbnails->params.items[i].part;
++
++            if (thumbnails->params.items[i].native == 1 /* THUMBNAIL_SCREEN */)
++            {
++                POINT pt = virtual_screen_to_root( part.left, part.top );
++                OffsetRect( &part, pt.x - part.left, pt.y - part.top );
++            }
+             *out++ = thumbnails->params.items[i].source;
+             *out++ = thumbnails->params.items[i].native;
+             *out++ = (dest.left + x) & 0xffffffff;
+@@ -3386,7 +3392,7 @@
+         pthread_mutex_unlock( &glass_mutex );
+         values[2] = owner;
+         XChangeProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_WIN4WINE_MAGNIFICATION),
+-                         XA_CARDINAL, 32, PropModeReplace, (unsigned char *)values, 7 );
++                         XA_CARDINAL, 32, PropModeReplace, (unsigned char *)values, 3 );
+         XFlush( gdi_display );
+         return 1;
+     }
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 5ed4b2c..62462c7 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -584,6 +584,7 @@
+     XATOM__WIN4WINE_BEHIND,
+     XATOM__WIN4WINE_CLIENT,
+     XATOM__WIN4WINE_COMPOSITION,
++    XATOM__WIN4WINE_MAGNIFICATION,
+     XATOM__WIN4WINE_GLASS,
+     XATOM__WIN4WINE_GLASS_EDGE,
+     XATOM__WIN4WINE_THUMBNAILS,
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 9b81493..b4b5996 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -157,6 +157,7 @@
+     "_WIN4WINE_BEHIND",
+     "_WIN4WINE_CLIENT",
+     "_WIN4WINE_COMPOSITION",
++    "_WIN4WINE_MAGNIFICATION",
+     "_WIN4WINE_GLASS",
+     "_WIN4WINE_GLASS_EDGE",
+     "_WIN4WINE_THUMBNAILS",
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 0f25d2b..2e5aa43 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -29,6 +29,8 @@
+ #define GLASS_SET_COMPOSITION 16  /* of the whole desktop: on or off, in state, and the colours in tint, (inactive) blur and (maximized)
+                                     * count; and how Windows 7 mixes its glass, in frame */
+ 
++#define GLASS_SET_MAGNIFICATION 32  /* of the whole screen, for a magnifier: the scale in blur, 65536 for 1, and inverted colours in state */
++
+ /* Tints that stand for the user's window colour, and for that of an inactive
+  * window: the compositor knows it, and a change shows at once everywhere */
+ #define GLASS_TINT_USER     1
+@@ -87,10 +89,15 @@
+         RECT dest;          /* in the client area */
+         RECT part;          /* of the source; empty: all of it */
+         UINT opacity;       /* 0..255 */
+-        UINT client;        /* only the source's client area */
++        UINT client;        /* only the source's client area; of the screen THUMBNAIL_INVERT and _POINTER */
+     } items[1];
+ };
+ 
++/* As a native window: the screen beneath the window, enlarged. PART is on the screen then. */
++#define THUMBNAIL_SCREEN  1
++#define THUMBNAIL_INVERT  1
++#define THUMBNAIL_POINTER 2
++
+ /* The session runs the compositor */
+ static inline BOOL win4wine_compositor(void)
+ {
+@@ -141,6 +148,14 @@
+     return max( ret, 0 );
+ }
+ 
++/* Magnify the whole screen, round the pointer. It ends with this process. */
++static inline BOOL win4wine_set_magnification( UINT scale, BOOL invert )
++{
++    struct set_glass params = { .set = GLASS_SET_MAGNIFICATION, .blur = scale, .state = invert };
++
++    return win4wine_composited() && win4wine_set_glass( GetDesktopWindow(), &params, sizeof(params) );
++}
++
+ /* Windows 8's glass is a flat colour: its shell runs as Windows 7's, with this version */
+ static inline BOOL win4wine_flat_glass(void)
+ {
