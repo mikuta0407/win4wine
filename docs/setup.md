@@ -258,7 +258,7 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # 次回起動時か�
 ## Docker
 
 > [!NOTE]
-> 実験的な機能です。コンテナで動作を確認したのは ReactOS のシェルだけです。
+> 実験的な機能です。コンテナで動作を確認したのは ReactOS と XP のシェルだけです。
 
 [Dockerfile](../Dockerfile) を使うと、Docker（23 以降）だけで win4wine をビルドできます。Wine の最初のビルドには時間がかかります（4 コアで 30 分）。2 回目からは、変わった部分だけをコンパイルします。
 
