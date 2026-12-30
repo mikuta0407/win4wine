@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 10 Shell (Wine, X11)
+Comment=Windows 10's desktop on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows10-shell-session
+TryExec=/usr/local/bin/windows10-shell-session
+Type=Application
+DesktopNames=Windows10-Shell;

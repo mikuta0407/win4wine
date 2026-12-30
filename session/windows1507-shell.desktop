@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 10 1507 Shell (Wine, X11)
+Comment=Windows 10 1507's desktop on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows1507-shell-session
+TryExec=/usr/local/bin/windows1507-shell-session
+Type=Application
+DesktopNames=Windows1507-Shell;
