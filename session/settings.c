@@ -50,6 +50,9 @@
  * The page keeps the values in the registry (Software\win4wine\Input); a kind
  * without one is left as the Linux system has it.
  *
+ * Taps of a touchpad click: libinput has them off, labwc turns them on by
+ * itself. On X they are turned on at logon and with input-again.
+ *
  * On X a device that is connected later has the X server's defaults: what was
  * applied last is kept in the user's runtime directory, and the supervisor
  * runs input-again. (user.reg is no source for it: Wine writes it with a delay.)
@@ -683,13 +686,14 @@ static GHashTable *x_properties(const char *device)
 }
 
 #define NATURAL "libinput Natural Scrolling Enabled"
+#define TAPPING "libinput Tapping Enabled"
 
 /* The value of SCROLL for the device with these properties; NULL for one that does not scroll. */
 static long *scroll_field(GHashTable *properties, Scroll *scroll)
 {
     if (!g_hash_table_contains(properties, NATURAL))
         return NULL;
-    return g_hash_table_contains(properties, "libinput Tapping Enabled") ? &scroll->touchpad : &scroll->mouse;
+    return g_hash_table_contains(properties, TAPPING) ? &scroll->touchpad : &scroll->mouse;
 }
 
 /* libinput's properties of each pointer (xinput) and the autorepeat (xset);
@@ -726,6 +730,9 @@ static bool x_input(const Input *v, const Scroll *scroll)
         const long *natural = scroll_field(found, &wanted);
         if (natural && *natural >= 0)
             g_ptr_array_add(changes, strv_new(NATURAL, *natural ? "1" : "0", NULL));
+        /* Both: at logon, or for a device connected since; not at each change. */
+        if (v && scroll && g_hash_table_contains(found, TAPPING))
+            g_ptr_array_add(changes, strv_new(TAPPING, "1", NULL));
         for (guint i = 0; i < changes->len; i++) {
             char **change = changes->pdata[i];
             char **argv = strv_new("xinput", "set-prop", *d, NULL);

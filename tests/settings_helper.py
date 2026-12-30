@@ -416,7 +416,7 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
             'xinput 8 libinput Accel Speed 1.00', 'xinput 8 libinput Accel Profile Enabled 0 1 0',
             'xinput 8 libinput Left Handed Enabled 1', 'xinput 9 libinput Left Handed Enabled 1',
             'xinput 10 libinput Accel Speed 1.00', 'xinput 10 libinput Accel Profile Enabled 0 1 0',
-            'xinput 10 libinput Left Handed Enabled 1', 'xset r rate 750 16'])
+            'xinput 10 libinput Left Handed Enabled 1', 'xinput 10 libinput Tapping Enabled 1', 'xset r rate 750 16'])
 
     NATURAL = 'libinput Natural Scrolling Enabled'
 
@@ -482,7 +482,8 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
             'xinput 8 libinput Left Handed Enabled 1', f'xinput 8 {self.NATURAL} 1',
             'xinput 9 libinput Left Handed Enabled 1',
             'xinput 10 libinput Accel Speed 0.60', 'xinput 10 libinput Accel Profile Enabled 1 0 0',
-            'xinput 10 libinput Left Handed Enabled 1', f'xinput 10 {self.NATURAL} 1', 'xset r rate 250 30'])
+            'xinput 10 libinput Left Handed Enabled 1', f'xinput 10 {self.NATURAL} 1',
+            'xinput 10 libinput Tapping Enabled 1', 'xset r rate 250 30'])
         # Wine's order (seq) stays as it was.
         (self.dir / 'calls').unlink()
         self.run_settings('input', 'swap=0', 'seq=6')

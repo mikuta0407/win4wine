@@ -403,6 +403,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   値の無い種類には触らないので、xorg.conf.d などの設定が残ります。`settings scroll` が、X では `libinput Natural Scrolling Enabled`、
   Wayland では rc.xml の `touchpad` と `non-touch` のカテゴリに書きます。labwc は 1 つのデバイスに 1 つのカテゴリしか使わないので、
   速さと左右の入れ替えも同じカテゴリに写します。タップのできるデバイスをタッチパッドとみなします。
+  タッチパッドのタップでのクリックは、X ではログオンのときと `input-again` で有効にします（libinput の既定は無効、labwc の既定は有効）。
   X で synaptics ドライバーを使うタッチパッドは、libinput のプロパティが無いので対象外です。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
   起動中のプログラムのポインタもすぐ変わります（パッチ `user32-win7-pointer-scheme`。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
