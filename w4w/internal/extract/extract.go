@@ -240,13 +240,30 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi", "search"}
+	"midi", "search", HelpGroup}
+
+// HelpGroup holds the .hlp files (HelpFiles). setup.sh leaves it out when the
+// medium is gone: only the help of the dialogs needs it.
+const HelpGroup = "help"
 
 // mediaFiles are XP's sounds: what LAYOUT.INF installs into %windir%\Media
 // (directory 26), with the names setup gives them, in LAYOUT.INF's order.
 // LAYOUT.INF is in the medium's ANSI code page, and so are the names in it
 // (a Simplified Chinese medium names its sounds in Chinese).
 func mediaFiles(paths []string) *omap.Map[string, string] {
+	return installedFiles(paths, "26", ".wav")
+}
+
+// HelpFiles are Windows Help's files, what LAYOUT.INF installs into
+// %windir%\Help (directory 21, on Windows 2000 as well): "What's This?" in the
+// dialogs shows their topics.
+func HelpFiles(paths []string) *omap.Map[string, string] {
+	return installedFiles(paths, "21", ".hlp")
+}
+
+// installedFiles are the files with SUFFIX that LAYOUT.INF installs into
+// DIRECTORY, one of its [WinntDirectories], and the names setup gives them.
+func installedFiles(paths []string, directory, suffix string) *omap.Map[string, string] {
 	renamed := omap.New[string, string]()
 	var layout string
 	for _, p := range paths {
@@ -277,7 +294,7 @@ func mediaFiles(paths []string) *omap.Map[string, string] {
 			for i := range fields {
 				fields[i] = pystr.Strip(fields[i])
 			}
-			if strings.HasSuffix(pystr.Lower(name), ".wav") && len(fields) > 7 && fields[7] == "26" {
+			if strings.HasSuffix(pystr.Lower(name), suffix) && len(fields) > 7 && fields[7] == directory {
 				v := ""
 				if len(fields) > 10 {
 					v = fields[10]
@@ -354,6 +371,7 @@ func missingGroups(output string) []string {
 		"accessories": {"accessories/accessor.inf", "accessories/mspaint.exe", "accessories/appwiz.cpl",
 			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe", "accessories/taskmgr.exe"},
 		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
+		HelpGroup: {"help/windows.hlp"},
 	}
 	var out []string
 	for _, g := range AddedGroups {
@@ -544,6 +562,10 @@ func run(source, output string, only []string) {
 	for k, v := range sounds.All() {
 		x.renamed.Set(k, v)
 	}
+	help := HelpFiles(x.paths)
+	for k, v := range help.All() {
+		x.renamed.Set(k, v)
+	}
 	if len(only) > 0 {
 		// Add groups of files to assets extracted before they existed.
 		groups := map[string]bool{}
@@ -562,6 +584,11 @@ func run(source, output string, only []string) {
 		if groups["media"] {
 			for name := range sounds.All() {
 				groupFiles.Set(name, "media")
+			}
+		}
+		if groups[HelpGroup] {
+			for name := range help.All() {
+				groupFiles.Set(name, HelpGroup)
 			}
 		}
 		if groups["fonts"] {
@@ -604,6 +631,9 @@ func run(source, output string, only []string) {
 	x.copyAccessories()
 	for name := range sounds.All() {
 		x.copyOne(name, "media")
+	}
+	for name := range help.All() {
+		x.copyOne(name, HelpGroup)
 	}
 	for i, original := range x.paths {
 		if x.lower[i] != "shellstyle.dll" {

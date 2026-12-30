@@ -1044,7 +1044,9 @@ if [[ $shell == xp ]]; then
     fi
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
-    if ((${#added[@]})); then
+    if [[ -z $media && ${added[*]} == help ]]; then
+        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
+    elif ((${#added[@]})); then
         need_media
         printf 'Adding %s to the extraction\n' "${added[*]}"
         mkdir -p "$local/tmp"
@@ -1169,6 +1171,9 @@ elif [[ $shell == win2k ]]; then
     have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null || echo 0)
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
+    elif [[ -f $assets/manifest.json && -z $media && $have == 49 && $wanted == 50 ]]; then
+        # 50 only added the help files.
+        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
     else
         need_media
         mkdir -p "$local/tmp"

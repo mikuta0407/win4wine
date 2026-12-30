@@ -621,6 +621,9 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   これらを取り出していない prefix では、コンパニオンなしのクラシックな検索ペインになり、含まれる文字列での検索はできません。
   含まれる文字列での検索は XP と同じく、フィルターの登録がある種類のファイルだけが対象です（拡張子のないファイルなどは
   見つかりません）。「インターネットを検索する」の先の Microsoft のサービスは終了しています。
+- 部品の説明（ダイアログの「?」、F1、右クリックの「ヘルプ」）: `w4w extract` と `w4w extract-win2k` がメディアのヘルプファイル（`*.hlp`、2〜4 MB）を
+  取り出し、prefix の `windows\help` に置きます。表示は Wine の winhlp32 です（パッチ `user32-winhlp32-context-popups`）。
+  これより前に取り出した環境では、`setup.sh --media` でメディアを渡すと足せます。無い場合と、ヘルプファイルのない ReactOS では何も出ません
 - Windows 7 と ReactOS の同じ部品: Windows 7 のセッションでは、`w4w extract-win7` が同じくメディアから Windows 7 自身の
   アクセサリとゲーム、Jet 4.0 と DAO と 32bit の ADO、`gm.dls` を取り出し、`w4w win7` の `apps` と `midi` が入れます
   （[windows7.md](windows7.md)）。MIDI は同じ `swsynth.dll` の 64bit と 32bit を Drivers32 のそれぞれの側に登録します。
