@@ -334,10 +334,11 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - 環境: Wine と Linux のアプリの `PATH` の先頭にセッションの Wine を置きます。日本語入力の変数（`XMODIFIERS` など）、
   字体の設定（`linux_font` の fontconfig）、DPI の設定（下の「DPI」）、カーソルのテーマも入れます。
   Wine のプログラムの変数（prefix、`WIN4WINE_EXTERNAL_SHELL` などの opt-in、`WINEDLLOVERRIDES`、ロケール）は
-  `session/shells.c` が組み立て、supervisor と `win4wine-wine`（`session/wine.c`、`~/.local/bin` に入れます）が使います。
+  `session/shells.c` が組み立て、supervisor と `win4wine-wine`（`session/wine.c`、`~/.local/bin` に入れます。すべてのユーザー用のインストールでは `/usr/local/bin` にも）が使います。
   `win4wine-wine` は、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
-  見た目になります）。セッションの中ではそのまま `wine` を起動します。
+  見た目になります）。セッションの中ではそのまま `wine` を起動します。シェルの Wine が別のインストール（`/opt/win4wine` かチェックアウト）の
+  ものなら、そのインストールの `win4wine-wine` に渡します。
   `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
   シェルの窓に渡します（`explorer-external-folder-shell`。XP、ReactOS、Windows 7 のどのシェルでも）。`control` と `control printers` もシェルの
   コントロール パネルと「プリンタと FAX」を開きます（`control-external-shell-folders`。XP と ReactOS）。

@@ -21,7 +21,7 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
-| Installation for all users (XP) | copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
+| Installation for all users (XP) | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
@@ -90,12 +90,45 @@ Wine and the bridge come from:
 
 ### Installing for all users (XP)
 
-XP's X11 session runs from a copy, in `/opt/win4wine`, of what was built in `~/win4wine/.local` (owned by root; `scripts/system-install.sh`).
+With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of what was built in `~/win4wine/.local` (owned by root; `scripts/system-install.sh`). The other shells and the Wayland sessions still run from `~/win4wine`.
 
+- Later runs of `setup.sh` keep this kind of installation without the option.
 - Each user gets a small prefix of their own at the first login, `~/.local/share/win4wine/prefix`. XP's and Wine's files in it are links to `/opt/win4wine`.
+- If you used XP from `~/win4wine` before, your programs are copied there once. After that, the other shells no longer share their programs with XP.
+- Desktop, My Documents, My Pictures, My Music, My Videos and Downloads are your Linux folders, and Shared Documents is `/srv/shared-documents`. What the copied prefix had in them is moved there.
 - `/opt/win4wine` is a link to the newest `/opt/win4wine-DATE`. A later install removes the older ones that no session uses.
-- win4wine Settings and the daily check for updates are off. Update with `setup.sh`.
-- With `--this-user-only` there is no `/opt/win4wine`, and the session runs from `~/win4wine` for you alone.
+- win4wine Settings and the daily check for updates are off in this session. Update with `setup.sh`. If another shell's session runs at that time, `setup.sh` may ask you to log in again and run it once more.
+- `win4wine-wine` runs each shell with the installation that it belongs to.
+
+#### Going back to an installation for yourself
+
+1. Log out of XP, and run this in a terminal of another desktop or the text console.
+
+   ```sh
+   cd ~/win4wine
+   scripts/setup.sh --shell xp --this-user-only
+   ```
+
+   XP uses the prefix in `~/win4wine/.local/shared` again. It is as you left it before `--all-users`; programs installed since then have to be installed again.
+2. Your files stay in the Linux folders. My Documents is your home folder again, so `Documents` is in it. Copy what XP should show on its desktop and in My Pictures and so on, for example:
+
+   ```sh
+   user=~/win4wine/.local/shared/drive_c/users/$USER
+   cp -an ~/Desktop/. "$user/Desktop/"
+   cp -an ~/Pictures/. "$user/Pictures/"
+   cp -an /srv/shared-documents/. ~/win4wine/.local/shared/drive_c/users/Public/Documents/
+   ```
+
+   The Linux folders keep a small `desktop.ini` each, which gave them their look in XP. You can delete it.
+3. When nobody needs the installation for all users any more, delete it. **Each user's programs in it, their settings and their files on drive C: go with it.** The files in the Linux folders stay.
+
+   ```sh
+   sudo rm -rf /opt/win4wine /opt/win4wine-2*
+   sudo rm -f /usr/local/bin/win4wine-wine
+   rm -rf ~/.local/share/win4wine/prefix        # each user
+   ```
+
+   Other users also delete `~/.config/win4wine/session.json`. `/srv/shared-documents` has everyone's files: look before you delete it.
 
 ### Files and sessions
 
