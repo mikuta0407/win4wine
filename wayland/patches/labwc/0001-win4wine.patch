@@ -55,6 +55,20 @@ As bridge-wm does, also for Windows 7's shell:
   an application under one taskbar button of Windows 7's and gives them
   that application's jump list title and pinning (each window had a
   button of its own).
+- Each Linux window's process goes to pids.tsv, as bridge-wm writes it:
+  Task Manager's "Go To Process" selects it. The process at the other end
+  of the client's connection (the Wayland client's credentials; for an X
+  window X-Resource's LocalClientPID, as wlroots reads it), not what the
+  application says (_NET_WM_PID).
+- The proxy's "kill ID PID" (Task Manager's "End Task" for a Linux window
+  that does not answer) ends that window's process with SIGKILL, as
+  bridge-wm does: only when PID is the process pids.tsv names for it, and
+  never for a Wine window, labwc, the session that started it or the X
+  server.
+- A window that asks for no decorations (a GTK header bar, through the
+  xdg and KDE decoration protocols, or _MOTIF_WM_HINTS) has no XP frame;
+  it stays a task, and may ask again at any time (windows.tsv's fourth
+  field).
 - Frames with something to draw come no more often than the output
   refreshes. A display that ends page flips at once (a virtual machine's
   VGA) drew a frame for each change, as often as the CPU allowed (77 a
@@ -64,21 +78,96 @@ As bridge-wm does, also for Windows 7's shell:
   buffer Xwayland commits at map; the scene's hidden surface still gets
   frame events, so that Xwayland goes on committing. Windows 7's folder
   windows and Start menu showed one or two black frames as they opened.
+- XP's desktop and Wine's maximized and fullscreen windows keep the X
+  geometry Wine gave them when they first map. With outputs that are not
+  side by side in the layout (a handheld's screens, one above the other)
+  the desktop's size did not survive layout coordinates and back, and
+  labwc moved the desktop to, and fitted maximized windows to, the output
+  with the cursor; only a later layout change put them right.
+- An output configuration places every enabled output where it says, also
+  one already there: an output left in the automatic layout moved right of
+  the others when another one was placed (session.json's "outputs" with
+  0,0 above 0,800 put the first output at 1024,800).
+- The proxy's "activate" for a Linux window is no longer dropped as older
+  than the keyboard's last move when an earlier command of the proxy's
+  made that move: a command's time is when it was written, the move's is
+  when it was run. A window minimized and activated again within
+  milliseconds (its taskbar button) stayed minimized.
+- A window with a modal dialog, chosen by the user (a click, its taskbar
+  button, Alt+Tab, its frame), comes to the front with the dialog, which
+  has the keyboard, as bridge-wm does: a disabled Wine window (no "close"
+  among _MOTIF_WM_HINTS's functions, read on the bridge's X connection)
+  with its topmost enabled owned window, a Linux X11 window with its
+  modal one. The clicked owner took the keyboard (a Wine one X's focus
+  though disabled), and Esc no longer closed the dialog. What Wine itself
+  asks for its windows is left alone.
+- The taskbar's request for the keyboard is dropped for a second after the
+  user chose another window from the taskbar or the Start menu, until the
+  next key or button, and the chosen window is named to Wine again
+  (bridge-wm's left_shell): Explorer activates the taskbar as the menu
+  closes, and with the menu open for more than half a second (the limit
+  for a late answer) the taskbar won over the clicked window.
+- A left click on the taskbar no longer gives it the keyboard at once: Wine
+  asks for it when Explorer lets the click activate the taskbar (its empty
+  part, not its buttons). Made Wine's foreground window first, the taskbar
+  brought the active window forward instead of minimizing it (Windows 7:
+  2 clicks in 10 minimized it). As before while the Start menu is open
+  (Explorer activates the taskbar as the menu closes, then the window) and
+  for the right button (the taskbar's own menu closed).
+- When the active Wine window's process was killed or crashed, the topmost
+  window gets the keyboard half a second later: only the process itself
+  makes Wine activate another window. No window had the keyboard, and Win+R
+  did nothing until a click (3 times in 3, after "taskkill /f").
+- A Wine window that maps while a window it owns is already mapped in X
+  takes no keyboard, and stays under that window when it is the active
+  one. A view maps with its first buffer, so XP's dimmed log-off screen,
+  which draws the whole desktop, could map before or after the dialog it
+  owns, which Wine shows second and makes its active window; taking the
+  keyboard at its map, it deactivated the dialog, which closes then (Log
+  Off from the Start menu showed nothing, three times in four), and
+  mapping second without it, it covered the dialog.
+- A Linux window that is asked to close is pinged (xdg_wm_base's ping, or
+  _NET_WM_PING where the X window takes it) and is in hung.tsv, as
+  bridge-wm writes it, from a second later until it answers or goes: the
+  close button, Alt+F4 and the taskbar's "Close" showed no End Program for
+  one that does not respond.
+- When the pointer goes from an X window into a Wayland window, X is told
+  where it went before it leaves. X's pointer stayed at the last motion in
+  the window it left, and Explorer, which asks for the pointer when it has
+  left, kept the Start button lit (Windows 7, a maximized Linux window).
+- A Wine window is pinged when the user turns to it and when it is asked to
+  close, and is listed in hung.tsv with its HWND; the proxy's ghost
+  (ghosts.tsv) takes its place, hides it and what its thread shows, and
+  gives the place back when it answers (bridge-wm's begin_ghost and
+  end_ghost). A hung Windows program could be neither moved nor closed.
+- Override-redirect windows (menus, tooltips) are put in X's order when one
+  is shown. labwc has each above the others when its first picture comes;
+  with two at nearly the same time the larger, lower one could cover the
+  upper one, and a click went to a window that was not to be seen.
+- The active fullscreen window (Linux or Wine), with the windows it owns,
+  covers the taskbar, below the topmost windows, as on Windows and as
+  bridge-wm does. Another active window brings the taskbar back. The
+  taskbar stayed over fullscreen videos. The size that a fullscreen
+  window's frame has does not go back to the window: it was as much less
+  high as the caption after Alt+Tab. Windows 7's Start button, a window of
+  its own over the taskbar, is covered with it. Show Desktop's WorkerW, as
+  large as the screen, stays below the taskbar.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
  include/view.h             |    5 +
- include/win4wine.h         |  134 +++
- include/xwayland-scale.h   |   79 ++
- include/xwayland.h         |   15 +
+ include/win4wine.h         |  156 ++
+ include/xwayland-scale.h   |   79 +
+ include/xwayland.h         |   16 +
  meson.build                |    4 +
  protocols/meson.build      |    1 +
+ src/action.c               |    7 +-
  src/desktop.c              |   20 +-
  src/edges.c                |    8 +-
- src/input/cursor.c         |   20 +-
+ src/input/cursor.c         |   52 +-
  src/input/keyboard.c       |   13 +
  src/meson.build            |    2 +
- src/output.c               |  128 ++-
+ src/output.c               |  151 +-
  src/overlay.c              |    7 +
  src/placement.c            |    6 +-
  src/resize-outlines.c      |    2 +-
@@ -86,13 +175,13 @@ As bridge-wm does, also for Windows 7's shell:
  src/server.c               |   25 +
  src/ssd/resize-indicator.c |    2 +-
  src/ssd/ssd.c              |   15 +-
- src/view-impl-common.c     |   14 +-
- src/view.c                 |   35 +-
- src/win4wine.c             | 2604 ++++++++++++++++++++++++++++++++++++++++++++
- src/xwayland-scale.c       |  566 ++++++++++
- src/xwayland-unmanaged.c   |   52 +-
- src/xwayland.c             |  339 ++++--
- 27 files changed, 3987 insertions(+), 119 deletions(-)
+ src/view-impl-common.c     |   15 +-
+ src/view.c                 |   43 +-
+ src/win4wine.c             | 3653 ++++++++++++++++++++++++++++++++++++++++++++
+ src/xwayland-scale.c       |  566 +++++++
+ src/xwayland-unmanaged.c   |   54 +-
+ src/xwayland.c             |  359 ++++-
+ 28 files changed, 5139 insertions(+), 132 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -148,10 +237,10 @@ index fa84911..0e79996 100644
  void view_invalidate_last_layout_geometry(struct view *view);
 diff --git a/include/win4wine.h b/include/win4wine.h
 new file mode 100644
-index 0000000..8613a14
+index 0000000..5b050eb
 --- /dev/null
 +++ b/include/win4wine.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,156 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * win4wine: the Windows XP shell on Wine (Xwayland) as the desktop.
@@ -169,6 +258,7 @@ index 0000000..8613a14
 +#include <stdint.h>
 +#include <xkbcommon/xkbcommon.h>
 +#include "config.h"
++#include "ssd.h"
 +
 +struct border;
 +struct output;
@@ -198,6 +288,8 @@ index 0000000..8613a14
 +
 +/* Something the bridge reports changed; sync on the next idle */
 +void win4wine_changed(void);
++/* The decorations a view gets when MODE is asked for: none under an XP frame */
++enum ssd_mode win4wine_ssd_mode(struct view *view, enum ssd_mode mode);
 +/* The keyboard goes to SURFACE (seat_focus) */
 +void win4wine_focus_changed(struct wlr_surface *surface);
 +void win4wine_view_map(struct view *view);
@@ -213,12 +305,24 @@ index 0000000..8613a14
 +void win4wine_view_raised(struct view *view);
 +/* VIEW was minimized or shown again: X's stacking follows */
 +void win4wine_view_minimized(struct view *view);
++/* an override-redirect X window is shown: put them in X's order */
++void win4wine_unmanaged_mapped(void);
++/* a window was asked to close: list it in hung.tsv if it does not answer */
++void win4wine_view_closing(struct view *view);
 +
 +enum win4wine_kind win4wine_kind(struct view *view);
++/* Whether a click leaves it to Wine to activate VIEW (the taskbar) */
++bool win4wine_activates_itself(struct view *view);
 +/* The view that takes the keyboard instead of VIEW (a frame's window), or NULL */
 +struct view *win4wine_focus_target(struct view *view);
++/* The view that takes the keyboard when the user chooses VIEW (its modal dialog) */
++struct view *win4wine_chosen(struct view *view);
++/* A key or a button was pressed: what waited for the user's next move ends */
++void win4wine_user_input(uint32_t button);
 +/* Whether Wine, not labwc, chooses the window to activate after VIEW unmaps */
 +bool win4wine_activates_next(struct view *view);
++/* The active window VIEW went and Wine chooses the next: unless its process ended */
++void win4wine_await_next(struct view *view);
 +/* Whether Wine's request to activate frame VIEW came too late (focus moved on) */
 +bool win4wine_late_activation(struct view *view);
 +/* Whether Wine's request to activate VIEW came before it mapped (kept for its map) */
@@ -258,6 +362,7 @@ index 0000000..8613a14
 +static inline void win4wine_finish(struct server *server) {}
 +static inline bool win4wine_enabled(void) { return false; }
 +static inline void win4wine_changed(void) {}
++static inline enum ssd_mode win4wine_ssd_mode(struct view *view, enum ssd_mode mode) { return mode; }
 +static inline void win4wine_focus_changed(struct wlr_surface *surface) {}
 +static inline void win4wine_xwayland_ready(struct server *server) {}
 +static inline void win4wine_view_map(struct view *view) {}
@@ -265,18 +370,24 @@ index 0000000..8613a14
 +static inline void win4wine_view_destroy(struct view *view) {}
 +static inline void win4wine_view_raised(struct view *view) {}
 +static inline void win4wine_view_minimized(struct view *view) {}
++static inline void win4wine_view_closing(struct view *view) {}
++static inline void win4wine_unmanaged_mapped(void) {}
 +static inline void win4wine_view_moved(struct view *view) {}
 +static inline void win4wine_view_app_id(struct view *view) {}
 +static inline void win4wine_watch_shape(uint32_t window) {}
 +static inline void win4wine_adjust_x_area(struct output *output, const struct wlr_box *xob, struct wlr_box *xarea) {}
 +static inline struct view *win4wine_frame_owner(struct view *view) { return NULL; }
 +static inline enum win4wine_kind win4wine_kind(struct view *view) { return WIN4WINE_UNKNOWN; }
++static inline bool win4wine_activates_itself(struct view *view) { return false; }
 +static inline struct view *win4wine_focus_target(struct view *view) { return view; }
++static inline struct view *win4wine_chosen(struct view *view) { return view; }
++static inline void win4wine_user_input(uint32_t button) {}
 +static inline bool win4wine_focus_on_map(struct view *view) { return true; }
 +static inline bool win4wine_late_activation(struct view *view) { return false; }
 +static inline bool win4wine_activation_before_map(struct view *view) { return false; }
 +static inline bool win4wine_unmanaged_keeps_keyboard(struct wlr_xwayland_surface *xsurface) { return false; }
 +static inline bool win4wine_activates_next(struct view *view) { return false; }
++static inline void win4wine_await_next(struct view *view) {}
 +static inline bool win4wine_margin(struct view *view, struct border *margin) { return false; }
 +static inline bool win4wine_client_maximizes(struct view *view) { return false; }
 +static inline void win4wine_set_workareas(const struct wlr_box *areas, size_t count) {}
@@ -372,7 +483,7 @@ index 0000000..ba09727
 +void xwayland_shape_forget(uint32_t window);
 +#endif
 diff --git a/include/xwayland.h b/include/xwayland.h
-index 1db3c36..a180c0b 100644
+index 1db3c36..f3b448f 100644
 --- a/include/xwayland.h
 +++ b/include/xwayland.h
 @@ -9,6 +9,7 @@
@@ -392,7 +503,13 @@ index 1db3c36..a180c0b 100644
  	struct wl_list link;
  
  	struct mappable mappable;
-@@ -58,8 +61,13 @@ struct xwayland_unmanaged {
+@@ -53,13 +56,19 @@ struct xwayland_unmanaged {
+ 	struct wl_listener set_geometry;
+ 	struct wl_listener destroy;
+ 	struct wl_listener set_override_redirect;
++	bool covered;  /* win4wine: hidden with the taskbar that owns it (cover_overlays) */
+ };
+ 
  struct xwayland_view {
  	struct view base;
  	struct wlr_xwayland_surface *xwayland_surface;
@@ -406,7 +523,7 @@ index 1db3c36..a180c0b 100644
  	struct wl_listener associate;
  	struct wl_listener dissociate;
  	struct wl_listener request_activate;
-@@ -78,12 +86,19 @@ struct xwayland_view {
+@@ -78,12 +87,19 @@ struct xwayland_view {
  
  void xwayland_unmanaged_create(struct server *server,
  	struct wlr_xwayland_surface *xsurface, bool mapped);
@@ -460,6 +577,31 @@ index 9a90c09..b30af8b 100644
  	wl_protocol_dir / 'unstable/pointer-constraints/pointer-constraints-unstable-v1.xml',
  	wl_protocol_dir / 'stable/tablet/tablet-v2.xml',
  	wl_protocol_dir / 'staging/cursor-shape/cursor-shape-v1.xml',
+diff --git a/src/action.c b/src/action.c
+index 3b03558..f0c7e97 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -22,6 +22,7 @@
+ #include "regions.h"
+ #include "ssd.h"
+ #include "view.h"
++#include "win4wine.h"
+ #include "workspaces.h"
+ #include "input/keyboard.h"
+ 
+@@ -1042,8 +1043,10 @@ actions_run(struct view *activator, struct server *server,
+ 			}
+ 			break;
+ 		case ACTION_TYPE_FOCUS:
+-			if (view) {
+-				desktop_focus_view(view, /*raise*/ false);
++			/* win4wine: a click on the taskbar activates what Explorer says */
++			if (view && !win4wine_activates_itself(view)) {
++				/* win4wine: a window with a modal dialog */
++				desktop_focus_view(win4wine_chosen(view), /*raise*/ false);
+ 			}
+ 			break;
+ 		case ACTION_TYPE_UNFOCUS:
 diff --git a/src/desktop.c b/src/desktop.c
 index e338070..824c23d 100644
 --- a/src/desktop.c
@@ -560,12 +702,14 @@ index e0c6b29..2d444ba 100644
  		use_pending ? &view->pending : &view->current;
  
 diff --git a/src/input/cursor.c b/src/input/cursor.c
-index e9ae9ad..01a1769 100644
+index e9ae9ad..571bd0e 100644
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
-@@ -30,6 +30,10 @@
+@@ -29,7 +29,12 @@
+ #include "resize-outlines.h"
  #include "ssd.h"
  #include "view.h"
++#include "win4wine.h"
  #include "xwayland.h"
 +#include "xwayland-scale.h"
 +#if HAVE_XWAYLAND
@@ -574,7 +718,7 @@ index e9ae9ad..01a1769 100644
  
  #define LAB_CURSOR_SHAPE_V1_VERSION 1
  
-@@ -455,6 +459,20 @@ process_cursor_motion_out_of_surface(struct server *server,
+@@ -455,6 +460,20 @@ process_cursor_motion_out_of_surface(struct server *server,
  	assert(surface);
  	int lx, ly;
  
@@ -595,7 +739,7 @@ index e9ae9ad..01a1769 100644
  	if (node && wlr_subsurface_try_from_wlr_surface(surface)) {
  		wlr_scene_node_coords(node, &lx, &ly);
  	} else if (view) {
-@@ -470,7 +488,7 @@ process_cursor_motion_out_of_surface(struct server *server,
+@@ -470,7 +489,7 @@ process_cursor_motion_out_of_surface(struct server *server,
  	} else if (node && wlr_layer_surface_v1_try_from_wlr_surface(surface)) {
  		wlr_scene_node_coords(node, &lx, &ly);
  #if HAVE_XWAYLAND
@@ -604,6 +748,58 @@ index e9ae9ad..01a1769 100644
  		wlr_scene_node_coords(node, &lx, &ly);
  #endif
  	} else {
+@@ -484,6 +503,34 @@ process_cursor_motion_out_of_surface(struct server *server,
+ 	return true;
+ }
+ 
++/*
++ * win4wine: the pointer goes from an X window to something that X does not
++ * know, a Wayland window or labwc's own. X's pointer stays where the last
++ * motion was, inside the window it left: a taskbar button of Wine's stayed
++ * lit, for the shell hears that the pointer left and then asks where it is. Tell X where it went before it leaves.
++ */
++static void
++x_pointer_leaves(struct server *server, struct wlr_surface *to, uint32_t time_msec)
++{
++#if HAVE_XWAYLAND
++	struct seat *seat = &server->seat;
++	struct wlr_surface *from = seat->seat->pointer_state.focused_surface;
++	if (!win4wine_enabled() || !from || from == to || seat->drag.active
++			|| (to && wlr_xwayland_surface_try_from_wlr_surface(to))) {
++		return;
++	}
++	struct wlr_xwayland_surface *xsurface =
++		wlr_xwayland_surface_try_from_wlr_surface(from);
++	if (!xsurface) {
++		return;
++	}
++	double x, y;
++	xwayland_scale_point_to_x(server, seat->cursor->x, seat->cursor->y, &x, &y);
++	wlr_seat_pointer_send_motion(seat->seat, time_msec, x - xsurface->x, y - xsurface->y);
++	wlr_seat_pointer_send_frame(seat->seat);
++#endif
++}
++
+ /*
+  * Common logic shared by cursor_update_focus(), process_cursor_motion()
+  * and cursor_axis()
+@@ -523,6 +570,7 @@ cursor_update_common(struct server *server, struct cursor_context *ctx,
+ 		return false;
+ 	}
+ 
++	x_pointer_leaves(server, ctx->surface, time_msec);
+ 	if (ctx->surface) {
+ 		/*
+ 		 * Cursor is over an input-enabled client surface.  The
+@@ -1016,6 +1064,8 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 	struct server *server = seat->server;
+ 	struct cursor_context ctx = get_cursor_context(server);
+ 
++	win4wine_user_input(button);
++
+ 	/* Used on next button release to check if it can close menu or select menu item */
+ 	press_msec = time_msec;
+ 
 diff --git a/src/input/keyboard.c b/src/input/keyboard.c
 index 0bf6e29..c311089 100644
 --- a/src/input/keyboard.c
@@ -649,7 +845,7 @@ index 40cf0f6..9864bf4 100644
  endif
  
 diff --git a/src/output.c b/src/output.c
-index 2d0368a..479454e 100644
+index 2d0368a..3b1e9af 100644
 --- a/src/output.c
 +++ b/src/output.c
 @@ -23,6 +23,8 @@
@@ -817,7 +1013,37 @@ index 2d0368a..479454e 100644
  	session_lock_update_for_layout_change(server);
  
  	/*
-@@ -1006,6 +1095,7 @@ update_usable_area(struct output *output)
+@@ -648,17 +737,18 @@ output_config_apply(struct server *server,
+ 				add_output_to_layout(server, output);
+ 			}
+ 
+-			struct wlr_box pos = {0};
+-			wlr_output_layout_get_box(server->output_layout, o, &pos);
+-			if (pos.x != head->state.x || pos.y != head->state.y) {
+-				/*
+-				 * This overrides the automatic layout
+-				 *
+-				 * wlr_output_layout_add() in fact means _move()
+-				 */
+-				wlr_output_layout_add(server->output_layout, o,
+-					head->state.x, head->state.y);
+-			}
++			/*
++			 * This overrides the automatic layout
++			 *
++			 * wlr_output_layout_add() in fact means _move()
++			 *
++			 * win4wine: also for an output already at its place: an
++			 * output left in the automatic layout moves to the right
++			 * of the others when another one is placed (0,0 above
++			 * 0,800 put the first output right of the second).
++			 */
++			wlr_output_layout_add(server->output_layout, o,
++				head->state.x, head->state.y);
+ 		} else if (was_in_layout) {
+ 			regions_evacuate_output(output);
+ 
+@@ -1006,6 +1096,7 @@ update_usable_area(struct output *output)
  				output->wlr_output, &output->usable_area);
  		}
  	}
@@ -1034,7 +1260,7 @@ index 65416ca..2cb001c 100644
  ssd_get_corner_width(void)
  {
 diff --git a/src/view-impl-common.c b/src/view-impl-common.c
-index 0731122..d933554 100644
+index 0731122..5e4a421 100644
 --- a/src/view-impl-common.c
 +++ b/src/view-impl-common.c
 @@ -6,6 +6,7 @@
@@ -1057,7 +1283,7 @@ index 0731122..d933554 100644
  	view_update_title(view);
  	view_update_app_id(view);
  	if (!view->been_mapped) {
-@@ -64,8 +68,14 @@ view_impl_unmap(struct view *view)
+@@ -64,8 +68,15 @@ view_impl_unmap(struct view *view)
  {
  	struct server *server = view->server;
  	if (view == server->active_view) {
@@ -1065,6 +1291,7 @@ index 0731122..d933554 100644
 +		if (win4wine_activates_next(view)) {
 +			/* Wine activates the next window itself, as Windows does */
 +			seat_focus_surface(&server->seat, NULL);
++			win4wine_await_next(view);
 +		} else {
 +			desktop_focus_topmost_view(server);
 +		}
@@ -1074,7 +1301,7 @@ index 0731122..d933554 100644
  		server->last_raised_view = NULL;
  	}
 diff --git a/src/view.c b/src/view.c
-index cc5af20..d595cdb 100644
+index cc5af20..94c28f1 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -23,6 +23,7 @@
@@ -1102,7 +1329,15 @@ index cc5af20..d595cdb 100644
  
  	if (rc.kb_layout_per_window) {
  		if (!activated) {
-@@ -602,6 +604,7 @@ view_moved(struct view *view)
+@@ -538,6 +540,7 @@ view_close(struct view *view)
+ 	assert(view);
+ 	if (view->impl->close) {
+ 		view->impl->close(view);
++		win4wine_view_closing(view);
+ 	}
+ }
+ 
+@@ -602,6 +605,7 @@ view_moved(struct view *view)
  	if (rc.resize_indicator && view->server->grabbed_view == view) {
  		resize_indicator_update(view);
  	}
@@ -1110,7 +1345,7 @@ index cc5af20..d595cdb 100644
  }
  
  void
-@@ -816,6 +819,8 @@ view_minimize(struct view *view, bool minimized)
+@@ -816,6 +820,8 @@ view_minimize(struct view *view, bool minimized)
  	if (view->fullscreen && view->output) {
  		desktop_update_top_layer_visibility(view->server);
  	}
@@ -1119,7 +1354,7 @@ index cc5af20..d595cdb 100644
  }
  
  bool
-@@ -832,7 +837,7 @@ view_compute_centered_position(struct view *view, const struct wlr_box *ref,
+@@ -832,7 +838,7 @@ view_compute_centered_position(struct view *view, const struct wlr_box *ref,
  		return false;
  	}
  
@@ -1128,7 +1363,17 @@ index cc5af20..d595cdb 100644
  	struct wlr_box usable = output_usable_area_in_layout_coords(view->output);
  	int width = w + margin.left + margin.right;
  	int height = h + margin.top + margin.bottom;
-@@ -884,7 +889,7 @@ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
+@@ -879,12 +885,17 @@ adjust_floating_geometry(struct view *view, struct wlr_box *geometry,
+ 		return false;
+ 	}
+ 
++	/* win4wine: XP's desktop covers every output, and Wine sizes it */
++	if (win4wine_kind(view) == WIN4WINE_DESKTOP) {
++		return false;
++	}
++
+ 	bool adjusted = false;
+ 	bool onscreen = false;
  	if (wlr_output_layout_intersects(view->server->output_layout,
  			view->output->wlr_output, geometry)) {
  		/* Always make sure the titlebar starts within the usable area */
@@ -1137,7 +1382,7 @@ index cc5af20..d595cdb 100644
  		struct wlr_box usable =
  			output_usable_area_in_layout_coords(view->output);
  
-@@ -996,7 +1001,7 @@ view_cascade(struct view *view)
+@@ -996,7 +1007,7 @@ view_cascade(struct view *view)
  	struct wlr_box center = view->pending;
  	view_compute_centered_position(view, NULL,
  		center.width, center.height, &center.x, &center.y);
@@ -1146,7 +1391,7 @@ index cc5af20..d595cdb 100644
  	center.x -= margin.left;
  	center.y -= margin.top;
  	center.width += margin.left + margin.right;
-@@ -1103,7 +1108,7 @@ view_constrain_size_to_that_of_usable_area(struct view *view)
+@@ -1103,7 +1114,7 @@ view_constrain_size_to_that_of_usable_area(struct view *view)
  
  	struct wlr_box usable_area =
  			output_usable_area_in_layout_coords(view->output);
@@ -1155,7 +1400,7 @@ index cc5af20..d595cdb 100644
  
  	int available_width = usable_area.width - margin.left - margin.right;
  	int available_height = usable_area.height - margin.top - margin.bottom;
-@@ -1215,7 +1220,7 @@ view_apply_region_geometry(struct view *view)
+@@ -1215,7 +1226,7 @@ view_apply_region_geometry(struct view *view)
  	}
  
  	/* And adjust for current view */
@@ -1164,7 +1409,7 @@ index cc5af20..d595cdb 100644
  	geo.x += margin.left;
  	geo.y += margin.top;
  	geo.width -= margin.left + margin.right;
-@@ -1285,7 +1290,8 @@ view_apply_maximized_geometry(struct view *view)
+@@ -1285,7 +1296,8 @@ view_apply_maximized_geometry(struct view *view)
  			&natural.x, &natural.y);
  	}
  
@@ -1174,7 +1419,7 @@ index cc5af20..d595cdb 100644
  		struct border border = ssd_thickness(view);
  		box.x += border.left;
  		box.y += border.top;
-@@ -1640,6 +1646,15 @@ view_get_ssd_mode(struct view *view)
+@@ -1640,11 +1652,21 @@ view_get_ssd_mode(struct view *view)
  	}
  }
  
@@ -1190,7 +1435,21 @@ index cc5af20..d595cdb 100644
  void
  view_set_ssd_mode(struct view *view, enum ssd_mode mode)
  {
-@@ -1957,7 +1972,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
+ 	assert(view);
+ 
++	mode = win4wine_ssd_mode(view, mode);
+ 	if (view->shaded || view->fullscreen
+ 			|| mode == view_get_ssd_mode(view)) {
+ 		return;
+@@ -1697,6 +1719,7 @@ set_fullscreen(struct view *view, bool fullscreen)
+ 
+ 	view->fullscreen = fullscreen;
+ 	wl_signal_emit_mutable(&view->events.fullscreened, NULL);
++	win4wine_changed();  /* it covers the taskbar */
+ 
+ 	/* Re-show decorations when no longer fullscreen */
+ 	if (!fullscreen && view->ssd_enabled) {
+@@ -1957,7 +1980,7 @@ view_move_to_edge(struct view *view, enum view_edge direction, bool snap_to_wind
  
  	/* When jumping to next output, attach to edge nearest the motion */
  	struct wlr_box usable = output_usable_area_in_layout_coords(output);
@@ -1199,7 +1458,7 @@ index cc5af20..d595cdb 100644
  
  	/* Bounds of the possible placement zone in this output */
  	int left = usable.x + rc.gap + margin.left;
-@@ -2289,6 +2304,7 @@ view_move_to_front(struct view *view)
+@@ -2289,6 +2312,7 @@ view_move_to_front(struct view *view)
  	if (view != root) {
  		move_to_front(view);
  	}
@@ -1207,7 +1466,7 @@ index cc5af20..d595cdb 100644
  
  	cursor_update_focus(view->server);
  	desktop_update_top_layer_visibility(view->server);
-@@ -2354,6 +2370,7 @@ view_update_title(struct view *view)
+@@ -2354,6 +2378,7 @@ view_update_title(struct view *view)
  	assert(view);
  	ssd_update_title(view->ssd);
  	wl_signal_emit_mutable(&view->events.new_title, NULL);
@@ -1215,7 +1474,7 @@ index cc5af20..d595cdb 100644
  }
  
  void
-@@ -2364,6 +2381,7 @@ view_update_app_id(struct view *view)
+@@ -2364,6 +2389,7 @@ view_update_app_id(struct view *view)
  		ssd_update_window_icon(view->ssd);
  	}
  	wl_signal_emit_mutable(&view->events.new_app_id, NULL);
@@ -1223,7 +1482,7 @@ index cc5af20..d595cdb 100644
  }
  
  void
-@@ -2502,6 +2520,7 @@ view_destroy(struct view *view)
+@@ -2502,6 +2528,7 @@ view_destroy(struct view *view)
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
@@ -1233,10 +1492,10 @@ index cc5af20..d595cdb 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..9ed4333
+index 0000000..b78b094
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,2604 @@
+@@ -0,0 +1,3653 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1245,11 +1504,13 @@ index 0000000..9ed4333
 + * on X11).
 + *
 + * Files in the IPC directory (WIN4WINE_IPC):
-+ *  - windows.tsv (written here): native top-level windows, "id hidden active title"
++ *  - windows.tsv (written here): native top-level windows, "id hidden active decorated title"
++ *  - classes.tsv, pids.tsv (here): their application and its process, "id name"
++ *    and "id pid"
 + *  - geometry.tsv (here): their geometry and the work area, in Win32 screen
 + *    coordinates (X space less the primary output's origin, xwayland-scale.h)
 + *  - frames.tsv (proxy): each XP frame's HWND, its window's id and borders
-+ *  - *.cmd (proxy): activate, minimize, maximize, restore, close, geometry, switch;
++ *  - *.cmd (proxy): activate, minimize, maximize, restore, close, kill, geometry, switch;
 + *    snap and unsnap (window_snap: Win+arrows) name a Wine window or a frame by its HWND
 + *    ("snap HWND SIDE [X Y WIDTH HEIGHT]": SIDE 0 left, 1 right, and the window's
 + *    or frame's rectangle to restore it to later, in Win32 coordinates)
@@ -1259,21 +1520,26 @@ index 0000000..9ed4333
 + *  - snapping.tsv (here): "SEQUENCE X Y WIDTH HEIGHT", where a window being dragged
 + *    would snap (all 0 for none); the proxy draws XP's outline there
 + *  - switch.tsv (here): XP's Alt+Tab window, "session steps state"
++ *  - hung.tsv (here): windows that do not answer (check_pings)
++ *  - ghosts.tsv (proxy): the "ghosts" of Wine windows that hang, "GHOST HWND"
 + *  - shellkeys.tsv (here): the Windows key and Ctrl+Esc under a native window
 + *  - icon-ID.argb (here): a native window's icon ("W4I1", width, height, ARGB)
 + *  - primary (supervisor): the name of the output that is Win32's primary monitor
 + *
 + * Native windows are xdg-shell toplevels (ids from 0x7f000000, which X never
 + * gives) and X11 windows that are not Wine's (their X window id). Wine's
-+ * windows carry _WIN4WINE_CLASS and _WIN4WINE_HWND (Wine patch 0025); this
-+ * reads them over an X connection of its own, without blocking on replies.
++ * windows carry _WIN4WINE_CLASS and _WIN4WINE_HWND (Wine patch
++ * winex11-export-window-identity); this reads them over an X connection of
++ * its own, without blocking on replies.
 + */
++#include <linux/input-event-codes.h>
 +#include <assert.h>
 +#include <ctype.h>
 +#include <dirent.h>
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <math.h>
++#include <signal.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -1319,7 +1585,9 @@ index 0000000..9ed4333
 +	uint32_t hwnd;
 +	char wclass[32];
 +	unsigned int pending;       /* outstanding property replies */
++	bool settled;               /* reclassified since its class or HWND last changed */
 +	bool no_activation;         /* _NET_WM_USER_TIME 0: Wine shows it without activating it */
++	bool disabled;              /* WS_DISABLED, as the owner of a modal dialog (_MOTIF_WM_HINTS) */
 +	bool activate_on_map;       /* Wine asked to activate it before it was mapped */
 +	bool show_without_focus;    /* restored by the proxy's "show": mapped without the focus */
 +	/* native windows */
@@ -1327,14 +1595,28 @@ index 0000000..9ed4333
 +	struct view *frame;         /* the frame's view, once both are known */
 +	int extents[4];             /* frame borders in X pixels: left right top bottom */
 +	int clip[2];                /* the frame's hidden border when maximized */
++	bool covering;              /* raised above the taskbar by restack(), as covers() says */
 +	bool frame_ready;
 +	bool placed;                /* the first position with a frame is done */
 +	bool margin_changed;        /* frames.tsv changed its borders */
 +	uint32_t last_frame_hwnd;   /* frame_hwnd before frames.tsv was read again */
 +	struct wlr_box dock_box;    /* a taskbar's box when the work area was last set */
++	uint32_t pid;               /* its process, once known (pids.tsv) */
 +	bool icon_dirty;
 +	char *icon;                 /* the last icon written, and its size */
 +	size_t icon_size;
++	/* asked to close: when it was last pinged (ms, 0: it answered), whether hung.tsv has it */
++	int64_t pinged;
++	bool unanswered;
++	unsigned int closes;
++	/*
++	 * A Wine window that does not answer: the proxy's "ghost" that stands for
++	 * it, and whether that took the place of the active window. The windows
++	 * that a ghost hides, its own among them, name the one it stands for.
++	 */
++	struct view *ghost, *covered_by;
++	bool ghost_active;
++	bool was_ghost;             /* a ghost whose window is back; the proxy removes it */
 +};
 +
 +struct request {
@@ -1350,16 +1632,20 @@ index 0000000..9ed4333
 +	struct wl_event_source *idle, *inotify_source, *x_source;
 +	int inotify_fd;
 +	uint32_t next_native;
-+	char *windows_text, *geometry_text, *tiled_text, *classes_text;
++	char *windows_text, *geometry_text, *tiled_text, *classes_text, *pids_text, *hung_text;
++	struct wl_event_source *ping_source; /* runs while a window owes an answer */
++	struct wl_event_source *next_source; /* runs while Wine owes the next window */
++	pid_t gone_pid;             /* of the active window that went (win4wine_await_next) */
 +	unsigned int snapping_seq;
 +	int cascade_slot;           /* the last default-window slot (cascade) */
 +	bool dock_moved;            /* the taskbar changed: the work area follows */
++	bool unmanaged_mapped;      /* an override-redirect window was shown (stack_unmanaged) */
 +	struct wlr_box snapping;    /* the box last written to snapping.tsv */
 +	/* the X connection */
 +	xcb_connection_t *x;
 +	xcb_window_t root;
 +	xcb_atom_t atom_hwnd, atom_class, atom_net_wm_icon, atom_gtk_workareas,
-+		atom_net_active_window, atom_user_time;
++		atom_net_active_window, atom_user_time, atom_motif, atom_ping;
 +	struct wl_list requests;    /* struct request, in sequence order */
 +	int origin_x, origin_y;     /* the primary output in X space: Win32's 0,0 */
 +	bool randr;
@@ -1369,10 +1655,18 @@ index 0000000..9ed4333
 +	struct wl_list shape_requests; /* struct shape_request, in sequence order */
 +	xcb_randr_output_t randr_primary;
 +	struct timespec focus_time; /* when the keyboard last went to another surface */
++	/* the proxy's command being run, and the one that moved the keyboard last */
++	const struct timespec *command_time;
++	struct timespec focus_command; /* 0: not a command (the user, a client) */
 +	struct view *active_frame;  /* the frame named active for its window */
++	uint32_t covering;          /* covering_window()'s ID at the last restack() */
 +	/* windows that labwc made Wine's foreground lately (late_answer) */
 +	struct named { uint32_t id; struct timespec time; } named[4];
 +	xcb_window_t x_focus;       /* the Wine window given X's focus */
++	uint32_t pressed_button;    /* the last one, or 0 for a key */
++	/* the window chosen from the taskbar or the Start menu (left_the_shell) */
++	uint32_t left_shell;
++	struct timespec left_shell_until;
 +	struct wlr_surface *focused;
 +	struct wlr_box *workareas;  /* _GTK_WORKAREAS_D0, in X space */
 +	size_t workarea_count;
@@ -1511,7 +1805,7 @@ index 0000000..9ed4333
 +{
 +	char path[4096], tmp[4096];
 +	snprintf(path, sizeof(path), "%s/%s", w.ipc, name);
-+	snprintf(tmp, sizeof(tmp), "%s/%s.labwc", w.ipc, name);
++	snprintf(tmp, sizeof(tmp), "%s/%s.tmp", w.ipc, name);
 +	FILE *f = fopen(tmp, "w");
 +	if (!f) {
 +		return;
@@ -1581,6 +1875,21 @@ index 0000000..9ed4333
 +		return !xwayland_surface_from_view(view)->parent;
 +	}
 +	return view_get_root(view) == view;
++}
++
++/*
++ * Whether the application asks for a title bar and border, as bridge-wm: GTK's
++ * header bars, and other windows that draw their own or need none, do not.
++ */
++static bool
++wants_frame(struct view *view)
++{
++	if (view->type == LAB_XWAYLAND_VIEW) {
++		uint32_t none = WLR_XWAYLAND_SURFACE_DECORATIONS_NO_BORDER
++			| WLR_XWAYLAND_SURFACE_DECORATIONS_NO_TITLE;
++		return (xwayland_surface_from_view(view)->decorations & none) != none;
++	}
++	return view->ssd_preference != LAB_SSD_PREF_CLIENT;
 +}
 +
 +static enum win4wine_kind
@@ -1778,9 +2087,11 @@ index 0000000..9ed4333
 +	request_property(data->id, w.atom_class, 8);
 +	request_property(data->id, w.atom_hwnd, 1);
 +	request_property(data->id, w.atom_user_time, 1);
++	request_property(data->id, w.atom_motif, 5);
 +	xcb_flush(w.x);
 +}
 +
++static enum win4wine_kind classify(struct view *view, struct win4wine_view *data);
 +static void reclassify(struct view *view);
 +
 +static void
@@ -1885,12 +2196,21 @@ index 0000000..9ed4333
 +	void *value = reply ? xcb_get_property_value(reply) : NULL;
 +	if (request->atom == w.atom_class) {
 +		int n = length < (int)sizeof(data->wclass) - 1 ? length : (int)sizeof(data->wclass) - 1;
++		data->settled = false;
 +		memcpy(data->wclass, value, n);
 +		data->wclass[n] = '\0';
 +	} else if (request->atom == w.atom_hwnd) {
++		data->settled = false;
 +		data->hwnd = length >= 4 ? *(uint32_t *)value : 0;
 +	} else if (request->atom == w.atom_user_time) {
 +		data->no_activation = length >= 4 && !*(uint32_t *)value;
++	} else if (request->atom == w.atom_motif) {
++		/*
++		 * winex11 takes "close" out of a disabled window's functions
++		 * (flags: 1 functions; functions: 1 all, 32 close)
++		 */
++		const uint32_t *hints = value;
++		data->disabled = length >= 8 && (hints[0] & 1) && !(hints[1] & (1 | 32));
 +	} else if (request->atom == w.atom_net_wm_icon) {
 +		if (reply && reply->format == 32 && !reply->bytes_after) {
 +			store_icon(data, value, length / 4);
@@ -1898,8 +2218,15 @@ index 0000000..9ed4333
 +			store_icon(data, NULL, 0);
 +		}
 +	}
-+	if (!data->pending) {
++	/*
++	 * Wine writes _NET_WM_USER_TIME for every key and click: nothing else
++	 * follows from it.
++	 */
++	if (!data->pending && (!data->settled || classify(view, data) != data->kind)) {
++		data->settled = true;
 +		reclassify(view);
++	} else if (request->atom == w.atom_user_time || request->atom == w.atom_motif) {
++		return;
 +	}
 +	win4wine_changed();
 +}
@@ -1997,6 +2324,8 @@ index 0000000..9ed4333
 +			xcb_property_notify_event_t *ev = (void *)event;
 +			if (ev->atom == w.atom_net_wm_icon) {
 +				request_property(ev->window, ev->atom, 262144);
++			} else if (ev->atom == w.atom_motif) {
++				request_property(ev->window, ev->atom, 5);
 +			} else if (ev->atom == w.atom_class || ev->atom == w.atom_hwnd
 +					|| ev->atom == w.atom_user_time) {
 +				request_property(ev->window, ev->atom, ev->atom == w.atom_class ? 8 : 32);
@@ -2058,8 +2387,20 @@ index 0000000..9ed4333
 +		 * Start menu, Win+E). Give it back to the window with the
 +		 * keyboard, if a Wine one has it.
 +		 */
++		struct wlr_surface *focused = w.server->seat.seat->keyboard_state.focused_surface;
++		struct view *view = w.server->active_view;
++		if (focused && view && view->surface == focused && view->type == LAB_XWAYLAND_VIEW
++				&& data_of(view) && !is_native(view)) {
++			/*
++			 * A menu of the window had X's focus and closed: wlroots
++			 * took the menu for the focused window, has none now, and
++			 * would clear the focus again as soon as it is given back,
++			 * without end (Paint's ribbon menus, closed with Esc).
++			 */
++			wlr_xwayland_surface_activate(xwayland_surface_from_view(view), true);
++		}
 +		w.x_focus = XCB_WINDOW_NONE;
-+		focus_wine_window(w.server->seat.seat->keyboard_state.focused_surface);
++		focus_wine_window(focused);
 +	}
 +	xcb_flush(w.x);
 +	return 0;
@@ -2085,6 +2426,8 @@ index 0000000..9ed4333
 +	w.atom_gtk_workareas = intern("_GTK_WORKAREAS_D0");
 +	w.atom_net_active_window = intern("_NET_ACTIVE_WINDOW");
 +	w.atom_user_time = intern("_NET_WM_USER_TIME");
++	w.atom_motif = intern("_MOTIF_WM_HINTS");
++	w.atom_ping = intern("_NET_WM_PING");
 +	const xcb_query_extension_reply_t *randr = xcb_get_extension_data(w.x, &xcb_randr_id);
 +	w.randr = randr && randr->present;
 +	w.randr_event = w.randr ? randr->first_event : 0;
@@ -2187,12 +2530,22 @@ index 0000000..9ed4333
 +	return false;
 +}
 +
-+/* A frame shows only with its window */
++static bool
++topmost_window(struct view *view)
++{
++	return win4wine_kind(view) == WIN4WINE_WINE && topmost(view);
++}
++
++/*
++ * A frame shows only with its window, and only around one that wants it: under
++ * a window without decorations it would show through its rounded corners
++ */
 +static bool
 +frame_shown(struct view *frame)
 +{
 +	struct view *native = native_of_frame(frame);
-+	return native && native->mapped && !native->minimized && data_of(native)->frame_ready;
++	return native && native->mapped && !native->minimized && data_of(native)->frame_ready
++		&& wants_frame(native);
 +}
 +
 +/*
@@ -2202,12 +2555,81 @@ index 0000000..9ed4333
 +static bool
 +hidden(struct view *view)
 +{
-+	return view->minimized
++	return view->minimized || (data_of(view) && data_of(view)->covered_by)
 +		|| (win4wine_kind(view) == WIN4WINE_FRAME && !frame_shown(view));
 +}
 +
++/* Whether VIEW is OWNER, or a dialog or another window that OWNER owns */
++static bool
++belongs_to(struct view *view, struct view *owner)
++{
++	if (view == owner || view_get_root(view) == owner) {
++		return true;
++	}
++	if (view->type != LAB_XWAYLAND_VIEW || owner->type != LAB_XWAYLAND_VIEW) {
++		return false;
++	}
++	struct wlr_xwayland_surface *top = xwayland_surface_from_view(owner);
++	for (struct wlr_xwayland_surface *x = xwayland_surface_from_view(view); x; x = x->parent) {
++		if (x == top) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++is_fullscreen(struct view *view)
++{
++	/* Wine sizes its fullscreen windows itself, and view->fullscreen may not tell */
++	return view->fullscreen || (view->type == LAB_XWAYLAND_VIEW
++		&& xwayland_surface_from_view(view)->fullscreen);
++}
++
++/*
++ * The active fullscreen window, or the one that owns the active window: it
++ * covers the taskbar, as on Windows (bridge-wm's restack)
++ */
++static struct view *
++covering_window(void)
++{
++	struct view *view, *active = w.server->active_view;
++	if (!active || !active->mapped || hidden(active)) {
++		return NULL;
++	}
++	wl_list_for_each(view, &w.server->views, link) {
++		enum win4wine_kind kind = win4wine_kind(view);
++		if (kind == WIN4WINE_WINE && !strcasecmp(data_of(view)->wclass, "workerw")) {
++			continue;  /* Show Desktop's icons, as large as the screen */
++		}
++		if ((kind == WIN4WINE_NATIVE || kind == WIN4WINE_WINE) && view->mapped
++				&& !hidden(view) && is_fullscreen(view) && belongs_to(active, view)) {
++			return view;
++		}
++	}
++	return NULL;
++}
++
++/*
++ * VIEW no longer covers the taskbar: back among the other windows, below the
++ * ones in front of it (reparenting puts it above them all)
++ */
 +static void
-+append_x_windows(struct wlr_scene_tree *tree, xcb_window_t **ids, size_t *count)
++stop_covering(struct view *view)
++{
++	set_layer(view, false, false);
++	for (struct wl_list *link = view->link.prev; link != &w.server->views; link = link->prev) {
++		struct view *front = wl_container_of(link, front, link);
++		if (front->mapped && win4wine_kind(front) != WIN4WINE_FRAME
++				&& front->scene_tree->node.parent == view->scene_tree->node.parent) {
++			wlr_scene_node_place_below(&view->scene_tree->node, &front->scene_tree->node);
++			return;
++		}
++	}
++}
++
++static void
++append_x_windows(struct wlr_scene_tree *tree, struct wlr_xwayland_surface **surfaces, size_t *count)
 +{
 +	struct wlr_scene_node *node;
 +	wl_list_for_each(node, &tree->children, link) {
@@ -2217,8 +2639,7 @@ index 0000000..9ed4333
 +		}
 +		struct view *view = desc->data;
 +		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && !hidden(view)) {
-+			*ids = xrealloc(*ids, (*count + 1) * sizeof(**ids));
-+			(*ids)[(*count)++] = xwayland_surface_from_view(view)->window_id;
++			surfaces[(*count)++] = xwayland_surface_from_view(view);
 +		}
 +	}
 +}
@@ -2238,37 +2659,107 @@ index 0000000..9ed4333
 +static void
 +sync_x_stacking(void)
 +{
-+	xcb_window_t *ids = NULL;
-+	size_t count = 0;
++	size_t below, count = 0;
 +	struct view *view;
-+	wl_list_for_each(view, &w.server->views, link) {
++	struct wlr_xwayland_surface **surfaces =
++		xmalloc((wl_list_length(&w.server->views) + 1) * sizeof(*surfaces));
++	wl_list_for_each_reverse(view, &w.server->views, link) {
 +		if (view->type == LAB_XWAYLAND_VIEW && view->mapped && hidden(view)) {
-+			wlr_xwayland_surface_restack(xwayland_surface_from_view(view), NULL,
-+				XCB_STACK_MODE_BELOW);
++			surfaces[count++] = xwayland_surface_from_view(view);
 +		}
 +	}
-+	append_x_windows(w.server->view_tree_always_on_bottom, &ids, &count);
-+	append_x_windows(w.server->workspaces.current->tree, &ids, &count);
-+	append_x_windows(w.server->view_tree_always_on_top, &ids, &count);
-+	for (size_t i = 0; i < count; i++) {
-+		view = view_for_id(ids[i]);
-+		if (view) {
-+			wlr_xwayland_surface_restack(xwayland_surface_from_view(view), NULL,
-+				XCB_STACK_MODE_ABOVE);
++	below = count;
++	append_x_windows(w.server->view_tree_always_on_bottom, surfaces, &count);
++	append_x_windows(w.server->workspaces.current->tree, surfaces, &count);
++	append_x_windows(w.server->view_tree_always_on_top, surfaces, &count);
++	wlr_xwayland_surfaces_set_order(surfaces, below, count);
++	free(surfaces);
++}
++
++/*
++ * COVERING and the windows it owns above the taskbar, in the order they have,
++ * and the topmost windows above them in theirs
++ */
++static void
++cover_taskbar(struct view *covering)
++{
++	struct view *view;
++	struct wlr_scene_node *node, *next, *last = NULL;
++	struct wl_list *top = &w.server->view_tree_always_on_top->children;
++
++	wl_list_for_each_reverse(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (!data || !view->mapped || topmost_window(view) || !belongs_to(view, covering)
++				|| (data->kind != WIN4WINE_NATIVE && data->kind != WIN4WINE_WINE)) {
++			continue;
++		}
++		/* A window that the user keeps on top stays so afterwards */
++		if (!view_is_always_on_top(view)) {
++			set_layer(view, true, false);
++			data->covering = true;
++		}
++		wlr_scene_node_raise_to_top(&view->scene_tree->node);
++	}
++	if (!wl_list_empty(top)) {
++		last = wl_container_of(top->prev, last, link);
++	}
++	wl_list_for_each_safe(node, next, top, link) {
++		struct node_descriptor *desc = node->data;
++		bool end = node == last;
++		if (desc && desc->type == LAB_NODE_DESC_VIEW && topmost_window(desc->data)) {
++			wlr_scene_node_raise_to_top(node);
++		}
++		if (end) {
++			break;
 +		}
 +	}
-+	free(ids);
++}
++
++/*
++ * Windows 7's Start button is an unmanaged window of its own over the taskbar
++ * that owns it. What covers the taskbar covers it too: it is hidden, and right
++ * above the taskbar in X (bridge-wm's raise_overlays), where the pointer would
++ * find it over the fullscreen window.
++ */
++static void
++cover_overlays(bool taskbar_covered)
++{
++#if HAVE_XWAYLAND
++	struct xwayland_unmanaged *unmanaged;
++	wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++		struct wlr_xwayland_surface *xsurface = unmanaged->xwayland_surface;
++		struct wlr_xwayland_surface *owner = xsurface->parent;
++		bool covered = taskbar_covered && unmanaged->node && owner
++			&& !owner->override_redirect && owner->data
++			&& win4wine_kind(owner->data) == WIN4WINE_DOCK;
++		if (covered == unmanaged->covered) {
++			continue;
++		}
++		unmanaged->covered = covered;
++		if (unmanaged->node) {
++			wlr_scene_node_set_enabled(unmanaged->node, !covered);
++		}
++		if (covered && w.x) {
++			uint32_t values[] = {owner->window_id, XCB_STACK_MODE_ABOVE};
++			xcb_configure_window(w.x, xsurface->window_id,
++				XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, values);
++			xcb_flush(w.x);
++		}
++	}
++#endif
 +}
 +
 +/*
 + * XP's desktop below everything, the taskbar and topmost Win32 windows
 + * above the others, the Start menu above them; each frame right below
-+ * its window (wm.py's restack).
++ * its window (wm.py's restack). The active fullscreen window is above the
++ * taskbar and below the topmost windows.
 + */
 +static void
 +restack(void)
 +{
-+	struct view *view;
++	struct view *view, *covering = covering_window();
++	w.covering = covering ? data_of(covering)->id : 0;
 +	wl_list_for_each(view, &w.server->views, link) {
 +		struct win4wine_view *data = data_of(view);
 +		if (!data || !view->mapped) {
@@ -2285,14 +2776,29 @@ index 0000000..9ed4333
 +			break;
 +		case WIN4WINE_WINE:
 +			/* Win32 topmost windows (_NET_WM_STATE_ABOVE) and the ones they own */
-+			set_layer(view, topmost(view), false);
++			if (!covering || !belongs_to(view, covering)) {
++				if (data->covering && !topmost(view)) {
++					stop_covering(view);
++				}
++				set_layer(view, topmost(view), false);
++				data->covering = false;
++			}
 +			if (view == w.server->active_view && topmost(view)) {
 +				wlr_scene_node_raise_to_top(&view->scene_tree->node);
++			}
++			break;
++		case WIN4WINE_NATIVE:
++			if (data->covering && (!covering || !belongs_to(view, covering))) {
++				stop_covering(view);
++				data->covering = false;
 +			}
 +			break;
 +		default:
 +			break;
 +		}
++	}
++	if (covering) {
++		cover_taskbar(covering);
 +	}
 +	/* The Start menu covers the taskbar */
 +	wl_list_for_each(view, &w.server->views, link) {
@@ -2312,6 +2818,7 @@ index 0000000..9ed4333
 +		wlr_scene_node_place_below(frame, &view->scene_tree->node);
 +	}
 +	sync_x_stacking();
++	cover_overlays(covering != NULL);
 +}
 +
 +void
@@ -2464,11 +2971,421 @@ index 0000000..9ed4333
 +
 +/* Sync */
 +
++/*
++ * The process of a native window, for Task Manager's "Go To Process"
++ * (pids.tsv, as the X11 session's WM writes it): the one at the other end of
++ * the client's connection, as the kernel names it here (so also for an
++ * application in a sandbox, whose own number is its sandbox's). An X window's
++ * comes from the X server in the same way (X-Resource's LocalClientPID, which
++ * wlroots asks for; never the application's own _NET_WM_PID). 0: not known.
++ */
++static uint32_t
++native_pid(struct view *view)
++{
++	struct win4wine_view *data = data_of(view);
++	if (data->pid) {
++		return data->pid;
++	}
++	pid_t pid = 0;
++	if (view->type == LAB_XWAYLAND_VIEW) {
++		pid = xwayland_surface_from_view(view)->pid;
++	} else if (view->surface && view->surface->resource) {
++		wl_client_get_credentials(wl_resource_get_client(view->surface->resource),
++			&pid, NULL, NULL);
++	}
++	data->pid = pid > 0 ? pid : 0;
++	return data->pid;
++}
++
++/*
++ * The proxy's "kill ID PID" (Task Manager's "End Task" for a window that does
++ * not answer): ends the window's process at once, as bridge-wm does, and only
++ * if PID is that process, so that a number the proxy read before the window
++ * went (and its ID was given to another) ends nothing. Only for a window of
++ * windows.tsv, and never this process, the session that started it or the X
++ * server (an X window whose client the server cannot name).
++ */
++static void
++kill_process(struct view *view, int expected)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!is_native_task(view) || (!view->mapped && !view->minimized)) {
++		return;
++	}
++	pid_t pid = (pid_t)native_pid(view);
++	struct wlr_xwayland *xwayland = w.server->xwayland;
++	pid_t x_server = xwayland && xwayland->server ? xwayland->server->pid : 0;
++	if (expected <= 1 || pid != (pid_t)expected || pid == getpid() || pid == getppid()
++			|| pid == x_server) {
++		wlr_log(WLR_INFO, "win4wine: kill %x: process %d is not its process (%d), "
++			"or is the session's", data->id, expected, (int)pid);
++		return;
++	}
++	wlr_log(WLR_INFO, "win4wine: kill %x: process %d", data->id, (int)pid);
++	if (kill(pid, SIGKILL)) {
++		wlr_log_errno(WLR_ERROR, "win4wine: kill");
++	}
++}
++
++/*
++ * Windows that do not answer, as bridge-wm does it (its wm.c and hung.c). A
++ * window is pinged when it is asked to close, a Wine one also when the user
++ * turns to it, and is in hung.tsv ("XID HWND CLOSES ACTIVE", HWND 0 for a
++ * Linux window) from PING_WAIT_MS later until it answers or goes. The proxy
++ * shows "End Program" for one that was to close. For a Wine window that hangs
++ * it first makes a "ghost", a window that takes its place (ghosts.tsv, "GHOST
++ * HWND"): the thread of the hung one can neither draw nor move it.
++ */
++#define PING_WAIT_MS 1000
++/* wlroots gives a ping up after 10 s, which looks like an answer */
++#define PING_EXPIRED_MS 9900
++
++static int64_t
++now_ms(void)
++{
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++static bool
++answers_pings(struct view *view)
++{
++	if (view->type != LAB_XWAYLAND_VIEW) {
++		return true; /* xdg_wm_base's ping is not optional */
++	}
++	struct wlr_xwayland_surface *xsurface = xwayland_surface_from_view(view);
++	for (size_t i = 0; i < xsurface->protocols_len; i++) {
++		if (w.atom_ping && xsurface->protocols[i] == w.atom_ping) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static void
++send_ping(struct view *view)
++{
++	if (view->type == LAB_XWAYLAND_VIEW) {
++		wlr_xwayland_surface_ping(xwayland_surface_from_view(view));
++	} else {
++		wlr_xdg_surface_ping(xdg_surface_from_view(view));
++	}
++	data_of(view)->pinged = now_ms();
++}
++
++static bool
++ping_pending(struct view *view)
++{
++	return view->type == LAB_XWAYLAND_VIEW
++		? xwayland_surface_from_view(view)->pinging
++		: xdg_surface_from_view(view)->client->ping_serial != 0;
++}
++
++/* Wine gives each thread an X connection: the windows of one thread */
++static bool
++same_thread(uint32_t a, uint32_t b)
++{
++	uint32_t mask = w.x ? ~xcb_get_setup(w.x)->resource_id_mask : ~0u;
++	return (a & mask) == (b & mask);
++}
++
++static struct view *
++view_of_window(struct wlr_xwayland_surface *xsurface)
++{
++	struct view *view;
++	wl_list_for_each(view, &w.server->views, link) {
++		if (view->type == LAB_XWAYLAND_VIEW
++				&& xwayland_surface_from_view(view) == xsurface) {
++			return view;
++		}
++	}
++	return NULL;
++}
++
++/* Whether VIEW is OWNER or a window that OWNER owns, of the same thread */
++static bool
++goes_with(struct view *view, struct view *owner)
++{
++	if (view->type != LAB_XWAYLAND_VIEW || !same_thread(data_of(view)->id, data_of(owner)->id)) {
++		return false;
++	}
++	struct wlr_xwayland_surface *top = xwayland_surface_from_view(owner);
++	for (struct wlr_xwayland_surface *x = xwayland_surface_from_view(view); x; x = x->parent) {
++		if (x == top) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* What the user sees of menus and the like, which labwc does not manage */
++static void
++show_unmanaged(struct view *hung, bool shown)
++{
++#if HAVE_XWAYLAND
++	struct xwayland_unmanaged *unmanaged;
++	wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++		if (unmanaged->node && same_thread(unmanaged->xwayland_surface->window_id,
++				data_of(hung)->id)) {
++			wlr_scene_node_set_enabled(unmanaged->node, shown);
++		}
++	}
++#endif
++}
++
++/* The ghost of HUNG, a view that may be going, gives its place back */
++static void
++end_ghost(struct view *hung)
++{
++	struct win4wine_view *data = data_of(hung);
++	struct view *view, *ghost = data->ghost;
++	bool there = ghost && ghost->mapped;
++	bool active = ghost && ghost == w.server->active_view;
++	wlr_log(WLR_DEBUG, "win4wine: the ghost of %x ends", data->id);
++	if (ghost) {
++		data_of(ghost)->was_ghost = true;
++	}
++	data->ghost = NULL;
++	data->ghost_active = false;
++	wl_list_for_each(view, &w.server->views, link) {
++		struct win4wine_view *vdata = data_of(view);
++		if (!vdata || vdata->covered_by != hung) {
++			continue;
++		}
++		vdata->covered_by = NULL;
++		if (view->mapped && !view->minimized) {
++			wlr_scene_node_set_enabled(&view->scene_tree->node, true);
++		}
++	}
++	show_unmanaged(hung, true);
++	if (!hung->mapped) {
++		return;
++	}
++	if (there && ghost->minimized) {
++		view_minimize(hung, true);
++		return;
++	}
++	if (there) {
++		/* The user may have moved the ghost; the proxy removes it next */
++		if (view_is_floating(hung) && (ghost->current.x != hung->current.x
++				|| ghost->current.y != hung->current.y)) {
++			view_move(hung, ghost->current.x, ghost->current.y);
++		}
++		if (hung->scene_tree->node.parent == ghost->scene_tree->node.parent) {
++			wlr_scene_node_place_below(&hung->scene_tree->node, &ghost->scene_tree->node);
++		}
++	}
++	if (active) {
++		desktop_focus_view(win4wine_focus_target(hung), /*raise*/ false);
++	} else {
++		restack();
++	}
++}
++
++static int
++check_pings(void *unused)
++{
++	int64_t now = now_ms(), next = -1;
++	char *text = NULL;
++	size_t size = 0;
++	FILE *f = open_memstream(&text, &size);
++	struct view *view;
++	wl_list_for_each(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (!data || !data->pinged) {
++			continue;
++		}
++		bool gone = !view->mapped && !view->minimized;
++		bool answered = !gone && !ping_pending(view) && now - data->pinged < PING_EXPIRED_MS;
++		if (gone || answered) {
++			data->pinged = 0;
++			data->closes = 0;
++			data->unanswered = false;
++			continue;
++		}
++		if (!ping_pending(view)) {
++			send_ping(view);
++		}
++		if (data->unanswered || now - data->pinged >= PING_WAIT_MS) {
++			data->unanswered = true;
++			fprintf(f, "%x\t%x\t%u\t%d\n", data->id,
++				data->kind == WIN4WINE_WINE ? data->hwnd : 0, data->closes,
++				data->ghost_active);
++		}
++		int64_t left = data->unanswered ? PING_WAIT_MS / 2 : data->pinged + PING_WAIT_MS - now;
++		if (next < 0 || left < next) {
++			next = left;
++		}
++	}
++	fclose(f);
++	if (*text || w.hung_text) {
++		write_if_changed("hung.tsv", text, &w.hung_text);
++	} else {
++		free(text);
++	}
++	if (!w.ping_source) {
++		w.ping_source = wl_event_loop_add_timer(w.server->wl_event_loop, check_pings, NULL);
++	}
++	wl_event_source_timer_update(w.ping_source, next < 0 ? 0 : next > 0 ? (int)next : 1);
++	/*
++	 * Last: this moves the keyboard, which pings the window that gets it
++	 * and comes here again.
++	 */
++	bool ended;
++	do {
++		ended = false;
++		wl_list_for_each(view, &w.server->views, link) {
++			struct win4wine_view *data = data_of(view);
++			if (data && data->ghost && !data->unanswered) {
++				end_ghost(view);
++				ended = true;
++				break;
++			}
++		}
++	} while (ended);
++	return 0;
++}
++
++/* The user turned to a Wine window: its owner's ghost stands for both */
++static struct view *
++ping_wine(struct view *view)
++{
++	if (!view || win4wine_kind(view) != WIN4WINE_WINE || !view->mapped) {
++		return NULL;
++	}
++	for (;;) {
++		struct wlr_xwayland_surface *parent = xwayland_surface_from_view(view)->parent;
++		struct view *owner = parent ? view_of_window(parent) : NULL;
++		if (!owner || win4wine_kind(owner) != WIN4WINE_WINE || !owner->mapped
++				|| !same_thread(data_of(owner)->id, data_of(view)->id)) {
++			break;
++		}
++		view = owner;
++	}
++	struct win4wine_view *data = data_of(view);
++	if (!data->hwnd || !answers_pings(view)) {
++		return NULL;
++	}
++	if (!data->pinged) {
++		send_ping(view);
++		check_pings(NULL);
++	}
++	return view;
++}
++
++void
++win4wine_view_closing(struct view *view)
++{
++	if (!w.ipc) {
++		return;
++	}
++	if (win4wine_kind(view) == WIN4WINE_WINE) {
++		view = ping_wine(view);
++	} else if (win4wine_kind(view) != WIN4WINE_NATIVE || !answers_pings(view)) {
++		view = NULL;
++	} else if (!data_of(view)->pinged) {
++		send_ping(view);
++	}
++	if (view) {
++		data_of(view)->closes++;
++		check_pings(NULL);
++	}
++}
++
++/* GHOST, a window of the proxy's, is there: it takes the place of its window */
++static void
++begin_ghost(struct view *ghost)
++{
++	char path[4096], line[128];
++	unsigned int hwnd, target = 0;
++	snprintf(path, sizeof(path), "%s/ghosts.tsv", w.ipc);
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return;
++	}
++	while (!target && fgets(line, sizeof(line), f)) {
++		unsigned int hung;
++		if (sscanf(line, "%x %x", &hwnd, &hung) == 2 && hwnd == data_of(ghost)->hwnd) {
++			target = hung;
++		}
++	}
++	fclose(f);
++	struct view *view, *hung = view_for_hwnd(target);
++	if (!hung || hung == ghost || hung->type != LAB_XWAYLAND_VIEW || data_of(hung)->ghost) {
++		return;
++	}
++	struct win4wine_view *data = data_of(hung);
++	wlr_log(WLR_DEBUG, "win4wine: %x is the ghost of %x", data_of(ghost)->id, data->id);
++	struct view *active = w.server->active_view;
++	data->ghost_active = active && (active == ghost || (data_of(active) && goes_with(active, hung)));
++	data->ghost = ghost;
++	data->unanswered = true;
++	if (!data->pinged) {
++		send_ping(hung); /* its answer ends the ghost */
++	}
++	if (ghost->scene_tree->node.parent == hung->scene_tree->node.parent) {
++		wlr_scene_node_place_above(&ghost->scene_tree->node, &hung->scene_tree->node);
++	}
++	wl_list_for_each(view, &w.server->views, link) {
++		if (data_of(view) && win4wine_kind(view) == WIN4WINE_WINE && view->mapped
++				&& goes_with(view, hung)) {
++			data_of(view)->covered_by = hung;
++			wlr_scene_node_set_enabled(&view->scene_tree->node, false);
++		}
++	}
++	show_unmanaged(hung, false);
++	check_pings(NULL);
++	if (data->ghost_active) {
++		desktop_focus_view(ghost, /*raise*/ false);
++	} else {
++		restack();
++	}
++}
++
++/* Ghosts that came since, once their class and HWND are known */
++static void
++match_ghosts(void)
++{
++	struct view *view, *other;
++	wl_list_for_each(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (!data || !view->mapped || !data->hwnd || data->was_ghost
++				|| strcmp(data->wclass, "Ghost")) {
++			continue;
++		}
++		bool matched = false;
++		wl_list_for_each(other, &w.server->views, link) {
++			matched |= data_of(other) && data_of(other)->ghost == view;
++		}
++		if (!matched) {
++			begin_ghost(view);
++			return; /* the list may have another order now */
++		}
++	}
++}
++
++/* VIEW is going: a ghost, or a window that one stands for */
++static void
++ghost_gone(struct view *gone)
++{
++	struct view *view;
++	if (data_of(gone)->ghost) {
++		end_ghost(gone);
++	}
++	wl_list_for_each(view, &w.server->views, link) {
++		if (data_of(view) && data_of(view)->ghost == gone) {
++			end_ghost(view);
++			break;
++		}
++	}
++}
++
 +static void
 +write_windows(void)
 +{
-+	char *text = NULL, *classes = NULL;
-+	size_t size = 0, classes_size = 0;
++	char *text = NULL, *classes = NULL, *pids = NULL;
++	size_t size = 0, classes_size = 0, pids_size = 0;
 +	FILE *f = open_memstream(&text, &size);
 +	/*
 +	 * Each window's application (Wayland app_id, X11 WM_CLASS class), as
@@ -2477,6 +3394,7 @@ index 0000000..9ed4333
 +	 * before windows.tsv, which makes the proxy create the frames.
 +	 */
 +	FILE *c = open_memstream(&classes, &classes_size);
++	FILE *p = open_memstream(&pids, &pids_size);
 +	struct wlr_surface *focused = w.server->seat.seat->keyboard_state.focused_surface;
 +	struct view *view;
 +	wl_list_for_each_reverse(view, &w.server->views, link) {
@@ -2498,7 +3416,7 @@ index 0000000..9ed4333
 +		}
 +		const char *title = view_get_string_prop(view, "title");
 +		bool active = w.server->active_view == view && focused == view->surface;
-+		fprintf(f, "%x\t%d\t%d\t", data->id, view->minimized, active);
++		fprintf(f, "%x\t%d\t%d\t%d\t", data->id, view->minimized, active, wants_frame(view));
 +		int n = 0;
 +		for (const char *p = title ? title : ""; *p && n < 500; p++, n++) {
 +			fputc(*p == '\t' || *p == '\n' || *p == '\r' ? ' ' : *p, f);
@@ -2511,9 +3429,12 @@ index 0000000..9ed4333
 +			fputc(*p == '\t' || *p == '\n' || *p == '\r' ? ' ' : *p, c);
 +		}
 +		fputc('\n', c);
++		fprintf(p, "%x\t%u\n", data->id, native_pid(view));
 +	}
 +	fclose(c);
 +	write_if_changed("classes.tsv", classes, &w.classes_text);
++	fclose(p);
++	write_if_changed("pids.tsv", pids, &w.pids_text);
 +	fclose(f);
 +	write_if_changed("windows.tsv", text, &w.windows_text);
 +}
@@ -2642,8 +3563,16 @@ index 0000000..9ed4333
 +static void
 +cascade(struct wlr_box area, struct border margin, int *x, int *y)
 +{
-+	int step_x = (int)lround(22.0 * (margin.left > 1 ? margin.left : 1) / 4);
-+	int step_y = margin.top - 1;
++	/*
++	 * A window without decorations takes the last frame's steps (XP's at
++	 * first): its own borders, all 0, would leave it on the window before.
++	 */
++	static struct border steps = {.left = 4, .top = 30};
++	if (margin.top > 1) {
++		steps = margin;
++	}
++	int step_x = (int)lround(22.0 * (steps.left > 1 ? steps.left : 1) / 4);
++	int step_y = steps.top - 1;
 +	step_x = step_x > 1 ? step_x : 1;
 +	step_y = step_y > 1 ? step_y : 1;
 +	int slot = w.cascade_slot + 1;
@@ -2756,17 +3685,58 @@ index 0000000..9ed4333
 +	if (surface != w.focused) {
 +		w.focused = surface;
 +		clock_gettime(CLOCK_REALTIME, &w.focus_time);
++		w.focus_command = w.command_time ? *w.command_time : (struct timespec){0};
 +	}
 +	/* In order with the focus changes: a later idle could undo a newer one */
 +	focus_wine_window(surface);
 +	win4wine_changed();
++	ping_wine(w.server->active_view);
++}
++
++/*
++ * Whether another window may have taken the keyboard since. Not when none has
++ * it: a Win32 window closed, and the activation awaited (win4wine_activates_next)
++ * is the one at hand. Show Desktop's second press closed the desktop's window
++ * just after Win32 had activated a Linux window's frame; that activation was
++ * dropped, and the keyboard went nowhere.
++ */
++static bool
++keyboard_taken(void)
++{
++	return w.focused || w.switching;
++}
++
++static bool
++earlier(const struct timespec *a, const struct timespec *b)
++{
++	return a->tv_sec < b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
 +}
 +
 +static bool
 +before_focus_change(const struct timespec *t)
 +{
-+	return t->tv_sec < w.focus_time.tv_sec
-+		|| (t->tv_sec == w.focus_time.tv_sec && t->tv_nsec < w.focus_time.tv_nsec);
++	if (!keyboard_taken()) {
++		return false;
++	}
++	return earlier(t, &w.focus_time);
++}
++
++/*
++ * Whether the proxy's command written at T is older than the keyboard's
++ * last move, and so no longer the latest wish. Not when an earlier command
++ * of the proxy's made that move: T is when the command was written, and the
++ * move is timed when it was run, later. A window's taskbar button minimized
++ * it and activated it again within milliseconds ("minimize", "activate");
++ * the keyboard went to the next window as the first was run, the second
++ * looked older than that, and the window stayed minimized.
++ */
++static bool
++command_outdated(const struct timespec *t)
++{
++	if (!before_focus_change(t)) {
++		return false;
++	}
++	return !w.focus_command.tv_sec || earlier(t, &w.focus_command);
 +}
 +
 +/*
@@ -2801,7 +3771,7 @@ index 0000000..9ed4333
 +late_answer(struct view *view, const struct timespec *when)
 +{
 +	struct win4wine_view *data = data_of(view);
-+	if (!data || w.server->active_view == view) {
++	if (!data || w.server->active_view == view || !keyboard_taken()) {
 +		return false;
 +	}
 +	for (size_t i = 0; i < ARRAY_SIZE(w.named); i++) {
@@ -2823,7 +3793,8 @@ index 0000000..9ed4333
 +
 +/*
 + * Wine asks to activate a window that it shows without activation once
-+ * it gets the foreground (a starting program's window: Wine 0242), and
++ * it gets the foreground (a starting program's window: Wine patch
++ * server-external-starting-program-foreground-lock), and
 + * may do so after X mapped it but before the view maps (its first
 + * buffer); the request then activates it as it maps. The desktop and the
 + * taskbar too: Windows 2000's desktop (Progman) maps after its taskbar,
@@ -2870,6 +3841,8 @@ index 0000000..9ed4333
 +	}
 +}
 +
++static bool left_the_shell(void);
++
 +bool
 +win4wine_late_activation(struct view *view)
 +{
@@ -2883,10 +3856,14 @@ index 0000000..9ed4333
 +		struct view *native = native_of_frame(view);
 +		return native && late_answer(native, &now);
 +	}
++	case WIN4WINE_DOCK:
++		if (left_the_shell()) {
++			return true;
++		}
++		return late_answer(view, &now);
 +	case WIN4WINE_WINE:
 +	case WIN4WINE_POPUP:
 +	case WIN4WINE_DESKTOP:
-+	case WIN4WINE_DOCK:
 +		return late_answer(view, &now);
 +	default:
 +		return false;
@@ -2933,7 +3910,7 @@ index 0000000..9ed4333
 +	}
 +	if (!strcmp(op, "switch")) {
 +		/* Alt+Tab chose this window, which may also be a Wine one */
-+		desktop_focus_view(view, /*raise*/ true);
++		desktop_focus_view(win4wine_chosen(view), /*raise*/ true);
 +		return;
 +	}
 +	if (!is_native(view)) {
@@ -2945,13 +3922,13 @@ index 0000000..9ed4333
 +		 * taken the keyboard since then (XP's log-off dialog after the
 +		 * Start menu closed) keeps it.
 +		 */
-+		if (before_focus_change(when) && w.server->active_view != view) {
++		if (command_outdated(when) && w.server->active_view != view) {
 +			return;
 +		}
 +		if (late_answer(view, when)) {
 +			return;
 +		}
-+		desktop_focus_view(view, /*raise*/ true);
++		desktop_focus_view(win4wine_chosen(view), /*raise*/ true);
 +	} else if (!strcmp(op, "show")) {
 +		/*
 +		 * Restored in Win32 without activation (Show Desktop's second
@@ -2966,6 +3943,8 @@ index 0000000..9ed4333
 +		view_minimize(view, true);
 +	} else if (!strcmp(op, "close")) {
 +		view_close(view);
++	} else if (!strcmp(op, "kill") && nargs == 1) {
++		kill_process(view, args[0]);
 +	} else if (!strcmp(op, "maximize")) {
 +		view_maximize(view, VIEW_AXIS_BOTH, /*store_natural_geometry*/ true);
 +		desktop_focus_view(view, /*raise*/ true);
@@ -2973,6 +3952,9 @@ index 0000000..9ed4333
 +		view_maximize(view, VIEW_AXIS_NONE, /*store_natural_geometry*/ false);
 +		desktop_focus_view(view, /*raise*/ true);
 +	} else if (!strcmp(op, "geometry") && nargs == 4 && args[2] > 0 && args[3] > 0) {
++		if (view->fullscreen) {
++			return;  /* its frame has no place around it (bridge-wm's rule) */
++		}
 +		struct wlr_box box = {args[0], args[1], args[2], args[3]}, geo;
 +		from_win32(&box, &geo);
 +		struct wlr_box current;
@@ -3073,7 +4055,9 @@ index 0000000..9ed4333
 +		int fields = sscanf(line, "%31s %x %d %d %d %d %d", op, &id, &args[0], &args[1],
 +			&args[2], &args[3], &args[4]);
 +		if (fields >= 2) {
++			w.command_time = &when;
 +			run_command(op, id, fields - 2, args, &when);
++			w.command_time = NULL;
 +		}
 +		free(names[i]);
 +	}
@@ -3154,10 +4138,59 @@ index 0000000..9ed4333
 +	}
 +}
 +
++/*
++ * Override-redirect windows (menus, tooltips) in X's order. labwc shows each
++ * above the others when its first picture comes, which is not the order they
++ * have in X: Xwayland would send a click to another one than the user sees.
++ */
++static void
++stack_unmanaged(void)
++{
++#if HAVE_XWAYLAND
++	struct xwayland_unmanaged *unmanaged;
++	int shown = 0;
++	wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++		shown += unmanaged->node != NULL;
++	}
++	if (!w.x || shown < 2) {
++		return;
++	}
++	xcb_query_tree_reply_t *tree =
++		xcb_query_tree_reply(w.x, xcb_query_tree(w.x, w.root), NULL);
++	if (!tree) {
++		return;
++	}
++	xcb_window_t *children = xcb_query_tree_children(tree);
++	for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
++		wl_list_for_each(unmanaged, &w.server->unmanaged_surfaces, link) {
++			if (unmanaged->node && unmanaged->xwayland_surface->window_id == children[i]) {
++				wlr_scene_node_raise_to_top(unmanaged->node);
++				break;
++			}
++		}
++	}
++	free(tree);
++#endif
++}
++
++void
++win4wine_unmanaged_mapped(void)
++{
++	if (w.ipc) {
++		w.unmanaged_mapped = true;
++		win4wine_changed();
++	}
++}
++
 +static void
 +sync_now(void *unused)
 +{
 +	w.idle = NULL;
++	match_ghosts();
++	if (w.unmanaged_mapped) {
++		w.unmanaged_mapped = false;
++		stack_unmanaged();
++	}
 +	if (w.dock_moved) {
 +		w.dock_moved = false;
 +		output_update_all_usable_areas(w.server, false);
@@ -3170,6 +4203,12 @@ index 0000000..9ed4333
 +	write_geometry();
 +	write_tiled();
 +	activate_frame();
++	struct view *covering = covering_window();
++	if (w.covering != (covering ? data_of(covering)->id : 0)) {
++		restack();
++	} else {
++		cover_overlays(covering != NULL);  /* one may be new */
++	}
 +}
 +
 +void
@@ -3178,6 +4217,19 @@ index 0000000..9ed4333
 +	if (w.ipc && !w.idle) {
 +		w.idle = wl_event_loop_add_idle(w.server->wl_event_loop, sync_now, NULL);
 +	}
++}
++
++/* An application may ask for a frame, or for none, at any time */
++enum ssd_mode
++win4wine_ssd_mode(struct view *view, enum ssd_mode mode)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!w.ipc || !data || data->kind != WIN4WINE_NATIVE) {
++		return mode;
++	}
++	win4wine_changed();
++	/* The proxy's frame, or its frame without borders, replaces labwc's */
++	return data->frame ? LAB_SSD_MODE_NONE : mode;
 +}
 +
 +/* The supervisor names Win32's primary monitor in the file "primary" */
@@ -3312,6 +4364,7 @@ index 0000000..9ed4333
 +	if (data->kind == WIN4WINE_DOCK) {
 +		output_update_all_usable_areas(view->server, false);
 +	}
++	ghost_gone(view);
 +	win4wine_changed();
 +}
 +
@@ -3323,6 +4376,9 @@ index 0000000..9ed4333
 +		return;
 +	}
 +	struct view *other;
++	if (w.ipc) {
++		ghost_gone(view);
++	}
 +	wl_list_for_each(other, &view->server->views, link) {
 +		struct win4wine_view *odata = data_of(other);
 +		if (odata && odata->frame == view) {
@@ -3346,6 +4402,171 @@ index 0000000..9ed4333
 +	win4wine_changed();
 +}
 +
++static bool
++owned_by(struct view *view, struct view *owner)
++{
++	if (view->type != LAB_XWAYLAND_VIEW || owner->type != LAB_XWAYLAND_VIEW) {
++		return false;
++	}
++	struct wlr_xwayland_surface *surface = xwayland_surface_from_view(view);
++	struct wlr_xwayland_surface *top = xwayland_surface_from_view(owner);
++	for (int depth = 0; surface && depth < 32; depth++) {
++		surface = surface->parent;
++		if (surface == top) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/*
++ * The dialog that keeps VIEW from input, as bridge-wm's modal_dialog: of
++ * the shown windows that a disabled Wine window owns, the topmost enabled
++ * one; for a Linux X11 window, its topmost modal one (_NET_WM_STATE_MODAL).
++ * NULL if there is none. (A Wayland window's dialogs are its client's
++ * business: there is no xdg-dialog here.)
++ */
++static struct view *
++modal_dialog(struct view *view)
++{
++	struct win4wine_view *data = data_of(view);
++	if (!data || view->type != LAB_XWAYLAND_VIEW || !view->mapped || view->minimized
++			|| (data->kind != WIN4WINE_WINE && data->kind != WIN4WINE_NATIVE)
++			|| (data->kind == WIN4WINE_WINE && !data->disabled)) {
++		return NULL;
++	}
++	struct view *other;
++	wl_list_for_each(other, &w.server->views, link) {
++		struct win4wine_view *other_data = data_of(other);
++		if (other == view || !other_data || other_data->kind != data->kind
++				|| !other->mapped || other->minimized || !owned_by(other, view)) {
++			continue;
++		}
++		if (data->kind == WIN4WINE_WINE ? !other_data->disabled
++				: xwayland_surface_from_view(other)->modal) {
++			return other;
++		}
++	}
++	return NULL;
++}
++
++/*
++ * The user chose VIEW (a click, its taskbar button, Alt+Tab, its frame).
++ * As on Windows, a window with a modal dialog comes to the front with the
++ * dialog, which has the keyboard: the window took it, and Esc no longer
++ * closed the dialog (a Wine window was given X's focus though disabled).
++ * Not for what Wine itself asks for one of its windows.
++ */
++/*
++ * The window that the user's choice took the keyboard to from the taskbar
++ * or the Start menu, as bridge-wm's left_shell. Explorer closes the menu
++ * when it loses the keyboard and then activates the taskbar; Wine's request
++ * for it came just after the click and won over the clicked window (it was
++ * only dropped as an answer to labwc within 500 ms of the taskbar's own
++ * activation: late_answer). On Windows the clicked window stays active.
++ * For a second, or until the user does anything else.
++ */
++static void
++leaving_shell(struct view *view)
++{
++	enum win4wine_kind before = win4wine_kind(w.server->active_view);
++	enum win4wine_kind kind = win4wine_kind(view);
++	if ((before != WIN4WINE_DOCK && before != WIN4WINE_POPUP)
++			|| kind == WIN4WINE_DOCK || kind == WIN4WINE_POPUP || !data_of(view)) {
++		return;
++	}
++	w.left_shell = data_of(view)->id;
++	clock_gettime(CLOCK_MONOTONIC, &w.left_shell_until);
++	w.left_shell_until.tv_sec += 1;
++}
++
++/* A key (BUTTON 0) or a button was pressed */
++void
++win4wine_user_input(uint32_t button)
++{
++	w.pressed_button = button;
++	w.left_shell = 0;
++	if (w.ipc) {
++		ping_wine(w.server->active_view);
++	}
++}
++
++/*
++ * Whether the taskbar's request for the keyboard comes from the menu that
++ * the user has just left. Wine has made the taskbar its foreground window
++ * by then: the chosen window is named to it again.
++ */
++static bool
++left_the_shell(void)
++{
++	struct view *view = w.server->active_view;
++	struct win4wine_view *data = data_of(view);
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	if (!w.left_shell || !data || data->id != w.left_shell || !earlier(&now, &w.left_shell_until)
++			|| view->surface != w.server->seat.seat->keyboard_state.focused_surface) {
++		return false;
++	}
++	wlr_log(WLR_DEBUG, "win4wine: the taskbar's activation after %x was chosen: dropped", data->id);
++	if (data->kind == WIN4WINE_NATIVE) {
++		w.active_frame = NULL;  /* activate_frame names it again */
++		win4wine_changed();
++	} else if (view->type == LAB_XWAYLAND_VIEW) {
++		set_net_active_window(data->id);
++		w.x_focus = XCB_WINDOW_NONE;
++		focus_wine_window(view->surface);
++	}
++	return true;
++}
++
++struct view *
++win4wine_chosen(struct view *view)
++{
++	if (!w.ipc || !view) {
++		return view;
++	}
++	if (data_of(view) && data_of(view)->covered_by) {
++		struct view *ghost = data_of(data_of(view)->covered_by)->ghost;
++		view = ghost ? ghost : view;
++	}
++	struct view *dialog = modal_dialog(view);
++	leaving_shell(dialog ? dialog : view);
++	if (!dialog) {
++		return view;
++	}
++	wlr_log(WLR_DEBUG, "win4wine: %x has the modal dialog %x", data_of(view)->id,
++		data_of(dialog)->id);
++	if (is_native(dialog) && w.server->active_view == dialog) {
++		/*
++		 * Win32 has activated the owner's frame (a click on it): name
++		 * the dialog's again
++		 */
++		w.active_frame = NULL;
++		win4wine_changed();
++	}
++	return dialog;
++}
++
++/*
++ * On Windows a left click on a taskbar button does not activate the taskbar
++ * (WM_MOUSEACTIVATE: MA_NOACTIVATE), one on its empty part does; Wine asks
++ * for the keyboard then. Given it at once, the taskbar was Wine's foreground
++ * window before the button saw the click, and Explorer brought the active
++ * window forward instead of minimizing it.
++ *
++ * Not while the Start menu has the keyboard: Explorer activates the taskbar
++ * as the menu closes and then the button's window, and the answer to the
++ * first took the foreground back from the second. Nor for the right button:
++ * the taskbar's own menu closed when the taskbar was activated after it.
++ */
++bool
++win4wine_activates_itself(struct view *view)
++{
++	return w.ipc && w.pressed_button == BTN_LEFT
++		&& win4wine_kind(view) == WIN4WINE_DOCK && bridge_alive()
++		&& win4wine_kind(w.server->active_view) != WIN4WINE_POPUP;
++}
++
 +struct view *
 +win4wine_focus_target(struct view *view)
 +{
@@ -3357,7 +4578,7 @@ index 0000000..9ed4333
 +	}
 +	/* Wine activates the frame; its window takes the keyboard */
 +	struct view *native = native_of_frame(view);
-+	return native && native->mapped && !native->minimized ? native : NULL;
++	return native && native->mapped && !native->minimized ? win4wine_chosen(native) : NULL;
 +}
 +
 +bool
@@ -3377,6 +4598,58 @@ index 0000000..9ed4333
 +	default:
 +		return false;
 +	}
++}
++
++static bool
++process_ended(pid_t pid)
++{
++	char path[64], state = 0;
++	snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
++	FILE *f = fopen(path, "r");
++	if (!f) {
++		return errno == ENOENT;
++	}
++	/* "PID (NAME) STATE ...": NAME may have spaces and brackets */
++	char text[256];
++	size_t size = fread(text, 1, sizeof(text) - 1, f);
++	fclose(f);
++	text[size] = '\0';
++	char *end = strrchr(text, ')');
++	if (end && end[1] == ' ') {
++		state = end[2];
++	}
++	return state == 'Z' || state == 'X';
++}
++
++/*
++ * Wine named no next window. A program that was killed or crashed did not
++ * live to choose one, and wineserver does not: no window was active, and
++ * Windows key shortcuts went nowhere until a click.
++ */
++#define NEXT_WAIT_MS 500
++
++static int
++choose_next(void *unused)
++{
++	if (!keyboard_taken() && w.server->input_mode == LAB_INPUT_STATE_PASSTHROUGH
++			&& process_ended(w.gone_pid)) {
++		desktop_focus_topmost_view(w.server);
++	}
++	return 0;
++}
++
++void
++win4wine_await_next(struct view *view)
++{
++	pid_t pid = view->type == LAB_XWAYLAND_VIEW ? xwayland_surface_from_view(view)->pid : 0;
++	if (pid <= 0) {
++		return;
++	}
++	w.gone_pid = pid;
++	if (!w.next_source) {
++		w.next_source = wl_event_loop_add_timer(w.server->wl_event_loop, choose_next, NULL);
++	}
++	wl_event_source_timer_update(w.next_source, NEXT_WAIT_MS);
 +}
 +
 +/*
@@ -3460,6 +4733,37 @@ index 0000000..9ed4333
 +		bool asked = data->activate_on_map;
 +		data->activate_on_map = false;
 +		data->show_without_focus = false;
++		/*
++		 * A view maps with its first buffer, so an owner that draws
++		 * more (that dimmed screen) can map before or after the dialog
++		 * it owns, which Wine showed later and has made its active
++		 * window: the owner does not take the keyboard from it, and
++		 * stays under it. (X has the owned window mapped once it has
++		 * a surface.)
++		 */
++		struct view *owned;
++		wl_list_for_each(owned, &w.server->views, link) {
++			if (owned == view || owned->type != LAB_XWAYLAND_VIEW) {
++				continue;
++			}
++			struct wlr_xwayland_surface *o = xwayland_surface_from_view(owned);
++			if (!o || !o->surface) {
++				continue;
++			}
++			for (struct wlr_xwayland_surface *x = o->parent; x; x = x->parent) {
++				if (x != xsurface) {
++					continue;
++				}
++				wlr_log(WLR_DEBUG, "win4wine: %x maps under %x, which it owns",
++					data->id, o->window_id);
++				if (owned == w.server->active_view) {
++					/* again, though it was the last one raised */
++					w.server->last_raised_view = NULL;
++					view_move_to_front(owned);
++				}
++				return false;
++			}
++		}
 +		return (!data->no_activation || view->been_mapped || asked)
 +			&& !(xsurface->fullscreen && xsurface->above);
 +	}
@@ -3714,6 +5018,9 @@ index 0000000..9ed4333
 +	if (!w.ipc) {
 +		return false;
 +	}
++	if (pressed) {
++		win4wine_user_input(0);
++	}
 +	bool alt_key = has_sym(syms, nr_syms, XKB_KEY_Alt_L, XKB_KEY_Alt_R);
 +	bool super_key = has_sym(syms, nr_syms, XKB_KEY_Super_L, XKB_KEY_Super_R);
 +	if (!pressed) {
@@ -3835,6 +5142,7 @@ index 0000000..9ed4333
 +	}
 +	free(w.windows_text);
 +	free(w.classes_text);
++	free(w.pids_text);
 +	free(w.geometry_text);
 +	free(w.tiled_text);
 +	free(w.workareas);
@@ -4414,7 +5722,7 @@ index 0000000..5616153
 +	}
 +}
 diff --git a/src/xwayland-unmanaged.c b/src/xwayland-unmanaged.c
-index 38d3c31..80a9273 100644
+index 38d3c31..4944e3b 100644
 --- a/src/xwayland-unmanaged.c
 +++ b/src/xwayland-unmanaged.c
 @@ -5,7 +5,33 @@
@@ -4469,7 +5777,14 @@ index 38d3c31..80a9273 100644
  		cursor_update_focus(unmanaged->server);
  	}
  }
-@@ -46,15 +72,21 @@ handle_map(struct wl_listener *listener, void *data)
+@@ -40,21 +66,29 @@ handle_map(struct wl_listener *listener, void *data)
+ 		wl_container_of(listener, unmanaged, mappable.map);
+ 	struct wlr_xwayland_surface *xsurface = unmanaged->xwayland_surface;
+ 	assert(!unmanaged->node);
++	unmanaged->covered = false;
+ 
+ 	/* Stack new surface on top */
+ 	wl_list_append(&unmanaged->server->unmanaged_surfaces, &unmanaged->link);
  
  	CONNECT_SIGNAL(xsurface, unmanaged, set_geometry);
  
@@ -4493,11 +5808,12 @@ index 38d3c31..80a9273 100644
 +	if (win4wine_enabled()) {
 +		/* win4wine: not the blank first buffer, but once the client drew */
 +		win4wine_show_when_drawn(unmanaged->server, unmanaged->node, xsurface->surface, NULL);
++		win4wine_unmanaged_mapped();
 +	}
  	cursor_update_focus(unmanaged->server);
  }
  
-@@ -91,7 +123,9 @@ handle_unmap(struct wl_listener *listener, void *data)
+@@ -91,7 +125,9 @@ handle_unmap(struct wl_listener *listener, void *data)
  
  	wl_list_remove(&unmanaged->link);
  	wl_list_remove(&unmanaged->set_geometry.link);
@@ -4509,7 +5825,7 @@ index 38d3c31..80a9273 100644
  	/*
  	 * Mark the node as gone so a racing configure event
 diff --git a/src/xwayland.c b/src/xwayland.c
-index 1eb9c1a..e5d6a3a 100644
+index 1eb9c1a..233bfa8 100644
 --- a/src/xwayland.c
 +++ b/src/xwayland.c
 @@ -2,6 +2,7 @@
@@ -4551,7 +5867,7 @@ index 1eb9c1a..e5d6a3a 100644
  	};
  }
  
-@@ -166,10 +171,9 @@ ensure_initial_geometry_and_output(struct view *view)
+@@ -166,10 +171,17 @@ ensure_initial_geometry_and_output(struct view *view)
  	if (wlr_box_empty(&view->current)) {
  		struct wlr_xwayland_surface *xwayland_surface =
  			xwayland_surface_from_view(view);
@@ -4562,10 +5878,18 @@ index 1eb9c1a..e5d6a3a 100644
 +		struct wlr_box xbox = {xwayland_surface->x, xwayland_surface->y,
 +			xwayland_surface->width, xwayland_surface->height};
 +		xwayland_scale_from_x(view->server, &xbox, &view->current);
++		/*
++		 * win4wine: remember the client's exact X geometry. A window
++		 * over outputs that are not side by side (XP's desktop) does
++		 * not survive the way to layout coordinates and back.
++		 */
++		struct xwayland_view *xview = xwayland_view_from_view(view);
++		xview->requested_xbox = xbox;
++		xview->requested_box = view->current;
  		/*
  		 * If there is no pending move/resize yet, then set
  		 * current values (used in map()).
-@@ -206,6 +210,29 @@ want_deco(struct wlr_xwayland_surface *xwayland_surface)
+@@ -206,6 +218,29 @@ want_deco(struct wlr_xwayland_surface *xwayland_surface)
  		WLR_XWAYLAND_SURFACE_DECORATIONS_ALL;
  }
  
@@ -4595,7 +5919,7 @@ index 1eb9c1a..e5d6a3a 100644
  static void
  handle_commit(struct wl_listener *listener, void *data)
  {
-@@ -215,6 +242,12 @@ handle_commit(struct wl_listener *listener, void *data)
+@@ -215,6 +250,12 @@ handle_commit(struct wl_listener *listener, void *data)
  	/* Must receive commit signal before accessing surface->current* */
  	struct wlr_surface_state *state = &view->surface->current;
  	struct wlr_box *current = &view->current;
@@ -4608,7 +5932,7 @@ index 1eb9c1a..e5d6a3a 100644
  
  	/*
  	 * If there is a pending move/resize, wait until the surface
-@@ -222,9 +255,10 @@ handle_commit(struct wl_listener *listener, void *data)
+@@ -222,9 +263,10 @@ handle_commit(struct wl_listener *listener, void *data)
  	 * the position and the size of the view at the same time,
  	 * reducing visual glitches.
  	 */
@@ -4621,7 +5945,7 @@ index 1eb9c1a..e5d6a3a 100644
  }
  
  static void
-@@ -240,7 +274,9 @@ handle_request_move(struct wl_listener *listener, void *data)
+@@ -240,7 +282,9 @@ handle_request_move(struct wl_listener *listener, void *data)
  	 */
  	struct view *view = wl_container_of(listener, view, request_move);
  	if (view == view->server->seat.pressed.view) {
@@ -4632,7 +5956,7 @@ index 1eb9c1a..e5d6a3a 100644
  	}
  }
  
-@@ -258,7 +294,8 @@ handle_request_resize(struct wl_listener *listener, void *data)
+@@ -258,7 +302,8 @@ handle_request_resize(struct wl_listener *listener, void *data)
  	struct wlr_xwayland_resize_event *event = data;
  	struct view *view = wl_container_of(listener, view, request_resize);
  	if (view == view->server->seat.pressed.view) {
@@ -4642,7 +5966,7 @@ index 1eb9c1a..e5d6a3a 100644
  	}
  }
  
-@@ -292,6 +329,7 @@ handle_surface_destroy(struct wl_listener *listener, void *data)
+@@ -292,6 +337,7 @@ handle_surface_destroy(struct wl_listener *listener, void *data)
  	assert(data && data == view->surface);
  
  	view->surface = NULL;
@@ -4650,7 +5974,7 @@ index 1eb9c1a..e5d6a3a 100644
  	wl_list_remove(&view->surface_destroy.link);
  }
  
-@@ -325,6 +363,7 @@ handle_destroy(struct wl_listener *listener, void *data)
+@@ -325,6 +371,7 @@ handle_destroy(struct wl_listener *listener, void *data)
  	wl_list_remove(&xwayland_view->associate.link);
  	wl_list_remove(&xwayland_view->dissociate.link);
  	wl_list_remove(&xwayland_view->request_activate.link);
@@ -4658,7 +5982,7 @@ index 1eb9c1a..e5d6a3a 100644
  	wl_list_remove(&xwayland_view->request_configure.link);
  	wl_list_remove(&xwayland_view->set_class.link);
  	wl_list_remove(&xwayland_view->set_decorations.link);
-@@ -340,9 +379,15 @@ static void
+@@ -340,9 +387,15 @@ static void
  xwayland_view_configure(struct view *view, struct wlr_box geo)
  {
  	view->pending = geo;
@@ -4676,7 +6000,7 @@ index 1eb9c1a..e5d6a3a 100644
  	/*
  	 * For unknown reasons, XWayland surfaces that are completely
  	 * offscreen seem not to generate commit events. In rare cases,
-@@ -354,13 +399,43 @@ xwayland_view_configure(struct view *view, struct wlr_box geo)
+@@ -354,15 +407,45 @@ xwayland_view_configure(struct view *view, struct wlr_box geo)
  		!wlr_output_layout_intersects(view->server->output_layout, NULL,
  			&view->current);
  
@@ -4699,9 +6023,9 @@ index 1eb9c1a..e5d6a3a 100644
  		view->current.y = geo.y;
  		view_moved(view);
 +		update_slices(view);
-+	}
-+}
-+
+ 	}
+ }
+ 
 +/* win4wine: place a view at an exact X geometry (an XP frame around its window) */
 +void
 +xwayland_view_configure_x(struct view *view, const struct wlr_box *xbox)
@@ -4711,16 +6035,18 @@ index 1eb9c1a..e5d6a3a 100644
 +	if (xsurface->x == xbox->x && xsurface->y == xbox->y
 +			&& xsurface->width == xbox->width && xsurface->height == xbox->height) {
 +		return;
- 	}
++	}
 +	struct wlr_box box;
 +	xwayland_scale_from_x(view->server, xbox, &box);
 +	xview->requested_xbox = *xbox;
 +	xview->requested_box = box;
 +	xwayland_view_configure(view, box);
- }
- 
++}
++
  static void
-@@ -375,8 +450,12 @@ handle_request_configure(struct wl_listener *listener, void *data)
+ handle_request_configure(struct wl_listener *listener, void *data)
+ {
+@@ -375,8 +458,12 @@ handle_request_configure(struct wl_listener *listener, void *data)
  
  	if (view_is_floating(view) && !ignore_configure_requests) {
  		/* Honor client configure requests for floating views */
@@ -4734,7 +6060,7 @@ index 1eb9c1a..e5d6a3a 100644
  		view_adjust_size(view, &box.width, &box.height);
  		xwayland_view_configure(view, box);
  	} else {
-@@ -406,22 +485,53 @@ handle_request_activate(struct wl_listener *listener, void *data)
+@@ -406,22 +493,53 @@ handle_request_activate(struct wl_listener *listener, void *data)
  		wlr_log(WLR_INFO, "Preventing focus request while in window switcher");
  		return;
  	}
@@ -4789,18 +6115,19 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!view->mapped) {
  		ensure_initial_geometry_and_output(view);
  		/*
-@@ -442,6 +552,10 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
+@@ -442,6 +560,11 @@ handle_request_fullscreen(struct wl_listener *listener, void *data)
  {
  	struct view *view = wl_container_of(listener, view, request_fullscreen);
  	bool fullscreen = xwayland_surface_from_view(view)->fullscreen;
 +	/* win4wine: Wine sizes a fullscreen window itself (it may span outputs) */
 +	if (win4wine_client_maximizes(view)) {
++		win4wine_changed();  /* it covers the taskbar */
 +		return;
 +	}
  	if (!view->mapped) {
  		ensure_initial_geometry_and_output(view);
  	}
-@@ -589,7 +703,9 @@ handle_map_request(struct wl_listener *listener, void *data)
+@@ -589,7 +712,9 @@ handle_map_request(struct wl_listener *listener, void *data)
  	 *   2. set decorations (depends on fullscreen state)
  	 *   3. set maximized (geometry depends on decorations)
  	 */
@@ -4811,7 +6138,7 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!view->been_mapped) {
  		if (want_deco(xsurface)) {
  			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
-@@ -604,7 +720,9 @@ handle_map_request(struct wl_listener *listener, void *data)
+@@ -604,7 +729,9 @@ handle_map_request(struct wl_listener *listener, void *data)
  	if (xsurface->maximized_vert) {
  		axis |= VIEW_AXIS_VERTICAL;
  	}
@@ -4822,7 +6149,25 @@ index 1eb9c1a..e5d6a3a 100644
  	/*
  	 * We could also call set_initial_position() here, but it's not
  	 * really necessary until the view is actually mapped (and at
-@@ -695,6 +813,8 @@ xwayland_view_map(struct view *view)
+@@ -639,6 +766,17 @@ set_initial_position(struct view *view,
+ 			XCB_ICCCM_SIZE_HINT_US_POSITION |
+ 			XCB_ICCCM_SIZE_HINT_P_POSITION));
+ 
++	/*
++	 * win4wine: Wine has sized its desktop, maximized and fullscreen
++	 * windows itself. They are floating to labwc, which fitted them to
++	 * the output with the cursor instead.
++	 */
++	if (win4wine_client_maximizes(view) && (win4wine_kind(view) == WIN4WINE_DESKTOP
++			|| xwayland_surface->fullscreen
++			|| (xwayland_surface->maximized_horz && xwayland_surface->maximized_vert))) {
++		has_position = true;
++	}
++
+ 	if (!has_position) {
+ 		view_constrain_size_to_that_of_usable_area(view);
+ 
+@@ -695,6 +833,8 @@ xwayland_view_map(struct view *view)
  	if (view->mapped) {
  		return;
  	}
@@ -4831,7 +6176,7 @@ index 1eb9c1a..e5d6a3a 100644
  	if (!xwayland_surface->surface) {
  		/*
  		 * We may get here if a user minimizes an xwayland dialog at the
-@@ -715,7 +835,13 @@ xwayland_view_map(struct view *view)
+@@ -715,7 +855,13 @@ xwayland_view_map(struct view *view)
  	handle_map_request(&xwayland_view->map_request, NULL);
  
  	view->mapped = true;
@@ -4846,7 +6191,7 @@ index 1eb9c1a..e5d6a3a 100644
  
  	if (view->surface != xwayland_surface->surface) {
  		if (view->surface) {
-@@ -727,15 +853,25 @@ xwayland_view_map(struct view *view)
+@@ -727,15 +873,25 @@ xwayland_view_map(struct view *view)
  		view->surface_destroy.notify = handle_surface_destroy;
  		wl_signal_add(&view->surface->events.destroy, &view->surface_destroy);
  
@@ -4875,7 +6220,7 @@ index 1eb9c1a..e5d6a3a 100644
  	}
  
  	/*
-@@ -780,12 +916,33 @@ xwayland_view_map(struct view *view)
+@@ -780,12 +936,33 @@ xwayland_view_map(struct view *view)
  static void
  xwayland_view_unmap(struct view *view, bool client_request)
  {
@@ -4909,7 +6254,7 @@ index 1eb9c1a..e5d6a3a 100644
  	view_impl_unmap(view);
  
  	/* Update usable area to account for XWayland "struts" (panels) */
-@@ -1005,6 +1162,7 @@ xwayland_view_create(struct server *server,
+@@ -1005,6 +1182,7 @@ xwayland_view_create(struct server *server,
  	CONNECT_SIGNAL(xsurface, xwayland_view, associate);
  	CONNECT_SIGNAL(xsurface, xwayland_view, dissociate);
  	CONNECT_SIGNAL(xsurface, xwayland_view, request_activate);
@@ -4917,7 +6262,7 @@ index 1eb9c1a..e5d6a3a 100644
  	CONNECT_SIGNAL(xsurface, xwayland_view, request_configure);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_class);
  	CONNECT_SIGNAL(xsurface, xwayland_view, set_decorations);
-@@ -1096,6 +1254,9 @@ handle_server_ready(struct wl_listener *listener, void *data)
+@@ -1096,6 +1274,9 @@ handle_server_ready(struct wl_listener *listener, void *data)
  	sync_atoms(xcb_conn);
  	wlr_log(WLR_DEBUG, "Disconnecting from xwayland");
  	xcb_disconnect(xcb_conn);
@@ -4927,7 +6272,7 @@ index 1eb9c1a..e5d6a3a 100644
  }
  
  static void
-@@ -1166,6 +1327,26 @@ xwayland_server_init(struct server *server, struct wlr_compositor *compositor)
+@@ -1166,6 +1347,26 @@ xwayland_server_init(struct server *server, struct wlr_compositor *compositor)
   * - start scrolling
   * - all scroll events should end up on the maximized window on the other workspace
   */
@@ -4954,7 +6299,7 @@ index 1eb9c1a..e5d6a3a 100644
  void
  xwayland_adjust_stacking_order(struct server *server)
  {
-@@ -1349,65 +1530,87 @@ xwayland_update_workarea(struct server *server)
+@@ -1349,65 +1550,87 @@ xwayland_update_workarea(struct server *server)
  		return;
  	}
  
@@ -5085,7 +6430,7 @@ index 1eb9c1a..e5d6a3a 100644
  	struct wlr_box workarea = {
  		.x = workarea_left,
  		.y = workarea_top,
-@@ -1415,4 +1618,6 @@ xwayland_update_workarea(struct server *server)
+@@ -1415,4 +1638,6 @@ xwayland_update_workarea(struct server *server)
  		.height = workarea_bottom - workarea_top,
  	};
  	wlr_xwayland_set_workareas(server->xwayland, &workarea, 1);
