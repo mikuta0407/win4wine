@@ -6,7 +6,7 @@
  * STATE is a JSON object: "page" (welcome, logon, shutdown, locked, unlock or
  * none), "user", "domain", "password", "focus" and "pressed" (controls' ids),
  * "caret", "message" [title, text] or "message_strings" (the numbers of
- * msgina's strings), "action", "can_sleep", "lock_message" or "lock_names"
+ * msgina's strings), "action", "can_sleep", "can_hibernate", "lock_message" or "lock_names"
  * [computer, user] (msgina's IDS_LOCKMSG with them);
  * what is left out is as a new screen has it. It prints, as JSON, the dialog's
  * outer rectangle and client origin, its caption's length, the banner's width,
@@ -60,10 +60,10 @@ int main(int argc, char **argv)
         char *text = ros_string(assets, (guint32)((Json *)v->items->pdata[1])->number);
         ros_set_message(s, title, text);
     }
-    if (json_truthy(state, "can_sleep", FALSE)) {
-        s->actions[2][0] = ROS_IDS_SLEEP, s->actions[2][1] = ROS_IDS_SLEEP_DESC;
-        s->action_count = 3;
-    }
+    if (json_truthy(state, "can_sleep", FALSE))
+        ros_add_action(s, ROS_IDS_SLEEP, ROS_IDS_SLEEP_DESC);
+    if (json_truthy(state, "can_hibernate", FALSE))
+        ros_add_action(s, ROS_IDS_HIBERNATE, ROS_IDS_HIBERNATE_DESC);
     if ((v = json_get(state, "action")) && v->type == J_NUMBER)
         s->action = CLAMP((int)v->number, 0, s->action_count - 1);
     if (json_get(state, "lock_message")) {

@@ -177,7 +177,7 @@ static Target target_at(int x, int y)
     if (screen->dialog) {
         for (WelcomeButton b = BUTTON_STANDBY; b <= BUTTON_CANCEL; b++)
             if (inside(welcome_dialog_rect(screen, width, height, b), x, y)) {
-                if (b == BUTTON_STANDBY && !screen->can_standby)
+                if (b == BUTTON_STANDBY && !screen->can_standby && !screen->can_hibernate)
                     return none;
                 return (Target){DIALOG, b};
             }
@@ -263,12 +263,29 @@ static void open_dialog(void)
     refresh();
 }
 
+static void hibernate(void)
+{
+    screen->tooltip = BUTTON_NONE;
+    screen->dialog = FALSE;
+    ldm_hibernate();
+}
+
+/* A Shift key went down or up. */
+static void shift(gboolean down)
+{
+    screen->shift = down;
+    if (screen->dialog)
+        refresh();
+}
+
 static void dialog_action(WelcomeButton name)
 {
     screen->tooltip = BUTTON_NONE;
     if (name == BUTTON_CANCEL) {
         screen->dialog = FALSE;
         fade_start = -1;
+    } else if (name == BUTTON_STANDBY && welcome_hibernates(screen)) {
+        hibernate();
     } else if (name == BUTTON_STANDBY && screen->can_standby) {
         screen->dialog = FALSE;
         ldm_suspend();
@@ -355,7 +372,7 @@ static void key(const char *name, gunichar character, unsigned int state)
     if (screen->dialog) {
         WelcomeButton order[3];
         int count = 0, current = 0;
-        if (screen->can_standby)
+        if (screen->can_standby || screen->can_hibernate)
             order[count++] = BUTTON_STANDBY;
         order[count++] = BUTTON_OFF;
         order[count++] = BUTTON_RESTART;
@@ -371,9 +388,11 @@ static void key(const char *name, gunichar character, unsigned int state)
             dialog_action(screen->dialog_focus);
         } else if (strlen(name) == 1) {
             char letter = g_ascii_tolower(name[0]);
-            WelcomeButton by_letter = letter == 's' ? BUTTON_STANDBY : letter == 'u' ? BUTTON_OFF
+            WelcomeButton by_letter = letter == 's' && !welcome_hibernates(screen) ? BUTTON_STANDBY : letter == 'u' ? BUTTON_OFF
                                       : letter == 'r' ? BUTTON_RESTART : BUTTON_NONE;
-            if (by_letter != BUTTON_NONE && (by_letter != BUTTON_STANDBY || screen->can_standby))
+            if (letter == 'h' && screen->can_hibernate)   /* with Shift or without */
+                hibernate();
+            else if (by_letter != BUTTON_NONE && (by_letter != BUTTON_STANDBY || screen->can_standby))
                 dialog_action(by_letter);
         }
         refresh();
@@ -437,6 +456,7 @@ static void begin(void)
     }
     screen->prompt = FALSE;
     screen->can_standby = ldm_can_suspend();
+    screen->can_hibernate = ldm_can_hibernate();
 }
 
 int main(int argc, char **argv)
@@ -446,7 +466,7 @@ int main(int argc, char **argv)
         .config = WELCOME_CONFIG, .unavailable = "the Welcome screen is not available", .cursor_theme = "win4wine-xp",
         .large_cursors = TRUE, .needs_users = TRUE, .open = open_files, .begin = begin, .render = render,
         .caret = caret, .key = key, .motion = motion, .press = press, .release = release,
-        .wheel = wheel, .held = held, .resized = resized,
+        .wheel = wheel, .shift = shift, .held = held, .resized = resized,
         .ldm = {on_prompt, NULL, on_complete},
     };
     /* For tests: the session a user gets (SAVED, DEFAULT, the installed ones). */

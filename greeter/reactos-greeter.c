@@ -88,7 +88,10 @@ static void activate(guint32 id)
             else if (action == ROS_IDS_RESTART)
                 ldm_restart();
             else {
-                ldm_suspend();
+                if (action == ROS_IDS_HIBERNATE)
+                    ldm_hibernate();
+                else
+                    ldm_suspend();
                 s->page = ROS_LOGON, s->focus = ROS_IDC_PASSWORD;
             }
         } else if (id == ROS_IDCANCEL)
@@ -199,10 +202,10 @@ static void begin(void)
     screen = ros_screen_new(assets, hint ? hint : account_count ? accounts[0].name : "", g_get_host_name());
     if (!ctrl_alt_del)
         screen->page = ROS_LOGON;
-    if (ldm_can_suspend()) {
-        screen->actions[2][0] = ROS_IDS_SLEEP, screen->actions[2][1] = ROS_IDS_SLEEP_DESC;
-        screen->action_count = 3;
-    }
+    if (ldm_can_suspend())
+        ros_add_action(screen, ROS_IDS_SLEEP, ROS_IDS_SLEEP_DESC);
+    if (ldm_can_hibernate())
+        ros_add_action(screen, ROS_IDS_HIBERNATE, ROS_IDS_HIBERNATE_DESC);
 }
 
 int main(int argc, char **argv)

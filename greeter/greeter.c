@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <X11/Xlib.h>
+#include <X11/keysym.h>
 
 #include "welcome.h"
 #include "xwin.h"
@@ -110,6 +111,11 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
     while (XPending(d)) {
         XEvent e;
         XNextEvent(d, &e);
+        if ((e.type == KeyPress || e.type == KeyRelease) && screen->shift) {
+            KeySym symbol = XLookupKeysym(&e.xkey, 0);
+            if (symbol == XK_Shift_L || symbol == XK_Shift_R)
+                screen->shift(e.type == KeyPress);
+        }
         if (e.type == KeyPress) {
             unsigned int character;
             const char *name = xwin_key(d, &e.xkey, &character);
@@ -282,7 +288,7 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
         ldm_fallback(screen->name, screen->config, "cannot start (LightDM lists no users)");
     screen->begin();
 
-    window = xwin_cover(d, KeyPressMask | ButtonPressMask | ButtonReleaseMask |
+    window = xwin_cover(d, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                            (screen->motion ? PointerMotionMask : 0), &width, &height);
     xwin_cursors(d, &cursors[0], &cursors[1]);
     XDefineCursor(d, window, cursors[0]);

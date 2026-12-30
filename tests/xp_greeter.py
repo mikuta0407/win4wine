@@ -155,6 +155,31 @@ class Greeter(screens.Greeter):
         self.assertEqual(self.greeter.wait(timeout=10), 0)
         self.assertEqual(self.log(), ['session zoe xp-shell'])
 
+    def test_hibernate(self):
+        """Shift turns standby into hibernation where the computer can do it (measured on XP SP3)."""
+        self.start(can_hibernate=True)
+        power = self.geometry()['power']
+        self.xdo('mousemove', power[0] + 10, power[1] + 10, 'click', 1, 'mousemove', 5, 5)
+        time.sleep(4.5)   # the screen fades
+        state = dict(prompt=False, dialog=True, can_standby=True, can_hibernate=True, power_hover=True)
+        self.check('dialog', **state)
+        x, y = (n + 8 for n in self.geometry(**state)['standby'][:2])
+        self.xdo('mousemove', x, y)
+        time.sleep(0.8)
+        state.update(dialog_hover='standby', tooltip=['standby', x, y])
+        self.check('standby', **state)
+        self.xdo('keydown', 'shift')
+        self.check('shift', shift=True, **state)
+        self.xdo('keyup', 'shift')
+        self.check('released', **state)
+        self.xdo('keydown', 'shift', 'click', 1, 'keyup', 'shift')
+        self.assertEqual(self.log(), ['hibernate'])
+        # H does it without Shift, S is standby.
+        for letter, action in (('h', 'hibernate'), ('s', 'suspend')):
+            self.xdo('mousemove', power[0] + 10, power[1] + 10, 'click', 1)
+            self.xdo('key', letter)
+            self.assertEqual(self.log()[-1], action)
+
     def test_turn_off_computer(self):
         self.start()
         power = self.geometry()['power']

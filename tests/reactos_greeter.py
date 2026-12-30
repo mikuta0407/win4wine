@@ -320,6 +320,15 @@ class Greeter(screens.Greeter):
         self.xdo('key', 'Escape')
         self.check('welcome', page='welcome', user='anna')
 
+    def test_hibernate(self):
+        self.start(can_hibernate=True)
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.xdo('key', 'alt+s')
+        self.xdo('key', 'Down', 'Down', 'Down', 'Down')
+        self.check('hibernate', page='shutdown', user='anna', focus=ACTION, action=3, can_hibernate=True)
+        self.xdo('key', 'Return')
+        self.logged(['hibernate'])
+
     def test_without_sleep_or_users(self):
         self.start(can_suspend=False, users=[])
         self.xdo('key', 'ctrl+alt+Delete')

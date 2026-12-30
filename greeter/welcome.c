@@ -992,6 +992,11 @@ void welcome_clear_layers(WelcomeScreen *s)
         g_clear_pointer(&s->layers[i], cairo_surface_destroy);
 }
 
+gboolean welcome_hibernates(const WelcomeScreen *s)
+{
+    return s->can_hibernate && (s->shift || !s->can_standby);
+}
+
 /* VALUE pixels at 96 DPI scaled to the screen's DPI, rounded as MulDiv does. */
 int welcome_px(const WelcomeScreen *s, int value)
 {
@@ -1671,6 +1676,7 @@ static void draw_dialog(WelcomeScreen *s, cairo_t *cr, int width, int height)
     int h;
     TextStyle style = TEXT_PLAIN;
     static const guint8 GREY[] = {160, 160, 160};
+    guint32 standby_id = welcome_hibernates(s) ? 20106 : 20104;
 
     cairo_set_source_rgb(cr, 0, 0, 0);
     cairo_rectangle(cr, r.frame.x, r.frame.y, r.frame.w, r.frame.h);
@@ -1690,11 +1696,11 @@ static void draw_dialog(WelcomeScreen *s, cairo_t *cr, int width, int height)
         int base;
         guint32 id;
         Rect button, label;
-    } buttons[] = {{BUTTON_STANDBY, 3, 20104, r.standby, r.standby_label}, {BUTTON_OFF, 0, 20103, r.off, r.off_label},
+    } buttons[] = {{BUTTON_STANDBY, 3, standby_id, r.standby, r.standby_label}, {BUTTON_OFF, 0, 20103, r.off, r.off_label},
                    {BUTTON_RESTART, 6, 20105, r.restart, r.restart_label}};
     face = assets_string(a, MODULE_MSGINA, 20127);
     for (int i = 0; i < 3; i++) {
-        gboolean enabled = buttons[i].name != BUTTON_STANDBY || s->can_standby;
+        gboolean enabled = buttons[i].name != BUTTON_STANDBY || s->can_standby || s->can_hibernate;
         int index = 9;
         Rect b = buttons[i].button, l = buttons[i].label;
         if (enabled) {
@@ -1728,8 +1734,10 @@ static void draw_dialog(WelcomeScreen *s, cairo_t *cr, int width, int height)
     g_free(face);
     draw_button(s, cr, r.cancel, control_text(s, 2));
     if (s->tooltip != BUTTON_NONE) {
-        guint32 id = s->tooltip == BUTTON_STANDBY ? 20104 : s->tooltip == BUTTON_OFF ? 20103 : 20105;
-        int number = s->tooltip == BUTTON_STANDBY ? 20130 : s->tooltip == BUTTON_OFF ? 20129 : 20132;
+        guint32 id = s->tooltip == BUTTON_STANDBY ? standby_id : s->tooltip == BUTTON_OFF ? 20103 : 20105;
+        /* Where the computer can hibernate, standby's text tells of the Shift key. */
+        int standby = welcome_hibernates(s) ? 20133 : s->can_hibernate ? 20131 : 20130;
+        int number = s->tooltip == BUTTON_STANDBY ? standby : s->tooltip == BUTTON_OFF ? 20129 : 20132;
         char **parts = g_strsplit(control_text(s, id), "&", -1), *name = g_strjoinv("", parts);
         char *body = assets_string(a, MODULE_MSGINA, number);
         /* Below the pointer by half a cursor (SM_CYCURSOR 32), at most 300px of text wide. */

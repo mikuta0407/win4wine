@@ -161,7 +161,8 @@ typedef struct {
     WelcomeButton dialog_hover, dialog_pressed, dialog_focus;
     WelcomeButton tooltip;        /* over the shutdown dialog, at tooltip_x, tooltip_y */
     int tooltip_x, tooltip_y;
-    gboolean can_standby;
+    gboolean can_standby, can_hibernate;
+    gboolean shift;               /* held down: the dialog offers hibernation instead of standby */
     gboolean caret;
     Scroll scroll;                /* the list of accounts */
     /* private */
@@ -177,6 +178,8 @@ void welcome_set_status(WelcomeScreen *s, const char *status);
 /* Forget the screens kept behind the shutdown dialog (when it opens). */
 void welcome_clear_layers(WelcomeScreen *s);
 
+/* Whether BUTTON_STANDBY is "Hibernate" now. */
+gboolean welcome_hibernates(const WelcomeScreen *s);
 int welcome_px(const WelcomeScreen *s, int value);
 int welcome_pt(const WelcomeScreen *s, int points);
 /* The account under the pointer, or -1. */
