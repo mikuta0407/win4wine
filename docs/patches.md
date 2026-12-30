@@ -162,6 +162,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
 | `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
+| `xmllite-input-encoding-fallback` | Use the caller-supplied encoding when stream detection is inconclusive | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
