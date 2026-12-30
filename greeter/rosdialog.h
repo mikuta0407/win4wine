@@ -26,8 +26,9 @@ enum {
     ROS_IDS_COMPUTERLOCKED = 40009, ROS_IDS_LOCKEDWRONGPASSWORD = 40010, ROS_IDS_LOCKMSG = 40011,
     ROS_IDI_LOCK = 115,
     ROS_IDC_ACTION = 2001, ROS_IDC_DESCRIPTION = 2002,
-    ROS_IDS_SHUTDOWN = 50001, ROS_IDS_RESTART = 50002, ROS_IDS_SLEEP = 50003,
+    ROS_IDS_SHUTDOWN = 50001, ROS_IDS_RESTART = 50002, ROS_IDS_SLEEP = 50003, ROS_IDS_HIBERNATE = 50004,
     ROS_IDS_SHUTDOWN_DESC = 50006, ROS_IDS_RESTART_DESC = 50007, ROS_IDS_SLEEP_DESC = 50008,
+    ROS_IDS_HIBERNATE_DESC = 50009,
     ROS_IDS_LOGONTITLE = 40015, ROS_IDS_WRONG = 40016,
     ROS_IDI_KEYBOARD = 109, ROS_IDI_SHUTDOWN = 22,
     ROS_IDOK = 1, ROS_IDCANCEL = 2,
@@ -68,7 +69,7 @@ typedef struct {
     gboolean caret;
     guint32 pressed;            /* a button's id, or 0 */
     char *message_title, *message;   /* a message box over the dialog; NULL without one */
-    guint32 actions[3][2];      /* the shutdown dialog's: a name's and a description's string */
+    guint32 actions[4][2];      /* the shutdown dialog's: a name's and a description's string */
     int action_count, action;
     char *lock_message;         /* IDS_LOCKMSG for the locked computer's dialogs */
     char *status;               /* the status dialog's line */
@@ -81,6 +82,8 @@ typedef struct {
 } RosScreen;
 
 RosScreen *ros_screen_new(RosAssets *assets, const char *user, const char *domain);
+/* One more action in the shutdown dialog: its name's and its description's string. */
+void ros_add_action(RosScreen *screen, guint32 name, guint32 description);
 /* A message box over the dialog (copies); NULL takes it away. */
 void ros_set_message(RosScreen *screen, const char *title, const char *text);
 /* The screen as an RGB24 surface. */

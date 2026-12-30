@@ -270,6 +270,13 @@ static const ResDialog *current(RosScreen *s)
     return s->page == ROS_NONE ? NULL : template_of(s, numbers[s->page]);
 }
 
+void ros_add_action(RosScreen *s, guint32 name, guint32 description)
+{
+    g_return_if_fail(s->action_count < (int)G_N_ELEMENTS(s->actions));
+    s->actions[s->action_count][0] = name;
+    s->actions[s->action_count++][1] = description;
+}
+
 RosScreen *ros_screen_new(RosAssets *assets, const char *user, const char *domain)
 {
     RosScreen *s = g_new0(RosScreen, 1);
@@ -280,9 +287,8 @@ RosScreen *ros_screen_new(RosAssets *assets, const char *user, const char *domai
     s->domain = g_strdup(domain ? domain : "");
     s->focus = s->user->len ? ROS_IDC_PASSWORD : ROS_IDC_USERNAME;
     s->caret = TRUE;
-    s->actions[0][0] = ROS_IDS_SHUTDOWN, s->actions[0][1] = ROS_IDS_SHUTDOWN_DESC;
-    s->actions[1][0] = ROS_IDS_RESTART, s->actions[1][1] = ROS_IDS_RESTART_DESC;
-    s->action_count = 2;
+    ros_add_action(s, ROS_IDS_SHUTDOWN, ROS_IDS_SHUTDOWN_DESC);
+    ros_add_action(s, ROS_IDS_RESTART, ROS_IDS_RESTART_DESC);
     s->lock_message = g_strdup("");
     s->status = g_strdup("");
     const ResDialog *logon = template_of(s, ROS_IDD_LOGON);
