@@ -791,6 +791,15 @@ static void show_check(const struct reply *reply)
     WCHAR latest[128], text[512];
     BOOL found = !reply->error && !value(reply, "error", text, ARRAYSIZE(text)), newer = number(reply, "available");
 
+    if (number(reply, "nixos"))
+    {
+        static const int unused[] = { ID_UPDATE, ID_CHECK, ID_DAILY, ID_MASTER };
+        int i;
+
+        SetDlgItemTextW(pages[0], ID_HEAD, T("更新は NixOS の構成から行います", "NixOS's configuration updates it"));
+        for (i = 0; i < (int)ARRAYSIZE(unused); i++) EnableWindow(GetDlgItem(pages[0], unused[i]), FALSE);
+        return;
+    }
     EnableWindow(GetDlgItem(pages[0], ID_CHECK), !updating);
     EnableWindow(GetDlgItem(pages[0], ID_UPDATE), found && newer && !updating);
     value(reply, "latest", latest, ARRAYSIZE(latest));

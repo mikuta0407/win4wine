@@ -11,7 +11,7 @@
 
 | Item | Details |
 |---|---|
-| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux |
+| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux (NixOS is [experimental](nixos.en.md) and installed differently) |
 | CPU | x86_64 (ARM64 is [experimental](setup.en.md#arm64-machines)) |
 | Free disk space | A release: 10 GB or more<br>Building from source (master, Debian 12): 40 GB or more |
 | User | a normal user who can use `sudo` |
