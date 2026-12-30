@@ -17,12 +17,14 @@
 #include "hung.h"
 
 #define MAX_CLIENTS 2048
-struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
+struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int decorated; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
+    BOOL activated_iconic; /* Win32 activated the frame while it was minimized */
+    DWORD asked_iconic; /* GetTickCount when snapshot() last sent "minimize" or "show" for it (0: answered) */
     DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
     RECT workarea;
-    HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
+    HICON icon, small_icon; int icon_checked, icon_present, icon_gone; FILETIME icon_time; DWORD icon_size;
     ATOM app_id;
     ATOM relaunch[3]; /* RelaunchCommand, RelaunchIconResource, RelaunchDisplayNameResource */
 };
@@ -31,6 +33,9 @@ static struct client clients[MAX_CLIENTS];
 #define CAPTION_REPAINT_TIMER 0x574e
 /* WM_TIMER of a frame whose activation is reported to the WM (WM_ACTIVATE). */
 #define ACTIVATE_TIMER 0x574f
+/* WM_TIMER of a frame that its Linux window's own title bar drags. */
+#define DRAG_TIMER 0x5750
+#define DRAG_PROP L"Win4WineDrag" /* SC_MOVE or SC_SIZE with the hit test, until the button's press */
 static HWND previous[MAX_CLIENTS];
 static unsigned previous_count;
 static WCHAR previous_titles[MAX_CLIENTS][512];
@@ -50,6 +55,10 @@ static BOOL dirty = TRUE;
  * brought three or four of them in each step: 53% of a core in the proxy
  * and 44% in wineserver at 60 Hz. */
 static BOOL geometry_dirty;
+/* Only the titles of these tasks changed: a program that shows its progress
+ * or the time in its title brought a whole pass with each change. */
+static HWND renamed[16];
+static unsigned renamed_count;
 /* A file other than geometry.tsv changed: switch.tsv, shellkeys.tsv and
  * snapping.tsv are read again (each read is wineserver requests). */
 static BOOL files_changed = TRUE;
@@ -89,6 +98,28 @@ void command(const char *op, unsigned long xid)
     write_command(data);
 }
 
+void kill_command(unsigned long xid, unsigned long pid)
+{
+    char data[80];
+    snprintf(data, sizeof(data), "kill %lx %lu\n", xid, pid);
+    write_command(data);
+}
+
+/* Whether Wine is taking a message from the queue. Its X11 driver then turns
+ * a WM_STATE that the WM gave a frame into SC_MINIMIZE or SC_RESTORE for it:
+ * the WM's own doing, not a request to it. Sent back as one, a late report
+ * undid what the user had done since, and the two could go on for ever. */
+static BOOL taking_message;
+
+static BOOL next_message(MSG *msg)
+{
+    BOOL ret;
+    taking_message = TRUE;
+    ret = PeekMessageW(msg, NULL, 0, 0, PM_REMOVE);
+    taking_message = FALSE;
+    return ret;
+}
+
 /* The X11 WM moves a native client with its frame itself (wm.c's
  * follow_frame); labwc does not. */
 static BOOL wm_follows_frames;
@@ -100,15 +131,24 @@ static struct client *find_client(unsigned long xid)
     return NULL;
 }
 
+/* Where the X screen begins in Windows' coordinates, whose 0,0 is the corner of
+ * the primary monitor: with a monitor to the left of that one, X's 0,0 is the
+ * corner of the left one. */
+static POINT x_origin(void)
+{
+    POINT pt = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+    return pt;
+}
+
 static void geometry_command(HWND hwnd, unsigned long xid)
 {
     RECT r;
-    POINT pt = {0, 0};
+    POINT pt = {0, 0}, x = x_origin();
     char data[160];
     GetClientRect(hwnd, &r);
     ClientToScreen(hwnd, &pt);
     snprintf(data, sizeof(data), "geometry %lx %ld %ld %ld %ld\n", xid,
-             pt.x, pt.y, r.right, r.bottom);
+             pt.x - x.x, pt.y - x.y, r.right, r.bottom);
     write_command(data);
 }
 
@@ -190,6 +230,62 @@ static LRESULT icon_readback(HWND hwnd, WPARAM field)
     return 0;
 }
 
+/* on a frame that has the keyboard for its menu or to be moved with the keys */
+#define KEYBOARD_PROP L"Win4WineKeyboard"  /* 2: it is being moved or sized */
+#define KEYBOARD_MESSAGE (WM_APP + 0x575)
+
+static BOOL is_frame_window(HWND hwnd)
+{
+    WCHAR name[32];
+    return hwnd && GetClassNameW(hwnd, name, ARRAYSIZE(name)) && !lstrcmpiW(name, L"Win4WineProxy");
+}
+
+static HWND new_frame; /* while it is shown for the first time */
+
+static void shell_key_events(BOOL start);
+
+/* The Linux window's own title bar or border was pressed (move_resize in wm.c)
+ * and holds the button, which Wine has not seen. The frame takes the press
+ * over: it needs the pointer's place and the button for its move loop. */
+static void start_drag(HWND frame, UINT command)
+{
+    INPUT input = {.type = INPUT_MOUSE};
+    POINT pt;
+
+    if (GetForegroundWindow() != frame) SetForegroundWindow(frame);
+    SetPropW(frame, DRAG_PROP, (HANDLE)(ULONG_PTR)command);
+    GetCursorPos(&pt); /* Wine takes the pointer's place from the X server */
+    SetCapture(frame);
+    input.mi.dwFlags = GetSystemMetrics(SM_SWAPBUTTON) ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
+    SendInput(1, &input, sizeof(input));
+    /* The move loop does not read the WM's files. */
+    SetTimer(frame, DRAG_TIMER, 50, NULL);
+}
+
+/* The button is up: normally the move loop had that from the X server. */
+static void end_drag(void)
+{
+    INPUT input = {.type = INPUT_MOUSE};
+
+    if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
+    input.mi.dwFlags = GetSystemMetrics(SM_SWAPBUTTON) ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+    SendInput(1, &input, sizeof(input));
+}
+
+/* Where HWND's button is, for the compositor's animation: Wine asks the taskbar
+ * when it minimizes a window itself, but the WM takes this one away before. */
+static void tell_minimize_rect(HWND hwnd)
+{
+    static BOOL (WINAPI *minimize_rect)(HWND, RECT *);
+    RECT rect;
+    if (!GetEnvironmentVariableW(L"WIN4WINE_COMPOSITION", NULL, 0)) return;
+    if (!minimize_rect)
+        minimize_rect = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowMinimizeRect");
+    if (!minimize_rect || !minimize_rect(hwnd, &rect) || IsRectEmpty(&rect)) return;
+    SetPropW(hwnd, L"Win4WineMinAt", LongToHandle(MAKELONG(rect.left, rect.top)));
+    SetPropW(hwnd, L"Win4WineMinSize", LongToHandle(MAKELONG(rect.right - rect.left, rect.bottom - rect.top)));
+}
+
 static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     unsigned long xid = (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -198,6 +294,12 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+    }
+    if (msg == WM_WINDOWPOSCHANGING && hwnd == new_frame) ((WINDOWPOS *)lp)->flags |= SWP_NOMOVE;
+    if (msg == WM_NCCALCSIZE && xid)
+    {
+        struct client *c = find_client(xid);
+        if (c && !c->decorated) return 0; /* the client area is the whole frame */
     }
     if (msg == WM_GETMINMAXINFO && xid)
     {
@@ -212,9 +314,11 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* The borders come from the style, not GetWindowInfo: a
                  * minimized frame restored to maximized asks while it still
                  * has its minimized rectangles, whose empty client area gave
-                 * borders of 0 and 31 (the caption ended up off screen). */
-                if (!AdjustWindowRectEx(&borders, GetWindowLongW(hwnd, GWL_STYLE) & ~(WS_MINIMIZE | WS_MAXIMIZE),
-                                        FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE)) ||
+                 * borders of 0 and 31 (the caption ended up off screen). A
+                 * frame without decorations has none. */
+                if ((clients[i].decorated &&
+                     !AdjustWindowRectEx(&borders, GetWindowLongW(hwnd, GWL_STYLE) & ~(WS_MINIMIZE | WS_MAXIMIZE),
+                                         FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE))) ||
                     !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor)) return result;
                 limits->ptMaxPosition.x = area.left - monitor.rcMonitor.left + borders.left;
                 limits->ptMaxPosition.y = area.top - monitor.rcMonitor.top - borders.bottom;
@@ -232,7 +336,27 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         unsigned i;
         for (i = 0; i < MAX_CLIENTS; ++i)
-            if (clients[i].xid == xid && clients[i].active) return DefWindowProcW(hwnd, msg, TRUE, lp);
+            if (clients[i].xid == xid && (clients[i].active || GetPropW(hwnd, KEYBOARD_PROP)))
+                return DefWindowProcW(hwnd, msg, TRUE, lp);
+    }
+    if (msg == WM_LBUTTONDOWN && GetPropW(hwnd, DRAG_PROP))
+    {
+        UINT command = (UINT)(ULONG_PTR)RemovePropW(hwnd, DRAG_PROP);
+        DWORD pos = GetMessagePos();
+        ReleaseCapture();
+        DefWindowProcW(hwnd, WM_SYSCOMMAND, command, pos);
+        KillTimer(hwnd, DRAG_TIMER);
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == DRAG_TIMER)
+    {
+        shell_key_events(FALSE);
+        if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+        {
+            KillTimer(hwnd, DRAG_TIMER);
+            if (RemovePropW(hwnd, DRAG_PROP) && GetCapture() == hwnd) ReleaseCapture();
+        }
+        return 0;
     }
     if (msg == WM_TIMER && wp == CAPTION_REPAINT_TIMER)
     {
@@ -240,6 +364,20 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         RedrawWindow(hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
         return 0;
     }
+    /* The Linux window has the keyboard again after Alt+Space (window_key in wm.c) */
+    if (msg == WM_EXITMENULOOP && xid && GetPropW(hwnd, KEYBOARD_PROP))
+        PostMessageW(hwnd, KEYBOARD_MESSAGE, 0, 0); /* after the chosen command, which is posted before */
+    if (msg == WM_SYSCOMMAND && ((wp & 0xfff0) == SC_MOVE || (wp & 0xfff0) == SC_SIZE) && xid && GetPropW(hwnd, KEYBOARD_PROP))
+    {
+        LRESULT result;
+        SetPropW(hwnd, KEYBOARD_PROP, (HANDLE)2);
+        result = DefWindowProcW(hwnd, msg, wp, lp);
+        if (RemovePropW(hwnd, KEYBOARD_PROP)) command("activate", xid);
+        return result;
+    }
+    if (((msg == KEYBOARD_MESSAGE && GetPropW(hwnd, KEYBOARD_PROP) == (HANDLE)1) || msg == WM_EXITSIZEMOVE) && xid &&
+        RemovePropW(hwnd, KEYBOARD_PROP))
+        command("activate", xid);
     /* Border metrics written to frames.tsv follow theme and settings changes. */
     if (msg == WM_THEMECHANGED || msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE) dirty = TRUE;
     if (!syncing && xid)
@@ -248,7 +386,17 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_CLOSE) { command("close", xid); return 0; }
         if (msg == WM_SYSCOMMAND)
         {
-            if ((wp & 0xfff0) == SC_MINIMIZE) { command("minimize", xid); return 0; }
+            /* From the driver (taking_message): snapshot() follows the client instead */
+            if (taking_message && InSendMessageEx(NULL) == ISMEX_NOSEND &&
+                ((wp & 0xfff0) == SC_MINIMIZE || ((wp & 0xfff0) == SC_RESTORE && IsIconic(hwnd))))
+            { dirty = TRUE; return 0; }
+            if ((wp & 0xfff0) == SC_MINIMIZE)
+            {
+                RemovePropW(hwnd, KEYBOARD_PROP); /* chosen after Alt+Space: "activate" would bring it back */
+                tell_minimize_rect(hwnd);
+                command("minimize", xid);
+                return 0;
+            }
             if ((wp & 0xfff0) == SC_MAXIMIZE)
             { command(GetPropW(hwnd, L"Win4WineMaximized") ? "restore" : "maximize", xid); return 0; }
             if ((wp & 0xfff0) == SC_RESTORE && snap_moving(hwnd))
@@ -274,6 +422,8 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         /* Not for the rectangle the WM last reported: the WM moved the frame
          * with its client (follow_native), and already has it. */
+        /* Minimized or restored by a program: snapshot() compares it with the WM */
+        if (msg == WM_SIZE) dirty = TRUE;
         if (msg == WM_WINDOWPOSCHANGED && !IsIconic(hwnd) && !(c && c->moving) && !frame_at_client(c))
             geometry_command(hwnd, xid);
         /* Reported a moment later, if the frame is still the foreground
@@ -281,7 +431,17 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * restores, from the bottom up, and only the last one, active again,
          * is to be raised; reported at once, every client it restored was
          * raised in turn over the Wine windows above it. */
-        if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && !IsIconic(hwnd))
+        BOOL activated = msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE;
+        if (msg == WM_ACTIVATE && c) c->activated_iconic = activated && IsIconic(hwnd);
+        /* Activated while minimized and only then restored: the same, once it
+         * shows. Unreported, the desktop kept the focus after Show Desktop's
+         * second press, and the next Win+D did nothing. */
+        if (msg == WM_SIZE && wp != SIZE_MINIMIZED && c && c->activated_iconic)
+        {
+            c->activated_iconic = FALSE;
+            activated = TRUE;
+        }
+        if (activated && !IsIconic(hwnd))
         {
             /* Wine asks the WM to activate the frame too (_NET_ACTIVE_WINDOW
              * on it): the WM's answer for it is not the user's choice either.
@@ -328,7 +488,7 @@ static BOOL CALLBACK find_hook_tree(HWND hwnd, LPARAM unused)
     return TRUE;
 }
 
-static void notify(UINT event, HWND window)
+static void find_shell_hooks(void)
 {
     unsigned i;
     BOOL stale = !shell_hook_count || GetTickCount() - shell_hooks_found > 2000;
@@ -340,7 +500,53 @@ static void notify(UINT event, HWND window)
         EnumWindows(find_hook_tree, 0);
         shell_hooks_found = GetTickCount();
     }
+}
+
+static void notify(UINT event, HWND window)
+{
+    unsigned i;
+    find_shell_hooks();
     for (i = 0; i < shell_hook_count; ++i) PostMessageW(shell_hooks[i], shell_message, event, (LPARAM)window);
+}
+
+/* The taskbars of Windows 95 and 98 keep the button of a window that is
+ * already gone when they hear of it. Windows tells them before that. */
+static void ending(HWND window)
+{
+    unsigned i;
+    DWORD_PTR result;
+    ShowWindow(window, SW_HIDE);
+    find_shell_hooks();
+    for (i = 0; i < shell_hook_count; ++i)
+        SendMessageTimeoutW(shell_hooks[i], shell_message, HSHELL_WINDOWDESTROYED, (LPARAM)window,
+                            SMTO_ABORTIFHUNG, 300, &result);
+}
+
+/* The window of Windows 8's taskbar that gets the kernel's messages for the
+ * immersive shell: the taskbar itself or its list of windows, as registered. */
+static HWND shell_events_window(void)
+{
+    static HWND (WINAPI *get_taskman_window)(void);
+    HWND window;
+    if (!get_taskman_window)
+        get_taskman_window = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetTaskmanWindow");
+    window = get_taskman_window ? get_taskman_window() : NULL;
+    return window && GetPropW(window, L"Win4WineShellEvents") ? window : NULL;
+}
+
+/* Windows 8's immersive shell learns of the active window from messages of the
+ * kernel, which Wine posts for its own windows only (win32u's post_shell_event).
+ * With this one it knows a native client too, and activates it again when the
+ * user leaves the Start screen. */
+static void immersive_activated(HWND window)
+{
+    enum { SHELL_EVENT_ACTIVATED = 0x13 };
+    WCHAR name[32];
+    HWND tray = shell_events_window();
+
+    if (window && tray &&
+        GetClassNameW(window, name, ARRAYSIZE(name)) && !wcscmp(name, L"Win4WineProxy"))
+        PostMessageW(tray, shell_message, SHELL_EVENT_ACTIVATED, (LPARAM)window);
 }
 
 /* The WM writes shellkeys.tsv when the Windows key or Ctrl+Esc is pressed
@@ -381,15 +587,41 @@ static unsigned release_held_keys(INPUT *inputs, unsigned max)
     return count;
 }
 
+static BOOL shell_named(const WCHAR *name);
+static BOOL shell_version(const WCHAR *name);
+
+/* The Windows NT 3.51 session's shell (session/shells.c): Program Manager,
+ * whose window has the class of the later shells' desktop, "Progman", but is
+ * an ordinary window. The desktop there is nt351-shell.exe's
+ * (xp-explorer/helpers/nt351shell.c), and there is no taskbar. */
+static int nt351_shell(void) /* 2: that of Windows 2.11 or 1.01, the MS-DOS Executive */
+{
+    static int nt351 = -1;
+    if (nt351 < 0)
+    {
+        WCHAR version[16];
+        DWORD length = GetEnvironmentVariableW(L"WIN4WINE_SHELL_VERSION", version, ARRAYSIZE(version));
+        nt351 = length && length < ARRAYSIZE(version) ? !wcscmp(version, L"nt351") || !wcscmp(version, L"wfw311") ? 1 :
+                !wcscmp(version, L"win211") || !wcscmp(version, L"win101") ? 2 : 0 : 0;
+    }
+    return nt351;
+}
+
+static const WCHAR *desktop_class(void)
+{
+    return nt351_shell() ? L"Win4WineDesktop" : L"Progman";
+}
+
 /* The running Task Manager's window, if any: its main dialog. */
 static BOOL CALLBACK find_task_manager(HWND window, LPARAM found)
 {
-    WCHAR name[MAX_PATH], class[8];
+    WCHAR name[MAX_PATH], class[24];
     DWORD pid, size = MAX_PATH;
     const WCHAR *base;
     HANDLE process;
     BOOL ours = FALSE;
-    if (GetWindow(window, GW_OWNER) || !GetClassNameW(window, class, ARRAYSIZE(class)) || wcscmp(class, L"#32770"))
+    if (GetWindow(window, GW_OWNER) || !GetClassNameW(window, class, ARRAYSIZE(class)) ||
+        (wcscmp(class, L"#32770") && wcscmp(class, L"TaskManagerWindow"))) /* the latter from Windows 8 on */
         return TRUE;
     GetWindowThreadProcessId(window, &pid);
     if (!(process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) return TRUE;
@@ -403,15 +635,19 @@ static BOOL CALLBACK find_task_manager(HWND window, LPARAM found)
     return !ours;
 }
 
+static BOOL windows7_shell(void);
+
 /* Ctrl+Alt+Del (as XP with the classic logon) and Ctrl+Shift+Esc: Task
  * Manager, the running one brought forward if there is one (Wine's does not
- * keep to one instance). */
+ * keep to one instance). Windows 7's is the 64-bit one. */
 static void task_manager(void)
 {
     WCHAR path[MAX_PATH + 16];
     STARTUPINFOW startup;
     PROCESS_INFORMATION process;
     HWND window = NULL;
+    void *redirection;
+    BOOL started, whole;
     UINT length;
 
     EnumWindows(find_task_manager, (LPARAM)&window);
@@ -421,12 +657,18 @@ static void task_manager(void)
         SwitchToThisWindow(window, TRUE);
         return;
     }
-    length = GetSystemDirectoryW(path, MAX_PATH);
+    /* Windows 2000's and NT 4.0's are 32-bit programs, as their shells. */
+    length = shell_named(L"win2k") ? GetSystemWow64DirectoryW(path, MAX_PATH) : 0;
+    if (!length) length = GetSystemDirectoryW(path, MAX_PATH);
     if (!length || length >= MAX_PATH) return;
     wcscat(path, L"\\taskmgr.exe");
     memset(&startup, 0, sizeof(startup));
     startup.cb = sizeof(startup);
-    if (!CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) return;
+    /* The other shells' is the 64-bit one: this 32-bit program's system32 is syswow64. */
+    whole = !shell_named(L"win2k") && Wow64DisableWow64FsRedirection(&redirection);
+    started = CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process);
+    if (whole) Wow64RevertWow64FsRedirection(redirection);
+    if (!started) return;
     AllowSetForegroundWindow(process.dwProcessId);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
@@ -439,9 +681,48 @@ static BOOL shell_named(const WCHAR *name)
     return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, name);
 }
 
+/* The version of the shell, where two shells differ (session/shells.c) */
+static BOOL shell_version(const WCHAR *name)
+{
+    static WCHAR version[16];
+    static int known;
+    if (!known)
+    {
+        DWORD length = GetEnvironmentVariableW(L"WIN4WINE_SHELL_VERSION", version, ARRAYSIZE(version));
+        if (length >= ARRAYSIZE(version)) *version = 0;
+        known = 1;
+    }
+    return !wcscmp(version, name);
+}
+
 static BOOL windows7_shell(void)
 {
     return shell_named(L"win7");
+}
+
+/* As win32u's post_task_list() does for the Windows key in other windows */
+#define WIN4WINE_SHELL_KEY 0x5734574b /* include/wine/win4wine.h */
+static struct { unsigned seen; BOOL alone; } app_keys;
+
+static BOOL CALLBACK post_task_list(HWND hwnd, LPARAM message)
+{
+    if (GetPropW(hwnd, L"Win4WineShellHook")) PostMessageW(hwnd, (UINT)message, HSHELL_TASKMAN, 0);
+    return TRUE;
+}
+
+static BOOL CALLBACK post_task_lists(HWND hwnd, LPARAM message)
+{
+    post_task_list(hwnd, message);
+    EnumChildWindows(hwnd, post_task_list, message);
+    return TRUE;
+}
+
+static void start_screen(void)
+{
+    /* the last key was the app's: allow the shell to take the foreground, see allow_shell_foreground() in win32u */
+    HWND shell = shell_events_window();
+    if (shell) SetPropW(shell, L"Win4WineForeground", (HANDLE)(ULONG_PTR)(GetTickCount() | 1));
+    EnumWindows(post_task_lists, RegisterWindowMessageW(L"SHELLHOOK"));
 }
 
 static void shell_key_events(BOOL start)
@@ -450,13 +731,15 @@ static void shell_key_events(BOOL start)
     WCHAR path[MAX_PATH + 32];
     char kind[16] = "";
     unsigned number = 0, vk, count = 0;
-    INPUT inputs[KEYS + 2 + 2 * 16 + 2];
+    BOOL open_start = FALSE;
+    INPUT inputs[KEYS + 2 + 4 * 16 + 2];
     FILE *file;
     swprintf(path, MAX_PATH + 32, L"%ls\\shellkeys.tsv", directory);
     if (!(file = _wfopen(path, L"rb"))) return;
     if (fscanf(file, "%u %15s", &number, kind) != 2) number = seen;
     if (start || number == seen)
     {
+        if (!strcmp(kind, "app") && fscanf(file, "%x", &vk) == 1) app_keys.seen = vk;
         seen = number;
         fclose(file);
         return;
@@ -467,8 +750,43 @@ static void shell_key_events(BOOL start)
         /* Alt+F4 while the desktop or the taskbar has the keyboard (the WM
          * keeps Alt+F4): XP's desktop shows "Turn off computer" on WM_CLOSE,
          * which is what Alt+F4 there comes to on XP. */
-        HWND desktop = FindWindowW(L"Progman", NULL);
+        HWND desktop = FindWindowW(desktop_class(), NULL);
         if (desktop) PostMessageW(desktop, WM_CLOSE, 0, 0);
+    }
+    /* Windows NT 3.51's Task List, for Ctrl+Esc and its security dialog. */
+    else if (nt351_shell() && !(nt351_shell() == 2 && !strcmp(kind, "task-manager")) && (!strcmp(kind, "task-manager") || !strcmp(kind, "ctrl-escape") || !strcmp(kind, "windows")))
+        PostMessageW(FindWindowW(desktop_class(), NULL), WM_SYSCOMMAND, SC_TASKLIST, 0);
+    /* Alt+Space for a Linux window (window_keys in wm.c): its frame does it */
+    else if (!strcmp(kind, "window"))
+    {
+        unsigned keyboard = 0;
+        HWND frame = GetForegroundWindow();
+        if (fscanf(file, "%x %x", &vk, &keyboard) == 2 && is_frame_window(frame))
+        {
+            if (keyboard) SetPropW(frame, KEYBOARD_PROP, (HANDLE)1);
+            PostMessageW(frame, WM_SYSCOMMAND, vk, vk == SC_KEYMENU ? ' ' : 0);
+        }
+    }
+    else if (!strcmp(kind, "drag"))
+    {
+        unsigned xid;
+        struct client *c;
+        if (fscanf(file, "%x %x", &xid, &vk) == 2 && (c = find_client(xid)) && !IsIconic(c->hwnd) && !snap_moving(c->hwnd))
+            start_drag(c->hwnd, vk);
+    }
+    else if (!strcmp(kind, "drag-end")) end_drag();
+    /* The same title bar's right button: the frame's system menu */
+    else if (!strcmp(kind, "menu"))
+    {
+        unsigned xid, x, y;
+        struct client *c;
+        if (fscanf(file, "%x %x %x", &xid, &x, &y) == 3 && (c = find_client(xid)))
+        {
+            POINT origin = x_origin();
+            if (GetForegroundWindow() != c->hwnd) SetForegroundWindow(c->hwnd);
+            PostMessageW(c->hwnd, 0x0313 /* WM_POPUPSYSTEMMENU */, 0,
+                         MAKELPARAM((int)x + origin.x, (int)y + origin.y));
+        }
     }
     else if (!strcmp(kind, "task-manager")) task_manager();
     /* Windows 2000's security dialog (greeter/win2k-security.c): Log Off and
@@ -492,19 +810,44 @@ static void shell_key_events(BOOL start)
         key_input(&inputs[count++], VK_ESCAPE, TRUE);
         key_input(&inputs[count++], VK_CONTROL, TRUE);
     }
+    /* The Windows key while an app of Windows 8 has the keyboard, and what is
+     * pressed with it (app_combo_event in wm.c). The app may be busy, so the
+     * key alone opens the Start screen from here. */
+    else if (!strcmp(kind, "app"))
+    {
+        unsigned total = 0, codes = 0, list[64];
+        if (fscanf(file, "%x", &total) != 1) total = app_keys.seen;
+        while (codes < ARRAYSIZE(list) && fscanf(file, "%x", &vk) == 1) list[codes++] = vk;
+        if (total < app_keys.seen) app_keys.seen = 0;
+        for (unsigned i = codes - min(codes, total - app_keys.seen); i < codes; i++)
+        {
+            vk = list[i] & 0xff;
+            if (list[i] == VK_LWIN) app_keys.alone = TRUE;
+            else if (vk != VK_LWIN) app_keys.alone = FALSE;
+            if (vk == 0xff) continue;
+            key_input(&inputs[count], (WORD)vk, list[i] >> 8 & 1);
+            inputs[count++].ki.dwExtraInfo = WIN4WINE_SHELL_KEY;
+            if (list[i] == (VK_LWIN | 0x100) && app_keys.alone) open_start = TRUE;
+        }
+        app_keys.seen = total;
+    }
     else if (!strcmp(kind, "windows"))
     {
-        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 2 * 16);
+        count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 4 * 16);
         key_input(&inputs[count++], VK_LWIN, FALSE);
-        while (count < ARRAYSIZE(inputs) - 3 && fscanf(file, "%x", &vk) == 1 && vk && vk < 0xff)
+        while (count < ARRAYSIZE(inputs) - 5 && fscanf(file, "%x", &vk) == 1 && (vk & 0xff) && (vk & 0xff) != 0xff && vk < 0x200)
         {
-            key_input(&inputs[count++], (WORD)vk, FALSE);
-            key_input(&inputs[count++], (WORD)vk, TRUE);
+            BOOL shift = !!(vk & 0x100); /* the WM's SHELL_KEY_SHIFT */
+            if (shift) key_input(&inputs[count++], VK_SHIFT, FALSE);
+            key_input(&inputs[count++], (WORD)(vk & 0xff), FALSE);
+            key_input(&inputs[count++], (WORD)(vk & 0xff), TRUE);
+            if (shift) key_input(&inputs[count++], VK_SHIFT, TRUE);
         }
         key_input(&inputs[count++], VK_LWIN, TRUE);
     }
     fclose(file);
     if (count) SendInput(count, inputs, sizeof(INPUT));
+    if (open_start) start_screen();
 }
 
 /* Top-level windows by their last activation, newest first: Alt+Tab's
@@ -532,19 +875,24 @@ static unsigned recent_rank(HWND hwnd)
     return ARRAYSIZE(recent);
 }
 
-static BOOL CALLBACK collect(HWND hwnd, LPARAM unused)
+static BOOL is_task(HWND hwnd)
 {
     WCHAR name[80];
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    (void)unused;
-    if (hung_replaced(hwnd)) return TRUE;
+    if (hung_replaced(hwnd)) return FALSE;
     /* As Windows: tool windows and WS_EX_NOACTIVATE ones (such as Windows 7's
      * volume flyout) have no button unless WS_EX_APPWINDOW asks for one. */
-    if (!IsWindowVisible(hwnd) || ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) && !(ex & WS_EX_APPWINDOW))) return TRUE;
-    if (GetWindow(hwnd, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return TRUE;
+    if (!IsWindowVisible(hwnd) || ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) && !(ex & WS_EX_APPWINDOW))) return FALSE;
+    if (GetWindow(hwnd, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return FALSE;
     GetClassNameW(hwnd, name, 80);
-    if (!wcsicmp(name, L"Progman") || !wcsicmp(name, L"Shell_TrayWnd") || !wcsicmp(name, L"WorkerW") || !wcsicmp(name, L"DV2ControlHost")) return TRUE;
-    if (current_count < MAX_CLIENTS)
+    if (!wcsicmp(name, desktop_class()) || !wcsicmp(name, L"Shell_TrayWnd") || !wcsicmp(name, L"WorkerW") || !wcsicmp(name, L"DV2ControlHost")) return FALSE;
+    return TRUE;
+}
+
+static BOOL CALLBACK collect(HWND hwnd, LPARAM unused)
+{
+    (void)unused;
+    if (current_count < MAX_CLIENTS && is_task(hwnd))
     {
         current[current_count] = hwnd;
         GetWindowTextW(hwnd, current_titles[current_count], 512);
@@ -564,8 +912,9 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
  * that of its hung window, or the other way round once the program answers.
  * XP's taskbar then keeps the button where it is (winuser.h: REPLACING with
  * the new window, then REPLACED with the old one). ReactOS's taskbar ignores
- * these two (taskswnd.cpp), and Windows 7's showed a button for each window
- * too: they are told that the old one went and the new one came. */
+ * these two (taskswnd.cpp), Windows 2000 does not know them, and Windows 7's
+ * showed a button for each window too: they are told that the old one went
+ * and the new one came. */
 static BOOL replaces_task(HWND window)
 {
     static struct { HWND ghost, hung; } pairs[16];
@@ -586,7 +935,7 @@ static BOOL replaces_task(HWND window)
         memset(&pairs[i], 0, sizeof(pairs[i]));
     }
     if (!contains(previous, previous_count, old)) return FALSE;
-    if (shell_named(L"reactos") || windows7_shell())
+    if (shell_named(L"reactos") || shell_named(L"win2k") || windows7_shell())
     {
         notify(HSHELL_WINDOWDESTROYED, old);
         notify(HSHELL_WINDOWCREATED, window);
@@ -601,8 +950,25 @@ static BOOL replaces_task(HWND window)
     return TRUE;
 }
 
+/* Windows 7's Explorer gathers a new button's details in another thread. When it is
+ * slow to take HSHELL_WINDOWCREATED, they are there before HSHELL_WINDOWACTIVATED
+ * and the button stays drawn as inactive until another window is activated. Told
+ * once more, it draws the button as active. */
+static HWND confirmed_task;
+static UINT_PTR confirm_timer;
+
+static void CALLBACK confirm_task(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    (void)hwnd; (void)msg; (void)time;
+    KillTimer(NULL, id);
+    confirm_timer = 0;
+    if (confirmed_task && confirmed_task == last_foreground) notify(HSHELL_WINDOWACTIVATED, confirmed_task);
+    confirmed_task = NULL;
+}
+
 static void shell_events(void)
 {
+    static HWND created;
     unsigned i;
     HWND foreground;
     current_count = 0;
@@ -613,7 +979,7 @@ static void shell_events(void)
         for (j = 0; j < previous_count && previous[j] != current[i]; ++j) {}
         if (j == previous_count)
         {
-            if (!replaces_task(current[i])) notify(HSHELL_WINDOWCREATED, current[i]);
+            if (!replaces_task(current[i])) notify(HSHELL_WINDOWCREATED, created = current[i]);
         }
         else if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
     }
@@ -646,11 +1012,83 @@ static void shell_events(void)
     {
         note_recent(foreground);
         notify(HSHELL_WINDOWACTIVATED, foreground);
+        immersive_activated(foreground);
         last_foreground = foreground;
+        if (foreground && foreground == created && shell_named(L"win7"))
+        {
+            confirmed_task = foreground;
+            confirm_timer = SetTimer(NULL, confirm_timer, 500, confirm_task);
+        }
+        created = NULL;
     }
     memcpy(previous, current, current_count * sizeof(HWND));
     memcpy(previous_titles, current_titles, current_count * sizeof(current_titles[0]));
     previous_count = current_count;
+}
+
+/* The programs of the tasks in the last list. The windows of a program that is
+ * killed go without a WinEvent, and its button stayed until something else
+ * changed: the main loop waits for the end of these processes too. */
+static HANDLE task_process[MAXIMUM_WAIT_OBJECTS - 2]; /* besides the files and the messages */
+static DWORD task_pid[ARRAYSIZE(task_process)];
+static unsigned task_process_count;
+
+static void forget_task_process(unsigned i)
+{
+    CloseHandle(task_process[i]);
+    --task_process_count;
+    task_process[i] = task_process[task_process_count];
+    task_pid[i] = task_pid[task_process_count];
+}
+
+static void watch_task_processes(void)
+{
+    BOOL used[ARRAYSIZE(task_process)] = { FALSE };
+    unsigned i, j;
+    for (i = 0; i < previous_count; ++i)
+    {
+        DWORD pid = 0;
+        HANDLE process;
+        if (!GetWindowThreadProcessId(previous[i], &pid) || pid == GetCurrentProcessId()) continue;
+        for (j = 0; j < task_process_count && task_pid[j] != pid; ++j) {}
+        if (j == task_process_count)
+        {
+            if (j == ARRAYSIZE(task_process) || !(process = OpenProcess(SYNCHRONIZE, FALSE, pid))) continue;
+            task_process[j] = process;
+            task_pid[j] = pid;
+            ++task_process_count;
+        }
+        used[j] = TRUE;
+    }
+    for (i = task_process_count; i--;) if (!used[i]) forget_task_process(i);
+}
+
+/* A window's title changed. The taskbar's list does not depend on titles, but a
+ * window whose styles changed before shows it here first: then a whole pass. */
+static void title_changed(HWND hwnd)
+{
+    if (dirty || contains(renamed, renamed_count, hwnd)) return;
+    if (is_task(hwnd) != contains(previous, previous_count, hwnd)) dirty = TRUE;
+    else if (!contains(previous, previous_count, hwnd)) return;
+    else if (renamed_count == ARRAYSIZE(renamed)) dirty = TRUE;
+    else renamed[renamed_count++] = hwnd;
+}
+
+static void title_events(void)
+{
+    static WCHAR title[ARRAYSIZE(previous_titles[0])];
+    unsigned i, j;
+    for (i = 0; i < renamed_count; ++i)
+    {
+        for (j = 0; j < previous_count && previous[j] != renamed[i]; ++j) {}
+        if (j == previous_count) continue;
+        title[0] = 0;
+        GetWindowTextW(renamed[i], title, ARRAYSIZE(title));
+        if (!wcscmp(previous_titles[j], title)) continue;
+        wcscpy(previous_titles[j], title);
+        notify(HSHELL_REDRAW, renamed[i]);
+    }
+    renamed_count = 0;
 }
 
 /* The WM exports bounded, little-endian ARGB pixels from public X11 icon
@@ -714,6 +1152,11 @@ static void client_icon(struct client *c)
     if (c->icon_checked && present == c->icon_present &&
         (!present || (!CompareFileTime(&attrs.ftLastWriteTime, &c->icon_time) &&
                       attrs.nFileSizeLow == c->icon_size && !attrs.nFileSizeHigh))) return;
+    /* The WM takes a closed window's icon away just before the window: told of a
+     * new icon then, the taskbars of Windows 95 and 98 put its button back.
+     * An icon that is really gone is so the next time too. */
+    if (c->icon_checked && !present && !c->icon_gone) { c->icon_gone = 1; return; }
+    c->icon_gone = 0;
     c->icon_checked = 1; c->icon_present = present;
     if (present)
     {
@@ -756,7 +1199,8 @@ static void place_frame(struct client *c)
                  wanted.bottom - wanted.top, SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
-/* A line of geometry.tsv: "XID x y width height maximized" and the work area. */
+/* A line of geometry.tsv: "XID x y width height maximized" and the work area,
+ * in the X screen's coordinates; here they become Windows' own. */
 static BOOL geometry_line(const char *line, unsigned long *xid, long long *x, long long *y, long long *width,
                           long long *height, long long *maximized, RECT *workarea)
 {
@@ -767,7 +1211,12 @@ static BOOL geometry_line(const char *line, unsigned long *xid, long long *x, lo
         *x < -65535 || *x > 65535 || *y < -65535 || *y > 65535 ||
         ax < -65535 || ax > 65535 || ay < -65535 || ay > 65535 ||
         (*maximized != 0 && *maximized != 1)) return FALSE;
-    SetRect(workarea, ax, ay, ax + aw, ay + ah);
+    {
+        POINT origin = x_origin();
+        *x += origin.x, *y += origin.y;
+        SetRect(workarea, ax, ay, ax + aw, ay + ah);
+        OffsetRect(workarea, origin.x, origin.y);
+    }
     return TRUE;
 }
 
@@ -788,6 +1237,10 @@ static void place_new_frame(struct client *c)
         {
             c->workarea = workarea;
             c->x = x; c->y = y; c->width = width; c->height = height;
+            /* (Windows 1.0's tiles only: a window that cannot be sized is none) */
+            if (strstr(line, " fixed"))
+                SetWindowLongW(c->hwnd, GWL_STYLE,
+                               GetWindowLongW(c->hwnd, GWL_STYLE) & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
             if (!maximized) place_frame(c);
             break;
         }
@@ -932,6 +1385,22 @@ static void client_relaunch(struct client *c, const WCHAR *name)
 }
 
 
+/* What End Task and Task Manager ask for (hung.c, and Wine's user32) */
+static void client_process(struct client *c)
+{
+    WCHAR path[MAX_PATH + 32];
+    unsigned long xid;
+    int pid;
+    FILE *file;
+
+    SetPropW(c->hwnd, LINUX_WINDOW, (HANDLE)(ULONG_PTR)c->xid);
+    swprintf(path, ARRAYSIZE(path), L"%ls\\pids.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return;
+    while (fscanf(file, "%lx %d", &xid, &pid) == 2)
+        if (xid == c->xid && pid > 0) SetPropW(c->hwnd, LINUX_PROCESS, (HANDLE)(ULONG_PTR)pid);
+    fclose(file);
+}
+
 static void client_app_id(struct client *c)
 {
     WCHAR path[MAX_PATH + 32], id[160], name[101];
@@ -990,13 +1459,23 @@ static unsigned long owner_of(unsigned long xid)
     return 0;
 }
 
+/* Windows' own Alt+Tab box (shell_switcher) activates a window as any program
+ * does, of which the WM knows nothing: a Linux window that had the keyboard
+ * would take the foreground back. When Alt went up, and what was chosen. */
+static struct { DWORD time; HWND window; } shell_switched;
+
+static BOOL just_switched(void)
+{
+    return shell_switched.time && GetTickCount() - shell_switched.time < 1000;
+}
+
 /* SetForegroundWindow for the proxy, which gets no input of its own: the
  * Linux windows and the WM get it. Wine's server, like Windows, refuses the
  * foreground to a process that is not in the foreground and had no input
  * since the foreground process had some; then the frame of the Linux window
  * the user switched to stayed inactive in Win32, and the next Alt+Tab
  * started from the wrong window. SwitchToThisWindow, which Alt+Tab is for, is
- * not refused and waits for no other thread (Wine 0231). Never share the
+ * not refused and waits for no other thread (Wine 0237). Never share the
  * foreground thread's input to pass that check, as Windows programs do: the
  * activation then waits for that thread, and one that hung stopped the
  * proxy, and with it Alt+Tab and every Linux window's frame. */
@@ -1028,7 +1507,7 @@ static BOOL CALLBACK next_active_candidate(HWND hwnd, LPARAM param)
         return TRUE;
     if (closing_frame(hwnd)) return TRUE;
     if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-        (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Progman") || !wcscmp(cls, L"Win4WineSwitch")))
+        (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, desktop_class()) || !wcscmp(cls, L"Win4WineSwitch")))
         return TRUE;
     next->found = hwnd;
     return FALSE;
@@ -1037,7 +1516,8 @@ static BOOL CALLBACK next_active_candidate(HWND hwnd, LPARAM param)
 static BOOL taskbar_window(HWND hwnd)
 {
     WCHAR cls[32];
-    return GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) && !wcscmp(cls, L"Shell_TrayWnd");
+    return GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+           (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd"));
 }
 
 static BOOL minimized_frame(HWND hwnd)
@@ -1052,7 +1532,8 @@ static BOOL minimized_frame(HWND hwnd)
  * foreground window. Destroying it would have Wine activate the window
  * below the frame in Win32's order, often the desktop, while the WM gives
  * the X focus to the next window: the desktop's activation came last and
- * no window had the keyboard. Hand the foreground over first, as XP does.
+ * no window had the keyboard. Hand the foreground over first, as XP does:
+ * to the owner of a dialog, or else to the next window.
  *
  * Or it was minimized, and no other window is shown: the WM then gives the
  * desktop the X focus and names it in _NET_ACTIVE_WINDOW, but the frame's
@@ -1062,7 +1543,7 @@ static BOOL minimized_frame(HWND hwnd)
  *
  * Or the WM minimized MINIMIZED_NOW, the foreground window, in this pass (its
  * taskbar button, which gave the taskbar the X focus, so the WM chose no
- * window): as on Windows, and as Wine 0243 does for Wine windows, the next
+ * window): as on Windows, and as Wine 0249 does for Wine windows, the next
  * window in the Z order becomes active. The minimized frame stayed the
  * foreground window and took the keys. Not for a frame that is minimized
  * already: the taskbar activates it first to restore it. On Wayland the
@@ -1071,17 +1552,32 @@ static BOOL minimized_frame(HWND hwnd)
 static void pass_foreground(HWND minimized_now)
 {
     struct next_active next = {0};
-    HWND foreground = GetForegroundWindow();
+    HWND foreground = GetForegroundWindow(), owner;
     BOOL minimized, from_taskbar;
     if (!foreground) return;
     minimized = minimized_frame(foreground);
     from_taskbar = minimized_now && taskbar_window(foreground);
     if (!minimized && !from_taskbar && !closing_frame(foreground)) return;
-    EnumWindows(next_active_candidate, (LPARAM)&next);
+    owner = minimized || from_taskbar ? NULL : GetWindow(foreground, GW_OWNER);
+    if (!owner || next_active_candidate(owner, (LPARAM)&next)) EnumWindows(next_active_candidate, (LPARAM)&next);
     if (next.found && minimized && foreground != minimized_now) return;
-    if (!next.found) next.found = FindWindowW(L"Progman", NULL);
+    if (!next.found) next.found = FindWindowW(desktop_class(), NULL);
     if (next.found && from_taskbar) make_foreground(next.found);
     else if (next.found) SetForegroundWindow(next.found);
+}
+
+/* A frame around a Linux window that asks for no decoration (such as GTK's
+ * header bar, which draws its own) keeps XP's frame style, but has no
+ * non-client area (WM_NCCALCSIZE): nothing of XP's title bar or borders
+ * shows, and it stays a task as before, which the taskbar can minimize and
+ * Win+D, window snapping and Alt+Tab treat as any other window. */
+static void set_frame_decorations(struct client *c, int decorated)
+{
+    if (c->decorated == decorated) return;
+    c->decorated = decorated;
+    SetWindowPos(c->hwnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(c->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
 }
 
 static void snapshot(void)
@@ -1107,10 +1603,19 @@ static void snapshot(void)
         while (fgets(line, sizeof(line), file))
         {
             unsigned long xid, owner;
-            int hidden, active, offset = 0;
+            int hidden, active, decorated = 1, offset = 0, tabs = 0;
             WCHAR title[1024];
             struct client *c = NULL, *owner_frame;
-            if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
+            /* windows.tsv has gained the decoration flag before the title;
+             * a compositor that predates it writes the old four fields. */
+            for (const char *p = line; *p && *p != '\r' && *p != '\n'; ++p) tabs += *p == '\t';
+            if (tabs >= 4)
+            {
+                if (sscanf(line, "%lx\t%d\t%d\t%d\t%n", &xid, &hidden, &active, &decorated, &offset) != 4 ||
+                    !offset) continue;
+                decorated = decorated != 0;
+            }
+            else if (sscanf(line, "%lx\t%d\t%d\t%n", &xid, &hidden, &active, &offset) != 3 || !offset) continue;
             owner = owner_of(xid);
             if (!pass != !owner) continue;
             owner_frame = owner ? find_client(owner) : NULL;
@@ -1127,7 +1632,10 @@ static void snapshot(void)
             {
                 c->xid = xid;
                 c->asked_activate = 0;
+                c->asked_iconic = 0;
+                c->activated_iconic = FALSE;
                 c->frame_activated = 0;
+                c->decorated = decorated;
                 /* As an XP dialog: owned by its owner's frame, so without a
                  * taskbar button, and with only a close button. */
                 if (owner_frame)
@@ -1138,12 +1646,18 @@ static void snapshot(void)
                         -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
                 if (!c->hwnd) { c->xid = 0; continue; }
                 client_app_id(c);
+                client_process(c);
                 /* before the taskbar sees the window: Windows 7's keeps the icon of an
                  * application's first window for its button */
                 client_icon(c);
                 place_new_frame(c);
+                /* Its client may have no place yet: the WM gives it one. Wine, which brings
+                 * back a title bar that is above the screen, would send both elsewhere. */
+                new_frame = c->hwnd;
                 ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+                new_frame = NULL;
             }
+            else if (c->decorated != decorated) set_frame_decorations(c, decorated);
             c->seen = 1;
             client_icon(c);
             WCHAR old[1024];
@@ -1155,10 +1669,15 @@ static void snapshot(void)
                  * when Win32 activates the frame (WM_ACTIVATE). Show Desktop
                  * restores windows without activation; activated, each
                  * client it restored was raised over the others. */
-                command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                if (!c->asked_iconic || GetTickCount() - c->asked_iconic > 1000)
+                {
+                    command(IsIconic(c->hwnd) ? "minimize" : "show", xid);
+                    c->asked_iconic = GetTickCount() | 1;
+                }
                 continue; /* Wait for X11 to acknowledge a direct ShowWindow operation. */
             }
             c->hidden = hidden;
+            c->asked_iconic = 0;
             if (hidden && !IsIconic(c->hwnd))
             {
                 HWND foreground = GetForegroundWindow();
@@ -1182,6 +1701,7 @@ static void snapshot(void)
     for (i = 0; i < MAX_CLIENTS; ++i)
         if (clients[i].xid && !clients[i].seen)
         {
+            if ((shell_version(L"95") || shell_version(L"98") || shell_version(L"nt4")) && !GetWindow(clients[i].hwnd, GW_OWNER)) ending(clients[i].hwnd);
             DestroyWindow(clients[i].hwnd);
             if (clients[i].icon) DestroyIcon(clients[i].icon);
             if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
@@ -1209,9 +1729,11 @@ static void snapshot(void)
          * took the foreground from the ones after it (the window active
          * before Win+D was not the active one again, and the next Win+D
          * restored the Linux window over the Wine ones). */
-        if (c->active && !(((c->asked_activate && GetTickCount() - c->asked_activate < 2000) ||
-                            (c->frame_activated && GetTickCount() - c->frame_activated < 1000)) &&
-                           GetForegroundWindow() != c->hwnd))
+        /* (the odd time may be a millisecond ahead) */
+        if (c->active && !(((c->asked_activate && (int)(GetTickCount() - c->asked_activate) < 2000) ||
+                            (c->frame_activated && (int)(GetTickCount() - c->frame_activated) < 1000)) &&
+                           GetForegroundWindow() != c->hwnd) &&
+            !(just_switched() && shell_switched.window && shell_switched.window != c->hwnd))
             make_foreground(c->hwnd);
         SendMessageW(c->hwnd, WM_NCACTIVATE, c->active, 0);
         /* Activations of other processes' windows around this one
@@ -1412,12 +1934,41 @@ static void ros_switch_paint(HDC dc, const RECT *rect)
     SelectObject(dc, old_font);
 }
 
+/* Windows NT 3.51's Alt+Tab window: the selected window's icon and its title
+ * beside it, in the middle of the screen. */
+#define NT351_PAD 12
+
+static void nt351_switch_paint(HDC dc, const RECT *rect)
+{
+    int size = GetSystemMetrics(SM_CXICON);
+    HWND hwnd = switcher.selected < switcher.count ? switcher.items[switcher.selected] : NULL;
+    RECT text = *rect;
+    WCHAR title[512] = L"";
+    HGDIOBJ old_font = SelectObject(dc, GetStockObject(SYSTEM_FONT));
+
+    FillRect(dc, rect, GetSysColorBrush(COLOR_3DFACE));
+    DrawEdge(dc, &text, BDR_RAISEDINNER, BF_RECT);
+    InflateRect(&text, -4, -4);
+    DrawEdge(dc, &text, BDR_SUNKENOUTER, BF_RECT);
+    if (hwnd)
+    {
+        DrawIconEx(dc, NT351_PAD, (rect->bottom - size) / 2, switch_icon(hwnd), size, size, 0, NULL, DI_NORMAL);
+        GetWindowTextW(hwnd, title, ARRAYSIZE(title));
+        SetRect(&text, NT351_PAD + size + NT351_PAD, 0, rect->right - NT351_PAD, rect->bottom);
+        SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, title, -1, &text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    SelectObject(dc, old_font);
+}
+
 /* The desktop and the taskbar, which own dialogs but are never in the list. */
 static BOOL switch_shell_window(HWND hwnd)
 {
     WCHAR name[64];
     GetClassNameW(hwnd, name, ARRAYSIZE(name));
-    return !wcscmp(name, L"Progman") || !wcscmp(name, L"Shell_TrayWnd");
+    return !wcscmp(name, desktop_class()) || !wcscmp(name, L"Shell_TrayWnd") ||
+           !wcscmp(name, L"Shell_SecondaryTrayWnd");
 }
 
 /* Where HWND's chain of owners ends, short of the desktop and the taskbar. */
@@ -1478,6 +2029,8 @@ static BOOL CALLBACK switch_candidate(HWND hwnd, LPARAM param)
     if (switcher.count >= switcher.limit) return FALSE;
     if (hwnd == switcher.window || !(style & WS_VISIBLE) || (ex & WS_EX_NOACTIVATE)) return TRUE;
     if (switch_shell_window(hwnd) || hung_replaced(hwnd)) return TRUE;
+    /* What only programs see, such as Windows 8's "Snapped Desktop" */
+    if (GetPropW(hwnd, L"Win4WineCloaked")) return TRUE;
     if (!(ex & WS_EX_APPWINDOW))
     {
         HWND owner, root = switch_root(hwnd);
@@ -1635,6 +2188,12 @@ static void switch_paint(HWND hwnd)
     HGDIOBJ old_font;
 
     GetClientRect(hwnd, &rect);
+    if (nt351_shell())
+    {
+        nt351_switch_paint(dc, &rect);
+        EndPaint(hwnd, &ps);
+        return;
+    }
     if (switcher.reactos)
     {
         ros_switch_paint(dc, &rect);
@@ -1694,7 +2253,12 @@ static void switch_show(void)
         metrics.lfCaptionFont.lfWeight = FW_BOLD;
         switcher.font = CreateFontIndirectW(&metrics.lfCaptionFont);
     }
-    if (switcher.win7)
+    if (nt351_shell())
+    {
+        width = GetSystemMetrics(SM_CXSCREEN) / 3 > 320 ? GetSystemMetrics(SM_CXSCREEN) / 3 : 320;
+        height = GetSystemMetrics(SM_CYICON) + 2 * NT351_PAD + 4;
+    }
+    else if (switcher.win7)
     {
         width = 2 * W7_MARGIN + SWITCH_COLUMNS * W7_CELL;
         height = W7_TOP + W7_ROW * switch_rows();
@@ -1770,6 +2334,36 @@ static void switch_commit(void)
     make_foreground(target);
 }
 
+/* Windows 8.1's Explorer has the switcher of Windows itself (alttab.dll), with
+ * hotkeys as of any program: it gets the keys that the WM keeps. */
+static BOOL shell_switcher(void)
+{
+    static HWND window;
+    if (!IsWindow(window)) window = FindWindowExW(HWND_MESSAGE, NULL, L"AltTab_KeyHookWnd", NULL);
+    return window != NULL;
+}
+
+static void shell_switch_keys(BOOL first, int steps, char state)
+{
+    INPUT inputs[48] = {0};
+    UINT count = first ? release_held_keys(inputs, 16) : 0;
+    if (first) key_input(&inputs[count++], VK_MENU, FALSE);
+    if (steps < 0) key_input(&inputs[count++], VK_SHIFT, FALSE);
+    for (int i = 0; i < (steps < 0 ? -steps : steps) && i < 12; ++i)
+    {
+        key_input(&inputs[count++], VK_TAB, FALSE);
+        key_input(&inputs[count++], VK_TAB, TRUE);
+    }
+    if (steps < 0) key_input(&inputs[count++], VK_SHIFT, TRUE);
+    if (state == 'x')
+    {
+        key_input(&inputs[count++], VK_ESCAPE, FALSE);
+        key_input(&inputs[count++], VK_ESCAPE, TRUE);
+    }
+    if (state != 'o') key_input(&inputs[count++], VK_MENU, TRUE);
+    SendInput(count, inputs, sizeof(INPUT));
+}
+
 static void switch_events(void)
 {
     WCHAR path[MAX_PATH + 32];
@@ -1782,6 +2376,20 @@ static void switch_events(void)
     if (fscanf(file, "%u %d %c", &session, &steps, &state) != 3) state = 0;
     fclose(file);
     if (!state || (session == switcher.session && steps == switcher.steps && state == switcher.state)) return;
+    if (shell_switcher())
+    {
+        BOOL first = session != switcher.session;
+        if (first || switcher.state == 'o')
+        {
+            shell_switched.window = NULL;
+            shell_switched.time = state == 'c' ? GetTickCount() | 1 : 0;
+            shell_switch_keys(first, first ? steps : steps - switcher.steps, state);
+        }
+        switcher.session = session;
+        switcher.steps = steps;
+        switcher.state = state;
+        return;
+    }
     if (session != switcher.session)
     {
         if (switcher.window) ShowWindow(switcher.window, SW_HIDE);
@@ -2011,7 +2619,8 @@ static LRESULT CALLBACK tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     tray_icons[i].menu_pending = 1;
                     tray_icons[i].menu_point = pt;
                 }
-                snprintf(data, sizeof(data), "%s %u %ld %ld\n", op, tray_icons[i].id, pt.x, pt.y);
+                snprintf(data, sizeof(data), "%s %u %ld %ld\n", op, tray_icons[i].id,
+                         pt.x - x_origin().x, pt.y - x_origin().y);
                 write_file_command(data, L"tray");
                 break;
             }
@@ -2054,7 +2663,7 @@ static void tray_start(void)
     }
 }
 
-/* Window snapping (session.json "window_snap", on by default), as Windows 7 does:
+/* Window snapping (session.json "window_snap", on by default but in Vista's), as Windows 7 does:
  * Win+Left and Win+Right put the foreground window on half of its monitor's
  * work area, Win+Up maximizes it and Win+Down restores or minimizes it.
  * Dragging a caption to the left or right edge of the screen snaps the
@@ -2071,12 +2680,13 @@ static void tray_start(void)
  * Also as Windows 7: Win+Shift+Up stretches a window to the work area's
  * height (Win+Shift+Down or Win+Down gives its height back), as does
  * dragging its top or bottom border to the work area's edge; Win+Shift+Left
- * and Right move it to the next monitor; Win+Home
+ * and Right move it to the next monitor; on Windows 7 and later, Win+Home
  * or shaking a window by its caption minimizes all the other windows, and the
- * same again brings them back. The Windows 7 session has it all by default. */
+ * same again brings them back. */
 #define SIZE_MOVE_ENDED     0x1000
 #define SIZE_MOVE_MOVED     0x0100
 #define SIZE_MOVE_CANCELLED 0x0200
+#define SIZE_MOVE_SHAKEN    0x0400
 #define MAX_SNAPPED 256
 enum snap_side { SNAP_NONE, SNAP_LEFT, SNAP_RIGHT, SNAP_TOP };
 static struct snapped { HWND hwnd; enum snap_side side; RECT restore, rect; } snapped[MAX_SNAPPED];
@@ -2095,8 +2705,8 @@ static struct { HWND hwnd; enum snap_side side; HMONITOR monitor; BOOL known; RE
 static struct { HWND hwnd; RECT restore, rect; } stretched[MAX_SNAPPED];
 /* The windows that Win+Home or a shake minimized, and the one kept. */
 static struct { HWND kept; HWND hwnd[MAX_SNAPPED]; unsigned count; } shaken;
-/* A caption drag's turns, for a shake: the pointer going back and forth. */
-static struct { int last_x, extreme_x, direction, turns; DWORD first_turn; BOOL done; } shake_track;
+/* The caption drag's SIZE_MOVE_SHAKEN bit, as last seen: it changes with each shake. */
+static UINT_PTR shake_state;
 /* A top or bottom border's drag: the window's rectangle when it began. */
 static struct { HWND hwnd; RECT start; } border_drag;
 
@@ -2106,7 +2716,7 @@ static BOOL snap_window(HWND hwnd)
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
     if (!hwnd || !IsWindowVisible(hwnd) || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
     GetClassNameW(hwnd, name, 80);
-    return wcsicmp(name, L"Progman") && wcsicmp(name, L"Shell_TrayWnd") && wcsicmp(name, L"WorkerW") &&
+    return wcsicmp(name, desktop_class()) && wcsicmp(name, L"Shell_TrayWnd") && wcsicmp(name, L"WorkerW") &&
            wcsicmp(name, L"DV2ControlHost") && wcsicmp(name, L"Win4WineSwitch");
 }
 
@@ -2338,19 +2948,16 @@ static void stretch_toggle(HWND hwnd, BOOL only_restore)
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
-/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
-static void move_to_monitor(HWND hwnd, int direction)
+/* A maximized native client on its way to another monitor: the WM restores
+ * it, its frame moves with it, and the WM maximizes it there. */
+static struct { HWND hwnd; HMONITOR from, to; BOOL moved; int tries; UINT_PTR timer; } monitor_move;
+
+static void place_on_monitor(HWND hwnd, HMONITOR monitor, HMONITOR next)
 {
     MONITORINFO from = {.cbSize = sizeof(from)}, to = {.cbSize = sizeof(to)};
-    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
-    BOOL zoomed = snap_zoomed(hwnd);
-    DWORD_PTR result;
     RECT rect;
-    if (!next) return;
     GetMonitorInfoW(monitor, &from);
     GetMonitorInfoW(next, &to);
-    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
-    snap_forget(hwnd);
     GetWindowRect(hwnd, &rect);
     OffsetRect(&rect, to.rcWork.left - from.rcWork.left, to.rcWork.top - from.rcWork.top);
     if (rect.right > to.rcWork.right) OffsetRect(&rect, to.rcWork.right - rect.right, 0);
@@ -2358,6 +2965,53 @@ static void move_to_monitor(HWND hwnd, int direction)
     if (rect.bottom > to.rcWork.bottom) OffsetRect(&rect, 0, to.rcWork.bottom - rect.bottom);
     if (rect.top < to.rcWork.top) OffsetRect(&rect, 0, to.rcWork.top - rect.top);
     SetWindowPos(hwnd, NULL, rect.left, rect.top, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+static void CALLBACK monitor_move_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    const struct client *c = NULL;
+    BOOL wait;
+    unsigned i;
+    (void)hwnd; (void)msg; (void)time;
+    if (id != monitor_move.timer) return;
+    for (i = 0; i < MAX_CLIENTS; ++i)
+        if (clients[i].xid && clients[i].hwnd == monitor_move.hwnd) c = &clients[i];
+    /* first until it is restored, then until its client has followed it */
+    wait = c && (snap_zoomed(c->hwnd) || !frame_at_client(c));
+    if (wait && ++monitor_move.tries < 40) return;
+    if (!wait && c && !monitor_move.moved)
+    {
+        place_on_monitor(c->hwnd, monitor_move.from, monitor_move.to);
+        monitor_move.moved = TRUE;
+        monitor_move.tries = 0;
+        return;
+    }
+    KillTimer(NULL, monitor_move.timer);
+    monitor_move.timer = 0;
+    if (c && monitor_move.moved) PostMessageW(c->hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+}
+
+/* Win+Shift+Left/Right: the same place on the next monitor, maximized if it was. */
+static void move_to_monitor(HWND hwnd, int direction)
+{
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), next = snap_neighbour(monitor, direction);
+    BOOL zoomed = snap_zoomed(hwnd);
+    DWORD_PTR result;
+    if (!next || (monitor_move.timer && monitor_move.hwnd == hwnd)) return;
+    snap_forget(hwnd);
+    if (zoomed) SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 1000, &result);
+    if (zoomed && snap_zoomed(hwnd))
+    {
+        if (monitor_move.timer) KillTimer(NULL, monitor_move.timer);
+        monitor_move.hwnd = hwnd;
+        monitor_move.from = monitor;
+        monitor_move.to = next;
+        monitor_move.moved = FALSE;
+        monitor_move.tries = 0;
+        monitor_move.timer = SetTimer(NULL, 0, 50, monitor_move_timer);
+        return;
+    }
+    place_on_monitor(hwnd, monitor, next);
     if (zoomed) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
 }
 
@@ -2368,7 +3022,12 @@ static void CALLBACK shake_raise_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD t
 {
     (void)hwnd; (void)msg; (void)time;
     KillTimer(NULL, id);
-    if (IsWindow(shake_raise)) SetForegroundWindow(shake_raise);
+    if (IsWindow(shake_raise) && !IsHungAppWindow(shake_raise))
+    {
+        /* It never stopped being the foreground window, which alone raises nothing. */
+        SetWindowPos(shake_raise, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetForegroundWindow(shake_raise);
+    }
     shake_raise = NULL;
 }
 
@@ -2404,6 +3063,40 @@ static void shake(HWND hwnd)
     EnumWindows(shake_each, (LPARAM)hwnd);
 }
 
+/* Aero Shake came with Windows 7; "DisallowShaking" turns it off there. Wine's
+ * move loop tells a shake (Wine 0038), by the rules of Windows 7's uxtheme. */
+static BOOL shake_allowed(void)
+{
+    DWORD value = 0, size = sizeof(value);
+    if (!windows7_shell() || shell_version(L"vista")) return FALSE;
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+                        L"DisallowShaking", RRF_RT_REG_DWORD, NULL, &value, &size) || !value;
+}
+
+/* Windows 8's apps are arranged by its immersive shell: Windows' window
+ * manager tells it these keys through the shell hook of its taskbar, with codes
+ * of their own, while the key's release still comes to the shell itself. */
+static BOOL snap_app(HWND hwnd, UINT vk, UINT modifiers)
+{
+    HWND tray = shell_events_window();
+    WPARAM code;
+    WCHAR name[80];
+    if (!hwnd || !tray) return FALSE;
+    hwnd = GetAncestor(hwnd, GA_ROOT);
+    if (!GetPropW(hwnd, L"Windows.ImmersiveShell.IdentifyAsMainCoreWindow") &&
+        (!GetClassNameW(hwnd, name, ARRAYSIZE(name)) || wcscmp(name, L"Windows.UI.Core.CoreWindow"))) return FALSE;
+    switch (vk)
+    {
+    case VK_UP:    code = 0x27; break;
+    case VK_DOWN:  code = 0x28; break;
+    case VK_RIGHT: code = modifiers & MOD_SHIFT ? 0x2e : 0x2b; break;
+    case VK_LEFT:  code = modifiers & MOD_SHIFT ? 0x2d : 0x2c; break;
+    default:       return FALSE;
+    }
+    PostMessageW(tray, shell_message, code, (LPARAM)hwnd);
+    return TRUE;
+}
+
 static void snap_hotkey(UINT vk, UINT modifiers)
 {
     HWND hwnd = GetForegroundWindow();
@@ -2414,9 +3107,14 @@ static void snap_hotkey(UINT vk, UINT modifiers)
     /* A native client with X focus is the foreground, as for the taskbar. */
     for (i = 0; i < MAX_CLIENTS; ++i)
         if (clients[i].xid && clients[i].active && !clients[i].hidden) hwnd = clients[i].hwnd;
+    if (snap_app(hwnd, vk, modifiers)) return;
     if (hwnd) hwnd = GetAncestor(hwnd, GA_ROOT);
     if (!snap_window(hwnd) || IsIconic(hwnd)) return;
-    if (vk == VK_HOME) { shake(hwnd); return; }
+    if (vk == VK_HOME)
+    {
+        if (shake_allowed()) shake(hwnd);
+        return;
+    }
     if (modifiers & MOD_SHIFT)
     {
         if (vk == VK_UP) stretch_toggle(hwnd, stretched_find(hwnd) < MAX_SNAPPED || snap_find(hwnd));
@@ -2515,11 +3213,57 @@ static LRESULT CALLBACK snap_preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* With desktop composition the compositor shows a sheet of glass instead, as Windows 7 does: it grows from the pointer to
+ * the place, eight pixels inside the work area where it touches its edge. The driver tells the compositor; the structure
+ * is wine/glass.h's. */
+static BOOL snap_show_glass(const RECT *box)
+{
+    struct
+    {
+        UINT code, hwnd, set, state;
+        INT frame[4], margins[4];
+        UINT blur, tint, count;
+        RECT rects[1];
+    } params = {.code = 4 /* GLASS_X11DRV_SET_GLASS */, .set = 512 /* GLASS_SET_SNAP */, .state = box != NULL};
+    static BOOL shown;
+    HWND desktop = GetDesktopWindow();
+    HDC dc;
+    if (!box && !shown) return FALSE;
+    if (box)
+    {
+        MONITORINFO info = {.cbSize = sizeof(info)};
+        POINT pt;
+        if (!GetEnvironmentVariableW(L"WIN4WINE_COMPOSITION", NULL, 0) || GetPropW(desktop, L"Win4WineNoComposition")) return FALSE;
+        if (EqualRect(box, &snap_drag.shown)) return TRUE;
+        snap_drag.shown = *box;
+        GetMonitorInfoW(MonitorFromRect(box, MONITOR_DEFAULTTONEAREST), &info);
+        params.rects[0] = *box;
+        if (box->left == info.rcWork.left) params.rects[0].left += 8;
+        if (box->top == info.rcWork.top) params.rects[0].top += 8;
+        if (box->right == info.rcWork.right) params.rects[0].right -= 8;
+        if (box->bottom == info.rcWork.bottom) params.rects[0].bottom -= 8;
+        GetCursorPos(&pt);
+        /* (the compositor's sheet is in the X screen's coordinates) */
+        OffsetRect(&params.rects[0], -x_origin().x, -x_origin().y);
+        params.margins[0] = pt.x - x_origin().x, params.margins[1] = pt.y - x_origin().y;
+        params.tint = (UINT)(ULONG_PTR)snap_drag.hwnd;
+        params.count = 1;
+    }
+    else SetRectEmpty(&snap_drag.shown);
+    shown = box != NULL;
+    params.hwnd = (UINT)(ULONG_PTR)desktop;
+    if (!(dc = GetWindowDC(desktop))) return FALSE;
+    ExtEscape(dc, 6789 /* GLASS_X11DRV_ESCAPE */, sizeof(params), (const char *)&params, 0, NULL);
+    ReleaseDC(desktop, dc);
+    return TRUE;
+}
+
 static void snap_show_preview(const RECT *box)
 {
     int thickness = max(4, GetSystemMetrics(SM_CXSIZEFRAME)), inset = 2 * thickness;
     RECT rect, sides[4];
     unsigned i;
+    if (snap_show_glass(box)) return;
     if (!box)
     {
         for (i = 0; i < ARRAYSIZE(snap_drag.preview); ++i)
@@ -2549,32 +3293,11 @@ static void snap_show_preview(const RECT *box)
     }
 }
 
-/* Aero Shake: three turns of at least 24 pixels (at 96 DPI) within a second. */
-static void shake_step(HWND hwnd, int x)
+static void shake_step(HWND hwnd, UINT_PTR state)
 {
-    int min = MulDiv(24, GetDpiForWindow(hwnd) ? GetDpiForWindow(hwnd) : 96, 96);
-    int direction = x > shake_track.last_x ? 1 : x < shake_track.last_x ? -1 : 0;
-    DWORD now = GetTickCount();
-    if (shake_track.done || !direction) return;
-    if (direction != shake_track.direction)
-    {
-        if (shake_track.direction && abs(shake_track.last_x - shake_track.extreme_x) >= min)
-        {
-            if (!shake_track.turns || now - shake_track.first_turn > 1000)
-            {
-                shake_track.turns = 0;
-                shake_track.first_turn = now;
-            }
-            if (++shake_track.turns >= 3)
-            {
-                shake_track.done = TRUE;
-                shake(hwnd);
-            }
-        }
-        shake_track.extreme_x = shake_track.last_x;
-        shake_track.direction = direction;
-    }
-    shake_track.last_x = x;
+    if ((state & SIZE_MOVE_SHAKEN) == shake_state) return;
+    shake_state = state & SIZE_MOVE_SHAKEN;
+    if (shake_allowed()) shake(hwnd);
 }
 
 /* A top or bottom border dragged to the work area's edge: the window takes
@@ -2625,7 +3348,7 @@ static void CALLBACK snap_drag_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD tim
         return;
     }
     GetCursorPos(&pt);
-    shake_step(snap_drag.hwnd, pt.x);
+    shake_step(snap_drag.hwnd, state);
     side = snap_edge(snap_drag.hwnd, pt, &monitor);
     if (side == SNAP_NONE) snap_show_preview(NULL);
     else
@@ -2649,12 +3372,7 @@ static void snap_move_size(DWORD event, HWND hwnd)
         }
         if ((state & SIZE_MOVE_ENDED) || (state & 0xff) != HTCAPTION || !snap_window(hwnd)) return;
         struct snapped *entry = snap_find(hwnd);
-        memset(&shake_track, 0, sizeof(shake_track));
-        {
-            POINT pt;
-            GetCursorPos(&pt);
-            shake_track.last_x = shake_track.extreme_x = pt.x;
-        }
+        shake_state = 0;
         snap_drag_end();
         snap_drag.hwnd = hwnd;
         snap_drag.snapped = entry != NULL;
@@ -2676,6 +3394,9 @@ static void snap_move_size(DWORD event, HWND hwnd)
         return;
     }
     if (hwnd != snap_drag.hwnd) return;
+    shake_step(hwnd, state);
+    /* Esc takes the drag back, and its shake. */
+    if ((state & SIZE_MOVE_CANCELLED) && (state & SIZE_MOVE_SHAKEN) && shake_allowed()) shake(hwnd);
     if ((state & SIZE_MOVE_MOVED) && !(state & SIZE_MOVE_CANCELLED))
     {
         HMONITOR monitor;
@@ -2730,8 +3451,42 @@ static void snap_compositor_events(BOOL start)
     else
     {
         RECT box = {x, y, x + width, y + height};
+        OffsetRect(&box, x_origin().x, x_origin().y);
         snap_show_preview(&box);
     }
+}
+
+/* Win+P, which Windows' winlogon.exe takes: the box that chooses among the
+ * displays (Windows 7 and later). A running one goes on to its next choice by itself. */
+#define PROJECT_HOTKEY 0x300
+
+static void project_start(void)
+{
+    if (windows7_shell() && !shell_version(L"vista") && !RegisterHotKey(NULL, PROJECT_HOTKEY, MOD_WIN, 'P'))
+        fprintf(stderr, "Win+P is taken: %lu\n", GetLastError());
+}
+
+static void project_switch(void)
+{
+    WCHAR path[MAX_PATH + 24];
+    STARTUPINFOW startup;
+    PROCESS_INFORMATION process;
+    void *redirection;
+    UINT length = GetSystemDirectoryW(path, MAX_PATH);
+    BOOL started, whole;
+
+    if (!length || length >= MAX_PATH) return;
+    wcscat(path, L"\\DisplaySwitch.exe");
+    memset(&startup, 0, sizeof(startup));
+    startup.cb = sizeof(startup);
+    /* a 64-bit one: this 32-bit program's system32 is syswow64 */
+    whole = Wow64DisableWow64FsRedirection(&redirection);
+    started = CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process);
+    if (whole) Wow64RevertWow64FsRedirection(redirection);
+    if (!started) return; /* files that an older w4w extracted do not have it */
+    AllowSetForegroundWindow(process.dwProcessId);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
 }
 
 static void snap_start(void)
@@ -2756,7 +3511,7 @@ static void snap_start(void)
         if (!RegisterHotKey(NULL, 0x100 + (int)keys[i], MOD_WIN | MOD_SHIFT, keys[i]))
             fprintf(stderr, "snap: Win+Shift+%02x is taken: %lu\n", keys[i], GetLastError());
     }
-    if (!RegisterHotKey(NULL, VK_HOME, MOD_WIN, VK_HOME))
+    if (windows7_shell() && !shell_version(L"vista") && !RegisterHotKey(NULL, VK_HOME, MOD_WIN, VK_HOME))
         fprintf(stderr, "snap: Win+Home is taken: %lu\n", GetLastError());
 }
 
@@ -2842,6 +3597,10 @@ static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
     write_command(data);
 }
 
+/* Our Wine's flag for SetWinEventHook (include/wine/shared_changes.h): nothing
+ * about child windows, which a new window has dozens of. Others ignore it. */
+#define TOPLEVEL_ONLY 0x1000
+
 /* Out-of-context WinEvents arrive as messages for this thread. Only top-level
  * windows can be tasks; a destroyed one is matched against the last list. */
 static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child,
@@ -2868,11 +3627,29 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
         if (stacking_timer) KillTimer(NULL, stacking_timer);
         stacking_timer = SetTimer(NULL, 0, 400, stacking_timer_proc);
     }
-    if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
+    if (event == EVENT_SYSTEM_FOREGROUND)
+    {
+        HANDLE xid;
+        WCHAR name[32];
+        dirty = TRUE;
+        /* the first one after Windows' own Alt+Tab box; a Linux window's frame tells the WM itself */
+        if (just_switched() && !shell_switched.window && hwnd && GetClassNameW(hwnd, name, 32) &&
+            wcscmp(name, L"TaskSwitcherWnd") && (xid = GetPropW(hwnd, L"__wine_x11_whole_window")))
+        {
+            shell_switched.window = hwnd;
+            if (wcscmp(name, L"Win4WineProxy"))
+            {
+                command("switch", (unsigned long)(uintptr_t)xid);
+                if (GetForegroundWindow() != hwnd) make_foreground(hwnd);
+            }
+        }
+    }
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
     else if (event == EVENT_OBJECT_DESTROY) dirty |= contains(previous, previous_count, hwnd);
-    else if (GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()) dirty = TRUE;
+    else if (GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow()) return;
+    else if (event == EVENT_OBJECT_NAMECHANGE) title_changed(hwnd);
+    else dirty = TRUE;
 }
 
 /* The session's keyboard layout follows XP's input languages (session/keyboard.c).
@@ -2970,6 +3747,21 @@ static DWORD WINAPI keyboard_watch(void *script)
     return 1;
 }
 
+/* What Winlogon does once the shell says that it is ready: it shows the user's desktop and
+ * tells so. The Start screen of Windows 8 plays its entrance then, and stays empty before. */
+static DWORD WINAPI desktop_switch(void *arg)
+{
+    HANDLE ready = CreateEventW(NULL, TRUE, FALSE, L"ShellReadyEvent"), shown;
+
+    (void)arg;
+    if (ready) WaitForSingleObject(ready, 30000);
+    shown = CreateEventW(NULL, TRUE, FALSE, L"ShellDesktopSwitchEvent");
+    if (shown) SetEvent(shown);
+    NotifyWinEvent(EVENT_SYSTEM_DESKTOPSWITCH, GetDesktopWindow(), OBJID_WINDOW, CHILDID_SELF);
+    /* the events live as long as the handles */
+    return 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     WNDCLASSW cls = {0};
@@ -2999,6 +3791,9 @@ int wmain(int argc, WCHAR **argv)
     cls.lpfnWndProc = switch_proc;
     cls.lpszClassName = L"Win4WineSwitch";
     if (!RegisterClassW(&cls)) return 3;
+    /* only where the immersive shell runs (w4w/internal/win7/immersive.go) */
+    if (GetFileAttributesW(L"C:\\w7\\native\\wpncore.dll") != INVALID_FILE_ATTRIBUTES)
+        CloseHandle(CreateThread(NULL, 0, desktop_switch, NULL, 0, NULL));
     tray_start();
     wm_follows_frames = !GetEnvironmentVariableW(L"WAYLAND_DISPLAY", NULL, 0);
     /* The WM tests this lock to know whether the proxy is running.
@@ -3030,9 +3825,10 @@ int wmain(int argc, WCHAR **argv)
     }
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
-    SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
-    SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+    SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT | TOPLEVEL_ONLY);
+    SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT | TOPLEVEL_ONLY);
     snap_start();
+    project_start();
     if (snap_enabled)
         SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, win_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     shell_key_events(TRUE);
@@ -3047,6 +3843,9 @@ int wmain(int argc, WCHAR **argv)
     }
     for (;;)
     {
+        HANDLE waits[1 + ARRAYSIZE(task_process)];
+        DWORD waited;
+
         if (files_changed)
         {
             files_changed = FALSE;
@@ -3058,8 +3857,10 @@ int wmain(int argc, WCHAR **argv)
         {
             dirty = FALSE;
             geometry_dirty = FALSE;
+            renamed_count = 0;
             snapshot();
             shell_events();
+            watch_task_processes();
             tray_sync();
         }
         else if (geometry_dirty)
@@ -3069,6 +3870,7 @@ int wmain(int argc, WCHAR **argv)
             frame_geometry();
             syncing = 0;
         }
+        if (renamed_count) title_events();
         if (shell_layout_pending() != !!layout_timer)
         {
             if (layout_timer) { KillTimer(NULL, layout_timer); layout_timer = 0; }
@@ -3077,7 +3879,7 @@ int wmain(int argc, WCHAR **argv)
         /* Paint and other messages wait for the frames to move: a native
          * client that moved first exposes part of its frame, and repainting
          * that first would hold back the move. */
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        while (next_message(&msg))
         {
             if (msg.message == WM_QUIT)
             {
@@ -3093,7 +3895,8 @@ int wmain(int argc, WCHAR **argv)
             }
             if (msg.message == WM_HOTKEY && !msg.hwnd)
             {
-                snap_hotkey(HIWORD(msg.lParam), LOWORD(msg.lParam));
+                if (msg.wParam == PROJECT_HOTKEY) project_switch();
+                else snap_hotkey(HIWORD(msg.lParam), LOWORD(msg.lParam));
                 continue;
             }
             if (msg.message == WM_TIMER && !msg.hwnd && msg.wParam == layout_timer)
@@ -3104,8 +3907,16 @@ int wmain(int argc, WCHAR **argv)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if (dirty || geometry_dirty) continue; /* Changes made by this pass. */
-        if (MsgWaitForMultipleObjects(1, &changes, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0)
+        if (dirty || geometry_dirty || renamed_count) continue; /* Changes made by this pass. */
+        waits[0] = changes;
+        memcpy(waits + 1, task_process, task_process_count * sizeof(HANDLE));
+        waited = MsgWaitForMultipleObjects(1 + task_process_count, waits, FALSE, INFINITE, QS_ALLINPUT);
+        if (waited > WAIT_OBJECT_0 && waited <= WAIT_OBJECT_0 + task_process_count)
+        {
+            forget_task_process(waited - WAIT_OBJECT_0 - 1);
+            dirty = TRUE;
+        }
+        else if (waited == WAIT_OBJECT_0)
         {
             DWORD size = 0;
             BOOL done = watch != INVALID_HANDLE_VALUE && GetOverlappedResult(watch, &watching, &size, FALSE);

@@ -29,12 +29,20 @@
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
 #include <xcb/randr.h>
+#ifdef HAVE_XRES
+#include <xcb/res.h>
+#endif
+#ifdef HAVE_XINPUT
+#include <xcb/xinput.h>
+#endif
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
 /* Keysyms (X11/keysymdef.h) */
 #define XK_Tab 0xff09
 #define XK_Pause 0xff13
+#define XK_Print 0xff61
+#define XK_Sys_Req 0xff15
 #define XK_Break 0xff6b
 #define XK_space 0x20
 #define XK_Escape 0xff1b
@@ -46,6 +54,7 @@
 #define XK_Down 0xff54
 #define XK_F1 0xffbe
 #define XK_F4 0xffc1
+#define XK_Print 0xff61
 #define XK_F24 0xffd5
 #define XK_Super_L 0xffeb
 #define XK_Super_R 0xffec
@@ -59,8 +68,18 @@
 #define US_POSITION 1
 #define P_POSITION 4
 #define P_MIN_SIZE 16
+#define P_MAX_SIZE 32
 #define ICON_PIXMAP_HINT 4
 #define ICON_MASK_HINT 32
+
+/* _MOTIF_WM_HINTS: flags and the decorations it can ask for */
+#define MWM_HINTS_FUNCTIONS (1L << 0)
+#define MWM_HINTS_DECORATIONS (1L << 1)
+#define MWM_FUNC_ALL (1L << 0)
+#define MWM_FUNC_CLOSE (1L << 5)
+#define MWM_DECOR_ALL (1L << 0)
+#define MWM_DECOR_BORDER (1L << 1)
+#define MWM_DECOR_TITLE (1L << 3)
 
 #define REVERT_TO_POINTER_ROOT 1
 #define NOTIFY_NORMAL 0
@@ -89,6 +108,12 @@ static const struct { uint32_t keysym; const char *script; } volume_keys[] = {
     {0x1008ff12, "if command -v wpctl >/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; "
                  "else pactl set-sink-mute @DEFAULT_SINK@ toggle; fi"},
 };
+/* The brightness keys (XF86MonBrightnessUp, XF86MonBrightnessDown,
+ * XF86MonBrightnessCycle), which most laptops leave to the system: the program
+ * "brightness" beside this one (session/brightness.c). */
+static const struct { uint32_t keysym; const char *argument; } brightness_keys[] = {
+    {0x1008ff02, "up"}, {0x1008ff03, "down"}, {0x1008ff07, "cycle"},
+};
 
 enum kind { KIND_NORMAL, KIND_POPUP, KIND_PROXY, KIND_DESKTOP, KIND_DOCK };
 
@@ -105,9 +130,17 @@ struct client
     xcb_window_t id;
     enum kind kind;
     int hidden, framed, icon_dirty, placed, moving, redirected;
+    int activated;    /* it has been the active window since it was last shown */
     int frame_state; /* a proxy frame's WM_STATE as the WM shows it (frame_state()) */
     int frame_withdrawn; /* Wine withdrew the frame; its map request is awaited */
+    /* A frame whose client the WM hid or showed: until when (ms) Wine may still
+     * report that the proxy did the same to the frame (expect_echo()) */
+    int64_t minimize_echo, restore_echo;
+    unsigned int map_sequence; /* the request that last showed a client */
     int show_desktop; /* XP's WorkerW holding the desktop's icons */
+    int band; /* the rank of Windows 8's window band, 0: the desktop's */
+    int behind; /* Windows 7's WorkerW with a new wallpaper (2) or the icons over it (1) */
+    int topmost, state_fullscreen; /* _NET_WM_STATE_ABOVE and _FULLSCREEN, as restack last read them */
     int has_restore, restore[4];
     /* A native client in EWMH full screen, and its rectangle without it */
     int fullscreen, fullscreen_restore[4];
@@ -115,6 +148,7 @@ struct client
     int geometry[5]; /* x, y, width, height, border width */
     int has_extents, extents[4]; /* left, right, top, bottom */
     uint32_t hwnd;
+    int pid; /* a native client's process, 0 without one here; -1: not asked for yet */
     char *title, *wm_class;
     xcb_window_t owner;
     /* Rectangles follow_frame and follow_native applied */
@@ -130,18 +164,22 @@ struct client
     unsigned closes;
     xcb_window_t ghost;
     int ghost_active; /* the ghost took the place of the active window */
+    uint64_t focus_order; /* when it last became the active task (focus_visible) */
+    int decorated; /* the application wants a title bar and border (_MOTIF_WM_HINTS) */
 };
 
 /* Atoms the WM uses, interned at once at startup. */
 #define ATOMS(X_) \
     X_(_NET_SUPPORTING_WM_CHECK) X_(_NET_WM_NAME) X_(UTF8_STRING) X_(_NET_SUPPORTED) X_(_NET_CLIENT_LIST) \
-    X_(_NET_CLIENT_LIST_STACKING) X_(_NET_ACTIVE_WINDOW) X_(_NET_WORKAREA) X_(_NET_NUMBER_OF_DESKTOPS) \
+    X_(_NET_CLIENT_LIST_STACKING) X_(_NET_ACTIVE_WINDOW) X_(_NET_WORKAREA) X_(_GTK_WORKAREAS_D0) X_(_NET_NUMBER_OF_DESKTOPS) \
     X_(_NET_CURRENT_DESKTOP) X_(_NET_WM_STATE) X_(_NET_WM_STATE_HIDDEN) X_(_NET_WM_STATE_MAXIMIZED_VERT) \
-    X_(_NET_WM_STATE_MAXIMIZED_HORZ) X_(_NET_WM_STATE_ABOVE) X_(_NET_WM_STATE_FULLSCREEN) X_(_NET_WM_WINDOW_TYPE) \
-    X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
+    X_(_NET_WM_STATE_MAXIMIZED_HORZ) X_(_NET_WM_STATE_ABOVE) X_(_NET_WM_STATE_FULLSCREEN) X_(_NET_WM_STATE_MODAL) X_(_NET_WM_STATE_SKIP_TASKBAR) X_(_NET_WM_WINDOW_TYPE) \
+    X_(_NET_WM_WINDOW_TYPE_NORMAL) X_(_NET_WM_WINDOW_TYPE_DESKTOP) X_(_NET_WM_WINDOW_TYPE_DOCK) X_(_NET_WM_ICON) X_(_NET_FRAME_EXTENTS) \
     X_(_NET_CLOSE_WINDOW) X_(_NET_WM_STRUT) X_(_NET_WM_STRUT_PARTIAL) X_(_WIN4WINE_CLASS) X_(_WIN4WINE_HWND) \
+    X_(_WIN4WINE_BEHIND) X_(_WIN4WINE_UNDER) X_(_WIN4WINE_BAND) X_(_WIN4WINE_CLOAKED) X_(_WIN4WINE_NATIVE) \
     X_(WM_STATE) X_(WM_PROTOCOLS) X_(WM_TAKE_FOCUS) X_(WM_DELETE_WINDOW) X_(WM_CHANGE_STATE) \
-    X_(_XSETTINGS_SETTINGS) X_(MANAGER) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) X_(_NET_WM_USER_TIME)
+    X_(_MOTIF_WM_HINTS) X_(_NET_WM_PING) X_(_WIN4WINE_LOCK) \
+    X_(_NET_WM_USER_TIME) X_(_WIN4WINE_WAKE) X_(_NET_WM_PID) X_(_NET_WM_MOVERESIZE) X_(_GTK_SHOW_WINDOW_MENU)
 
 static struct
 {
@@ -162,9 +200,13 @@ static int redirect;
 static struct client **clients;
 static int client_count, client_capacity;
 static xcb_window_t active;
+static uint64_t focus_serial; /* the last value given to a client's focus_order */
 static int area[4];
+/* With more than one monitor: their rectangles and work areas, and the primary one's index */
+#define MONITORS 16
+static int area_monitors[MONITORS][4], area_of[MONITORS][4], area_count, area_primary;
 static int area_known;
-static char *previous_snapshot, *previous_geometry, *previous_classes, *previous_owners, *previous_hung;
+static char *previous_snapshot, *previous_geometry, *previous_classes, *previous_owners, *previous_hung, *previous_pids;
 
 /* self.frames: frame (proxy) window -> native client, in insertion order */
 static struct { xcb_window_t frame, native; } *frames;
@@ -182,22 +224,30 @@ static xcb_window_t lock_window;
 static xcb_window_t lock_top; /* the window keep_lock put on top: it, or a screen saver */
 
 static int cascade_slot;
-static struct
-{
-    int active;
-    xcb_window_t window;
-    int button, px, py, x, y, width, height;
-} drag;
-
 /* Keyboard */
 static xcb_keycode_t min_keycode, max_keycode;
 static int keysyms_per_keycode;
 static xcb_keysym_t *keymap;
-static xcb_keycode_t tab_code, escape_code, f4_code, l_code, delete_code;
+static xcb_keycode_t tab_code, escape_code, f4_code, l_code, delete_code, print_code;
+
+/* Alt with one of these acts on the active window: its system menu, and Windows
+ * 2.11's Restore, Move, Size, Minimize and Maximize (the SC_ values). Wine does
+ * it for its own windows; for a Linux one the proxy does it with the frame. */
+static struct
+{
+    xcb_keysym_t keysym;
+    int command, windows2, keyboard; /* KEYBOARD: arrow keys and so on follow */
+    xcb_keycode_t code;
+} window_keys[] = {
+    {XK_space, 0xf100, 0, 1, 0}, {XK_F1 + 4, 0xf120, 1, 0, 0}, {XK_F1 + 6, 0xf010, 1, 1, 0},
+    {XK_F1 + 7, 0xf000, 1, 1, 0}, {XK_F1 + 8, 0xf020, 1, 0, 0}, {XK_F1 + 9, 0xf030, 1, 0, 0},
+};
 static xcb_keycode_t alt_codes[32], super_codes[2];
 static int alt_count, super_count;
 static struct { xcb_keycode_t code; const char *script; } volume_codes[ARRAY_SIZE(volume_keys)];
 static int volume_count;
+static struct { xcb_keycode_t code; const char *argument; } brightness_codes[ARRAY_SIZE(brightness_keys)];
+static int brightness_count;
 
 static int shell_keys;
 static int shell_combo_active, shell_combo[64], shell_combo_count, shell_combo_locks;
@@ -404,14 +454,6 @@ static char *field_text(const uint8_t *data, size_t length, int utf8, const char
         if (error_) { xerror = 1; free(error_); } \
         reply_; })
 
-static xcb_atom_t intern(const char *name)
-{
-    xcb_intern_atom_reply_t *r = REPLY(intern_atom, xcb_intern_atom(conn, 0, strlen(name), name));
-    xcb_atom_t atom = r ? r->atom : XCB_ATOM_NONE;
-    free(r);
-    return atom;
-}
-
 static void intern_atoms(void)
 {
     static const char *names[] = {
@@ -431,9 +473,53 @@ static void intern_atoms(void)
     }
 }
 
+/* Properties asked for ahead of get_property, which then takes the answer.
+ *
+ * Each request that waits for its own answer costs a round trip to the X
+ * server; asked together, any number of them costs one. */
+static struct asked
+{
+    xcb_window_t window;
+    xcb_atom_t atom, type;
+    uint32_t length;
+    xcb_get_property_cookie_t cookie;
+} *asked;
+static int asked_count, asked_capacity;
+
+static void ask_property(xcb_window_t w, xcb_atom_t atom, xcb_atom_t type, uint32_t length)
+{
+    for (int i = 0; i < asked_count; i++)
+        if (asked[i].window == w && asked[i].atom == atom && asked[i].type == type && asked[i].length == length) return;
+    GROW(asked, asked_count, asked_capacity);
+    asked[asked_count++] = (struct asked){w, atom, type, length, xcb_get_property(conn, 0, w, atom, type, 0, length)};
+}
+
+/* Drop the answers not taken: those for ATOM of W, which is about to change, or all (W 0). */
+static void forget_asked(xcb_window_t w, xcb_atom_t atom)
+{
+    int kept = 0;
+    for (int i = 0; i < asked_count; i++)
+        if (!w || (asked[i].window == w && asked[i].atom == atom)) xcb_discard_reply(conn, asked[i].cookie.sequence);
+        else asked[kept++] = asked[i];
+    asked_count = kept;
+}
+
 static xcb_get_property_reply_t *get_property(xcb_window_t w, xcb_atom_t atom, xcb_atom_t type, uint32_t length)
 {
+    for (int i = 0; i < asked_count; i++)
+        if (asked[i].window == w && asked[i].atom == atom && asked[i].type == type && asked[i].length == length)
+        {
+            xcb_get_property_cookie_t cookie = asked[i].cookie;
+            asked[i] = asked[--asked_count];
+            return REPLY(get_property, cookie);
+        }
     return REPLY(get_property, xcb_get_property(conn, 0, w, atom, type, 0, length));
+}
+
+/* Ask ahead for what prop32 and has_atom read. */
+static void ask32(xcb_window_t w, xcb_atom_t atom)
+{
+    ask_property(w, atom, XCB_GET_PROPERTY_TYPE_ANY, 1 << 20);
 }
 
 /* A property's 32-bit values (self.prop for format 32); *COUNT is 0 for
@@ -485,6 +571,7 @@ static int has_atom(xcb_window_t w, xcb_atom_t property, xcb_atom_t wanted)
 
 static void set_property(xcb_window_t w, xcb_atom_t property, xcb_atom_t type, const uint32_t *data, int count)
 {
+    forget_asked(w, property);
     xcb_change_property(conn, XCB_PROP_MODE_REPLACE, w, property, type, 32, count, data);
 }
 
@@ -631,6 +718,13 @@ static const char *volume_script(xcb_keycode_t code)
     return NULL;
 }
 
+static const char *brightness_argument(xcb_keycode_t code)
+{
+    for (int i = 0; i < brightness_count; i++)
+        if (brightness_codes[i].code == code) return brightness_codes[i].argument;
+    return NULL;
+}
+
 static void grab_key(xcb_keycode_t key, uint16_t modifiers, uint8_t keyboard_mode)
 {
     xcb_grab_key(conn, 1, root, modifiers, key, XCB_GRAB_MODE_ASYNC, keyboard_mode);
@@ -716,6 +810,18 @@ static void free_client(struct client *c)
     free(c);
 }
 
+/* The Windows NT 3.51 and Windows for Workgroups 3.11 sessions, whose shell is Program Manager */
+static int program_manager_shell(void)
+{
+    static int shell = -1;
+    if (shell < 0)
+    {
+        const char *version = getenv("WIN4WINE_SHELL_VERSION");
+        shell = version && (!strcmp(version, "nt351") || !strcmp(version, "wfw311") || !strcmp(version, "win211") || !strcmp(version, "win101"));
+    }
+    return shell;
+}
+
 /* *SHOW_DESKTOP: whether W is the window of XP's Show Desktop, an ordinary
  * window to stack, but the desktop to the user. */
 static enum kind window_kind(xcb_window_t w, int *show_desktop)
@@ -751,9 +857,40 @@ static enum kind window_kind(xcb_window_t w, int *show_desktop)
      * desktop's icons into one and raises it over the minimized windows,
      * just below the taskbar (measured on the reference XP machine). */
     *show_desktop = !strcmp(cls, "workerw");
-    if (!strcmp(cls, "progman") || is_desktop) return KIND_DESKTOP;
-    if (!strcmp(cls, "shell_traywnd") || is_dock) return KIND_DOCK;
+    /* Windows NT 3.51's Program Manager, an ordinary window, has the class
+     * of the later shells' desktop; that session's is nt351-shell.exe's. */
+    if (!strcmp(cls, program_manager_shell() ? "win4winedesktop" : "progman") || is_desktop) return KIND_DESKTOP;
+    /* (Windows 8 and later have a taskbar on the other monitors too) */
+    if (!strcmp(cls, "shell_traywnd") || !strcmp(cls, "shell_secondarytraywnd") || is_dock) return KIND_DOCK;
     return KIND_NORMAL;
+}
+
+/* A taskbar that takes room of the screen: not the one of a monitor that
+ * is gone, which Windows 8.1's Explorer leaves at a size of 1x1. */
+static int takes_room(const struct client *c)
+{
+    return c->kind == KIND_DOCK && !c->hidden && (c->geometry[2] > 1 || c->geometry[3] > 1);
+}
+
+/* Windows 7's Explorer shows a new wallpaper in WorkerW windows behind all
+ * others (Wine's winex11.drv says which): these are the desktop. */
+static void update_kind(struct client *c)
+{
+    c->kind = window_kind(c->id, &c->show_desktop);
+    c->behind = 0;
+    if (c->show_desktop)
+    {
+        uint32_t *values;
+        int count;
+        xcb_get_property_reply_t *r = prop32(c->id, A._WIN4WINE_BEHIND, &values, &count);
+        if (count) c->behind = values[0];
+        free(r);
+    }
+    if (c->behind)
+    {
+        c->show_desktop = 0;
+        c->kind = KIND_DESKTOP;
+    }
 }
 
 static void update_redirect(struct client *c)
@@ -765,6 +902,47 @@ static void update_redirect(struct client *c)
         c->redirected = wanted;
         composite_request(wanted ? 1 : 3, c->id);
     }
+}
+
+static xcb_get_property_reply_t *normal_hints(xcb_window_t w, const uint32_t **hints);
+static int monitor_of(const int r[4], int out[4]);
+
+/* Whether window W gets a title bar and border. Applications ask for none
+ * through _MOTIF_WM_HINTS: games, splash screens and popups, which are left
+ * bare, but also those that draw a title bar of their own (Electron's, as Steam
+ * and Claude). Such a window had no border to size it by and nothing of Windows
+ * about it: an ordinary window that can be sized gets its frame all the same. */
+static int wants_decorations(const struct client *c)
+{
+    const int *geometry = c->geometry;
+    xcb_window_t w = c->id;
+    int monitor[4];
+    const uint32_t *hints;
+    uint32_t *values;
+    int count, decorated = 1;
+    xcb_get_property_reply_t *r = prop32(w, A._MOTIF_WM_HINTS, &values, &count);
+    if (r && count >= 3 && values[0] & MWM_HINTS_DECORATIONS)
+        decorated = (values[2] & (MWM_DECOR_ALL | MWM_DECOR_BORDER | MWM_DECOR_TITLE)) != 0;
+    free(r);
+    if (decorated || c->hwnd) return decorated;
+    monitor_of(geometry, monitor);
+    r = prop32(w, A._NET_WM_WINDOW_TYPE, &values, &count);
+    free(r);
+    if ((count > 0 && !has_atom(w, A._NET_WM_WINDOW_TYPE, A._NET_WM_WINDOW_TYPE_NORMAL)) ||
+        has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_SKIP_TASKBAR) ||
+        has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_ABOVE)) return 0;
+    r = get_property(w, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1);
+    decorated = !r || xcb_get_property_value_length(r) < 4 || !*(uint32_t *)xcb_get_property_value(r);
+    free(r);
+    r = normal_hints(w, &hints);
+    /* the same smallest and largest size: it cannot be sized */
+    if (hints && (hints[0] & (P_MIN_SIZE | P_MAX_SIZE)) == (P_MIN_SIZE | P_MAX_SIZE) &&
+        hints[5] >= hints[7] && hints[6] >= hints[8]) decorated = 0;
+    free(r);
+    /* a game that fills the monitor without asking for full screen */
+    if (geometry[0] == monitor[0] && geometry[1] == monitor[1] &&
+        geometry[2] >= monitor[2] && geometry[3] >= monitor[3]) decorated = 0;
+    return decorated;
 }
 
 /* Cache the client properties that every bridge pass reads.
@@ -826,6 +1004,7 @@ static void refresh(struct client *c, xcb_atom_t atom)
         }
         free(r);
         free(c->wm_class);
+        c->pid = -1;
         c->wm_class = cls ? cls : strdup("");
     }
     if (!atom || atom == XCB_ATOM_WM_TRANSIENT_FOR)
@@ -834,7 +1013,11 @@ static void refresh(struct client *c, xcb_atom_t atom)
         c->owner = r && r->format == 32 && xcb_get_property_value_length(r) >= 4 ?
                    *(uint32_t *)xcb_get_property_value(r) : XCB_NONE;
         free(r);
+        /* A Windows dialog of a Linux window (its file dialog) is owned by the window's frame in Win32. */
+        if (frame_native(c->owner)) c->owner = frame_native(c->owner);
     }
+    if (!atom || atom == A._MOTIF_WM_HINTS || (atom == XCB_ATOM_WM_NORMAL_HINTS && !c->decorated))
+        c->decorated = wants_decorations(c);
 }
 
 /* Configure values in X's order: x, y, width, height, border width, sibling, stack mode */
@@ -950,6 +1133,115 @@ static int monitor_of(const int r[4], int out[4])
     }
 }
 
+static int monitors_now[MONITORS][4], monitors_count;
+static xcb_atom_t monitor_names[MONITORS];
+static int64_t now_ms(void);
+/* Just after the monitors moved, the frames of Linux windows are where Wine
+ * had them or on their way (Windows' 0,0 is the primary monitor's corner, so
+ * that every coordinate changes with it): the frames follow their windows then,
+ * not the other way round. */
+#define SETTLE 2500
+static int64_t settle_until;
+static uint8_t randr_event; /* RandR's first event; 0: not present */
+
+static long overlap(const int a[4], const int b[4])
+{
+    long w = (a[0] + a[2] < b[0] + b[2] ? a[0] + a[2] : b[0] + b[2]) - (a[0] > b[0] ? a[0] : b[0]);
+    long h = (a[1] + a[3] < b[1] + b[3] ? a[1] + a[3] : b[1] + b[3]) - (a[1] > b[1] ? a[1] : b[1]);
+    return w > 0 && h > 0 ? w * h : 0;
+}
+
+/* Rectangle R of a window with these frame borders, from monitor FROM to TO:
+ * at the same place on it, scaled with the monitor's size as on Windows, with
+ * the frame inside where it fits. */
+static void change_monitor(int r[4], const int from[4], const int to[4], const int extents[4])
+{
+    for (int k = 0; k < 2; k++)
+    {
+        int first = to[k] + extents[k * 2], last = to[k] + to[2 + k] - extents[k * 2 + 1] - r[2 + k];
+        int place = to[k] + (r[k] - from[k]) * to[2 + k] / from[2 + k];
+        if (place > last) place = last;
+        r[k] = place > first ? place : first;
+    }
+}
+
+/* The monitors changed: as on Windows, Linux windows go with their monitor when
+ * it moves, and those on one that is gone go to the nearest that is there; X
+ * leaves them where they were. Wine moves its own (win32u). One that was on no monitor stays. */
+static void rescue_windows(void)
+{
+    int before[MONITORS][4], count = monitors_count;
+    xcb_atom_t names[MONITORS];
+    xcb_randr_get_monitors_reply_t *monitors;
+    if (!randr_event) return;
+    memcpy(before, monitors_now, sizeof(before));
+    memcpy(names, monitor_names, sizeof(names));
+    monitors = xcb_randr_get_monitors_reply(conn, xcb_randr_get_monitors(conn, root, 1), NULL);
+    if (!monitors) return;
+    /* (None while the outputs are being set: the next change tells.) */
+    if (!xcb_randr_get_monitors_monitors_length(monitors))
+    {
+        free(monitors);
+        return;
+    }
+    monitors_count = 0;
+    for (xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(monitors);
+         it.rem && monitors_count < MONITORS; xcb_randr_monitor_info_next(&it))
+    {
+        int *m = monitors_now[monitors_count];
+        monitor_names[monitors_count++] = it.data->name;
+        m[0] = it.data->x, m[1] = it.data->y, m[2] = it.data->width, m[3] = it.data->height;
+    }
+    free(monitors);
+    if (count == monitors_count && !memcmp(before, monitors_now, count * sizeof(before[0])) &&
+        !memcmp(names, monitor_names, count * sizeof(names[0]))) return;
+    if (count) settle_until = now_ms() + SETTLE;
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *c = clients[i];
+        static const int none[4];
+        const int *extents = c->has_extents ? c->extents : none;
+        int from = -1, same = -1, shown = 0, to[4], g[4];
+        long most = 0;
+        /* (a full screen window's place without it; fit_fullscreen follows) */
+        int *place = c->fullscreen ? c->fullscreen_restore : c->geometry;
+        if (c->kind != KIND_NORMAL || c->hwnd) continue;
+        memcpy(g, place, sizeof(g));
+        for (int k = 0; k < count; k++)
+            if (overlap(g, before[k]) > most) most = overlap(g, before[k]), from = k;
+        for (int k = 0; from >= 0 && k < monitors_count; k++) if (monitor_names[k] == names[from]) same = k;
+        for (int k = 0; k < monitors_count; k++) shown |= overlap(g, monitors_now[k]) > 0;
+        if (from < 0) continue;
+        if (same >= 0 && memcmp(before[from], monitors_now[same], sizeof(to)))
+            memcpy(to, monitors_now[same], sizeof(to));
+        else if (shown || !monitor_of(g, to)) continue;
+        change_monitor(g, before[from], to, extents);
+        if (c->has_restore) change_monitor(c->restore, before[from], to, extents);
+        if (c->fullscreen) memcpy(place, g, sizeof(g));
+        else configure_rect(c, g[0], g[1], g[2], g[3]);
+    }
+}
+
+/* The work area of the monitor that shows most of R, or is the nearest to it;
+ * without R (a window that has no place yet), of the primary one. */
+static void area_at(const int *r, int out[4])
+{
+    int found = area_primary, m[4];
+    memcpy(out, area, sizeof(area));
+    if (area_count < 2) return;
+    if (r && monitor_of(r, m))
+        for (int i = 0; i < area_count; i++)
+            if (!memcmp(area_monitors[i], m, sizeof(m))) found = i;
+    memcpy(out, area_of[found], sizeof(area));
+}
+
+/* The work area native client C is maximized in: that of the monitor it was
+ * on before, as on Windows. */
+static void area_for(const struct client *c, int out[4])
+{
+    area_at(c->has_restore ? c->restore : c->fullscreen ? c->fullscreen_restore : c->geometry, out);
+}
+
 /* Cover the monitor native client C was on before full screen, without a
  * border (on Windows, a full screen window covers its own monitor only). */
 static void fit_fullscreen(struct client *c)
@@ -965,6 +1257,18 @@ static void fit_fullscreen(struct client *c)
     if (memcmp(c->geometry, values.v, sizeof(c->geometry))) configure(c, &values);
 }
 
+/* _NET_FRAME_EXTENTS of native client C: none in full screen, where nothing of
+ * the frame is seen. Firefox takes them for the place of its page: a video in
+ * full screen was laid out larger than the screen by the frame, and the pointer
+ * was as far from where the page saw it. */
+static void tell_extents(struct client *c)
+{
+    static const int none[4];
+    if (c->has_extents)
+        set_property(c->id, A._NET_FRAME_EXTENTS, XCB_ATOM_CARDINAL,
+                     (const uint32_t *)(c->fullscreen ? none : c->extents), 4);
+}
+
 /* Put native client C in full screen or take it out (Wine sizes its own).
  *
  * Its frame stays where it was, under the client: geometry.tsv gives the
@@ -977,11 +1281,13 @@ static void set_fullscreen(struct client *c, int on)
     {
         memcpy(c->fullscreen_restore, c->geometry, sizeof(c->fullscreen_restore));
         c->fullscreen = 1;
+        tell_extents(c);
         fit_fullscreen(c);
     }
     else
     {
         c->fullscreen = 0;
+        tell_extents(c);
         configure_rect(c, c->fullscreen_restore[0], c->fullscreen_restore[1], c->fullscreen_restore[2],
                        c->fullscreen_restore[3]);
     }
@@ -1051,7 +1357,11 @@ static void redraw_native(xcb_window_t w)
 
 static void set_active(xcb_window_t w)
 {
+    struct client *c = find_client(w);
     active = w;
+    /* For focus_visible: the window used before the active one, not the
+     * newest one, gets the keyboard when the active one goes. */
+    if (c) c->focus_order = ++focus_serial;
     set_one(root, A._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, w);
 }
 
@@ -1080,6 +1390,9 @@ static xcb_window_t focused_client(void)
     return XCB_NONE;
 }
 
+/* Places among Windows 8's window bands, see band_of() */
+enum { BAND_APPS = 2, BAND_DIVIDER = 4 };
+
 /* The native client that has the keyboard rather than Wine, if any. */
 static xcb_window_t native_focus(void)
 {
@@ -1091,6 +1404,19 @@ static xcb_window_t native_focus(void)
         focused = parent_of(focused);
     }
     return XCB_NONE;
+}
+
+/* Whether an app of Windows 8 or its splash screen has the keyboard. */
+static int app_focus(void)
+{
+    xcb_window_t focused = input_focus();
+    while (focused > XCB_INPUT_FOCUS_POINTER_ROOT && focused != root)
+    {
+        struct client *c = find_client(focused);
+        if (c) return c->kind == KIND_NORMAL && c->band == BAND_APPS;
+        focused = parent_of(focused);
+    }
+    return 0;
 }
 
 /* The root's children, bottom to top; *COUNT -1 on error. Free the result. */
@@ -1138,6 +1464,8 @@ static void keep_unmanaged_above(const xcb_window_t *before, int before_count, c
  * as on Windows. */
 static void raise_overlays(void)
 {
+    for (int i = 0; i < overlay_count; i++)
+        ask_property(overlays[i], XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1);
     for (int i = 0; i < overlay_count; i++)
     {
         xcb_get_property_reply_t *r = get_property(overlays[i], XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1);
@@ -1210,9 +1538,12 @@ static void keep_lock(void)
 }
 
 static void restack(void);
+static unsigned int restacks; /* how often restack ran */
 static void workarea(void);
 static void focus(xcb_window_t w);
+static int band_of(xcb_window_t w);
 static void minimize(xcb_window_t w);
+static void show_client(struct client *c);
 static void update_icons(struct client *c);
 static char *read_ipc(const char *name);
 static int split(char *text, char **fields, int max);
@@ -1303,6 +1634,39 @@ static void set_wm_state(xcb_window_t w, uint32_t state)
  * for the frame (map, iconify, withdraw) waits for a WM_STATE change. Where
  * the value differs from what Wine asked for, Wine takes the WM's: a write
  * to a withdrawn frame answers Wine's map request too, so none follows. */
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+#define ECHO_WAIT 2000 /* ms */
+
+/* The WM hid (HIDDEN) or showed the client W. The proxy does the same to its
+ * frame in Win32, and Wine reports that to the WM as it reports a frame that
+ * a program minimized or restored, whose client is to follow. When the user
+ * has restored the window again by then, that late report minimized it once
+ * more. One report of each kind is thus taken for the proxy's; if it was a
+ * program's after all, the proxy sees that the two differ and sends a command. */
+static void expect_echo(xcb_window_t w, int hidden)
+{
+    for (int i = 0; i < frame_count; i++)
+    {
+        struct client *frame = frames[i].native == w ? find_client(frames[i].frame) : NULL;
+        if (!frame) continue;
+        if (hidden) frame->minimize_echo = now_ms() + ECHO_WAIT;
+        else frame->restore_echo = now_ms() + ECHO_WAIT;
+    }
+}
+
+static int is_echo(int64_t *until)
+{
+    int echo = *until && now_ms() < *until;
+    *until = 0;
+    return echo;
+}
+
 static void frame_state(struct client *frame, int state, int answer)
 {
     if (frame->frame_state == state && !answer) return;
@@ -1350,13 +1714,6 @@ static void edit_net_wm_state(xcb_window_t w, const xcb_atom_t *remove, int remo
  * polled. One that has not answered after PING_WAIT is listed in hung.tsv
  * until it does; the proxy decides when it hangs, as Task Manager does. */
 #define PING_WAIT 1000 /* ms */
-
-static int64_t now_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
 
 /* Wine gives each thread an X connection: the windows of one thread. */
 static int same_thread(xcb_window_t a, xcb_window_t b)
@@ -1440,7 +1797,9 @@ static struct client *ping(struct client *c)
         if (!owner || owner->kind != KIND_NORMAL || owner->hidden || !same_thread(owner->id, c->id)) break;
         c = owner;
     }
-    if (!c || !c->hwnd || c->kind != KIND_NORMAL || c->show_desktop) return NULL;
+    if (!c || c->kind != KIND_NORMAL || c->show_desktop) return NULL;
+    /* a Linux program says whether it answers pings */
+    if (!c->hwnd && !has_atom(c->id, A.WM_PROTOCOLS, A._NET_WM_PING)) return NULL;
     send_ping(c);
     return c;
 }
@@ -1504,8 +1863,8 @@ static void end_ghost(struct client *hung)
     for (int i = 0; i < count; i++)
     {
         struct client *c = find_client(windows[i]);
-        if (c) c->hidden = 0;
-        xcb_map_window(conn, windows[i]);
+        if (c) show_client(c);
+        else xcb_map_window(conn, windows[i]);
     }
     free(windows);
     if (ghost_id == active) focus(id);
@@ -1579,6 +1938,24 @@ static void ghost_gone(xcb_window_t w)
         else i++;
 }
 
+/* The Windows dialog that the Linux window C waits for (the shell's file dialog), or a
+ * dialog of that one; or NULL */
+static struct client *windows_dialog(const struct client *c)
+{
+    struct client *found = NULL;
+    if (!c || c->hwnd) return NULL;
+    for (int depth = 0; depth <= client_count; depth++)
+    {
+        struct client *next = NULL;
+        for (int i = 0; i < client_count && !next; i++)
+            if (clients[i]->hwnd && clients[i]->kind == KIND_NORMAL && !clients[i]->hidden &&
+                clients[i]->owner == (found ? found->id : c->id)) next = clients[i];
+        if (!next) break;
+        found = next;
+    }
+    return found;
+}
+
 static void focus(xcb_window_t w)
 {
     /* Wine activation targets the proxy's XID; the native client owns X
@@ -1592,6 +1969,14 @@ static void focus(xcb_window_t w)
     struct client *c = covered_by(w);
     if (c && c->ghost) w = c->ghost;
     c = find_client(w);
+    /* As a click on a window with a modal dialog: both to the top, the keyboard to the dialog */
+    if (c && c->kind == KIND_NORMAL && !c->hidden && windows_dialog(c))
+    {
+        configure_stack(w, XCB_STACK_MODE_ABOVE);
+        raise_owned(w, NULL, 0);
+        c = windows_dialog(c);
+        w = c->id;
+    }
     if (c && c->kind == KIND_POPUP)
     {
         /* An XP Start popup needs real X keyboard focus for Wine activation,
@@ -1615,12 +2000,25 @@ static void focus(xcb_window_t w)
         return;
     }
     if (!c || c->kind != KIND_NORMAL) return;
-    c->hidden = 0;
-    xcb_map_window(conn, w);
+    ask32(w, A._NET_WM_STATE);
+    ask32(w, A.WM_PROTOCOLS);
+    if (c->hidden)
+    {
+        c->activated = 0;
+        expect_echo(w, 0);
+    }
+    show_client(c);
     set_wm_state(w, 1);
     edit_net_wm_state(w, &A._NET_WM_STATE_HIDDEN, 1, NULL, 0);
-    configure_stack(w, XCB_STACK_MODE_ABOVE);
-    raise_owned(w, NULL, 0);
+    /* Wine has already stacked its topmost windows: one that its program put
+     * above this one after activating it stays there. A window that has just
+     * appeared comes to the top. */
+    if (!c->hwnd || !c->activated || !has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_ABOVE))
+    {
+        configure_stack(w, XCB_STACK_MODE_ABOVE);
+        raise_owned(w, NULL, 0);
+    }
+    c->activated = 1;
     if (has_atom(w, A.WM_PROTOCOLS, A.WM_TAKE_FOCUS)) take_focus_message(w, XCB_CURRENT_TIME);
     xcb_set_input_focus(conn, REVERT_TO_POINTER_ROOT, w, XCB_CURRENT_TIME);
     set_active(w);
@@ -1629,20 +2027,188 @@ static void focus(xcb_window_t w)
     redraw_native(w);
 }
 
-/* Focus the most recently managed client that is shown, or else XP's
+/* Whether a click in W finds it as focus() would leave it: the active
+ * window, with the keyboard, and in front of every window it can be in
+ * front of. Only for Wine's windows; when in doubt, no. */
+static int focused_in_front(xcb_window_t w)
+{
+    struct client *c = find_client(w), *up;
+    xcb_get_input_focus_cookie_t cookie;
+    xcb_get_input_focus_reply_t *r;
+    xcb_window_t *order;
+    int count, i, result, above_w = 1, above_dock, foreign = 0;
+    if (!c || w != active || c->kind != KIND_NORMAL || !c->hwnd || c->hidden || c->show_desktop || covered_by(w)) return 0;
+    up = c;
+    for (int depth = 0; up && depth <= client_count; depth++)
+    {
+        ask32(up->id, A._NET_WM_STATE);
+        up = up->owner ? find_client(up->owner) : NULL;
+    }
+    cookie = xcb_get_input_focus(conn);
+    order = stacking(&count);
+    r = REPLY(get_input_focus, cookie);
+    result = r && r->focus == w;
+    free(r);
+    /* A full screen window is to cover the taskbar: left to restack. */
+    up = c;
+    for (int depth = 0; up && depth <= client_count; depth++)
+    {
+        if (has_atom(up->id, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN)) result = 0;
+        up = up->owner ? find_client(up->owner) : NULL;
+    }
+    for (i = 0; i < count; i++)
+    {
+        struct client *dock = find_client(order[i]);
+        if (dock && dock->kind == KIND_DOCK && !dock->hidden) break;
+    }
+    above_dock = i < count;
+    /* From the top: what restack puts above the taskbar, the taskbar, what
+     * W owns, W. A window that is hidden counts too, since it may be shown
+     * again where it is; focus() puts it below W, so it is met only once. */
+    for (i = count - 1; result && i >= 0; i--)
+    {
+        struct client *other = find_client(order[i]), *owner;
+        if (order[i] == w) above_w = 0;
+        if (!other)
+        {
+            if (above_w && !in_list(unmanaged, unmanaged_count, order[i])) result = 0;
+        }
+        else if (other->kind == KIND_DOCK) above_dock = 0;
+        else if (other->kind == KIND_PROXY)
+        {
+            if (above_w && !is_frame(order[i])) result = 0;
+        }
+        else if (other->kind == KIND_NORMAL)
+        {
+            owner = other->owner ? find_client(other->owner) : NULL;
+            int raised = !other->hidden && (other->topmost || (owner && owner->topmost));
+            if (above_dock && !raised) result = 0;
+            /* focus() raises what W owns, even where restack then lowers it. */
+            int mine = order[i] != w && !other->hidden && owned_by(other, w);
+            if (mine && (!above_w || (raised && foreign))) result = 0;
+            foreign |= !mine;
+            if (above_w && order[i] != w &&
+                (other->hidden || (!owned_by(other, w) && (c->topmost || !raised)))) result = 0;
+        }
+    }
+    free(order);
+    return result && !above_w;
+}
+
+/* Whether a Wine window is disabled (WS_DISABLED), as the owner of a modal
+ * dialog is: winex11 then takes "close" out of _MOTIF_WM_HINTS. */
+static int is_disabled(xcb_window_t w)
+{
+    uint32_t *values;
+    int count, disabled;
+    xcb_get_property_reply_t *r = prop32(w, A._MOTIF_WM_HINTS, &values, &count);
+    disabled = count >= 2 && values[0] & MWM_HINTS_FUNCTIONS && !(values[1] & (MWM_FUNC_ALL | MWM_FUNC_CLOSE));
+    free(r);
+    return disabled;
+}
+
+/* The dialog that keeps W from input: of the shown windows that a disabled
+ * Wine window owns, the last active one that is enabled; for a Linux window,
+ * its last active modal one. NULL if there is none. */
+static struct client *modal_dialog(const struct client *c)
+{
+    struct client *dialog = NULL;
+    if (!c || c->kind != KIND_NORMAL || c->hidden || covered_by(c->id)) return NULL;
+    if (c->hwnd && !is_disabled(c->id)) return NULL;
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *other = clients[i];
+        if (other == c || other->kind != KIND_NORMAL || other->hidden || !owned_by(other, c->id)) continue;
+        if (dialog && other->focus_order < dialog->focus_order) continue;
+        if (c->hwnd ? !is_disabled(other->id) : has_atom(other->id, A._NET_WM_STATE, A._NET_WM_STATE_MODAL))
+            dialog = other;
+    }
+    return dialog;
+}
+
+/* The user chose W (a click, a taskbar button). As on Windows, a window with
+ * a modal dialog comes to the front with the dialog, which has the keyboard:
+ * the window got it, and Esc no longer closed the dialog. */
+static void focus_with_dialog(xcb_window_t w)
+{
+    struct client *c = find_client(is_frame(w) ? frame_native(w) : w), *dialog = modal_dialog(c);
+    if (!dialog)
+    {
+        focus(w);
+        return;
+    }
+    if (focused_in_front(dialog->id))
+    {
+        ping(dialog);
+        return;
+    }
+    configure_stack(c->id, XCB_STACK_MODE_ABOVE);
+    raise_owned(c->id, NULL, 0);
+    focus(dialog->id);
+}
+
+/* The window that a choice took the keyboard to from the taskbar or the Start
+ * menu, and until when the taskbar may not have it back. Explorer closes the
+ * menu when it loses the keyboard, and then activates the taskbar: that request
+ * came some 10 ms after the click and won over the clicked window. On Windows
+ * the clicked window stays active. Anything the user does after the choice
+ * ends this. */
+#define SHELL_CLOSES 1000
+static struct
+{
+    xcb_window_t window;
+    int64_t until;
+} left_shell;
+
+static void focus_chosen(xcb_window_t w)
+{
+    struct client *before = find_client(focused_client());
+    focus_with_dialog(w);
+    if (!before || (before->kind != KIND_DOCK && before->kind != KIND_POPUP) || !active) return;
+    left_shell.window = active;
+    left_shell.until = now_ms() + SHELL_CLOSES;
+}
+
+/* Whether the taskbar's request for the keyboard comes from the menu that the
+ * user has just left. */
+static int left_the_shell(const struct client *c)
+{
+    return c && c->kind == KIND_DOCK && left_shell.until && now_ms() < left_shell.until && active == left_shell.window;
+}
+
+/* Focus the uppermost client that is shown, as Windows activates the next
+ * window (one that is always on top only when there is no other), or else XP's
  * desktop, or nothing. On the root window no Wine thread gets a key, so
  * the Windows key would open no Start menu until the desktop was clicked
  * (after minimizing or closing the only window). */
 static void focus_visible(void)
 {
-    for (int i = client_count - 1; i >= 0; i--)
-        if (clients[i]->kind == KIND_NORMAL && !clients[i]->hidden)
-        {
-            focus(clients[i]->id);
-            return;
-        }
+    /* Windows 8's shell may have given the keyboard to a window of its own already, which is not
+     * managed: an app that waits over two others to be put on a side, as Start goes. It gives up
+     * when another window becomes active. */
+    xcb_window_t focused = input_focus();
+    if (focused > XCB_INPUT_FOCUS_POINTER_ROOT && focused != root && !find_client(focused) && band_of(focused) > 0)
+    {
+        set_one(root, A._NET_ACTIVE_WINDOW, XCB_ATOM_WINDOW, 0);
+        return;
+    }
+    int count;
+    xcb_window_t *order = stacking(&count), next = XCB_NONE, above = XCB_NONE;
+    for (int i = count - 1; i >= 0 && !next; i--)
+    {
+        struct client *c = find_client(order[i]);
+        if (!c || c->kind != KIND_NORMAL || c->hidden) continue;
+        if (!has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_ABOVE)) next = c->id;
+        else if (!above) above = c->id;
+    }
+    free(order);
+    if (next || above)
+    {
+        focus(next ? next : above);
+        return;
+    }
     for (int i = 0; i < client_count; i++)
-        if (clients[i]->kind == KIND_DESKTOP)
+        if (clients[i]->kind == KIND_DESKTOP && !clients[i]->behind)
         {
             /* No task is active, but _NET_ACTIVE_WINDOW names the desktop:
              * Win32's foreground follows it (the foreground window's thread
@@ -1665,7 +2231,7 @@ static void lock_gone(void)
     lock_window = XCB_NONE;
     if (!c || c->hidden)
         for (int i = 0; i < client_count; i++)
-            if (clients[i]->kind == KIND_DESKTOP) c = clients[i];
+            if (clients[i]->kind == KIND_DESKTOP && !clients[i]->behind) c = clients[i];
     if (c && !c->hidden) focus(c->id);
     else focus_visible();
 }
@@ -1705,13 +2271,18 @@ static void native_over_frame(xcb_window_t w)
         }
 }
 
+static void show_client(struct client *c)
+{
+    c->hidden = 0;
+    c->map_sequence = xcb_map_window(conn, c->id).sequence;
+}
+
 /* Show the hidden client C again without the focus, where it was in the
  * stacking or where Wine has since put its frame. */
 static void unhide(struct client *c)
 {
     native_over_frame(c->id);
-    c->hidden = 0;
-    xcb_map_window(conn, c->id);
+    show_client(c);
     set_wm_state(c->id, 1);
     edit_net_wm_state(c->id, &A._NET_WM_STATE_HIDDEN, 1, NULL, 0);
     restack();
@@ -1742,6 +2313,36 @@ static void minimize(xcb_window_t w)
     }
 }
 
+/* The process of a Linux window, as the X server knows it from its connection
+ * (_NET_WM_PID is what the program says, inside of a sandbox a number of that). */
+static int client_pid(xcb_window_t w)
+{
+    int pid = 0;
+#ifdef HAVE_XRES
+    xcb_res_client_id_spec_t spec = {w, XCB_RES_CLIENT_ID_MASK_LOCAL_CLIENT_PID};
+    xcb_res_query_client_ids_reply_t *r =
+        xcb_res_query_client_ids_reply(conn, xcb_res_query_client_ids(conn, 1, &spec), NULL);
+    if (!r) return 0;
+    xcb_res_client_id_value_iterator_t i = xcb_res_query_client_ids_ids_iterator(r);
+    for (; i.rem; xcb_res_client_id_value_next(&i))
+        if ((i.data->spec.mask & XCB_RES_CLIENT_ID_MASK_LOCAL_CLIENT_PID) && xcb_res_client_id_value_value_length(i.data))
+            pid = xcb_res_client_id_value_value(i.data)[0];
+    free(r);
+#else
+    (void)w;
+#endif
+    return pid;
+}
+
+/* "End Now" for a Linux window: its program ends, whatever it is doing. */
+static void kill_client(struct client *c)
+{
+    int pid = client_pid(c->id);
+    fprintf(stderr, "end program: window %x, process %d\n", c->id, pid);
+    if (pid > 1 && pid != getpid()) kill(pid, SIGKILL);
+    xcb_kill_client(conn, c->id);
+}
+
 static void close_window(xcb_window_t w)
 {
     if (has_atom(w, A.WM_PROTOCOLS, A.WM_DELETE_WINDOW))
@@ -1753,6 +2354,16 @@ static void close_window(xcb_window_t w)
             c->closes++;
             write_hung();
         }
+        /* A Linux window is pinged too, if it answers pings: one that does not
+         * is in hung.tsv with HWND 0 until it does, and "End Program" for its
+         * frame then says that it does not respond (bridge-wm/hung.c). */
+        else if ((c = find_client(w)) && c->kind == KIND_NORMAL && !c->hwnd &&
+                 has_atom(w, A.WM_PROTOCOLS, A._NET_WM_PING))
+        {
+            send_ping(c);
+            c->closes++;
+            if (c->unanswered) write_hung();
+        }
     }
     else xcb_kill_client(conn, w);
 }
@@ -1762,13 +2373,43 @@ static void icon_name(char *out, size_t size, xcb_window_t w, int small, const c
     snprintf(out, size, "icon-%x%s.%s", w, small ? "-small" : "", suffix);
 }
 
+/* Windows 8's shell cloaks its list of apps (Win+Tab) for a moment while it
+ * prepares its picture. Wine unmaps it meanwhile, but it stays the foreground
+ * window: with another window active, the shell would close the list. So the
+ * next window gets the focus only when nothing else did within this time. */
+#define CLOAKED_FOCUS_DELAY 400
+static int64_t cloaked_until;
+
+static int is_cloaked(xcb_window_t w)
+{
+    uint32_t *values;
+    int count;
+    free(prop32(w, A._WIN4WINE_CLOAKED, &values, &count));
+    return count > 0;
+}
+
+/* How long poll() may wait, given WAIT for other reasons. */
+static int check_cloaked(int wait)
+{
+    if (!cloaked_until) return wait;
+    int64_t left = cloaked_until - now_ms();
+    if (left > 0) return wait < 0 || wait > left ? (int)left : wait;
+    cloaked_until = 0;
+    if (!active && input_focus() <= XCB_INPUT_FOCUS_POINTER_ROOT) focus_visible();
+    return wait;
+}
+
 static void unmanage(xcb_window_t window_id)
 {
     struct client *c = find_client(window_id);
+    int cloaked = c && c->kind == KIND_NORMAL && is_cloaked(window_id);
+    unsigned int before = restacks;
+    xcb_window_t owner = XCB_NONE;
     char name[64];
     list_remove(unmanaged, &unmanaged_count, window_id);
     if (c)
     {
+        if (c->kind == KIND_NORMAL) owner = c->owner;
         for (int i = 0; i < client_count; i++)
             if (clients[i] == c)
             {
@@ -1806,12 +2447,115 @@ static void unmanage(xcb_window_t window_id)
     if (active == window_id)
     {
         /* Focus the next window still shown, not a minimized one (Wine
-         * withdraws a minimized window that it restores, and maps it again). */
+         * withdraws a minimized window that it restores, and maps it again).
+         * After a dialog that is its owner, as on Windows, also when another
+         * window was used more recently. */
         active = 0;
-        focus_visible();
+        c = find_client(owner);
+        if (cloaked) cloaked_until = now_ms() + CLOAKED_FOCUS_DELAY;
+        else if (c && c->kind == KIND_NORMAL && !c->hidden) focus_chosen(owner);
+        else focus_visible();
     }
-    restack();
+    if (restacks == before) restack();
     workarea();
+}
+
+/* The Windows 1.0 session (session/shells.c), whose windows are tiles; only
+ * those that cannot be sized, and dialogs, are above them. */
+static int windows1(void)
+{
+    static int windows1 = -1;
+    if (windows1 < 0)
+    {
+        const char *version = getenv("WIN4WINE_SHELL_VERSION");
+        windows1 = version && !strcmp(version, "win101");
+    }
+    return windows1;
+}
+
+static int fixed_size(struct client *c)
+{
+    const uint32_t *hints;
+    xcb_get_property_reply_t *r = normal_hints(c->id, &hints);
+    int result = hints && (hints[0] & P_MIN_SIZE) && (hints[0] & P_MAX_SIZE) && hints[7] && hints[5] == hints[7] &&
+                 hints[6] == hints[8];
+    free(r);
+    return result;
+}
+
+/* Windows 8's bands from the lowest to the highest: background, apps, Start, search, edges... (Wine's user32/bands.c) */
+static int band_of(xcb_window_t w)
+{
+    static const uint8_t order[] = {1, 12, 8, 9, 5, 10, 11, 6, 13, 7, 4, 3, 16, 14, 2};
+    uint32_t *values;
+    int count, band = 0;
+    xcb_get_property_reply_t *r = prop32(w, A._WIN4WINE_BAND, &values, &count);
+    for (int i = 0; count && i < (int)sizeof(order); i++)
+        if (order[i] == values[0]) band = i;
+    free(r);
+    return band;
+}
+
+
+static void update_band(struct client *c)
+{
+    c->band = band_of(c->id);
+}
+
+/* The empty places next to an app and the bars between apps are unmanaged windows
+ * when they are smaller than the screen. They belong over the topmost windows of
+ * their band and those below it, such as the taskbar, and under the others. */
+static void place_app_background(const xcb_window_t *order, int count, const xcb_window_t *topmost, int topmost_count)
+{
+    for (int band = BAND_DIVIDER; band > 0; band--)
+    {
+        uint32_t list[2] = {XCB_NONE, XCB_STACK_MODE_ABOVE};
+        for (int i = 0; i < topmost_count; i++)
+            if (find_client(topmost[i])->band <= band) list[0] = topmost[i];
+        for (int i = count - 1; list[0] && i >= 0; i--)
+            if (in_list(unmanaged, unmanaged_count, order[i]) && band_of(order[i]) == band)
+                xcb_configure_window(conn, order[i], XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+    }
+}
+
+/* An unmanaged window of a higher band that was shown under the windows just raised, such as the
+ * icons over the pictures of 8.1's Alt+Tab, belongs over those of its band and the lower ones,
+ * or behind the one that Wine names, such as the frame around Windows 10's Start. */
+static void place_in_band(const xcb_window_t *order, int count, const xcb_window_t *topmost, int topmost_count)
+{
+    for (int i = 0; i < count && !in_list(topmost, topmost_count, order[i]); i++)
+    {
+        uint32_t list[2] = {XCB_NONE, XCB_STACK_MODE_ABOVE};
+        int band = in_list(unmanaged, unmanaged_count, order[i]) ? band_of(order[i]) : 0;
+        if (band <= BAND_DIVIDER) continue;
+        uint32_t *under;
+        int named;
+        xcb_get_property_reply_t *r = prop32(order[i], A._WIN4WINE_UNDER, &under, &named);
+        if (named && in_list(topmost, topmost_count, under[0])) list[0] = under[0], list[1] = XCB_STACK_MODE_BELOW;
+        free(r);
+        for (int j = 0; j < topmost_count && list[1] == XCB_STACK_MODE_ABOVE; j++)
+            if (find_client(topmost[j])->band <= band) list[0] = topmost[j];
+        if (list[0])
+            xcb_configure_window(conn, order[i], XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
+    }
+}
+
+/* Write a list of windows on the root, unless it is what the WM wrote last:
+ * every GUI thread of Wine wakes up when a property of the root is written. */
+static void set_root_list(xcb_atom_t property, const uint32_t *ids, int count)
+{
+    static struct { xcb_atom_t property; uint32_t *ids; int count; } written[2];
+    int i = 0;
+    while (i < 1 && written[i].property && written[i].property != property) i++;
+    if (written[i].property == property && written[i].count == count &&
+        !memcmp(written[i].ids, ids, count * sizeof(*ids)))
+        return;
+    free(written[i].ids);
+    written[i].property = property;
+    written[i].count = count;
+    written[i].ids = xmalloc((count + 1) * sizeof(*ids));
+    memcpy(written[i].ids, ids, count * sizeof(*ids));
+    set_property(root, property, XCB_ATOM_WINDOW, ids, count);
 }
 
 static void restack(void)
@@ -1820,10 +2564,40 @@ static void restack(void)
      * sits immediately below its native client, so Wine draws the XP caption
      * and resize borders while the native pixels cover its unused client area. */
     int before_count, raised_count = 0, topmost_count = 0, n = 0;
+    restacks++;
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->kind == KIND_NORMAL && !clients[i]->hidden) ask32(clients[i]->id, A._NET_WM_STATE);
     xcb_window_t *before = stacking(&before_count), fullscreen = XCB_NONE;
-    xcb_window_t *raised = xmalloc(sizeof(*raised) * (2 * client_count + 1));
+    for (int i = 0; i < client_count; i++)
+    {
+        struct client *c = clients[i];
+        uint32_t *states;
+        int count;
+        c->topmost = c->state_fullscreen = 0;
+        if (c->kind != KIND_NORMAL || c->hidden) continue;
+        xcb_get_property_reply_t *r = prop32(c->id, A._NET_WM_STATE, &states, &count);
+        for (int k = 0; k < count; k++)
+        {
+            c->topmost |= states[k] == A._NET_WM_STATE_ABOVE;
+            c->state_fullscreen |= states[k] == A._NET_WM_STATE_FULLSCREEN;
+        }
+        free(r);
+        c->topmost |= c->band > 0; /* a band's window may only be marked later */
+    }
+    xcb_window_t *raised = xmalloc(sizeof(*raised) * (3 * client_count + 1));
     xcb_window_t *topmost = xmalloc(sizeof(*topmost) * (client_count + 1));
     uint32_t *ids;
+    /* One step for everyone else: the compositor would show the taskbar over
+     * a full screen window for a moment, before that is raised again. */
+    xcb_grab_server(conn);
+    if (windows1())
+        for (int i = 0; i < before_count; i++)
+        {
+            struct client *c = find_client(before[i]);
+            if (!c || c->kind != KIND_NORMAL || c->hidden || (!c->owner && !fixed_size(c))) continue;
+            configure_stack(c->id, XCB_STACK_MODE_ABOVE);
+            raised[raised_count++] = c->id;
+        }
     for (int i = 0; i < frame_count; i++)
     {
         if (find_client(frames[i].frame) && find_client(frames[i].native))
@@ -1832,8 +2606,11 @@ static void restack(void)
             xcb_configure_window(conn, frames[i].frame, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, list);
         }
     }
-    for (int i = 0; i < client_count; i++)
-        if (clients[i]->kind == KIND_DESKTOP) configure_stack(clients[i]->id, XCB_STACK_MODE_BELOW);
+    /* the desktop's icons, a new wallpaper, and at the bottom the desktop itself */
+    for (int behind = 1; behind <= 3; behind++)
+        for (int i = 0; i < client_count; i++)
+            if (clients[i]->kind == KIND_DESKTOP && clients[i]->behind == behind % 3)
+                configure_stack(clients[i]->id, XCB_STACK_MODE_BELOW);
     for (int i = 0; i < client_count; i++)
         if (clients[i]->kind == KIND_DOCK && !clients[i]->hidden)
         {
@@ -1848,7 +2625,7 @@ static void restack(void)
         struct client *c = find_client(active);
         for (int depth = 0; c && c->kind == KIND_NORMAL && !c->hidden && depth <= client_count; depth++)
         {
-            if (!c->show_desktop && has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN))
+            if (!c->show_desktop && c->state_fullscreen)
                 fullscreen = c->id;
             c = c->owner ? find_client(c->owner) : NULL;
         }
@@ -1875,12 +2652,14 @@ static void restack(void)
     for (int i = 0; i < before_count; i++)
     {
         struct client *c = find_client(before[i]);
-        if (c && c->kind == KIND_NORMAL && !c->hidden && has_atom(c->id, A._NET_WM_STATE, A._NET_WM_STATE_ABOVE))
+        if (c && c->topmost)
         {
-            configure_stack(c->id, XCB_STACK_MODE_ABOVE);
-            topmost[topmost_count++] = c->id;
+            int at = topmost_count++;
+            for (; at && find_client(topmost[at - 1])->band > c->band; at--) topmost[at] = topmost[at - 1];
+            topmost[at] = c->id;
         }
     }
+    for (int i = 0; i < topmost_count; i++) configure_stack(topmost[i], XCB_STACK_MODE_ABOVE);
     for (int i = 0; i < client_count; i++)
     {
         struct client *c = clients[i];
@@ -1900,15 +2679,18 @@ static void restack(void)
             if (!in_list(raised, raised_count, clients[i]->id)) raised[raised_count++] = clients[i]->id;
         }
     keep_unmanaged_above(before, before_count, raised, raised_count);
+    place_app_background(before, before_count, topmost, topmost_count);
+    if (topmost_count) place_in_band(before, before_count, topmost, topmost_count);
     raise_overlays();
     keep_lock();
+    xcb_ungrab_server(conn);
     free(before);
     free(raised);
     free(topmost);
     ids = xmalloc(sizeof(*ids) * (client_count + 1));
     for (int i = 0; i < client_count; i++)
         if (clients[i]->kind != KIND_PROXY) ids[n++] = clients[i]->id;
-    set_property(root, A._NET_CLIENT_LIST, XCB_ATOM_WINDOW, ids, n);
+    set_root_list(A._NET_CLIENT_LIST, ids, n);
     {
         int children_count, stack_count = 0;
         xcb_window_t *children = stacking(&children_count);
@@ -1920,15 +2702,126 @@ static void restack(void)
             entry = is_frame(w) ? frame_native(w) : w;
             if (!in_list(stack, stack_count, entry)) stack[stack_count++] = entry;
         }
-        set_property(root, A._NET_CLIENT_LIST_STACKING, XCB_ATOM_WINDOW, stack, stack_count);
+        set_root_list(A._NET_CLIENT_LIST_STACKING, stack, stack_count);
         free(stack);
         free(children);
     }
     free(ids);
 }
 
+/* Each monitor's work area in _GTK_WORKAREAS_D0 (x, y, width, height per
+ * monitor), which Wine reads before _NET_WORKAREA: on Windows the taskbar
+ * takes room on its own monitor only, while _NET_WORKAREA is one rectangle
+ * for the whole screen (the primary monitor's taskbar cut the bottom off a
+ * shorter monitor beside it). A dock's struts, or without them the edge of
+ * the monitor it lies along, as for _NET_WORKAREA. */
+static void monitor_workareas(int gw, int gh)
+{
+    const xcb_query_extension_reply_t *randr = xcb_get_extension_data(conn, &xcb_randr_id);
+    xcb_randr_get_monitors_reply_t *monitors = NULL;
+    uint32_t *data = NULL;
+    int n = 0;
+    area_count = area_primary = 0;
+    if (randr && randr->present)
+        monitors = xcb_randr_get_monitors_reply(conn, xcb_randr_get_monitors(conn, root, 1), NULL);
+    if (!monitors || !(data = calloc(xcb_randr_get_monitors_monitors_length(monitors) * 4 + 4, sizeof(*data))))
+    {
+        free(monitors);
+        xcb_delete_property(conn, root, A._GTK_WORKAREAS_D0);
+        return;
+    }
+    for (xcb_randr_monitor_info_iterator_t it = xcb_randr_get_monitors_monitors_iterator(monitors); it.rem;
+         xcb_randr_monitor_info_next(&it))
+    {
+        const xcb_randr_monitor_info_t *m = it.data;
+        int mx = m->x, my = m->y, mw = m->width, mh = m->height;
+        int left = 0, top = 0, right = 0, bottom = 0;
+        for (int i = 0; i < client_count; i++)
+        {
+            struct client *c = clients[i];
+            uint32_t *strut;
+            int count, band[4][4], bands = 0;
+            if (!takes_room(c)) continue;
+            xcb_get_property_reply_t *r = prop32(c->id, A._NET_WM_STRUT_PARTIAL, &strut, &count);
+            if (count < 12)
+            {
+                free(r);
+                r = prop32(c->id, A._NET_WM_STRUT, &strut, &count);
+                if (count >= 4) count = 4;
+            }
+            if (count >= 4)
+            {
+                /* the bands the struts reserve: left, right, top, bottom */
+                int full = count < 12;
+                int span[4][2] = {{full ? 0 : (int)strut[4], full ? gh : (int)strut[5] + 1},
+                                  {full ? 0 : (int)strut[6], full ? gh : (int)strut[7] + 1},
+                                  {full ? 0 : (int)strut[8], full ? gw : (int)strut[9] + 1},
+                                  {full ? 0 : (int)strut[10], full ? gw : (int)strut[11] + 1}};
+                int rects[4][4] = {{0, span[0][0], (int)strut[0], span[0][1]},
+                                   {gw - (int)strut[1], span[1][0], gw, span[1][1]},
+                                   {span[2][0], 0, span[2][1], (int)strut[2]},
+                                   {span[3][0], gh - (int)strut[3], span[3][1], gh}};
+                for (int k = 0; k < 4; k++)
+                    if ((int)strut[k] > 0)
+                        memcpy(band[bands++], rects[k], sizeof(rects[k]));
+            }
+            else
+            {
+                int x = c->geometry[0], y = c->geometry[1], width = c->geometry[2], height = c->geometry[3];
+                int rect[4] = {x, y, x + width, y + height};
+                /* Windows 2000's taskbar reaches 2 pixels over the edges of its monitor, onto the next one */
+                if (x + width / 2 >= mx && x + width / 2 < mx + mw && y + height / 2 >= my && y + height / 2 < my + mh)
+                    memcpy(band[bands++], rect, sizeof(rect));
+            }
+            free(r);
+            for (int k = 0; k < bands; k++)
+            {
+                int x0 = band[k][0] > mx ? band[k][0] : mx, y0 = band[k][1] > my ? band[k][1] : my;
+                int x1 = band[k][2] < mx + mw ? band[k][2] : mx + mw, y1 = band[k][3] < my + mh ? band[k][3] : my + mh;
+                if (x0 >= x1 || y0 >= y1) continue;
+                if (x1 - x0 >= mw / 2)
+                {
+                    if (y0 - my >= mh / 2) bottom = bottom > my + mh - y0 ? bottom : my + mh - y0;
+                    else top = top > y1 - my ? top : y1 - my;
+                }
+                else if (x0 - mx >= mw / 2) right = right > mx + mw - x0 ? right : mx + mw - x0;
+                else left = left > x1 - mx ? left : x1 - mx;
+            }
+        }
+        data[n++] = mx + left;
+        data[n++] = my + top;
+        data[n++] = mw - left - right > 1 ? mw - left - right : 1;
+        data[n++] = mh - top - bottom > 1 ? mh - top - bottom : 1;
+        if (area_count < MONITORS)
+        {
+            int rect[4] = {mx, my, mw, mh};
+            memcpy(area_monitors[area_count], rect, sizeof(rect));
+            for (int k = 0; k < 4; k++) area_of[area_count][k] = (int)data[n - 4 + k];
+            if (m->primary) area_primary = area_count;
+            area_count++;
+        }
+    }
+    free(monitors);
+    {
+        uint32_t *values;
+        int count, same;
+        xcb_get_property_reply_t *r = prop32(root, A._GTK_WORKAREAS_D0, &values, &count);
+        same = count == n && !memcmp(values, data, n * sizeof(*data));
+        free(r);
+        if (!same)
+        {
+            if (n) set_property(root, A._GTK_WORKAREAS_D0, XCB_ATOM_CARDINAL, data, n);
+            else xcb_delete_property(conn, root, A._GTK_WORKAREAS_D0);
+        }
+    }
+    free(data);
+}
+
 static void workarea(void)
 {
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->kind == KIND_DOCK && !clients[i]->hidden) ask32(clients[i]->id, A._NET_WM_STRUT_PARTIAL);
+    ask32(root, A._NET_WORKAREA);
     xcb_get_geometry_reply_t *g = get_geometry(root);
     int left = 0, top = 0, right = 0, bottom = 0, gw, gh;
     if (!g) return;
@@ -1940,7 +2833,7 @@ static void workarea(void)
         struct client *c = clients[i];
         uint32_t *strut;
         int count;
-        if (c->kind != KIND_DOCK || c->hidden) continue;
+        if (!takes_room(c)) continue;
         xcb_get_property_reply_t *r = prop32(c->id, A._NET_WM_STRUT_PARTIAL, &strut, &count);
         if (!count)
         {
@@ -1957,13 +2850,14 @@ static void workarea(void)
         else
         {
             int x = c->geometry[0], y = c->geometry[1], width = c->geometry[2], height = c->geometry[3];
-            if (width >= gw / 2)
+            /* (on a monitor that does not reach the screen's edge it takes nothing of the others) */
+            if (width >= height)
             {
-                if (y >= gh / 2) bottom = bottom > gh - y ? bottom : gh - y;
-                else top = top > y + height ? top : y + height;
+                if (y + height >= gh) bottom = bottom > gh - y ? bottom : gh - y;
+                else if (y <= 0) top = top > y + height ? top : y + height;
             }
-            else if (x >= gw / 2) right = right > gw - x ? right : gw - x;
-            else left = left > x + width ? left : x + width;
+            else if (x + width >= gw) right = right > gw - x ? right : gw - x;
+            else if (x <= 0) left = left > x + width ? left : x + width;
         }
         free(r);
     }
@@ -1985,6 +2879,7 @@ static void workarea(void)
             set_property(root, A._NET_WORKAREA, XCB_ATOM_CARDINAL, data, 4);
         }
     }
+    monitor_workareas(gw, gh);
 }
 
 /* WM_NORMAL_HINTS as python-xlib reads them (exactly 18 values), or NULL */
@@ -2023,9 +2918,10 @@ static void fit(struct client *c, int frame_width, int frame_height, int *width,
 {
     const uint32_t *hints;
     xcb_get_property_reply_t *r = normal_hints(c->id, &hints);
-    int min_width = 1, min_height = 1, w, h;
+    int min_width = 1, min_height = 1, w, h, area[4];
     if (hints && hints[0] & P_MIN_SIZE) min_width = (int32_t)hints[5], min_height = (int32_t)hints[6];
     free(r);
+    area_at(positioned(c) ? c->geometry : NULL, area);
     w = max3(area[2] - frame_width, min_width, 1);
     h = max3(area[3] - frame_height, min_height, 1);
     *width = c->geometry[2] < w ? c->geometry[2] : w;
@@ -2039,12 +2935,22 @@ static void fit(struct client *c, int frame_width, int frame_height, int *width,
  * and restarts after a quarter of the work area. */
 static void cascade(int left, int top, int *out_x, int *out_y)
 {
+    /* A window without decorations takes the last frame's steps (XP's at
+     * first): its own borders, all 0, would leave it on the window before. */
+    static int steps[2] = {4, 30};
+    if (top > 1)
+    {
+        steps[0] = left;
+        steps[1] = top;
+    }
+    int area[4];
+    area_at(NULL, area);
     int x = area[0], y = area[1], width = area[2], height = area[3];
     /* Python's round(22 * max(left, 1) / 4): halves to even */
-    int numerator = 22 * (left > 1 ? left : 1), step_x = numerator / 4, rest = numerator % 4;
+    int numerator = 22 * (steps[0] > 1 ? steps[0] : 1), step_x = numerator / 4, rest = numerator % 4;
     if (rest * 2 > 4 || (rest * 2 == 4 && step_x % 2)) step_x++;
     if (step_x < 1) step_x = 1;
-    int step_y = top - 1 > 1 ? top - 1 : 1;
+    int step_y = steps[1] - 1 > 1 ? steps[1] - 1 : 1;
     int slot = cascade_slot + 1;
     if (slot * step_x > width / 4 || slot * step_y > height / 4) slot = 1;
     cascade_slot = slot;
@@ -2056,26 +2962,48 @@ static void cascade(int left, int top, int *out_x, int *out_y)
  * before this one minimized: it stays hidden until the taskbar restores it. */
 static void manage_window(xcb_window_t w, int iconic)
 {
-    xcb_get_window_attributes_reply_t *attributes = REPLY(get_window_attributes, xcb_get_window_attributes(conn, w));
-    struct client *client;
-    if (!attributes) return;
+    struct client *client = find_client(w);
+    int known = client != NULL;
+    xcb_get_window_attributes_cookie_t attributes_cookie = xcb_get_window_attributes(conn, w);
+    xcb_get_geometry_cookie_t geometry_cookie = {0};
+    if (!known) geometry_cookie = xcb_get_geometry(conn, w);
+    xcb_get_window_attributes_reply_t *attributes = REPLY(get_window_attributes, attributes_cookie);
+    xcb_get_geometry_reply_t *g = known ? NULL : REPLY(get_geometry, geometry_cookie);
+    if (!attributes)
+    {
+        free(g);
+        return;
+    }
     if (attributes->override_redirect || w == support)
     {
         if (attributes->override_redirect) unmanaged_add(w);
         free(attributes);
+        free(g);
         xcb_map_window(conn, w);
         return;
     }
     free(attributes);
-    if (!(client = find_client(w)))
+    if (!known)
     {
-        xcb_get_geometry_reply_t *g = get_geometry(w);
         uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_FOCUS_CHANGE;
         if (!g) return;
+        /* First: what changes after the questions below is notified. */
+        xcb_change_window_attributes(conn, w, XCB_CW_EVENT_MASK, &mask);
+        ask_property(w, A._WIN4WINE_CLASS, XCB_GET_PROPERTY_TYPE_ANY, 1 << 16);
+        ask_property(w, A._WIN4WINE_HWND, XCB_GET_PROPERTY_TYPE_ANY, 1 << 16);
+        ask_property(w, A._NET_WM_NAME, XCB_GET_PROPERTY_TYPE_ANY, 1 << 20);
+        ask_property(w, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 1 << 16);
+        ask_property(w, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 1);
+        ask32(w, A._NET_WM_WINDOW_TYPE);
+        ask32(w, A._MOTIF_WM_HINTS);
+        ask_property(w, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 100);
+        ask32(w, A._NET_WM_STATE);
+        ask32(w, A._NET_WM_USER_TIME);
+        ask32(w, A.WM_PROTOCOLS);
         client = xmalloc(sizeof(*client));
         memset(client, 0, sizeof(*client));
         client->id = w;
-        client->kind = window_kind(w, &client->show_desktop);
+        update_kind(client);
         client->icon_dirty = 1;
         client->geometry[0] = g->x;
         client->geometry[1] = g->y;
@@ -2085,7 +3013,6 @@ static void manage_window(xcb_window_t w, int iconic)
         free(g);
         GROW(clients, client_count, client_capacity);
         clients[client_count++] = client;
-        xcb_change_window_attributes(conn, w, XCB_CW_EVENT_MASK, &mask);
         /* Left and right clicks activate a window, as on XP (a right click
          * on the desktop opens its menu, which then needs the keyboard). */
         for (uint8_t button = 1; button <= 3; button += 2)
@@ -2093,7 +3020,8 @@ static void manage_window(xcb_window_t w, int iconic)
                             XCB_NONE, XCB_NONE, button, 0);
         refresh(client, 0);
     }
-    client->kind = window_kind(w, &client->show_desktop);
+    else update_kind(client);
+    update_band(client);
     update_redirect(client);
     if (client->kind == KIND_PROXY)
     {
@@ -2110,7 +3038,8 @@ static void manage_window(xcb_window_t w, int iconic)
              * Desktop restored was raised and activated. */
             struct client *native = find_client(frame_native(w));
             client->frame_withdrawn = 0;
-            if (client->frame_state == 3 && native && native->hidden) unhide(native);
+            if (client->frame_state == 3 && !is_echo(&client->restore_echo) && native && native->hidden)
+                unhide(native);
             if (native) client->frame_state = native->hidden ? 3 : 1;
             if (client->frame_state == 1) xcb_map_window(conn, w);
             frame_state(client, client->frame_state, 1);
@@ -2150,6 +3079,8 @@ static void manage_window(xcb_window_t w, int iconic)
             if ((owner->geometry[2] - width) % 2 && owner->geometry[2] - width < 0) x--;
             if ((owner->geometry[3] - height) % 2 && owner->geometry[3] - height < 0) y--;
         }
+        int place[4] = {x, y, width, height}, area[4];
+        area_at(place, area);
         int high_x = area[0] + area[2] - width, high_y = area[1] + area[3] - height;
         x = x < high_x ? x : high_x;
         y = y < high_y ? y : high_y;
@@ -2174,9 +3105,11 @@ static void manage_window(xcb_window_t w, int iconic)
     /* Mapped in full screen (mpv --fs, SDL games); kept again when it is mapped after a withdrawal */
     if (has_atom(w, A._NET_WM_STATE, A._NET_WM_STATE_FULLSCREEN)) set_fullscreen(client, 1);
     set_wm_state(w, 1);
+    xcb_grab_server(conn); /* it appears at its place: restack() ends the grab */
     xcb_map_window(conn, w);
+    unsigned int before = restacks;
     if (client->kind == KIND_POPUP || (client->kind == KIND_NORMAL && !shown_without_focus(client))) focus(w);
-    restack();
+    if (restacks == before) restack();
     workarea();
 }
 
@@ -2263,6 +3196,8 @@ static void maximize(xcb_window_t w, int restore)
             memcpy(c->restore, c->geometry, sizeof(c->restore));
             c->has_restore = 1;
         }
+        int area[4];
+        area_for(c, area);
         x = area[0], y = area[1], width = area[2], height = area[3];
         if (frame && c->has_extents)
         {
@@ -2330,6 +3265,15 @@ static void write_shell_keys(const char *kind, const int *keys, int count)
     text_add(&t, "\n", 1);
     write_ipc("shellkeys.tmp", "shellkeys.tsv", t.data, t.length);
     free(t.data);
+}
+
+/* How many keys of the combination were pressed or released, and the last of them */
+static int app_combo_keys;
+static void write_app_keys(void)
+{
+    int keys[ARRAY_SIZE(shell_combo) + 1] = {app_combo_keys};
+    memcpy(keys + 1, shell_combo, shell_combo_count * sizeof(*shell_combo));
+    write_shell_keys("app", keys, shell_combo_count + 1);
 }
 
 static void cycle(int reverse)
@@ -2417,6 +3361,45 @@ static void request_lock(void)
     write_ipc("lock-request.tmp", "lock-request", "lock\n", 5);
 }
 
+static int keysym_vk(xcb_keysym_t keysym)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(virtual_keys); i++)
+        if (virtual_keys[i].keysym == keysym) return virtual_keys[i].vk;
+    if (keysym >= XK_a && keysym <= XK_z) return keysym - 32;
+    if (keysym >= XK_0 && keysym <= XK_9) return keysym;
+    if (keysym >= XK_F1 && keysym <= XK_F24) return 0x70 + keysym - XK_F1;
+    return -1;
+}
+
+static void add_app_key(int code)
+{
+    if (shell_combo_count == ARRAY_SIZE(shell_combo))
+    {
+        memmove(shell_combo, shell_combo + 1, (shell_combo_count - 1) * sizeof(*shell_combo));
+        shell_combo_count--;
+    }
+    shell_combo[shell_combo_count++] = code;
+    app_combo_keys++;
+    write_app_keys();
+}
+
+/* A key while the Windows key is held over an app: the proxy finds all of the
+ * combination so far in the file, those released with 0x100. */
+static void app_combo_event(uint8_t type, xcb_keycode_t detail)
+{
+    static const struct { uint32_t keysym; int vk; } others[] = {
+        {0xffe1, 0xa0}, {0xffe2, 0xa1}, {0xffe3, 0xa2}, {0xffe4, 0xa3}, {0xffe9, 0xa4}, {0xffea, 0xa5}, /* modifiers */
+        {0xff50, 0x24}, {0xff57, 0x23}, {0xff55, 0x21}, {0xff56, 0x22}, /* Home, End, Page Up, Page Down */
+        {'.', 0xbe}, {',', 0xbc}, {'=', 0xbb}, {'-', 0xbd}, {0xffab, 0x6b}, {0xffad, 0x6d},
+    };
+    xcb_keysym_t keysym = keycode_to_keysym(detail, 0);
+    int vk = is_super(detail) ? 0x5b : keysym_vk(keysym);
+    for (size_t i = 0; i < ARRAY_SIZE(others) && vk < 0; i++)
+        if (others[i].keysym == keysym) vk = others[i].vk;
+    /* a key without a number here, too: the Windows key wasn't pressed alone */
+    add_app_key((vk < 0 ? 0xff : vk) | (type == XCB_KEY_RELEASE ? 0x100 : 0));
+}
+
 /* A Windows key or Ctrl+Esc press, frozen by the WM's synchronous grab.
  *
  * Under a native client, Wine has none of these keys, and a window that
@@ -2436,7 +3419,8 @@ static void shell_key(xcb_key_press_event_t *e)
         switch_event(XCB_KEY_PRESS, e->detail, e->state);
         return;
     }
-    if (native_focus())
+    /* Program Manager has no Start menu keys in Wine: always the Task List */
+    if (native_focus() || (program_manager_shell() && e->detail == escape_code))
     {
         mode = XCB_ALLOW_ASYNC_KEYBOARD;
         if (e->detail == escape_code) write_shell_keys("ctrl-escape", NULL, 0);
@@ -2447,26 +3431,144 @@ static void shell_key(xcb_key_press_event_t *e)
             shell_combo_locks = 0;
         }
     }
+    else if (is_super(e->detail) && app_focus())
+    {
+        /* An app may be busy for seconds, as while it starts: Windows doesn't
+         * leave this key to it. The proxy gets each key as it comes. */
+        mode = XCB_ALLOW_ASYNC_KEYBOARD;
+        shell_combo_active = 2;
+        shell_combo_count = 0;
+        shell_combo_locks = 0;
+        app_combo_event(XCB_KEY_PRESS, e->detail);
+    }
     xcb_allow_events(conn, mode, e->time);
 }
 
-/* A key while the WM holds the keyboard for the Windows key. */
+/* One of window_keys. While the frame has its menu open or is moved with the
+ * keyboard, it has the X focus; the proxy gives it back afterwards. */
+static int window_key(xcb_key_press_event_t *e)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(window_keys); i++)
+    {
+        xcb_window_t frame;
+        if (!window_keys[i].code || window_keys[i].code != e->detail || !(e->state & XCB_MOD_MASK_1)) continue;
+        if (switching || !native_focus() || !(frame = native_frame(active)))
+            xcb_allow_events(conn, XCB_ALLOW_REPLAY_KEYBOARD, e->time);
+        else
+        {
+            xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD, e->time);
+            if (window_keys[i].keyboard) xcb_set_input_focus(conn, REVERT_TO_POINTER_ROOT, frame, XCB_CURRENT_TIME);
+            write_shell_keys("window", (int[]){window_keys[i].command, window_keys[i].keyboard}, 2);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* A window that draws its own title bar (Electron's, GTK's) asks the WM to
+ * move or size it, with the button held on it. Its frame in Wine does that,
+ * with Windows' own loop, as if its caption or border had been pressed:
+ * snapping, restoring a maximized window and the rest are the same then.
+ * The button may be released before Wine has the pointer, which would leave
+ * the window stuck to it: the WM looks until it is up. */
+#define DRAG_CHECK 100 /* ms */
+#define SC_SIZE 0xf000
+#define SC_MOVE 0xf010
+static int64_t drag_check; /* when to look next, or 0 */
+
+static int button_held(void)
+{
+    xcb_query_pointer_reply_t *pointer = REPLY(query_pointer, xcb_query_pointer(conn, root));
+    int held = pointer && pointer->mask & XCB_BUTTON_MASK_1;
+    free(pointer);
+    return held;
+}
+
+static void move_resize(struct client *c, uint32_t direction)
+{
+    /* top left, top, top right, right, bottom right, bottom, bottom left, left: as WMSZ_ */
+    static const int edges[] = {4, 3, 5, 2, 8, 6, 7, 1};
+    enum { MOVE = 8, SIZE_KEYBOARD, MOVE_KEYBOARD, CANCEL };
+    xcb_window_t frame;
+
+    if (direction == CANCEL)
+    {
+        if (drag_check) drag_check = now_ms();
+        return;
+    }
+    if (!c || c->kind != KIND_NORMAL || c->fullscreen || !(frame = native_frame(c->id))) return;
+    if (direction == SIZE_KEYBOARD || direction == MOVE_KEYBOARD)
+    {
+        if (c->id != active) return;
+        xcb_set_input_focus(conn, REVERT_TO_POINTER_ROOT, frame, XCB_CURRENT_TIME);
+        write_shell_keys("window", (int[]){direction == MOVE_KEYBOARD ? SC_MOVE : SC_SIZE, 1}, 2);
+    }
+    else if (direction <= MOVE && button_held())
+    {
+        write_shell_keys("drag", (int[]){c->id, direction == MOVE ? SC_MOVE | 2 : SC_SIZE | edges[direction]}, 2);
+        drag_check = now_ms() + DRAG_CHECK;
+    }
+}
+
+/* How long poll() may wait, given WAIT for other reasons. */
+static int check_drag(int wait)
+{
+    int64_t now;
+
+    if (!drag_check) return wait;
+    if ((now = now_ms()) >= drag_check)
+    {
+        if (!button_held())
+        {
+            write_shell_keys("drag-end", NULL, 0);
+            drag_check = 0;
+            return wait;
+        }
+        drag_check = now + DRAG_CHECK;
+    }
+    return wait < 0 || wait > drag_check - now ? drag_check - now : wait;
+}
+
+/* A key while the WM holds the keyboard for the Windows key. With Shift
+ * (Win+Shift+arrows) it is marked so for the proxy. */
+#define SHELL_KEY_SHIFT 0x100
 static void shell_combo_event(uint8_t type, xcb_keycode_t detail, uint16_t state)
 {
     if (type == XCB_KEY_PRESS && is_lock_key(detail, state))
     {
         shell_combo_locks = 1;
+        if (shell_combo_active == 2) add_app_key(0xff);
         request_lock();
+    }
+    else if (shell_combo_active == 2)
+    {
+        app_combo_event(type, detail);
+        if (type == XCB_KEY_RELEASE && is_super(detail)) shell_combo_active = 0;
+    }
+    else if (type == XCB_KEY_PRESS && detail == tab_code)
+    {
+        /* Win+Tab lasts for as long as the Windows key is held: from here on
+         * the keys go to Windows as they come, after those until now. */
+        int keys[ARRAY_SIZE(shell_combo)], count = shell_combo_count;
+        memcpy(keys, shell_combo, count * sizeof(*keys));
+        shell_combo_active = 2;
+        shell_combo_count = 0;
+        add_app_key(0x5b);
+        for (int i = 0; i < count; i++)
+        {
+            if (keys[i] & SHELL_KEY_SHIFT) add_app_key(0xa0);
+            add_app_key(keys[i] & 0xff);
+            add_app_key((keys[i] & 0xff) | 0x100);
+            if (keys[i] & SHELL_KEY_SHIFT) add_app_key(0xa0 | 0x100);
+        }
+        if (state & XCB_MOD_MASK_SHIFT) add_app_key(0xa0);
+        if (state & XCB_MOD_MASK_CONTROL) add_app_key(0xa2);
+        app_combo_event(type, detail);
     }
     else if (type == XCB_KEY_PRESS && !is_super(detail))
     {
-        xcb_keysym_t keysym = keycode_to_keysym(detail, 0);
-        int vk = -1;
-        for (size_t i = 0; i < ARRAY_SIZE(virtual_keys); i++)
-            if (virtual_keys[i].keysym == keysym) vk = virtual_keys[i].vk;
-        if (vk < 0 && keysym >= XK_a && keysym <= XK_z) vk = keysym - 32;
-        if (vk < 0 && keysym >= XK_0 && keysym <= XK_9) vk = keysym;
-        if (vk < 0 && keysym >= XK_F1 && keysym <= XK_F24) vk = 0x70 + keysym - XK_F1;
+        int vk = keysym_vk(keycode_to_keysym(detail, 0));
+        if (vk >= 0 && state & XCB_MOD_MASK_SHIFT) vk |= SHELL_KEY_SHIFT;
         if (vk >= 0 && shell_combo_count < (int)ARRAY_SIZE(shell_combo)) shell_combo[shell_combo_count++] = vk;
     }
     else if (type == XCB_KEY_RELEASE && is_super(detail))
@@ -2503,9 +3605,67 @@ static void volume_key(const char *script)
     }
 }
 
+/* Change the panel's brightness; a held key repeats it. */
+static void brightness_key(const char *argument)
+{
+    static char program[PATH_MAX];
+    if (!program[0])
+    {
+        ssize_t n = readlink("/proc/self/exe", program, sizeof(program) - 32);
+        char *slash = n > 0 ? memrchr(program, '/', n) : NULL;
+        if (!slash)
+        {
+            program[0] = 0;
+            return;
+        }
+        strcpy(slash + 1, "brightness");
+    }
+    pid_t pid = fork();
+    if (pid) return;
+    signal(SIGCHLD, SIG_DFL);
+    setsid();
+    execl(program, program, argument, (char *)NULL);
+    _exit(127);
+}
+
+/* Print Screen copies the screen to the clipboard, and Alt+Print Screen the
+ * active window (a Linux window with its frame), as Windows does: the program
+ * "screenshot" beside this one (session/screenshot.c) takes the picture and
+ * owns the clipboard. */
+static void print_screen(int window)
+{
+    static char program[PATH_MAX];
+    char id[32] = "";
+    if (!program[0])
+    {
+        ssize_t n = readlink("/proc/self/exe", program, sizeof(program) - 32);
+        char *slash = n > 0 ? memrchr(program, '/', n) : NULL;
+        if (!slash) return;
+        strcpy(slash + 1, "screenshot");
+    }
+    if (window && active)
+    {
+        xcb_window_t target = active;
+        for (int i = 0; i < frame_count; i++)
+            if (frames[i].native == active) target = frames[i].frame;
+        snprintf(id, sizeof(id), "0x%x", target);
+    }
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (!pid)
+    {
+        signal(SIGCHLD, SIG_DFL);
+        setsid();
+        if (id[0]) execl(program, program, "--window", id, (char *)NULL);
+        else execl(program, program, (char *)NULL);
+        _exit(127);
+    }
+}
+
 /* Windows 2000's Ctrl+Alt+Del: its "Windows Security" dialog
  * (greeter/win2k-security.c, beside this program), one at a time, in the
- * Windows 2000 shell's session; elsewhere Task Manager, as before. The dialog
+ * Windows 2000 shell's session; Windows Vista's and later's screen with the
+ * same choices (greeter/w7-security.c); elsewhere Task Manager. The dialog
  * locks, logs off, shuts down and opens Task Manager through the IPC
  * directory itself. Returns 0 when there is no such dialog. */
 static time_t started;
@@ -2515,13 +3675,17 @@ static int security_dialog(void)
     static pid_t running;
     static char program[PATH_MAX];
     const char *shell = getenv("WIN4WINE_SHELL");
-    if (!shell || strcmp(shell, "win2k")) return 0;
+    const int later = shell && (!strcmp(shell, "win7") || !strcmp(shell, "vista"));
+    if (!shell || (!later && strcmp(shell, "win2k"))) return 0;
+    /* Only Windows 2000 and NT have it; the others of that shell: Task Manager. */
+    const char *version = getenv("WIN4WINE_SHELL_VERSION");
+    if (!later && version && *version && strncmp(version, "nt", 2)) return 0;
     if (!program[0])
     {
         ssize_t n = readlink("/proc/self/exe", program, sizeof(program) - 32);
         char *slash = n > 0 ? memrchr(program, '/', n) : NULL;
         if (!slash) return 0;
-        strcpy(slash + 1, "win2k-security");
+        strcpy(slash + 1, later ? "w7-security" : "win2k-security");
     }
     if (access(program, X_OK)) return 0;
     /* The WM ignores SIGCHLD: an ended dialog is gone at once. */
@@ -2534,11 +3698,57 @@ static int security_dialog(void)
     {
         signal(SIGCHLD, SIG_DFL);
         setsid();
-        execl(program, program, "--ipc", ipc, "--logon-time", since, (char *)NULL);
+        if (later) execl(program, program, "--ipc", ipc, (char *)NULL);
+        else execl(program, program, "--ipc", ipc, "--logon-time", since, (char *)NULL);
         _exit(127);
     }
     running = pid;
     return 1;
+}
+
+/* An open menu of a Linux program holds the keyboard, and the grab of the Print
+ * Screen key above it does not count then. XInput 2's raw events come to the
+ * root window whoever holds it; the grab stays, for no program to get the key too. */
+static uint8_t raw_keys; /* XInput's opcode, once the raw events are asked for */
+
+static void select_raw_keys(void)
+{
+#ifdef HAVE_XINPUT
+    const xcb_query_extension_reply_t *input = xcb_get_extension_data(conn, &xcb_input_id);
+    xcb_input_xi_query_version_reply_t *version;
+    struct
+    {
+        xcb_input_event_mask_t head;
+        uint32_t mask;
+    } events = {{XCB_INPUT_DEVICE_ALL_MASTER, 1}, XCB_INPUT_XI_EVENT_MASK_RAW_KEY_PRESS};
+    xcb_generic_error_t *error;
+
+    if (!input || !input->present) return;
+    /* From 2.1 on a grab does not hold them back. */
+    version = REPLY(input_xi_query_version, xcb_input_xi_query_version(conn, 2, 2));
+    if (!version || version->major_version < 2 || (version->major_version == 2 && version->minor_version < 1))
+    {
+        free(version);
+        return;
+    }
+    free(version);
+    if ((error = xcb_request_check(conn, xcb_input_xi_select_events_checked(conn, root, 1, &events.head)))) free(error);
+    else raw_keys = input->major_opcode;
+#endif
+}
+
+static void raw_event(const xcb_ge_generic_event_t *ev)
+{
+#ifdef HAVE_XINPUT
+    const xcb_input_raw_key_press_event_t *e = (const void *)ev;
+    if (!raw_keys || ev->extension != raw_keys || ev->event_type != XCB_INPUT_RAW_KEY_PRESS) return;
+    if (!print_code || e->detail != print_code || e->flags & XCB_INPUT_KEY_EVENT_FLAGS_KEY_REPEAT) return;
+    xcb_query_pointer_reply_t *keys = REPLY(query_pointer, xcb_query_pointer(conn, root));
+    print_screen(keys && keys->mask & XCB_MOD_MASK_1);
+    free(keys);
+#else
+    (void)ev;
+#endif
 }
 
 /* Publish native geometry from the cache, without X round trips. */
@@ -2551,9 +3761,11 @@ static void write_geometry(void)
         struct client *c = clients[i];
         /* In full screen, where its frame stays: the rectangle without it. */
         const int *g = c->fullscreen ? c->fullscreen_restore : c->geometry;
-        if (c->kind == KIND_NORMAL && !c->hwnd)
-            text_printf(&t, "%x %d %d %d %d %d %d %d %d %d\n", c->id, g[0], g[1], g[2], g[3], c->has_restore, area[0],
-                        area[1], area[2], area[3]);
+        int area[4];
+        if (c->kind != KIND_NORMAL || c->hwnd) continue;
+        area_for(c, area);
+        text_printf(&t, "%x %d %d %d %d %d %d %d %d %d%s\n", c->id, g[0], g[1], g[2], g[3], c->has_restore, area[0],
+                    area[1], area[2], area[3], windows1() && fixed_size(c) ? " fixed" : "");
     }
     if (!same_text(t.data, previous_geometry))
     {
@@ -2921,9 +4133,29 @@ static void update_icons(struct client *c)
     }
 }
 
+/* "End Now" in "End Program" for the Linux window C (kill XID PID, from
+ * bridge-wm/hung.c): end its process, if that is still the process that
+ * pids.tsv gave the proxy. Asked anew, as the number of a process that ended
+ * may be another one's by now. Never a Wine window's (the caller), init or
+ * this process. */
+static void kill_process(struct client *c, const char *expected)
+{
+    long long wanted;
+    uint32_t pid;
+    if (!parse_int(expected, 10, &wanted) || wanted <= 1 || wanted > INT32_MAX) return;
+    pid = client_pid(c->id);
+    if (pid != wanted || (pid_t)pid == getpid() || (pid_t)pid == getppid())
+    {
+        fprintf(stderr, "wm: kill %x: process %lld is not its process (%u), or is the session's\n", c->id, wanted, pid);
+        return;
+    }
+    fprintf(stderr, "wm: kill %x: process %u\n", c->id, pid);
+    if (kill((pid_t)pid, SIGKILL)) perror("wm: kill");
+}
+
 static void snapshot(void)
 {
-    struct text lines = {0}, classes = {0}, owners = {0};
+    struct text lines = {0}, classes = {0}, owners = {0}, pids = {0};
     xcb_window_t focused = input_focus(), focused_id;
     /* An XP menu can take focus without changing the EWMH active client.
      * Do not keep stealing Win32 foreground from that menu back to a proxy. */
@@ -2933,6 +4165,7 @@ static void snapshot(void)
     text_add(&lines, "", 0);
     text_add(&classes, "", 0);
     text_add(&owners, "", 0);
+    text_add(&pids, "", 0);
     for (int i = 0; i < client_count; i++)
     {
         struct client *c = clients[i];
@@ -2945,13 +4178,26 @@ static void snapshot(void)
             update_icons(c);
             c->icon_dirty = 0;
         }
-        text_printf(&lines, "%x\t%d\t%d\t%s\n", c->id, c->hidden, c->id == active && c->id == focused_id, c->title);
+        text_printf(&lines, "%x\t%d\t%d\t%d\t%s\n", c->id, c->hidden, c->id == active && c->id == focused_id,
+                    c->decorated, c->title);
         text_printf(&classes, "%x\t%s\n", c->id, c->wm_class);
+        if (c->pid < 0) c->pid = client_pid(c->id);
+        text_printf(&pids, "%x\t%d\n", c->id, c->pid);
+    }
+    if (!same_text(pids.data, previous_pids))
+    {
+        write_ipc("pids.tmp", "pids.tsv", pids.data, pids.length);
+        replace_text(&previous_pids, pids.data);
     }
     if (!same_text(classes.data, previous_classes))
     {
         write_ipc("classes.tmp", "classes.tsv", classes.data, classes.length);
         replace_text(&previous_classes, classes.data);
+    }
+    if (!same_text(pids.data, previous_pids))
+    {
+        write_ipc("pids.tmp", "pids.tsv", pids.data, pids.length);
+        replace_text(&previous_pids, pids.data);
     }
     /* Before windows.tsv, which the proxy reads it with. */
     if (!same_text(owners.data, previous_owners))
@@ -2967,6 +4213,7 @@ static void snapshot(void)
     free(lines.data);
     free(classes.data);
     free(owners.data);
+    free(pids.data);
 }
 
 /* Python's int(TEXT, BASE) for one whitespace-free field */
@@ -3127,7 +4374,8 @@ static void sync_frames(void)
                 if (!native->framed)
                 {
                     int nx = native->geometry[0], ny = native->geometry[1];
-                    int nwidth = native->geometry[2], nheight = native->geometry[3], width, height, x, y;
+                    int nwidth = native->geometry[2], nheight = native->geometry[3], width, height, x, y, area[4];
+                    area_at(native->owner || positioned(native) ? native->geometry : NULL, area);
                     fit(native, left + right, top + bottom, &width, &height);
                     if (width != nwidth || height != nheight)
                     {
@@ -3161,12 +4409,14 @@ static void sync_frames(void)
                 {
                     memcpy(native->extents, extents, sizeof(extents));
                     native->has_extents = 1;
-                    set_property(native->id, A._NET_FRAME_EXTENTS, XCB_ATOM_CARDINAL, (const uint32_t *)extents, 4);
+                    tell_extents(native);
                 }
                 if (maximized && native->has_restore)
                 {
                     const struct frame_line *clip = frame_by_native(lines, line_count, native->id, 2);
                     int bx = clip ? clip->clip[0] : 0, by = clip ? clip->clip[1] : 0;
+                    int area[4];
+                    area_for(native, area);
                     int wanted[4] = {area[0] + left - bx, area[1] + top - by,
                                      area[2] - left - right + 2 * bx, area[3] - top - bottom + 2 * by};
                     if (wanted[2] < 1) wanted[2] = 1;
@@ -3203,6 +4453,9 @@ static void sync_frames(void)
             GROW(frames, frame_count, frame_capacity);
             frames[frame_count].frame = found[i].frame;
             frames[frame_count++].native = found[i].native;
+            /* the compositor moves the two as one when they open, close or go to the taskbar */
+            xcb_change_property(conn, XCB_PROP_MODE_REPLACE, found[i].frame, A._WIN4WINE_NATIVE, XCB_ATOM_WINDOW, 32, 1,
+                                &found[i].native);
         }
         restack();
     }
@@ -3244,6 +4497,7 @@ static void frame_moves(struct client *frame, const struct values *values)
 static void follow_frame(xcb_window_t frame_id, const struct values *values)
 {
     struct client *native = find_client(frame_native(frame_id)), *frame = find_client(frame_id);
+    if (settle_until) return;
     if (!native || !frame || native->hidden || native->has_restore || native->fullscreen || !native->has_extents)
         return;
     int left = native->extents[0], right = native->extents[1], top = native->extents[2], bottom = native->extents[3];
@@ -3279,6 +4533,19 @@ static void follow_native(xcb_window_t native_id)
         configure_rect(frame, wanted[0], wanted[1], wanted[2], wanted[3]);
         add_followed(native, native->geometry);
     }
+}
+
+/* Ends the time after a monitor change (settle_until): the frames that are still
+ * elsewhere go to their windows. The time to wait at most, WAIT if none runs. */
+static int check_settled(int wait)
+{
+    int64_t left;
+    if (!settle_until) return wait;
+    if ((left = settle_until - now_ms()) > 0) return wait < 0 || left < wait ? (int)left : wait;
+    settle_until = 0;
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->kind == KIND_NORMAL && !clients[i]->hwnd) follow_native(clients[i]->id);
+    return wait;
 }
 
 /* PID-SEQUENCE.cmd: in the order each proxy wrote them (9 before 10). */
@@ -3365,11 +4632,12 @@ static void commands(void)
         if (!strcmp(op, "switch") && c && c->kind == KIND_NORMAL)
         {
             /* Alt+Tab chose this window, which may also be a Wine one. */
-            focus(c->id);
+            focus_chosen(c->id);
         }
         else if (c && c->kind == KIND_NORMAL && !c->hwnd)
         {
-            if (!strcmp(op, "geometry") && n == 6 && !c->fullscreen)
+            if (!strcmp(op, "geometry") && settle_until) {}
+            else if (!strcmp(op, "geometry") && n == 6 && !c->fullscreen)
             {
                 long long g[4];
                 int ok = 1;
@@ -3389,10 +4657,16 @@ static void commands(void)
                 }
             }
             else if (!strcmp(op, "restore")) maximize(c->id, 1);
-            else if (!strcmp(op, "activate")) focus(c->id);
+            else if (!strcmp(op, "activate")) focus_chosen(c->id);
             else if (!strcmp(op, "show")) { if (c->hidden) unhide(c); }
-            else if (!strcmp(op, "minimize")) minimize(c->id);
+            else if (!strcmp(op, "minimize"))
+            {
+                if (!c->hidden) expect_echo(c->id, 1);
+                minimize(c->id);
+            }
             else if (!strcmp(op, "close")) close_window(c->id);
+            else if (!strcmp(op, "kill") && n == 3) kill_process(c, fields[2]);
+            else if (!strcmp(op, "kill")) kill_client(c);
             else if (!strcmp(op, "maximize")) maximize(c->id, 0);
         }
         free(text);
@@ -3432,15 +4706,92 @@ static int changes_bridge(xcb_generic_event_t *e)
             return c->kind == KIND_NORMAL && !c->has_restore ? 1 : 2;
         }
     }
+    if (type == XCB_PROPERTY_NOTIFY)
+    {
+        /* The proxy's files tell nothing of the root's properties (mostly
+         * written here), and of a Wine window only that it is one. Wine
+         * writes WM_NORMAL_HINTS at each step of a window drag. */
+        xcb_property_notify_event_t *notify = (xcb_property_notify_event_t *)e;
+        if (notify->window == root) return 0;
+        c = find_client(notify->window);
+        if (c && c->hwnd && c->kind == KIND_NORMAL && notify->atom != A._WIN4WINE_HWND &&
+            notify->atom != A._WIN4WINE_CLASS && notify->atom != A._NET_WM_WINDOW_TYPE)
+            return 0;
+    }
     return 2;
+}
+
+static void screen_changed(void)
+{
+    workarea();
+    rescue_windows();
+    for (int i = 0; i < client_count; i++)
+        if (clients[i]->fullscreen) fit_fullscreen(clients[i]);
+}
+
+/* Fcitx5 before 5.1.13 (Debian 13 has 5.1.12) can leave an X event in its queue
+ * until the next one comes: a Wine program that got the focus asked it for an
+ * input context (XCreateIC) and hung until another program talked to it. So
+ * shortly after the focus changed it gets a message that means nothing. */
+#define WAKE_SOON 150
+#define WAKE_AGAIN 1000
+static int64_t wake_soon, wake_again;
+
+static void focus_changed(void)
+{
+    int64_t now = now_ms();
+    if (!wake_soon) wake_soon = now + WAKE_SOON;
+    wake_again = now + WAKE_AGAIN;
+}
+
+/* Sends it when it is due; the time to wait at most, WAIT if nothing is due. */
+static int wake_input_method(int wait)
+{
+    static xcb_atom_t server;
+    int64_t now, next;
+    if (!wake_again) return wait;
+    now = now_ms();
+    if ((wake_soon && now >= wake_soon) || now >= wake_again)
+    {
+        xcb_get_selection_owner_reply_t *reply;
+        if (!server)
+        {
+            static const char name[] = "@server=fcitx";
+            xcb_intern_atom_reply_t *atom =
+                xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0, sizeof(name) - 1, name), NULL);
+            if (atom) server = atom->atom;
+            free(atom);
+        }
+        reply = xcb_get_selection_owner_reply(conn, xcb_get_selection_owner(conn, server), NULL);
+        if (reply && reply->owner)
+        {
+            xcb_client_message_event_t event = {.response_type = XCB_CLIENT_MESSAGE, .format = 32,
+                                                .window = reply->owner, .type = A._WIN4WINE_WAKE};
+            xcb_send_event(conn, 0, reply->owner, 0, (const char *)&event);
+        }
+        free(reply);
+        if (now >= wake_again) wake_again = 0;
+        wake_soon = 0;
+    }
+    if (!(next = wake_soon ? wake_soon : wake_again)) return wait;
+    return wait < 0 || next - now < wait ? (int)(next - now) : wait;
 }
 
 static void handle_event(xcb_generic_event_t *ev)
 {
     uint8_t type = ev->response_type & 0x7f;
     int send_event = ev->response_type & 0x80;
+    /* Monitors can change without the size of the whole screen */
+    if (randr_event && type == randr_event + XCB_RANDR_SCREEN_CHANGE_NOTIFY)
+    {
+        screen_changed();
+        return;
+    }
     switch (type)
     {
+    case XCB_GE_GENERIC:
+        raw_event((xcb_ge_generic_event_t *)ev);
+        break;
     case XCB_MAP_REQUEST:
         manage(((xcb_map_request_event_t *)ev)->window);
         break;
@@ -3482,6 +4833,7 @@ static void handle_event(xcb_generic_event_t *ev)
                 restack();
             }
         }
+        if (e->override_redirect && band_of(e->window) > 0) restack();
         c = find_client(e->window);
         if (c && (c->kind == KIND_POPUP || (c->kind == KIND_NORMAL && active == e->window)))
         {
@@ -3514,6 +4866,8 @@ static void handle_event(xcb_generic_event_t *ev)
         if (e->value_mask & XCB_CONFIG_WINDOW_SIBLING) set_value(&values, XCB_CONFIG_WINDOW_SIBLING, e->sibling);
         if (e->value_mask & XCB_CONFIG_WINDOW_STACK_MODE)
             set_value(&values, XCB_CONFIG_WINDOW_STACK_MODE, e->stack_mode);
+        /* with restack() below one step for everyone else, which ends the grab */
+        if (e->value_mask & (XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE)) xcb_grab_server(conn);
         if (c && c->fullscreen)
         {
             /* A client in full screen keeps covering the screen; it is told so. */
@@ -3561,6 +4915,11 @@ static void handle_event(xcb_generic_event_t *ev)
         list_remove(unmanaged, &unmanaged_count, e->window);
         if (lock_window && e->window == lock_window) lock_gone();
         c = find_client(e->window);
+        /* From before the WM showed the client again: its own unmap, when the
+         * user restored the window just after minimizing it. Taken for the
+         * client's withdrawal, the window lost its frame and its task. */
+        if (c && !send_event && c->kind == KIND_NORMAL && !c->hidden &&
+            (int)(ev->full_sequence - c->map_sequence) < 0) break;
         /* A minimized client that withdraws itself sends only the synthetic
          * UnmapNotify (XWithdrawWindow); Wine 11 restores a minimized window
          * this way and maps it again once WM_STATE is gone. */
@@ -3595,7 +4954,18 @@ static void handle_event(xcb_generic_event_t *ev)
         if (!c) break;
         if (e->atom == A._NET_WM_ICON || e->atom == XCB_ATOM_WM_HINTS) c->icon_dirty = 1;
         refresh(c, e->atom ? e->atom : (xcb_atom_t)-1);
-        if (e->atom == A._WIN4WINE_CLASS || e->atom == A._NET_WM_WINDOW_TYPE) c->kind = window_kind(e->window, &c->show_desktop);
+        if (e->atom == A._WIN4WINE_CLASS || e->atom == A._NET_WM_WINDOW_TYPE) update_kind(c);
+        if (e->atom == A._WIN4WINE_BAND)
+        {
+            update_band(c);
+            restack();
+        }
+        if (e->atom == A._WIN4WINE_BEHIND)
+        {
+            update_kind(c);
+            if (!c->behind && !c->hidden) configure_stack(c->id, XCB_STACK_MODE_ABOVE);
+            restack();
+        }
         if (e->atom == A._WIN4WINE_CLASS || e->atom == A._WIN4WINE_HWND) update_redirect(c);
         if (c->kind == KIND_PROXY && !is_frame(e->window)) xcb_unmap_window(conn, e->window);
         if (c->kind == KIND_DOCK || e->atom == A._WIN4WINE_CLASS || e->atom == A._NET_WM_WINDOW_TYPE) workarea();
@@ -3604,65 +4974,27 @@ static void handle_event(xcb_generic_event_t *ev)
     case XCB_BUTTON_PRESS:
     {
         xcb_button_press_event_t *e = (void *)ev;
-        if (e->state & XCB_MOD_MASK_1 && e->event == root && e->child)
-        {
-            struct client *child = find_client(e->child);
-            if (child && child->kind == KIND_NORMAL)
-            {
-                focus(e->child);
-                xcb_get_geometry_reply_t *g = get_geometry(e->child);
-                if (g)
-                {
-                    drag.active = 1;
-                    drag.window = e->child;
-                    drag.button = e->detail;
-                    drag.px = e->root_x;
-                    drag.py = e->root_y;
-                    drag.x = g->x;
-                    drag.y = g->y;
-                    drag.width = g->width;
-                    drag.height = g->height;
-                    free(g);
-                }
-            }
-        }
-        else
-        {
-            struct client *c = find_client(e->event);
-            if (c && (c->kind == KIND_DESKTOP || c->kind == KIND_DOCK)) focus_shell(e->event, e->time);
-            else focus(e->event);
-            xcb_allow_events(conn, XCB_ALLOW_REPLAY_POINTER, XCB_CURRENT_TIME);
-        }
+        struct client *c = find_client(e->event);
+        left_shell.until = 0;
+        if (c && (c->kind == KIND_DESKTOP || c->kind == KIND_DOCK)) focus_shell(e->event, e->time);
+        else if (focused_in_front(e->event)) ping(c);
+        else focus_chosen(e->event);
+        xcb_allow_events(conn, XCB_ALLOW_REPLAY_POINTER, XCB_CURRENT_TIME);
         break;
     }
-    case XCB_MOTION_NOTIFY:
-    {
-        xcb_motion_notify_event_t *e = (void *)ev;
-        if (!drag.active) break;
-        int dx = e->root_x - drag.px, dy = e->root_y - drag.py;
-        struct values values = {0};
-        if (drag.button == 1)
-        {
-            set_value(&values, XCB_CONFIG_WINDOW_X, drag.x + dx);
-            set_value(&values, XCB_CONFIG_WINDOW_Y, drag.y + dy);
-        }
-        else
-        {
-            set_value(&values, XCB_CONFIG_WINDOW_WIDTH, drag.width + dx > 64 ? drag.width + dx : 64);
-            set_value(&values, XCB_CONFIG_WINDOW_HEIGHT, drag.height + dy > 32 ? drag.height + dy : 32);
-        }
-        configure_window(drag.window, &values);
-        break;
-    }
-    case XCB_BUTTON_RELEASE:
-        drag.active = 0;
-        break;
     case XCB_KEY_PRESS:
     case XCB_KEY_RELEASE:
     {
         xcb_key_press_event_t *e = (void *)ev;
         const char *script = type == XCB_KEY_PRESS ? volume_script(e->detail) : NULL;
+        const char *brightness = type == XCB_KEY_PRESS ? brightness_argument(e->detail) : NULL;
+        if (type == XCB_KEY_PRESS) left_shell.until = 0;
         if (script) volume_key(script);
+        else if (brightness) brightness_key(brightness);
+        else if (print_code && e->detail == print_code)
+        {
+            if (type == XCB_KEY_PRESS && !raw_keys) print_screen(e->state & XCB_MOD_MASK_1);
+        }
         else if (shell_combo_active)
         {
             /* The WM holds the keyboard until the Windows key is released;
@@ -3671,7 +5003,8 @@ static void handle_event(xcb_generic_event_t *ev)
         }
         /* Ctrl+Shift+Esc and Ctrl+Alt+Del: Task Manager (the proxy), whatever
          * has the keyboard, as Windows does; nothing in Wine takes them.
-         * Windows 2000's Ctrl+Alt+Del opens its security dialog instead. */
+         * Windows 2000's, Vista's and later's Ctrl+Alt+Del opens their security
+         * options instead. */
         else if (type == XCB_KEY_PRESS && !switching && delete_code && e->detail == delete_code &&
                  (e->state & (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1)) == (XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1) &&
                  security_dialog())
@@ -3687,11 +5020,12 @@ static void handle_event(xcb_generic_event_t *ev)
             shell_key(e);
         else if (type == XCB_KEY_PRESS && e->state & XCB_MOD_MASK_4 && is_lock_key(e->detail, e->state))
         {
-            /* Wine gets the key too (and drops it, patch 0233): it saw the
+            /* Wine gets the key too (and drops it, patch 0239): it saw the
              * Windows key go down, and would open the Start menu for it alone. */
             request_lock();
             xcb_allow_events(conn, XCB_ALLOW_REPLAY_KEYBOARD, e->time);
         }
+        else if (type == XCB_KEY_PRESS && window_key(e)) ;
         else if (switching) switch_event(type, e->detail, e->state);
         else if (type == XCB_KEY_PRESS && e->detail == f4_code)
         {
@@ -3706,10 +5040,14 @@ static void handle_event(xcb_generic_event_t *ev)
         else if (type == XCB_KEY_PRESS && e->detail == tab_code) switch_key(e->state & XCB_MOD_MASK_SHIFT);
         break;
     }
+    case XCB_FOCUS_OUT:
+        focus_changed();
+        break;
     case XCB_FOCUS_IN:
     {
         xcb_focus_in_event_t *e = (void *)ev;
         struct client *c = find_client(e->event);
+        focus_changed();
         if (e->mode == NOTIFY_NORMAL && e->detail != NOTIFY_POINTER && e->detail != NOTIFY_POINTER_ROOT &&
             e->detail != NOTIFY_DETAIL_NONE && c)
         {
@@ -3730,9 +5068,7 @@ static void handle_event(xcb_generic_event_t *ev)
         struct client *c;
         if (e->window == root)
         {
-            workarea();
-            for (int i = 0; i < client_count; i++)
-                if (clients[i]->fullscreen) fit_fullscreen(clients[i]);
+            screen_changed();
         }
         else if (!send_event && (c = find_client(e->window)))
         {
@@ -3766,8 +5102,26 @@ static void handle_event(xcb_generic_event_t *ev)
         {
             if (values[0] == A._NET_WM_PING && e->window == root) answered(values[2]);
         }
-        else if (e->type == A._NET_ACTIVE_WINDOW) focus(e->window);
+        else if (e->type == A._NET_ACTIVE_WINDOW)
+        {
+            struct client *native = c && c->kind == KIND_PROXY ? find_client(frame_native(c->id)) : NULL;
+            /* Wine asks for a frame that it has restored; the user minimized
+             * the window meanwhile, which the proxy has yet to follow. */
+            if (!native || !native->hidden || now_ms() >= c->minimize_echo)
+            {
+                if (native) focus_chosen(e->window); /* the frame was clicked */
+                /* Again, since Wine has made the taskbar its foreground window. */
+                else if (left_the_shell(c)) focus(left_shell.window);
+                else focus(e->window);
+            }
+        }
         else if (e->type == A._NET_CLOSE_WINDOW) close_window(e->window);
+        else if (e->type == A._NET_WM_MOVERESIZE) move_resize(c, values[2]);
+        else if (e->type == A._GTK_SHOW_WINDOW_MENU)
+        {
+            if (c && c->kind == KIND_NORMAL && native_frame(c->id))
+                write_shell_keys("menu", (int[]){c->id, values[1], values[2]}, 3);
+        }
         else if (e->type == A.WM_CHANGE_STATE && values[0] == 3)
         {
             if (c && c->kind == KIND_PROXY)
@@ -3775,10 +5129,14 @@ static void handle_event(xcb_generic_event_t *ev)
                 /* A frame minimized in Win32 (the proxy follows its client,
                  * or a program minimized it): its client goes with it. */
                 struct client *native = find_client(frame_native(e->window));
-                if (native && !native->hidden) minimize(native->id);
+                if (!is_echo(&c->minimize_echo) && native && !native->hidden) minimize(native->id);
                 if (is_frame(e->window)) frame_state(c, 3, 1);
             }
-            else if (c) minimize(e->window);
+            else if (c)
+            {
+                if (!c->hidden) expect_echo(c->id, 1);
+                minimize(e->window);
+            }
         }
         else if (e->type == A._NET_WM_STATE && c)
         {
@@ -3843,56 +5201,6 @@ static void handle_event(xcb_generic_event_t *ev)
 }
 
 /* ---- Startup and the main loop ------------------------------------------ */
-
-/* Hide GTK header-bar window buttons; the Win32 frame already has them.
- *
- * Only claims an unowned XSETTINGS selection, so an existing settings
- * daemon keeps control. GTK falls back to its defaults for other keys. */
-static void own_xsettings(void)
-{
-    char name[32];
-    xcb_atom_t selection;
-    xcb_get_selection_owner_reply_t *owner;
-    static const uint8_t settings[] = {
-        0, 0, 0, 0,                   /* byte order (LSB first), padding */
-        0, 0, 0, 0,                   /* serial */
-        1, 0, 0, 0,                   /* one setting */
-        1, 0, 20, 0,                  /* a string named ... (20 bytes) */
-        'G', 't', 'k', '/', 'D', 'e', 'c', 'o', 'r', 'a', 't', 'i', 'o', 'n', 'L', 'a', 'y', 'o', 'u', 't',
-        0, 0, 0, 0,                   /* its serial */
-        1, 0, 0, 0,                   /* value length */
-        ':', 0, 0, 0,
-    };
-    snprintf(name, sizeof(name), "_XSETTINGS_S%d", screen_number);
-    selection = intern(name);
-    owner = REPLY(get_selection_owner, xcb_get_selection_owner(conn, selection));
-    if (!owner || owner->owner != XCB_NONE)
-    {
-        free(owner);
-        return;
-    }
-    free(owner);
-    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, support, A._XSETTINGS_SETTINGS, A._XSETTINGS_SETTINGS, 8,
-                        sizeof(settings), settings);
-    xcb_set_selection_owner(conn, support, selection, XCB_CURRENT_TIME);
-    owner = REPLY(get_selection_owner, xcb_get_selection_owner(conn, selection));
-    if (!owner || owner->owner != support)
-    {
-        free(owner);
-        return;
-    }
-    free(owner);
-    xcb_client_message_event_t e = {0};
-    e.response_type = XCB_CLIENT_MESSAGE;
-    e.format = 32;
-    e.window = root;
-    e.type = A.MANAGER;
-    e.data.data32[0] = XCB_CURRENT_TIME;
-    e.data.data32[1] = selection;
-    e.data.data32[2] = support;
-    send_event(root, XCB_EVENT_MASK_STRUCTURE_NOTIFY, &e, sizeof(e));
-    xcb_flush(conn);
-}
 
 static void fail(const char *message)
 {
@@ -3962,19 +5270,22 @@ static void setup_wm(void)
             A._NET_WM_STATE, A._NET_WM_STATE_HIDDEN, A._NET_WM_STATE_MAXIMIZED_VERT,
             A._NET_WM_STATE_MAXIMIZED_HORZ, A._NET_WM_STATE_ABOVE, A._NET_WM_STATE_FULLSCREEN, A._NET_WM_WINDOW_TYPE,
             A._NET_WM_WINDOW_TYPE_DESKTOP, A._NET_WM_WINDOW_TYPE_DOCK, A._NET_WM_ICON, A._NET_FRAME_EXTENTS,
-            A._NET_CLOSE_WINDOW, A._NET_WM_STRUT, A._NET_WM_STRUT_PARTIAL,
+            A._NET_CLOSE_WINDOW, A._NET_WM_STRUT, A._NET_WM_STRUT_PARTIAL, A._NET_WM_MOVERESIZE,
+            A._GTK_SHOW_WINDOW_MENU,
         };
         set_property(root, A._NET_SUPPORTED, XCB_ATOM_ATOM, supported, ARRAY_SIZE(supported));
     }
     set_one(root, A._NET_NUMBER_OF_DESKTOPS, XCB_ATOM_CARDINAL, 1);
     set_one(root, A._NET_CURRENT_DESKTOP, XCB_ATOM_CARDINAL, 0);
-    own_xsettings();
     load_keymap();
     tab_code = keysym_to_keycode(XK_Tab);
     escape_code = keysym_to_keycode(XK_Escape);
     delete_code = keysym_to_keycode(XK_Delete);
     f4_code = keysym_to_keycode(XK_F4);
     l_code = keysym_to_keycode(XK_l);
+    /* Alt+Print is SysRq on the same key, in the second column. */
+    if (!(print_code = keysym_to_keycode(XK_Print))) print_code = keysym_to_keycode(XK_Sys_Req);
+    select_raw_keys();
     {
         xcb_get_modifier_mapping_reply_t *r = REPLY(get_modifier_mapping, xcb_get_modifier_mapping(conn));
         if (r)
@@ -3991,14 +5302,17 @@ static void setup_wm(void)
     {
         grab_key(tab_code, XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
         grab_key(tab_code, XCB_MOD_MASK_1 | XCB_MOD_MASK_SHIFT | locks[i], XCB_GRAB_MODE_ASYNC);
-        for (uint8_t button = 1; button <= 3; button += 2)
-            xcb_grab_button(conn, 0, root,
-                            XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
-                                XCB_EVENT_MASK_POINTER_MOTION,
-                            XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_NONE, XCB_NONE, button,
-                            XCB_MOD_MASK_1 | locks[i]);
         grab_key(f4_code, XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
         if (l_code) grab_key(l_code, XCB_MOD_MASK_4 | locks[i], XCB_GRAB_MODE_SYNC);
+        for (size_t k = 0; k < ARRAY_SIZE(window_keys); k++)
+        {
+            const char *version = getenv("WIN4WINE_SHELL_VERSION");
+            if (window_keys[k].windows2 && (!version || strcmp(version, "win211"))) continue;
+            if ((window_keys[k].code = keysym_to_keycode(window_keys[k].keysym)))
+                grab_key(window_keys[k].code, XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_SYNC);
+        }
+        if (print_code) grab_key(print_code, locks[i], XCB_GRAB_MODE_ASYNC);
+        if (print_code) grab_key(print_code, XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
         /* Task Manager's keys (Ctrl+Alt+Del, Ctrl+Shift+Esc) */
         if (delete_code) grab_key(delete_code, XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | locks[i], XCB_GRAB_MODE_ASYNC);
         grab_key(escape_code, XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_SHIFT | locks[i], XCB_GRAB_MODE_ASYNC);
@@ -4013,12 +5327,21 @@ static void setup_wm(void)
     for (int i = 0; i < super_count; i++) grab_key(super_codes[i], XCB_MOD_MASK_ANY, XCB_GRAB_MODE_SYNC);
     for (size_t i = 0; i < ARRAY_SIZE(locks); i++)
         grab_key(escape_code, XCB_MOD_MASK_CONTROL | locks[i], XCB_GRAB_MODE_SYNC);
+    /* Print Screen: the screen to the clipboard (screenshot below); the key goes on to Wine. */
     for (size_t i = 0; i < ARRAY_SIZE(volume_keys); i++)
     {
         xcb_keycode_t code = keysym_to_keycode(volume_keys[i].keysym);
         if (!code) continue;
         volume_codes[volume_count].code = code;
         volume_codes[volume_count++].script = volume_keys[i].script;
+        grab_key(code, XCB_MOD_MASK_ANY, XCB_GRAB_MODE_ASYNC);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(brightness_keys); i++)
+    {
+        xcb_keycode_t code = keysym_to_keycode(brightness_keys[i].keysym);
+        if (!code) continue;
+        brightness_codes[brightness_count].code = code;
+        brightness_codes[brightness_count++].argument = brightness_keys[i].argument;
         grab_key(code, XCB_MOD_MASK_ANY, XCB_GRAB_MODE_ASYNC);
     }
     /* The work area before any client asks for it */
@@ -4061,6 +5384,15 @@ static void setup_wm(void)
         else if (n == 0) free(tree);
     }
     workarea();
+    {
+        const xcb_query_extension_reply_t *randr = xcb_get_extension_data(conn, &xcb_randr_id);
+        if (randr && randr->present)
+        {
+            randr_event = randr->first_event;
+            xcb_randr_select_input(conn, root, XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
+            rescue_windows(); /* notes the monitors there are */
+        }
+    }
 }
 
 static void on_signal(int number)
@@ -4110,6 +5442,7 @@ static void run(void)
             {
                 xerror = 0;
                 handle_event(e);
+                forget_asked(0, 0);
                 int level = changes_bridge(e);
                 if (xerror) level = 2; /* A client may disappear between any two requests. */
                 if (level > dirty) dirty = level;
@@ -4145,7 +5478,7 @@ static void run(void)
             }
             dirty = 0;
         }
-        int wait = check_pings();
+        int wait = check_drag(check_settled(wake_input_method(check_cloaked(check_pings()))));
         xcb_flush(conn);
         if ((next = xcb_poll_for_event(conn))) continue; /* Replies to this pass queued more events. */
         if (xcb_connection_has_error(conn)) fail("X connection lost");
