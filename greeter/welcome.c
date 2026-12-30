@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include "welcome.h"
 
+#include <fcntl.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
 #include <pwd.h>
@@ -423,13 +424,62 @@ static Bitmap *bitmap(Assets *a, int number, int key, gboolean alpha, gboolean d
     return assets_bitmap(a, MODULE_LOGONUI, RES_NUMBER(number), key, alpha, dimmed);
 }
 
+/* What User Accounts writes to WELCOME_SHARED (xp-explorer/helpers/useraccounts.c):
+ * a 24-bit bitmap of this side. */
+#define CHOSEN_SIDE 48
+#define CHOSEN_BYTES (54 + CHOSEN_SIDE * CHOSEN_SIDE * 3)
+
+static guint32 little(const guint8 *at, int bytes)
+{
+    guint32 value = 0;
+    while (bytes--)
+        value = value << 8 | at[bytes];
+    return value;
+}
+
+/* The CHOSEN_BYTES of PATH, a file of WELCOME_SHARED (to be freed), or NULL.
+ * Every user may write there, and this is read before anyone has logged on: only
+ * a file of the account it is named after counts, and only the one kind of
+ * bitmap, as the root helper checks it (session/account-root.c is_picture). It
+ * is checked as it is read, so that nothing can take its place in between. */
+static guint8 *chosen_picture(const char *path)
+{
+    char *name = g_path_get_basename(path);
+    struct passwd *entry = getpwnam(name);
+    struct stat found;
+    guint8 *data = g_malloc(CHOSEN_BYTES + 1);
+    gsize length = 0;
+    gssize n;
+    int fd = entry ? open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
+
+    g_free(name);
+    if (fd >= 0) {
+        if (!fstat(fd, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid)
+            while (length <= CHOSEN_BYTES && (n = read(fd, data + length, CHOSEN_BYTES + 1 - length)) > 0)
+                length += n;
+        close(fd);
+    }
+    if (length == CHOSEN_BYTES && data[0] == 'B' && data[1] == 'M' && little(data + 2, 4) == CHOSEN_BYTES &&
+        little(data + 10, 4) == 54 && little(data + 14, 4) == 40 && little(data + 18, 4) == CHOSEN_SIDE &&
+        little(data + 22, 4) == CHOSEN_SIDE && little(data + 26, 2) == 1 && little(data + 28, 2) == 24 &&
+        little(data + 30, 4) == 0)
+        return data;
+    g_free(data);
+    return NULL;
+}
+
 Bitmap *assets_picture(Assets *a, const char *path, gboolean dimmed)
 {
     char *cached = g_strdup_printf("picture %s %d", path, dimmed), *data = NULL;
     gsize size;
     Bitmap *b = g_hash_table_lookup(a->bitmaps, cached);
 
-    if (b || !g_file_get_contents(path, &data, &size, NULL)) {
+    if (!b && g_str_has_prefix(path, WELCOME_SHARED "/")) {
+        data = (char *)chosen_picture(path);
+        size = CHOSEN_BYTES;
+    } else if (!b)
+        g_file_get_contents(path, &data, &size, NULL);
+    if (!data) {
         g_free(cached);
         return b;
     }
@@ -979,11 +1029,12 @@ int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, co
 
 char *welcome_chosen_picture(const char *name)
 {
-    struct passwd *entry = getpwnam(name);
     char *path = g_build_filename(WELCOME_SHARED, name, NULL);
-    struct stat found;
-    if (entry && !lstat(path, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid && !access(path, R_OK))
+    guint8 *data = chosen_picture(path);
+    if (data) {
+        g_free(data);
         return path;
+    }
     g_free(path);
     return NULL;
 }
@@ -1517,14 +1568,14 @@ static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, 
     g_free(label_face);
 }
 
-/* The balloon after a wrong password, over the list and its scroll bar. */
+/* The balloon after a wrong password (or with another reason), over the list and its scroll bar. */
 static void draw_error(WelcomeScreen *s, cairo_t *cr, int width, int height)
 {
     Rect edit, go, view = welcome_scroll_area(s, width, height).bar;
     welcome_password_rects(s, width, height, &edit, &go);
     int y = edit.y + floor_div(edit.h, 2);
     if (!view.w || (y >= view.y && y < view.y + view.h))
-        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, NULL, NULL, TRUE, -1);
+        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, s->error_title, s->error_text, TRUE, -1);
 }
 
 /* Blend what was drawn over the area with what was there (UNDER), as AlphaBlend with a constant alpha. */

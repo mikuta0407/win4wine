@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """greeter/xp-greeter.c on an X server of its own (Xvfb), with a stand-in for
 LightDM (WIN4WINE_GREETER_FAKE, greeter/ldm.c): what the mouse and the keyboard
-do, a wrong and a right password, the session it starts, "Turn off computer",
+do, a wrong and a right password, an account without one yet, the session it starts, "Turn off computer",
 and the usual greeter where it cannot run. What it shows is compared with
 greeter/welcome.c's picture of that state (tests/welcome-render.c), whose
 layout tests/greeter_layout.py checks against XP.
@@ -95,6 +95,34 @@ class Greeter(screens.Greeter):
         # The Welcome screen stays on the root window while the session starts.
         self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
         self.check('logon', mode='logon', selected=1, prompt=False, status=self.status_line())
+
+    def test_no_password_yet(self):
+        """An account that is locked until it gets a password (session/account-root.c's list) says so, unless a
+        password was set since (/etc/shadow is newer)."""
+        etc = self.dir / 'etc'
+        (etc / 'win4wine').mkdir(parents=True)
+        listed, shadow = etc / 'win4wine/no-password-yet', etc / 'shadow'
+        shadow.write_text('')
+        listed.write_text('anna\nben\n')
+        os.utime(shadow, (1000, 1000))
+        self.env['WIN4WINE_GREETER_ETC'] = str(etc)
+        japanese = 'このアカウントにはまだパスワードがありません。', '[ユーザー アカウント] で設定してください。'
+        english = 'This account has no password yet.', 'Set one in User Accounts.'
+        title, text = japanese if (ASSETS / 'fonts/msgothic.ttc').is_file() and not \
+            (ASSETS / 'fonts/framd.ttf').is_file() else english
+        self.start()
+        self.xdo('mousemove', *self.account(1))
+        self.xdo('click', 1)
+        self.xdo('type', 'x')
+        self.xdo('key', 'Return')
+        time.sleep(0.5)
+        self.check('none', selected=1, hover=1, error=True, error_title=title, error_text=text)
+        os.utime(shadow)
+        os.utime(listed, (1000, 1000))
+        self.xdo('type', 'x')
+        self.xdo('key', 'Return')
+        time.sleep(0.5)
+        self.check('wrong', selected=1, hover=1, error=True)
 
     def status_line(self):
         """winlogon's status line at a logon (string 1682), as xp-splash shows its lines."""

@@ -1,12 +1,14 @@
 /* Change this computer's accounts for XP's and Windows 7's User Accounts. Runs as root,
  * through pkexec.
  *
- *   win4wine-account add NAME FULLNAME       the password on stdin, one line; with
- *                                            an empty one the account has none, as
- *                                            XP's and Windows 7's User Accounts make it
+ *   win4wine-account add NAME FULLNAME       the password on stdin, one line; an
+ *                                            empty one where the account gets one
+ *                                            later, as XP's and Windows 7's User
+ *                                            Accounts make it
  *   win4wine-account delete NAME [files]     with "files" the home folder goes too
  *   win4wine-account password NAME           the password on stdin, one line
- *   win4wine-account nopassword NAME         take the password away
+ *   win4wine-account nopassword NAME         take the password away; refused
+ *                                            unless ALLOW_NO_PASSWORD is there
  *   win4wine-account fullname NAME FULLNAME
  *   win4wine-account group add|remove sudo|users NAME
  *   win4wine-account picture NAME FILE       the logon screen's picture of NAME: FILE is
@@ -22,11 +24,13 @@
  *
  * An account is a Linux user with a uid from 1000 to 59999 and a login shell,
  * or nologin's. A new one gets bash and can log on to Linux. (Those made by
- * earlier versions have nologin's: they are for sharing only.) An account
+ * earlier versions have nologin's: they are for sharing only.) One made without
+ * a password stays locked, as useradd leaves it, until it gets one, and no
+ * password can be taken away. With ALLOW_NO_PASSWORD it is as on XP: an account
  * without a password logs on with none where PAM allows it (pam_unix's nullok,
- * as Debian, Arch and Fedora have it), and has no Samba entry, so that it opens
- * no shared folder: XP takes no blank password over the network either. To take
- * a password away is an operation of its own: an empty line to "password" is
+ * as Debian, Arch and Fedora have it). Neither has a Samba entry, so that they
+ * open no shared folder: XP takes no blank password over the network either. To
+ * take a password away is an operation of its own: an empty line to "password" is
  * refused, so that a password that got lost on the way never clears one. Every
  * command is run with a list of arguments, never through a shell, and no
  * password goes on a command line or into a message.
@@ -50,6 +54,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <pwd.h>
+#include <shadow.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -62,6 +67,12 @@
 #include <unistd.h>
 
 #define INSTALLED "/usr/local/libexec/win4wine-account"
+/* Accounts may log on without a password, as XP's do: session/account-setup.c
+ * makes this file for scripts/setup.sh --insecure-allow-no-password. */
+#define ALLOW_NO_PASSWORD "/etc/win4wine/allow-no-password"
+/* The names of the accounts that are locked until they get their first password,
+ * for the logon screens (greeter/greeter.c), which cannot read /etc/shadow (SHADOW). */
+#define LOCKED_LIST "/etc/win4wine/no-password-yet"
 #define FIRST_UID 1000
 #define LAST_UID 59999
 /* The shell of a new account. */
@@ -140,7 +151,7 @@ static char *copy(const char *text)
 static const char *test_root;   /* WIN4WINE_ACCOUNT_TEST, for a user who is not root */
 
 typedef struct {
-    char *name, *shell;
+    char *name, *shell, *home;
     uid_t uid;
     gid_t gid;
 } User;
@@ -156,6 +167,12 @@ typedef struct {
 static Group *groups;
 static size_t group_count;
 
+/* PATH, an absolute one, on this machine or the test's. */
+static void path_on(char out[PATH_MAX], const char *path)
+{
+    snprintf(out, PATH_MAX, "%s%s", test_root ? test_root : "", path);
+}
+
 static FILE *test_file(const char *name)
 {
     char path[PATH_MAX];
@@ -170,6 +187,7 @@ static void load(void)
     for (size_t i = 0; i < user_count; i++) {
         free(users[i].name);
         free(users[i].shell);
+        free(users[i].home);
     }
     for (size_t i = 0; i < group_count; i++) {
         for (char **member = groups[i].members; *member; member++)
@@ -190,6 +208,7 @@ static void load(void)
         users = grow(users, (user_count + 1) * sizeof(*users));
         users[user_count].name = copy(entry->pw_name);
         users[user_count].shell = copy(entry->pw_shell ? entry->pw_shell : "");
+        users[user_count].home = copy(entry->pw_dir ? entry->pw_dir : "");
         users[user_count].uid = entry->pw_uid;
         users[user_count++].gid = entry->pw_gid;
     }
@@ -533,19 +552,60 @@ static bool clear_password(const char *name)
     return true;
 }
 
+static bool allows_no_password(void)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    path_on(path, ALLOW_NO_PASSWORD);
+    return !lstat(path, &st) && S_ISREG(st.st_mode);
+}
+
+/* A home folder for NAME that is not there yet, below useradd's own HOME: an
+ * account that was deleted with "Keep Files" may have left one of that name.
+ * The next is NAME.000, as XP numbers a second profile of the same name. */
+static bool new_home(const char *name, char home[PATH_MAX])
+{
+    char path[PATH_MAX], base[1024] = "/home", line[1024];
+    struct stat st;
+
+    path_on(path, "/etc/default/useradd");
+    FILE *file = fopen(path, "re");
+    while (file && fgets(line, sizeof(line), file)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "HOME=/", 6))
+            snprintf(base, sizeof(base), "%s", line + 5);
+    }
+    if (file)
+        fclose(file);
+    for (int i = -1; i < 1000; i++) {
+        if (i < 0)
+            snprintf(home, PATH_MAX, "%s/%s", base, name);
+        else
+            snprintf(home, PATH_MAX, "%s/%s.%03d", base, name, i);
+        path_on(path, home);
+        if (lstat(path, &st) && errno == ENOENT)
+            return true;
+    }
+    return refuse(UNEXP_NET_ERR, "There is no free home folder for %s", name);
+}
+
 static bool add(const char *name, const char *fullname, const char *password)
 {
+    char home[PATH_MAX];
     if (!check_name(name) || !check_fullname(fullname) || (*password && !check_password(password)))
         return false;
     if (strpbrk(password, "\n\r"))
         return refuse(INVALID_PARAMETER, "The password has a line break");
     if (passwd_of(name))
         return refuse(USER_EXISTS, "The user %s already exists", name);
-    if (!command(NULL, USERADD, "-m", "-s", LOGIN_SHELL, "-G", "users", "-c", fullname, name, NULL))
+    if (!new_home(name, home) ||
+        !command(NULL, USERADD, "-m", "-d", home, "-s", LOGIN_SHELL, "-G", "users", "-c", fullname, name, NULL))
         return false;
-    /* useradd leaves it locked ("!"). */
-    if (!(*password ? set_password(name, password) : clear_password(name))) {
-        /* Nothing is left half made: the account goes with its folder again. */
+    /* useradd leaves it locked ("!"), and so it stays without a password: it
+     * logs on once it gets one. */
+    if (!(*password ? set_password(name, password) : !allows_no_password() || clear_password(name))) {
+        /* Nothing is left half made: the account goes with its folder again,
+         * which useradd made just now (new_home). */
         char *undo[] = { USERDEL, "-r", (char *)name, NULL };
         attempt(undo);
         return false;
@@ -635,6 +695,22 @@ static bool picture(uid_t caller, const char *name, const char *file)
     return true;
 }
 
+/* The account's home folder, opened, when it is its own; else -1. */
+static int open_home(const User *account)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    if (account->home[0] != '/')
+        return -1;
+    path_on(path, account->home);
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0 && (fstat(fd, &st) || st.st_uid != (test_root ? geteuid() : account->uid))) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static bool delete(uid_t caller, const char *name, bool files)
 {
     const User *account;
@@ -644,16 +720,27 @@ static bool delete(uid_t caller, const char *name, bool files)
         return refuse(ACCESS_DENIED, "The account in use cannot be deleted");
     if (is_last_admin(account))
         return refuse(LAST_ADMIN, "The last administrator cannot be removed");
-    /* The home folder stays unless its files are to go. (userdel itself leaves
+    /* The home folder stays unless its files are to go, but as root's: Linux
+     * gives the uid to the next account, which must not read it. (userdel itself leaves
      * a folder that is not the user's own, or that holds another user's.)
      * Samba's entry goes after the account, so that a busy one keeps its
      * password. Failing there is harmless: no entry. */
     if (files)
         timeout = FILES_TIMEOUT;
+    int home = open_home(account);
     bool ok = files ? command(NULL, USERDEL, "-r", name, NULL) : command(NULL, USERDEL, name, NULL);
     /* userdel can fail with the account gone: its folder could not be deleted. */
-    if (!ok && passwd_of(name))
+    if (!ok && passwd_of(name)) {
+        if (home >= 0)
+            close(home);
         return false;
+    }
+    /* (Where the folder was deleted, this changes nothing any more.) */
+    if (home >= 0) {
+        if ((fchmod(home, 0700) || (!test_root && fchown(home, 0, 0))) && ok)
+            ok = refuse(UNEXP_NET_ERR, "The home folder of %s could not be closed to other accounts", name);
+        close(home);
+    }
     forget_picture(name);
     char *forget[] = { PDBEDIT, "-x", "-u", (char *)name, NULL };
     attempt(forget);
@@ -667,7 +754,44 @@ static bool password(const char *name, const char *new)
 
 static bool no_password(const char *name)
 {
-    return check_name(name) && account_of(name) && clear_password(name);
+    if (!check_name(name) || !account_of(name))
+        return false;
+    if (!allows_no_password())
+        return refuse(PASSWORD_TOO_SHORT, "An account needs a password here");
+    return clear_password(name);
+}
+
+/* Writes LOCKED_LIST again from SHADOW: useradd's "!" (Fedora: "!!") is an
+ * account without a password yet; one that an administrator locked keeps its
+ * password behind the "!". The logon screens take the list only while it is
+ * newer than SHADOW, so that a password set without this program does not leave
+ * a wrong one. Failing is harmless: they then say what they say otherwise. */
+static void list_locked(void)
+{
+    char path[PATH_MAX], temporary[PATH_MAX + 8], shadow[PATH_MAX];
+    path_on(shadow, SHADOW);
+    path_on(path, LOCKED_LIST);
+    snprintf(temporary, sizeof(temporary), "%s.new", path);
+    FILE *from = fopen(shadow, "re");
+    if (!from)
+        return;
+    unlink(temporary);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    FILE *to = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (to) {
+        load();
+        for (struct spwd *entry; (entry = fgetspent(from));) {
+            if (!entry->sp_pwdp || (strcmp(entry->sp_pwdp, "!") && strcmp(entry->sp_pwdp, "!!")))
+                continue;
+            for (size_t i = 0; i < user_count; i++)
+                if (is_account(&users[i]) && logs_on(&users[i]) && !strcmp(users[i].name, entry->sp_namp))
+                    fprintf(to, "%s\n", entry->sp_namp);
+        }
+        bool ok = !ferror(to) && !fchmod(fd, 0644);
+        if (fclose(to) || !ok || rename(temporary, path))
+            unlink(temporary);
+    }
+    fclose(from);
 }
 
 static bool fullname(const char *name, const char *new)
@@ -900,6 +1024,7 @@ int main(int argc, char **argv)
     bool ok = too_long ? refuse(INVALID_PARAMETER, "Only the password goes on stdin")
                        : operate((uid_t)uid, argc - 1, argv + 1, input);
     explicit_bzero(input, sizeof(input));
+    list_locked();   /* also after a failure: Linux may have the password, and only Samba not */
     if (ok)
         fputs("ok\n", stdout);
     else

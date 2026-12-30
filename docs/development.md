@@ -86,6 +86,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wm_monitors.py` | モニター 2 台での WM 単体（それぞれのモニターでの最大化、Win+Shift+矢印の受け渡し）。Wine なし、Xvfb で動かします |
 | `tests/input_method_wake.py` | フォーカスが変わった後、WM が古い fcitx5 を起こすメッセージを送るか。Wine も fcitx5 も使わず、Xvfb で動かします |
 | `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（`user32-external-whole-frames`）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
+| `tests/user-picture-event.c [番号]` | XP のスタート メニューが利用者の画像を読み直す拡張イベントを送る（既定は 11。`xp-explorer/helpers/useraccounts.c`）。win4wine では `mshta.exe` という名前で動かします |
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（`shcore-isos-editions`。XP Professional なら PASS） |
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（`comctl32-wizard-proptitle`。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（`riched20-empty-face-name`。XP と同じく Arial なら PASS。XP でも動きます） |
@@ -151,6 +152,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/notifications.py` | 通知の仲介（libnotify の `org.freedesktop.Notifications`: markup、アプリのアイコンと通知の画像、送り主の PID、操作、timeout、`CloseNotification`、`*.notify` のコマンド） |
 | `tests/linux_apps.py` | Linux のアプリのスタートメニュー |
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
+| `tests/chosen_picture.py` | ようこそ画面が、誰でも書けるフォルダから利用者の画像として受け取るファイル（`greeter/welcome.c`。本人の 48x48・24 ビットのビットマップだけ） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |

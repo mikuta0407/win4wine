@@ -573,8 +573,17 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`Internet Explorer\Styles`、`C:\xp\useraccounts.css`）で隠します。Guest は、`useraccounts.dll` が有効かどうかを答えないので出ません。
   nusrmgr.cpl を取り出していないときは、自前の小さなもの（`xp-explorer/helpers/linuxusers.c`）が開きます。
 - 新しいアカウントは Linux にログオンできます（シェルは `/bin/bash`。以前の版が作ったものは `nologin` で共有専用のまま）。
-  パスワードのないアカウントは、PAM が許せば（pam_unix の `nullok`）パスワードなしでログオンし、Samba の共有は開けません。
+  パスワードなしで作ったものは、`useradd` が作ったままのロックされた状態で、パスワードを付けるまでログオンできません。
+  「パスワードを削除する」は `NERR_PasswordTooShort` で断り、XP のページがパスワードのポリシーのメッセージを出します。
+  root の補助プログラムは、ロックされたままのアカウントを `/etc/win4wine/no-password-yet` に書き、ログオン画面は失敗のときに
+  「まだパスワードがありません」と出します（`/etc/shadow` のほうが新しければ、一覧を使いません）。
+  `scripts/setup.sh --insecure-allow-no-password`（`account-setup` が `/etc/win4wine/allow-no-password` を作り、root の補助プログラムが
+  それを見ます）では XP と同じく、PAM が許せば（pam_unix の `nullok`）パスワードなしでログオンします。どちらも Samba の共有は開けません。
   「ファイルの削除」はホームフォルダごと消し、「ファイルの保持」はホームフォルダをその場所に残します（デスクトップには写しません）。
+  残したフォルダは root のもの（0700）にします。Linux は同じ uid を次のアカウントに使うからです。同じ名前のアカウントを
+  また作ると、ホームフォルダは `NAME.000` です。
+- Win+L は、LightDM が XP のログオン画面を出すときだけ、ロックしてからログオン画面へ行きます（ユーザーの簡易切り替え）。
+  ほかのログオン画面では、画面をロックするだけです。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。

@@ -72,6 +72,12 @@
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
+#   --insecure-allow-no-password
+#                  accounts made in User Accounts log on without a password until they
+#                  get one, and "Remove the password" works, as on XP: anyone at the
+#                  computer can then log on to them, to Linux too. Without it a new
+#                  account cannot log on until it has a password. Later runs keep it;
+#                  sudo rm /etc/win4wine/allow-no-password ends it
 #
 # Run it as the user who will log in to the XP shell (not as root); it uses sudo
 # for packages and system files. It builds Wine with this repository's patches,
@@ -96,6 +102,7 @@ prebuilt=
 build_wine=no
 box64_libs=
 shadowfb=yes
+allow_no_password=()
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
@@ -110,6 +117,7 @@ while (($#)); do
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
+        --insecure-allow-no-password) allow_no_password=(--allow-no-password); shift ;;
         --build-wine) build_wine=yes; shift ;;
         --box64-libs) box64_libs=$(realpath -e -- "${2:?--box64-libs needs a directory}"); shift 2 ;;
         --wine-install) prebuilt=$(realpath -e -- "${2:?--wine-install needs a directory}"); shift 2 ;;
@@ -212,6 +220,7 @@ fi
 if [[ -f $root/.win4wine-nix ]]; then
     distro=nixos
     [[ $greeter == no ]] || { printf -- '--greeter is not available on NixOS\n' >&2; exit 2; }
+    ((!${#allow_no_password[@]})) || { printf -- '--insecure-allow-no-password is not available on NixOS\n' >&2; exit 2; }
 elif [[ -e /etc/NIXOS ]]; then
     printf 'On NixOS win4wine is a module, and win4wine-setup sets up a shell: see docs/nixos.md\n' >&2
     exit 2
@@ -1063,8 +1072,8 @@ fi
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
 # The settings tool (w4w setup-tool) updates with another, win4wine-setup-root, from every shell.
-if ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
-    sudo "$local/bridge/account-setup" --user "$(id -un)"
+if ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check "${allow_no_password[@]}"; then
+    sudo "$local/bridge/account-setup" --user "$(id -un)" "${allow_no_password[@]}"
 fi
 # polkit 126 and later (Arch Linux) have no setuid helper; the permission prompt
 # (greeter/permission.c) asks the helper through polkit's socket instead. The

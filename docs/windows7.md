@@ -174,10 +174,10 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
   人、「管理者」は sudo の人です（sudo のグループが無い Arch や Fedora では wheel）。アカウントの一覧（Wine の `netapi32-win7-user-accounts`）、パスワードの有無（`advapi32-win7-logon-user`）、自分と他の人のパスワードの変更と
   ヒント、名前、画像（shacct.dll の SAM、`samlib-win7-account-provider`。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（`userenv-win7-delete-profile`、`winsta-win7-console-session`、`winbio-no-units`。ホームは残ります）が
+  作成（パスワードを付けるまでログオンできない、ロックされたアカウント。付ければ Linux にもログオンできます）、削除（`userenv-win7-delete-profile`、`winsta-win7-console-session`、`winbio-no-units`。ホームは root だけが読めるフォルダとして残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
   XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（`ole32-win7-elevation-moniker`）で開きます。**既知の制限**: パスワードの
-  削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
+  削除は Windows のポリシーのメッセージで断ります（`scripts/setup.sh --insecure-allow-no-password` を使わない限り、Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
   オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
   「ファイル暗号化証明書の管理」（rekeywiz.exe。EFS は Linux に無い）、「ユーザー プロファイルの詳細プロパティの構成」は開きません。

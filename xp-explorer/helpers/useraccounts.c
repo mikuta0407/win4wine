@@ -17,12 +17,15 @@
  * - An account's name on the screen is the Linux full name. XP's "Change my
  *   name" changes it alone, as in XP.
  * - A new account's login name is made from the name typed (login_name()). It
- *   has no password until one is made for it, and logs on without, as in XP.
+ *   has no password until one is made for it, and cannot log on before (with
+ *   scripts/setup.sh --insecure-allow-no-password it can, as in XP). Without that
+ *   option "Remove the password" fails with NERR_PasswordTooShort, for which the
+ *   page has its own message.
  *   Only the value NoPassword of its key (linuxaccounts.c) says so, since
  *   nobody but root can read whether an account has one.
  * - Computer administrator is Administrators (sudo); Limited is anything else.
  * - "Delete Files" deletes a deleted account's home folder. "Keep Files" leaves
- *   it where it is: it is not copied to the desktop, as the page says.
+ *   it where it is, for root alone: it is not copied to the desktop, as the page says.
  * - The picture is the 48x48 bitmap that XP's Start menu shows, in the
  *   "User Account Pictures" folder. The session user's is also their Linux
  *   picture (~/.face), and is put where the logon screen can read it. For
@@ -59,9 +62,10 @@
 /* Where the logon screen looks (greeter/xp-greeter.c): it cannot enter a home
  * folder. greeter/install.sh makes the folder, in which each user may write. */
 #define LOGON_PICTURES L"Z:\\var\\lib\\win4wine\\pictures"
-/* The shell's own event for a changed user picture or name, which the headers
- * leave out. */
-#define SHCNEE_USERINFOCHANGED 11
+/* The extended event (SHCNE_EXTENDED_EVENT) at which XP's Start menu reads the
+ * user's picture again. It is not documented, and the name is ours: that
+ * it works was seen with XP's Explorer under Wine (tests/user-picture-event.c). */
+#define PICTURE_CHANGED_EVENT 11
 
 static const GUID class_users = {0x0b8d3f52, 0x6a0e, 0x4c1b, {0x9d, 0x57, 0x2e, 0x7c, 0x41, 0xa8, 0x36, 0xe1}};
 static const GUID class_user = {0x0b8d3f53, 0x6a0e, 0x4c1b, {0x9d, 0x57, 0x2e, 0x7c, 0x41, 0xa8, 0x36, 0xe1}};
@@ -366,7 +370,7 @@ static void copy_picture(const WCHAR *file, const WCHAR *target)
  * reads it again. */
 static void show_picture(const WCHAR *name, const WCHAR *file)
 {
-    SHChangeDWORDAsIDList event = {FIELD_OFFSET(SHChangeDWORDAsIDList, cbZero), SHCNEE_USERINFOCHANGED, 0, 0};
+    SHChangeDWORDAsIDList event = {FIELD_OFFSET(SHChangeDWORDAsIDList, cbZero), PICTURE_CHANGED_EVENT, 0, 0};
     WCHAR target[MAX_PATH];
 
     if (!is_session_user(name)) return;

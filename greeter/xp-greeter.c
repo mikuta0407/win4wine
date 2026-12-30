@@ -155,6 +155,9 @@ static void on_complete(void *data)
         return;
     }
     /* XP: the balloon says the password was wrong; the box is empty again. */
+    gboolean none = no_password_yet(accounts[index].name);
+    screen->error_title = none ? NO_PASSWORD_TITLE(!screen->assets->english) : NULL;
+    screen->error_text = none ? NO_PASSWORD_TEXT(!screen->assets->english) : NULL;
     screen->error = TRUE;
     g_string_truncate(screen->password, 0);
     screen->prompt = FALSE;

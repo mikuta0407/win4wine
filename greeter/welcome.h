@@ -154,6 +154,7 @@ typedef struct {
     GString *password;
     gboolean prompt;              /* whether the selected account shows its password box */
     gboolean error;
+    const char *error_title, *error_text;   /* the balloon's instead of the wrong password's; or NULL */
     char *status;
     double slide;                 /* MODE_LOGON: 1 at the account's place in the list ... 0 in the middle */
     gboolean power;               /* whether "Turn off computer" is offered */
@@ -178,7 +179,7 @@ int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, co
  * each user's picture (xp-explorer/helpers/useraccounts.c) under the login name,
  * and the number of programs running in a locked session (xp-lock.c) under
  * ".programs-NAME". Every user may write there: only a file of the account's
- * own counts. */
+ * own counts, and as a picture only a bitmap of the size User Accounts writes. */
 #ifndef WELCOME_SHARED
 #define WELCOME_SHARED "/var/lib/win4wine/pictures"
 #endif
